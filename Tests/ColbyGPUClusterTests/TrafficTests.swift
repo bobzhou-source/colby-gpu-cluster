@@ -6,7 +6,7 @@ import XCTest
 /// road vehicle and walker, read from the real Colby and demo road networks.
 @MainActor
 final class CityTrafficControlTests: XCTestCase {
-    private static let colbySnapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    private static let colbySnapshot = CityRenderHarness.fixture(.colby, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
     private static let colby: CityScape = CityScape.build(snapshot: colbySnapshot)
     private static let colbyPaths = CitySceneStaticPaths(scape: colby)
 

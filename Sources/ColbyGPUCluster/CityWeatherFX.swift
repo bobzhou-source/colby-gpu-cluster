@@ -11,7 +11,6 @@ struct CityPaletteFrame: Equatable, Sendable { let key: Int, sample: CityPalette
 enum CityPalette {
     struct Sample: Equatable, Sendable {
         let t: Double, skyTop, skyHorizon: RGB
-        var tint: RGB { skyHorizon }
         let tintAmount, night, dayAmount, sunProgress, sunOpacity: Double
         var moonOpacity: Double { 1 - sunOpacity } }
     nonisolated(unsafe) static var pinnedDayFraction: Double?
@@ -55,7 +54,7 @@ enum CityPalette {
         return .mix(c, dark, pow(unit(night), 1.35) * 0.98) }
     static func surface(day: RGB, night: RGB, sample: Sample, nightAttenuation: Double = 1, daylightLift: Double = surfaceDaylightLift) -> RGB {
         let base = RGB.mix(.mix(night, day, daylightLift), night, sample.night)
-        let tint = RGB.mix(base, sample.tint, sample.tintAmount * 0.25 * (1 - sample.night))
+        let tint = RGB.mix(base, sample.skyHorizon, sample.tintAmount * 0.25 * (1 - sample.night))
         return nightify(tint, night: sample.night * sample.night * 0.65 * nightAttenuation) } }
 
 enum CalmCityStyle {
@@ -66,7 +65,6 @@ enum CalmCityStyle {
     static let lavender = RGB(r: 150, g: 144, b: 176), blossom = RGB(r: 226, g: 156, b: 152)
     static let sun = RGB(r: 240, g: 196, b: 104), moon = RGB(r: 240, g: 234, b: 210)
     static let leaf = RGB(r: 116, g: 152, b: 98), leafDeep = RGB(r: 70, g: 112, b: 92)
-    static let tile = RGB(r: 70, g: 84, b: 108)
     static func buildingState(for plot: CityPlot, slot: Int? = nil) -> CityVoxelBuildings.State {
         if plot.node.status == .drain { return .drained }
         if plot.node.status == .unknown { return .unknown }
@@ -139,18 +137,9 @@ enum CityWeatherFX {
         CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
     }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
-        Image(decorative: pixelTile(w, h, texel: texel), scale: 1).interpolation(.none) }
-    static func pixelTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> CGImage {
-        var bytes = Data(count: w * h * 4)
-        bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
-            let pixels = raw.bindMemory(to: UInt32.self)
-            for y in 0..<h { for x in 0..<w { pixels[y * w + x] = texel(x, y).littleEndian } } }
-        let provider = CGDataProvider(data: bytes as CFData)!
-        let bitmap = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap, provider: provider,
-                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-    }
+        let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
+        for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
+        return Image(decorative: CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB), scale: 1).interpolation(.none) }
     static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sample: CityPalette.Sample, time: TimeInterval) {
         var mist = context
         mist.clip(to: ground)

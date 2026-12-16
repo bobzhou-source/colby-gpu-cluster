@@ -23,8 +23,8 @@ final class CityWorldDirectorTests: XCTestCase {
         return Fixture(name: name, scape: scape, paths: paths, layout: layout)
     }
 
-    private lazy var colby = fixture("Colby", CityRenderHarness.colbySnapshot(date: now))
-    private lazy var demo = fixture("Demo", CityRenderHarness.demoSnapshot(date: now))
+    private lazy var colby = fixture("Colby", CityRenderHarness.fixture(.colby, date: now))
+    private lazy var demo = fixture("Demo", CityRenderHarness.fixture(.demo, date: now))
     private let quietWorld = WorldState(field: .init(w: 1, h: 1)).snapshot()
 
     /// Half of 16 GPUs free, nothing queued, no faults: a healthy cluster.
@@ -47,7 +47,7 @@ final class CityWorldDirectorTests: XCTestCase {
             snapshot = state.snapshot()
         }
         return CityWorldDirector.vignettes(
-            layout: f.layout, date: date, sky: sky, showcase: showcase,
+            layout: f.layout, sky: sky, showcase: showcase,
             reduceMotion: false,
             kaiju: CityWorldDirector.KaijuPose(x: bounds.midX, y: bounds.midY, heading: -1, bob: 0),
             plots: f.scape.plots, world: snapshot
@@ -175,7 +175,7 @@ final class CityWorldDirectorTests: XCTestCase {
         state.advance(to: now)
         for step in [7.5, 8, 21.5, 22, 47.5, 48, 62] {
             state.advance(to: now + step * WorldClock.dt)
-            let frame = CityWorldDirector.vignettes(layout: demo.layout, date: now, sky: sky, showcase: nil, reduceMotion: true,
+            let frame = CityWorldDirector.vignettes(layout: demo.layout, sky: sky, showcase: nil, reduceMotion: true,
                 kaiju: pose, plots: demo.scape.plots, world: state.snapshot())
             XCTAssertEqual(frame.kaiju.skyBeam > 0, (8..<22).contains(Int(step) % 40), "step \(step)")
         }
@@ -244,7 +244,7 @@ final class CityWorldDirectorTests: XCTestCase {
     }
 
     func testEveryShowcaseProducesItsVignette() throws {
-        let broken = try CityRenderHarness.drainedSnapshot(CityRenderHarness.colbySnapshot(date: now), node: colby.gpuPlot.node.name)
+        let broken = try CityRenderHarness.drainedSnapshot(CityRenderHarness.fixture(.colby, date: now), node: colby.gpuPlot.node.name)
         let drained = fixture("Drained showcase", broken)
         let host = drained.gpuPlot
         for showcase in CityFantasyShowcase.allCases {
@@ -281,7 +281,7 @@ final class CityWorldDirectorTests: XCTestCase {
 @MainActor
 final class WorldEventsTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 710_000_000)
-    private static let city = CityScape.build(snapshot: CityRenderHarness.demoSnapshot(date: Date(timeIntervalSinceReferenceDate: 710_000_000)))
+    private static let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 710_000_000)))
     private static let paths = CitySceneStaticPaths(scape: city)
     private static let field = WorldField(scape: city, paths: paths)
 
@@ -458,7 +458,7 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testEachCordonEnclosesOnlyItsOwnPlotOnSharedHosts() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: now))
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
         let field = WorldField(scape: city, paths: CitySceneStaticPaths(scape: city))
         let shared = city.blocks.filter { $0.plotIDs.count > 1 }
         XCTAssertFalse(shared.isEmpty)
@@ -475,7 +475,7 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testSporeTicksDepositDiffuseAndDecayLocally() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: now))
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
         let field = WorldField(scape: city, paths: .init(scape: city)), plot = try XCTUnwrap(city.plots.first(where: \.isCivic))
         let id = plot.id, ord = try XCTUnwrap(field.ordinal[id]), r = plot.footprint
         let cells = field.cells(in: r).filter { field.plot[$0] == ord && field.flags[$0] & WorldField.walkable != 0 }
@@ -618,7 +618,7 @@ final class WorldEventsTests: XCTestCase {
             }
         }
         XCTAssertTrue(walking && clearing)
-        let golem = CityWorldDirector.vignettes(layout: layout, date: now, sky: sky, showcase: nil, reduceMotion: false,
+        let golem = CityWorldDirector.vignettes(layout: layout, sky: sky, showcase: nil, reduceMotion: false,
             kaiju: .init(x: 0, y: 0, heading: 0, bob: 0), plots: Self.city.plots, world: state.snapshot()).golem
         XCTAssertEqual(golem.recoverySite, p)
         XCTAssertGreaterThan(golem.restoration, 0.95)
@@ -1086,7 +1086,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
     }
 
     func testShowcaseHitsVisibleUpperWallFromDryBroadside() throws {
-        let snapshot = CityRenderHarness.demoSnapshot(date: now), scape = CityScape.build(snapshot: snapshot)
+        let snapshot = CityRenderHarness.fixture(.demo, date: now), scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
         world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
         let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)

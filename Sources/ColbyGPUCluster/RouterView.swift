@@ -115,8 +115,7 @@ struct RouterCandidate: HubRecord, Identifiable {
     static func read(_ row: HubFields) throws -> Self {
         var partial: [RouterBackfillWindow] = row.list("partial_backfill_windows")
         for i in partial.indices {
-            partial[i].fitsFull = false
-            partial[i].sliceOnly = true
+            (partial[i].fitsFull, partial[i].sliceOnly) = (false, true)
         }
         let profile = try row.requiredText("gpu_profile", for: "A Router candidate"), quota = row.text("quota_reason")
         return Self(gpuProfile: profile, tier: row.integer("tier") ?? row.integer("catalog_tier"), rolePreferred: row.flag("role_preferred"),
@@ -240,15 +239,15 @@ struct BoardBrief: HubRecord {
 }
 struct HarnessLeaseRow: Equatable, Identifiable, Sendable {
     let id: String
-    var profile, node, state, occupancy, jobID, label, jobLabel, purpose, owner, timeLeft: String?, expiresAt: Date?, isStale = false
+    var profile, node, state, occupancy, jobID, jobLabel, purpose, owner, timeLeft: String?, expiresAt: Date?, isStale = false
+    var label: String? { purpose ?? jobLabel }
     static func rows(leases: HarnessLeaseStatus?, board: BoardBrief?) -> [Self] {
         let gpus = board?.gpus ?? []
         var remaining = Dictionary(gpus.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func merge(_ lease: HarnessLease, _ gpu: BoardGPU?) -> Self {
-            let job = lease.jobLabel ?? gpu?.jobLabel
-            return Self(id: lease.id, profile: lease.profile ?? gpu?.profile, node: gpu?.node ?? lease.node,
+            Self(id: lease.id, profile: lease.profile ?? gpu?.profile, node: gpu?.node ?? lease.node,
                 state: lease.state ?? gpu?.leaseState, occupancy: gpu?.occupancy, jobID: lease.jobID ?? gpu?.jobID,
-                label: gpu?.purpose ?? job, jobLabel: job, purpose: gpu?.purpose, owner: gpu?.owner,
+                jobLabel: lease.jobLabel ?? gpu?.jobLabel, purpose: gpu?.purpose, owner: gpu?.owner,
                 timeLeft: gpu?.timeLeft, expiresAt: lease.expiresAt ?? gpu?.expiresAt, isStale: lease.isStale)
         }
         var rows = (leases?.leases ?? []).map { merge($0, remaining.removeValue(forKey: $0.id)) }
@@ -848,7 +847,7 @@ struct RouterView: View {
             if open {
                 if let routing = store.routing {
                     calibration(routing)
-                    if loaded || store.harnessError != nil { p.insetRule }
+                    if loaded { p.insetRule }
                 }
                 if let error = store.harnessError { notice(error + (rows.isEmpty ? "" : " Showing the last reading."), retry: true) }
                 if loaded {

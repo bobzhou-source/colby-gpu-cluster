@@ -772,8 +772,6 @@ struct CityCampgroundQueue: Equatable, Sendable { let pendingGPU, pendingCPU, te
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1
     let queue: CityCampgroundQueue, light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?
     var tentCount: Int { queue.tentCount }
-    var pendingGPU: Int { queue.pendingGPU }
-    var pendingCPU: Int { queue.pendingCPU }
     var reasonText: String { queue.reasonText }
     init(queue: CityCampgroundQueue, center: CGPoint, seed: Int, policy: CityWorldPolicy, beat: Double, date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
         self.queue = queue
@@ -862,11 +860,12 @@ struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
             return value.clamped(to: (keep - (lo + span))...(limit - keep - lo)) }
         translation = CGSize(width: clamp(translation.width, r.minX, r.width, size.width), height: clamp(translation.height, r.minY, r.height, size.height))
     }
+    static func centered(on point: CGPoint, scale: CGFloat, in size: CGSize) -> Self {
+        Self(scale: scale, translation: CGSize(width: size.width / 2 - point.x * scale, height: size.height / 2 - point.y * scale)) }
     static func fitting(worldScreenBounds r: CGRect, in size: CGSize, margin: CGFloat, labelInset: CGFloat = 0) -> Self {
         guard !r.isEmpty, size.width > 0, size.height > 0 else { return Self(scale: 1, translation: .zero) }
         let w = max(0, size.width - margin * 2), h = max(0, size.height - margin * 2 - labelInset), scale = sanitizedScale(min(w / r.width, h / r.height).nextDown)
-        let offset = CGSize(width: size.width / 2 - r.midX * scale, height: (size.height - labelInset) / 2 - r.midY * scale)
-        var camera = Self(scale: scale, translation: offset)
+        var camera = centered(on: r.cityCenter, scale: scale, in: CGSize(width: size.width, height: size.height - labelInset))
         camera.clampTranslation(worldScreenBounds: r, viewport: size)
         return camera } }
 enum ZoomBand: Equatable, Sendable { case province, city, street

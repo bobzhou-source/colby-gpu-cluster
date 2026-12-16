@@ -162,7 +162,7 @@ final class NativeCaptureTests: XCTestCase {
 
     func testTacticalFlightDivertsFromWaterCrisisAndPausesWithWorld() throws {
         let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
-        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.colbySnapshot(date: start))
+        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: start))
         let city = CityScape.build(snapshot: s), paths = CitySceneStaticPaths(scape: city)
         sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: s))
         func sample(_ time: Double) -> CityFrameState {
@@ -190,7 +190,7 @@ final class NativeCaptureTests: XCTestCase {
 
     func testIslandShowcaseSquadEngagesActualZombiesAndSpraysInfectedCells() throws {
         let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
-        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.colbySnapshot(date: start))
+        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: start))
         let city = CityScape.build(snapshot: s), paths = CitySceneStaticPaths(scape: city)
         sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: s))
         func frame(_ t: Double, _ show: CityFantasyShowcase?) -> CityFrameState {

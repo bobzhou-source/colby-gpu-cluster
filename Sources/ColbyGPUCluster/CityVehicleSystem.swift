@@ -53,7 +53,6 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
   var voxelHeading: CityVehicleHeading { if let voxelDirection { return .init(direction: voxelDirection) }
     if case let .ambient(direction, _, _) = kind { return .init(direction: direction) }
     return .init(direction: .init(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)) }
-  var voxelCenter: CGPoint { worldPosition }
   var surfaceZ: CGFloat { if case .ferry = kind { 0 } else { CityBridge.shared.surfaceZ(at: worldPosition) } }
   var canRunLights: Bool {
     switch kind {
@@ -837,8 +836,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       (trips[t.id], jobs[id]) = (t, t.id) }
     changed = true
     tripOrder = nil }
-  mutating func settle(at date: Date, reduceMotion: Bool) { if reduceMotion { settle(pickup: false) } }
-  private mutating func settle(pickup: Bool) { for t in trips.values where t.pickup == pickup {
+  mutating func settle(pickup: Bool) { for t in trips.values where t.pickup == pickup {
       if t.release { remove(t.id) } else {
         if !t.parked { trips[t.id]?.phase = .parked }
         setDriver(t.id, nil) } } }
@@ -1489,18 +1487,18 @@ extension CityRenderer { func enqueueCommuteCars(queue: inout CityLiveQueue, pla
     let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)), cull = plan.visibleRect.cityInset(-19)
     for plot in scape.sortedPlots {
       for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] where cull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) && chasm?.contains(car.worldPosition) != true {
-        queue.shadows.add(on: car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil) { caster.drawVehicle(context: &$0, car: car, sample: sample) }
-        let box = vehicleDepthBox(car), sort = IsoProjection.sortKey(x: car.x, y: car.y), pickup = band != .province && car.kind == .pickup
+        queue.shadows.add(on: car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil) { caster.drawVehicle(context: &$0, car: car) }
+        let box = CityVoxelVehicles.depthBox(for: car), sort = IsoProjection.sortKey(x: car.x, y: car.y), pickup = band != .province && car.kind == .pickup
         let hit = hitSink.map { _ in CitySceneEntity(id: "car-\(car.id)", anchor: .init(x: car.x, y: car.y, z: car.surfaceZ),
-          sortKey: sort, box: box, projectedVisualBounds: pickup ? nil : vehicleVisualBounds(car), hitTarget: .commuteCar(car.id)) }
+          sortKey: sort, box: box, projectedVisualBounds: pickup ? nil : CityVoxelVehicles.projectedBounds(for: car), hitTarget: .commuteCar(car.id)) }
         let lights = car.queueLights(night: frame.policy.vehicleHeadlightsOn, at: date, still: reduceMotion)
         queue.enqueue(pickup ? .init(sortKey: sort, box: box) : hit ?? .init(sortKey: sort, box: box)) { [self] ctx in
-          drawVehicle(context: &ctx, car: car, sample: sample, headlightsOn: lights.headlights, hazardOn: lights.hazards, hitSink: pickup ? hitSink : nil,
+          drawVehicle(context: &ctx, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, hitSink: pickup ? hitSink : nil,
                 hit: hit, locator: pickup && car.parked ? .pickup : nil) } }
   } }
   func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
     CityVoxelWatercraft.ferryBox(center: ferry.worldPosition, angle: CityVoxelWatercraft.ferryAngle(ferry)).projectedBounds.cityInset(-1) }
-  func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?, date: Date, sample: CityPalette.Sample) {
+  func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?, date: Date) {
     func toot(_ progress: Double, _ intensity: Double, _ offset: CGFloat = 0) {
       let t = reduceMotion ? 0.3 : progress, source = CGPoint(x: lantern.x + offset, y: lantern.y - 4)
       var draw = context

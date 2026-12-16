@@ -95,10 +95,9 @@ enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
     static func render(_ request: CityGroundPlateRequest) -> CityBaseFrame? { let tile = request.key.tile
         guard !tile.isEmpty else { return nil }
         let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale), bytesPerRow = raster.width * 4
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         @Sendable func bitmap(_ data: UnsafeMutableRawPointer?, rows: Int) -> CGContext? {
-            CGContext(data: data, width: raster.width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) }
+            CGContext(data: data, width: raster.width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CityRGBABitmap.format.rawValue) }
         guard let cg = bitmap(nil, rows: raster.height), let pixels = cg.data else { return nil }
         cg.clear(CGRect(x: 0, y: 0, width: raster.width, height: raster.height))
         // Each context owns disjoint rows and shifts the same world transform by whole pixels.
@@ -532,18 +531,16 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         return path }
     private func drawCityDetail() { guard band == .street else { return }
         let asphalt = roadCondition?.asphalt ?? paths.asphalt
-        context.saveGState()
-        context.clip(to: asphalt)
-        defer { context.restoreGState() }
         let manholeInk = night(Style.ink).opacity(0.46), grate = night(Style.paper).opacity(0.19)
-        for road in scape.roadNetwork.segments where road.marking == .street && road.visible(above: chasm) { let a = road.a, b = road.b, length = a.cityDistance(b)
-            guard length > 4 else { continue }
-            let point = a.cityMid(b).cityShift(a.cityUnit(to: b).cityNormal, road.half * 0.5), mid = point.cityProjection
-            guard visible.contains(mid), asphalt.contains(mid) else { continue }
-            let side: CGFloat = 0.26
-            fill(cityClosedPath(CitySceneStaticPaths.projectedCorners(point.citySquare(side / 2))), manholeInk)
-            for i: CGFloat in [-1, 1] { let y = point.y + i * side / 5, width = side * 0.31
-                stroke([Iso.project(point.x - width, y), Iso.project(point.x + width, y)], color: grate, width: 0.4) } } }
+        clipped(CollectionOfOne(asphalt)) {
+            for road in scape.roadNetwork.segments where road.marking == .street && road.visible(above: chasm) { let a = road.a, b = road.b, length = a.cityDistance(b)
+                guard length > 4 else { continue }
+                let point = a.cityMid(b).cityShift(a.cityUnit(to: b).cityNormal, road.half * 0.5), mid = point.cityProjection
+                guard visible.contains(mid), asphalt.contains(mid) else { continue }
+                let side: CGFloat = 0.26
+                fill(cityClosedPath(CitySceneStaticPaths.projectedCorners(point.citySquare(side / 2))), manholeInk)
+                for i: CGFloat in [-1, 1] { let y = point.y + i * side / 5, width = side * 0.31
+                    stroke([Iso.project(point.x - width, y), Iso.project(point.x + width, y)], color: grate, width: 0.4) } } } }
     private typealias Coat = (Path, Color)
     private func fill(_ a: Coat, _ b: Coat, _ c: Coat? = nil) {
         fill(a.0, a.1)

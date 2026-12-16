@@ -112,18 +112,18 @@ struct CityVoxelStack: Sendable {
                          material: material, emission: emission, emissionGroup: emissionGroup, ao: ao)) }
 
     struct Course { let z, width, depth, height: Int
-        let color: UInt32, material: CityVoxelMaterial, emission, ao: UInt8, group: UInt16
+        let color: UInt32, material: CityVoxelMaterial, emission: UInt8, group: UInt16
         init(_ z: Int, _ width: Int, _ depth: Int, _ height: Int, _ color: UInt32,
-             _ material: CityVoxelMaterial = .matte, emission: UInt8 = 0, ao: UInt8 = 0, group: UInt16 = 0) {
+             _ material: CityVoxelMaterial = .matte, emission: UInt8 = 0, group: UInt16 = 0) {
             (self.z, self.width, self.depth, self.height) = (z, width, depth, height)
-            (self.color, self.material, self.emission, self.ao, self.group) = (color, material, emission, ao, group) } }
+            (self.color, self.material, self.emission, self.group) = (color, material, emission, group) } }
 
     /// Lay a centered profile in authored order, including coats on coincident faces.
     mutating func courses(_ profile: [Course], x: Int = 0, y: Int = 0, z: Int = 0, lit: Bool = true) {
         for course in profile {
             box(x - course.width / 2, y - course.depth / 2, z + course.z,
                 course.width, course.depth, course.height, course.color, material: course.material,
-                emission: lit ? course.emission : 0, emissionGroup: course.group, ao: course.ao) } }
+                emission: lit ? course.emission : 0, emissionGroup: course.group) } }
 
     /// Visit the four corners in row order, with the far pair first.
     static func corners(x: (Int, Int), y: (Int, Int), _ visit: (Int, Int) -> Void) {

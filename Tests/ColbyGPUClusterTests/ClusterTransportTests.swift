@@ -163,7 +163,7 @@ final class HubTransportTests: XCTestCase {
         let store = ClusterStore(fetchSnapshot: { source in
             await requests.record(source)
             return source == hub ? initial : fallback
-        }, sleep: { try await sleeps.sleep($0) }, streamSnapshots: { _ in streams.open() })
+        }, sleep: { try await sleeps.sleep($0) }, streamEvents: { _, _ in streams.open() })
         defer { store.shutdown() }
         await store.configureRefresh(.init(source: hub, enabled: true, interval: 60,
                                            sshHost: "colby", privateSSHMux: true))?.value
@@ -200,7 +200,7 @@ final class HubTransportTests: XCTestCase {
         let store = ClusterStore(fetchSnapshot: { source in
             await requests.record(source)
             return initial
-        }, sleep: { try await sleeps.sleep($0) }, streamSnapshots: { _ in streams.open() })
+        }, sleep: { try await sleeps.sleep($0) }, streamEvents: { _, _ in streams.open() })
         defer { store.shutdown() }
         let enabled = RefreshConfiguration(source: hub, enabled: true, interval: 60)
         await store.configureRefresh(enabled)?.value
@@ -258,7 +258,7 @@ final class HubTransportTests: XCTestCase {
             let attempt = await requests.record(source)
             if source != hub { return fallback }
             return attempt == 1 ? initial : attempt == 2 ? verified : stale
-        }, sleep: { try await sleeps.sleep($0) }, streamSnapshots: { _ in streams.open() })
+        }, sleep: { try await sleeps.sleep($0) }, streamEvents: { _, _ in streams.open() })
         defer { store.shutdown() }
         await store.configureRefresh(.init(source: hub, enabled: true, interval: 60, sshHost: "colby"))?.value
         try await eventually { await sleeps.retries.count == 1 }
@@ -291,7 +291,7 @@ final class HubTransportTests: XCTestCase {
             await requests.record(source)
             if source == hub { return initial }
             throw URLError(.cannotConnectToHost)
-        }, streamSnapshots: { _ in streams.open() })
+        }, streamEvents: { _, _ in streams.open() })
         defer { store.shutdown() }
         await store.configureRefresh(.init(source: hub, enabled: true, interval: 30, sshHost: "colby"))?.value
         try await eventually { streams.count == 1 }
@@ -319,7 +319,7 @@ final class HubTransportTests: XCTestCase {
             if source == hub { return initial }
             for await _ in releaseSSH.stream { break }
             return fallback
-        }, sleep: { try await sleeps.sleep($0) }, streamSnapshots: { _ in streams.open() })
+        }, sleep: { try await sleeps.sleep($0) }, streamEvents: { _, _ in streams.open() })
         defer {
             releaseSSH.continuation.finish()
             store.shutdown()
@@ -439,28 +439,37 @@ private actor HubSleeps {
 }
 
 private final class HubStreams: @unchecked Sendable {
+    private typealias Signal = AsyncThrowingStream<Void, Error>.Continuation
     private let lock = NSLock()
-    private var continuations: [AsyncThrowingStream<ClusterSnapshot, Error>.Continuation] = []
-    private var cancelled: Set<Int> = []
+    private var streams: [(inbox: HubEventInbox, signal: Signal)] = []
+    private var stopped: [Int: Bool] = [:]
 
-    var count: Int { lock.withLock { continuations.count } }
+    var count: Int { lock.withLock { streams.count } }
 
-    func open() -> AsyncThrowingStream<ClusterSnapshot, Error> {
-        let pair = AsyncThrowingStream<ClusterSnapshot, Error>.makeStream()
-        lock.withLock {
-            let index = continuations.count
-            pair.continuation.onTermination = { [weak self] reason in
-                guard case .cancelled = reason, let self else { return }
-                self.lock.withLock { _ = self.cancelled.insert(index) }
+    func open() -> HubEventStream {
+        HubEventStream { inbox, signal in
+            let index = lock.withLock {
+                streams.append((inbox, signal))
+                return streams.count - 1
             }
-            continuations.append(pair.continuation)
+            return { [weak self] in self?.stop(index, cancelled: true) }
         }
-        return pair.stream
     }
 
-    func wasCancelled(_ index: Int) -> Bool { lock.withLock { cancelled.contains(index) } }
-    func send(_ snapshot: ClusterSnapshot, on index: Int) { _ = lock.withLock { continuations[index] }.yield(snapshot) }
-    func finish(_ index: Int) { lock.withLock { continuations[index] }.finish() }
+    func wasCancelled(_ index: Int) -> Bool { lock.withLock { stopped[index] == true } }
+    func send(_ snapshot: ClusterSnapshot, on index: Int) {
+        let stream = lock.withLock { streams[index] }
+        try? stream.inbox.append(.snapshot(snapshot), signal: stream.signal)
+    }
+    func finish(_ index: Int) { stop(index, cancelled: false) }
+    private func stop(_ index: Int, cancelled: Bool) {
+        let signal: Signal? = lock.withLock {
+            guard stopped[index] == nil else { return nil }
+            stopped[index] = cancelled
+            return streams[index].signal
+        }
+        signal?.finish()
+    }
 }
 
 @MainActor

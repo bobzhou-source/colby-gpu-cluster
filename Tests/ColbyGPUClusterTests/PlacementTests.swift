@@ -96,6 +96,44 @@ final class CombatPhysicsTests: XCTestCase {
         }
     }
 
+    func testPlotTileIndexMatchesBruteForce() {
+        let plots = [CGRect.null, CGRect(x: -24, y: -20, width: 34, height: 50),
+                     CGRect(x: 10, y: -10, width: 11, height: 11), CGRect(x: 21, y: -16, width: 27, height: 50)]
+        var combat = Combat(plotRects: plots)
+        combat.boxes = [
+            .init(x: 4, y: 16, w: 4, d: 12, z1: 1),
+            .init(x: -20, y: -18, w: 24, d: 30, z1: 3),
+            .init(x: -16, y: 15, w: 21, d: 4, z1: 2),
+            .init(x: 24, y: -16, w: 8, d: 14, z1: 4),
+            .init(x: 24, y: -16, w: 8, d: 14, z1: 5),
+            .init(x: 32, y: -2, w: 16, d: 34, z1: 5),
+        ]
+        combat.boxRange = [0..<0, 0..<3, 3..<3, 3..<6]
+        func compare(_ rect: CGRect) {
+            // Legacy broad-phase order: query tiles row-major, then box array order.
+            func first(_ i: Int) -> (CGFloat, CGFloat, Int) {
+                let b = combat.boxes[i]
+                return (floor(max(b.minY, rect.minY) / 16), floor(max(b.minX, rect.minX) / 16), i)
+            }
+            let expected = combat.boxes.indices.filter {
+                let b = combat.boxes[$0]
+                return max(b.minX, rect.minX) <= min(b.maxX, rect.maxX)
+                    && max(b.minY, rect.minY) <= min(b.maxY, rect.maxY)
+            }.sorted { first($0) < first($1) }
+            var actual: [Int] = []
+            combat.nearby(rect) { i, _ in actual.append(i) }
+            XCTAssertEqual(actual, expected, "\(rect)")
+        }
+        for p in [CGPoint(x: -16, y: -16), CGPoint(x: 4, y: 16), CGPoint(x: 32, y: -2)] {
+            compare(CGRect(origin: p, size: .zero))
+        }
+        var random = SplitMix64(state: 32)
+        for _ in 0..<500 {
+            let x = Int(random.next() % 112) - 48, y = Int(random.next() % 112) - 48
+            compare(CGRect(x: x, y: y, width: Int(random.next() % 40), height: Int(random.next() % 40)))
+        }
+    }
+
     func testSlabContactPrecedesAnEndpointUnderTheWall() {
         var combat = Combat()
         combat.boxes = [.init(x: 2, y: 2, w: 2, d: 2, z1: 4)]
@@ -241,7 +279,7 @@ final class CombatPhysicsTests: XCTestCase {
 
 @MainActor
 enum CityDioramaFixture {
-    static let snapshot = CityRenderHarness.demoSnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    static let snapshot = CityRenderHarness.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
     static let scape = CityScape.build(snapshot: snapshot)
     static let paths = CitySceneStaticPaths(scape: scape)
     static let graph = CityNavGraph(
@@ -264,7 +302,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
     }
 
     private static let colby: World = {
-        let snapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+        let snapshot = CityRenderHarness.fixture(.colby, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let graph = CityNavGraph(scape: scape, occupancy: paths.occupancy, groundBounds: paths.groundWorldBounds, campgrounds: paths.campgrounds)
@@ -533,7 +571,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let terrain = try XCTUnwrap(paths.canyon)
         let sites = scape.plots.filter(\.isCivic)
@@ -586,7 +624,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testWaterfallGeometryStopsOnWaterAndNeverRunsOnFailedAssembly() throws {
-        let snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let snapshot = CityRenderHarness.fixture(.colby, date: date)
         let scape = CityScape.build(snapshot: snapshot)
         let plot = try XCTUnwrap(scape.plots.first { $0.isCivic && $0.civicArchetype == .assembly && $0.mode == .lit })
         let site = LandingSite(plot: plot)
@@ -612,7 +650,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testCanyonWaterIsContinuousBelowTheRimTerraces() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let canyon = try XCTUnwrap(paths.canyon)
         let interior = canyon.rim.insetBy(dx: 9, dy: 9)
@@ -635,7 +673,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testFramePoseControlsIslandHitsOccupantsAndEmitters() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: date))
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.civic, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()
         world.reconcile(scape: scape, date: date, reduceMotion: true)

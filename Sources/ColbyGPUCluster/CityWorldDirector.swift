@@ -140,7 +140,7 @@ enum CityWorldDirector {
         kaiju pose: KaijuPose, roarAt: Date?, visitor: Date?, burner: Date?,
         telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], leases: CityLeaseLedger?, world: WorldSnapshot, decks: [String: SitePose]) -> CityWorldDirectives {
         let s = sky.signals
-        var f = vignettes(layout: layout, date: date, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
+        var f = vignettes(layout: layout, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
         for i in f.meteors.indices { if let id = f.meteors[i].plotID { f.meteors[i].z = decks[id]?.deckZ ?? CityScale.plotSlabHeight } }
         let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still ? 0 : world.beat, visitor) ?? .absent, notice = CityUFOGroundNotice(ufo: ufo)
         var kaiju = pose, panic: [CGPoint] = [], elapsed: Double?
@@ -185,7 +185,7 @@ enum CityWorldDirector {
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
     private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { fade(x, a, b) * (1 - fade(x, c, d)) }
-    static func vignettes(layout l: CityFantasyLayout, date: Date, sky: Sky, showcase show: CityFantasyShowcase?,
+    static func vignettes(layout l: CityFantasyLayout, sky: Sky, showcase show: CityFantasyShowcase?,
         reduceMotion still: Bool, kaiju: KaijuPose, plots: [CityPlot], world: WorldSnapshot) -> CityFantasyFrame {
         let s = sky.signals, p = sky.policy, sites = l.sites, omens = sky.omens, live = show == nil
         let now = still ? 0 : world.beat, free = s.freeGPUs
@@ -452,7 +452,7 @@ extension CityWorldDirector {
         private let fallback: CGPoint
         init(_ points: CityLine) { var path = [Segment](), total: CGFloat = 0
             path.reserveCapacity(max(0, points.count - 1))
-            for (a, b) in zip(points, points.dropFirst()) { let d = hypot(b.0 - a.0, b.1 - a.1)
+            for (a, b) in points.cityEdges { let d = hypot(b.0 - a.0, b.1 - a.1)
                 guard d > 0 else { continue }
                 path.append(.init(startX: a.0, startY: a.1, endX: b.0, endY: b.1, length: d, prefixLength: total))
                 total += d }
@@ -484,7 +484,7 @@ extension CityWorldDirector {
     static func balloon(date: Date, beat t: Double, reduceMotion still: Bool, celebration: Double = 0, wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
         let gust = min(1, max(0, wind)), base = Motion.cycle(t, period: 70) / 70
         let p = still ? 0.4 : base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi), sway = still ? 0 : Motion.wave(t, hz: 0.1 + gust * 0.064) * gust
-        let burst = burnerSince.map(date.timeIntervalSince).flatMap { (0..<3.2).contains($0) ? $0 / 3.2 : nil }, climb = burst.map { pow(sin($0 * .pi), 0.75) } ?? 0
+        let burst = CityWorldSimulation.eventProgress(since: burnerSince, duration: 3.2, at: date), climb = burst.map { pow(sin($0 * .pi), 0.75) } ?? 0
         let tint = still || Int(floor(t / 70)).isMultiple(of: 2) ? Tint(red: 1, green: 0.58, blue: 0.24, opacity: 0.92) : Tint(red: 0.96, green: 0.34, blue: 0.28, opacity: 0.92)
         return .init(x: -10 + 180 * p, y: 110 - 60 * p, z: 20 + (still ? 0 : 5.5 * climb), bob: still ? 0 : 2 * sin(p * .pi * 6) + sway * 0.8,
             tint: tint, celebration: min(1, max(0, celebration)), wind: gust, sway: sway, burner: burst.map { min(1, (1 - $0) * 2.4) } ?? 0, burnerProgress: burst)

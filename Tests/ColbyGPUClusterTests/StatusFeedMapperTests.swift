@@ -585,21 +585,11 @@ final class ClusterSourceTests: XCTestCase {
     }
 
     func testConfiguredStatusPageSchedulesAndAnUnsetOneDoesNot() {
-        XCTAssertEqual(
-            RefreshLoopPolicy(configuration: RefreshConfiguration(
-                source: .statusPage(url: "https://example.edu/status.json"),
-                enabled: true,
-                interval: 30
-            )),
-            .refreshAndSchedule
-        )
-        XCTAssertEqual(
-            RefreshLoopPolicy(configuration: RefreshConfiguration(
-                source: .statusPage(url: "  "),
-                enabled: true,
-                interval: 30
-            )),
-            .refreshOnce
-        )
+        XCTAssertTrue(RefreshConfiguration(
+            source: .statusPage(url: "https://example.edu/status.json"), enabled: true, interval: 30
+        ).schedulesRefresh)
+        XCTAssertFalse(RefreshConfiguration(
+            source: .statusPage(url: "  "), enabled: true, interval: 30
+        ).schedulesRefresh)
     }
 }

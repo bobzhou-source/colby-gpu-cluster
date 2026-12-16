@@ -32,11 +32,13 @@ private func socketWorker<Value: Sendable>(_ operation: @escaping @Sendable (IOC
 }
 
 struct SSHCommandResult: Sendable {
-    let raw: String
-    var stderr = ""
+    let raw, stderr: String
     let exitStatus: Int32
     let timedOut, truncated: Bool
-    let diagnostic: String
+    var diagnostic: String {
+        String((stderr.isEmpty ? raw : stderr).drop(while: \.isWhitespace).prefix(400))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 private final class SSHCapturePipe {
     let reader: Int32, writer: Int32
@@ -46,17 +48,8 @@ private final class SSHCapturePipe {
     private(set) var eof = false
     private(set) var truncated = false
     init(maxBytes: Int) throws {
-        var descriptors: [Int32] = [-1, -1]
-        guard pipe(&descriptors) == 0 else { throw sshPOSIXError(errno) }
-        guard fcntl(descriptors[0], F_SETFL, O_NONBLOCK) != -1,
-              fcntl(descriptors[0], F_SETFD, FD_CLOEXEC) != -1,
-              fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) != -1 else {
-            let error = sshPOSIXError(errno)
-            close(descriptors[0])
-            close(descriptors[1])
-            throw error
-        }
-        (reader, writer, self.maxBytes) = (descriptors[0], descriptors[1], max(0, maxBytes))
+        (reader, writer) = try makePipe(nonblockingRead: true) { _, code in sshPOSIXError(code) }
+        self.maxBytes = max(0, maxBytes)
     }
     deinit {
         close(reader)
@@ -140,17 +133,14 @@ private struct SSHSubprocess: Sendable {
         // Drain bytes already in the pipes, without waiting for inherited writers.
         stdout.drain()
         stderr.drain()
-        let raw = stdout.text, errorText = stderr.text
         let signal = status & 0x7f
-        return SSHCommandResult(
-            raw: raw,
-            stderr: errorText,
-            exitStatus: signal == 0 ? (status >> 8) & 0xff : 128 + signal,
-            timedOut: timedOut,
-            truncated: stdout.truncated,
-            diagnostic: String((errorText.isEmpty ? raw : errorText)
-                .drop(while: \.isWhitespace).prefix(400)).trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        return SSHCommandResult(raw: stdout.text, stderr: stderr.text,
+                                exitStatus: signal == 0 ? (status >> 8) & 0xff : 128 + signal,
+                                timedOut: timedOut, truncated: stdout.truncated)
+    }
+    func resolvedConfig(host: String, options: [String] = [], cancellation: IOCancellation) throws -> String? {
+        let result = try run(["-G"] + options + ["--", host], timeout: 3, maxBytes: 65_536, cancellation: cancellation)
+        return !result.timedOut && !result.truncated && result.exitStatus == 0 ? result.raw : nil
     }
     private func spawn(_ arguments: [String], stdout: Int32, stderr: Int32) throws -> pid_t {
         let executable = executableURL.path
@@ -325,11 +315,8 @@ struct SSHCommandRunner: Sendable {
             // Resolve aliases, user and port with normal config. All actual mux
             // operations below use only an exact local path, never that config.
             // Match exec runs during -G; give config evaluation its own budget.
-            guard let config = try? process.run(["-G"] + options + ["--", host],
-                                                timeout: 3, maxBytes: 65_536,
-                                                cancellation: cancellation),
-                  !config.timedOut, config.exitStatus == 0, !config.truncated,
-                  let resolved = mux.sharedPath(resolvedConfig: config.raw) else { return false }
+            guard let config = try? process.resolvedConfig(host: host, options: options, cancellation: cancellation),
+                  let resolved = mux.sharedPath(resolvedConfig: config) else { return false }
             path = resolved
         }
         guard let socket = SSHSocketIdentity(path) else {
@@ -375,10 +362,11 @@ struct ClusterClient: Sendable {
     squeue_rc=$?
     printf '%s\\n' "$squeue_data"
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
-    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] && uid=$(id -u 2>/dev/null); then
-        cache_dir="/tmp/mleh-cache-${uid}"
-        if [ ! -L "$cache_dir" ] && [ -d "$cache_dir" ] && [ -f "$cache_dir/telemetry-latest.json" ]; then
-            python3 -I -S - "$cache_dir" 2>/dev/null <<'PY' || :
+    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ]; then
+        if uid=$(id -u 2>/dev/null); then
+            cache_dir="/tmp/mleh-cache-${uid}"
+            if [ ! -L "$cache_dir" ] && [ -d "$cache_dir" ] && [ -f "$cache_dir/telemetry-latest.json" ]; then
+                python3 -I -S - "$cache_dir" 2>/dev/null <<'PY' || :
     import base64
     import os
     import stat
@@ -404,15 +392,14 @@ struct ClusterClient: Sendable {
     sys.stdout.buffer.write(b'\(SlurmParser.telemetryMarker)\\n' + base64.b64encode(payload)
                             + b'\\n\(SlurmParser.telemetryEndMarker)\\n')
     PY
+            fi
         fi
-    fi
-    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] &&
-        reservation_data=$(scontrol -o show reservation 2>/dev/null); then
-        printf '%s\\n' '\(SlurmParser.reservationsMarker)' "$reservation_data"
-    fi
-    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] &&
-        terminal_data=$(squeue --all -t CD,CA,F,TO,OOM,NF,PR -h -o '%i|%T' 2>/dev/null); then
-        printf '%s\\n' '\(SlurmParser.terminalMarker)' "$terminal_data" '\(SlurmParser.terminalEndMarker)'
+        if reservation_data=$(scontrol -o show reservation 2>/dev/null); then
+            printf '%s\\n' '\(SlurmParser.reservationsMarker)' "$reservation_data"
+        fi
+        if terminal_data=$(squeue --all -t CD,CA,F,TO,OOM,NF,PR -h -o '%i|%T' 2>/dev/null); then
+            printf '%s\\n' '\(SlurmParser.terminalMarker)' "$terminal_data" '\(SlurmParser.terminalEndMarker)'
+        fi
     fi
     """
     private let runner: SSHCommandRunner
@@ -460,9 +447,8 @@ actor ClusterSSHUserCache {
     private static func readSSHUser(host: String) async -> String? {
         let ssh = SSHSubprocess(executableURL: URL(fileURLWithPath: "/usr/bin/ssh"), terminationGrace: 0.25)
         return try? await socketWorker { cancellation in
-            let result = try ssh.run(["-G", "--", host], timeout: 3, maxBytes: 65_536, cancellation: cancellation)
-            guard !result.timedOut, !result.truncated, result.exitStatus == 0 else { return nil }
-            return result.raw.split(whereSeparator: \.isNewline).lazy.compactMap { line -> String? in
+            guard let config = try ssh.resolvedConfig(host: host, cancellation: cancellation) else { return nil }
+            return config.split(whereSeparator: \.isNewline).lazy.compactMap { line -> String? in
                 let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
                 return fields.count == 2 && fields[0] == "user" ? String(fields[1]) : nil
             }.first
@@ -644,55 +630,32 @@ struct HubSocketClient: Sendable {
         do { return try await json(socketPath: socketPath, endpoint: endpoint, timeout: timeout) }
         catch HubSocketError.badStatus(404), HubSocketError.badStatus(503) { return nil }
     }
-    func streamSnapshots(socketPath: String) -> AsyncThrowingStream<ClusterSnapshot, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { stream in
-            let stop = startStream(path: Self.resolvedPath(socketPath), watch: false, after: nil, emit: { event in
-                if case let .snapshot(snapshot) = event, case .terminated = stream.yield(snapshot) { throw CancellationError() }
-            }, finish: { stream.finish(throwing: $0) })
-            stream.onTermination = { _ in stop() }
-        }
-    }
     func streamEvents(socketPath: String, after eventID: Int? = nil) -> HubEventStream {
         let path = Self.resolvedPath(socketPath)
         return HubEventStream { inbox, signal in
-            startStream(path: path, watch: true, after: eventID, emit: { try inbox.append($0, signal: signal) },
-                        finish: { signal.finish(throwing: $0) })
-        }
-    }
-    private func startStream(path: String, watch: Bool, after eventID: Int?, emit: @escaping @Sendable (HubStreamEvent) throws -> Void,
-                             finish: @escaping @Sendable (Error?) -> Void) -> @Sendable () -> Void {
-        let cancellation: IOCancellation
-        do { cancellation = try IOCancellation() }
-        catch { finish(error); return {} }
-        DispatchQueue.global(qos: .utility).async {
-            func consume(_ endpoint: String) throws {
-                let connection = try HubHTTPConnection.open(path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation)
-                let framing = try connection.request(endpoint, accept: "text/event-stream", keepAlive: true)
-                connection.beginStreaming()
-                var decoder = HubSSEDecoder()
-                try connection.readBody(framing) { bytes in
-                    try decoder.feed(bytes) { message in
-                        switch message {
-                        case let .snapshot(data):
-                            guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
-                            try emit(.snapshot(StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true)))
-                        case let .watch(event): if watch { try emit(.watch(event)) }
-                        case let .watchCursor(cursor): if watch { try emit(.watchCursor(cursor)) }
-                        }
+            let cancellation: IOCancellation
+            do { cancellation = try IOCancellation() }
+            catch { signal.finish(throwing: error); return {} }
+            DispatchQueue.global(qos: .utility).async {
+                func consume(_ endpoint: String) throws {
+                    let connection = try HubHTTPConnection.open(path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation)
+                    let framing = try connection.request(endpoint, accept: "text/event-stream", keepAlive: true)
+                    connection.beginStreaming()
+                    var decoder = HubSSEDecoder(sourcePath: path)
+                    try connection.readBody(framing) { bytes in
+                        try decoder.feed(bytes) { try inbox.append($0, signal: signal) }
                     }
+                    try decoder.finish()
                 }
-                try decoder.finish()
-            }
-            do {
-                if watch {
-                    let resume = eventID.map { "&since_id=\($0)" } ?? ""
+                let resume = eventID.map { "&since_id=\($0)" } ?? ""
+                do {
                     do { try consume("/v1/events?types=snapshot,watch" + resume) }
                     catch HubSocketError.badStatus(400), HubSocketError.badStatus(404) { try consume("/v1/events") }
-                } else { try consume("/v1/events") }
-                finish(nil)
-            } catch { finish(error) }
+                    signal.finish()
+                } catch { signal.finish(throwing: error) }
+            }
+            return { cancellation.cancel() }
         }
-        return { cancellation.cancel() }
     }
     private static func body(path: String, endpoint: String, timeout: TimeInterval, cancellation: IOCancellation) throws -> Data {
         let connection = try HubHTTPConnection.open(path: path, timeout: timeout, cancellation: cancellation)
@@ -710,19 +673,7 @@ private final class IOCancellation: @unchecked Sendable {
     private let writeEnd: Int32
     private let lock = NSLock()
     private var cancelled = false
-    init() throws {
-        var ends: [Int32] = [-1, -1]
-        guard Darwin.pipe(&ends) == 0 else { throw HubSocketError.systemCall("pipe", errno) }
-        do {
-            try closeOnExec(ends[0])
-            try closeOnExec(ends[1])
-        } catch {
-            Darwin.close(ends[0])
-            Darwin.close(ends[1])
-            throw error
-        }
-        (readEnd, writeEnd) = (ends[0], ends[1])
-    }
+    init() throws { (readEnd, writeEnd) = try makePipe(error: HubSocketError.systemCall) }
     deinit {
         Darwin.close(readEnd)
         Darwin.close(writeEnd)
@@ -744,7 +695,21 @@ private final class IOCancellation: @unchecked Sendable {
 private func requireSocketCall(_ result: Int32, _ operation: String) throws {
     guard result != -1 else { throw HubSocketError.systemCall(operation, errno) }
 }
-private func closeOnExec(_ descriptor: Int32) throws { try requireSocketCall(Darwin.fcntl(descriptor, F_SETFD, FD_CLOEXEC), "fcntl") }
+private func makePipe(nonblockingRead: Bool = false, error: (String, Int32) -> any Error) throws -> (Int32, Int32) {
+    try withUnsafeTemporaryAllocation(of: Int32.self, capacity: 2) { ends in
+        guard Darwin.pipe(ends.baseAddress!) == 0 else { throw error("pipe", errno) }
+        let reader = ends[0], writer = ends[1]
+        guard (!nonblockingRead || Darwin.fcntl(reader, F_SETFL, O_NONBLOCK) != -1),
+              Darwin.fcntl(reader, F_SETFD, FD_CLOEXEC) != -1,
+              Darwin.fcntl(writer, F_SETFD, FD_CLOEXEC) != -1 else {
+            let failure = error("fcntl", errno)
+            Darwin.close(reader)
+            Darwin.close(writer)
+            throw failure
+        }
+        return (reader, writer)
+    }
+}
 private enum HubHTTPFraming {
     case contentLength(Int)
     case chunked
@@ -776,7 +741,7 @@ private final class HubHTTPConnection {
         let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard descriptor != -1 else { throw HubSocketError.systemCall("socket", errno) }
         let connection = HubHTTPConnection(descriptor: descriptor, deadline: deadline, cancellation: cancellation)
-        try closeOnExec(descriptor)
+        try requireSocketCall(Darwin.fcntl(descriptor, F_SETFD, FD_CLOEXEC), "fcntl")
         try requireSocketCall(Darwin.fcntl(descriptor, F_SETFL, O_NONBLOCK), "fcntl")
         var noSigPipe: Int32 = 1
         let optionSize = socklen_t(MemoryLayout<Int32>.size)
@@ -970,12 +935,7 @@ private final class HubHTTPConnection {
         }
     }
 }
-struct HubSSEDecoder {
-    enum Message: Equatable {
-        case snapshot(Data)
-        case watch(HubWatchEvent)
-        case watchCursor(HubWatchCursor)
-    }
+private struct HubSSEDecoder {
     private struct WatchEnvelope: Decodable {
         let eventID: Int?, epoch: String?
         init(from decoder: Decoder) throws {
@@ -992,7 +952,10 @@ struct HubSSEDecoder {
     private var hasData = false, firstLine = true, skipLF = false
     private var eventName: EventName?
     private var eventID: Int?
-    mutating func feed(_ bytes: ArraySlice<UInt8>, emit: (Message) throws -> Void) throws {
+    private let sourcePath: String
+    init(sourcePath: String) { self.sourcePath = sourcePath }
+
+    mutating func feed(_ bytes: ArraySlice<UInt8>, emit: (HubStreamEvent) throws -> Void) throws {
         var cursor = bytes.startIndex
         while cursor < bytes.endIndex {
             if skipLF {
@@ -1015,7 +978,7 @@ struct HubSSEDecoder {
         // An event without its blank delimiter is not dispatchable at EOF.
         guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
     }
-    private mutating func endLine(emit: (Message) throws -> Void) throws {
+    private mutating func endLine(emit: (HubStreamEvent) throws -> Void) throws {
         if firstLine {
             firstLine = false
             if line.starts(with: [0xEF, 0xBB, 0xBF]) { line.removeFirst(3) }
@@ -1024,7 +987,9 @@ struct HubSSEDecoder {
         if line.isEmpty {
             if hasData {
                 switch eventName {
-                case .snapshot: try emit(.snapshot(eventData))
+                case .snapshot:
+                    guard !eventData.contains(0) else { throw HubSocketError.invalidUTF8 }
+                    try emit(.snapshot(StatusFeedMapper.snapshot(from: eventData, localPath: sourcePath, inferStaleLeases: true)))
                 case .watch:
                     // Unhandled types still occupy a sequence number. Use the SSE
                     // id when available, including when the body cannot be decoded.

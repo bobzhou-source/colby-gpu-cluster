@@ -108,7 +108,7 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(activePlot.node.jobs.map(\.id), ["cpu-1"])
         let world = CityWorldSimulation()
         world.reconcile(scape: refreshed, date: snapshot.generatedAt, reduceMotion: true)
-        XCTAssertTrue(world.effectiveStages(at: snapshot.generatedAt).isEmpty)
+        XCTAssertTrue(world.stages.isEmpty)
     }
 
     func testNewerMatchingSnapshotReplacesRenderedState() {

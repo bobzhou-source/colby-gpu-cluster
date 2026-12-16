@@ -2,6 +2,8 @@ import Foundation
 enum NodeStatus: String, Codable, Sendable { case idle, partial, busy, drain, unknown }
 enum GPUTier: String, CaseIterable, Sendable {
     case h200, rtxpro6000, a100, l40s, l4, mig, other
+    private static let ranks = Dictionary(uniqueKeysWithValues: allCases.enumerated().map { ($0.element.rawValue, $0.offset) })
+    static func rank(for profile: String) -> Int { ranks[profile, default: .max] }
     var shortLabel: String {
         switch self {
         case .rtxpro6000: "RTX"
@@ -87,12 +89,9 @@ struct GPUResource: Hashable, Codable, Sendable {
     var vramGB: Double
     let count: Int, used: Int?
     var free: Int? { used.map { max(0, count - $0) } }
-    private static let tierRanks = Dictionary(uniqueKeysWithValues: GPUTier.allCases.enumerated().map {
-        ($0.element.rawValue, $0.offset)
-    })
     static func primaryFirst(_ lhs: Self, _ rhs: Self) -> Bool {
         if (lhs.profile == "mig") != (rhs.profile == "mig") { return rhs.profile == "mig" }
-        let lhsRank = tierRanks[lhs.profile] ?? Int.max, rhsRank = tierRanks[rhs.profile] ?? Int.max
+        let lhsRank = GPUTier.rank(for: lhs.profile), rhsRank = GPUTier.rank(for: rhs.profile)
         if lhsRank != rhsRank { return lhsRank < rhsRank }
         // Telemetry can fill in unknown VRAM without changing the primary device.
         if lhs.profile == "mig", lhs.vramGB != rhs.vramGB { return lhs.vramGB > rhs.vramGB }
@@ -100,7 +99,7 @@ struct GPUResource: Hashable, Codable, Sendable {
         return lhs.gpuType < rhs.gpuType
     }
 }
-enum NodeComputeKind: String, Codable, Sendable {
+enum NodeComputeKind: String, CaseIterable, Codable, Sendable {
     case gpu, cpu
     static func forJob(partition: String?, requestsGPU: Bool) -> Self {
         if requestsGPU || partition?.lowercased().contains("gpu") == true { return .gpu }
@@ -170,22 +169,20 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
         return "Allocated · \(DurationText.compact(freeInSeconds)) wall limit left"
     }
 }
+private extension KeyedDecodingContainer {
+    func required<T: Decodable>(_ key: Key) throws -> T { try decode(T.self, forKey: key) }
+    func optional<T: Decodable>(_ key: Key) throws -> T? { try decodeIfPresent(T.self, forKey: key) }
+}
 extension ClusterNode {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            name: try values.decode(String.self, forKey: .name), gres: try values.decode([GPUResource].self, forKey: .gres),
-            state: try values.decode(String.self, forKey: .state), status: try values.decode(NodeStatus.self, forKey: .status),
-            stateLabel: try values.decode(String.self, forKey: .stateLabel),
-            jobs: try values.decode([ClusterJob].self, forKey: .jobs),
-            cpu: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .cpu),
-            memoryMB: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .memoryMB),
-            kind: try values.decodeIfPresent(NodeComputeKind.self, forKey: .kind) ?? .gpu,
-            partitions: try values.decodeIfPresent([String].self, forKey: .partitions) ?? [],
-            lastBusyAt: try values.decodeIfPresent(Date.self, forKey: .lastBusyAt),
-            lastJobEnd: try values.decodeIfPresent(Date.self, forKey: .lastJobEnd),
-            schedulerState: try values.decodeIfPresent(String.self, forKey: .schedulerState),
-            gpuUsageSource: try values.decodeIfPresent(String.self, forKey: .gpuUsageSource)
+        try self.init(
+            name: values.required(.name), gres: values.required(.gres), state: values.required(.state),
+            status: values.required(.status), stateLabel: values.required(.stateLabel), jobs: values.required(.jobs),
+            cpu: values.optional(.cpu), memoryMB: values.optional(.memoryMB),
+            kind: values.optional(.kind) ?? .gpu, partitions: values.optional(.partitions) ?? [],
+            lastBusyAt: values.optional(.lastBusyAt), lastJobEnd: values.optional(.lastJobEnd),
+            schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource)
         )
     }
 }
@@ -297,14 +294,6 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         let counts = "\(freeGPUs)/\(total)"
         return unknown > 0 ? "\(counts) · \(unknown) unknown" : counts
     }
-    private static func earliestSection(in sections: ArraySlice<TierSection>) -> (GPUTier, Int)? {
-        var earliest: (GPUTier, Int)?
-        for section in sections {
-            if let seconds = section.soonestFreeSeconds, earliest.map({ seconds < $0.1 }) ?? true { earliest = (section.tier, seconds) }
-        }
-        return earliest
-    }
-
     var tierSections: [TierSection] {
         var grouped: [GPUTier: [TierEntry]] = [:]
         for node in nodes {
@@ -337,7 +326,9 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         }
 
         func estimate(_ label: String, in candidates: ArraySlice<TierSection>) -> String? {
-            Self.earliestSection(in: candidates).map { tier, seconds in
+            candidates.lazy.compactMap { section in
+                section.soonestFreeSeconds.map { (section.tier, $0) }
+            }.min { $0.1 < $1.1 }.map { tier, seconds in
                 "\(label): \(tier.displayName) frees in ~\(DurationText.compact(seconds))"
             }
         }
@@ -358,22 +349,14 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
 extension ClusterSnapshot {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            generatedAt: try values.decode(Date.self, forKey: .generatedAt),
-            nodes: try values.decode([ClusterNode].self, forKey: .nodes),
-            pending: try values.decode([PendingJob].self, forKey: .pending),
-            queuePublished: try values.decode(Bool.self, forKey: .queuePublished),
-            jobsScope: try values.decodeIfPresent(String.self, forKey: .jobsScope),
-            leases: try values.decodeIfPresent([SnapshotLease].self, forKey: .leases),
-            staleLeases: try values.decodeIfPresent([SnapshotLease].self, forKey: .staleLeases),
-            telemetry: try values.decodeIfPresent(GPUTelemetrySnapshot.self, forKey: .telemetry),
-            incomplete: try values.decode([String].self, forKey: .incomplete),
-            topologyFingerprint: try values.decodeIfPresent(String.self, forKey: .topologyFingerprint),
-            cpuNodes: try values.decodeIfPresent([ClusterNode].self, forKey: .cpuNodes) ?? [],
-            cpuPending: try values.decodeIfPresent([PendingJob].self, forKey: .cpuPending) ?? [],
-            reservationNodes: try values.decodeIfPresent([String: Set<String>].self, forKey: .reservationNodes),
-            reservations: try values.decodeIfPresent([ClusterReservation].self, forKey: .reservations),
-            coverage: try values.decodeIfPresent([String: SnapshotSectionCoverage].self, forKey: .coverage)
+        try self.init(
+            generatedAt: values.required(.generatedAt), nodes: values.required(.nodes), pending: values.required(.pending),
+            queuePublished: values.required(.queuePublished), jobsScope: values.optional(.jobsScope),
+            leases: values.optional(.leases), staleLeases: values.optional(.staleLeases), telemetry: values.optional(.telemetry),
+            incomplete: values.required(.incomplete), topologyFingerprint: values.optional(.topologyFingerprint),
+            cpuNodes: values.optional(.cpuNodes) ?? [], cpuPending: values.optional(.cpuPending) ?? [],
+            reservationNodes: values.optional(.reservationNodes), reservations: values.optional(.reservations),
+            coverage: values.optional(.coverage)
         )
     }
 }

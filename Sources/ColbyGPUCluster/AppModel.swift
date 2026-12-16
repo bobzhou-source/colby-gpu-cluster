@@ -19,7 +19,7 @@ final class ClusterStore {
     var isStatusPageFallback: Bool { snapshotTransport == .pageFallback }
     private var snapshotTransport: SnapshotTransport?
     var activeTransportBadge: String? { snapshotTransport?.badge }
-    var statusPageFallbackMessage: String? { isStatusPageFallback ? "Status page fallback (jobs unavailable)" : nil }
+    var statusPageFallbackMessage: String? { isStatusPageFallback ? SnapshotTransport.pageFallback.rawValue : nil }
     var isRefreshing = false
     var hasLoaded = false
     var errorMessage: String?
@@ -58,7 +58,7 @@ final class ClusterStore {
     @ObservationIgnored private var hubWatchCursor: HubWatchCursor?
     @ObservationIgnored private var gpuTelemetryAttribution: GPUTelemetryAttribution?
     @ObservationIgnored private var cachedContent: CacheContent?
-    @ObservationIgnored private var networkPath = RefreshNetworkPath()
+    @ObservationIgnored private var networkWasSatisfied = true
 
     private struct CacheContent: Equatable {
         let snapshot: ClusterSnapshot, source: String, fromHub: Bool
@@ -83,8 +83,7 @@ final class ClusterStore {
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
         },
-        streamSnapshots: (@Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>)? = nil,
-        streamEvents: (@Sendable (String, Int?) -> HubEventStream)? = nil,
+        streamEvents: @escaping @Sendable (String, Int?) -> HubEventStream = { HubSocketClient().streamEvents(socketPath: $0, after: $1) },
         cacheWriter: SnapshotCacheWriter = SnapshotCacheWriter()
     ) {
         let sharedSSH = ClusterClient(), privateSSH = ClusterClient(muxMode: .private)
@@ -100,20 +99,7 @@ final class ClusterStore {
         }
         (self.cacheURL, self.cacheWriter, self.sleep, self.preferences) = (cacheURL, cacheWriter, sleep, preferences)
         (self.telemetryNow, self.readGPUTelemetry) = (telemetryNow, readGPUTelemetry)
-        if let streamEvents { streamHubEvents = streamEvents }
-        else if let streamSnapshots {
-            streamHubEvents = { path, _ in
-                HubEventStream { inbox, signal in
-                    let task = Task {
-                        do {
-                            for try await snapshot in streamSnapshots(path) { try inbox.append(.snapshot(snapshot), signal: signal) }
-                            signal.finish()
-                        } catch { signal.finish(throwing: error) }
-                    }
-                    return { task.cancel() }
-                }
-            }
-        } else { streamHubEvents = { HubSocketClient().streamEvents(socketPath: $0, after: $1) } }
+        streamHubEvents = streamEvents
     }
     func refresh(host: String) async { await refresh(source: .ssh(host: ClusterIdentity.trimmed(host))) }
     func refresh(source: ClusterSource) async {
@@ -135,9 +121,7 @@ final class ClusterStore {
         let hubScheduleChanged = next.hubSource != nil
             && next.enabled && (previous?.enabled != true || previous?.interval != next.interval)
         if routeChanged || hubScheduleChanged {
-            cancelWakeRefresh()
-            cancelHubStream()
-            invalidateRefresh()
+            cancelRefreshRoute()
             return requestRefresh()
         }
         if !next.enabled {
@@ -167,11 +151,12 @@ final class ClusterStore {
         cacheEpoch &+= 1
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
-        if source.isConfigured {
+        if let error = source.configurationError { recordError(error) }
+        else {
             clearError()
             assign(\.hasLoaded, false)
             restoreCachedSnapshot(for: source)
-        } else { recordError(source.unconfiguredMessage) }
+        }
         updateMenuBarStatus()
         return true
     }
@@ -197,8 +182,8 @@ final class ClusterStore {
             let record = await Task.detached(priority: .userInitiated) {
                 ClusterSnapshotCache.loadRecord(from: cacheURL, source: source)
             }.value
-            guard let self, !Task.isCancelled, self.cacheEpoch == epoch, self.activeSource == source else { return }
-            guard let record, self.lastSuccessfulAt == nil else { return }
+            guard let self, !Task.isCancelled, self.cacheEpoch == epoch, self.activeSource == source,
+                  let record, self.lastSuccessfulAt == nil else { return }
             self.accept(record.snapshot, for: source)
             self.lastCompleteGeneration = record.snapshot.generatedAt
             self.isCachedSnapshot = true
@@ -208,6 +193,11 @@ final class ClusterStore {
         }
     }
     func settleCacheRestore() async { await cacheLoadTask?.value }
+    private func cancelRefreshRoute() {
+        cancelWakeRefresh()
+        cancelHubStream()
+        invalidateRefresh()
+    }
     private func invalidateRefresh() {
         refreshGeneration &+= 1
         (refreshQueued, queuedHubFailure) = (false, nil)
@@ -317,13 +307,9 @@ final class ClusterStore {
             guard !page.nodes.isEmpty || !page.cpuNodes.isEmpty else { throw StatusFeedError.invalidSnapshot }
             for index in page.nodes.indices { page.nodes[index].jobs = [] }
             for index in page.cpuNodes.indices { page.cpuNodes[index].jobs = [] }
-            page.pending = []
-            page.cpuPending = []
-            page.queuePublished = false
-            page.jobsScope = nil
-            page.leases = nil
-            page.staleLeases = nil
-            page.telemetry = nil
+            (page.pending, page.cpuPending) = ([], [])
+            (page.queuePublished, page.jobsScope) = (false, nil)
+            (page.leases, page.staleLeases, page.telemetry) = (nil, nil, nil)
             return (page, .pageFallback)
         } catch {
             try checkRefresh(generation, error: error)
@@ -491,22 +477,15 @@ final class ClusterStore {
     private func scheduleNextRefresh() {
         cancelScheduledRefresh()
         guard !isSleeping, refreshTask == nil, wakeRefresh == nil, let configuration,
-              configuration.source == activeSource,
-              RefreshLoopPolicy(configuration: configuration) == .refreshAndSchedule else { return }
-        let delay: TimeInterval
-        if hubStreamLive {
-            // The hub pushes changes only. Revalidate quiet streams with a local,
-            // non-forcing read; a new event postpones it without touching SSH.
-            delay = Double(min(60, RefreshLoopPolicy.effectiveInterval(
-                configuration.interval, minimum: RefreshLoopPolicy.minimumInterval(forSource: configuration.source)
-            )))
-        } else {
-            delay = RefreshLoopPolicy.automaticDelay(
+              configuration.source == activeSource, configuration.schedulesRefresh else { return }
+        // Revalidate quiet streams with a non-forcing local read, not SSH.
+        let minimum = RefreshLoopPolicy.minimumInterval(forSource: configuration.source)
+        let delay = hubStreamLive
+            ? Double(min(60, RefreshLoopPolicy.effectiveInterval(configuration.interval, minimum: minimum)))
+            : RefreshLoopPolicy.automaticDelay(
                 interval: configuration.interval, consecutiveFailures: consecutiveSnapshotFailures,
-                minimum: configuration.sshFallback == nil
-                    ? RefreshLoopPolicy.minimumInterval(forSource: configuration.source) : RefreshLoopPolicy.minimumInterval
+                minimum: configuration.sshFallback == nil ? minimum : RefreshLoopPolicy.minimumInterval
             )
-        }
         scheduledRefresh = Task { [weak self, sleep] in
             do { try await sleep(.seconds(delay)) } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -561,9 +540,7 @@ final class ClusterStore {
     func systemWillSleep() {
         isSleeping = true
         cancelScheduledRefresh()
-        cancelWakeRefresh()
-        cancelHubStream()
-        invalidateRefresh()
+        cancelRefreshRoute()
         assign(\.isRefreshing, false)
     }
     @discardableResult func systemDidWake() -> Task<Void, Never>? {
@@ -571,8 +548,7 @@ final class ClusterStore {
         guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
         if let wakeRefresh { return wakeRefresh }
         cancelScheduledRefresh()
-        cancelHubStream()
-        invalidateRefresh()
+        cancelRefreshRoute()
         isSettlingWake = true
         assign(\.isRefreshing, true)
         let task = Task { [weak self, sleep] in
@@ -599,7 +575,9 @@ final class ClusterStore {
         return task
     }
     @discardableResult func networkPathChanged(isSatisfied: Bool) -> Task<Void, Never>? {
-        guard networkPath.update(isSatisfied: isSatisfied), !isSleeping, !isSettlingWake,
+        let recovered = isSatisfied && !networkWasSatisfied
+        networkWasSatisfied = isSatisfied
+        guard recovered, !isSleeping, !isSettlingWake,
               let configuration, configuration.enabled, configuration.source == activeSource,
               configuration.source.localSnapshotPath == nil else { return nil }
         if let wakeRefresh {
@@ -630,12 +608,10 @@ final class ClusterStore {
     func shutdown() {
         menuBarClock?.cancel()
         menuBarClock = nil
-        if configuration != nil { configuration = nil }
+        assign(\.configuration, nil)
         gpuTelemetryGeneration &+= 1
         cancelScheduledRefresh()
-        cancelWakeRefresh()
-        cancelHubStream()
-        invalidateRefresh()
+        cancelRefreshRoute()
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
         assign(\.isRefreshing, false)
@@ -695,52 +671,24 @@ final class SnapshotCacheWriter: @unchecked Sendable {
     }
     func wait(until deadline: DispatchTime) { _ = group.wait(timeout: deadline) }
 }
-private enum SnapshotTransport: Equatable {
-    case hub, hubLive, ssh, page, pageFallback, localFile, cached
+private enum SnapshotTransport: String {
+    case hub = "Hub", hubLive = "Hub Live", ssh = "SSH", localFile = "Local File", cached = "Cached"
+    case page = "Status Page", pageFallback = "Status page fallback (jobs unavailable)"
     var isHub: Bool { self == .hub || self == .hubLive }
-    var badge: String {
-        switch self {
-        case .hub: "Hub"
-        case .hubLive: "Hub Live"
-        case .ssh: "SSH"
-        case .page, .pageFallback: "Status Page"
-        case .localFile: "Local File"
-        case .cached: "Cached"
-        }
-    }
+    var badge: String { self == .pageFallback ? Self.page.rawValue : rawValue }
 }
-private enum HubSnapshotError: LocalizedError, Equatable {
-    case stale, incomplete, disconnected, watchGap
-    var errorDescription: String? {
-        switch self {
-        case .stale: "The local hub returned an outdated snapshot."
-        case .incomplete: "The local hub snapshot is missing scheduler data."
-        case .disconnected: "The local hub's event stream disconnected."
-        case .watchGap: "The local hub's lifecycle event sequence has a gap."
-        }
-    }
-}
-struct RefreshNetworkPath {
-    private var wasSatisfied: Bool?
-    mutating func update(isSatisfied: Bool) -> Bool {
-        defer { wasSatisfied = isSatisfied }
-        return wasSatisfied == false && isSatisfied
-    }
+private enum HubSnapshotError: String, LocalizedError {
+    case stale = "The local hub returned an outdated snapshot."
+    case incomplete = "The local hub snapshot is missing scheduler data."
+    case disconnected = "The local hub's event stream disconnected."
+    case watchGap = "The local hub's lifecycle event sequence has a gap."
+    var errorDescription: String? { rawValue }
 }
 private struct GPUTelemetryAttribution: Equatable { let sourcePath, host, boundHost: String }
-enum RefreshLoopPolicy: Equatable {
+enum RefreshLoopPolicy {
     static let minimumInterval = 60, maximumInterval = 600
     static let maximumBackoff: TimeInterval = 15 * 60
-    case refreshOnce, refreshAndSchedule
-    init(configuration: RefreshConfiguration) {
-        self = configuration.source.isConfigured && configuration.enabled ? .refreshAndSchedule : .refreshOnce
-    }
-    static func minimumInterval(forSource source: ClusterSource) -> Int {
-        switch source {
-        case .ssh: minimumInterval
-        case .statusPage, .localSnapshotFile, .hubSocket: 30
-        }
-    }
+    static func minimumInterval(forSource source: ClusterSource) -> Int { source.usesSSH ? minimumInterval : 30 }
     static func effectiveInterval(_ storedInterval: Int, minimum: Int = minimumInterval) -> Int { max(minimum, storedInterval) }
     static func staleAfter(interval: Int?, source: ClusterSource?) -> TimeInterval {
         let minimum = source.map(minimumInterval(forSource:)) ?? minimumInterval
@@ -771,6 +719,7 @@ struct RefreshConfiguration: Hashable {
         return .ssh(host: sshHost, privateMux: privateSSHMux)
     }
     var allowsStatusPageFallback: Bool { fallbackToStatusPage && (source.usesSSH || source.hubSocketPath != nil) }
+    var schedulesRefresh: Bool { source.isConfigured && enabled }
     init(
         source: ClusterSource, enabled: Bool, interval: Int, fallbackToStatusPage: Bool = false,
         hubSocketPath: String = ClusterSourceDefaults.hubSocketPath, preferHubSocket: Bool = true,
@@ -800,7 +749,7 @@ final class AppPreferences {
     var clusterUsername: String { didSet { save(clusterUsername, oldValue, ClusterIdentity.preferenceKey) } }
     var appTheme: AppTheme { didSet { save(appTheme.rawValue, oldValue.rawValue, "appTheme") } }
     var mode: PanelViewMode { didSet { save(mode.rawValue, oldValue.rawValue, "panelViewMode") } }
-    var queueScope: QueueLaneScope { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
+    var queueScope: NodeComputeKind { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
     var dioramaShowsRoute: Bool { didSet { save(dioramaShowsRoute, oldValue, "dioramaShowsRoute") } }
     var gpuTelemetryPath: String { didSet { save(gpuTelemetryPath, oldValue, GPUTelemetrySettings.pathKey) } }
     var gpuTelemetryHost: String { didSet { save(gpuTelemetryHost, oldValue, GPUTelemetrySettings.hostKey) } }
@@ -815,8 +764,7 @@ final class AppPreferences {
         self.defaults = defaults
         func value<T>(_ key: String, _ fallback: T) -> T { defaults?.object(forKey: key) as? T ?? fallback }
         func choice<T: RawRepresentable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
-            guard let raw = defaults?.string(forKey: key) else { return fallback }
-            return T(rawValue: raw) ?? fallback
+            guard let raw = defaults?.string(forKey: key) else { return fallback }; return T(rawValue: raw) ?? fallback
         }
         sshHost = value("sshHost", "")
         statusPageURL = value("statusPageURL", ClusterSourceDefaults.statusPageURL)
@@ -866,25 +814,14 @@ final class AppPreferences {
         if refresh { onRefreshConfigurationChanged?(refreshConfiguration) }
     }
 }
-enum LaunchAtLoginServiceStatus { case enabled, requiresApproval, disabled }
-enum LaunchAtLoginToggleState: Equatable {
-    case enabled, approvalPending, disabled
-    init(serviceStatus: LaunchAtLoginServiceStatus) {
-        self = serviceStatus == .enabled ? .enabled : serviceStatus == .requiresApproval ? .approvalPending : .disabled
-    }
-    var isOn: Bool { self != .disabled }
-    static var current: Self {
-        switch SMAppService.mainApp.status {
-        case .enabled: .enabled
-        case .requiresApproval: .approvalPending
-        default: .disabled
-        }
-    }
+enum LaunchAtLogin {
+    static func isOn(_ status: SMAppService.Status) -> Bool { status == .enabled || status == .requiresApproval }
+    static var current: Bool { isOn(SMAppService.mainApp.status) }
 }
 struct AppSettingsView: View {
     private let store: ClusterStore
     @Bindable private var preferences: AppPreferences
-    @State private var launchAtLogin = LaunchAtLoginToggleState.current
+    @State private var launchAtLogin = LaunchAtLogin.current
     @State private var loginError: String?
     @State private var reloadRevision = 0
     private struct TelemetryReload: Equatable {
@@ -952,7 +889,7 @@ struct AppSettingsView: View {
         }
     }
     private var activeSourceDescription: String {
-        if source == store.activeSource, let badge = store.activeTransportBadge ?? store.statusPageFallbackMessage { return badge }
+        if source == store.activeSource, let badge = store.activeTransportBadge { return badge }
         guard source.isConfigured else { return "Not configured" }
         if source.usesSSH { return "SSH · \(source.displayName)" }
         if let path = source.localSnapshotPath { return path }
@@ -980,12 +917,12 @@ struct AppSettingsView: View {
     }
     private var startup: some View {
         Section("Startup") {
-            Toggle("Start at login", isOn: Binding(get: { launchAtLogin.isOn }, set: setLaunchAtLogin))
+            Toggle("Start at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
             if let loginError { note(loginError, color: .red) }
         }
     }
     private func setLaunchAtLogin(_ enabled: Bool) {
-        defer { launchAtLogin = .current }
+        defer { launchAtLogin = LaunchAtLogin.current }
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             loginError = nil

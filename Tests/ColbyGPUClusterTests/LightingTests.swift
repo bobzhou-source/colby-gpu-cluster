@@ -6,7 +6,7 @@ import XCTest
 final class CityLightingTests: XCTestCase {
     func testBlockPowerFollowsSubstationIntegrity() throws {
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
         let grid = WorldField(scape: city, paths: .init(scape: city))
         var state = WorldState(field: grid)
         state.reconcile(city.plots, [:], .empty, .init())
@@ -182,7 +182,7 @@ final class CityLightingTests: XCTestCase {
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         let field = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame,
                                    time: 0, flash: 0, cameraScale: scale, interacting: false)
-        renderer.gatherLights(into: field, plan: plan, band: .province, chasm: renderer.worksChasmBounds(), frame: frame, date: date)
+        renderer.gatherLights(into: field, plan: plan, frame: frame, date: date)
         let height = CGFloat(CityVoxelProps.lanternLightHeight)
         let litLamps = scape.lamps.filter { lamp in
             let anchor = IsoProjection.project(lamp.0, lamp.1, height)

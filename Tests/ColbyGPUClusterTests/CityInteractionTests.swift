@@ -551,7 +551,7 @@ final class CityReactivityHitTests: XCTestCase {
     }
 
     func testPierTicketBoothAndEveryExposedAbyssMonolithHaveDistinctHits() throws {
-        let snapshot = CityRenderHarness.demoSnapshot(date: now)
+        let snapshot = CityRenderHarness.fixture(.demo, date: now)
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()
@@ -904,7 +904,7 @@ final class CityVoxelWaterfrontTests: XCTestCase {
 
     @MainActor
     func testBothCitiesCanReachTheWaterfrontStopsWithoutWalkingOnOpenWater() throws {
-        let colby = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: CityDioramaFixture.snapshot.generatedAt))
+        let colby = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: CityDioramaFixture.snapshot.generatedAt))
         let colbyPaths = CitySceneStaticPaths(scape: colby)
         let colbyGraph = CityNavGraph(scape: colby, occupancy: colbyPaths.occupancy,
                                       groundBounds: colbyPaths.groundWorldBounds)

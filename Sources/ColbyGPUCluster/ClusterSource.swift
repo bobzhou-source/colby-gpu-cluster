@@ -28,7 +28,7 @@ enum ClusterSource: Hashable, Sendable {
         if case let .hubSocket(path) = self { configuredPath(path, fallback: ClusterSourceDefaults.hubSocketPath) }
         else { nil }
     }
-    var usesSSH: Bool { sshHost != nil }
+    var usesSSH: Bool { if case .ssh = self { true } else { false } }
     var identity: String {
         switch self {
         case .ssh: "ssh:\(sshHost!)"
@@ -37,13 +37,7 @@ enum ClusterSource: Hashable, Sendable {
         case .hubSocket: "hub:\(HubSocketClient.resolvedPath(hubSocketPath!))"
         }
     }
-    var isConfigured: Bool {
-        switch self {
-        case .ssh: !sshHost!.isEmpty
-        case .statusPage: HTTPStatusClient.url(from: statusPageURL!) != nil
-        case .localSnapshotFile, .hubSocket: true
-        }
-    }
+    var isConfigured: Bool { configurationError == nil }
     var displayName: String {
         switch self {
         case .ssh: configuredPath(sshHost!, fallback: "no SSH host")
@@ -52,12 +46,13 @@ enum ClusterSource: Hashable, Sendable {
         case .hubSocket: "local hub"
         }
     }
-    var unconfiguredMessage: String {
+    var configurationError: String? {
         switch self {
-        case .ssh: "No SSH host configured — set one in Settings."
-        case .statusPage: "No status page URL configured — set one in Settings."
-        case .localSnapshotFile: "No local snapshot file configured — set one in Settings."
-        case .hubSocket: "No local hub socket configured — set one in Settings."
+        case let .ssh(host, _) where ClusterIdentity.trimmed(host).isEmpty:
+            "No SSH host configured — set one in Settings."
+        case let .statusPage(url) where HTTPStatusClient.url(from: url) == nil:
+            "No status page URL configured — set one in Settings."
+        default: nil
         }
     }
 }
@@ -189,12 +184,11 @@ enum LocalSnapshotReader {
 }
 enum StatusFeedMapper {
     static let supportedSchema = "colby-gpu-status/1"
-    private static func jsonDocument(_ data: Data) throws -> Any {
-        do { return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) }
-        catch { throw StatusFeedError.malformedJSON(reason: error.localizedDescription) }
-    }
     static func snapshot(from data: Data, now: Date = Date(), localPath: String? = nil, inferStaleLeases: Bool = false) throws -> ClusterSnapshot {
-        guard let document = try jsonDocument(data) as? [String: Any] else { throw StatusFeedError.unsupportedRoot }
+        let json: Any
+        do { json = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) }
+        catch { throw StatusFeedError.malformedJSON(reason: error.localizedDescription) }
+        guard let document = json as? [String: Any] else { throw StatusFeedError.unsupportedRoot }
         let schema = document["schema"] as? String
         guard schema == supportedSchema else { throw StatusFeedError.unsupportedSchema(schema) }
         let timestamp = ISO8601Parsing.date(document["generated_at"])
@@ -240,12 +234,12 @@ enum StatusFeedMapper {
             && !incomplete.contains("snapshot.jobs") && (coverage == nil || (jobCoverage?.status == .complete && jobCoverage?.observedAt != nil))
         let leases = (document["mleh_leases"] ?? document["leases"]) as? [Any]
         let stale = (document["stale_leases"] ?? document["mleh_stale_leases"]) as? [Any]
-        let staleLeases = stale?.compactMap(lease(from:))
-            ?? (inferStaleLeases && !incomplete.contains("leases.leases") ? leases?.compactMap(staleLease(from:)) : nil)
+        let staleLeases = stale?.compactMap { lease(from: $0) }
+            ?? (inferStaleLeases && !incomplete.contains("leases.leases") ? leases?.compactMap { lease(from: $0, requireTerminal: true) } : nil)
         let reservations = coverage == nil || coverage?["reservations"]?.status == .complete
             ? (document["reservations"] as? [Any]).map(parseReservations) : nil
         return ClusterSnapshot(generatedAt: timestamp ?? now, nodes: nodes, pending: pending.gpu,
-            queuePublished: published, jobsScope: scope, leases: leases?.compactMap(lease(from:)), staleLeases: staleLeases,
+            queuePublished: published, jobsScope: scope, leases: leases?.compactMap { lease(from: $0) }, staleLeases: staleLeases,
             telemetry: telemetry, incomplete: incomplete, topologyFingerprint: string(document["topology_fingerprint"]),
             cpuNodes: cpuNodes, cpuPending: cpuPending, reservationNodes: reservations?.nodesByName,
             reservations: reservations?.windows, coverage: coverage)
@@ -339,28 +333,26 @@ enum StatusFeedMapper {
     private static func allocation(total: Any?, allocated: Any?, idle: Any? = nil) -> SchedulerAllocation? {
         .reported(total: integer(total), allocated: integer(allocated), idle: integer(idle))
     }
-    private static func lease(from raw: Any) -> SnapshotLease? {
-        guard let entry = raw as? [String: Any],
-              let id = string(entry["lease_id"]),
-              let state = string(entry["state"]) else { return nil }
-        return SnapshotLease(
-            id: id, profile: string(entry["profile"]), state: state, jobID: identifier(entry["current_job_id"]),
-            jobState: string(entry["current_job_state"]), node: string(entry["current_node"]),
-            expiresAt: ISO8601Parsing.date(entry["expires_at"]), successorJobID: identifier(entry["successor_job_id"])
-        )
-    }
     private static let terminalSlurmStates: Set<String> = [
         "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL",
         "BOOT_FAIL", "DEADLINE", "PREEMPTED", "REVOKED", "SPECIAL_EXIT",
     ]
-    private static func staleLease(from raw: Any) -> SnapshotLease? {
-        guard let entry = raw as? [String: Any], let current = string(entry["current_job_state"]),
-              terminalSlurmStates.contains(current.uppercased()) else { return nil }
-        if identifier(entry["successor_job_id"]) != nil {
-            guard let successor = string(entry["successor_job_state"]),
-                  terminalSlurmStates.contains(successor.uppercased()) else { return nil }
+    private static func lease(from raw: Any, requireTerminal: Bool = false) -> SnapshotLease? {
+        guard let entry = raw as? [String: Any], let id = string(entry["lease_id"]),
+              let state = string(entry["state"]) else { return nil }
+        let jobState = string(entry["current_job_state"]), successorID = identifier(entry["successor_job_id"])
+        if requireTerminal {
+            guard let jobState, terminalSlurmStates.contains(jobState.uppercased()) else { return nil }
+            if successorID != nil {
+                guard let successor = string(entry["successor_job_state"]),
+                      terminalSlurmStates.contains(successor.uppercased()) else { return nil }
+            }
         }
-        return lease(from: entry)
+        return SnapshotLease(
+            id: id, profile: string(entry["profile"]), state: state, jobID: identifier(entry["current_job_id"]),
+            jobState: jobState, node: string(entry["current_node"]),
+            expiresAt: ISO8601Parsing.date(entry["expires_at"]), successorJobID: successorID
+        )
     }
     private static func job(from raw: Any) -> ClusterJob? {
         guard let entry = raw as? [String: Any],

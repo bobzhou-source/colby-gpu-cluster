@@ -920,7 +920,7 @@ final class ClusterMoodTests: XCTestCase {
         clusterUsername: "avery",
         localUsername: "mood-fx-test"
     )
-    private static let scape = CityScape.build(snapshot: CityRenderHarness.demoSnapshot())
+    private static let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.demo))
 
     private func mood(pendingGPU: Int, pendingCPU: Int = 0, telemetry: GPUTelemetrySnapshot = .empty, now: Date = ClusterMoodTests.now) -> ClusterMood {
         ClusterMood.build(

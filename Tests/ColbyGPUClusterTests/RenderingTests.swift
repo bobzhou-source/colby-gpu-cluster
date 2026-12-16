@@ -32,7 +32,7 @@ final class CityBaseLayerTests: XCTestCase {
     func testTourCaptureAppendsLivePublications() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshot = CityRenderHarness.colbySnapshot(), sim = CityWorldSimulation()
+        let snapshot = CityRenderHarness.fixture(.colby), sim = CityWorldSimulation()
         let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
         sim.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false,
                       observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
@@ -42,8 +42,7 @@ final class CityBaseLayerTests: XCTestCase {
                                            band: .street, reduceMotion: false, preview: nil)
             let p = try XCTUnwrap(scape.plots.first)
             let stop = CityRenderBenchmark.Stop(kind: "reservation", id: p.id, focus: p.footprint.cityCenter.cityProjection)
-            var camera = CityCamera(scale: CityRenderBenchmark.scales[index], translation: .zero)
-            CityRenderHarness.center(&camera, on: stop.focus, in: size)
+            let camera = CityCamera.centered(on: stop.focus, scale: CityRenderBenchmark.scales[index], in: size)
             try CityRenderBenchmark.capture(stop, pub, scape, paths, camera, size, 1, snapshot, dir)
         }
         let rows = try String(contentsOf: dir.appendingPathComponent("tour.jsonl"), encoding: .utf8).split(separator: "\n")
@@ -69,7 +68,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
 
     func testPlotsOnlyDrawTheirOwnDecals() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
         var field = WorldField(scape: scape, paths: CitySceneStaticPaths(scape: scape))
         let a = try XCTUnwrap(field.plot.firstIndex { $0 > 0 }), first = field.plot[a]
         let b = try XCTUnwrap(field.plot.firstIndex { $0 > 0 && $0 != first }), second = field.plot[b]
@@ -566,7 +565,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
 
     func testStormGradesExposedBedrockAndCanyonStone() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
         let paths = CitySceneStaticPaths(scape: scape)
         let bounds = paths.groundWorldBounds
         let canyon = try XCTUnwrap(paths.canyon)

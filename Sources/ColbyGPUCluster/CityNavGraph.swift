@@ -2,7 +2,8 @@ import CoreGraphics
 import Foundation
 
 extension CityMobilityGraph {
-    struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int? }
+    struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
+        func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }
     static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge], cost: (Int, Edge) -> (Int, CGFloat)?,
                              estimate: (Int) -> CGFloat = { _ in 0 }, goal: (Int) -> Bool = { _ in false }) -> SearchResult {
         var distances = Array(repeating: CGFloat.infinity, count: count), parents = [Int?](repeating: nil, count: count)
@@ -147,9 +148,8 @@ struct CityNavGraph: Sendable {
         let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { adjacency[$0] },
             cost: { a, b in allows(nodes[a], nodes[b]) ? (b, nodes[a].point.cityDistance(nodes[b].point)) : nil },
             estimate: { estimate(nodes[$0]) }, goal: { goal(nodes[$0]) })
-        guard var last = tree.destination else { return nil }
-        var path = [last]
-        while let parent = tree.parents[last] { path.append(parent); last = parent }
+        guard let last = tree.destination else { return nil }
+        var path = Array(tree.ancestors(from: last))
         if reverse { path.reverse() }
         return path }
     func isClear(point p: CGPoint) -> Bool { permits(p, p) && walkable(p) }

@@ -14,21 +14,16 @@ enum CityVoxelCivic {
         init(state: CityVoxelBuildings.State, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, crashed: Bool = false) {
             (self.state, self.ruin, self.decay, self.crashed) = (state, ruin, decay, crashed)
             self.entrance = crashed || ruin != nil || state == .drained || decay != .maintained ? .shut : entrance }
-        init(plot: CityPlot, ruin: RuinTier?, decay: AbandonmentStage, crashed: Bool) {
-            let state = CalmCityStyle.buildingState(for: plot)
-            self.init(state: state, entrance: state == .allocated || state == .free ? .open : .shut, ruin: ruin, decay: decay, crashed: crashed) }
         func silhouetteKey(_ type: CivicArchetype, silo: Bool = false) -> String {
             let form = silo ? "silo.\(type.rawValue)" : "hall.\(type.rawValue).\(entrance == .open)"
             return crashed ? "civic.\(form).crashed.d\(decay.rawValue)" : "civic.\(form).r\(ruin?.rawValue ?? -1).d\(decay.rawValue)" }
         func key(_ type: CivicArchetype, silo: Bool = false) -> String { "\(silhouetteKey(type, silo: silo)).fog\(state == .unknown)" } }
-    static func hallFootprint(_ type: CivicArchetype) -> CGRect { layout(type).footprint }
     static func hallPivot(_ type: CivicArchetype) -> CGPoint { layout(type).pivot }
     static func siloPivot(_ type: CivicArchetype) -> CGPoint { type.silo.footprint.cityCenter }
     static func siloRadius(_ type: CivicArchetype) -> Int { Units.texels(type.silo.w / 2) }
     struct Door: Sendable {
         enum Style: Sendable { case panel, roller, arch }
         let mass: Int, centerX: CGFloat, width, height: Int, style: Style }
-    static func doors(_ type: CivicArchetype) -> [Door] { layout(type).doorways.map(\.door) }
     private static func doorSpecs(_ type: CivicArchetype) -> [Door] {
         let specs: [(CGFloat, Int, Int)] = switch type {
         case .assembly: [(14, 40, 52), (6, 26, 40)]; case .workshop: [(6.25, 72, 56), (15.75, 72, 56)]
@@ -114,22 +109,16 @@ enum CityVoxelCivic {
         let top = Units.texels((bounds?.maxZ ?? z) - z)
         let form: BuildingPlan.Form = solids.isEmpty ? .rubble : collapsed ? .shell(ruin ?? .collapsed, top) : cut != nil ? .scaffold(top) : .intact(top)
         return .init(id: .init(plotID: plot.id, slot: 0), inventory: model.inventory, origin: datum,
-                     operational: !collapsed && cut == nil && ruin == nil && state == .allocated && masses.allSatisfy { !$0.solids.isEmpty },
                      roofSockets: model.parts.map { .init(anchor: datum.offset(texels: $0.roofCenter)) },
                      physicalBounds: bounds ?? model.footprint.offsetBy(dx: plot.x, dy: plot.y).cityBox(z, z), form: form, solids: solids, masses: masses,
-                     look: .init(ruin: ruin, decay: condition.decay)) }
-    static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil, clearCourt: CGRect? = nil) -> CityVoxelStack {
+                     look: .init(state: state, ruin: ruin, decay: condition.decay)) }
+    static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil) -> CityVoxelStack {
         let model = layout(type), parts = model.parts, decay = look.decay, gone = look.crashed || decay.removesBuildings || look.ruin == .collapsed
         var mason = Mason(look: look, seed: seed(type))
         for i in parts.indices where wing == nil || wing == i { let part = parts[i], s = part.s
             if !gone { mason.hallPart(type, at: i, parts: parts, doors: model.doorways, pivot: model.pivot) }
             else { StructuralDamage(span: s, bottom: 0, seed: UInt32(mason.seed + i * 829)).collapse(&mason.stack, stage: decay, cold: look.crashed) } }
-        if gone {
-            if let court = clearCourt {
-                let x = Int(floor((court.minX - model.pivot.x) * Units.groundTexelsPerWorldUnit)), y = Int(floor((court.minY - model.pivot.y) * Units.groundTexelsPerWorldUnit))
-                let right = Int(ceil((court.maxX - model.pivot.x) * Units.groundTexelsPerWorldUnit)), front = Int(ceil((court.maxY - model.pivot.y) * Units.groundTexelsPerWorldUnit))
-                mason.stack.carve(x: x, y: y, z: 0, w: right - x, d: front - y, h: Units.texels(type.maxHeight)) }
-            return mason.stack }
+        guard !gone else { return mason.stack }
         let chimneyHall = type == .assembly ? 0 : 1
         if let chimney = type.chimney, wing == nil || wing == chimneyHall { mason.chimney(.init(chimney, pivot: model.pivot), from: parts[chimneyHall].eave) }
         for o in model.inventory.openings where wing == nil || wing == o.mass { mason.window(parts[o.mass].s, o, arched: type == .assembly && o.mass == 0, shutters: type == .courtyard) }
@@ -394,7 +383,8 @@ extension CityRenderer {
         civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
     func drawVoxelCivicMass(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look) {
         let type = plot.civicArchetype, silo = index == type.halls.count, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
-        let at = IsoProjection.project(pivot.x, pivot.y), look = Civic.Look(plot: plot, ruin: planned.ruin, decay: planned.decay, crashed: false)
+        let at = IsoProjection.project(pivot.x, pivot.y), state = CalmCityStyle.buildingState(for: plot)
+        let look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         let top: Int?
         if case let .scaffold(height) = mass.form { top = height } else { top = nil }
         let suffix = ".part.\(index)" + (top.map { ".cut.\($0)" } ?? ""), key = look.key(type, silo: silo) + suffix
@@ -413,7 +403,7 @@ extension CityRenderer {
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
             return (.init(plan: nil, occupied: [], powered: warning > 0, light: light, material: .init(warning: warning)), lamps * Float(warning) / 8) }
-        let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state == .free || state == .allocated
+        let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state.acceptsOccupants
         let plan = silo ? nil : buildingPlans[BuildingID(plotID: plot.id, slot: 0)]
         return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan) {

@@ -195,8 +195,7 @@ enum PanelViewMode: String, CaseIterable {
     case diorama, nodes, queue, router
     var title: String { rawValue.capitalized }
 }
-enum QueueLaneScope: String, CaseIterable {
-    case gpu, cpu
+private extension NodeComputeKind {
     var title: String { rawValue.uppercased() }
 }
 struct PanelClock: TimelineSchedule {
@@ -257,25 +256,22 @@ private struct PanelSegments<Value: Hashable>: View {
 // MARK: - Panel lifecycle
 struct MenuBarPanel: View {
     let store: ClusterStore
-    private let themeOverride: AppTheme?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable private var preferences: AppPreferences
     private struct PlotSelection { var selected: String?, focus: String? }
-    @State private var plot: PlotSelection
+    @State private var plot = PlotSelection()
     @State private var resolvedSSHUser: (host: String, user: String?)?
-    @State private var routerStore: RouterStore
+    @State private var routerStore = RouterStore()
     @State private var cycle = RouterRefreshCycle()
     @State private var openRouter: OpenCityRouter
     @State private var visible = false
     private struct Request: Hashable { let path: String, query: RouterQuery?, observedAt: Date?, revision: Int }
-    init(store: ClusterStore, themeOverride: AppTheme? = nil, initialSelection: String? = nil, routerStore: RouterStore = RouterStore()) {
-        (self.store, self.themeOverride) = (store, themeOverride)
-        self.preferences = store.preferences
-        _plot = State(initialValue: PlotSelection(selected: initialSelection))
-        _routerStore = State(initialValue: routerStore)
+    init(store: ClusterStore) {
+        self.store = store
+        preferences = store.preferences
         _openRouter = State(initialValue: OpenCityRouter { [preferences = store.preferences] in preferences.mode = .router })
     }
-    private var p: AppPalette { (themeOverride ?? preferences.appTheme).palette }
+    private var p: AppPalette { preferences.appTheme.palette }
     private var source: ClusterSource { preferences.source }
     private var city: Bool { CityRenderBenchmark.liveDirectory != nil || preferences.mode == .diorama }
     private var current: Bool { visible && (store.activeSource == nil || store.activeSource == source) }
@@ -412,7 +408,7 @@ struct MenuBarPanel: View {
     var waiting: Int { gpu.count + cpu.count }
     var published: Bool { snapshot?.queuePublished == true || waiting > 0 }
     var empty: Bool { snapshot?.nodes.isEmpty != false && snapshot?.cpuNodes.isEmpty != false }
-    subscript(scope: QueueLaneScope) -> [PendingJob] { scope == .gpu ? gpu : cpu }
+    subscript(scope: NodeComputeKind) -> [PendingJob] { scope == .gpu ? gpu : cpu }
     init(snapshot: ClusterSnapshot?, identity: ClusterIdentity, p: AppPalette) {
         (self.snapshot, self.identity, self.p) = (snapshot, identity, p)
         let gpuJobs = snapshot?.gpuPending ?? []
@@ -435,7 +431,7 @@ struct MenuBarPanel: View {
         let own = gpu.contains { identity.isOwn($0.user) } || cpu.contains { identity.isOwn($0.user) }
         let label = published ? "Queue, \(gpu.count) GPU and \(cpu.count) CPU jobs waiting" : "Queue not reported"
         return HStack(spacing: 0) {
-            ForEach(QueueLaneScope.allCases, id: \.self, content: capacity)
+            ForEach(NodeComputeKind.allCases, id: \.self, content: capacity)
             column("Waiting", published ? waiting : nil, published ? "\(gpu.count) gpu · \(cpu.count) cpu" : "Not reported",
                    label + (own ? ". You have a job waiting" : ""), queueHelp, own) { Color.clear.frame(height: 3).accessibilityHidden(true) }
         }.frame(height: 49)
@@ -447,7 +443,7 @@ struct MenuBarPanel: View {
         return p.micro(title).above(amount, alignment: .leading, spacing: 2).above(detail(), alignment: .leading, spacing: 2)
             .atlasCell().padding(.horizontal, panelInset).atlasLabel(label).help(help)
     }
-    @ViewBuilder private func capacity(_ kind: QueueLaneScope) -> some View {
+    @ViewBuilder private func capacity(_ kind: NodeComputeKind) -> some View {
         let cores = kind == .cpu, totals = cores ? snapshot?.cpuCoreTotals : nil, unknown = cores ? 0 : snapshot?.unknownGPUs ?? 0
         let total = cores ? totals?.total ?? 0 : snapshot?.totalGPUs ?? 0, used = cores ? totals?.allocated ?? 0 : snapshot?.busyCount ?? 0
         let free = cores ? totals.map { $0.total - $0.allocated } : snapshot?.freeGPUs
@@ -491,15 +487,14 @@ struct MenuBarPanel: View {
         let states = counts.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: ", ")
         return "\(visibility)\n\(leases.count) harness lease\(leases.count == 1 ? "" : "s")" + (states.isEmpty ? "" : " · \(states)")
     }
-    private static let tiers = Dictionary(uniqueKeysWithValues: GPUTier.allCases.enumerated().map { ($0.element.rawValue, $0.offset) })
     func nodes(onSelect: @escaping (ClusterNode) -> Void) -> some View {
         ScrollView {
-            LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) { ForEach(QueueLaneScope.allCases, id: \.self) { section($0, onSelect) } }.padding(.bottom, 6)
+            LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) { ForEach(NodeComputeKind.allCases, id: \.self) { section($0, onSelect) } }.padding(.bottom, 6)
         }
     }
-    private func section(_ kind: QueueLaneScope, _ select: @escaping (ClusterNode) -> Void) -> some View {
+    private func section(_ kind: NodeComputeKind, _ select: @escaping (ClusterNode) -> Void) -> some View {
         let cores = kind == .cpu, nodes = (cores ? snapshot?.cpuNodes ?? [] : snapshot?.nodes ?? []).sorted {
-            let lhs = cores ? 0 : Self.tiers[$0.profile, default: .max], rhs = cores ? 0 : Self.tiers[$1.profile, default: .max]
+            let lhs = cores ? 0 : GPUTier.rank(for: $0.profile), rhs = cores ? 0 : GPUTier.rank(for: $1.profile)
             return lhs == rhs ? ClusterNode.nameOrder($0, $1) : lhs < rhs
         }
         let counts = cores ? (snapshot?.cpuCoreTotals.map { "\(($0.total - $0.allocated).formatted()) of \($0.total.formatted()) cores free" }
@@ -533,7 +528,7 @@ struct MenuBarPanel: View {
     }
     private static let reasons = ["ReqNodeNotAvail": "Node unavailable", "PartitionConfig": "Partition config",
                                   "PartitionDown": "Partition down", "DependencyNeverSatisfied": "Unmet dependency"]
-    func queue(_ selection: Binding<QueueLaneScope>, entrance: Bool = false, lastKnown: Bool = false) -> some View {
+    func queue(_ selection: Binding<NodeComputeKind>, entrance: Bool = false, lastKnown: Bool = false) -> some View {
         let scope = selection.wrappedValue, jobs = self[scope]
         return VStack(alignment: .leading, spacing: 0) {
             if entrance { p.rule }
@@ -541,7 +536,7 @@ struct MenuBarPanel: View {
                 p.micro("Waiting")
                 if lastKnown { p.caption("last known") }
                 if entrance { Spacer(minLength: 8) }
-                PanelSegments(values: QueueLaneScope.allCases, p: p, label: "Queue scope", selection: selection) { "\($0.title) \(self[$0].count)" }
+                PanelSegments(values: NodeComputeKind.allCases, p: p, label: "Queue scope", selection: selection) { "\($0.title) \(self[$0].count)" }
                 if !entrance { Spacer(minLength: 8) }
                 if !entrance, published { p.caption("\(jobs.count.formatted()) \(jobs.count == 1 ? "job" : "jobs")") }
             }
@@ -573,7 +568,7 @@ struct MenuBarPanel: View {
             }
         }.background(p.surface)
     }
-    private func row(_ job: PendingJob, _ own: Bool, _ scope: QueueLaneScope, entrance: Bool = false) -> some View {
+    private func row(_ job: PendingJob, _ own: Bool, _ scope: NodeComputeKind, entrance: Bool = false) -> some View {
         let reason = Self.reasons[job.reason], stuck = !entrance && scope == .cpu && reason != nil, limit = DurationText.compact(job.limitSeconds)
         let blocker = scope == .gpu ? blockers[job.id] : nil
         return VStack(alignment: .leading, spacing: 0) {

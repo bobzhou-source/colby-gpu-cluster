@@ -205,31 +205,30 @@ final class HubSocketClientTests: XCTestCase {
     func testChunkedSSEYieldsTwoSnapshotsWithCommentHeartbeats() async throws {
         let first = Self.snapshotJSON(node: "n1")
         let second = Self.snapshotJSON(node: "n2")
-        let (_, request) = try await withServer({ peer in
+        let receivedFirst = DispatchSemaphore(value: 0)
+        let (nodes, request) = try await withServer({ peer in
             try peer.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             try peer.sendChunk(Data(": connected\r\n\r\nevent: snapshot\r\ndata: \(first.prefix(31))".utf8))
             try peer.sendChunk(Data("\(first.dropFirst(31))\r\n\r".utf8))
+            // The production inbox coalesces snapshots until the consumer reads them.
+            guard receivedFirst.wait(timeout: .now() + 2) == .success else {
+                throw SocketTestError(description: "First SSE snapshot was not delivered")
+            }
             let last = "\n: heartbeat\r\n\r\nevent: snapshot\r\ndata: \(second)\r\n\r\n"
             try peer.send("\(String(last.utf8.count, radix: 16))\r\n\(last)\r\n0\r\n\r\n")
         }) { path in
-            let delivered = expectation(description: "two decoded SSE snapshots")
             var nodes: [[String]] = []
-            let consumer = Task {
-                do {
-                    for try await snapshot in HubSocketClient().streamSnapshots(socketPath: path) {
-                        nodes.append(snapshot.nodes.map(\.name))
-                        if nodes.count == 2 { break }
-                    }
-                } catch {
-                    XCTFail("SSE failed: \(error)")
+            for try await event in HubSocketClient().streamEvents(socketPath: path) {
+                guard case let .snapshot(snapshot) = event else {
+                    throw SocketTestError(description: "Unexpected lifecycle event")
                 }
-                delivered.fulfill()
+                nodes.append(snapshot.nodes.map(\.name))
+                if nodes.count == 1 { receivedFirst.signal() }
             }
-            defer { consumer.cancel() }
-            await fulfillment(of: [delivered], timeout: 2)
-            XCTAssertEqual(nodes, [["n1"], ["n2"]])
+            return nodes
         }
-        XCTAssertEqual(request.line, "GET /v1/events HTTP/1.1")
+        XCTAssertEqual(nodes, [["n1"], ["n2"]])
+        XCTAssertEqual(request.line, "GET /v1/events?types=snapshot,watch HTTP/1.1")
         XCTAssertEqual(request.headers["accept"], "text/event-stream")
         XCTAssertEqual(request.headers["connection"], "keep-alive")
     }
@@ -306,7 +305,8 @@ final class HubSocketClientTests: XCTestCase {
             let consumer = Task {
                 defer { didExit.fulfill() }
                 do {
-                    for try await snapshot in HubSocketClient().streamSnapshots(socketPath: path) {
+                    for try await event in HubSocketClient().streamEvents(socketPath: path) {
+                        guard case let .snapshot(snapshot) = event else { return XCTFail("Unexpected lifecycle event") }
                         XCTAssertEqual(snapshot.nodes.map(\.name), ["held-open"])
                         didReceive.fulfill()
                     }
@@ -472,7 +472,7 @@ final class HubSocketClientTests: XCTestCase {
 final class HubMenuBarClockTests: XCTestCase {
     func testSingleStoreClockAgesBadgeWithoutAViewAndStopsAtShutdown() async {
         let observed = Date(timeIntervalSince1970: 1_000)
-        let snapshot = CityRenderHarness.demoSnapshot(date: observed)
+        let snapshot = CityRenderHarness.fixture(.demo, date: observed)
         let store = ClusterStore(fetchSnapshot: { _ in snapshot })
         await store.refresh(host: "colby")
         store.updateMenuBarStatus(at: observed)

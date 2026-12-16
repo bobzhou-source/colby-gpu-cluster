@@ -62,13 +62,26 @@ private func unit(_ x: Float) -> Float { min(1, max(0, x)) }
 private func rgb(_ c: UInt32) -> SIMD3<Float> { SIMD3(Float((c >> 16) & 255), Float((c >> 8) & 255), Float(c & 255)) }
 private func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
 
+enum CityRGBABitmap {
+    static let format = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
+    static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+
+    static func image(owning pixels: UnsafeMutablePointer<UInt32>, width: Int, height: Int, space: CGColorSpace) -> CGImage {
+        let bytesPerRow = width * 4
+        let provider = CGDataProvider(dataInfo: nil, data: pixels, size: bytesPerRow * height) { _, bytes, _ in
+            UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt32.self).deallocate()
+        }!
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                       space: space, bitmapInfo: format, provider: provider, decode: nil,
+                       shouldInterpolate: false, intent: .defaultIntent)!
+    }
+}
 enum CityPixelLighting {
     fileprivate static let floorY = Float(IsoProjection.fy / IsoProjection.s), heightY = Float(IsoProjection.fz / IsoProjection.s)
     private static let projectedRadiusY = sqrtf(2 * floorY * floorY + heightY * heightY)
     private static let flashDirection = simd_normalize(SIMD3<Float>(0.38, -0.47, 0.80))
     private static let flashTint = SIMD3<Float>(220, 241, 255), wetEdge = SIMD3<Float>(139, 204, 246)
     private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private static let rgba = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
     fileprivate static func beamWidth(_ radius: Float, _ forward: Float) -> Float { radius * 0.045 + forward * 0.15 }
     fileprivate static func falloff(_ distance2: Float, _ inverseRadius2: Float) -> Float {
         let amount = max(0, 1 - distance2 * inverseRadius2)
@@ -100,7 +113,7 @@ enum CityPixelLighting {
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
             let dusk = 1 - Float(light.altitude), sun = SIMD3<Float>(0.06 + 0.22 * dusk, 0.12 + 0.17 * dusk, -0.06 * dusk)
             directTint = storm ? SIMD3(0.015, 0.085, 0.12) : mix(sun, SIMD3(0.025, 0.12, 0.17), night)
-            let tint = SIMD3(Float(sample.tint.r), Float(sample.tint.g), Float(sample.tint.b))
+            let tint = SIMD3(Float(sample.skyHorizon.r), Float(sample.skyHorizon.g), Float(sample.skyHorizon.b))
             let grade = (tint - SIMD3(198, 193, 196)) * (Float(sample.tintAmount) / 255)
             let rain = mix(SIMD3(0.58, 0.69, 0.81), SIMD3(0.78, 0.88, 0.98), night)
             var pigments: [(SIMD3<Float>, SIMD3<Float>)] = []
@@ -234,11 +247,7 @@ enum CityPixelLighting {
                 DispatchQueue.concurrentPerform(iterations: 4) { i in
                     for y in (i * h / 4)..<((i + 1) * h / 4) { run(y, base + y * w) } } }
         } else { for y in 0..<h { row(y, pixels + y * w) } }
-        let provider = CGDataProvider(dataInfo: nil, data: pixels, size: w * h * 4) { _, bytes, _ in
-            UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt32.self).deallocate()
-        }!
-        return (CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: colorSpace,
-                        bitmapInfo: rgba, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!, UnsafeRawPointer(pixels)) }
+        return (CityRGBABitmap.image(owning: pixels, width: w, height: h, space: colorSpace), UnsafeRawPointer(pixels)) }
     struct Surface: Sendable {
         fileprivate let vertices: [SIMD3<Float>]
         init(_ points: [CityWorldAnchor]) {
@@ -624,10 +633,9 @@ struct LightReceiver: Sendable {
         illuminate(&context, shadows, plane: result) } }
 
 extension CityRenderer {
-    func gatherLights(into field: CityVoxelFrame, plan: CityRenderPlan, band: ZoomBand, chasm: CGRect?,
-                      frame: CityFrameState, date: Date, stationary: Bool? = nil) {
-        let visible = plan.visibleRect.cityInset(-55)
-        if stationary != false { gatherStationaryLights(into: field, plan: plan, band: band, chasm: chasm, visible: visible, date: date) }
+    func gatherLights(into field: CityVoxelFrame, plan: CityRenderPlan, frame: CityFrameState, date: Date, stationary: Bool? = nil) {
+        let visible = plan.visibleRect.cityInset(-55), chasm = staticPaths.canyon?.rim
+        if stationary != false { gatherStationaryLights(into: field, plan: plan, chasm: chasm, visible: visible, date: date) }
         guard stationary != true else { return }
         let world = field.directives.world, vehicleClock = Motion.date(frame.beat)
         func carLights(_ car: CityVehicle) {
@@ -684,8 +692,8 @@ extension CityRenderer {
                 let fade = unit(1 - Float(meteor.elapsed - CityWorldDirector.meteorFallDuration) / 2.4)
                 lamp(meteor.site, meteor.z + 1, 0xFFCB85, 20, 1.8 * fade * fade) }
             if budget == 0 { break } } }
-    private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, band: ZoomBand, chasm: CGRect?, visible: CGRect, date: Date) {
-        let stride = band == .province ? 2 : 1
+    private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, chasm: CGRect?, visible: CGRect, date: Date) {
+        let band = plan.band, stride = band == .province ? 2 : 1
         for i in staticPaths.lampIndex.indices(intersecting: visible) where i % stride == 0 {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
             guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
@@ -722,7 +730,6 @@ extension CityRenderer {
     func add(on id: String? = nil, _ draw: @escaping CityLiveDraw) {
         if let id { surfaces[id, default: []].append(draw) } else { ground.append(draw) } }
     func drawGround(in context: inout GraphicsContext) { for draw in ground { draw(&context) } }
-    func drawPodium(_ plot: CityPlot, in context: inout GraphicsContext) { drawSurface(plot.id, in: &context) }
     func drawSurface(_ id: String, in context: inout GraphicsContext) { for draw in surfaces[id] ?? [] { draw(&context) } } }
 
 extension CityRenderer {

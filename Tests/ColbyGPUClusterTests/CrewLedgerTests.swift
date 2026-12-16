@@ -194,12 +194,12 @@ final class CrewLedgerTests: XCTestCase {
         var glazing = MasonryInventory()
         glazing.add(mass: 0, floor: 0, side: false, distanceFromCorner: 0, position: .zero, width: 2, height: 2)
         let oneRoom = BuildingPlan(id: pavilion.id, inventory: glazing, origin: .init(x: plot.x, y: plot.y, z: 0),
-                                   operational: true, roofSockets: [], physicalBounds: pavilion.physicalBounds)
+                                   roofSockets: [], physicalBounds: pavilion.physicalBounds, look: .init(state: .allocated))
         ledger.reconcile(scape: city, plans: [plot.id: [oneRoom]], pending: [], telemetry: stalled)
         let occupied = Set(oneRoom.rooms.map(\.id))
         XCTAssertEqual(ledger.occupiedRooms, occupied)
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
-        let repair = CityActivityCitizen(id: "stalled-console", role: .worker, slot: 0,
+        let repair = CityActivityCitizen(id: "stalled-console", role: .worker,
                                          pose: .init(kind: .telemetry, foot: .init(x: plot.x, y: plot.y, z: 0),
                                                      state: .workRepair, plotID: plot.id, reason: "Checking the stalled job"))
         let dispatched = ledger.advance(vehicles: fleet(), activities: [repair], openCafes: [], policy: clear,
@@ -306,7 +306,7 @@ final class CrewLedgerTests: XCTestCase {
         let rain = CityWorldPolicy(night: 0, weatherTier: .surge, storm: false, wind: 0)
         XCTAssertTrue(sample(rain).isEmpty)
         XCTAssertEqual(ledger.occupiedRooms, indoor)
-        let scaffold = CityActivityCitizen(id: "hoist", role: .worker, slot: 0,
+        let scaffold = CityActivityCitizen(id: "hoist", role: .worker,
                                            pose: .init(kind: .scaffold, foot: .init(x: plot.x, y: plot.y, z: 1),
                                                        state: .workRepair, plotID: plot.id, reason: "Repair"))
         let worker = try XCTUnwrap(sample(rain, activities: [scaffold]).first)

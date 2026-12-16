@@ -40,7 +40,7 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(scape.plots.flatMap(\.node.jobs).map(\.id).sorted(), ["20", "30", "30", "40"])
         let world = CityWorldSimulation()
         world.reconcile(scape: scape, date: now, reduceMotion: true)
-        let stages = world.effectiveStages(at: now)
+        let stages = world.stages
         for plot in scape.plots {
             if plot.node.jobs.first?.id == old.id {
                 XCTAssertEqual(CityRuntimeEra(node: plot.node), .citadel)
@@ -173,7 +173,7 @@ final class CityEconomyIntegrationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_788_998_400)
 
     func testOneVehicleAndCrewPerJobAcrossEightGPUs() throws {
-        let snapshot = CityRenderHarness.demoSnapshot(date: now)
+        let snapshot = CityRenderHarness.fixture(.demo, date: now)
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()

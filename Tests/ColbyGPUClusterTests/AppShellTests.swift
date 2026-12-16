@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ServiceManagement
 import SwiftUI
 import XCTest
 @testable import ColbyGPUCluster
@@ -365,11 +366,8 @@ final class AppShellTests: XCTestCase {
         )
     }
 
-    func testEmptyHostRefreshPolicyFetchesOnceWithoutScheduling() {
-        XCTAssertEqual(
-            RefreshLoopPolicy(configuration: RefreshConfiguration(source: .ssh(host: ""), enabled: true, interval: 20)),
-            .refreshOnce
-        )
+    func testEmptyHostRefreshPolicyDoesNotSchedule() {
+        XCTAssertFalse(RefreshConfiguration(source: .ssh(host: ""), enabled: true, interval: 20).schedulesRefresh)
     }
 
     func testStoredRefreshIntervalBelowMinimumClampsToSixtySeconds() {
@@ -454,11 +452,9 @@ final class AppShellTests: XCTestCase {
 
 
     func testLaunchAtLoginKeepsToggleOnWhileApprovalIsPending() {
-        XCTAssertEqual(
-            LaunchAtLoginToggleState(serviceStatus: .requiresApproval),
-            .approvalPending
-        )
-        XCTAssertTrue(LaunchAtLoginToggleState(serviceStatus: .requiresApproval).isOn)
+        XCTAssertTrue(LaunchAtLogin.isOn(.requiresApproval))
+        XCTAssertTrue(LaunchAtLogin.isOn(.enabled))
+        XCTAssertFalse(LaunchAtLogin.isOn(.notRegistered))
     }
 
     func testShellTimestampLabelsDistinguishFailuresFromSuccessfulUpdates() {
