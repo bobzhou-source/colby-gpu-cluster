@@ -70,7 +70,7 @@ final class OrthogonalityTests: XCTestCase {
                 a.plotID == id && !a.shelteredIndoors && a.archetype != .corgi &&
                     [.picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe, .lunchBreak].contains(a.activity)
             }
-            haze = CityWeatherFX.hazeAlpha(thermal: p.thermal)
+            haze = CityWeatherFX.Exhaust(thermal: p.thermal)?.shimmer ?? 0
             glow = CityWeatherFX.warmGlow(thermal: p.thermal, night: 1, at: .init(x: 0, y: 0, z: 0))?.intensity ?? 0
             plume = CityWeatherFX.Exhaust(thermal: p.thermal)?.heat
             sky = frame.directives.world.sky.tier
@@ -253,6 +253,7 @@ final class OrthogonalityTests: XCTestCase {
             // intervening fixed step, including the unfilmed sections of the four-minute shift.
             for (k, start) in [0.0, 41, 121, 241].enumerated() {
                 if k == 1 { c.publish(1, duty: 0.9); c.frame(1) }
+                if k > 1 { c.publish(start, duty: 0.9) }
                 for j in 0..<24 {
                     let f = c.frame(start + Double(j) / 60)
                     if j == 0 { print("A16 form t=\(start) massing=\(c.site.massing) progress=\(c.site.massingProgress) course=\(c.site.course) workers=\(f.agents.count { $0.activity == .scaffold && $0.opacity > 0 })") }

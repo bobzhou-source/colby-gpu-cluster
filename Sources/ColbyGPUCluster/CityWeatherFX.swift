@@ -136,15 +136,6 @@ enum CityWeatherFX {
     private static let cloudDither = atmosphereTile(4, 4) { x, y in
         CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
     }
-    private static let hazeDither = atmosphereTile(4, 4) { x, y in
-        CityBayer.rank(x, y) < 10 ? 0xFFC5D6E7 : 0
-    }
-    static func hazeAlpha(thermal: Float) -> Double { 0.35 * smooth(unit(Double((thermal - 0.45) / 0.45))) }
-    static func drawHeatHaze(in context: GraphicsContext, over bounds: CGRect, alpha: Double) {
-        var mist = context
-        mist.opacity *= alpha
-        mist.fill(Path(ellipseIn: bounds), with: .tiledImage(hazeDither, scale: block))
-    }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
@@ -334,12 +325,13 @@ enum CityWeatherFX {
     enum ExhaustHeat: Equatable { case cool, warm, ember
         init(thermal: Float) { self = thermal >= 0.75 ? .ember : thermal >= 0.45 ? .warm : .cool } }
     struct Exhaust {
-        let heat: ExhaustHeat, rise, strength, rate: Double
+        let heat: ExhaustHeat, rise, strength, rate, shimmer: Double
         init?(thermal: Float) {
             guard thermal >= 0.40 else { return nil }
             let level = Double((thermal - 0.40) / 0.60)
             heat = .init(thermal: thermal)
             (rise, strength, rate) = (1.65 + 1.25 * level, 0.22 + 0.54 * level, 1.5 + 1.32 * level)
+            shimmer = 0.35 * smooth(unit(Double((thermal - 0.45) / 0.45)))
         }
     }
     static func warmGlow(thermal: Float, night: Double, at point: CityWorldAnchor) -> CityPixelLight? {

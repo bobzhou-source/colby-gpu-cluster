@@ -1975,11 +1975,20 @@ private extension VolumetricPlume {
       let p = a + delta * u + P(cos(phase) * r, sin(phase) * r, radius == 0 ? sin(u * .pi) * 1.8 : 0)
       field.add(p, 0.19 + abs(r) * 0.15, 5.4 + 2.2 * sin(phase * 3)) }
     field.draw(ctx, Self.jade, 0.29, strength) }
-  func vapor(_ ctx: CanvasInk, _ anchor: Anchor3D, rise: Double, strength: Double, heat: Weather.ExhaustHeat) {
+  func vapor(_ ctx: CanvasInk, _ anchor: Anchor3D, rise: Double, strength: Double, heat: Weather.ExhaustHeat, shimmer: Double = 0) {
     var field = Field()
     for i in 0..<5 { let t = age(i, 0.39), p = anchor.xyz + flow(t, Double(i)) * P(1.7, 0.8, rise)
       field.add(p, 0.11 + 0.18 * t, (heat == .ember ? 8 : 6) - 4 * t) }
-    field.draw(ctx, heat == .cool ? Self.steam : heat == .warm ? Self.warm : Self.flame, 0.22, strength * 0.72, diffuse: heat == .cool) }
+    field.draw(ctx, heat == .cool ? Self.steam : heat == .warm ? Self.warm : Self.flame, 0.22, strength * 0.72, diffuse: heat == .cool)
+    guard shimmer > 0 else { return }
+    // Heat shimmer: a few short wavering strands where the column leaves the vent, never an area fill.
+    var ink = ctx
+    FX.scatter(&ink, 6, (0xE09565, 1.6 * shimmer), (0xFFD190, 2 * shimmer)) { batch, i in
+      let t = age(i, 0.47), sway = 0.22 * Motion.wave(time, hz: 6.1 / (2 * .pi), phase: Double(i) * 2.4 + 9 * t)
+      let p = anchor.xyz + P(Double(i % 3 - 1) * 0.32 + sway, Double(i % 2) * 0.3 - 0.15, rise * (0.25 + 0.75 * t))
+      let a = project(p.x, p.y, p.z), b = project(p.x - 0.4 * sway, p.y, p.z + 0.2 + 0.35 * (1 - t))
+      Grid.native.addLine(&batch.base, from: a, to: b, cells: 1)
+      if i % 3 == 0 { batch.middle.spark(b, 1) } } }
   private static let warm: [UInt32] = [0, 0x827271, 0x997D74, 0xAC8A7C, 0xC49279, 0xE09565, 0xFFB775, 0xFFD190, 0xFFEBD0]
   static let steam: [UInt32] = [0, 0xA5B7BB, 0xB3C2C5, 0xC0CFD1, 0xCDD7DA, 0xD8E5E7, 0xE9F3F7, 0xEEF8FD, 0xFFFFFF]
   func mist(_ ctx: CanvasInk, _ at: P) { var field = Field()
@@ -2704,7 +2713,7 @@ extension CityRenderer {
           let seed = Double(pavilion.design.seed % 251) / 251, plume = VolumetricPlume(time * exhaust.rate + 4 * seed, mood.wind)
           let order = pavilion.plan.physicalBounds.centroidKey + 0.01
           queue.enqueue(.init("smoke-\(plot.id)-\(pavilion.design.slot)", anchor, box: box, order: order, bounds: bounds)) {
-            plume.vapor($0, anchor, rise: exhaust.rise, strength: exhaust.strength, heat: exhaust.heat)
+            plume.vapor($0, anchor, rise: exhaust.rise, strength: exhaust.strength, heat: exhaust.heat, shimmer: exhaust.shimmer)
           }
         }
       }
@@ -2885,13 +2894,6 @@ extension CityRenderer {
       let anchors = staticPaths.forest.lazy .map { xy($0.x, $0.y + 0.6) } .filter { plan.visibleRect.contains(project($0.x, $0.y, 0)) } .prefix(40)
       let particles = Weather.ambientParticles(time: time, tier: mood.tier, wind: mood.wind, wet: pass.frame.policy.wet, sample: sample, anchors: Array(anchors))
       Weather.drawAmbientParticles(particles, in: &worldContext, sample: sample) }
-    let world = pass.frame.directives.world
-    for plot in plan.visiblePlots {
-      let alpha = Weather.hazeAlpha(thermal: world.plots[plot.id]?.pressure.thermal ?? 0)
-      guard alpha > 0 else { continue }
-      let bounds = WorldBox(plot.slabRect, z: surfaceZ(plot), height: 5).projectedBounds
-      Weather.drawHeatHaze(in: worldContext, over: bounds, alpha: alpha)
-    }
     let weather: (cover: Double, rain: Double) = mood.tier == .storm ? (0.045, 1) : mood.tier == .surge ? (0.07, 0.4) : (0, 0)
     if weather.cover > 0 { screenContext.paint(CGRect(origin: .zero, size: size), Paint.ink.color.opacity(weather.cover)) }
     Weather.drawRainScreen(context: &screenContext, size: size, time: time, intensity: weather.rain, reduceMotion: reduceMotion)
