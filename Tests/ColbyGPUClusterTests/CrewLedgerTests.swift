@@ -11,6 +11,23 @@ final class CrewLedgerTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
 
+    func testDeliveriesFollowBusyNotHeat() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
+        let ids = city.plots.filter { !$0.isCivic }.map(\.id).sorted()
+        let hot = try XCTUnwrap(ids.first), busy = try XCTUnwrap(ids.last)
+        XCTAssertNotEqual(hot, busy)
+        var drivers = CityAgentDrivers(activePlotIDs: [hot, busy], busyPlotIDs: [busy])
+        drivers.events = [.init(event: .nodeThermalHot(plotID: hot, tempC: 90, utilPct: 2), date: now)]
+        drivers.eventSerial = 1
+        agents.advance(to: now, drivers: drivers)
+        XCTAssertEqual(agents.deliveryPlots, [busy, hot])
+        XCTAssertEqual(agents.priorityCount, 1)
+        drivers.busyPlotIDs = []
+        agents.advance(to: now + 1, drivers: drivers)
+        XCTAssertEqual(agents.priorityCount, 0)
+    }
+
     private func job(_ id: String, on hosts: String, gpus: Int = 1, cores: Int? = nil, elapsed: Int = 7_200, limit: Int = 14_400) -> ClusterJob {
         ClusterJob(id: id, user: "researcher", name: "run", state: "RUNNING", elapsedSeconds: elapsed,
                    limitSeconds: limit, remainingSeconds: max(0, limit - elapsed), nodeList: hosts, reason: "",
@@ -329,7 +346,7 @@ final class CrewLedgerTests: XCTestCase {
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
         let ledger = CrewLedger()
         ledger.reconcile(scape: city, plans: plans(city), pending: [], telemetry: telemetry(plot, compute: 100, vram: 1))
-        let occupied = ledger.occupiedRooms
+        let occupied = ledger.occupiedRooms, assignments = ledger.locations
         let parked = CityVehicleAsset(id: "shift-car", jobID: running.id, plotID: plot.id, phase: .parked, position: .zero, spot: nil)
         let vehicles = fleet(parked)
         func sample(_ second: Int) {
@@ -353,9 +370,20 @@ final class CrewLedgerTests: XCTestCase {
             sample(second)
             if ledger.locations[walker.id] != .walking(plot.id) { break }
         }
-        guard case .working? = ledger.locations[walker.id] else { return XCTFail("Resident did not walk back indoors") }
-        XCTAssertEqual(ledger.occupiedRooms, occupied)
+        XCTAssertEqual(ledger.locations[walker.id], assignments[walker.id])
         XCTAssertFalse(agents.frames.contains { $0.id == walker.id })
+        // Staggered breaks overlap. Only the rooms of those still out should be vacant.
+        let relief = ledger.locations.filter { $0.value == .walking(plot.id) }
+        XCTAssertTrue((1...2).contains(relief.count))
+        var remaining = occupied
+        for id in relief.keys {
+            XCTAssertNotEqual(id, walker.id)
+            guard case let .working(room)? = assignments[id] else { return XCTFail("Relief resident has no room") }
+            XCTAssertNotNil(remaining.remove(room))
+            XCTAssertTrue(agents.frames.contains { $0.id == id })
+        }
+        XCTAssertEqual(ledger.occupiedRooms, remaining)
+        XCTAssertEqual(vehicles.assets[parked.id]?.phase, .parked)
         assertConserved(ledger)
     }
 

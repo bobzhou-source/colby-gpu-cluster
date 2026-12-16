@@ -7,28 +7,33 @@ final class OrthogonalityTests: XCTestCase {
     /// This is a source of scheduler observations, not a second simulation. Even the
     /// time-compressed shots go through the normal fixed-step and placement paths.
     @MainActor private final class City {
-        let start = Date(timeIntervalSince1970: 1_788_998_400)
+        let start: Date, slot: Int
         let sim = CityWorldSimulation()
         let paths: CitySceneStaticPaths
         var census: ClusterSnapshot
         var scape: CityScape
-        var subject: CityPlot { scape.plots.first { $0.node.name == host }! }
+        var subject: CityPlot { scape.plots.first { $0.node.name == host && $0.gpuIndex == slot }! }
         let host: String
         var date: Date, palette: CityPaletteFrame
-        var day = 0.55
-        init(colby: Bool = false, vacant: Bool = false, down: Bool = false) throws {
+        var day: Double? = 0.55
+        init(colby: Bool = false, vacant: Bool = false, down: Bool = false, rtx: Bool = false,
+             start: Date = Date(timeIntervalSince1970: 1_788_998_400)) throws {
+            self.start = start
+            slot = rtx ? 3 : 1
             date = start
             palette = CityPalette.frame(date: start, demo: false, dayFraction: 0.55)
-            let host = colby ? "n7" : "n1"; self.host = host
+            let host = rtx ? "n16" : colby ? "n7" : "n1"; self.host = host
             var prior: ClusterSnapshot?
             census = try colby ? CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: start))
                 : CityRenderHarness.replay(down ? "drained" : vacant ? "free" : "allocated", at: start, prior: &prior, ledger: sim.siteLedger)
-            if !colby { census = .init(generatedAt: start, nodes: [census.nodes[0]], pending: []) }
+            if rtx { census = CityRenderHarness.fixture(.colby, date: start) }
+            else if !colby { census = .init(generatedAt: start, nodes: [census.nodes[0]], pending: []) }
             census.pending = []
             scape = CityScape.build(snapshot: census)
             paths = CitySceneStaticPaths(scape: scape, subjectPlots: Set(scape.plots.filter { $0.node.name == host }.map(\.id)))
         }
         func publish(_ time: Double, busy: Double = 0.55, heat: Double? = 0.2, watts: Double? = nil, queue: Double = 0,
+                     memory: Double = 0, temperature: Double = 38,
                      duty: Double? = 0.1, wear: Double? = 0, idle: Double? = nil, outage: Double? = nil) {
             date = start + time
             census.generatedAt = date
@@ -37,8 +42,8 @@ final class OrthogonalityTests: XCTestCase {
             census.nodes[i].trend = .init(duty30m: 0.52, duty3d: duty, wear24h: wear, thermal30m: heat,
                                            downSince: outage.map { date - $0 })
             census.nodes[i].lastJobEnd = idle.map { date - $0 }
-            let sample = GPUDeviceTelemetry(index: 0, name: host, utilizationPercent: busy * 100,
-                memoryUsedMiB: 0, memoryTotalMiB: 80_000, powerDrawWatts: watts, temperatureCelsius: 38)
+            let sample = GPUDeviceTelemetry(index: slot - 1, name: host, utilizationPercent: busy * 100,
+                memoryUsedMiB: (memory * 98_304).rounded(), memoryTotalMiB: 98_304, powerDrawWatts: watts, temperatureCelsius: temperature)
             let readings = GPUTelemetrySnapshot(sampledAt: date, nodes: [host: .init(name: host, devices: [sample])])
             census.telemetry = readings
             scape = scape.updatingActivity(from: census)
@@ -84,6 +89,38 @@ final class OrthogonalityTests: XCTestCase {
              "queue": "\(sky)", "duty": "\(floors)", "wear": "\(soot)", "green": "\(trees)", "downFor": "\(scorch)"]
         }
     }
+    private func curb(_ frame: CityFrameState, plot: String? = nil) -> Int {
+        frame.agents.count { a in
+            (a.id.hasPrefix("crew:") || a.id.hasPrefix("capacity:")) && (plot == nil || a.plotID == plot)
+                && a.activity == nil && !a.shelteredIndoors && a.opacity > 0
+        }
+    }
+
+    func testCurbBustleScalesWithLife() throws {
+        func samples(busy: Double, memory: Double, heat: Double) throws -> [Int] {
+            let c = try City()
+            var seen = [Int](), outside = 0
+            // Allow one full break cycle before measuring steady-state traffic.
+            for second in 0..<108 {
+                if second.isMultiple(of: 30) { c.publish(Double(second), busy: busy, heat: heat, memory: memory) }
+                let f = c.frame(Double(second))
+                if second >= 36 {
+                    seen.append(curb(f, plot: c.subject.id))
+                    outside = max(outside, Readout(c, f).outside)
+                }
+            }
+            if busy < 0.2 { XCTAssertGreaterThanOrEqual(outside, 4) }
+            return seen
+        }
+        let busy = try samples(busy: 1, memory: 0.84, heat: 0.2)
+        XCTAssertGreaterThanOrEqual(busy.count { $0 >= 2 }, 65, "\(busy)")
+        XCTAssertEqual(try samples(busy: 1, memory: 0.84, heat: 0.6), busy)
+        XCTAssertEqual(try samples(busy: 0.15, memory: 0.13, heat: 0.2), Array(repeating: 0, count: 72))
+        let city = try City(colby: true)
+        city.publish(0, busy: 1, memory: 0.84)
+        for second in 0..<72 { XCTAssertLessThanOrEqual(curb(city.frame(Double(second))), 18) }
+    }
+
     func testOneDriverPerChannel() throws {
         func run(_ driver: String, changed: Bool) throws -> Readout {
             let city = try City(vacant: driver == "green", down: driver == "downFor")
@@ -323,6 +360,7 @@ final class OrthogonalityTests: XCTestCase {
             let dir = root.appendingPathComponent("w34", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try leaseProofs(dir)
+            try lifeProofs(dir)
         }
         print("A16 coverage=\(peakCoverage)")
         XCTAssertLessThanOrEqual(peakCoverage, 0.15)
@@ -374,6 +412,59 @@ extension OrthogonalityTests {
             camera: camera, band: ZoomBand(scale: zoom), plate: plate, size: size, scale: 1, hitSink: hits))
         return Shot(image: image, camera: camera, order: order, hits: hits)
     }
+    private func lifeProofs(_ dir: URL) throws {
+        func scene(high: Bool, dusk: Bool) throws -> CGImage {
+            let date = Date(timeIntervalSince1970: dusk ? 1_765_924_860 : 1_788_998_400)
+            let c = try City(rtx: true, start: date - 48)
+            if dusk { c.day = nil }
+            let plot = c.subject, id = plot.id
+            XCTAssertEqual(plot.gres?.profile, "rtxpro6000")
+            for i in 0...48 {
+                if i.isMultiple(of: 24) {
+                    c.publish(Double(i), busy: high ? 1 : 0.15, heat: nil, watts: high ? 322 : 96,
+                              memory: high ? 82_575.0 / 98_304 : 0.13, temperature: high ? 48 : 38)
+                }
+                if i < 48 { c.frame(Double(i)) }
+            }
+            let f = c.frame(48), light = CityWindowLight(darkness: c.palette.sample.night)
+            let plans = f.buildingPlans.values.filter { $0.id.plotID == id && $0.operational && !$0.rooms.isEmpty }
+            let pressure = c.site.pressure, walkers = curb(f, plot: id)
+            let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: pressure.busy).litCount }
+            let rooms = plans.reduce(0) { $0 + $1.rooms.count }, exhaust = CityWeatherFX.Exhaust(thermal: pressure.thermal)?.heat
+            print("W34 \(dusk ? "dusk" : "day") \(id) lit=\(lit)/\(rooms) curb=\(walkers) thermal=\(pressure.thermal) exhaust=\(String(describing: exhaust))")
+            XCTAssertGreaterThan(rooms, 0)
+            // Occupied rooms are rounded up independently per pavilion, not across a campus.
+            for plan in plans {
+                let count = RoomEmissionMask(plan: plan, powered: true, light: light, busy: pressure.busy).litCount
+                XCTAssertEqual(count, high ? plan.rooms.count : Int(ceil(Double(plan.rooms.count) * 0.15)))
+                if plan.id.slot == 0 { print("W34 primary pavilion lit=\(count)/\(plan.rooms.count)") }
+            }
+            XCTAssertEqual(pressure.thermal, high ? 0.51 : 0.15, accuracy: 0.005)
+            XCTAssertEqual(exhaust, high ? .warm : nil)
+            if dusk {
+                let t = CityPalette.solarDayFraction(date)
+                print("W34 solar t=\(t) key=\(c.palette.key) night=\(c.palette.sample.night) bucket=\(light.bucket)")
+                XCTAssertEqual(t, 0.815, accuracy: 0.004)
+                XCTAssertEqual(c.palette.key, 78)
+                XCTAssertGreaterThanOrEqual(c.palette.sample.night, 0.70)
+                XCTAssertEqual(light.bucket, 3)
+            } else if high { XCTAssertGreaterThanOrEqual(walkers, 2) }
+            else { XCTAssertEqual(walkers, 0) }
+            let center = plot.footprint.cityCenter
+            let view = try shot(c.sim, c.scape, c.paths, f, date, c.palette,
+                                focus: IsoProjection.project(center.x, center.y, dusk ? 6 : 0), zoom: dusk ? 5 : 7.8)
+            XCTAssertTrue(view.order.contains { $0.id.hasPrefix("pavilion.\(id).") })
+            return view.image
+        }
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 2048, height: 672, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for (index, high) in [true, false].enumerated() {
+            ctx.draw(try scene(high: high, dusk: false), in: CGRect(x: index * 1024, y: 0, width: 1024, height: 672))
+        }
+        try CityRenderHarness.save(ctx.makeImage(), to: dir.appendingPathComponent("day-side-by-side.png"))
+        try CityRenderHarness.save(scene(high: true, dusk: true), to: dir.appendingPathComponent("colby-dusk-1741.png"))
+    }
+
     private func leaseProofs(_ dir: URL) throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400), palette = CityPalette.frame(date: date, demo: false, dayFraction: 0.55)
         let base = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: base)

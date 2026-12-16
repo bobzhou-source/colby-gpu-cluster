@@ -998,7 +998,6 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private var poseLayout: UUID?
     @ObservationIgnored private var poseRuins: ByPlot<RuinTier> = [:]
     @ObservationIgnored private var civicIDs: [String] = []
-    @ObservationIgnored private var hotIDs: [String] = []
     @ObservationIgnored private var ownIDs: [String] = []
     @ObservationIgnored private var activityPlots: [ActivitySite] = []
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
@@ -1120,7 +1119,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if nodes || sensor || moodChanged {
             let m = ClusterMood.build(scape: scape, identity: identity, telemetry: telemetry, tier: worldState?.sky.tier ?? .calm, now: date, vitals: vitals)
             if drift == nil || mood.wind != m.wind { drift = (date, cloudTravel(at: date)) }
-            if mood != m { (mood, hotIDs) = (m, m.hotPlotIDs) } }
+            if mood != m { mood = m } }
         evidence.observe(scape: scape, mood: mood, telemetry: telemetry, at: date)
         lure = Director.KaijuLure.hottest(in: scape, mood: mood)
         let events = ClusterWorldEvent.diff(previous: previous, current: next, identity: identity,
@@ -1497,7 +1496,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(ferry: cars.ferry, rowboat: boat, directives: d))
             agents.advance(to: date, drivers: .init(pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
-                drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, hotPlotIDs: override?.hotPlotIDs ?? hotIDs,
+                drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
                 ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
                 world: d.world, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
@@ -2318,6 +2317,7 @@ struct ClusterMood: Sendable, Equatable {
               cpuLoadByPlotID: cpuLoadByPlotID, ownJobPlotIDs: ownJobPlotIDs, activePlotIDs: activePlotIDs, drainedPlotIDs: drainedPlotIDs) }
     func slotTelemetry(plotID: String) -> SlotTelemetry? { nodesByPlotID[plotID]?.slotTelemetry }
     var hotPlotIDs: [String] { nodesByPlotID.compactMap { $0.value.isHot ? $0.key : nil }.sorted() }
+    var busyPlotIDs: [String] { nodesByPlotID.compactMap { id, node in let s = node.slotTelemetry; return max(node.utilization ?? 0, (s?.memoryUsedMiB ?? 0) / max(1, s?.memoryTotalMiB ?? 0)) >= 0.75 ? id : nil }.sorted() }
     var windSpeedMultiplier: Double { Self.bands[tier.rawValue].tempo } }
 
 extension WorldState {
