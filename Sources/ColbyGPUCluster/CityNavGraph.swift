@@ -315,11 +315,7 @@ struct CityNavGraph: Sendable {
     private mutating func layCamp(_ center: CGPoint) {
         guard let hub = transitHub else { return }
         let start = nodes.count, roots = component(hub)
-        var seats: [Int] = []
-        for r: CGFloat in [1.6, 2.75] {
-            for degree in [14, 76, 110, 156, 198, 240, 284, 332] {
-                let a = CGFloat(degree) * .pi / 180, p = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
-                if let id = add(p, .park) { seats.append(id) } } }
+        let seats = (ring(center, 1.6, 12) + ring(center, 2.75, 16)).compactMap { add($0, .park) }
         let loop = chain(ring(center, 4.4, 16))
         if let a = loop.first, let b = loop.last { link(a, b) }
         for y in -3...3 { for x in -3...3 where x * x + y * y <= 10 {

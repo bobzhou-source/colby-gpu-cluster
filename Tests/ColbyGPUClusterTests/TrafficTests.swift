@@ -201,30 +201,31 @@ final class CityTrafficControlTests: XCTestCase {
     func testCamperHandoffIsScopedToTheTaggedCampAndEndsWithItsLastBody() throws {
         let (now, simulation, clear) = combatTraffic(), paths = Self.colbyPaths
         let agents = simulation.agentSystem(scape: Self.colby, staticPaths: paths)
-        let policy = simulation.frame(scape: Self.colby, staticPaths: paths, date: now, band: .street, reduceMotion: false).policy
-        let job = PendingJob(id: "pending", user: "alice", name: "train", reason: "Resources", limitSeconds: 3600, partition: "gpu")
-        let camper = try XCTUnwrap(agents.waitingCitizen("camper", job: job, slot: 0, own: false, wait: nil))
-        let p = CGPoint(x: camper.pose.foot.x, y: camper.pose.foot.y)
-        let camp = try XCTUnwrap(paths.campgrounds.firstIndex { p.cityDistance($0.center) < 3 })
-        var other = CityActivityCitizen(id: "neighbor", role: camper.role, pose: camper.pose)
-        other.pose.camp = camp + 1
+        let policy = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
+        let plots = Array(Self.colby.plots.prefix(2)), camp = 0
+        let p = try XCTUnwrap(paths.campgrounds.first?.center)
+        var drivers = CityAgentDrivers()
+        let sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now)) })
+        // Assign one crew per camp independently of which side of town the fixture plots occupy.
+        drivers.roster.reconcile(plots, sites: sites, camps: plots.map { $0.footprint.cityCenter }, date: now)
         func visible(_ world: WorldSnapshot) -> Set<String> {
-            agents.advance(to: now, drivers: .init(), world: world, policy: policy, activityCitizens: [camper, other])
-            return Set(agents.frames.map(\.id))
+            agents.advance(to: now, drivers: drivers, world: world, policy: policy)
+            return Set(agents.frames.filter(\.seatedCamper).map(\.id))
         }
-        XCTAssertTrue(visible(clear.world).contains(camper.id))
+        let all = visible(clear.world)
+        let neighbors = Set(agents.frames.filter { $0.seatedCamper && p.cityDistance(.init(x: $0.x, y: $0.y)) > 3 }.map(\.id))
+        XCTAssertEqual(all.count, 4)
+        XCTAssertEqual(neighbors.count, 2)
         var state = try XCTUnwrap(simulation.worldState)
         for kind in [Combat.Kind.runner, .zombie] {
             state.combat.spawn(kind, 0, SIMD3(Float(p.x), Float(p.y), 0))
             state.combat.bodies[state.combat.bodies.count - 1].camp = camp
         }
         for _ in 0..<2 {
-            let shown = visible(state.snapshot())
-            XCTAssertFalse(shown.contains(camper.id))
-            XCTAssertTrue(shown.contains(other.id))
+            XCTAssertEqual(visible(state.snapshot()), neighbors)
             state.combat.bodies.remove(at: try XCTUnwrap(state.combat.bodies.firstIndex { $0.camp == camp }))
         }
-        XCTAssertTrue(visible(state.snapshot()).contains(camper.id))
+        XCTAssertEqual(visible(state.snapshot()), all)
     }
 
     func testRoadBodiesAndKaijuFeetStopAMovingCar() throws {

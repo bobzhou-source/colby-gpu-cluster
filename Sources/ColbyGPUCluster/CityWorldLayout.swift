@@ -344,30 +344,29 @@ struct Combat: Sendable {
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[raw] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
+  func crossings(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ field: WorldField?, radius: CGFloat = 0,
+                 _ visit: (Int, CityWorldBox, Float, Float) -> Void) {
+    let p = CGPoint(city: a), q = CGPoint(city: b), bounds = CGRect.citySpan(p, q).cityInset(-radius)
+    func intersect(_ i: Int, _ box: CityWorldBox) {
+      if let (lo, hi) = citySegmentInterval(p, q, box.footprint.cityInset(-radius)) { visit(i, box, Float(lo), Float(hi)) } }
+    nearby(bounds, intersect)
+    if let field { nearbyBarrier(bounds, field) { intersect(-1 - $0, $1) } } }
   func contact(_ a: SIMD3<Float>, _ b: SIMD3<Float>, height: (Float) -> Float, apex: Float = 0,
                field: WorldField? = nil, radius: CGFloat = 0) -> (Float, Int32, Bool)? {
-    guard !boxes.isEmpty || field != nil && !barriers.isEmpty else { return nil }
-    let p = CGPoint(city: a), q = CGPoint(city: b), bounds = CGRect.citySpan(p, q).cityInset(-radius)
     var hit: (Float, Int32, Bool)?
-    func intersect(_ i: Int, _ box: CityWorldBox) {
-      guard bounds.maxX >= box.minX, bounds.minX <= box.maxX, bounds.maxY >= box.minY, bounds.minY <= box.maxY,
-            let (lo, hi) = citySegmentInterval(p, q, box.footprint.cityInset(-radius)) else { return }
-      let enter = Float(lo), exit = Float(hi), top = Float(box.maxZ), base = Float(box.minZ), z = height(enter)
+    crossings(a, b, field, radius: radius) { i, box, enter, exit in
+      let top = Float(box.maxZ), base = Float(box.minZ), z = height(enter)
       let peak = min(exit, max(enter, apex))
-      var t = enter, roof = false
-      if z > top || z >= top - 0.0001 && apex > enter {
-        guard height(exit) < top || exit > peak && height(exit) == top else { return }
-        roof = true
-      } else if z < base { guard height(peak) >= base else { return } }
+      let roof = z > top || z >= top - 0.0001 && apex > enter
+      if roof { let end = height(exit); guard end < top || exit > peak && end == top else { return } }
+      else if z < base && height(peak) < base { return }
+      var t = roof ? peak : enter
       if roof || z < base { var end = roof ? exit : peak
-        if roof { t = peak }
         for _ in 0..<12 { let m = (t + end) * 0.5
           if roof ? height(m) > top : height(m) < base { t = m } else { end = m } }
         t = end }
-      if t == 0, radius > 0, z < top, Self.leaves(p, q, box.footprint) { return }
+      if t == 0, radius > 0, z < top, Self.leaves(CGPoint(city: a), CGPoint(city: b), box.footprint) { return }
       if hit == nil || t < hit!.0 { hit = (t, Int32(i), roof) } }
-    nearby(bounds, intersect)
-    if let field { nearbyBarrier(bounds, field) { intersect(-1 - $0, $1) } }
     return hit }
   func blocked(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Bool {
     // Straight sight lines need only the z interval across each footprint, not a ballistic root search.
@@ -437,7 +436,8 @@ struct Combat: Sendable {
         if b.kind.crew || support(end, f).surface != .air, let r = r?.cityInset(0.31), !r.isEmpty, r.cityInset(-0.31).contains(point), !r.contains(CGPoint(city: end)) {
           end.x = end.x.clamped(to: Float(r.minX)...Float(r.maxX)); end.y = end.y.clamped(to: Float(r.minY)...Float(r.maxY))
           if dry(end, f, r) == nil { end = berth(end, f, r) ?? p }
-          (b.v.x, b.v.y) = ((end.x - p.x) / t, (end.y - p.y) / t) } } }
+          (b.v.x, b.v.y) = ((end.x - p.x) / t, (end.y - p.y) / t) }
+        if b.kind.crew, dry(end, f) == nil || support(end, f).z > p.z + vz * vz / 56 { b.v.x = 0; b.v.y = 0 } } }
     b.lift(now) }
   private func fly(_ b: inout Body, _ f: WorldField, _ now: Double) -> Bool { let start = b.flight, p = b.p, q = b.arc(start + Self.dt)
     let vz = b.v.z
@@ -449,7 +449,7 @@ struct Combat: Sendable {
         duration *= t; s = (z, .roof, i)
       } else { duration *= max(0, t - 0.002); side = box } }
     // A descending body can cross the slab before the projected endpoint reaches a wall or a gap.
-    let deck = Float(f.plotZ[Int(b.plot)])
+    let deck = b.kind.crew && !f.islandOrd[Int(b.plot)] ? support(p, f).z : Float(f.plotZ[Int(b.plot)])
     if p.z >= deck, height(duration / Self.dt) < deck, p.z > deck || vz > 0 {
       let t = (vz + sqrt(vz * vz + 56 * (p.z - deck))) / 28, base = support(b.arc(start + t), f)
       if base.surface == .ground, base.z == deck { duration = t; s = base; side = nil } }
@@ -2114,7 +2114,7 @@ extension Combat {
     b.tactic = kite ? .kite : cover ? .flank : nearest > 5 || finish ? .advance : .hold
     if kite { b.desired = movement(b, to: 2 * b.p - near, speed: 2.4, f) }
     else if cover { b.desired = movement(b, to: p, speed: 1.5, f) }
-    else if b.tactic == .advance && thermal == nil {
+    else if b.tactic == .advance, thermal == nil, alive > 0 || b.kind != .hazmat {
       let goal = (finish || distance(b.p, formation) < 0.7) && alive > 0 ? p : formation
       if distance(b.p, goal) > 0.25 { b.desired = movement(b, to: goal, speed: 1.2, f) } }
     guard target != nil, !cover, b.cooldown == 0, b.kind != .hazmat else { return }

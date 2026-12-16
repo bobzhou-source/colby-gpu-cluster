@@ -384,17 +384,14 @@ final class CityReactivityHitTests: XCTestCase {
         func reason(_ target: CityHitTarget) throws -> String {
             try XCTUnwrap(CityWhyText.text(for: target, frame: frame, scape: scape, band: .city), "\(target)")
         }
-        let queued = try XCTUnwrap(frame.agents.first { $0.pendingJobID == "q1" })
-        XCTAssertEqual(queued.id, director.crewLedger.crews["q1"]?.members.first)
-        let waiter = try reason(.agent(queued.id))
-        XCTAssertTrue(waiter.contains("Resources"), waiter)
+        XCTAssertFalse(frame.agents.contains { $0.pendingJobID == "q1" && $0.seatedCamper })
+        XCTAssertTrue(frame.vehicles.queue.contains { $0.id == "commuter-q1" })
         let commute = try XCTUnwrap(frame.vehicles.commuteByPlotID["n1-gpu1"]?.first)
         let commuteText = try reason(.commuteCar(commute.id))
         for part in ["n1", "94883", "alice"] { XCTAssertTrue(commuteText.contains(part), commuteText) }
         let queueText = try reason(.queuedCar("commuter-q1"))
         XCTAssertTrue(queueText.contains("q1") && queueText.contains("Resources"), queueText)
-        let campText = try reason(.campground(0))
-        XCTAssertTrue(campText.contains("1 GPU") && campText.contains("Resources"), campText)
+        XCTAssertEqual(try reason(.campground(0)), "No crews laid off", "Queued jobs wait on the highway, not in the parks")
         XCTAssertEqual(try reason(.worksGate), "1 CPU job queued · Priority")
         XCTAssertEqual(try reason(.duck(0)), "Duck · drifting downriver")
         XCTAssertEqual(try reason(.activity(.kite)), "Kite · catching the breeze")

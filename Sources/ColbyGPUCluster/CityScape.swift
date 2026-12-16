@@ -735,11 +735,9 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         return curve + [(centerX, deck.minY)] }()
     static var stub: CityLine { [(centerX, deck.maxY), (join.x, join.y)] }
     static var crossing: CityLine { approach + stub } }
-extension CitySceneStaticPaths.Campground { var headingStep: Int { Self.headingStep(heading) }
+extension CitySceneStaticPaths.Campground { var headingStep: Int { CityVoxelStack.angleStep(heading: heading) }
     var quantizedHeading: CGFloat { CityVoxelStack.heading(angleStep: headingStep) }
-    static func headingStep(_ heading: CGFloat) -> Int { CityVoxelStack.angleStep(heading: heading) }
-    func world(_ local: CGPoint) -> CGPoint { let angle = quantizedHeading, c = cos(angle), s = sin(angle)
-        return CGPoint(x: center.x + local.x * c - local.y * s, y: center.y + local.x * s + local.y * c) }
+    func world(_ local: CGPoint) -> CGPoint { local.applying(CGAffineTransform(translationX: center.x, y: center.y).rotated(by: quantizedHeading)) }
     func worldRect(_ part: CityCampgroundLayout.Part) -> CGRect {
         world(part.center).cityRotated(halfWidth: part.half.width, halfDepth: part.half.height, angle: quantizedHeading) }
     var obstacles: [CGRect] { CityCampgroundLayout.tents.map { worldRect($0).cityInset(-CityCampgroundLayout.guyRopePadding) } + CityCampgroundLayout.gear.map(worldRect) }
@@ -760,22 +758,39 @@ enum CityCampgroundLayout {
     static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
     static let bedroll = part(CityVoxelProps.campBedrollPivot, extent: CityScale.Prop.campBedroll)
     static let gear = [hearth] + tents.map(\.backpack) + benches + [thermos, bedroll] }
-struct CityCampgroundQueue: Equatable, Sendable { let pendingGPU, pendingCPU, tentCount: Int, reasonText: String
-    static let empty = Self(gpu: [], cpu: [])
-    init(gpu: [PendingJob], cpu: [PendingJob]) {
-        (pendingGPU, pendingCPU, tentCount) = (gpu.count, cpu.count, min(3, (gpu.count + cpu.count + 1) / 2))
-        if let head = gpu.first ?? cpu.first {
-            let queue = gpu.isEmpty ? "\(pendingCPU) CPU" : cpu.isEmpty ? "\(pendingGPU) GPU" : "\(pendingGPU) GPU + \(pendingCPU) CPU"
-            let reason = head.reason.isEmpty ? "Waiting for allocation" : head.reason
-            reasonText = "\(queue) queued · \(reason) (\(tentCount) \(tentCount == 1 ? "tent" : "tents"))"
-        } else { reasonText = "Queue clear · Camp packed up" } } }
+struct CityCampRoster: Equatable, Sendable {
+    struct Entry: Equatable, Sendable { let plot: String, slot: Int, since: Date
+        var pack: Date?; var packEnd: Date? { pack.map { $0 + 3 } }
+        func packing(at date: Date) -> Bool { guard let pack, let packEnd else { return false }; return (pack..<packEnd).contains(date) } }
+    private var groups: [[Entry]] = []
+    func tents(_ camp: Int) -> [Entry] { groups.indices.contains(camp) ? groups[camp] : [] }
+    func count(_ camp: Int) -> Int { 2 * tents(camp).count(where: { $0.pack == nil }) }
+    func reasonText(_ camp: Int) -> String { let crew = tents(camp), ids = crew.compactMap { $0.pack == nil ? $0.plot : nil }
+        if ids.isEmpty { return crew.isEmpty ? "No crews laid off" : "Back to work · " + crew.map(\.plot).joined(separator: ", ") }
+        return "\(ids.count) \(ids.count == 1 ? "crew" : "crews") laid off · \(ids.joined(separator: ", ")) · waiting for work" }
+    mutating func finish(_ ids: Set<String>) { for i in groups.indices { groups[i].removeAll { $0.pack != nil && ids.contains($0.plot) } } }
+    mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteLifecycle], camps: [CGPoint], date: Date) {
+        var next = [[Entry]](repeating: [], count: camps.count), arriving: [(String, Int, Date)] = []
+        func before(_ a: String, _ b: String) -> Bool { a.compare(b, options: [.numeric, .forcedOrdering]) == .orderedAscending }
+        for plot in plots { let id = plot.id, p = plot.footprint.cityCenter
+            guard let site = sites[id], let i = camps.indices.min(by: { p.cityDistance(camps[$0]) < p.cityDistance(camps[$1]) }) else { continue }
+            let old = tents(i).first { $0.plot == id }
+            if old?.pack == nil, site.occupancy == .free, let since = site.lastConfirmedBusyAt, (0..<43_200).contains(date.timeIntervalSince(since)) {
+                if let old { next[i].append(.init(plot: id, slot: old.slot, since: since)) } else { arriving.append((id, i, since)) }
+            } else if var e = old { e.pack = e.pack ?? date; next[i].append(e) } }
+        // A bedroll holds its seat during the strike, not during the walk home.
+        arriving.sort { before($0.0, $1.0) }
+        for (id, i, since) in arriving {
+            if let slot = CityCampgroundLayout.tents.indices.first(where: { s in !next[i].contains { $0.slot == s && ($0.pack == nil || $0.packing(at: date)) } }) {
+                next[i].append(.init(plot: id, slot: slot, since: since)) } }
+        for i in next.indices { next[i].sort { before($0.plot, $1.plot) } }
+        groups = next } }
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1
-    let queue: CityCampgroundQueue, light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?
-    var tentCount: Int { queue.tentCount }
-    var reasonText: String { queue.reasonText }
-    init(queue: CityCampgroundQueue, center: CGPoint, seed: Int, policy: CityWorldPolicy, beat: Double, date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
-        self.queue = queue
-        fireIntensity = queue.tentCount > 0 ? policy.campfireIntensity : 0
+    private let roster: CityCampRoster, camp: Int; let light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?, tentCount: Int
+    var entries: [CityCampRoster.Entry] { roster.tents(camp) }; var reasonText: String { roster.reasonText(camp) }
+    init(roster: CityCampRoster, camp: Int, center: CGPoint, seed: Int, policy: CityWorldPolicy, beat: Double, date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
+        (self.roster, self.camp, tentCount) = (roster, camp, roster.count(camp) / 2)
+        fireIntensity = tentCount > 0 ? policy.campfireIntensity : 0
         guard fireIntensity > 0 else { (light, stokeProgress) = (nil, nil); return }
         stokeProgress = reduceMotion ? nil : stokedAt.flatMap { let elapsed = date.timeIntervalSince($0)
             return 0 <= elapsed && elapsed < Self.stokeDuration ? elapsed / Self.stokeDuration : nil }

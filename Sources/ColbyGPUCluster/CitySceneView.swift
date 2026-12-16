@@ -892,7 +892,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case .ufo: director.triggerUFOInvestigate(at: date)
         case .balloon: director.triggerBalloonBurner(at: date)
         case .ferry: director.triggerFerryHorn(at: date)
-        case let .campground(index): director.triggerCampfireStoke(index: index, at: date)
+        case let .campground(index): if let frame = publication?.frame, frame.campground.count(index) > 0 { director.triggerCampfireStoke(index: index, at: date) }
         case let .picnic(id): director.triggerCorgiJoy(plotID: id, at: date)
         case let .plot(id), let .civicIsland(id): selectedPlotID = id
         case .commuteCar, .queuedCar, .tree, .duck, .worksGate, .activity, .fantasy, .meteor, .telemetryProp, .telemetryLink,

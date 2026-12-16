@@ -191,6 +191,18 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     context.concatenate(CGAffineTransform(translationX: camera.translation.width, y: camera.translation.height).scaledBy(x: camera.scale, y: camera.scale))
     (voxelFrame.viewport, voxelFrame.worldTransform) = (pass.visible.cityInset(-1), context.transform)
     hitSink?.beginFrame(camera: camera, canyonRim: chasm)
+    let golem = frame.fantasy.golem, center = golem.location ?? golem.center, focus = golem.recoverySite ?? golem.threat
+    let meadowZ = Meadow.elevation(xy(center.x - golem.center.x, center.y - golem.center.y))
+    let titanZ = meadowZ < 0 ? meadowZ : scape.groundZ(x: center.x, y: center.y), titanAnchor = project(center.x, center.y, titanZ)
+    let wink = golem.heading != nil ? nil : frame.titanWinkUntil.flatMap { Simulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date) }
+    let titanWake = wink != nil || golem.heading != nil || golem.ward > 0 ? 1 : max(frame.titanWake, golem.runes)
+    let heading = golem.heading ?? focus.map { atan2($0.y - center.y, $0.x - center.x) }, angle = heading.map { bearing($0 - .pi / 2) } ?? Titan.angle
+    let titan = Titan(wake: titanWake, load: max(frame.titanLoad, golem.runes), winking: wink != nil, beat: frame.beat, reduceMotion: reduceMotion,
+                      yaw: angle, gait: golem.gait, step: golem.strideStep, braced: golem.ward > 0)
+    let titanBounds = titan.projectedBounds(at: titanAnchor), paintTitan = visible.intersects(titanBounds.cityInset(-2))
+    if paintTitan { let stride = voxelFrame.stride(for: Titan.scale), cache = CityVoxelCache.shared
+      cache.prepare(titan.body, stride: stride)
+      if let legs = titan.legs { cache.prepare(legs.far, stride: stride); cache.prepare(legs.near, stride: stride) } }
     river(&context, pass)
     var queue = DrawQueue()
     let boatCrew = CityWatercraftCrew(agents: frame.agents), bounds = staticPaths.groundWorldBounds
@@ -331,17 +343,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
           tractorVortex(&ctx, ufo, pass) } }
       let saucer = Entity("ufo-hull", .init(ufo.x, ufo.y, ufo.altitude), .aerial, box: ufoBox, bounds: ufoBounds, target: .ufo, radius: 6)
       aircraft(saucer, .init("ufo-voxel-hull", Aerial.ufoHull)) { ink in saucerLights(&ink, event: ufo, beat: frame.beat, sample: sample) } }
-    let golem = frame.fantasy.golem, center = golem.location ?? golem.center, deployed = golem.heading != nil
-    let meadowZ = Meadow.elevation(xy(center.x - golem.center.x, center.y - golem.center.y))
-    let titanZ = meadowZ < 0 ? meadowZ : scape.groundZ(x: center.x, y: center.y), titanAnchor = project(center.x, center.y, titanZ)
-    let wink = deployed ? nil : frame.titanWinkUntil.flatMap { Simulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date) }
-    let titanWake = wink != nil || deployed || golem.ward > 0 ? 1 : max(frame.titanWake, golem.runes)
-    let focus = golem.recoverySite ?? golem.threat
-    let heading = golem.heading ?? focus.map { atan2($0.y - center.y, $0.x - center.x) }
-    let angle = heading.map { bearing($0 - .pi / 2) } ?? Titan.angle
-    let titan = Titan(wake: titanWake, load: max(frame.titanLoad, golem.runes), winking: wink != nil, beat: frame.beat, reduceMotion: reduceMotion,
-                      yaw: angle, gait: golem.gait, step: golem.strideStep, braced: golem.ward > 0)
-    let titanBounds = titan.projectedBounds(at: titanAnchor), titanBox = titan.worldBox(at: center, surfaceZ: titanZ)
+    let titanBox = titan.worldBox(at: center, surfaceZ: titanZ)
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
     if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * Units.groundTexelsPerWorldUnit / scale).rounded())
       let hit = Entity("titan", .init(titanBox.maxX, titanBox.maxY, titanZ), box: titanBox, bounds: titanBounds, target: .titan)
@@ -356,7 +358,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
           stamp.paint(in: ctx, z: titanZ, center: nil, lights: lights, nearby: true, pick: pick) { part.model.stack } } }
       let body = layer(titan.body, after: titan.legs.map { layer($0.far) }), paint = titan.legs.map { layer($0.near, after: body) } ?? body
       queue.add(box: titanBox, screenBounds: titanBounds, priority: hit.sortKey) { ctx in
-        if visible.intersects(titanBounds.cityInset(-2)) { paint(&ctx)
+        if paintTitan { paint(&ctx)
           titan.drawPupils(context: &ctx, at: titanAnchor, target: gaze, wake: titanWake, reduceMotion: reduceMotion) }
         guard let wink else { return }
         let head = titan.headSocket(at: titanAnchor)
@@ -516,7 +518,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
   var activeCrewByPlot: [String: Int] = [:]
-  let roadCondition: CityRoadCondition?, rowboat: CityWatercraftCrew.RowboatPose?, campground: CityCampgroundQueue, campfireStokes: [Int: Date]
+  let roadCondition: CityRoadCondition?, rowboat: CityWatercraftCrew.RowboatPose?, campground: CityCampRoster, campfireStokes: [Int: Date]
   let ferryHorn: Date?, cpuPending: [PendingJob]
   let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
   var beat: Double { directives.world.beat }
@@ -542,8 +544,6 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
       text += " · \(phase): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)"
     }
     return text }
-  func campgroundState(index: Int, center: CGPoint, seed: Int, date: Date, reduceMotion: Bool) -> CityCampgroundState {
-    CityCampgroundState(queue: campground, center: center, seed: seed, policy: policy, beat: beat, date: date, stokedAt: campfireStokes[index], reduceMotion: reduceMotion) }
   func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? Weather.lightningFlash(time: beat, tier: mood.tier, reduceMotion: false) } }
 struct ClusterVitals: Equatable, Sendable {
   var pendingJobs = 0, totalGPUs = 0, usedGPUs = 0
@@ -1242,45 +1242,42 @@ extension CityRenderer {
       let variant = (seed >> 8) & 3, wilted = ruinClearsLeisure(at: xy(prop.x, prop.y))
       return .init("prop.planter.\(variant).\(wilted)") { Props.planter(variant: variant, wilted: wilted) } } }
   private static let campTentVoxelKeys = (0..<3).map { "camp-tent-\($0)" }, occupiedCampTentVoxelKeys = (0..<3).map { "camp-tent-\($0).occupied" }, campBenchVoxelKeys = (0..<2).map { "camp-bench-\($0)" }
-  private func drawCampgroundClearings(_ context: inout CanvasInk, _ pass: Pass) {
-    let plan = pass.plan, chasm = pass.chasm, sample = pass.sample, cull = plan.visibleRect.padded(44, 24), sunnyGrass = RGB.mix(Paint.ground, Paint.paper, 0.14)
-    var grass = CityPalette.nightify(sunnyGrass, night: sample.night)
-    if storm { grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: sample.night)) }
+  func visitCamps(in visible: CGRect, _ visit: (Int, CitySceneStaticPaths.Campground) -> Void) { let keepout = staticPaths.canyon?.rim.cityInset(-6)
+    for (i, camp) in staticPaths.campgrounds.enumerated() where visible.contains(camp.center.cityProjection) && keepout?.contains(camp.center) != true { visit(i, camp) } }
+  func campState(_ i: Int, _ camp: CitySceneStaticPaths.Campground, _ frame: CityFrameState, _ date: Date) -> CityCampgroundState {
+    .init(roster: frame.campground, camp: i, center: camp.center, seed: camp.seed, policy: frame.policy, beat: frame.beat, date: date, stokedAt: frame.campfireStokes[i], reduceMotion: reduceMotion) }
+  private func drawCampgroundClearings(_ context: inout CanvasInk, _ pass: Pass) { let night = pass.sample.night
+    var grass = CityPalette.nightify(RGB.mix(Paint.ground, Paint.paper, 0.14), night: night)
+    if storm { grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: night)) }
     let color = grass.color.opacity(0.74)
-    for camp in staticPaths.campgrounds where chasm?.cityInset(-6).contains(camp.center) != true { let point = camp.center.cityProjection
-      if cull.contains(point) { Grid.wash(&context, at: point, rx: 40, ry: 20, color: color) } } }
+    visitCamps(in: pass.visible.padded(44, 24)) { _, camp in Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
   // Sort tents, logs and hearth independently so campers can sit behind them.
   private func enqueueCampgrounds(_ pass: Pass, into queue: inout DrawQueue) {
-    let frame = pass.frame, date = pass.date, plan = pass.plan, chasm = pass.chasm, tentCount = frame.campground.tentCount, campersSheltering = !frame.policy.campersOutside
-    for (index, camp) in staticPaths.campgrounds.enumerated() where chasm?.cityInset(-6).contains(camp.center) != true {
-      let center = camp.center, extent = WorldBox.around(x: center.x, y: center.y, radius: tentCount == 0 ? 1.8 : 3.4, z0: 0, z1: tentCount == 0 ? 0.8 : 1.4)
-      guard plan.visibleRect.intersects(extent.projectedBounds.cityInset(-10)) else { continue }
-      let state = frame.campgroundState(index: index, center: center, seed: camp.seed, date: date, reduceMotion: reduceMotion), angle = camp.headingStep
-      typealias Layout = CityCampgroundLayout
-      func part(_ id: String, _ rect: CGRect, _ height: CGFloat, at point: CGPoint, _ model: Model, shadow: Model? = nil, after: CityLiveDraw? = nil) {
-        let box = WorldBox(rect, height: height), entity = Entity("campground-\(index)-\(id)", .init(rect.midX, rect.midY),
+    typealias Layout = CityCampgroundLayout
+    visitCamps(in: pass.visible.padded(48, 42)) { index, camp in
+      let frame = pass.frame, state = campState(index, camp, frame, pass.date), angle = camp.headingStep
+      @MainActor func part(_ id: String, _ piece: Layout.Part, _ model: Model, pack: Bool = false, shadow: Model? = nil, after: CityLiveDraw? = nil) {
+        let base = camp.worldRect(piece), rect = pack ? base.union(camp.worldRect(piece.backpack)) : base
+        let box = WorldBox(rect, height: piece.height), entity = Entity("campground-\(index)-\(id)", .init(rect.midX, rect.midY),
           box: box, order: box.centroidKey, visual: box.projectedBounds.cityInset(-2), target: .campground(index))
-        pass.sprites.put(&queue, entity, model, at: point, angle: angle, scale: Units.campgroundScale, silhouette: shadow, after: after) }
-      func pivot(_ p: (Int, Int)) -> CGPoint { camp.world(xy(CGFloat(p.0) / Layout.texelsPerUnit, CGFloat(p.1) / Layout.texelsPerUnit)).cityProjection }
-      let hearth = Model("camp-hearth") { Props.campHearth() }
-      let fire = state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth
+        pass.sprites.put(&queue, entity, model, at: xy(base.midX, base.midY).cityProjection, angle: angle, scale: Units.campgroundScale, silhouette: shadow, after: after) }
+      let hearth = Model("camp-hearth") { Props.campHearth() }; let fire = state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth
       var flame: CityLiveDraw?
       if state.fireIntensity >= Props.campfireCoalsThreshold {
-        let seconds = pass.time + Double(camp.seed % 251) / 29, ember = Anchor3D(center, Props.campfireCoalHeight)
+        let seconds = pass.time + Double(camp.seed % 251) / 29, ember = Anchor3D(camp.center, Props.campfireCoalHeight)
         let plume = VolumetricPlume(reduceMotion ? 0 : seconds, frame.mood.wind), flash = sin((state.stokeProgress ?? 0) * .pi)
         flame = { plume.fire($0, ember, size: 0.39 + flash * 0.13, strength: unit(state.fireIntensity * 1.35 + flash * 0.18)) } }
-      part("fire", camp.worldRect(Layout.hearth), Layout.hearth.height, at: center.cityProjection, fire, shadow: hearth, after: flame)
-      guard state.tentCount > 0 else {
-        part("bedroll", camp.worldRect(Layout.bedroll), Layout.bedroll.height, at: pivot(Props.campBedrollPivot), .init("camp-bedroll") { Props.campBedroll() })
-        continue }
-      for (i, tent) in Layout.tents.prefix(state.tentCount).enumerated() {
-        let rect = camp.worldRect(tent).union(camp.worldRect(tent.backpack)), plain = Model(Self.campTentVoxelKeys[i]) { Props.campTent(index: i, occupied: false) }
-        let tentModel = campersSheltering ? Model(Self.occupiedCampTentVoxelKeys[i]) { Props.campTent(index: i, occupied: true) } : plain
-        part("tent-\(i)", rect, tent.height, at: camp.world(tent.center).cityProjection, tentModel, shadow: plain) }
-      for (i, bench) in Layout.benches.enumerated() {
-        part("bench-\(i)", camp.worldRect(bench), bench.height, at: pivot(Props.campBenchPivots[i]), .init(Self.campBenchVoxelKeys[i]) { Props.campBench(index: i) }) }
-      part("thermos", camp.worldRect(Layout.thermos), Layout.thermos.height, at: pivot(Props.campThermosPivot), .init("camp-thermos") { Props.campThermos() })
-    } }
+      part("fire", Layout.hearth, fire, shadow: hearth, after: flame)
+      for entry in state.entries { let i = entry.slot, tent = Layout.tents[i]
+        if entry.packing(at: pass.date) {
+          part("bedroll-\(i)", .init(center: tent.center, half: Layout.bedroll.half, height: Layout.bedroll.height), .init("camp-bedroll", Props.campBedroll))
+        } else if entry.pack == nil {
+          let plain = Model(Self.campTentVoxelKeys[i]) { Props.campTent(index: i) }
+          let model = frame.policy.campersOutside ? plain : Model(Self.occupiedCampTentVoxelKeys[i]) { Props.campTent(index: i, occupied: true) }
+          part("tent-\(i)", tent, model, pack: true, shadow: plain) } }
+      guard state.tentCount > 0 else { return }
+      for (i, bench) in Layout.benches.enumerated() { part("bench-\(i)", bench, .init(Self.campBenchVoxelKeys[i]) { Props.campBench(index: i) }) }
+      part("thermos", Layout.thermos, .init("camp-thermos", Props.campThermos)) } }
   func streetLampLevel(at point: CGPoint) -> Double { let stage = roadCondition?.lampStage(at: point) ?? .maintained
     guard stage < .overgrown, !power.lampOut(point) else { return 0 }
     return stage == .weathered ? 0.55 : 1 }
@@ -1784,6 +1781,7 @@ struct VolumetricPlume {
   struct Field {
     private struct Parcel { let at: CGPoint, depth, radius, heat: Double }
     private var cells: [Parcel] = [], edges = SIMD4<Double>(repeating: .infinity), hasSmoke = false
+    init(capacity: Int = 0) { cells.reserveCapacity(capacity) }
     private static let grain = (0..<256).map { i -> Double in let x = i & 15, y = i >> 4; return Double((x * 31 ^ y * 71 ^ x * (y * 7)) & 15) / 15 }
     mutating func add(_ p: P, _ r: Double, _ heat: Double) {
       let at = project(p.x, p.y, p.z), radius = r * 7.5
@@ -1852,7 +1850,7 @@ struct VolumetricPlume {
   private static let tongueSamples = (0...23).map { j in let t = Double(j) / 23
     return (t, basis(8 * t), basis(19 * t), basis(12 * t)) }
   private static func basis(_ angle: Double) -> SIMD2<Double> { .init(sin(angle), cos(angle)) }
-  func tongues(_ base: P, _ size: Double, sampleStride: Int) -> Field { var field = Field()
+  func tongues(_ base: P, _ size: Double, sampleStride: Int) -> Field { var field = Field(capacity: 7 * Self.tongueSamples.count / sampleStride)
     for i in -3...3 {
       let lane = Double(i), a = lane * 2.4, phase = time * 6 + a + base.x - base.y, reach = lane * 0.135
       let wave = Self.basis(phase), twice = Self.basis(phase * 2), tilt = 0.054 * sin(a)
@@ -1866,7 +1864,7 @@ struct VolumetricPlume {
 private extension VolumetricPlume {
   func fire(_ ctx: CanvasInk, _ anchor: Anchor3D, size: Double, strength: Double, visible: CGRect? = nil, coarse: Bool = false) {
     let base = anchor.xyz, pitch = max(0.12, (coarse ? 0.28 : 0.18) * size), sampleStride = coarse ? 2 : 1
-    var smoke = Field(), fire = tongues(base, size, sampleStride: sampleStride), sparks = Path(), gold = Path()
+    var smoke = Field(capacity: 68 / sampleStride), fire = tongues(base, size, sampleStride: sampleStride), sparks = Path(), gold = Path()
     for i in stride(from: 0, to: 34, by: sampleStride) {
       // Sample a continuous column. Advect the eddies through it, not isolated puffs.
       let u = Double(i) / 34, a = 14 * u - time * 2.7 + base.x, bend = wind * 1.6 * u * u + 0.21 * u * sin(a)
@@ -1884,8 +1882,8 @@ private extension VolumetricPlume {
   func torrent(_ ctx: CanvasInk, _ from: P, _ to: P, _ strength: Double, visible: CGRect, coarse: Bool) {
     let delta = to - from, side = P(-delta.y, delta.x, 0) / max(0.01, hypot(delta.x, delta.y))
     let up = simd_cross(delta / max(0.01, simd_length(delta)), side)
-    var jet = Field()
     let samples = coarse ? 36 : 96
+    var jet = Field(capacity: 2 * (samples + 1) + samples / 2 + 2 + 3 * 54)
     for i in 0...samples {
       let u = Double(i) / Double(samples), swell = 0.96 + 0.21 * sin(19 * u - time * 12) + 0.13 * sin(37 * u - time * 17)
       let r = (0.52 + 0.68 * u) * swell, arc = u * (1 - u)
@@ -1916,9 +1914,9 @@ private extension VolumetricPlume {
   private static let dust: [UInt32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0x57493E, 0x786552, 0x978168, 0xB39B79, 0xD5BE9A]
   func dustWave(_ ctx: CanvasInk, _ base: P, age u: Double, spread: Double, strength: Double, ring: Bool = true) {
     guard (0..<1).contains(u) else { return }
-    var roll = Field()
-    for i in 0..<(ring ? 64 : 13) {
-      let a = Double(i) * 2.39996, grit = sin(a * 6.8), r = spread * (0.16 + 0.84 * sqrt(u)) * (ring ? 1 + 0.08 * grit : 0.57 + 0.43 * grit)
+    let count = ring ? 64 : 13, radius = spread * (0.16 + 0.84 * sqrt(u))
+    var roll = Field(capacity: count)
+    for i in 0..<count { let a = Double(i) * 2.39996, grit = sin(a * 6.8), r = radius * (ring ? 1 + 0.08 * grit : 0.57 + 0.43 * grit)
       let p = base + P(cos(a) * r + 0.8 * wind * u, sin(a) * r, u * (0.65 + 0.44 * grit))
       roll.add(p, (0.27 + 0.55 * u + grit * 0.11) * (ring ? 1.35 : 1), -1) }
     roll.draw(ctx, Self.dust, 0.44, strength * min(1, u * 18) * pow(1 - u, 0.78)) }
@@ -2774,10 +2772,11 @@ extension CityRenderer {
           VolumetricPlume(0, 0).dustWave(ctx, to.xyz, age: u, spread: 0.7, strength: fade, ring: false)
           return }
         let color: UInt32 = splash ? 0xC0F9FF : heavy ? 0xFF8F32 : shot ? 0xFFE78A : 0x9ECE66
-        var spray = VolumetricPlume.Field(), sparks = Path()
+        let count = splash ? 18 : heavy ? 12 : 7
+        var spray = VolumetricPlume.Field(capacity: count), sparks = Path()
         if splash { let p = to.projected, r = 0.45 + 1.3 * u, rx = r * Iso.s, ry = r * Iso.fy
           ctx.outline(Path(ellipseIn: region(p.x - rx, p.y - ry, 2 * rx, 2 * ry)), FX.color(color).opacity(fade * 0.66), 0.6) }
-        for j in 0..<(splash ? 18 : heavy ? 12 : 7) {
+        for j in 0..<count {
           let angle = Double(j) * 2.39996 + Double(event.body & 7), reach = spread * u * (0.5 + Double(j % 4) * 0.18)
           let lift = splash ? 6 * u * (1 - u) * (0.5 + Double(j % 5) * 0.12) : 0.65 * u
           let p = to.xyz + SIMD3(cos(angle) * reach, sin(angle) * reach, lift)
@@ -3273,11 +3272,9 @@ extension CityRenderer {
   var misses: [String: Int] { ["shaded": CityVoxelCache.shared.shadedMisses, "shadow": shadows.misses, "placement": recent.misses] }
   func model(_ key: String, build: () -> Stack) -> Stack { models.cached(key as NSString) { Model(build()) }.stack }
   func shadow(key: String, angle: Int, lighting: Light, stride: Int, elevation: Int, layer: Stack.ShadowLayer, modelKey: String?, build: () -> Stack) -> Stamp? {
-    let geometry = lighting.geometryKey
-    let keyLighting = switch layer {
-    case .combined: geometry
-    case .opaqueCast, .waterCast: CityLighting.GeometryKey(shadowXQuarterUnits: geometry.shadowXQuarterUnits, shadowYQuarterUnits: geometry.shadowYQuarterUnits, castAlpha: 0, contactAlpha: 0)
-    case .contact: CityLighting.GeometryKey(shadowXQuarterUnits: 0, shadowYQuarterUnits: 0, castAlpha: 0, contactAlpha: geometry.contactAlpha) }
+    let g = lighting.geometryKey, contact = layer == .contact
+    let keyLighting = CityLighting.GeometryKey(shadowXQuarterUnits: contact ? 0 : g.shadowXQuarterUnits, shadowYQuarterUnits: contact ? 0 : g.shadowYQuarterUnits,
+      castAlpha: layer == .combined ? g.castAlpha : 0, contactAlpha: contact || layer == .combined ? g.contactAlpha : 0)
     let id = ShadowKey(model: key, angle: angle & 15, stride: stride, elevation: elevation, layer: layer, lighting: keyLighting)
     if let hit = shadows.value(for: id) { return hit }
     guard let projection = model(modelKey ?? key, build: build).shadow(lighting: lighting, angle: angle, stride: stride, elevation: elevation, layer: layer) else { return nil }
@@ -3292,44 +3289,33 @@ extension CityRenderer {
     let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y, pivot = xy(x, y - offset.worldZ * Iso.fz)
     let fog = shroud ? Int((elevation * 2).rounded()) : nil, smoke = frame.smoke(at: pivot, surfaceZ: elevation)
     func shade(_ lights: [CityPixelLight]) -> Stamp {
-      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke) {
+      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke, extraLights: extraLights) {
         model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: max(1, modelScale)) } }
-    guard nearbyLights, frame.hasSurfaceLights else { return shade(modelScale == 1 ? extraLights : extraLights.map { Self.scaled($0, by: modelScale) }) }
+    guard nearbyLights, frame.hasSurfaceLights else { return shade([]) }
     let zBucket = Int((elevation * Units.groundTexelsPerWorldUnit).rounded()), id = PlacementKey(asset: key, angle: angle & 15, stride: stride, modelScale: modelScale, groundX: Int(x),
                groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), storm: frame.storm, flash: frame.flash, fogDatum: fog, smoke: smoke)
-    let previous = recent.value(for: id), cache = CityVoxelCache.shared
-    // Stagger local-light refresh across large receivers. Occupancy, fog, fire smoke,
-    // flash and sun remain immediate, as do the light sources and their ground pools.
+    let previous = recent.value(for: id), placement = previous ?? Placement(), cache = CityVoxelCache.shared
+    let reusable = placement.emission == emission && placement.extraLights == extraLights ? placement.stamp : nil
+    // Stagger nearby light updates only; changes to emission, weather, smoke or sun are immediate.
     let bucket = floor(frame.time * (stride > 1 ? 3 : 4) + Double((id.groundX &* 37 ^ id.groundY &* 11) & 63) / 64)
-    if let previous, previous.emission == emission, previous.extraLights == extraLights, let stamp = previous.stamp,
-      frame.interacting || (stamp.byteCost > 65536 / (stride * stride) && previous.relit == bucket), cache.keepAlive(stamp) { return stamp }
+    if let reusable, frame.interacting || (reusable.byteCost > 65536 / (stride * stride) && placement.relit == bucket), cache.keepAlive(reusable) { return reusable }
     let center = lightCenter.map { xy($0.x + offset.projected.x, $0.y + offset.projected.y) }, maxExtent = Frame.maximumReceiverExtent
     let extent = center.map { point in
       let dx = (point.x - x) / Iso.s, dy = (point.y - y) / Iso.fy
       return min(maxExtent, Float(hypot(dx, dy) * 0.70711) + 0.35) } ?? min(maxExtent, 1.8 * max(1, modelScale))
     let query = frame.lightQuery(at: pivot, surfaceZ: elevation, around: center)
     let receiver = query.map { Receiver(revision: $0.revision, pivot: $0.pivot, center: $0.center, extent: extent, localIntensity: Float(frame.localIntensity)) }
-    if let previous, previous.receiver == receiver, previous.emission == emission, previous.extraLights == extraLights, let stamp = previous.stamp, cache.keepAlive(stamp) {
-      // An unchanged sample still completes this receiver's slot. Otherwise a new
-      // light invalidates the entire block at once after a quiet interval.
-      previous.relit = bucket
-      return stamp }
-    let placement = previous ?? Placement()
-    placement.relit = bucket
+    placement.relit = bucket // An unchanged receiver still consumes its refresh slot.
+    if let reusable, placement.receiver == receiver, cache.keepAlive(reusable) { return reusable }
     var lights: [CityPixelLight] = []
     if let query { if placement.zRange == nil {
         let height = model(key, build: build).heightRange, unit = modelScale / Float(Units.groundTexelsPerWorldUnit)
         placement.zRange = (height.lowerBound * unit)...(height.upperBound * unit) }
       if let range = placement.zRange { lights = frame.lights(query, extent: extent, zRange: range) } }
-    if modelScale != 1 { for light in extraLights { lights.append(Self.scaled(light, by: modelScale)) } }
-    else if lights.isEmpty { lights = extraLights }
-    else { lights.append(contentsOf: extraLights) }
     let stamp = shade(lights), extraCountChanged = placement.extraLights.count != extraLights.count
     (placement.stamp, placement.receiver, placement.emission, placement.extraLights) = (stamp, receiver, emission, extraLights)
     if previous == nil || extraCountChanged { recent.insert(placement, for: id, cost: Self.placementCost + extraLights.count * MemoryLayout<CityPixelLight>.stride) }
     return stamp }
-  private static func scaled(_ light: CityPixelLight, by scale: Float) -> CityPixelLight {
-    CityPixelLight(position: light.position * scale, color: light.color, radius: light.radius * scale, intensity: light.intensity, beamHeading: light.beamHeading) }
 }
 extension CityRenderer {
   static var voxelCacheMisses: [String: Int] { CityStackLibrary.shared.misses }
@@ -3410,7 +3396,7 @@ enum CityWhyText {
       if car.kind == .pickup, let seconds = data[plotID]?.freeingSoonSeconds { return (car.parked ? "Dispatch pickup · " : "") + car.reasonText + " · " + releaseText(seconds) }
       return car.reasonText
     case let .queuedCar(id): return fleet.queue.first { $0.id == id }.map { queued($0.reasonText, $0.pendingJobID) }
-    case .campground: return frame.campground.reasonText; case .kaiju: return frame.kaijuReasonText
+    case let .campground(i): return frame.campground.reasonText(i); case .kaiju: return frame.kaijuReasonText
     case .titan: return frame.titanReasonText; case .ufo: return frame.ufo.reasonText
     case .ferry: return fleet.ferry.reasonText
     case .ferryPier, .ferryTicketBooth: let place = target == .ferryPier ? "Ferry pier" : "Ferry ticket booth"

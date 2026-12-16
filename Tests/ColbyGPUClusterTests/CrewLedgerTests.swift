@@ -373,6 +373,81 @@ final class CrewLedgerTests: XCTestCase {
         assertConserved(ledger)
     }
 
+    func testCampRosterStrikesThenBothWorkersWalkTheGraphAndEnterTheirPlot() throws {
+        let city = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
+        let graph = agents.navGraph, camps = paths.campgrounds.map(\.center)
+        let center = try XCTUnwrap(camps.first)
+        let plot = try XCTUnwrap(city.plots.filter { !$0.isCivic && !$0.buildings.isEmpty }.min {
+            center.cityDistance($0.footprint.cityCenter) < center.cityDistance($1.footprint.cityCenter)
+        })
+        let door = try XCTUnwrap(graph.doorway(forPlot: plot.id))
+        let dusk = CityWorldPolicy(night: 0.8, weatherTier: .calm, storm: false, wind: 0)
+        var drivers = CityAgentDrivers()
+        func step(_ t: Double, _ policy: CityWorldPolicy) -> [CityAgentFrame] {
+            agents.advance(to: now + t, drivers: drivers, policy: policy)
+            return agents.frames.filter { $0.id.hasPrefix("camper-") }
+        }
+        drivers.roster.reconcile([plot], sites: [plot.id: .init(occupancy: .free, lastConfirmedBusyAt: now - 60)], camps: camps, date: now)
+        let seated = step(0, dusk)
+        XCTAssertEqual(seated.count, 2)
+        XCTAssertTrue(seated.allSatisfy(\.seatedCamper))
+        XCTAssertTrue(step(0.5, .init(night: 1, weatherTier: .storm, storm: true, wind: 1)).allSatisfy(\.shelteredIndoors))
+        XCTAssertTrue(agents.indoors.isEmpty)
+        func point(_ a: CityAgentFrame) -> CGPoint { .init(x: a.x, y: a.y) }
+        let routes = try seated.map { actor in
+            let seat = try XCTUnwrap(graph.campSeats.first { graph.nodes[$0].point == point(actor) })
+            return graph.polyline(try XCTUnwrap(graph.path(from: seat, to: door)))
+        }
+        drivers.roster.reconcile([plot], sites: [plot.id: .init(occupancy: .allocated)], camps: camps, date: now + 1)
+        for t in [1.0, 3.99] {
+            let packing = step(t, dusk)
+            XCTAssertEqual(packing.map(point), seated.map(point))
+            XCTAssertTrue(packing.allSatisfy { $0.state == .workRepair && !$0.shelteredIndoors })
+        }
+        var previous = seated
+        for t in stride(from: 4.0, through: 300, by: 0.25) {
+            let pair = step(t, dusk)
+            guard pair.map(\.id) == seated.map(\.id) else { return XCTFail("Lost a worker before both entered") }
+            for (i, actor) in pair.enumerated() {
+                let p = point(actor)
+                XCTAssertLessThanOrEqual(p.cityDistance(point(previous[i])), 2.9 * 0.25 + 1e-6)
+                XCTAssertTrue(routes[i].cityEdges.contains { cityPointSegmentDistance(p, $0, $1) < 1e-6 })
+                if actor.shelteredIndoors { XCTAssertEqual(p, graph.nodes[door].point) }
+            }
+            previous = pair
+            XCTAssertEqual(agents.indoors.contains(plot.id), pair.allSatisfy(\.shelteredIndoors))
+            if !agents.indoors.isEmpty {
+                drivers.roster.finish(agents.indoors)
+                XCTAssertTrue(step(t + 0.25, dusk).isEmpty)
+                return
+            }
+        }
+        XCTFail("Workers did not finish the commute")
+    }
+
+    func testExpiredCampLeavesForWorksInsteadOfEnteringAVacantPlot() throws {
+        let city = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
+        let graph = agents.navGraph, camps = paths.campgrounds.map(\.center)
+        let plot = try XCTUnwrap(city.plots.first { !$0.isCivic })
+        let destination = try XCTUnwrap(graph.nodes.first { $0.kind == .islandLanding }?.id ?? graph.transitHub)
+        let sites = [plot.id: SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 43_199)]
+        var drivers = CityAgentDrivers()
+        func step(_ t: Double) -> [CityAgentFrame] {
+            drivers.roster.reconcile([plot], sites: sites, camps: camps, date: now + t)
+            agents.advance(to: now + t, drivers: drivers, vacantPlots: [plot.id], policy: clear)
+            return agents.frames.filter { $0.id.hasPrefix("camper-") }
+        }
+        let campers = step(0)
+        XCTAssertEqual(campers.count, 2)
+        XCTAssertTrue(step(1).allSatisfy { $0.state == .workRepair })
+        let arrived = step(600)
+        XCTAssertEqual(arrived.map(\.id), campers.map(\.id))
+        XCTAssertTrue(arrived.allSatisfy { $0.shelteredIndoors && CGPoint(x: $0.x, y: $0.y) == graph.nodes[destination].point })
+        XCTAssertEqual(agents.indoors, [plot.id])
+    }
+
     func testQueueToVehicleToSidewalkToWorkAndDeparturePreservesIdentity() throws {
         let running = job("501", on: "n1")
         let active = ClusterSnapshot(generatedAt: now, nodes: [node("n1", [running])], pending: [])
@@ -429,7 +504,7 @@ final class CrewLedgerTests: XCTestCase {
 final class CitySceneTests: XCTestCase {
 
     func testPavilionWindowsFollowTheOccupiedRoomNotJobPressure() throws {
-        let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
+        let scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: .distantPast, used: 1))
         let plot = try XCTUnwrap(scape.plots.first)
         let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
             .first { $0.roomCapacity > 0 })

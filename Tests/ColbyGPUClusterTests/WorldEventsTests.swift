@@ -905,9 +905,8 @@ final class CityWorldPolicyTests: XCTestCase {
 final class CityReactivityCampVehiclesTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 100)
 
-    private func pending(_ id: String, gpu: Bool = true) -> PendingJob {
-        PendingJob(id: id, user: "alice", name: "train", reason: "Resources",
-                   limitSeconds: 3600, partition: gpu ? "gpu" : "cpu")
+    private func pending(_ id: String) -> PendingJob {
+        PendingJob(id: id, user: "alice", name: "train", reason: "Resources", limitSeconds: 3600, partition: "gpu")
     }
 
     private func job(_ id: String) -> ClusterJob {
@@ -926,30 +925,64 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         return ClusterSnapshot(generatedAt: date, nodes: [node], pending: queue)
     }
 
-    func testTentsTrackBothQueuesAndCapAtThree() {
-        for (pendingCount, expected) in [(0, 0), (1, 1), (2, 1), (3, 2), (4, 2), (5, 3), (10, 3)] {
-            let jobs = (0..<pendingCount).map { pending(String($0), gpu: $0.isMultiple(of: 2)) }
-            let queue = CityCampgroundQueue(gpu: jobs.filter { $0.queueKind == .gpu },
-                                            cpu: jobs.filter { $0.queueKind == .cpu })
-            XCTAssertEqual(queue.tentCount, expected, "pending=\(pendingCount)")
-            XCTAssertEqual(queue.pendingGPU + queue.pendingCPU, pendingCount)
+    func testCampRosterCapsNearestCrewsAndKeepsSlotsThroughStrike() throws {
+        let node = try XCTUnwrap(snapshot(date: now).nodes.first)
+        let camps = [CGPoint.zero, CGPoint(x: 100, y: 0)]
+        let plots = [13, 12, 9, 7, 5, 4, 3, 2, 1].map { n in
+            CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n\(n)", x: n < 6 ? 95 : 3, y: 1,
+                     w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
         }
-        let queue = CityCampgroundQueue(gpu: (0..<6).map { pending(String($0)) }, cpu: [])
-        XCTAssertEqual(queue.reasonText, "6 GPU queued · Resources (3 tents)")
+        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 60)) })
+        sites["n1"]?.lastConfirmedBusyAt = nil
+        sites["n2"]?.lastConfirmedBusyAt = now - 43_200
+        sites["n3"]?.lastConfirmedBusyAt = now + 60
+        sites["n4"]?.occupancy = .reserved
+        var roster = CityCampRoster(), reversed = CityCampRoster()
+        roster.reconcile(plots, sites: sites, camps: camps, date: now)
+        reversed.reconcile(Array(plots.reversed()), sites: sites, camps: camps, date: now)
+        XCTAssertEqual(roster, reversed)
+        XCTAssertEqual(roster.count(0), 6)
+        XCTAssertEqual(roster.reasonText(0), "3 crews laid off · n7, n9, n12 · waiting for work")
+        XCTAssertEqual(roster.tents(1).map(\.plot), ["n5"])
+        XCTAssertEqual(roster.count(1), 2)
+        sites["n9"]?.occupancy = .allocated
+        let strike = now + 1
+        roster.reconcile(plots, sites: sites, camps: camps, date: strike)
+        let policy = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
+        let state = CityCampgroundState(roster: roster, camp: 0, center: camps[0], seed: 0, policy: policy, beat: 1, date: strike)
+        XCTAssertEqual(state.tentCount, 2)
+        XCTAssertEqual(roster.count(0), 4)
+        let bedroll = try XCTUnwrap(state.entries.first { $0.packing(at: strike) })
+        XCTAssertEqual(bedroll.plot, "n9")
+        XCTAssertEqual(bedroll.since, now - 60)
+        XCTAssertTrue(bedroll.packing(at: strike + 2.99))
+        XCTAssertFalse(bedroll.packing(at: strike + 3))
+        roster.reconcile(plots, sites: sites, camps: camps, date: strike + 3)
+        XCTAssertEqual(roster.tents(0).first { $0.plot == "n9" }, bedroll)
+        XCTAssertEqual(roster.tents(0).first { $0.plot == "n13" }?.slot, bedroll.slot)
+        XCTAssertEqual(roster.tents(0).first { $0.plot == "n12" }?.slot, 2)
+        roster.finish(["n9"])
+        XCTAssertEqual(roster.tents(0).map(\.plot), ["n7", "n12", "n13"])
+        let expiry = now + 43_140
+        roster.reconcile(plots, sites: sites, camps: camps, date: expiry)
+        XCTAssertEqual(roster.count(0), 0)
+        XCTAssertEqual(roster.tents(0).count { $0.packing(at: expiry) }, 3)
     }
 
     func testCampfireLightUsesBeatAndOnlyBurnsWithCampers() throws {
-        let queue = CityCampgroundQueue(gpu: [], cpu: [pending("cpu-1", gpu: false)])
         let center = CGPoint(x: 10, y: 20)
+        let plot = try XCTUnwrap(CityScape.build(snapshot: snapshot(date: now)).plots.first)
+        var crew = CityCampRoster()
+        crew.reconcile([plot], sites: [plot.id: .init(occupancy: .free, lastConfirmedBusyAt: now)], camps: [center], date: now)
         let night = CityPalette.sample(t: 0).night
         let day = CityPalette.sample(t: 0.5).night
         func sample(_ time: TimeInterval, night: Double, tier: WeatherTier = .calm, still: Bool = false,
-                    queue: CityCampgroundQueue = queue, stokedAt: Date? = nil) -> CityCampgroundState {
+                    roster: CityCampRoster = crew, stokedAt: Date? = nil) -> CityCampgroundState {
             let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0)
-            return CityCampgroundState(queue: queue, center: center, seed: 42, policy: policy, beat: time,
+            return CityCampgroundState(roster: roster, camp: 0, center: center, seed: 42, policy: policy, beat: time,
                                        date: now.addingTimeInterval(time), stokedAt: stokedAt, reduceMotion: still)
         }
-        XCTAssertNil(sample(0, night: night, tier: .storm, queue: .empty).light)
+        XCTAssertNil(sample(0, night: night, tier: .storm, roster: .init()).light)
         let daytime = try XCTUnwrap(sample(0, night: day).light)
         let rainy = try XCTUnwrap(sample(0, night: day, tier: .surge).light)
         let a = try XCTUnwrap(sample(0, night: night).light)
@@ -1072,7 +1105,15 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         var held = false
         for step in 10...160 {
             let w = director.frame(scape: closed, staticPaths: paths, date: exitDate + Double(step) * 0.25, band: .city, reduceMotion: false).directives.world
-            if w.phase(plotID) == .holding { held = true; XCTAssertFalse(w.field.closures.isEmpty); break }
+            if w.phase(plotID) == .holding {
+                held = true
+                let plan = try XCTUnwrap(w.containments[plotID]?.blueprint)
+                XCTAssertFalse(plan.isEmpty)
+                for cell in plan where w.field.flags[cell] & WorldField.road != 0 {
+                    XCTAssertEqual(w.field.blocksDriving(cell), w.field.sealed[cell] > 0 || max(w.field.fire[cell], w.field.rubble[cell]) >= 128)
+                }
+                break
+            }
         }
         XCTAssertTrue(held)
         let open = snapshot(queue: [pending("94884")], date: exitDate + 41)
