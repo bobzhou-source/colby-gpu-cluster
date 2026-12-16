@@ -457,7 +457,7 @@ final class CityReactivityHitTests: XCTestCase {
         let source = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" })
         let reserved = try XCTUnwrap(scape.plots.first { $0.node.name == "n3" })
         let trucks = frame.vehicles.commuteByPlotID[source.id] ?? []
-        let truck = try XCTUnwrap(trucks.first { $0.kind == .service(packing: true) })
+        let truck = try XCTUnwrap(trucks.first { $0.kind == .pickup })
         let worker = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .worker })
         let courier = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .courier })
         let front = try XCTUnwrap(paths.placement.telemetryFrontages[source.id])
@@ -622,8 +622,8 @@ final class CityReactivityHitTests: XCTestCase {
                 XCTAssertEqual(top.material, .stone)
                 XCTAssertEqual(top.z, 0, "The central stage has level solid support") } }
         }
-        let powered = CityVoxelCivic.Look(state: .occupied, entrance: .open)
-        let wreck = CityVoxelCivic.Look(state: .enclosed, crashed: true)
+        let powered = CityVoxelCivic.Look(state: .allocated, entrance: .open)
+        let wreck = CityVoxelCivic.Look(state: .free, crashed: true)
         for type in [CivicArchetype.courtyard, .workshop, .assembly] {
             let hall = CityVoxelCivic.hall(type, look: wreck)
             XCTAssertLessThan(hall.heightRange.upperBound, CityVoxelCivic.hall(type, look: powered).heightRange.upperBound)
@@ -868,13 +868,18 @@ final class CityVoxelWaterfrontTests: XCTestCase {
     private typealias Craft = CityVoxelWatercraft
 
     func testFerryHullNeverCutsTheLandingStageOnEitherLegAtAnyTempo() {
-        let deck = Port.deckFootprints
+        let deck = Port.deckSpans.map { Port.corners(x: $0.x, y: Port.quayLandY..<$0.edge) }
+        let localHull = Self.quad(Craft.ferryBox(center: .zero, angle: 0).footprint)
         for speed in [1.0, 1.6, 2.2] {
             let cycle = 2 * (20 / speed + 3.5)
             for step in 0..<Int(cycle * 20) {
                 let date = Date(timeIntervalSinceReferenceDate: Double(step) / 20)
                 let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false, speedMultiplier: speed)
-                let hull = Craft.ferryFootprint(center: ferry.worldPosition, angle: Craft.ferryAngle(ferry))
+                let axis = Voxels.directions[Craft.ferryAngle(ferry)]
+                let c = CGFloat(axis.x), s = CGFloat(axis.y)
+                let hull = localHull.map {
+                    CGPoint(x: ferry.x + $0.x * c - $0.y * s, y: ferry.y + $0.x * s + $0.y * c)
+                }
                 for quad in deck where Self.intersects(hull, quad) {
                     XCTFail("ferry at \(ferry.worldPosition) speed \(speed) cuts the landing stage")
                     return

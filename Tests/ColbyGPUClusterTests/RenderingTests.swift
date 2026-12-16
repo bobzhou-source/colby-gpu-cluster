@@ -6,6 +6,19 @@ import SwiftUI
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testCanyonWaterCastProjectsTheRockBelowItsDeckWithoutDither() throws {
+        let light = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
+        var hull = CityVoxelStack()
+        hull.box(-36, -36, -12, 72, 72, 12, 0x54576B, material: .slate)
+        let shadow = try XCTUnwrap(hull.shadow(lighting: light, elevation: 16, layer: .waterCast))
+        let image = shadow.image, data = try XCTUnwrap(image.dataProvider?.data), pixels = try XCTUnwrap(CFDataGetBytePtr(data))
+        for y in (image.height / 2 - 2)...(image.height / 2 + 2) {
+            for x in (image.width / 2 - 2)...(image.width / 2 + 2) {
+                XCTAssertEqual(pixels[y * image.bytesPerRow + x * 4 + 3], 255)
+            }
+        }
+        XCTAssertNil(hull.shadow(lighting: light, elevation: 0, layer: .waterCast), "A fully submerged hull cannot shade the surface")
+    }
     func testThreeStopTour() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

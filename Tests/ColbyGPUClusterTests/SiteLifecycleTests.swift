@@ -223,10 +223,11 @@ final class SiteLifecycleTests: XCTestCase {
         let after = sample(8)
         XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
         XCTAssertFalse(after.activityText(for: id).contains("class"))
-        XCTAssertEqual(after.directives.world.containments[id]?.phase, .sweeping)
+        XCTAssertEqual(zone.phase, .sweeping)
+        XCTAssertNil(after.directives.world.containments[id])
         XCTAssertEqual(after.directives.world.plots[id]?.life, .swept)
         XCTAssertEqual(after.fantasy.golem.recoverySite, plot.footprint.cityCenter)
-        XCTAssertEqual(sample(12).directives.world.plots[id]?.life, .vacant)
+        XCTAssertEqual(sample(120).directives.world.plots[id]?.life, .vacant)
     }
 
     func testPlannedMaintenanceClearsInfectionAndDrainedGPURecoversWithoutAJob() throws {
@@ -550,21 +551,20 @@ final class CityVoxelRuinsTests: XCTestCase {
                       failure("five", 2, reason: "PREEMPTED", plotID: "other"),
                       failure("six", 2, reason: "TIMEOUT 10:00", plotID: "timed-out")]
         let signals = CityMythicSignals(tier: .storm).applying(events: events, date: date)
-        XCTAssertEqual(signals.repairPlots, [site.id, "timed-out"])
+        XCTAssertEqual(signals.incidents, [site.id, "timed-out"])
         XCTAssertTrue(signals.ruinTiers.isEmpty)
         XCTAssertTrue(signals.faults.isEmpty)
         let sky = CitySkyOmens(signals: signals, showcase: nil)
         XCTAssertFalse(sky.carcosa)
         XCTAssertFalse(sky.doomsday)
         let power = CityBlockPower(world: WorldState(field: .init(w: 1, h: 1)).snapshot(), ruinTiers: signals.ruinTiers, events: events,
-                                   date: date, notice: nil, reduceMotion: false, sites: [:], repairPlots: signals.repairPlots)
-        XCTAssertEqual(power.repairPlots, [site.id, "timed-out"])
+                                   date: date, notice: nil, reduceMotion: false, sites: [:])
         XCTAssertNotNil(power.failure(site.id))
         XCTAssertNotNil(power.failure("timed-out"))
         XCTAssertNil(power.failure("other"))
         XCTAssertFalse(power.brownout(site.id))
         XCTAssertFalse(power.lampFallen(.zero))
-        XCTAssertTrue(CityMythicSignals().applying(events: events, date: date.addingTimeInterval(120)).repairPlots.isEmpty)
+        XCTAssertTrue(CityMythicSignals().applying(events: events, date: date.addingTimeInterval(120)).incidents.isEmpty)
     }
 
     func testEachRoofVariantLosesItsUpperMassAndOnlyCoalsEmitAtOverviewStride() {
@@ -619,30 +619,27 @@ final class CityVoxelRuinsTests: XCTestCase {
         }
     }
 
-    func testAllRuinTiersUseTheSameValidatedBerthAndDeployARepairCrew() throws {
-        let scape = CityDioramaFixture.scape
-        let placement = CityDioramaFixture.paths.placement
+    func testReleasePickupKeepsItsValidatedBerthUntilLeaving() throws {
+        let scape = CityDioramaFixture.scape, placement = CityDioramaFixture.paths.placement
         let plot = try XCTUnwrap(scape.plots.first { placement.fleetSpots[$0.node.name] != nil })
         let spot = try XCTUnwrap(placement.fleetSpots[plot.node.name])
         let date = Date(timeIntervalSinceReferenceDate: 100)
-        var vehicles = CityVehicleSystem()
-        var truckID: String?
-        for tier: RuinTier in [.quarantined, .abandoned, .collapsed] {
-            let damaged = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                         riverTempo: 1, ruinTiers: [plot.id: tier])
-            let truck = try XCTUnwrap(damaged.commuteByPlotID[plot.id]?.first)
+        var vehicles = CityVehicleSystem(), truckID: String?
+        for countdown in [180, 60, 10] {
+            let telemetry = CityTelemetryDirectives(plots: [plot.id: .init(freeingSoonSeconds: countdown)], links: [], queue: [:], nextLeaseExpiry: nil)
+            let frame = vehicles.frame(scape: scape, placement: placement, date: date - Double(countdown), reduceMotion: true,
+                                       riverTempo: 1, telemetry: telemetry)
+            let truck = try XCTUnwrap(frame.commuteByPlotID[plot.id]?.first)
             if let truckID { XCTAssertEqual(truck.id, truckID) }
             truckID = truck.id
-            XCTAssertEqual(truck.roadStyle, .serviceTruck)
+            XCTAssertEqual(truck.kind, .pickup)
             XCTAssertTrue(truck.parked)
-            XCTAssertEqual(truck.worldPosition, spot.center)
             XCTAssertEqual(truck.groundFootprint, spot.footprint)
-            XCTAssertEqual(damaged.repairDeployments, [plot.id: spot.walkAccess])
         }
-        let restored = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                      riverTempo: 1)
-        XCTAssertNil(restored.commuteByPlotID[plot.id])
-        XCTAssertTrue(restored.repairDeployments.isEmpty)
+        let leaving = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: false, riverTempo: 1)
+        XCTAssertEqual(leaving.assets[try XCTUnwrap(truckID)]?.phase, .departing)
+        let cleared = vehicles.frame(scape: scape, placement: placement, date: date + 1, reduceMotion: true, riverTempo: 1)
+        XCTAssertNil(cleared.commuteByPlotID[plot.id])
     }
 
     private func assertOnlyCoalsEmit(_ raster: CityVoxelBuffer, file: StaticString = #filePath, line: UInt = #line) {

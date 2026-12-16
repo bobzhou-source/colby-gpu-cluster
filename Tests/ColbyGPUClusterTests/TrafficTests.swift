@@ -75,21 +75,34 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertFalse(wreck.vehicles.ambient.contains { $0.id == car.id }, "\(car.id) still driving despite wrecks \(wreck.directives.world.wrecks)")
         XCTAssertTrue(wreck.directives.world.field.closures.blocks(p, p))
         var state = try XCTUnwrap(simulation.worldState)
-        var workedWhileBlocked = false
+        var workedWhileBlocked = false, hauled = false
         for t in stride(from: 0.5, through: 90.0, by: WorldClock.dt) {
             state.advance(to: now + t)
             let tow = try XCTUnwrap(state.crews.first { $0.role == .tow })
-            if state.wrecks[cell] != nil {
-                XCTAssertTrue(state.field.closures.blocks(p, p))
-                if tow.phase == .working { workedWhileBlocked = true }
-            } else if tow.phase == .idle {
-                XCTAssertTrue(workedWhileBlocked)
+            if let crash = state.wrecks[cell] {
+                let hitched = crash.tow >= 0
+                XCTAssertEqual(state.field.closures.blocks(p, p), !hitched)
+                if hitched {
+                    XCTAssertTrue(workedWhileBlocked)
+                    XCTAssertEqual(Int(crash.tow), tow.slot)
+                    XCTAssertEqual(tow.phase, .returning)
+                    hauled = true
+                } else {
+                    XCTAssertFalse(hauled, "A returning tow must retain the same wreck")
+                    if tow.phase == .working { workedWhileBlocked = true }
+                }
+            } else {
+                XCTAssertTrue(hauled, "The wreck vanished before being hauled")
+                XCTAssertEqual(tow.phase, .idle)
                 XCTAssertFalse(state.field.closures.blocks(p, p))
                 XCTAssertTrue(field.depot.contains(tow.position(1)))
+                state.advance(to: now + t + 2)
+                XCTAssertEqual(state.crews.first { $0.role == .tow }?.phase, .idle)
+                XCTAssertTrue(state.wrecks.isEmpty)
                 return
             }
         }
-        XCTFail("Tow did not clear the wreck and return to the depot")
+        XCTFail("Tow did not haul the wreck to the depot")
     }
 
     private func combatTraffic() -> (Date, CityWorldSimulation, CityWorldDirectives) {
@@ -134,7 +147,7 @@ final class CityTrafficControlTests: XCTestCase {
             XCTAssertEqual(state.field.index(car.worldPosition), crash.cell)
             XCTAssertTrue(state.field.blocksDriving(crash.cell))
             let impact = state.field.center(crash.cell)
-            XCTAssertTrue(state.combat.sites.contains { $0.cityDistance(impact) < 0.001 }, "The wreck must enter the shared impulse pipeline")
+            XCTAssertFalse(state.combat.sites.contains { $0.cityDistance(impact) < 0.001 }, "A wreck's shock must not trigger another crash")
         }
     }
 
@@ -161,6 +174,40 @@ final class CityTrafficControlTests: XCTestCase {
             XCTAssertTrue(stopped.braking)
             XCTAssertEqual(stopped.worldPosition, car.worldPosition)
             XCTAssertNil(drivers.takeCrash())
+        }
+    }
+
+    func testAmbientTrafficSlowsOnActualRoadRubble() throws {
+        let (now, simulation, clear) = combatTraffic(), field = clear.world.field
+        var baseline = CityVehicleSystem()
+        let starting = traffic(&baseline, at: now, clear)
+        var clearDrivers = baseline
+        let arrived = traffic(&clearDrivers, at: now + step, clear), threshold = 1.4 * CGFloat(step) + 0.002
+        let (car, cell, unobstructed) = try XCTUnwrap(starting.lazy.compactMap { car -> (CityVehicle, Int, CGFloat)? in
+            guard let i = field.index(car.worldPosition), field.flags[i] & WorldField.road != 0,
+                  let ahead = arrived.first(where: { $0.id == car.id && !$0.braking }) else { return nil }
+            let distance = car.worldPosition.cityDistance(ahead.worldPosition)
+            return distance > threshold ? (car, i, distance) : nil
+        }.first)
+        simulation.worldState.field.depositRubble(cell, 40)
+        let rubble = trafficDirectives(simulation, now)
+        let slowed = try XCTUnwrap(traffic(&baseline, at: now + step, rubble).first { $0.id == car.id })
+        XCTAssertTrue(slowed.braking)
+        XCTAssertGreaterThan(car.worldPosition.cityDistance(slowed.worldPosition), 0)
+        XCTAssertLessThan(car.worldPosition.cityDistance(slowed.worldPosition), unobstructed)
+    }
+
+    func testGolemRouteStartsAtItsOwnLaneAndWalksOffRoadToTheWorksite() throws {
+        let city = Self.colby, routes = CrewRoutes(scape: city, paths: Self.colbyPaths)
+        let home = routes.homeLane(near: routes.depot.cityCenter), reach = min(0.6, home.length / 2)
+        let work = home.point(reach).cityShift(.init(dx: -home.heading.dy, dy: home.heading.dx), 0.25)
+        for from in [home.start, home.point(reach / 2)] {
+            let route = routes.route(to: work, role: .golem, slot: 6, home: from)
+            XCTAssertEqual(route.first?.start, from)
+            XCTAssertEqual(route.last?.end, work)
+            let roadEnd = try XCTUnwrap(route.last?.start)
+            XCTAssertTrue(city.roadNetwork.segments.contains { $0.isGrid && $0.contains(roadEnd) })
+            XCTAssertLessThanOrEqual(roadEnd.cityDistance(work), 0.25 + 1e-6)
         }
     }
 
@@ -269,11 +316,18 @@ final class CityTrafficControlTests: XCTestCase {
         return control.crosswalks.indices.first { control.crosswalks[$0].band.contains(point) }
     }
 
+    private func walkSignalApproach(_ crosswalk: Int) -> Int? {
+        guard let signal = control.walkSignals[crosswalk] else { return nil }
+        return control.controls[signal].approaches.first {
+            (control.approaches[$0].direction.dx == 0) == control.crosswalks[crosswalk].crossesHorizontal
+        }
+    }
+
     func testPhasesNeverGiveBothAxesGreenAndClearThroughAllRed() {
         XCTAssertEqual(CityTrafficControl.cycle, 18.4, accuracy: 1e-9)
         let offsets = Set(control.controls.map(\.phaseOffset))
         XCTAssertGreaterThan(offsets.count, 1)
-        for (index, item) in control.controls.enumerated() where item.kind == .signal {
+        for item in control.controls where item.kind == .signal {
             let arcs = Dictionary(grouping: item.approaches, by: { control.approaches[$0].direction.dx != 0 })
             guard let ns = arcs[false]?.first, let ew = arcs[true]?.first else {
                 XCTFail("signal lacks a controlled axis")
@@ -286,10 +340,6 @@ final class CityTrafficControlTests: XCTestCase {
                 let station = time.truncatingRemainder(dividingBy: 18.4)
                 XCTAssertEqual(north, station < 7 ? .green : station < 8.6 ? .yellow : .red)
                 XCTAssertEqual(east, station < 9.2 ? .red : station < 16.2 ? .green : station < 17.8 ? .yellow : .red)
-                for zebra in control.crosswalks.indices where control.walkSignals[zebra] == index {
-                    let parallel = control.crosswalks[zebra].crossesHorizontal ? north : east
-                    XCTAssertEqual(control.walkAllowed(crosswalk: zebra, at: date), parallel == .green)
-                }
             }
         }
     }
@@ -438,7 +488,7 @@ final class CityTrafficControlTests: XCTestCase {
 
     func testPedestrianWaitsAtCurbOnRedAndCrossesOnGreen() throws {
         let crosswalkIndex = try XCTUnwrap(control.walkSignals.firstIndex { $0 != nil })
-        let crosswalk = control.crosswalks[crosswalkIndex]
+        let parallel = try XCTUnwrap(walkSignalApproach(crosswalkIndex)), crosswalk = control.crosswalks[crosswalkIndex]
         let reach = crosswalk.roadHalf + CityRoadNetwork.landingOffset
         let route: [CGPoint] = crosswalk.crossesHorizontal
             ? [CGPoint(x: crosswalk.center.x, y: crosswalk.center.y - reach), CGPoint(x: crosswalk.center.x, y: crosswalk.center.y + reach)]
@@ -456,18 +506,16 @@ final class CityTrafficControlTests: XCTestCase {
                 let result = control.walk(crossings, next: &next, travelled: &distance, length: length,
                                           speed: 0.9, time: step, endingAt: t + step)
                 if result.waiting { waited += step }
-                if before < crossing.start, distance >= crossing.start, !control.walkAllowed(crosswalk: crosswalkIndex, at: t + step) {
+                if before < crossing.start, distance >= crossing.start, control.aspect(forApproach: parallel, at: t + step) != .green {
                     enteredOnRed = true
                 }
                 t += step
             }
             return (distance, waited, enteredOnRed)
         }
-        var red = Date(timeIntervalSinceReferenceDate: 13_000)
-        while control.walkAllowed(crosswalk: crosswalkIndex, at: red) { red += step }
+        let red = onset(of: .red, approach: parallel, from: Date(timeIntervalSinceReferenceDate: 13_000))
         // Red the whole time: waits on the curb, never steps onto the zebra.
         let held = walk(from: 0, at: red, seconds: 4)
-        XCTAssertFalse(control.walkAllowed(crosswalk: crosswalkIndex, at: red + 4))
         XCTAssertEqual(held.travelled, crossing.start - CityTrafficControl.curbWait, accuracy: 0.001)
         XCTAssertGreaterThan(held.waited, 3)
         XCTAssertFalse(held.enteredOnRed)
@@ -597,7 +645,7 @@ final class CityTrafficControlTests: XCTestCase {
         let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
         let heading = CGVector(dx: 0, dy: 1)
         let coat = RGB(r: 90, g: 100, b: 115)
-        let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .service(packing: false),
+        let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .pickup,
                                          .ambient(direction: heading, forward: true, brightness: 1)]
         for kind in kinds {
             let north = CityBridge.approachRamps[0], south = CityBridge.approachRamps[1]
@@ -634,7 +682,7 @@ final class CityTrafficControlTests: XCTestCase {
         let sky = CityWorldDirector.Sky(policy: policy, signals: CityMythicSignals(tier: .active),
                                         date: start, showcase: nil, reduceMotion: false)
         director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
-        let bands = control.crosswalks.indices.filter { control.walkSignals[$0] != nil }
+        let bands = control.crosswalks.indices.compactMap { i in walkSignalApproach(i).map { (i, $0) } }
         var previous: [String: CGPoint] = [:]
         var previousCars: [String: CGPoint] = [:]
         var waits = 0, braking = 0, overlaps = Set<String>(), stoppedOnZebra = 0
@@ -646,11 +694,11 @@ final class CityTrafficControlTests: XCTestCase {
                 let now = CGPoint(x: agent.x, y: agent.y)
                 if agent.reasonText == "Waiting for the walk signal" { waits += 1 }
                 if let before = previous[agent.id] {
-                    for band in bands where control.crosswalks[band].band.contains(now)
+                    for (band, parallel) in bands where control.crosswalks[band].band.contains(now)
                         && !control.crosswalks[band].band.insetBy(dx: -0.05, dy: -0.05).contains(before) {
                         // Stepped on sometime in the last 0.1 s, so the walk showed then.
                         let showed = stride(from: -0.1, through: 0, by: 0.005).contains {
-                            control.walkAllowed(crosswalk: band, at: date.addingTimeInterval($0))
+                            control.aspect(forApproach: parallel, at: date.addingTimeInterval($0)) == .green
                         }
                         XCTAssertTrue(showed, "\(agent.id) stepped onto zebra \(band) on red")
                     }

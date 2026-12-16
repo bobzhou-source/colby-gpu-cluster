@@ -35,7 +35,7 @@ final class CrewLedgerTests: XCTestCase {
     private func fleet(_ asset: CityVehicleAsset? = nil, dropoff: CityVehicleSystem.Dropoff? = nil) -> CityVehicleFrame {
         CityVehicleFrame(assets: asset.map { [$0.id: $0] } ?? [:], commuteByPlotID: [:], queue: [], ambient: [],
                          ferry: CityVehicleSystem.ferry(date: now, reduceMotion: true),
-                         recentDropoffs: dropoff.map { [$0] } ?? [], repairDeployments: [:])
+                         recentDropoffs: dropoff.map { [$0] } ?? [])
     }
 
     private func assertConserved(_ ledger: CrewLedger, file: StaticString = #filePath, line: UInt = #line) {
@@ -58,7 +58,7 @@ final class CrewLedgerTests: XCTestCase {
         let ledger = CrewLedger()
         ledger.reconcile(scape: city, plans: rooms, pending: [])
         XCTAssertEqual(ledger.crews.count, 4)
-        let available = Set(rooms.values.flatMap { $0.flatMap { $0.operationalRooms.map(\.id) } })
+        let available = Set(rooms.values.joined().filter(\.operational).flatMap { $0.rooms.map(\.id) })
         XCTAssertTrue(ledger.occupiedRooms.isStrictSubset(of: available))
         XCTAssertFalse(ledger.occupiedRooms.isEmpty)
         for crew in ledger.crews.values {
@@ -102,8 +102,8 @@ final class CrewLedgerTests: XCTestCase {
         let night = CityWindowLight(darkness: 1)
         for building in buildings {
             let lit = RoomEmissionMask(plan: building, occupied: ledger.occupiedRooms, powered: true, light: night)
-            XCTAssertEqual(lit.roomCount, ledger.occupiedRooms.count { $0.building == building.id })
-            XCTAssertTrue(building.rooms.allSatisfy { !lit.contains($0.id.index + 1) || ledger.occupiedRooms.contains($0.id) })
+            let litRooms = Set(building.rooms.lazy.filter { lit.contains($0.id.index + 1) }.map(\.id))
+            XCTAssertEqual(litRooms, ledger.occupiedRooms.filter { $0.building == building.id })
         }
         XCTAssertEqual(ledger.occupiedRooms.count, Int((Double(capacity) * 0.2).rounded()))
         assertConserved(ledger)
@@ -433,13 +433,13 @@ final class CitySceneTests: XCTestCase {
         let plot = try XCTUnwrap(scape.plots.first)
         let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
             .first { $0.roomCapacity > 0 })
-        let worker = try XCTUnwrap(plan.operationalRooms.last)
+        let worker = try XCTUnwrap(plan.rooms.last)
         let occupied = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night)
         let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
         let stalled = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
                                        material: .init(stalled: true, running: true))
-        XCTAssertEqual(occupied.roomCount, 1)
-        XCTAssertEqual(vacant.roomCount, 0)
+        XCTAssertTrue(occupied.hasRooms)
+        XCTAssertFalse(vacant.hasRooms)
         let beacon = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
                                       material: .init(owner: true))
         XCTAssertEqual(occupied.glazingOnly, beacon.glazingOnly)

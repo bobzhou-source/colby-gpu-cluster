@@ -17,8 +17,7 @@ struct Tree: Sendable, Equatable { static let plotSizes: ClosedRange<CGFloat> = 
         let woodland = size >= Self.woodlandSizes.lowerBound, sizes = woodland ? Self.woodlandSizes : Self.plotSizes
         let heights = woodland ? CityScale.woodlandTreeHeightTexels : CityScale.plotTreeHeightTexels
         let tier = 3 * (size - sizes.lowerBound) / (sizes.upperBound - sizes.lowerBound)
-        return tier < 1 ? heights.lowerBound : tier >= 2 ? heights.upperBound : (heights.lowerBound + heights.upperBound) / 2 }
-}
+        return tier < 1 ? heights.lowerBound : tier >= 2 ? heights.upperBound : (heights.lowerBound + heights.upperBound) / 2 } }
 enum RoofFixture: Sendable, Equatable { case acUnit(dx: CGFloat, dy: CGFloat), antennaMast(height: CGFloat)
     case smokestack(dx: CGFloat, dy: CGFloat), radarDish(dx: CGFloat, dy: CGFloat) }
 struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSeed: Bool, facade: RGB, tiers: [Tier], revealStage: Int
@@ -33,8 +32,7 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSee
     func withHeight(_ scale: CGFloat) -> Self {
         var building = self
         building.h *= scale
-        return building }
-}
+        return building } }
 enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
 enum CivicActivity {
     static func fraction(for allocation: SchedulerAllocation?) -> Double? {
@@ -45,8 +43,7 @@ enum CivicActivity {
         let utilization = max(bucket(fraction(for: node.cpu)) ?? -1, bucket(fraction(for: node.memoryMB)) ?? -1)
         guard node.status != .unknown, utilization >= 0 else { return .unknown }
         if utilization == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
-        return utilization == 4 ? .lit : .half }
-}
+        return utilization == 4 ? .lit : .half } }
 enum ShopKind: CaseIterable, Sendable, Equatable { case cafe, market, bakery, records, arcade }
 struct ShopSpec: Sendable, Equatable { let kind: ShopKind, x, y: CGFloat, facingX: Bool, accent: Int }
 struct CityPlaza: Sendable, Equatable { let blockID: String, x, y: CGFloat
@@ -69,8 +66,7 @@ struct CityPlot: Identifiable, Sendable {
         (self.x, self.y, self.w, self.d) = (x, y, w, d)
         (self.mode, self.buildings, self.hasCrane, self.trees, self.shops) = (mode, buildings, hasCrane, trees, shops)
         isOODCivic = civic && Self.nodeMentions("ood", node)
-        isDebugCivic = civic && Self.nodeMentions("debug", node)
-    }
+        isDebugCivic = civic && Self.nodeMentions("debug", node) }
     private static func nodeMentions(_ word: String, _ node: ClusterNode) -> Bool {
         node.partitions.contains { $0.localizedCaseInsensitiveContains(word) } || node.name.localizedCaseInsensitiveContains(word) }
     var id: String { plotID }
@@ -90,7 +86,6 @@ struct CityPlot: Identifiable, Sendable {
         if limit >= 21_600 { return 1.16 + 0.29 * min(1, CGFloat(limit - 21_600) / 21_600) }
         return 1 }
     var cpuBucket: Int? { CivicActivity.bucket(cpuFraction) }
-    var memoryBucket: Int? { CivicActivity.bucket(CivicActivity.fraction(for: node.memoryMB)) }
     var lotCorner: (x: CGFloat, y: CGFloat) { (x + w - 1.2, y + d - 2.8) }
     var leaseCourt: CGPoint {
         let fractions: [CGFloat] = [0.68, 0.5, 0.82, 0.32, 0.18], origin = footprint.origin, courtY = y + d - min(4.8, d * 0.26)
@@ -101,14 +96,12 @@ struct CityPlot: Identifiable, Sendable {
     func screenBounds() -> CGRect {
         buildings.reduce(footprint.cityBox(0, CityScale.plotSlabHeight).projectedBounds) { $0.union(CityVoxelBuildings.worldBounds(plot: self, building: $1).projectedBounds) }
     }
-    func screenBounds(camera: CityCamera) -> CGRect { camera.placing(screenBounds()) }
-}
+    func screenBounds(camera: CityCamera) -> CGRect { camera.placing(screenBounds()) } }
 private extension AllocationLedger.Site {
     func scoped(_ node: ClusterNode) -> ClusterNode {
         var scoped = node
         scoped.jobs = jobs
-        return scoped }
-}
+        return scoped } }
 struct CityBlock: Identifiable, Sendable {
     fileprivate(set) var node: ClusterNode
     let district: CityDistrict, plotIDs: [String], bounds: (x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat)
@@ -127,8 +120,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             var lanes: [CityLine] = []
             if columns > 1 { lanes.append([(x, r.minY), (x, r.maxY)]) }
             if rows > 1 { lanes.append([(r.minX, y), (r.maxX, y)]) }
-            return lanes.count == 2 && CityRandom.stringHash(block.id) & 1 != 0 ? [lanes[1]] : lanes }
-    }
+            return lanes.count == 2 && CityRandom.stringHash(block.id) & 1 != 0 ? [lanes[1]] : lanes } }
     static func place(snapshot: ClusterSnapshot) -> CityScape {
         let ledger = AllocationLedger(snapshot: snapshot), tiers = Dictionary(grouping: snapshot.nodes) { GPUTier(rawValue: $0.profile) }
         let ordered = (GPUTier.allCases.map(Optional.some) + [nil]).flatMap { tiers[$0, default: []].sorted(by: byName) }
@@ -151,23 +143,19 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                     let masses = scale == 1 ? base : base.map { $0.withHeight(scale) }
                     plots.append(.init(node: site.scoped(node), bindingConfidence: site.binding, gres: resource,
                         gpuIndex: i + 1, gpuCount: count, plotID: id, x: p.x, y: p.y, w: style.width, d: style.depth, mode: site.mode, buildings: masses, hasCrane: style.hasCrane,
-                        trees: trees(style, id, p, masses), shops: shops(style, id, p, base)))
-                }
+                        trees: trees(style, id, p, masses), shops: shops(style, id, p, base))) }
                 blocks.append(block)
                 if count > 1 { lanes[block.id] = grid.lanes(in: block) }
                 origin.x += grid.width + streetWidth * 3
-                depth = max(depth, grid.depth)
-            }
+                depth = max(depth, grid.depth) }
             rows.append(first..<blocks.count)
             end = y + depth
-            y += depth + style.rowGap
-        }
+            y += depth + style.rowGap }
         placeRadar(in: &plots)
         let gate = placeCivicQuarter(nodes: snapshot.cpuNodes, allocations: ledger, gpuRowsEndY: end, plots: &plots, blocks: &blocks)
         let gpu = blocks.flatMap { lanes[$0.id] ?? [] }, civic = civicStreets(blocks: blocks, worksGate: gate)
         return CityScape(plots: plots, blocks: blocks, allocations: ledger, streets: (gpu, civic),
-                         grid: roadGrid(rows.map { blocks[$0] }, lanes, end, gate != nil), worksGate: gate)
-    }
+                         grid: roadGrid(rows.map { blocks[$0] }, lanes, end, gate != nil), worksGate: gate) }
     fileprivate static func byName(_ a: ClusterNode, _ b: ClusterNode) -> Bool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
     fileprivate typealias RoadGrid = (roads: [CityRoad], boulevardYs: [CGFloat], loops: [CityLine])
     private static func roadGrid(_ rows: [ArraySlice<CityBlock>], _ lanes: [String: [CityLine]], _ end: CGFloat?, _ civic: Bool) -> RoadGrid {
@@ -192,10 +180,8 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                     road(start, line[0], lane, .connector)
                     road(line[1], finish, lane, .connector)
                     loops.append([start, finish, (east, south), vertical ? (east, north) : (west, south), start]) }
-                west = east
-            }
-            perimeter += [(west, north), (west, south)]
-        }
+                west = east }
+            perimeter += [(west, north), (west, south)] }
         return (roads, ys, [perimeter + [(spine, south), (spine, ys[0])]] + loops) }
     private static func placeCivicQuarter(nodes: [ClusterNode], allocations: AllocationLedger, gpuRowsEndY: CGFloat?,
                                           plots: inout [CityPlot], blocks: inout [CityBlock]) -> CGPoint? {
@@ -218,8 +204,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 BuildingSpec(ox: $0.x, oy: $0.y, bw: $0.w, bd: $0.d, h: $0.h + CivicArchetype.slabHeight, crackSeed: false, facade: $0.facade) }
             plots.append(.init(node: site.scoped(node), gpuIndex: 1, gpuCount: 1, plotID: id, x: x, y: y, w: w, d: d,
                                   mode: site.mode, buildings: buildings, hasCrane: false, trees: trees))
-            blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, w, d)))
-        }
+            blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, w, d))) }
         return CGPoint(x: CityBridge.centerX, y: y - 4) }
     fileprivate static func blockEntry(for block: CityBlock, worksGate: CGPoint?) -> (CGFloat, CGFloat) {
         let y = block.bounds.y, betweenCivicRows = block.district == .civic && y - 4 != worksGate?.y
@@ -250,8 +235,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         let localStreets = roads.dropLast(arterials.count)
         for (i, street) in localStreets.enumerated() { let reach = street.halfWidth + 0.33
             cityRoadStations(street.polyline, spacing: 6, endClearance: 1) { center, normal in
-                place(center, normal, i.isMultiple(of: 2) ? -reach : reach, arterial: false) }
-        }
+                place(center, normal, i.isMultiple(of: 2) ? -reach : reach, arterial: false) } }
         let junctions = arterials.flatMap(\.points) + localStreets.compactMap { $0.polyline.first }
         var index = 0
         for road in arterials where road.kind != .connector {
@@ -260,9 +244,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                     index += 1
                     guard junctions.allSatisfy({ hypot($0.0 - center.x, $0.1 - center.y) >= road.halfWidth + 3 }) else { return }
                     let reach = road.halfWidth + 0.33
-                    place(center, normal, index.isMultiple(of: 2) ? reach : -reach, arterial: true) }
-            }
-        }
+                    place(center, normal, index.isMultiple(of: 2) ? reach : -reach, arterial: true) } } }
         lamps.append(contentsOf: parkingLots.lazy.flatMap(\.lampPositions).filter { world.surface(for: CityWorldLayout.lampFootprint($0)) == .activePlaza })
         return lamps.map(\.cityPair) }
     static func kind(for node: ClusterNode) -> CityDistrict { node.kind == .cpu ? .civic : kind(for: node.profile) }
@@ -272,16 +254,14 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         case .rtxpro6000: .large
         case .a100, .l40s: .mid
         case .l4: .town
-        case .mig, .other, nil: .hamlet }
-    }
+        case .mig, .other, nil: .hamlet } }
     fileprivate static func civicPlotID(for node: ClusterNode) -> String { "\(node.id)-cpu" }
     static func firstPlotID(for node: ClusterNode) -> String? { if node.kind == .cpu { return civicPlotID(for: node) }
         guard let resource = node.gres.first(where: { $0.count > 0 }) else { return nil }
         return plotID(for: node, resource: resource, ordinal: 1) }
     fileprivate static func gpuUnits(for node: ClusterNode) -> [(String, GPUResource)] {
         node.gres.flatMap { resource in
-            (0..<max(0, resource.count)).map { (plotID(for: node, resource: resource, ordinal: $0 + 1), resource) } }
-    }
+            (0..<max(0, resource.count)).map { (plotID(for: node, resource: resource, ordinal: $0 + 1), resource) } } }
     static func plotIDs(for node: ClusterNode) -> [String] { node.kind == .cpu ? [civicPlotID(for: node)] : gpuUnits(for: node).map { $0.0 } }
     fileprivate static func plotID(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> String {
         if let first = node.gres.first, resource == first { return node.gres.count == 1 && resource.count == 1 ? node.id : "\(node.id)-gpu\(ordinal)" }
@@ -319,8 +299,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             let h = base * (0.85 + 0.3 * variation) * buildingHeightScale, crack = rng.next() < 0.25
             let levels = tiers(for: h, random: &rng), facade = facades[Int(rng.next() * Double(facades.count))]
             return BuildingSpec(ox: x, oy: y, bw: w, bd: d, h: h, crackSeed: crack, facade: facade, tiers: levels,
-                revealStage: CityDensity.revealStage(index: i, baseline: baselineBuildingCount, total: style.count))
-        }
+                revealStage: CityDensity.revealStage(index: i, baseline: baselineBuildingCount, total: style.count)) }
         let shortest = result.indices.min { result[$0].h < result[$1].h }
         for i in result.indices {
             let b = result[i], prefix = "\(id)-fixture-\(i)"
@@ -330,12 +309,10 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 result[i].fixtures.append(make(fixtureOffset(key, "x", b.bw / 2 - inset - gap),
                                                fixtureOffset(key, "y", b.bd / 2 - inset - gap))) }
             if b.h >= 8, draw("antenna") < 0.60 {
-                result[i].fixtures.append(.antennaMast(height: 1.2 + CGFloat(draw("antenna-height")) * 1.2))
-            }
+                result[i].fixtures.append(.antennaMast(height: 1.2 + CGFloat(draw("antenna-height")) * 1.2)) }
             if draw("ac") < 0.55 { for n in 0..<(draw("ac-count") < 0.5 ? 1 : 2) { mount("\(prefix)-ac-\(n)", 0.45, RoofFixture.acUnit) } }
             let stack = "\(id)-smokestack"
-            if i == shortest, fixtureSeed(stack) < 0.40 { mount(stack, 0.4, RoofFixture.smokestack) }
-        }
+            if i == shortest, fixtureSeed(stack) < 0.40 { mount(stack, 0.4, RoofFixture.smokestack) } }
         return result }
     private static func fixtureOffset(_ key: String, _ axis: String, _ reach: CGFloat) -> CGFloat {
         CGFloat(fixtureSeed("\(key)-\(axis)") * 2 - 1) * max(0, reach) }
@@ -369,19 +346,15 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                     offsets.cityFirst { dx, dy in
                         let center = CGPoint(x: p.x + dx, y: p.y + dy), rect = center.citySquare(cart)
                         return slab.contains(rect) && !obstacles.contains(where: rect.intersects)
-                            ? CityPlaza(blockID: block.id, x: p.x, y: p.y, cart: center) : nil } } } }
-    }
+                            ? CityPlaza(blockID: block.id, x: p.x, y: p.y, cart: center) : nil } } } } }
     private static func placeRadar(in plots: inout [CityPlot]) {
         var best: (plot: Int, building: Int, key: (CGFloat, String, Int))?
         for (i, plot) in plots.enumerated() { for (j, building) in plot.buildings.enumerated() { let key = (-building.h, plot.id, j)
-                if best == nil || key < best!.key { best = (i, j, key) } }
-        }
+                if best == nil || key < best!.key { best = (i, j, key) } } }
         guard let (i, j, _) = best else { return }
         let roof = plots[i].buildings[j], inset = (roof.tiers.last?.inset ?? 0) + 0.6, prefix = "\(plots[i].id)-radar"
         plots[i].buildings[j].fixtures.append(.radarDish(dx: fixtureOffset(prefix, "x", roof.bw / 2 - inset),
-                                                        dy: fixtureOffset(prefix, "y", roof.bd / 2 - inset)))
-    }
-}
+                                                        dy: fixtureOffset(prefix, "y", roof.bd / 2 - inset))) } }
 struct CityScape: Sendable { let layoutID = UUID()
     private(set) var observationID = UUID()
     private(set) var plots, sortedPlots: [CityPlot], allocations: AllocationLedger
@@ -423,8 +396,7 @@ struct CityScape: Sendable { let layoutID = UUID()
         lamps = CityAtlasLayout.lampPositions(roads, grid.roads, plots, network, lots, world)
         plazas = CityAtlasLayout.plazas(plots: plots, blocks: blocks, roads: roads)
         entryPaths = Dictionary(uniqueKeysWithValues: plots.compactMap { plot in
-            Self.entryPath(to: plot, routes: routes).map { (plot.id, $0) } })
-    }
+            Self.entryPath(to: plot, routes: routes).map { (plot.id, $0) } }) }
     func entryPath(for plotID: String) -> CityLine? { entryPaths[plotID] }
     func localStreetHalfWidth(_ index: Int) -> CGFloat { localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : CityLocalStreetRole.civic.halfWidth }
     struct RiverStation: Sendable { let s, x, y, west: CGFloat, east: CGFloat }
@@ -465,8 +437,7 @@ struct CityScape: Sendable { let layoutID = UUID()
                 return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)" }
             let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"
-        }.joined(separator: "\n")
-    }
+        }.joined(separator: "\n") }
     func updatingActivity(from snapshot: ClusterSnapshot) -> CityScape {
         var city = self
         city.observationID = UUID()
@@ -479,8 +450,7 @@ struct CityScape: Sendable { let layoutID = UUID()
             let scale = plot.isCivic ? 1 : CityPlot.wallLimitHeight(site.jobs) / plot.wallLimitHeight
             (plot.node, plot.mode, plot.bindingConfidence, plot.gres) = (site.scoped(nodes[plot.node.id]!), site.mode, site.binding, site.resource)
             if scale != 1 { plot.buildings = plot.buildings.map { $0.withHeight(scale) } }
-            city.plots[i] = plot
-        }
+            city.plots[i] = plot }
         city.sortedPlots = drawOrder.map { city.plots[$0] }
         for i in blocks.indices { city.blocks[i].node = nodes[blocks[i].node.id]! }
         return city }
@@ -494,14 +464,12 @@ struct CityScape: Sendable { let layoutID = UUID()
             let p = road.point(along: along), side = road.cross(road.a) < road.cross(slab.origin)
             options.append(((gap, road.isHorizontal ? 0 : 1, p.y, p.x), p, road.point(along: along, offset: side ? road.half : -road.half))) }
         return options.sorted { $0.rank < $1.rank }.cityFirst { option in
-            routes.path(to: option.road).map { ($0 + [option.curb]).map(\.cityPair) } } }
-}
+            routes.path(to: option.road).map { ($0 + [option.curb]).map(\.cityPair) } } } }
 private let vehiclePigments: [RGB] = [
     .init(r: 84, g: 125, b: 155), .init(r: 139, g: 158, b: 132), .init(r: 218, g: 205, b: 179), // steel blue, sage, cream
     .init(r: 92, g: 102, b: 120), .init(r: 175, g: 103, b: 82), .init(r: 90, g: 109, b: 74), // slate, terracotta, forest olive
 ]
-func carColorRGB(for key: String) -> RGB {
-    vehiclePigments[Int(cityStableByteHash(key).magnitude % UInt(vehiclePigments.count))] }
+func carColorRGB(for key: String) -> RGB { vehiclePigments[Int(cityStableByteHash(key).magnitude % UInt(vehiclePigments.count))] }
 struct CityWorldBuildGate: Equatable, Sendable {
     private(set) var generation = 0
     mutating func begin() -> Int {
@@ -514,8 +482,7 @@ enum CityWorldBuild {
     static func build(snapshot: ClusterSnapshot, generation: Int, geometrySignature: String) -> CityWorldBuildResult {
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
         return .init(generation: generation, scape: city, staticPaths: paths, geometrySignature: geometrySignature,
-                     agentSystem: CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)) }
-}
+                     agentSystem: CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)) } }
 extension CitySceneStaticPaths: @unchecked Sendable { static let empty = CitySceneStaticPaths(scape: CityScape.build(snapshot: .empty)) }
 public enum CityDistrict: String, CaseIterable, Sendable { case metropolis, large, mid, town, hamlet
     case civic }
@@ -545,8 +512,7 @@ struct DistrictStyle: Sendable { let accent: RGB, facadeFamilies: [RGB], treeTar
         let t = CGFloat((gb - lowLot.gb) / (highLot.gb - lowLot.gb))
         let w = (lowLot.w + t * (highLot.w - lowLot.w)).rounded(), d = (lowLot.d + t * (highLot.d - lowLot.d)).rounded()
         return .init(accent: accent, facadeFamilies: facadeFamilies, treeTarget: treeTarget, shopChance: shopChance, rowGap: rowGap,
-            hasCrane: hasCrane, width: w, depth: d, columns: columns, rows: rows, count: count, low: low, high: high) }
-}
+            hasCrane: hasCrane, width: w, depth: d, columns: columns, rows: rows, count: count, low: low, high: high) } }
 struct CivicMass: Sendable { let x, y, w, d: CGFloat, h, roofH: CGFloat, facade: RGB
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) } }
 enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
@@ -571,8 +537,7 @@ enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
                 mass(10, 6, 2, 4, 1.6, 1.8, brick)], mass(19.6, 13.4, 1.8, 1.8, 2.6, 3.1, stone), mass(17.5, 4.8, 0.7, 0.7, 3.9, 3.9, brick), 6, 3.9),
             .courtyard: ([mass(3, 3, 16, 2.6, 2, 2.2, stone), mass(3, 3, 2.6, 9, 2, 2.2, stone),
                 mass(16.4, 3, 2.6, 9, 2, 2.2, stone)], mass(19.8, 13.6, 1.6, 1.6, 2.2, 2.7, stone), nil, 3, 2.9)]
-    }()
-}
+    }() }
 // The same bank vertices bound the cut, the vertical faces and the foreground depth clip.
 struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
     init(_ r: CGRect, sweep: CGRect) {
@@ -580,8 +545,7 @@ struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
             let count = max(2, Int((length / 2.3).rounded())), inset = (clearance - 0.25).clamped(to: 0...cap)
             return (0...count).map { i in
                 let t = CGFloat(i) / CGFloat(count), u = t * length, bank = (0.52 + 0.27 * sin(u * 0.29 + phase) + 0.20 * sin(u * 0.91)) * min(1, 9 * min(t, 1 - t))
-                return point(u, inset * bank) }
-        }
+                return point(u, inset * bank) } }
         north = side(r.width, sweep.minY - r.minY, 2.1, 0.3) { CGPoint(x: r.minX + $0, y: r.minY + $1) }
         west = side(r.height, sweep.minX - r.minX, 2.8, 1.7) { CGPoint(x: r.minX + $1, y: r.minY + $0) }
         let south = side(r.width, r.maxY - sweep.maxY, 1.6, 3.3) { CGPoint(x: r.minX + $0, y: r.maxY - $1) }
@@ -591,9 +555,7 @@ struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
         opening = cityClosedPath(contour.map(\.cityProjection))
         let top = IsoProjection.project(r.minX, r.minY, 18).y, corners = CitySceneStaticPaths.projectedCorners(r)
         let skyline = [3, 1].map { CGPoint(x: corners[$0].x, y: top) }
-        depthClip = cityClosedPath(skyline + east.map(\.cityProjection) + south.dropLast().reversed().map(\.cityProjection))
-    }
-}
+        depthClip = cityClosedPath(skyline + east.map(\.cityProjection) + south.dropLast().reversed().map(\.cityProjection)) } }
 // Quarter-unit samples shared by water, rock, lighting and terrain queries.
 struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
     private let levels: [Int8]
@@ -614,17 +576,13 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
                 for site in rowSites where x >= site.footprint.minX - 1 && x <= site.footprint.maxX + 2.65 {
                     if site.receivesSpill(point) { z = CanyonTerrain.riverbedZ } else if site.hasLandingRock(at: point) { z = site.bedrockContactZ }
                     else if site.footprint.contains(point) { z = min(site.bedrockContactZ, z) } }
-                levels[j * columns + i] = Int8((z * 4).rounded())
-            }
-        }
-        self.levels = levels
-    }
+                levels[j * columns + i] = Int8((z * 4).rounded()) } }
+        self.levels = levels }
     func elevation(_ i: Int, _ j: Int) -> CGFloat { guard i >= 0, j >= 0, i < east.count, j < south.count else { return 0 }
         return CGFloat(levels[j * east.count + i]) * 0.25 }
     func bedrock(_ p: CGPoint) -> CGFloat? { guard rim.contains(p) else { return nil }
         let z = elevation(east.cell(p.x), south.cell(p.y))
-        return z < 0 ? z : nil }
-}
+        return z < 0 ? z : nil } }
 struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CGFloat = -17.5
     private let grid: CanyonGrid
     var rim: CGRect { grid.rim }
@@ -635,8 +593,7 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
         let edge = CanyonRim(rim, sweep: sites.reduce(CGRect.null) { $0.union($1.sweptFootprint) })
         (opening, depthClip) = (edge.opening, edge.depthClip)
         grid = CanyonGrid(rim, edge: edge, sites: sites)
-        paint = CanyonArtwork(grid: grid, edge: edge, sites: sites)
-    }
+        paint = CanyonArtwork(grid: grid, edge: edge, sites: sites) }
     func bedrockZ(at point: CGPoint) -> CGFloat? { grid.bedrock(point) }
     func waterSurface(at point: CGPoint) -> CGFloat? { bedrockZ(at: point).flatMap { $0 < Self.waterZ ? Self.waterZ : nil } }
     static func sitePoses(plots: [CityPlot], ruinTiers: [String: RuinTier], terrain: CanyonTerrain? = nil, reclaimed: Set<String> = []) -> [String: SitePose] {
@@ -665,12 +622,10 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
                 if let fall = pose.waterfall {
                     let end = fall.impact
                     if !powered || terrain.waterSurface(at: end.cityFoot) != end.z || !site.sweptFootprint.contains(end.cityFoot) || fall.lip.z != pose.deckZ { faults += 1 }
-                } else if powered && plot.civicArchetype == .assembly { faults += 1 }
-            }
+                } else if powered && plot.civicArchetype == .assembly { faults += 1 } }
             for other in civic.prefix(index) { if let neighbor = terrain.landingSites[other.id], site.sweptFootprint.intersects(neighbor.sweptFootprint) { faults += 1 } }
         }
-        return faults }
-}
+        return faults } }
 extension CityWorldAnchor { var cityFoot: CGPoint { CGPoint(x: x, y: y) }
     var cityProjected: CGPoint { IsoProjection.project(x, y, z) } }
 struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ, floatingDepth: CGFloat, powerAnchor: CityWorldAnchor, spill: CGPoint?
@@ -685,8 +640,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         if plot.civicArchetype == .assembly {
             let texels = CityVoxelProps.islandTexelsPerUnit, depth = Int((plot.d * texels).rounded())
             spill = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels)
-        } else { spill = nil }
-    }
+        } else { spill = nil } }
     func receivesSpill(_ point: CGPoint) -> Bool { guard let spill else { return false }
         return point.x > spill.x + 0.3 && point.x < spill.x + 2.65 && abs(point.y - spill.y) < 1.65 }
     func hasLandingRock(at point: CGPoint) -> Bool { let r = footprint, dx = (point.x - contactPoint.x) / (r.width * 0.19), dy = (point.y - contactPoint.y) / (r.height * 0.21)
@@ -698,8 +652,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
     func pose(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> SitePose {
         let online = plot.mode != .closed && plot.mode != .unknown
         return .init(site: self, load: online && ruin == nil && !reclaimed ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0) }
-    func pose(powered: Bool) -> SitePose { SitePose(site: self, load: powered ? 1 : 0) }
-}
+    func pose(powered: Bool) -> SitePose { SitePose(site: self, load: powered ? 1 : 0) } }
 struct SitePose: Equatable, Sendable { let site: LandingSite, load: CGFloat
     var powered: Bool { load > 0 }
     var deckZ: CGFloat { site.restingDeckZ + (site.activeDeckZ - site.restingDeckZ) * load }
@@ -712,13 +665,11 @@ struct SitePose: Equatable, Sendable { let site: LandingSite, load: CGFloat
         var dropTexels: Int { Int(((lip.z - impact.z) * CityVoxelProps.islandTexelsPerUnit).rounded()) } }
     var waterfall: Waterfall? { guard powered, let spill = site.spill else { return nil }
         return Waterfall(lip: CityWorldAnchor(x: spill.x, y: spill.y, z: deckZ),
-                         impact: CityWorldAnchor(x: spill.x + CityVoxelProps.islandSpillReach, y: spill.y, z: CanyonTerrain.waterZ)) }
-}
+                         impact: CityWorldAnchor(x: spill.x + CityVoxelProps.islandSpillReach, y: spill.y, z: CanyonTerrain.waterZ)) } }
 extension CityRenderer {
     func sitePose(for plot: CityPlot) -> SitePose { if let pose = sitePoses[plot.id] { return pose }
         let site = staticPaths.canyon?.landingSites[plot.id] ?? LandingSite(plot: plot)
-        return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.stage(for: plot.id).removesBuildings) }
-}
+        return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.stage(for: plot.id).removesBuildings) } }
 func cityEase(_ value: CGFloat) -> CGFloat { let t = value.clamped(to: 0...1)
     return t * t * (3 - 2 * t) }
 struct CityBridge: Sendable { static let shared = CityBridge()
@@ -732,8 +683,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         func crossingY(x: CGFloat, offset: KeyPath<CityScape.RiverStation, CGFloat>) -> CGFloat {
             for (upstream, downstream) in stations.cityEdges { let a = upstream.x + upstream[keyPath: offset], b = downstream.x + downstream[keyPath: offset]
                 if a >= x, x >= b, a != b { return upstream.y + (downstream.y - upstream.y) * (a - x) / (a - b) } }
-            preconditionFailure("River banks must span the bridge")
-        }
+            preconditionFailure("River banks must span the bridge") }
         let abutment: CGFloat = 1.5, north = crossingY(x: right, offset: \.west) - abutment, south = crossingY(x: left, offset: \.east) + abutment
         return CGRect(x: left, y: north, width: halfWidth * 2, height: south - north) }()
     static let gradeBounds = deck.insetBy(dx: 0, dy: -rampLength)
@@ -799,8 +749,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
             return (14 * u * u * (u + 3 * t) + centerX * t * t * (3 * u + t), 20 * u * u * u + 132 * u * u * t + 72 * u * t * t + 50 * t * t * t) }
         return curve + [(centerX, deck.minY)] }()
     static var stub: CityLine { [(centerX, deck.maxY), (join.x, join.y)] }
-    static var crossing: CityLine { approach + stub }
-}
+    static var crossing: CityLine { approach + stub } }
 extension CitySceneStaticPaths.Campground { var headingStep: Int { Self.headingStep(heading) }
     var quantizedHeading: CGFloat { CityVoxelStack.heading(angleStep: headingStep) }
     static func headingStep(_ heading: CGFloat) -> Int { CityVoxelStack.angleStep(heading: heading) }
@@ -813,8 +762,7 @@ extension CitySceneStaticPaths.Campground { var headingStep: Int { Self.headingS
 enum CityCampgroundLayout {
     struct Part: Sendable { let center: CGPoint, half: CGSize, height: CGFloat
         var backpack: Part { let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
-            return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) }
-    }
+            return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) } }
     static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.campgroundScale
     static let guyRopePadding: CGFloat = 0.25
     private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
@@ -826,8 +774,7 @@ enum CityCampgroundLayout {
         part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? CityScale.Prop.campMug.height : 0) }
     static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
     static let bedroll = part(CityVoxelProps.campBedrollPivot, extent: CityScale.Prop.campBedroll)
-    static let gear = [hearth] + tents.map(\.backpack) + benches + [thermos, bedroll]
-}
+    static let gear = [hearth] + tents.map(\.backpack) + benches + [thermos, bedroll] }
 struct CityCampgroundQueue: Equatable, Sendable { let pendingGPU, pendingCPU, tentCount: Int, reasonText: String
     static let empty = Self(gpu: [], cpu: [])
     init(gpu: [PendingJob], cpu: [PendingJob]) {
@@ -836,8 +783,7 @@ struct CityCampgroundQueue: Equatable, Sendable { let pendingGPU, pendingCPU, te
             let queue = gpu.isEmpty ? "\(pendingCPU) CPU" : cpu.isEmpty ? "\(pendingGPU) GPU" : "\(pendingGPU) GPU + \(pendingCPU) CPU"
             let reason = head.reason.isEmpty ? "Waiting for allocation" : head.reason
             reasonText = "\(queue) queued · \(reason) (\(tentCount) \(tentCount == 1 ? "tent" : "tents"))"
-        } else { reasonText = "Queue clear · Camp packed up" } }
-}
+        } else { reasonText = "Queue clear · Camp packed up" } } }
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1
     let queue: CityCampgroundQueue, light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?
     var tentCount: Int { queue.tentCount }
@@ -857,9 +803,7 @@ struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: Time
         let stoke = stokeProgress.map { 0.56 * sin($0 * .pi) } ?? 0, units = Float(CityScale.groundTexelsPerWorldUnit)
         let lightZ = coals ? CityScale.world(4) : CityScale.Prop.campfire.height * 0.7
         light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), Float(lightZ)) * units, color: 0xFF983F, radius: 4.8 * units,
-                               intensity: Float((1.65 * flicker + stoke) * fireIntensity))
-    }
-}
+                               intensity: Float((1.65 * flicker + stoke) * fireIntensity)) } }
 enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat = 5.5, ox: CGFloat = 250, oy: CGFloat = 30
     static func project(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> CGPoint { CGPoint(x: (x - y) * s + ox, y: (x + y) * fy - z * fz + oy) }
     static func unproject(_ p: CGPoint) -> (x: CGFloat, y: CGFloat) { let a = (p.x - ox) / s, b = (p.y - oy) / fy
@@ -869,8 +813,7 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
         return (CGPoint(x: nw.x, y: ne.y), CGPoint(x: se.x, y: sw.y)) }
     static func groundWindow(_ rect: CGRect) -> CGRect { let (lo, hi) = groundLimits(rect)
         return CGRect(x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y) }
-    static func sortKey(x: CGFloat, y: CGFloat) -> CGFloat { x + y }
-}
+    static func sortKey(x: CGFloat, y: CGFloat) -> CGFloat { x + y } }
 enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexelsPerWorldUnit
     static func world(_ texels: Int) -> CGFloat { CGFloat(texels) / groundTexelsPerWorldUnit }
     static func texels(_ world: CGFloat) -> Int { Int((world * groundTexelsPerWorldUnit).rounded()) }
@@ -892,16 +835,14 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
             case .sedan: Extent(76, 32, 24)
             case .taxi: Extent(76, 32, 28)
             case .van: Extent(82, 34, 31)
-            case .serviceTruck: Extent(84, 34, 31) }
-        }
+            case .serviceTruck: Extent(84, 34, 31) } }
         static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }
         var heightTexels: Int { extent.heightTexels }
         var length: CGFloat { extent.length }
         var width: CGFloat { extent.width }
-        var height: CGFloat { extent.height }
-    }
+        var height: CGFloat { extent.height } }
     enum Watercraft { static let ferry = Extent(120, 40, 60), rowboat = Extent(60, 28, 14), duck = Extent(10, 4, 5) }
     enum Prop { static let hydrant = Extent(10, 10, 10), mailbox = Extent(14, 10, 18), bench = Extent(28, 10, 15)
         static let planter = Extent(16, 16, 15), streetLamp = Extent(16, 16, 94)
@@ -912,8 +853,7 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
         static let fountain = Extent(96, 96, 30), cart = Extent(46, 46, 56), picnicBlanket = Extent(50, 40, 2)
         static let picnicBasket = Extent(10, 8, 8), kite = Extent(12, 2, 12), playBall = Extent(6, 6, 6)
         static let gardenBed = Extent(28, 16, 8), wateringCan = Extent(8, 6, 6)
-        static let bistroTable = Extent(16, 16, 11), bistroChair = Extent(8, 8, 12)
-    }
+        static let bistroTable = Extent(16, 16, 11), bistroChair = Extent(8, 8, 12) }
     static let benchSeatHeightTexels = 7, campLogBenchSeatHeightTexels = benchSeatHeightTexels
     static let bistroChairSeatHeightTexels = benchSeatHeightTexels, sidewalkWidth: CGFloat = 1
     static let minBuildingDoorHeightTexels = 31, minBuildingDoorWidthTexels = 17
@@ -921,8 +861,7 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
     static let giantTreeHeightTexels = 166, giantTreeTrunkRadiusTexels = 13, giantTreeScale: CGFloat = 4
     static var giantTreeHeight: CGFloat { world(giantTreeHeightTexels) * giantTreeScale }
     static let campgroundScale: CGFloat = 1, islandScale: CGFloat = 3
-    static let titanScale = 34 * groundTexelsPerWorldUnit / 216, kaijuScale: CGFloat = 6
-}
+    static let titanScale = 34 * groundTexelsPerWorldUnit / 216, kaijuScale: CGFloat = 6 }
 struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
     static let scaleRange: ClosedRange<CGFloat> = 0.6...8.0, minimumScale: CGFloat = 0.000_001
     func apply(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * scale + translation.width, y: p.y * scale + translation.height) }
@@ -947,14 +886,12 @@ struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
         let offset = CGSize(width: size.width / 2 - r.midX * scale, height: (size.height - labelInset) / 2 - r.midY * scale)
         var camera = Self(scale: scale, translation: offset)
         camera.clampTranslation(worldScreenBounds: r, viewport: size)
-        return camera }
-}
+        return camera } }
 enum ZoomBand: Equatable, Sendable { case province, city, street
     init(scale: CGFloat) { self = scale < 1.2 ? .province : scale < 2.6 ? .city : .street }
     static func next(from current: ZoomBand, scale: CGFloat) -> ZoomBand { if current == .province { return ZoomBand(scale: scale) }
         if scale < 1.08 { return .province }
-        return current == .street ? (scale < 2.35 ? .city : .street) : (scale >= 2.6 ? .street : .city) }
-}
+        return current == .street ? (scale < 2.35 ? .city : .street) : (scale >= 2.6 ? .street : .city) } }
 extension Comparable { func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) } }
 enum CityRandom {
     struct Mulberry32: Sendable {
@@ -964,14 +901,11 @@ enum CityRandom {
             state &+= 0x6D2B_79F5
             var value = (state ^ (state >> 15)) &* (1 | state)
             value = (value &+ ((value ^ (value >> 7)) &* (61 | value))) ^ value
-            return Double(value ^ (value >> 14)) / 4_294_967_296 }
-    }
+            return Double(value ^ (value >> 14)) / 4_294_967_296 } }
     static func stringHash(_ string: String) -> UInt32 {
         string.utf16.reduce(UInt32(2_166_136_261)) { hash, codeUnit in
-            (hash ^ UInt32(codeUnit)) &* 16_777_619 }
-    }
+            (hash ^ UInt32(codeUnit)) &* 16_777_619 } }
     static func hashFraction(_ first: Int, _ second: Int) -> Double {
         let seed = UInt32(truncatingIfNeeded: first) &* 374_761_393 ^ UInt32(truncatingIfNeeded: second) &* 668_265_263
         let value = (seed ^ (seed >> 13)) &* 1_274_126_177
-        return Double(value ^ (value >> 16)) / 4_294_967_296 }
-}
+        return Double(value ^ (value >> 16)) / 4_294_967_296 } }

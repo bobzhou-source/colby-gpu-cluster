@@ -308,9 +308,11 @@ blast leaves a breach in the wall. Fire spreads until it runs out of fuel
 or water puts it out. Firefighters follow the fire front and retreat
 from the heat. A burning or ruined substation can darken
 the block, and rubble can force traffic to detour.
-An amber repair van instead of a fire engine can mean a
-running job has sustained low GPU use. At 90% GPU occupancy the abyss stirs
-with three jobs waiting; at four, look beyond the rocky rim for Cthulhu.
+A tow truck carries each wreck back to the depot. An amber utility van can
+signal sustained low GPU use or a repair visit. Its two workers clear debris
+before rebuilding a damaged wall behind scaffolding. At 90% GPU occupancy
+the abyss stirs with three jobs waiting; at four, look beyond the rocky rim
+for Cthulhu and watch the riverbank for a surge and infected civilians.
 The saucer visits mapped, live harness leases.
 
 Allocation is not compute utilization: a fully allocated node can still report
@@ -437,8 +439,10 @@ Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
 steady frames, a per-phase breakdown and voxel cache misses per frame, plus
 the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
 the Colby and demo worlds and reports their grid dimensions.
-Use `sim-tick-outbreak` to measure both worlds during combat. The `sim.world`
-phase measures the fixed-step material simulation. To run one scenario, use
+Use `sim-tick-outbreak` to measure both worlds during combat. `worldStepP95Ms`
+measures the fixed-step simulation on frames that actually step the world.
+Fire stops in the tour include `phaseP95Ms` for each rendering phase.
+To run one scenario, use
 `.build/release/ColbyGPUCluster --bench-city street-night --bench-out /tmp/city-bench --bench-frames 30`.
 
 `--bench-city tour --bench-out /tmp/city-tour` replays scheduler changes, then

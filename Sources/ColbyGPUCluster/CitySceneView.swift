@@ -259,9 +259,9 @@ enum CitySceneChoice: String, CaseIterable {
             case 63: finish("n10", at: stamp)
             case 102:
                 if let f = world?.field {
-                    let road = WorldField.road | WorldField.walkable, depot = f.depot.cityCenter
+                    let road = WorldField.road | WorldField.walkable, junction = f.depot.cityCenter.cityShift(.init(dx: 1, dy: 0), 48)
                     if let cell = f.flags.indices.lazy.filter({ f.flags[$0] & (road | WorldField.depotApron) == road && !f.blocksDriving($0) })
-                        .min(by: { f.center($0).cityDistance(depot) < f.center($1).cityDistance(depot) }) {
+                        .min(by: { f.center($0).cityDistance(junction) < f.center($1).cityDistance(junction) }) {
                         crashes = [.init(cell: cell, id: "demo-panic-wreck", ignites: true)] } }
             case 114: promote("n7")
             case 132: finish("n25", at: stamp, cpu: true)

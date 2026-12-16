@@ -93,7 +93,7 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertEqual(Set((0...12).map { beat(stopped, Double($0) / 10) }).count, 1)
     }
 
-    @MainActor func testAnExistingPedestrianRunsFromAStimulusWithoutChangingTheRoster() throws {
+    @MainActor func testLagoonSpooksPedestriansWithoutTurningThem() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date)), paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation(), agents = world.agentSystem(scape: scape, staticPaths: paths)
@@ -109,12 +109,13 @@ final class HorrorPresentationTests: XCTestCase {
         agents.advance(to: date, drivers: .init(), policy: policy, activityCitizens: [resident])
         let people = Set(agents.frames.map(\.id))
         XCTAssertTrue(people.contains(resident.id))
-        let stimuli = StimulusField([.init(kind: .wreck, center: start.point, radius: 1)])
+        let stimuli = StimulusField([.init(kind: .lagoon, center: start.point, radius: 1)])
         agents.advance(to: date, drivers: .init(), stimuli: stimuli, policy: policy)
         let runner = try XCTUnwrap(agents.frames.first { $0.id == resident.id })
         XCTAssertEqual(runner.state, .sprintPanic)
-        XCTAssertEqual(runner.reasonText, StimulusField.Threat.wreck.reason)
+        XCTAssertEqual(runner.reasonText, StimulusField.Threat.lagoon.reason)
         XCTAssertEqual(Set(agents.frames.map(\.id)), people)
+        XCTAssertFalse(agents.frames.contains { $0.strain != nil })
         agents.advance(to: date + 0.65, drivers: .init(), stimuli: stimuli, policy: policy)
         let safe = try XCTUnwrap(agents.frames.first { $0.id == resident.id })
         XCTAssertGreaterThan(CGPoint(x: safe.x, y: safe.y).cityDistance(start.point), 1)
@@ -242,7 +243,13 @@ final class HorrorPresentationTests: XCTestCase {
                     let p = CGPoint(x: actor.x, y: actor.y)
                     XCTAssertTrue(dry.contains(p))
                     XCTAssertTrue((floor...king.court.paving).contains(actor.z))
-                    if actor.state == .mutateBurst { bursts.insert(actor.id) }
+                    if actor.state == .mutateBurst {
+                        XCTAssertEqual(actor.strain, .pallid)
+                        XCTAssertEqual(actor.infectionOrigin, king.plotID)
+                        if case let .mutation(_, strain)? = actor.effect { XCTAssertEqual(strain, .pallid) }
+                        else { XCTFail("Pallid turn must have a mutation effect") }
+                        bursts.insert(actor.id)
+                    }
                     if actor.state == .carcosaTrance {
                         XCTAssertEqual(actor.z, king.court.paving)
                         if let start = initial[actor.id] { XCTAssertGreaterThan(start.cityDistance(p), 1) }
@@ -308,21 +315,47 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertFalse(hasGreenGlass(CityVoxelProps.lantern(emission: 0, blackedOut: true, abyssal: true)))
     }
 
-    @MainActor func testPallidMaskAndAbyssalEyesSurviveIntoShamble() {
+    @MainActor func testPallidMaskAndAbyssalCombatEyesSurviveIntoShamble() throws {
         let date = Date(timeIntervalSinceReferenceDate: 60), sample = CityPalette.sample(t: 0.5)
         let scape = CityScape.build(snapshot: CityRenderHarness.demoSnapshot(date: date)), world = CityWorldSimulation()
+        let paths = CitySceneStaticPaths(scape: scape)
         world.reconcile(scape: scape, date: date, reduceMotion: true)
-        let frame = world.frame(scape: scape, staticPaths: CitySceneStaticPaths(scape: scape), date: date, band: .city,
-                                reduceMotion: true, sample: sample)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true, sample: sample)
         let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
-        func shows(_ pigment: UInt32, state: AgentState, strain: CityMutationStrain) -> Bool {
-            let actor = CityVoxelActors(role: .visitor, state: state, angle: 0, seed: 0, phase: 0,
-                                        field: field, reduceMotion: true, strain: strain)
-            return actor.build().rasterize().pixels.contains { $0.alpha != 0 && $0.color == pigment && $0.emission > 0 }
+        var state = WorldState(field: .init(scape: scape, paths: paths))
+        let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic }), p = plot.footprint.cityCenter
+        let ordinal = try XCTUnwrap(state.field.ordinal[plot.id])
+        state.seedZone(plot.id, p, strength: 0.5, strain: .abyssal)
+        state.combat.spawn(.zombie, ordinal, .init(Float(p.x), Float(p.y), 0))
+        state.combat.spawn(.zombie, 0, .init(Float(p.x), Float(p.y), 0))
+        let figures = combatFigures(world: state.snapshot(), alpha: 0)
+        XCTAssertEqual(figures.map(\.strain), [.abyssal, .outbreak])
+        func shows(_ pigment: UInt32, _ actor: CityVoxelActors) -> Bool {
+            actor.build().rasterize().pixels.contains { $0.alpha != 0 && $0.color == pigment && $0.emission > 0 }
         }
-        XCTAssertTrue(shows(0xE7DAB4, state: .shamblePallid, strain: .pallid))
-        XCTAssertTrue(shows(0xE7DAB4, state: .carcosaTrance, strain: .pallid))
-        XCTAssertTrue(shows(0xB5FFD5, state: .shambleZombie, strain: .abyssal))
-        XCTAssertFalse(shows(0xB5FFD5, state: .shambleZombie, strain: .outbreak))
+        for pose in [AgentState.shamblePallid, .carcosaTrance] {
+            XCTAssertTrue(shows(0xE7DAB4, CityVoxelActors(role: .visitor, state: pose, angle: 0, seed: 0, phase: 0,
+                                                        field: field, reduceMotion: true, strain: .pallid)))
+        }
+        XCTAssertTrue(shows(0xB5FFD5, CityVoxelActors(agent: figures[0], field: field, reduceMotion: true)))
+        XCTAssertFalse(shows(0xB5FFD5, CityVoxelActors(agent: figures[1], field: field, reduceMotion: true)))
+    }
+
+    func testRealUtilityWorkerWorksFacingItsTargetCell() throws {
+        var state = WorldState(field: .init(w: 8, h: 6))
+        state.combat.spawn(.worker, 0, .init(3, 4, 0))
+        state.combat.bodies[0].v = .init(1, 0, 0)
+        let walking = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
+        XCTAssertEqual(walking.state, .walk)
+        state.combat.bodies[0].v = .zero
+        state.combat.bodies[0].target = 20
+        state.combat.bodies[0].aim = .init(3, 5, 0)
+        let worker = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
+        XCTAssertEqual(worker.id, walking.id)
+        XCTAssertEqual(worker.duty, .utility)
+        XCTAssertEqual(worker.state, .workRepair)
+        XCTAssertEqual(worker.heading, .sw)
+        XCTAssertEqual(worker.aim?.cityFoot, .init(x: 3, y: 5))
+        XCTAssertNil(worker.partnerID)
     }
 }

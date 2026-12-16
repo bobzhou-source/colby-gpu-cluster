@@ -137,7 +137,7 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(snapshot.busyCount, 2)
         XCTAssertEqual(snapshot.unknownGPUs, 9)
         XCTAssertEqual(modern.freeInText, "3 known free · 5 unknown")
-        XCTAssertEqual(snapshot.menuBarSummary.text, "4/15 · 9 unknown")
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "4/15 · 9 unknown")
     }
 
     func testIncompleteNodeCapacityInvalidatesUsageWithoutDiscardingTopologyOrJobs() throws {
@@ -157,7 +157,7 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(snapshot.nodes.first { $0.name == "modern" }?.jobs.first?.id, "42")
         XCTAssertTrue(snapshot.tierSections.allSatisfy { $0.soonestFreeSeconds == nil })
         XCTAssertEqual(snapshot.headline.statusKey, .unknown)
-        XCTAssertEqual(snapshot.menuBarSummary.text, "Unknown")
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "Unknown")
     }
 
     func testTelemetryEnrichesMatchingUnknownTypesWithoutCrossAttribution() throws {
@@ -427,7 +427,7 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertTrue(snapshot.queuePublished)
         XCTAssertTrue(snapshot.gpuPending.isEmpty)
         XCTAssertEqual(snapshot.allCPUPending.map(\.id), ["201"])
-        XCTAssertEqual(snapshot.menuBarSummary, ClusterSnapshot.empty.menuBarSummary)
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, ClusterSnapshot.empty.menuBarAvailabilityText)
         XCTAssertEqual(snapshot.headline, ClusterSnapshot.empty.headline)
     }
 

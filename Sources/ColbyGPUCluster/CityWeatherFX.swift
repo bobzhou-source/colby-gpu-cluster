@@ -69,14 +69,11 @@ enum CalmCityStyle {
     static let sun = RGB(r: 240, g: 196, b: 104), moon = RGB(r: 240, g: 234, b: 210)
     static let leaf = RGB(r: 116, g: 152, b: 98), leafDeep = RGB(r: 70, g: 112, b: 92)
     static let tile = RGB(r: 70, g: 84, b: 108)
-    static func buildingState(for plot: CityPlot) -> BuildingState.Stage {
+    static func buildingState(for plot: CityPlot, slot: Int? = nil) -> CityVoxelBuildings.State {
         if plot.node.status == .drain { return .drained }
         if plot.node.status == .unknown { return .unknown }
-        return switch plot.mode {
-        case .closed: .drained
-        case .unknown: .unknown
-        case .vacant: .enclosed
-        case .lit, .half: .occupied } }
+        if slot == 0, plot.mode != .closed, plot.mode != .unknown, plot.node.jobs.contains(where: { $0.state == "CONFIGURING" || $0.state == "STARTING" }) { return .building }
+        return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
     static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) } }
 
 

@@ -305,7 +305,7 @@ final class NativeCaptureTests: XCTestCase {
         let report = try sample(32)
         let id = try XCTUnwrap(report.directives.telemetry.plots.first { $0.value.isStalled }?.key)
         var t = 32.0
-        func technician(_ crews: [Crew]) -> Crew? { crews.first { $0.role == .utility && $0.plot == id && $0.deployed } }
+        func technician(_ crews: [Crew]) -> Crew? { crews.first { $0.role == .utility && $0.plot == id && $0.phase == .working } }
         while t < 90 && technician(world.worldState.crews) == nil {
             t += WorldClock.dt
             world.worldState.advance(to: now + t)
@@ -313,7 +313,9 @@ final class NativeCaptureTests: XCTestCase {
         let deployed = try XCTUnwrap(technician(world.worldState.crews))
         let scene = try sample(t)
         let van = try XCTUnwrap(scene.vehicles.ambient.first { $0.id == deployed.id && $0.parked })
-        let tech = try XCTUnwrap(scene.agents.first { $0.duty == .utility && $0.plotID == id })
+        let workers = scene.agents.filter { $0.duty == .utility && $0.plotID == id }
+        XCTAssertEqual(workers.count, 2)
+        let tech = try XCTUnwrap(workers.first)
         XCTAssertLessThan(van.worldPosition.cityDistance(.init(x: tech.x, y: tech.y)), 8)
         let phases = Set((0..<12).map { van.queueLights(night: false, at: now + Double($0) / 10, still: false).hazards })
         XCTAssertEqual(phases, [true, false])

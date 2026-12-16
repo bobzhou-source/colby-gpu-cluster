@@ -178,7 +178,6 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     static func availabilityOrder(_ lhs: Self, _ rhs: Self) -> Bool {
         lhs.isIdle == rhs.isIdle ? nameOrder(lhs, rhs) : lhs.isIdle
     }
-    var determiningJob: ClusterJob? { jobs.max { ($0.remainingSeconds ?? Int.max) < ($1.remainingSeconds ?? Int.max) } }
     var freeInText: String {
         if status == .unknown { return "Availability unknown" }
         if status == .drain { return "Unavailable" }
@@ -240,19 +239,6 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
         .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true)
     }
 }
-struct MenuBarSummary: Equatable, Sendable {
-    enum Tower: Equatable, Sendable { case open, working, offline, unknown }
-
-    let text: String
-    let towers: [(tier: GPUTier, state: Tower)]
-
-    static func == (lhs: MenuBarSummary, rhs: MenuBarSummary) -> Bool {
-        lhs.text == rhs.text && lhs.towers.elementsEqual(rhs.towers) {
-            $0.tier == $1.tier && $0.state == $1.state
-        }
-    }
-}
-
 struct SchedulerAllocation: Hashable, Codable, Sendable {
     let total: Int?, allocated: Int?
     var idle: Int?
@@ -411,17 +397,6 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
             return headline("All cities settled", release ?? "No wall limits posted", .partial)
         }
         return headline("Province closed", "All cities are offline", .drain)
-    }
-
-    var menuBarSummary: MenuBarSummary {
-        let towers = tierSections.flatMap { section in
-            section.entries.map { entry in
-                let state: MenuBarSummary.Tower = entry.node.acceptsAllocations
-                    ? entry.gres.free.map { $0 > 0 ? .open : .working } ?? .unknown : .offline
-                return (tier: section.tier, state: state)
-            }
-        }
-        return MenuBarSummary(text: menuBarAvailabilityText, towers: towers)
     }
 }
 

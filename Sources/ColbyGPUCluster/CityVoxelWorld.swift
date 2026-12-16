@@ -1130,8 +1130,6 @@ enum CityVoxelWatercraft {
   static func ferryLanternPoint(_ ferry: CityVehicle) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let socket = ferryLanternSocket, offset = worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: ferryAngle(ferry))
     return (ferry.x + offset.dx, ferry.y + offset.dy, Water.surfaceZ + CGFloat(socket.z) / texelsPerWorldUnit) }
   static let poses = CityVoxelActorModel.Library(capacity: 96)
-  static func ferryFootprint(center: CGPoint, angle: Int) -> [CGPoint] { let hull = ferryBox(center: .zero, angle: 0), axis = Voxels.directions[angle & 15], c = CGFloat(axis.x), s = CGFloat(axis.y)
-    return [(hull.minX, hull.minY), (hull.maxX, hull.minY), (hull.maxX, hull.maxY), (hull.minX, hull.maxY)].map { x, y in CGPoint(x: center.x + x * c - y * s, y: center.y + x * s + y * c) } }
   static func ferryBox(center: CGPoint, angle: Int) -> CityWorldBox { poses.posed("ferry", angle: angle, scale: scale) { ferry(lit: false) }.worldBox(at: center, z: Water.surfaceZ) }
   private static func ferryBeam(_ x: Int) -> Int { x < -28 ? x + 38 : max(2, 10 - max(0, x - 17) * max(0, x - 17) / 16) }
   static func ferry(lit: Bool) -> Voxels { .sculpt { s in let half = Scale.Watercraft.ferry.lengthTexels / 4, deckZ = ferryDeckTexels, cabinRoof = deckZ + Scale.humanHeightTexels / 2 + 1
@@ -1314,7 +1312,6 @@ enum CityVoxelWaterfront {
     return y }
   static func corners(x: Range<Int>, y: Range<Int>) -> [CGPoint] { let x0 = CGFloat(x.lowerBound), x1 = CGFloat(x.upperBound), y0 = CGFloat(y.lowerBound), y1 = CGFloat(y.upperBound)
     return [world(x0, y0), world(x1, y0), world(x1, y1), world(x0, y1)] }
-  static let deckFootprints = deckSpans.map { corners(x: $0.x, y: quayLandY..<$0.edge) }
   static func box(around points: [CGPoint], z0: CGFloat, z1: CGFloat) -> CityWorldBox { let first = points.first ?? .zero
     var lo = first, hi = first
     for p in points.dropFirst() { (lo, hi) = (CGPoint(x: min(lo.x, p.x), y: min(lo.y, p.y)), CGPoint(x: max(hi.x, p.x), y: max(hi.y, p.y))) }

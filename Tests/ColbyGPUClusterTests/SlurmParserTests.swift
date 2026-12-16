@@ -253,7 +253,7 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertEqual(snapshot.cpuNodes.map(\.name), ["n3"])
         XCTAssertTrue(snapshot.gpuPending.isEmpty)
         XCTAssertEqual(snapshot.cpuPending.map(\.id), ["42"])
-        XCTAssertEqual(snapshot.menuBarSummary, ClusterSnapshot.empty.menuBarSummary)
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, ClusterSnapshot.empty.menuBarAvailabilityText)
         XCTAssertEqual(snapshot.headline, ClusterSnapshot.empty.headline)
     }
 

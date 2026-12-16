@@ -34,9 +34,8 @@ extension ClusterNode {
 }
 
 final class ClusterSnapshotTests: XCTestCase {
-    func testEmptySnapshotMenuBarSummaryUsesDashAndNoTowers() {
-        XCTAssertEqual(ClusterSnapshot.empty.menuBarSummary.text, "—")
-        XCTAssertTrue(ClusterSnapshot.empty.menuBarSummary.towers.isEmpty)
+    func testEmptySnapshotMenuBarUsesDash() {
+        XCTAssertEqual(ClusterSnapshot.empty.menuBarAvailabilityText, "—")
     }
 
     func testPartialSnapshotRibbonIgnoresOptionalHubSections() {
@@ -90,7 +89,7 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(plot.mode, .half)
         XCTAssertEqual(CityWindows.runningJobPressure(for: plot.node), 0.5)
         XCTAssertEqual(plot.cpuBucket, 2)
-        XCTAssertNil(plot.memoryBucket)
+        XCTAssertNil(plot.ramFraction)
 
         snapshot.cpuNodes[0].cpu = SchedulerAllocation(total: 64, allocated: 62)
         snapshot.cpuNodes[0].jobs = [ClusterJob(
@@ -102,7 +101,7 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(refreshed.plots.map(\.id), ["n3-cpu"])
         XCTAssertEqual(activePlot.mode, .lit)
         XCTAssertEqual(activePlot.cpuBucket, 4)
-        XCTAssertNil(activePlot.memoryBucket)
+        XCTAssertNil(activePlot.ramFraction)
         XCTAssertEqual(activePlot.buildings, plot.buildings)
         XCTAssertEqual(activePlot.trees, plot.trees)
         XCTAssertEqual(refreshed.blocks.first?.node.cpu?.allocated, 62)
@@ -186,8 +185,7 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
         XCTAssertEqual(section.entries.map(\.gres.gpuType), ["B200", "HEQ", "GPU"])
         XCTAssertEqual(Set(section.entries.map(\.id)).count, 3)
         XCTAssertEqual(section.openCount, 4)
-        XCTAssertEqual(snapshot.menuBarSummary.text, "4/6")
-        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["other:open", "other:working", "other:open"])
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "4/6")
     }
 
     func testTopologyFingerprintRoundTripsAndDecodesLegacySnapshot() throws {
@@ -285,7 +283,7 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
         XCTAssertEqual(snapshot.headline.statusKey, .drain)
     }
 
-    func testMenuBarSummaryUsesOpenTowersAndTierThenNameOrder() throws {
+    func testMenuBarShowsOpenGPUsAcrossTiers() throws {
         let snapshot = try snapshot(
             sinfo: """
             a100-01|idle|gpu:A100:1
@@ -294,18 +292,16 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(snapshot.menuBarSummary.text, "2/3")
-        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:open", "h200:working", "a100:open"])
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "2/3")
     }
 
-    func testMenuBarSummaryUsesWorkingTowerForNonIdleNonDrainedNode() throws {
+    func testMenuBarShowsNoOpenGPUsForAllocatedNode() throws {
         let snapshot = try snapshot(sinfo: "h200-01|alloc|gpu:H200:1")
 
-        XCTAssertEqual(snapshot.menuBarSummary.text, "0/1")
-        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:working"])
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "0/1")
     }
 
-    func testMenuBarSummaryUsesOfflineTowersForDrainedAndUnknownNodes() throws {
+    func testMenuBarDistinguishesUnknownAndDrainedCapacity() throws {
         let snapshot = try snapshot(
             sinfo: """
             l4-01|mystery|gpu:L4:1
@@ -313,11 +309,10 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(snapshot.menuBarSummary.text, "0/2 · 1 unknown")
-        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:offline", "l4:offline"])
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "0/2 · 1 unknown")
     }
 
-    func testUnknownUsageDoesNotAdvertiseWorkingTowerOrReleaseTime() throws {
+    func testUnknownUsageDoesNotAdvertiseAvailabilityOrReleaseTime() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","nodes":[
           {"name":"unreported","state":"allocated","gpu_type":"H200","gpus_total":1,"gpus_used":null},
@@ -327,19 +322,7 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
         let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
         XCTAssertEqual(snapshot.headline.primary, "GPU availability unknown")
         XCTAssertEqual(snapshot.headline.secondary, "1 GPU unknown")
-        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:unknown", "a100:working"])
-    }
-
-    private func towerDescriptions(_ summary: MenuBarSummary) -> [String] {
-        summary.towers.map { tower in
-            let state: String = switch tower.state {
-            case .open: "open"
-            case .working: "working"
-            case .offline: "offline"
-            case .unknown: "unknown"
-            }
-            return "\(tower.tier.rawValue):\(state)"
-        }
+        XCTAssertEqual(snapshot.menuBarAvailabilityText, "0/2 · 1 unknown")
     }
 
     private func snapshot(sinfo: String, squeue: String = "") throws -> ClusterSnapshot {

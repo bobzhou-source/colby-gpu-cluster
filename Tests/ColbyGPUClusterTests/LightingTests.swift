@@ -9,7 +9,7 @@ final class CityLightingTests: XCTestCase {
         let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
         let grid = WorldField(scape: city, paths: .init(scape: city))
         var state = WorldState(field: grid)
-        state.reconcile(city.plots, [:], .empty, .init(), [:])
+        state.reconcile(city.plots, [:], .empty, .init())
         let lamp = try XCTUnwrap(city.lamps.map { CGPoint(x: $0.0, y: $0.1) }.first {
             guard let i = grid.index($0), grid.block[i] > 0 else { return false }
             return !grid.circuits[Int(grid.block[i]) - 1].stationCells.isEmpty
@@ -19,7 +19,7 @@ final class CityLightingTests: XCTestCase {
         func power() -> CityBlockPower {
             state.updatePower()
             return .init(world: state.snapshot(), ruinTiers: [:], events: [], date: date, notice: nil,
-                         reduceMotion: false, sites: [:], repairPlots: [])
+                         reduceMotion: false, sites: [:])
         }
         XCTAssertFalse(power().lampOut(lamp))
         state.plots[station.plotID]?.buildings[station.station.slot].integrity = 0.3
@@ -529,11 +529,14 @@ final class CityVoxelLightingTests: XCTestCase {
         renderer.occupiedRooms = [worker]
         // A different reveal stage with identical tiers must still use the staff slot and its rooms.
         let active = renderer.voxelPavilion(plot, building, sample, 0)
+        func litRooms(_ mask: RoomEmissionMask) -> Double {
+            Double(plan.rooms.count { mask.contains($0.id.index + 1) })
+        }
         let allocated = (Double(plan.rooms.count) * 0.65).rounded()
-        XCTAssertTrue((0.45...0.75).contains(Double(active.activity.emission.roomCount) / allocated))
+        XCTAssertTrue((0.45...0.75).contains(litRooms(active.activity.emission) / allocated))
         renderer.occupiedRooms = Set(plan.rooms.map(\.id))
         let full = renderer.voxelPavilion(plot, building, sample, 0)
-        XCTAssertTrue((0.45...0.75).contains(Double(full.activity.emission.roomCount) / Double(plan.rooms.count)))
+        XCTAssertTrue((0.45...0.75).contains(litRooms(full.activity.emission) / Double(plan.rooms.count)))
         renderer.occupiedRooms = [worker]
         let lights = renderer.voxelBuildingLights(for: plot, building: building, sample: sample)
         XCTAssertTrue(lights.dropFirst().contains { $0.position.z < $0.radius && $0.intensity > 0.20 },

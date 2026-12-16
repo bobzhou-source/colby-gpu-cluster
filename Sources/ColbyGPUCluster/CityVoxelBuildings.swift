@@ -280,7 +280,7 @@ enum CityVoxelBuildings {
     let design = previous?.pavilion?.design ?? Design(plot: plot, building: building, slot: slot), tierCount = max(1, building.tiers.count)
     let visible = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tierCount, stage: stage), complete = visible == tierCount
     let height = complete ? design.height : design.level(building.tiers[visible - 1].f1)
-    let state = CityRenderer.voxelPavilionState(plot: plot, slot: slot, state: CalmCityStyle.buildingState(for: plot)), operational = ruin == nil && (state == .free || state == .allocated)
+    let state = CalmCityStyle.buildingState(for: plot, slot: slot), operational = ruin == nil && (state == .free || state == .allocated)
     if var previous, previous.pavilion?.height == height, previous.pavilion?.complete == complete { previous.update(state: state, operational: operational)
       return previous }
     let masonry = Masonry(design: design, building: building, height: height, complete: complete, state: state)
@@ -538,6 +538,10 @@ enum CityVoxelBuildings {
     guard construction || (complete && era == .kickoff && (state == .free || state == .allocated)) else { return nil }
     let workingHeight = construction ? max(plinth, complete ? (plinth + height) * 2 / 3 : height) : plinth + (height - plinth) * 55 / 100
     return .init(design: design, height: workingHeight, wantsLift: construction) }
+  static func repairScaffold(_ site: Scaffold) -> Voxels {
+    var painter = Painter(design: site.design, activity: .init(state: .free, heat: 0, owner: false), era: .idle, scaffoldFace: site.design.scaffoldFace)
+    painter.scaffold(site)
+    return painter.stack }
   static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec, height: Int, complete: Bool, scaffold: Bool, drained: Bool,
                era: CityRuntimeEra = .idle, shellTop: Int? = nil) -> CGRect {
     let front = scaffold || era == .kickoff ? 41 : drained ? 36 : design.arcade ? 33 : 23, margin = scaffold ? 18 : 12, pallet = era == .kickoff ? design.kickoffPallet : nil
@@ -1004,7 +1008,6 @@ struct BuildingPlan: Sendable {
   private(set) var pavilion: Pavilion.Masonry?
   mutating func update(state: Pavilion.State, operational: Bool) { self.operational = operational
     pavilion?.state = state }
-  var operationalRooms: [Room] { operational ? rooms : [] }
   var roomCapacity: Int { operational ? rooms.count : 0 }
   init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, operational: Bool, roofSockets: [RoofSocket],
      physicalBounds: CityWorldBox, pavilion: Pavilion.Masonry? = nil) {
@@ -1058,7 +1061,6 @@ struct RoomEmissionMask: Hashable, Sendable {
   private(set) var material: Material
   private let words: [UInt64], palettePhase: Int?
   var hasRooms: Bool { !words.isEmpty }
-  var roomCount: Int { words.reduce(0) { $0 + $1.nonzeroBitCount } }
   var hardwareOnly: Self { .init(plan: nil, occupied: [], powered: true, light: light, material: material) }
   // Changes to roof hardware must not invalidate facade stamps.
   var glazingOnly: Self { guard hasRooms else { return .empty }

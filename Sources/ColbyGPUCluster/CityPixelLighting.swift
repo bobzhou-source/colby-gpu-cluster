@@ -466,8 +466,7 @@ struct LightReceiver: Sendable {
     struct LightQuery {
         let pivot: SIMD3<Float>, center: SIMD2<Float>, revision: UInt64
         fileprivate let sources: [CityPixelLight], indices: [Int] }
-    private final class LightCells {
-        var sources: [CityPixelLight] = [], cells: [SIMD2<Int>: [Int]] = [:], revisions: [SIMD2<Int>: UInt64] = [:] }
+    private final class LightCells { var sources: [CityPixelLight] = [], cells: [SIMD2<Int>: [Int]] = [:], revisions: [SIMD2<Int>: UInt64] = [:] }
     private static var latest = LightCells(), revision: UInt64 = 0
     private let prior: LightCells, queried = LightCells()
     var hasSurfaceLights: Bool { !queried.sources.isEmpty }
@@ -569,8 +568,7 @@ struct LightReceiver: Sendable {
         let image = stamp(.plane(light.color, light.beamHeading, bucket, w, h)) {
             let beam = light.direction, scale = Float(bucket) / 64, filter = scale / Float(min(w, h))
             return Shader.poolImage(light.color, w, h) { x, y in
-                let dx = (2 * (Float(x) + 0.5) / Float(w) - 1) * 0.70710677
-                let dy = (2 * (Float(y) + 0.5) / Float(h) - 1) * 0.70710677
+                let dx = (2 * (Float(x) + 0.5) / Float(w) - 1) * 0.70710677, dy = (2 * (Float(y) + 0.5) / Float(h) - 1) * 0.70710677
                 let d = SIMD3(-(dy + dx), -(dy - dx), 0), amount = Shader.falloff(simd_length_squared(d), 1)
                 return beam.map { amount * Shader.aperture($0, d * scale, 1, filter: filter) } ?? amount } }
         return (rect, image, opacity) }
@@ -741,8 +739,7 @@ extension CityRenderer {
         var renderer = self
         renderer.shadowLighting = lighting
         return renderer }
-    func receiver(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> String? {
-        receivingPlot(x: x, y: y, z: z, plan: plan)?.id }
+    func receiver(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> String? { receivingPlot(x: x, y: y, z: z, plan: plan)?.id }
     func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
