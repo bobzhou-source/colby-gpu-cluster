@@ -123,17 +123,18 @@ enum CityWorldDirector {
     static let handoffDelay = 12.0, thermalTemperature = WorldTempo.thermalLure * 100
     static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let t = 1 - CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
-    private static func leasedUFO(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ t: Double, _ visitor: Date?) -> UFOEvent? {
+    static func leasedUFO(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ t: Double, _ visitor: Date?) -> UFOEvent? {
         guard let lease = leases?.entries.values.filter({ entry in
             ["acquiring", "active", "expiring"].contains(entry.row.state?.lowercased() ?? "") &&
                 entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
         }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
             let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
         let p = plot.leaseCourt
+        let hull = p.citySquare(4.1), roof = plots.lazy.filter { $0.footprint.intersects(hull) }.flatMap { q in q.buildings.lazy.map { CityVoxelBuildings.worldBounds(plot: q, building: $0) } }.filter { $0.footprint.intersects(hull) }.map(\.maxZ).max() ?? 0
         let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
         let boost = visitor.map { (0..<4).contains(date.timeIntervalSince($0)) } == true
         let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
-        return .init(x: p.x + 0.35 * Motion.wave(t, hz: 0.16), y: p.y + 0.3 * Motion.wave(t, hz: 0.11), altitude: 15 + 0.5 * Motion.wave(t, hz: 0.175),
+        return .init(x: p.x + 0.35 * Motion.wave(t, hz: 0.16), y: p.y + 0.3 * Motion.wave(t, hz: 0.11), altitude: max(15, roof + 3.85) + 0.5 * Motion.wave(t, hz: 0.175),
                      beam: boost ? 1 : 0.69 + 0.12 * Motion.wave(t, hz: 0.32), tint: warning ? .amber : .marigold,
                      reasonText: "Tractor beam · \(state) lease · \(plot.node.name)") }
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], date: Date, reduceMotion still: Bool,
@@ -300,7 +301,7 @@ struct CityRiverAvoidance: Sendable, Equatable { let site: CGPoint, strength: CG
         return .init(x: p.x + (west ? -min(shift, max(0, x - limit)) : min(shift, max(0, limit - x))), y: p.y) }
 }
 struct CityUFOGroundNotice: Sendable, Equatable { let center: CGPoint, radius: CGFloat
-    init?(ufo: CityWorldDirector.UFOEvent) { guard ufo.visible, ufo.altitude <= 18, ufo.beam >= 0.18 else { return nil }
+    init?(ufo: CityWorldDirector.UFOEvent) { guard ufo.visible, ufo.beam >= 0.18 else { return nil }
         (center, radius) = (ufo.worldCenter, 8 + 4 * ufo.beam) }
     func contains(_ point: CGPoint) -> Bool { center.cityDistance(point) <= radius } }
 struct CityBlockPower {

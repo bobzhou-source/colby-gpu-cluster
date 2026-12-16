@@ -703,7 +703,7 @@ extension CityRenderer {
         if visible.contains(IsoProjection.project(ufo.x, ufo.y)) {
             field.add(ufo.groundLight, castsPool: false)
             let phase = CityVoxelAerial.ufoFrame(at: frame.beat, reduceMotion: reduceMotion)
-            if let beacon = CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase) { field.add(beacon) } }
+            field.add(CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase)) }
         gatherLeisureLights(into: field, visible: visible, plan: plan)
         gatherShoreLights(into: field, visible: visible)
         gatherFantasyLights(into: field, frame: frame.fantasy, visible: visible) }

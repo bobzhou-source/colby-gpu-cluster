@@ -817,12 +817,13 @@ enum CityTitanGaze { static func eyelidOpenness(wake: Double) -> Double { min(1,
     return ufo.visible && Motion.cycle(seconds, period: 12) < 7 ? ufo.projectedCenter : monster } }
 // MARK: - Aerial landmarks
 enum CityVoxelAerial {
-  static let scale: CGFloat = 2, ufoRadius = 108, ufoKeel = -80, ufoCrown = 86, ufoBeaconZ = 9, balloonBurnerZ = 35
+  static let scale: CGFloat = 2, ufoScale: CGFloat = 1.25, beamRadius: CGFloat = 1.6, ufoRadius = 108, ufoKeel = -80, ufoCrown = 86, ufoBeaconZ = 9, balloonBurnerZ = 35
   private static let balloonMouthZ = 54, cyan: UInt32 = 0x58E8F2, amber: UInt32 = 0xFFA94C, beaconPulses: [UInt8] = [255, 211, 155, 105, 140, 193]
   static let ufoSockets = (0..<16).map { index in let heading = Double(index) * .pi / 8
     return SIMD2(Int((103 * cos(heading)).rounded()), Int((103 * sin(heading)).rounded())) }
   static func world(_ texels: Int) -> CGFloat { Scale.world(texels) * scale }
-  private static let hullModel = ActorModel(sculptHull(), scale: scale), canopyModel = ActorModel(sculptCanopy(), scale: scale), balloonModels = ActorModel.Library(capacity: 4)
+  static func ufoWorld(_ texels: Int) -> CGFloat { Scale.world(texels) * ufoScale }
+  private static let hullModel = ActorModel(sculptHull(), scale: ufoScale), canopyModel = ActorModel(sculptCanopy(), scale: ufoScale), balloonModels = ActorModel.Library(capacity: 4)
   static func ufoBox(_ event: CityWorldDirector.UFOEvent) -> CityWorldBox { let center = CGPoint(x: event.x, y: event.y)
     return hullModel.worldBox(at: center, z: event.altitude).union(canopyModel.worldBox(at: center, z: event.altitude)) }
   static func ufoProjectedBounds(_ event: CityWorldDirector.UFOEvent) -> CGRect { hullModel.projectedBounds(at: event.projectedCenter).union(canopyModel.projectedBounds(at: event.projectedCenter)) }
@@ -832,10 +833,9 @@ enum CityVoxelAerial {
   static func ufoFrame(at beat: Double, reduceMotion: Bool) -> Int { frame(beat, reduceMotion, hz: 6, count: beaconPulses.count) }
   static func beaconPulse(_ index: Int, frame: Int) -> UInt8 { beaconPulses[(index + frame) % beaconPulses.count] }
   static func beaconColor(_ index: Int) -> UInt32 { index % 2 == 0 ? cyan : amber }
-  static func ufoBeaconLight(for event: CityWorldDirector.UFOEvent, frame: Int) -> CityPixelLight? { let hover = 1 - CityWorldPolicy.smoothstep(16, 20, Double(event.altitude))
-    guard hover > 0 else { return nil }
+  static func ufoBeaconLight(for event: CityWorldDirector.UFOEvent, frame: Int) -> CityPixelLight {
     let density = Float(Scale.groundTexelsPerWorldUnit), pulse = Float(beaconPulse(0, frame: frame)) / 255
-    return .init(position: SIMD3(Float(event.x), Float(event.y), Float(event.altitude)) * density, color: beaconColor(frame), radius: 23 * density, intensity: Float(hover) * (1.12 + 0.46 * pulse)) }
+    return .init(position: SIMD3(Float(event.x), Float(event.y), Float(event.altitude)) * density, color: beaconColor(frame), radius: 23 * density, intensity: 1.12 + 0.46 * pulse) }
   static func ufoHull() -> Voxels { hullModel.stack }
   static func ufoCanopy() -> Voxels { canopyModel.stack }
   static func balloon(frame: Int) -> Voxels { balloonModel(frame).stack }

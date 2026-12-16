@@ -6,6 +6,28 @@ import SwiftUI
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testLeasedUFOClearsRoofs() throws {
+        let date = Date(timeIntervalSince1970: 1_788_998_400)
+        let snapshot = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: snapshot)
+        let boxes = city.plots.flatMap { p in p.buildings.map { CityVoxelBuildings.worldBounds(plot: p, building: $0) } }
+        XCTAssertFalse(boxes.isEmpty)
+        for plot in city.plots where !plot.isCivic {
+            let leased = snapshot.leasing(plot)
+            let ledger = CityLeaseLedger(observation: .init(snapshot: leased), allocations: AllocationLedger(snapshot: leased), at: date)
+            XCTAssertEqual(ledger.entries["proof"]?.plotID, plot.id)
+            let area = plot.leaseCourt.citySquare(4.1)
+            let roof = boxes.filter { $0.footprint.intersects(area) }.map(\.maxZ).max() ?? 0
+            for t in [0.0, 1.43, 2.86, 4.2857] {
+                let event = try XCTUnwrap(CityWorldDirector.leasedUFO(ledger, city.plots, date, t, nil))
+                let box = CityVoxelAerial.ufoBox(event)
+                XCTAssertGreaterThanOrEqual(box.minZ, roof + 0.5, plot.id)
+                XCTAssertLessThanOrEqual(box.footprint.width, 7.6)
+                for b in boxes where b.footprint.intersects(box.footprint) {
+                    XCTAssertEqual(CityWorldBox.isBehind(box, b), false, plot.id)
+                }
+            }
+        }
+    }
     func testSkyCeilingGroundsLowAerials() {
         func order(tower: CGFloat, heights: [CGFloat]) -> [Int] {
             var scene = CityDepthScene<Int>()

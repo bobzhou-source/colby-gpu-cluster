@@ -333,19 +333,19 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     if visible.intersects(kaijuBounds.padded(30, 46)) { let entity = Entity("kaiju", .init(kaiju.x, kaiju.y), box: kaijuBox, bounds: kaijuBounds, target: .kaiju)
       composite(&queue, entity, pass) { painter, ink in painter.drawVoxelKaiju(context: &ink, pose: kaiju, hitSink: painter.shadowLighting == nil ? hitSink : nil, hit: entity) } }
     let ufoBox = Aerial.ufoBox(ufo), ufoBounds = Aerial.ufoProjectedBounds(ufo)
-    func aircraft(_ entity: Entity, _ model: Model, pad: CGFloat = 0, effects: @escaping CityLiveDraw) {
-      let anchor = entity.anchor, scale = Aerial.scale, reach = CityLighting.castShadowMargin(height: anchor.z + 10), foot = project(anchor.x, anchor.y)
+    func aircraft(_ entity: Entity, _ model: Model, pad: CGFloat = 0, scale: CGFloat = Aerial.scale, effects: @escaping CityLiveDraw) {
+      let anchor = entity.anchor, reach = CityLighting.castShadowMargin(height: anchor.z + 10), foot = project(anchor.x, anchor.y)
       if lighting.shadowOpacity > 0, pass.visible.expanded(reach, by: 50).contains(foot) { let stamp = model.stamp(foot, 0, scale, voxelFrame)
         queue.shadows.add { stamp.cast(in: $0.shaded(lighting.castInkOpacity), lighting: lighting, elevation: Units.texels(anchor.z / scale), layer: .opaqueCast, build: model.build) } }
       if visible.intersects(entity.depthBounds.cityInset(-pad)) { pass.sprites.put(&queue, entity, model, scale: scale, nearby: false, casts: false,
         bodyVisible: visible.intersects(entity.depthBounds.cityInset(-2)), after: effects) } }
-    let beamBox = WorldBox.around(x: ufo.x, y: ufo.y, radius: 1.1, z0: 0, z1: max(1, ufoBox.minZ))
+    let beamBox = WorldBox.around(x: ufo.x, y: ufo.y, radius: Aerial.beamRadius, z0: 0, z1: max(1, ufoBox.minZ))
     if ufo.visible {
       if ufo.beam > 0, visible.intersects(beamBox.projectedBounds.padded(50, 12)) {
         queue.enqueue(.init("ufo-beam", .init(ufo.x, ufo.y), .aerial, box: beamBox)) { ctx in
           tractorVortex(&ctx, ufo, pass) } }
-      let saucer = Entity("ufo-hull", .init(ufo.x, ufo.y, ufo.altitude), .aerial, box: ufoBox, bounds: ufoBounds, target: .ufo, radius: 6)
-      aircraft(saucer, .init("ufo-voxel-hull", Aerial.ufoHull)) { ink in saucerLights(&ink, event: ufo, beat: frame.beat, sample: sample) } }
+      let saucer = Entity("ufo-hull", .init(ufo.x, ufo.y, ufo.altitude), .aerial, box: ufoBox, bounds: ufoBounds, target: .ufo, radius: 4)
+      aircraft(saucer, .init("ufo-voxel-hull", Aerial.ufoHull), scale: Aerial.ufoScale) { ink in saucerLights(&ink, event: ufo, beat: frame.beat, sample: sample) } }
     let titanBox = titan.worldBox(at: center, surfaceZ: titanZ)
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
     if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * Units.groundTexelsPerWorldUnit / scale).rounded())
@@ -1946,7 +1946,7 @@ private extension VolumetricPlume {
       b.middle.spark(p.shifted(6 * cos(a), 2 * sin(a) - 13 * t), 6 * sin(.pi * t)) } }
   func stream(_ ctx: CanvasInk, _ a: P, _ b: P, strength: Double, scale: CGFloat, radius: Double = 0) {
     let delta = b - a, projectedLen = hypot((delta.x - delta.y) * Iso.s, (delta.x + delta.y) * Iso.fy - delta.z * Iso.fz) * scale
-    let steps = min(48, max(8, Int(projectedLen / 4)))
+    let steps = min(128, max(8, Int(projectedLen / 4), radius == 0 ? 0 : Int(ceil(hypot(simd_length(delta), 6.5 * abs(radius)) / 0.19))))
     var field = Field()
     for i in 0...steps { let u = Double(i) / Double(steps), phase = u * 13 - time * 3.8, r = radius * (1 - u)
       let p = a + delta * u + P(cos(phase) * r, sin(phase) * r, radius == 0 ? sin(u * .pi) * 1.8 : 0)
@@ -3081,9 +3081,10 @@ extension CityRenderer {
     let crown = Anchor3D(event.x, event.y, max(foot.z + 1, Aerial.ufoBox(event).minZ))
     let clock = reduceMotion ? 1.3 : pass.time, strength = Double(event.beam), stage = Motion.cycle(clock * 0.28, period: 1), azimuth = clock * 2.7
     let plume = VolumetricPlume(clock, pass.field.mood.wind)
-    Grid.wash(&context, at: foot.projected, rx: 27, ry: 16, color: event.tint.pigment.color.opacity(strength * 0.36))
-    let scale = pass.camera.scale
-    for radius in [3.6, -2.6, 0.7].prefix(scale >= 3 ? 3 : 1) { plume.stream(context, foot.xyz, crown.xyz, strength: strength * 0.64, scale: scale, radius: radius) }
+    Grid.wash(&context, at: foot.projected, rx: 17, ry: 10, color: event.tint.pigment.color.opacity(strength * 0.36))
+    let w = Aerial.beamRadius * 1.414 * Iso.s, tint = event.tint.pigment.color, from = crown.projected, to = foot.projected
+    for (k, color, bands) in [(1.0, tint, [0.30, 0.24, 0.18, 0.12]), (0.42, FX.color(0xB4FFDD), [0.34, 0.26, 0.18, 0.10])] { Grid.effect.fillShaft(&context, from: from, to: to, near: .init(dx: 0.55 * w * k, dy: 0), far: .init(dx: w * k, dy: 0), color: color, bands: bands.map { $0 * strength }) }
+    plume.stream(context, foot.xyz, crown.xyz, strength: strength * 0.64, scale: pass.camera.scale, radius: 0.7 * Aerial.beamRadius)
     let payload = Anchor3D(event.x + cos(azimuth) * 0.65, event.y + sin(azimuth) * 0.65, foot.z + (crown.z - foot.z) * stage)
     let alpha = strength * min(1, stage * 12, (1 - stage) * 12)
     guard alpha > 0.015 else { return }
@@ -3095,15 +3096,15 @@ extension CityRenderer {
         s.box(-2, -2, 15, 4, 4, 3, 0xF5FFCE, emission: 255) } } }
   private func saucerLights(_ context: inout CanvasInk, event: Director.UFOEvent, beat: Double, sample: Day) {
     let phase = Aerial.ufoFrame(at: beat, reduceMotion: reduceMotion), origin = project(event.x, event.y, event.altitude)
-    decal(context, "ufo-voxel-beacons-\(phase)", origin, z: event.altitude, scale: Aerial.scale) { Aerial.ufoBeacons(frame: phase) }
+    decal(context, "ufo-voxel-beacons-\(phase)", origin, z: event.altitude, scale: Aerial.ufoScale) { Aerial.ufoBeacons(frame: phase) }
     let nightGlow = CityWorldPolicy.smoothstep(0.24, 0.82, sample.night), tinted = context.shaded(0.70 + 0.14 * nightGlow)
-    decal(tinted, "ufo-voxel-canopy", origin, z: event.altitude, scale: Aerial.scale, build: Aerial.ufoCanopy)
+    decal(tinted, "ufo-voxel-canopy", origin, z: event.altitude, scale: Aerial.ufoScale, build: Aerial.ufoCanopy)
     guard nightGlow > 0 else { return }
     var glow = context.brightened
-    Grid.wash(&glow, at: project(event.x, event.y, event.altitude + Aerial.world(65)), rx: 20, ry: 16, color: tint(0.23, 0.81, 0.94).opacity(0.31 * nightGlow))
-    let beaconZ = event.altitude + Aerial.world(Aerial.ufoBeaconZ)
+    Grid.wash(&glow, at: project(event.x, event.y, event.altitude + Aerial.ufoWorld(65)), rx: 12, ry: 10, color: tint(0.23, 0.81, 0.94).opacity(0.31 * nightGlow))
+    let beaconZ = event.altitude + Aerial.ufoWorld(Aerial.ufoBeaconZ)
     for (index, socket) in Aerial.ufoSockets.enumerated() where socket.x + socket.y >= 0 {
-      let center = project(event.x + Aerial.world(socket.x), event.y + Aerial.world(socket.y), beaconZ)
+      let center = project(event.x + Aerial.ufoWorld(socket.x), event.y + Aerial.ufoWorld(socket.y), beaconZ)
       let pigment = index.isMultiple(of: 2) ? Director.UFOBeamTint.cyan : .amber, pulse = Double(Aerial.beaconPulse(index, frame: phase)) / 255
       Grid.wash(&glow, at: center, rx: 2.8, ry: 2.2, color: pigment.pigment.color.opacity((0.18 + 0.44 * pulse) * nightGlow)) } }
   static func balloonAnchor(model: CityWorldDirector.Balloon, bounds: CGRect) -> CityWorldAnchor { let progress = (model.x + 10) / 180
@@ -3807,7 +3808,9 @@ struct CityDepthScene<Payload> {
     for i in items.indices where sortable[i] && buffers.nodes[i].indegree == 0 { buffers.heap.push(i, by: precedes) }
     var order: [Int] = [], fallbackCursor = 0
     order.reserveCapacity(n)
-    func breakCycle() -> Int { if buffers.fallback.isEmpty { buffers.fallback = items.indices.filter { sortable[$0] }.sorted(by: precedes) }
+    // In a cycle cut incoming edges to grounded effects first, never the tower hiding them.
+    func breakCycle() -> Int { if buffers.fallback.isEmpty { buffers.fallback = items.indices.filter { sortable[$0] }.sorted { a, b in
+          items[a].entity.layer == items[b].entity.layer ? precedes(a, b) : items[a].entity.layer == .aerial } }
       while buffers.nodes[buffers.fallback[fallbackCursor]].emitted { fallbackCursor += 1 }
       return buffers.fallback[fallbackCursor] }
     while order.count < worldCount { let next = buffers.heap.pop(by: precedes) ?? breakCycle()

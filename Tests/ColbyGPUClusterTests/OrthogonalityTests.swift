@@ -303,8 +303,181 @@ final class OrthogonalityTests: XCTestCase {
             }
         }
         if capture("ground") { try groundTiles() }
+        if capture("w34") {
+            let dir = root.appendingPathComponent("w34", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try leaseProofs(dir)
+        }
         print("A16 coverage=\(peakCoverage)")
         XCTAssertLessThanOrEqual(peakCoverage, 0.15)
+    }
+}
+
+extension ClusterSnapshot {
+    /// Bind a single real scheduler allocation to a specific physical slot, even on shared hosts.
+    func leasing(_ plot: CityPlot) -> Self {
+        var s = self
+        let host = plot.node.name, i = s.nodes.firstIndex { $0.name == host }!
+        let job = ClusterJob(id: "34001", user: "observer", name: "test-lease", state: "RUNNING", elapsedSeconds: 120,
+                             limitSeconds: 7200, remainingSeconds: 7080, nodeList: host, reason: "",
+                             allocatedGPUs: [host: [.init(index: plot.gpuIndex - 1, type: nil)]])
+        s.nodes[i].jobs = [job]
+        s.leases = [.init(id: "proof", profile: nil, state: "active", jobID: job.id, jobState: job.state, node: host, expiresAt: nil)]
+        return s
+    }
+}
+
+extension OrthogonalityTests {
+    private struct Shot {
+        let image: CGImage, camera: CityCamera, order: [CitySceneEntity]
+        let hits: CitySceneHitSink
+        func pixels() throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            try bytes.withUnsafeMutableBytes { ptr in
+                let ctx = try XCTUnwrap(CGContext(data: ptr.baseAddress, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return bytes
+        }
+    }
+    private func shot(_ sim: CityWorldSimulation, _ city: CityScape, _ paths: CitySceneStaticPaths, _ frame: CityFrameState,
+                      _ date: Date, _ palette: CityPaletteFrame, focus: CGPoint, zoom: CGFloat, height: CGFloat = 672) throws -> Shot {
+        let size = CGSize(width: 1024, height: height), camera = CityCamera.centered(on: focus, scale: zoom, in: size)
+        let renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false, densityStages: sim.stages)
+        let surface = CityRenderHarness.Surface(renderer, snapshot: sim.previousObservation!.snapshot, size: size, scale: 1)
+        let request = surface.request(at: camera, palette: palette, storm: frame.mood.tier == .storm, roads: frame.roadCondition)
+        let plate = try XCTUnwrap(CityGroundPlate.render(request))
+        var order: [CitySceneEntity] = []
+        let previous = CityLiveQueue.audit
+        CityLiveQueue.audit = { order.append($0) }
+        defer { CityLiveQueue.audit = previous }
+        let hits = CitySceneHitSink()
+        let image = try XCTUnwrap(CityRenderHarness.composite(renderer, date: date, frame: frame, sample: palette.sample,
+            camera: camera, band: ZoomBand(scale: zoom), plate: plate, size: size, scale: 1, hitSink: hits))
+        return Shot(image: image, camera: camera, order: order, hits: hits)
+    }
+    private func leaseProofs(_ dir: URL) throws {
+        let date = Date(timeIntervalSince1970: 1_788_998_400), palette = CityPalette.frame(date: date, demo: false, dayFraction: 0.55)
+        let base = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: base)
+        let boxes = city.plots.flatMap { plot in plot.buildings.map { CityVoxelBuildings.worldBounds(plot: plot, building: $0) } }
+        let plots = city.plots.filter { !$0.isCivic && $0.mode == .lit }
+        func render(_ plot: CityPlot, lease: Bool, focus: CGPoint, height: CGFloat) throws -> (Shot, CityWorldDirector.UFOEvent) {
+            var census = base.leasing(plot)
+            if !lease { census.leases = [] }
+            let scape = city.updatingActivity(from: census), paths = CitySceneStaticPaths(scape: scape, subjectPlots: [plot.id])
+            let sim = CityWorldSimulation()
+            sim.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: census, telemetry: census.telemetry ?? .empty))
+            let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: palette.sample)
+            XCTAssertEqual(frame.ufo.visible, lease)
+            if lease { XCTAssertLessThan(frame.ufo.worldCenter.cityDistance(plot.leaseCourt), 0.5) }
+            return (try shot(sim, scape, paths, frame, date, palette, focus: focus, zoom: 10.4, height: height), frame.ufo)
+        }
+        func score(_ plot: CityPlot) -> (Int, CGFloat, CGFloat) {
+            let court = plot.leaseCourt
+            let beam = CityWorldBox.around(x: court.x, y: court.y, radius: 1.6, z1: 12)
+            let fronts = boxes.count { $0.projectedBounds.intersects(beam.projectedBounds) && CityWorldBox.isBehind(beam, $0) == true }
+            let height = boxes.filter { $0.footprint.intersects(court.citySquare(4.1)) }.map(\.maxZ).max() ?? 0
+            return (fronts, height, -court.y)
+        }
+        let open = try XCTUnwrap(plots.min { score($0) < score($1) })
+        let p = open.leaseCourt, focus = IsoProjection.project(p.x, p.y, 11)
+        let (beam, ufo) = try render(open, lease: true, focus: focus, height: 1728)
+        let (ref, _) = try render(open, lease: false, focus: focus, height: 1728)
+        let a = try beam.pixels(), b = try ref.pixels(), box = CityVoxelAerial.ufoBox(ufo)
+        let crown = beam.camera.apply(IsoProjection.project(ufo.x, ufo.y, box.minZ))
+        let foot = beam.camera.apply(IsoProjection.project(ufo.x, ufo.y, city.groundZ(x: ufo.x, y: ufo.y) + 0.04))
+        let span = foot.y - crown.y
+        func delta(_ x: Int, _ y: Int) -> Double {
+            let i = 4 * (y * beam.image.width + x)
+            func channel(_ j: Int) -> Double { Double(a[i+j]) - Double(b[i+j]) }
+            return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
+        }
+        let rows = Int(crown.y + 0.1 * span)..<Int(foot.y - 0.1 * span)
+        let axis = rows.map { y in (-6...6).reduce(0.0) { $0 + delta(Int(crown.x) + $1, y) } / 13 }
+        let mean = axis.reduce(0, +) / Double(axis.count)
+        let cv = sqrt(axis.reduce(0) { $0 + pow($1 - mean, 2) } / Double(axis.count)) / abs(mean)
+        print("W34 beam \(open.id) y=\(crown.y)...\(foot.y) mean=\(mean) CV=\(cv)")
+        try CityRenderHarness.save(beam.image, to: dir.appendingPathComponent("beam-continuity.png"))
+        // Track the mint helix, not a fixed x through differently shaded roofs. Measure
+        // green excess over the reference in a 13-pixel aperture within one shaft radius,
+        // dividing out the local lighting envelope (± one projected half world unit).
+        let center = Int(crown.x), radius = Int(1.6 * 1.414 * IsoProjection.s * beam.camera.scale)
+        let ridge = rows.map { y -> Double in
+            func signal(_ x: Int) -> Int {
+                let i = 4 * (y * beam.image.width + x)
+                return Int(a[i+1]) - Int(b[i+1]) - Int(a[i]) + Int(b[i])
+            }
+            var sum = (center-radius..<center-radius+13).reduce(0) { $0 + signal($1) }, peak = sum
+            for x in center-radius+13..<center+radius {
+                sum += signal(x) - signal(x-13)
+                peak = max(peak, sum)
+            }
+            return Double(peak) / 13
+        }
+        let half = Int(0.5 * IsoProjection.s * beam.camera.scale)
+        XCTAssertGreaterThan(ridge.min() ?? 0, 0)
+        let normalized = ridge.indices.map { i -> Double in
+            let envelope = (-half...half).reduce(0.0) { $0 + ridge[min(max(i+$1, 0), ridge.count-1)] }
+            return ridge[i] * Double(2*half+1) / envelope
+        }
+        let avg = normalized.reduce(0, +) / Double(normalized.count)
+        let ripple = sqrt(normalized.reduce(0.0) { $0 + pow($1 - avg, 2) } / Double(normalized.count)) / avg
+        print("W34 helix min=\(ridge.min()!) normalized CV=\(ripple) pre-W34 raw CV=1.381 normalized CV=0.132")
+        XCTAssertLessThanOrEqual(ripple, 0.10)
+        // Find a real foreground roof crossing the shaft, using revealed, occupied
+        // pavilions only. The elevated hull itself may be entirely above the roofline.
+        var best: (plot: CityPlot, id: String, area: CGFloat, center: CGPoint)?
+        for plot in plots {
+            let s = base.leasing(plot), scape = city.updatingActivity(from: s)
+            let ledger = CityLeaseLedger(observation: .init(snapshot: s), allocations: AllocationLedger(snapshot: s), at: date)
+            let e = try XCTUnwrap(CityWorldDirector.leasedUFO(ledger, city.plots, date, 0, nil))
+            let beam = CityWorldBox.around(x: e.x, y: e.y, radius: CityVoxelAerial.beamRadius, z1: CityVoxelAerial.ufoBox(e).minZ)
+            let bounds = beam.projectedBounds
+            for p in scape.plots where p.mode == .lit || p.mode == .half {
+                for (i, building) in p.buildings.enumerated() where building.revealStage == 0 {
+                    let b = CityVoxelBuildings.worldBounds(plot: p, building: building)
+                    guard b.centroidKey > beam.centroidKey, CityWorldBox.isBehind(beam, b) == true,
+                          b.projectedBounds.intersects(bounds), !b.footprint.intersects(plot.leaseCourt.citySquare(2.5)) else { continue }
+                    let overlap = bounds.intersection(b.projectedBounds), area = overlap.width * overlap.height
+                    let id = "pavilion.\(p.id).\(i)"
+                    if area > best?.area ?? 0 { best = (plot, id, area, IsoProjection.project(e.x, e.y, e.altitude / 2)) }
+                }
+            }
+        }
+        let candidate = try XCTUnwrap(best)
+        let (leased, _) = try render(candidate.plot, lease: true, focus: candidate.center, height: 2048)
+        let (bare, _) = try render(candidate.plot, lease: false, focus: candidate.center, height: 2048)
+        try CityRenderHarness.save(leased.image, to: dir.appendingPathComponent("ufo-occlusion.png"))
+        try CityRenderHarness.save(bare.image, to: dir.appendingPathComponent("ufo-occlusion-ref.png"))
+        func index(_ id: String) throws -> Int { try XCTUnwrap(leased.order.firstIndex { $0.id == id }, id) }
+        let hullIndex = try index("ufo-hull"), beamIndex = try index("ufo-beam"), towerIndex = try index(candidate.id)
+        XCTAssertLessThan(beamIndex, towerIndex)
+        let tower = leased.order[towerIndex], shaft = leased.order[beamIndex]
+        let screen = CGRect(x: 0, y: 0, width: leased.image.width, height: leased.image.height)
+        let clipped = leased.camera.placing(tower.projectedVisualBounds).intersection(screen)
+        let region = leased.camera.placing(shaft.projectedVisualBounds).intersection(clipped)
+        XCTAssertFalse(region.isNull)
+        guard !region.isNull else { return }
+        let on = try leased.pixels(), off = try bare.pixels()
+        let front = String(candidate.id.split(separator: ".")[1])
+        var matched = 0, total = 0
+        for y in Int(region.minY)..<Int(region.maxY) {
+            for x in Int(region.minX)..<Int(region.maxX) {
+                // Test the actual painted silhouette, not the transparent corners of its
+                // box. Use only the no-lease hit mask to avoid selecting by outcome.
+                guard let hit = bare.hits.entity(at: CGPoint(x: Double(x)+0.5, y: Double(y)+0.5)),
+                      hit.hitTarget == .plot(front), !hit.id.isEmpty, !hit.hitsProjectedBox else { continue }
+                let i = 4 * (y * leased.image.width + x)
+                if (i..<i+3).allSatisfy({ abs(Int(on[$0]) - Int(off[$0])) <= 2 }) { matched += 1 }
+                total += 1
+            }
+        }
+        XCTAssertGreaterThan(total, 1000)
+        let fraction = Double(matched) / Double(total)
+        print("W34 occlusion \(candidate.plot.id) hull=\(hullIndex) beam=\(beamIndex) tower=\(towerIndex) \(candidate.id) same=\(matched)/\(total) ratio=\(fraction)")
+        XCTAssertGreaterThanOrEqual(fraction, 0.98)
     }
 }
 
