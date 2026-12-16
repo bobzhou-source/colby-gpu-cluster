@@ -788,6 +788,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let path = if let firePath { firePath } else if let t = thermal, c.thermal != nil { routes.route(to: t.center, role: c.role, slot: k, breach: t.breach, crews: crews) }
                     else { routes.route(to: field.center(i), role: c.role, slot: k, home: c.role == .golem ? wardHome : nil, crews: crews) }
                 guard !path.isEmpty || firePath != nil else { continue }
+                // Crews sharing an apron exit pull out one body apart; equal speeds keep that gap to the scene.
+                if let exit = path.first?.start, crews.contains(where: { $0.air == nil && $0.role != .golem && $0.phase == .rolling && $0.position(1).cityDistance(exit) < 3 }) { continue }
                 (c.goal, c.target, c.plot, c.since) = (i, fireTarget ?? i, id, now)
                 if path.isEmpty { c.route = []; c.phase = .onScene }
                 else { c.approach(path, nearby: c.role == .military && c.route.isEmpty || c.role == .fire && sustained == c.target) }

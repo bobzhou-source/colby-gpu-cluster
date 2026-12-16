@@ -734,6 +734,28 @@ final class WorldEventsTests: XCTestCase {
         Self.field.flags.indices.filter { Self.field.flags[$0] & WorldField.road != 0 }
     }
 
+    func testFireCrewsLeaveTheApronOneBodyApartForTheSameCall() throws {
+        var state = WorldState(field: Self.field)
+        // A midblock fire west of the depot is beyond hose range and has two curbside berths.
+        let depot = state.field.depot.cityCenter
+        let cell = try XCTUnwrap(state.field.index(CGPoint(x: depot.x - 12 * state.field.cell, y: depot.y)))
+        state.field.fuel[cell] = 255
+        state.ignite(cell)
+        state.advance(to: now)
+        let engines = state.crews.filter { $0.role == .fire && $0.air == nil }.map(\.slot)
+        guard engines.count == 2 else { return XCTFail("Expected two ground engines") }
+        for step in 1...120 {
+            state.advance(to: now + Double(step) * WorldClock.dt)
+            let lead = state.crews[engines[0]], rear = state.crews[engines[1]]
+            guard lead.phase != .idle, rear.phase != .idle else { continue }
+            XCTAssertEqual(lead.goal, cell)
+            XCTAssertEqual(rear.goal, cell)
+            XCTAssertGreaterThanOrEqual(lead.position(1).cityDistance(rear.position(1)), 2.6, "step \(step)")
+            if lead.phase == .onScene && rear.phase == .onScene { return }
+        }
+        XCTFail("Both engines must reach the fire")
+    }
+
     func testWrecksPersistUntilClearedAndCapAtSixteen() throws {
         var state = WorldState(field: Self.field)
         let crashes = roadCells().prefix(17).map { Crash(cell: $0, id: "car-\($0)") }

@@ -1016,7 +1016,7 @@ extension CityRenderer {
                         era: runtimeEra(for: plot), host: building == eraHost(for: plot))
     let model = plan.pavilion!, design = model.design, height = model.height, complete = model.complete, decay = plan.look.decay, windowLight = CityWindowLight(darkness: sample.night)
     func shell(_ look: Buildings.Activity) -> VoxelPavilion { var activity = look
-      activity.soot = worldSnapshot?.plots[plot.id]?.soot ?? 0
+      activity.soot = (worldSnapshot?.plots[plot.id]?.soot ?? 0) & 0xE0
       activity.breaches = damage?.breaches ?? []
       activity.remodel = plan.look.remodel
       return .init(design: design, activity: activity, height: height, complete: complete, plan: plan) }
