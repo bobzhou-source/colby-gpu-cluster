@@ -188,8 +188,8 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(combat.bodies[2].p.x, 4)
 
         let p = SIMD3<Float>(5, 5, 0)
-        field.seal([2 * field.w + 3], true)
-        combat.rebuildBarriers(field)
+        let wall = [2 * field.w + 3]
+        field.seal(wall, true); combat.rebuildBarriers(field, changed: wall)
         combat.spawn(.zombie, 0, p)
         combat.impulses.append(.init(o: p, dir: .init(1, 0), radius: 0.6, force: 16, damage: 0))
         combat.resolve(field, step: 19)
@@ -205,7 +205,7 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertEqual(combat.bodies[0].p, p)
         combat.bodies[0].p = .init(5.6, 4.02, 0)
         XCTAssertTrue(combat.canSeal([a, b], towers: [a], ordinal: 0, f))
-        f.seal([a, b], true, towers: [a]); combat.rebuildBarriers(f)
+        f.seal([a, b], true, towers: [a]); combat.rebuildBarriers(f, changed: [a, b])
         XCTAssertFalse(combat.standable(p, f))
         XCTAssertFalse(combat.blocked(.init(5, 4, 0.8), .init(5, 6, 0.8)))
         XCTAssertEqual(combat.support(.init(5, 5, 0), f).surface, .ground)
@@ -225,12 +225,58 @@ final class CombatPhysicsTests: XCTestCase {
     func testCordonExtensionChecksTheNewLinkOnAnExistingPost() {
         var f = WorldField(w: 8, h: 8), combat = Combat()
         let root = 2 * f.w + 2
-        f.seal([root, root + f.w], true); combat.rebuildBarriers(f)
+        let walls = [root, root + f.w]
+        f.seal(walls, true); combat.rebuildBarriers(f, changed: walls)
         let p = SIMD3<Float>(5.65, 5, 0)
         XCTAssertTrue(combat.standable(p, f))
         combat.spawn(.worker, 0, p)
         XCTAssertFalse(combat.canSeal([root + 1], towers: [], ordinal: 0, f))
         XCTAssertEqual(combat.bodies[0].p, p)
+    }
+
+    func testBarrierIncrementalMatchesFullRebuild() {
+        var f = WorldField(w: 8, h: 7), combat = Combat(), random = SplitMix64(state: 32)
+        for step in 0..<500 {
+            var changed: [Int] = []
+            for _ in 0...Int(random.next() % 5) {
+                let i = Int(random.next() % UInt64(f.sealed.count)), closing = f.sealed[i] == 0
+                let tower = closing ? random.next() % 3 == 0 : f.barrierTower(i)
+                f.seal([i], closing, towers: tower ? [i] : [])
+                changed.append(i)
+            }
+            combat.rebuildBarriers(f, changed: changed)
+            XCTAssertEqual(combat.barriers.count, combat.barrierCell.count)
+            var actual = Dictionary(grouping: combat.barriers.indices, by: { combat.barrierCell[$0] })
+            for i in f.sealed.indices where f.sealed[i] != 0 {
+                var expected: [CityWorldBox] = []
+                for axis in 0..<2 {
+                    if let strip = f.barrierStrip(f.barrierMask(i), axis: axis) {
+                        expected.append(f.barrierBox(i, lo: strip.lo, hi: strip.hi, axis: axis))
+                    }
+                }
+                if f.barrierTower(i) { expected.append(f.barrierPoleBox(i)) }
+                let boxes = (actual.removeValue(forKey: i) ?? []).map { combat.barriers[$0] }
+                XCTAssertTrue(boxes.count == expected.count && expected.allSatisfy(boxes.contains), "step \(step), cell \(i): \(boxes) vs \(expected)")
+                let p = f.center(i), q = SIMD3(Float(p.x), Float(p.y), Float(f.barrierZ(i)) + 0.1)
+                let hit = combat.contact(q, q, height: { _ in q.z }, field: f)
+                XCTAssertEqual(hit.map { combat.barrierCell[Int(-1 - $0.1)] }, i, "step \(step)")
+            }
+            XCTAssertTrue(actual.isEmpty, "stale barriers at step \(step): \(actual.keys)")
+        }
+    }
+
+    func testBarrierIncrementalSingleCellMicro() {
+        var f = WorldField(w: 32, h: 32), combat = Combat()
+        let all = Array(f.sealed.indices), wall = [16 * f.w + 16]
+        f.seal(all, true); combat.rebuildBarriers(f, changed: all)
+        let start = DispatchTime.now().uptimeNanoseconds, changes = 512
+        for n in 0..<changes {
+            f.seal(wall, !n.isMultiple(of: 2))
+            combat.rebuildBarriers(f, changed: wall)
+        }
+        let mean = Double(DispatchTime.now().uptimeNanoseconds - start) / Double(changes)
+        XCTAssertLessThanOrEqual(mean, 50_000, "ns per wall change")
+        XCTAssertEqual(combat.barriers.count, 2 * all.count)
     }
 
     func testFallsInjureKillingImpulsesTumbleAndTroopersRecover() {

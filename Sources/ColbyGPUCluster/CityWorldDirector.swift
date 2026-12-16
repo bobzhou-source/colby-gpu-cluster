@@ -232,8 +232,8 @@ enum CityWorldDirector {
             reasonText: ward ? "Moss Golem · warding the town" : runes > 0 ? "Moss Golem · charging CPU tethers" : "Moss Golem · slumbering",
             location: golem?.position(world.alpha), threat: threat, bloom: bloom)
         if let golem, golem.phase != .idle {
-            let s = golem.prevS + (golem.s - golem.prevS) * world.alpha, dir = golem.lane.tangent(s)
             let rolling = golem.phase == .rolling, striding = rolling || golem.phase == .returning
+            let s = golem.prevS + (golem.s - golem.prevS) * world.alpha, dir = striding ? golem.lane.heading : golem.lane.tangent(s)
             f.golem.heading = atan2(dir.dy, dir.dx)
             f.golem.gait = striding ? .stride : working ? .kneel : .rest
             if striding, !still {

@@ -205,8 +205,7 @@ struct CrewFlight: Sendable { let home: CGPoint
     if returning { stations = []; crew.thermal = nil } }
   mutating func advance(_ c: inout Crew, at now: Double, deck: CGFloat) {
     let back = c.phase == .returning, age = now - c.since, liftOff = launchZ == 0 ? 0.75 : 0.5
-    let hover = c.thermal != nil ? 17 : max(10, deck + (c.role == .fire ? 35 : 12))
-    let cruise = c.role == .fire ? hover + 4 : 21
+    let hover = c.thermal != nil ? 17 : max(10, deck + 12), cruise: CGFloat = 21
     let travel = min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
     c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
     z = launchZ + (cruise - launchZ) * cityEase(age / liftOff) + ((back ? 0 : hover) - cruise) * cityEase(descent / 0.75)

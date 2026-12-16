@@ -1039,11 +1039,7 @@ struct BuildingPlan: Sendable {
   private(set) var look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool
   mutating func update(form: Form, bounds: CityWorldBox, solids: [CityWorldBox], look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool) {
     (self.form, physicalBounds, self.solids, self.look, self.era, self.roof, self.telemetryRoof) = (form, bounds, solids, look, era, roof, telemetryRoof) }
-  var operational: Bool {
-    guard look.ruin == nil, !solids.isEmpty else { return false }
-    if pavilion != nil { return look.state.acceptsOccupants && !look.decay.removesBuildings }
-    guard case .intact = form else { return false }
-    return look.state == .allocated && masses.allSatisfy { !$0.solids.isEmpty } }
+  var operational: Bool { if case .intact = form { look.ruin == nil && look.state == .allocated } else { false } }
   var roomCapacity: Int { operational ? rooms.count : 0 }
   init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, roofSockets: [RoofSocket],
        physicalBounds: CityWorldBox, pavilion: Pavilion.Masonry? = nil, form: Form? = nil, solids: [CityWorldBox]? = nil, masses: [Mass] = [],

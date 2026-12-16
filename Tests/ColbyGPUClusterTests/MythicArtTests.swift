@@ -46,7 +46,7 @@ final class MythicArtTests: XCTestCase {
         }
     }
 
-    func testGolemStrideKeepsHandsRaisedAndAlternatesAtBothDetailLevels() {
+    func testGolemStrideKeepsHandsRaisedAndAlternatesAtBothDetailLevels() throws {
         func titan(_ gait: CityVoxelTitan.Gait, _ step: Int = 0, braced: Bool = false) -> CityVoxelTitan {
             .init(wake: 1, load: 0, winking: false, beat: 0, reduceMotion: false, yaw: 0, gait: gait, step: step, braced: braced)
         }
@@ -54,12 +54,34 @@ final class MythicArtTests: XCTestCase {
         let reach = stride.worldBox(at: .zero).maxY
         XCTAssertLessThan(reach, rest.worldBox(at: .zero).maxY)
         XCTAssertLessThan(reach, kneel.worldBox(at: .zero).maxY)
+        let left = titan(.stride, 1), right = titan(.stride, -1)
+        let first = try XCTUnwrap(left.legs), second = try XCTUnwrap(right.legs)
+        XCTAssertEqual(left.body.key, right.body.key)
+        XCTAssertNotEqual(left.body.key, rest.body.key, "A whole stationary raster must not replace a walking torso")
+        XCTAssertNotEqual(stride.body.key, kneel.body.key)
         for lod in [1, 4] {
-            func silhouette(_ pose: CityVoxelTitan) -> [UInt8] {
-                pose.stack().rasterize(angle: pose.yaw, stride: lod).pixels.map(\.alpha)
+            func silhouette(_ part: CityVoxelTitan.Part) -> [UInt8] {
+                part.model.stack.rasterize(angle: part.model.angle, stride: lod).pixels.map(\.alpha)
             }
-            XCTAssertNotEqual(silhouette(titan(.stride, 1)), silhouette(titan(.stride, -1)))
-            XCTAssertNotEqual(silhouette(stride), silhouette(kneel))
+            XCTAssertNotEqual(silhouette(first.far), silhouette(second.far))
+            XCTAssertNotEqual(silhouette(first.near), silhouette(second.near))
+            XCTAssertEqual(silhouette(left.body), silhouette(right.body))
+            XCTAssertNotEqual(silhouette(stride.body), silhouette(kneel.body))
+        }
+    }
+
+    func testGolemNearLegFollowsHeadingAndReducedMotionPlantsBothFeet() throws {
+        func pose(_ yaw: Int, step: Int, still: Bool = false) -> CityVoxelTitan {
+            .init(wake: 1, load: 0, winking: false, beat: 0, reduceMotion: still, yaw: yaw, gait: .stride, step: step)
+        }
+        let forward = try XCTUnwrap(pose(0, step: 0).legs)
+        let reverse = try XCTUnwrap(pose(8, step: 0).legs)
+        XCTAssertEqual(forward.near.key, reverse.far.key)
+        XCTAssertEqual(forward.far.key, reverse.near.key)
+        for step in [-1, 1] {
+            let planted = try XCTUnwrap(pose(0, step: step, still: true).legs)
+            XCTAssertEqual(planted.near.key, forward.near.key)
+            XCTAssertEqual(planted.far.key, forward.far.key)
         }
     }
 

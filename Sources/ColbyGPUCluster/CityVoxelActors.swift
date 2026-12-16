@@ -600,8 +600,11 @@ extension CityRenderer {
 struct CityVoxelTitan {
   enum Gait: UInt8, Sendable { case rest, stride, kneel }
   static let angle = 15, scale = Scale.titanScale, resting = Self(wake: 0, load: 0, winking: false, beat: 0, reduceMotion: true)
-  private static let library = ActorModel.Library(capacity: 32)
-  private var model: ActorModel { Self.library.posed(key, angle: yaw, scale: Self.scale, sculpt) }
+  private static let library = ActorModel.Library(capacity: 96)
+  typealias Part = (key: String, model: ActorModel)
+  private(set) var legs: (far: Part, near: Part)?
+  private func part(_ key: String, _ carve: (inout Carving) -> Void) -> Part {
+    (key, Self.library.posed(key, angle: yaw, scale: Self.scale) { var c = Carving(); carve(&c); return c.stack }) }
   static func center(in bounds: CGRect, civicPlots: [CityPlot] = []) -> CGPoint { let pivot = CGPoint(x: bounds.maxX - 45, y: bounds.maxY - 32)
     guard !civicPlots.isEmpty else { return pivot }
     let body = resting.worldBox(at: pivot).footprint, footprint = body.union(CityVoxelGolemMeadow.footprint(center: body.cityCenter))
@@ -609,9 +612,11 @@ struct CityVoxelTitan {
     var dy: CGFloat = 10
     for plot in civicPlots where footprint.maxX + dx > plot.x - 4 && footprint.minX + dx < plot.x + plot.w + 4 { dy = max(dy, plot.y + plot.d + 10 - footprint.minY) }
     return .init(x: pivot.x + dx, y: pivot.y + min(dy, dyLimit)) }
-  func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { model.worldBox(at: center, z: surfaceZ) }
-  func projectedBounds(at anchor: CGPoint) -> CGRect { model.projectedBounds(at: anchor) }
-  let yaw: Int
+  private func bounds<T>(_ get: (ActorModel) -> T, union: (T, T) -> T) -> T { let main = get(body.model)
+    return legs.map { union(union(main, get($0.far.model)), get($0.near.model)) } ?? main }
+  func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { bounds({ $0.worldBox(at: center, z: surfaceZ) }) { $0.union($1) } }
+  func projectedBounds(at anchor: CGPoint) -> CGRect { bounds({ $0.projectedBounds(at: anchor) }) { $0.union($1) } }
+  let yaw: Int, key: String
   private let rise, wave, stride: Int, gait: Gait, wink, braced: Bool, lidStage: Int, load: Float
   private var awake: Bool { lidStage > 0 }
   private var shoulder: Int { Self.shoulderZ(rise) }
@@ -624,9 +629,19 @@ struct CityVoxelTitan {
     (rise, wink, self.load, self.yaw, self.gait, self.braced) = (gait == .rest ? Self.pose(wake, winking) : 4, winking, Float(load), yaw, gait, braced || gait == .kneel)
     lidStage = winking ? 4 : Int(ceil(CityTitanGaze.eyelidOpenness(wake: wake) * 4))
     stride = gait == .stride && !reduceMotion ? step : 0
-    wave = winking && !reduceMotion ? [0, -1, 1, -1, 0, 0, 0, 0][Int(beat * 3) & 7] : 0 }
+    wave = winking && !reduceMotion ? [0, -1, 1, -1, 0, 0, 0, 0][Int(beat * 3) & 7] : 0
+    key = "titan.\(rise).\(wave).\(lidStage).\(wink).\(self.braced)"
+    if gait == .stride {
+      func limb(_ side: Int) -> Part { part("titan.leg.\(side).\(gait.rawValue).\(stride)") { leg(&$0, side); arm(&$0, side) } }
+      let axis = turned(.init(32, 19 * stride, 0)), near = axis.x + axis.y >= 0 ? 1 : -1
+      legs = (limb(-near), limb(near)) } }
   private static func pose(_ wake: Double, _ winking: Bool) -> Int { winking ? 4 : min(4, max(0, Int((wake * 4).rounded()))) }
-  var key: String { "titan.\(rise).\(wave).\(lidStage).\(wink).\(gait.rawValue).\(stride).\(braced)" }
+  // Keep interlocking fingers, feet and meadow rocks in one depth raster when planted.
+  var body: Part { part(legs == nil ? "\(key).whole" : key) { c in
+      if legs == nil { for side in [-1, 1] { leg(&c, side) } }
+      torso(&c)
+      for side in [-1, 1] { shoulder(&c, side); if legs == nil { arm(&c, side) } }
+      face(&c) } }
   private static func point(_ position: Texel, at anchor: CGPoint, angle: Int) -> CGPoint { ActorModel.projected(Voxels.rotated(XYZ(position), angle: angle), scale: scale, at: anchor) }
   private func turned(_ position: Texel) -> XYZ { Voxels.rotated(XYZ(position), angle: yaw) }
   private func eye(_ side: Int) -> Texel { .init(-8 + side * 9, chinY + 4, head) }
@@ -648,19 +663,14 @@ struct CityVoxelTitan {
     let eyePower = wink ? 1 : (0.20 + 0.72 * load) * Float(lidStage) / 4, offset = Texel(0, 3, 2), near = light(eye(1) &+ offset, 0xFFAC42, 15, eyePower)
     if wink { return [heart, near] }
     return [heart, near, light(eye(-1) &+ offset, 0xFFAC42, 14, 0.85 * eyePower)] }
-  func stack() -> Voxels { model.stack }
-  private func sculpt() -> Voxels { var carving = Carving()
-    body(&carving)
-    arms(&carving)
-    face(&carving)
-    return carving.stack }
-  private func body(_ c: inout Carving) { for side in [-1, 1] {
-      let striding = gait == .stride, step = side * stride, stomp = step > 0 ? 10 : side < 0 && wave == -1 ? 7 : 0, leg = side * 32
+  private func leg(_ c: inout Carving, _ side: Int) {
+      let striding = gait == .stride, step = side * stride, stomp = step > 0 ? 10 : !striding && side < 0 && wave == -1 ? 7 : 0, leg = side * 32
       if !striding { for (x, y, r) in [(47, -32, 17), (61, -21, 13), (70, -9, 8), (75, 1, 5), (62, 14, 6)] { c.rock(side * x, y, r - 1, r, r - 1, r, 0x747685) } }
       c.rocks((leg, -24, 21 + rise * 3 + (striding ? 10 : 0), 22, 21, 20 + rise * 3, 0x626577),
               (leg, -6 + step * 9, 19 + rise * 2 + stomp, 18, 17, 17 + rise, 0x878896),
               (leg, 4 + step * 19, 10 + stomp, 17, 19, 10, 0x717582))
       for toe in -1...1 { c.rock(leg + toe * 10, 20 + step * 19 - abs(toe) * 2, 6 + stomp, 5, 9, 6, 0x9695A0) } }
+  private func torso(_ c: inout Carving) {
     c.rocks((-2, -22, 26 + rise * 4, 41, 26, 25 + rise * 3, 0x575C70), (-3, -26, shoulder - 1, 47, 27, 28, 0x777A8A))
     for side in [-1, 1] { c.rock(side * 21, -24, shoulder + 6, 22, 24, 23, 0x93939E, moss: 14)
       c.rock(side * 22, -6, core + 9, 20, 19, 18, 0x898A99)
@@ -672,13 +682,14 @@ struct CityVoxelTitan {
       let notch = max(0, row - 3)
       for x in [heart.x - width, heart.x + notch] { c.stack.box(x, heart.y, z, width - notch, 1, 2, rune, material: .glass, emission: glow) } }
     c.stack.box(heart.x + 2, heart.y + 1, heart.z - 2, 3, 1, 3, awake ? 0xDAFFF1 : 0xFFD184, emission: glow) }
-  private func arms(_ c: inout Carving) { for side in [-1, 1] {
+  private func shoulder(_ c: inout Carving, _ side: Int) {
+      c.rock(side * 46, -18, shoulder, 20, 19, 20, 0x9395A1, moss: 17)
+      c.lichen(side * 46 - 4, 1, shoulder + 2)
+      if side > 0 { c.spruce(Self.spruceRoot(rise)) } }
+  private func arm(_ c: inout Carving, _ side: Int) {
       let striding = gait == .stride, swing = side * stride, waving = side < 0 && wink, shoulderX = side * 46
       let (elbowX, elbowY, elbowZ) = striding ? (side * 54, -6 - swing * 8, shoulder - 24) : waving ? (side * 67, 2, shoulder - 28) : (side * 56, 2, 17 + rise * 2)
       let upperY = striding ? (-18 + elbowY) / 2 : -9, upperZ = (shoulder + elbowZ) / 2, armX = (shoulderX + elbowX) / 2
-      c.rock(shoulderX, -18, shoulder, 20, 19, 20, 0x9395A1, moss: 17)
-      c.lichen(shoulderX - 4, 1, shoulder + 2)
-      if side > 0 { c.spruce(Self.spruceRoot(rise)) }
       c.rock(armX, upperY, upperZ, 14, 15, upperZ - elbowZ + 6, 0x5B5F71)
       for rib in -1...1 { c.rock(armX + rib * 9, upperY + 6 + abs(rib) * 2, upperZ, 6, 9, upperZ - elbowZ + 2 - abs(rib) * 2, 0x848694) }
       c.rock(elbowX, elbowY, elbowZ, 15, 15, 15, 0x7E808F)
@@ -694,7 +705,7 @@ struct CityVoxelTitan {
         c.rocks((side * 31, y, 12, 7, 14, 12, 0x45495E), (side * 24, y + 3, 11, 10, 14, 11, 0xA5A4B1), (handX, handY, 9, near ? 14 : 7, near ? 7 : 14, 9, 0x404257))
         for finger in -1...1 { let x = handX + pitchX * finger, fy = handY + pitchY * finger, (tipX, tipY) = near ? (x - 3, fy + 6) : (x + 6, fy + 3)
           c.rocks((x, fy, 12, near ? 4 : 6, near ? 6 : 4, 6, 0x9798A9), ((x + tipX) / 2, (fy + tipY) / 2, 8, 5, 5, 6, 0x47495F), (tipX, tipY, 6, 4, 4, 6, 0xA1A0AD)) }
-        c.rock(near ? 11 : -19, near ? y + 3 : y - 8, 11, 6, 4, 6, 0x888A9A) } } }
+        c.rock(near ? 11 : -19, near ? y + 3 : y - 8, 11, 6, 4, 6, 0x888A9A) } }
   private func waveHand(_ c: inout Carving, _ x: Int, _ z: Int) { let palmX = x - 6 + 8 * wave, palmZ = z + (rise == 3 ? 22 : 39), palmY = rise == 3 ? 24 : 12
     c.rocks(((x + palmX) / 2, palmY / 2, (z + palmZ) / 2, 12, 12, 18, 0x8B8C9C), (palmX, palmY, palmZ - 10, 12, 8, 6, 0x555A70), (palmX, palmY, palmZ, 14, 8, 12, 0x9D9EAB))
     for finger in -1...1 { let fx = palmX + finger * 9
@@ -771,10 +782,6 @@ extension Voxels {
     add(a)
     add(b)
     if let c { add(c) } } }
-extension CityRenderer {
-  func drawVoxelTitan(context: inout GraphicsContext, titan: CityVoxelTitan, at anchor: CGPoint, surfaceZ: CGFloat, wake: Double, gazeTarget: CGPoint?, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
-    drawVoxel(context: &context, key: titan.key, at: anchor, angle: titan.yaw, surfaceZ: surfaceZ, scale: CityVoxelTitan.scale, extraLights: titan.lights, hitSink: hitSink, hit: hit) { titan.stack() }
-    titan.drawPupils(context: &context, at: anchor, target: gazeTarget, wake: wake, reduceMotion: reduceMotion) } }
 // MARK: - Moss meadow kit
 enum CityVoxelGolemMeadow {
   static let floorZ: CGFloat = -0.68, halfWidth: CGFloat = 15, halfDepth: CGFloat = 13

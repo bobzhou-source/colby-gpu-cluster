@@ -13,12 +13,13 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
 struct PlotState: Sendable { var repairing = false
     var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], craterRadius: CGFloat = 0, since = 0.0, progress = 1.0
     mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
+enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared, lockdown }
 enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared }
 struct Containment: Sendable { var strain = CityMutationStrain.outbreak
     let strength: Double
     var recovered = false, walls: [Int] = [], towers: [Int] = [], cells: [Int] = [], remaining: [Int] = []
     func phase(_ ord: UInt16, _ field: WorldField, _ combat: Combat) -> ContainmentPhase {
-        if strength == 0 { return recovered ? .cleared : walls.isEmpty ? .spreading : .holding }
+        if strength == 0 { return recovered ? .cleared : .lockdown }
         guard combat.spawned[ord] != nil else { return .spreading }
         if combat.bodies.contains(where: { $0.plot == ord && $0.hp > 0 && $0.surface != .water && $0.surface != .dead &&
             ($0.kind == .zombie || $0.kind == .runner && $0.turn >= 0) }) {
@@ -413,10 +414,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let cells = strength == 0 ? [] : field.cells(in: area).filter {
             (field.plot[$0] == 0 || field.plot[$0] == ordinal) && area.contains(field.center($0)) }
         changing.insert(id); containments[id] = .init(strain: strain, strength: strength, cells: cells)
-        log.noteContainment(id, .spreading) }
+        log.noteContainment(id, strength == 0 ? .lockdown : .spreading) }
     private mutating func seal(_ walls: [Int], _ closing: Bool, towers: [Int], ordinal: UInt16) {
         guard !walls.isEmpty else { return }
-        field.seal(walls, closing, towers: towers, ordinal: ordinal); combat.rebuildBarriers(field) }
+        field.seal(walls, closing, towers: towers, ordinal: ordinal); combat.rebuildBarriers(field, changed: walls); combatTiming?.mark(.barriers) }
     private mutating func prepareContainments(_ ids: [String]) {
         for id in ids {
             guard var zone = containments[id], !zone.recovered || zone.strength > 0 else { continue }
@@ -518,12 +519,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if !ward { wardRadius = 0 }
         wardSince = ward || CityWorldSimulation.titanWakeTarget(cpuFraction: sky.signals.cpuLoad) > 0 ? wardSince ?? now : nil }
     mutating func stepField(wet: Bool, inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
-        if !inputs.parcels.isEmpty { let count = min(256, inputs.parcels.count)
-            if inputs.parcels.count == 256 { parcels = inputs.parcels }
-            else { parcels.removeFirst(max(0, parcels.count + count - 256)); parcels.append(contentsOf: inputs.parcels.suffix(count)) } }
-        let arrivalStart = combatTiming == nil ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW), scanCount = parcels.count
-        arriveParcels()
-        combatTiming?.arrived(arrivalStart, scanned: scanCount)
+        if inputs.parcels.count == 256 { parcels = inputs.parcels }
+        else { for p in inputs.parcels where parcels.count < 256 { insert(p) } }
+        arriveParcels(); combatTiming?.mark(.parcels)
         if !inputs.crashes.isEmpty { log.inputs[clock.step] = inputs }
         for id in pendingImpacts.keys.sorted() {
             guard let land = pendingImpacts[id], let f = impacts[id], let r = field.bounds[id] else { continue }
@@ -544,7 +542,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     if plots[id] == nil { plots[id] = .init() }
                     seedZone(id, strength: 1) } }
             field.infectionChanged = false }
-        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !fires.isEmpty || !wrecks.isEmpty || crews.contains(where: { $0.phase != .idle }) { respond() }
+        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !fires.isEmpty || !wrecks.isEmpty || crews.contains(where: { $0.phase != .idle }) { respond() }; combatTiming?.mark(.routes)
         for id in changing.sorted() { evolve(id) }
         sync(&self); let revision = structureRevision
         if let edge = abyss, clock.step.isMultiple(of: 8) {
@@ -562,10 +560,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             combat.resolve(field, step: clock.step) }
         combatTiming?.resolved()
         if !zones.isEmpty { spores(zones) }
-        if !field.active.isEmpty { burn(wet); cluster() }
+        if !field.active.isEmpty { burn(wet); cluster() }; combatTiming?.mark(.burn)
         for id in damagePlots.sorted() { updateUtility(id) }
         if crews.contains(where: { ($0.role == .utility || $0.role == .golem) && $0.deployed }) { restore() }
-        if !zones.isEmpty { finishContainments(zones) }
+        if !zones.isEmpty { finishContainments(zones) }; combatTiming?.mark(.containments)
         if structureRevision != revision { sync(&self) }
         updatePower(); field.refresh(at: clock.simTime)
         stimuli.removeAll(keepingCapacity: true)
@@ -1309,12 +1307,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.beginSteps()
         worldState.advance(to: date, wet: policy.wet, inputs: { state, tick in
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
+            if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
             state.court = sky.court(sitesLayout)
             if pressureChanged, tick >= stamp || state.plots.isEmpty {
                 for (id, payload) in incoming { state.schedule(id, payload) }
                 incoming.removeAll(keepingCapacity: true)
                 state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)
                 syncPlans(&state, scape, reconciled: true)
+                state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = false }
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, tier: m.tier, reduceMotion: still)
             let pose = state.stepKaiju(corridor, staged: staged, lure: lure, lurePoint: lurePoint, salute: salute, date: tick, still: still, flash: light)

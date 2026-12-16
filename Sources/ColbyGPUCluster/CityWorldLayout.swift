@@ -227,13 +227,29 @@ struct Combat: Sendable {
   }
   private let index: PlotTileIndex
   init(plotRects: [CGRect] = []) { index = PlotTileIndex(plotRects) }
-  private(set) var barriers: [CityWorldBox] = []
-  private var barrierRuns: [Int: Range<Int>] = [:]
-  mutating func rebuildBarriers(_ f: WorldField) {
-    barriers.removeAll(keepingCapacity: true); barrierRuns.removeAll(keepingCapacity: true)
-    for i in f.barrierBases.keys.sorted() { let start = barriers.count
-      f.barrierSolids(i, mask: f.barrierMask(i), tower: f.barrierTower(i), z: f.barrierZ(i)) { barriers.append($0) }
-      barrierRuns[i] = start..<barriers.count } }
+  private(set) var barriers: [CityWorldBox] = [], barrierCell: [Int] = []
+  private var barrierRuns: [Int: [Int]] = [:]
+  private func affectedBarriers(_ walls: Set<Int>, _ f: WorldField) -> Set<Int> {
+    var changed = walls
+    for i in walls { f.neighbors(i) { if f.sealed[$0] > 0 { changed.insert($0) } } }
+    return changed }
+  mutating func rebuildBarriers(_ f: WorldField, changed: [Int]) {
+    var free = Set<Int>()
+    for i in affectedBarriers(Set(changed), f) {
+      var run = barrierRuns.removeValue(forKey: i) ?? []
+      free.formUnion(run)
+      guard let z = f.barrierBases[i] else { continue }
+      run.removeAll(keepingCapacity: true)
+      f.barrierSolids(i, mask: f.barrierMask(i), tower: f.barrierTower(i), z: z) { box in
+        if let slot = free.popFirst() { barriers[slot] = box; barrierCell[slot] = i; run.append(slot) }
+        else { run.append(barriers.count); barriers.append(box); barrierCell.append(i) } }
+      barrierRuns[i] = run }
+    // Keep the public arrays dense. Moving a tail box only touches its owner's run (at most three slots).
+    while !free.isEmpty {
+      let last = barriers.count - 1, box = barriers.removeLast(), i = barrierCell.removeLast()
+      if free.remove(last) != nil { continue }
+      let slot = free.removeFirst(), k = barrierRuns[i]!.firstIndex(of: last)!
+      barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i]![k] = slot } }
   func canBuild(_ solids: [CityWorldBox]) -> Bool { !solids.contains { occupied($0, swept: true) } }
   // Buildings may appear after resolution, but a cordon goes up before motion, at the start of the new segment.
   private func occupied(_ box: CityWorldBox, swept: Bool = false) -> Bool { let r = box.footprint.cityInset(-0.3)
@@ -246,9 +262,7 @@ struct Combat: Sendable {
   func canSeal(_ walls: [Int], towers: [Int], ordinal: UInt16, _ f: WorldField) -> Bool {
     guard !bodies.isEmpty else { return true }
     let proposed = Set(walls)
-    var changed = proposed
-    for i in walls { f.neighbors(i) { if f.sealed[$0] > 0 { changed.insert($0) } } }
-    for i in changed { let z = f.barrierBases[i] ?? f.barrierZ(i, owner: ordinal)
+    for i in affectedBarriers(proposed, f) { let z = f.barrierBases[i] ?? f.barrierZ(i, owner: ordinal)
       var occupied = false
       f.barrierSolids(i, mask: f.barrierMask(i, proposed: proposed), tower: towers.contains(i) || f.barrierTower(i), z: z) { box in
         occupied = occupied || self.occupied(box) }
@@ -259,7 +273,7 @@ struct Combat: Sendable {
     let x = CityCellAxis(f.origin.x, CGFloat(f.w) * f.cell, maximum: f.cell)
     let y = CityCellAxis(f.origin.y, CGFloat(f.h) * f.cell, maximum: f.cell)
     for row in y.cell(bounds.minY - 0.05)...y.cell(bounds.maxY + 0.05) { for col in x.cell(bounds.minX - 0.05)...x.cell(bounds.maxX + 0.05) {
-      if let range = barrierRuns[row * f.w + col] { for i in range { visit(i, barriers[i]) } } } } }
+      if let run = barrierRuns[row * f.w + col] { for i in run { visit(i, barriers[i]) } } } } }
   var feet: [CGPoint] = [], sites: [CGPoint] = []
   private var nextID: UInt32 = 0
   private static let dt = Float(WorldClock.dt), water = Float(CanyonTerrain.waterZ)

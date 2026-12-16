@@ -344,14 +344,20 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     let titanBounds = titan.projectedBounds(at: titanAnchor), titanBox = titan.worldBox(at: center, surfaceZ: titanZ)
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
     if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * Units.groundTexelsPerWorldUnit / scale).rounded())
-      let ground = Stamp(titan.key, center.cityProjection, angle, scale, voxelFrame)
-      let contact = Stamp(titan.key, titanAnchor, angle, scale, voxelFrame)
-      queue.shadows.add { contact.cast(in: $0, lighting: lighting, layer: .contact, build: { titan.stack() }) }
-      queue.shadows.add { ground.cast(in: $0.shaded(lighting.castInkOpacity), lighting: lighting, elevation: elevation, layer: .opaqueCast, build: { titan.stack() }) }
       let hit = Entity("titan", .init(titanBox.maxX, titanBox.maxY, titanZ), box: titanBox, bounds: titanBounds, target: .titan)
       let gaze = pass.hover ?? focus?.cityProjection ?? CityTitanGaze.target(hover: nil, busyCPU: frame.titanWatchPoint, ufo: ufo, kaiju: kaiju, seconds: fxTime)
+      let lights = titan.lights
+      func layer(_ part: Titan.Part, after: CityLiveDraw? = nil) -> CityLiveDraw {
+        let ground = Stamp(part.key, center.cityProjection, angle, scale, voxelFrame), stamp = Stamp(part.key, titanAnchor, angle, scale, voxelFrame)
+        let pick = stamp.pick(hitSink, hit, nil)
+        queue.shadows.add { stamp.cast(in: $0, lighting: lighting, layer: .contact) { part.model.stack } }
+        queue.shadows.add { ground.cast(in: $0.shaded(lighting.castInkOpacity), lighting: lighting, elevation: elevation, layer: .opaqueCast) { part.model.stack } }
+        return { ctx in after?(&ctx)
+          stamp.paint(in: ctx, z: titanZ, center: nil, lights: lights, nearby: true, pick: pick) { part.model.stack } } }
+      let body = layer(titan.body, after: titan.legs.map { layer($0.far) }), paint = titan.legs.map { layer($0.near, after: body) } ?? body
       queue.add(box: titanBox, screenBounds: titanBounds, priority: hit.sortKey) { ctx in
-        if visible.intersects(titanBounds.cityInset(-2)) { drawVoxelTitan(context: &ctx, titan: titan, at: titanAnchor, surfaceZ: titanZ, wake: titanWake, gazeTarget: gaze, hitSink: hitSink, hit: hit) }
+        if visible.intersects(titanBounds.cityInset(-2)) { paint(&ctx)
+          titan.drawPupils(context: &ctx, at: titanAnchor, target: gaze, wake: titanWake, reduceMotion: reduceMotion) }
         guard let wink else { return }
         let head = titan.headSocket(at: titanAnchor)
         drawEmoteBubble(key: "emote.spark", context: &ctx, at: head, aboveWorldHeight: 2, beat: fxTime, scaleMultiplier: 1.5)

@@ -215,7 +215,7 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertNil(active.directives.ruinTiers[id])
         XCTAssertTrue(active.activityText(for: id).contains("Fortified reservation: class"))
         XCTAssertEqual(zone.strength, 0)
-        XCTAssertEqual(active.directives.world.phase(id), .holding)
+        XCTAssertEqual(active.directives.world.phase(id), .lockdown)
         XCTAssertTrue(zone.cells.isEmpty)
         XCTAssertFalse(zone.walls.isEmpty)
         XCTAssertFalse(active.directives.world.crews.contains { $0.role == .military && $0.phase != .idle })

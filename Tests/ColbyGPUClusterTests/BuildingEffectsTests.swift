@@ -95,14 +95,21 @@ final class BuildingEffectsTests: XCTestCase {
             XCTAssertFalse(state.crews.contains { $0.role == .fire && $0.air == nil && $0.plot == plot.id })
             if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
             let src = -Int16(crew.slot + 1)
+            for parcel in state.parcels where parcel.src == src && parcel.t0 == Int32(state.clock.step) {
+                let aim = try XCTUnwrap(parcel.aim), destination = state.anchors[crew.target]?.cityFoot ?? state.field.center(crew.target)
+                XCTAssertLessThanOrEqual(crew.position(1).cityDistance(destination), 0.30)
+                XCTAssertLessThanOrEqual(CGPoint(city: parcel.position(Double(parcel.land))).cityDistance(CGPoint(city: aim)), 1)
+                XCTAssertEqual(state.field.plot[Int(parcel.cell)], state.field.ordinal[plot.id])
+                XCTAssertEqual(air.z, deck.deckZ + 12, accuracy: 0.001)
+            }
             if launch == nil, let first = state.parcels.first(where: { $0.src == src }) {
-                launch = first.t0
+                launch = first.t0; XCTAssertEqual(first.land - first.t0, 4)
                 XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
                 XCTAssertEqual(state.field.water[cell], 0)
             }
             if let launch, state.landed.contains(where: { $0.src == src && $0.cell == Int32(cell) }),
                state.field.water[cell] > 0, state.field.fire[cell] == 0, state.field.fuel[cell] > 0 {
-                XCTAssertGreaterThanOrEqual(Double(tick - Int(launch)) * WorldClock.dt, 1.5)
+                XCTAssertGreaterThanOrEqual(tick - Int(launch), 4)
                 hit = true
             }
             if crew.phase == .returning { returning = true }
@@ -343,6 +350,27 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(state.field.fire[i], 0)
         XCTAssertGreaterThan(state.field.fuel[i], 0)
         XCTAssertGreaterThan(state.field.water[i], 0)
+    }
+
+    func testParcelLedgerOrdersImpactsAndOnlyScansTheDuePrefix() {
+        var state = WorldState(field: .init(w: 32, h: 12))
+        state.combatTiming = .init()
+        state.advance(to: epoch)
+        for i in 0...256 {
+            state.launchParcel(from: .init(3, 6, Float(2 + (i * 19) % 38)), to: .init(4, 6, 0), kind: .water, mass: 1, src: Int16(i))
+        }
+        XCTAssertEqual(state.parcels.count, 256)
+        XCTAssertFalse(state.parcels.contains { $0.src == 256 })
+        XCTAssertEqual(state.parcels.map(\.land), state.parcels.map(\.land).sorted())
+        var total = 0
+        for tick in 1...12 {
+            let due = state.parcels.filter { $0.land <= Int32(tick) }
+            state.advance(to: epoch + Double(tick) * WorldClock.dt)
+            XCTAssertEqual(state.landed.filter { $0.land == Int32(tick) }, due)
+            XCTAssertLessThanOrEqual(state.combatTiming!.scanned, due.count + 1)
+            total += due.count
+        }
+        XCTAssertEqual(total, 256)
     }
 
     func testBallisticWaterStopsAtFirstWallAndRetainsItsSplashForTwoTicks() throws {

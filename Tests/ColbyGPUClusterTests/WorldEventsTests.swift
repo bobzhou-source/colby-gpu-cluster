@@ -494,7 +494,7 @@ final class WorldEventsTests: XCTestCase {
             w.combat.spawn(.zombie, ord, .init(Float(p.x), Float(p.y), Float(field.plotZ[Int(ord)])))
             w.combat.spawned[ord] = 1
             w.field.seal([sealed], true, ordinal: ord)
-            w.combat.rebuildBarriers(w.field)
+            w.combat.rebuildBarriers(w.field, changed: [sealed])
             w.field.infection[remote] = 17
             return .init() })
         XCTAssertEqual(state.field.infection[source], 0)
