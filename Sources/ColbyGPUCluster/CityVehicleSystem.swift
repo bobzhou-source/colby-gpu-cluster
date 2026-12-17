@@ -495,7 +495,6 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     var curbsideBeforeBar: CGPoint { stopLine.cityShift(right, roadHalf + CityRoadNetwork.sidewalkWidth(forHalf: roadHalf) * 0.5 - laneOffset) }
     func farRightCorner(of p: CGPoint) -> CGPoint { let pad = CityScale.sidewalkWidth * 0.5
       return p.cityShift(direction, crossHalf + pad).cityShift(right, roadHalf + pad) } }
-  struct WalkCrossing: Sendable, Equatable { let start, end: CGFloat, crosswalk: Int }
   private struct Gate: Sendable { let control: Int, approach: Int?, heading: CGVector, half, setback: CGFloat }
   private typealias Tile = Occupancy.Tile
   let controls: [Control], approaches: [Approach], crosswalks: [CityRoadNetwork.Crosswalk], walkSignals: [Int?]
@@ -544,30 +543,26 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     for i in zebras[Tile(q)] ?? [] where bands[i].contains(q) && !bands[i].contains(p) {
       if let j = walkSignals[i], clock(j, !crosswalks[i].crossesHorizontal, date) >= Self.greenEnd { return false } }
     return true }
-  func walkCrossings(along points: some Collection<CGPoint>) -> [WalkCrossing] { var result: [WalkCrossing] = [], travelled: CGFloat = 0, entered: Int?
-    for (a, b) in zip(points, points.dropFirst()) { let length = a.cityDistance(b)
-      defer { travelled += length }
-      guard length > 1e-6 else { continue }
-      let origin = Tile(a), nearby = origin == Tile(b) ? zebras[origin] ?? [] : bands.indices.filter { walkSignals[$0] != nil }
-      for i in nearby { guard walkSignals[i] != nil, let (lo, hi) = citySegmentInterval(a, b, bands[i]), hi - lo > 1e-6 else { continue }
-        let start = travelled + lo * length, end = travelled + hi * length
-        if let last = result.last, last.crosswalk == i, abs(last.end - start) < 0.01 { result[result.count-1] = .init(start: last.start, end: end, crosswalk: i) }
-        else if start <= 0.001 || (lo < 1e-6 && entered == i) { entered = i } else { result.append(.init(start: start, end: end, crosswalk: i)) } }
-    }
-    return result.sorted { $0.start < $1.start } }
-  func walk(_ crossings: [WalkCrossing], next: inout Int, travelled: inout CGFloat, length: CGFloat,
-        speed: CGFloat, time: TimeInterval, endingAt end: Date) -> (leftover: TimeInterval, waiting: Bool) { var left = time
-    while true { let crossing = next < crossings.count ? crossings[next] : nil, target = crossing.map { max(travelled, $0.start - Self.curbWait) } ?? length
-      let needed = Double(max(0, target - travelled) / speed)
-      guard needed <= left else { travelled += speed * CGFloat(left)
-        return (0, false) }
+  func isOnCrosswalk(_ p: CGPoint) -> Bool { zebras[Tile(p)]?.contains { bands[$0].contains(p) } == true }
+  func stepSegment(from p: CGPoint, to q: CGPoint, length: CGFloat, speed: CGFloat, time: TimeInterval,
+                   endingAt end: Date, checkingSignals: Bool = true) -> (distance: CGFloat, leftover: TimeInterval, waiting: Bool) {
+    var travelled: CGFloat = 0, left = time, prior = (CGFloat(0.001), Int.max)
+    while true {
+      var next = (CGFloat.infinity, Int.max), signal = 0
+      if checkingSignals && length > 1e-6 {
+        Tile.cover(.citySpan(p, q)) { tile in
+          for i in zebras[tile] ?? [] { guard let s = walkSignals[i],
+            let (lo, hi) = citySegmentInterval(p, q, bands[i]), hi - lo > 1e-6 else { continue }
+            let key = (lo * length, i)
+            if key > prior && key < next { (next, signal) = (key, s) } } } }
+      let target = min(length, max(travelled, next.0 - Self.curbWait)), needed = Double((target - travelled) / speed)
+      guard needed <= left else { return (travelled + speed * CGFloat(left), 0, false) }
       (travelled, left) = (target, left - needed)
-      guard let c = crossing else { return (left, false) }
-      if let signal = walkSignals[c.crosswalk] { let t = clock(signal, !crosswalks[c.crosswalk].crossesHorizontal, end - left)
-        let wait = t + Double(max(0, c.start - travelled) / speed) >= Self.greenEnd ? Self.cycle - t : 0
-        if wait > 0, wait >= left { return (0, true) }
-        left -= wait }
-      next += 1 } }
+      guard next.1 != Int.max else { return (travelled, left, false) }
+      let t = clock(signal, !crosswalks[next.1].crossesHorizontal, end - left)
+      let wait = t + Double(max(0, next.0 - travelled) / speed) >= Self.greenEnd ? Self.cycle - t : 0
+      if wait > 0, wait >= left { return (travelled, 0, true) }
+      (left, prior) = (left - wait, next) } }
   struct RoadState { struct Owner { let driver: String, entry: CGPoint, direction: CGVector, gap: CGFloat
       var slot = 0
       func index(in ids: [String]) -> Int? { ids.indices.contains(slot) && ids[slot] == driver ? slot : ids.firstIndex(of: driver) } }
@@ -988,7 +983,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     _ field: WorldField?, _ notice: CityUFOGroundNotice?, _ steps: Int) {
     if driverOrder == nil { driverOrder = drivers.keys.sorted { (trips[$0]?.pickup == true ? 0 : 1, $0) < (trips[$1]?.pickup == true ? 0 : 1, $1) } }
     let ids = driverOrder!
-    guard !ids.isEmpty else { return }
+    guard !ids.isEmpty, steps > 0 || ids.contains(where: { drivers[$0].map { !$0.finished && !$0.admitted && $0.start <= date } == true }) else { return }
     if steps > 0 { for id in ids { if let p = drivers.bodies[id]?.p { drivers.bodies[id]?.prev = p } } }
     let dt = steps == 0 ? 0 : WorldClock.dt / 4, pedestrians = control.occupied(obstacles.positions)
     var cars: [Driver] = [], names: [String] = [], entering: [String] = [], merging: [CGFloat] = []

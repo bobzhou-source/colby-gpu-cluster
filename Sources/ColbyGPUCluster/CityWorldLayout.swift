@@ -173,7 +173,7 @@ struct Occupancy: Sendable {
     return ((x | y) & ~63) == 0 ? y * 64 + x : nil }
   mutating func reset() { for slot in occupied { dense[slot] = (-1, -1) }
     occupied.removeAll(keepingCapacity: true); bins.removeAll(keepingCapacity: true)
-    shapes.removeAll(keepingCapacity: true); positions.removeAll(keepingCapacity: true); next.removeAll(keepingCapacity: true) }
+    maxRadius = 0; shapes.removeAll(keepingCapacity: true); positions.removeAll(keepingCapacity: true); next.removeAll(keepingCapacity: true) }
   mutating func append(_ p: CGPoint) { let i = positions.count, tile = Tile(p, pitch: pitch)
     positions.append(p); next.append(-1)
     if let slot = slot(tile) { let last = dense[slot].last
@@ -189,15 +189,16 @@ struct Occupancy: Sendable {
       return false } }
   struct Shape: Sendable { let id: UInt32, kind: Locomotion.Kind; var radius: Float, z: Float = 0, panic = false, loose = false
     var heading: CGVector?, style: CityScale.Vehicle?, carrier: Int? }
-  var shapes: [Shape] = []
-  mutating func insert(_ p: CGPoint, _ shape: Shape) { append(p); shapes.append(shape) }
+  private(set) var shapes: [Shape] = [], maxRadius: Float = 0
+  mutating func insert(_ p: CGPoint, _ shape: Shape) { append(p); shapes.append(shape); maxRadius = max(maxRadius, shape.radius) }
   mutating func insert(_ b: Locomotion.Body) { guard b.surface == .ground, !b.winching else { return }
     let carrier: Int? = if case .crew(let slot) = b.owner { slot } else { nil }
     insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0, carrier: carrier)) }
   func separation(_ b: inout Locomotion.Body, dt: Float) -> SIMD2<Float> {
+    guard !shapes.isEmpty else { return .zero }
     let t = b.kind.trait, p = CGPoint(city: b.p), origin = SIMD2(b.p.x, b.p.y)
     var nearest = SIMD8<Int32>(repeating: -1), distance = SIMD8<Float>(repeating: .infinity)
-    _ = contains(near: p, radius: 3.6) { i in
+    _ = contains(near: p, radius: CGFloat(t.radius + maxRadius + 0.05)) { i in
       let shape = shapes[i], q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), d2 = simd_length_squared(d), r = t.radius + shape.radius
       guard shape.id != b.id, shape.carrier != b.slot, d2 < r * r, d2 <= distance[7], abs(shape.z - b.p.z) < t.stepH, !shape.kind.trait.flies else { return false }
       var k = 0
@@ -205,6 +206,7 @@ struct Occupancy: Sendable {
       guard k < 8 else { return false }
       for j in stride(from: 7, to: k, by: -1) { distance[j] = distance[j-1]; nearest[j] = nearest[j-1] }
       nearest[k] = Int32(i); distance[k] = d2; return false }
+    guard nearest[0] >= 0 else { return .zero }
     var correction = SIMD2<Float>.zero, shove = correction
     for k in 0..<8 { let i = Int(nearest[k]); if i < 0 { break }
       let other = shapes[i], a = other.kind.trait, q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), r = t.radius + other.radius
@@ -218,31 +220,30 @@ enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, tran
 extension Locomotion {
   struct Walk {
     var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
-    var goal: Int?, node: Int?, next: Int?, length: CGFloat = 0
+    var goal: Int?, node: Int?, next: Int?, previous: Int?, length: CGFloat = 0
+    var local = false
     var moving: Bool { goal != nil || !stops.isEmpty }
-    mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); goal = nil; next = nil; waiting = false; end = nil }
+    mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); goal = nil; next = nil; waiting = false; end = nil; local = false }
     mutating func step(_ b: inout Body, graph: CityNavGraph, traffic: CityTrafficControl, speed: CGFloat, dt: Double,
-                       date: Date, flow: FlowCache.Field?, clear: (CGPoint, CGPoint) -> Bool) -> Bool {
+                       date: Date, hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool) -> Bool {
       var left = dt; waiting = false
       while left > 0.00001 && moving {
         let p = CGPoint(city: b.p)
-        if next == nil, let node, let goal, node != goal { next = nodes.popLast() ?? flow?.hop(node); if next == node || next == nil { next = nil; return false } }
+        if next == nil, let node, let goal, node != goal || !nodes.isEmpty { next = nodes.popLast() ?? hop(node); if next == node || next == nil { next = nil; return false } }
         let target: CityWorldAnchor
         if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.z) }
         else if let stop = stops.last { target = stop }
         else { return node == goal }
         let q = target.cityFoot, length = p.cityDistance(q)
         guard goal == nil || clear(p, q) else { waiting = true; return false }
-        var distance: CGFloat = 0, index = 0
-        let crossings = goal == nil ? [] : traffic.walkCrossings(along: [p, q])
-        let walk = traffic.walk(crossings, next: &index, travelled: &distance, length: length, speed: speed, time: left, endingAt: date)
-        left = walk.leftover; waiting = walk.waiting; travelled += distance
-        let fraction = length > 0.00001 ? min(1, distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
+        let walk = traffic.stepSegment(from: p, to: q, length: length, speed: speed, time: left, endingAt: date, checkingSignals: goal != nil)
+        left = walk.leftover; waiting = walk.waiting; travelled += walk.distance
+        let fraction = length > 0.00001 ? min(1, walk.distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
         b.p += (dest - b.p) * Float(fraction)
         if fraction < 1 { let grade = CityBridge.shared.surfaceZ(at: CGPoint(city: b.p)); if grade > 0 { b.p.z = Float(grade) }; return false }
         b.p = dest
-        if let n = next { node = n; next = nil } else { stops.removeLast() }
-        if stops.isEmpty && node == goal { return true } }
+        if let n = next { if node != n { previous = node }; node = n; next = nil } else { stops.removeLast() }
+        if stops.isEmpty && nodes.isEmpty && node == goal { return true } }
       return false } }
 }
 // A flight uses the same interpolated route coordinate as a road crew, but never occupies a traffic lane.

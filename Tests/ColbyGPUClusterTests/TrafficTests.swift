@@ -570,20 +570,19 @@ final class CityTrafficControlTests: XCTestCase {
         let route: [CGPoint] = crosswalk.crossesHorizontal
             ? [CGPoint(x: crosswalk.center.x, y: crosswalk.center.y - reach), CGPoint(x: crosswalk.center.x, y: crosswalk.center.y + reach)]
             : [CGPoint(x: crosswalk.center.x - reach, y: crosswalk.center.y), CGPoint(x: crosswalk.center.x + reach, y: crosswalk.center.y)]
-        let crossings = control.walkCrossings(along: route)
-        let crossing = try XCTUnwrap(crossings.first)
-        XCTAssertEqual(crossings.count, 1)
-        XCTAssertEqual(crossing.crosswalk, crosswalkIndex)
-        let length = 2 * reach
+        let length = 2 * reach, entry = reach - crosswalk.roadHalf
+        func segment(from travelled: CGFloat, time: Double, endingAt end: Date) -> (distance: CGFloat, leftover: Double, waiting: Bool) {
+            let p = route[0].cityShift(route[0].cityUnit(to: route[1]), travelled)
+            return control.stepSegment(from: p, to: route[1], length: length - travelled, speed: 0.9, time: time, endingAt: end)
+        }
         func walk(from travelled: CGFloat, at start: Date, seconds: Double) -> (travelled: CGFloat, waited: Double, enteredOnRed: Bool) {
             var t = start, distance = travelled, waited = 0.0, enteredOnRed = false
-            var next = crossings.firstIndex { $0.start >= travelled - 0.001 } ?? crossings.count
-            while t < start + seconds {
+            while t < start + seconds && distance < length - 1e-8 {
                 let before = distance
-                let result = control.walk(crossings, next: &next, travelled: &distance, length: length,
-                                          speed: 0.9, time: step, endingAt: t + step)
+                let result = segment(from: distance, time: step, endingAt: t + step)
+                distance += result.distance
                 if result.waiting { waited += step }
-                if before < crossing.start, distance >= crossing.start, control.aspect(forApproach: parallel, at: t + step) != .green {
+                if before < entry, distance >= entry, control.aspect(forApproach: parallel, at: t + step) != .green {
                     enteredOnRed = true
                 }
                 t += step
@@ -593,7 +592,7 @@ final class CityTrafficControlTests: XCTestCase {
         let red = onset(of: .red, approach: parallel, from: Date(timeIntervalSinceReferenceDate: 13_000))
         // Red the whole time: waits on the curb, never steps onto the zebra.
         let held = walk(from: 0, at: red, seconds: 4)
-        XCTAssertEqual(held.travelled, crossing.start - CityTrafficControl.curbWait, accuracy: 0.001)
+        XCTAssertEqual(held.travelled, entry - CityTrafficControl.curbWait, accuracy: 0.001)
         XCTAssertGreaterThan(held.waited, 3)
         XCTAssertFalse(held.enteredOnRed)
         // Waiting through red, then across on the parallel green.
@@ -601,13 +600,12 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertEqual(full.travelled, length, accuracy: 0.001)
         XCTAssertFalse(full.enteredOnRed)
         // One long step (a sleeping app catching up) obeys the same signal.
-        var next = 0, distance: CGFloat = 0
-        let jump = control.walk(crossings, next: &next, travelled: &distance, length: length, speed: 0.9,
-                                time: CityTrafficControl.cycle + 4, endingAt: red + CityTrafficControl.cycle + 4)
+        let jump = segment(from: 0, time: CityTrafficControl.cycle + 4, endingAt: red + CityTrafficControl.cycle + 4)
+        XCTAssertEqual(jump.distance, length, accuracy: 0.001)
         XCTAssertGreaterThan(jump.leftover, 0)
         XCTAssertEqual(jump.leftover, CityTrafficControl.cycle + 4 - (full.waited + Double(length / 0.9)), accuracy: 0.1)
         // A walker already on the zebra when the walk ends finishes crossing.
-        let midway = walk(from: crossing.start + 0.4, at: red, seconds: 9)
+        let midway = walk(from: entry + 0.4, at: red, seconds: 9)
         XCTAssertEqual(midway.travelled, length, accuracy: 0.001)
     }
 

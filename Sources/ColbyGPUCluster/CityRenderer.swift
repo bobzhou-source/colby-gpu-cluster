@@ -90,7 +90,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
 struct CrowdDots {
   static let budget = 150
   static let colors: [UInt32] = [0xc45738, 0x418f93, 0x637eb5, 0x99456a, 0x66965d, 0xe08d43, 0x8b66a1, 0x4ea0b9, 0xff8f2b, 0x637745, 0xffd328, 0xb7d778]
-  static let skin: [UInt32] = [0xffce9b, 0xcb825a, 0xf6b682, 0x96553d]
+  static let skin: [UInt32] = [0xffce9b, 0xcb825a, 0xf6b682, 0x96553d], palette = (colors + skin).map(CityFantasyFX.color)
   var points: [CGPoint] = [], shades: [Int] = [], indices: [Int] = [], alpha: [Double] = [], tiles: [Occupancy.Tile: [Int]] = [:], full = 0
   mutating func enqueue(_ actor: CityAgentFrame, at p: CGPoint, opacity: Double, band: ZoomBand) -> Bool {
     if band == .street && full < Self.budget { full += 1; return false }
@@ -2730,17 +2730,26 @@ extension CityRenderer {
     for tile in dots.tiles.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
       let center = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8), box = CityWorldBox(center.citySquare(8), height: 2)
       let entity = Entity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: box, bounds: box.projectedBounds)
-      queue.enqueue(entity) { [dots] ctx in
-        for i in dots.tiles[tile]! {
+      queue.enqueue(entity) { [dots, indices = dots.tiles[tile]!] ctx in
+        let scale = 1 / pass.camera.scale, skins = CrowdDots.colors.count, palette = CrowdDots.palette
+        var paths: [Path] = [], alpha = 0.0
+        func flush() {
+          for j in paths.indices where !paths[j].isEmpty { ctx.paint(paths[j], palette[j].opacity(alpha)) }
+          paths.removeAll(keepingCapacity: true) }
+        for i in indices {
           let foot = dots.points[i], index = dots.indices[i]
           if index < 0 {
-            let scale = 1 / pass.camera.scale, skin = pass.frame.agents[~index].appearanceSeed & 3
-            ctx.paint(region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale), CityFantasyFX.color(CrowdDots.colors[dots.shades[i]]).opacity(dots.alpha[i]))
-            ctx.paint(region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale), CityFantasyFX.color(CrowdDots.skin[skin]).opacity(dots.alpha[i])); continue }
+            if alpha != dots.alpha[i] { flush(); alpha = dots.alpha[i] }
+            if paths.isEmpty { paths.append(contentsOf: repeatElement(Path(), count: palette.count)) }
+            let skin = pass.frame.agents[~index].appearanceSeed & 3
+            paths[dots.shades[i]].addRect(region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale))
+            paths[skins + skin].addRect(region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale)); continue }
+          if !paths.isEmpty { flush() }
           let frame = pass.frame.agents[index], actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
           var ink = ctx; ink.opacity *= dots.alpha[i]
           drawVoxelActor(actor, context: &ink, at: foot, beat: beat, surfaceZ: frame.z,
-            emote: frame.state == .sprintPanic || frame.emote == "emote.alarm" ? "emote.alarm" : nil, phase: frame.animationPhase) } } } }
+            emote: frame.state == .sprintPanic || frame.emote == "emote.alarm" ? "emote.alarm" : nil, phase: frame.animationPhase) }
+        flush() } } }
   private static func combatAge(_ event: Locomotion.Event, _ world: WorldSnapshot) -> Double {
     (Double(world.step - event.step) + world.alpha) * WorldClock.dt }
   private static func isShot(_ kind: Locomotion.Event.Kind) -> Bool { kind == .rifle || kind == .blast || kind == .miss }

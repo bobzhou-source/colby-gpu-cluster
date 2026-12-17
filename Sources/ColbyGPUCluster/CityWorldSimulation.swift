@@ -115,20 +115,25 @@ struct WorldClock: Sendable {
     static let dt = 0.25
     var simTime = 0.0, step = 0, acc = 0.0
     private var last: Date?
+    private(set) var skipped = 0..<0
+    func isWake(at date: Date, after gap: TimeInterval = 60) -> Bool { last.map { date.timeIntervalSince($0) > gap } ?? false }
     mutating func follow(_ source: Self?, at date: Date, paused: Bool, tick: (Self, Date) -> Void) {
         guard let source else { advance(to: date, paused: paused, tick: tick); return }
         if last != nil, !paused, step < source.step {
-            for n in (step + 1)...source.step {
+            for n in max(step + 1, isWake(at: date) ? source.step - 7 : source.skipped.upperBound)...source.step {
                 var next = source; next.step = n; next.simTime = Double(n) * Self.dt
                 next.acc += Double(source.step - n) * Self.dt
                 tick(next, date - next.acc) } }
         self = source }
     func beat(at date: Date) -> Double { simTime + acc + max(0, date.timeIntervalSince(last ?? date)) }
-    mutating func advance(to date: Date, paused: Bool, tick: (Self, Date) -> Void) { guard let prior = last else { last = date; return }
+    mutating func advance(to date: Date, paused: Bool, coalescingWake: Bool = false, tick: (Self, Date) -> Void) { guard let prior = last else { last = date; return }
         guard date > prior else { return }
         last = date
         guard !paused else { return }
         acc += date.timeIntervalSince(prior)
+        if coalescingWake, date.timeIntervalSince(prior) > 60 {
+            let skip = Int((acc + 1e-7) / Self.dt) - 8, duration = Double(skip) * Self.dt
+            skipped = (step + 1)..<(step + skip + 1); step += skip; simTime += duration; acc -= duration }
         while acc + 1e-7 >= Self.dt {
             acc -= Self.dt; simTime += Self.dt; step += 1
             tick(self, date - acc) } } }
@@ -340,9 +345,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge))) }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
-    mutating func advance(to date: Date, paused: Bool = false, wet: Bool? = nil, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }, sync: (inout Self) -> Void = { _ in }) {
+    mutating func advance(to date: Date, paused: Bool = false, coalescingWake: Bool = false, wet: Bool? = nil, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }, sync: (inout Self) -> Void = { _ in }) {
         var timer = clock
-        timer.advance(to: date, paused: paused) { next, stamp in
+        timer.advance(to: date, paused: paused, coalescingWake: coalescingWake) { next, stamp in
             clock = next; damagePlots.removeAll(keepingCapacity: true)
             let proposed = inputs(&self, stamp)
             stepField(wet: wet ?? (sky.tier >= CityWorldPolicy.rainTier), inputs: proposed, sync: sync) }
@@ -625,7 +630,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if !inputs.crashes.isEmpty || inputs.campers != nil || inputs.wind != nil { log.inputs[clock.step] = inputs }
         for id in pendingImpacts.keys.sorted() {
             guard let land = pendingImpacts[id], let f = impacts[id], let r = field.bounds[id] else { continue }
-            if clock.step == land && plots[id]?.pressure.health == nil && plots[id]?.pressure.fortified == false {
+            if (clock.step == land || clock.step == clock.skipped.upperBound && clock.skipped.contains(land)),
+               plots[id]?.pressure.health == nil && plots[id]?.pressure.fortified == false {
                 impact(r.cityCenter, plot: id, handoff: f.handoff, radius: min(r.width, r.height) * 0.48, job: f.job) }
             if clock.step - land > 280 && plots[id]?.pressure.handoffPending != true { pendingImpacts[id] = nil; impacts[id] = nil } }
         var rng = SplitMix64(state: seed ^ 0x4352_4153_48 ^ UInt64(clock.step))
@@ -1506,7 +1512,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.beginSteps()
         func advance(_ date: Date) -> CityFrameState {
         let step = worldState.clock.step
-        worldState.advance(to: date, wet: prepared != nil || override != nil ? sky.policy.wet : nil, inputs: { state, tick in
+        // Short gaps can still finish active site work; the presentation followers never replay the whole gap.
+        let settle = !worldState.clock.isWake(at: date, after: 240) &&
+            (pressureChanged || !worldState.changing.isEmpty || !worldState.containments.isEmpty || !worldState.remodels.isEmpty)
+        worldState.advance(to: date, coalescingWake: !settle, wet: prepared != nil || override != nil ? sky.policy.wet : nil, inputs: { state, tick in
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
             if let sample = skySample, tick >= sample.date {
@@ -1616,8 +1625,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
             arrivalsByPlot: arrivals, lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalPlots) }
         var ticks = worldState.clock
-        ticks.advance(to: date, paused: false) { timer, stamp in
-            if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp) } }
+        if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in
+            if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp) } } }
         return advance(date) }
     private func worldSky(date: Date, beat: Double, mood m: ClusterMood, sample: CityPalette.Sample, showcase: CityFantasyShowcase?, reduceMotion: Bool) -> Director.Sky {
         var s = observedSignals

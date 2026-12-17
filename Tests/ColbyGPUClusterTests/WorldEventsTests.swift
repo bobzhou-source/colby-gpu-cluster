@@ -45,6 +45,32 @@ final class CityWorldDirectorTests: XCTestCase {
         )
     }
 
+    func testInteractiveClockCoalescesOnlyWakeGapsAndFollowersShareTheBound() {
+        var clock = WorldClock(), follower = WorldClock(), visited: [Int] = []
+        clock.advance(to: now, paused: false, coalescingWake: true) { _, _ in }
+        follower.follow(clock, at: now, paused: false) { _, _ in }
+        clock.advance(to: now + 60, paused: false, coalescingWake: true) { tick, _ in visited.append(tick.step) }
+        XCTAssertEqual(visited, Array(1...240))
+        follower.follow(clock, at: now + 60, paused: false) { _, _ in }
+
+        let wake = now + 120.125
+        visited.removeAll()
+        clock.advance(to: wake, paused: false, coalescingWake: true) { tick, _ in visited.append(tick.step) }
+        XCTAssertEqual(visited, Array(473...480))
+        XCTAssertEqual(clock.beat(at: wake), 120.125)
+        visited.removeAll()
+        follower.follow(clock, at: wake, paused: false) { tick, _ in visited.append(tick.step) }
+        XCTAssertEqual(visited, Array(473...480))
+        XCTAssertEqual(follower.beat(at: wake), 120.125)
+        let recovery = now + 210
+        visited.removeAll()
+        clock.advance(to: recovery, paused: false) { tick, _ in visited.append(tick.step) }
+        XCTAssertEqual(visited, Array(481...840))
+        visited.removeAll()
+        follower.follow(clock, at: recovery, paused: false) { tick, _ in visited.append(tick.step) }
+        XCTAssertEqual(visited, Array(833...840))
+    }
+
     func testQuietClusterOnACalmDayStaysSerene() {
         for f in [colby, demo] {
             for offset in stride(from: 0.0, to: 3_600, by: 7) {
