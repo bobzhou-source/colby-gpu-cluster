@@ -211,7 +211,7 @@ private func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
 private func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
 typealias CloudShadow = (x: CGFloat, y: CGFloat, radiusX: CGFloat, radiusY: CGFloat, alpha: Double, darkness: Double)
 
-enum AmbientKind: Equatable, Sendable { case butterfly, firefly, petal, leaf }
+enum AmbientKind: Int, Sendable { case butterfly, firefly, petal, leaf }
 typealias AmbientParticle = (x: CGFloat, y: CGFloat, z: CGFloat, kind: AmbientKind, alpha: Double, sizeTexels: Int, tint: RGB)
 
 enum CityWeatherFX {
@@ -219,8 +219,8 @@ enum CityWeatherFX {
     private static let grid = CityPixelGrid.native
     static let fxTexel = CityPixelGrid.texel
     private static let block = 2 * fxTexel, squash = IsoProjection.fy / IsoProjection.s
-    private static func hash(_ a: Int, _ b: Int) -> Int { (((2_166_136_261 ^ a) &* 16_777_619) ^ b) &* 16_777_619 }
-    private static func noise(_ a: Int, _ b: Int) -> Double {
+    fileprivate static func hash(_ a: Int, _ b: Int) -> Int { (((2_166_136_261 ^ a) &* 16_777_619) ^ b) &* 16_777_619 }
+    fileprivate static func noise(_ a: Int, _ b: Int) -> Double {
         let h = hash(a, b)
         return Double((h == .min ? 0 : abs(h)) % 10_000) / 9_999 }
     static func cloudDriftSpeed(wind: Double) -> Double { 0.004 + 0.016 * unit(wind) }
@@ -305,8 +305,10 @@ enum CityWeatherFX {
     static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, night: Double, reduceMotion: Bool) {
         let precipitation = Curve.ss(0, 0.3, atmosphere.precip), still = reduceMotion ? 0.6 : 1.0
         for (i, path) in batch.bins.enumerated() where !path.isEmpty {
+            let amount = i < 5 ? precipitation : (atmosphere.ash > 0 ? 1 : 0)
+            guard amount > 0 else { continue }
             let ink = CityPalette.nightify(cityRGB(PrecipBatch.inks[i]), night: night * (i == 6 ? 0 : 0.60))
-            fill(&context, path, ink, PrecipBatch.alpha[i] * still * (i < 5 ? precipitation : 1)) } }
+            fill(&context, path, ink, PrecipBatch.alpha[i] * still * amount) } }
     typealias Ripple = (center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)
     struct PuddleInk { let surface, glints: Path }
     static func puddleRipples(time: TimeInterval, anchors: [CityRoadNetwork.Puddle], intensity: Double) -> [Ripple] {
@@ -396,58 +398,11 @@ enum CityWeatherFX {
                 screen.addCell(&corona, at: target, cells: 8) } }
         fill(&context, corona, Ink.water, wash * 0.49)
         fill(&context, ray, .mix(Ink.paper, Ink.water, 0.18), wash * 0.95) }
-    static func ambientParticles(time: TimeInterval, atmosphere a: CityAtmosphere,
+    static func ambientParticles(time: TimeInterval, atmosphere: CityAtmosphere,
                                  sample: CityPalette.Sample, anchors: [CGPoint]) -> [AmbientParticle] {
-        let butterflies = Curve.ss(12, 18, a.tempC) * (1 - Curve.ss(0.02, 0.2, a.precip)) * sample.dayAmount
-        let fireflies = Curve.ss(16, 21, a.tempC) * Curve.ss(0.45, 0.7, sample.night)
-        let debris = 1 - Curve.ss(0.05, 0.4, a.liquid)
-        let petals = debris * Curve.ss(115, 130, a.dayOfYear) * (1 - Curve.ss(155, 170, a.dayOfYear))
-        let leaves = debris * Curve.ss(0.05, 0.8, hypot(a.wind.x, a.wind.y)) * (0.3 + 0.6 * a.autumn)
-        let species: [(AmbientKind, Double)] = [(.butterfly, butterflies), (.firefly, fireflies), (.firefly, fireflies),
-                                                (.petal, petals), (.leaf, leaves), (.leaf, leaves), (.leaf, leaves)]
         var result: [AmbientParticle] = []
-        result.reserveCapacity(min(120, anchors.count * 4))
-        for i in stride(from: 0, to: anchors.count, by: max(1, anchors.count / 40)) {
-            let anchor = anchors[i]
-            guard anchor.x.isFinite, anchor.y.isFinite else { continue }
-            let seed = hash(Int((anchor.x * 10).rounded()), Int((anchor.y * 10).rounded()))
-            for (slot, entry) in species.enumerated() where noise(seed, slot) < entry.1 {
-                if result.count == 120 { return result }
-                result.append(particle(entry.0, seed: seed, index: i, slot: slot, anchor: anchor, time: time, atmosphere: a)) } }
+        Parcels.ambient(time: time, atmosphere: atmosphere, sample: sample, anchors: anchors, every: max(1, anchors.count / 40)) { result.append($0) }
         return result }
-    private static func particle(_ kind: AmbientKind, seed: Int, index: Int, slot: Int,
-                                 anchor: CGPoint, time: Double, atmosphere a: CityAtmosphere) -> AmbientParticle {
-        let x = anchor.x, y = anchor.y
-        if kind == .petal || kind == .leaf {
-            let leaf = kind == .leaf, h = noise(seed, index * 5 + slot), age = Motion.cycle(h * 4 + time, period: 4)
-            let offset = PrecipKernel.drift(h: h, t: age, wind: a.wind, carry: leaf ? 4 : 2, sway: 0.35)
-            let autumn = h < 0.33 ? 0xD8823A : h < 0.67 ? 0xB9472F : 0xE2B04A
-            let tint = leaf ? RGB.mix(Ink.leaf, cityRGB(autumn), a.autumn) : Ink.blossom
-            return (x + offset.x, y + offset.y, 2.4 - 0.6 * age, kind, 0.78, leaf ? 2 : 1, tint)
-        }
-        let butterfly = kind == .butterfly, h = noise(seed, butterfly ? index : index * 3 + slot)
-        let a = butterfly ? time * 0.8 + h * Double.pi * 2 : time * (0.45 + h * 0.35) + h * 7
-        let alpha = butterfly ? 0.82 : 0.35 + 0.65 * pow(0.5 + 0.5 * Motion.wave(time, hz: (2.1 + h) / (2 * .pi), phase: h * 6), 2)
-        let tint = butterfly ? RGB.mix(Ink.marigold, Ink.blossom, h) : RGB(r: 199, g: 246, b: 133)
-        return (x + cos(a) * (butterfly ? 1.1 + h : 1 + h * 1.4), y + sin(a * 1.3) * (butterfly ? 0.8 : 0.7 + h),
-                butterfly ? 1.35 + sin(a * 2) * 0.28 : 0.85 + (0.45 + 0.4 * sin(a * 2)), kind, alpha, 2, tint) }
-    static func drawAmbientParticles(_ particles: [AmbientParticle], in context: inout GraphicsContext, sample: CityPalette.Sample) {
-        let day = 1 - sample.night * 0.5
-        for p in particles {
-            let at = IsoProjection.project(p.x, p.y, p.z), size = CGFloat(p.sizeTexels) * fxTexel, alpha = p.alpha * day
-            if p.kind == .firefly { drawFirefly(context: &context, at: at, tint: p.tint.color, alpha: p.alpha) }
-            else if p.kind == .butterfly {
-                let wing = size + fxTexel
-                rect(&context, at.x - wing, at.y, wing, size, p.tint, alpha)
-                rect(&context, at.x + fxTexel, at.y, wing, size, .mix(p.tint, Ink.paper, 0.25), alpha)
-                rect(&context, at.x, at.y, fxTexel, wing, Ink.ink, alpha * 0.8)
-            } else { rect(&context, at.x, at.y, size, size + fxTexel, p.tint, alpha) } } }
-    static func drawFirefly(context: inout GraphicsContext, at p: CGPoint, tint: Color, alpha: Double) {
-        guard alpha > 0.02 else { return }
-        let core = grid.rect(p.x - block, p.y - block, 2 * block, 2 * block)
-        context.fill(Path { $0.addRects([core.insetBy(dx: -block, dy: 0), core.insetBy(dx: 0, dy: -block)]) }, with: .color(tint.opacity(alpha * 0.22)))
-        context.fill(Path(core), with: .color(tint.opacity(alpha * 0.72)))
-        fill(&context, Path { grid.addCell(&$0, at: p, cells: 2) }, Ink.paper, alpha) }
     static func drawDomeArcs(context: inout GraphicsContext, center: CGPoint, radius: CGFloat, time: TimeInterval) {
         guard radius > 1, radius.isFinite else { return }
         let core = RGB.mix(Ink.paper, Ink.water, 0.25), reach = min(radius, 80) / 7
@@ -523,6 +478,79 @@ enum CityWeatherFX {
         context.fill(path, with: .color(color.color.opacity(alpha))) }
     private static func rect(_ context: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: RGB, _ alpha: Double) {
         if alpha > 0.02 { fill(&context, Path(grid.rect(x, y, w, h)), color, min(1, alpha)) } } }
+
+extension Parcels {
+    private typealias Ink = CalmCityStyle
+    private static let grid = CityPixelGrid.native, texel = CityPixelGrid.texel
+    fileprivate static func ambient<S: Sequence>(time: Double, atmosphere a: CityAtmosphere, sample: CityPalette.Sample,
+                                                anchors: S, every step: Int = 1, emit: (AmbientParticle) -> Void) where S.Element == CGPoint {
+        let butterflies = Curve.ss(12, 18, a.tempC) * (1 - Curve.ss(0.02, 0.2, a.precip)) * sample.dayAmount
+        let fireflies = Curve.ss(16, 21, a.tempC) * Curve.ss(0.45, 0.7, sample.night)
+        let debris = 1 - Curve.ss(0.05, 0.4, a.liquid)
+        let petals = debris * Curve.ss(115, 130, a.dayOfYear) * (1 - Curve.ss(155, 170, a.dayOfYear))
+        let leaves = debris * Curve.ss(0.05, 0.8, hypot(a.wind.x, a.wind.y)) * (0.3 + 0.6 * a.autumn)
+        guard max(butterflies, fireflies, petals, leaves) > 0 else { return }
+        let density = SIMD4(butterflies, fireflies, petals, leaves)
+        var count = 0
+        for (i, anchor) in anchors.enumerated() where i.isMultiple(of: step) && anchor.x.isFinite && anchor.y.isFinite {
+            let seed = CityWeatherFX.hash(Int((anchor.x * 10).rounded()), Int((anchor.y * 10).rounded()))
+            for (slot, kind) in species.enumerated() where CityWeatherFX.noise(seed, slot) < density[kind.rawValue] {
+                emit(particle(kind, seed: seed, index: i, slot: slot, anchor: anchor, time: time, atmosphere: a))
+                count += 1
+                if count == 120 { return } } } }
+    private static let species: [AmbientKind] = [.butterfly, .firefly, .firefly, .petal, .leaf, .leaf, .leaf]
+    private static func particle(_ kind: AmbientKind, seed: Int, index: Int, slot: Int,
+                                 anchor: CGPoint, time: Double, atmosphere a: CityAtmosphere) -> AmbientParticle {
+        let x = anchor.x, y = anchor.y
+        if kind == .petal || kind == .leaf {
+            let leaf = kind == .leaf, h = CityWeatherFX.noise(seed, index * 5 + slot), age = Motion.cycle(h * 4 + time, period: 4)
+            let offset = PrecipKernel.drift(h: h, t: age, wind: a.wind, carry: leaf ? 4 : 2, sway: 0.35)
+            let autumn = h < 0.33 ? 0xD8823A : h < 0.67 ? 0xB9472F : 0xE2B04A
+            let tint = leaf ? RGB.mix(Ink.leaf, cityRGB(autumn), a.autumn) : Ink.blossom
+            return (x + offset.x, y + offset.y, 2.4 - 0.6 * age, kind, 0.78, leaf ? 2 : 1, tint)
+        }
+        let butterfly = kind == .butterfly, h = CityWeatherFX.noise(seed, butterfly ? index : index * 3 + slot)
+        let a = butterfly ? time * 0.8 + h * Double.pi * 2 : time * (0.45 + h * 0.35) + h * 7
+        let alpha = butterfly ? 0.82 : 0.35 + 0.65 * pow(0.5 + 0.5 * Motion.wave(time, hz: (2.1 + h) / (2 * .pi), phase: h * 6), 2)
+        let tint = butterfly ? RGB.mix(Ink.marigold, Ink.blossom, h) : RGB(r: 199, g: 246, b: 133)
+        return (x + cos(a) * (butterfly ? 1.1 + h : 1 + h * 1.4), y + sin(a * 1.3) * (butterfly ? 0.8 : 0.7 + h),
+                butterfly ? 1.35 + sin(a * 2) * 0.28 : 0.85 + (0.45 + 0.4 * sin(a * 2)), kind, alpha, 2, tint) }
+    // One path per ink/opacity band, in first-use order. Quantizing the twinkle
+    // opacity lets the fireflies share draws without making them pulse in sync.
+    private struct InkBand: Hashable { let tint: Color, alpha: Int }
+    static func drawAmbient<S: Sequence>(_ context: inout GraphicsContext, time: Double, atmosphere: CityAtmosphere,
+                                         sample: CityPalette.Sample, anchors: S) where S.Element == CGPoint {
+        let daylight = 1 - sample.night * 0.5
+        var slots: [InkBand: Int] = [:], bins: [(InkBand, Path)] = []
+        func add(_ rect: CGRect, _ tint: Color, _ alpha: Double, _ cross: CGRect? = nil) {
+            let key = InkBand(tint: tint, alpha: Int((32 * alpha).rounded()))
+            let i = slots[key] ?? bins.count
+            if i == bins.count { slots[key] = i; bins.append((key, Path())) }
+            bins[i].1.addRect(rect)
+            if let cross { bins[i].1.addRect(cross) } }
+        ambient(time: time, atmosphere: atmosphere, sample: sample, anchors: anchors) { p in
+            let at = IsoProjection.project(p.x, p.y, p.z), size = CGFloat(p.sizeTexels) * texel
+            let alpha = p.alpha * daylight
+            switch p.kind {
+            case .firefly: firefly(at, p.tint.color, p.alpha, add)
+            case .butterfly:
+                let wing = size + texel
+                add(grid.rect(at.x - wing, at.y, wing, size), p.tint.color, alpha)
+                add(grid.rect(at.x + texel, at.y, wing, size), RGB.mix(p.tint, Ink.paper, 0.25).color, alpha)
+                add(grid.rect(at.x, at.y, texel, wing), Ink.ink.color, alpha * 0.8)
+            case .petal, .leaf: add(grid.rect(at.x, at.y, size, size + texel), p.tint.color, alpha) } }
+        for (ink, path) in bins { context.fill(path, with: .color(ink.tint.opacity(Double(ink.alpha) / 32))) } }
+    private static func firefly(_ at: CGPoint, _ tint: Color, _ alpha: Double, _ emit: (CGRect, Color, Double, CGRect?) -> Void) {
+        let block = 2 * texel, core = grid.rect(at.x - block, at.y - block, 2 * block, 2 * block)
+        emit(core.insetBy(dx: -block, dy: 0), tint, alpha * 0.22, core.insetBy(dx: 0, dy: -block))
+        emit(core, tint, alpha * 0.72, nil)
+        emit(grid.rect(at.x - texel, at.y - texel, block, block), Ink.paper.color, alpha, nil) }
+    static func drawFirefly(_ context: inout GraphicsContext, at: CGPoint, tint: Color, alpha: Double) {
+        guard alpha > 0.02 else { return }
+        firefly(at, tint, alpha) { rect, color, opacity, cross in
+            let path = Path { $0.addRect(rect); if let cross { $0.addRect(cross) } }
+            context.fill(path, with: .color(color.opacity(opacity))) } }
+}
 
 extension CityRenderer {
     func enqueueHazardBarricade(queue: inout CityLiveQueue, x: CGFloat, y: CGFloat, sample: CityPalette.Sample, time: TimeInterval) {

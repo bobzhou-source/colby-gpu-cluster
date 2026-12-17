@@ -3,6 +3,14 @@ import XCTest
 import SwiftUI
 import simd
 
+// Narrative bands are test oracles only; simulation and art use the continuous scalar.
+enum WearBand: Int, CaseIterable { case maintained, weathered, overgrown, derelict, reclaimed
+    var sample: Wear { [0, 0.18, 0.35, 0.60, 1][rawValue] } }
+extension Wear {
+    var band: WearBand {
+        self < 0.10 ? .maintained : self < 0.25 ? .weathered : self < 0.45 ? .overgrown : self < 0.75 ? .derelict : .reclaimed }
+}
+
 @MainActor
 final class SiteLifecycleTests: XCTestCase {
     private let origin = Date(timeIntervalSinceReferenceDate: 711_000_000)
@@ -25,7 +33,12 @@ final class SiteLifecycleTests: XCTestCase {
 
     private func apply(_ ledger: SiteLifecycleLedger, _ obs: WorldObservation, scape: CityScape,
                        cluster: String = "east", at date: Date? = nil) -> [String: SiteLifecycle] {
-        ledger.reconcile(scape: scape, observation: obs, clusterID: cluster, date: date ?? obs.snapshot.generatedAt)
+        let stamp = date ?? obs.snapshot.generatedAt
+        return ClusterState.build(scape: scape, observation: obs, identity: .init(), lifecycle: ledger,
+            clusterID: cluster, date: stamp, tier: .calm, previous: .init(),
+            leases: .init(observation: obs, allocations: scape.allocations, at: stamp),
+            queue: .init(snapshot: obs.snapshot, scape: scape, date: stamp),
+            world: [:], fresh: obs.telemetry.freshness(at: stamp), layoutChanged: true).sites
     }
 
     func testPublishedOutageUsesCensusCutoffAndSurvivesRestart() throws {
@@ -56,9 +69,24 @@ final class SiteLifecycleTests: XCTestCase {
             for occupancy in [SiteLifecycle.Occupancy.allocated, .reserved, .unknown, .unavailable] {
                 let site = SiteLifecycle(occupancy: occupancy, verifiedIdle: age)
                 XCTAssertEqual(site.green, 0)
-                XCTAssertEqual(site.abandonment, .maintained)
+                XCTAssertEqual(site.wear.band, .maintained)
             }
         }
+    }
+
+    func testWearKnotsKeepTheLogTail() {
+        func outage(_ seconds: Double) -> Wear { SiteLifecycle(health: .collapsed, downFor: seconds).wear }
+        XCTAssertEqual(outage(3_600), 0)
+        XCTAssertEqual(outage(5_400), 0.05, accuracy: 0.00001)
+        XCTAssertEqual(outage(7_200), 0.10, accuracy: 0.00001)
+        for (scorch, expected): (Double, Wear) in [(67, 0.25), (134, 0.45)] {
+            let age = 7_200 * exp(scorch * log1p(5.0) / 200)
+            XCTAssertEqual(outage(age), expected, accuracy: 0.00001)
+            XCTAssertLessThan(outage(age - 1), outage(age))
+            XCTAssertGreaterThan(outage(age + 1), outage(age))
+        }
+        XCTAssertGreaterThan(outage(2_419_200), outage(1_209_600))
+        XCTAssertGreaterThan(outage(1_209_600), 1)
     }
 
     func testLedgerLegacyDecode() throws {
@@ -81,7 +109,7 @@ final class SiteLifecycleTests: XCTestCase {
         let site = try XCTUnwrap(loaded[id])
         XCTAssertEqual(site.verifiedIdle, 86_400)
         XCTAssertEqual(site.downFor, 0)
-        XCTAssertEqual(site.abandonment, .derelict)
+        XCTAssertEqual(site.wear.band, .derelict)
         XCTAssertEqual(apply(ledger, observation(10), scape: scape)[id]?.verifiedIdle, 86_405)
     }
 
@@ -98,11 +126,11 @@ final class SiteLifecycleTests: XCTestCase {
         }
         XCTAssertNil(condition(at: 0))
         let weathered = try XCTUnwrap(condition(at: 5, age: 1_800))
-        XCTAssertTrue(weathered.paint.contains { $0.stage == .weathered && !$0.paint.cracks.isEmpty })
-        XCTAssertEqual(condition(at: 6)?.id, weathered.id, "A repeat at the same wear grade keeps the retained plate")
+        XCTAssertTrue(weathered.paint.contains { $0.wear.band == .weathered && !$0.paint.cracks.isEmpty })
+        XCTAssertEqual(condition(at: 6)?.id, weathered.id, "A repeat in the same voxel bin keeps the retained plate")
         let overgrown = try XCTUnwrap(condition(at: 10, age: 21_600))
-        XCTAssertTrue(overgrown.paint.contains { $0.stage == .overgrown && !$0.paint.weeds.isEmpty && !$0.paint.curb.isEmpty })
-        let deadLamp = try XCTUnwrap(overgrown.lamps.first { $0.value == .overgrown }?.key)
+        XCTAssertTrue(overgrown.paint.contains { $0.wear.band == .overgrown && !$0.paint.weeds.isEmpty && !$0.paint.curb.isEmpty })
+        let deadLamp = try XCTUnwrap(overgrown.lamps.first { $0.value.band == .overgrown }?.key)
         let point = CGPoint(x: deadLamp.x, y: deadLamp.y)
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         renderer.roadCondition = overgrown
@@ -110,8 +138,8 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(renderer.streetLampLevel(at: point), 0)
         XCTAssertTrue(overgrown.closures.isEmpty)
         let derelict = try XCTUnwrap(condition(at: 15, age: 86_400))
-        XCTAssertTrue(derelict.paint.contains { $0.stage == .derelict && !$0.paint.tracks.isEmpty && !$0.paint.cracks.isEmpty && $0.paint.zebra.isEmpty })
-        XCTAssertTrue(derelict.lamps.values.contains(.derelict))
+        XCTAssertTrue(derelict.paint.contains { $0.wear.band == .derelict && !$0.paint.tracks.isEmpty && !$0.paint.cracks.isEmpty && $0.paint.zebra.isEmpty })
+        XCTAssertTrue(derelict.lamps.values.contains { $0.band == .derelict })
         XCTAssertTrue(derelict.closures.isEmpty)
         let reclaimed = try XCTUnwrap(condition(at: 20, age: 604_800))
         let closed = try XCTUnwrap(reclaimed.closures.footprints.first)
@@ -127,13 +155,13 @@ final class SiteLifecycleTests: XCTestCase {
         let world = CityWorldSimulation()
         let idle = CityScape.build(snapshot: observation(0).snapshot)
         var obs = observation(0)
-        for (index, expected) in AbandonmentStage.allCases.enumerated() {
+        for (index, expected) in WearBand.allCases.enumerated() {
             obs.snapshot.generatedAt = origin + Double(index * 5)
             for plot in idle.plots { world.siteLedger.inject(plot.id, idle: idleAges[index]) }
             world.reconcile(scape: idle, date: obs.snapshot.generatedAt, reduceMotion: true, observation: obs)
             for plot in idle.plots {
                 let site = try XCTUnwrap(world.sites[plot.id])
-                XCTAssertEqual(site.abandonment, expected, plot.id)
+                XCTAssertEqual(site.wear.band, expected, plot.id)
                 XCTAssertEqual(site.occupancy, .free)
                 XCTAssertFalse(site.uncertain)
                 XCTAssertNil(site.health)
@@ -147,10 +175,33 @@ final class SiteLifecycleTests: XCTestCase {
         let cpu = try XCTUnwrap(scape.plots.first(where: \.isCivic))
         for id in [gpu.id, cpu.id] {
             XCTAssertEqual(world.sites[id]?.occupancy, .allocated)
-            XCTAssertEqual(world.sites[id]?.abandonment, .maintained)
+            let occupied = try XCTUnwrap(world.sites[id])
+            XCTAssertEqual(occupied.surfaceWear, 0)
+            XCTAssertEqual(occupied.duration(.jobless).age, idleAges.last! * exp(-5.0 / 1800), accuracy: 1e-8)
+            XCTAssertLessThan(occupied.wear, try XCTUnwrap(world.sites[sibling.id]).wear)
             XCTAssertEqual(world.sites[id]?.lastConfirmedBusyAt, active.snapshot.generatedAt)
         }
-        XCTAssertEqual(world.sites[sibling.id]?.abandonment, .reclaimed)
+        XCTAssertEqual(world.sites[sibling.id]?.wear.band, .reclaimed)
+    }
+
+    func testReoccupyingDecaysOnlyTheClaimedDeviceAndReplayDoesNotAgeIt() throws {
+        let ledger = SiteLifecycleLedger(), idle = observation(0)
+        let vacant = CityScape.build(snapshot: idle.snapshot)
+        _ = apply(ledger, idle, scape: vacant)
+        _ = apply(ledger, observation(60), scape: vacant)
+        let first = observation(75, used: 1), active = CityScape.build(snapshot: first.snapshot)
+        let held = try XCTUnwrap(active.plots.first { !$0.isCivic && $0.mode == .lit }?.id)
+        let free = try XCTUnwrap(active.plots.first { !$0.isCivic && $0.mode == .vacant }?.id)
+        _ = apply(ledger, first, scape: active)
+        let poll = observation(90, used: 1), live = apply(ledger, poll, scape: active)
+        let tenant = try XCTUnwrap(live[held])
+        XCTAssertEqual(tenant.green, 0)
+        XCTAssertEqual(tenant.duration(.jobless).age, 60 * exp(-30.0 / 1800), accuracy: 1e-9)
+        XCTAssertEqual(live[free]?.verifiedIdle, 90)
+        XCTAssertEqual(tenant.parked.age, 30)
+        XCTAssertEqual(apply(ledger, poll, scape: active)[held]?.axes, tenant.axes)
+        ledger.interrupt()
+        XCTAssertEqual(apply(ledger, observation(115, used: 1), scape: active)[held]?.axes, tenant.axes)
     }
 
     func testPersistenceExcludesClosedSleepSourceSwitchAndRepeatedTimestamp() throws {
@@ -219,8 +270,8 @@ final class SiteLifecycleTests: XCTestCase {
             }
             let scape = CityScape.build(snapshot: snapshot)
             let slot = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" && $0.gpuIndex == 6 })
-            let results = ledger.reconcile(scape: scape, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty),
-                                           clusterID: "coverage", date: now)
+            let results = apply(ledger, .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty),
+                                scape: scape, cluster: "coverage", at: now)
             return try XCTUnwrap(results[slot.id])
         }
         XCTAssertEqual(try idle(at: 0).verifiedIdle, 0)
@@ -248,8 +299,8 @@ final class SiteLifecycleTests: XCTestCase {
         let core = try XCTUnwrap(scape.plots.first(where: \.isCivic))
         XCTAssertEqual(sites[core.id]?.occupancy, .reserved)
         let gpu = scape.plots.filter { !$0.isCivic }.compactMap { sites[$0.id] }
-        XCTAssertEqual(gpu.filter { $0.occupancy == .reserved }.map(\.abandonment), [.maintained])
-        XCTAssertEqual(gpu.filter { $0.occupancy == .free }.map(\.abandonment), [.reclaimed])
+        XCTAssertEqual(gpu.filter { $0.occupancy == .reserved }.map(\.wear.band), [.maintained])
+        XCTAssertEqual(gpu.filter { $0.occupancy == .free }.map(\.wear.band), [.reclaimed])
         let missing = observation(25, used: nil, cores: nil)
         let hidden = apply(ledger, missing, scape: CityScape.build(snapshot: missing.snapshot))
         XCTAssertTrue(hidden.values.allSatisfy(\.uncertain))
@@ -329,7 +380,13 @@ final class SiteLifecycleTests: XCTestCase {
         let recovery = sample(3, state: "idle")
         XCTAssertEqual(recovery.directives.sites[id]?.occupancy, .free)
         XCTAssertEqual(recovery.directives.world.plots[id]?.life, .swept)
-        XCTAssertEqual(recovery.fantasy.golem.recoverySite, plot.footprint.cityCenter)
+        // The node drain affects both GPUs. The nearest reachable swept lot,
+        // not the first device in telemetry order, owns the physical survey.
+        let guardian = try XCTUnwrap(recovery.directives.world.crews.first { $0.role == .golem && $0.phase != .idle })
+        let target = try XCTUnwrap(base.plots.first { $0.id == guardian.plot })
+        XCTAssertEqual(target.node.name, plot.node.name)
+        XCTAssertEqual(recovery.directives.world.plots[target.id]?.life, .swept)
+        XCTAssertEqual(recovery.fantasy.golem.recoverySite, target.footprint.cityCenter)
     }
 
     func testFreshSchedulerLastBusyTrimsIntervalsButDoesNotBackfillUnseenHours() throws {
@@ -344,7 +401,7 @@ final class SiteLifecycleTests: XCTestCase {
         obs.snapshot.nodes[0].lastBusyAt = origin.addingTimeInterval(17)
         let site = try XCTUnwrap(apply(ledger, obs, scape: CityScape.build(snapshot: obs.snapshot))[id])
         XCTAssertEqual(site.verifiedIdle, 3)
-        XCTAssertEqual(site.abandonment, .maintained)
+        XCTAssertEqual(site.wear.band, .maintained)
     }
 
     func testPublisherOnlySnapshotSeedsTheFirstIdleObservationAcrossTiers() throws {
@@ -352,7 +409,7 @@ final class SiteLifecycleTests: XCTestCase {
         let coverage = Dictionary(uniqueKeysWithValues: ["nodes", "jobs", "reservations"].map {
             ($0, ["status": "complete", "observed_at": stamp])
         })
-        let cases: [(age: TimeInterval, stage: AbandonmentStage)] = [
+        let cases: [(age: TimeInterval, stage: WearBand)] = [
             (1_600, .maintained), (1_800, .weathered), (7_200, .weathered), (21_600, .overgrown),
             (86_400, .derelict), (604_800, .reclaimed),
         ]
@@ -388,16 +445,16 @@ final class SiteLifecycleTests: XCTestCase {
             let site = try XCTUnwrap(sites[plot.id])
             XCTAssertEqual(site.occupancy, .free)
             XCTAssertEqual(site.verifiedIdle, sample.age)
-            XCTAssertEqual(site.abandonment, sample.stage)
+            XCTAssertEqual(site.wear.band, sample.stage)
             XCTAssertEqual(site.lastConfirmedBusyAt, origin.addingTimeInterval(-sample.age))
         }
         for i in cases.count..<(nodes.count - 1) {
             let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n\(i)" })
             XCTAssertEqual(sites[plot.id]?.occupancy, .unknown)
-            XCTAssertEqual(sites[plot.id]?.abandonment, .maintained)
+            XCTAssertEqual(sites[plot.id]?.wear.band, .maintained)
         }
         let civic = try XCTUnwrap(scape.plots.first(where: \.isCivic))
-        XCTAssertEqual(sites[civic.id]?.abandonment, .weathered)
+        XCTAssertEqual(sites[civic.id]?.wear.band, .weathered)
         XCTAssertEqual(sites[civic.id]?.verifiedIdle, 1_800)
     }
 
@@ -409,7 +466,7 @@ final class SiteLifecycleTests: XCTestCase {
         let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
         let ledger = SiteLifecycleLedger()
         let stale = apply(ledger, obs, scape: scape, at: origin.addingTimeInterval(61))
-        XCTAssertEqual(stale[id]?.abandonment, .maintained)
+        XCTAssertEqual(stale[id]?.wear.band, .maintained)
         XCTAssertEqual(stale[id]?.uncertain, true)
         obs.snapshot.coverage = [
             "nodes": .init(status: .complete, observedAt: origin),
@@ -486,7 +543,7 @@ final class SiteLifecycleTests: XCTestCase {
             let site = try XCTUnwrap(apply(ledger, initial, scape: scape)[id])
             XCTAssertEqual(site.health, .collapsed)
             XCTAssertEqual(site.occupancy, .unavailable)
-            XCTAssertEqual(site.abandonment, .maintained)
+            XCTAssertEqual(site.wear.band, .maintained)
         }
         _ = apply(ledger, crashed(at: 5, missingCPU: true), scape: scape)
         let ten = apply(ledger, crashed(at: 10), scape: scape)
@@ -498,9 +555,9 @@ final class SiteLifecycleTests: XCTestCase {
         ledger.inject(gpu.id, down: 21_600)
         ledger.inject(cpu.id, down: 43_200)
         let thirty = apply(ledger, crashed(at: 30), scape: scape)
-        XCTAssertEqual(thirty[gpu.id]?.abandonment, .overgrown)
+        XCTAssertEqual(thirty[gpu.id]?.wear.band, .overgrown)
         XCTAssertEqual(thirty[gpu.id]?.scorchTarget, 122)
-        XCTAssertEqual(thirty[cpu.id]?.abandonment, .derelict)
+        XCTAssertEqual(thirty[cpu.id]?.wear.band, .derelict)
         XCTAssertEqual(thirty[cpu.id]?.scorchTarget, 200)
         for id in [gpu.id, cpu.id] {
             XCTAssertEqual(thirty[id]?.health, .collapsed)
@@ -511,7 +568,10 @@ final class SiteLifecycleTests: XCTestCase {
         let recovery = observation(35, used: 2, cores: 8)
         let recovered = apply(ledger, recovery, scape: CityScape.build(snapshot: recovery.snapshot))
         for id in [gpu.id, cpu.id] {
-            XCTAssertEqual(recovered[id]?.abandonment, .maintained)
+            let active = try XCTUnwrap(recovered[id])
+            XCTAssertEqual(active.surfaceWear, 0)
+            XCTAssertLessThan(active.wear, try XCTUnwrap(thirty[id]).wear)
+            XCTAssertGreaterThan(active.wear, 0)
             XCTAssertNil(recovered[id]?.health)
             XCTAssertEqual(recovered[id]?.downFor, 0)
             XCTAssertEqual(recovered[id]?.occupancy, .allocated)
@@ -531,7 +591,7 @@ final class SiteLifecycleTests: XCTestCase {
         (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
         XCTAssertEqual(frame.directives.sites[vacant.id]?.verifiedIdle, 0)
         XCTAssertFalse(renderer.power.brownout(vacant.id), "The clear pad must not depend on a decay or outage threshold")
-        XCTAssertEqual(renderer.vacantLot(for: vacant), .maintained)
+        XCTAssertEqual(renderer.vacantLot(for: vacant), 0)
         XCTAssertTrue(renderer.visiblePavilions(for: vacant).isEmpty)
         XCTAssertNil(renderer.completedChimneyHost(for: vacant))
         XCTAssertTrue(renderer.voxelBuildingLights(for: vacant, building: pavilion, sample: night).isEmpty)
@@ -548,7 +608,7 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertNil(renderer.vacantLot(for: vacant))
             XCTAssertFalse(renderer.visiblePavilions(for: vacant).isEmpty)
         }
-        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, down: false, variant: 1, growth: .init(0, area: 144 * 108)).rasterize()
+        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, wear: 0, down: false, variant: 1, growth: .init(0, area: 144 * 108)).rasterize()
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "Foundation fissure survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .wood && $0.z > 6 }, "Surveyor stake survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .metal }, "Bare utility hookup survives rasterization")
@@ -583,7 +643,7 @@ final class SiteLifecycleTests: XCTestCase {
 
     func testVacantStampFitsItsHeightBudget() {
         for variant in 0..<4 {
-            let stamp = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .reclaimed, down: false,
+            let stamp = CitySiteSuccession.vacant(width: 144, depth: 108, wear: 1, down: false,
                 variant: variant, growth: .init(1, area: 144 * 108))
             XCTAssertLessThanOrEqual(CGFloat(stamp.heightRange.upperBound) * CitySiteSuccession.scale,
                 CitySiteSuccession.vacantHeight * CityScale.groundTexelsPerWorldUnit)
@@ -595,33 +655,33 @@ final class SiteLifecycleTests: XCTestCase {
         let scape = CityScape.build(snapshot: obs.snapshot), paths = CitySceneStaticPaths(scape: scape)
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
-        for stage in AbandonmentStage.allCases {
+        for stage in WearBand.allCases {
             let sample = observation(Double(stage.rawValue * 5)), date = sample.snapshot.generatedAt
             world.siteLedger.inject(plot.id, idle: idleAges[stage.rawValue])
             world.reconcile(scape: scape, date: date, reduceMotion: true, observation: sample)
             let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
             (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
-            XCTAssertEqual(renderer.vacantLot(for: plot), stage)
+            XCTAssertEqual(renderer.vacantLot(for: plot)?.band, stage)
             XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
             XCTAssertNil(frame.directives.world.containments[plot.id])
         }
-        func vacantPixels(_ stage: AbandonmentStage, down: Bool = false) -> [CityVoxelPixel] {
-            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, down: down, variant: 1,
-                growth: .init(down ? 0 : [0.0, 0.18, 0.35, 0.60, 1.0][stage.rawValue], area: 144 * 108)).rasterize(stride: 2).pixels
+        func vacantPixels(_ stage: WearBand, down: Bool = false) -> [CityVoxelPixel] {
+            CitySiteSuccession.vacant(width: 144, depth: 108, wear: stage.sample, down: down, variant: 1,
+                growth: .init(down ? 0 : Double(stage.sample), area: 144 * 108)).rasterize(stride: 2).pixels
         }
         let weatheredPad = vacantPixels(.weathered), overgrownPad = vacantPixels(.overgrown)
         XCTAssertTrue(weatheredPad.contains { $0.alpha > 0 && ($0.color == 0xDABA66 || $0.color == 0xC4A0AF) })
         XCTAssertGreaterThan(overgrownPad.count { $0.alpha > 0 && $0.material == .foliage },
                              weatheredPad.count { $0.alpha > 0 && $0.material == .foliage })
-        for stage in [AbandonmentStage.derelict, .reclaimed] {
+        for stage in [WearBand.derelict, .reclaimed] {
             let healthy = vacantPixels(stage)
             XCTAssertTrue(healthy.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "The sunken slab retains fissures")
             XCTAssertFalse(healthy.contains { $0.alpha > 0 && $0.material == .stone }, "Healthy vacancy must not draw collapse rubble")
         }
         XCTAssertTrue(vacantPixels(.derelict, down: true).contains { $0.alpha > 0 && $0.material == .stone && $0.z > 2 })
         XCTAssertTrue(vacantPixels(.reclaimed).contains { $0.alpha > 0 && $0.material == .foliage })
-        func ground(_ stage: AbandonmentStage, civic: Bool = false) -> CityVoxelBuffer {
-            CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, stage: stage, variant: 1,
+        func ground(_ stage: WearBand, civic: Bool = false) -> CityVoxelBuffer {
+            CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, wear: stage.sample, variant: 1,
                                       foundations: [CGRect(x: 29, y: 25, width: 34, height: 41)])
                 .rasterize(stride: 2)
         }

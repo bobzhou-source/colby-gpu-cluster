@@ -426,8 +426,8 @@ public struct DurationIntegrator: Equatable, Sendable {
         }
     }
 
-    public func depth(tau: Double) -> Double {
-        log1p(max(0, age) / max(1, tau))
+    public func depth(tau: Double, delay: Double = 0) -> Double {
+        log1p(max(0, age - delay) / max(1, tau))
     }
 
     public func blend(tau: Double) -> Double {

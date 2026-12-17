@@ -35,7 +35,8 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSee
 enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
 extension ClusterNode {
     /// Slurm blocks new allocations on reserved hosts, even when existing jobs are healthy.
-    var cityOutage: Bool { status == .drain && (!plannedMaintenance || RuinTier.tier(for: self) != nil) }
+    // Scheduler flags such as IDLE+DRAIN survive a normalized idle display status.
+    var cityOutage: Bool { RuinTier.tier(for: self) != nil || status == .drain && !plannedMaintenance }
 }
 enum CivicActivity {
     static func fraction(for allocation: SchedulerAllocation?) -> Double? {
@@ -397,7 +398,7 @@ struct CityScape: Sendable { let layoutID = UUID()
         let ground = CitySceneStaticPaths.groundBounds(plots: plots)
         let valley = CityWorldLayout.valleyBounds(plots: plots.filter(\.isCivic), ground: ground, gate: worksGate)
         let lots = CityParkingGeometry.lots(blocks: blocks, plots: plots, roads: grid.roads, network: network, terrain: ground, chasm: valley)
-        let routes = CityRoadNetwork.DrivingRoutes(network: network, origin: CityBridge.join)
+        let routes = CityPathGraph.RoadTree(network: network, origin: CityBridge.join)
         (parkingLots, parkingLotSpots, parkingBays) = (lots, CityParkingGeometry.stalls(in: lots, routes: routes),
             CityParkingGeometry.bays(network: network, lots: lots, routes: routes, chasm: valley))
         let world = CityWorldLayout(plots: plots, network: network, lots: lots, river: Self.riverPolygon(), valley: valley)
@@ -461,7 +462,7 @@ struct CityScape: Sendable { let layoutID = UUID()
         for i in blocks.indices { city.blocks[i].node = nodes[blocks[i].node.id]! }
         return city }
     static func build(snapshot: ClusterSnapshot) -> CityScape { CityAtlasLayout.place(snapshot: snapshot) }
-    private static func entryPath(to plot: CityPlot, routes: CityRoadNetwork.DrivingRoutes) -> CityLine? {
+    private static func entryPath(to plot: CityPlot, routes: CityPathGraph.RoadTree) -> CityLine? {
         var options: [(rank: (CGFloat, Int, CGFloat, CGFloat), road: CGPoint, curb: CGPoint)] = []
         let slab = plot.footprint, center = slab.cityCenter, layer: CityRoadNetwork.Layer = plot.isCivic ? .civic : .city
         for road in routes.network.segments where road.isGrid && road.layer == layer {
@@ -567,7 +568,7 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
     init(_ rim: CGRect, edge: CanyonRim, sites: [LandingSite]) {
         let east = CityCellAxis(rim.minX, rim.width, maximum: 0.85), south = CityCellAxis(rim.minY, rim.height, maximum: 0.85)
         (self.rim, self.east, self.south) = (rim, east, south)
-        let columns = east.count, rows = south.count, field = CityOccupancy.Polygon(points: edge.contour, tag: .terrain)
+        let columns = east.count, rows = south.count, field = WorldSpace.Statics.Polygon(points: edge.contour, tag: .terrain)
         var levels = [Int8](repeating: 0, count: columns * rows)
         for j in 0..<rows {
             let y = south.position(j, 0.5), rowSites = sites.filter { y >= $0.footprint.minY - 1 && y <= $0.footprint.maxY + 2.65 }
@@ -689,7 +690,7 @@ struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h:
 extension CityRenderer {
     func sitePose(for plot: CityPlot) -> SitePose { if let pose = sitePoses[plot.id] { return pose }
         let site = staticPaths.canyon?.landingSites[plot.id] ?? LandingSite(plot: plot)
-        return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.stage(for: plot.id).removesBuildings) } }
+        return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.wear(for: plot.id).shellLost) } }
 func cityEase(_ value: CGFloat) -> CGFloat { let t = value.clamped(to: 0...1)
     return t * t * (3 - 2 * t) }
 struct CityBridge: Sendable { static let shared = CityBridge()
@@ -742,7 +743,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
     static let lampLightColor: UInt32 = 0xFFAD51, lampLightRadius: CGFloat = 6.6, lampLightPower: CGFloat = 1.72
     static let wetSpan: ClosedRange<CGFloat> = {
         let k = -CityWaterline.surfaceZ * IsoProjection.fz / (2 * IsoProjection.fy)
-        let river = CityOccupancy.Polygon(points: CityScape.riverPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river), x = faceX + k
+        let river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river), x = faceX + k
         var span: ClosedRange<CGFloat>?, y = deck.minY
         while y <= deck.maxY {
             if river.contains(CGPoint(x: x, y: y + k)) { span = (span?.lowerBound ?? y)...y }
@@ -791,34 +792,37 @@ enum CityCampgroundLayout {
     static let hearth = part((0, 0), extent: CityScale.Prop.campfire)
     static let tents = CityVoxelProps.campTentSites.map { part($0, extent: CityScale.Prop.campTent) }
     static func ringTent(_ slot: Int) -> Part {
-        var ring = 0, index = slot, radius = 2.4
-        var capacity = Int(2 * Double.pi * radius / 1.5)
-        while index >= capacity {
-            index -= capacity; ring += 1
-            radius = 2.4 + 1.6 * Double(ring)
-            capacity = Int(2 * Double.pi * radius / 1.5)
-        }
-        let theta = 2 * Double.pi * Double(index) / Double(capacity)
+        // The surveyed pitches inside the walk have collision and gear footprints.
+        // Only overflow grows concentric rings outside the reserved circuit.
+        if tents.indices.contains(slot) { return tents[slot] }
+        var index = slot - tents.count, radius = CitySceneStaticPaths.campClearingRadius + 1
+        while index >= Int(.pi * radius) { index -= Int(.pi * radius); radius += 2 }
+        let theta = 2 * CGFloat.pi * CGFloat(index) / CGFloat(Int(.pi * radius))
         return .init(center: CGPoint(x: cos(theta) * radius, y: sin(theta) * radius),
-                     half: CGSize(width: CityScale.world(CityScale.Prop.campTent.lengthTexels) / 2,
-                                  height: CityScale.world(CityScale.Prop.campTent.widthTexels) / 2),
-                     height: CityScale.Prop.campTent.height)
+                     half: tents[0].half, height: tents[0].height)
     }
     static let benches = CityVoxelProps.campBenchPivots.enumerated().map {
         part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? CityScale.Prop.campMug.height : 0) }
     static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
     static let bedroll = part(CityVoxelProps.campBedrollPivot, extent: CityScale.Prop.campBedroll)
     static let gear = [hearth] + tents.map(\.backpack) + benches + [thermos, bedroll] }
-struct CityCampRoster: Equatable, Sendable {
+extension LaborLedger {
+struct Camps: Equatable, Sendable {
     struct Entry: Equatable, Sendable { let plot: String, slot: Int, since: Date
-        var pack: Date?, people: [String] = [], age = 0.0
-        var key: String { people.first ?? plot }
+        var pack: Date?, people: [String], age = 0.0
+        // An imported lease is already occupied at the first observation. A live resident walks in.
+        var checkout: Date?
+        init(plot: String, slot: Int, since: Date, people: [String]? = nil, age: Double = 0) {
+            (self.plot, self.slot, self.since, self.age) = (plot, slot, since, age)
+            self.people = people ?? (0..<2).map { "camper-\(plot)-\($0)" }
+            checkout = people == nil ? since + 12 * 3600 : nil }
+        var key: String { people[0] }
         var packEnd: Date? { pack.map { $0 + 3 } }
         func packing(at date: Date) -> Bool { guard let pack, let packEnd else { return false }; return (pack..<packEnd).contains(date) } }
     private var groups: [[Entry]] = []
     private(set) var memberIDs = Set<String>()
     func tents(_ camp: Int) -> [Entry] { groups.indices.contains(camp) ? groups[camp] : [] }
-    func count(_ camp: Int) -> Int { tents(camp).reduce(0) { $0 + ($1.pack == nil ? ($1.people.isEmpty ? 2 : $1.people.count) : 0) } }
+    func count(_ camp: Int) -> Int { tents(camp).reduce(0) { $0 + ($1.pack == nil ? $1.people.count : 0) } }
     func reasonText(_ camp: Int) -> String { let crew = tents(camp), ids = crew.compactMap { $0.pack == nil ? $0.plot : nil }
         if ids.isEmpty { return crew.isEmpty ? "No crews laid off" : "Back to work · " + crew.map(\.plot).joined(separator: ", ") }
         return "\(ids.count) \(ids.count == 1 ? "crew" : "crews") laid off · \(ids.joined(separator: ", ")) · waiting for work" }
@@ -834,7 +838,7 @@ struct CityCampRoster: Equatable, Sendable {
             guard let site = sites[id], !camps.isEmpty else { continue }
             let i = camps.indices.first { c in tents(c).contains { $0.plot == id } }, old = i.flatMap { tents($0).first { $0.plot == id } }
             if old?.pack == nil, site.occupancy == .free || site.occupancy == .unavailable,
-               let since = site.lastConfirmedBusyAt, since <= date {
+               let since = site.lastConfirmedBusyAt, since <= date, date < since + 12 * 3600 {
                 if let i, let old { next[i].append(.init(plot: id, slot: old.slot, since: since)) }
                 else { arriving.append((id, camps.indices.sorted { (p.cityDistance(camps[$0]), $0) < (p.cityDistance(camps[$1]), $1) }, since)) }
             } else if let i, var e = old { e.pack = e.pack ?? date; next[i].append(e) } }
@@ -848,7 +852,7 @@ struct CityCampRoster: Equatable, Sendable {
     }
 
     private mutating func reconcilePeople(_ plots: [CityPlot], camps: [CGPoint], date: Date, labor: LaborLedger) {
-        guard !camps.isEmpty else { return }
+        guard !camps.isEmpty else { groups = []; memberIDs = []; return }
         let origins = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, $0.footprint.cityCenter) })
         var next = [[Entry]](repeating: [], count: camps.count)
         var kept = Set<String>()
@@ -865,38 +869,45 @@ struct CityCampRoster: Equatable, Sendable {
                 }
             }
         }
-        var destinations: [String: [Int]] = [:]
+        var destinations: [String: [Int]] = [:], clearances: [Int: CGFloat] = [:]
         let unemployed = Double(labor.ids.count { labor.people[$0]?.releasedFrom != nil }) / Double(max(1, labor.ids.count))
         for id in labor.ids where !kept.contains(id) {
             guard let person = labor.people[id], let plot = person.releasedFrom, let origin = origins[plot] else { continue }
-            let patience = Double(cityStableByteHash(id) & 255) / 256
+            let patience = Double(person.body.temperament)
             let propensity = max(person.carry == 2 ? 1.0 : person.severity,
                 (1 - exp(-person.jobless.age / 900)) * Curve.ss(0.25, 0.6, unemployed))
             guard patience < propensity else { continue }
             let order = destinations[plot] ?? camps.indices.sorted { (origin.cityDistance(camps[$0]), $0) < (origin.cityDistance(camps[$1]), $1) }
             destinations[plot] = order
+            // Keep a free bed in another clearing ahead of a new overflow ring.
+            var overflow: (site: Int, slot: Int)?
             for i in order {
                 if let j = next[i].firstIndex(where: { $0.pack == nil && $0.people.count == 1 }) {
                     next[i][j].people.append(id); kept.insert(id); break
                 }
-                // Keep the next ring inside its clearing; another site takes the overflow.
-                let envelope = camps.indices.lazy.filter { $0 != i }.map { camps[i].cityDistance(camps[$0]) }.min() ?? 14
-                let ground = max(0, (envelope - 4) / 2)
                 var slot = 0
                 while next[i].contains(where: { $0.slot == slot }) { slot += 1 }
+                if CityCampgroundLayout.tents.indices.contains(slot) { overflow = (i, slot); break }
+                guard overflow == nil else { continue }
+                let ground = clearances[i] ?? ((camps.indices.lazy.filter { $0 != i }
+                    .map { camps[i].cityDistance(camps[$0]) }.min() ?? .infinity) - 4) / 2
+                clearances[i] = ground
                 let tent = CityCampgroundLayout.ringTent(slot)
-                guard hypot(tent.center.x, tent.center.y) <= ground else { continue }
-                next[i].append(.init(plot: plot, slot: slot, since: date, people: [id], age: person.jobless.age))
-                kept.insert(id); break
+                if hypot(tent.center.x, tent.center.y) <= ground { overflow = (i, slot) }
+            }
+            if !kept.contains(id), let pitch = overflow {
+                next[pitch.site].append(.init(plot: plot, slot: pitch.slot, since: date, people: [id], age: person.jobless.age))
+                kept.insert(id)
             }
         }
         groups = next; memberIDs = kept
     }
 }
+}
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1
-    private let roster: CityCampRoster, camp: Int; let light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?, tentCount: Int
-    var entries: [CityCampRoster.Entry] { roster.tents(camp) }; var reasonText: String { roster.reasonText(camp) }
-    init(roster: CityCampRoster, camp: Int, center: CGPoint, seed: Int, policy: CityWorldPolicy, beat: Double, date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
+    private let roster: LaborLedger.Camps, camp: Int; let light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?, tentCount: Int
+    var entries: [LaborLedger.Camps.Entry] { roster.tents(camp) }; var reasonText: String { roster.reasonText(camp) }
+    init(roster: LaborLedger.Camps, camp: Int, center: CGPoint, seed: Int, policy: CityWorldPolicy, beat: Double, date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
         (self.roster, self.camp, tentCount) = (roster, camp, roster.count(camp) / 2)
         fireIntensity = tentCount > 0 ? policy.campfireIntensity : 0
         guard fireIntensity > 0 else { (light, stokeProgress) = (nil, nil); return }

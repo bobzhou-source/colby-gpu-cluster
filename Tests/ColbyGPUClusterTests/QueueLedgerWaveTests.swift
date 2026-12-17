@@ -306,9 +306,20 @@ final class QueueLedgerWaveTests: XCTestCase {
         let plan = try XCTUnwrap(holding.containments[a]?.blueprint)
         XCTAssertFalse(plan.isEmpty)
         XCTAssertTrue(plan.allSatisfy { holding.field.sealed[$0] == 0 })
-        let stillReserved = frame(reservation.end - 0.25)
+        let roadCells = plan.filter { holding.field.flags[$0] & WorldField.road != 0 }
+        XCTAssertFalse(roadCells.isEmpty, "the class cordon must cross a road")
+        // A single 30-minute gap is a wake and coalesces to eight ticks, skipping the crew's approach.
+        // Drive the live cordon build at the fixed cadence before checking the reservation's end boundary.
+        let beforeEnd = reservation.end - WorldClock.dt
+        var observed = start + 1, building = holding
+        while observed < beforeEnd && !roadCells.contains(where: { building.field.sealed[$0] > 0 }) {
+            observed += WorldClock.dt
+            building = frame(observed)
+        }
+        let stillReserved = observed == beforeEnd ? building : frame(beforeEnd)
         XCTAssertEqual(stillReserved.phase(a), .lockdown)
-        let wall = try XCTUnwrap(plan.first { stillReserved.field.flags[$0] & WorldField.road != 0 && stillReserved.field.sealed[$0] > 0 })
+        let wall = try XCTUnwrap(roadCells.first { stillReserved.field.sealed[$0] > 0 },
+                                 "utility crews must seal a road cell before the reservation ends")
         let point = holding.field.center(wall)
         XCTAssertFalse(holding.field.closures.blocks(point, point))
         XCTAssertNotEqual(stillReserved.field.flags[wall] & WorldField.barrier, 0)
@@ -323,7 +334,12 @@ final class QueueLedgerWaveTests: XCTestCase {
         let releasing = frame(reservation.end + WorldClock.dt)
         XCTAssertEqual(releasing.phase(a), .cleared)
         XCTAssertTrue(releasing.log.events.contains(.containment(a, .cleared)))
-        XCTAssertTrue(releasing.field.closures.blocks(point, point))
+        // A worker can already remove this wall on the first release tick. Traffic
+        // must follow the remaining physical seal, not the reservation phase.
+        XCTAssertEqual(releasing.field.closures.blocks(point, point), releasing.field.sealed[wall] > 0)
+        // Let the removal crew work through the teardown rather than skipping it on a wake.
+        _ = frame(reservation.end + 100)
+        _ = frame(reservation.end + 200)
         let released = frame(reservation.end + 300)
         XCTAssertEqual(Set(released.containments.keys), Set(holding.containments.keys.filter(ended.fortified)))
         for (id, zone) in holding.containments where !ended.fortified(id) {

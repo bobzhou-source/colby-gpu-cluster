@@ -135,7 +135,7 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(frame(colby, at: 0, t: 0.55, night: 0, world: state.snapshot()).golem.threat, plot.footprint.cityCenter)
         // The spore source fades smoothly through the old 2 h cliff (W37 §11.3).
         var last = 1.0
-        for downFor in stride(from: 6_600.0, through: 7_800, by: 100) {
+        for downFor in stride(from: 3_700.0, through: 7_800, by: 100) {
             state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: downFor)], .empty, healthy())
             let s = try XCTUnwrap(state.containments[plot.id]?.strength)
             XCTAssertLessThan(s, last); XCTAssertLessThan(last - s, 0.03); last = s }
@@ -502,12 +502,11 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(clean.plots[anchor]?.life, .vacant)
             XCTAssertNil(clean.craters[anchor])
             for offset in stride(from: 61, through: 1621, by: 60) { _ = observe(Double(offset)) }
-            XCTAssertEqual(sim.sites[anchor]?.abandonment, .maintained)
+            XCTAssertEqual(sim.sites[anchor]?.wear.band, .maintained)
             _ = observe(1681)
-            XCTAssertEqual(sim.sites[anchor]?.abandonment, .weathered)
+            XCTAssertEqual(sim.sites[anchor]?.wear.band, .weathered)
         }
     }
-
     func testTierQueueCanTakeEitherHostWithoutStartingAnOutbreak() throws {
         var prior: ClusterSnapshot?
         let before = try CityRenderHarness.replay("maintenance", at: now, prior: &prior, ledger: .init())
@@ -543,12 +542,16 @@ final class WorldEventsTests: XCTestCase {
         }
     }
 
-    private func impact(kaijuHome: ((CityPlot) -> CityWorldDirector.RouteMetrics)? = nil) throws -> (WorldState, CityPlot) {
+    private func impact(reclaim: Bool = false, kaijuHome: ((CityPlot) -> CityWorldDirector.RouteMetrics)? = nil) throws -> (WorldState, CityPlot) {
         let plot = try XCTUnwrap(Self.city.plots.first { !$0.isCivic && !$0.buildings.isEmpty })
-        var state = WorldState(field: Self.field, kaijuHome: kaijuHome?(plot))
+        let ward = reclaim ? CGPoint(x: plot.footprint.minX - 20, y: plot.footprint.midY) : nil
+        var state = WorldState(field: Self.field, wardCenter: ward, kaijuHome: kaijuHome?(plot))
         state.advance(to: now)
         state.advance(to: now + 0.25) { state, _ in
             state.reconcile(Self.city.plots, [:], .empty, .init())
+            // A localized impact no longer demolishes a sound hall. Preload
+            // structural wear so the shock itself must cause the collapse.
+            if reclaim { state.damage(.init(plotID: plot.id, slot: 0), by: 0.9) }
             state.impact(plot.footprint.cityCenter, plot: plot.id, handoff: false, radius: min(plot.w, plot.d) * 0.48)
             return .init()
         }
@@ -622,7 +625,9 @@ final class WorldEventsTests: XCTestCase {
             state.advance(to: now + Double(i) / 4)
             if state.phase(plot.id) == .holding { break }
         }
-        let truck = try XCTUnwrap(state.crews.first { $0.deployed && $0.role == .military && $0.plot == plot.id }).position(1)
+
+        let unit = try XCTUnwrap(state.crews.first { $0.deployed && $0.role == .military && $0.plot == plot.id })
+        let truck = unit.position(1)
         let zone = try XCTUnwrap(state.containments[plot.id])
         XCTAssertEqual(state.phase(plot.id), .holding)
         XCTAssertEqual(state.snapshot().phase(plot.id), .holding)
@@ -640,7 +645,8 @@ final class WorldEventsTests: XCTestCase {
             let builders = state.motion.bodies.filter { ($0.kind == .heavy || $0.kind == .hazmat) && $0.load == 1 && $0.hp > 0 }
             state.advance(to: now + Double(tick) * WorldClock.dt)
             for b in state.motion.bodies where b.load == 1 && !builders.contains(where: { $0.id == b.id }) {
-                XCTAssertLessThanOrEqual(CGPoint(city: b.prev).cityDistance(truck), 0.60001)
+                let dock = try XCTUnwrap(state.motion.serviceDock(unit, member: b.member, field: state.field))
+                XCTAssertLessThanOrEqual(CGPoint(city: b.prev).cityDistance(CGPoint(city: dock)), 0.60001)
             }
             if let i = zone.blueprint.first(where: { state.field.sealed[$0] > 0 }) {
                 XCTAssertTrue(builders.contains { CGPoint(city: $0.p).cityDistance(state.field.center(i)) <= 0.90001 })
@@ -678,6 +684,7 @@ final class WorldEventsTests: XCTestCase {
             if complete { break }
         }
         XCTAssertTrue(complete)
+
         let truck = try XCTUnwrap(state.crews.first { $0.role == .utility && $0.deployed })
         let waiting = try XCTUnwrap(state.containments[truck.plot == a ? b : a])
         XCTAssertFalse(waiting.blueprint.isEmpty)
@@ -755,12 +762,13 @@ final class WorldEventsTests: XCTestCase {
             }
             if after.integrity == 1 { XCTAssertTrue(after.breaches.isEmpty); break }
         }
+
         XCTAssertTrue(shoveled && gained)
         XCTAssertEqual(state.plots[plot.id]?.buildings.first?.integrity, 1)
     }
 
     func testReclamationSweepsBeforeSurveyAndRebuild() throws {
-        var (state, plot) = try impact()
+        var (state, plot) = try impact(reclaim: true)
         let id = plot.id, p = plot.footprint.cityCenter, cell = try XCTUnwrap(state.field.index(p))
         XCTAssertEqual(state.craters[id], p)
         state.advance(to: now + 1.5)
@@ -769,10 +777,16 @@ final class WorldEventsTests: XCTestCase {
         XCTAssertTrue(zone.cells.contains { state.field.infection[$0] > 0 })
         let ord = try XCTUnwrap(state.field.ordinal[id])
         XCTAssertGreaterThan(state.motion.alive(ord), 0)
+        // A containment line exists only once a truck arrives from the compound.
+        var holdTime = now + 1.5
+        while holdTime < now + 45 && state.containments[id]?.blueprint.isEmpty == true {
+            holdTime += WorldClock.dt
+            state.advance(to: holdTime)
+        }
         state.reconcile(Self.city.plots, [id: .init(occupancy: .allocated)], .empty, .init())
         XCTAssertTrue(state.containments[id]?.recovered == true)
         XCTAssertNotEqual(state.phase(id), .sweeping)
-        var sweep = now + 1.5
+        var sweep = holdTime
         while sweep < now + 90 && state.phase(id) != .sweeping {
             sweep += WorldClock.dt
             state.advance(to: sweep)
@@ -797,7 +811,10 @@ final class WorldEventsTests: XCTestCase {
             if g.phase == .rolling && g.s > g.prevS { walking = true }
             if old > state.field.rubble[cell] {
                 XCTAssertEqual(state.field.rubble[cell], 0)
-                XCTAssertLessThanOrEqual(g.position(1).cityDistance(state.field.center(cell)), 3)
+                let hand = g.handContact(in: state.field)
+                XCTAssertTrue(g.deployed)
+                XCTAssertLessThanOrEqual(g.position(1).cityDistance(hand), CityScale.titanReach + 3)
+                XCTAssertLessThanOrEqual(hand.cityDistance(state.field.center(cell)), 3)
                 clearing = true
             }
         }
@@ -834,12 +851,17 @@ final class WorldEventsTests: XCTestCase {
         var state = WorldState(field: Self.field)
         // A midblock fire west of the depot is beyond hose range and has two curbside berths.
         let depot = state.field.depot.cityCenter
-        let cell = try XCTUnwrap(state.field.index(CGPoint(x: depot.x - 12 * state.field.cell, y: depot.y)))
+        let west = CGPoint(x: depot.x - 14 * state.field.cell, y: depot.y)
+        let cell = try XCTUnwrap(roadCells().min {
+            state.field.center($0).cityDistance(west) < state.field.center($1).cityDistance(west)
+        })
+        XCTAssertNotEqual(state.field.flags[cell] & WorldField.road, 0)
         state.field.fuel[cell] = 255
         state.ignite(cell)
         state.advance(to: now)
         let engines = state.crews.filter { $0.role == .fire && $0.air == nil }.map(\.slot)
-        guard engines.count == 2 else { return XCTFail("Expected two ground engines") }
+        XCTAssertEqual(engines.count, 3, "The compound has three ground engines")
+        guard engines.count >= 2 else { return XCTFail("The call needs a pair of engines") }
         for step in 1...120 {
             state.advance(to: now + Double(step) * WorldClock.dt)
             let lead = state.crews[engines[0]], rear = state.crews[engines[1]]
@@ -847,7 +869,15 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(lead.goal, cell)
             XCTAssertEqual(rear.goal, cell)
             XCTAssertGreaterThanOrEqual(lead.position(1).cityDistance(rear.position(1)), 2.6, "step \(step)")
-            if lead.phase == .onScene && rear.phase == .onScene { return }
+            // onScene is a single arrival tick. The lead truck must still be
+            // deployed at the same fire when the second one reaches its berth.
+            if lead.deployed && rear.deployed {
+                for engine in [lead, rear] {
+                    XCTAssertTrue(state.field.inHoseRange(engine.position(1), state.field.center(cell)))
+                    XCTAssertEqual(engine.s, engine.lane.length)
+                }
+                return
+            }
         }
         XCTFail("Both engines must reach the fire")
     }
@@ -865,6 +895,7 @@ final class WorldEventsTests: XCTestCase {
         var t = now + 0.25
         while t < now + 90 && state.wrecks[i]?.tow == -1 { t += WorldClock.dt; state.advance(to: t) }
         let truck = try XCTUnwrap(state.crews.first { $0.role == .tow })
+
         XCTAssertEqual(state.wrecks[i]?.tow, Int8(truck.slot))
         XCTAssertEqual(truck.phase, .returning)
         XCTAssertFalse(state.field.blocksDriving(i))
@@ -1021,14 +1052,23 @@ final class CityWorldPolicyTests: XCTestCase {
         for yaw in stride(from: 0.0, to: 2 * Double.pi, by: 0.37) {
             let direction = CGVector(dx: cos(yaw), dy: sin(yaw))
             let car = CityVehicle(id: "queued", x: 30, y: 30, kind: .commute(CalmCityStyle.ink), voxelDirection: direction)
-            var heads: [(SIMD3<Float>, Float, Int)] = []
-            CityVoxelVehicles.forEachLight(for: car, headlightsOn: true, lamp: 0.5) { p, color, _, power, beam in
-                if color == 0xffce83, let beam { heads.append((p, power, beam)) } }
+            func lensBeams(lamp: Float) -> [(SIMD3<Float>, Float, Int)] {
+                var heads: [(SIMD3<Float>, Float, Int)] = []
+                CityVoxelVehicles.forEachLight(for: car, headlightsOn: true, lamp: lamp) { p, color, _, power, beam in
+                    if color == 0xffce83, let beam { heads.append((p, power, beam)) } }
+                return heads
+            }
+            let heads = lensBeams(lamp: 0.5), full = lensBeams(lamp: 1)
             XCTAssertEqual(heads.count, 2, "one beam per lens")
+            XCTAssertEqual(full.count, 2, "one beam per lens at full power")
+            for (dim, bright) in zip(heads, full) {
+                XCTAssertGreaterThan(bright.1, 0)
+                XCTAssertEqual(dim.1, bright.1 / 2, accuracy: 0.01, "half lamp level halves each beam's power")
+            }
+            guard heads.count == 2 else { continue }
             let error = abs(remainder(Double(heads[0].2) / Double(CityPixelLight.beamSteps) * 2 * .pi - yaw, 2 * .pi))
             XCTAssertLessThan(error, 3 * .pi / 180, "beam follows the true heading, not 22.5° steps")
             XCTAssertEqual(heads[0].2, heads[1].2)
-            XCTAssertEqual(heads[0].1, 0.46, accuracy: 0.01, "lamp level scales beam power")
             let sprite = car.voxelHeading.direction, mid = (heads[0].0 + heads[1].0) / 2, gap = heads[0].0 - heads[1].0
             let lateral = SIMD2(Float(-sprite.dy), Float(sprite.dx))
             XCTAssertEqual(abs(simd_dot(SIMD2(gap.x, gap.y), lateral)), simd_length(SIMD2(gap.x, gap.y)), accuracy: 1e-3, "lenses sit side by side")
@@ -1085,7 +1125,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         sites["n2"]?.lastConfirmedBusyAt = now - 43_200
         sites["n3"]?.lastConfirmedBusyAt = now + 60
         sites["n4"]?.occupancy = .reserved
-        var roster = CityCampRoster(), reversed = CityCampRoster()
+        var roster = LaborLedger.Camps(), reversed = LaborLedger.Camps()
         roster.reconcile(plots, sites: sites, camps: camps, date: now)
         reversed.reconcile(Array(plots.reversed()), sites: sites, camps: camps, date: now)
         XCTAssertEqual(roster, reversed)
@@ -1132,7 +1172,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                      w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
         }
         var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now)) })
-        var roster = CityCampRoster()
+        var roster = LaborLedger.Camps()
         roster.reconcile(plots.reversed(), sites: sites, camps: camps, date: now)
         XCTAssertEqual(roster.tents(0).map(\.slot), Array(0...5))
         XCTAssertEqual(roster.tents(1).map(\.plot), ["n7"])
@@ -1149,12 +1189,12 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
     func testCampfireLightUsesBeatAndOnlyBurnsWithCampers() throws {
         let center = CGPoint(x: 10, y: 20)
         let plot = try XCTUnwrap(CityScape.build(snapshot: snapshot(date: now)).plots.first)
-        var crew = CityCampRoster()
+        var crew = LaborLedger.Camps()
         crew.reconcile([plot], sites: [plot.id: .init(occupancy: .free, lastConfirmedBusyAt: now)], camps: [center], date: now)
         let night = CityPalette.sample(t: 0).night
         let day = CityPalette.sample(t: 0.5).night
         func sample(_ time: TimeInterval, night: Double, tier: WeatherTier = .calm, still: Bool = false,
-                    roster: CityCampRoster = crew, stokedAt: Date? = nil) -> CityCampgroundState {
+                    roster: LaborLedger.Camps = crew, stokedAt: Date? = nil) -> CityCampgroundState {
             let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0)
             return CityCampgroundState(roster: roster, camp: 0, center: center, seed: 42, policy: policy, beat: time,
                                        date: now.addingTimeInterval(time), stokedAt: stokedAt, reduceMotion: still)
@@ -1279,11 +1319,11 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                                                      band: .city, reduceMotion: false).vehicles.commuteByPlotID[plotID]?.first)
             assertDrivable(moving, at: step)
         }
-        var held = false
+        var phase: ContainmentPhase?
         for step in 10...160 {
             let w = director.frame(scape: closed, staticPaths: paths, date: exitDate + Double(step) * 0.25, band: .city, reduceMotion: false).directives.world
-            if w.phase(plotID) == .holding {
-                held = true
+            phase = w.phase(plotID)
+            if phase == .holding {
                 let plan = try XCTUnwrap(w.containments[plotID]?.blueprint)
                 XCTAssertFalse(plan.isEmpty)
                 for cell in plan where w.field.flags[cell] & WorldField.road != 0 {
@@ -1292,17 +1332,31 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                 break
             }
         }
-        XCTAssertTrue(held)
+        XCTAssertEqual(phase, .holding, "Expected containment to reach holding")
         let open = snapshot(queue: [pending("94884")], date: exitDate + 41)
         let reopened = closed.updatingActivity(from: open)
         director.reconcile(scape: reopened, date: open.generatedAt, reduceMotion: false, observation: .init(snapshot: open))
-        var departTime = 0.0
-        func departed(_ time: TimeInterval) -> Bool {
+        func reopenedFrame(_ time: TimeInterval) -> CityFrameState {
             director.frame(scape: reopened, staticPaths: paths, date: open.generatedAt + time, band: .city, reduceMotion: false)
-                .vehicles.commuteByPlotID[plotID]?.contains(where: { $0.id == car.id }) != true
         }
-        while !departed(departTime), departTime < 60 { departTime += 0.1 }
-        XCTAssertTrue(departed(departTime), "departs within a minute after quarantine is lifted")
+        var departure = reopenedFrame(0)
+        for sample in 1...600 {
+            guard departure.vehicles.assets[car.id] != nil else { break }
+            departure = reopenedFrame(Double(sample) * 0.1)
+        }
+        let departing = departure.vehicles.assets[car.id]
+        let visible = departure.vehicles.commuteByPlotID[plotID]?.first { $0.id == car.id }
+        func departureContext() -> String {
+            let world = departure.directives.world
+            let crews = world.crews.filter { $0.phase == .rolling || $0.phase == .returning }
+                .map { "\($0.id): \($0.position(world.alpha)) → \(String(describing: $0.route.last?.end))" }
+            guard let p = departing?.position ?? visible?.worldPosition else { return "responders: \(crews)" }
+            let closures = world.field.closures.footprints.filter { $0.cityDistance(to: p) < 8 }
+            let bodies = world.motion.bodies.filter { CGPoint(city: $0.p).cityDistance(p) < 8 }
+                .map { "\($0.kind)/\($0.surface) \(CGPoint(city: $0.p))" }
+            return "car: \(p), heading: \(String(describing: visible?.voxelHeading.direction)), yielding: \(String(describing: visible?.yieldingToResponse)), nearby closures: \(closures), bodies: \(bodies), responders: \(crews)"
+        }
+        XCTAssertTrue(departing == nil && visible == nil, "departs within a minute after quarantine is lifted; \(departureContext())")
     }
 
     func testAmbientTrafficRespondsToRunningLoads() {
@@ -1538,7 +1592,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let acquired = tick(world, scape, paths, now + 14, reduceMotion: true)
         let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" && $0.footprint.contains(acquired.ufo.worldCenter) })
         XCTAssertFalse(plot.buildings.contains { $0.footprint(at: plot.footprint.origin).contains(acquired.ufo.worldCenter) })
-        XCTAssertEqual(acquired.directives.ufoNotice?.center, acquired.ufo.worldCenter)
+        XCTAssertEqual(acquired.directives.hazards.notice?.center, acquired.ufo.worldCenter)
         XCTAssertTrue(observe("active", 15, until: 2000).ufo.visible)
         XCTAssertEqual(observe("expiring", 16, until: 20).ufo.tint, .amber)
         XCTAssertTrue(tick(world, scape, paths, now + 20).ufo.visible)

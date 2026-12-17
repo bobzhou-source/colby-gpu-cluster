@@ -7,6 +7,27 @@ import simd
         .init(id: UInt32(id), kind: .civilian, plot: 0, p: .init(x, y, 0), hp: 1)
     }
 
+    func testSecondDispatchPreservesBoardedWorkersAndTheirInjuries() throws {
+        var field = WorldField(w: 24, h: 24), motion = Locomotion()
+        let lane = CityPathGraph.Edge(.init(x: 20, y: 20), .init(x: 28, y: 20), reversing: false)
+        var crews = [Crew(slot: 0, role: .utility, phase: .working, lane: lane)]
+        motion.staff(crews)
+        let original = try XCTUnwrap(motion.table.seats[0])
+        motion.orders(&field, crews: &crews, zones: [:], step: 1, seed: 1)
+        XCTAssertEqual(motion.bodies.map(\.id), original.prefix(2).map(\.id))
+        let worker = try XCTUnwrap(motion.bodies.first?.id)
+        motion.bodies[0].vitality = 0.65
+        crews[0].phase = .returning
+        motion.orders(&field, crews: &crews, zones: [:], step: 2, seed: 1)
+        XCTAssertTrue(motion.bodies.isEmpty)
+        XCTAssertEqual(Set(try XCTUnwrap(motion.table.seats[0]).map(\.id)), Set(original.map(\.id)))
+        crews[0].phase = .working
+        crews[0].deployedMask = 0
+        motion.orders(&field, crews: &crews, zones: [:], step: 3, seed: 1)
+        XCTAssertEqual(try XCTUnwrap(motion.bodies.first { $0.id == worker }).vitality, 0.65)
+        XCTAssertEqual(motion.bodies.count + (motion.table.seats[0]?.count ?? 0), original.count)
+    }
+
     func testNoTeleportAcrossLaborCampWinterOutbreakAndRecovery() throws {
         let start = Date(timeIntervalSince1970: 1_788_998_400)
         let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: start))
@@ -30,7 +51,7 @@ import simd
             drivers.activePlotIDs = busy ? [site.id] : []; drivers.busyPlotIDs = drivers.activePlotIDs
             drivers.leisureIDs = busy || (3...5).contains(phase) ? Array(labor.ids.dropFirst()) : labor.ids
             drivers.pedestrianHurryFactor = winter ? 1.6 : 1; drivers.workerPace[site.id] = 1.4
-            let hazards = outbreak ? StimulusField([.init(kind: .outbreak, center: site.footprint.cityCenter, radius: 10)]) : .init()
+            let hazards = outbreak ? WorldSpace.Hazards([.init(kind: .outbreak, center: site.footprint.cityCenter, radius: 10)]) : .init()
             system.lod = .init(band: bands[tick % bands.count])
             system.advance(to: now, drivers: drivers, stimuli: hazards, evacuating: outbreak,
                            policy: .init(night: winter ? 1 : 0, weatherTier: winter ? .storm : .calm, storm: winter, wind: 0.2),
@@ -48,6 +69,61 @@ import simd
                     prior[a.id] = p } }
             XCTAssertEqual(system.visiblePassengers, 0) }
         XCTAssertGreaterThan(distance, 3, "Reassignment must lead to real travel")
+    }
+
+    func testNewWallsWaitUntilTheStreetBodyAndItsSweptPathAreClear() throws {
+        let census = LaborLedger()
+        census.configure(ram: 0, unmetered: 1)
+        var b = try XCTUnwrap(census.people.values.first?.body)
+        var motion = Locomotion()
+        let wall = CGRect(x: 8, y: 8, width: 1, height: 3).cityBox(0, 3)
+        b.prev = .init(7.5, 9, 0); b.p = .init(9.5, 9, 0)
+        motion.citizens = [b]
+        XCTAssertFalse(motion.canBuild([wall]), "An interpolating pedestrian still crosses the proposed wall")
+        b.prev = b.p; b.p.x = 9.15
+        motion.citizens = [b]
+        XCTAssertFalse(motion.canBuild([wall]), "A person's shoulder still occupies the worksite")
+        b.p.x = 10; b.prev.x = 9.5
+        motion.citizens = [b]
+        XCTAssertTrue(motion.canBuild([wall]))
+    }
+
+    func testStreetTransferRequiresContactOrAnEffectiveImpulse() throws {
+        let labor = LaborLedger()
+        labor.configure(ram: 20_000)
+        let originals = labor.ids.compactMap { labor.people[$0]?.body }
+        XCTAssertEqual(originals.count, 3)
+        let contact = try XCTUnwrap(originals.first)
+        let hit = try XCTUnwrap(originals.dropFirst().first)
+        let untouched = try XCTUnwrap(originals.last)
+        var field = WorldField(w: 24, h: 24), motion = Locomotion()
+        var walking = contact, struck = hit, safe = untouched
+        walking.prev = .init(7.5, 8, 0); walking.p = .init(9.5, 8, 0)
+        walking.lastStep = 1; walking.stride = 4; walking.vitality = 0.65
+        struck.p = .init(16, 8, 0); struck.prev = struck.p
+        safe.p = .init(24, 8, 0); safe.prev = safe.p
+        motion.citizens = [walking, struck, safe]
+        motion.spawn(.zombie, 0, .init(8.5, 8, 0))
+        motion.impulses = [
+            .init(o: safe.p, dir: nil, radius: 1, force: 0, damage: 0),
+            .init(o: struck.p, dir: .init(1, 0), radius: 1, force: 1, damage: 0, body: struck.id)
+        ]
+
+        motion.step(&field, step: 2)
+        XCTAssertEqual(motion.citizens.map(\.id), [safe.id])
+        let runner = try XCTUnwrap(motion.bodies.first { $0.id == contact.id })
+        XCTAssertEqual(runner.kind, .runner)
+        XCTAssertEqual(runner.owner, contact.owner)
+        XCTAssertEqual(runner.prev, .init(8, 8, 0))
+        XCTAssertEqual(runner.vitality, walking.vitality)
+        XCTAssertEqual(runner.lifeAge, contact.lifeAge + WorldClock.dt)
+        let blownBack = try XCTUnwrap(motion.bodies.first { $0.id == struck.id })
+        XCTAssertGreaterThan(blownBack.p.x, struck.p.x)
+
+        motion.step(&field, step: 3)
+        XCTAssertEqual(motion.takeStreetTransfers(), [contact.id, struck.id])
+        XCTAssertTrue(motion.takeStreetTransfers().isEmpty)
+        XCTAssertEqual(motion.bodies.count { $0.id == contact.id }, 1)
     }
 
     func testKaijuCrushesCar() throws {
@@ -142,7 +218,7 @@ import simd
 
     func testFlowParityWithAStar() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
-        let graph = CitySceneStaticPaths(scape: city).pedestrianNetwork
+        let graph = CitySceneStaticPaths(scape: city).pathGraph
         let goal = try XCTUnwrap(graph.nodes.first { $0.kind == .doorway && !graph.neighbors[$0.id].isEmpty }).id
         var cache = FlowCache()
         let flow = try XCTUnwrap(cache.field(.door(goal), graph: graph, sources: { [goal] }, allowing: { _, _ in true }))

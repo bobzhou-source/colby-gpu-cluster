@@ -89,10 +89,13 @@ final class OrthogonalityTests: XCTestCase {
              "queue": "\(sky)", "duty": "\(floors)", "wear": "\(soot)", "green": "\(trees)", "downFor": "\(scorch)"]
         }
     }
-    private func curb(_ frame: CityFrameState, plot: String? = nil) -> Int {
-        frame.agents.count { a in
-            (a.id.hasPrefix("crew:") || a.id.hasPrefix("capacity:")) && (plot == nil || a.plotID == plot)
-                && a.activity == nil && !a.shelteredIndoors && a.opacity > 0
+    /// Curb bustle is the labor pool's break relief: residents the crew ledger has walking
+    /// out of their own district, drawn on the street rather than seated in an activity.
+    private func curb(_ city: City, _ frame: CityFrameState, plot: String? = nil) -> Int {
+        let posts = city.sim.crewLedger.locations
+        return frame.agents.count { a in
+            guard case let .walking(district)? = posts[a.id], plot == nil || (district == plot && a.plotID == plot) else { return false }
+            return a.activity == nil && !a.shelteredIndoors && a.opacity > 0
         }
     }
 
@@ -105,7 +108,7 @@ final class OrthogonalityTests: XCTestCase {
                 if second.isMultiple(of: 30) { c.publish(Double(second), busy: busy, heat: heat, memory: memory) }
                 let f = c.frame(Double(second))
                 if second >= 36 {
-                    seen.append(curb(f, plot: c.subject.id))
+                    seen.append(curb(c, f, plot: c.subject.id))
                     outside = max(outside, Readout(c, f).outside)
                 }
             }
@@ -124,7 +127,7 @@ final class OrthogonalityTests: XCTestCase {
         XCTAssertGreaterThan(district.curb, 0)
         let levels = (0...100).map { Census.District(gpus: 2, memory: Double($0) / 100, busy: 1).curb }
         XCTAssertEqual(levels, levels.sorted())
-        for second in 0..<72 { XCTAssertLessThanOrEqual(curb(city.frame(Double(second))), 18) }
+        for second in 0..<72 { XCTAssertLessThanOrEqual(curb(city, city.frame(Double(second))), 18) }
     }
 
     func testOneDriverPerChannel() throws {
@@ -188,8 +191,12 @@ final class OrthogonalityTests: XCTestCase {
             XCTAssertEqual(Int(m.site.massingTarget), item.1, "duty=\(item.0)")
         }
     }
-    static let weather: [(Double, Double, WeatherTier)] = [(0,0,.calm), (1,0.5,.active), (121,0.5,.surge),
-        (241,0.35,.surge), (361,0.5,.surge), (481,0.28,.active)]
+    // Queue observations change the target, not the current storm. Use a target above
+    // the surge boundary, then verify that the slower decay holds surge before cooling off.
+    static let weather: [(Double, Double, WeatherTier)] = [
+        (0, 0, .calm), (1, 0.68, .calm), (121, 0.68, .surge),
+        (241, 0.35, .surge), (361, 0.28, .surge), (481, 0.28, .active)
+    ]
     func testWorkersOwnTheEnvelope() throws {
         let c = try City(); c.publish(0); c.frame(0); c.publish(1, duty: 0.9); c.frame(1)
         XCTAssertEqual(c.site.massing, 0)
@@ -285,7 +292,7 @@ final class OrthogonalityTests: XCTestCase {
                 if i == 8 || i == 212 { c.publish(t, busy: i == 8 ? 0.05 : 0.90) }
                 let f = c.frame(t), count = Readout(c, f).outside
                 if i < 212 { outward = max(outward, count) }
-                let walking = f.agents.filter { $0.id.hasPrefix("activity-\(c.subject.id)-") || $0.id.hasPrefix("cafe-\(c.subject.id)-") }
+                let walking = f.agents.filter { $0.leisureVisit && $0.plotID == c.subject.id }
                 if i >= 212 && walking.isEmpty { returned = true }
                 if i.isMultiple(of: 35) || i == 211 { print("A16 break \(i) busy=\(c.site.pressure.busy) outside=\(count) cast=\(walking.count) peak=\(outward)") }
                 guard i < 212 ? i < 64 || i >= 204 || (outward < 4 && i.isMultiple(of: 2)) : !returned || i < 226 else { continue }
@@ -512,7 +519,7 @@ extension OrthogonalityTests {
             }
             let f = c.frame(48), light = CityWindowLight(darkness: c.palette.sample.night)
             let plans = f.buildingPlans.values.filter { $0.id.plotID == id && $0.operational && !$0.rooms.isEmpty }
-            let pressure = c.site.pressure, walkers = curb(f, plot: id)
+            let pressure = c.site.pressure, walkers = curb(c, f, plot: id)
             let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: pressure.vram).litCount }
             let rooms = plans.reduce(0) { $0 + $1.rooms.count }, exhaust = CityWeatherFX.Exhaust(thermal: pressure.thermal)?.heat
             print("W34 \(dusk ? "dusk" : "day") \(id) lit=\(lit)/\(rooms) curb=\(walkers) thermal=\(pressure.thermal) exhaust=\(String(describing: exhaust))")
@@ -708,7 +715,7 @@ extension OrthogonalityTests {
 
         func campTile() throws {
             let paths = CitySceneStaticPaths(scape: city, subjectCamp: true)
-            let graph = paths.pedestrianNetwork
+            let graph = paths.pathGraph
             let candidates = city.plots.filter { plot in
                 guard !plot.isCivic, plot.mode == .lit, plot.node.gres.count == 1,
                       let job = plot.node.jobs.first, plot.node.jobs.count == 1 else { return false }
@@ -815,7 +822,7 @@ extension OrthogonalityTests {
             let mature = sample(grove, scape, paths, date, palette)
             let site = try XCTUnwrap(mature.directives.sites[plot.id])
             let trees = CitySiteSuccession.trees(for: plot, green: site.green).count
-            guard site.occupancy == .free, site.verifiedIdle == twoWeeks, site.abandonment == .reclaimed, trees == 7 else {
+            guard site.occupancy == .free, site.verifiedIdle == twoWeeks, site.wear.band == .reclaimed, trees == 7 else {
                 throw GroundCaptureError("grove \(plot.id): idle=\(site.verifiedIdle), state=\(site.occupancy), trees=\(trees)")
             }
             print("ground grove --city-focus \(plot.id) idle=\(site.verifiedIdle) trees=\(trees)")

@@ -118,10 +118,9 @@ struct CitySnowSnapshot: Sendable {
                 mask[i] = max(mask[i], gain * swath)
             } }
         }
-        let stages = request.roadCondition?.frontageStages ?? []
+        let wear = request.roadCondition?.frontageWear ?? []
         for (i, span) in request.staticPaths.roadFrontages.spans.enumerated() {
-            let wear = stages.isEmpty ? .maintained : stages[i]
-            let gain: Float = span.protected ? 1 : wear >= .overgrown ? 0 : wear == .weathered ? 0.36 : 0.85
+            let gain: Float = span.protected ? 1 : 0.85 * (1 - Curve.ss(0, 0.25, wear.isEmpty ? Float.zero : wear[i]))
             clear(span.segment, gain)
         }
         for r in request.scape.roadNetwork.segments where !r.isGrid || r.layer == .country { clear(r, 0.56) }
@@ -424,15 +423,19 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         let chippedConcrete = surface(0xA9A18C, 0x717079), chalkStone = surface(0xB8AB98, 0x847E8C), gold = surface(0xE0B652, 0xBA9650), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
         let roadPaint = batches.lazy.filter { $0.visible(above: valley) }
-        for b in roadPaint { fill(b.paint.sidewalk, b.stage == .overgrown ? chippedConcrete : sidewalk) }
+        for b in roadPaint { fill(b.paint.sidewalk, b.wear >= 0.25 ? chippedConcrete : sidewalk) }
         for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.28) }
-        for b in roadPaint { fill((b.paint.curb, b.stage >= .weathered ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
+        for b in roadPaint { fill((b.paint.curb, b.wear >= 0.10 ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
         let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(Style.leafDeep)
-        for batch in roadPaint { let roadColor: Color = switch batch.stage {
-            case .maintained, .reclaimed: asphalt
-            case .weathered: surface(0x636468, 0x2C3140)
-            case .overgrown: surface(0x575B56, 0x293237)
-            case .derelict: surface(0x75664E, 0x3C3735) }
+        for batch in roadPaint {
+            let stain = Double(Curve.ss(0, 0.15, batch.wear)), moss = Double(Curve.ss(0.15, 0.35, batch.wear))
+            let dirt = Double(Curve.ss(0.35, 0.60, batch.wear))
+            func pigment(_ fresh: Int, _ aged: Int, _ green: Int, _ bare: Int) -> RGB {
+                let paving = RGB.mix(cityRGB(fresh), cityRGB(aged), stain)
+                return RGB.mix(RGB.mix(paving, cityRGB(green), moss), cityRGB(bare), dirt) }
+            let roadColor = CityPalette.surface(day: pigment(0x54585E, 0x636468, 0x575B56, 0x75664E),
+                night: pigment(0x1E243A, 0x2C3140, 0x293237, 0x3C3735), sample: sample,
+                nightAttenuation: 1, daylightLift: CityPalette.surfaceDaylightLift).color
             let p = batch.paint
             fill((p.asphalt, roadColor), (p.tracks, track), (p.cracks, crack))
             fill((p.weeds, weed), (p.rubble, chalkStone)) }
@@ -446,7 +449,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill((p.lines, marking.opacity(0.32)), (p.stalls, marking.opacity(0.9)), (p.stopBases, shadow))
             fill((p.stopEnds, curbLip), (p.stopFronts, sidewalk), (p.stopTops, curb)) }
         if band != .province { drawParkingBays(marking) }
-        for batch in roadPaint { let paint = batch.paint, fade = batch.stage == .weathered ? 0.42 : 1.0, solid = band == .province || batch.layer == .country
+        for batch in roadPaint { let paint = batch.paint, fade = Double(1 - Curve.ss(0, 0.25, batch.wear)), solid = band == .province || batch.layer == .country
             fill(solid ? paint.goldSolid : paint.goldDashes, gold.opacity(fade))
             if !solid { fill(paint.streetDashes, marking.opacity(0.6 * fade)) }
             fill(paint.zebra, marking.opacity(zebraOpacity * fade))

@@ -26,9 +26,36 @@ struct VoxelSpan { let alongX: Bool, u, v: Int, back: Bool
     s.box(alongX ? a : b, alongX ? b : a, z, alongX ? w : d, alongX ? d : w, h, paint.color, material: paint.material, emission: paint.glow, emissionGroup: paint.group, ao: ao) }
 }
 struct MasonryGrammar { let stone, cap: UInt32
+  enum Palette { case raw, civic, wall, slate }
+  struct Weathering {
+    let ruin: RuinTier?, decay: Wear, unknown: Bool
+    var palette: Palette = .raw
+    var dark: Bool { ruin?.dark == true }
+    var lit: Bool { !dark && decay < 0.10 }
+    func tone(_ color: UInt32, _ material: CityVoxelMaterial, _ surface: Palette? = nil) -> UInt32 {
+      let fog: UInt32 = 0x8D9BA6
+      switch surface ?? palette {
+      case .raw: return color
+      case .civic:
+        // The civic palette rounds channels; pavilion pigments use integer interpolation.
+        if dark { return CityVoxelCivic.mix(color, Ruins.cavity, material == .glass ? 0.65 : 0.32) }
+        return ruin == .quarantined ? CityVoxelCivic.mix(color, fog, 0.17) : unknown ? CityVoxelCivic.mix(color, fog, 0.5) : color
+      case .wall:
+        let (pigment, weight): (UInt32, Int) = unknown ? (0xA5AFB7, 76) : dark ? (0x64666A, 56) : ruin == .quarantined ? (0xB6A490, 22) : (0xF4B76F, 4)
+        return mix(color, pigment, weight)
+      case .slate:
+        return dark ? mix(color, 0x353641, 53) : unknown ? mix(color, fog, 52) : color
+      } }
+  }
   static func bond(_ start: Int, _ length: Int, _ pitch: Int, phase: Int = 0, _ block: (Int, Int, Int) -> Void) { var x = start
     while x < start + length { let joint = x + phase, width = min(pitch - joint % pitch, start + length - x)
       block(x, width, joint / pitch); x += width } }
+  // Speckled bond uses the same face coordinates as laid blocks, with a style-specific seeded scatter.
+  static func bond(_ s: inout Voxels, _ face: VoxelSpan, seed: Int, flecks: Int,
+                   sample: (Int, (Int) -> Double) -> (u: Int, z: Int, w: Int, h: Int, color: UInt32)) {
+    for i in 0..<flecks {
+      let p = sample(i) { CityRandom.hashFraction(seed, $0) }
+      face.lay(&s, p.u, p.z, p.w, p.h, 1, .stone(p.color)) } }
   func voussoir(_ s: inout Voxels, _ face: VoxelSpan, _ x: Int, _ z: Int, _ w: Int, _ h: Int, _ depth: Int, _ index: Int) {
     let key = index == 0, color = key ? cap : index & 1 == 0 ? mix(stone, cap, 42) : stone
     face.lay(&s, x, z, w, h, depth + (key ? 1 : 0), .stone(color)) }
@@ -57,19 +84,29 @@ struct MasonryGrammar { let stone, cap: UInt32
     else { face.lay(&s, -4, z + h, w + 8, thickness, d, .stone(stone)) }
     if !transom { face.lay(&s, -4, z - thickness, w + 8, thickness, d + 1, .stone(cap)) } } }
 protocol CityVoxelMason { var stack: Voxels { get set }
-  var lit: Bool { get }
-  var inset: Int { get }
-  func tone(_ color: UInt32, _ material: CityVoxelMaterial) -> UInt32 }
+  var weathering: MasonryGrammar.Weathering { get }
+  var inset: Int { get } }
 extension CityVoxelMason {
-  func facade(_ span: Pavilion.RoofSpan, _ side: Bool, _ x: Int, out: Int = 0) -> VoxelSpan {
-    let p = span.point(side, x, 0, out: out - inset)
-    return VoxelSpan(!side, side ? p.y : p.x, side ? p.x : p.y) }
+  var lit: Bool { weathering.lit }
+  var dark: Bool { weathering.dark }
+  func tone(_ color: UInt32, _ material: CityVoxelMaterial) -> UInt32 { weathering.tone(color, material) }
+  mutating func crackWall(_ span: Pavilion.RoofSpan, _ side: Bool, bottom: Int, seed: UInt32, relief: Int = 14) {
+    guard let tier = weathering.ruin else { return }
+    Ruins.wall(&stack, span: span.insetFace(side: side, by: inset), bottom: bottom, side: side, seed: seed, tier: tier, relief: relief) }
+  mutating func boardedWindow(_ span: Pavilion.RoofSpan, _ side: Bool, _ x: Int, _ z: Int, _ w: Int, _ h: Int, sequence: Int, relief: Int = 10) -> Bool {
+    guard dark || Float(sequence % 5) < 4 * Curve.ss(0.15, 0.35, weathering.decay) else { return false }
+    Ruins.window(&stack, span: span.insetFace(side: side, by: inset), side: side, x: x, z: z, width: w, height: h, sequence: sequence, relief: relief)
+    return true }
+  func facade(_ span: Pavilion.RoofSpan, _ side: Bool, _ x: Int, out: Int = 0) -> VoxelSpan { span.voxelFace(side, x, out: out - inset) }
   mutating func casement(_ span: Pavilion.RoofSpan, _ side: Bool, _ x: Int, _ z: Int, _ w: Int, _ h: Int, _ glass: UInt32,
                         _ frame: UInt32, _ trim: UInt32, _ group: UInt16, rise: Int = 0) {
     let face = facade(span, side, x), transom = group == Mask.transom, pane = Voxels.Paint(tone(glass, .glass), .glass, lit && group != 0 ? (transom ? 210 : 165) : 0, group)
     let masonry = MasonryGrammar(stone: tone(trim, .stone), cap: tone(mix(trim, 0xfff0d7, 22), .stone)), wood = tone(frame, .wood), recess = max(1, 3 - inset)
     masonry.window(&stack, face, z, w, h, pane, wood, recess: recess, arch: rise, transom: transom)
     if !transom { face.lay(&stack, 0, z + h * 2 / 3, w, 2, recess + 2, .timber(wood)) } }
+  // Concentric plinth, facade and cornice bands. Only the first band takes the ground occlusion.
+  mutating func courses(_ s: Pavilion.RoofSpan, _ bands: (Int, Int, Int, UInt32)..., baseAO: UInt8 = 0) {
+    for (i, (pad, z, h, pigment)) in bands.enumerated() { box(s.x + pad, s.y + pad, z, s.w - 2 * pad, s.d - 2 * pad, h, pigment, ao: i == 0 ? baseAO : 0) } }
   mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
             _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0, normal: XYZ? = nil, ao: UInt8 = 0) { guard w > 0, d > 0, h > 0 else { return }
     let paint = tone(color, material), glow: UInt8 = lit ? emission : 0
@@ -77,8 +114,8 @@ extension CityVoxelMason {
   mutating func fit(_ kit: VoxelKit, x: Int, y: Int, z: Int) { for p in kit { box(x + p.x, y + p.y, z + p.z, p.w, p.d, p.h, p.color, p.material, emission: p.glow, group: p.group) } }
   mutating func face(_ span: Pavilion.RoofSpan, _ side: Bool, _ u: Int, _ z: Int, _ width: Int, _ height: Int,
              out: Int = 0, depth: Int = 1, _ color: UInt32, _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0, ao: UInt8 = 0) {
-    let p = span.facade(side, along: u, out: out - inset, width: width, depth: depth)
-    box(p.x, p.y, z, p.w, p.d, height, color, material, emission: emission, group: group, ao: ao) }
+    let wall = facade(span, side, u, out: out), paint = Voxels.Paint(tone(color, material), material, emission == 0 || !lit ? 0 : emission, group)
+    wall.lay(&stack, 0, z, width, height, depth, paint, ao: ao) }
   mutating func strip(_ span: Pavilion.RoofSpan, _ alongX: Bool, _ u: Int, _ v: Int, _ z: Int,
             _ length: Int, _ breadth: Int, _ height: Int, _ color: UInt32, _ material: CityVoxelMaterial, normal: XYZ? = nil) { let p = span.course(alongX, u, v, length, breadth)
     box(p.x, p.y, z, p.w, p.d, height, color, material, normal: normal) }
@@ -95,19 +132,19 @@ enum CityVoxelBuildings {
   enum State: String, Sendable { case free, allocated, drained, unknown, building
     var acceptsOccupants: Bool { self == .free || self == .allocated } }
   struct Activity { let state: State, heat: Int, owner: Bool
-    var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
+    var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: Wear = 0, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
     var integrity: Float = 1, embers: UInt8 = 0
-    var intact: Bool { ruin == nil && decay == .maintained && breaches.isEmpty } }
+    var intact: Bool { ruin == nil && decay < 0.10 && breaches.isEmpty } }
   enum ScaffoldFace: CaseIterable, Sendable { case front, right, back, left
     var alongX: Bool { self == .front || self == .back } }
   struct Design: Sendable { let district: CityDistrict, slot: Int, seed: UInt32, w, d, campusHeight: Int, facade: UInt32, variants: Int, scaffoldFace: ScaffoldFace, kickoffPallet: SIMD2<Int>?
     fileprivate(set) var course: UInt8 = 0
     var height: Int { campusHeight + Int(course) * courseHeight }
     init(plot: CityPlot, building: BuildingSpec, slot: Int, construction: Bool = true) { (district, self.slot) = (CityAtlasLayout.kind(for: plot.node), slot)
-      let plotSeed = CityRandom.stringHash(plot.id), pigment = CalmCityStyle.pavilionBase(facade: building.facade)
+      let plotSeed = CityRandom.stringHash(plot.id)
       (seed, variants) = (plotSeed &+ UInt32(truncatingIfNeeded: slot) &* 0x9e37_79b9, (Int(plotSeed % 10) + slot * 3) % 10)
       (w, d, campusHeight) = (max(36, Scale.texels(building.bw)), max(36, Scale.texels(building.bd)), max(32, Scale.texels(min(building.h, CityRenderer.maxBuildingWorldHeight))))
-      facade = UInt32(clamping: Int(pigment.r.rounded())) << 16 | UInt32(clamping: Int(pigment.g.rounded())) << 8 | UInt32(clamping: Int(pigment.b.rounded()))
+      facade = CityVoxelCivic.hex(CalmCityStyle.pavilionBase(facade: building.facade))
       scaffoldFace = construction ? Self.clearScaffoldFace(plot: plot, building: building) : .front
       kickoffPallet = !construction ? nil : scaffoldFace == .right ? Self.rightScaffoldPallet(plot: plot, building: building, width: w, depth: d) : SIMD2(w + 1, d - 9) }
     private static func rightScaffoldPallet(plot: CityPlot, building: BuildingSpec, width: Int, depth: Int) -> SIMD2<Int>? {
@@ -247,8 +284,13 @@ enum CityVoxelBuildings {
     func course(_ alongX: Bool, _ u: Int, _ v: Int, _ l: Int, _ b: Int) -> (x: Int, y: Int, w: Int, d: Int) { alongX ? (x + u, y + v, l, b) : (x + v, y + u, b, l) }
     func facade(_ side: Bool, along: Int, out: Int, width: Int, depth: Int) -> (x: Int, y: Int, w: Int, d: Int) { course(!side, along, (side ? w : d) + out, width, depth) }
     func point(_ side: Bool, _ u: Int, _ z: Int, out: Int) -> Texel { side ? SIMD3(x + w + out, y + u, z) : SIMD3(x + u, y + d + out, z) }
+    func voxelFace(_ side: Bool, _ u: Int, out: Int = 0) -> VoxelSpan { VoxelSpan(!side, (side ? y : x) + u, (side ? maxX : maxY) + out) }
     func along(_ p: Texel, side: Bool) -> Int { side ? p.y - y : p.x - x }
-    func wall(_ side: Bool, start: Int) -> Self { side ? Self(x: x, y: y + start, w: w, d: d - start, z: z) : self } }
+    func wall(_ side: Bool, start: Int) -> Self { side ? Self(x: x, y: y + start, w: w, d: d - start, z: z) : self }
+    var maxX: Int { x + w }
+    var maxY: Int { y + d }
+    func insetFace(side: Bool, by inset: Int) -> Self {
+      Self(x: x, y: y, w: w - (side ? inset : 0), d: d - (side ? 0 : inset), z: z, annexCourse: annexCourse) } }
   struct Rows: Sendable { let count, bay, head: Int
     func center(_ row: Int) -> Int { bay * row + bay * 54 / 100 } }
   // The count pass and the painter must visit exactly the same wings, door bays and corners.
@@ -312,7 +354,7 @@ enum CityVoxelBuildings {
     let assigned = condition.progress != nil ? State.building : CalmCityStyle.buildingState(for: plot, slot: condition.remodel ? nil : slot)
     let ruin = condition.collapsed.contains(slot) ? RuinTier.collapsed : condition.ruin, decay = condition.decay
     let look = BuildingPlan.Look(state: assigned, ruin: ruin, decay: decay, remodel: condition.remodel)
-    let painted: State = ruin.map { $0.dark ? .drained : .free } ?? (decay == .maintained ? assigned : .free)
+    let painted: State = ruin.map { $0.dark ? .drained : .free } ?? (decay < 0.10 ? assigned : .free)
     let activity = Activity(state: painted, heat: 0, owner: false, ruin: ruin, decay: decay, remodel: look.remodel)
     let era = complete && activity.intact ? (host ? era : era == .kickoff ? .idle : min(era, .campus)) : .idle
     let host = complete && activity.intact && host
@@ -321,10 +363,10 @@ enum CityVoxelBuildings {
     let reuseMasonry = previous?.pavilion?.design.course == design.course && previous?.pavilion?.height == height && previous?.pavilion?.complete == complete
     let masonry = reuseMasonry ? previous!.pavilion! : Masonry(design: design, building: building, height: height, complete: complete)
     let form: BuildingPlan.Form, solids: [CityWorldBox], layout: RoofLayout?
-    if decay == .reclaimed || condition.razed(footprint) { (form, solids, layout) = (.rubble, [], nil) }
-    else if ruin == .collapsed || decay == .derelict {
+    if decay.footingsOnly || condition.razed(footprint) { (form, solids, layout) = (.rubble, [], nil) }
+    else if ruin == .collapsed || decay.shellLost {
       // A structural failure leaves a low, walk-in brick shell; abandoned facades retain their eaves.
-      let top = Ruins.shellTop(bottom: slab, eave: slab + (condition.collapsed.contains(slot) ? min(height, Scale.texels(1.3)) : height), stage: decay) - slab
+      let top = Ruins.shellTop(bottom: slab, eave: slab + (condition.collapsed.contains(slot) ? min(height, Scale.texels(1.3)) : height), wear: decay) - slab
       (form, solids, layout) = (.shell(ruin ?? .collapsed, top), BuildingPlan.walls(footprint, z: foundationZ, top: top, entrance: base.x + Scale.world(design.doorX)), nil)
     } else if let previous, reuseMasonry, previous.look.matchesGeometry(of: look), previous.era == era,
               previous.telemetryRoof == host, !previous.solids.isEmpty, { if case .shell = previous.form { return false }; return true }() {
@@ -587,7 +629,7 @@ enum CityVoxelBuildings {
               d: CGFloat(design.d + rear + front) / texels, z0: foundationZ, z1: CGFloat(top) / texels).projectedBounds }
   static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double,
              era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] { let light = CityWindowLight(darkness: night)
-    guard activity.breaches.isEmpty, light.isOn, activity.decay == .maintained, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
+    guard activity.breaches.isEmpty, light.isOn, activity.decay < 0.10, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
     let night = Float(light.amount), cold = activity.isStalled
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
@@ -613,15 +655,15 @@ enum CityVoxelBuildings {
   enum Layer { case combined, shell, fittings }
   static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
             era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, masonry: Masonry? = nil, layer: Layer = .combined) -> Voxels {
-    let ruin = activity.ruin, decay = activity.decay, healthy = ruin == nil && decay == .maintained, scaffold = healthy
+    let ruin = activity.ruin, decay = activity.decay, healthy = ruin == nil && decay < 0.10, scaffold = healthy
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era, remodel: activity.remodel) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy ? era : .idle, scaffoldFace: scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
-    if (ruin == .collapsed && activity.integrity == 1) || decay.removesBuildings {
-      let main = decay == .reclaimed ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
-      main.collapse(&painter.stack, stage: decay)
-      if design.crossWing && decay != .reclaimed { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
-        StructuralDamage(span: rear, bottom: slab, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, stage: decay) }
+    if (ruin == .collapsed && activity.integrity == 1) || decay.shellLost {
+      let main = decay.footingsOnly ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
+      main.collapse(&painter.stack, wear: decay)
+      if design.crossWing && !decay.footingsOnly { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
+        StructuralDamage(span: rear, bottom: slab, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, wear: decay) }
       return painter.stack }
     if layer != .fittings { painter.foundation() }
     if !complete && activity.state == .building && healthy { painter.risingShell(height: height)
@@ -635,16 +677,16 @@ enum CityVoxelBuildings {
       if !temporary { painter.roof(roof) } }
     if temporary || layer != .shell { painter.entry()
       let layout = temporary ? nil : planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
-      if let layout { painter.roofDetails(roof, layout: layout, hardware: decay == .maintained && ruin?.dark != true) } else { painter.temporaryRoof(roof) }
-      if let ruin, temporary || ruin.dark { painter.finishRuin(ruin, roof: roof) } else if decay != .maintained { painter.silentChimney(roof) } else if let layout {
+      if let layout { painter.roofDetails(roof, layout: layout, hardware: decay < 0.10 && ruin?.dark != true) } else { painter.temporaryRoof(roof) }
+      if let ruin, temporary || ruin.dark { painter.finishRuin(ruin, roof: roof) } else if decay >= 0.10 { painter.silentChimney(roof) } else if let layout {
         painter.eraLayers(roof, crown: layout.crown)
         if activity.state == .building { painter.barrier() } }
       if let scaffold { painter.scaffold(scaffold) } }
     if let shell {
       let damage = StructuralDamage(span: roof, bottom: slab, seed: design.seed), root = shell.tiers.first?.halls.first?.span
-      if decay != .maintained { damage.breach(&painter.stack, stage: decay, root: root) }
-      for breach in activity.breaches { damage.breach(&painter.stack, stage: decay, impact: breach, inventory: shell.inventory, root: root) }
-      painter.stack.jaggedSink(collapse(design: design, height: height), integrity: activity.integrity, height: height,
+      if decay >= 0.10 { damage.breach(&painter.stack, wear: decay, root: root) }
+      for breach in activity.breaches { damage.breach(&painter.stack, wear: decay, impact: breach, inventory: shell.inventory, root: root) }
+      painter.stack.jaggedSink(collapse(design: design, height: height), integrity: min(activity.integrity, decay.wearIntegrity), height: height,
                                storey: courseHeight, glow: activity.embers) }
     let char = Float(activity.soot) / 255
     return painter.stack.scorched(char: char, top: Float(slab) + Float(height) * (0.3 + 0.7 * Curve.ss(0, 0.6, char))) }
@@ -654,28 +696,22 @@ enum CityVoxelBuildings {
     private var w: Int { design.w }
     private var d: Int { design.d }
     private var variant: Int { design.variants }
-    private var drained: Bool { activity.ruin?.dark == true }
+    private var drained: Bool { dark }
     private var unknown: Bool { activity.state == .unknown }
-    private var wall: UInt32 { let paint: (UInt32, Int) = unknown ? (0xa5afb7, 76) : drained ? (0x64666a, 56) : activity.ruin == .quarantined ? (0xB6A490, 22) : (0xf4b76f, 4)
-      return mix(design.facade, paint.0, paint.1) }
+    var weathering: MasonryGrammar.Weathering { .init(ruin: activity.ruin, decay: activity.decay, unknown: unknown) }
+    private var wall: UInt32 { weathering.tone(design.facade, .stone, .wall) }
     private static let roofPigments: [UInt32] = [0x40516b, 0x40516b, 0x647862, 0x46756f, 0xa35740, 0x715762, 0x985e44, 0x495460]
-    private var slate: UInt32 { let pigment = Self.roofPigments[Int((design.seed >> 16) % 8)]
-      if drained { return mix(pigment, 0x353641, 53) }
-      return unknown ? mix(pigment, 0x8d9ba6, 52) : pigment }
+    private var slate: UInt32 { weathering.tone(Self.roofPigments[Int((design.seed >> 16) % 8)], .slate, .slate) }
     private func hash(_ index: Int) -> Double { CityRandom.hashFraction(Int(design.seed), index) }
-    var lit: Bool { !drained && activity.decay == .maintained }
-    var inset: Int { 0 }
-    func tone(_ color: UInt32, _ material: CityVoxelMaterial) -> UInt32 { color }
-    mutating func foundation() { let block = drained ? 0x807976 : stone
-      box(-4, -4, slab, w + 8, d + 8, 4, 0x666168, .stone, ao: 70)
-      box(-2, -2, slab + 4, w + 4, d + 4, plinth - 4, block)
-      let span = RoofSpan(x: -2, y: -2, w: w + 4, d: d + 4, z: slab + plinth)
+    let inset = 0
+    mutating func foundation() { let block = drained ? 0x807976 : stone, span = RoofSpan(x: -2, y: -2, w: w + 4, d: d + 4, z: slab + plinth)
+      courses(design.wing, (-4, slab, 4, 0x666168), (-2, slab + 4, plinth - 4, block), baseAO: 70)
       for side in [false, true] { let length = side ? span.d : span.w
         for course in 0..<2 { let level = slab + 5 + course * 5, wall = facade(span, side, 2)
           wall.lay(&stack, 0, level, length - 4, 5, 1, .stone(0x6f6c66))
           MasonryGrammar.bond(0, length - 4, 21, phase: 10 * course) { u, width, i in let shade = mix(block, paper, Int(hash(i + course * 177) * 27))
             wall.lay(&stack, u, level + 1, width - 1, 4, 2, .stone(shade)) } } }
-      box(-4, -4, span.z - 2, w + 8, d + 8, 4, mix(block, paper, 30)) }
+      courses(design.wing, (-4, span.z - 2, 4, mix(block, paper, 30))) }
     mutating func finishRuin(_ tier: RuinTier, roof: RoofSpan) { silentChimney(roof)
       guard tier == .abandoned else { return }
       let frontWidth = design.crossWing ? design.wing.frontWidth : w
@@ -684,7 +720,7 @@ enum CityVoxelBuildings {
     private static let brokenVent: VoxelKit = [ .init(-7, -7, 0, 14, 14, 11, 0x79574e, .stone), .init(-7, -7, 11, 14, 4, 5, 0x85685d, .stone), .init(-7, -3, 11, 4, 8, 3, 0x58505a, .stone)]
     mutating func silentChimney(_ roof: RoofSpan) { let vent = design.chimney(on: roof), base = design.surface(roof, vent) - 3
       fit(Self.brokenVent, x: vent.x, y: vent.y, z: base)
-      if activity.decay != .maintained { Ruins.crackChimney(&stack, x: vent.x - 7, y: vent.y - 7, w: 14, d: 14, top: base + 16) } }
+      if activity.decay >= 0.10 { Ruins.crackChimney(&stack, x: vent.x - 7, y: vent.y - 7, w: 14, d: 14, top: base + 16) } }
     mutating func storey(_ tier: Masonry.FloorPlan, inventory: MasonryInventory) { for hall in tier.halls { self.hall(hall, inventory: inventory) }
       if design.arcade, tier.halls.count == 2 { let span = tier.span, deck = tier.halls[1].bottom, recess = span.w - tier.halls[0].span.w
         colonnade(span, side: true, start: 5, length: span.d - 10, floor: tier.bottom, deck: deck, offset: max(-8, -recess / 2))
@@ -710,14 +746,13 @@ enum CityVoxelBuildings {
           if !side && scaffoldFace != .front && (upper || p.z > bottom + rows.center(0))
             && width >= 22 && !design.arcade && !drained && bays - 1 - opening.bay.x == bays / 2 && (lush || hash(seq + 42) < 0.50) {
             balcony(span.x + center - width / 2 - 5, span.y + span.d, sill - 5, width + 10, 21) } }
-        if let tier = activity.ruin { Ruins.wall(&stack, span: span, bottom: bottom, side: side, seed: design.seed &+ UInt32(index * 43 + (side ? 13 : 0)), tier: tier) }
-        let fleckCount = min(48, height * length / (masonry ? 550 : 850))
-        for index in 0..<fleckCount { let position = Int(hash(index * 7 + (side ? 159 : 0)) * Double(max(1, length - 12))), z = bottom + Int(hash(index * 13 + 401) * Double(max(1, height - 5)))
-          let shade = hash(index * 23 + 835) < 0.5 ? mix(plaster, ink, 8) : mix(plaster, paper, 34)
-          face(span, side, position, z, 3 + index % 8, 1 + index % 2, depth: 1, shade) } } }
+        crackWall(span, side, bottom: bottom, seed: design.seed &+ UInt32(index * 43 + (side ? 13 : 0)))
+        let wall = facade(span, side, 0), count = min(48, height * length / (masonry ? 550 : 850)), seed = Int(design.seed)
+        MasonryGrammar.bond(&stack, wall, seed: seed, flecks: count) { i, roll in
+          let u = Int(roll(i * 7 + (side ? 159 : 0)) * Double(max(1, length - 12))), z = bottom + Int(roll(i * 13 + 401) * Double(max(1, height - 5)))
+          return (u, z, 3 + i % 8, 1 + i % 2, roll(i * 23 + 835) < 0.5 ? mix(plaster, ink, 8) : mix(plaster, paper, 34)) } } }
     private mutating func glazing(_ span: RoofSpan, side: Bool, _ x: Int, _ z: Int, _ w: Int, _ h: Int, sequence: Int, plaster: UInt32, dormer: Bool = false, group: UInt16 = 0) {
-      if drained || activity.decay == .overgrown && sequence % 5 != 0 { Ruins.window(&stack, span: span, side: side, x: x, z: z, width: w, height: h, sequence: sequence)
-        return }
+      if boardedWindow(span, side, x, z, w, h, sequence: sequence) { return }
       func piece(_ u: Int, _ v: Int, _ w: Int, _ h: Int, offset: Int = 0, depth: Int, _ tone: UInt32, _ material: CityVoxelMaterial = .wood) {
         face(span, side, x + u, z + v, w, h, out: offset, depth: depth, tone, material) }
       let reflective: UInt32 = unknown ? 0x99a8ae : side ? 0x4d697e : 0x607f91
@@ -1041,12 +1076,12 @@ struct BuildingPlan: Sendable {
   let id: BuildingID, rooms: [Room]
   enum Form: Equatable, Sendable { case intact(Int), scaffold(Int), shell(RuinTier, Int), rubble }
   struct Look: Sendable { let state: Pavilion.State
-    var ruin: RuinTier?, decay = AbandonmentStage.maintained, remodel = false
+    var ruin: RuinTier?, decay: Wear = 0, remodel = false
     func matchesGeometry(of other: Self) -> Bool {
       ruin == other.ruin && decay == other.decay && remodel == other.remodel
         && (state == other.state || state.acceptsOccupants && other.state.acceptsOccupants) } }
   struct Condition: Equatable, Sendable {
-    var ruin: RuinTier? = nil, decay = AbandonmentStage.maintained, collapsed = Set<Int>(), progress: Int? = nil, course: UInt8 = 0, remodel = false
+    var ruin: RuinTier? = nil, decay: Wear = 0, collapsed = Set<Int>(), progress: Int? = nil, course: UInt8 = 0, remodel = false
     var deckZ: CGFloat? = nil, crashed = false, court: CGRect? = nil
     func razed(_ footprint: CGRect) -> Bool { court?.intersects(footprint) == true } }
   struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox]

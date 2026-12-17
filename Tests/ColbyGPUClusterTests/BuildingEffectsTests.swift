@@ -88,13 +88,14 @@ final class BuildingEffectsTests: XCTestCase {
         let cell = try XCTUnwrap(state.field.islandCells.first { state.field.plot[$0] == state.field.ordinal[plot.id] && state.field.fuel[$0] > 0 })
         state.ignite(cell)
         state.advance(to: epoch)
+        let pad = try XCTUnwrap(state.field.routes).pads[0]
         var airborne = false, launch: Int32?, hit = false, returning = false
         for tick in 1...160 {
             state.advance(to: epoch + Double(tick) * WorldClock.dt)
             let crew = try XCTUnwrap(state.crews.first { $0.id == "fireHeli" })
             XCTAssertNotNil(crew.air)
             XCTAssertFalse(state.crews.contains { $0.role == .fire && $0.air == nil && $0.plot == plot.id })
-            if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
+            if crew.phase == .rolling && crew.height(1) > 0 && crew.position(1).cityDistance(pad) > 3.1 { airborne = true }
             let src = -Int16(crew.slot + 1)
             for parcel in state.parcels where parcel.kind == .water && parcel.src == src && parcel.t0 == Int32(state.clock.step) {
                 let aim = try XCTUnwrap(parcel.aim), destination = state.anchors[crew.target]?.cityFoot ?? state.field.center(crew.target)
@@ -115,13 +116,13 @@ final class BuildingEffectsTests: XCTestCase {
             }
             if crew.phase == .returning { returning = true }
             if returning && crew.phase == .idle {
-                XCTAssertTrue(state.field.depot.contains(crew.position(1)))
+                XCTAssertEqual(crew.position(1).cityDistance(pad), 0, accuracy: 0.001)
                 XCTAssertEqual(crew.height(1), 0, accuracy: 0.001)
                 XCTAssertTrue(airborne && hit)
                 return
             }
         }
-        XCTFail("Water bomber did not recover to its apron")
+        XCTFail("Water bomber did not recover to its helipad")
     }
 
     @MainActor func testIslandSquadDescendsDecontaminatesAndExtractsDeterministically() throws {
@@ -191,7 +192,9 @@ final class BuildingEffectsTests: XCTestCase {
                 XCTAssertTrue(descending && deployed && reduced && fired && swept)
                 XCTAssertEqual(infected, 0)
                 XCTAssertTrue(figures.isEmpty)
-                XCTAssertTrue(state.field.depot.contains(crew.position(1)))
+                let pad = try XCTUnwrap(state.field.routes).pads[1]
+                XCTAssertEqual(crew.position(1).cityDistance(pad), 0, accuracy: 0.001)
+                XCTAssertEqual(crew.height(1), 0, accuracy: 0.001)
                 return
             }
         }
@@ -249,7 +252,9 @@ final class BuildingEffectsTests: XCTestCase {
         combat.spawn(.runner, ord, p)
         combat.spawn(.zombie, ord, p)
         combat.spawn(.zombie, ord, p)
-        combat.bodies[1].surface = .dead; combat.bodies[1].hp = 0
+        // A prone body has already settled. Launch a casualty that will touch
+        // down on tick six (2 × 20 / 28 seconds) while the runner evacuates.
+        combat.bodies[1].hp = 0; combat.bodies[1].v.z = 20
         combat.bodies[2].surface = .water; combat.bodies[2].p.z = Float(CanyonTerrain.waterZ)
         combat.standDown(ord)
         XCTAssertEqual(combat.bodies.map(\.id), [0, 1, 2])
@@ -258,9 +263,14 @@ final class BuildingEffectsTests: XCTestCase {
             combat.orders(&field, crews: &crews, zones: [:], step: step, seed: 0)
             combat.step(&field, step: step)
             if step < 4 { XCTAssertTrue(combat.bodies.contains { $0.id == 2 && $0.surface == .water }) }
-            if step < 6 { XCTAssertTrue(combat.bodies.contains { $0.id == 1 && $0.surface == .dead }) }
+            if step < 6 {
+                XCTAssertTrue(combat.bodies.contains { $0.id == 1 && $0.surface == .air && $0.p.z > deck })
+                XCTAssertNil(combat.retirements[1])
+            }
         }
-        XCTAssertTrue(combat.bodies.isEmpty)
+        XCTAssertEqual(combat.bodies.map(\.id), [1], "Only the settled body stays in the unified table")
+        XCTAssertEqual(combat.bodies.first?.surface, .dead)
+        XCTAssertEqual(try XCTUnwrap(combat.bodies.first).p.z, deck, accuracy: 0.001)
         let exit = try XCTUnwrap(combat.retirements[0])
         XCTAssertEqual(exit.kind, .evacuate)
         XCTAssertGreaterThan(exit.from.y, p.y + 0.4)
@@ -403,6 +413,9 @@ final class BuildingEffectsTests: XCTestCase {
             let accepted = state.parcels.filter { $0.kind == kind }
             XCTAssertEqual(accepted.count, limit)
             XCTAssertFalse(accepted.contains { $0.src == Int16(limit) })
+            if kind == .ember || kind == .debris {
+                XCTAssertEqual(accepted.reduce(0) { $0 + Int($1.mass) }, limit + 1, "Coincident flights must retain all emitted mass")
+            }
         }
         XCTAssertEqual(state.parcels.count, 256)
         XCTAssertEqual(state.parcelsAnalytic, 1, "Kind budgets are not global-cap losses")

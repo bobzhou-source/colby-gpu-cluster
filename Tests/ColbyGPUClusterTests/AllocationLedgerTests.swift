@@ -250,7 +250,7 @@ final class CityEconomyIntegrationTests: XCTestCase {
         let frame = world.frame(scape: scape, staticPaths: .init(scape: scape), date: now.addingTimeInterval(4),
                                 band: .city, reduceMotion: false)
         let free = scape.plots.filter { $0.mode == .vacant }.sorted { $0.gpuIndex < $1.gpuIndex }
-        XCTAssertEqual(free.compactMap { world.sites[$0.id]?.abandonment }, AbandonmentStage.allCases)
+        XCTAssertEqual(free.compactMap { world.sites[$0.id]?.wear.band }, WearBand.allCases)
         for plot in free {
             XCTAssertTrue(plot.node.jobs.isEmpty)
             XCTAssertEqual(frame.runtimeEra(plotID: plot.id), .idle)

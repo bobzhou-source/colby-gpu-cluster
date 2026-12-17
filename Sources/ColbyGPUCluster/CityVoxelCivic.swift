@@ -7,13 +7,13 @@ enum CityVoxelCivic {
     static let workshopRackSpot = CGPoint(x: 16.2, y: 14.3), inset = 3, lanternRadius: Float = 2.4 * Float(Units.groundTexelsPerWorldUnit), lanternPower: Float = 1.3
     struct Look {
         enum Entrance { case shut, open }
-        let state: CityVoxelBuildings.State, entrance: Entrance, ruin: RuinTier?, decay: AbandonmentStage, crashed: Bool
-        init(state: CityVoxelBuildings.State, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, crashed: Bool = false) {
+        let state: CityVoxelBuildings.State, entrance: Entrance, ruin: RuinTier?, decay: Wear, crashed: Bool
+        init(state: CityVoxelBuildings.State, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: Wear = 0, crashed: Bool = false) {
             (self.state, self.ruin, self.decay, self.crashed) = (state, ruin, decay, crashed)
-            self.entrance = crashed || ruin != nil || state == .drained || decay != .maintained ? .shut : entrance }
+            self.entrance = crashed || ruin != nil || state == .drained || decay >= 0.10 ? .shut : entrance }
         func silhouetteKey(_ type: CivicArchetype, silo: Bool = false) -> String {
             let form = silo ? "silo.\(type.rawValue)" : "hall.\(type.rawValue).\(entrance == .open)"
-            return crashed ? "civic.\(form).crashed.d\(decay.rawValue)" : "civic.\(form).r\(ruin?.rawValue ?? -1).d\(decay.rawValue)" }
+            return crashed ? "civic.\(form).crashed.d\(decay.wearByte)" : "civic.\(form).r\(ruin?.rawValue ?? -1).d\(decay.wearByte)" }
         func key(_ type: CivicArchetype, silo: Bool = false) -> String { "\(silhouetteKey(type, silo: silo)).fog\(state == .unknown)" } }
     static func hallPivot(_ type: CivicArchetype) -> CGPoint { layout(type).pivot }
     static func siloPivot(_ type: CivicArchetype) -> CGPoint { type.silo.footprint.cityCenter }
@@ -38,13 +38,17 @@ enum CityVoxelCivic {
         return siloLanternMounts(type).map { lamp($0, at: shift, power: power) } }
     static func massFootprints(_ type: CivicArchetype) -> [CGRect] { layout(type).footprints }
     static func inventory(_ type: CivicArchetype) -> MasonryInventory { layout(type).inventory }
+    private static func part(_ mass: CivicMass, pivot: CGPoint) -> Part {
+        let x = Units.texels(mass.x - pivot.x), y = Units.texels(mass.y - pivot.y)
+        let span = Span(x: x, y: y, w: Units.texels(mass.x + mass.w - pivot.x) - x, d: Units.texels(mass.y + mass.d - pivot.y) - y, z: Units.texels(mass.h))
+        return (span, Units.texels(mass.roofH), hex(mass.facade)) }
     private struct Layout: Sendable {
         let footprint: CGRect, pivot: CGPoint, parts: [Part], doorways: [Mason.Doorway], inventory: MasonryInventory, footprints: [CGRect], mounts: [(x: Int, y: Int, z: Int)]
         init(_ type: CivicArchetype) {
             let halls = type.halls, rects = halls.map(\.footprint), rect = rects.reduce(CGRect.null) { $0.union($1) }, pivot = rect.cityCenter
             let r = Civic.siloRadius(type), x = Civic.siloDoor.width / 2 + 8, z = Civic.siloDoor.height - 1, y = min(r - 6, Civic.chord(r - Civic.inset, x) - 1)
             (footprints, mounts) = (rects + [type.silo.footprint], [(-x, y, z), (x, y, z)])
-            let parts = halls.map { Part($0, pivot: pivot) }
+            let parts = halls.map { Civic.part($0, pivot: pivot) }
             let doors = Civic.doorSpecs(type).map { door in
                 (door: door, along: Units.texels(door.centerX - pivot.x) - parts[door.mass].s.x) }
             (footprint, self.pivot, self.parts, doorways, inventory) = (rect, pivot, parts, doors, Civic.windows(type, parts: parts, doors: doors)) } }
@@ -86,14 +90,14 @@ enum CityVoxelCivic {
         let z = condition.deckZ ?? CivicArchetype.slabHeight, ruin = condition.collapsed.contains(0) ? RuinTier.collapsed : condition.ruin
         let datum = CityWorldAnchor(x: plot.x + model.pivot.x, y: plot.y + model.pivot.y, z: z)
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
-        let collapsed = condition.crashed || ruin == .collapsed || condition.decay == .derelict
+        let collapsed = condition.crashed || ruin == .collapsed || condition.decay.shellLost
         let all = type.halls + [type.silo]
         let masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
             if condition.court?.intersects(rect) == true { return .init(form: .rubble, footprint: .null, solids: []) }
-            if condition.decay == .reclaimed || condition.razed(rect) { return .init(form: .rubble, footprint: rect, solids: []) }
+            if condition.decay.footingsOnly || condition.razed(rect) { return .init(form: .rubble, footprint: rect, solids: []) }
             if collapsed {
-                let top = Ruins.shellTop(bottom: 0, eave: Units.texels(mass.h), stage: condition.decay)
+                let top = Ruins.shellTop(bottom: 0, eave: Units.texels(mass.h), wear: condition.decay)
                 let entrance = model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX
                 return .init(form: .shell(ruin ?? .collapsed, top), footprint: rect,
                              solids: BuildingPlan.walls(rect, z: z, top: top, entrance: entrance)) }
@@ -109,17 +113,18 @@ enum CityVoxelCivic {
                      physicalBounds: bounds ?? model.footprint.offsetBy(dx: plot.x, dy: plot.y).cityBox(z, z), form: form, solids: solids, masses: masses,
                      look: .init(state: state, ruin: ruin, decay: condition.decay)) }
     static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil) -> CityVoxelStack {
-        let model = layout(type), parts = model.parts, decay = look.decay, gone = look.crashed || decay.removesBuildings || look.ruin == .collapsed
-        var mason = Mason(look: look, seed: seed(type))
-        for i in parts.indices where wing == nil || wing == i { let part = parts[i], s = part.s
-            if !gone { mason.hallPart(type, at: i, parts: parts, doors: model.doorways, pivot: model.pivot) }
-            else { StructuralDamage(span: s, bottom: 0, seed: UInt32(mason.seed + i * 829)).collapse(&mason.stack, stage: decay, cold: look.crashed) } }
+        let model = layout(type), parts = model.parts, decay = look.decay, gone = look.crashed || decay.shellLost || look.ruin == .collapsed
+        let seed = seed(type)
+        var mason = Mason(look: look, seed: seed)
+        func damage(_ i: Int) -> StructuralDamage { .init(span: parts[i].s, bottom: 0, seed: UInt32(seed + i * 829)) }
+        for i in parts.indices where wing == nil || wing == i {
+            if gone { damage(i).collapse(&mason.stack, wear: decay, cold: look.crashed) }
+            else { mason.hallPart(type, at: i, parts: parts, doors: model.doorways, pivot: model.pivot) } }
         guard !gone else { return mason.stack }
         let chimneyHall = type == .assembly ? 0 : 1
-        if let chimney = type.chimney, wing == nil || wing == chimneyHall { mason.chimney(.init(chimney, pivot: model.pivot), from: parts[chimneyHall].eave) }
+        if let chimney = type.chimney, wing == nil || wing == chimneyHall { mason.chimney(part(chimney, pivot: model.pivot), from: parts[chimneyHall].s.z) }
         for o in model.inventory.openings where wing == nil || wing == o.mass { mason.window(parts[o.mass].s, o, arched: type == .assembly && o.mass == 0, shutters: type == .courtyard) }
-        for i in parts.indices where (wing == nil || wing == i) && decay != .maintained {
-            StructuralDamage(span: parts[i].s, bottom: 0, seed: UInt32(mason.seed + i * 829)).breach(&mason.stack, stage: decay) }
+        for i in parts.indices where (wing == nil || wing == i) && decay >= 0.10 { damage(i).breach(&mason.stack, wear: decay) }
         return mason.stack }
     static func silo(_ type: CivicArchetype, look: Look) -> CityVoxelStack {
         var mason = Mason(look: look, seed: seed(type) + 1)
@@ -149,63 +154,45 @@ enum CityVoxelCivic {
             let x = Double((a >> shift) & 0xFF), y = Double((b >> shift) & 0xFF)
             return UInt32((x + (y - x) * t).rounded()) << shift }
         return channel(16) | channel(8) | channel(0) }
-    static func hex(_ color: RGB) -> UInt32 { UInt32(color.r.rounded()) << 16 | UInt32(color.g.rounded()) << 8 | UInt32(color.b.rounded()) }
+    static func hex(_ color: RGB) -> UInt32 {
+        UInt32(clamping: Int(color.r.rounded())) << 16 | UInt32(clamping: Int(color.g.rounded())) << 8 | UInt32(clamping: Int(color.b.rounded())) }
 }
 private enum Palette {
     static let ink: UInt32 = 0x2B2E3F, paper: UInt32 = 0xF4ECDB, trim: UInt32 = 0xE9DEC8, trimLight: UInt32 = 0xF4EBD8, cornice: UInt32 = 0xD3C5AB, plinth: UInt32 = 0x7A726B
     static let plinthCap: UInt32 = 0x988E84, slate: UInt32 = 0x46546C, slateLight: UInt32 = 0x53637B, zinc: UInt32 = 0x98A2A6, zincDark: UInt32 = 0x6E787E, coolGlass: UInt32 = 0x557587
     static let skyGlass: UInt32 = 0x6F8C99, glint: UInt32 = 0x93AEB5, leaf: UInt32 = 0x7B4E35, leafDark: UInt32 = 0x64402C, slat: UInt32 = 0x868D93, slatDark: UInt32 = 0x737A80
     static let shutterGreen: UInt32 = 0x557A68, board: UInt32 = 0xA27A52, interior: UInt32 = 0x302E3A
-    static let soot: UInt32 = 0x1F2028, hoop: UInt32 = 0x5C5F69, fog: UInt32 = 0x8D9BA6 }
-private typealias Span = CityVoxelBuildings.RoofSpan
-private extension Span { var maxX: Int { x + w }
-    var maxY: Int { y + d }
-    func insetFace(side: Bool, by inset: Int) -> Self { Self(x: x, y: y, w: w - (side ? inset : 0), d: d - (side ? 0 : inset), z: z) }
-}
-private struct Part: Sendable { let s: Span, top: Int, facade: UInt32
-    var eave: Int { s.z }
-    init(_ mass: CivicMass, pivot: CGPoint) {
-        let x0 = Units.texels(mass.x - pivot.x), y0 = Units.texels(mass.y - pivot.y)
-        s = .init(x: x0, y: y0, w: Units.texels(mass.x + mass.w - pivot.x) - x0, d: Units.texels(mass.y + mass.d - pivot.y) - y0, z: Units.texels(mass.h))
-        (top, facade) = (Units.texels(mass.roofH), Civic.hex(mass.facade)) } }
+    static let soot: UInt32 = 0x1F2028, hoop: UInt32 = 0x5C5F69 }
+private typealias Span = Pavilion.RoofSpan
+private typealias Part = (s: Span, top: Int, facade: UInt32)
 private struct Mason: CityVoxelMason {
     typealias Doorway = (door: Civic.Door, along: Int)
     var stack = Voxels()
     let look: Civic.Look, seed: Int, inset = Civic.inset
-    private var shut: Bool { look.ruin?.dark == true }
-    var lit: Bool { !shut && look.decay == .maintained }
-    func tone(_ color: UInt32, _ material: CityVoxelMaterial) -> UInt32 {
-        if shut { return Civic.mix(color, Ruins.cavity, material == .glass ? 0.65 : 0.32) }
-        if look.ruin == .quarantined { return Civic.mix(color, Palette.fog, 0.17) }
-        return look.state == .unknown ? Civic.mix(color, Palette.fog, 0.5) : color }
-    private mutating func courses(_ s: Span, _ bands: (Int, Int, Int, UInt32)..., baseAO: UInt8 = 0) {
-        for (pad, z, h, pigment) in bands { box(s.x + pad, s.y + pad, z, s.w - 2 * pad, s.d - 2 * pad, h, pigment, ao: z == 0 ? baseAO : 0) } }
-    mutating func shell(_ part: Part, quoins: Bool) { let s = part.s, eave = part.eave
+    var weathering: MasonryGrammar.Weathering { .init(ruin: look.ruin, decay: look.decay, unknown: look.state == .unknown, palette: .civic) }
+    private mutating func shell(_ part: Part, quoins: Bool) { let s = part.s, eave = s.z
         courses(s, (0, 0, 5, Palette.plinth), (1, 5, 1, Palette.plinthCap), (inset, 6, eave - 6, part.facade), baseAO: 70)
         for side in [false, true] { masonry(part, side: side) }
-        if quoins { self.quoins(s, eave: eave, color: Civic.mix(part.facade, Palette.paper, 0.55)) }
+        if quoins { self.quoins(s, color: Civic.mix(part.facade, Palette.paper, 0.55)) }
         courses(s, (1, eave - 6, 3, Civic.mix(part.facade, Palette.paper, 0.3)), (0, eave - 3, 3, Palette.cornice))
-        if let ruin = look.ruin {
-            for side in [false, true] { Ruins.wall(&stack, span: s.insetFace(side: side, by: inset), bottom: 6, side: side, seed: UInt32(truncatingIfNeeded: seed + s.x), tier: ruin, relief: inset) }
-        } }
+        for side in [false, true] { crackWall(s, side, bottom: 6, seed: UInt32(truncatingIfNeeded: seed + s.x), relief: inset) } }
     private mutating func masonry(_ part: Part, side: Bool) {
-        let s = part.s, length = (side ? s.d : s.w) - 2 * inset, brick = part.facade == Civic.hex(DistrictStyle.Civic.clayBrick)
+        let s = part.s, margin = inset, length = (side ? s.d : s.w) - 2 * margin, brick = part.facade == Civic.hex(DistrictStyle.Civic.clayBrick)
         let course = Civic.mix(part.facade, brick ? Palette.paper : Palette.ink, brick ? 0.22 : 0.1)
-        for z in stride(from: 12, to: part.eave - 8, by: brick ? 6 : 9) { face(s, side, inset, z, length, 1, course) }
-        let flecks = length * part.eave / 700, stream = seed &+ s.x &* 7 &+ s.y &* 13 &+ (side ? 1 : 0)
-        for index in 0..<flecks { let roll = { (k: Int) in CityRandom.hashFraction(stream, index * 4 + k) }
-            let width = 4 + Int(roll(0) * 7), along = inset + Int(roll(1) * Double(max(1, length - width)))
-            let z = 8 + Int(roll(2) * Double(max(1, part.eave - 18))), shade = Civic.mix(part.facade, roll(3) < 0.5 ? Palette.ink : Palette.paper, 0.1)
-            face(s, side, along, z, width, 2, shade) } }
-    private mutating func quoins(_ s: Span, eave: Int, color: UInt32) {
-        for (i, z) in stride(from: 6, through: eave - 12, by: 7).enumerated() {
+        for z in stride(from: 12, to: s.z - 8, by: brick ? 6 : 9) { face(s, side, margin, z, length, 1, course) }
+        let wall = facade(s, side, 0), finish = weathering, stream = seed &+ s.x &* 7 &+ s.y &* 13 &+ (side ? 1 : 0)
+        MasonryGrammar.bond(&stack, wall, seed: stream, flecks: length * s.z / 700) { i, roll in
+            let k = i * 4, width = 4 + Int(roll(k) * 7), u = margin + Int(roll(k + 1) * Double(max(1, length - width)))
+            let z = 8 + Int(roll(k + 2) * Double(max(1, s.z - 18))), shade = Civic.mix(part.facade, roll(k + 3) < 0.5 ? Palette.ink : Palette.paper, 0.1)
+            return (u, z, width, 2, finish.tone(shade, .stone)) } }
+    private mutating func quoins(_ s: Span, color: UInt32) {
+        for (i, z) in stride(from: 6, through: s.z - 12, by: 7).enumerated() {
             let a = i % 2 == 0 ? 10 : 6, b = 16 - a
             for (side, x, w) in [(false, s.w - inset - a, a), (true, s.d - inset - b, b), (true, inset, a), (false, inset, b)] { face(s, side, x, z, w, 6, color) } } }
     mutating func window(_ s: Span, _ o: MasonryInventory.Opening, arched: Bool, shutters: Bool) {
         let side = o.side, center = s.along(o.position, side: side), z = o.sill, width = o.width, height = o.height, group = o.group, a = center - width / 2
-        if shutters && !shut && look.decay < .overgrown { for x in [center - 20, center + 13] { face(s, true, x, 17, 7, 34, depth: 2, Palette.shutterGreen, .wood) } }
-        if shut || look.decay == .overgrown && (center + z) % 5 != 0 {
-            return Ruins.window(&stack, span: s.insetFace(side: side, by: inset), side: side, x: a, z: z, width: width, height: height, sequence: center + z, relief: inset) }
+        if shutters && !dark && look.decay < 0.25 { for x in [center - 20, center + 13] { face(s, true, x, 17, 7, 34, depth: 2, Palette.shutterGreen, .wood) } }
+        if boardedWindow(s, side, a, z, width, height, sequence: center + z, relief: inset) { return }
         casement(s, side, a, z, width, height, Palette.coolGlass, Palette.trim, Palette.trimLight, group, rise: arched ? 5 : 0) }
     private mutating func panel(_ center: Int, y: Int, z: Int, width: Int, height: Int) {
         let x = center - width / 2
@@ -217,14 +204,14 @@ private struct Mason: CityVoxelMason {
         let door = doorway.door, center = doorway.along, w = door.width, h = door.height, a = center - w / 2, z = 5
         face(s, false, a - 1, z, w + 2, h + 2, Palette.ink, ao: 80)
         casement(s, false, a, z + h + 1, w, 6, Palette.skyGlass, Palette.trim, Palette.trimLight, Mask.transom, rise: door.style == .arch ? 5 : 0)
-        let open = look.entrance == .open && !shut
+        let open = look.entrance == .open && !dark
         if open { face(s, false, a, z, w, h, Palette.interior, .matte, ao: 90) }
         if door.style == .roller { let lift = open ? h * 2 / 3 : 0
             for k in stride(from: lift, to: h, by: 4) { face(s, false, a, z + k, w, min(4, h - k), (k - lift) % 8 == 0 ? Palette.slat : Palette.slatDark, .metal) }
             if !open { face(s, false, center - 4, z + 6, 8, 2, out: 1, Palette.ink, .metal) }
         } else if open { for x in [a, a + w - 3] { face(s, false, x, z, 3, h, out: 1, Palette.leaf, .wood) } }
         else { panel(s.x + center, y: s.maxY - inset, z: z, width: w, height: h) }
-        if shut { for row in 1...2 { face(s, false, a - 2, z + h * row / 3, w + 4, 4, out: 1, Palette.board, .wood) } }
+        if dark { for row in 1...2 { face(s, false, a - 2, z + h * row / 3, w + 4, 4, out: 1, Palette.board, .wood) } }
         face(s, false, a, z + h, w, 1, depth: 2, Palette.trim)
         for x in [a - 4, a + w + 1] { face(s, false, x, z, 3, h + 7, depth: 2, Palette.trim) }
         face(s, false, a - 2, 4, w + 4, 2, depth: 3, Palette.plinthCap) }
@@ -236,7 +223,7 @@ private struct Mason: CityVoxelMason {
         face(s, false, center - inner, z - 1, 2 * inner, 2, depth: 3, Palette.trim, .wood) }
     // Both pitched silhouettes advance in six-texel courses. A sawtooth leaves the last four texels for its glazed riser.
     private mutating func pitched(_ part: Part, teeth: Int? = nil) {
-        let s = part.s, eave = part.eave, rise = part.top - eave, gable = teeth == nil, count = teeth ?? 1
+        let s = part.s, eave = s.z, rise = part.top - eave, gable = teeth == nil, count = teeth ?? 1
         let length = gable ? s.d : s.w, along = gable ? s.w : s.d, segment = (s.d - 36) / 3, width = (s.w - 2 * inset) / 4
         for tooth in 0..<count {
             let start = along * tooth / count, end = along * (tooth + 1) / count - (gable ? 0 : 4), run = end - start, tilt = Float(gable ? 2 * rise : rise) / Float(run)
@@ -260,7 +247,7 @@ private struct Mason: CityVoxelMason {
             box(s.x, y - 1, part.top - 3, s.w, 5, 3, Palette.zinc, .metal)
             box(s.x, y + 1, eave - 3, s.w, 3, 3, Palette.zincDark, .metal) } }
     mutating func flatLid(_ part: Part, openEnds: Bool = false) {
-        let s = part.s, z = part.eave - 3, h = part.top - z, cut = openEnds ? 0 : inset, across = s.w >= s.d
+        let s = part.s, z = s.z - 3, h = part.top - z, cut = openEnds ? 0 : inset, across = s.w >= s.d
         box(s.x + cut, s.y + cut, z, s.w - 2 * cut, s.d - 2 * cut, h - 2, Palette.slate, .slate)
         if !openEnds {
             for u in stride(from: 16, to: (across ? s.w : s.d) - 8, by: 16) { strip(s, across, u, inset, part.top - 2, 1, (across ? s.d : s.w) - 2 * inset, 1, Palette.slateLight, .slate) }
@@ -273,9 +260,9 @@ private struct Mason: CityVoxelMason {
         for z in stride(from: from + 4, to: top - 14, by: 6) { mortar(c.x + 1, c.y + 1, z, c.w - 2, c.d - 2, joint) }
         courses(c, (0, top - 12, 2, Civic.mix(part.facade, Palette.paper, 0.15)), (0, top - 5, 5, Civic.mix(Palette.ink, Palette.paper, 0.3)))
         box(c.x + 6, c.y + 6, top - 1, c.w - 12, c.d - 12, 1, Palette.soot, .matte)
-        if look.decay != .maintained { Ruins.crackChimney(&stack, x: c.x, y: c.y, w: c.w, d: c.d, top: top) } }
+        if look.decay >= 0.10 { Ruins.crackChimney(&stack, x: c.x, y: c.y, w: c.w, d: c.d, top: top) } }
     mutating func hallPart(_ type: CivicArchetype, at index: Int, parts: [Part], doors: [Doorway], pivot: CGPoint) {
-        let part = parts[index], s = part.s, eave = part.eave, top = part.top
+        let part = parts[index], s = part.s, eave = s.z, top = part.top
         if type == .workshop && index == 2 {
             box(s.x, s.maxY - inset, 0, s.w, inset, 5, Palette.plinth, ao: 70)
             box(s.x - inset, s.y + inset, 5, s.w + 2 * inset, s.d - 2 * inset, eave - 5, part.facade)
@@ -334,8 +321,8 @@ private struct Mason: CityVoxelMason {
     mutating func silo(_ mass: CivicMass, radius: Int, lanterns: [(x: Int, y: Int, z: Int)]) {
         let body = radius - inset, eave = Units.texels(mass.h), top = Units.texels(mass.roofH)
         let damage = StructuralDamage(span: .init(x: -body, y: -body, w: 2 * body, d: 2 * body, z: eave), bottom: 0, seed: UInt32(seed))
-        if look.crashed || look.ruin == .collapsed || look.decay.removesBuildings {
-            return damage.collapse(&stack, stage: look.decay, cold: look.crashed, round: true) }
+        if look.crashed || look.ruin == .collapsed || look.decay.shellLost {
+            return damage.collapse(&stack, wear: look.decay, cold: look.crashed, round: true) }
         let facade = Civic.hex(mass.facade), stave = Civic.mix(facade, Palette.ink, 0.07)
         cylinder(radius, z: 0, h: 5, lift: 0.6, ao: 70) { _ in Palette.plinth }
         cylinder(body, z: 5, h: eave - 9) { y in (y / 2).isMultiple(of: 2) ? facade : stave }
@@ -350,7 +337,7 @@ private struct Mason: CityVoxelMason {
         let ly = -body * 2 / 5, lx = Civic.chord(body, abs(ly) + 5)
         for rail in [ly - 5, ly + 4] { box(lx, rail, 8, 2, 1, eave - 12, Prop.iron, .metal) }
         for z in stride(from: 12, to: eave - 6, by: 6) { box(lx + 1, ly - 4, z, 1, 8, 1, Prop.ironEdge, .metal) }
-        let slitGlass = shut ? Ruins.cavity : Palette.coolGlass
+        let slitGlass = dark ? Ruins.cavity : Palette.coolGlass
         for (u, v, height, side) in [(93, 37, 55, true), (47, 88, 72, false)] {
             let x = body * u / 100 - (side ? 0 : 1), y = body * v / 100 - (side ? 1 : 0), z = eave * height / 100
             box(x - 1, y - 1, z - 1, side ? 3 : 5, side ? 5 : 3, 13, Palette.trim)
@@ -359,12 +346,12 @@ private struct Mason: CityVoxelMason {
         box(-dw / 2 - 4, portal, 5, dw + 8, body + 2 - portal, dh + 10, Palette.trim)
         panel(0, y: body + 1, z: 5, width: dw, height: dh)
         for (inset, z, h) in [(0, 6, 5), (3, 11, 2)] { box(-dw / 2 + inset, body + 1, dh + z, dw - 2 * inset, 1, h, Palette.skyGlass, .glass, emission: 200, group: Mask.transom) }
-        if shut { for third in 1...2 { box(-dw / 2 - 2, body + 2, 5 + dh * third / 3, dw + 4, 1, 3, Palette.board, .wood) } }
+        if dark { for third in 1...2 { box(-dw / 2 - 2, body + 2, 5 + dh * third / 3, dw + 4, 1, 3, Palette.board, .wood) } }
         for jamb in [-dw / 2 - 4, dw / 2 + 1] { box(jamb, body + 2, 5, 3, 1, dh + 10, Palette.trimLight) }
         box(-dw / 2 - 4, body + 2, 5 + dh + 7, dw + 8, 1, 3, Palette.trimLight)
         box(-2, body + 2, 5 + dh + 6, 4, 1, 5, Palette.trim)
         for (x, y, z) in lanterns { fit(Self.doorLamp, x: x, y: y, z: z) }
-        if look.decay != .maintained { damage.breach(&stack, stage: look.decay) } }
+        if look.decay >= 0.10 { damage.breach(&stack, wear: look.decay) } }
     private mutating func cylinder(_ radius: Int, z: Int, h: Int, material: CityVoxelMaterial = .stone, lift: Float = 0, ao: UInt8 = 0, color: (Int) -> UInt32) {
         guard radius > 0, h > 0 else { return }
         Voxels.roundRows(radius, step: 2) { y, c in
@@ -419,9 +406,8 @@ enum RuinTier: Int, Comparable, Sendable {
     var dark: Bool { self >= .abandoned }
     static func tier(for plot: CityPlot) -> Self? { tier(for: plot.node) }
     static func tier(for node: ClusterNode) -> Self? {
-        // Historical polls can retain the previous scheduler flag after a healthy
-        // observation. An explicit current allocation state supersedes stale drain flags.
-        let state = (node.status == .drain || node.status == .unknown ? node.schedulerState ?? node.state : node.state).lowercased()
+        // The normalized allocation state omits Slurm suffixes such as +DRAIN and *.
+        let state = (node.schedulerState ?? node.state).lowercased()
         let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if state.contains("*") || ["down", "not responding", "not_responding", "failed", "failing"].contains(label) { return .collapsed }
         var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
@@ -455,26 +441,26 @@ extension StructuralDamage {
             s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 4 : w, o.side ? w : 4, 4, burn == 0 ? Ruins.char : Ruins.emberCore, emission: UInt8(232 * burn / 3)) } }
     static func breachKey(_ breaches: [Breach]) -> String {
         breaches.reduce(into: "") { key, b in key += ":b\(b.texel.x),\(b.texel.y),\(b.texel.z),\(b.radius),\(b.burn >> 6)" } }
-    func breach(_ s: inout Voxels, stage: AbandonmentStage, impact: Breach? = nil, inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
+    func breach(_ s: inout Voxels, wear: Wear, impact: Breach? = nil, inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
         let strike = impact.map { Texel(Int($0.texel.x), Int($0.texel.y), Int($0.texel.z)) }, burn = impact.map { Int($0.burn >> 6) } ?? 0
-        let blasted = strike != nil, small = !blasted && stage == .weathered, wall = root ?? span
+        let blasted = strike != nil, erosion: Float = blasted ? 1 : Curve.ss(0.10, 0.40, wear), wall = root ?? span
         let side = strike.map { span.maxX - $0.x < span.maxY - $0.y } ?? false
         let length = side ? span.d : span.w, depth = side ? span.w : span.d, height = max(12, span.z - bottom)
         let center = strike.map { span.along($0, side: side) } ?? length * (43 + noise(7) % 19) / 100
-        let radius = max(9, min(length / 2, impact.map { Int($0.radius) } ?? length * (small ? 10 : 23) / 100))
+        let radius = max(9, min(length / 2, impact.map { Int($0.radius) } ?? Int(Float(length) * (0.10 + 0.13 * erosion))))
         let mid = min(length - radius / 2, max(radius / 2, center))
-        let fall = small ? 8 : min(height / 2, max(24, height / 4)), hitZ = min(span.z, strike?.z ?? span.z), top = Int(s.heightRange.upperBound) + 1
+        let fall = 8 + Int(Float(min(height / 2, max(24, height / 4)) - 8) * erosion), hitZ = min(span.z, strike?.z ?? span.z), top = Int(s.heightRange.upperBound) + 1
         if let strike, let inventory { blowOutWindows(&s, inventory, at: strike, radius: radius + 24, burn: burn) }
         if blasted {
             // Flash-char the exposed shell beyond the lip, including roof trim and glazing.
             let collar = span.course(!side, mid - radius - 10, depth / 5, 2 * radius + 20, depth + 32)
             s.carve(x: collar.x, y: collar.y, z: hitZ - fall, w: collar.w, d: collar.d, h: top - hitZ + fall, char: Ruins.char) }
         // Excavate, temper the surviving rock, then add debris without singeing the new joists.
-        let count = small ? 5 : 13, passes = blasted ? 3 : 2
+        let count = 5 + Int(8 * erosion), passes = blasted ? 3 : 2
         for pass in 0..<passes { for i in 0..<count {
             let a = mid - radius + 2 * radius * i / count, b = mid - radius + 2 * radius * (i + 1) / count
             let n = noise(i), edge = abs(2 * i + 1 - count), bowl = 100 - edge * edge * 80 / (count * count)
-            let recess = depth * (small ? 24 : blasted ? 79 : 60) / 100, rear = max(4, depth - recess * bowl / 100 - n % (blasted ? 20 : 9))
+            let recess = depth * (blasted ? 79 : 24 + Int(36 * erosion)) / 100, rear = max(4, depth - recess * bowl / 100 - n % (blasted ? 20 : 9))
             let shoulder = (span.z - hitZ) * (100 - bowl) / 100
             let z = max(bottom + 6, hitZ + shoulder - fall * bowl / 100 + n % max(3, fall / 4))
             if pass == 0 { let cut = span.course(!side, a, rear, b - a, depth + 36 - rear)
@@ -492,13 +478,13 @@ extension StructuralDamage {
                 let chip = noise(i * 19 + j), glow = chip % 3 == 0 ? UInt8(241 * burn / 3) : 0
                 let brick = span.course(!side, a + chip % max(1, b - a), rear + chip % max(1, depth - rear - 4), 5 + chip % 8, 5 + chip % 7)
                 s.box(brick.x, brick.y, z + 1, brick.w, brick.d, 2 + chip % 10, glow == 0 ? Ruins.char : Ruins.emberCore, material: .slate, emission: glow) } }
-            if !small && i % 3 == 1 { let reach = max(5, (depth - rear) * (3 + n % 5) / 10)
+            if erosion > 0.35 && i % 3 == 1 { let reach = max(5, (depth - rear) * (3 + n % 5) / 10)
                 exposeRafters(&s, side: side, u: a, rear: rear, z: z + max(8, (span.z - z) * (blasted ? 3 : 2) / 4), reach: reach, hot: burn > 0) } } }
         if !blasted {
             Ruins.tuft(&s, x: wall.x + wall.w / 4, y: wall.maxY + 3, z: bottom, size: 8)
-            if small { return }
+            if erosion == 0 { return }
             for side in [false, true] { for root in [14, 73] {
-                for z in stride(from: bottom, to: bottom + (wall.z - bottom) * (root == 14 ? 7 : 9) / 10, by: 6) {
+                for z in stride(from: bottom, to: bottom + Int(Float(wall.z - bottom) * erosion) * (root == 14 ? 7 : 9) / 10, by: 6) {
                     let p = wall.facade(side, along: (side ? wall.d : wall.w) * root / 100 + noise(z) % 6, out: -3, width: 8 + z % 4, depth: 8)
                     s.paint(p.x, p.y, z, p.w, p.d, 8, .leaf(z.isMultiple(of: 12) ? 0x829A53 : Ruins.leaf)) } } } }
         let p = wall.point(side, mid, bottom, out: 6)
@@ -514,15 +500,15 @@ extension StructuralDamage {
         let row = fractures[edge], v = (Float(row[i]) * (1 - f) + Float(row[min(9, i + 1)]) * f) / 86
         let cut = Int(h * (1 - 0.55 * Curve.ss(0.45, -0.1, integrity) * v))
         return integrity < 0.45 && v > 0.5 ? cut / storey * storey : cut }
-    func collapse(_ stack: inout Voxels, stage: AbandonmentStage, cold: Bool = false, round: Bool = false) {
+    func collapse(_ stack: inout Voxels, wear: Wear, cold: Bool = false, round: Bool = false) {
         let x = span.x, y = span.y, w = span.w, d = span.d, h = max(16, span.z - bottom), t = min(15, max(5, min(w, d) / 12))
-        if stage == .reclaimed {
+        if wear.footingsOnly {
             if round { Ruins.siloFootings(&stack, radius: w / 2, x: 0, y: 0, unit: 3, seed: seed) }
             else { Ruins.footings(&stack, x: x, y: y, w: w, d: d, z: bottom, unit: 3, seed: seed) }
             return }
         let floor = bottom + 3, shade: UInt32 = cold ? 0x33343C : 0x51403D
         func rise(_ edge: Int, _ slot: Int) -> Int { let peak = Self.fractures[edge][slot]
-            return peak == 0 ? 0 : max(4, h * (peak + noise(edge * 19 + slot) % 9 - Ruins.wallLoss(stage)) / 100) }
+            return peak == 0 ? 0 : max(4, h * (peak + noise(edge * 19 + slot) % 9 - Ruins.wallLoss(wear)) / 100) }
         if round {
             Voxels.roundRows(w / 2, step: 3) { v, r in
                 let band = min(9, (v + w / 2) * 10 / w), lip = min(r, t)
@@ -552,17 +538,17 @@ extension StructuralDamage {
                 MasonryGrammar.bond(0, w, max(10, w / 9), phase: (row & 1) * (w / 18)) { u, run, k in
                     let n = noise(row * 23 + k), wet = cold && row > 1 && abs(2 * u + run - w) < w * (row + 2) / 13
                     if !wet && (u == 0 || u + run == w || row == 6) && n % 3 == 0 { return }
-                    let ink: Voxels.Paint = wet ? .glass(n % 4 == 0 ? 0x547B77 : 0x416766) : (stage >= .overgrown && n % 7 == 0 ? .leaf(CityGround.greens[0]) : .stone(n % 2 == 0 ? 0x696057 : 0x4D4847))
+                    let ink: Voxels.Paint = wet ? .glass(n % 4 == 0 ? 0x547B77 : 0x416766) : (Float(n % 7) < Curve.ss(0.20, 0.55, wear) * 2 ? .leaf(CityGround.greens[0]) : .stone(n % 2 == 0 ? 0x696057 : 0x4D4847))
                     stack.paint(x + u, v, bottom, run - (wet ? 0 : 1), back - v - (wet ? 0 : 1), wet ? 2 : 3 + n % 4, ink)
                     if wet && n % 4 == 1 { stack.paint(x + u + run / 4, v + (back - v) / 2, floor - 1, max(2, run / 2), 2, 1, .glass(0x73988C)) } } }
             for lane in 0..<4 {
                 let n = noise(300 + lane), u = x + w * (lane % 2 == 0 ? 14 + n % 13 : 66 + n % 16) / 100
                 let v = y + d * (lane < 2 ? 16 + n % 14 : 57 + n % 19) / 100, spread = min(w, d) / 5
                 Self.scatterRubble(&stack, x: u, y: v, z: floor, width: spread, depth: spread, rise: min(22, h / 9), seed: UInt32(n), hot: false)
-                if stage >= .overgrown { Ruins.sapling(&stack, x: u, y: v, z: floor, size: min(28, h / 7 + 9)) } }
+                if wear > 0.20 { Ruins.sapling(&stack, x: u, y: v, z: floor, size: max(1, Int(Float(min(28, h / 7 + 9)) * Curve.ss(0.20, 0.55, wear)))) } }
             Self.scatterRubble(&stack, x: span.maxX - 7, y: y + d / 2, z: bottom, width: min(25, w / 3), depth: min(48, d / 4), rise: min(16, h / 7), seed: seed ^ 0x9E37_79B9, hot: false)
         }
-        Self.scatterRubble(&stack, x: ashMouth.x + w / 12, y: span.maxY - 3, z: bottom, width: min(62, w / 2), depth: min(36, d / 3), rise: min(19, h / 5), seed: seed, hot: !cold && stage == .maintained) }
+        Self.scatterRubble(&stack, x: ashMouth.x + w / 12, y: span.maxY - 3, z: bottom, width: min(62, w / 2), depth: min(36, d / 3), rise: min(19, h / 5), seed: seed, hot: !cold && wear < 0.10) }
     static func scatterRubble(_ s: inout Voxels, x: Int, y: Int, z: Int, width: Int, depth: Int, rise: Int, seed: UInt32, hot: Bool) {
         let w = max(8, width), d = max(8, depth)
         for i in 0..<21 { let n = Int((seed &+ UInt32(i) &* 0x9e3779b9) >> 6), u = x + n % w - w / 2, v = y + (n / 31) % d - d / 2
@@ -579,9 +565,9 @@ enum CityVoxelRuins {
         guard arc else { return }
         for sign in [-1, 1] { for (i, run) in [6, 6, 18, 18, 30, 30].enumerated() { stack.paint(sign * run - 4, -2, 23 + 5 * i, 9, 5, 6, .glass(0xFFF1B0, 255)) } } } }
     static func apron(of plot: CityPlot) -> CGRect { CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).insetBy(dx: -3.5, dy: -3.5) }
-    private static let barricadeObstacles: Set<CityOccupancy.Tag> = [.road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .building, .shop,
+    private static let barricadeObstacles: Set<WorldSpace.Statics.Tag> = [.road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .building, .shop,
         .tree, .lamp, .intersection, .prop, .parkedCar, .fixture]
-    static func barricadeAnchor(for plot: CityPlot, occupancy: CityOccupancy) -> CGPoint? {
+    static func barricadeAnchor(for plot: CityPlot, occupancy: WorldSpace.Statics) -> CGPoint? {
         let midX = plot.x + plot.w / 2, half = Units.world(Prop.barricadeLength / 2), back = Units.world(Prop.barricadeDepth / 2)
         let right = Units.world(Prop.barricadeConeX + 6), front = max(back, Units.world(Prop.barricadeConeY + 6)), width = half + right, y = plot.y + plot.d + back + 0.06
         for index in 0..<7 {
@@ -635,10 +621,10 @@ enum CityVoxelRuins {
         for (x, y) in [(w / 4, d / 3), (w * 4 / 5, d / 2), (w / 2, d / 7)] {
             stack.box(x - w / 9, y - d / 9, 2, w / 5, d / 5, 1, char, material: .slate)
             StructuralDamage.scatterRubble(&stack, x: x, y: y, z: 2, width: w / 5, depth: d / 4, rise: 9, seed: seed &+ UInt32(x), hot: false) } } }
-    fileprivate static func wallLoss(_ stage: AbandonmentStage) -> Int { stage == .derelict ? 29 : stage == .overgrown ? 13 : 0 }
-    static func shellTop(bottom: Int, eave: Int, stage: AbandonmentStage) -> Int {
+    fileprivate static func wallLoss(_ wear: Wear) -> Int { Int((29 * Curve.ss(0.20, 0.55, wear)).rounded()) }
+    static func shellTop(bottom: Int, eave: Int, wear: Wear) -> Int {
         let height = max(16, eave - bottom)
-        return bottom + max(34, height * (94 - wallLoss(stage)) / 100 + 3) }
+        return bottom + max(34, height * (94 - wallLoss(wear)) / 100 + 3) }
     static func fallout(seed: UInt32, side: Bool, drop: Int, scale: Int) -> CityVoxelStack { .sculpt { stack in
         func fan(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ hash: UInt32) {
             StructuralDamage.scatterRubble(&stack, x: side ? v : u, y: side ? u : v, z: z, width: side ? d : w, depth: side ? w : d, rise: h, seed: hash, hot: true) }
@@ -651,13 +637,13 @@ enum CityVoxelRuins {
             let angle = Double(index) * .pi / 8, r = Double(radius - unit), px = x + Int((cos(angle) * r).rounded()) - unit
             let py = y + Int((sin(angle) * r).rounded()) - unit, h = unit * (1 + Int((roll >> 28) % 3))
             stack.place((px, py, 0, 3 * unit, 3 * unit, h, .stone(0x8B8470)), (px + unit, py, 0, 2 * unit, 2 * unit, h + unit, .leaf(0x758052))) } }
-    private struct Relief { let span: CityVoxelBuildings.RoofSpan, side: Bool, x, z, limit, scale: Int
+    private struct Relief { let face: VoxelSpan, z, limit, scale: Int
         func paint(_ stack: inout CityVoxelStack, _ u: Int, _ v: Int, _ w: Int, _ h: Int, _ offset: Int, _ depth: Int, _ color: UInt32, _ material: CityVoxelMaterial, ao: UInt8 = 0) {
-            let out = offset * limit / scale, thickness = min(limit - out, max(1, depth * limit / scale)), p = span.facade(side, along: x + u, out: out, width: w, depth: thickness)
-            stack.box(p.x, p.y, z + v, p.w, p.d, h, color, material: material, ao: ao) } }
+            let out = offset * limit / scale, thickness = min(limit - out, max(1, depth * limit / scale))
+            face.lay(&stack, u, z + v, w, h, thickness, .init(color, material), out: out, ao: ao) } }
     static func window(_ stack: inout CityVoxelStack, span: CityVoxelBuildings.RoofSpan, side: Bool, x: Int, z: Int, width: Int, height: Int, sequence: Int, relief: Int = 10) {
         guard width >= 3, height >= 4 else { return }
-        let patch = Relief(span: span, side: side, x: x, z: z, limit: relief, scale: 10)
+        let patch = Relief(face: span.voxelFace(side, x), z: z, limit: relief, scale: 10)
         patch.paint(&stack, -2, -2, width + 4, height + 5, 0, 3, 0x66574e, .wood)
         patch.paint(&stack, 0, 0, width, height, 3, 2, cavity, .matte, ao: 70)
         let from = sequence.isMultiple(of: 2) ? 1 : width - 2
@@ -672,7 +658,7 @@ enum CityVoxelRuins {
     static func wall(_ stack: inout CityVoxelStack, span: CityVoxelBuildings.RoofSpan, bottom: Int, side: Bool, seed: UInt32, tier: RuinTier, relief: Int = 14) {
         let length = side ? span.d : span.w, height = span.z - bottom
         guard height >= 12, length >= 15 else { return }
-        let patch = Relief(span: span, side: side, x: 0, z: 0, limit: relief, scale: 14), width = tier == .abandoned ? 3 : 1, steps = min(10, max(3, height / (tier == .quarantined ? 20 : 7)))
+        let patch = Relief(face: span.voxelFace(side, 0), z: 0, limit: relief, scale: 14), width = tier == .abandoned ? 3 : 1, steps = min(10, max(3, height / (tier == .quarantined ? 20 : 7)))
         let jump = min(7, max(2, length / (steps + 4))), root = length * (side ? 58 : 73) / 100, originZ = span.z - min(9, height / 3), extent = height * (tier == .abandoned ? 3 : 1) / 5
         let pigment: UInt32 = tier == .quarantined ? 0x6C625C : cavity
         var previous = root + jump

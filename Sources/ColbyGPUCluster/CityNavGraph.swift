@@ -20,11 +20,11 @@ struct FlowCache: Sendable {
     private(set) var builds = 0
     mutating func begin() { builds = 0 }
     mutating func invalidate() { stale.formUnion(fields.keys) }
-    mutating func field(_ key: FlowClass, graph g: CityNavGraph, sources: () -> [Int], allowing: (CGPoint, CGPoint) -> Bool) -> Field? {
+    mutating func field(_ key: FlowClass, graph g: CityPathGraph, sources: () -> [Int], allowing: (CGPoint, CGPoint) -> Bool) -> Field? {
         if let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
         if builds == 2 || fields[key] != nil && !stale.contains(key) { return fields[key] }
         let root = g.nodes.count, seeds = sources(), edges = g.neighbors
-        let tree = CityMobilityGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
+        let tree = CityPathGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
             if a == root { return (b, 0) }
             let p = g.nodes[b].point, q = g.nodes[a].point
             return allowing(p, q) ? (b, p.cityDistance(q)) : nil })
@@ -32,7 +32,7 @@ struct FlowCache: Sendable {
         let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
         if fields[key] == nil { if order.count == 64 { fields[order.removeFirst()] = nil }; order.append(key) }
         fields[key] = result; stale.remove(key); builds += 1; return result } }
-extension CityMobilityGraph {
+extension CityPathGraph {
     struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
         func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }
     static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge], cost: (Int, Edge) -> (Int, CGFloat)?,
@@ -67,9 +67,9 @@ extension CityMobilityGraph {
                 heap[i] = (f, next, distance) } }
         return .init(distances: distances, parents: parents, destination: nil) } }
 
-private struct WalkGrid: Sendable {
-    struct Cell: Hashable, Sendable { let x: Int, y: Int
-        func hash(into h: inout Hasher) { h.combine(x &* 1_000_003 &+ y) } }
+extension WorldSpace {
+struct Grid: Sendable {
+    typealias Cell = WorldSpace.Tile
     let pitch: CGFloat
     private var cells: [Cell: [Int]] = [:]
     init(_ pitch: CGFloat) { self.pitch = pitch }
@@ -86,7 +86,10 @@ private struct WalkGrid: Sendable {
         return false }
 }
 
-struct CityNavGraph: Sendable {
+}
+
+struct CityPathGraph: Sendable {
+    let network: CityRoadNetwork, depotRoutes: Depot?
     enum Kind: String, Sendable, Hashable { case sidewalk, crosswalk, apron, doorway, park, bridge, transit, islandLanding, waterfront, deck, deckPad }
     struct Node: Sendable, Equatable { let id: Int, point: CGPoint, z: CGFloat
         var kind: Kind, plotID: String?
@@ -95,7 +98,7 @@ struct CityNavGraph: Sendable {
         var deckOrd: UInt16 = 0
         var x: CGFloat { point.x }
         var y: CGFloat { point.y } }
-    static let blockers: [CityOccupancy.Tag: CGFloat] = [
+    static let blockers: [WorldSpace.Statics.Tag: CGFloat] = [
         .road: 0.05, .avenue: 0.05, .intersection: 0, .river: 0, .building: 0.08, .shop: 0.16,
         .tree: 0.10, .lamp: 0.10, .prop: 0.16, .fixture: 0.16, .parkedCar: 0.05, .campground: 0.28, .terrain: 0.08, .activity: 0.25, ]
     static let hardTags = Set(blockers.keys).subtracting([.road, .avenue, .intersection, .river])
@@ -107,23 +110,25 @@ struct CityNavGraph: Sendable {
     var neighbors: [[Int]] { openLinks ?? links }
     private(set) var campSeats: [Int] = [], campLoops: [[Int]] = [], waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
     private(set) var transitHub: Int?
-    private var doors: [String: Int] = [:], landings: [String: Int] = [:], pads: [String: Int] = [:], grid = WalkGrid(4), stripeGrid = WalkGrid(6)
+    private var doors: [String: Int] = [:], landings: [String: Int] = [:], pads: [String: Int] = [:], grid = WorldSpace.Grid(4), stripeGrid = WorldSpace.Grid(6)
     private var stripes: [(CGPoint, CGPoint, CGFloat)] = []
-    private var closures = CityRoadClosures.empty, closureGrid = WalkGrid(4), closureBounds = CGRect.null, edgeGrid = WalkGrid(6)
-    private let surface: Ground
-    init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect, campgrounds: [CitySceneStaticPaths.Campground] = []) {
-        surface = Ground(scape, occupancy, groundBounds.cityInset(-1))
+    private(set) var closures = WorldSpace.Closures.empty
+    private var edgeGrid = WorldSpace.Grid(6)
+    private let surface: WorldSpace.Statics, bounds: CGRect
+    init(network: CityRoadNetwork, closures: WorldSpace.Closures = .empty) {
+        (self.network, self.closures, surface, bounds, depotRoutes) = (network, closures, .init(), .null, nil) }
+    init(scape: CityScape, occupancy: WorldSpace.Statics, groundBounds: CGRect, campgrounds: [CitySceneStaticPaths.Campground] = [], depotRoutes: Depot? = nil) {
+        (network, self.depotRoutes) = (scape.roadNetwork, depotRoutes)
+        (surface, bounds) = (occupancy, groundBounds.cityInset(-1))
         build(scape, campgrounds: campgrounds)
         for i in links.indices { for j in links[i] where i < j {
             edgeGrid.insert(i, .citySpan(nodes[i].point, nodes[j].point)) } } }
 
-    @discardableResult mutating func setDynamicClosures(_ next: CityRoadClosures) -> Bool { guard next.id != closures.id else { return false }
-        (closures, closureGrid, closureBounds, openLinks) = (next, WalkGrid(4), .null, nil)
-        guard !next.isEmpty else { return true }
+    @discardableResult mutating func setDynamicClosures(_ next: WorldSpace.Closures) -> Bool { guard next != closures else { return false }
+        (closures, openLinks) = (next, nil)
+        guard !next.isEmpty, !links.isEmpty else { return true }
         var affected = Set<Int>()
-        for (i, rect) in next.footprints.enumerated() where !rect.isEmpty {
-            closureGrid.insert(i, rect)
-            closureBounds = closureBounds.union(rect)
+        for rect in next.footprints where !rect.isEmpty {
             _ = edgeGrid.visit(rect.origin, rect.cityEnd) { affected.insert($0); return false } }
         var masked = links
         for i in affected { let a = nodes[i].point
@@ -132,19 +137,35 @@ struct CityNavGraph: Sendable {
                 masked[j].removeAll { $0 == i } } }
         openLinks = masked
         return true }
-    var hasClosures: Bool { !closureBounds.isNull }
-    func permits(_ a: CGPoint, _ b: CGPoint, exiting: Bool = false) -> Bool {
-        guard hasClosures, citySegmentIntersects(a, b, closureBounds) else { return true }
-        return !closureGrid.visit(a, b) { i in
-            let r = closures.footprints[i]
-            return !(exiting && r.contains(a) && !r.contains(b)) && citySegmentIntersects(a, b, r) } }
+    var hasClosures: Bool { !closures.isEmpty }
+    func permits(_ a: CGPoint, _ b: CGPoint, exiting: Bool = false) -> Bool { !closures.blocks(a, b, exiting: exiting) }
     func doorway(forPlot id: String) -> Int? { doors[id] }
-    /// W41 §4.2 edge modes (walk 1, passenger 2, shuttle 4), derived from the endpoints so no parallel adjacency exists:
-    /// an edge between a deck node and a mainland node is an `.air` leg (passenger + shuttle).
+    enum Surface: Sendable { case sidewalk, crosswalk, lane, turn, parking, curb, doorway, park, deck, water, air
+        enum Control { case unrestricted, crossing, intersection, yield }
+        var control: Control { switch self {
+            case .lane, .turn: .intersection
+            case .parking, .curb, .water: .yield
+            case .air, .deck: .unrestricted
+            default: .crossing } }
+        var speedLimit: CGFloat { switch self {
+            case .air: 14
+            case .lane, .turn, .parking: CGFloat(Locomotion.Kind.car.vmax)
+            default: .infinity } }
+    }
+    // Do not cache endpoint-derived metadata separately from the adjacency: a deck moves with its plot.
     static let walkMode: UInt8 = 1, passengerMode: UInt8 = 2, shuttleMode: UInt8 = 4
     func isAir(_ i: Int, _ j: Int) -> Bool { (nodes[i].deckOrd == 0) != (nodes[j].deckOrd == 0) }
+    func traversal(_ i: Int, _ j: Int) -> Surface {
+        if isAir(i, j) { return .air }
+        let a = nodes[i], b = nodes[j]
+        if a.deckOrd != 0 { return .deck }
+        if a.kind == .crosswalk || b.kind == .crosswalk { return .crosswalk }
+        if a.kind == .doorway || b.kind == .doorway { return .doorway }
+        if a.kind == .apron || b.kind == .apron { return .curb }
+        if a.kind == .park || b.kind == .park { return .park }
+        return .sidewalk }
     func mode(_ i: Int, _ j: Int) -> UInt8 {
-        isAir(i, j) ? Self.passengerMode | Self.shuttleMode : nodes[i].kind == .deckPad || nodes[j].kind == .deckPad ? Self.walkMode | Self.passengerMode : Self.walkMode }
+        traversal(i, j) == .air ? Self.passengerMode | Self.shuttleMode : nodes[i].kind == .deckPad || nodes[j].kind == .deckPad ? Self.walkMode | Self.passengerMode : Self.walkMode }
     func deckPad(forPlot id: String) -> Int? { pads[id] }
     var deckPads: [String: Int] { pads }
     func islandLanding(forPlot id: String) -> Int? { landings[id] }
@@ -170,7 +191,7 @@ struct CityNavGraph: Sendable {
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
         guard nodes.indices.contains(goal), nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
         let target = nodes[goal].point, edges = neighbors
-        let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { edges[$0] }, cost: { a, b in
+        let tree = CityPathGraph.search(count: nodes.count, from: start, neighbors: { edges[$0] }, cost: { a, b in
             allowingEdge?(nodes[a], nodes[b]) == false ? nil : (b, nodes[a].point.cityDistance(nodes[b].point))
         }, estimate: { nodes[$0].point.cityDistance(target) }, goal: { $0 == goal })
         return tree.destination.map { Array(tree.ancestors(from: $0).reversed()) } }
@@ -186,7 +207,7 @@ struct CityNavGraph: Sendable {
     private func walkable(_ a: CGPoint, _ b: CGPoint) -> Bool { let count = max(1, Int(ceil(a.cityDistance(b) / 0.15)))
         return (0...count).allSatisfy { walkable(blend(a, b, CGFloat($0) / CGFloat(count))) } }
     private mutating func add(_ p: CGPoint, _ kind: Kind? = nil, z: CGFloat? = nil, plot: String? = nil, authored: Bool = false) -> Int? {
-        guard surface.bounds.contains(p), !surface.blocks(p, p, by: authored ? .solid : .all) else { return nil }
+        guard bounds.contains(p), !surface.blocks(p, p, by: authored ? .solid : .all) else { return nil }
         let at = surface.plot(p), id = nodes.count
         nodes.append(.init(id: id, point: p, z: z ?? (at == nil ? 0 : CityScale.plotSlabHeight),
                            kind: kind ?? (at == nil ? .sidewalk : .apron), plotID: plot ?? at))
@@ -194,7 +215,7 @@ struct CityNavGraph: Sendable {
         grid.insert(id, at: p)
         return id }
     private mutating func link(_ i: Int, _ j: Int, as kind: Kind? = nil) { guard i != j, !links[i].contains(j) else { return }
-        var blockers: Ground.Hit = .solid
+        var blockers: WorldSpace.Statics.Hit = .solid
         if kind != .bridge, kind != .crosswalk { blockers.insert(.road) }
         if kind != .bridge, kind != .waterfront { blockers.insert(.river) }
         let a = nodes[i].point, b = nodes[j].point
@@ -279,7 +300,7 @@ struct CityNavGraph: Sendable {
         for plaza in scape.plazas { let center = CGPoint(x: plaza.x, y: plaza.y)
             for (i, p) in ring(center, 1, 16).enumerated() {
                 _ = add(blend(center, p, i.isMultiple(of: 2) ? 2.2 : 2.6), .park) } }
-        for r in surface.activities { _ = chain(perimeter(r.insetBy(dx: -0.7, dy: -0.7), pitch: 1.3), kind: .park) }
+        for f in surface.footprints where f.tag == .activity { _ = chain(perimeter(f.rect.insetBy(dx: -0.7, dy: -0.7), pitch: 1.3), kind: .park) }
         for id in nodes.indices where nodes[id].kind != .bridge { connect(id) }
         var largest = Set<Int>(), visited = [Bool](repeating: false, count: nodes.count)
         for id in nodes.indices where !visited[id] {
@@ -298,11 +319,13 @@ struct CityNavGraph: Sendable {
                 let local = plot.footprint.insetBy(dx: -plot.w, dy: -plot.d)
                 let approaches = component(door).filter { local.contains(nodes[$0].point) }.sorted()
                 if footpath(approaches, to: largest, around: nodes[door].point, within: local) { largest = component(hub) } } }
-        for camp in campgrounds { layCamp(camp.center) }
+        if transitHub != nil, !campgrounds.isEmpty {
+            let mainland = largest.filter { nodes[$0].deckOrd == 0 }
+            for camp in campgrounds { layCamp(camp.center, roots: mainland) } }
         layWaterfront()
         compact(scape) }
     /// W41 §4.2: the walkable island deck — lookout rail loop, hall doors, silo yard and the shuttle pad — validated against
-    /// the inflated hall/silo masses (mainland `Ground` marks the whole civic rect solid), joined to the Skyport only by air.
+    /// the inflated hall/silo masses (mainland occupancy marks the whole civic rect solid), joined to the Skyport only by air.
     private mutating func layDeck(_ plot: CityPlot, ord: UInt16) {
         let a = plot.civicArchetype, slab = plot.footprint, inner = slab.insetBy(dx: 0.6, dy: 0.6), start = nodes.count
         let masses = (a.halls + [a.silo]).map { $0.footprint.offsetBy(dx: plot.x, dy: plot.y).insetBy(dx: -0.35, dy: -0.35) }
@@ -361,11 +384,41 @@ struct CityNavGraph: Sendable {
                         let q = CGPoint(x: p.x + dx * depth - dy * along, y: p.y + dy * depth + dx * along)
                         if let id = door(q) { doors[plot.id] = id; return } } } } }
         doors[plot.id] = apron.cityFirst(door) }
-    private mutating func layCamp(_ center: CGPoint) {
-        guard let hub = transitHub, let access = add(center, .park) else { return }
-        connect(access, radius: 3)
-        let roots = component(hub)
-        if roots.contains(access) || footpath([access], to: roots, around: center) { campSeats.append(access) }
+    private mutating func layCamp(_ center: CGPoint, roots: Set<Int>) {
+        // The loop and the seat spokes must all be walkable before this site can
+        // become a roster destination. A partial circuit is not a jogging route.
+        let count = 16, beds = CityCampgroundLayout.tents.count * 2
+        let circuit = ring(center, 5.4, count)
+        guard grid.visit(center, center, margin: 24, until: roots.contains),
+              circuit.indices.allSatisfy({ !surface.blocks(circuit[$0], circuit[($0 + 1) % count]) }) else { return }
+        var spokes: [(CGPoint, Int)] = []
+        for radius: CGFloat in [1.6, 2.75, 4.4] {
+            for (i, p) in ring(center, radius, count).enumerated() {
+                // Body coordinates round-trip through Float when a camper stands.
+                let seat = CGPoint(x: CGFloat(Float(p.x)), y: CGFloat(Float(p.y)))
+                guard let exit = [i, (i + 1) % count, (i + count - 1) % count].first(where: {
+                    !surface.blocks(seat, circuit[$0])
+                }) else { continue }
+                spokes.append((seat, exit))
+                if spokes.count == beds { break }
+            }
+            if spokes.count == beds { break }
+        }
+        guard spokes.count == beds, spokes[1].0.cityDistance(center) < 3 else { return }
+        let loop = chain(circuit)
+        guard loop.count == count else { return }
+        link(loop[0], loop[count - 1])
+        // Use the existing mainland component, not a full graph flood per site.
+        var joined = false
+        for id in loop {
+            connect(id, radius: 14, limit: 1, to: roots)
+            if links[id].contains(where: roots.contains) { joined = true; break }
+        }
+        guard joined || footpath(loop, to: roots, around: center, within: center.citySquare(19)) else { return }
+        for (seat, index) in spokes {
+            if let id = add(seat, .park) { link(id, loop[index]); campSeats.append(id) }
+        }
+        campLoops.append(loop)
     }
     private mutating func layWaterfront() { guard let hub = transitHub else { return }
         let roots = component(hub)
@@ -398,7 +451,7 @@ struct CityNavGraph: Sendable {
         links = kept.map { links[$0].compactMap { remap[$0] }.sorted() }
         nodes = kept.enumerated().map { i, old in let n = nodes[old]
             return .init(id: i, point: n.point, z: n.z, kind: n.kind, plotID: n.plotID, deckOrd: n.deckOrd) }
-        grid = WalkGrid(4)
+        grid = WorldSpace.Grid(4)
         for node in nodes { grid.insert(node.id, at: node.point) }
         doors = doors.compactMapValues { remap[$0] }
         landings = landings.compactMapValues { remap[$0] }
@@ -417,10 +470,10 @@ struct CityNavGraph: Sendable {
         let pitch: CGFloat = bounds == nil ? 0.75 : 0.45, reach: CGFloat = 5
         // A bounded search cannot reach a root outside its window (including snapped origins and the last link).
         if let bounds, !grid.visit(bounds.origin, bounds.cityEnd, margin: reach + pitch, until: roots.contains) { return false }
-        func point(_ c: WalkGrid.Cell) -> CGPoint { .init(x: center.x + CGFloat(c.x) * pitch, y: center.y + CGFloat(c.y) * pitch) }
-        var seen = Set<WalkGrid.Cell>(), queue: [(cell: WalkGrid.Cell, parent: Int?, origin: Int)] = []
+        func point(_ c: WorldSpace.Grid.Cell) -> CGPoint { .init(x: center.x + CGFloat(c.x) * pitch, y: center.y + CGFloat(c.y) * pitch) }
+        var seen = Set<WorldSpace.Grid.Cell>(), queue: [(cell: WorldSpace.Grid.Cell, parent: Int?, origin: Int)] = []
         for id in origins {
-            let p = nodes[id].point, c = WalkGrid.Cell(x: Int(((p.x - center.x) / pitch).rounded()), y: Int(((p.y - center.y) / pitch).rounded()))
+            let p = nodes[id].point, c = WorldSpace.Grid.Cell(x: Int(((p.x - center.x) / pitch).rounded()), y: Int(((p.y - center.y) / pitch).rounded()))
             guard !seen.contains(c), !surface.blocks(p, point(c)) else { continue }
             seen.insert(c)
             queue.append((c, nil, id)) }
@@ -441,8 +494,8 @@ struct CityNavGraph: Sendable {
                 link(id, target)
                 return neighbors[id].contains(target) }
             for (dx, dy) in steps {
-                let next = WalkGrid.Cell(x: visit.cell.x + dx, y: visit.cell.y + dy), q = point(next)
-                guard !seen.contains(next), surface.bounds.contains(q), bounds?.contains(q) != false, !surface.blocks(p, q) else { continue }
+                let next = WorldSpace.Grid.Cell(x: visit.cell.x + dx, y: visit.cell.y + dy), q = point(next)
+                guard !seen.contains(next), self.bounds.contains(q), bounds?.contains(q) != false, !surface.blocks(p, q) else { continue }
                 seen.insert(next)
                 queue.append((next, cursor, visit.origin)) } }
         return false }
@@ -458,43 +511,3 @@ private func perimeter(_ r: CGRect, pitch: CGFloat) -> [CGPoint] { guard r.width
     let corners = [r.origin, CGPoint(x: r.maxX, y: r.minY), r.cityEnd, CGPoint(x: r.minX, y: r.maxY), r.origin]
     return corners.cityEdges.flatMap { a, b in let n = max(1, Int(ceil(a.cityDistance(b) / pitch)))
         return (0..<n).map { blend(a, b, CGFloat($0) / CGFloat(n)) } } }
-
-private struct Ground: Sendable {
-    struct Hit: OptionSet, Sendable { let rawValue: Int
-        static let solid = Self(rawValue: 1), road = Self(rawValue: 2), river = Self(rawValue: 4), all: Self = [.solid, .road, .river] }
-    let bounds: CGRect
-    private(set) var activities: [CGRect] = []
-    private var grid = WalkGrid(4), plots = WalkGrid(8), boxes: [(CGRect, Hit)] = [], large: [Int] = [], slabs: [(CGRect, String)] = []
-    private let polygons: [(CityOccupancy.Polygon, CGFloat, Hit)]
-    init(_ scape: CityScape, _ occupancy: CityOccupancy, _ bounds: CGRect) {
-        self.bounds = bounds
-        let clearances = CityOccupancy.TagTable(CityNavGraph.blockers)
-        func mask(_ tag: CityOccupancy.Tag) -> Hit { tag == .river ? .river : CityNavGraph.hardTags.contains(tag) ? .solid : .road }
-        polygons = occupancy.polygons.compactMap { p in clearances[p.slot].map { (p, $0, mask(p.tag)) } }
-        for f in occupancy.footprints { guard let gap = clearances[f.slot] else { continue }
-            let r = f.rect
-            if f.tag == .activity { activities.append(r) }
-            if f.tag == .building { insert(CityNavGraph.buildingYard(r).cityInset(-gap), .solid) }
-            insert(r.cityInset(-gap), mask(f.tag)) }
-        for plot in scape.plots { let r = plot.footprint
-            if plot.isCivic { insert(r.cityInset(-4.75), .solid) }
-            else { plots.insert(slabs.count, r); slabs.append((r, plot.id)) } } }
-    private mutating func insert(_ rect: CGRect, _ hit: Hit) { guard !rect.isEmpty else { return }
-        if max(rect.width, rect.height) > 960 { large.append(boxes.count) }
-        else { grid.insert(boxes.count, rect) }
-        boxes.append((rect, hit)) }
-    func plot(_ p: CGPoint) -> String? { plots[plots.cell(p)].cityFirst { let (r, id) = slabs[$0]; return r.contains(p) ? id : nil } }
-    func blocks(_ a: CGPoint, _ b: CGPoint, by mask: Hit = .all) -> Bool { !hit(a, b, blockedBy: mask).isEmpty }
-    func hit(_ a: CGPoint, _ b: CGPoint, blockedBy mask: Hit? = nil) -> Hit {
-        let point = a == b, wanted = mask ?? .all
-        var result = Hit()
-        func record(_ hit: Hit, when intersects: @autoclosure () -> Bool) -> Bool {
-            guard wanted.contains(hit), !result.contains(hit), intersects() else { return false }
-            result.formUnion(hit)
-            return mask != nil || hit == .solid }
-        func visit(_ id: Int) -> Bool { let (r, hit) = boxes[id]
-            return record(hit, when: point ? r.contains(a) : citySegmentIntersects(a, b, r)) }
-        _ = large.contains(where: visit) || grid.visit(a, b, margin: point ? 0 : 0.001, until: visit) || polygons.contains { polygon, gap, hit in
-            record(hit, when: point ? polygon.isWithin(gap, of: a) : polygon.intersects(segmentFrom: a, to: b, clearance: gap)) }
-        return result }
-}

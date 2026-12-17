@@ -199,9 +199,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
   fileprivate var bodyScale: CGFloat { duty == .military ? 1.06 : outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
-  private var model: ActorModel { Self.library.posed(key, angle: angle, scale: bodyScale, sculpt) }
+  var model: ActorModel { Self.library.posed(key, angle: angle, scale: bodyScale, sculpt) }
   var height: CGFloat { Scale.world(Int(model.stack.heightRange.upperBound)) * bodyScale }
-  func bounds(at foot: CGPoint) -> CGRect { model.projectedBounds(at: foot) }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { model.worldBox(at: center, z: surfaceZ) }
   private var nozzle: Texel {
     if hazmat { return .init(lean + 17, 0, waist + 6) }

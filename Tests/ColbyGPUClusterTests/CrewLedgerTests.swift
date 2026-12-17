@@ -11,6 +11,31 @@ final class CrewLedgerTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
 
+    func testAdmissionRequiresAVacancyAndAClearGangway() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
+        let census = LaborLedger(), docked = CityVehicleSystem.PortCall.docked(remaining: 2)
+        agents.labor = census
+        census.configure(ram: 0, unmetered: 3)
+        let original = census.ids
+        census.advance(beat: 0, ferry: docked, agents: agents)
+        XCTAssertEqual(census.ids, original)
+        for id in original.prefix(2) { census.retired(id) }
+        for tick in 1...121 { census.advance(beat: Double(tick), ferry: .crossing, agents: agents) }
+        XCTAssertEqual(census.arrivals, 0)
+        census.advance(beat: 122, ferry: docked, agents: agents)
+        XCTAssertEqual(census.arrivals, 1)
+        let rider = try XCTUnwrap(census.ids.first { !original.contains($0) })
+        let arrival = try XCTUnwrap(agents.frames.first { $0.id == rider })
+        let pier = CityVoxelWaterfront.boardingPoint
+        XCTAssertEqual(arrival.x, pier.x, accuracy: 0.0001)
+        XCTAssertEqual(arrival.y, pier.y, accuracy: 0.0001)
+        XCTAssertEqual(arrival.z, CityVoxelWaterfront.boardingZ, accuracy: 0.0001)
+        census.advance(beat: 123, ferry: docked, agents: agents)
+        XCTAssertEqual(census.arrivals, 1, "The second rider must wait for the gangway to clear")
+        XCTAssertEqual(census.people.count, original.count + census.arrivals - census.deaths)
+    }
+
     func testDeliveriesFollowBusyNotHeat() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))

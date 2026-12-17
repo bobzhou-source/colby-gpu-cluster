@@ -1019,20 +1019,18 @@ final class ClusterMoodTests: XCTestCase {
         Self.scape.plots.filter { $0.node.name == name }.compactMap { mood.nodesByPlotID[$0.id] }
     }
 
-    func testQueueWeatherThresholdsAreInclusiveUpAndExclusiveDown() {
-        var sky = WorldSky()
-        let samples: [(Double, WeatherTier)] = [
-            (0.149, .calm), (0.15, .active), (0.449, .active), (0.45, .surge),
-            (0.899, .surge), (0.90, .storm), (0.65, .storm), (0.649, .surge),
-            (0.30, .surge), (0.299, .active), (0.08, .active), (0.079, .calm)
+    func testWeatherTierThresholdsAreInclusiveAtTheirLowerBound() {
+        let boundaries: [(Double, WeatherTier, WeatherTier)] = [
+            (0.25, .calm, .active), (0.5, .active, .surge), (0.75, .surge, .storm)
         ]
-        for (index, sample) in samples.enumerated() {
-            sky.advance(queue: sample.0, at: Self.now + Double(index * 120))
-            XCTAssertEqual(sky.tier, sample.1, "queue \(sample.0)")
+        for (storm, lower, upper) in boundaries {
+            XCTAssertEqual(WeatherTier(storm: storm.nextDown), lower, "just below \(storm)")
+            XCTAssertEqual(WeatherTier(storm: storm), upper, "at \(storm)")
+            XCTAssertEqual(WeatherTier(storm: storm.nextUp), upper, "just above \(storm)")
         }
     }
 
-    func testQueueHysteresisIsAppliedOnObservationStepAndWeatherOverrideDoesNotWriteIt() {
+    func testQueueWeatherRisesAndFallsWithoutBeingResetByOverride() {
         let world = CityWorldSimulation(), paths = CitySceneStaticPaths(scape: Self.scape)
         var snapshot = CityRenderHarness.fixture(.demo, date: Self.now)
         func render(_ offset: Double, queue: Double? = nil, override: WeatherTier? = nil) -> CityFrameState {
@@ -1047,8 +1045,9 @@ final class ClusterMoodTests: XCTestCase {
                                moodOverride: override.map { world.mood.withWeatherTier($0) })
         }
         let samples: [(Double, Double?, WeatherTier)] = [
-            (0, 0, .calm), (1, 0.5, .active), (120.75, 0.5, .active),
-            (121, nil, .active), (121.25, 0.5, .surge), (241.25, 0.35, .surge), (361.25, 0.5, .surge)
+            (0, 0, .calm), (1, 0.68, .calm), (20, nil, .calm), (40, nil, .active),
+            (121, nil, .surge), (241, nil, .surge), (241.25, 0.35, .surge),
+            (361.25, nil, .surge), (361.5, 0.28, .surge)
         ]
         for (offset, queue, tier) in samples {
             let frame = render(offset, queue: queue)
@@ -1056,11 +1055,16 @@ final class ClusterMoodTests: XCTestCase {
             XCTAssertEqual(frame.mood.tier, tier, "tier is published on the same step")
             XCTAssertEqual(frame.policy.wet, tier >= .surge)
         }
-        let forced = render(481.25, queue: 0.28, override: .storm)
+        let forced = render(481.5, override: .storm)
         XCTAssertEqual(forced.directives.world.sky.tier, .active)
         XCTAssertEqual(forced.mood.tier, .storm)
+        XCTAssertGreaterThan(forced.directives.world.sky.storm, 1)
         XCTAssertTrue(forced.policy.wet)
-        XCTAssertFalse(render(481.5).policy.wet)
+        let resumed = render(481.75)
+        XCTAssertEqual(resumed.directives.world.sky.tier, .active)
+        XCTAssertEqual(resumed.mood.tier, .active)
+        XCTAssertLessThan(resumed.directives.world.sky.storm, 0.5)
+        XCTAssertFalse(resumed.policy.wet)
     }
 
     func testLegacyQueuePressureUsesRequestedGPUsRatherThanJobCount() {

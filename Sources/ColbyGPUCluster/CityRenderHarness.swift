@@ -266,7 +266,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         func violation(_ message: String) {
             errors += 1
             print("placement-audit VIOLATION: \(message)") }
-        func check(_ rect: CGRect, _ tag: CityOccupancy.Tag, _ limits: [CityOccupancy.Tag: CGFloat]) {
+        func check(_ rect: CGRect, _ tag: WorldSpace.Statics.Tag, _ limits: [WorldSpace.Statics.Tag: CGFloat]) {
             for item in occupancy.footprints { guard let clearance = limits[item.tag], tag != item.tag || item.rect != rect else { continue }
                 let dx = max(item.rect.minX - rect.maxX, 0, rect.minX - item.rect.maxX)
                 let dy = max(item.rect.minY - rect.maxY, 0, rect.minY - item.rect.maxY)
@@ -279,7 +279,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if CityPlacementResolver.surfaceZ(of: rect, scape: scape, occupancy: occupancy) != z {
                 violation("Wrong elevation \(z) at \(rect)") } }
         for prop in plan.props { let rect = prop.rotatedFootprintRect
-            check(rect, .prop, CityOccupancy.propBlockers)
+            check(rect, .prop, WorldSpace.Statics.propBlockers)
             surface(rect, prop.z) }
         let control = scape.trafficControl
         let signals = control.controls.filter { $0.kind == .signal }.flatMap(\.approaches)
@@ -289,7 +289,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             check(rect, .lamp, CityPlacementResolver.trafficPostBlockers)
             surface(rect, 0) }
         let slabs = occupancy.footprints.filter { $0.tag == .plot }
-        func street(_ rect: CGRect, _ z: CGFloat, parked: Bool) { if parked { check(rect, .parkedCar, CityOccupancy.parkedCarBlockers) }
+        func street(_ rect: CGRect, _ z: CGFloat, parked: Bool) { if parked { check(rect, .parkedCar, WorldSpace.Statics.parkedCarBlockers) }
             if z != 0 || slabs.contains(where: { $0.rect.intersects(rect) }) { violation("Off street: \(rect)") } }
         for spot in plan.fleetSpots.values { street(spot.footprint, spot.surfaceZ, parked: true) }
         for spot in plan.commuteSpots.values.joined() { street(spot.footprint, spot.surfaceZ, parked: true) }
@@ -423,7 +423,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         if requestedSubjects != nil, !checksCoverage || names.isEmpty || !names.allSatisfy({ name in scape.plots.contains { $0.id == name || $0.node.name == name } }) {
             throw ArgumentError("--city-subject-plots requires a non-cycle capture and valid comma-separated plot IDs or host names") }
         let staticPaths = cycle?.paths ?? CitySceneStaticPaths(scape: scape, subjectPlots: subjectPlots, subjectCamp: subjectCamp)
-        func primaryCamp(_ roster: CityCampRoster) -> Int? {
+        func primaryCamp(_ roster: LaborLedger.Camps) -> Int? {
             staticPaths.campgrounds.indices.max { roster.count($0) < roster.count($1) } }
         let idleHours = [0.0, 0.5, 6, 24, 168], milestones = scenario == "lifecycle" ? [18, 23, 29, 35] : [4, 9, 14, 20]
         func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool, crashes: [Crash] = []) {
@@ -1030,12 +1030,12 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 return job
             } : []
             let resources = original.gres.map { usage($0, active ? $0.count : 0) }
-            var node = ClusterNode(name: original.name, gres: resources, state: down ? "DRAIN" : active ? "ALLOCATED" : "IDLE",
+            let node = ClusterNode(name: original.name, gres: resources, state: down ? "DRAIN" : active ? "ALLOCATED" : "IDLE",
                 status: down ? .drain : active ? .busy : .idle, stateLabel: down ? "Drained" : active ? "Allocated" : "Idle",
                 jobs: runs, memoryMB: .init(total: 524_288, allocated: active ? 490_000 : 0),
-                lastBusyAt: calm ? date - age : nil, lastJobEnd: calm ? date - age : nil)
-            node.trend = .init(duty30m: burn ? 0.98 : 0, duty3d: burn ? 0.97 : 0, wear24h: mode.contains("hazard") ? 1 : 0,
-                thermal30m: burn ? 0.96 : 0, downSince: down ? date - age : nil, lastActiveAt: parked ? date - age : nil)
+                lastBusyAt: calm ? date - age : nil, lastJobEnd: calm ? date - age : nil,
+                trend: .init(duty30m: burn ? 0.98 : 0, duty3d: burn ? 0.97 : 0, wear24h: mode.contains("hazard") ? 1 : 0,
+                    thermal30m: burn ? 0.96 : 0, downSince: down ? date - age : nil, lastActiveAt: parked ? date - age : nil))
             snapshot.nodes[i] = node
             if parked {
                 reservations.append(.init(name: "standby-\(node.name)", nodes: [node.name], start: date - age, end: date + age))
@@ -1162,6 +1162,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                               jobState: "RUNNING", node: "n15", expiresAt: date.addingTimeInterval(7200))]
         case "thermal":
             prior = s
+            s.telemetry?.sampledAt = date
             s.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 84
         case "stalled":
             if let total = s.telemetry?.nodes["n7"]?.devices.first?.memoryTotalMiB {
@@ -1315,6 +1316,18 @@ enum TourCheck: String, CaseIterable {
             var old: [UInt32: Locomotion.Body] = [:], dead: [UInt32: Locomotion.Body] = [:]
             if let previous { for body in previous.motion.bodies {
                 if body.prone { dead[body.id] = body } else { old[body.id] = body } } }
+            // A first impact can kill on the handoff tick. Match the previous
+            // street sample before auditing either living bodies or remains.
+            if let previous {
+                for body in c.bodies where old[body.id] == nil && dead[body.id] == nil && body.owner == .citizen(body.id) {
+                    guard var source = previous.motion.citizens.first(where: { $0.id == body.id }), source.kind == .civilian,
+                          source.owner == body.owner, body.kind == .runner else { invalid(body.id, "no street origin"); continue }
+                    if source.lastStep > 0 { source.p = source.position((Double(w.step - source.lastStep) / Double(source.stride)).clamped(to: 0...1)) }
+                    if simd_distance_squared(body.prev, source.p) > 0.0001 || c.citizens.contains(where: { $0.id == body.id }) {
+                        invalid(body.id, "discontinuous or duplicated street handoff") }
+                    source.kind = .runner; old[body.id] = source
+                }
+            }
             var members = SIMD16<UInt8>.zero, used = SIMD16<Int>.zero
             for b in c.bodies where !b.prone { let start = old.removeValue(forKey: b.id), p = CGPoint(city: b.p), ord = Int(b.plot)
                 if b.kind.crew || b.slot >= 0 { guard w.crews.indices.contains(b.slot) else { invalid(b.id, "invalid crew"); continue }
@@ -1327,7 +1340,11 @@ enum TourCheck: String, CaseIterable {
                         if let air = crew.air {
                             if !b.winching || crew.phase != .onScene || air.extracting || origin.cityDistance(crew.position(1)) > 0.01
                                 || abs(b.prev.z - Float(crew.height(1))) > 0.01 { invalid(b.id, "not winching under \(crew.id)") }
-                        } else if !crew.deployed || origin.cityDistance(CGPoint(city: c.gate(crew, f, bounds))) > 2.0001 { invalid(b.id, "not at \(crew.id)") }
+                        } else if let bounds {
+                            if !crew.deployed || origin.cityDistance(CGPoint(city: c.gate(crew, f, bounds))) > 2.0001 { invalid(b.id, "not at \(crew.id)") }
+                        } else if !crew.deployed || c.serviceDock(crew, member: b.member, field: f).map({ origin.cityDistance(CGPoint(city: $0)) <= 0.8501 }) != true {
+                            invalid(b.id, "not at the service dock of \(crew.id)") }
+                        if previous.motion.table.seats[b.slot]?.contains(where: { $0.id == b.id }) != true { invalid(b.id, "not aboard \(crew.id)") }
                         if previous.crews[b.slot].deployedMask & bit != 0 { used[b.slot] += 1; changes.append("reinforcement") } }
                 } else if start == nil, previous != nil, c.spawnedAt[b.plot] != w.step,
                           !(b.camp >= 0 && b.kind == .runner && c.bodies.contains { $0.plot == b.plot && c.loose($0, f) }) { invalid(b.id, "no outbreak or spill") }
@@ -1366,8 +1383,12 @@ enum TourCheck: String, CaseIterable {
                 case .decay where !corpse && !b.kind.crew && b.surface == .water && age >= 1: break
                 case .decay where corpse && f.index(CGPoint(city: b.p)).map({ f.gore[$0] > 0 }) == true: break
                 case .haul where corpse && b.load == 2 && c.retirements[UInt32(bitPattern: b.target)].map({ $0.step == w.step && $0.kind == .board && $0.to == exit?.to }) == true: break
+                case .salvage where corpse && b.load == 0 && b.target < 0 && previous.crews.contains(where: { ship in
+                    guard ship.role == .shuttle, ship.job == 2, ship.phase == .working, let since = ship.onTask,
+                          Double(w.step) * WorldClock.dt - since >= 6, ship.position(1).cityDistance(CGPoint(city: b.p)) < 0.01 else { return false }
+                    return w.crews[ship.slot].position(1).cityDistance(CGPoint(city: b.p)) < 0.01 }): break
                 case .absorb where corpse && b.load == 0 && w.crews.contains(where: {
-                    $0.role == .golem && $0.deployed && $0.position(1).cityDistance(CGPoint(city: exit!.from)) < 1.8 }): break
+                    $0.role == .golem && $0.deployed && $0.handContact(in: f).cityDistance(CGPoint(city: exit!.from)) < 1.8 }): break
                 default: invalid(b.id, "disappeared without a valid retirement")
                     fail(b.surface == .air ? .ballistic : .noPop, "step \(w.step): lost \(b.id)") } }
             for e in c.retirements.values where e.step == w.step { changes.append("\(e.kind)") }
@@ -1403,7 +1424,16 @@ enum TourCheck: String, CaseIterable {
             let current = b.plotIDs.isEmpty ? -1 : 1 + (w.step - 1) % b.plotIDs.count
             var local = Set<Int>(), charred = Set<Int>()
             func allow(_ i: Int) { local.insert(i); b.neighbors(i) { local.insert($0) } }
-            for (id, p) in w.craters where old.craters[id] != p || w.pendingImpacts[id] == w.step { if let i = b.index(p) { allow(i) } }
+            for (id, p) in w.craters where old.craters[id] != p || w.pendingImpacts[id] == w.step {
+                guard let i = b.index(p) else { continue }
+                allow(i)
+                // The impact chars the core and its four same-plot neighbours
+                // immediately, before ordinary fire and decal decay run.
+                let fade = w.step.isMultiple(of: 12) ? 1 : 0
+                func impactChar(_ j: Int) {
+                    let level = j == i ? 255 : 128
+                    if b.plot[j] == b.plot[i], Int(b.scorch[j]) == level - fade { charred.insert(j) } }
+                impactChar(i); b.neighbors(i, impactChar) }
             var deposits = local
             for p in w.landed where Int(p.land) == w.step { let i = Int(p.cell)
                 if p.kind == .water || p.kind == .decon { allow(i) } else { local.insert(i) }
@@ -1412,7 +1442,7 @@ enum TourCheck: String, CaseIterable {
             for world in [old, w] { for body in world.motion.bodies { if let i = b.index(CGPoint(city: body.p)) { allow(i) } }
                 for c in world.crews where c.air == nil && c.deployed { if let i = b.index(c.position(1)) { allow(i) } }
                 for i in world.wrecks.keys { allow(i) } }
-            let golem = w.crews.first { $0.role == .golem && $0.deployed }?.position(1)
+            let golem = w.crews.first { $0.role == .golem && $0.deployed }?.handContact(in: b)
             let changing = old.changing.union(w.changing).union(w.plots.keys.filter { w.plots[$0]?.pressure != old.plots[$0]?.pressure })
             let reconcile = changing.compactMap { b.perimeters[$0]?.cityInset(-b.cell) }
             let spores = sporesChanged && w.step.isMultiple(of: 2)
@@ -1423,10 +1453,24 @@ enum TourCheck: String, CaseIterable {
                 let p = b.center(i)
                 func near(_ test: (Int) -> Bool) -> Bool { var found = test(i); b.neighbors(i) { if !found { found = test($0) } }; return found }
                 func clearing() -> Bool { golem.map({ p.cityDistance($0) <= 3 }) == true || w.motion.bodies.contains {
-                    $0.kind == .worker && $0.surface == .ground && $0.hp > 0 && p.cityDistance(CGPoint(city: $0.p)) <= 1.2 } }
+                    $0.kind == .worker && $0.surface == .ground && $0.hp > 0 && p.cityDistance(CGPoint(city: $0.p)) <= 1.2 }
+                    || w.crews.contains { c in
+                        guard c.role == .shuttle, c.phase == .working, c.job == 2, old.plots[c.plot]?.life == .swept,
+                              c.isle == (w.isles.slot(b.ordinal[c.plot]!) ?? -1),
+                              c.s == c.lane.length, c.air?.stations.first == b.center(c.target) else { return false }
+                        let hoist = c.position(1)
+                        return hoist.cityDistance(b.center(c.target)) < 0.001 && p.cityDistance(hoist) <= 3 } }
+                func seededByShell() -> Bool {
+                    for shell in w.blasts where shell.mossSeed > 0 && shell.r > shell.rPrev {
+                        let dx = Float(p.x) - shell.o.x, dy = Float(p.y) - shell.o.y, d2 = dx * dx + dy * dy
+                        guard d2 >= shell.rPrev * shell.rPrev, d2 < shell.r * shell.r, d2 < shell.bowl * shell.bowl else { continue }
+                        let dose = UInt8((shell.mossSeed * (1 - Curve.ss(0, shell.bowl, sqrt(d2)))).rounded())
+                        if dose > a.moss[i], b.moss[i] == dose { return true } }
+                    return false }
                 let tending = Int(b.plot[i]) == current, moss = Int(b.moss[i]) - Int(a.moss[i])
                 if moss != 0, !(tending && abs(moss) <= 16), !(moss < 0 && (a.fire[i] > 0 || b.fire[i] > 0 && moss >= -47 || clearing())),
                    !w.motion.retirements.values.contains(where: { $0.step == w.step && ($0.kind == .absorb || $0.kind == .decay) && b.index(CGPoint(city: $0.from)) == i }),
+                   !seededByShell(),
                    !w.craters.contains(where: { b.index($0.value) == i && (old.craters[$0.key] != $0.value || w.pendingImpacts[$0.key] == w.step) }) {
                     fail(.locality, "step \(w.step): unexplained moss change at \(i)") }
                 if a.rubble[i] > b.rubble[i], (w.wrecks[i]?.tow ?? -1) < 0, !clearing() {
@@ -1437,6 +1481,17 @@ enum TourCheck: String, CaseIterable {
                    !changing.contains(where: { w.plots[$0]?.pressure.health == .collapsed && old.plots[$0]?.pressure.health != .collapsed
                        && b.bounds[$0]?.cityInset(-3.5 - b.cell / 2).contains(p) == true }) {
                     fail(.locality, "step \(w.step): rubble at \(i) without contact or debris") }
+                // A hot pressure wave also chars wet or fuel-free ground. Require
+                // both contact with this tick's shell and its exact integrated dose.
+                if b.scorch[i] > a.scorch[i], !w.blasts.isEmpty {
+                    var level = a.scorch[i]
+                    for wave in w.blasts where wave.heat > 0 {
+                        let d = SIMD2(Float(p.x) - wave.o.x, Float(p.y) - wave.o.y), r2 = simd_length_squared(d)
+                        guard r2 >= wave.rPrev * wave.rPrev, r2 < wave.r * wave.r else { continue }
+                        let s = Float(level) / 255, h = wave.heat * wave.pressure(sqrt(r2))
+                        level = UInt8((255 * (s + (1 - s) * Curve.psi(0.35 * h))).rounded()) }
+                    if Int(level) - (w.step.isMultiple(of: 12) ? 1 : 0) == Int(b.scorch[i]) { charred.insert(i) }
+                }
                 if b.scorch[i] > a.scorch[i], !(tending && b.scorch[i] - a.scorch[i] <= 16), Int(b.scorch[i]) > Int(b.fire[i]) * 4 / 5, !charred.contains(i),
                    !w.motion.feet.contains(where: { p.cityDistance($0) <= b.cell * 1.5 }) {
                     fail(.locality, "step \(w.step): scorch at \(i) without decay, fire, foot or parcel") }
@@ -1881,7 +1936,7 @@ enum TourCheck: String, CaseIterable {
             func recordCrater(_ id: String, _ founded: Double?) { guard let start = craters.removeValue(forKey: id) else { return }
                 let delay = founded.map { $0 - start }
                 if delay.map({ (0...100).contains($0) }) != true {
-                    audit.fail(.cycleDeterminism, "run \(run + 1) \(id) crater at \(start)s did not reach foundations within 100s") }
+                    audit.fail(.cycleDeterminism, "run \(run + 1) \(id) crater at \(start)s did not reach foundations within 100s (actual: \(String(describing: delay))s)") }
                 craterRebuilds.append(["run": run + 1, "plot": id, "crater": start, "foundations": jsonTime(founded),
                                        "rebuildSeconds": jsonTime(delay)]) }
             func jsonTime(_ time: Double?) -> Any { time.map { $0 as Any } ?? NSNull() }
@@ -1908,7 +1963,7 @@ enum TourCheck: String, CaseIterable {
                                      "walls": world.field.sealed.count { $0 > 0 }, "loose": world.motion.bodies.count { world.motion.loose($0, world.field) },
                                      "zombies": world.motion.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.motion.remains.count]
                     clearAt350.append(remaining)
-                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.motion.remains.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
+                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(Array(world.motion.remains).map { ($0.id, $0.plot, $0.since, $0.target) })") } }
                 guard run == 0 else { continue }
                 func note(_ key: String) {
                     if let last = intervals[key]?.indices.last, intervals[key]![last][1] >= time - WorldClock.dt { intervals[key]![last][1] = time }
@@ -1952,7 +2007,9 @@ enum TourCheck: String, CaseIterable {
             + ["fire", "wreck", "tow", "military", "fireHeli", "milHeli", "repairing", "golem", "towHaul", "kaijuWalk"] where intervals[key] == nil {
             audit.fail(.cycleDeterminism, "missing \(key)") }
         let ratio = Double(audit.counts["haul", default: 0]) / Double(max(1, audit.counts["settle", default: 0]))
-        if ratio < 0.30 { audit.fail(.locality, "haul/settle \(ratio) below 0.30") }
+        if ratio < 0.30 {
+            let removals = ["settle", "haul", "absorb", "decay", "salvage"].map { "\($0)=\(audit.counts[$0, default: 0])" }
+            audit.fail(.locality, "haul/settle \(ratio) below 0.30: \(removals.joined(separator: ", "))") }
         return audit.summary(dropped: drops).merging(["scenario": "demo-cycle", "haulRatio": ratio, "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
                 "clearAt350": clearAt350, "outbreakClearance": outbreakClearance, "craterRebuilds": craterRebuilds,
                 "pauseAt": pauseAt, "pauseSeconds": 10,
@@ -2071,8 +2128,8 @@ enum TourCheck: String, CaseIterable {
                 let sites = f.cells(in: plot.footprint.cityInset(-8)).filter { let flags = f.flags[$0]
                     return flags & WorldField.walkable != 0 && flags & (WorldField.barrier | WorldField.riverWater) == 0 }
                 guard !sites.isEmpty else { violations.append("\(name) has no parcel landing sites"); continue }
-                // Recreate the same rolling cohort at the cap on every tick, so real emissions
-                // cannot evict benchmark load. Each trajectory advances until its staggered arrival.
+                // Describe the rolling cohort at the cap. Only launch missing trajectories;
+                // the rest are already in flight and must not be injected or applied again.
                 let packets: [[WorldState.Parcel]] = (start..<(start + fixedTicks)).map { step in
                     (0..<cap).map { k in
                         let delay = k / (cap / flight), j = k % (cap / flight) * flight + (step - start + delay) % flight
@@ -2083,7 +2140,22 @@ enum TourCheck: String, CaseIterable {
                                      mass: water ? 96 : 120, kind: water ? .water : .decon, src: syntheticSrc + Int16(j), zone: ord) } }
                 director.benchmarkInputs = { state, inputs in
                     let offset = state.clock.step - start
-                    if packets.indices.contains(offset) { inputs.parcels = packets[offset] } } }
+                    guard packets.indices.contains(offset) else { return }
+                    var room = cap - state.parcels.count
+                    guard room > 0 else { return }
+                    if room == cap { inputs.parcels = packets[offset]; return }
+                    var flying = SIMD4<UInt64>.zero
+                    for parcel in state.parcels {
+                        let slot = Int(parcel.src) - Int(syntheticSrc)
+                        if (0..<cap).contains(slot) { flying[slot >> 6] |= 1 << (slot & 63) } }
+                    inputs.parcels.reserveCapacity(room)
+                    // Packets are sorted by landing step. If genuine emissions occupy slots,
+                    // prioritize the nearest missing arrivals and leave future ones unlaunched.
+                    for parcel in packets[offset] {
+                        let slot = Int(parcel.src) - Int(syntheticSrc)
+                        guard flying[slot >> 6] & (1 << (slot & 63)) == 0 else { continue }
+                        inputs.parcels.append(parcel); room -= 1
+                        if room == 0 { break } } } }
             var samples: [Double] = [], stepped: [Double] = [], worldSteps: [Double] = []
             samples.reserveCapacity(ticks)
             var lastStep = director.worldState.clock.step

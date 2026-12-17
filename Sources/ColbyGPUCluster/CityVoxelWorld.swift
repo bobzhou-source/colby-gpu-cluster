@@ -248,8 +248,8 @@ enum CityVoxelProps {
     IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight).forEachCrystal(count: count, visit) }
   static let crashedIslandCourtRadius: CGFloat = 3.5
   static func crashedIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype,
-                            stage: AbandonmentStage, waterZ: Int) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
-    let age = stage.rawValue, x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = islandTexelsPerUnit
+                            wear: Wear, waterZ: Int) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+    let erosion = Curve.ss(0, 0.90, wear), age = Int((4 * erosion).rounded()), x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = islandTexelsPerUnit
     let cols = max(1, width / 10), rows = max(1, depth / 7), court = CGPoint.zero.citySquare(crashedIslandCourtRadius * density)
     let courtMargin = court.cityInset(-10)
     let supports = CityVoxelCivic.massFootprints(archetype).map {
@@ -265,10 +265,10 @@ enum CityVoxelProps {
       let tile = CGRect(x: x, y: y, width: w, height: d), dryCourt = tile.intersects(court)
       let shoulder = supports.contains { $0.intersects(tile) }
       let edge = max(abs(u), abs(v)) + abs(u * v) / 450 + (hash / 31 % 9) - 4
-      let inlet = u > 2 && v > 8 && u + v > 68 - 10 * age + hash % 13
+      let inlet = u > 2 && v > 8 && u + v > 68 - Int(40 * erosion) + hash % 13
       let swale = v > 52 && abs(u + 32) < (v - 35) / 3 + age * 2
       let flood = !dryCourt && !shoulder && (inlet || swale)
-      guard edge < 109 - age * 2 || dryCourt || shoulder || flood && edge < 114 else { return }
+      guard edge < 109 - Int(8 * erosion) || dryCourt || shoulder || flood && edge < 114 else { return }
       let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1))
       let flooded = cap < waterZ
       let moss = !dryCourt && !flooded && (hash % 17 < 3 + age || edge > 80 && hash % 9 < 5 + age)
@@ -288,7 +288,7 @@ enum CityVoxelProps {
         fallenIslandTree(&s, x: px, y: py, z: cap, age: age) } }
     // Fault the rock, not the water plane or the reserved dry court.
     for row in 0..<rows {
-      let (y, d) = tileSpan(row, of: rows, length: depth), gap = 4 + age * 2 + damage.noise(row) % 3
+      let (y, d) = tileSpan(row, of: rows, length: depth), gap = 4 + Int(8 * erosion) + damage.noise(row) % 3
       for fork in [false, true] where !fork || y < -depth / 7 {
         let u = fork ? 84 - row * 50 / rows : 12 + row * 74 / rows, x = x0 + width * u / 100 + damage.noise(row * 3) % 11 - 5
         if !courtMargin.intersects(CGRect(x: x, y: y, width: gap, height: d)) { damage.carve(&bed, x, y, bottom, gap, d, 20 - bottom, soot: 2) } } }
@@ -336,18 +336,18 @@ enum CityVoxelProps {
           s.place((u - 7, v - reach, t, 16, reach * 2, 8, leaf), (u - 5, v - reach + 3, t + 8, 11, reach + 2, 5, .leaf(0x788753)))
           s.paint(u + 1, v + 1, t + 6, 8, reach, 5, .leaf(0x414F38)) } } }
   }
-  static func brokenIslandFountain(stage: AbandonmentStage) -> Voxels { .sculpt { s in
-    let age = stage.rawValue, radius = 42, dust = Ink.stone(0x7B7061), rim = Ink.stone(0xAEA089), cut = Ink.stone(0x4D443E)
+  static func brokenIslandFountain(wear: Wear) -> Voxels { .sculpt { s in
+    let erosion = Curve.ss(0, 0.90, wear), age = Int((4 * erosion).rounded()), radius = 42, dust = Ink.stone(0x7B7061), rim = Ink.stone(0xAEA089), cut = Ink.stone(0x4D443E)
     Voxels.roundRows(38, step: 2) { y, half in
       let cleft = y * 3 / 5 + (y + 38) % 7, left = max(-half, cleft - 2), right = min(half, cleft + 2)
       s.paint(-half, y, 0, min(half, left) + half, 3, 2, dust)
       s.paint(max(-half, right), y, 0, half - max(-half, right), 3, 2, dust) }
     for i in 0..<32 {
       let angle = Double(i) * .pi / 16, x = Int((cos(angle) * Double(radius - 5)).rounded()), y = Int((sin(angle) * Double(radius - 5)).rounded())
-      let missing = (3...8).contains(i) || (18...20).contains(i) || i % 7 < age && i < 17
+      let missing = (3...8).contains(i) || (18...20).contains(i) || Float(i % 7) < 4 * erosion && i < 17
       if missing { let u = x + x / 5, v = y + y / 5
         if i % 2 == 0 { s.place((u - 4, v - 2, 0, 9, 6, 4, cut), (u - 2, v - 1, 4, 6, 4, 2, rim)) }
-      } else { let h = max(3, 11 + i * 7 % 5 - age * 2)
+      } else { let h = max(3, 11 + i * 7 % 5 - Int(8 * erosion))
         s.place((x - 6, y - 6, 0, 12, 12, h, dust), (x - 5, y - 5, h, 10, 10, 2, rim)) } }
     let crown = max(3, 10 - age)
     s.place((-9, -8, 1, 16, 16, 4, cut), (-6, -5, 5, 9, 10, crown, dust), (-6, -4, crown + 5, 5, 8, 2, rim),
@@ -563,8 +563,8 @@ struct CityTerrainField {
   struct Chunk { let key: String, origin: CGPoint, box: CityWorldBox, screenBounds: CGRect, stack: Voxels }
   var bounds: CGRect { grid.bounds }
   let chunks: [Chunk], projectedBounds: CGRect, canyon: CanyonTerrain?
-  private let index: CitySceneStaticPaths.ProjectedCullIndex, grid: Grid, river, island: CityOccupancy.Polygon?
-  init(bounds: CGRect, roads: CityRoadNetwork, occupancy: CityOccupancy, reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
+  private let index: CitySceneStaticPaths.ProjectedCullIndex, grid: Grid, river, island: WorldSpace.Statics.Polygon?
+  init(bounds: CGRect, roads: CityRoadNetwork, occupancy: WorldSpace.Statics, reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
     var grid = Grid(bounds: bounds)
     for r in roads.segments { let pad = r.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: r.half) : 0
       if r.isHorizontal || r.isVertical { grid.flatten(roads.asphaltRect(for: r).cityInset(-pad), skirt: r.layer == .country ? 2.1 : 1.5) }
@@ -586,9 +586,9 @@ struct CityTerrainField {
     if river?.contains(point) == true, island?.contains(point) != true { return Water.surfaceZ }
     return grid.cellIndex(x, y).map { CGFloat(grid.heights[$0]) / Self.texelsPerUnit } ?? 0 }
   func visibleChunks(intersecting rect: CGRect) -> [Int] { index.indices(intersecting: rect) }
-  func foothillPines(avoiding forest: [Tree], occupancy: CityOccupancy) -> [Tree] { var pines: [Tree] = []
+  func foothillPines(avoiding forest: [Tree], occupancy: WorldSpace.Statics) -> [Tree] { var pines: [Tree] = []
     let (rows, columns) = (grid.rows, grid.columns), site = 7
-    let blocked: Set<CityOccupancy.Tag> = [.road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .lamp, .campground, .campClearing, .woodland, .prop, .parkedCar, .activity, .fixture, .tree]
+    let blocked: Set<WorldSpace.Statics.Tag> = [.road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .lamp, .campground, .campClearing, .woodland, .prop, .parkedCar, .activity, .fixture, .tree]
     scanTiles(columns - 1, rows - 1, from: (1, 1), step: site) { col, row in let grove = Self.noise(CGFloat(col) / 19, CGFloat(row) / 19, 53)
       if grove < -0.34 || (grove < 0.12 && Self.hash(col, row, 43) % 3 == 0) { return }
       var best: (rank: Int, i: Int, j: Int, roll: Int)?
@@ -629,7 +629,7 @@ struct CityTerrainField {
         if d < skirt { grid.mask[k] = min(grid.mask[k], UInt8((Field.ease(d / skirt) * 255).rounded())) } } }
     mutating func flatten(_ rect: CGRect, skirt: CGFloat) { grade(rect, skirt: skirt, distance: rect.cityDistance(to:)) }
     mutating func flatten(from a: CGPoint, to b: CGPoint, reach: CGFloat, skirt: CGFloat) { grade(CGRect.citySpan(a, b).cityInset(-reach), skirt: skirt) { cityPointSegmentDistance($0, a, b) - reach } }
-    mutating func flatten(_ polygon: CityOccupancy.Polygon, skirt: CGFloat) { cells(polygon.bounds) { grid, k, p in if polygon.contains(p) { grid.mask[k] = 0 } }
+    mutating func flatten(_ polygon: WorldSpace.Statics.Polygon, skirt: CGFloat) { cells(polygon.bounds) { grid, k, p in if polygon.contains(p) { grid.mask[k] = 0 } }
       for i in polygon.points.indices { flatten(from: polygon.points[i], to: polygon.points[(i + 1) % polygon.points.count], reach: 0, skirt: skirt) } }
     mutating func shape(hills: [CitySceneStaticPaths.Hill]) { func offset(_ n: Int) -> CGFloat { (CGFloat(n) + 0.5) * pitch }
       let north = (0..<columns).map { Ridge(along: offset($0), length: bounds.width, phase: 0.7) }, west = (0..<rows).map { Ridge(along: offset($0), length: bounds.height, phase: 1.5) }
@@ -809,10 +809,10 @@ extension CityRenderer {
   }
 }
 enum CityVoxelTerrain { static func hillFootprint(_ h: CitySceneStaticPaths.Hill) -> CGRect { CGPoint(x: h.x, y: h.y).citySquare(h.radius) }
-  static func hillIsClear(_ h: CitySceneStaticPaths.Hill, occupancy o: CityOccupancy) -> Bool { let rect = hillFootprint(h)
-    return o.isClear(rect: rect.cityInset(-0.5), blockedBy: Set(CityOccupancy.Tag.allCases)) && !o.touchesWater(rect, margin: 1.5) }
+  static func hillIsClear(_ h: CitySceneStaticPaths.Hill, occupancy o: WorldSpace.Statics) -> Bool { let rect = hillFootprint(h)
+    return o.isClear(rect: rect.cityInset(-0.5), blockedBy: Set(WorldSpace.Statics.Tag.allCases)) && !o.touchesWater(rect, margin: 1.5) }
   static func auditHills(staticPaths: CitySceneStaticPaths) -> Int {
-    let tags: Set<CityOccupancy.Tag> = [.road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall, .bridge, .campground, .campClearing, .activity, .river]
+    let tags: Set<WorldSpace.Statics.Tag> = [.road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall, .bridge, .campground, .campClearing, .activity, .river]
     var violations = 0
     for hill in staticPaths.hills { let rect = hillFootprint(hill)
       for footprint in staticPaths.occupancy.footprints where tags.contains(footprint.tag) && footprint.rect.intersects(rect) { violations += 1
@@ -1171,8 +1171,8 @@ enum CityVoxelWatercraft {
           (14, -1, deckZ, 2, 2, 2, .metal(iron)), (25, 0, deckZ, 1, 1, 4, .metal(brass)), (24, -1, 10, 3, 3, 3, .glass(lit ? 0xFFC779 : 0xD8A35A, lit ? 255 : 0)), (24, -1, 13, 3, 3, 1, .metal(brass)),
           (-29, 0, deckZ, 1, 1, 14, .metal(iron)), (-29, 1, deckZ + 11, 1, 4, 3, 0x2F6FA0)) } }
   static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?, trim: CGFloat) -> Voxels { .sculpt(ferry(lit: lit)) { hull in hull.magnify(by: Float(scale))
-    port?.addAboard(CityWatercraftCrew.port, to: &hull, trim: trim)
-    starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull, trim: trim) } }
+    port?.addAboard(CityPathGraph.Watercraft.port, to: &hull, trim: trim)
+    starboard?.addAboard(CityPathGraph.Watercraft.starboard, to: &hull, trim: trim) } }
   static func duck(drake: Bool) -> Voxels { .sculpt { s in let brown: UInt32 = drake ? 0x736F67 : 0x8B694C, wing: UInt32 = drake ? 0xA6A299 : 0xBF9868, head: UInt32 = drake ? 0x286857 : 0xA78159
     s.place((-4, -2, 0, 7, 4, 2, Ink(brown)), (-5, -1, 1, 2, 2, 1, Ink(wing)), (-3, -2, 2, 4, 4, 1, Ink(wing)))
     for y in [-2, 1] { s.paint(-3, y, 1, 2, 1, 1, Ink(drake ? 0x516B95 : 0x765238)) }
@@ -1195,7 +1195,7 @@ enum CityVoxelWatercraft {
   static func rowboat(frame: Int?, rower: CityVoxelActors? = nil) -> Voxels { .sculpt(rowboatHull()) { hull in if let frame { addOars(to: &hull, frame: frame)
     } else { for y in [-5, 4] { hull.place((-10, y, rowerSeatTexels, 16, 1, 1, .timber(Props.woodEdge)), (5, y - 1, rowerSeatTexels, 4, 2, 1, .timber(Props.wood))) } }
     hull.magnify(by: Float(scale))
-    rower?.addAboard(CityWatercraftCrew.rowing, to: &hull) } }
+    rower?.addAboard(CityPathGraph.Watercraft.rowing, to: &hull) } }
   private static func addOars(to s: inout Voxels, frame: Int) {
     let stroke = rowerStroke(frame: frame), handleX = oarHandleX(sweep: stroke.sweep), bladeX = Int((5 * stroke.sweep).rounded()), gripZ = rowerSeatTexels + 3, oar: UInt32 = Props.woodEdge
     for sign in [-1, 1] { for step in 0...11 { let t = step < 5 ? CGFloat(step) / 4 : CGFloat(step - 4) / 7
@@ -1212,8 +1212,10 @@ enum CityVoxelWatercraft {
       for y in start..<hullSide { let t = CGFloat(y - start) / CGFloat(max(1, hullSide - start)), sag = Int((4 * t * (1 - t) * 2).rounded())
         s.paint(x, y, -5 + Int((CGFloat(2) * t).rounded()) - sag, 1, 1, 1, .timber(hemp)) } } } } }
 extension CityRenderer {
-  func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, crew: CityWatercraftCrew, bounds: CGRect, load: CGFloat, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?,
-               beat: Double, date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
+  func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, crew: CityPathGraph.Watercraft, depth: CityBodyDepth, load: CGFloat, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?,
+               beat: Double, date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) {
+    let bounds = ferryVisualBounds(for: ferry)
+    guard depth.sees(bounds, padX: 24, padY: 22), let voxelFrame else { return }
     func person(_ a: CityAgentFrame) -> CityVoxelActors { CityVoxelActors(agent: a, field: voxelFrame, reduceMotion: reduceMotion) }
     let port = crew.portPassenger.map(person), starboard = crew.starboardPassenger.map(person), pos = ferry.worldPosition, lit = sample.night > 0.25
     let yaw = Boat.ferryHeading(ferry) * 8 / .pi, step = Int(yaw.rounded()), angle = step & 15
@@ -1222,7 +1224,7 @@ extension CityRenderer {
     let key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-").\(trim)"
     let occluder = pos.x < Bridge.faceX + Scale.Watercraft.ferry.length / 2 ? CityBridgeArtwork.hull : nil, lantern = Boat.ferryLanternPoint(ferry), point = Iso.project(lantern.x, lantern.y, lantern.z)
     let effects: CityLiveDraw = { [self] context in drawFerryFX(context: &context, lantern: point, horn: horn, celebration: celebration, celebrationElapsed: celebrationElapsed, date: date) }
-    enqueueWatercraft(&queue, ferry.id, pos, key, angle, lighting, bounds: bounds, occluder: occluder, wake: { [self] context in
+    enqueueWatercraft(&queue, ferry.id, pos, key, angle, lighting, depth, ferryBounds: bounds, occluder: occluder, wake: { [self] context in
       drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle, load: load, beat: beat, sample: sample)
     }, effects: (point, effects)) { Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: CGFloat(trim) * .pi / 32) } }
   private func drawVoxelFerryWater(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, load: CGFloat, beat: Double, sample: CityPalette.Sample) {
@@ -1238,17 +1240,18 @@ extension CityRenderer {
     for step in 0..<arms { let along = (CGFloat(step) + drift) * (6 + 2 * load), fade = 1 - Double(step) / Double(arms) * 0.8
       for side: CGFloat in [-1, 1] { dash(-31 - along, side * (9 + along * 0.42), length: 5 + CGFloat(step), opacity: 0.7 * fade) }
       if step < 3 { dash(-33 - along, 0, length: 4, opacity: 0.5 * fade) } } }
-  func enqueueVoxelRowboat(queue: inout CityLiveQueue, pose: CityWatercraftCrew.RowboatPose, rower: CityAgentFrame, visibleRect: CGRect, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
+  func enqueueVoxelRowboat(queue: inout CityLiveQueue, pose: CityPathGraph.Watercraft.RowboatPose, rower: CityAgentFrame, depth: CityBodyDepth, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
     let frame = rower.state == .sit ? pose.frame : nil, grip = frame.map(Boat.rowerGripX(frame:)), actor = CityVoxelActors(agent: rower, field: voxelFrame, reduceMotion: reduceMotion, oarGripX: grip)
     let key = "vehicle.rowboat.voxel.\(frame ?? -1).\(actor.key)"
-    enqueueWatercraft(&queue, "river-rowboat", pose.position, key, pose.angle, lighting, visibleRect: visibleRect) { Boat.rowboat(frame: frame, rower: actor) } }
+    enqueueWatercraft(&queue, "river-rowboat", pose.position, key, pose.angle, lighting, depth) { Boat.rowboat(frame: frame, rower: actor) } }
   private func enqueueWatercraft(_ queue: inout CityLiveQueue, _ id: String, _ p: CGPoint, _ key: String, _ angle: Int, _ lighting: CityLighting.Sample,
-                   bounds: CGRect? = nil, visibleRect: CGRect? = nil, occluder: Path? = nil, wake: CityLiveDraw? = nil, effects: (origin: CGPoint, draw: CityLiveDraw)? = nil, model: () -> Voxels) {
+                   _ depth: CityBodyDepth, ferryBounds: CGRect? = nil, occluder: Path? = nil, wake: CityLiveDraw? = nil,
+                   effects: (origin: CGPoint, draw: CityLiveDraw)? = nil, model: () -> Voxels) {
     let vessel = Boat.poses.posed(key, angle: angle, model), anchor = CityWorldAnchor(x: p.x, y: p.y, z: Water.surfaceZ), origin = Iso.project(p.x, p.y, anchor.z)
-    let box = vessel.worldBox(at: p, z: anchor.z), screen = bounds ?? vessel.projectedBounds(at: origin)
-    guard visibleRect?.intersects(screen) != false else { return }
-    let ferry = bounds != nil, lightCenter = ferry ? Iso.project(p.x, p.y) : nil, order = ferry ? Iso.sortKey(x: p.x, y: p.y) : box.centroidKey
-    let entity = CitySceneEntity(id: id, anchor: anchor, sortKey: order, box: box, screenBounds: screen, hitTarget: ferry && occluder?.contains(origin) != true ? .ferry : nil)
+    let ferry = ferryBounds != nil, screen = ferryBounds ?? vessel.projectedBounds(at: origin)
+    guard ferry || depth.visible.intersects(screen) else { return }
+    let box = vessel.worldBox(at: p, z: anchor.z), lightCenter = ferry ? Iso.project(p.x, p.y) : nil
+    let entity = depth.entity(id, anchor, box: box, bounds: screen, footOrder: ferry, hit: ferry && occluder?.contains(origin) != true ? .ferry : nil)
     func build() -> Voxels { vessel.stack }
     let visible = waterlineVisibleRegion(height: box.maxZ), caster = shadowPainter(lighting)
     queue.shadows.add { context in var water = context

@@ -59,10 +59,15 @@ final class HorrorPresentationTests: XCTestCase {
         combat.step(&field, step: 1)
         for b in combat.bodies[1...3] {
             XCTAssertEqual(b.hit, 1)
-            XCTAssertLessThan(b.hp, Locomotion.Kind.zombie.health)
+            // One HP of blast damage arrives as trauma; only half drains on the impact tick.
+            XCTAssertEqual(b.vitality, 0.75, accuracy: 1e-6)
+            XCTAssertEqual(b.trauma, 0.25, accuracy: 1e-6)
             XCTAssertGreaterThan(b.position(0.5).z, 0.03)
         }
-        XCTAssertEqual(combat.bodies.last?.hp, Locomotion.Kind.zombie.health)
+        let bystander = combat.bodies[4]
+        XCTAssertEqual(bystander.hit, -1)
+        XCTAssertEqual(bystander.vitality, 1)
+        XCTAssertEqual(bystander.trauma, 0)
     }
 
     @MainActor func testWalkingPoseTracksGroundDistanceAcrossFramesAndStops() throws {
@@ -123,11 +128,11 @@ final class HorrorPresentationTests: XCTestCase {
         agents.advance(to: date, drivers: .init(), policy: policy, activityCitizens: [resident])
         let people = Set(agents.frames.map(\.id))
         XCTAssertTrue(people.contains(resident.id))
-        let stimuli = StimulusField([.init(kind: .lagoon, center: start.point, radius: 1)])
+        let stimuli = WorldSpace.Hazards([.init(kind: .lagoon, center: start.point, radius: 1)])
         agents.advance(to: date, drivers: .init(), stimuli: stimuli, policy: policy)
         let runner = try XCTUnwrap(agents.frames.first { $0.id == resident.id })
         XCTAssertEqual(runner.state, .sprintPanic)
-        XCTAssertEqual(runner.reasonText, StimulusField.Threat.lagoon.reason)
+        XCTAssertEqual(runner.reasonText, WorldSpace.Hazards.Threat.lagoon.reason)
         XCTAssertEqual(Set(agents.frames.map(\.id)), people)
         XCTAssertFalse(agents.frames.contains { $0.strain != nil })
         agents.advance(to: date + 0.65, drivers: .init(), stimuli: stimuli, policy: policy)
@@ -142,7 +147,7 @@ final class HorrorPresentationTests: XCTestCase {
         let paths = CitySceneStaticPaths(scape: city)
         let agents = CityWorldSimulation().agentSystem(scape: city, staticPaths: paths)
         let vacant = Set(city.plots.map(\.id)), drivers = CityAgentDrivers()
-        func step(_ t: Double, _ hazards: StimulusField = .init()) {
+        func step(_ t: Double, _ hazards: WorldSpace.Hazards = .init()) {
             agents.advance(to: date + t, drivers: drivers, stimuli: hazards, vacantPlots: vacant)
         }
         func positions() -> [String: CGPoint] {
@@ -160,7 +165,7 @@ final class HorrorPresentationTests: XCTestCase {
             streets.map { $0.cityDistance(a) }.sorted().prefix(4).reduce(0, +)
                 < streets.map { $0.cityDistance(b) }.sorted().prefix(4).reduce(0, +)
         })
-        let hazards = StimulusField([.init(kind: .wreck, center: point, radius: 8)])
+        let hazards = WorldSpace.Hazards([.init(kind: .wreck, center: point, radius: 8)])
         step(0, hazards)
         XCTAssertEqual(positions(), before)
         var t = 0.0
@@ -212,22 +217,17 @@ final class HorrorPresentationTests: XCTestCase {
         let night = CityPalette.sample(t: 0), renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false)
         sim.reconcile(scape: city, date: date, reduceMotion: false, observation: .init(snapshot: snapshot))
         func sample(_ t: Double) -> CityFrameState {
-            sim.frame(scape: city, staticPaths: paths, date: date + t, band: .street, reduceMotion: false, sample: night, fantasyShowcase: .zombies)
+            sim.frame(scape: city, staticPaths: paths, date: date + t, band: .street, reduceMotion: false, sample: night)
         }
-        _ = sample(0)
-        let before = sample(0.25)
-        let checkpoint = try XCTUnwrap((2...120).lazy.map { (Double($0) / 4, sample(Double($0) / 4)) }.first {
-            let world = $0.1.directives.world
-            return world.containments.contains { world.phase($0.key) == .holding && !$0.value.towers.isEmpty }
-        })
-        let (time, held) = checkpoint, world = held.directives.world
-        let host = try XCTUnwrap(world.containments.keys.sorted().first {
-            world.phase($0) == .holding && world.containments[$0]?.towers.isEmpty == false
-        })
+        let before = sample(0)
+        let host = try XCTUnwrap(city.plots.first { !$0.isCivic && before.directives.world.containments[$0.id] == nil }).id
+        // A clean lockdown plans the same tower cells without waiting for a convoy to arrive.
+        sim.worldState.seedZone(host, strength: 0)
+        let time = WorldClock.dt, unbuilt = sample(time), world = unbuilt.directives.world
+        XCTAssertEqual(world.phase(host), .lockdown)
         let ring = try XCTUnwrap(world.field.perimeters[host])
         let tower = try XCTUnwrap(world.containments[host]?.towers.first)
-        let apron = try XCTUnwrap(world.field.ordinal[host])
-        let point = world.field.center(tower), z = world.surfaceZ(ordinal: apron) + CityVoxelFrame.floodlightHeight
+        let point = world.field.center(tower), z = world.field.barrierZ(tower) + CityVoxelFrame.floodlightHeight
         XCTAssertTrue(ring.contains(point))
         let pixel = IsoProjection.project(point.x, point.y, z)
         let camera = CityCamera(scale: 3, translation: .init(width: 240 - pixel.x * 3, height: 180 - pixel.y * 3))
@@ -238,8 +238,8 @@ final class HorrorPresentationTests: XCTestCase {
             guard let query = field.lightQuery(at: pixel, surfaceZ: z, around: nil) else { return false }
             return field.lights(query, extent: 0, zRange: 0...0).contains { $0.color == CityVoxelFrame.floodlightColor }
         }
-        XCTAssertFalse(lit(before, 0.25))
-        XCTAssertEqual(lit(held, time), world.field.sealed[tower] > 0)
+        XCTAssertFalse(lit(before, 0))
+        XCTAssertFalse(lit(unbuilt, time))
         sim.worldState.field.setWall(tower, 64)
         XCTAssertTrue(lit(sample(time), time))
         sim.worldState.field.setWall(tower, 0)
@@ -279,12 +279,14 @@ final class HorrorPresentationTests: XCTestCase {
             let initial = Dictionary(uniqueKeysWithValues: cast().map { ($0.id, CGPoint(x: $0.x, y: $0.y)) })
             XCTAssertEqual(initial.count, 4)
             var bursts = Set<String>(), bows: [String: CGPoint] = [:], roamed = Set<String>()
+            // Agent bodies store z as Float; compare against the representable deck boundaries.
+            let courtHeights = CGFloat(Float(floor))...CGFloat(Float(king.court.paving))
             for i in 1...45 {
                 agents.advance(to: date + Double(i) * 0.2, drivers: .init(), stimuli: frame.directives.hazards, world: frame.directives.world)
                 for actor in cast() {
                     let p = CGPoint(x: actor.x, y: actor.y)
                     XCTAssertTrue(dry.contains(p))
-                    XCTAssertTrue((floor...king.court.paving).contains(actor.z))
+                    XCTAssertTrue(courtHeights.contains(actor.z))
                     if actor.state == .mutateBurst {
                         XCTAssertEqual(actor.strain, .pallid)
                         XCTAssertEqual(actor.infectionOrigin, king.plotID)
@@ -293,7 +295,7 @@ final class HorrorPresentationTests: XCTestCase {
                         bursts.insert(actor.id)
                     }
                     if actor.state == .carcosaTrance {
-                        XCTAssertEqual(actor.z, king.court.paving)
+                        XCTAssertEqual(actor.z, king.court.paving, accuracy: CGFloat(Float(king.court.paving).ulp))
                         if let start = initial[actor.id] { XCTAssertGreaterThan(start.cityDistance(p), 1) }
                         bows[actor.id] = p
                     }

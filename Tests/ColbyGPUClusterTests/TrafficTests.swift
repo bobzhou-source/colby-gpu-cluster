@@ -44,7 +44,7 @@ final class CityTrafficControlTests: XCTestCase {
                 XCTAssertTrue(same === agents)
                 XCTAssertEqual(Set(same.frames.map(\.id)), ids)
                 XCTAssertEqual(same.navGraph.path(from: a.id, to: b.id), detour)
-                var cars = CityMobilityGraph(network: city.roadNetwork)
+                var cars = CityPathGraph(network: city.roadNetwork)
                 cars.setDynamicClosures(mask)
                 XCTAssertNil(cars.path(centerline: original.polyline(path)))
                 closed.setDynamicClosures(.empty)
@@ -277,7 +277,7 @@ final class CityTrafficControlTests: XCTestCase {
     func testGolemWalksFromItsBodyToClearGroundWithoutSnappingToTrafficLanes() throws {
         let field = WorldField(w: 72, h: 72), work = CGPoint(x: 48.3, y: 55.2)
         for from in [CGPoint(x: 31.3, y: 29.85), CGPoint(x: 31.9, y: 29.85)] {
-            let route = CrewRoutes.walkerRoute(from: from, to: work, role: .golem, field: field)
+            let route = CityPathGraph.walkerRoute(from: from, to: work, role: .golem, field: field)
             XCTAssertEqual(route.first?.start, from)
             XCTAssertEqual(route.last?.end, work)
             for (first, second) in zip(route, route.dropFirst()) { XCTAssertEqual(first.end, second.start) }
@@ -328,7 +328,7 @@ final class CityTrafficControlTests: XCTestCase {
 
     private struct Car {
         let id: String
-        var driver: Driver
+        var driver: Locomotion.Lane
         var length: CGFloat { driver.style.length }
         var braking: Bool { driver.brake > 0 }
         var speed: CGFloat {
@@ -340,9 +340,9 @@ final class CityTrafficControlTests: XCTestCase {
             set { driver = Self.onLine(from: newValue, heading: driver.heading, style: driver.style, speed: driver.cruise) }
         }
 
-        static func onLine(from p: CGPoint, heading h: CGVector, style: CityScale.Vehicle, speed: CGFloat) -> Driver {
+        static func onLine(from p: CGPoint, heading h: CGVector, style: CityScale.Vehicle, speed: CGFloat) -> Locomotion.Lane {
             let route = CityWorldDirector.RouteMetrics([(p.x, p.y), (p.x + h.dx * 500, p.y + h.dy * 500)])
-            return Driver(path: .init(route), style: style, cruise: speed, start: .distantPast, speed: speed)
+            return Locomotion.Lane(path: .init(route), style: style, cruise: speed, start: .distantPast, speed: speed)
         }
     }
 
@@ -353,7 +353,7 @@ final class CityTrafficControlTests: XCTestCase {
     private func advance(_ cars: inout [Car], using street: CityTrafficControl,
                          state: inout CityTrafficControl.RoadState, walkers: [CGPoint] = [], at date: Date) {
         var drivers = cars.map(\.driver)
-        let nearby = Occupancy(drivers.map(\.position))
+        let nearby = WorldSpace(drivers.map(\.position))
         let limits = street.limits(cars.map(\.id), &drivers, state: &state, nearby: nearby,
                                    pedestrians: street.occupied(walkers), at: date, dt: step)
         for i in cars.indices {

@@ -15,11 +15,11 @@ final class NativeCaptureTests: XCTestCase {
         let snapshot = CityRenderHarness.vacantSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400))
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: snapshot)
         world.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false, observation: .init(snapshot: snapshot))
-        let expected: [String: (Double, AbandonmentStage)] = ["n8": (0.5, .weathered), "n2": (6, .overgrown), "n10": (24, .derelict), "n16": (168, .reclaimed)]
+        let expected: [String: (Double, WearBand)] = ["n8": (0.5, .weathered), "n2": (6, .overgrown), "n10": (24, .derelict), "n16": (168, .reclaimed)]
         for (host, sample) in expected {
             let plot = try XCTUnwrap(scape.plots.first { $0.node.name == host })
             XCTAssertEqual(world.sites[plot.id]?.verifiedIdle, sample.0 * 3600, host)
-            XCTAssertEqual(world.sites[plot.id]?.abandonment, sample.1, host)
+            XCTAssertEqual(world.sites[plot.id]?.wear.band, sample.1, host)
         }
     }
 
@@ -47,7 +47,7 @@ final class NativeCaptureTests: XCTestCase {
                 XCTAssertEqual(sites.map(\.occupancy), [.allocated])
                 XCTAssertEqual(frame.directives.telemetry["n1"]?.utilizationPercent, 3)
                 let leisure = frame.agents.filter {
-                    ($0.id.hasPrefix("activity-n1-") || $0.id.hasPrefix("cafe-n1-"))
+                    $0.leisureVisit && $0.plotID == "n1"
                         && $0.archetype != .corgi && $0.activity != nil && !$0.shelteredIndoors && $0.opacity > 0
                 }
                 XCTAssertGreaterThanOrEqual(leisure.count, 4)
@@ -70,7 +70,7 @@ final class NativeCaptureTests: XCTestCase {
             world.plots[plot.id] = plotState
             agents.advance(to: now + time, drivers: .init(), world: world.snapshot(), policy: day)
             return Dictionary(uniqueKeysWithValues: agents.frames.lazy.filter {
-                $0.id.hasPrefix("activity-\(plot.id)-") || $0.id.hasPrefix("cafe-\(plot.id)-")
+                $0.leisureVisit && $0.plotID == plot.id
             }.map { ($0.id, $0) })
         }
         func point(_ actor: CityAgentFrame) -> CGPoint { .init(x: actor.x, y: actor.y) }
@@ -226,12 +226,19 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertFalse(hit.directives.hazards.canTraverse(from: from, to: outbreak.point))
         XCTAssertTrue(hit.directives.hazards.affects(rebuild.point, threat: .impact))
         XCTAssertTrue(hit.directives.hazards.affects(outbreak.point, threat: .outbreak))
-        let scene = sample(4), w = scene.directives.world
-        let ord = try XCTUnwrap(w.field.ordinal[outbreak.plotID])
+        let ord = try XCTUnwrap(impacted.field.ordinal[outbreak.plotID])
+        var scene = hit, sceneTick = 10
+        for tick in 11...24 {
+            sceneTick = tick
+            scene = sample(Double(tick) * WorldClock.dt)
+            let frame = scene.directives.world
+            if frame.motion.bodies.contains(where: { $0.kind == .zombie && $0.plot == ord && $0.p != $0.prev }) { break }
+        }
+        let w = scene.directives.world
         let moving = try XCTUnwrap(w.motion.bodies.first { $0.kind == .zombie && $0.plot == ord && $0.p != $0.prev })
         XCTAssertTrue(scene.agents.contains { $0.id == "combat-\(moving.id)" && $0.infectionOrigin == outbreak.plotID })
         var state = try XCTUnwrap(world.worldState), dispatchedUtility = false, deployed = false
-        for t in stride(from: 4.25, through: 90.0, by: WorldClock.dt) {
+        for t in stride(from: Double(sceneTick + 1) * WorldClock.dt, through: 90.0, by: WorldClock.dt) {
             state.advance(to: now + t)
             dispatchedUtility = dispatchedUtility || state.crews.contains {
                 $0.role == .utility && $0.plot == rebuild.plotID && $0.phase != .idle
@@ -389,12 +396,19 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertEqual(body.surface, .air)
         XCTAssertGreaterThan(body.p.x, 10)
         XCTAssertEqual(state.motion.alive(0), 0)
+        let blood = try XCTUnwrap(state.motion.bloodDrops.first)
+        let aim = try XCTUnwrap(blood.aim), landed = blood.position(Double(blood.land))
+        XCTAssertEqual(landed, aim)
+        XCTAssertEqual(state.field.index(CGPoint(city: landed)), Int(blood.cell))
         state.clock.simTime = WorldClock.dt
         let flying = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
         XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
         for tick in 2...12 { state.motion.step(&state.field, step: tick) }
-        XCTAssertFalse(state.motion.bodies.contains { $0.id == victim })
-        let corpse = try XCTUnwrap(state.motion.remains.first { $0.id == victim })
+        let corpse = try XCTUnwrap(state.motion.bodies.first { $0.id == victim })
+        XCTAssertEqual(corpse.surface, .dead)
+        XCTAssertEqual(corpse.hp, 0)
+        XCTAssertEqual(corpse.p.z, corpse.floor, accuracy: 0.001)
+        XCTAssertEqual(corpse.v, .zero)
         state.clock.simTime = 12 * WorldClock.dt
         let fallen = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
         XCTAssertNil(fallen.tilt)
@@ -456,7 +470,7 @@ final class NativeCaptureTests: XCTestCase {
         func technician(_ crews: [Crew]) -> Crew? { crews.first { $0.role == .utility && $0.plot == id && $0.phase == .working } }
         while t < 90 && technician(world.worldState.crews) == nil {
             t += WorldClock.dt
-            world.worldState.advance(to: now + t)
+            _ = world.frame(scape: city, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
         }
         let deployed = try XCTUnwrap(technician(world.worldState.crews))
         let scene = try sample(t)

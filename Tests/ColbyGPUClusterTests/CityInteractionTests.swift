@@ -412,18 +412,20 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(reason(.kaiju), "Saluting a visitor")
         XCTAssertEqual(reason(.titan), "Moss Golem · warding the town", "Local thermal hazard activates the sanctuary")
         XCTAssertFalse(frame.ufo.visible, "Visitor clicks cannot summon a saucer without a lease")
-        XCTAssertNil(frame.directives.ufoNotice, "An absent saucer cannot interfere with traffic or pedestrians")
+        XCTAssertNil(frame.directives.hazards.notice, "An absent saucer cannot interfere with traffic or pedestrians")
         XCTAssertEqual(reason(.balloon), "Balloon · firing the burner")
         XCTAssertTrue(["Moored at the dock", "Crossing the river"].contains(try XCTUnwrap(reason(.ferry))))
     }
 
     func testTelemetryFurniturePeopleAndPickupCanBePickedFromThePaintedPass() throws {
         let running = ClusterJob(id: "42", user: "alice", name: "render sweep", state: "RUNNING", elapsedSeconds: 3_000,
-                                 limitSeconds: 3_600, remainingSeconds: 600, nodeList: "n[1-2]", reason: "")
+                                 limitSeconds: 3_600, remainingSeconds: 600, nodeList: "n[1-2]", reason: "",
+                                 allocatedGPUs: ["n1": [.init(index: 0, type: "h200")], "n2": [.init(index: 0, type: "h200")]])
         func gpu(_ name: String, used: Bool) -> ClusterNode {
             .init(name: name, gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: used ? 1 : 0)],
                   state: used ? "ALLOCATED" : "IDLE", status: used ? .busy : .idle,
-                  stateLabel: used ? "Allocated" : "Idle", jobs: used ? [running] : [])
+                  stateLabel: used ? "Allocated" : "Idle", jobs: used ? [running] : [],
+                  memoryMB: .init(total: 131_072, allocated: used ? 65_536 : 0))
         }
         let pending = [
             PendingJob(id: "43", user: "bob", name: "merge", reason: "Dependency", limitSeconds: nil,
@@ -455,8 +457,13 @@ final class CityReactivityHitTests: XCTestCase {
         let reserved = try XCTUnwrap(scape.plots.first { $0.node.name == "n3" })
         let trucks = frame.vehicles.commuteByPlotID[source.id] ?? []
         let truck = try XCTUnwrap(trucks.first { $0.kind == .pickup })
-        let worker = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .worker })
-        let courier = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .courier })
+        XCTAssertEqual(frame.directives.telemetry[source.id]?.isStalled, true, "The three indexed samples establish a stall")
+        let worker = try XCTUnwrap(frame.agents.first {
+            $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .worker && $0.state == .repair
+        }, "A shift handover is not the repair worker")
+        let courier = try XCTUnwrap(frame.agents.first {
+            $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .courier && $0.state == .wait
+        }, "The waiting dependency courier is distinct from the distributed job's walking data courier")
         let front = try XCTUnwrap(paths.placement.telemetryFrontages[source.id])
         let reservation = try XCTUnwrap(paths.placement.telemetryFrontages[reserved.id])
         XCTAssertEqual(frame.directives.telemetry.queue["44"]?.targetPlotIDs, [reserved.id])
@@ -509,14 +516,15 @@ final class CityReactivityHitTests: XCTestCase {
         // Short-job laboratories leave the truck exposed where taller halls may hide it.
         // Either way, the dispatch tooltip must come from a real painted hit.
         let center = CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)
-        let bodyIsExposed = (0..<5).contains { row in
-            (0..<5).contains { column in
-                let bounds = pickupBody.visualBounds
+        func exposed(_ body: CitySceneEntity, in pass: CitySceneHitSink) -> Bool {
+            (0..<5).contains { row in (0..<5).contains { column in
+                let bounds = body.visualBounds
                 let p = CGPoint(x: bounds.minX + bounds.width * (CGFloat(column) + 0.5) / 5,
                                 y: bounds.minY + bounds.height * (CGFloat(row) + 0.5) / 5)
-                return hits.entity(at: p)?.id == pickupBody.id
-            }
+                return pass.entity(at: p)?.id == body.id
+            } }
         }
+        let bodyIsExposed = exposed(pickupBody, in: hits)
         if !bodyIsExposed {
             XCTAssertEqual(hits.target(at: center), .plot(source.id), "A hidden pickup leaves the facade pickable")
         }
@@ -530,13 +538,19 @@ final class CityReactivityHitTests: XCTestCase {
         let reservedCamera = centeredCamera(at: reservedFocus, size: reservedSize, scale: 1.5)
         let reservedHits = try renderHits(scape: scape, paths: paths, frame: frame, camera: reservedCamera,
                                           size: reservedSize, date: date, sample: sample, band: band)
-        // The sculpt leaves this berth exposed. The old rectangular golem
-        // proxy obscured the stanchions and forced an unnecessary locator.
+        // The guardian can cross this berth. Its painted pixels must win over
+        // the fence, whose locator then has to carry the reservation details.
         let bodyID = "telemetry-\(reserved.id)-reserved"
-        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: bodyID,
+        let stanchions = try XCTUnwrap(reservedHits.entities.first { $0.id == bodyID })
+        let uncovered = exposed(stanchions, in: reservedHits), locator = "locator-\(bodyID)"
+        XCTAssertEqual(reservedHits.entities.contains { $0.id == locator }, !uncovered)
+        if !uncovered {
+            let art = stanchions.visualBounds
+            XCTAssertEqual(reservedHits.target(at: CGPoint(x: art.midX, y: art.midY)), .titan)
+        }
+        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: uncovered ? bodyID : locator,
                              containing: ["Reservation stanchions", "n3", "Job 44"], hits: reservedHits,
                              scape: scape, frame: frame, size: reservedSize, band: band)
-        XCTAssertFalse(reservedHits.entities.contains { $0.id == "locator-\(bodyID)" })
         let viewport = CGRect(origin: .zero, size: size)
         let bridge = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
         let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: bridge.id, viewport: viewport))
@@ -585,17 +599,27 @@ final class CityReactivityHitTests: XCTestCase {
         let camera = centeredCamera(at: focus, size: size, scale: scale)
         let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
                                   size: size, date: now, sample: sample, band: .city)
+        let allocation = "\(frame.vitals.usedGPUs)/\(frame.vitals.totalGPUs) GPUs"
         for index in cthulhu.monoliths.indices {
-            XCTAssertNoThrow(try assertPaintedHit(.abyssMonolith, id: "abyss-monolith-\(index)",
-                                                 containing: ["Abyss monolith", "Cthulhu risen"], hits: hits, scape: scape,
-                                                 frame: frame, size: size, band: .city), "Monolith \(index)")
+            let id = "abyss-monolith-\(index)"
+            if index == 1 {
+                // The giant's painted silhouette covers the inner-left monolith.
+                // The rock is still in the pass, but clicks in the overlap belong to Cthulhu.
+                let rock = try XCTUnwrap(hits.entities.first { $0.id == id && $0.hitTarget == .abyssMonolith })
+                try assertPaintedHit(.fantasy(.cthulhu), id: "fantasy-cthulhu", containing: ["Cthulhu", allocation],
+                                     hits: hits, scape: scape, frame: frame, size: size, band: .city,
+                                     within: rock.visualBounds)
+            } else {
+                try assertPaintedHit(.abyssMonolith, id: id, containing: ["Abyss monolith", "Cthulhu", allocation],
+                                     hits: hits, scape: scape, frame: frame, size: size, band: .city)
+            }
         }
     }
 
     func testCrashedCPUIslandHasColdFracturedGeometryAndDryCourt() {
         let props = CityVoxelProps.self, scale = CityScale.islandScale
-        let fresh = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, stage: .maintained, waterZ: -9)
-        let reclaimed = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, stage: .reclaimed, waterZ: -9)
+        let fresh = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, wear: 0, waterZ: -9)
+        let reclaimed = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, wear: 1, waterZ: -9)
         let hull = fresh.rasterize(stride: 2, modelScale: Float(scale)), sunken = reclaimed.rasterize(stride: 2, modelScale: Float(scale))
         let waterTones: Set<UInt32> = [0x426561, 0x496C69, 0x537573]
         func floodArea(_ b: CityVoxelBuffer) -> Int {
@@ -629,7 +653,7 @@ final class CityReactivityHitTests: XCTestCase {
             XCTAssertTrue(exposed.contains { $0.material == .wood && $0.alpha > 0 }, "Timber debris is inside and outside the hall")
             XCTAssertFalse(exposed.contains { $0.emission > 0 })
         }
-        let basin = props.brokenIslandFountain(stage: .maintained).rasterize()
+        let basin = props.brokenIslandFountain(wear: 0).rasterize()
         XCTAssertTrue(basin.pixels.contains { $0.alpha > 0 && $0.material == .stone })
         XCTAssertFalse(basin.pixels.contains { $0.alpha > 0 && ($0.material == .glass || $0.emission > 0) })
     }
@@ -640,13 +664,14 @@ final class CityReactivityHitTests: XCTestCase {
         let band = ZoomBand.city
         var activeBubble: CGPoint?
         var activeCamera: CityCamera?
-        for status in [NodeStatus.partial, .idle, .drain] {
-            let crashed = status != .partial
-            let state = status == .idle ? "IDLE" : crashed ? "DOWN" : "MIXED"
+        for (status, state, site) in [(NodeStatus.partial, "MIXED", "Floating CPU site"),
+                                      (.idle, "IDLE", "Docked CPU site"),
+                                      (.drain, "DOWN", "Crashed CPU site")] {
+            let floating = status == .partial
             let cpu = ClusterNode(name: "c1", gres: [], state: state,
                                   status: status, stateLabel: state.capitalized,
-                                  jobs: [], cpu: .init(total: 64, allocated: crashed ? 0 : 32),
-                                  memoryMB: .init(total: 65_536, allocated: crashed ? 0 : 65_536), kind: .cpu)
+                                  jobs: [], cpu: .init(total: 64, allocated: floating ? 32 : 0),
+                                  memoryMB: .init(total: 65_536, allocated: floating ? 65_536 : 0), kind: .cpu)
             let snapshot = ClusterSnapshot(generatedAt: now, nodes: [], pending: [], cpuNodes: [cpu])
             let scape = CityScape.build(snapshot: snapshot)
             let paths = CitySceneStaticPaths(scape: scape)
@@ -656,15 +681,16 @@ final class CityReactivityHitTests: XCTestCase {
             let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: band, reduceMotion: true,
                                     sample: sample, fantasyShowcase: .golemWard)
             let pose = try XCTUnwrap(frame.sitePoses[plot.id])
-            XCTAssertEqual(pose.powered, !crashed)
-            XCTAssertEqual(pose.deckZ, crashed ? pose.site.restingDeckZ : pose.site.activeDeckZ, accuracy: 0.0001)
+            XCTAssertEqual(pose.powered, floating)
+            XCTAssertEqual(pose.wreck, status == .drain ? 1 : 0, accuracy: 0.0001)
+            XCTAssertEqual(pose.deckZ, floating ? pose.site.activeDeckZ : pose.site.restingDeckZ, accuracy: 0.0001)
             let footprint = pose.site.footprint
             let deck = IsoProjection.project(footprint.midX, footprint.midY, pose.deckZ)
             let camera = activeCamera ?? centeredCamera(at: deck, size: size, scale: 1.5)
             let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
                                       size: size, date: now, sample: sample, band: band)
             try assertPaintedHit(.civicIsland(plot.id), id: "island.\(plot.id)",
-                                 containing: [crashed ? "Crashed CPU site" : "Floating CPU site", "/64 cores"],
+                                 containing: [site, "/64 cores"],
                                  hits: hits, scape: scape, frame: frame, size: size, band: band)
             let bubble = try XCTUnwrap(hits.bubbleAnchor(for: .civicIsland(plot.id), entityID: "island.\(plot.id)",
                                                         viewport: CGRect(origin: .zero, size: size)))
@@ -723,15 +749,17 @@ final class CityReactivityHitTests: XCTestCase {
     @discardableResult
     private func assertPaintedHit(_ target: CityHitTarget, id: String? = nil, containing parts: [String],
                                   hits: CitySceneHitSink, scape: CityScape, frame: CityFrameState, size: CGSize,
-                                  band: ZoomBand, file: StaticString = #filePath, line: UInt = #line) throws -> CGPoint {
+                                  band: ZoomBand, within region: CGRect? = nil,
+                                  file: StaticString = #filePath, line: UInt = #line) throws -> CGPoint {
         let viewport = CGRect(origin: .zero, size: size)
+        let probe = region.map { viewport.intersection($0) } ?? viewport
         // Probe the art itself, not a minimum-hit-radius halo, through the
         // final ordered sink; a foreground item can make a recorded box unpickable.
         var winningPoint: CGPoint?
         let candidates = hits.entities.filter { $0.hitTarget == target && (id == nil || $0.id == id) }
         var blockers = Set<String>()
         search: for entity in candidates {
-            let bounds = entity.visualBounds.intersection(viewport)
+            let bounds = entity.visualBounds.intersection(probe)
             guard !bounds.isEmpty else { continue }
             for y in [0.5, 0.3, 0.7, 0.1, 0.9, 0.15, 0.85] {
                 for x in [0.5, 0.3, 0.7, 0.1, 0.9, 0.15, 0.85] {
@@ -903,7 +931,7 @@ final class CityVoxelWaterfrontTests: XCTestCase {
     func testBothCitiesCanReachTheWaterfrontStopsWithoutWalkingOnOpenWater() throws {
         let colby = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: CityDioramaFixture.snapshot.generatedAt))
         let colbyPaths = CitySceneStaticPaths(scape: colby)
-        let colbyGraph = CityNavGraph(scape: colby, occupancy: colbyPaths.occupancy,
+        let colbyGraph = CityPathGraph(scape: colby, occupancy: colbyPaths.occupancy,
                                       groundBounds: colbyPaths.groundWorldBounds)
         for graph in [CityDioramaFixture.graph, colbyGraph] {
             let hub = try XCTUnwrap(graph.transitHub)

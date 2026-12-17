@@ -18,7 +18,7 @@ final class CityMobilityGraphTests: XCTestCase {
 
     func testRightHandGradeAndSharedLaneLookupAcrossDifferentRouteOrigins() throws {
         let world = CityScape.build(snapshot: snapshot(count: 1))
-        let graph = CityMobilityGraph(network: world.roadNetwork)
+        let graph = CityPathGraph(network: world.roadNetwork)
         let x = CityBridge.centerX, y = CityBridge.crownY
         let from = CGPoint(x: x, y: y - 4), to = CGPoint(x: x, y: y + 4)
         let south = try XCTUnwrap(graph.path(centerline: [from, to]))
@@ -36,12 +36,12 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertLessThan(startZ, crownZ)
         XCTAssertEqual(down.id, joined.edges.first?.id)
         XCTAssertNotEqual(down.id, up.id)
-        let a = Driver(path: south, style: .van, cruise: 4, start: start)
-        let b = Driver(path: north, style: .sedan, cruise: 4, start: start)
-        let c = Driver(path: joined, style: .taxi, cruise: 4, start: start)
+        let a = Locomotion.Lane(path: south, style: .van, cruise: 4, start: start)
+        let b = Locomotion.Lane(path: north, style: .sedan, cruise: 4, start: start)
+        let c = Locomotion.Lane(path: joined, style: .taxi, cruise: 4, start: start)
         var cars = [a, b, c]
         var reservations = CityTrafficControl.RoadState()
-        let nearby = Occupancy(cars.map(\.position))
+        let nearby = WorldSpace(cars.map(\.position))
         let rules = CityTrafficControl(network: .empty)
         let limits = rules.limits(["a", "b", "c"], &cars, state: &reservations, nearby: nearby,
                                   pedestrians: [], at: start, dt: 1 / 30)
@@ -57,7 +57,7 @@ final class CityMobilityGraphTests: XCTestCase {
             !$0.protected && $0.plots.count > 1
                 && hypot($0.segment.a.x - $0.segment.b.x, $0.segment.a.y - $0.segment.b.y) > 2
         })
-        let reclaimed = Dictionary(uniqueKeysWithValues: world.plots.map { ($0.id, AbandonmentStage.reclaimed) })
+        let reclaimed = Dictionary(uniqueKeysWithValues: world.plots.map { ($0.id, Wear(1)) })
         let roads = world.roadNetwork
         let target = CGPoint(x: (local.segment.a.x + local.segment.b.x) / 2,
                              y: (local.segment.a.y + local.segment.b.y) / 2)
@@ -65,14 +65,14 @@ final class CityMobilityGraphTests: XCTestCase {
         let trunk = CGPoint(x: (arterial.a.x + arterial.b.x) / 2, y: arterial.a.y)
 
         var mixed = reclaimed
-        mixed[try XCTUnwrap(local.plots.first)] = .maintained
+        mixed[try XCTUnwrap(local.plots.first)] = 0
         let first = CGPoint(x: (local.segment.a.x + target.x) / 2, y: (local.segment.a.y + target.y) / 2)
-        let mixedGraph = CityMobilityGraph(network: roads, closures: frontages.closures(stages: frontages.stages(mixed)))
+        let mixedGraph = CityPathGraph(network: roads, closures: frontages.closures(wear: frontages.wear(mixed)))
         XCTAssertNotNil(mixedGraph.path(centerline: [first, target]))
 
-        let normal = CityMobilityGraph(network: roads)
+        let normal = CityPathGraph(network: roads)
         XCTAssertNotNil(normal.path(from: CityBridge.join, to: target))
-        let closed = CityMobilityGraph(network: roads, closures: frontages.closures(stages: frontages.stages(reclaimed)))
+        let closed = CityPathGraph(network: roads, closures: frontages.closures(wear: frontages.wear(reclaimed)))
         XCTAssertNil(closed.path(centerline: [first, target]))
         XCTAssertNil(closed.path(from: CityBridge.join, to: target))
         XCTAssertNotNil(closed.path(from: CityBridge.join, to: trunk))
@@ -188,8 +188,8 @@ final class CityTurningTests: XCTestCase {
     func testBothLoopDirectionsVisitEveryYawWithoutSkippingAtSeam() {
         for sign in [CGFloat(1), -1] {
             let route = CityWorldDirector.RouteMetrics([(0, 0), (8, 0), (8, 8 * sign), (0, 8 * sign), (0, 0)])
-            let path = CityMobilityGraph.Path(route, loops: true)
-            var car = Driver(path: path, style: .van, cruise: 5, start: .distantPast)
+            let path = CityPathGraph.Path(route, loops: true)
+            var car = Locomotion.Lane(path: path, style: .van, cruise: 5, start: .distantPast)
             var bins = Set<Int>()
             let tick: CGFloat = 1 / 15
             for _ in 0..<180 {
@@ -198,7 +198,7 @@ final class CityTurningTests: XCTestCase {
                 let after = car.heading
                 let turn = atan2(before.dx * after.dy - before.dy * after.dx, before.dx * after.dx + before.dy * after.dy)
                 XCTAssertGreaterThanOrEqual(sign * turn, -1e-8)
-                XCTAssertLessThanOrEqual(abs(turn), Driver.maxYawRate * tick + 1e-8)
+                XCTAssertLessThanOrEqual(abs(turn), Locomotion.Lane.maxYawRate * tick + 1e-8)
                 XCTAssertLessThanOrEqual(hypot(car.position.x - position.x, car.position.y - position.y), car.cruise * tick + 1e-8)
                 let bin = CityVehicleHeading(direction: after).angle
                 let change = abs(bin - CityVehicleHeading(direction: before).angle)
@@ -241,13 +241,13 @@ final class CityTurningTests: XCTestCase {
 final class CityNavGraphTests: XCTestCase {
     private var scape: CityScape { CityDioramaFixture.scape }
     private var paths: CitySceneStaticPaths { CityDioramaFixture.paths }
-    private var graph: CityNavGraph { CityDioramaFixture.graph }
+    private var graph: CityPathGraph { CityDioramaFixture.graph }
 
     func testReclaimedSpursMaskWalkwaysWithoutRenumberingNodesOrCuttingArterials() throws {
-        let stages = paths.roadFrontages.stages(Dictionary(uniqueKeysWithValues:
-            scape.plots.map { ($0.id, AbandonmentStage.reclaimed) }
+        let stages = paths.roadFrontages.wear(Dictionary(uniqueKeysWithValues:
+            scape.plots.map { ($0.id, Wear(1)) }
         ))
-        let closures = paths.roadFrontages.closures(stages: stages)
+        let closures = paths.roadFrontages.closures(wear: stages)
         let originalNode = try XCTUnwrap(graph.nodes.first {
             let point = CGPoint(x: $0.x, y: $0.y)
             return ($0.kind == .sidewalk || $0.kind == .crosswalk || $0.kind == .apron) && closures.blocks(point, point)
@@ -343,7 +343,7 @@ final class CityNavGraphTests: XCTestCase {
             XCTAssertEqual(graph.nodes[pad].kind, .deckPad)
             XCTAssertTrue(graph.neighbors[pad].contains(landing), plot.id)
             XCTAssertTrue(graph.isAir(pad, landing))
-            XCTAssertEqual(graph.mode(pad, landing) & CityNavGraph.walkMode, 0, "the canyon is crossed by shuttle, never on foot")
+            XCTAssertEqual(graph.mode(pad, landing) & CityPathGraph.walkMode, 0, "the canyon is crossed by shuttle, never on foot")
             XCTAssertEqual(graph.nodes[door].deckOrd, ord, "civic staff enter halls from the deck, not the canyon floor")
             var seen = Set<Int>(), stack = [door]
             while let id = stack.popLast() {

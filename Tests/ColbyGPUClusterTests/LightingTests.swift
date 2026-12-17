@@ -361,19 +361,34 @@ final class CityUnifiedShadowsTests: XCTestCase {
         return stride(from: 3, to: data.count, by: 4).compactMap { data[$0] == 0 ? nil : data[$0] }
     }
 
-    func testSunCastUsesOrderedInkAndGapsAcrossInteriorTiles() throws {
+    func testSunCastHasSolidCoverageAndFadesWithLighting() throws {
         let day = CityPalette.sample(t: 0.5), clear = CityLighting.sample(palette: day)
         var slab = CityVoxelStack()
         slab.box(-60, -60, 0, 120, 120, 10, 0xFFFFFF)
-        let cast = try XCTUnwrap(slab.shadow(lighting: clear, layer: .opaqueCast))
-        let image = cast.image, data = try XCTUnwrap(image.dataProvider?.data) as Data
-        let ax = Int(cast.anchor.x), ay = Int(cast.anchor.y)
-        func tile(_ ox: Int, _ oy: Int) -> [UInt8] {
-            (0..<16).map { i in data[(ay + oy + i / 4) * image.bytesPerRow + (ax + ox + i % 4) * 4 + 3] }
+        func assertCast(_ light: CityLighting.Sample, layer: CityVoxelStack.ShadowLayer, alpha: UInt8,
+                        file: StaticString = #filePath, line: UInt = #line) throws {
+            // At this elevation the contact layer contributes no ink.
+            let cast = try XCTUnwrap(slab.shadow(lighting: light, elevation: 24, layer: layer), file: file, line: line)
+            let image = cast.image, data = try XCTUnwrap(image.dataProvider?.data, file: file, line: line) as Data
+            let ax = Int(cast.anchor.x), ay = Int(cast.anchor.y)
+            for offset in [0, 4] {
+                let tile = (0..<16).map { i in
+                    data[(ay + offset + i / 4) * image.bytesPerRow + (ax + offset + i % 4) * 4 + 3]
+                }
+                XCTAssertEqual(tile, Array(repeating: alpha, count: 16), "No gaps inside the cast", file: file, line: line)
+            }
+            XCTAssertEqual(data[3], 0, "The corner outside the projected silhouette stays clear", file: file, line: line)
         }
-        let print = tile(0, 0)
-        XCTAssertEqual(print, [255, 255, 255, 0, 0, 255, 0, 255, 255, 0, 255, 255, 0, 255, 0, 255])
-        XCTAssertEqual(print, tile(4, 4))
+
+        let smoky = CityLighting.sample(palette: day, smoke: 1)
+        let clearAlpha = UInt8((clear.shadowOpacity * 255).rounded())
+        let smokyAlpha = UInt8((smoky.shadowOpacity * 255).rounded())
+        XCTAssertGreaterThan(smokyAlpha, 0)
+        XCTAssertLessThan(smokyAlpha, clearAlpha)
+        try assertCast(clear, layer: .opaqueCast, alpha: 255)
+        try assertCast(smoky, layer: .opaqueCast, alpha: 255)
+        try assertCast(clear, layer: .combined, alpha: clearAlpha)
+        try assertCast(smoky, layer: .combined, alpha: smokyAlpha)
         XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: day, grade: Grade(o: 11, w: 2, s: 0, k: 0, d: 0, f: 0)), layer: .opaqueCast))
         XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0)), layer: .opaqueCast))
     }
@@ -677,8 +692,8 @@ final class BrakeLightTests: XCTestCase {
     func testRoadLampsProjectOppositeBeamsAndBrakingIntensifiesOnlyTheRear() throws {
         var car = CityVehicle(id: "car", x: 0, y: 0, kind: .commute(RGB(r: 120, g: 150, b: 160)),
                               voxelDirection: CGVector(dx: 1, dy: 1))
-        let front = car.voxelHeading.angle
-        let rear = (front + 8) & 15
+        let front = CityPixelLight.beamSteps / 8 // (1, 1) is a 45° heading.
+        let rear = front + CityPixelLight.beamSteps / 2
         func beams(_ car: CityVehicle, headlightsOn: Bool) -> [Int: SIMD2<Float>] {
             var result: [Int: SIMD2<Float>] = [:]
             CityVoxelVehicles.forEachLight(for: car, headlightsOn: headlightsOn) { _, _, radius, power, heading in
