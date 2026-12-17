@@ -43,7 +43,7 @@ final class SiteLifecycleTests: XCTestCase {
 
     func testGreenCurve() {
         let samples: [(Double, Double)] = [(0, 0), (1800, 0.106), (7200, 0.247), (21_600, 0.394),
-                                          (86_400, 0.598), (604_800, 0.894), (1_209_600, 1), (2_419_200, 1)]
+                                          (86_400, 0.598), (604_800, 0.894), (1_209_600, 1), (2_419_200, 1.106)]
         for (age, expected) in samples {
             XCTAssertEqual(SiteLifecycle(occupancy: .free, verifiedIdle: age).green, expected, accuracy: 0.01)
         }
@@ -316,7 +316,9 @@ final class SiteLifecycleTests: XCTestCase {
         let hold = sample(1, state: "drng+maint", running: true)
         XCTAssertEqual(hold.directives.sites[id]?.occupancy, .reserved)
         XCTAssertNil(hold.directives.ruinTiers[id])
-        XCTAssertEqual(hold.directives.world.motion.alive(try XCTUnwrap(hold.directives.world.field.ordinal[id])), 0)
+        let ord = try XCTUnwrap(hold.directives.world.field.ordinal[id])
+        XCTAssertTrue(hold.directives.world.motion.bodies.filter { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 }.allSatisfy(\.evacuating),
+                      "stand-down walks the outbreak off the lot instead of deleting it")
         XCTAssertTrue(outbreak.cells.allSatisfy { hold.directives.world.field.infection[$0] == 0 })
         XCTAssertNil(hold.fantasy.golem.threat)
 

@@ -8,20 +8,23 @@ struct BuildingState: Equatable, Sendable { let id: BuildingID
     var integrity: Float = 1, breaches: [Breach] = [], healed: Float = 0 }
 enum PlotLife: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, swept, surveyed, foundations, occupied }
 struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, health: RuinTier?, fortified = false, downFor: TimeInterval = 0
-    var busy: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
+    var compute: Float = 0, vram: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
+    var busy: Float { get { compute } set { compute = newValue } }
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
     static func heat(_ node: ClusterNode, _ celsius: Double?, watts: Double? = nil) -> Float {
         let burn = watts.flatMap { w in w.isFinite ? node.boardWatts.map { 0.95 * w / $0 } : nil }
-        return Float(thermalHistory(node) ?? max(celsius.flatMap { $0.isFinite ? ($0 - 35) / 50 : nil } ?? 0, burn ?? 0).clamped(to: 0...1)) }
+        // θ is unbounded (W37 §13A.7): unchanged up to the old ceiling, then still rising toward 3×.
+        return Float(Curve.extend(max(0, thermalHistory(node) ?? max(celsius.flatMap { $0.isFinite ? ($0 - 35) / 50 : nil } ?? 0, burn ?? 0)), headroom: 2)) }
     static func load(_ n: ClusterNode, _ fraction: Double) -> Double { n.trend?.duty30m ?? fraction }
     mutating func sample(_ n: ClusterNode, _ cue: CityTelemetryDirectives.Plot?) {
-        if allocated { busy = Float(max((cue?.utilizationPercent ?? 0) / 100, cue?.vramFraction ?? 0).clamped(to: 0...1)) }
+        if allocated { (compute, vram) = (Float(((cue?.utilizationPercent ?? 0) / 100).clamped(to: 0...1)), Float((cue?.vramFraction ?? 0).clamped(to: 0...1))) }
         (thermal, duty, wear) = (Self.heat(n, cue?.temperatureCelsius, watts: cue?.powerWattsPerDevice), n.trend?.duty3d.map(Float.init), n.trend?.wear24h.map(Float.init)) }
     static func queue(_ snapshot: ClusterSnapshot) -> Double {
-        snapshot.queue10m ?? min(2, snapshot.pending.lazy.filter { $0.queueKind == .gpu }
-            .reduce(0.0) { $0 + Double($1.requestedGPUCount ?? 0) } / Double(max(1, snapshot.totalGPUs))) }
+        snapshot.queue10m ?? snapshot.pending.lazy.filter { $0.queueKind == .gpu }
+            .reduce(0.0) { $0 + Double($1.requestedGPUCount ?? 0) } / Double(max(1, snapshot.totalGPUs)) }
     var locked: Bool { fortified || health != nil }
-    var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : downFor < 7200 ? 1 : 0 } }
+    /// Spore source `s = 1 − ss(3600, 10800, downFor)`: fades over hours, never cut by a clock.
+    var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : 1 - Curve.ss(3600, 10800, downFor) } }
 struct PlotState: Sendable { var repairing = false, soot: UInt8 = 0
     var massing: UInt8 = 0, massingTarget: UInt8 = 0, massingProgress: Float = 0, baseCourse: Float = 0, lastMasonStep = -1
     var renovating: Bool { baseCourse != Float(massingTarget) }
@@ -41,7 +44,7 @@ struct PlotState: Sendable { var repairing = false, soot: UInt8 = 0
     mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
 enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared, lockdown }
 struct Containment: Sendable { var strain = CityMutationStrain.outbreak
-    let strength: Double
+    var strength: Double
     var recovered = false, blueprint: [Int] = [], towers: [Int] = [], cells: [Int] = []
     func phase(_ ord: UInt16, _ field: WorldField, _ motion: Locomotion) -> ContainmentPhase {
         if strength == 0 { return recovered ? .cleared : .lockdown }
@@ -423,7 +426,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
             pressure.sample(p.node, cues[id])
-            succession.append(.init(UInt8(255 * (site?.green ?? 0)), site?.scorchTarget ?? 0, UInt8(pressure.thermal * 255)))
+            succession.append(.init(UInt8(clamping: Int(255 * (site?.green ?? 0))), site?.scorchTarget ?? 0, UInt8(clamping: Int(pressure.thermal * 255))))
             let vacant = p.mode == .vacant && !pressure.fortified, count = p.isCivic ? 1 : p.buildings.count, old = plots[id]
             var plot = old ?? .init(life: vacant ? .vacant : .occupied, pressure: pressure, since: clock.simTime)
             let prior = plot.pressure, strength = pressure.containmentStrength
@@ -447,7 +450,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 plot.retarget(duty)
                 if plot.renovating { remodels.insert(id) } else { remodels.remove(id) } }
             plot.pressure = pressure; plots[id] = plot
-            if let strength, old == nil || prior.containmentStrength != strength { seedZone(id, strength: strength) }
+            if let strength, old == nil || prior.containmentStrength != strength {
+                // The source fades continuously: a live zone keeps its bodies and only its strength follows `s(downFor)`.
+                if strength > 0, (containments[id]?.strength ?? 0) > 0 { containments[id]!.strength = strength } else { seedZone(id, strength: strength) } }
             updateUtility(id) } }
     mutating func formBerms() {
         if field.barrierCount > 0 { for foot in motion.planted {
@@ -809,7 +814,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         launchParcel(from: o + fan * 0.12, to: target + fan, kind: .water, mass: 96,
                                      src: -Int16(c.slot + 1), zone: zone, slope: 0.7002, target: .surface) } }
                 return } } else if c.thermal != nil {
-            if let p = thermal?.center ?? abyss { c.thermal = .init(x: p.x, y: p.y, z: 8); c.phase = .working; return }
+            if let p = thermal?.center ?? abyss { let station = CGPoint(x: p.x - 6, y: p.y + 3)
+                c.thermal = .init(x: p.x, y: p.y, z: 8)
+                // A spot lights only what is below it: a distant threat is flown to first, never lit across the map (W37 §9.4).
+                if CrewFlight.withinSpot(c.position(1), station) { c.phase = .working } else { air.fly(&c, to: station, at: now) }
+                return }
         } else if air.extracting { if air.lift(now) < 1 { return } } else { guard air.lift(now) == 0 else { return }
             if (containments[c.plot]?.strength ?? 0) > 0 && phase(c.plot) != .cleared || loading(&c, now) {
                 if c.reserve > 0 || motion.awaitingBoarding(c.slot) { c.phase = .working; return } }
@@ -1806,8 +1815,10 @@ enum AbandonmentStage: Int, CaseIterable, Comparable, Sendable { case maintained
 struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
     var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
     var verifiedIdle = 0.0, uncertain = true, fortified = false, downFor: TimeInterval = 0
-    var green: Double { occupancy == .free ? min(1, log1p(max(0, verifiedIdle) / 1800) / log1p(672.0)) : 0 }
-    var scorchTarget: UInt8 { downFor < 7200 ? 0 : UInt8(200 * min(1, log1p((downFor - 7200) / 7200) / log1p(5.0))) }
+    /// Idle green is open-ended (W37 §13A.8): 1 at two weeks, still rising after.
+    var green: Double { occupancy == .free ? log1p(max(0, verifiedIdle) / 1800) / log1p(672.0) : 0 }
+    /// Scorch keeps deepening past 12 h toward the byte limit instead of stopping at a ceiling.
+    var scorchTarget: UInt8 { downFor < 7200 ? 0 : UInt8(200 * Curve.extend(log1p((downFor - 7200) / 7200) / log1p(5.0), headroom: 0.275)) }
     var abandonment: AbandonmentStage {
         if downFor >= 7200 { let s = scorchTarget; return s >= 134 ? .derelict : s >= 67 ? .overgrown : .weathered }
         let g = green

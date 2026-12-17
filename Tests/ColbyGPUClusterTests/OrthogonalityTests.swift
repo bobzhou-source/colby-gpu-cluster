@@ -69,7 +69,7 @@ final class OrthogonalityTests: XCTestCase {
         @MainActor init(_ city: City, _ frame: CityFrameState) {
             let id = city.subject.id, state = city.site, p = state.pressure
             let plan = frame.buildingPlans[.init(plotID: id, slot: 0)]
-            let mask = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: p.busy)
+            let mask = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: p.vram)
             lit = mask.litCount; rooms = plan?.rooms.count ?? 0
             outside = frame.agents.count { a in
                 a.plotID == id && !a.shelteredIndoors && a.archetype != .corgi &&
@@ -154,7 +154,9 @@ final class OrthogonalityTests: XCTestCase {
         node.trend = nil
         XCTAssertEqual(ClusterPressure.heat(node, 48, watts: 322), 0.50983, accuracy: 0.0001)
         XCTAssertEqual(ClusterPressure.heat(node, 75, watts: 90), 0.8)
-        XCTAssertEqual(ClusterPressure.heat(node, nil, watts: 800), 1)
+        let overdrive = ClusterPressure.heat(node, nil, watts: 800)
+        XCTAssertGreaterThan(overdrive, 1, "θ keeps rising past the old ceiling")
+        XCTAssertLessThan(overdrive, 3)
         XCTAssertEqual(ClusterPressure.heat(node, 38, watts: .nan), 0.06)
         node.trend = .init(thermal30m: 0.2)
         XCTAssertEqual(ClusterPressure.heat(node, 85, watts: 550), 0.2)
@@ -504,20 +506,20 @@ extension OrthogonalityTests {
             for i in 0...48 {
                 if i.isMultiple(of: 24) {
                     c.publish(Double(i), busy: high ? 1 : 0.15, heat: nil, watts: high ? 322 : 96,
-                              memory: high ? 82_575.0 / 98_304 : 0.13, temperature: high ? 48 : 38)
+                              memory: high ? 1 : 0.15, temperature: high ? 48 : 38)
                 }
                 if i < 48 { c.frame(Double(i)) }
             }
             let f = c.frame(48), light = CityWindowLight(darkness: c.palette.sample.night)
             let plans = f.buildingPlans.values.filter { $0.id.plotID == id && $0.operational && !$0.rooms.isEmpty }
             let pressure = c.site.pressure, walkers = curb(f, plot: id)
-            let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: pressure.busy).litCount }
+            let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: pressure.vram).litCount }
             let rooms = plans.reduce(0) { $0 + $1.rooms.count }, exhaust = CityWeatherFX.Exhaust(thermal: pressure.thermal)?.heat
             print("W34 \(dusk ? "dusk" : "day") \(id) lit=\(lit)/\(rooms) curb=\(walkers) thermal=\(pressure.thermal) exhaust=\(String(describing: exhaust))")
             XCTAssertGreaterThan(rooms, 0)
             // Occupied rooms are rounded up independently per pavilion, not across a campus.
             for plan in plans {
-                let count = RoomEmissionMask(plan: plan, powered: true, light: light, busy: pressure.busy).litCount
+                let count = RoomEmissionMask(plan: plan, powered: true, light: light, busy: pressure.vram).litCount
                 XCTAssertEqual(count, high ? plan.rooms.count : Int(ceil(Double(plan.rooms.count) * 0.15)))
                 if plan.id.slot == 0 { print("W34 primary pavilion lit=\(count)/\(plan.rooms.count)") }
             }

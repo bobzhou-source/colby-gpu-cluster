@@ -216,6 +216,17 @@ struct Occupancy: Sendable {
     if simd_length_squared(shove) >= 1 { b.panic = 2 }
     return Locomotion.limit(correction / dt, t.vmax * 0.5) + Locomotion.limit(shove, 1.5 * t.vmax) }
 }
+/// W37 progression curves (§0.1): C¹ ramps and asymptotic saturations; `ss` accepts reversed edges.
+enum Curve {
+  @inline(__always) static func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+  @inline(__always) static func ss(_ a: Float, _ b: Float, _ x: Float) -> Float { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+  @inline(__always) static func phi(_ x: Float) -> Float { x / (1 + x) }
+  @inline(__always) static func psi(_ x: Float) -> Float { 1 - exp(-x) }
+  @inline(__always) static func lg(_ x: Float) -> Float { log1p(max(0, x)) }
+  @inline(__always) static func soft(_ x: Float, _ k: Float) -> Float { (1 + k) * x / (1 + k * x) }
+  @inline(__always) static func clamp01(_ x: Float) -> Float { min(max(x, 0), 1) }
+  /// C¹ continuation past an old ceiling: identity up to 1, then rising asymptotically toward `1 + headroom`.
+  @inline(__always) static func extend(_ x: Double, headroom k: Double) -> Double { x <= 1 ? x : 1 + k * (x - 1) / (k + x - 1) } }
 enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
 extension Locomotion {
   struct Walk {
@@ -256,6 +267,12 @@ struct CrewFlight: Sendable { let home: CGPoint
   func point(_ member: Int, _ c: Crew, _ deck: CGFloat, _ beat: Double) -> SIMD3<Float> {
     let foot = stations[member], socket = c.position(1), u = lift(beat)
     return .init(Float(foot.x + (socket.x - foot.x) * u), Float(foot.y + (socket.y - foot.y) * u), Float(deck + (c.height(1) - deck) * u)) }
+  /// Physical heli spot bound (W37 §9.2): horizontal reach and 3D slant length of the beam.
+  static let spotReach: CGFloat = 28, spotLength: CGFloat = 36
+  static func withinSpot(_ heli: CGPoint, _ target: CGPoint) -> Bool { heli.cityDistance(target) <= spotReach - 6 }
+  static func spotReaches(from lens: SIMD3<Float>, to tip: SIMD3<Float>) -> Bool {
+    let d = tip - lens, flat = simd_length(SIMD2(d.x, d.y))
+    return CGFloat(flat) <= spotReach && CGFloat(simd_length(d)) <= spotLength && d.z < 0 }
   mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
     let p = crew.phase == .idle ? home : crew.position(1)
     if crew.role == .ufo && crew.phase == .idle { crew.body.p.z = Float(skyCruise); crew.body.prev = crew.body.p }
@@ -338,7 +355,8 @@ struct Locomotion: Sendable {
     var slot = -1, member = 0, aim: SIMD3<Float>?, turn = -1, hit = -1, desired: SIMD2<Float> = .zero, jump: SIMD3<Float>?
     var load: UInt8 = 0, camp = -1, winching = false
     var launch: SIMD3<Float> = .zero, launchV: SIMD3<Float> = .zero, flight: Float = 0, impactTime: Float = 0
-    fileprivate var relaunch = false, apex: Float = 0, evacuating = false
+    fileprivate var relaunch = false, apex: Float = 0
+    fileprivate(set) var evacuating = false
     fileprivate var bend: SIMD3<Float>?
     fileprivate var route: [SIMD3<Float>] = [], destination: SIMD3<Float>?, reroute = 0
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
@@ -1988,9 +2006,9 @@ extension Locomotion {
       if let q = berth(pos(p, 0) + SIMD3(cos(a) * d, sin(a) * d, 0), f, r) { spawn(.runner, ord, q); bodies[bodies.count - 1].camp = camp } } }
   mutating func standDown(_ ord: UInt16) {
     spawned[ord] = nil; spawnedAt[ord] = nil
-    for i in bodies.indices where bodies[i].plot == ord && !bodies[i].kind.crew && bodies[i].hp > 0 && bodies[i].surface != .water {
-      if bodies[i].kind == .zombie || bodies[i].turn >= 0 { bodies[i].hp = 0; bodies[i].jump = nil }
-      else if !bodies[i].evacuating { bodies[i].evacuating = true; bodies[i].aim = nil } } }
+    // Nothing is killed by a clock (W37 §11.3): standing down only evacuates.
+    for i in bodies.indices where bodies[i].plot == ord && !bodies[i].kind.crew && bodies[i].hp > 0 && bodies[i].surface != .water && !bodies[i].evacuating {
+      bodies[i].evacuating = true; bodies[i].aim = nil } }
   mutating func outbreak(_ ord: UInt16, strength: Double, field: WorldField, step: Int) {
     standDown(ord)
     guard strength > 0, ord > 0 else { return }

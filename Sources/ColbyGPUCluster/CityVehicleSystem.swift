@@ -50,6 +50,10 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
   var trailerLength: CGFloat { CGFloat(staging?.trailers ?? 0) * Self.trailerPitch }
   static let trailerPitch = CityScale.world(90)
   var groundFootprint: CGRect { CityVoxelVehicles.footprint(center: worldPosition, heading: voxelHeading.direction, style: roadStyle, trailing: trailerLength) }
+  /// Continuous travel yaw for lamp beams (the sprite itself still uses `voxelHeading`'s 16 views).
+  var beamYaw: Double { if let voxelDirection { return atan2(voxelDirection.dy, voxelDirection.dx) }
+    if case let .ambient(direction, _, _) = kind { return atan2(direction.dy, direction.dx) }
+    return alongX ? 0 : .pi / 2 }
   var voxelHeading: CityVehicleHeading { if let voxelDirection { return .init(direction: voxelDirection) }
     if case let .ambient(direction, _, _) = kind { return .init(direction: direction) }
     return .init(direction: .init(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)) }
@@ -1261,16 +1265,20 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
                  trailers: car.staging?.trailers ?? 0, jobVehicle: jobVehicle, response: car.response) }
   static func hazardIsOn(at date: Date, reduceMotion: Bool, index: Int) -> Bool {
     reduceMotion || Motion.cycle(vehicleSeconds(date) + Double(index) * 0.17, period: 0.7) < 0.32 }
-  static func forEachLight(for car: CityVehicle, headlightsOn: Bool, hazardOn: Bool = false, _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void) {
+  static func forEachLight(for car: CityVehicle, headlightsOn: Bool, hazardOn: Bool = false, lamp: Float = 1, _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void) {
     guard car.canRunLights, headlightsOn || hazardOn || car.braking || car.response == .fire else { return }
     let s = car.roadStyle, h = car.voxelHeading, d = h.direction, scale = Float(unit), surface = Float(car.surfaceZ), power: Float
+    // Lamps sit in the sprite's lens sockets; beams follow the true heading, not the 16-step sprite yaw.
+    let yaw = car.beamYaw, ahead = CityPixelLight.beamHeading(yaw: yaw), behind = (ahead + CityPixelLight.beamSteps / 2) & (CityPixelLight.beamSteps - 1)
     if case let .ambient(_,_,brightness) = car.kind { power = 0.55 + 0.45 * Float(brightness) } else { power = 1 }
     func light(_ f: Float, _ z: Float, _ color: UInt32, _ radius: Float, _ strength: Float, _ beam: Int? = nil, side: Float = 0) {
       visit(SIMD3(Float(car.x) + (f * Float(d.dx) - side * Float(d.dy)) / scale, Float(car.y) + (f * Float(d.dy) + side * Float(d.dx)) / scale,
         z / scale + surface), color, radius, strength * power, beam) }
     let front = Float(s.lengthTexels / 2 - 2) + 0.5, z: Float = s == .serviceTruck ? 13.5 : 12.5, b = car.braking
-    if headlightsOn { light(front, z, 0xffce83, 4.2, 1.42, h.angle) }
-    if headlightsOn || b { light(-front - 1, z, b ? brake : tail, b ? 1.05 : 0.75, b ? 0.58 : 0.34, (h.angle + 8) & 15) }
+    // Two headlamps at the front lens faces (sculpt: x = e…e+1, y = ±(w−4), z = r+6…r+9).
+    if headlightsOn { let lens = Float(s.widthTexels / 2 - 6)
+      for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 0.92 * lamp, ahead, side: side) } }
+    if headlightsOn || b { light(-front - 1, z, b ? brake : tail, b ? 1.05 : 0.75, b ? 0.58 : 0.34, behind) }
     if car.yieldingToResponse && b { light(-front - 3, z, brake, 1.88, 1.6) }
     if headlightsOn && s == .serviceTruck && car.response == nil { light(Float(axle(s) - 11), Float(s.heightTexels - 1), amber, 0.52, 0.38) }
     if headlightsOn && s == .taxi { light(-2, Float(s.heightTexels - 2), head, 0.42, 0.28) }
@@ -1425,7 +1433,7 @@ extension CityRenderer { func enqueueCommuteCars(queue: inout CityLiveQueue, pla
         let box = CityVoxelVehicles.depthBox(for: car), sort = IsoProjection.sortKey(x: car.x, y: car.y), pickup = band != .province && car.kind == .pickup
         let hit = hitSink.map { _ in CitySceneEntity(id: "car-\(car.id)", anchor: .init(x: car.x, y: car.y, z: car.surfaceZ),
           sortKey: sort, box: box, projectedVisualBounds: pickup ? nil : CityVoxelVehicles.projectedBounds(for: car), hitTarget: .commuteCar(car.id)) }
-        let lights = car.queueLights(night: frame.policy.vehicleHeadlightsOn, at: date, still: reduceMotion)
+        let lights = car.queueLights(night: frame.policy.headlightLamp > 0, at: date, still: reduceMotion)
         queue.enqueue(pickup ? .init(sortKey: sort, box: box) : hit ?? .init(sortKey: sort, box: box)) { [self] ctx in
           drawVehicle(context: &ctx, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, hitSink: pickup ? hitSink : nil,
                 hit: hit, locator: pickup && car.parked ? .pickup : nil) } }

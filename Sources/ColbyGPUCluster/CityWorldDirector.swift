@@ -571,19 +571,24 @@ extension CityWorldDirector {
         return Double(hash % 1_000_000) / 1_000_000 } }
 struct CityWorldPolicy: Equatable, Sendable { static let rainTier: WeatherTier = .surge, highWind = 0.85
     let night: Double, wet, balloonsFlying: Bool, pedestrianHurryFactor, lawnLeisureOpacity, cafePatronOpacity, campfireIntensity, fairyGlow: Double
-    let campersOutside, birdsActive, rowboatActive, vehicleHeadlightsOn, pedestrianUmbrellas, scaffoldWorkersActive, scaffoldWorkLampsOn: Bool
+    let campersOutside, birdsActive, rowboatActive, pedestrianUmbrellas, scaffoldWorkersActive, scaffoldWorkLampsOn: Bool
+    /// Darkness folds night and rain into one continuous input; the headlamp level ramps from it (W37 §9.3).
+    let darkness, headlightLamp: Double
     let shootingStars, zombieHour, golemBirds: Bool
     var kitesFlying: Bool { balloonsFlying && lawnLeisureOpacity > 0 }
     init(night: Double, weatherTier tier: WeatherTier, storm: Bool, wind: Double) {
         let n = min(max(night, 0), 1), rain = storm || tier >= Self.rainTier, ease = Self.smoothstep, clear = !rain && tier <= .active, severe = storm || tier == .storm
         (self.night, wet, balloonsFlying, birdsActive, pedestrianUmbrellas) = (n, rain, !rain && wind <= Self.highWind, !rain && n < 0.45, rain)
-        (campersOutside, rowboatActive, vehicleHeadlightsOn, scaffoldWorkersActive, scaffoldWorkLampsOn) = (!rain, !rain, n >= 0.25 || rain, !severe && n < 0.6, n >= 0.25 || severe)
+        (campersOutside, rowboatActive, scaffoldWorkersActive, scaffoldWorkLampsOn) = (!rain, !rain, !severe && n < 0.6, n >= 0.25 || severe)
+        darkness = Self.darkness(night: n, wet: rain)
+        headlightLamp = max(ease(0.10, 0.45, darkness), rain ? 0.25 : 0)
         (shootingStars, zombieHour, golemBirds) = (clear && n >= 0.75, n >= 0.6, clear && n < 0.6)
         (pedestrianHurryFactor, lawnLeisureOpacity) = (storm ? 1.6 : rain ? 1.35 : 1, rain ? 0 : 1 - ease(0.52, 0.72, n))
         (cafePatronOpacity, campfireIntensity) = rain ? (0, 0.22) : (1 - 0.75 * ease(0.75, 0.85, n), 0.55 + 0.45 * ease(0.2, 0.5, n))
         fairyGlow = ease(0.4, 0.75, n) * (rain ? 0.45 : 1) }
     init(sample: CityPalette.Sample, weatherTier: WeatherTier, storm: Bool, wind: Double) {
         self.init(night: sample.night, weatherTier: weatherTier, storm: storm, wind: wind) }
+    static func darkness(night: Double, wet: Bool) -> Double { min(1, max(0, night) + (wet ? 0.25 : 0)) }
     func permitsScaffoldWork(brownout: Bool) -> Bool { scaffoldWorkersActive && !brownout }
     static func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1)
         return t * t * (3 - 2 * t) } }

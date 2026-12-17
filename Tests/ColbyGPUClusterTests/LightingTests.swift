@@ -584,7 +584,7 @@ final class CityVoxelLightingTests: XCTestCase {
             BuildingPlan.plans(for: $0, stage: CityDensity.stageCount, ruin: nil).map { ($0.id, $0) }
         })
         func frame(busy: Float, after age: TimeInterval) -> CityVoxelFrame {
-            world.benchmarkInputs = { state, _ in state.plots[plot.id]?.pressure.busy = busy }
+            world.benchmarkInputs = { state, _ in state.plots[plot.id]?.pressure.busy = busy; state.plots[plot.id]?.pressure.vram = busy }
             let state = world.frame(scape: scape, staticPaths: paths, date: date + age,
                                     band: .province, reduceMotion: true, sample: sample)
             return CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0, cameraScale: 0.5, interacting: false)
@@ -636,9 +636,9 @@ final class CityVoxelLightingTests: XCTestCase {
             return pixels(surface, at: 0, lights: [light])
         }
         XCTAssertGreaterThan(Int(beam(0)[0]), Int(dark[0]) + 40)
-        XCTAssertEqual(beam(4), dark)
-        XCTAssertEqual(beam(8), dark)
-        XCTAssertEqual(beam(12), dark)
+        XCTAssertEqual(beam(64), dark)
+        XCTAssertEqual(beam(128), dark)
+        XCTAssertEqual(beam(192), dark)
     }
 
     func testVehicleHasSixteenDistinctViewsAndWraps() {

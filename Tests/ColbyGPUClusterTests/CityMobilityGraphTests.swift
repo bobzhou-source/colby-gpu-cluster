@@ -220,17 +220,18 @@ final class CityTurningTests: XCTestCase {
                 CityVoxelVehicles.forEachLight(for: car, headlightsOn: true) { _, _, radius, power, beam in
                     lights.append((radius, power, beam))
                 }
-                let tail = try XCTUnwrap(lights.first { $0.beam == ((bin + 8) & 15) })
-                let head = try XCTUnwrap(lights.first { $0.beam == bin })
+                let tail = try XCTUnwrap(lights.first { $0.beam == ((bin + 8) * 16 & 255) })
+                let head = try XCTUnwrap(lights.first { $0.beam == bin * 16 })
                 XCTAssertEqual(tail.radius, braking ? 1.05 : 0.75, accuracy: 0.01)
                 XCTAssertEqual(tail.power, braking ? 0.58 : 0.34, accuracy: 0.01)
                 XCTAssertLessThan(tail.power, head.power)
                 let nose = SIMD3<Float>(Float(direction.dx), Float(direction.dy), 0)
-                let beam = CityVoxelStack.directions[try XCTUnwrap(tail.beam)]
+                let beam = CityPixelLight.direction(beam: try XCTUnwrap(tail.beam))
                 XCTAssertEqual(CityPixelLighting.aperture(beam, -nose * 0.4, tail.radius), 0)
                 XCTAssertGreaterThan(CityPixelLighting.aperture(beam, nose * 0.4, tail.radius), 0.8)
                 let side = SIMD3<Float>(-nose.y, nose.x, 0)
-                XCTAssertEqual(CityPixelLighting.aperture(-beam, side - nose * 2, head.radius), 0)
+                XCTAssertEqual(CityPixelLighting.aperture(-beam, side - nose * 1.2, head.radius), 0, "outside the 28° cone")
+                XCTAssertGreaterThan(CityPixelLighting.aperture(-beam, side * 0.3 - nose * 2, head.radius), 0.5, "a wide cone, not a ruler stripe")
             }
         }
     }

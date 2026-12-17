@@ -241,7 +241,7 @@ struct CrowdDots {
         still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
         structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision,
-        lightPressure: snapshot.plots.mapValues { SIMD2($0.pressure.busy, $0.pressure.thermal) })
+        lightPressure: snapshot.plots.mapValues { SIMD3($0.pressure.compute, $0.pressure.vram, $0.pressure.thermal) })
       retained = CityProvincePlate.render(key: key, enqueue: stationary, shadows: staticShadows) }
     lights(stationary: false)
     if retained == nil { stationary(queue: &queue, sink: hitSink) }
@@ -256,7 +256,7 @@ struct CrowdDots {
     let vehicleClock = Motion.date(frame.beat)
     enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: vehicleClock, hitSink: hitSink)
     func vehicle(_ car: CityVehicle, _ entity: Entity, opacity: Double = 1) {
-      let receiver = car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil, lights = car.queueLights(night: frame.policy.vehicleHeadlightsOn, at: vehicleClock, still: reduceMotion)
+      let receiver = car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil, lights = car.queueLights(night: frame.policy.headlightLamp > 0, at: vehicleClock, still: reduceMotion)
       let emote = car.staging?.wait == .held ? "emote.dependency" : car.staging == nil ? nil : telemetryQueueEmote(jobID: car.pendingJobID)
       composite(&queue, entity, pass, receiver: receiver, opacity: opacity) { painter, ctx in painter.drawVehicle(context: &ctx, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards)
         if painter.shadowLighting == nil, let emote { painter.drawEmoteBubble(key: emote, context: &ctx, at: project(car.x, car.y, car.surfaceZ), aboveWorldHeight: car.roadStyle.height, beat: fxTime) } }
@@ -997,7 +997,8 @@ extension CityRenderer {
       let mask = RoomEmissionMask(plan: nil, powered: warning > 0 && !power.brownout(plot.id), light: windowLight, material: .init(warning: warning))
       return shell(.init(state: tier.dark ? .drained : .free, heat: 0, owner: false, ruin: tier, decay: decay, warning: warning, windowLight: windowLight, emission: mask)) }
     if decay != .maintained { return shell(.init(state: .free, heat: 0, owner: false, decay: decay)) }
-    let busy = worldSnapshot?.plots[plot.id]?.pressure.busy ?? 0, state = Paint.buildingState(for: plot)
+    // Lit rooms read VRAM residency; roof heat reads compute (W37 §11.8).
+    let pressure = worldSnapshot?.plots[plot.id]?.pressure, busy = pressure?.compute ?? 0, resident = pressure?.vram ?? 0, state = Paint.buildingState(for: plot)
     let assignedState = plan.look.state, brownout = power.brownout(plot.id)
     // An outage darkens the allocated rooms but preserves the worksite.
     let pavilionState: Buildings.State = brownout && assignedState == .allocated ? .free : assignedState
@@ -1005,7 +1006,7 @@ extension CityRenderer {
     let heat = Int((busy * 4).rounded()), ownsJob = telemetry?[plot.id]?.isOwn == true
     let owner = allocated && !stalled && complete && ownsJob && building == completedChimneyHost(for: plot)
     let mask = RoomEmissionMask(plan: plan, powered: pavilionState == .allocated, light: windowLight,
-      material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), busy: busy)
+      material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), busy: resident)
     return shell(.init(state: pavilionState, heat: heat, owner: owner, isStalled: stalled, windowLight: windowLight, emission: mask)) }
   func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample) -> [CityPixelLight] { let field = voxelFrame
     guard vacantLot(for: plot) == nil, !power.brownout(plot.id), !isSurveyed(plot.id),
@@ -2217,7 +2218,8 @@ extension CityRenderer {
       volley(pass, into: &queue); enqueueParcels(pass, snapshot, into: &queue) }
     if !pass.frame.directives.shroud, pass.frame.kaiju.strike != nil {
       for crew in snapshot.crews where crew.deployed && crew.air == nil {
-        guard let target = crew.thermal else { continue }; let roof = Anchor3D(crew.position(1), 1.25)
+        let roof = Anchor3D(crew.position(1), 1.25)
+        guard let target = crew.thermal, CGPoint(x: roof.x, y: roof.y).cityDistance(CGPoint(x: target.x, y: target.y)) <= 24 else { continue }
         queue.enqueue(.init("spot.\(crew.id)", roof, .aerial)) { [self] ctx in
           drawSearchlight(context: &ctx, roof: roof, angle: .zero, target: target.projected, visibleRect: pass.visible,
                           cameraScale: pass.camera.scale, sample: pass.sample, lock: true) } } }
@@ -2273,8 +2275,10 @@ private extension CityRenderer {
       if !pose.fire, c.deployed {
         let ord = w.field.ordinal[c.plot] ?? 0
         let zombie = w.motion.bodies.first { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 && $0.surface != .water }
-        if let tip = c.thermal ?? zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) }) {
-          let lens = pose.socket(13, 0, 4, at: at, angle: yaw), start = lens.projected, end = tip.projected
+        let lens = pose.socket(13, 0, 4, at: at, angle: yaw)
+        if let tip = [c.thermal, zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) })].lazy.compactMap({ $0 }).first(where: {
+             CrewFlight.spotReaches(from: SIMD3(Float(lens.x), Float(lens.y), Float(lens.z)), to: SIMD3(Float($0.x), Float($0.y), Float($0.z))) }) {
+          let start = lens.projected, end = tip.projected
           let cone = CGVector(dx: start.y - end.y, dy: end.x - start.x), light = 0.85 + 0.15 * pass.sample.night
           let width = cone.cityScaled(9 / max(1, hypot(cone.dx, cone.dy)))
           enqueueAirSpan("\(id).cone", lens, tip, 2, pass, into: &queue) { ink, start, end in

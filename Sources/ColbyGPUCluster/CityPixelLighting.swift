@@ -54,8 +54,13 @@ enum CityLighting {
 
 struct CityPixelLight: Hashable, Sendable {
     let position: SIMD3<Float>, color: UInt32, radius, intensity: Float
+    /// Beam yaw in 1/256 turns (≈1.4°), so a lamp follows the vehicle's true heading instead of a 16-step compass.
     var beamHeading: Int? = nil
-    fileprivate var direction: SIMD2<Float>? { beamHeading.map { CityVoxelStack.directions[$0 & 15] } }
+    static let beamSteps = 256
+    static func beamHeading(yaw: Double) -> Int { Int((yaw / (2 * .pi) * Double(beamSteps)).rounded()) & (beamSteps - 1) }
+    static func direction(beam: Int) -> SIMD2<Float> { let yaw = Float(beam & (beamSteps - 1)) * (2 * .pi / Float(beamSteps))
+        return SIMD2(cos(yaw), sin(yaw)) }
+    fileprivate var direction: SIMD2<Float>? { beamHeading.map(Self.direction(beam:)) }
     fileprivate func offset(_ delta: SIMD3<Float>) -> Self {
         Self(position: position + delta, color: color, radius: radius, intensity: intensity, beamHeading: beamHeading) } }
 
@@ -83,14 +88,15 @@ enum CityPixelLighting {
     private static let flashDirection = simd_normalize(SIMD3<Float>(0.38, -0.47, 0.80))
     private static let flashTint = SIMD3<Float>(220, 241, 255), wetEdge = SIMD3<Float>(139, 204, 246)
     private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    fileprivate static func beamWidth(_ radius: Float, _ forward: Float) -> Float { radius * 0.045 + forward * 0.15 }
+    /// Headlamp cone: ~28° half-angle with a soft bell across it, so paired lamps fan out and overlap on the road.
+    fileprivate static let coneSlope: Float = 0.53
     fileprivate static func falloff(_ distance2: Float, _ inverseRadius2: Float) -> Float {
         let amount = max(0, 1 - distance2 * inverseRadius2)
         return amount * amount }
     static func aperture(_ beam: SIMD2<Float>, _ d: SIMD3<Float>, _ radius: Float, filter: Float = 0) -> Float {
         let forward = -(beam.x * d.x + beam.y * d.y)
         guard forward > 0 else { return 0 }
-        let offset = abs(beam.x * d.y - beam.y * d.x), width = beamWidth(radius, forward), span = max(width, filter)
+        let offset = abs(beam.x * d.y - beam.y * d.x), width = forward * coneSlope, span = width + filter
         let amount = unit(1 - offset * offset / (span * span))
         return amount * amount * (width / span) * unit(forward * 14 / radius) }
     fileprivate static func localIntensity(_ lighting: CityLighting.Sample, storm: Bool) -> Double {
@@ -405,7 +411,9 @@ enum CityPixelLighting {
             guard r > 0, rate > 0 else { return }
             let step: Float = r < 8 ? 0.5 : max(2, exp2f(floorf(log2f(r))) / 8)
             let radius = max(step, (r / step).rounded() * step), spacing = max(step, radius * 0.10), p = light.position * factor / spacing
-            result.append(.init(position: SIMD3(p.x.rounded(), p.y.rounded(), p.z.rounded()) * spacing, color: light.color, radius: radius, intensity: rate, beamHeading: light.beamHeading)) }
+            // A beam keeps its exact lens position; snapping would detach it from the lamp that casts it.
+            let at = light.beamHeading == nil ? SIMD3(p.x.rounded(), p.y.rounded(), p.z.rounded()) * spacing : light.position * factor
+            result.append(.init(position: at, color: light.color, radius: radius, intensity: rate, beamHeading: light.beamHeading)) }
         for light in lights { add(light, 1) }
         for light in local { add(light, scale) }
         func order(_ l: CityPixelLight) -> (Float, Float, Float, Float, UInt32, Float) {
@@ -496,8 +504,9 @@ struct LightReceiver: Sendable {
         (self.sample, self.time, self.flash) = (sample, time, flash > 0.04)
         (mood, policy) = (frame.mood, frame.policy)
         (runtimeEras, festivalLights, directives) = (frame.runtimeEras, frame.festivalLights, frame.directives)
-        let night = sample.night
-        poolGain = 0.66 * (frame.policy.wet ? 0.06 + 0.94 * night : night * night)
+        // Pools fade in continuously with darkness (W37 §9.3); rain adds a little sheen, never a switch.
+        let darkness = CityWorldPolicy.darkness(night: sample.night, wet: frame.policy.wet)
+        poolGain = 0.66 * (CityWorldPolicy.smoothstep(0.15, 0.55, darkness) + (frame.policy.wet ? 0.10 : 0))
         lighting = CityLighting.sample(palette: sample, storm: frame.mood.tier == .storm, rain: frame.policy.wet || frame.mood.tier >= .surge)
         localIntensity = Shader.localIntensity(lighting, storm: frame.mood.tier == .storm)
         rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
@@ -573,7 +582,7 @@ struct LightReceiver: Sendable {
             guard score > 0.05, score > scores[slot] else { continue }
             if let beam = s.direction {
                 let forward = -simd_dot(beam, d), offset = abs(beam.x * d.y - beam.y * d.x)
-                guard forward > -margin, offset < Shader.beamWidth(s.radius, max(0, forward + margin)) + margin else { continue } }
+                guard forward > -margin, offset < max(0, forward + margin) * Shader.coneSlope + margin else { continue } }
             (scores[slot], winners[slot], count) = (score, index, max(count, slot + 1))
             if count == 4 { let xy = scores.y < scores.x ? 1 : 0, zw = scores.w < scores.z ? 3 : 2
                 weakest = scores[zw] < scores[xy] ? zw : xy } }
@@ -592,8 +601,8 @@ struct LightReceiver: Sendable {
         let image = CityVoxelCache.Stamp(image: build(), anchor: .zero, stride: 1)
         Self.stamps.insert(image, for: key, cost: image.byteCost)
         return image }
-    private func resolution(_ rect: CGRect) -> (Int, Int) {
-        let pitch = max(CityPixelGrid.detail.pitch, 1 / (cameraScale * displayScale), rect.width / 128, rect.height / 128)
+    private func resolution(_ rect: CGRect, samples cap: CGFloat = 128) -> (Int, Int) {
+        let pitch = max(CityPixelGrid.detail.pitch, 1 / (cameraScale * displayScale), rect.width / cap, rect.height / cap)
         func samples(_ span: CGFloat) -> Int { max(1, Int(ceil(span / pitch))) }
         return (samples(rect.width), samples(rect.height)) }
     private func planar(_ pool: Pool, _ receiver: LightReceiver) -> PoolStamp? {
@@ -607,7 +616,8 @@ struct LightReceiver: Sendable {
         let rx = radius * IsoProjection.s, ry = radius * IsoProjection.fy
         let rect = CGRect(x: p.x - rx, y: p.y - ry, width: 2 * rx, height: 2 * ry)
         guard viewport?.intersects(rect) != false else { return nil }
-        let (w, h) = resolution(rect), bucket = light.beamHeading == nil ? 64 : max(1, Int((sqrt(section) * 64).rounded()))
+        // Beam pools resolve at up to 256 samples so the cone edge stays as crisp as the voxel car beside it.
+        let (w, h) = resolution(rect, samples: light.beamHeading == nil ? 128 : 256), bucket = light.beamHeading == nil ? 64 : max(1, Int((sqrt(section) * 64).rounded()))
         let image = stamp(.plane(light.color, light.beamHeading, bucket, w, h)) {
             let beam = light.direction, scale = Float(bucket) / 64, filter = scale / Float(min(w, h))
             return Shader.poolImage(light.color, w, h) { x, y in
@@ -678,8 +688,9 @@ extension CityRenderer {
         let world = field.directives.world, vehicleClock = Motion.date(frame.beat)
         func carLights(_ car: CityVehicle) {
             guard visible.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) else { return }
-            let lights = car.queueLights(night: field.policy.vehicleHeadlightsOn, at: vehicleClock, still: reduceMotion)
-            CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards) { field.emit($0, $1, $2, $3, beam: $4) }
+            let lights = car.queueLights(night: field.policy.headlightLamp > 0, at: vehicleClock, still: reduceMotion)
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, lamp: Float(field.policy.headlightLamp)) {
+                field.emit($0, $1, $2, $3, beam: $4) }
         }
         for i in world.field.barrierTowers.keys where world.field.sealed[i] > 0 {
             let p = world.field.center(i), z = world.field.barrierZ(i) + CityVoxelFrame.floodlightHeight
@@ -739,13 +750,13 @@ extension CityRenderer {
             let abyssal = abyssalStreetLamp(at: p)
             field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight),
                        abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level)) }
-        if field.policy.vehicleHeadlightsOn, band != .province { let control = scape.trafficControl
+        if field.policy.headlightLamp > 0, band != .province { let control = scape.trafficControl
             for post in staticPaths.placement.trafficSignals { let head = post.headPoint
                 guard visible.contains(IsoProjection.project(head.x, head.y)),
                       roadCondition?.permitsProp(post.footprint, attachedTo: control.approaches[post.approach].stopLine) != false,
                       !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
                 let aspect = control.aspect(forApproach: post.approach, at: date)
-                field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25) } }
+                field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25 * Float(field.policy.headlightLamp)) } }
         let night = field.sample.night, workLamps = field.policy.scaffoldWorkLampsOn
         if night > 0 || workLamps {
             let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)

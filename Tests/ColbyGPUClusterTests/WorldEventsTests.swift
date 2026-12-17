@@ -1,3 +1,4 @@
+import simd
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -129,10 +130,16 @@ final class CityWorldDirectorTests: XCTestCase {
     func testDownCurve() throws {
         let plot = colby.gpuPlot, other = try XCTUnwrap(colby.scape.plots.last { $0.id != plot.id && colby.layout.carcosaCourts[$0.id] != nil })
         var state = WorldState(field: .init(scape: colby.scape, paths: colby.paths))
-        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 7_199)], .empty, healthy())
+        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 3_600)], .empty, healthy())
         XCTAssertEqual(state.containments[plot.id]?.strength, 1)
         XCTAssertEqual(frame(colby, at: 0, t: 0.55, night: 0, world: state.snapshot()).golem.threat, plot.footprint.cityCenter)
-        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 7_200)], .empty, healthy())
+        // The spore source fades smoothly through the old 2 h cliff (W37 §11.3).
+        var last = 1.0
+        for downFor in stride(from: 6_600.0, through: 7_800, by: 100) {
+            state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: downFor)], .empty, healthy())
+            let s = try XCTUnwrap(state.containments[plot.id]?.strength)
+            XCTAssertLessThan(s, last); XCTAssertLessThan(last - s, 0.03); last = s }
+        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 10_800)], .empty, healthy())
         state.advance(to: now)
         state.advance(to: now + WorldClock.dt)
         XCTAssertEqual(state.containments[plot.id]?.strength, 0)
@@ -956,7 +963,7 @@ final class CityWorldPolicyTests: XCTestCase {
             XCTAssertEqual(p.kitesFlying, scenario.lawn > 0, scenario.name)
             XCTAssertEqual(p.birdsActive, scenario.birds, scenario.name)
             XCTAssertEqual(p.rowboatActive, !wet, scenario.name)
-            XCTAssertEqual(p.vehicleHeadlightsOn, scenario.headlamps, scenario.name)
+            XCTAssertEqual(p.headlightLamp >= 0.25, scenario.headlamps, scenario.name)
             XCTAssertEqual(p.pedestrianUmbrellas, wet, scenario.name)
             XCTAssertEqual(p.pedestrianHurryFactor, scenario.pace, accuracy: 1e-9, scenario.name)
             XCTAssertEqual(p.permitsScaffoldWork(brownout: false), !scenario.storm && scenario.night < 0.6, scenario.name)
@@ -998,19 +1005,47 @@ final class CityWorldPolicyTests: XCTestCase {
         }
     }
 
-    func testRoadHeadlightsStartAtQuarterNightWhileHazardsRemainIndependent() {
-        let car = CityVehicle(id: "queued", x: 0, y: 0, kind: .queued(RGB(r: 180, g: 85, b: 42)))
-        func beams(night: Double, tier: WeatherTier) -> [Int?] {
-            let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: false, wind: 0)
-            var beams: [Int?] = []
-            CityVoxelVehicles.forEachLight(for: car, headlightsOn: policy.vehicleHeadlightsOn, hazardOn: true) {
-                _, _, _, _, beam in beams.append(beam)
-            }
-            return beams
+    func testHeadlightRampIsContinuous() {
+        func lamp(_ night: Double, _ tier: WeatherTier = .calm) -> Double {
+            CityWorldPolicy(night: night, weatherTier: tier, storm: false, wind: 0).headlightLamp }
+        var last = lamp(0)
+        XCTAssertEqual(last, 0)
+        for k in 1...1000 { let next = lamp(Double(k) / 1000)
+            XCTAssertGreaterThanOrEqual(next, last); XCTAssertLessThan(next - last, 0.01, "no headlight switch at night \(k)"); last = next }
+        XCTAssertEqual(last, 1)
+        XCTAssertGreaterThanOrEqual(0.66 * CityWorldPolicy.smoothstep(0.15, 0.55, CityWorldPolicy(night: 0.3, weatherTier: .calm, storm: false, wind: 0).darkness), 0.18)
+        XCTAssertGreaterThanOrEqual(lamp(0, .surge), 0.25, "rain keeps a floor of lamp")
+    }
+
+    func testHeadlampsAreTwoLensBeamsOnTheTrueHeading() throws {
+        for yaw in stride(from: 0.0, to: 2 * Double.pi, by: 0.37) {
+            let direction = CGVector(dx: cos(yaw), dy: sin(yaw))
+            let car = CityVehicle(id: "queued", x: 30, y: 30, kind: .commute(CalmCityStyle.ink), voxelDirection: direction)
+            var heads: [(SIMD3<Float>, Float, Int)] = []
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: true, lamp: 0.5) { p, color, _, power, beam in
+                if color == 0xffce83, let beam { heads.append((p, power, beam)) } }
+            XCTAssertEqual(heads.count, 2, "one beam per lens")
+            let error = abs(remainder(Double(heads[0].2) / Double(CityPixelLight.beamSteps) * 2 * .pi - yaw, 2 * .pi))
+            XCTAssertLessThan(error, 3 * .pi / 180, "beam follows the true heading, not 22.5° steps")
+            XCTAssertEqual(heads[0].2, heads[1].2)
+            XCTAssertEqual(heads[0].1, 0.46, accuracy: 0.01, "lamp level scales beam power")
+            let sprite = car.voxelHeading.direction, mid = (heads[0].0 + heads[1].0) / 2, gap = heads[0].0 - heads[1].0
+            let lateral = SIMD2(Float(-sprite.dy), Float(sprite.dx))
+            XCTAssertEqual(abs(simd_dot(SIMD2(gap.x, gap.y), lateral)), simd_length(SIMD2(gap.x, gap.y)), accuracy: 1e-3, "lenses sit side by side")
+            let ahead = simd_dot(SIMD2(mid.x - 30, mid.y - 30), SIMD2(Float(sprite.dx), Float(sprite.dy)))
+            XCTAssertEqual(CGFloat(ahead), CGFloat(car.roadStyle.lengthTexels / 2 - 1) / CityScale.groundTexelsPerWorldUnit, accuracy: 1e-3, "beam starts at the bumper lens face")
         }
-        XCTAssertEqual(beams(night: 0.249, tier: .calm), [nil, nil])
-        XCTAssertEqual(beams(night: 0.25, tier: .calm), [0, 8, nil, nil])
-        XCTAssertEqual(beams(night: 0, tier: .surge), [0, 8, nil, nil])
+    }
+
+    func testHeliSpotNeverCrossesMapToDistantTarget() {
+        let cthulhu = CGPoint(x: 20, y: 90), kaiju = CGPoint(x: 70, y: 40), lens = SIMD3<Float>(Float(cthulhu.x), Float(cthulhu.y), 17)
+        XCTAssertGreaterThan(cthulhu.cityDistance(kaiju), 40)
+        XCTAssertFalse(CrewFlight.withinSpot(cthulhu, kaiju), "a distant threat is flown to, not lit from here")
+        XCTAssertFalse(CrewFlight.spotReaches(from: lens, to: SIMD3(Float(kaiju.x), Float(kaiju.y), 8)))
+        XCTAssertTrue(CrewFlight.spotReaches(from: lens, to: SIMD3(Float(cthulhu.x) + 6, Float(cthulhu.y) - 3, 8)))
+        XCTAssertFalse(CrewFlight.spotReaches(from: lens, to: SIMD3(Float(cthulhu.x) + 4, Float(cthulhu.y), 20)), "the gimbal only aims downward")
+        for d in stride(from: 0.0, through: 60, by: 0.5) { let tip = SIMD3<Float>(lens.x + Float(d), lens.y, 0)
+            if CrewFlight.spotReaches(from: lens, to: tip) { XCTAssertLessThanOrEqual(simd_distance(lens, tip), Float(CrewFlight.spotLength)) } }
     }
 }
 
