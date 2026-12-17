@@ -2114,7 +2114,7 @@ extension Locomotion {
         let replacement = c.deployedMask & bit != 0
         missing &= ~bit
         // Leave time to reach the pile, bag and return before the utility tour ends.
-        guard !replacement || crews[j].reserve > 0 && (c.role != .utility || now - c.since < 18) else { continue }
+        guard !replacement || crews[j].reserve > 0 && (c.role != .utility || now - c.since < Crew.loadWindow) else { continue }
         if c.air != nil {
           spawn(squad[i], ord, pos(c.position(1), c.body.p.z), slot: c.slot, member: i)
           bodies[bodies.count - 1].winching = true; crews[j].phase = .onScene; crews[j].air?.winch = now
@@ -2186,13 +2186,12 @@ extension Locomotion {
       return }
     let zombie = b.kind == .zombie, ord = Int(b.plot)
     let free = loose(b, f), limit = ord == 0 || free ? nil : f.islandOrd[ord] ? f.plotRects[ord] : f.perimeterRects[ord]
-    var prey: Int?, rank = Float.infinity, runnerFirst = false, pack = SIMD2<Float>.zero, separate = pack, neighbors: Float = 0
+    var prey: Int?, rank = Float.infinity, runnerFirst = false, pack = SIMD2<Float>.zero, neighbors: Float = 0
     for i in bodies.indices { let o = bodies[i]
       guard o.id != b.id, o.hp > 0, !o.winching, o.surface != .water, o.plot == b.plot || free && distance(b.p, o.p) <= 8 else { continue }
       let delta = xy(o.p - b.p), d2 = simd_length_squared(delta)
       if zombie && o.kind == .zombie {
         if d2 < 9 { pack += delta; neighbors += 1 }
-        if d2 < 0.55 * 0.55 { let d = sqrt(d2); separate -= delta * ((0.55 - d) / max(d, 0.001)) }
       } else if zombie || o.kind == .zombie { let runner = o.kind == .runner
         if (runner == runnerFirst && d2 < rank) || (runner && !runnerFirst) { (prey, rank, runnerFirst) = (i, d2, runner) } } }
     let goal: SIMD3<Float>
@@ -2220,7 +2219,7 @@ extension Locomotion {
     } else if close && b.cooldown == 0 { b.tactic = .lunge; b.cooldown = 4; b.desired = dir * min(6, (d - 0.5) / Self.dt); return }
     b.tactic = blocked(b.p + Self.chest, b.p + SIMD3(dir.x, dir.y, 0) * min(2, d) + Self.chest) ? .pound : .hunt
     let speed: Float = close ? min(3, max(0, d - 0.5) / Self.dt) : 3
-    b.desired = b.surface == .roof ? dir * 1.4 : steer(b, to: goal, speed: speed, f, limit) + separate + pack * (0.15 / max(1, neighbors)) }
+    b.desired = b.surface == .roof ? dir * 1.4 : steer(b, to: goal, speed: speed, f, limit) + pack * (0.15 / max(1, neighbors)) }
   private mutating func soldier(_ b: inout Body, crew c: Crew, field f: WorldField, bounds r: CGRect?, zone z: Containment?, step: Int, seed: UInt64) {
     let muzzle = b.p + Self.chest, ord = b.plot
     var victim: Body?, near = b.p, nearest = Float.infinity, score = Float.infinity, alive = 0, packed = 0
@@ -2238,7 +2237,7 @@ extension Locomotion {
     let formation = station(from, center: center, member: b.member) + (center - from) * max(0, 1 - Float(alive) / Float(max(1, spawned[ord] ?? alive)))
     let finish = z?.recovered == true, target = thermal ?? victim?.p
     let p = target ?? formation, shot = thermal ?? p + Self.chest, dir = unit(xy(p - b.p)), range = hypot(distance(b.p, p), shot.z - muzzle.z)
-    let cover = target != nil && blocked(muzzle, shot), kite = thermal == nil && nearest < 1.6 && !blocked(muzzle, near + Self.chest)
+    let cover = target != nil && blocked(muzzle, shot), kite = thermal == nil && nearest < 0.7 + (3 + 2.4) * Self.dt && !blocked(muzzle, near + Self.chest)
     b.tactic = kite ? .kite : cover ? .flank : nearest > 5 || finish ? .advance : .hold
     if kite { b.desired = steer(b, to: 2 * b.p - near, speed: 2.4, f) }
     else if cover { b.desired = serviceMove(&b, to: p, f, r, step, speed: 1.5) }

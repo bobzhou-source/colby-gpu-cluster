@@ -778,7 +778,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       // These survivors start on the courtyard itself; an island in the canyon has no walkable shore link.
       let id = "carcosa-\(court.plotID)-\(i)", role: AgentArchetype = i == 0 ? .scholar : i == 3 ? .worker : .visitor
       let a = Agent(id, role, .courtier(i)), still = drivers.reduceMotion
-      (a.point, a.z, a.plotID) = (court.point(still ? 12 + 2 * (i & 1) : 35, lane), still ? court.paving : court.floor, court.plotID)
+      (a.point, a.z, a.plotID) = (court.point(still ? 12 + 2 * (i & 1) : 33, lane), still ? court.paving : court.floor, court.plotID)
       a.heading = a.facing(court.throne)
       a.pose = .init(reason: "Drawn across the ruined courtyard", state: still ? .carcosaTrance : .wait, dwell: still ? 0.8 : 0.1 + Double(i) * 0.44)
       if still { (a.pallid, a.tripIndex) = (stepDate - 1, 2) }

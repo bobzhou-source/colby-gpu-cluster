@@ -658,19 +658,20 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
         if !lane.turn, lane == b.lane.id, h == p.1, k == q.1 { return false }
         let other = nearby.positions[j]
         let blocked = a.hits(p, b, (other,k)), blocks = b.hits(q, a, (origin,h))
-        if blocked != blocks { return blocked }
         guard blocked || a.hits(p, b, q) else { return false }
         let crossing = onZebra(a, at: origin, heading: h), otherCrossing = onZebra(b, at: other, heading: k)
         if crossing != otherCrossing { return otherCrossing }
         if limits[i].committed != limits[j].committed { return limits[j].committed }
+        if blocked != blocks { return blocked }
         let d = origin.toward(other), my = d.dot(h), theirs = -d.dot(k)
         return my > theirs + 0.01 || (abs(my - theirs) <= 0.01 && ids[i] > ids[j])
       }) { limits[i].stop(0) } }
-    for i in cars.indices where limits[i].gap < 9 && !limits[i].committed {
+    for i in cars.indices where limits[i].gap < 9 {
       let car = cars[i]
       if onZebra(car, at: car.position, heading: car.heading) {
         // Clear the stripes; swept collision checks still apply.
         limits[i].speed = car.desiredSpeed; limits[i].gap = .infinity; continue }
+      if limits[i].committed { continue }
       let target = car.pose(limits[i].gap)
       guard onZebra(car, at: target.0, heading: target.1) else { continue }
       var gap = limits[i].gap

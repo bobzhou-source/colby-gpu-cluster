@@ -69,6 +69,7 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         case .kaiju, .ufo: role.rawValue
         default: air == nil ? "crew-\(slot)" : role == .fire ? "fireHeli" : "milHeli" } }
     var deployed: Bool { phase == .onScene || phase == .working }
+    static let loadWindow = 24.0
     var defaultReserve: UInt8 { role == .kaiju || role == .ufo ? 0 : air == nil ? 3 : 2 }
     func position(_ alpha: Double) -> CGPoint { lane.point(prevS + (s - prevS) * alpha) }
     // Patrols already out on the grid join on the last approach; retain the full return path.
@@ -842,6 +843,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     let golem = c.role == .golem
                     call = (golem ? changing.filter { plots[$0]?.life == .swept }.sorted() : utilityCalls).cityFirst { id in
                         guard (golem || safeToRepair(id)), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
+                        if !golem, let ord = field.ordinal[id], let b = motion.corpses.first(where: { $0.plot == ord && $0.target < 0 }),
+                           let pickup = field.index(CGPoint(city: b.p)) { return (pickup, id) }
                         return (task(id, from: c.position(1)) ?? i, id) } ?? (golem ? motion.corpses.cityFirst { b in
                         guard b.plot > 0, !field.islandOrd[Int(b.plot)], b.target < 0, now - b.since >= 45, let i = field.index(CGPoint(city: b.p)) else { return nil }
                         let id = field.plotIDs[Int(b.plot) - 1]; return containments[id] == nil ? (i, id) : nil } : nil)
@@ -902,7 +905,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     if c.onTask == nil && motion.bodies.contains(where: { $0.slot == k && $0.aim != nil }) { c.onTask = now }
                     if let zone = containments[id], zone.strength == 0, wallWork(id) {
                         if !zone.recovered, let next = utilityCalls.first, containments[next]?.recovered == true { c.depart(now) }; break }
-                    if motion.hasCargo(c.slot) && age < 30 || age < 18 && c.reserve > 0 && safeToRepair(id) && motion.needsHaul(field.ordinal[id]!) { break }
+                    if motion.hasCargo(c.slot) && age < 30 || age < Crew.loadWindow && c.reserve > 0 && safeToRepair(id) && motion.needsHaul(field.ordinal[id]!) { break }
                     let healing = plots[id].map { $0.life == .occupied && $0.buildings.contains { $0.integrity < 1 } } == true
                     if age >= (healing ? 18 : 12) || !healing && !incidents.contains(id) && now - (c.onTask ?? now) >= 3 || !safeToRepair(id) {
                         c.depart(now); utilityCalls.removeAll { $0 == id }
