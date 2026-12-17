@@ -55,7 +55,11 @@ struct CityVoxelHelicopter {
     box(13, -9, 14, 8, 18, 7, glass, .glass); box(20, -7, 14, 3, 14, 5, glass, .glass)
     box(22, -1, 14, 2, 2, 6, frame); box(15, -8, 21, 6, 16, 2, edge)
     box(24, -2, 10, 2, 4, 3, ink)
-    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235) }
+    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235)
+      for side in [-1, 1] { let y = side < 0 ? -15 : 11
+        box(-5, y + 1, 13, 3, 2, 3, frame); box(-4, y, 14, 2, 4, 2, ink)
+        box(-8, y + (side < 0 ? 4 : -2), 16, 4, 3, 5, 0x4E5B3C)
+        box(-8, y + (side < 0 ? 4 : -2), 21, 4, 3, 3, 0x3D4A2E) } }
     box(-13, -6, 24, 19, 12, 4, hull); box(-10, -7, 26, 4, 14, 3, ink)
     box(-6, -2, 28, 4, 4, 7, ink); box(-7, -3, 34, 6, 6, 2, frame)
     for (x, w, y, z) in [(-30, 13, 4, 14), (-41, 13, 3, 16), (-49, 9, 2, 18)] { box(x, -y, z, w, 2 * y, 5, hull) }
@@ -656,8 +660,13 @@ private struct KaijuSculpt {
 }
 extension CityRenderer {
   func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) { let rig = KaijuRig(pose, still: reduceMotion, night: field.sample.night), cyan: UInt32 = 0x39E6FF
+    let overload = Curve.ss(0.48, 0.86, pose.dorsalCharge)
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
-      if strength > 0.04 && i.isMultiple(of: 2) { field.emit(point, cyan, 7, strength * rig.power) } } }
+      if strength > 0.04 && i.isMultiple(of: 2) {
+        let glow = CityVoxelCivic.mix(cyan, 0xEFFDFF, overload)
+        field.emit(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2))
+        if overload > 0.03 { field.emit(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7)) }
+      } } }
     if rig.open, pose.target != nil { field.emit(rig.mouth, cyan, 5, 2.5 * rig.power) }
     if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } }
   func drawVoxelKaiju(context: inout GraphicsContext, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }

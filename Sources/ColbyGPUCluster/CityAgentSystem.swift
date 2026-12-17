@@ -740,7 +740,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       case .leisure: seats
       case .refuge: graph.nodes.compactMap { n in
         (healthy(n) || warded(n.point) || n.kind == .park) && hazard.isRefuge(n.point, from: n.point) ? n.id : nil }
-      case .golemHome, .kaijuPath: [] }
+      }
     }, allowing: { graph.permits($0, $1) && (hazard.isEmpty || hazard.canTraverse(from: $0, to: $1)) }) }
   private func intent(_ a: Agent, _ goal: Int, _ arrival: Arrival, end: CGPoint? = nil, flow key: FlowClass? = nil) -> Bool {
     guard let start = a.node else { return false }
@@ -880,7 +880,10 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
         graph.permits($0, $1, exiting: true) && (calm || stimuli.canTraverse(from: $0, to: $1)) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
       else if a.waiting && !stimuli.isEmpty { a.review = true; reviewCrossings = true } } else if a.pose.dwell > dt { a.pose.dwell -= dt }
     else { a.pose.dwell = 0; begin(a) }
-    if let world, !a.courtier, !a.aboard, !a.indoors, a.moving || feetRange.contains(a.point) && world.motion.planted.contains(where: { a.point.cityDistance($0) < 7 }) {
+    if let world, !a.courtier, !a.aboard, !a.indoors,
+       a.moving || feetRange.contains(a.point) && world.motion.planted.contains(where: { a.point.cityDistance($0) < 7 })
+         || world.tentacles.contains(where: { a.point.cityDistance($0) < 7 })
+         || world.crews.contains(where: { $0.role.isWalker && a.point.cityDistance($0.position(1)) < 8 }) {
       let planned = a.body.p
       world.motion.displace(&a.body, world.field, dt: Float(dt))
       let origin = CGPoint(city: before)

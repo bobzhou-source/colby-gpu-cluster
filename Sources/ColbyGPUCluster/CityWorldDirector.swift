@@ -25,7 +25,9 @@ struct CityFantasyFrame: Sendable, Equatable {
     struct Cthulhu: Sendable, Equatable {
         enum Stage: Sendable, Equatable { case stirring, risen }
         let site: CGPoint, stage: Stage, rise, clock: Double, reasonText: String
-        var monoliths: [CityAbyssMonolith] = [], edge, water: CGPoint? }
+        var monoliths: [CityAbyssMonolith] = [], edge, water: CGPoint?
+        /// Open-ended abyss intensity, tentacle reach upriver (station `s`, 0.94 → 0.30) and gunfire flinch (§C12d).
+        var abyss = 0.0, reach: CGFloat = 0.94, flinch = 0.0, tentacles: [CGPoint] = [] }
     struct YellowKing: Sendable, Equatable { let court: CityCarcosaCourt, intensity, clock: Double, reasonText: String
         var rise = 1.0
         var plotID: String { court.plotID }
@@ -38,7 +40,8 @@ struct CityFantasyFrame: Sendable, Equatable {
         var elapsed = 0.0, reasonText = "" }
     struct FairyRing: Sendable, Equatable { let center: CGPoint, glow: Double
         var reasonText = "" }
-    var alien: AlienVisit?, cropCircle: CropCircle?, meteors: [Meteor] = [], stars: [ShootingStar] = [], doomsday = false
+    var alien: AlienVisit?, cropCircle: CropCircle?, meteors: [Meteor] = [], stars: [ShootingStar] = [], dread = 0.0
+    var doomsday: Bool { dread >= 0.8 }
     var meteor: Meteor? { meteors.first }
     var kaiju = Kaiju(), golem = Golem(), dragon: Dragon?, fairy: FairyRing?, cthulhu: Cthulhu?, yellowKing: YellowKing?
     var studySite: CGPoint?
@@ -85,23 +88,42 @@ struct CityMythicSignals: Equatable, Sendable {
                 s.incidents.formUnion(ids)
             default: break } }
         return s } }
-struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.Stage?, carcosa, doomsday: Bool
-    init(frame: CityFantasyFrame) { (abyss, carcosa, doomsday) = (frame.cthulhu?.stage, frame.yellowKing != nil, frame.doomsday) }
+/// W37 C11b §13A.5: open-ended sky intensities. `dread = φ(x_d)`, `carcosaLevel = ψ(H_s)`, `abyssLevel = φ(y)`, `storm ∈ [0, ∞)`.
+/// `doomsday`, `carcosa` and `abyss` are narration regions of those scalars (P6), never drivers of a switch.
+struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, abyssLevel = 0.0, storm = 0.0
+    var doomsday: Bool { dread >= 0.8 }
+    var carcosa: Bool { carcosaLevel > 0 }
+    var abyss: CityFantasyFrame.Cthulhu.Stage? { abyssLevel >= 0.4999 ? .risen : abyssLevel >= 0.42 ? .stirring : nil }
+    /// Open-ended abyss depth `y` (the drive behind `φ`), used for tentacle reach upriver.
+    var abyssDepth: Double { abyssLevel / max(1e-6, 1 - abyssLevel) }
+    static func phi(_ x: Double) -> Double { x / (1 + x) }
+    static func psi(_ x: Double) -> Double { 1 - exp(-x) }
+    static func follow(_ x: Double, _ target: Double, rise: Double = 20, fall: Double = 60) -> Double {
+        x + (target - x) * psi(WorldClock.dt / (target > x ? rise : fall)) }
+    init(dread: Double = 0, carcosa: Double = 0, abyss: Double = 0, storm: Double = 0) { (self.dread, carcosaLevel, abyssLevel, self.storm) = (dread, carcosa, abyss, storm) }
+    init(frame: CityFantasyFrame) {
+        self.init(dread: frame.dread, carcosa: frame.yellowKing.map { $0.rise * Self.psi(3 * $0.intensity) } ?? 0,
+                  abyss: frame.cthulhu.map { $0.stage == .risen ? max(0.5, $0.abyss) : max(0.43, $0.abyss) } ?? 0) }
     init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
+        let storm = Double(s.tier.rawValue) / 3
         if let showcase {
-            abyss = showcase == .cthulhu || showcase == .eldritch ? .risen : nil
-            carcosa = !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch)
-            doomsday = showcase == .eldritch && s.tier == .storm
+            // Showcases set the inputs, not the outputs (§13A.5): x_d = 9, H_s = 9, y = 9.
+            self.init(dread: showcase == .eldritch && s.tier == .storm ? Self.phi(9) : 0,
+                      carcosa: !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch) ? Self.psi(9) : 0,
+                      abyss: showcase == .cthulhu || showcase == .eldritch ? Self.phi(9) : 0, storm: storm)
         } else {
-            let silent = s.faults.count(where: \.silent)
-            (carcosa, doomsday) = (silent > 0, silent >= 2)
-            abyss = s.totalGPUs > 0 && s.freeFraction <= 0.10 && s.pendingGPU >= 3 ? (s.pendingGPU >= 4 ? .risen : .stirring) : nil } }
+            let xd = s.faults.reduce(0.0) { $0 + ($1.silent ? 1 : 0.3) * $1.downFor / 14_400 }
+            let hs = s.faults.reduce(0.0) { $0 + ($1.silent ? $1.downFor / 3_600 : 0) }
+            let q = Double(s.pendingGPU), y = s.totalGPUs > 0 ? q / 4 * (1 - CityWorldPolicy.smoothstep(0.1, 0.4, s.freeFraction)) : 0
+            self.init(dread: Self.phi(xd), carcosa: Self.psi(hs), abyss: Self.phi(y), storm: storm) } }
     static let moons = [CGPoint(x: 0.147, y: 0.114), CGPoint(x: 0.201, y: 0.079)]
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
         (0.74, 0.067), (0.824, 0.136), (0.868, 0.099), (0.942, 0.182)].map(CGPoint.init(city:))
-    func blackStarVisibility(night: Double) -> Double { doomsday ? 1 : carcosa ? min(1, max(0, (night - 0.3) / 0.55)) : 0 }
-    static func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time, period: 13.7)
-        return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) } }
+    func blackStarVisibility(night: Double) -> Double { max(dread, carcosaLevel * CityWorldPolicy.smoothstep(0.3, 0.85, night)) }
+    /// Strike period shortens continuously with dread: `13.7 s / (1 + 3·dread)`.
+    func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time * (1 + 3 * dread), period: 13.7)
+        return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) }
+    static func lightning(_ time: TimeInterval) -> Double { CitySkyOmens().lightning(time) } }
 enum CityWorldDirector {
     struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar], staged: Bool
         func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? { guard omens.carcosa else { return nil }
@@ -137,7 +159,8 @@ enum CityWorldDirector {
         var kaiju = pose, panic: [CGPoint] = [], elapsed: Double?
         let abyssAge = world.abyssSince.map { world.beat - $0 } ?? 0
         let risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
-        let bend = f.cthulhu.map { CityRiverAvoidance(site: $0.water ?? $0.site, strength: $0.stage == .risen ? $0.rise : 0.5) }
+        // Monotone in rise (addendum §3.5): no stage-switch steps.
+        let bend = f.cthulhu.map { CityRiverAvoidance(site: $0.water ?? $0.site, strength: max(0.5 * CityWorldPolicy.smoothstep(0, 1, abyssAge / 8), $0.rise)) }
         var stimuli = world.stimuli
         let king = f.yellowKing.map { StimulusField.King(court: $0.court, radius: 6 + 2 * $0.intensity) }
         if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
@@ -170,15 +193,15 @@ enum CityWorldDirector {
             celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(world: world,
             ruinTiers: s.ruinTiers, events: events, date: date, notice: notice, reduceMotion: still, sites: sites,
             abyssEdge: f.cthulhu?.edge), hazards: hazards, ufoNotice: notice, riverAvoidance: bend,
-            shroud: s.shroud, world: world, closing: closing, skyOmens: sky.omens) }
+            shroud: s.shroud, world: world, closing: closing, skyOmens: world.omens) }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
     private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { fade(x, a, b) * (1 - fade(x, c, d)) }
     static func vignettes(layout l: CityFantasyLayout, sky: Sky, showcase show: CityFantasyShowcase?,
         reduceMotion still: Bool, kaiju: KaijuPose, plots: [CityPlot], world: WorldSnapshot) -> CityFantasyFrame {
-        let s = sky.signals, p = sky.policy, sites = l.sites, omens = sky.omens, live = show == nil
+        let s = sky.signals, p = sky.policy, sites = l.sites, omens = world.omens, live = show == nil
         let now = still ? 0 : world.beat, free = s.freeGPUs
-        var f = CityFantasyFrame(stars: sky.stars, doomsday: omens.doomsday)
+        var f = CityFantasyFrame(stars: sky.stars, dread: omens.dread)
         func center(_ id: String) -> CGPoint? { plots.first { $0.id == id }?.footprint.cityCenter }
 
         if show == .alien, let landing = sites.landing {
@@ -207,7 +230,8 @@ enum CityWorldDirector {
         if let stage = world.cthulhuStage, let site = l.abyss, stage == .stirring || world.cthulhuRise > 0.001 {
             f.cthulhu = .init(site: site, stage: stage, rise: world.cthulhuRise, clock: now,
                               reasonText: stage == .stirring ? "Cthulhu · beyond the rim" : world.cthulhuReason,
-                              monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater) }
+                              monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater,
+                              abyss: world.abyssLevel, reach: world.tentacleReach, flinch: world.tentacleFlinch, tentacles: world.tentacles) }
         if let omen = world.carcosa, world.carcosaRise > 0.001 {
             f.yellowKing = .init(court: omen.court, intensity: omen.intensity, clock: now, reasonText: omen.reason, rise: world.carcosaRise) }
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target

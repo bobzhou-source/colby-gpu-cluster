@@ -697,6 +697,18 @@ extension CityRenderer {
             if visible.contains(IsoProjection.project(p.x, p.y, z)) {
                 field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), CityVoxelFrame.floodlightColor, 7, 2.2) } }
         gatherTransientLights(into: field, visible: plan.visibleRect)
+        if let mil = world.crews.first(where: { $0.role == .military && $0.air != nil }) {
+            for event in world.motion.events.reversed() where event.body == mil.body.id && (event.kind == .rifle || event.kind == .miss) {
+                let age = (Double(world.step - event.step) + world.alpha) * WorldClock.dt
+                if age < 0.15 { field.emit(event.from, 0xFFD05A, 2.4, Float(1.6 * exp(-age / 0.04))) }
+                break
+            }
+        }
+        if let pads = world.field.routes?.pads {
+            for p in pads where visible.contains(IsoProjection.project(p.x, p.y)) {
+                field.emit(.init(Float(p.x), Float(p.y), 0.1), 0x7CFF9E, 3.2, 0.6)
+            }
+        }
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
             CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) { field.emit($0, $1, $2, $3) } }
         for car in frame.vehicles.queue { carLights(car) }
