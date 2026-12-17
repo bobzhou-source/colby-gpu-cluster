@@ -599,7 +599,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let end = depot.width >= depot.height ? CGPoint(x: depot.maxX, y: center.y) : CGPoint(x: center.x, y: depot.maxY)
         let home = LaneEdge(center, end, reversing: false), grove = field.routes?.homeLane(near: wardCenter ?? center) ?? home
         // The Golem rests inside its meadow ward, never at the curb-snapped lane start.
-        wardHome = wardCenter ?? grove.start
+        // A bare field has no ward. Do not park a full titan on the depot, or
+        // inside the playfield of a standalone locomotion simulation.
+        wardHome = wardCenter ?? field.routes?.ward ?? CGPoint(x: field.origin.x - CityScale.titanReach - 4, y: field.origin.y - CityScale.titanReach - 4)
         let fleet: [CityResponse] = [.fire, .fire, .fire, .military, .military, .military, .tow, .utility]
         crews = fleet.enumerated().map { i, role in Crew(slot: i, role: role, lane: field.routes?.berths[i] ?? home) }
         crews.append(.init(slot: crews.count, role: .golem, lane: LaneEdge(wardHome, grove.end, reversing: false)))
@@ -786,8 +788,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let arrival = allocated && !waiting && !pressure.locked && (!prior.allocated || prior.handoffPending)
             if strength == nil && (recovered || arrival || prior.containmentStrength == 0) { containments[id]?.recovered = true }
             if recovered && (containments[id]?.strength ?? 0) > 0 { motion.standDown(ordinal); motion.spawned[ordinal] = 0 }
-            if recovered || arrival && (containments[id]?.strength ?? 0) == 0 &&
-                (craters[id] != nil || plot.life == .infested || plot.buildings.contains { $0.integrity <= 0 }) {
+            let needsRepair = craters[id] != nil || plot.life == .infested || plot.buildings.contains { $0.integrity <= 0 }
+            if recovered && prior.fortified && !needsRepair {
+                // Opening a healthy reservation is a gate change, not a demolition or rebuild.
+                plot.enter(allocated ? .occupied : .vacant, clock.simTime)
+            } else if recovered || arrival && (containments[id]?.strength ?? 0) == 0 && needsRepair {
                 plot.enter(.swept, clock.simTime); changing.insert(id)
             } else if arrival && plot.life == .vacant { plot.enter(.foundations, clock.simTime); changing.insert(id) }
             else if strength == 0 && plot.life == .infested { plot.enter(craters[id] != nil ? .impacted : .occupied, clock.simTime) }
@@ -920,8 +925,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         case .impacted where age > 0 && plot.pressure.allocated && !plot.pressure.handoffPending: plot.enter(.swept, now)
         case .impacted where age == 0, .surveyed where age < 1: return
         case .swept:
-            guard let g = crews.first(where: { $0.role == .golem && $0.plot == id && $0.phase == .working }),
-                  g.s == g.lane.length, now - g.since >= 2, task(id, from: g.lane.end) == nil else { return }
+            if field.islands.contains(id) {
+                // A terrestrial guardian cannot reach an island. Survey only after an
+                // actual salvage flight has worked the deck and removed its debris.
+                guard let ship = crews.first(where: { $0.role == .shuttle && $0.job == 2 && $0.plot == id && $0.deployed }),
+                      now - ship.since >= 2, task(id, from: ship.position(1)) == nil else { return }
+            } else {
+                guard let g = crews.first(where: { $0.role == .golem && $0.plot == id && $0.phase == .working }),
+                      g.s == g.lane.length, now - g.since >= 2, task(id, from: g.lane.end) == nil else { return }
+            }
             spills[id] = nil; plot.enter(.surveyed, now); craters[id] = nil; revise(id)
         case .surveyed:
             for i in plot.buildings.indices { plot.buildings[i] = .init(id: plot.buildings[i].id) }
@@ -989,7 +1001,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             var best: (pull: Float, k: Int, job: UInt8) = (0, -1, 0)
             for k in isles.ord.indices { let decay = exp(-Float(air.home.cityDistance(pad(k)) / 14 + 1.5) / 90)
                 for job: UInt8 in 1...3 where !taken.contains(k * 4 + Int(job)) {
-                    let pull = isles.demand(k, job: job) * decay
+                    let survey = job == 2 && plots[field.plotIDs[Int(isles.ord[k]) - 1]]?.life == .swept
+                    let pull = (survey ? 1 : isles.demand(k, job: job)) * decay
                     if pull > best.pull { best = (pull, k, job) } } }
             c.commit += (Double(best.pull) - c.commit) * (WorldClock.dt / 8)
             guard best.k >= 0, c.commit >= 0.6 else { return }
@@ -1019,7 +1032,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             c.crates = 0; air.fly(&c, to: air.home, at: now, returning: true)
         case 2: // salvage crew bags corpses (6 s each) and clears rubble at 0.05/s per member
             isles.salvaged[k] += dt * (0.1 + (isles.dead[k] > isles.salvaged[k] ? 1 / 6 : 0))
-            if isles.demand(k, job: 2) < 0.05 || age > 90 { air.fly(&c, to: air.home, at: now, returning: true) }
+            if plots[c.plot]?.life == .swept, age <= 90 {
+                if let i = task(c.plot, from: c.position(1)) { clear(field.center(i), radius: 3) }
+            } else if isles.demand(k, job: 2) < 0.05 || age > 90 { air.fly(&c, to: air.home, at: now, returning: true) }
         default: // tether: the rig shortens the lift recovery while the shuttle holds station
             isles.pull[k] = 1
             if isles.z[k] >= isles.targetZ(k) - 0.3 || isles.hT[k] == 0 || age > 120 { air.fly(&c, to: air.home, at: now, returning: true) } } }
@@ -1160,7 +1175,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let pressure = CGFloat(field.rubble[i]) + CGFloat(field.scorch[i]) * 0.6 + CGFloat(field.blight[i]) * 0.5
             if pressure > 0 { consider(field.center(i), i, ord, pressure / 255) } }
         for id in changing.sorted() where plots[id]?.life == .swept {
-            if let i = task(id, from: origin), let ord = field.ordinal[id] { consider(field.center(i), i, ord, 1) } }
+            guard let ord = field.ordinal[id], !field.islandOrd[Int(ord)], let rect = field.bounds[id] else { continue }
+            if let i = task(id, from: origin) ?? field.index(rect.cityCenter) { consider(field.center(i), i, ord, 1) } }
         for b in motion.remains where b.target < 0 {
             let p = CGPoint(city: b.p)
             if let i = field.index(p) { consider(p, i, b.plot, 0.35 + CGFloat(Curve.psi(Float(clock.simTime - b.since) / 45))) } }
@@ -1169,7 +1185,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func restore() {
         for c in crews where c.deployed { let id = c.plot
             if c.role == .golem {
-                let p = c.position(1); clear(p, radius: 3); motion.absorb(at: p, field: &field, step: clock.step)
+                let p = c.position(1), reach = CityScale.titanReach + 3
+                let hand = field.center(c.target)
+                let contact = p.cityDistance(hand) <= reach ? hand : p.cityShift(p.cityUnit(to: hand), reach)
+                clear(contact, radius: 3); motion.absorb(at: contact, field: &field, step: clock.step)
                 for i in field.cells(in: p.citySquare(3)) where field.scorch[i] > 0 && p.cityDistance(field.center(i)) <= 3 {
                     field.scorch[i] -= min(field.scorch[i], 4); field.markDecals() } }
             guard c.role == .utility, containments[id] == nil, safeToRepair(id), var plot = plots[id] else { continue }
@@ -1221,6 +1240,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 air.fly(&c, to: lease.court, at: now)
             } else if c.phase != .idle { air.fly(&c, to: air.home, at: now, returning: true) }
             return }
+        func station(_ p: CGPoint, home: CGPoint) -> CGPoint {
+            guard thermal != nil else { return CGPoint(x: p.x - 6, y: p.y + 3) }
+            // Approach from the near side. Keep the rotor disc beyond the full tail
+            // sweep without putting the belly lamp outside its optical range.
+            let inward = home.cityDistance(p) > 0.001 ? p.cityUnit(to: home) : CGVector(dx: -1, dy: 0)
+            return p.cityShift(inward, CityScale.kaijuReach + 4)
+        }
         if !fire { doorGunner(c, &air) }
         if c.phase == .idle, c.commit < 0.55 { return }
         var outbreak: String?
@@ -1234,7 +1260,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 guard let p = stations.first, let cell = field.index(p) else { return }
                 (c.plot, c.target, c.thermal, air.stations, destination) = (id, cell, nil, stations, p)
             } else if let p = thermal?.center ?? tentacles.first ?? abyss {
-                c.thermal = .init(x: p.x, y: p.y, z: 8); destination = CGPoint(x: p.x - 6, y: p.y + 3)
+                c.thermal = .init(x: p.x, y: p.y, z: 8); destination = station(p, home: air.home)
             } else { return }
             air.fly(&c, to: destination, at: now); return }
         let deck = field.plotZ[Int(field.ordinal[c.plot] ?? 0)]
@@ -1258,10 +1284,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         launchParcel(from: o + fan * 0.12, to: target + fan, kind: .water, mass: 96,
                                      src: -Int16(c.slot + 1), zone: zone, slope: 0.7002, target: .surface) } }
                 return } } else if c.thermal != nil {
-            if let p = thermal?.center ?? tentacles.first ?? abyss { let station = CGPoint(x: p.x - 6, y: p.y + 3)
+            if let p = thermal?.center ?? tentacles.first ?? abyss { let hold = station(p, home: air.home)
                 c.thermal = .init(x: p.x, y: p.y, z: 8)
                 // A spot lights only what is below it: a distant threat is flown to first, never lit across the map (W37 §9.4).
-                if CrewFlight.withinSpot(c.position(1), station) { c.phase = .working } else { air.fly(&c, to: station, at: now) }
+                if thermal != nil ? c.position(1).cityDistance(hold) < 1 : CrewFlight.withinSpot(c.position(1), hold) {
+                    c.phase = .working
+                } else { air.fly(&c, to: hold, at: now) }
                 return }
         } else if air.extracting { if air.lift(now) < 1 { return } } else { guard air.lift(now) == 0 else { return }
             if (containments[c.plot]?.strength ?? 0) > 0 && phase(c.plot) != .cleared || loading(&c, now) {
@@ -1327,10 +1355,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let pull: Double
             switch c.role {
             case .fire:
-                pull = air && isolatedFire ? fire : fire / 2.5 - fireRank
+                pull = air && isolatedFire ? fire : (fireRank == 0 && !air ? fire : fire / 2.5 - fireRank)
                 fireRank += air ? 0 : 1
             case .military:
-                pull = air && (isolatedBio || thermal != nil || cthulhuRise > 0) ? max(bio / 10, 2 * cthulhuRise) : bio / 10 - bioRank
+                let emergency = thermal == nil ? 0.0 : 1.0
+                pull = air && (isolatedBio || thermal != nil || cthulhuRise > 0) ? max(bio / 10, 2 * cthulhuRise, emergency)
+                    : max(bio / 10, emergency) - bioRank
                 bioRank += air ? 0 : 1
             case .tow: pull = tow
             case .utility: pull = utility
@@ -1487,7 +1517,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     let home = !routes.depot.isNull && !crews.contains { $0.air == nil && $0.role == .fire && $0.deployed && $0.route.isEmpty }
                     func plan(_ fire: FireCluster) -> (FireCluster, [LaneEdge])? { guard !field.islands.contains(fire.plotID) else { return nil }
                         // The apron is already a clear berth. Work from there if a hose can reach.
-                        if field.inHoseRange(field.depot.cityCenter, fire.point) { return home ? (fire, []) : nil }
+                        if field.inHoseRange(c.position(1), fire.point) { return home ? (fire, []) : nil }
                         let path = routes.route(to: fire.point, role: .fire, slot: k, crews: crews)
                         guard let stop = path.last, field.inHoseRange(stop.end, fire.point) else { return nil }
                         return (fire, path) }
@@ -2112,10 +2142,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if rank.0 > 0, rank > (best?.rank ?? (0, 0)) { best = (p.footprint.cityCenter, rank) } }
         titanWatchPoint = best?.point
         if target != titanWakeTarget { wakeSignal = .init(from: wakeSignal.sample(at: date, over: Self.titanWakeEase), to: target, start: date) } }
-    private func strike(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ showcase: Bool) -> KaijuPose? {
+    private func strike(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ showcase: Bool, field: WorldField) -> KaijuPose? {
         guard id != nil || showcase else { return nil }
         if let c = strikeCache, c.layout == paths.agentLayoutID, c.plot == id, c.showcase == showcase { return c.pose }
-        let pose = id.flatMap { vantage(paths, plots, $0) } ?? (showcase ? vantage(paths, plots, nil) : nil)
+        let pose = id.flatMap { vantage(paths, plots, $0, field) } ?? (showcase ? vantage(paths, plots, nil, field) : nil)
         strikeCache = (paths.agentLayoutID, id, showcase, pose)
         return pose }
     private func leaseDestination(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ visitor: Date?,
@@ -2141,9 +2171,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
         return .init(plotID: plot.id, court: p, hover: hover, tint: warning ? .amber : .marigold,
                      reason: "Tractor beam · \(state) lease · \(plot.node.name)", boost: boost) }
-    private func vantage(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?) -> KaijuPose? {
+    private func vantage(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ field: WorldField) -> KaijuPose? {
         if let id, plans[id]?.isEmpty != false || planBlocked.contains(id) { return nil }
-        let blockers = CityOccupancy.TagTable([.plot, .building, .shop, .terrain, .river, .bridge, .woodland, .tree, .campground])
+        let blockers = CityOccupancy.TagTable([.plot, .building, .shop, .terrain, .bridge, .campground])
+        // The beam starts at the jaws. The old 12–18 unit range could put the
+        // muzzle behind the target and the tail in the next city block.
+        let standoff = CityScale.kaijuReach + 10
         var best: KaijuPose?, score = CGFloat.infinity
         // Prefer a broadside view, but rotate onto the camera side when roofs hide the stance.
         for (rank, yaw) in [8, 9, 7, 6, 5, 12, 11, 13, 14, 15].enumerated() {
@@ -2166,11 +2199,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     for lane: CGFloat in [0.5, 0.3, 0.7] {
                         let socket = wall.point(east, Int(CGFloat(east ? wall.d : wall.w) * lane), level, out: 2)
                         let target = CGPoint(x: at.x + CityScale.world(socket.x), y: at.y + CityScale.world(socket.y))
-                        for range: CGFloat in [15, 16, 14, 17, 13, 18, 12] {
-                            let grade = cost + abs(hitZ - 11) * 0.65 + abs(15 - range) + abs(lane - 0.5) * 2
+                        for extra: CGFloat in [0, 3, 6, 10, 15, 21, 28, 36, 45, 55] {
+                            let range = standoff + extra
+                            let grade = cost + abs(hitZ - 11) * 0.65 + extra * 0.25 + abs(lane - 0.5) * 2
                             if grade >= score { break }
                             let base = target.cityShift(forward, -range), body = extent.offsetBy(dx: base.x, dy: base.y)
-                            guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers) else { continue }
+                            guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers),
+                                  let index = field.index(base), field.clearance(index) >= CityScale.kaijuRadius else { continue }
                             let delta = IsoProjection.project(base.x, base.y), dx = delta.x - IsoProjection.ox, dy = delta.y - IsoProjection.oy
                             let legs = (left.offsetBy(dx: dx, dy: dy), right.offsetBy(dx: dx, dy: dy)), stand = body.cityBox(0, height)
                             let muzzle = CGPoint(x: base.x + CGFloat(jaw.x), y: base.y + CGFloat(jaw.y))
@@ -2305,7 +2340,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil
-            let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase) : nil
+            let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase, field: state.field) : nil
             let pose = state.stepKaiju(toward: staged, lure: lure, showcase: showcase, applySignals: accept, salute: salute, date: tick, still: still, flash: light)
             state.latch(pose: pose, plots: scape.plots, showcase: showcase ? .kaijuBeam : show, crater: crater,
                 abyss: sitesLayout.abyssEdge, drill: drill, applySignals: accept)
@@ -2329,7 +2364,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let roads = roadCondition(scape: scape, staticPaths: p)
         // The river runs along the fast isometric diagonal. Keep the boat and its riders below street-scale walking jitter.
         let world = agentCache!, agents = world.system, tempo = 0.38 + 0.18 * vitals.allocationFraction
-        if showcase, worldState.clock.step == step, let staged = strike(p, scape.plots, sky.signals.thermal?.plotID, true) {
+        if showcase, worldState.clock.step == step, let staged = strike(p, scape.plots, sky.signals.thermal?.plotID, true, field: worldState.field) {
             worldState.stageKaiju(staged, lure: sky.signals.thermal) }
         if worldState.clock.step == step && (show == .cthulhu || show == .yellowKing || show == .eldritch) {
             worldState.omens(sky, sitesLayout, show, stageOnly: true) }
@@ -3300,7 +3335,7 @@ extension WorldState {
         let k = kaijuSlot, now = clock.simTime
         if showcase, let staged { stageKaiju(staged, lure: lure) }
         else {
-            var c = crews[k]; c.prevS = c.s
+            var c = crews[k]; c.prevS = c.s; c.body.prev = c.body.p
             let keep = !applySignals || (staged == nil && (plots[c.plot]?.pressure.thermal ?? 0) >= 0.62)
             let wanted = staged ?? (keep ? kaijuStrike : nil), changing = wanted?.strike != kaijuStrike?.strike
             let finishing = c.deployed && (1..<28).contains(kaijuBeamTick % 40) && plots[c.plot] != nil

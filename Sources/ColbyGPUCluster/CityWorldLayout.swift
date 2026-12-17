@@ -207,6 +207,19 @@ struct Occupancy: Sendable {
     c.forEachDisc { p, r in
       insert(p, .init(id: c.body.id, kind: c.body.kind, radius: r, z: c.body.p.z, carrier: c.slot)) }
   }
+  func entersGiant(_ from: SIMD3<Float>, _ to: SIMD3<Float>, radius: Float) -> Bool {
+    for i in oversized {
+      let s = shapes[i]
+      guard (s.kind == .golem || s.kind == .kaiju) && abs(s.z - to.z) < 2 else { continue }
+      let c = positions[i], delta = c.toward(CGPoint(city: to)), r = CGFloat(s.radius + radius)
+      let d2 = delta.dot(delta)
+      if d2 < r * r {
+        let old = c.toward(CGPoint(city: from))
+        if d2 < old.dot(old) { return true }
+      }
+    }
+    return false
+  }
   func separation(_ b: inout Locomotion.Body, dt: Float) -> SIMD2<Float> {
     guard !shapes.isEmpty else { return .zero }
     let t = b.kind.trait, p = CGPoint(city: b.p), origin = SIMD2(b.p.x, b.p.y)
@@ -825,7 +838,29 @@ struct Locomotion: Sendable {
     return Float(z)
   }
   func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
-    slide(&b, to: q, f, inset: CGFloat(b.kind.trait.radius))
+    let r = CGFloat(b.kind.trait.radius), start = CGPoint(city: b.p)
+    let candidate = slide(&b, to: q, f, inset: r), end = CGPoint(city: candidate)
+    guard end != start else { return candidate }
+    // A giant cannot rely on pushing the crowd clear: the next pose may already
+    // be reserved for a full LOD interval. Yield to the whole interpolated segment.
+    func blocks(_ actor: Body) -> Bool {
+      guard actor.surface == .ground, !actor.winching, abs(actor.p.z - candidate.z) < 2 else { return false }
+      let gap = r + CGFloat(actor.kind.trait.radius) + 0.6
+      let a = CGPoint(city: actor.prev), p = CGPoint(city: actor.p)
+      guard abs(p.x - end.x) < gap + 5, abs(p.y - end.y) < gap + 5 else { return false }
+      let d = cityPointSegmentDistance(end, a, p)
+      return d < gap && d < cityPointSegmentDistance(start, a, p)
+    }
+    if citizens.contains(where: blocks) || bodies.contains(where: blocks) { return b.p }
+    func blocked(_ center: CGPoint, _ radius: CGFloat) -> Bool {
+      let d = center.cityDistance(end)
+      return d < r + radius + 0.4 && d < center.cityDistance(start)
+    }
+    if responseHulls.contains(where: { blocked($0.center, hypot($0.style.length, $0.style.width) / 2) }) { return b.p }
+    if civilianHulls.contains(near: end, radius: r + 5, where: { i in
+      blocked(civilianHulls.positions[i], CGFloat(civilianHulls.shapes[i].radius))
+    }) { return b.p }
+    return candidate
   }
   private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3) -> SIMD3<Float> {
     var p = b.p, d = q - p
@@ -950,7 +985,7 @@ struct Locomotion: Sendable {
               let tick = Int32(step)
               bloodDrops.append(.init(o: start, v: velocity, t0: tick, land: tick + Int32(max(1, ceil(flight / Self.dt))),
                                       cell: Int32(landing), mass: UInt8(clamping: Int(dose * 64)), kind: .blood,
-                                      src: -1, flight: flight, ink: b.bloodInk))
+                                      src: -1, flight: flight, aim: point, ink: b.bloodInk))
             }
           }
           b.hit = step; b.stagger = 2 } }
@@ -2443,7 +2478,8 @@ extension Locomotion {
       let d = b.p - b.prev, length = simd_length(d), budget = mode.vmax * dt
       if length > budget { b.p = b.prev + d * (budget / length) }
       // A final slide or a clamped step can cut a corner at a different height.
-      if b.p != b.prev, !walkable(from: b.p, to: b.p, field: field) { b.p = b.prev }
+      if b.p != b.prev, occupancy.entersGiant(b.prev, b.p, radius: mode.radius) || !walkable(from: b.prev, to: b.p, field: field)
+         || b.p.z != b.prev.z && !walkable(from: b.p, to: b.p, field: field) { b.p = b.prev }
       b.bend = nil }
     b.p = clearVehicleHulls(b.p, radius: mode.radius)
     for pier in gatePiers where citySegmentIntersects(CGPoint(city: b.prev), CGPoint(city: b.p), pier) { b.p = b.prev; return }

@@ -1280,6 +1280,11 @@ final class ClusterMoodTests: XCTestCase {
         var batch = PrecipBatch()
         CityWeatherFX.precipitation(time: time, atmosphere: climate, window: CGRect(x: 0, y: 0, width: 24, height: 24),
                                     field: WorldField(w: 16, h: 16), scale: 1, reduceMotion: still, into: &batch)
+        // Precipitation vertices are projected world coordinates, not Canvas pixels.
+        let centre = IsoProjection.project(12, 12, 4)
+        context.translateBy(x: 16, y: 16)
+        context.scaleBy(x: 0.2, y: 0.2)
+        context.translateBy(x: -centre.x, y: -centre.y)
         CityWeatherFX.drawPrecipitation(batch, in: &context, atmosphere: climate, night: 0, reduceMotion: still)
     }
 

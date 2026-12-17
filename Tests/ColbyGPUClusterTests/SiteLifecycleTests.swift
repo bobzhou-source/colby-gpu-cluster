@@ -290,8 +290,9 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertFalse(after.activityText(for: id).contains("class"))
         XCTAssertNil(after.directives.world.phase(id))
         XCTAssertTrue(after.directives.world.log.events.contains(.containment(id, .cleared)))
-        XCTAssertEqual(after.directives.world.plots[id]?.life, .swept)
-        XCTAssertEqual(after.fantasy.golem.recoverySite, plot.footprint.cityCenter)
+        XCTAssertEqual(after.directives.world.plots[id]?.life, .vacant)
+        XCTAssertNil(after.fantasy.golem.recoverySite)
+        XCTAssertFalse(after.directives.world.crews.contains { $0.plot == plot.id && $0.job == 2 })
         XCTAssertEqual(sample(120).directives.world.plots[id]?.life, .vacant)
     }
 

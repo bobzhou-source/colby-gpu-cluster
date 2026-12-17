@@ -199,12 +199,15 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: 
 struct CrewRoutes: Sendable {
   private typealias Index = CitySceneStaticPaths.ProjectedCullIndex
   let depot: CGRect, berths: [LaneEdge], pads: [CGPoint]
+  let ward: CGPoint
   private let network: CityRoadNetwork, streets: [CityRoadNetwork.Segment], routes: CityRoadNetwork.DrivingRoutes?
   private let obstructions, stopBounds: Index, valley: CGRect?, gate: CGPoint?
   private let golemKeepouts: [CGRect], ground: CGRect
   private struct Destination: Hashable { let point: CGPoint, role: CityResponse, alternate: Bool, breach, home: CGPoint? }
   private let recent = OSAllocatedUnfairLock(initialState: [Destination: [LaneEdge]]())
   init(scape: CityScape, paths: CitySceneStaticPaths) { let network = scape.roadNetwork, placement = paths.placement
+    let pivot = CityVoxelTitan.center(in: paths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
+    ward = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
     let valley = paths.worldLayout.valley, gate = scape.worksGate
     let streets = network.segments.filter { $0.layer != .country && $0.isGrid && $0.visible(above: valley) }
     let tags: Set<CityOccupancy.Tag> = [.building, .fixture, .lamp, .prop, .shop, .tree]
@@ -216,7 +219,7 @@ struct CrewRoutes: Sendable {
     let obstructions = Index(bounds: fixed), stops = Index(bounds: network.crosswalks.map { $0.band.cityInset(-0.14) }
       + network.intersections.map { $0.conflictBox.cityInset(-0.20) })
     let style = CityScale.Vehicle.serviceTruck, pitch = style.length + 0.6
-    let length = 2 * pitch + 0.9, width = style.width + 0.35
+    let length = 2 * pitch + 0.9, width = max(2.51, style.width + 0.35)
     let focus = paths.groundWorldBounds.cityCenter
     var apron = CGRect.null, score = (tier: 2, distance: CGFloat.infinity)
     for road in streets where road.half >= width {
@@ -1136,6 +1139,12 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         (cars[i], drivers[names[i]]) = (c, c) } } }
   func indexHulls(into motion: inout Locomotion) {
     motion.civilianHulls.reset()
+    for trip in trips.values where trip.parked || trip.phase == .leaving && drivers[trip.id]?.admitted != true {
+      guard let spot = trip.spot else { continue }
+      let style = trip.pickup ? CityScale.Vehicle.serviceTruck : Car.roadStyle(forHash: trip.seed)
+      motion.civilianHulls.insert(spot.center, .init(id: 0, kind: .car, radius: Float(hypot(style.length, style.width) / 2),
+                                                     heading: spot.heading, style: style))
+    }
     for driver in drivers.values where driver.admitted {
       motion.civilianHulls.insert(driver.position, .init(id: 0, kind: .car, radius: Float(hypot(driver.style.length, driver.style.width) / 2),
                                                         heading: driver.heading, style: driver.style, speed: Float(driver.speed)))

@@ -274,17 +274,17 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertLessThan(car.worldPosition.cityDistance(slowed.worldPosition), unobstructed)
     }
 
-    func testGolemRouteStartsAtItsOwnLaneAndWalksOffRoadToTheWorksite() throws {
-        let city = Self.colby, routes = CrewRoutes(scape: city, paths: Self.colbyPaths)
-        let home = routes.homeLane(near: routes.depot.cityCenter), reach = min(0.6, home.length / 2)
-        let work = home.point(reach).cityShift(.init(dx: -home.heading.dy, dy: home.heading.dx), 0.25)
-        for from in [home.start, home.point(reach / 2)] {
-            let route = routes.route(to: work, role: .golem, slot: 6, home: from)
+    func testGolemWalksFromItsBodyToClearGroundWithoutSnappingToTrafficLanes() throws {
+        let field = WorldField(w: 72, h: 72), work = CGPoint(x: 48.3, y: 55.2)
+        for from in [CGPoint(x: 31.3, y: 29.85), CGPoint(x: 31.9, y: 29.85)] {
+            let route = CrewRoutes.walkerRoute(from: from, to: work, role: .golem, field: field)
             XCTAssertEqual(route.first?.start, from)
             XCTAssertEqual(route.last?.end, work)
-            let roadEnd = try XCTUnwrap(route.last?.start)
-            XCTAssertTrue(city.roadNetwork.segments.contains { $0.isGrid && $0.contains(roadEnd) })
-            XCTAssertLessThanOrEqual(roadEnd.cityDistance(work), 0.25 + 1e-6)
+            for (first, second) in zip(route, route.dropFirst()) { XCTAssertEqual(first.end, second.start) }
+            for edge in route {
+                let cell = try XCTUnwrap(field.index(edge.end))
+                XCTAssertGreaterThanOrEqual(field.clearance(cell), CityScale.titanRadius)
+            }
         }
     }
 

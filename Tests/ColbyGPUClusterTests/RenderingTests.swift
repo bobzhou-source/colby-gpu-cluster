@@ -83,8 +83,11 @@ final class CityBaseLayerTests: XCTestCase {
                 activity: .init(state: .allocated, heat: 4, owner: false, emission: emission, remodel: true),
                 height: masonry.height, complete: masonry.complete, plan: changing)
             let stack = renderer.stack(building: building)
-            XCTAssertEqual(stack.worldBox(at: origin), changing.physicalBounds)
-            XCTAssertEqual(changing.solids, [changing.physicalBounds])
+            let visual = stack.worldBox(at: origin)
+            XCTAssertEqual(BuildingPlan.envelope(changing.solids), changing.physicalBounds)
+            XCTAssertTrue(visual.footprint.cityInset(-0.001).contains(changing.physicalBounds.footprint))
+            XCTAssertEqual(visual.maxZ, changing.physicalBounds.maxZ, accuracy: 0.001)
+            XCTAssertTrue(changing.solids.contains { $0.minY >= building.oy + plot.y + building.bd })
             if course == 3 {
                 let shell = renderer.stack(building: building, layer: .shell).rasterize(stride: 4)
                 XCTAssertTrue(shell.pixels.contains { $0.material == .glass && emission.contains(Int($0.emissionGroup)) })

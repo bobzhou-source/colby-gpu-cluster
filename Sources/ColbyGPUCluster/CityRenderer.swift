@@ -784,7 +784,7 @@ extension CityRenderer {
   static let hammererBlockers: [CityOccupancy.Tag: CGFloat] = [.building: 0.2, .shop: 0.25, .tree: 0.2, .lamp: 0.2, .prop: 0.2, .fixture: 0.2, .parkedCar: 0.2, .activity: 0.2, .road: 0.1]
   static func civicCourt(plot: CityPlot, snapshot: WorldSnapshot?, crashed: Bool = false, stage: AbandonmentStage = .maintained,
                          intact: (() -> Model)? = nil) -> (trees: [Tree], fountain: Model?) {
-    let state = snapshot?.plots[plot.id], trees = plot.trees
+    let state = snapshot?.plots[plot.id], trees = crashed ? [] : plot.trees
     guard plot.civicArchetype == .courtyard, state?.life != .surveyed else { return (trees, nil) }
     if crashed { return (trees, Model("civic.fountain.broken.\(stage.rawValue)") { Props.brokenIslandFountain(stage: stage) }) }
     return (trees, intact?() ?? fountain(0)) }

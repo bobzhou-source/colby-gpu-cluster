@@ -227,14 +227,18 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod, reduceMotion: false, sample: palette.sample)
                         audit.check(frame, scape, system, settled: tick == 0 && stage == 0)
                         if tick == count - 1 && stage == run.count - 1 {
-                            let gpuIncident = scape.plots.first { !$0.isCivic && ($0.node.cityOutage || $0.node.plannedMaintenance) }
-                            let active = scape.plots.filter { $0.isCivic && ($0.cpuFraction ?? 0) > 0 }
-                            let cpu = active.max { $0.w < $1.w }
+                            let gpuIncident = scape.plots.first { !$0.isCivic && $0.node.cityOutage }
+                            let islands = scape.plots.filter(\.isCivic)
+                            let active = islands.filter { frame.sitePoses[$0.id]?.powered == true }
+                            let cpu = (active.isEmpty ? islands : active).max { $0.w < $1.w }
                             let hottest = scape.plots.max { (frame.directives.world.plots[$0.id]?.pressure.compute ?? 0) < (frame.directives.world.plots[$1.id]?.pressure.compute ?? 0) }
-                            let target = gpuIncident ?? (active.count > 2 ? cpu : hottest) ?? cpu ?? scape.plots[0]
+                            let reservation = scape.plots.first { !$0.isCivic && $0.node.plannedMaintenance }
+                            let focusDeck = active.count > 2 || active.isEmpty && snapshot.gpuPending.isEmpty
+                            let target = gpuIncident ?? reservation ?? (focusDeck ? cpu : hottest) ?? cpu ?? scape.plots[0]
                             var point = target.footprint.cityCenter
                             var z = frame.sitePoses[target.id]?.deckZ ?? 0
-                            if snapshot.gpuPending.count > snapshot.totalGPUs, let wave = frame.directives.world.tentacles.first { point = wave; z = 3 }
+                            if !focusDeck, reservation == nil, gpuIncident == nil,
+                               let wave = frame.directives.world.tentacles.first { point = wave; z = 3 }
                             let camera = CityCamera.centered(on: IsoProjection.project(point.x, point.y, z), scale: options.cameraScale ?? 2.6, in: size)
                             let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, densityStages: sim.stages)
                             let surface = Surface(renderer, snapshot: snapshot, size: size, scale: options.renderScale)
@@ -1268,7 +1272,7 @@ enum TourCheck: String, CaseIterable {
             let p = c.position(1)
             if let air = c.air { return p == air.home }
             if c.role == .kaiju { let bank = w.kaijuHome; return p.cityDistance(bank.sampleTangent(distance: bank.projection(of: p)).0) < 0.001 }
-            return c.role == .golem ? p == c.lane.end || p == c.lane.start : w.field.depot.contains(p) }
+            return c.role == .golem ? p.cityDistance(c.berth.start) < 0.001 : w.field.depot.contains(p) }
         fileprivate func checkDepot(_ w: WorldSnapshot, _ endpoint: String) {
             for c in w.crews where !home(c, w) { fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
         fileprivate func summary(dropped drops: UInt32) -> [String: Any] {
@@ -1461,7 +1465,7 @@ enum TourCheck: String, CaseIterable {
                     || !block.node.jobs.contains(where: { $0.id != finished && $0.holdsAllocation }) { fail(.partialNoImpact, "\(host) roster") }
                 for id in block.plotIDs where w.pendingImpacts[id] != nil || w.log.impacts[id] != nil || w.craters[id] != nil
                     || (42...55).contains(elapsed) && w.plots[id]?.buildings.allSatisfy({ $0.integrity == 1 }) != true { fail(.partialNoImpact, id) } }
-            if w.step != lastStep, w.crews.filter({ $0.role != .shuttle }).map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "tow", "ufo", "utility"] {
+            if w.step != lastStep, w.crews.filter({ $0.role != .shuttle }).map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "military", "tow", "ufo", "utility"] {
                 fail(.crewBudget, "invalid fleet") }
             for c in w.crews { if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
                 if c.air != nil, c.role != .shuttle, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
@@ -1546,7 +1550,11 @@ enum TourCheck: String, CaseIterable {
             for entity in entities { let id = entity.id, box = entity.box
                 let matches: Bool
                 if id.hasPrefix("cordon.") { matches = matchSolid(box, &barriers, exact: true) }
-                else if id.hasPrefix("pavilion.") || id.hasPrefix("ruin.") && id.contains(".wall.")
+                else if id.hasPrefix("pavilion."), let dot = id.lastIndex(of: "."), let slot = Int(id[id.index(after: dot)...]),
+                        let plan = frame.buildingPlans[.init(plotID: String(id[..<dot].dropFirst("pavilion.".count)), slot: slot)] {
+                    // One drawn pavilion includes the masonry, steps, pillars and scaffold posts.
+                    matches = box == plan.physicalBounds && plan.solids.allSatisfy { matchSolid($0, &buildings, exact: true) }
+                } else if id.hasPrefix("ruin.") && id.contains(".wall.")
                     || id.hasPrefix("island.") && (id.contains(".hall.") || id.hasSuffix(".silo")) {
                     matches = matchSolid(box, &buildings)
                 } else { continue }
