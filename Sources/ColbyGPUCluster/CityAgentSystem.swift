@@ -213,6 +213,23 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
   private var golemWatch: CGPoint?, twilight = Set<String>(), hasOnlookers = false, nextRecruit = Date.distantPast
   private(set) var closureRevision = 0
   var frames: [CityAgentFrame] { figures(alpha: 1) }
+  private var extras = 0, stressNodes: [Int] = []
+  var crowdAnchor: CGPoint {
+    traffic.controls.lazy.filter { $0.kind == .signal }.map(\.intersection.point).max { $0.x + $0.y < $1.x + $1.y } ?? .zero }
+  private func fillStreet(_ target: Int) {
+    if stressNodes.isEmpty { let center = crowdAnchor
+      stressNodes = streetIDs.filter { graph.permits(nodePoint($0), nodePoint($0)) }.sorted {
+        nodePoint($0).cityDistance(center) < nodePoint($1).cityDistance(center) } }
+    guard !stressNodes.isEmpty else { return }
+    var delta = target - roster.count { !$0.aboard && !$0.indoors && !$0.courtier && !$0.dog }
+    guard delta != 0 else { return }
+    while delta < 0 && extras > 0 { extras -= 1
+      if let a = agents.removeValue(forKey: "crowd-\(extras)"), !a.indoors && !a.aboard { delta += 1 } }
+    while delta > 0 {
+      let i = extras, n = stressNodes[(i < 56 ? i : i * 137) % stressNodes.count]
+      assign("crowd-\(i)", .visitor, .promenade(.street, i), n)
+      extras += 1; delta -= 1 }
+    refresh() }
   func index(into motion: inout Locomotion) {
     motion.citizens.removeAll(keepingCapacity: true)
     for a in roster where !a.aboard && !a.indoors && !a.courtier { motion.citizens.append(a.body) } }
@@ -322,7 +339,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     return .init(id: id, door: door, seats: seats) }
   func advance(to date: Date, drivers input: CityAgentDrivers, stimuli: StimulusField = .init(),
          ufoNotice: CityUFOGroundNotice? = nil, ferry: CityVehicleSystem.PortCall? = nil,
-         world: WorldSnapshot? = nil, evacuating: Bool = false, ward: CityFantasyFrame.Golem? = nil,
+         world: WorldSnapshot? = nil, authority: WorldClock? = nil, evacuating: Bool = false, ward: CityFantasyFrame.Golem? = nil,
          vacantPlots: Set<String> = [], power: CityBlockPower = .init(),
          policy: CityWorldPolicy? = nil, activityCitizens: [CityActivityCitizen] = []) {
     let old = drivers, port = ferry != nil && graph.waterfront.count == CityVoxelWaterfront.Stop.allCases.count
@@ -340,8 +357,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       || vacancies != vacantPlots || old.drainedPlotIDs != input.drainedPlotIDs
     (stepDate, self.ufoNotice) = (date, ufoNotice)
     var timer = clock
-    timer.advance(to: date, paused: false) { tick, stamp in
-      stepDate = stamp; plans.begin(world?.step ?? tick.step); flows.begin()
+    timer.follow(authority, at: date, paused: false) { tick, stamp in
+      stepDate = stamp; plans.begin(tick.step); flows.begin()
       if let world { for crash in world.wrecks.values.sorted(by: { $0.id < $1.id }) where crash.crushed && crash.step == world.step {
         evacuate(at: crash.point ?? world.field.center(crash.cell), count: 2, incident: crash.id) } }
       for a in roster { let crew = crewWalkers.contains(a.id)
@@ -381,6 +398,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     if lastDate == nil && !input.reduceMotion { for a in roster where a.moving && !paused(a) { a.speed = speed(a) } }
     handedOff.removeAll(keepingCapacity: true)
     if let world { for body in world.motion.bodies where body.camp >= 0 { handedOff.insert(body.camp) } }
+    if let crowdOverride { fillStreet(crowdOverride) }
     lastDate = date
     stepDate = date }
   func react(near point: CGPoint, radius: CGFloat, kind: CityAgentReaction, at date: Date) {
@@ -572,7 +590,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       live.insert(id)
       if let a = agents[id] { return reassign(a, job) }
       func safe(_ i: Int) -> Bool { let p = nodePoint(i); return graph.permits(p, p) && stimuli.isRefuge(p, from: p) }
-      let pool = districtNodes.isEmpty || id.hasPrefix("crowd-") || slot.isMultiple(of: 4) ? streetIDs : districtNodes
+      let pool = districtNodes.isEmpty || slot.isMultiple(of: 4) ? streetIDs : districtNodes
       let rotated = (0..<pool.count).lazy.map { pool[(slot * 17 + $0) % pool.count] }
       let start = lastDate != nil ? stopOn(districtNodes, slot) ?? graph.transitHub : node.flatMap { safe($0) ? $0 : nil } ?? rotated.first { safe($0) && !seeded.contains($0) }
         ?? rotated.first(where: safe) ?? streetIDs.first(where: safe)
@@ -596,9 +614,6 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     for i in 0..<census.pairs { let job = Job.promenade(.park, i)
       cast("dogwalker-\(i)", .visitor, 42+i, job, stopOn(petNodes, 2*i))
       cast("corgi-\(i)", .corgi, i, job, stopOn(petNodes, 2*i+1)) }
-    if let target = crowdOverride {
-      let count = agents.values.count { !ambient.contains($0.id) && !live.contains($0.id) && !$0.dog && !$0.aboard && !$0.indoors && !$0.courtier }
-      for i in 0..<max(0, target - count - live.count + census.pairs) { cast("crowd-\(i)", .visitor, i+101, .promenade(.street, i), nil) } }
     for id in ambient.subtracting(live) { agents[id] = nil }
     ambient = live; refresh() }
   private func reviewOnlookers(recruit: Bool, hazardsUnchanged: Bool) { guard hasOnlookers || recruit else { return }

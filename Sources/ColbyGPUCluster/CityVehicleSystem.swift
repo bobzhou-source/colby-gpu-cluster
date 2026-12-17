@@ -1031,7 +1031,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         (cars[i], drivers[names[i]]) = (c, c) } } }
   mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
             ferry: CityVehicle? = nil, telemetry: CityTelemetryDirectives = .empty, layoutID: UUID? = nil, roadClosures: CityRoadClosures? = nil,
-            directives: CityWorldDirectives? = nil) -> CityVehicleFrame {
+            directives: CityWorldDirectives? = nil, authority: WorldClock? = nil) -> CityVehicleFrame {
     let streets = scape.ambientTraffic, reset = mobility == nil || (layout, signature) != (layoutID, streets.signature)
     let world = directives?.world, closures = roadClosures ?? world?.field.closures ?? .empty
     let wrecked = world.map { Set($0.wrecks.values.lazy.map(\.id)) } ?? []
@@ -1084,7 +1084,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
           if obstacles.gap(c, at: c.position, heading: c.heading).crash || c.speed > 1 && world.motion.sites.contains(where: { c.position.cityDistance($0) < 6 }) {
             pendingCrash = .init(cell: cell, id: id); break } } } }
     var timer = clock; lastTrafficSteps = 0
-    timer.advance(to: date, paused: reduceMotion) { _, tick in
+    timer.follow(authority, at: date, paused: reduceMotion) { _, tick in
       if trips.isEmpty && queue.isEmpty && ambientCount == 0 { return }
       lastTrafficSteps += 4
       stepTraffic(tick, scape.trafficControl, obstacles, corridors, world?.field, directives?.ufoNotice, 4) }

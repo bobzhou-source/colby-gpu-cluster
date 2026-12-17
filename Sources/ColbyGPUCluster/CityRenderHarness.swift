@@ -229,7 +229,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
             memoryMB: n.memoryMB, kind: n.kind, partitions: n.partitions, lastJobEnd: ended) }
     private static func render(options: Options, video: Bool) throws {
         let paletteFrame = CityPalette.frame(date: options.date, demo: false)
-        let shot = options.scenario, drill = drills[shot], scenario = shot == "w36-kaiju-crush" ? "avenue" : drill?.source ?? shot, finish = handoffPlots[scenario] != nil
+        let shot = options.scenario, drill = drills[shot], scenario = shot == "w36-kaiju-crush" ? "idle" : drill?.source ?? shot, finish = handoffPlots[scenario] != nil
         let fireDrill = scenario == "w29-fire" && drill == nil
         let cycle = options.isCycle ? CityRenderBenchmark.Cycle(start: options.date - options.preRoll) : nil
         let director = cycle?.director ?? CityWorldSimulation()
@@ -273,7 +273,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
             traffic.park("demo-sedan", at: p.cityShift(.init(dx: 1, dy: 0), 1.7))
             let agents = director.agentSystem(scape: scape, staticPaths: staticPaths)
             director.benchmarkInputs = { w, inputs in
-                if w.clock.step == 1 { agents.evacuate(at: p, count: 60, incident: "plaza") }
+                if w.clock.step == 1 { agents.evacuate(at: p.cityShift(.init(dx: 1, dy: 0), 3.5), count: 60, incident: "plaza") }
                 guard w.clock.step >= 3 else { return }
                 w.stageKaiju(pose, lure: nil)
                 w.latch(pose: pose, plots: [], showcase: nil, crater: nil)
@@ -1713,9 +1713,7 @@ enum TourCheck: String, CaseIterable {
             guard let junction = scape.trafficControl.controls.first(where: { $0.kind == .signal }) else {
                 throw ArgumentError("\(scenario.name): no signalled junction") }
             let focus: CGPoint
-            if crowd { let groups = Dictionary(grouping: simulate(date, .street).agents.filter { !$0.shelteredIndoors && $0.opacity > 0 }) { Occupancy.Tile(CGPoint(x: $0.x, y: $0.y), pitch: 16) }
-                let tile = groups.max { ($0.value.count, $0.key.x, $0.key.y) < ($1.value.count, $1.key.x, $1.key.y) }!.key
-                focus = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8) }
+            if crowd { focus = director.agentSystem(scape: scape, staticPaths: staticPaths).crowdAnchor }
             else { focus = incidentScene ? scape.plots.first { $0.node.name == "n10" }!.footprint.cityCenter : junction.intersection.point }
             camera = .centered(on: IsoProjection.project(focus.x, focus.y, 0.6), scale: scale, in: size) }
         let band = ZoomBand(scale: camera.scale)

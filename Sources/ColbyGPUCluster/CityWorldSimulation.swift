@@ -114,6 +114,14 @@ struct WorldClock: Sendable {
     static let dt = 0.25
     var simTime = 0.0, step = 0, acc = 0.0
     private var last: Date?
+    mutating func follow(_ source: Self?, at date: Date, paused: Bool, tick: (Self, Date) -> Void) {
+        guard let source else { advance(to: date, paused: paused, tick: tick); return }
+        if last != nil, !paused, step < source.step {
+            for n in (step + 1)...source.step {
+                var next = source; next.step = n; next.simTime = Double(n) * Self.dt
+                next.acc += Double(source.step - n) * Self.dt
+                tick(next, date - next.acc) } }
+        self = source }
     func beat(at date: Date) -> Double { simTime + acc + max(0, date.timeIntervalSince(last ?? date)) }
     mutating func advance(to date: Date, paused: Bool, tick: (Self, Date) -> Void) { guard let prior = last else { last = date; return }
         guard date > prior else { return }
@@ -449,7 +457,6 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if let foot = kaijuFootfall {
             shock(foot, 7, 6, 0)
             if let i = field.index(foot) { field.scorch[i] = 144; field.activate(i); field.markDecals() } }
-        if !motion.bodies.isEmpty { shock(.init(x: pose.x, y: pose.y), 4, 6, 0) }
         let staged = showcase == .kaijuBeam || showcase == .eldritch, tick = kaijuStrike == nil ? clock.step : kaijuBeamTick, cycle = staged ? -1 : tick / 40
         if !staged && (beam == -1 || tick % 40 == 0) { beam = nil }
         thermal = pose.strike.flatMap { id in pose.target.map { (CGPoint(x: pose.x, y: pose.y), $0, id.plotID) } }
@@ -1569,7 +1576,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let traffic = CityFrameProfiler.start()
         vehicles.reconcileCommutes(crewLedger.commuteOrders)
         let cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
-            ferry: ferry, telemetry: d.telemetry, layoutID: layout, roadClosures: roads?.closures ?? .empty, directives: d)
+            ferry: ferry, telemetry: d.telemetry, layoutID: layout, roadClosures: roads?.closures ?? .empty, directives: d, authority: worldState.clock)
         CityFrameProfiler.stop(.traffic, traffic)
         let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
@@ -1590,7 +1597,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
                 ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
-                world: d.world, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
+                world: d.world, authority: worldState.clock, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
             worldState.motion.plans = agents.plans
             agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
             agents.index(into: &worldState.motion) }
