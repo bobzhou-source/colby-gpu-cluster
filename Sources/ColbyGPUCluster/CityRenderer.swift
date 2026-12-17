@@ -231,6 +231,7 @@ struct CrowdDots {
     let boatCrew = CityPathGraph.Watercraft(agents: frame.agents), bounds = staticPaths.groundWorldBounds
     drawCampgroundClearings(&context, pass)
     drawDurationDistricts(&context, pass, aerial: false)
+    drawConduits(&context, pass, trench: true)
     let canyon = staticPaths.canyon.flatMap { visible.intersects($0.opening.boundingRect) ? $0 : nil }
     var pavement = groundReceiver(context, chasm: canyon?.rim)
     drawMoodGround(&pavement, pass)
@@ -411,6 +412,7 @@ struct CrowdDots {
     if !frame.directives.shroud, let canyon { drawChasmMist(context: &context, canyon: canyon, visibleRect: visible, sample: sample, travel: frame.cloudTravel) }
     queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
     drawDurationDistricts(&context, pass, aerial: true)
+    drawConduits(&context, pass, trench: false)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
     CityFrameProfiler.stop(.skyFX, skyStart)
@@ -1145,7 +1147,9 @@ extension CityRenderer {
     case .building: tint(1, 0.79, 0.36)
     case .drained, .unknown: nil }
     if let diode { context.paint(local(design.diodeX, design.d + 10, design.diodeZ).centered(6 * pixel, 4 * pixel), diode.opacity(max(0.28, lit) * (0.82 + sample.night * 0.18))) }
-    let rotor = Buildings.fanPhase(time: time, utilization: utilization, running: running)
+    let fan = voxelFrame?.directives.sites[plot.id]?.deep.fan
+    let rotor = fan.map { Int(floor(time * 8 * (0.2 + 1.8 * $0))) & 7 }
+      ?? Buildings.fanPhase(time: time, utilization: utilization, running: running)
     for mount in voxelRoofLayout(plot, building, pavilion).mounts where mount.kind == .cooler { let p = mount.point, z = p.z + 15
       decal(context, "roof.cooler.rotors.\(rotor)", local(p.x, p.y, z), z: Units.world(z)) { Buildings.coolerRotors(phase: rotor) }
       if running { let lens = local(p.x + 7, p.y + 10, p.z + 5)
@@ -1263,6 +1267,56 @@ extension CityRenderer {
     visitCamps(in: pass.visible.padded(44, 24)) { index, camp in
       guard !pass.frame.campground.tents(index).isEmpty else { return }
       Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
+  private func drawConduits(_ context: inout CanvasInk, _ pass: Pass, trench: Bool) {
+    let field = pass.frame.directives.world.field, scale = pass.camera.scale
+    guard !field.conduits.isEmpty else { return }
+    var jacket = Path(), wire = Path(), holes = Path()
+    func riser(_ plot: CityPlot) -> SIMD3<Double>? {
+      guard !plot.isCivic, let roof = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { return nil }
+      return pavilionRoof(plot, roof).xyz + SIMD3(0, 0, 0.48)
+    }
+    for edge in field.conduits {
+      let a = scape.plots[edge.a], b = scape.plots[edge.b]
+      let length = a.footprint.cityCenter.cityDistance(b.footprint.cityCenter)
+      guard (length > 40) == trench else { continue }
+      let life = Float(edge.integrity.x), health = Double(Curve.ss(-0.1, 0.3, life))
+      guard health > 0 else { continue }
+      let seed = Parcels.unit(edge.id), phase = (reduceMotion ? 0 : edge.phase) + 3 * seed
+      var distance = 0.0, dots = Path()
+      func segment(_ start: SIMD3<Double>, _ end: SIMD3<Double>) {
+        let l = simd_length(end - start)
+        guard l > 1e-6 else { return }
+        defer { distance += l }
+        let p = project(start.x, start.y, start.z), q = project(end.x, end.y, end.z)
+        guard CGRect.citySpan(p, q).cityInset(-4).intersects(pass.visible) else { return }
+        jacket.move(to: p); jacket.addLine(to: q)
+        wire.move(to: p.shifted(0, -0.45)); wire.addLine(to: q.shifted(0, -0.45))
+        func mark(_ interval: Double, _ offset: Double, _ paint: (CGPoint) -> Void) {
+          var d = offset + interval * ceil((distance - offset) / interval) - distance
+          while d < l { paint(.init(x: p.x + (q.x - p.x) * d / l, y: p.y + (q.y - p.y) * d / l)); d += interval }
+        }
+        if trench { mark(6, 0) { holes.addEllipse(in: $0.centered(3.5, 1.8)) } }
+        mark(3, phase) { dots.addRect($0.centered(2.4 / scale, 2 / scale)) }
+      }
+      if trench {
+        guard let path = edge.trench, path.count >= 2 else { continue }
+        for i in 1..<path.count { let p = path[i - 1], q = path[i]; segment(.init(p.x, p.y, 0.02), .init(q.x, q.y, 0.02)) }
+      } else if let start = riser(a), let end = riser(b) {
+        let sag = 0.04 * length + Double(Structure.spanSag(life))
+        var last = start
+        for i in 1...16 {
+          let u = Double(i) / 16, next = start + (end - start) * u - SIMD3(0, 0, 4 * sag * u * (1 - u))
+          segment(last, next); last = next
+        }
+      }
+      let intensity = (0.35 + 0.65 * edge.conductance) * health * (1 - edge.sag)
+      context.stroke(jacket, with: .color(FX.color(0x243348).opacity(0.88 * health)), lineWidth: trench ? 1.35 : 1.9)
+      context.stroke(wire, with: .color(FX.color(0x7690A2).opacity(0.8 * health)), lineWidth: 0.55)
+      context.paint(dots, FX.color(edge.fabric ? 0xFFCE65 : 0x6FEAFF).opacity(intensity))
+      jacket = Path(); wire = Path()
+    }
+    if trench { context.paint(holes, FX.color(0x334655)) }
+  }
   private func drawDurationDistricts(_ context: inout CanvasInk, _ pass: Pass, aerial: Bool) {
     let time = reduceMotion ? 0 : pass.time
     for plot in scape.plots {
@@ -1284,6 +1338,7 @@ extension CityRenderer {
         case .down: (0x2A2826, 0xE8C547)
         case .jobless: (0x7A5B35, 0xFF9A3C)
         case .hazard: (0x8A8580, 0xF2C94C)
+        case .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval: (0x2B3A4A, 0x4FC3F7)
         }
         if !aerial {
           Grid.wash(&context, at: core, rx: radius * Iso.s, ry: radius * Iso.fy,
@@ -1341,6 +1396,8 @@ extension CityRenderer {
             }
           case .hazard:
             panel(core, 6, 5, sin(time * 4 * .pi) > 0 ? 0x3A7BFF : 0xFF3B30, day)
+          case .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval:
+            panel(p, 4, 2 + 2 * site.depth(axis), colors.1, rise)
           }
           continue
         }
@@ -1367,7 +1424,7 @@ extension CityRenderer {
           case .jobless:
             flag(p, 7, 5, i.isMultiple(of: 4) ? 0x2F6FB5 : 0xB89B6E, old)
             if i.isMultiple(of: 4) { panel(p.shifted(1, 2), 2.8, 3, colors.1, day) }
-          case .queue, .down, .hazard:
+          case .queue, .down, .hazard, .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval:
             panel(p, axis == .hazard ? 6 : 2.5, 2, colors.1, day * 0.7)
           }
         }
@@ -2304,6 +2361,12 @@ enum Parcels {
   fileprivate static func unit(_ seed: UInt64) -> Double {
     var rng = SplitMix64(state: seed)
     return Double(rng.next() >> 11) * 0x1p-53 }
+  fileprivate static let faultArc = Spec(kind: .spray, count: 6, reach: .init(0.45, 1, 0.9), radius: .init(0.08, 0.03),
+    palette: [0xFFFFFF, 0x9FD8FF], rate: 4, pitch: 0.09, diffuse: false)
+  fileprivate static let throttleMist = Spec(kind: .vapor, count: 14, reach: .init(1.1, 0.8, 1.44), radius: .init(0.08, 0.35),
+    palette: [0xDCEEFF, 0xDCEEFF], rate: 1 / 2.4, pitch: 0.21)
+  fileprivate static let trainPulse = Spec(kind: .vapor, count: 9, reach: .init(1.8, 0.9, 2.8), radius: .init(0.22, 0.76),
+    palette: [0x4A4440, 0x3A3632, 0xFF7A1A], rate: 0.18, pitch: 0.28)
   fileprivate static let exitPuff = Spec(kind: .billow, count: 3, reach: .init(0.42, 0.9, 2.1), radius: .init(0.75, 1.45), palette: [0xC9E0DB, 0xF5F7E0])
   fileprivate static let hazardSigh = Spec(kind: .billow, count: 5, reach: .init(0.42, 0.9, 3.1), radius: .init(0.95, 1.65), palette: [0xFA694D, 0xFFBA4D])
   fileprivate static func vapor(_ heat: Weather.ExhaustHeat) -> Spec {
@@ -3163,6 +3226,32 @@ extension CityRenderer {
             decal(ctx, model.key, foot.projected, z: foot.z, angle: angle, build: model.build) }
         } }
       guard vacantLot(for: plot) == nil, !rebuilding(plot.id), tier?.dark != true else { continue }
+      if let site = pass.frame.directives.sites[plot.id], let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first {
+        let burn = site.depth(.burn), train = Curve.ss(0, 1, site.depth(.train))
+        let mist = Curve.ss(0, 1, site.depth(.throttle)), arc = Curve.ss(0, 1, site.depth(.fault))
+        if burn + train + mist + arc > 0 {
+          let base = pavilionRoof(plot, tower), seed = Parcels.seed(plot.id), t = reduceMotion ? 0 : time
+          let growth = log1p(burn), haze = Curve.ss(0.1, 0.7, burn), stress = Curve.ss(1.5, 3.5, burn)
+          let box = base.footprint(1.6, 5 + growth * 3)
+          queue.enqueue(.init("hardware-\(plot.id)", base, box: box)) { ctx in
+            let phase = t + Parcels.unit(seed) * 12
+            let puff = 0.55 + 0.45 * sin(.pi * phase / 6)
+            let pressure = max(haze, train * (0.3 + 0.7 * site.utilization) * puff * (1 + 1.5 * site.deep.pulse))
+            Parcels.trainPulse.draw(ctx, at: base.xyz, t: phase, wind: mood.wind, strength: 0.55 * pressure,
+                                    seed: seed, rise: 1 + growth, visible: pass.visible)
+            Parcels.throttleMist.draw(ctx, at: base.xyz, t: phase, wind: mood.wind, strength: mist * 0.45, seed: seed)
+            Parcels.faultArc.draw(ctx, at: base.xyz, t: phase, strength: arc, seed: seed)
+            if haze > 0 {
+              let blink = reduceMotion ? 1 : 0.65 + 0.35 * sin(2 * .pi * phase * (1 + 0.3 * burn) / 1.2)
+              let light = base.projected.shifted(0, -3)
+              Grid.wash(&ctx, at: light, rx: 3 + growth, ry: 2 + growth,
+                        color: FX.color(0xFFB020).opacity(haze * blink))
+              Grid.wash(&ctx, at: light, rx: 3 + growth, ry: 2 + growth,
+                        color: FX.color(0xFF3B30).opacity(haze * stress * blink))
+            }
+          }
+        }
+      }
       if let exhaust = Weather.Exhaust(thermal: pass.frame.directives.world.plots[plot.id]?.pressure.thermal ?? 0) {
         let stage = densityStage(for: plot)
         for building in visiblePavilions(for: plot) { let pavilion = voxelPavilion(plot, building, sample, stage)

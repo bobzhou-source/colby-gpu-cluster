@@ -674,7 +674,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             availableHeight: viewportHeight, gpuTelemetry: gpuTelemetry,
             showsSSHCommand: preview == nil && store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
             showsTelemetry: !gpuTelemetry.isEmpty, now: now, activity: frame.activityText(for: plot.id, includesQueue: blocker == nil),
-            blocker: blocker, onDismiss: { selectedPlotID = nil }) }
+            blocker: blocker, scheduler: preview == nil ? store.snapshot : preview?.latest?.snapshot, onDismiss: { selectedPlotID = nil }) }
     private func zoomFromControl(by factor: CGFloat) { guard viewportSize.width > 0, viewportSize.height > 0 else { return }
         zoom(by: factor, anchor: CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2), viewport: viewportSize) }
     private func resetFromControl() {

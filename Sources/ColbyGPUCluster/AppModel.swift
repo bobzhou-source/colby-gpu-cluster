@@ -444,6 +444,8 @@ final class ClusterStore {
         if snapshotTransport == .hubLive { snapshotTransport = .hub }
     }
     private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
+        var next = next
+        if let previous = schedulerSnapshot.telemetry { next.telemetry?.mergeDeep(from: previous) }
         let schedulerChanged = schedulerSnapshot != next
         if schedulerChanged { schedulerSnapshot = next }
         if source.localSnapshotPath != nil {
@@ -454,7 +456,7 @@ final class ClusterStore {
         assign(\.lastSuccessfulAt, next.generatedAt)
     }
     private func updateDisplayedTelemetry(schedulerChanged: Bool = false) {
-        let selected: GPUTelemetrySnapshot
+        var selected: GPUTelemetrySnapshot
         if isStatusPageFallback { selected = .empty }
         else if (activeSource?.usesSSH == true || activeSource?.hubSocketPath != nil),
                   let remote = schedulerSnapshot.telemetry,
@@ -464,6 +466,7 @@ final class ClusterStore {
             selected = remote.freshness(at: now) != .unavailable && (localAt.map { sampledAt > $0 } ?? true)
                 ? remote : local
         } else { selected = localGPUTelemetry }
+        selected.mergeDeep(from: gpuTelemetry)
         let telemetryChanged = gpuTelemetry != selected
         guard schedulerChanged || telemetryChanged else { return }
         if telemetryChanged { gpuTelemetry = selected }

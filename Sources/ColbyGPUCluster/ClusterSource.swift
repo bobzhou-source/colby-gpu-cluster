@@ -287,7 +287,9 @@ enum StatusFeedMapper {
         let trend = NodeTrend(duty30m: boundedNumber(fields["duty_30m"]), duty3d: boundedNumber(fields["duty_3d"]),
                               wear24h: boundedNumber(fields["wear_24h"]), thermal30m: boundedNumber(fields["thermal_30m"]),
                               downSince: ISO8601Parsing.date(fields["down_since"]),
-                              lastActiveAt: ISO8601Parsing.date(fields["last_active_at"]))
+                              lastActiveAt: ISO8601Parsing.date(fields["last_active_at"]),
+                              faults2d: boundedNumber(fields["faults_2d"], upper: .greatestFiniteMagnitude),
+                              hwFault: boundedNumber(fields["hw_fault"]), faultLastAt: ISO8601Parsing.date(fields["fault_last_at"]))
         return trend == NodeTrend() ? nil : trend
     }
     private static func boundedNumber(_ raw: Any?, upper: Double = 1) -> Double? {
@@ -352,8 +354,20 @@ enum StatusFeedMapper {
         return SnapshotLease(
             id: id, profile: string(entry["profile"]), state: state, jobID: identifier(entry["current_job_id"]),
             jobState: jobState, node: string(entry["current_node"]),
-            expiresAt: ISO8601Parsing.date(entry["expires_at"]), successorJobID: successorID
+            expiresAt: ISO8601Parsing.date(entry["expires_at"]), successorJobID: successorID,
+            stage: string(entry["stage"]), stageProgress: jsonNumber(entry["stage_progress"]),
+            lastExitCode: integer(entry["last_exit_code"]), runKind: string(entry["run_kind"]).flatMap(GPUApp.Archetype.init),
+            queuedCount: integer(entry["queued_count"]), drainSealed: entry["drain_sealed"] as? Bool,
+            queueHalted: entry["queue_halted"] as? Bool, busyDevices: integer(entry["busy_devices"])
         )
+    }
+    private static func efficiency(_ raw: Any?) -> JobEfficiency? {
+        guard let e = raw as? [String: Any] else { return nil }
+        func value(_ name: String) -> Double? { jsonNumber(e[name]).flatMap { $0 >= 0 ? $0 : nil } }
+        let result = JobEfficiency(rssMB: value("rss_mb"), reqMemMB: value("req_mem_mb"), cpuEfficiency: value("cpu_efficiency"),
+            diskWriteBps: value("disk_write_bps"), diskReadBps: value("disk_read_bps"),
+            restarts: integer(e["restarts"]).flatMap { $0 >= 0 ? $0 : nil }, observedAt: ISO8601Parsing.date(e["observed_at"]))
+        return result == JobEfficiency() ? nil : result
     }
     private static func job(from raw: Any) -> ClusterJob? {
         guard let entry = raw as? [String: Any],
@@ -379,7 +393,7 @@ enum StatusFeedMapper {
             reqNodes: SlurmParser.placement(nodeList(entry["req_nodes"])),
             schedNodes: SlurmParser.placement(nodeList(entry["sched_nodes"])),
             requestedNodes: integer(entry["requested_nodes"]).flatMap { $0 > 0 ? $0 : nil },
-            submittedAt: ISO8601Parsing.date(entry["submit_time"])
+            submittedAt: ISO8601Parsing.date(entry["submit_time"]), efficiency: efficiency(entry["efficiency"])
         )
     }
     private static func allocatedGPUs(from raw: Any?) -> [String: [AllocatedGPU]]? {
@@ -527,7 +541,19 @@ enum GPUTelemetryReader {
             if let sampledAt, timestamp.map({ $0 >= sampledAt }) != true { continue }
             (latest, sampledAt) = (sample, timestamp)
         }
-        return GPUTelemetrySnapshot(sampledAt: sampledAt, nodes: nodes(from: latest), sourcePath: sourcePath)
+        var result = GPUTelemetrySnapshot(sampledAt: sampledAt, nodes: nodes(from: latest), sourcePath: sourcePath)
+        if samples.count > 1, let sampledAt {
+            let oldest = sampledAt.addingTimeInterval(-90)
+            let recent = samples.compactMap { raw -> (Date, Row)? in
+                guard let sample = raw as? Row, let stamp = ISO8601Parsing.date(sample["timestamp"]),
+                      stamp >= oldest, stamp < sampledAt else { return nil }
+                return (stamp, sample)
+            }.sorted { $0.0 > $1.0 }
+            for (stamp, sample) in recent {
+                result.mergeDeep(from: .init(sampledAt: stamp, nodes: nodes(from: sample), sourcePath: sourcePath))
+            }
+        }
+        return result
     }
     private static func nodes(from sample: Row) -> [String: GPUNodeTelemetry] {
         var result: [String: GPUNodeTelemetry] = [:]
@@ -535,7 +561,16 @@ enum GPUTelemetryReader {
         for case let row as Row in sample["nodes"] as? [Any] ?? [] {
             let name = ClusterIdentity.trimmed(row["node"] as? String ?? "")
             guard !name.isEmpty else { continue }
-            if result[name] == nil { result[name] = GPUNodeTelemetry(name: name, devices: []) }
+            if result[name] == nil {
+                let peers = (row["peers"] as? [Any])?.compactMap { raw -> GPUPeer? in
+                    guard let triple = raw as? [Any], triple.count == 3, let a = integer(triple[0]), let b = integer(triple[1]),
+                          let lanes = integer(triple[2]), a >= 0, a < b, lanes > 0 else { return nil }
+                    return GPUPeer(a: a, b: b, lanes: lanes)
+                }
+                result[name] = GPUNodeTelemetry(name: name, devices: [],
+                    fabricTxBps: jsonNumber(row["fabric_tx_bps"]).flatMap { $0 >= 0 ? $0 : nil },
+                    fabricRxBps: jsonNumber(row["fabric_rx_bps"]).flatMap { $0 >= 0 ? $0 : nil }, peers: peers)
+            }
             for case let device as Row in row["gpus"] as? [Any] ?? [] {
                 let index = integer(device["index"]).flatMap { $0 >= 0 ? $0 : nil }
                 // Repeated indexed devices represent the same physical GPU.
@@ -543,12 +578,26 @@ enum GPUTelemetryReader {
                 func metric(_ field: String, valid: (Double) -> Bool = { $0 >= 0 }) -> Double? {
                     jsonNumber(device[field]).flatMap { valid($0) ? $0 : nil }
                 }
+                let apps = (device["apps"] as? [Any])?.compactMap { raw -> GPUApp? in
+                    guard let row = raw as? Row, let kind = row["archetype"] as? String,
+                          let archetype = GPUApp.Archetype(rawValue: kind) else { return nil }
+                    return GPUApp(archetype: archetype, usedMiB: jsonNumber(row["used_mib"]).flatMap { $0 >= 0 ? $0 : nil })
+                }
                 result[name]?.devices.append(GPUDeviceTelemetry(
                     index: index, name: ClusterIdentity.trimmed(device["name"] as? String ?? ""),
                     utilizationPercent: metric("utilization_percent") { (0...100).contains($0) },
                     memoryUsedMiB: metric("memory_used_mib"), memoryTotalMiB: metric("memory_total_mib"),
                     powerDrawWatts: metric("power_draw_watts"),
-                    temperatureCelsius: metric("temperature_celsius") { $0 > -273.15 }
+                    temperatureCelsius: metric("temperature_celsius") { $0 > -273.15 },
+                    memoryUtilPercent: metric("memory_utilization_percent") { (0...100).contains($0) },
+                    clockMHz: metric("clock_mhz"), clockMaxMHz: metric("clock_max_mhz"),
+                    fanPercent: metric("fan_percent") { (0...100).contains($0) }, eccUncorrected: metric("ecc_uncorrected"),
+                    powerLimitWatts: metric("power_limit_watts"), throttleMask: integer(device["throttle_mask"]).flatMap(UInt32.init(exactly:)),
+                    pstate: metric("pstate").flatMap(Int.init(exactly:)), pcieGen: metric("pcie_gen").flatMap(Int.init(exactly:)),
+                    pcieWidth: metric("pcie_width").flatMap(Int.init(exactly:)),
+                    nvlinkTxBps: metric("nvlink_tx_bps"), nvlinkRxBps: metric("nvlink_rx_bps"),
+                    pcieTxBps: metric("pcie_tx_bps"), pcieRxBps: metric("pcie_rx_bps"),
+                    archetype: (device["archetype"] as? String).flatMap(GPUApp.Archetype.init), apps: apps
                 ))
             }
         }

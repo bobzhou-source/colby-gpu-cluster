@@ -768,6 +768,7 @@ struct CityHUDView: View {
     var gpuTelemetry: GPUTelemetrySnapshot = .empty, showsSSHCommand = true, showsTelemetry = true, now = Date.now
     var activity: String?
     var blocker: QueueLedger.FullNodeBlocker?
+    var scheduler: ClusterSnapshot?
     let onDismiss: () -> Void
     @State private var expanded = false
     private var p: AppPalette { palette }
@@ -818,8 +819,56 @@ struct CityHUDView: View {
             Text(item.value).lineLimit(1).minimumScaleFactor(0.85).atlasCell(91, .trailing)
         }.font(p.text(11)).accessibilityElement(children: .combine)
     }
+    private func deepRows() -> [String] {
+        var lines = [String]()
+        func row(_ title: String, _ pieces: String?...) {
+            let values = pieces.compactMap { $0 }
+            if !values.isEmpty { lines.append(title + "  " + values.joined(separator: " · ")) }
+        }
+        if showsTelemetry, gpuTelemetry.freshness(at: now) == .fresh,
+           let host = gpuTelemetry.nodes[plot.node.name], host.reading(for: plot)?.isDeviceReading == true,
+           let d = host.device(at: plot.gpuIndex - 1) {
+            func bandwidth(_ tx: Double?, _ rx: Double?, _ label: String) -> String? {
+                guard tx != nil || rx != nil else { return nil }
+                return String(format: "%.1f GB/s ", ((tx ?? 0) + (rx ?? 0)) / 1e9) + label
+            }
+            let i = plot.gpuIndex - 1, peers = host.peers?.count { $0.a == i || $0.b == i }
+            row("Interconnect", bandwidth(d.nvlinkTxBps, d.nvlinkRxBps, "NVLink"), bandwidth(host.fabricTxBps, host.fabricRxBps, "fabric"),
+                peers.map { "\($0) peer\($0 == 1 ? "" : "s")" })
+            let mask = d.throttleMask ?? 0
+            row("Clock", d.clockMHz.map { Int($0).formatted() + (d.clockMaxMHz.map { " / " + Int($0).formatted() } ?? "") + " MHz" },
+                mask & 0x60 != 0 ? "thermal" : nil, mask & 4 != 0 ? "power cap" : nil, mask & 0x88 != 0 ? "hardware slowdown" : nil)
+            if let ecc = d.eccUncorrected, ecc > 0 { row("ECC", "\(Int(ecc)) uncorrected") }
+            if let type = d.archetype ?? d.apps?.max(by: { ($0.usedMiB ?? 0) < ($1.usedMiB ?? 0) })?.archetype {
+                let name = switch type { case .serve: "serving"; case .train: "training"; case .eval: "evaluating"; case .other: "other" }
+                row("Workload", name)
+            }
+        }
+        for job in plot.node.jobs where job.holdsAllocation {
+            if let e = job.efficiency {
+                if let rss = e.rssMB, let request = e.reqMemMB { row("Memory", String(format: "%.1f of %.1f GB requested", rss / 1024, request / 1024)) }
+                row("CPU", e.cpuEfficiency.map { String(format: "%.0f %% efficient", $0 * 100) })
+                row("Disk", e.diskWriteBps.map { String(format: "%.1f MB/s write", $0 / 1e6) },
+                    e.diskReadBps.map { String(format: "%.1f MB/s read", $0 / 1e6) })
+                row("Restarts", e.restarts.map(String.init))
+            }
+            let lease = scheduler?.leases?.first { $0.jobID == job.id }
+            if let lease {
+                row("Stage", lease.stage, lease.lastExitCode.map { $0 == 0 ? "passed" : "failed (exit \($0))" }
+                    ?? lease.stageProgress.map { String(format: "%.0f %%", $0 * 100) })
+            }
+            if let edge = scheduler?.pending.lazy.flatMap({ DependencyEdge.parse($0.dependency) }).first(where: { $0.jobID == job.id }) {
+                row("Successor", "queued (\(edge.kind.rawValue))")
+            } else if lease?.successorJobID != nil { row("Successor", "queued") }
+        }
+        return lines
+    }
     private func jobList(_ model: CityHUDModel) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let rows = deepRows()
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows.indices, id: \.self) { i in
+                p.caption(rows[i], tint: p.primary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
             jobs(model.ownJobs, own: true)
             jobs(model.otherJobs, own: false)
             if model.ownJobs.isEmpty, model.otherJobs.isEmpty {

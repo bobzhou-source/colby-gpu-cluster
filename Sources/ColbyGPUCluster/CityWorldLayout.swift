@@ -302,6 +302,14 @@ struct LadderKit: Sendable {
     case .down: (tau, origin, spread) = (7_200, 1.5, 3.8)
     case .jobless: (tau, origin, spread) = (300, 2, 2.4)
     case .hazard: (tau, origin, spread) = (600, 2, 3)
+    case .sync: (tau, origin, spread) = (1800, 1.5, 2.6)
+    case .throttle: (tau, origin, spread) = (1800, 1.5, 2.4)
+    case .fault: (tau, origin, spread) = (7200, 1.5, 3)
+    case .scar: (tau, origin, spread) = (21600, 1.2, 2.8)
+    case .vault, .relay: (tau, origin, spread) = (3600, 1.5, 2.4)
+    case .freight: (tau, origin, spread) = (900, 1.5, 2.6)
+    case .serve, .train: (tau, origin, spread) = (3600, 2, 3)
+    case .eval: (tau, origin, spread) = (600, 1.5, 2.2)
     }
   }
 
@@ -521,7 +529,7 @@ struct Locomotion: Sendable {
   enum Owner: Equatable, Sendable { case combat, citizen(UInt32), car(String), crew(Int), flyer(Int) }
   // Labor serials occupy a signed-Int32-safe namespace distinct from ambient walkers and emergency rosters.
   static let laborBodyBase: UInt32 = 0x1000_0000
-  enum Controller: Sendable { case flow(FlowClass), seek(SIMD3<Float>), script, hold, combat; indirect case lane(Locomotion.Lane), air(CrewFlight) }
+  enum Controller: Sendable { case flow(FlowClass), seek(SIMD3<Float>), script, hold, combat, ride(host: String, seat: Int); indirect case lane(Locomotion.Lane), air(CrewFlight) }
   static func limit(_ v: SIMD2<Float>, _ cap: Float) -> SIMD2<Float> { let d = simd_length_squared(v); return d > cap * cap ? v * (cap / sqrt(d)) : v }
   // Bodies move between partitions when their controller changes. Seated people have no
   // independent collision hull: their world transform is the carrier's transform.
@@ -602,6 +610,7 @@ struct Locomotion: Sendable {
     var lifeAge = 0.0
     var temperament: Float { Float(id & 255) / 256 }
     var vitality: Float, trauma: Float = 0
+    var fatigue: Float = 0, heat: Float = 0, appetite: Float = 0, morale: Float = 0.5
     var viralLoad: Float = 0
     var burn: UInt8 = 0, flat: UInt8 = 0, smear: UInt8 = 0
     static let recycleVitality: Float = -1.6
@@ -1249,6 +1258,133 @@ struct WorldField: Sendable {
   static let maxCells = 160
   static let road: UInt8 = 1, walkable: UInt8 = 2, riverWater: UInt8 = 4, building: UInt8 = 8, lowGround: UInt8 = 16, depotApron: UInt8 = 32
   struct PowerCircuit: Sendable { let plotID: String, station: BuildingID, stationCells, cells: [Int] }
+  struct Hardware: Sendable {
+    var x: Float16 = 1, trauma: Float16 = 0, wreck: Float16 = 0
+    var drive: Float = 0, carry: Float = 0
+    mutating func step(_ kind: Structure.Kind, fire: Float, techs: Int, dt: Double) {
+      let row = Structure.rows[Int(kind.rawValue)]
+      // Batch sub-ulp stress before passing it to the shared half-precision structure law.
+      carry += Float(dt)
+      guard carry >= 1 || fire > 0 else { return }
+      Structure.step(&x, &trauma, &wreck, m: row.m, fire: fire + drive, repair: 0.02 * Float(techs),
+                     clear: row.wf, kappa: row.kappa, dt: carry)
+      carry = 0
+    }
+  }
+  struct Conduit: Sendable {
+    let a, b: Int, fabric: Bool, conductance: Double
+    var speed = 9.0, target = 9.0, phase = 0.0, hops = 1, sag = 0.0
+    var integrity = Hardware(), trench: [CGPoint]?
+    var id: UInt64 { UInt64(a) << 32 | UInt64(b) }
+    mutating func advance(dt: Double) {
+      speed += (target - speed) * -expm1(-dt / (1.5 * Double(hops)))
+      phase += dt * speed * Double(Structure.spanSpeed(Float(integrity.x)))
+    }
+    static func links(scape: CityScape, sites: [String: SiteLifecycle], telemetry: GPUTelemetrySnapshot) -> [Self] {
+      var edges = [Self](), seen = Set<UInt64>()
+      let plots = scape.plots, indices = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, $0) })
+      func join(_ lhs: String, _ rhs: String, fabric: Bool) {
+        guard let i = indices[lhs], let j = indices[rhs], i != j, let l = sites[lhs], let r = sites[rhs] else { return }
+        let strength = min((fabric ? l.deep.fabric : l.deep.nv) ?? 0, (fabric ? r.deep.fabric : r.deep.nv) ?? 0)
+        guard strength > 0 || min(l.axes[.sync].age, r.axes[.sync].age) > 0 else { return }
+        let edge = Self(a: min(i, j), b: max(i, j), fabric: fabric, conductance: strength)
+        if seen.insert(edge.id).inserted { edges.append(edge) }
+      }
+      for name in telemetry.nodes.keys.sorted() {
+        guard let peers = telemetry.nodes[name]?.peers, let ids = scape.allocations.plotIDsByHost[name] else { continue }
+        for peer in peers where ids.indices.contains(peer.a) && ids.indices.contains(peer.b) { join(ids[peer.a], ids[peer.b], fabric: false) }
+      }
+      for job in scape.allocations.jobs where job.state == "RUNNING" {
+        let anchors = scape.allocations.anchors(for: job.id).sorted()
+        for (a, b) in zip(anchors, anchors.dropFirst()) { join(a, b, fabric: true) }
+      }
+      guard !edges.isEmpty else { return [] }
+      var neighbors = [[Int]](repeating: [], count: plots.count)
+      for e in edges { neighbors[e.a].append(e.b); neighbors[e.b].append(e.a) }
+      var seenPlots = Set<Int>(), speeds = [Int: Double](), sag = [Int: Double](), hops = [Int: Int]()
+      for start in neighbors.indices where !neighbors[start].isEmpty && !seenPlots.contains(start) {
+        var group = [start], head = 0, slowest = start, speed = 9.0, fault = 0.0
+        seenPlots.insert(start)
+        while head < group.count {
+          let i = group[head]; head += 1
+          if let site = sites[plots[i].id] {
+            let f = Curve.ss(0.5, 2, site.depth(.fault)), t = Curve.ss(0.5, 2, site.depth(.throttle))
+            let v = 9 * (1 - 0.8 * t) * (1 - f)
+            if v < speed { speed = v; slowest = i }
+            fault = max(fault, f)
+          }
+          for j in neighbors[i] where seenPlots.insert(j).inserted { group.append(j) }
+        }
+        group = [slowest]; hops[slowest] = 0; head = 0
+        while head < group.count {
+          let i = group[head]; head += 1
+          speeds[i] = speed; sag[i] = 0.35 * fault
+          for j in neighbors[i] where hops[j] == nil { hops[j] = (hops[i] ?? 0) + 1; group.append(j) }
+        }
+      }
+      for i in edges.indices {
+        let a = edges[i].a, b = edges[i].b
+        edges[i].target = speeds[a] ?? 9; edges[i].sag = sag[a] ?? 0
+        edges[i].hops = max(1, hops[a] ?? 0, hops[b] ?? 0)
+      }
+      return edges
+    }
+  }
+  var conduits = [Conduit](), hardware = [Int: Hardware](), circuitGain = [String: Double]()
+  static func exchangeHeat(_ heat: inout [Double], edges: [Conduit], dt: Double) {
+    for edge in edges {
+      let q = 0.08 * edge.conductance * (heat[edge.a] - heat[edge.b]) * dt
+      heat[edge.a] -= q; heat[edge.b] += q
+    }
+  }
+  mutating func configureConduits(_ links: [Conduit], sites: [String: SiteLifecycle]) {
+    let previous = Dictionary(uniqueKeysWithValues: conduits.map { ($0.id, $0) })
+    conduits = links; circuitGain.removeAll(keepingCapacity: true)
+    for (i, id) in plotIDs.enumerated() {
+      guard let site = sites[id] else { continue }
+      let drive = Curve.ss(0.5, 2, site.depth(.throttle)) + 2 * Curve.ss(0.5, 2, site.depth(.fault))
+      if drive > 0 || (hardware[i]?.x ?? 1) < 1 { hardware[i, default: .init()].drive = Float(0.003 * drive) }
+      else { hardware.removeValue(forKey: i) }
+    }
+    for i in conduits.indices {
+      var e = conduits[i]
+      if let old = previous[e.id] {
+        (e.speed, e.phase, e.integrity, e.trench) = (old.speed, old.phase, old.integrity, old.trench)
+      }
+      e.integrity.drive = max(hardware[e.a]?.drive ?? 0, hardware[e.b]?.drive ?? 0)
+      for k in [e.a, e.b] {
+        if let j = circuitByPlot[plotIDs[k]] {
+          let key = circuits[j].plotID
+          circuitGain[key] = min(circuitGain[key] ?? 1, 1 - e.sag)
+        }
+      }
+      conduits[i] = e
+    }
+  }
+  mutating func stepInfrastructure(dt: Double, motion: inout Locomotion) {
+    func workers(_ k: Int) -> Int {
+      let area = plotRects[k + 1].cityInset(-1)
+      return motion.bodies.count { $0.kind == .worker && $0.hp > 0 && area.contains(CGPoint(city: $0.p)) }
+    }
+    for k in hardware.keys {
+      let thermal = index(plotRects[k + 1].cityCenter).map { Float(fire[$0]) / 255 } ?? 0
+      let count = workers(k)
+      hardware[k]?.step(.kiosk, fire: thermal, techs: count, dt: dt)
+    }
+    for i in conduits.indices {
+      var edge = conduits[i]
+      edge.advance(dt: dt)
+      let count = edge.integrity.x == 1 ? 0 : workers(edge.a) + workers(edge.b)
+      edge.integrity.step(.span, fire: 0, techs: count, dt: dt)
+      let a = plotRects[edge.a + 1].cityCenter, b = plotRects[edge.b + 1].cityCenter
+      if edge.trench == nil, a.cityDistance(b) > 40, let graph = pathGraph,
+         let start = graph.doorway(forPlot: plotIDs[edge.a]), let end = graph.doorway(forPlot: plotIDs[edge.b]),
+         motion.plans.admit(0xE000_0000 | UInt32(i)) {
+        edge.trench = graph.path(from: start, to: end).map(graph.polyline) ?? []
+      }
+      conduits[i] = edge
+    }
+  }
   static let barrier: UInt8 = 64, walled: UInt8 = 128
   enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool), gouge(Int), blood(UInt32, Bool) }
   let origin: CGPoint, cell: CGFloat, w, h: Int, plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
@@ -1943,6 +2079,7 @@ extension WorldSpace {
 struct Statics: Sendable, Equatable {
   enum Tag: String, Sendable, Hashable, CaseIterable { case road, avenue, river, bridge, parkingLot, parkingDriveway, parkingStall, plot, plotCore
     case building, shop, tree, lamp, intersection, lotCorner, campground, campClearing, woodland, terrain, prop, parkedCar, activity, fixture
+    case accretion, hospital, triageLawn
     private static let slots = Dictionary(uniqueKeysWithValues: allCases.enumerated().map { ($0.element, UInt8($0.offset)) })
     fileprivate var slot: UInt8 { Self.slots[self]! }
     var ordinal: Int { Int(slot) } }

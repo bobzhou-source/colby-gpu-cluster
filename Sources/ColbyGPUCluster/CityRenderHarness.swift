@@ -37,7 +37,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         func focuses(_ subject: String) -> Bool { flags.contains("--city-focus-" + subject) }
         @MainActor var identity: ClusterIdentity { .init(clusterUsername: values["--city-identity"] ?? "", localUsername: "") }
         init(_ args: [String], command: String) throws {
-            let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy"]
+            let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy", "hospital", "ambulance"]
                 .map { "--city-focus-" + $0 } + ["--city-healthy"])
             var params = [String: String](), iterator = args.makeIterator()
             while let key = iterator.next() { guard key.hasPrefix("--"), !switches.contains(key) else { continue }
@@ -507,6 +507,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     .min(by: { f.center($0).cityDistance(p) < f.center($1).cityDistance(p) }) {
                     nextPoll = .infinity; snapshot.stamp(at: date)
                     observe(snapshot, in: scape, settled: false, crashes: [.init(cell: cell, id: "drill-wreck", ignites: true)]) } }
+            if scenario == "w43-conduit-cascade", elapsed >= 10, nextPoll == 1 {
+                nextPoll = .infinity
+                if let name = snapshot.nodes.first(where: { $0.jobs.contains(where: { $0.id == "fabric-run" }) })?.name,
+                   var host = snapshot.telemetry?.nodes[name] {
+                    for i in host.devices.indices { host.devices[i].throttleMask = 0x60; host.devices[i].clockMHz = 800 }
+                    snapshot.telemetry?.nodes[name] = host
+                }
+                snapshot.stamp(at: date); observe(snapshot, in: scape, settled: false)
+            }
             if scenario == "w32-camp-laidoff", date >= options.date + 1, nextPoll == 1 {
                 nextPoll = .infinity; snapshot = decaySnapshot(date: date, used: 3, count: 8)
                 scape = scape.updatingActivity(from: snapshot); observe(snapshot, in: scape, settled: false) }
@@ -612,7 +621,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 ?? (ordinal > 0 && ordinal <= matches.count ? matches[ordinal - 1] : nil) else {
                 throw ArgumentError("No agent \(id). Available: \(frame.agents.map { "\($0.id):\($0.state.rawValue)" }.joined(separator: ", "))") }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75)) }
-        let focus = options.values["--city-focus-live"] ?? drill?.live
+        let focus = options.values["--city-focus-live"] ?? drill?.live ?? ["hospital", "ambulance"].first(where: options.focuses)
         let track = try focus.flatMap { $0 == "overview" ? nil : try liveFocus($0, frame, scape, staticPaths) }
         if focus == "overview" { camera = overview }
         if let point = track?(frame) { centerCamera(on: point) }
@@ -1064,6 +1073,63 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         }
         return snapshot
     }
+    /// Synthetic observations only: the normal allocator, duration bank, traffic and incident solvers own the picture.
+    private static func deepShot(_ shot: String, at date: Date, prior: inout ClusterSnapshot?) -> ClusterSnapshot {
+        var s = healthySnapshot(fixture(.colby, date: date))
+        let age: Double = shot.hasSuffix("-15m") ? 900 : shot.hasSuffix("-4h") ? 14400 : shot.hasSuffix("-2d") ? 172800 :
+            shot.hasSuffix("-1w") ? 604800 : shot.hasSuffix("-1m") ? 2592000 : 86400
+        let groups = s.nodes.indices.filter { s.nodes[$0].gpuCount >= 2 && s.nodes[$0].profile != "mig" }
+        let indices = shot.contains("parking") || shot.contains("freight") || shot.contains("shanty") ? Array(groups) : Array(groups.suffix(4))
+        let names = indices.map { s.nodes[$0].name }, count = indices.reduce(0) { $0 + s.nodes[$1].gpuCount }
+        let members = Dictionary(uniqueKeysWithValues: indices.map { k in
+            (s.nodes[k].name, (0..<s.nodes[k].gpuCount).map { AllocatedGPU(index: $0, type: nil) })
+        })
+        let fabric = shot.contains("cascade"), freight = shot.contains("freight") || shot.contains("parking")
+        let fire = shot.contains("burn") || shot.contains("mixed") || shot.contains("hospital") || shot.contains("triage")
+        var hosts = [String: GPUNodeTelemetry](), leases = [SnapshotLease]()
+        for (idx, k) in indices.enumerated() {
+            let old = s.nodes[k], n = old.gpuCount, id = fabric ? "fabric-run" : "batch-\(old.name)"
+            let duration = shot.contains("street") ? 3600 * expm1([0.0, 2, 5, 8][idx % 4]) : age
+            let spread = shot.contains("petals") || shot.contains("street")
+            let throttle = shot.contains("mixed") || spread && idx == 1, fault = spread && idx == 2
+            let use = fire || throttle ? 100.0 : 74.0
+            let kind: GPUApp.Archetype = spread ? [.serve, .train, .eval, .other][idx % 4] : .train
+            let slots = fabric ? count : n
+            let job = ClusterJob(id: id, user: "operator", name: "compute", state: "RUNNING", elapsedSeconds: Int(duration),
+                limitSeconds: Int(2 * duration + 3600), remainingSeconds: Int(duration + 3600),
+                nodeList: fabric ? names.joined(separator: ",") : old.name, reason: "",
+                gpuRequests: [.init(type: nil, count: slots)], cpus: 32, memoryMB: 131072,
+                allocatedGPUs: fabric ? members : [old.name: members[old.name]!], startTime: date - duration,
+                efficiency: .init(rssMB: spread ? 4096 : 119000, reqMemMB: 131072, cpuEfficiency: spread ? 0.04 : 0.93,
+                                  diskWriteBps: Double(slots) * (freight ? 1e9 : 8e6), restarts: fault ? 4 : 0, observedAt: date))
+            let mem = old.memoryMB?.total ?? 524288
+            s.nodes[k] = ClusterNode(name: old.name, gres: old.gres.map { usage($0, $0.count) }, state: "ALLOCATED",
+                status: .busy, stateLabel: "Allocated", jobs: [job], memoryMB: .init(total: mem, allocated: mem),
+                trend: .init(duty30m: use / 100, duty3d: use / 100, thermal30m: fire || throttle || fabric ? 1 : 0.4,
+                             faults2d: fault ? 4 : 0, hwFault: 0))
+            let devices = (0..<n).map { i in
+                GPUDeviceTelemetry(index: i, name: old.gpuType, utilizationPercent: use, memoryUsedMiB: 73000,
+                    memoryTotalMiB: 80000, powerDrawWatts: fire ? 650 : 340, temperatureCelsius: fire ? 96 : 62,
+                    clockMHz: throttle ? 840 : 1620, clockMaxMHz: 1620, fanPercent: fire ? 98 : 50,
+                    eccUncorrected: fault ? 3 : 0, throttleMask: throttle ? 0x60 : 0,
+                    nvlinkTxBps: 27e9, pcieTxBps: freight ? 12e9 : 1e9, archetype: kind, apps: [.init(archetype: kind, usedMiB: 73000)])
+            }
+            hosts[old.name] = .init(name: old.name, devices: devices, fabricTxBps: fabric ? 12e9 : 0,
+                                     peers: (1..<n).map { .init(a: $0 - 1, b: $0, lanes: 8) })
+            if spread { leases.append(.init(id: "lease-\(k)", profile: nil, state: "active", jobID: id, jobState: "RUNNING",
+                node: old.name, expiresAt: date + 3600, successorJobID: "queued-\(k)", stage: "running", queuedCount: 5)) }
+        }
+        s.telemetry = .init(sampledAt: date, nodes: hosts); s.leases = leases
+        if shot.contains("shanty") {
+            prior = s; s.terminalStates = [:]
+            for k in indices {
+                for j in s.nodes[k].jobs { s.terminalStates?[j.id] = "OUT_OF_MEMORY" }
+                s.nodes[k] = evicted(s.nodes[k], ended: date - age)
+            }
+            s.telemetry = nil
+        }
+        return s
+    }
     private static let handoffPlots: [String: [(host: String, terminal: String)]] = [
         "handoff": [("n7", "COMPLETED")], "outbreak": [("n7", "FAILED")],
         "meteor": [("n7", "COMPLETED"), ("n10", "FAILED")], "lifecycle": [("n7", "COMPLETED")]]
@@ -1072,6 +1138,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         if scenario.hasSuffix(".json") {
             var snapshot = try readSnapshot(URL(fileURLWithPath: scenario))
             snapshot.stamp(at: date); return snapshot }
+        if scenario.hasPrefix("w43-") || scenario.hasPrefix("w44-") {
+            return deepShot(scenario, at: observedAt ?? date, prior: &prior)
+        }
         if scenario.hasPrefix("w40-") {
             return try laborShot(scenario, at: observedAt ?? date, prior: &prior)
         }

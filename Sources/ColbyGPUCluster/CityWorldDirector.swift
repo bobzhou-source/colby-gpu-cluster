@@ -356,7 +356,7 @@ extension WorldState {
                 let slot = circuit.station.slot
                 return state.pressure.health?.dark != true && state.buildings.indices.contains(slot) && state.buildings[slot].integrity > 0.3
             } == true && !circuit.stationCells.contains { field.fire[$0] >= 128 }
-            let level: UInt8 = live ? 255 : 0
+            let level: UInt8 = live ? UInt8((255 * (field.circuitGain[circuit.plotID] ?? 1)).rounded()) : 0
             guard field.power[first] != level else { continue }
             for i in circuit.cells { field.power[i] = level }
             field.powerRevision &+= 1 } } }

@@ -875,6 +875,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
             pressure.sample(p.node, cues[id])
+            if let site { pressure.thermal += 0.4 * Float(Curve.ss(1, 3, site.depth(.throttle))) }
             succession.append(.init(UInt8(clamping: Int(255 * (site?.green ?? 0))), site?.scorchTarget ?? 0, UInt8(clamping: Int(pressure.thermal * 255))))
             let vacant = p.mode == .vacant && !pressure.fortified, count = p.isCivic ? 1 : p.buildings.count, old = plots[id]
             var plot = old ?? .init(life: vacant ? .vacant : .occupied, pressure: pressure, since: clock.simTime)
@@ -906,6 +907,16 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 // The source fades continuously: a live zone keeps its bodies and only its strength follows `s(downFor)`.
                 if strength > 0, (containments[id]?.strength ?? 0) > 0 { containments[id]!.strength = strength } else { seedZone(id, strength: strength) } }
             updateUtility(id) }
+        if !field.conduits.isEmpty {
+            var heat = layout.map { Double(plots[$0.id]?.pressure.thermal ?? 0) }
+            WorldField.exchangeHeat(&heat, edges: field.conduits, dt: WorldClock.dt)
+            for (k, p) in layout.enumerated() {
+                let next = UInt8(clamping: Int(255 * heat[k]))
+                guard next != succession[k].z else { continue }
+                succession[k].z = next
+                for i in field.cells(in: p.footprint) where field.plot[i] == k + 1 && !field.isActive(i) { field.heat[i] = next }
+            }
+        }
         // CPU→GPU coupling Γ_k = max_g γ_g, destination by argmax then plot id (W41 §5.5).
         var best: (Float, UInt16) = (0, 0)
         for (index, p) in layout.enumerated() where !p.isCivic { let g = plots[p.id]?.pressure.compute ?? 0
@@ -1301,6 +1312,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             refreshWalls(); wash() }
         combatTiming?.decided()
         motion.step(&field, step: clock.step, crews: crews)
+        if !field.conduits.isEmpty || !field.hardware.isEmpty {
+            field.stepInfrastructure(dt: WorldClock.dt, motion: &motion)
+        }
         if !motion.bloodDrops.isEmpty {
             var room = max(0, 48 - parcels.count { $0.kind == .blood })
             for p in motion.bloodDrops {
@@ -2099,6 +2113,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private(set) var mythicEvents: [StampedWorldEvent] = []
     @ObservationIgnored private(set) var eventSerial = 0
     @ObservationIgnored private(set) var sites: ByPlot<SiteLifecycle> = [:]
+    @ObservationIgnored private var syncLinks: [WorldField.Conduit] = []
     @ObservationIgnored private(set) var crewLedger = CrewLedger()
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
     @ObservationIgnored var worldState: WorldState!
@@ -2249,6 +2264,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             clusterID: source, date: date, tier: worldState?.sky.tier ?? .calm, previous: evidence,
             leases: leases, queue: queue, world: worldState?.plots ?? [:], fresh: fresh, layoutChanged: nodes)
         let live = state.sites, removed = state.reclaimed, empty = state.vacancies
+        syncLinks = state.links
         let health = observedSignals.ruinTiers != state.signals.ruinTiers
         let inventory = state.roads != roadWear || removed != reclaimed || empty != vacancies, rebuild = nodes || inventory || health
         if state.roads != roadWear || removed != reclaimed { roadRevision &+= 1 }
@@ -2679,6 +2695,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 _ = apply(CollectionOfOne(ClusterWorldEvent.weatherTierChanged(from: previous, to: state.sky.tier)), scape, tick) }
             if pressureChanged, tick >= stamp || state.plots.isEmpty { for (id, payload) in incoming { state.schedule(id, payload) }
                 incoming.removeAll(keepingCapacity: true)
+                state.field.configureConduits(syncLinks, sites: sites)
                 state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
@@ -2980,9 +2997,103 @@ extension Wear {
     var footingsOnly: Bool { self >= 0.75 }
     var walkScale: Float { 1 - Curve.ss(0.60, 0.90, self) }
 }
+/// One reduction per observed slot. Nil means no evidence, including between deep polls.
+struct SlotEvidence: Equatable, Sendable {
+    var nv, fabric, pci, throttle, fault, scar, vault, freight, relay, serve, train, eval: Double?
+    var writes, fan: Double?
+    var mixVault = 0.0, elapsed = 0.0, pulse = 0.0, pips = 0, verdict = 0
+    var stale = false, distributed = false
+    static func strongest(_ x: Double?, _ y: Double?) -> Double? {
+        guard let x else { return y }; return max(x, y ?? 0)
+    }
+    var sync: Double? { Self.strongest(Self.strongest(nv, fabric), pci.map { 0.6 * $0 }) }
+
+    init() {}
+    init(device d: GPUDeviceTelemetry?, host: GPUNodeTelemetry?, node: ClusterNode, job: ClusterJob?,
+         lease: SnapshotLease?, successor: Bool, multiHost: Bool, slots: Int, stale: Bool, since: (Date) -> Double) {
+        self.stale = stale
+        distributed = multiHost || slots > 1
+        elapsed = max(Double(job?.elapsedSeconds ?? 0), job?.startTime.map(since) ?? 0)
+        func rate(_ a: Double?, _ b: Double?, _ lo: Double, _ hi: Double) -> Double? {
+            a == nil && b == nil ? nil : Curve.ss(lo, hi, (a ?? 0) + (b ?? 0))
+        }
+        nv = rate(d?.nvlinkTxBps, d?.nvlinkRxBps, 0.5e9, 25e9)
+        fabric = rate(host?.fabricTxBps, host?.fabricRxBps, 0.1e9, 10e9).map { multiHost ? $0 : 0 }
+        pci = rate(d?.pcieTxBps, d?.pcieRxBps, 0.5e9, 12e9)
+        fan = d?.fanPercent.map { $0 / 100 } ?? d?.temperatureCelsius.map { Curve.ss(50, 85, $0) }
+        if let utilization = d?.utilizationPercent {
+            let u = utilization / 100
+            throttle = d?.clockRatio.map { Curve.ss(0.05, 0.35, 1 - $0) * Curve.ss(0.2, 0.5, u) }
+            if let mask = d?.throttleMask {
+                throttle = max(throttle ?? 0, mask & 4 == 0 ? 0 : 0.5 * Curve.ss(0.3, 0.7, u),
+                               mask & 0x60 == 0 ? 0 : Curve.ss(0.1, 0.4, u))
+            }
+        }
+        fault = Self.strongest(node.trend?.hwFault, d?.eccUncorrected.map { Curve.ss(0, 3, $0) })
+        fault = Self.strongest(fault, d?.throttleMask.map { $0 & 0x88 != 0 ? 0.7 : 0 })
+        let e = job?.efficiency
+        var memory, cpu: Double?
+        if let rss = e?.rssMB, let req = e?.reqMemMB, req > 0 {
+            memory = Curve.ss(0.4, 0.85, 1 - rss / req) * Curve.ss(8192, 32768, req)
+        }
+        if let efficiency = e?.cpuEfficiency, let count = job?.cpus {
+            cpu = Curve.ss(0.5, 0.9, 1 - min(1, efficiency)) * Curve.ss(4, 16, Double(count))
+        }
+        vault = Self.strongest(memory, cpu)
+        mixVault = (memory ?? 0) / max(1e-6, (memory ?? 0) + (cpu ?? 0))
+        scar = Self.strongest(node.trend?.faults2d.map { Curve.ss(0, 4, $0) }, e?.restarts.map { Curve.ss(0, 3, Double($0)) })
+        let count = Double(max(1, slots))
+        writes = e?.diskWriteBps.map { $0 / count }
+        freight = Self.strongest(e?.diskBps.map { Curve.ss(5e6, 5e8, $0 / count) }, pci.map { 0.5 * $0 })
+        if let lease {
+            let failed = (lease.lastExitCode ?? 0) != 0 || ["failed", "timed_out", "timeout", "cancelled", "rejected"].contains(lease.stage ?? "")
+            if failed { scar = max(0.5, scar ?? 0) }
+            verdict = failed ? 2 : (lease.lastExitCode == 0 || lease.stage == "completed" || lease.stage == "stage_completed" ? 1 : 0)
+            pips = verdict == 1 ? 1 : 0
+            relay = max(0.4, 0.75 * Curve.ss(0, 3, Double(lease.queuedCount ?? 0)))
+        }
+        if successor || lease?.successorJobID != nil { relay = 1 }
+        if node.kind == .gpu {
+            let apps = d?.apps, total = apps?.reduce(0.0) { $0 + ($1.usedMiB ?? 0) } ?? 0
+            func share(_ kind: GPUApp.Archetype) -> Double? {
+                if let apps, total > 0 { return apps.reduce(0.0) { $0 + ($1.archetype == kind ? $1.usedMiB ?? 0 : 0) } / total }
+                if let dominant = d?.archetype ?? lease?.runKind { return dominant == kind ? 1 : 0 }
+                return apps?.isEmpty == true ? 0 : nil
+            }
+            serve = share(.serve); train = share(.train); eval = share(.eval)
+        }
+    }
+}
+
 struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
     var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
     var uncertain: Bool, fortified: Bool, axes = DurationBank.zero
+    var deep = SlotEvidence()
+    func depth(_ axis: DurationBank.Axis) -> Double { axes[axis].depth(tau: LadderKit(axis).tau) }
+    mutating func advanceDeep(_ evidence: SlotEvidence, node: ClusterNode, dt: Double, held: Bool) {
+        deep = evidence
+        let active: Double = held ? 1 : 0
+        func advance(_ axis: DurationBank.Axis, _ x: Double?, wake: Double, seed: Double = 0, gated: Bool = true) {
+            guard let x else {
+                if evidence.stale { axes[axis].step(x: 0, dt: dt, wake: 4 * wake) }
+                return
+            }
+            let drive = gated ? active * x : x
+            axes[axis].step(x: drive, dt: dt, wake: wake)
+            if drive > 0, seed > 0 { axes[axis].sync(seed * drive, dt: dt) }
+        }
+        let elapsed = evidence.elapsed
+        advance(.sync, evidence.sync, wake: 120, seed: evidence.distributed ? elapsed : 0)
+        advance(.throttle, evidence.throttle, wake: 300, seed: 1800 * Curve.ss(0.6, 0.9, node.trend?.thermal30m ?? 0), gated: false)
+        advance(.fault, evidence.fault, wake: 3600, seed: (node.trend?.hwFault ?? 0) > 0 ? downFor : 0, gated: false)
+        advance(.scar, evidence.scar, wake: 7200, seed: 86400 * Curve.ss(0, 4, node.trend?.faults2d ?? 0), gated: false)
+        advance(.vault, evidence.vault, wake: 600, seed: elapsed)
+        advance(.freight, evidence.freight, wake: 120)
+        advance(.relay, evidence.relay, wake: 900, seed: elapsed)
+        advance(.serve, evidence.serve, wake: 300, seed: elapsed)
+        advance(.train, evidence.train, wake: 900, seed: elapsed)
+        advance(.eval, evidence.eval, wake: 120, seed: elapsed)
+    }
     var utilization = 0.0
     init(health: RuinTier? = nil, occupancy: Occupancy = .unknown, lastConfirmedBusyAt: Date? = nil,
          lastVerifiedAt: Date? = nil, verifiedIdle: Double = 0, uncertain: Bool = true, fortified: Bool = false, downFor: Double = 0) {
@@ -2996,7 +3107,7 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
     var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
     func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
     mutating func updateDurations(node: ClusterNode, slot: SlotTelemetry?, elapsed dt: Double, since: (Date) -> Double,
-                                  reservation: Date?, pending: QueueLedger.Demand?, calm: Double, cold: Bool) {
+                                  reservation: Date?, pending: QueueLedger.Demand?, calm: Double, cold: Bool, deep: SlotEvidence = .init()) {
         let device = slot?.isDeviceReading == true ? slot : nil
         let measured = device?.utilizationPercent.flatMap { (0...100).contains($0) ? $0 : nil }
         let recentDuty = ClusterPressure.recentDuty(node)
@@ -3019,6 +3130,7 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
         axes[.burn].step(x: hot, dt: dt, wake: 900)
         axes[.calm].step(x: calm, dt: dt, wake: 300)
         axes[.queue].step(x: waiting, dt: dt, wake: 300)
+        advanceDeep(deep, node: node, dt: dt, held: held)
     }
     var green: Double { occupancy == .free && health == nil && !fortified ? axes[.jobless].depth(tau: 1800) / log1p(672.0) : 0 }
     private var scorch: Double {
@@ -3075,6 +3187,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     private var source, key: String?, history: Records = [:], inactive: [String: Records] = [:], open: [Resource: Date] = [:]
     private var seeds: [String: (idle: Double, down: Double?)] = [:]
     private var durations: [Resource: DurationBank] = [:]
+    private var writeEMA: [Resource: Double] = [:]
     func inject(_ id: String, idle: Double = 0, down: Double? = nil) { seeds[id] = (idle, down) }
     init(defaults: UserDefaults? = nil, maximumGap: TimeInterval = 60) { (self.defaults, gap) = (defaults, maximumGap) }
     func interrupt() { open.removeAll(keepingCapacity: true) }
@@ -3085,7 +3198,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         } else { if let source { inactive[source] = history }
             history = inactive.removeValue(forKey: id) ?? [:] }
         source = id
-        durations.removeAll(keepingCapacity: true) }
+        durations.removeAll(keepingCapacity: true); writeEMA.removeAll(keepingCapacity: true) }
     func reconcile(scape: CityScape, observation o: WorldObservation, clusterID: String, date: Date, leases: CityLeaseLedger,
                    queue: QueueLedger, world: [String: PlotState] = [:],
                    record: (CityPlot, SiteLifecycle, SlotTelemetry?) -> Void) -> [String: SiteLifecycle] {
@@ -3097,6 +3210,12 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         let gap = s.incomplete.contains("leases.leases") || coverage.map { $0.status != .complete || $0.observedAt.map(current) != true } == true
         let telemetry = o.telemetry.isEmpty ? s.telemetry ?? .empty : o.telemetry, measured = telemetry.freshness(at: date) == .fresh
         let leased = leases.protectedPlotIDs
+        let stale = telemetry.sampledAt.map { $0.addingTimeInterval(3600) < date } ?? false
+        var successors = Set<String>(), leaseByJob = [String: SnapshotLease]()
+        for job in [s.pending, s.cpuPending].joined() {
+            for edge in DependencyEdge.parse(job.dependency) where edge.kind != .singleton { successors.insert(edge.jobID) }
+        }
+        for lease in s.leases ?? [] { if let id = lease.jobID { leaseByJob[id] = lease } }
         let timedReservations = Set((s.reservations ?? []).map(\.name))
         let reserved = Set((s.reservationNodes ?? [:]).lazy.filter { !timedReservations.contains($0.key) }.flatMap(\.value))
         var hosts: [String: (tier: RuinTier?, planned: Bool)] = [:]
@@ -3143,9 +3262,22 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             else if !uncertain { site.axes[.down].step(x: 0, dt: dt, wake: 3600) }
             site.axes[.hazard] = world[p.id]?.hazard ?? .init()
             if !uncertain {
+                let job = scape.allocations.sites[p.id]?.jobs.first
+                let bindings = job.flatMap { scape.allocations.byJobID[$0.id] }
+                let host = measured && !p.isCivic ? telemetry.nodes[n.name] : nil
+                let device = slot?.isDeviceReading == true ? host?.device(at: p.gpuIndex - 1) : nil
+                var deep = SlotEvidence(device: device, host: host, node: n, job: job,
+                    lease: job.flatMap { leaseByJob[$0.id] }, successor: job.map { successors.contains($0.id) } ?? false,
+                    multiHost: (bindings?.count ?? 0) > 1, slots: bindings?.first(where: { $0.host == n.name })?.plotIDs.count ?? 1,
+                    stale: stale, since: since)
+                if let rate = deep.writes {
+                    let prior = writeEMA[id] ?? rate, ema = prior + (rate - prior) * -expm1(-dt / 900)
+                    writeEMA[id] = ema
+                    deep.pulse = Curve.ss(2, 6, rate / max(1e6, ema))
+                } else if job == nil { writeEMA[id] = nil }
                 site.updateDurations(node: n, slot: slot, elapsed: dt, since: since,
                     reservation: scheduled ? queue.reservations[p.id]?.start : nil,
-                    pending: queue.demand[p.id], calm: calm, cold: prior == nil)
+                    pending: queue.demand[p.id], calm: calm, cold: prior == nil, deep: deep)
                 durations[id] = site.axes
             }
             result[p.id] = site
@@ -3333,6 +3465,7 @@ struct ClusterState: Sendable {
     var vitals = ClusterVitals(), signals = CityMythicSignals(), mood = ClusterMood.calm
     var evidence = DeviceEvidence(), telemetry = CityTelemetryDirectives.empty
     var sites: [String: SiteLifecycle] = [:], roads: [String: Wear] = [:]
+    var links: [WorldField.Conduit] = []
     var reclaimed = Set<String>(), vacancies = Set<String>(), ownIDs: [String] = [], civicIDs: [String] = []
     var stages: [String: Int] = [:], eras: [String: CityRuntimeEra] = [:]
 
@@ -3371,6 +3504,8 @@ struct ClusterState: Sendable {
             state.sites = sites
         }
         state.telemetry = cues
+        let source = telemetry.isEmpty ? observation.snapshot.telemetry ?? .empty : telemetry
+        state.links = WorldField.Conduit.links(scape: scape, sites: state.sites, telemetry: source)
         state.ownIDs.sort()
         let totals = state.vitals
         state.vitals.allocationFraction = Double(totals.usedGPUs) / Double(max(1, totals.totalGPUs))

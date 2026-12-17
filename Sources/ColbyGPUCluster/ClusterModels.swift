@@ -34,6 +34,36 @@ struct ClusterHeadline: Equatable, Sendable { let primary: String, secondary: St
 
 struct JobGPURequest: Hashable, Codable, Sendable { let type: String?, count: Int }
 struct AllocatedGPU: Hashable, Codable, Sendable { let index: Int?, type: String? }
+struct JobEfficiency: Hashable, Codable, Sendable {
+    var rssMB, reqMemMB, cpuEfficiency, diskWriteBps, diskReadBps: Double?
+    var restarts: Int?
+    var observedAt: Date?
+    var diskBps: Double? { diskWriteBps == nil && diskReadBps == nil ? nil : (diskReadBps ?? 0) + (diskWriteBps ?? 0) }
+}
+
+struct DependencyEdge: Hashable, Sendable {
+    enum Kind: String { case afterok, afterany, afternotok, after, aftercorr, singleton }
+    let kind: Kind, jobID: String, state: String?
+
+    static func parse(_ dependency: String?) -> [Self] {
+        guard let dependency else { return [] }
+        var edges = [Self]()
+        for term in dependency.split(whereSeparator: { $0 == "," || $0 == "?" }) {
+            let parts = term.split(separator: "(", maxSplits: 1)
+            guard let head = parts.first else { continue }
+            let fields = head.split(separator: ":")
+            guard let name = fields.first, let kind = Kind(rawValue: String(name)) else { continue }
+            let state = parts.count == 2 && parts[1].last == ")" ? String(parts[1].dropLast()) : nil
+            if kind == .singleton { edges.append(Self(kind: kind, jobID: "", state: state)); continue }
+            for field in fields.dropFirst() {
+                if let match = field.wholeMatch(of: #/([0-9]+)(?:_\*)?(?:\+[0-9]+)?/#) {
+                    edges.append(Self(kind: kind, jobID: String(match.1), state: state))
+                }
+            }
+        }
+        return edges
+    }
+}
 struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let id, user, name, state: String
     let elapsedSeconds: Int?, limitSeconds: Int?, remainingSeconds: Int?
@@ -46,6 +76,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var startTime: Date?, startEstimate: Date?
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
+    var efficiency: JobEfficiency?
+    var dependencyEdges: [DependencyEdge] { DependencyEdge.parse(dependency) }
     private static let allocationStates: Set = ["RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING"]
     var holdsAllocation: Bool { Self.allocationStates.contains(state) }
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
@@ -96,10 +128,13 @@ struct NodeTrend: Codable, Hashable, Sendable {
     var duty30m, duty3d, wear24h, thermal30m: Double?
     var downSince: Date?
     var lastActiveAt: Date?
+    var faults2d, hwFault: Double?
+    var faultLastAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case duty30m, duty3d, wear24h, thermal30m, downSince
         case lastActiveAt = "last_active_at"
+        case faults2d = "faults_2d", hwFault = "hw_fault", faultLastAt = "fault_last_at"
     }
 }
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
@@ -217,6 +252,8 @@ struct SnapshotLease: Identifiable, Hashable, Codable, Sendable {
     let jobID: String?, jobState: String?, node: String?
     let expiresAt: Date?
     var successorJobID: String?
+    var stage: String?, stageProgress: Double?, lastExitCode: Int?, runKind: GPUApp.Archetype?
+    var queuedCount: Int?, drainSealed: Bool?, queueHalted: Bool?, busyDevices: Int?
 }
 struct SnapshotSectionCoverage: Codable, Equatable, Sendable {
     enum Status: String, Codable, Sendable { case complete, partial, unavailable }
@@ -399,6 +436,7 @@ public struct DurationIntegrator: Equatable, Sendable {
     }
 
     mutating func step(x: Double, dt: Double, wake: Double) {
+        if x == 0 { age *= exp(-dt / wake); return }
         let rate = (1 - x) / wake
         age += rate == 0 ? dt * x : -expm1(-dt * rate) * (x / rate - age)
     }
@@ -439,6 +477,7 @@ public struct DurationIntegrator: Equatable, Sendable {
 public struct DurationBank: Equatable, Sendable {
     public enum Axis: Int, CaseIterable, Sendable {
         case parked, burn, calm, queue, down, jobless, hazard
+        case sync, throttle, fault, scar, vault, freight, relay, serve, train, eval
     }
 
     public static let zero = DurationBank()
@@ -446,6 +485,9 @@ public struct DurationBank: Equatable, Sendable {
     private var parked = DurationIntegrator(), burn = DurationIntegrator(), calm = DurationIntegrator()
     private var queue = DurationIntegrator(), down = DurationIntegrator(), jobless = DurationIntegrator()
     private var hazard = DurationIntegrator()
+    private var sync = DurationIntegrator(), throttle = DurationIntegrator(), fault = DurationIntegrator()
+    private var scar = DurationIntegrator(), vault = DurationIntegrator(), freight = DurationIntegrator()
+    private var relay = DurationIntegrator(), serve = DurationIntegrator(), train = DurationIntegrator(), eval = DurationIntegrator()
 
     public init() {}
 
@@ -459,6 +501,16 @@ public struct DurationBank: Equatable, Sendable {
             case .down: down
             case .jobless: jobless
             case .hazard: hazard
+            case .sync: sync
+            case .throttle: throttle
+            case .fault: fault
+            case .scar: scar
+            case .vault: vault
+            case .freight: freight
+            case .relay: relay
+            case .serve: serve
+            case .train: train
+            case .eval: eval
             }
         }
         set {
@@ -470,6 +522,16 @@ public struct DurationBank: Equatable, Sendable {
             case .down: down = newValue
             case .jobless: jobless = newValue
             case .hazard: hazard = newValue
+            case .sync: sync = newValue
+            case .throttle: throttle = newValue
+            case .fault: fault = newValue
+            case .scar: scar = newValue
+            case .vault: vault = newValue
+            case .freight: freight = newValue
+            case .relay: relay = newValue
+            case .serve: serve = newValue
+            case .train: train = newValue
+            case .eval: eval = newValue
             }
         }
     }
@@ -516,11 +578,60 @@ enum DurationText {
     }
 }
 enum GPUTelemetryFreshness: Equatable, Sendable { case fresh, stale, unavailable }
+struct GPUApp: Hashable, Codable, Sendable {
+    enum Archetype: String, Codable, Sendable { case serve, train, eval, other }
+    var archetype: Archetype, usedMiB: Double?
+}
+struct GPUPeer: Hashable, Codable, Sendable { var a, b, lanes: Int }
+
+// A base poll must not renew any omitted deep reading. Only carried fields need
+// explicit timestamps; fresh fields inherit the enclosing sample's timestamp.
+private struct DeepPoll {
+    let previous: Date, oldest: Date
+    var inherited: [Int: Date]?, carried: [Int: Date]?
+    mutating func fill<T>(_ id: Int, _ value: inout T?, _ prior: T?) {
+        guard value == nil, let prior else { return }
+        let observed = inherited?[id] ?? previous
+        guard observed >= oldest else { return }
+        value = prior
+        if carried == nil { carried = [:] }
+        carried?[id] = observed
+    }
+}
 struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     var index: Int?
     var name: String
     var utilizationPercent: Double?, memoryUsedMiB: Double?, memoryTotalMiB: Double?
     var powerDrawWatts: Double?, temperatureCelsius: Double?
+    var memoryUtilPercent, clockMHz, clockMaxMHz, fanPercent, eccUncorrected, powerLimitWatts: Double?
+    var throttleMask: UInt32?, pstate, pcieGen, pcieWidth: Int?
+    var nvlinkTxBps, nvlinkRxBps, pcieTxBps, pcieRxBps: Double?
+    var archetype: GPUApp.Archetype?, apps: [GPUApp]?
+    var carriedAt: [Int: Date]?
+    var clockRatio: Double? {
+        guard let clockMHz, let clockMaxMHz, clockMaxMHz > 0 else { return nil }
+        return clockMHz / clockMaxMHz
+    }
+    fileprivate mutating func merge(_ old: Self, previous: Date, oldest: Date) {
+        var poll = DeepPoll(previous: previous, oldest: oldest, inherited: old.carriedAt, carried: carriedAt)
+        poll.fill(0, &memoryUtilPercent, old.memoryUtilPercent)
+        poll.fill(1, &clockMHz, old.clockMHz)
+        poll.fill(2, &clockMaxMHz, old.clockMaxMHz)
+        poll.fill(3, &fanPercent, old.fanPercent)
+        poll.fill(4, &eccUncorrected, old.eccUncorrected)
+        poll.fill(5, &powerLimitWatts, old.powerLimitWatts)
+        poll.fill(6, &throttleMask, old.throttleMask)
+        poll.fill(7, &pstate, old.pstate)
+        poll.fill(8, &pcieGen, old.pcieGen)
+        poll.fill(9, &pcieWidth, old.pcieWidth)
+        poll.fill(10, &nvlinkTxBps, old.nvlinkTxBps)
+        poll.fill(11, &nvlinkRxBps, old.nvlinkRxBps)
+        poll.fill(12, &pcieTxBps, old.pcieTxBps)
+        poll.fill(13, &pcieRxBps, old.pcieRxBps)
+        poll.fill(14, &archetype, old.archetype)
+        poll.fill(15, &apps, old.apps)
+        carriedAt = poll.carried
+    }
     var hasReading: Bool {
         utilizationPercent != nil || memoryUsedMiB != nil || memoryTotalMiB != nil ||
             powerDrawWatts != nil || temperatureCelsius != nil
@@ -528,6 +639,8 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
 }
 struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     var name: String, devices: [GPUDeviceTelemetry]
+    var fabricTxBps, fabricRxBps: Double?, peers: [GPUPeer]?
+    var carriedAt: [Int: Date]?
     func device(at index: Int) -> GPUDeviceTelemetry? {
         guard index >= 0 else { return nil }
         var match: GPUDeviceTelemetry?
@@ -586,6 +699,24 @@ struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
         if age < -Self.futureTolerance { return .unavailable }
         if readError != nil { return .stale }
         return age <= Self.freshWindow ? .fresh : .stale
+    }
+    mutating func mergeDeep(from old: Self) {
+        guard let sampledAt, let previous = old.sampledAt, sampledAt >= previous,
+              sampledAt <= previous.addingTimeInterval(90), sourcePath == old.sourcePath else { return }
+        let oldest = sampledAt.addingTimeInterval(-90)
+        for name in nodes.keys {
+            guard let prior = old.nodes[name], var node = nodes[name] else { continue }
+            var poll = DeepPoll(previous: previous, oldest: oldest, inherited: prior.carriedAt, carried: node.carriedAt)
+            poll.fill(0, &node.fabricTxBps, prior.fabricTxBps)
+            poll.fill(1, &node.fabricRxBps, prior.fabricRxBps)
+            poll.fill(2, &node.peers, prior.peers)
+            node.carriedAt = poll.carried
+            for i in node.devices.indices {
+                guard let index = node.devices[i].index, let device = prior.device(at: index) else { continue }
+                node.devices[i].merge(device, previous: previous, oldest: oldest)
+            }
+            nodes[name] = node
+        }
     }
     func markingReadError(_ message: String) -> GPUTelemetrySnapshot {
         var copy = self

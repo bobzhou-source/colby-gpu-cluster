@@ -41,6 +41,21 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ClusterSnapshot.self, from: encoded), snapshot)
     }
 
+    func testW43EfficiencyAndFaults() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[{"name":"n1","state":"mixed","gpus_total":2,"gpus_used":1,
+        "trend":{"hw_fault":1,"faults_2d":2.25,"fault_last_at":"2026-11-01T02:03:04Z"}}],
+        "jobs":[{"id":"7","state":"RUNNING","nodes":"n1","efficiency":{"cpu_efficiency":1.3,
+        "disk_write_bps":400,"disk_read_bps":60,"req_mem_mb":32000,"rss_mb":2000,"restarts":2}}]}
+        """
+        let node = try XCTUnwrap(StatusFeedMapper.snapshot(from: Data(payload.utf8)).nodes.first)
+        XCTAssertEqual(node.trend?.faults2d, 2.25)
+        XCTAssertNotNil(node.trend?.faultLastAt)
+        XCTAssertEqual(node.trend?.hwFault, 1)
+        XCTAssertEqual(node.jobs.first?.efficiency?.diskBps, 460)
+        XCTAssertEqual(node.jobs.first?.efficiency?.cpuEfficiency, 1.3)
+    }
+
     func testPartialNodeTrendKeepsOnlyPublishedDuty() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","nodes":[

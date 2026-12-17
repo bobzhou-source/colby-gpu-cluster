@@ -4,6 +4,23 @@ import XCTest
 
 @MainActor
 final class OrthogonalityTests: XCTestCase {
+    func testW43PresenceLipschitz() {
+        let node = ClusterNode(name: "n1", gres: [], state: "ALLOC", status: .busy, stateLabel: "Running", jobs: [])
+        var prior = SlotEvidence()
+        for i in 0...100 {
+            let x = Double(i) / 100
+            let device = GPUDeviceTelemetry(index: 0, name: "A100", utilizationPercent: 100 * x, clockMHz: 700,
+                clockMaxMHz: 1000, throttleMask: 4, nvlinkTxBps: 25e9 * x, pcieRxBps: 12e9 * x,
+                apps: [.init(archetype: .serve, usedMiB: 100 * x), .init(archetype: .eval, usedMiB: 100 * (1 - x))])
+            let e = SlotEvidence(device: device, host: nil, node: node, job: nil, lease: nil, successor: false,
+                                 multiHost: false, slots: 1, stale: false, since: { _ in 0 })
+            XCTAssertNil(e.vault); XCTAssertEqual(e.serve!, x, accuracy: 1e-9)
+            XCTAssertLessThanOrEqual(abs(e.sync! - (prior.sync ?? 0)), 0.05)
+            XCTAssertLessThanOrEqual(abs(e.throttle! - (prior.throttle ?? 0)), 0.05)
+            prior = e
+        }
+        XCTAssertGreaterThan(prior.throttle!, 0.9)
+    }
     /// This is a source of scheduler observations, not a second simulation. Even the
     /// time-compressed shots go through the normal fixed-step and placement paths.
     @MainActor private final class City {

@@ -3,6 +3,12 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class SlurmParserTests: XCTestCase {
+    func testW43DependencyEdges() {
+        let edges = DependencyEdge.parse("afterok:1:2,afterany:3_*(unfulfilled)?after:4+3,singleton,afterok:bad")
+        XCTAssertEqual(edges.map(\.jobID), ["1", "2", "3", "4", ""])
+        XCTAssertEqual(edges.map(\.kind), [.afterok, .afterok, .afterany, .after, .singleton])
+        XCTAssertEqual(edges[2].state, "unfulfilled")
+    }
     private let liveResponse = """
     ===SINFO===
     n2|mix|gpu:L40S:1|gpu:L40S:1(IDX:0)

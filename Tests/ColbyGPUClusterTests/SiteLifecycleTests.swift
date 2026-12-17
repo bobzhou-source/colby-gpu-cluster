@@ -16,6 +16,35 @@ final class SiteLifecycleTests: XCTestCase {
     private let origin = Date(timeIntervalSinceReferenceDate: 711_000_000)
     private let idleAges: [TimeInterval] = [0, 1_800, 21_600, 86_400, 604_800]
 
+    func testUnknownFreezesAxisAndW43AxesRecover() {
+        let host = observation(0).snapshot.nodes[0]
+        var site = SiteLifecycle(), deep = SlotEvidence()
+        func drive(_ value: Double?) {
+            deep.nv = value; deep.throttle = value; deep.fault = value; deep.scar = value; deep.vault = value
+            deep.freight = value; deep.relay = value; deep.serve = value; deep.train = value; deep.eval = value
+        }
+        drive(1)
+        site.advanceDeep(deep, node: host, dt: 21600, held: true)
+        let high = site.axes
+        drive(nil)
+        site.advanceDeep(deep, node: host, dt: 3600, held: true)
+        XCTAssertEqual(site.axes, high)
+        deep.stale = true
+        site.advanceDeep(deep, node: host, dt: 480, held: true)
+        XCTAssertEqual(site.axes[.sync].age, 21600 / exp(1.0), accuracy: 1e-6)
+        drive(0)
+        let axes = DurationBank.Axis.allCases.dropFirst(7)
+        for _ in 0..<10 {
+            let previous = site.axes
+            site.advanceDeep(deep, node: host, dt: 7200, held: true)
+            for axis in axes { XCTAssertLessThan(site.axes[axis].age, previous[axis].age) }
+        }
+        for axis in axes {
+            XCTAssertEqual(high[axis].age, 21600)
+            XCTAssertLessThan(site.depth(axis), 0.05)
+        }
+    }
+
     private func observation(_ seconds: TimeInterval, used: Int? = 0, cores: Int? = 0,
                              devices: [Int] = [1, 0]) -> WorldObservation {
         let stamp = origin.addingTimeInterval(seconds)

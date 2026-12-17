@@ -81,10 +81,10 @@ final class DurationTelemetryTests: XCTestCase {
         for axis in DurationBank.Axis.allCases {
             XCTAssertEqual(bank[axis].blend(tau: 60), 0)
             bank[axis].step(drive: 0, dt: 60, decayHalfLife: 10)
-            bank[axis].step(drive: 0.25, dt: Double(axis.rawValue + 1), decayHalfLife: 10)
+            bank[axis].step(drive: 0.25, dt: Double(axis.rawValue + 1) / (axis.rawValue < 7 ? 1 : 3), decayHalfLife: 10)
         }
         for axis in DurationBank.Axis.allCases {
-            XCTAssertEqual(bank[axis].age, 0.25 * Double(axis.rawValue + 1))
+            XCTAssertEqual(bank[axis].age, 0.25 * Double(axis.rawValue + 1) / (axis.rawValue < 7 ? 1 : 3))
             XCTAssertGreaterThan(bank[axis].blend(tau: 60), 0)
             XCTAssertLessThan(bank[axis].blend(tau: 60), 0.03)
             bank[axis].step(drive: 0, dt: 210, decayHalfLife: 10)
@@ -94,6 +94,33 @@ final class DurationTelemetryTests: XCTestCase {
 }
 
 final class GPUTelemetryParsingTests: XCTestCase {
+    func testW43FieldsBackCompatAndIndependentDeepExpiry() throws {
+        func sample(_ seconds: Int, _ fields: String) throws -> GPUTelemetrySnapshot {
+            let data = Data("""
+            {"timestamp":"2026-12-01T00:00:00Z","nodes":[{"node":"n1","peers":[[0,1,18],[1,0,2],[0,2,-1]],
+            "gpus":[{"index":0,"name":"GPU"\(fields)}]}]}
+            """.utf8)
+            var snapshot = try GPUTelemetryReader.snapshot(from: data, sourcePath: nil)
+            snapshot.sampledAt = snapshot.sampledAt?.addingTimeInterval(Double(seconds))
+            return snapshot
+        }
+        let deep = try sample(0, #","clock_mhz":900,"clock_max_mhz":1800,"throttle_mask":4,"apps":[{"archetype":"train","used_mib":80}],"nvlink_tx_bps":200"#)
+        let device = try XCTUnwrap(deep.nodes["n1"]?.device(at: 0))
+        XCTAssertFalse(device.hasReading)
+        XCTAssertEqual(device.clockRatio, 0.5)
+        XCTAssertEqual(device.apps, [.init(archetype: .train, usedMiB: 80)])
+        XCTAssertEqual(deep.nodes["n1"]?.peers, [.init(a: 0, b: 1, lanes: 18)])
+        var middle = try sample(60, #","throttle_mask":8"#)
+        middle.mergeDeep(from: deep)
+        var last = try sample(90, "")
+        XCTAssertNil(last.nodes["n1"]?.devices.first?.clockMHz)
+        last.mergeDeep(from: middle)
+        XCTAssertEqual(last.nodes["n1"]?.devices.first?.nvlinkTxBps, 200)
+        var expired = try sample(91, "")
+        expired.mergeDeep(from: last)
+        XCTAssertNil(expired.nodes["n1"]?.devices.first?.nvlinkTxBps)
+        XCTAssertEqual(expired.nodes["n1"]?.devices.first?.throttleMask, 8)
+    }
     /// A state ledger shaped as `telemetry.last_poll.result.samples`, with a
     /// device that reported no utilization and devices that legitimately reported zero.
     private let ledgerJSON = """

@@ -375,6 +375,34 @@ final class CityWorldDirectorTests: XCTestCase {
 
 @MainActor
 final class WorldEventsTests: XCTestCase {
+    func testConduitCascadeAndRecoveryRespectHopDistance() {
+        var near = WorldField.Conduit(a: 0, b: 1, fabric: true, conductance: 1, target: 1.8)
+        var far = WorldField.Conduit(a: 2, b: 3, fabric: true, conductance: 1, target: 1.8, hops: 3)
+        for _ in 0..<30 { near.advance(dt: 0.05); far.advance(dt: 0.05) }
+        XCTAssertLessThan(near.speed, far.speed)
+        XCTAssertLessThan(near.phase, far.phase)
+        for _ in 0..<540 { near.advance(dt: 0.05); far.advance(dt: 0.05) }
+        XCTAssertEqual(near.speed, 1.8, accuracy: 0.036)
+        XCTAssertEqual(far.speed, 1.8, accuracy: 0.036)
+        near.target = 9; far.target = 9
+        for _ in 0..<30 { near.advance(dt: 0.05); far.advance(dt: 0.05) }
+        XCTAssertGreaterThan(near.speed, far.speed)
+    }
+    func testConduitHeatConservedAndHardwareRepaired() {
+        var heat = [0.1, 0.3, 1.2, 0.0]
+        let edges = (0..<3).map { WorldField.Conduit(a: $0, b: $0 + 1, fabric: true, conductance: 0.9) }
+        for _ in 0..<600 {
+            WorldField.exchangeHeat(&heat, edges: edges, dt: WorldClock.dt)
+            XCTAssertEqual(heat.reduce(0, +), 1.6, accuracy: 1e-8)
+        }
+        XCTAssertGreaterThan(heat[3], 0.2)
+        var rig = WorldField.Hardware(drive: 0.006)
+        for _ in 0..<20 { rig.step(.kiosk, fire: 0, techs: 0, dt: 1) }
+        XCTAssertLessThan(rig.x, 0.8)
+        rig.drive = 0
+        for _ in 0..<100 { rig.step(.kiosk, fire: 0, techs: 1, dt: 1) }
+        XCTAssertEqual(rig.x, 1)
+    }
     private let now = Date(timeIntervalSinceReferenceDate: 710_000_000)
     private static let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 710_000_000)))
     private static let paths = CitySceneStaticPaths(scape: city)

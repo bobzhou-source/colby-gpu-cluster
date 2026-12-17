@@ -7,6 +7,18 @@ import XCTest
 
 @MainActor
 final class AppShellTests: XCTestCase {
+    func testPassThreeSourceAndSimulationClockBudgets() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Sources/ColbyGPUCluster"),
+                                                                 includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
+        XCTAssertEqual(files.count, 24)
+        let clock = try NSRegularExpression(pattern: #"Date\(\)|timeIntervalSince"#)
+        let uses = try files.reduce(0) { count, file in
+            let source = try String(contentsOf: file, encoding: .utf8)
+            return count + clock.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
+        }
+        XCTAssertLessThanOrEqual(uses, 83)
+    }
     func testSendableFetchClosureRecordsTrimmedHostThroughActor() async throws {
         let recorder = FetchHostRecorder()
         let fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot = { source in
