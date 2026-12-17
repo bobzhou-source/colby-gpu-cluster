@@ -141,19 +141,11 @@ struct WorldClock: Sendable {
             acc -= Self.dt; simTime += Self.dt; step += 1
             tick(self, date - acc) } } }
 struct WorldSky: Sendable {
-    private(set) var tier = WeatherTier.calm
-    private var changedAt: Date?
-    mutating func advance(queue: Double, at date: Date) { guard changedAt.map({ date.timeIntervalSince($0) >= 120 }) != false else { return }
-        let next: WeatherTier
-        switch tier {
-        case .calm where queue >= 0.15: next = .active
-        case .active where queue < 0.08: next = .calm
-        case .active where queue >= 0.45: next = .surge
-        case .surge where queue < 0.30: next = .active
-        case .surge where queue >= 0.90: next = .storm
-        case .storm where queue < 0.65: next = .surge
-        default: return }
-        (tier, changedAt) = (next, date) } }
+    private(set) var storm = 0.0
+    var tier: WeatherTier { storm >= 0.75 ? .storm : storm >= 0.5 ? .surge : storm >= 0.25 ? .active : .calm }
+    var rain: Double { CityWorldPolicy.smoothstep(0.35, 0.9, storm) + 0.25 * CitySkyOmens.phi(max(0, storm - 0.9)) }
+    mutating func advance(queue: Double, at _: Date) {
+        storm = CitySkyOmens.follow(storm, max(0, queue), rise: 60, fall: 180) } }
 struct FireCluster: Sendable { let id, cell: Int, point: CGPoint, z: CGFloat, plotID: String, intensity, mass: Double }
 final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double
     let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
@@ -165,6 +157,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     let changing: Set<String>, sky: WorldSky, kaijuHome: CityWorldDirector.RouteMetrics
     let ufoLease: WorldState.UFOLease?, carcosa: WorldState.CarcosaOmen?
     let cthulhuStage: CityFantasyFrame.Cthulhu.Stage?, cthulhuReason: String, cthulhuRise, carcosaRise: Double
+    let omens: CitySkyOmens, abyssLevel: Double, tentacleReach: CGFloat, tentacleFlinch: Double, tentacles: [CGPoint]
     var court: CityCarcosaCourt? { carcosa?.court }
     func impactAge(_ id: String) -> Double { (Double(step - pendingImpacts[id]! + WorldState.fallSteps) + alpha) * WorldClock.dt }
     init(_ state: WorldState, showcase: Bool) {
@@ -180,7 +173,9 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         (beamPhase, alpha) = (showcase ? 15 : state.kaijuBeamTick % 40, a)
         (ufoLease, carcosa, cthulhuStage, cthulhuReason) = (state.ufoLease, state.carcosa, state.cthulhuStage, state.cthulhuReason)
         cthulhuRise = state.prevCthulhuRise + (state.cthulhuRise - state.prevCthulhuRise) * a
-        carcosaRise = state.prevCarcosaRise + (state.carcosaRise - state.prevCarcosaRise) * a }
+        carcosaRise = state.prevCarcosaRise + (state.carcosaRise - state.prevCarcosaRise) * a
+        omens = .init(dread: state.prevDread + (state.dread - state.prevDread) * a, carcosa: carcosaRise, abyss: cthulhuRise, storm: sky.storm)
+        (abyssLevel, tentacleReach, tentacleFlinch, tentacles) = (cthulhuRise, state.tentacleReach, state.tentacleFlinch, state.tentacles) }
     func impactText(_ id: String) -> String? { log.impacts[id] }
     func surfaceZ(ordinal: UInt16) -> CGFloat { field.plotZ[Int(ordinal)] }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
@@ -211,7 +206,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     var court: CityCarcosaCourt? { carcosa?.court }
     fileprivate var cthulhuRise = 0.0, prevCthulhuRise = 0.0, carcosaRise = 0.0, prevCarcosaRise = 0.0
     fileprivate var cthulhuStage: CityFantasyFrame.Cthulhu.Stage?, cthulhuReason = ""
-    private var abyssWanted: CityFantasyFrame.Cthulhu.Stage?, carcosaWanted: CarcosaOmen?
+    private var omenTarget = CitySkyOmens(), carcosaWanted: CarcosaOmen?
+    fileprivate var dread = 0.0, prevDread = 0.0
+    fileprivate var tentacleReach: CGFloat = 0.94, tentacleFlinch = 0.0, tentacles: [CGPoint] = []
     static let fallSteps = Int(ceil(WorldTempo.meteorFall / WorldClock.dt))
     private(set) var pendingImpacts: [String: Int] = [:], impacts: [String: Impact] = [:]
     mutating func schedule(_ id: String, _ payload: Impact) { pendingImpacts[id] = clock.step + Self.fallSteps; impacts[id] = payload }
@@ -595,32 +592,28 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if plot.progress >= 1 { plot.enter(.occupied, now); changing.remove(id) }
         default: changing.remove(id) }
         plots[id] = plot; updateUtility(id) }
-    private static func stepRise(_ value: inout Double, active: Bool, up: Double, down: Double) {
-        value = active ? min(1, value + up) : max(0, value - down) }
     mutating func omens(_ sky: CityWorldDirector.Sky, _ layout: CityFantasyLayout, _ show: CityFantasyShowcase?,
                          applySignals: Bool = true, stageOnly: Bool = false, cold: Bool = false) {
-        let now = clock.simTime, dt = WorldClock.dt, s = sky.signals
+        let now = clock.simTime, s = sky.signals
         if applySignals {
-            abyssWanted = sky.omens.abyss
-            if abyssWanted == .risen {
-                cthulhuReason = s.totalGPUs > 0 ? "Cthulhu risen · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued" : "Cthulhu · beyond the rim" }
+            omenTarget = sky.omens
+            cthulhuReason = s.totalGPUs > 0 ? "Cthulhu · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued" : "Cthulhu · beyond the rim"
             carcosaWanted = sky.court(layout).flatMap { court in
                 s.faults.first { $0.plotID == court.plotID && (show != nil || $0.silent) }.map { fault in
                     let intensity = show == nil ? fault.intensity : s.faults.contains { $0.host != fault.host } ? 1 : 0.8
                     return CarcosaOmen(court: court, reason: "The Yellow King · \(fault.host) \(s.ruinTiers[court.plotID] == .collapsed ? "down" : "drained")", intensity: intensity) } } }
-        if show == .cthulhu || show == .eldritch || (cold && abyssWanted != nil) {
-            (cthulhuStage, cthulhuRise, prevCthulhuRise) = (show != nil ? .risen : abyssWanted, show != nil || abyssWanted == .risen ? 1 : 0, show != nil || abyssWanted == .risen ? 1 : 0)
+        if cold || show != nil {
+            (dread, cthulhuRise, carcosaRise) = (omenTarget.dread, omenTarget.abyssLevel, omenTarget.carcosaLevel)
+            (prevDread, prevCthulhuRise, prevCarcosaRise) = (dread, cthulhuRise, carcosaRise)
         } else if !stageOnly {
-            prevCthulhuRise = cthulhuRise
-            if abyssWanted == .risen { cthulhuStage = .risen; abyssSince = abyssSince ?? now }
-            else if cthulhuRise == 0 { cthulhuStage = abyssWanted; abyssSince = nil }
-            Self.stepRise(&cthulhuRise, active: abyssWanted == .risen, up: dt / 4.4, down: dt / 3.6) }
-        if show == .yellowKing || show == .eldritch || (cold && carcosaWanted != nil) {
-            carcosa = carcosaWanted; carcosaRise = carcosa == nil ? 0 : 1; prevCarcosaRise = carcosaRise
-        } else if !stageOnly {
-            prevCarcosaRise = carcosaRise
-            if carcosaRise == 0 || carcosa?.court.plotID == carcosaWanted?.court.plotID { carcosa = carcosaWanted }
-            Self.stepRise(&carcosaRise, active: carcosa != nil && carcosa?.court.plotID == carcosaWanted?.court.plotID, up: dt / 3, down: dt / 2.6) }
+            (prevDread, prevCthulhuRise, prevCarcosaRise) = (dread, cthulhuRise, carcosaRise)
+            dread = CitySkyOmens.follow(dread, omenTarget.dread)
+            cthulhuRise = CitySkyOmens.follow(cthulhuRise, omenTarget.abyssLevel)
+            carcosaRise = CitySkyOmens.follow(carcosaRise, omenTarget.carcosaLevel) }
+        if let carcosaWanted { carcosa = carcosaWanted }
+        else if carcosaRise < 1.0 / 255 { carcosa = nil }
+        cthulhuStage = cthulhuRise > 0.001 ? (cthulhuRise >= 0.4999 ? .risen : .stirring) : nil
+        abyssSince = cthulhuRise > 0.001 ? abyssSince ?? now : nil
         wardRadius = layout.wardRadius
         let ward = cthulhuStage != nil || carcosa != nil || show == .golemWard || thermal != nil || crews.contains { $0.role == .golem && $0.phase == .working } ||
             containments.contains { $0.value.strength > 0 && phase($0.key).map { $0 == .spreading || $0 == .holding } == true }

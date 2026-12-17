@@ -402,7 +402,7 @@ struct CrowdDots {
     queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
-    if frame.fantasy.doomsday { VolumetricPlume(fxTime, mood.wind).fallout(in: context, visible: visible) }
+    if frame.fantasy.dread > 0 { VolumetricPlume(fxTime, mood.wind).fallout(in: context.shaded(frame.fantasy.dread), visible: visible) }
     CityFrameProfiler.stop(.skyFX, skyStart)
     return titanBounds }
   private static let decalInks: [(WorldField.DecalLevel, UInt32, Double)] = [
@@ -1304,13 +1304,14 @@ extension CityRenderer {
   func drawBackdrop(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample,
     beat: Double, date: Date, tier: WeatherTier = .calm, wind: Double = ClusterMood.calm.wind, cloudTravel: Double? = nil,
     shootingStars: [CityFantasyFrame.ShootingStar] = [], omens: CitySkyOmens = CitySkyOmens(frame: .empty)) {
-    Self.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: omens.doomsday)
+    Self.drawBackdropPaper(context: &context, size: size, sample: sample, dread: omens.dread)
     drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, tier: tier, wind: wind, cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens)
   }
-  static func drawBackdropPaper(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, doomsday: Bool) {
-    let sheet = RGB.mix(sample.skyHorizon, Paint.paper, 0.78 * (1 - sample.night)), stops: [(Double, RGB)] = doomsday ? [(0, inkRGB(30, 21, 42)), (0.15, inkRGB(119, 36, 61)),
-      (0.31, inkRGB(177, 67, 71)), (0.56, inkRGB(69, 34, 55)), (1, inkRGB(33, 23, 43))
-   ] : [(0, sample.skyTop), (0.22, RGB.mix(sample.skyTop, sample.skyHorizon, 0.58)), (0.44, sample.skyHorizon), (0.7, sheet), (1, sheet)]
+  static func drawBackdropPaper(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, dread: Double) {
+    let sheet = RGB.mix(sample.skyHorizon, Paint.paper, 0.78 * (1 - sample.night))
+    let normal = [sample.skyTop, RGB.mix(sample.skyTop, sample.skyHorizon, 0.58), sample.skyHorizon, sheet, sheet]
+    let doom = [inkRGB(30, 21, 42), inkRGB(119, 36, 61), inkRGB(177, 67, 71), inkRGB(69, 34, 55), inkRGB(33, 23, 43)]
+    let stops = zip([0.0, 0.22, 0.44, 0.7, 1], zip(normal, doom)).map { ($0.0, RGB.mix($0.1.0, $0.1.1, dread)) }
     var upper = 1
     for row in 0..<40 { let f = (Double(row) + 0.5) / 40
       while f > stops[upper].0 { upper += 1 }
@@ -1321,15 +1322,15 @@ extension CityRenderer {
     tier: WeatherTier, wind: Double, cloudTravel: Double?, shootingStars: [CityFantasyFrame.ShootingStar], omens: CitySkyOmens) {
     let unit = min(size.width, size.height), time = reduceMotion ? 0 : beat, celestialVisibility = Weather.celestialVisibility(tier: tier)
     let travel = reduceMotion ? 0 : cloudTravel ?? time * Weather.cloudDriftSpeed(wind: wind)
-    if sample.night > 0.3, !omens.doomsday { let step = Int(floor(time * 8))
+    if sample.night > 0.3 { let step = Int(floor(time * 8))
       if Self.cachedStarTwinkles.step != step { Self.cachedStarTwinkles.step = step
         for index in Self.starPositions.indices { Self.cachedStarTwinkles.values[index] = Weather.starTwinkle(index: index, time: Double(step) / 8) } }
-      let strength = 0.62 * min(1, (sample.night - 0.3) / 0.5) * celestialVisibility, pigment = Paint.moon.color
+      let strength = 0.62 * min(1, (sample.night - 0.3) / 0.5) * celestialVisibility * (1 - omens.dread), pigment = Paint.moon.color
       for (index, star) in Self.starPositions.enumerated() { let r = unit * star.radius, center = xy(star.x * size.width, star.y * size.height * 0.46), fade = 1 - Double(star.y) * 0.6
         context.paint(center.centered(2 * r, 2 * r), pigment.opacity(strength * fade * Self.cachedStarTwinkles.values[index])) }
       let pixel = max(1, (unit / 320).rounded())
       for star in shootingStars { FX.drawShootingStar(context: &context, star: star, size: size, pixel: pixel, alpha: min(1, strength * 1.6)) } }
-    if omens.abyss != nil, tier == .storm, !reduceMotion { let pulse = CitySkyOmens.lightning(time), step = (size.height / 40).rounded(.up)
+    if !reduceMotion { let pulse = omens.lightning(time) * max(omens.abyssLevel, CitySkyOmens.phi(omens.storm)) * CityWorldPolicy.smoothstep(0.35, 0.9, omens.storm), step = (size.height / 40).rounded(.up)
       if pulse > 0 { for row in 0..<13 {
         FX.fill(&context, Path(region(0, CGFloat(row) * step, size.width, step)), 0x97FFDA, (0.26 - 0.02 * Double(row)) * pulse)
       } } }
@@ -1344,12 +1345,12 @@ extension CityRenderer {
         right -= measured.width + 4 + mark
         context.paint(region(right, baseline - mark / 2, mark, mark), pigment.color.opacity(0.92))
         right -= 10 } }
-    if !omens.doomsday && omens.abyss == nil && sample.sunOpacity > 0 { drawPixelSun(context.shaded(sample.sunOpacity * celestialVisibility), size: size, sample: sample) }
-    if omens.doomsday || omens.carcosa { let presence = omens.doomsday ? 1 : omens.blackStarVisibility(night: sample.night)
-      guard presence > 0 else { return }
+    if sample.sunOpacity > 0 { drawPixelSun(context.shaded(sample.sunOpacity * celestialVisibility * (1 - omens.dread)), size: size, sample: sample) }
+    let blackStars = omens.blackStarVisibility(night: sample.night)
+    if blackStars > 0 { let presence = blackStars
       for (index, moon) in CitySkyOmens.moons.enumerated() {
         let diameter = (index == 0 ? 0.079 : 0.050) * unit, center = xy(size.width * moon.x, size.height * moon.y)
-        if omens.doomsday { Grid.wash(&context, at: center, rx: diameter * 0.78, ry: diameter * 0.72, color: FX.color(0xE27D67).opacity(0.37)) }
+        Grid.wash(&context, at: center, rx: diameter * 0.78, ry: diameter * 0.72, color: FX.color(0xE27D67).opacity(0.37 * omens.dread))
         drawPixelMoon(context, center: center, diameter: diameter, presence: presence * 0.86, waxing: index == 0) }
       var eclipse = FX.Particles()
       for (index, star) in CitySkyOmens.blackStars.enumerated() {
@@ -1358,8 +1359,8 @@ extension CityRenderer {
           eclipse.base.addRect(strip.insetBy(dx: -p * 0.6, dy: -p * 0.6))
           eclipse.middle.addRect(strip) } }
       eclipse.draw(&context, (0xF4D895, presence * 0.68), (0x100F20, presence))
-      return }
-    let presence = sample.moonOpacity * celestialVisibility
+    }
+    let presence = sample.moonOpacity * celestialVisibility * (1 - blackStars)
     guard presence > 0 else { return }
     let center = Self.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: sample))
     drawPixelMoon(context, center: xy(size.width * center.x, size.height * center.y), diameter: unit * 0.11, presence: presence, waxing: CityLighting.waxing(at: date)) }

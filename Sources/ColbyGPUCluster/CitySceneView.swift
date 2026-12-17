@@ -534,7 +534,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             ? CityBaseDemand(overview: key, fit: fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
-                CityBackdropPaper(sample: world.skySample, doomsday: world.frame.directives.skyOmens.doomsday).equatable()
+                CityBackdropPaper(sample: world.skySample, dread: world.frame.directives.skyOmens.dread).equatable()
                 CityBackdropView(scape: scape, staticPaths: staticPaths, geometrySignature: layout.content.geometry,
                     beat: world.frame.beat, sample: world.skySample, date: date, tier: mood.tier, wind: mood.wind,
                     cloudTravel: world.frame.cloudTravel, reduceMotion: reduceMotion,
@@ -882,10 +882,10 @@ enum CitySceneScrollZoom {
     ) -> Bool {
         eventWindow === sceneWindow && sceneWindow != nil && sceneBounds.contains(locationInScene)
             && !(contentView.map { occluderContains(locationInWindow, in: $0) } ?? false) } }
-private struct CityBackdropPaper: View, Equatable { let sample: CityPalette.Sample, doomsday: Bool
+private struct CityBackdropPaper: View, Equatable { let sample: CityPalette.Sample, dread: Double
     var body: some View {
         Canvas { context, size in
-            CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: doomsday) } } }
+            CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, dread: dread) } } }
 struct CityCachedBaseCanvas: View, Equatable {
     let frame: CityBaseFrame, camera: CityCamera, displayScale: CGFloat
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
