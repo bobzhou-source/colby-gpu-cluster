@@ -95,6 +95,8 @@ enum NodeComputeKind: String, CaseIterable, Codable, Sendable {
 struct NodeTrend: Codable, Hashable, Sendable {
     var duty30m, duty3d, wear24h, thermal30m: Double?
     var downSince: Date?
+    /// W40 §6.8: last sample with util ≥ 5% or power ≥ 25% rating (publisher `trend.last_active_at`).
+    var lastActiveAt: Date?
 }
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
