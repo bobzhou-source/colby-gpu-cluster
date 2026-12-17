@@ -1518,10 +1518,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 initial.plots.reserveCapacity(scape.plots.count); worldState = initial
                 worldState.advance(to: min(date, stamp) - WorldClock.dt) }
             (fieldLayout, pressureChanged) = (layout, true) }
-        let drill = previousObservation?.islandDrill == true || show == .zombies || show == .eldritch, step = worldState.clock.step
+        let drill = previousObservation?.islandDrill == true || show == .zombies || show == .eldritch
         // Time each fixed step, including its inputs and plan updates, separately from cold layout creation and other catch-up steps.
         var started: UInt64 = 0
         CityFrameProfiler.beginSteps()
+        func advance(_ date: Date) -> CityFrameState {
+        let step = worldState.clock.step
         worldState.advance(to: date, wet: prepared != nil || override != nil ? sky.policy.wet : nil, inputs: { state, tick in
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
@@ -1601,8 +1603,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.stop(.traffic, traffic)
         let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
-        if agents.sampleCrowd(snapshot, date, still, eventSerial) { let start = stepping
-            // A job's only operator cannot double as a remodel mason.
+        if worldState.clock.step != step || crewFreshness != fresh { let start = stepping
             var masons: [CityActivityCitizen] = []
             let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
@@ -1618,6 +1619,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
                 world: d.world, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
             agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
+            agents.index(into: &worldState.motion)
         }
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
         let people = agents.response(directives: d, date: date, still: still)
@@ -1630,6 +1632,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
             arrivalsByPlot: arrivals, lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalPlots) }
+        var ticks = worldState.clock
+        ticks.advance(to: date, paused: false) { timer, stamp in
+            if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp) } }
+        return advance(date) }
     private func worldSky(date: Date, beat: Double, mood m: ClusterMood, sample: CityPalette.Sample, showcase: CityFantasyShowcase?, reduceMotion: Bool) -> Director.Sky {
         var s = observedSignals
         s.tier = m.tier

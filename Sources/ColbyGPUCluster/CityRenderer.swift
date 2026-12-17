@@ -440,6 +440,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
           strip(x, 7, 4, 6, h / 3, 0x7F796E); strip(x + 1, 8, 2, 2, h - 10, 0x563D32); strip(x + 2, 0, 3, w, 6, 0xA8A392) }
         if tier > 1 { strip(a, h - 9, b - a, 10, 7, 0x252B30)
           for x in stride(from: a, to: b - 7, by: 11) { for j in -1...1 { strip(x + 3 - abs(j) * 2, h - 7 + j * 2, 4, 12, 2, yellow) } } }
+        if tier == 3 { strip(a, h - 2, b - a, 10, 2, 0xDA692D) }
         if crack { for j in 0..<4 { strip((lo + hi) / 2 - 2 + j % 2 * 2, h - 3 * (j + 1), 3, 12, 3, 0x403B37) } } } } }
     @MainActor fileprivate func stamp(_ p: CGPoint, _ angle: Int, _ scale: CGFloat, _ field: Frame?) -> Stamp { .init(key, p, angle, scale, field) } }
   // A sprite can be retained; its queue is always borrowed.

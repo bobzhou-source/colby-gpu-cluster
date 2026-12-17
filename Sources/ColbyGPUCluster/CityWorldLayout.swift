@@ -218,6 +218,37 @@ struct Occupancy: Sendable {
     return Locomotion.limit(correction / dt, t.vmax * 0.5) + Locomotion.limit(shove, 1.5 * t.vmax) }
 }
 enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
+extension Locomotion {
+  struct Walk {
+    var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
+    var goal: Int?, node: Int?, next: Int?, length: CGFloat = 0
+    var moving: Bool { goal != nil || !stops.isEmpty }
+    mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); goal = nil; next = nil; waiting = false; end = nil }
+    mutating func step(_ b: inout Body, graph: CityNavGraph, traffic: CityTrafficControl, speed: CGFloat, dt: Double,
+                       date: Date, flow: FlowCache.Field?, clear: (CGPoint, CGPoint) -> Bool) -> Bool {
+      var left = dt; waiting = false
+      while left > 0.00001 && moving {
+        let p = CGPoint(city: b.p)
+        if next == nil, let node, let goal, node != goal { next = nodes.popLast() ?? flow?.hop(node) }
+        let target: CityWorldAnchor
+        if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.z) }
+        else if let stop = stops.last { target = stop }
+        else { return node == goal }
+        let q = target.cityFoot, length = p.cityDistance(q)
+        guard goal == nil || clear(p, q) else { waiting = true; return false }
+        var distance: CGFloat = 0, index = 0
+        let crossings = goal == nil ? [] : traffic.walkCrossings(along: [p, q])
+        let walk = traffic.walk(crossings, next: &index, travelled: &distance, length: length, speed: speed, time: left, endingAt: date)
+        left = walk.leftover; waiting = walk.waiting; travelled += distance
+        let fraction = length > 0.00001 ? min(1, distance / length) : 1
+        let dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
+        b.p += (dest - b.p) * Float(fraction)
+        if fraction < 1 { let grade = CityBridge.shared.surfaceZ(at: CGPoint(city: b.p)); if grade > 0 { b.p.z = Float(grade) }; return false }
+        b.p = dest
+        if let n = next { node = n; next = nil } else { stops.removeLast() }
+        if stops.isEmpty && node == goal { return true } }
+      return false } }
+}
 // A flight uses the same interpolated route coordinate as a road crew, but never occupies a traffic lane.
 struct CrewFlight: Sendable { let home: CGPoint
   var launchZ: CGFloat = 0, bearing = CGVector.zero
@@ -294,12 +325,12 @@ struct Locomotion: Sendable {
   enum Owner: Equatable, Sendable { case combat, citizen(UInt32), car(String), crew(Int), flyer(Int) }
   enum Controller: Sendable { case flow(FlowClass), seek(SIMD3<Float>), script, hold, combat; indirect case lane(Driver), air(CrewFlight) }
   static func limit(_ v: SIMD2<Float>, _ cap: Float) -> SIMD2<Float> { let d = simd_length_squared(v); return d > cap * cap ? v * (cap / sqrt(d)) : v }
-  var plans = PlanQueue(), occupancy = Occupancy(), planted: [CGPoint] = []
+  var citizens: [Body] = [], plans = PlanQueue(), occupancy = Occupancy(), planted: [CGPoint] = []
   mutating func indexBodies(_ crews: [Crew]) {
     occupancy.reset()
     for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
     for c in crews where c.phase != .idle && !c.body.kind.trait.flies { occupancy.insert(c.body) }
-    for b in bodies { occupancy.insert(b) } }
+    for b in bodies { occupancy.insert(b) }; for b in citizens { occupancy.insert(b) } }
   enum Surface: UInt8, Sendable { case ground, wall, roof, air, water, dead, mantle }
   enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build, bag }
   struct Body: Sendable { let id: UInt32
@@ -1947,6 +1978,11 @@ extension Locomotion {
   private func unit(_ v: SIMD2<Float>) -> SIMD2<Float> { v / max(simd_length(v), 0.001) }
   private func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { simd_length(xy(a - b)) }
   func standable(_ p: SIMD3<Float>, _ f: WorldField) -> Bool { dry(p, f) != nil }
+  func displace(_ b: inout Body, _ field: WorldField, dt: Float) {
+    let delta = occupancy.separation(&b, dt: dt) * dt
+    guard simd_length_squared(delta) > 0.00001, let end = dry(b.p + SIMD3(delta.x, delta.y, 0), field),
+          abs(end.z - b.p.z) <= b.kind.trait.stepH, sweep(b.p, end, field) == nil else { return }
+    b.p = end }
   private func dry(_ p: SIMD3<Float>, _ f: WorldField, _ r: CGRect? = nil) -> SIMD3<Float>? {
     let (z, surface, _) = support(p, f), q = SIMD3(p.x, p.y, z)
     return surface == .ground && r?.contains(CGPoint(city: p)) != false && sweep(q, q, f) == nil ? q : nil }

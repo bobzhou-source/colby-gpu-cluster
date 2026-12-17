@@ -257,7 +257,11 @@ struct CrewRoutes: Sendable {
     let alternate = slot.isMultiple(of: 2), key = Destination(point: focus, role: role, alternate: alternate, breach: breach, home: home)
     func available(_ p: CGPoint) -> Bool { role.isWalker || !crews.contains { c in c.air == nil && c.role.isVehicle && (c.deployed || c.phase == .rolling) && (c.route.last?.end ?? c.lane.end).cityDistance(p) < 2.51 } }
     if let cached = recent.withLock({ $0[key] }), let stop = cached.last, available(stop.end) { return cached }
-    let points = role.isWalker ? home.map { [$0, focus] } ?? [] : vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available)
+    let points: [CGPoint]
+    if role.isWalker, let home {
+      let road = streets.map { projection(focus, on: $0) }.min { $0.cityDistance(focus) < $1.cityDistance(focus) }
+      points = role == .golem && road != nil ? [home, road!, focus] : [home, focus]
+    } else { points = vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available) }
     let lanes = points.cityEdges.compactMap { a, b in a == b ? nil : LaneEdge(a, b, reversing: false) }
     if lanes.isEmpty && !crews.isEmpty { return lanes }
     recent.withLock { if $0.count >= 128 { $0.removeAll(keepingCapacity: true) }; $0[key] = lanes }
@@ -1061,6 +1065,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     var obstacles = Occupancy(pitch: 12)
     if let world { let field = world.field
       for c in crews { obstacles.insert(c.worldPosition, .init(id: 0, kind: .truck, radius: 1, heading: c.voxelHeading.direction, style: c.roadStyle)) }
+      for b in world.motion.citizens { obstacles.insert(b) }
       for foot in world.motion.feet { obstacles.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
       for b in world.motion.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {
         let p = CGPoint(city: b.p)

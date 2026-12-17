@@ -11,6 +11,27 @@ struct PlanQueue: Sendable {
         if admitted.remove(id) != nil || searches + admitted.count < 12 && pending.isEmpty { searches += 1; return true }
         if waiting.insert(id).inserted { pending.append(id) }; return false } }
 
+struct FlowCache: Sendable {
+    struct Field: Sendable { let next: [Int32], dist: [Float]
+        func hop(_ i: Int) -> Int? { next[i] < 0 ? nil : Int(next[i]) }
+        func destination(_ start: Int) -> Int? { var i = start
+            while let j = hop(i) { if i == j { return i }; i = j }; return nil } }
+    private var fields: [FlowClass: Field] = [:], order: [FlowClass] = [], stale = Set<FlowClass>()
+    private(set) var builds = 0
+    mutating func begin() { builds = 0 }
+    mutating func invalidate() { stale.formUnion(fields.keys) }
+    mutating func field(_ key: FlowClass, graph g: CityNavGraph, sources: () -> [Int], allowing: (CGPoint, CGPoint) -> Bool) -> Field? {
+        if let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
+        if builds == 2 || fields[key] != nil && !stale.contains(key) { return fields[key] }
+        let root = g.nodes.count, seeds = sources(), edges = g.neighbors
+        let tree = CityMobilityGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
+            if a == root { return (b, 0) }
+            let p = g.nodes[b].point, q = g.nodes[a].point
+            return allowing(p, q) ? (b, p.cityDistance(q)) : nil })
+        let next = g.nodes.indices.map { i in tree.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
+        let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
+        if fields[key] == nil { if order.count == 64 { fields[order.removeFirst()] = nil }; order.append(key) }
+        fields[key] = result; stale.remove(key); builds += 1; return result } }
 extension CityMobilityGraph {
     struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
         func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }
@@ -143,24 +164,12 @@ struct CityNavGraph: Sendable {
             return false }
         return best.1 == Int.max ? nil : best.1 }
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
-        guard nodes.indices.contains(goal), nodes.indices.contains(start) else { return nil }
-        // A cordon can isolate the destination. Search out from it instead of flooding the city.
-        if let allows = allowingEdge {
-            let source = nodes[start].point
-            return route(goal, estimate: { $0.point.cityDistance(source) }, allows: { allows($1, $0) }, goal: { $0.id == start }, reverse: false) }
-        let target = nodes[goal].point
-        return route(start, estimate: { $0.point.cityDistance(target) }, allows: { _, _ in true }, goal: { $0.id == goal }) }
-    func pathToRefuge(from start: Int, allowingEdge: (Node, Node) -> Bool, reaching: (Node) -> Bool) -> [Int]? {
-        route(start, estimate: { _ in 0 }, allows: allowingEdge, goal: reaching) }
-    private func route(_ start: Int, estimate: (Node) -> CGFloat, allows: (Node, Node) -> Bool, goal: (Node) -> Bool, reverse: Bool = true) -> [Int]? {
-        guard nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
-        let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { neighbors[$0] },
-            cost: { a, b in allows(nodes[a], nodes[b]) ? (b, nodes[a].point.cityDistance(nodes[b].point)) : nil },
-            estimate: { estimate(nodes[$0]) }, goal: { goal(nodes[$0]) })
-        guard let last = tree.destination else { return nil }
-        var path = Array(tree.ancestors(from: last))
-        if reverse { path.reverse() }
-        return path }
+        guard nodes.indices.contains(goal), nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
+        let target = nodes[goal].point, edges = neighbors
+        let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { edges[$0] }, cost: { a, b in
+            allowingEdge?(nodes[a], nodes[b]) == false ? nil : (b, nodes[a].point.cityDistance(nodes[b].point))
+        }, estimate: { nodes[$0].point.cityDistance(target) }, goal: { $0 == goal })
+        return tree.destination.map { Array(tree.ancestors(from: $0).reversed()) } }
     func isClear(point p: CGPoint) -> Bool { permits(p, p) && walkable(p) }
     private func walkable(_ p: CGPoint) -> Bool { let hit = surface.hit(p, p)
         guard !hit.contains(.solid) else { return false }

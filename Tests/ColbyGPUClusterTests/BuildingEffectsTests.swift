@@ -151,7 +151,7 @@ final class BuildingEffectsTests: XCTestCase {
             }
             let snap = state.snapshot(), crew = try XCTUnwrap(snap.crews.first { $0.id == "milHeli" })
             let air = try XCTUnwrap(crew.air)
-            let figures = combatFigures(world: snap, alpha: 0.5).filter { $0.plotID == plot.id && $0.duty == .military }
+            let figures = CityAgentSystem.figures(world: snap, alpha: 0.5).filter { $0.plotID == plot.id && $0.duty == .military }
             let squad = snap.motion.bodies.filter { $0.slot == crew.slot }.sorted { $0.member < $1.member }
             let infected = snap.field.islandCells.count { snap.field.plot[$0] == ordinal && snap.field.infection[$0] > 0 }
             if crew.phase == .working, !squad.isEmpty {
@@ -224,7 +224,7 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(crew.surface, .air)
         let landing = crew.arc(crew.launchV.z / 14)
         XCTAssertLessThanOrEqual(CGFloat(landing.y), r.maxY - 0.29)
-        let actor = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first)
+        let actor = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0.5).first)
         let t = Float(WorldClock.dt) / 2
         XCTAssertEqual(Float(actor.z), body.launch.z + body.launchV.z * t - 14 * t * t, accuracy: 0.05)
         var splash: Locomotion.Event?

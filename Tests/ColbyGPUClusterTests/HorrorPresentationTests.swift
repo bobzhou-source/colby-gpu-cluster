@@ -365,7 +365,7 @@ final class HorrorPresentationTests: XCTestCase {
         state.seedZone(plot.id, strength: 0.5, strain: .abyssal)
         state.motion.spawn(.zombie, ordinal, .init(Float(p.x), Float(p.y), 0))
         state.motion.spawn(.zombie, 0, .init(Float(p.x), Float(p.y), 0))
-        let figures = combatFigures(world: state.snapshot(), alpha: 0)
+        let figures = CityAgentSystem.figures(world: state.snapshot(), alpha: 0)
         XCTAssertEqual(figures.map(\.strain), [.abyssal, .outbreak])
         func shows(_ pigment: UInt32, _ actor: CityVoxelActors) -> Bool {
             actor.build().rasterize().pixels.contains { $0.alpha != 0 && $0.color == pigment && $0.emission > 0 }
@@ -384,10 +384,10 @@ final class HorrorPresentationTests: XCTestCase {
         state.motion.bodies[0].target = 20
         state.motion.bodies[0].aim = .init(3, 5, 0)
         state.motion.bodies[0].v = .init(1, 0, 0)
-        let walking = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
+        let walking = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0).first)
         XCTAssertEqual(walking.state, .walk)
         state.motion.bodies[0].v = .zero
-        let worker = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
+        let worker = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0).first)
         XCTAssertEqual(worker.id, walking.id)
         XCTAssertEqual(worker.duty, .utility)
         XCTAssertEqual(worker.state, .workRepair)
@@ -401,7 +401,7 @@ final class HorrorPresentationTests: XCTestCase {
         state.motion.spawn(.fireman, 0, .init(3, 4, 0))
         state.motion.bodies[0].aim = .init(5, 4, 0)
         state.motion.bodies[0].v = .init(1, 0, 0)
-        func figure() throws -> CityAgentFrame { try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first) }
+        func figure() throws -> CityAgentFrame { try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0).first) }
         XCTAssertEqual(try figure().state, .walk)
         XCTAssertEqual(try figure().aim?.cityFoot, .init(x: 5, y: 4))
         state.motion.bodies[0].v = .zero
@@ -418,7 +418,7 @@ final class HorrorPresentationTests: XCTestCase {
         state.motion.spawn(.zombie, 0, .init(3, 4, 5))
         state.motion.bodies[0].surface = .mantle
         state.motion.bodies[0].face = 1
-        let figure = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first)
+        let figure = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0.5).first)
         XCTAssertEqual(figure.state, .climb)
         XCTAssertEqual(figure.heading, .ne)
         XCTAssertNil(figure.wallFace)

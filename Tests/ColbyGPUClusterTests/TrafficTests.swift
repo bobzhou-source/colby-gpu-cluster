@@ -764,7 +764,7 @@ final class CityTrafficControlTests: XCTestCase {
         var previousCars: [String: CGPoint] = [:]
         var waits = 0, braking = 0, overlaps = Set<String>(), stoppedOnZebra = 0
         for tick in 0..<400 {
-            let date = start.addingTimeInterval(Double(tick) * 0.1)
+            let date = start.addingTimeInterval(Double(tick) * WorldClock.dt)
             let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
                                        reduceMotion: false, sky: sky)
             for agent in frame.agents {
@@ -773,8 +773,8 @@ final class CityTrafficControlTests: XCTestCase {
                 if let before = previous[agent.id] {
                     for (band, parallel) in bands where control.crosswalks[band].band.contains(now)
                         && !control.crosswalks[band].band.insetBy(dx: -0.05, dy: -0.05).contains(before) {
-                        // Stepped on sometime in the last 0.1 s, so the walk showed then.
-                        let showed = stride(from: -0.1, through: 0, by: 0.005).contains {
+                        // Figures interpolate the previous completed fixed tick.
+                        let showed = stride(from: -2 * WorldClock.dt, through: -WorldClock.dt, by: 0.005).contains {
                             control.aspect(forApproach: parallel, at: date.addingTimeInterval($0)) == .green
                         }
                         XCTAssertTrue(showed, "\(agent.id) stepped onto zebra \(band) on red")

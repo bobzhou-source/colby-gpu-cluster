@@ -1246,7 +1246,7 @@ enum TourCheck: String, CaseIterable {
             // Exercise the same interpolation at 60 Hz between unrendered 4 Hz samples.
             guard w.crews.contains(where: \.deployed) || w.motion.bodies.contains(where: { $0.kind.crew }) else { previousCrew.removeAll(); return }
             let maxScale = CityRenderBenchmark.scales.max()!, airborne = fallingIDs(w)
-            for i in 0..<15 { let sampled = combatFigures(world: w, alpha: Double(i) / 15).filter { $0.duty != nil && !airborne.contains($0.id) }
+            for i in 0..<15 { let sampled = CityAgentSystem.figures(world: w, alpha: Double(i) / 15).filter { $0.duty != nil && !airborne.contains($0.id) }
                 for a in sampled where previousCrew.contains(where: { $0.id == a.id && projected(a).cityDistance(projected($0)) * maxScale > 6 }) { fail(.crewBudget, a.id) }
                 previousCrew = sampled } }
         private func projected(_ a: CityAgentFrame) -> CGPoint { IsoProjection.project(a.x, a.y, a.z) }

@@ -332,7 +332,7 @@ final class NativeCaptureTests: XCTestCase {
         for tick in 1...3 {
             state.advance(to: start + Double(tick) * WorldClock.dt)
             let w = state.snapshot(), b = try XCTUnwrap(w.motion.bodies.first { $0.id == runner })
-            let actor = try XCTUnwrap(combatFigures(world: w, alpha: 0.5).first { $0.id == id })
+            let actor = try XCTUnwrap(CityAgentSystem.figures(world: w, alpha: 0.5).first { $0.id == id })
             let bite = try XCTUnwrap(w.motion.events.first { $0.kind == .bite && $0.body == runner })
             XCTAssertEqual(bite.step, 1)
             XCTAssertLessThan(hypot(bite.to.x - bite.from.x, bite.to.y - bite.from.y), 0.7)
@@ -389,19 +389,19 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertGreaterThan(body.p.x, 10)
         XCTAssertEqual(state.motion.alive(0), 0)
         state.clock.simTime = WorldClock.dt
-        let flying = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
+        let flying = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
         XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
         for tick in 2...12 { state.motion.step(&state.field, step: tick) }
         XCTAssertFalse(state.motion.bodies.contains { $0.id == victim })
         let corpse = try XCTUnwrap(state.motion.corpses.first { $0.id == victim })
         state.clock.simTime = 12 * WorldClock.dt
-        let fallen = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
+        let fallen = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
         XCTAssertNil(fallen.tilt)
         XCTAssertEqual(fallen.remains, .fresh)
         XCTAssertNil(fallen.effect)
         XCTAssertNotEqual(fallen.state, .shambleZombie)
         state.clock.simTime = corpse.since + 175
-        XCTAssertEqual(combatFigures(world: state.snapshot(), alpha: 0).first { $0.id == flying.id }?.remains, .ash)
+        XCTAssertEqual(CityAgentSystem.figures(world: state.snapshot(), alpha: 0).first { $0.id == flying.id }?.remains, .ash)
         XCTAssertEqual(CGPoint(x: fallen.x, y: fallen.y), CGPoint(city: corpse.p))
     }
 
