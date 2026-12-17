@@ -534,6 +534,10 @@ struct CivicMass: Sendable { let x, y, w, d: CGFloat, h, roofH: CGFloat, facade:
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) } }
 enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
     static let slabHeight: CGFloat = 0.7
+    /// Front-promenade socket shared by the deck, passenger graph and Works flights.
+    static func shuttleLanding(on slab: CGRect) -> CGPoint {
+        CGPoint(x: slab.midX + 3.5, y: slab.maxY - 1.6)
+    }
     init(cores: Int?, memoryMB: Int? = nil) { let n = max(cores ?? 0, (memoryMB ?? 0) / 4096)
         self = n >= 96 ? .assembly : n >= 48 ? .workshop : .courtyard }
     var halls: [CivicMass] { geometry.halls }

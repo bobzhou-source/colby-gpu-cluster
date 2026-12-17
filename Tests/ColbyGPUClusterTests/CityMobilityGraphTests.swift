@@ -16,6 +16,21 @@ final class CityMobilityGraphTests: XCTestCase {
         return ClusterSnapshot(generatedAt: start, nodes: [node], pending: [])
     }
 
+    func testBlockedSeparationSlidesAlongGateWithoutCrossingIt() {
+        let field = WorldField(w: 16, h: 16)
+        var motion = Locomotion()
+        motion.gatePiers = [CGRect(x: 9, y: 8, width: 1, height: 4)]
+        var body = Locomotion.Body(id: 1, kind: .civilian, plot: 0, p: .init(10.01, 10, 0), hp: 1)
+        let other = Locomotion.Body(id: 2, kind: .civilian, plot: 0, p: .init(10.15, 10, 0), hp: 1)
+        motion.citizens = [body, other]
+        motion.indexBodies([])
+        XCTAssertTrue(motion.occupancy.overlapsDisc(body))
+        motion.displace(&body, field, dt: Float(WorldClock.dt))
+        XCTAssertGreaterThan(body.p.x, 10)
+        XCTAssertGreaterThan(abs(body.p.y - 10), 0.01)
+        XCTAssertTrue(motion.walkable(from: body.prev, to: body.p, field: field))
+    }
+
     func testRightHandGradeAndSharedLaneLookupAcrossDifferentRouteOrigins() throws {
         let world = CityScape.build(snapshot: snapshot(count: 1))
         let graph = CityPathGraph(network: world.roadNetwork)

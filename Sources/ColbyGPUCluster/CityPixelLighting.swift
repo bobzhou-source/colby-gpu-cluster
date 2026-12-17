@@ -168,14 +168,19 @@ enum CityPixelLighting {
         SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90), SIMD3(1.06, 0.99, 0.92), ]
     fileprivate struct Sky {
         let palette: CityPalette.Sample, orbit, ink, edge, directTint: SIMD3<Float>, ambient, directional: Double, local: Float
-        let snowAlbedo: SIMD3<Float>
+        static let plantSnow: SIMD3<Float> = {
+            let frost = CityPalette.snowAlbedo
+            return SIMD3(Float(frost.r), Float(frost.g), Float(frost.b))
+        }()
+        let snowAlbedo: SIMD3<Float>, vegetation: CityPalette.Vegetation
         let ramps: [(scale: SIMD3<Float>, lift: SIMD3<Float>)]
         init(_ sample: CityPalette.Sample, grade: Grade, sunPeak: Double) {
             let light = CityLighting.sample(palette: sample, grade: grade, sunPeak: sunPeak), night = powf(Float(sample.night), 1.18)
             let o = Float(grade.overcast), snow = Float(grade.snow)
             (palette, orbit) = (sample, light.orbit)
             (ambient, directional, local) = (light.ambientIntensity, light.directionalIntensity, Float(localIntensity(light, grade: grade)))
-            snowAlbedo = mix(SIMD3(238, 244, 253), SIMD3(64, 72, 81), night)
+            vegetation = grade.vegetationTint
+            snowAlbedo = mix(Self.plantSnow, SIMD3(64, 72, 81), night)
             ink = mix(mix(mix(SIMD3(31, 29, 52), SIMD3(11, 16, 34), night), SIMD3(7, 15, 35), o),
                       SIMD3(12, 30, 26), 0.3 * Float(grade.dread))
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
@@ -212,6 +217,10 @@ enum CityPixelLighting {
         let phaseX = Int(b.anchor.x.rounded(.down)) & 1, phaseY = Int(b.anchor.y.rounded(.down)) & 1
         let rimScale = 1 / (255 * max(1, scale)), legacy = 0.28 + 0.72 * sky.local
         let wet = Float(grade.wet), flashGain = Float(flash) / 2, snowRank = Float(snow) * (16 / 15)
+        // Local roof dithering covers a fraction of the crown. Fill only the remaining
+        // shortfall to the terrain cover, rather than applying both snow layers in full.
+        let localSnow = Float(snow) / 15
+        let vegetationSnow = localSnow < 1 ? max(0, (Float(grade.snow) - localSnow) / (1 - localSnow)) : 0
         let emitters = lights.compactMap { light -> Emitter? in
             let p = light.position, r = light.radius, xx = (p.x - p.y) / pitch + ox
             let yy = ((p.x + p.y) * floorY - p.z * heightY) / pitch + oy, sx = r * 1.4142136 / pitch + 1, sy = r * projectedRadiusY / pitch + 1
@@ -239,7 +248,8 @@ enum CityPixelLighting {
                 return color }
             if snowRank > 0, Float(roofRank) < snowRank * Curve.ss(0.35, 0.75, n.z) {
                 let ramp = sky.ramps[kind * 7 + Int(rank(bayer))]
-                return (sky.snowAlbedo * ramp.scale + ramp.lift, nil) }
+                let albedo = p.material == .meadow || p.material == .foliage ? Sky.plantSnow : sky.snowAlbedo
+                return (albedo * ramp.scale + ramp.lift, nil) }
             let a = rank(bayer), first = pigment(a)
             guard alternates, m.dither != 0 else { return (first, nil) }
             let b = rank(bayer ^ 2)
@@ -256,7 +266,13 @@ enum CityPixelLighting {
                     start = end
                     guard p.alpha != 0 else { (pixels + x0).initialize(repeating: 0, count: end - x0); continue }
                     let group = Int(p.emissionGroup), lens = p.material == .glass && p.emission == 255
-                    let base = rgb(group == 0 ? p.color : emission.color(group, reflective: p.color))
+                    var base = rgb(group == 0 ? p.color : emission.color(group, reflective: p.color))
+                    if p.material == .meadow || p.material == .foliage {
+                        base = sky.vegetation.tint(base)
+                        if vegetationSnow > 0 {
+                            base = mix(base, Sky.plantSnow, vegetationSnow * Curve.ss(0.35, 0.75, p.normal.z))
+                        }
+                    }
                     let pulse = p.emission == 0 ? 0 : group == 0 ? Float(p.emission) * (1 / 255) * (lens ? 1 : legacy)
                         : Float(emission.emission(group, maximum: p.emission)) * (1 / 255)
                     let glow = pulse > 0 ? base * 1.04 + SIMD3(51, 46, 37) : .zero
@@ -301,10 +317,12 @@ enum CityPixelLighting {
         if alpha < 255 { c *= Float(alpha) * (1 / 255) }
         return (UInt32(c.x + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.z + 0.5) << 16 | UInt32(alpha) << 24).littleEndian }
     fileprivate static func poolImage(_ color: UInt32, _ width: Int, _ height: Int, strength: (Int, Int) -> Float) -> CGImage {
-        let tint = rgb(color), bands = (0...255).map { pack(tint, UInt8($0)) }
+        let tint = rgb(color), bands = (0...16).map { pack(tint, UInt8(($0 * 255 + 8) / 16)) }
         return bitmap(width, height) { y, pixels in
             for x in 0..<width { let power = strength(x, y), toe = min(1, power * 8)
-                let band = Int(power * toe * (2 - toe) * 255 + 0.5)
+                // Dither between adjacent ink bands on the cached bitmap's texel lattice.
+                let cutoff = (Float(CityBayer.rank(x, y)) + 0.5) / 16
+                let band = Int(power * toe * (2 - toe) * 16 + 1 - cutoff)
                 pixels[x] = bands[band] } }.0 }
     private static func bitmap(_ w: Int, _ h: Int, row: (Int, UnsafeMutablePointer<UInt32>) -> Void) -> (CGImage, UnsafeRawPointer) {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
@@ -727,7 +745,7 @@ struct LightReceiver: Sendable {
                 guard !stamps.isEmpty else { return }
                 var layer = canvas
                 layer.blendMode = mask ? .destinationOut : .screen
-                if let opening { layer.clip(to: opening, options: inverse ? .inverse : []) }
+                if let opening { layer.clip(to: opening, style: FillStyle(antialiased: false), options: inverse ? .inverse : []) }
                 for stamp in stamps { let power = stamp.opacity, excess = power - 0.58
                     let coverage = mask ? min(1, power * 2.8) : excess > 0 ? 0.58 + 0.30 * excess / (0.30 + excess) : power
                     layer.opacity = canvas.opacity * coverage
@@ -924,8 +942,9 @@ extension CityRenderer {
         guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
     func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext { var canvas = context
-        canvas.clip(to: staticPaths.ground)
-        if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, options: .inverse) }
+        let hardEdge = FillStyle(antialiased: false)
+        canvas.clip(to: staticPaths.ground, style: hardEdge)
+        if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, style: hardEdge, options: .inverse) }
         return canvas }
     nonisolated static func pavementCastAnchor(_ p: CGPoint, height: CGFloat, geometry: CityLighting.GeometryKey) -> CGPoint {
         let dx = CGFloat(geometry.shadowXQuarterUnits) * height / 40, dy = CGFloat(geometry.shadowYQuarterUnits) * height / 40

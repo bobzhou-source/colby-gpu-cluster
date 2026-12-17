@@ -5,7 +5,7 @@ import SwiftUI
 func cityRGB(_ hex: Int) -> RGB { RGB(r: Double((hex >> 16) & 255), g: Double((hex >> 8) & 255), b: Double(hex & 255)) }
 struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, paletteBucket: Int, displayScale: CGFloat
     fileprivate(set) var scaleBucket: CGFloat, tile: CGRect
-    let content: CGRect, band: ZoomBand, grade: UInt16
+    let content: CGRect, band: ZoomBand, grade: Grade
     var snowEpoch: UInt32 = 0
     var roadConditionID: UUID?
     func hasSamePaint(as other: Self) -> Bool {
@@ -161,7 +161,7 @@ struct CitySnowSnapshot: Sendable {
         }
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: colorSpace, bitmapInfo: CityRGBABitmap.format, provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                       space: colorSpace, bitmapInfo: CityRGBABitmap.format, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }
 struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, staticPaths: CitySceneStaticPaths, sample: CityPalette.Sample, key: CityBaseRenderKey, cameraScale: CGFloat
@@ -207,11 +207,11 @@ enum CityHospitalGround {
             let rect = site.spill.cell(i).rect
             if visible.intersects(rect.cityBox(0, 0).projectedBounds) { admitted.citySurface(rect) }
         }
-        if !admitted.isEmpty { context.fill(admitted, with: .color(ink.opacity(strength))) }
+        if !admitted.isEmpty { context.fill(admitted, with: .color(ink.opacity(strength)), style: crisp) }
         let fringe = Curve.ss(0, 1, density - Double(whole))
         if fringe > 0 {
             let rect = site.spill.cell(whole).rect
-            if visible.intersects(rect.cityBox(0, 0).projectedBounds) { context.fill(rect.citySurface(), with: .color(ink.opacity(strength * fringe))) }
+            if visible.intersects(rect.cityBox(0, 0).projectedBounds) { context.fill(rect.citySurface(), with: .color(ink.opacity(strength * fringe)), style: crisp) }
         }
     }
 
@@ -227,8 +227,8 @@ enum CityHospitalGround {
             if visible.intersects(rect.cityBox(0, 0).projectedBounds) { bay(rect, hatch: &stripes, border: &edges) }
         }
         if !stripes.isEmpty {
-            context.fill(stripes, with: .color(hatch))
-            context.fill(edges, with: .color(border))
+            context.fill(stripes, with: .color(hatch), style: crisp)
+            context.fill(edges, with: .color(border), style: crisp)
         }
         let fringe = Curve.ss(0, 1, additional - Double(whole))
         if fringe > 0 {
@@ -236,10 +236,12 @@ enum CityHospitalGround {
             guard visible.intersects(rect.cityBox(0, 0).projectedBounds) else { return }
             var stripes = Path(), edges = Path()
             bay(rect, hatch: &stripes, border: &edges)
-            context.fill(stripes, with: .color(hatch.opacity(fringe)))
-            context.fill(edges, with: .color(border.opacity(fringe)))
+            context.fill(stripes, with: .color(hatch.opacity(fringe)), style: crisp)
+            context.fill(edges, with: .color(border.opacity(fringe)), style: crisp)
         }
     }
+    /// Live pavement overlays land on the same hard pixel edges as the cached plate beneath them.
+    private static var crisp: FillStyle { FillStyle(antialiased: false) }
 }
 enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
     private struct UncheckedPixels: @unchecked Sendable { let base: UnsafeMutableRawPointer }
@@ -257,14 +259,15 @@ enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
         if let snow { inspectSnow?(snow) }
         @Sendable func draw(_ strip: CGContext, top: Int, bottom: Int) {
             strip.interpolationQuality = .none
-            strip.setShouldAntialias(true)
-            strip.setAllowsAntialiasing(true)
+            // Ground art is pixel art: every fill and clip lands on whole device pixels, never blended vector edges.
+            strip.setAllowsAntialiasing(false)
+            strip.setShouldAntialias(false)
             strip.translateBy(x: 0, y: CGFloat(bottom))
             strip.scaleBy(x: 1, y: -1)
             strip.scaleBy(x: raster.pixelScale, y: raster.pixelScale)
             strip.translateBy(x: -tile.minX, y: -tile.minY)
             let bandRect = CGRect(x: tile.minX, y: tile.minY + CGFloat(top) / raster.pixelScale, width: tile.width, height: CGFloat(bottom - top) / raster.pixelScale)
-            CityGroundPlatePainter(request: request, context: strip, visible: bandRect.cityInset(-8)).draw(snow: snow) }
+            CityGroundPlatePainter(request: request, context: strip, visible: bandRect.cityInset(-8), pixelScale: raster.pixelScale).draw(snow: snow) }
         if bands == 1 {
             draw(cg, top: 0, bottom: raster.height)
         } else {
@@ -350,6 +353,24 @@ extension Path {
         addLine(to: d)
         closeSubpath() } }
 func cityClosedPath(_ points: [CGPoint]) -> Path { Path { $0.cityFill(points) } }
+fileprivate extension CityPixelGrid {
+    func addGroundLine(_ marks: inout Path, from a: CGPoint, to b: CGPoint, width: CGFloat) {
+        let dx = b.x - a.x, dy = b.y - a.y, major = max(abs(dx), abs(dy))
+        guard major > 0 else { return }
+        // addLine measures thickness along the minor axis, not perpendicular to the run.
+        addLine(&marks, from: a, to: b, cells: max(1, Int((width * hypot(dx, dy) / major / pitch).rounded()))) }
+    // The river banks and canyon approach are piecewise-linear projected contours.
+    func groundOutline(_ polygon: Path, width: CGFloat) -> Path {
+        var marks = Path(), start = CGPoint.zero, pen = CGPoint.zero
+        func edge(to p: CGPoint) { addGroundLine(&marks, from: pen, to: p, width: width); pen = p }
+        polygon.forEach { element in
+            switch element {
+            case let .move(to: p): (start, pen) = (p, p)
+            case let .line(to: p): edge(to: p)
+            case .closeSubpath: edge(to: start)
+            default: break
+            } }
+        return marks } }
 // Ground marks are anchored to the deposit, never to the viewport. Keep the low bed and its flecks in separate paint batches.
 struct CityGround {
     var bed = Path(), flecks = Path()
@@ -378,10 +399,12 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     typealias Shore = CityShoreline
     typealias Life = CityRiverLife
     typealias Map = CityScape
-    let request: CityGroundPlateRequest, context: CGContext, visible: CGRect
+    let request: CityGroundPlateRequest, context: CGContext, visible: CGRect, pixelScale: CGFloat
     var sample: CityPalette.Sample { request.sample }
+    /// Marks step on the texel lattice, coarsened to one device pixel when zoomed out so runs never drop out.
+    private var lattice: CityPixelGrid { CityPixelGrid(pitch: max(CityPixelGrid.texel, 1 / pixelScale)) }
     var band: ZoomBand { request.key.band }
-    var grade: Grade { Grade(bits: request.key.grade) }
+    var grade: Grade { request.key.grade }
     var scape: CityScape { request.scape }
     var paths: CitySceneStaticPaths { request.staticPaths }
     var roadCondition: CityRoadCondition? { request.roadCondition }
@@ -402,7 +425,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                        CGPoint(x: bounds.maxX, y: bounds.minY).cityProjection]
         let fz = Iso.fz, lip = 0.9 * fz, soil = 2.6 * fz, middle = 5.8 * fz, lower = 7.9 * fz, foot = 9.5 * fz, duskShadow = 0.08 * (0.35 + 0.65 * sample.dayAmount)
         fill(paths.ground.offsetBy(dx: 0, dy: foot + 11), Style.ink.color.opacity(duskShadow))
-        let ink = material(Style.ink), turf = RGB.mix(Style.leaf, Style.ground, 0.28)
+        let ink = material(Style.ink), turf = grade.vegetation(RGB.mix(Style.leaf, Style.ground, 0.28))
         for side in 0..<2 { let a = corners[side], b = corners[side + 1], shade = Double(side) * 0.18
             func point(_ t: CGFloat, _ drop: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t + drop) }
             func strip(_ top: CGFloat, _ bottom: CGFloat, from t0: CGFloat = 0, to t1: CGFloat = 1) -> Path {
@@ -410,7 +433,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             func rock(_ token: RGB) -> RGB { RGB.mix(token, Style.ink, shade) }
             let ochre = rock(cityRGB(0xAA7E50)), slate = rock(cityRGB(0x5C6276)), basalt = rock(cityRGB(0x444A5E)), under = rock(cityRGB(0x303648))
             for (top, bottom, tone) in [(soil, middle, slate), (middle, lower, basalt), (lower, foot, under), (lip, soil, ochre)] { fill(strip(top, bottom), material(tone)) }
-            let facetDark = material(basalt), facetLight = material(RGB.mix(slate, Style.paper, 0.12)), root = material(RGB.mix(ochre, Style.ink, 0.18)), moss = material(rock(Style.leafDeep))
+            let facetDark = material(basalt), facetLight = material(RGB.mix(slate, Style.paper, 0.12)), root = material(RGB.mix(ochre, Style.ink, 0.18))
+            let moss = material(rock(grade.vegetation(Style.leafDeep)))
             let undercut = material(RGB.mix(under, Style.ink, 0.32))
             for segment in 0..<26 { let seed = Self.hash("diorama-cliff-\(side)-\(segment)"), lo = CGFloat(segment) / 26, hi = CGFloat(segment + 1) / 26
                 if seed % 3 == 0 { let z = soil + CGFloat((seed >> 3) % 4) * 2.2, end = min(foot - 1.5, z + 7.5 + CGFloat((seed >> 6) % 3) * 3)
@@ -425,8 +449,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             for tooth in 0..<32 where tooth % 3 != 0 { let extra = CGFloat(1 + Self.hash("turf-tooth-\(side)-\(tooth)") % 2) * 1.4
                 teeth.addPath(strip(lip, lip + extra, from: CGFloat(tooth) / 32, to: CGFloat(tooth + 1) / 32)) }
             fill(teeth, grass)
-            for (drop, alpha, width) in [(foot, 0.68, 1.2), (soil, 0.35, 0.7)] { stroke([point(0, drop), point(1, drop)], color: ink.opacity(alpha), width: width) } }
-        for (index, corner) in corners.enumerated() { stroke([corner, CGPoint(x: corner.x, y: corner.y + foot)], color: ink.opacity(index == 1 ? 0.75 : 0.45), width: index == 1 ? 1.6 : 1) }
+            for (drop, alpha, width) in [(foot, 0.68, 1.2), (soil, 0.35, 0.7)] { paintLine(point(0, drop), point(1, drop), color: ink.opacity(alpha), width: width) } }
+        for (index, corner) in corners.enumerated() { paintLine(corner, CGPoint(x: corner.x, y: corner.y + foot), color: ink.opacity(index == 1 ? 0.75 : 0.45), width: index == 1 ? 1.6 : 1) }
     }
     // Seed in world space so tiling and zoom cannot cause texture to swim.
     private func drawFieldParcels() {
@@ -434,12 +458,13 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         let parcels = world.cityInset(-3).intersection(bounds)
         guard !parcels.isEmpty else { return }
         var washes = [Path](repeating: Path(), count: Self.washColors.count)
+        let wash = CityPixelGrid.detail
         forEachTurfCell(in: parcels, step: 2.35, cull: visible.cityInset(-12)) { x, y, seed, p in
             let drift = sin(x * 0.17 + sin(y * 0.19)) + sin(y * 0.13 - x * 0.09), tone = Int((drift + 2 + CGFloat(seed >> 60) / 8) / 2)
             let reach = 3.4 + CGFloat((seed >> 26) & 15) * 0.28, lift = 1.1 + CGFloat((seed >> 12) & 7) * 0.25
             let lean: CGFloat = seed & 8 == 0 ? -1 : 1
-            washes[tone].cityQuad(.init(x: p.x - reach, y: p.y - lean * lift), .init(x: p.x + reach * 0.35, y: p.y - lift * 0.85),
-                                 .init(x: p.x + reach, y: p.y + lean * lift), .init(x: p.x - reach * 0.3, y: p.y + lift * 0.7)) }
+            wash.addWedge(&washes[tone], .init(x: p.x - reach, y: p.y - lean * lift), .init(x: p.x + reach * 0.35, y: p.y - lift * 0.85),
+                          .init(x: p.x + reach, y: p.y + lean * lift), .init(x: p.x - reach * 0.3, y: p.y + lift * 0.7)) }
         let bladeWindow = world.cityInset(-2).intersection(bounds)
         var blades = [Path](repeating: Path(), count: Self.grassColors.count)
         if !bladeWindow.isEmpty {
@@ -470,9 +495,15 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                     grid.addLine(&blades[flower], from: CGPoint(x: top.x - grid.pitch, y: top.y), to: CGPoint(x: top.x + grid.pitch, y: top.y))
                     grid.addCell(&blades[i.isMultiple(of: 3) ? 5 : flower], at: CGPoint(x: top.x, y: top.y - grid.pitch)) } } }
         clipped(CollectionOfOne(paths.ground)) {
-            let dormant = [0x6B6A50, 0x8A8660, 0xA59F76]
-            for i in washes.indices { fill(washes[i], night(RGB.mix(Self.washColors[i], cityRGB(dormant[i]), grade.foliage)).opacity(0.38 - 0.08 * grade.overcast)) }
-            for i in blades.indices { fill(blades[i], night(cityRGB(Self.grassColors[i])).opacity(band == .province ? 0.52 : i < 3 ? 0.80 : 0.92)) } } }
+            for i in washes.indices {
+                fill(washes[i], night(grade.vegetation(Self.washColors[i])).opacity(0.38 - 0.08 * grade.overcast))
+            }
+            for i in blades.indices {
+                let pigment = grade.vegetation(cityRGB(Self.grassColors[i]))
+                fill(blades[i], night(pigment).opacity(band == .province ? 0.52 : i < 3 ? 0.80 : 0.92))
+            }
+        }
+    }
     private func forEachTurfCell(in bounds: CGRect, step: CGFloat, cull: CGRect, grain: Bool = false, _ paint: (CGFloat, CGFloat, UInt64, CGPoint) -> Void) {
         let firstColumn = Int(floor(bounds.minX / step)), lastColumn = Int(floor(bounds.maxX / step))
         for row in Int(floor(bounds.minY / step))...Int(floor(bounds.maxY / step)) { let rowSeed = UInt64(truncatingIfNeeded: row) &* 0x9E37_79B9_7F4A_7C15
@@ -483,7 +514,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 if cull.contains(p) { paint(x, y, seed, p) } } } }
     func draw(snow: CGImage?) {
         drawDioramaBase()
-        fill(paths.ground, night(RGB.mix(Self.meadow, cityRGB(0x7E7A5A), grade.foliage)))
+        fill(paths.ground, night(grade.vegetation(Self.meadow)))
         drawFieldParcels()
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
@@ -495,7 +526,6 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.addPath(paths.ground.cgPath)
             context.addPath(paths.river.cgPath)
             context.clip(using: .evenOdd)
-            context.interpolationQuality = .medium
             let p = field.cell / CGFloat(CitySnowSnapshot.samples), origin = Iso.project(field.origin.x, field.origin.y)
             context.concatenate(CGAffineTransform(a: Iso.s * p, b: Iso.fy * p, c: -Iso.s * p, d: Iso.fy * p, tx: origin.x, ty: origin.y))
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
@@ -520,28 +550,28 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         for b in roadPaint {
             let t = Curve.ss(0.15, 0.35, b.wear)
             fill(b.paint.sidewalk, t == 0 ? sidewalk : t == 1 ? chippedConcrete : weathered(0xB6B1A5, 0x858593, 0xA9A18C, 0x717079, t)) }
-        for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.28) }
+        for batch in roadPaint { fill(batch.paint.sidewalkJoints, joint) }
         for b in roadPaint {
             let t = Curve.ss(0.025, 0.175, b.wear)
             fill((b.paint.curb, t == 0 ? curb : t == 1 ? chalkStone : weathered(0xC8C2B5, 0x9695A3, 0xB8AB98, 0x847E8C, t)), (b.paint.curbLip, curbLip)) }
-        let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(Style.leafDeep)
+        let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(grade.vegetation(Style.leafDeep))
+        let mossDay = grade.vegetation(cityRGB(0x575B56)), mossNight = grade.vegetation(cityRGB(0x293237))
         for batch in roadPaint {
             let stain = Double(Curve.ss(0, 0.15, batch.wear)), moss = Double(Curve.ss(0.15, 0.35, batch.wear))
             let dirt = Double(Curve.ss(0.35, 0.60, batch.wear))
-            func pigment(_ fresh: Int, _ aged: Int, _ green: Int, _ bare: Int) -> RGB {
+            func pigment(_ fresh: Int, _ aged: Int, _ green: RGB, _ bare: Int) -> RGB {
                 let paving = RGB.mix(cityRGB(fresh), cityRGB(aged), stain)
-                return RGB.mix(RGB.mix(paving, cityRGB(green), moss), cityRGB(bare), dirt) }
-            let roadColor = surface(pigment(0x54585E, 0x636468, 0x575B56, 0x75664E), pigment(0x1E243A, 0x2C3140, 0x293237, 0x3C3735))
+                return RGB.mix(RGB.mix(paving, green, moss), cityRGB(bare), dirt) }
+            let roadColor = surface(pigment(0x54585E, 0x636468, mossDay, 0x75664E), pigment(0x1E243A, 0x2C3140, mossNight, 0x3C3735))
             let p = batch.paint
             fill((p.asphalt, roadColor), (p.tracks, track), (p.cracks, crack))
             fill((p.weeds, weed), (p.rubble, chalkStone)) }
         let p = paths.parkingPaint
-        if !p.curb.isEmpty { let planting = night(RGB.mix(Style.ground, Style.leafDeep, 0.26)), shadow = night(Style.ink).opacity(0.50)
+        if !p.curb.isEmpty {
+            let planting = night(grade.vegetation(RGB.mix(Style.ground, Style.leafDeep, 0.26))), shadow = night(Style.ink).opacity(0.50)
             fill((p.curb, curb), (p.asphalt, asphalt), (p.planting, planting))
             fill(p.aprons, asphalt)
-            func lip(_ path: Path, _ color: Color, _ width: CGFloat) { stroke(path, color, StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)) }
-            lip(p.curbReturnFeet, curbLip, 1.30)
-            lip(p.curbReturns, curb, 1.08)
+            fill((p.curbReturnFeet, curbLip), (p.curbReturns, curb))
             fill((p.lines, marking.opacity(0.32)), (p.stalls, marking.opacity(0.9)), (p.stopBases, shadow))
             fill((p.stopEnds, curbLip), (p.stopFronts, sidewalk), (p.stopTops, curb)) }
         if band != .province { drawParkingBays(marking) }
@@ -551,16 +581,20 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill(paint.zebra, marking.opacity(zebraOpacity * fade))
             if band != .province { fill(paint.stopBars, marking.opacity(min(1, zebraOpacity + 0.08) * fade)) } } }
     private func drawParkingBays(_ marking: Color) { var brackets = Path()
-        for spot in paths.placement.occupiedBays { guard roadCondition?.asphalt.contains(spot.roadAccess.cityProjection) != false else { continue }
+        let grid = lattice
+        for spot in paths.placement.occupiedBays {
             let along = spot.heading, across = along.cityNormal
             func radius(_ axis: CGVector) -> CGFloat { (abs(axis.dx) * spot.footprint.width + abs(axis.dy) * spot.footprint.height) / 2 }
             let halfLength = radius(along) + 0.22, halfWidth = radius(across) + 0.06
+            guard visible.intersects(spot.center.citySquare(halfLength + halfWidth).cityBox(0, 0).projectedBounds),
+                  roadCondition?.asphalt.contains(spot.roadAccess.cityProjection) != false else { continue }
             func point(_ end: CGFloat, _ side: CGFloat) -> CGPoint { spot.center.cityShift(along, end).cityShift(across, side).cityProjection }
             for end in [-halfLength, halfLength] {
-                brackets.cityLine(point(end, -halfWidth), point(end, halfWidth))
-                brackets.cityLine(point(end, 0), point(end > 0 ? end - 0.26 : end + 0.26, 0)) } }
-        if !brackets.isEmpty { stroke(brackets, marking.opacity(0.46), 0.55) } }
-    private func drawWorksCanyon(_ canyon: CanyonTerrain) { let palette = CanyonArtwork.Tone.allCases.map { material($0.pigment) }
+                grid.addGroundLine(&brackets, from: point(end, -halfWidth), to: point(end, halfWidth), width: 0.55)
+                grid.addGroundLine(&brackets, from: point(end, 0), to: point(end > 0 ? end - 0.26 : end + 0.26, 0), width: 0.55) } }
+        if !brackets.isEmpty { fill(brackets, marking.opacity(0.46)) } }
+    private func drawWorksCanyon(_ canyon: CanyonTerrain) {
+        let palette = CanyonArtwork.Tone.allCases.map { material($0.pigment(grade)) }
         fill(canyon.opening, palette[CanyonArtwork.Tone.basalt.rawValue])
         clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } }
         if let gate = scape.worksGate { let lip = canyon.rim.minX, y = gate.y - 2, edge = min(gate.x - 1.8, lip), rim = canyon.rim.minY
@@ -577,7 +611,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 context.clip(using: .evenOdd)
             }
             fill(ledge, material(Self.pebbleLight))
-            stroke(ledge, material(Self.bankSlateWet).opacity(0.55), lineWidth)
+            fill(lattice.groundOutline(ledge, width: lineWidth), material(Self.bankSlateWet).opacity(0.55))
             if clipped { context.restoreGState() } } }
     private static let bankTurf = cityRGB(0x628046), bankClay = cityRGB(0xB2804A), bankClayDark = cityRGB(0x92643A)
     private static let bankSlate = cityRGB(0x545A68), bankSlateWet = cityRGB(0x3A4050), stormSilt = cityRGB(0x5C6264)
@@ -592,30 +626,35 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         let lens = Map.riverIslandHalfLens(p.s), core = lateral(p, 0.70)
         return lens > 0 ? max(lateral(p, 0.31), min(core, Map.riverIslandLateral - lens - 2.4)) : core }
     private static let beach = Shore.bank(0, to: Water.surfaceZ, \.east) { $0.east - Shore.bevelRun }
-    private typealias RiverInk = (token: RGB, attenuation: Double, alpha: Double)
-    private typealias RiverTile = (path: Path, ink: RiverInk, stroke: CGFloat?)
+    private enum RiverPlant { case none, exposed, snowBearing }
+    private typealias RiverInk = (token: RGB, attenuation: Double, alpha: Double, plant: RiverPlant)
+    private typealias RiverTile = (path: Path, ink: RiverInk)
     private struct RiverPass: Sendable { let clips: [Path], tiles: [RiverTile], stormWash: Bool }
     // Bake geometry and clipping once. Weather and lighting remain per-frame.
     private static let riverArt: [RiverPass] = {
-        let river = Shore.rockyOpening, surfaceZ = Water.surfaceZ, fz = Iso.fz
+        let river = Shore.rockyOpening, surfaceZ = Water.surfaceZ, fz = Iso.fz, grid = CityPixelGrid.detail
         var passes: [RiverPass] = [], tiles: [RiverTile] = []
         func commit(_ clips: [Path] = [], wash: Bool = true) {
             passes.append(.init(clips: clips, tiles: tiles, stormWash: wash))
             tiles = [] }
-        func tone(_ token: RGB, _ attenuation: Double = 1, alpha: Double = 1) -> RiverInk { (token, attenuation, alpha) }
-        func fill(_ path: Path, _ ink: RiverInk) { tiles.append((path, ink, nil)) }
-        func stroke(_ path: Path, _ ink: RiverInk, _ width: CGFloat) { tiles.append((path, ink, width)) }
+        func tone(_ token: RGB, _ attenuation: Double = 1, alpha: Double = 1, plant: RiverPlant = .none) -> RiverInk {
+            (token, attenuation, alpha, plant)
+        }
+        func fill(_ path: Path, _ ink: RiverInk) { tiles.append((path, ink)) }
         func speckle(_ salt: String, count: Int, _ draw: (Station, UInt) -> Void) { for station in Map.riverStations { let seed = Int(station.s * 600)
                 for i in 0..<count { draw(station, Self.hash("\(salt)-\(seed)-\(i)")) } } }
         let clayTop = river.offsetBy(dx: 0, dy: -Water.turfZ * fz), slateTop = river.offsetBy(dx: 0, dy: -Water.clayZ * fz), surface = river.offsetBy(dx: 0, dy: Water.screenDrop)
-        for (face, ink) in [(river, Self.bankTurf), (clayTop, Self.bankClay), (slateTop, Self.bankSlate)] { fill(face, tone(ink)) }
-        for (rim, ink) in [(clayTop, Self.bankClayDark), (slateTop, Self.bankSlateWet)] { stroke(rim, tone(ink), 0.5) }
+        fill(river, tone(Self.bankTurf, plant: .exposed))
+        fill(clayTop, tone(Self.bankClay))
+        fill(slateTop, tone(Self.bankSlate))
+        for (rim, ink) in [(clayTop, Self.bankClayDark), (slateTop, Self.bankSlateWet)] { fill(grid.groundOutline(rim, width: 0.5), tone(ink)) }
         var clayGrit = Path(), slateGrit = Path()
         speckle("bank-grit", count: 3) { station, hash in
             let along = CGFloat(hash % 97) / 97 * 1.9, p = Map.riverPoint(station.s, lateral: station.west), clay = (hash >> 8) % 2 == 0
             let z = clay ? Water.turfZ - 0.05 - CGFloat((hash >> 10) % 3) * 0.05
                          : Water.clayZ - 0.05 - CGFloat((hash >> 10) % 3) * 0.04
-            let point = Iso.project(p.x - along * 0.5, p.y + along * 0.5, z), rect = CGRect(x: point.x.rounded() - 0.5, y: point.y, width: 1 + CGFloat((hash >> 12) % 2), height: 0.45)
+            let point = Iso.project(p.x - along * 0.5, p.y + along * 0.5, z)
+            let width = grid.snap(1 + CGFloat((hash >> 12) % 2)), rect = grid.rect(point.x - 0.5, point.y, width, grid.pitch)
             if clay { clayGrit.addRect(rect) } else { slateGrit.addRect(rect) } }
         fill(clayGrit, tone(Self.bankClayDark))
         fill(slateGrit, tone(Self.bankSlateWet))
@@ -627,11 +666,10 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         speckle("water-glint", count: 4) { station, hash in
             let fraction = 0.12 + CGFloat(hash % 89) / 89 * 0.76, p = Map.riverPoint(station.s + CGFloat((hash >> 8) % 7) * 0.002, lateral: Self.lateral(station, fraction))
             let point = Iso.project(p.x, p.y, surfaceZ)
-            glints.addRect(CGRect(x: point.x.rounded(), y: point.y.rounded(), width: 1 + CGFloat((hash >> 12) % 3), height: 0.5)) }
+            glints.addRect(grid.rect(point.x, point.y, grid.snap(1 + CGFloat((hash >> 12) % 3)), grid.pitch)) }
         fill(glints, tone(Self.waterFoam, 0.75, alpha: 0.32))
         let foam = tone(Self.waterFoam, 0.7, alpha: 0.85)
         var froth = Path()
-        let grid = CityPixelGrid.detail
         for (index, station) in Map.riverStations.enumerated() { let edge = Iso.project(station.x + station.west, station.y, surfaceZ)
             grid.addCell(&froth, at: edge, cells: index.isMultiple(of: 3) ? 2 : 1)
             let lens = Map.riverIslandHalfLens(station.s)
@@ -648,17 +686,19 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             beach.soil(Iso.project(p.x, p.y, surfaceZ * t), 0.47 + CGFloat((hash >> 10) % 3) * 0.08) }
         fill(beach.bed, tone(Self.pebble)); fill(beach.flecks, tone(Self.pebbleLight))
         commit([river])
-        let steps: [(width: CGFloat, z: CGFloat, wall: RGB, top: RGB)] = [
-            (Shore.islandSandStep, Shore.islandSandTopZ, Self.beachSandWet, Self.beachSand), (Shore.islandSoilStep, Shore.islandSoilTopZ, Self.bankClay, Self.islandSoil),
-            (0, 0, Self.bankTurf, Self.islandTurf),]
+        // The flat snow pass cuts out the river, including the island inside it.
+        let steps: [(width: CGFloat, z: CGFloat, wall: RiverInk, top: RiverInk)] = [
+            (Shore.islandSandStep, Shore.islandSandTopZ, tone(Self.beachSandWet), tone(Self.beachSand)),
+            (Shore.islandSoilStep, Shore.islandSoilTopZ, tone(Self.bankClay), tone(Self.islandSoil)),
+            (0, 0, tone(Self.bankTurf, plant: .exposed), tone(Self.islandTurf, plant: .snowBearing))]
         var bottom = Water.surfaceZ
         for (width, top, wall, cap) in steps { let count = max(1, Int(ceil((top - bottom) * Iso.fz * 2)))
             let riser = Path { for index in 0..<count { let z = bottom + (top - bottom) * CGFloat(index) / CGFloat(count)
                 $0.addPath(Shore.islandLens(expand: width, z: z)) } }
-            fill(riser, tone(wall, 1))
-            fill(Shore.islandLens(expand: width, z: top), tone(cap, 1))
+            fill(riser, wall)
+            fill(Shore.islandLens(expand: width, z: top), cap)
             bottom = top }
-        fill(Shore.islandLens(expand: -0.9, z: 0), tone(Self.islandTurfLight, 1, alpha: 0.55))
+        fill(Shore.islandLens(expand: -0.9, z: 0), tone(Self.islandTurfLight, alpha: 0.55, plant: .snowBearing))
         commit()
         let rippleWindows: [(s0: CGFloat, s1: CGFloat, f0: CGFloat, f1: CGFloat)] = [
             (0.13, 0.30, -0.65, -0.30), (0.36, 0.41, -0.45, 0.45), (0.62, 0.67, -0.45, 0.45), (0.78, 0.82, -0.45, 0.45), (0.83, 0.89, 0.25, 0.70)]
@@ -666,10 +706,10 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         var midStreaks = Path(), foamStreaks = Path()
         for index in 0..<18 { let hash = Self.hash("ripple-\(index)"), window = rippleWindows[index % rippleWindows.count], s = window.s0 + (window.s1 - window.s0) * CGFloat(hash % 89) / 89
             let fraction = window.f0 + (window.f1 - window.f0) * CGFloat((hash >> 8) % 71) / 71, width = fraction < 0 ? Map.riverHalfWidth(s) : Map.riverEastBank(s)
-            let p = Map.riverPoint(s, lateral: fraction * (width - 1.2)), point = Iso.project(p.x, p.y, surfaceZ), px = point.x.rounded(), py = point.y.rounded()
-            let segW = 2 + CGFloat((hash >> 16) % 2)
-            CityGround.ripple(segW * 2) { dx, dy, w in midStreaks.addRect(CGRect(x: px - segW + dx, y: py - dy, width: w, height: 1)) }
-            if index % 2 == 0 { foamStreaks.addRect(CGRect(x: px - segW * 0.5, y: py, width: segW, height: 1)) } }
+            let p = Map.riverPoint(s, lateral: fraction * (width - 1.2)), point = Iso.project(p.x, p.y, surfaceZ)
+            let segW = 2 + CGFloat((hash >> 16) % 2), height = 2 * grid.pitch
+            CityGround.ripple(segW * 2) { dx, dy, w in midStreaks.addRect(grid.rect(point.x - segW + dx, point.y - dy, grid.snap(w), height)) }
+            if index % 2 == 0 { foamStreaks.addRect(grid.rect(point.x - segW * 0.5, point.y, grid.snap(segW), height)) } }
         fill(midStreaks, ripple); fill(foamStreaks, brightFoam)
         for index in 0..<8 { let hash = Self.hash("lily-\(index)"), station = CGFloat(hash % 83), offset = CGFloat((hash >> 8) % 5), range = Map.riverIslandRange, island = index.isMultiple(of: 2)
             let s = island ? range.lowerBound + (range.upperBound - range.lowerBound) * station / 83 : 0.83 + 0.06 * station / 83
@@ -678,10 +718,12 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             let world = Map.riverPoint(s, lateral: lateral)
             guard !Life.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = Iso.project(world.x, world.y, surfaceZ)
-            fill(lily(at: point, rx: 2.6, ry: 1.5), tone(Style.leafDeep))
-            fill(lily(at: point, rx: 1.6, ry: 1), tone(Style.leaf))
-            if hash % 3 == 0 { fill(lily(at: point, rx: 0.8, ry: 0.8), tone(Style.blossom)) } }
-        let unit = Life.unit, padZ = surfaceZ + 0.02, padColor = tone(RGB.mix(Style.leaf, Style.water, 0.25), 0.8), blossomColor = tone(Style.blossom, 0.8)
+            fill(lily(at: point, rx: 2.6, ry: 1.5), tone(Style.leafDeep, plant: .exposed))
+            fill(lily(at: point, rx: 1.6, ry: 1), tone(Style.leaf, plant: .exposed))
+            if hash % 3 == 0 { fill(lily(at: point, rx: 0.8, ry: 0.8), tone(Style.blossom, plant: .exposed)) } }
+        let unit = Life.unit, padZ = surfaceZ + 0.02
+        let padColor = tone(RGB.mix(Style.leaf, Style.water, 0.25), 0.8, plant: .exposed)
+        let blossomColor = tone(Style.blossom, 0.8, plant: .exposed)
         for station in Life.stations { let hash = station.hash
             guard hash % 6 < 3 else { continue }
             let count = 2 + Int((hash >> 6) % 3), baseLateral = Life.openLateral(s: station.s, hash: hash)
@@ -712,8 +754,10 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             if seed % 3 == 0 { stone(s + 0.009, -half + 0.61, Water.clayZ, seed >> 9) } }
         for i in 0..<13 { let s = Map.riverIslandRange.lowerBound + CGFloat(i) * 0.0075, w = Map.riverIslandHalfLens(s) + Shore.islandSandStep * 0.54
             for side: CGFloat in [-1, 1] { stone(s, Map.riverIslandLateral + side * w, Shore.islandSandTopZ, Self.hash("islet-rock-\(i)-\(side)")) } }
-        for (path, color) in [(footprints, 0x2A4947), (facets, 0x53616A), (caps, 0x7F8D87), (seams, 0xBFC3AB), (lichen.bed, 0x5E963F), (lichen.flecks, 0x96AB5B)] {
+        for (path, color) in [(footprints, 0x2A4947), (facets, 0x53616A), (caps, 0x7F8D87), (seams, 0xBFC3AB)] {
             fill(path, tone(cityRGB(color))) }
+        fill(lichen.bed, tone(cityRGB(0x5E963F), plant: .snowBearing))
+        fill(lichen.flecks, tone(cityRGB(0x96AB5B), plant: .snowBearing))
         commit()
         return passes }()
     private func clipped(_ clips: some Collection<Path>, draw: () -> Void) { if clips.isEmpty { return draw() }
@@ -723,9 +767,17 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         context.restoreGState() }
     private func drawRiver() {
         for pass in Self.riverArt {
-            clipped(pass.clips) { for (path, ink, width) in pass.tiles { let token = pass.stormWash ? RGB.mix(ink.token, Self.stormSilt, 0.3 * grade.overcast) : ink.token
-                    let color = night(token, ink.attenuation), graded = ink.alpha == 1 ? color : color.opacity(ink.alpha)
-                    if let width { stroke(path, graded, width) } else { fill(path, graded) } } } } }
+            clipped(pass.clips) {
+                for (path, ink) in pass.tiles {
+                    var token = ink.token
+                    if ink.plant != .none { token = grade.vegetation(token, top: ink.plant == .snowBearing) }
+                    if pass.stormWash { token = .mix(token, Self.stormSilt, 0.3 * grade.overcast) }
+                    let color = night(token, ink.attenuation)
+                    fill(path, ink.alpha == 1 ? color : color.opacity(ink.alpha))
+                }
+            }
+        }
+    }
     private static func lily(at point: CGPoint, rx: CGFloat, ry: CGFloat) -> Path { Path { CityPixelGrid.detail.addDisc(&$0, at: point, rx: rx, ry: ry) } }
     private func drawCityDetail() { guard band == .street else { return }
         let asphalt = roadCondition?.asphalt ?? paths.asphalt
@@ -738,24 +790,40 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let side: CGFloat = 0.26
                 fill(point.citySquare(side / 2).citySurface(), manholeInk)
                 for i: CGFloat in [-1, 1] { let y = point.y + i * side / 5, width = side * 0.31
-                    stroke([Iso.project(point.x - width, y), Iso.project(point.x + width, y)], color: grate, width: 0.4) } } } }
+                    paintLine(Iso.project(point.x - width, y), Iso.project(point.x + width, y), color: grate, width: 0.4) } } } }
     private typealias Coat = (Path, Color)
     private func fill(_ a: Coat, _ b: Coat, _ c: Coat? = nil) {
         fill(a.0, a.1)
         fill(b.0, b.1)
         if let c { fill(c.0, c.1) } }
     private func fill(_ path: Path, _ color: Color) { context.fill(path, with: .color(color)) }
-    private func stroke(_ path: Path, _ color: Color, _ width: CGFloat) { context.stroke(path, with: .color(color), lineWidth: width) }
-    private func stroke(_ path: Path, _ color: Color, _ style: StrokeStyle) { context.stroke(path, with: .color(color), style: style) }
-    private func stroke(_ points: [CGPoint], color: Color, width: CGFloat) { stroke(Path { $0.addLines(points) }, color, width) } }
+    private func paintLine(_ a: CGPoint, _ b: CGPoint, color: Color, width: CGFloat) {
+        let grid = lattice, padding = width + grid.pitch
+        let bounds = CGRect(x: min(a.x, b.x) - padding, y: min(a.y, b.y) - padding,
+                            width: abs(a.x - b.x) + 2 * padding, height: abs(a.y - b.y) + 2 * padding)
+        guard visible.intersects(bounds) else { return }
+        fill(Path { grid.addGroundLine(&$0, from: a, to: b, width: width) }, color) } }
 struct CanyonArtwork: Sendable {
     enum Tone: Int, CaseIterable, Sendable { case waterDeep, waterJade, waterShallows, foam, whitewater
         case shale, slate, basalt, amber, damp, cleft, gravel, quartz
-        case moss, grass, grassLight, coniferDark, conifer, coniferTip, trunk
-        private static let palette = [
-            0x2D7086, 0x3A8291, 0x499396, 0x8FC6C4, 0xCFE6DC, 0x6F6F72, 0x595F69, 0x49505C, 0x8B7C63, 0x4B6765, 0x37404A, 0x8B8D71, 0xB5AC8F, 0x6C7F50, 0x829352,
-            0xA2AC6A, 0x305041, 0x4C6F47, 0x759052, 0x50433B, ].map(cityRGB)
-        var pigment: RGB { Self.palette[rawValue] } }
+        case moss, grass, grassLight, coniferDark, conifer, coniferTip, trunk, wallMoss, coniferCap
+        private static let mossInk = cityRGB(0x6C7F50), coniferInk = cityRGB(0x4C6F47)
+        private static let minerals = [
+            0x2D7086, 0x3A8291, 0x499396, 0x8FC6C4, 0xCFE6DC, 0x6F6F72, 0x595F69, 0x49505C, 0x8B7C63, 0x4B6765, 0x37404A, 0x8B8D71, 0xB5AC8F
+        ].map(cityRGB)
+        func pigment(_ grade: Grade) -> RGB {
+            switch self {
+            case .moss, .wallMoss: grade.vegetation(Self.mossInk, top: self == .moss)
+            case .grass: grade.vegetation(cityRGB(0x829352), top: true)
+            case .grassLight: grade.vegetation(cityRGB(0xA2AC6A), top: true)
+            case .coniferDark: grade.vegetation(cityRGB(0x305041))
+            case .conifer, .coniferCap: grade.vegetation(Self.coniferInk, top: self == .coniferCap)
+            case .coniferTip: grade.vegetation(cityRGB(0x759052), top: true)
+            case .trunk: cityRGB(0x50433B)
+            default: Self.minerals[rawValue]
+            }
+        }
+    }
     let layers: [(tone: Tone, path: Path)], water: Path, waterBounds: CGRect, lightTerrain: CityPixelLighting.SurfaceField
     // A paint layer and its lighting receivers share one quarter-height and palette key.
     private struct Stamp { let tone: Tone
@@ -782,7 +850,7 @@ struct CanyonArtwork: Sendable {
         // Keep adjacent faces wound consistently: their union masks the water below.
         func face(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, shade: CGFloat, seed: Int) { var bottom = low
             for seam in strata where seam > bottom { let top = min(high, seam), grain = seed % 9, color: Tone = if seam <= -16 { .damp } else if seam <= -13 { grain <= 2 ? .cleft : .basalt }
-                else if seam <= -9 { grain <= 1 ? .shale : .slate } else if seam <= -5 && grain <= 1 { .amber } else if seam > -5 && (1...3).contains(grain) { .moss }
+                else if seam <= -9 { grain <= 1 ? .shale : .slate } else if seam <= -5 && grain <= 1 { .amber } else if seam > -5 && (1...3).contains(grain) { .wallMoss }
                 else { shade == 0 ? .shale : .slate }
                 let a = CityWorldAnchor(x: x, y: y, z: top), b = CityWorldAnchor(x: ex, y: ey, z: top), c = CityWorldAnchor(x: ex, y: ey, z: bottom), d = CityWorldAnchor(x: x, y: y, z: bottom)
                 addFace(x - y <= ex - ey ? [a, b, c, d] : [b, a, d, c], at: top, tone: color)
@@ -791,7 +859,7 @@ struct CanyonArtwork: Sendable {
         typealias Stratum = (run: CGFloat, z: CGFloat, period: Int, vein: Tone, rock: Tone)
         // Lateral run, elevation and mineral variation for successive north and west rim steps.
         let descent: [Stratum] = [
-            (0.21, -1.35, 3, .slate, .moss), (0.74, -1.67, 4, .quartz, .grass), (1.10, -3.75, 5, .amber, .shale), (1.68, -4.06, 3, .grassLight, .gravel),
+            (0.21, -1.35, 3, .slate, .wallMoss), (0.74, -1.67, 4, .quartz, .grass), (1.10, -3.75, 5, .amber, .shale), (1.68, -4.06, 3, .grassLight, .gravel),
             (2.02, -6.35, 4, .slate, .shale), (2.72, -6.73, 4, .quartz, .moss), (3.15, -9.15, 5, .amber, .slate)]
         for (side, edge) in [rimEdge.north, rimEdge.west].enumerated() {
             func flight(_ index: Int) -> [CityWorldAnchor] { let p = edge[index], bend = 0.26 * sin(CGFloat(index) * 0.64) + 0.19 * sin(CGFloat(index) * 2.02)
@@ -874,7 +942,7 @@ struct CanyonArtwork: Sendable {
                     rock(x, y, at: h, width: 0.31 + CGFloat(seed % 6) * 0.076, height: 0.31 + CGFloat(seed % 4) * 0.13, seed: seed)
                 } else {
                     let half = 0.26 + CGFloat(seed % 5) * 0.1
-                    block(x, y, half, h, h + 0.20, colors: (.conifer, .coniferDark, .conifer))
+                    block(x, y, half, h, h + 0.20, colors: (.coniferCap, .coniferDark, .conifer))
                     block(x, y, half * 0.55, h + 0.20, h + 0.38, colors: (.coniferTip, .conifer, .conifer)) } } }
         let sorted = stamps.sorted { $0.key < $1.key }
         layers = sorted.map { ($0.value.tone, $0.value.path) }
@@ -1013,7 +1081,7 @@ final class CityProvinceDepth {
                     if occlusion.isEmpty { occlusion = hull.path } else { occlusion.addPath(hull.path) }
                 }
             }
-            if !occlusion.isEmpty { layer.clip(to: occlusion, options: .inverse) } }
+            if !occlusion.isEmpty { layer.clip(to: occlusion, style: FillStyle(antialiased: false), options: .inverse) } }
         if !hidden { sink?.record(entity) }
         paint(&layer) } }
 private extension CGRect { var isFiniteRect: Bool { !isInfinite && minX.isFinite && minY.isFinite && maxX.isFinite && maxY.isFinite } }

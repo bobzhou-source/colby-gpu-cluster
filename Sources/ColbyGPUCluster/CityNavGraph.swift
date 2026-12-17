@@ -37,7 +37,8 @@ struct FlowCache: Sendable {
         let tree = CityPathGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
             if a == root { return (b, 0) }
             let p = g.nodes[b].point, q = g.nodes[a].point
-            return allowing(p, q) ? (b, p.cityDistance(q)) : nil })
+            let clear = g.isAir(a, b) ? allowing(p, p) && allowing(q, q) : allowing(p, q)
+            return clear ? (b, p.cityDistance(q)) : nil })
         let next = g.nodes.indices.map { i in tree.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
         let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
         if fields[key] == nil {
@@ -167,6 +168,45 @@ struct CityPathGraph: Sendable {
                 indexVehicleEdge(CGPoint(x: stall.center.x, y: lot.aisleRect.midY), stall.center,
                                  half: 0.5 * min(stall.rect.width, stall.rect.height)) } } }
 
+    // The atlas knows lot outlines, but only the installed building plan includes
+    // stoops and façade details. Fit the *anchors*, not just the links: no corner
+    // detour can finish inside a swept solid. Keep the same node IDs and topology.
+    mutating func fitFrontages(_ world: WorldSnapshot) {
+        let radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
+        var changed = false
+        for i in nodes.indices {
+            let n = nodes[i]
+            guard n.deckOrd == 0, n.kind == .doorway || n.kind == .apron || n.kind == .park || n.kind == .sidewalk else { continue }
+            let p = SIMD3(Float(n.x), Float(n.y), Float(n.z))
+            guard !world.motion.walkable(from: p, to: p, field: world.field) else { continue }
+            var best: CGPoint?, distance = 2 * radius
+            func consider(_ q: CGPoint) {
+                let d = n.point.cityDistance(q)
+                guard d < distance, bounds.contains(q), walkable(q) else { return }
+                let foot = SIMD3(Float(q.x), Float(q.y), p.z)
+                let support = world.motion.support(foot, world.field)
+                guard support.surface == .ground, abs(support.z - p.z) < 0.01,
+                      world.motion.walkable(from: foot, to: foot, field: world.field) else { return }
+                best = q; distance = d
+            }
+            world.motion.nearby(n.point.citySquare(2 * radius)) { _, box in
+                let r = box.footprint.cityInset(-0.31)
+                guard r.contains(n.point), box.minZ <= n.z + 0.55, box.maxZ > n.z + 0.001 else { return }
+                consider(.init(x: r.minX, y: n.y)); consider(.init(x: r.maxX, y: n.y))
+                consider(.init(x: n.x, y: r.minY)); consider(.init(x: n.x, y: r.maxY))
+            }
+            guard let best else { continue }
+            nodes[i] = .init(id: i, point: best, z: n.z, kind: n.kind, plotID: n.plotID)
+            changed = true
+        }
+        guard changed else { return }
+        grid = WorldSpace.Grid(4)
+        for n in nodes { grid.insert(n.id, at: n.point) }
+        reindexFootEdges()
+        let active = closures
+        if !active.isEmpty { setDynamicClosures(.empty); setDynamicClosures(active) }
+    }
+
     /// Rebuild after adding or compacting the foot graph; closures do not change the index.
     mutating func reindexFootEdges() {
         edgeGrid = WorldSpace.Grid(6)
@@ -282,6 +322,43 @@ struct CityPathGraph: Sendable {
             if best.1 == Int.max { for id in nodes.indices { rank(id) } }
         }
         return best.1 == Int.max ? nil : best.1
+    }
+    // Static links can outlive a particular pavilion, stair or district frontage. Route
+    // the obstructed leg around its actual swept corners, not through a smaller collider.
+    // Return intermediate points as a stack; the original controller owns the destination.
+    func footDetour(from p: SIMD3<Float>, to q: SIMD3<Float>, world: WorldSnapshot,
+                    hazards: WorldSpace.Hazards, onDeck: Bool) -> [SIMD3<Float>]? {
+        let a = CGPoint(city: p), b = CGPoint(city: q), radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
+        let clearance = 0.3 + radius / 2, bounds = CGRect.citySpan(a, b).cityInset(-clearance)
+        var points = [p, q]
+        func corners(_ box: CityWorldBox) {
+            guard box.minZ <= CGFloat(max(p.z, q.z)) + 0.55, box.maxZ > CGFloat(min(p.z, q.z)) + 0.001 else { return }
+            for c in box.footprint.cityInset(-clearance).cityCorners where bounds.contains(c) || c.cityDistance(a) + c.cityDistance(b) <= bounds.width + bounds.height + clearance * 2 {
+                var s = SIMD3(Float(c.x), Float(c.y), p.z)
+                let support = world.motion.support(s, world.field)
+                guard support.surface == .ground, abs(support.z - p.z) <= Locomotion.Kind.civilian.trait.stepH else { continue }
+                s.z = support.z
+                if world.motion.walkable(from: s, to: s, field: world.field), !points.contains(s) { points.append(s) }
+            }
+        }
+        world.motion.nearby(bounds) { _, box in corners(box) }
+        for site in world.field.districtSolids.footprints where site.rect.intersects(bounds) {
+            corners(site.rect.cityBox(0, site.tag == .hospital ? 8.4 : 1.5))
+        }
+        for pier in world.motion.gatePiers where pier.intersects(bounds) { corners(pier.cityBox(0, 2.6)) }
+        for wall in world.motion.barriers where wall.footprint.intersects(bounds) { corners(wall) }
+        guard points.count > 2 else { return nil }
+        let indices = Array(points.indices)
+        let tree = Self.search(count: points.count, from: 0, neighbors: { _ in indices }, cost: { i, j in
+            guard i != j, j != 0, !(i == 0 && j == 1) else { return nil }
+            let u = CGPoint(city: points[i]), v = CGPoint(city: points[j])
+            guard permits(u, v, exiting: i == 0), hazards.canTraverse(from: u, to: v),
+                  world.motion.walkable(from: points[i], to: points[j], field: world.field),
+                  onDeck || !surface.blocks(u, v, by: [.road, .river]) || walkable(u, v) else { return nil }
+            return (j, u.cityDistance(v))
+        }, estimate: { CGPoint(city: points[$0]).cityDistance(b) }, goal: { $0 == 1 })
+        guard tree.destination != nil else { return nil }
+        return tree.ancestors(from: 1).dropFirst().compactMap { $0 == 0 ? nil : points[$0] }
     }
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
         var scratch = SearchScratch()
@@ -535,7 +612,7 @@ struct CityPathGraph: Sendable {
         for row in 0..<2 { for col in 0..<3 {
             let p = CGPoint(x: min(inner.maxX, max(inner.minX, silo.minX - 3 + CGFloat(col) * 1.2)), y: min(inner.maxY, max(inner.minY, silo.minY - 0.6 + CGFloat(row) * 1.2)))
             if let y = put(p, .deck) { moor(y, 2) } } }
-        let anchor = CGPoint(x: slab.midX + 3.5, y: slab.maxY - 1.6)
+        let anchor = CivicArchetype.shuttleLanding(on: slab)
         guard let pad = put(anchor, .deckPad) ?? (1...10).cityFirst({ i in ring(anchor, CGFloat(i) * 0.4, max(8, i * 4)).cityFirst { put($0, .deckPad) } }) else { return }
         pads[plot.id] = pad; moor(pad, 3)
         // Every deck node must reach its pad on foot; stitch stragglers to the nearest reached node with a clear segment.

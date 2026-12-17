@@ -418,8 +418,10 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         case .alien: return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
         case .meteor: return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 3) }
         case .zombies: return shamblerFocus(agents); case .kaijuBeam: return kaiju.strikeFocus
-        case .golemWard: return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
-        case .dragon: return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
+        case .golemWard:
+            let p = fantasy.golem.center
+            return CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(p.x, p.y, CityVoxelGolemMeadow.floorZ)).cityCenter
+        case .dragon: return fantasyHoverPoint(fantasy, agents: agents, kind: .dragon)
         case .cthulhu: return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
         case .yellowKing: return fantasyHoverPoint(fantasy, agents: agents, kind: .yellowKing)
         case .eldritch:
@@ -686,8 +688,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         if options.focuses("port") { let pier = CityVoxelWaterfront.pivot, berth = CityVehicleSystem.ferryDock.mooring
             centerCamera(on: IsoProjection.project((pier.x + berth.x) / 2, (pier.y + berth.y) / 2)) }
         if options.focuses("camp"), let k = primaryCamp(director.campground) { centerCamera(on: staticPaths.campgrounds[k].center.cityProjection) }
-        if options.focuses("titan") { let center = frame.fantasy.golem.center
-            centerCamera(on: CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemMeadow.floorZ)).cityCenter) }
+        if options.focuses("titan"), let p = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents, showcase: .golemWard) { centerCamera(on: p) }
         if options.focuses("fantasy"), let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents, showcase: options.fantasy) { centerCamera(on: point) }
         else if options.focuses("ufo") { centerCamera(on: IsoProjection.project(frame.ufo.x, frame.ufo.y, frame.ufo.altitude * 0.45)) }
         else if options.focuses("kaiju") { centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8)) }
@@ -880,6 +881,23 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if let stop = CityRenderBenchmark.stops(frame, scape, paths).first(where: { $0.kind == shot && match($0.id) }) { return fixed(stop.focus) }
         case "depot":
             if !world.field.depot.isNull { return fixed(world.field.depot.cityCenter.cityProjection) }
+        case "airfield", "skyport":
+            let shuttles = shot == "skyport"
+            let pads = world.crews.compactMap { c in c.role != .ufo && (c.role == .shuttle) == shuttles ? c.air?.home : nil }
+            if !pads.isEmpty { return fixed(pads.reduce(CGRect.null) { $0.union($1.citySquare(0.1)) }.cityCenter.cityProjection) }
+        case "gate":
+            if let gate = scape.worksGate { return fixed(gate.cityProjection) }
+        case "ferry":
+            return { vehicle($0.vehicles.ferry) }
+        case "freight":
+            if let truck = frame.vehicles.ambient.first(where: { $0.paintRow == .freightTruck && $0.loaded })
+                ?? frame.vehicles.ambient.first(where: { $0.paintRow == .freightTruck }) {
+                return { $0.vehicles.ambient.first(where: { $0.id == truck.id }).map(vehicle) }
+            }
+        case "waterfall":
+            if let spill = frame.sitePoses.values.compactMap(\.waterfall).max(by: { $0.dropTexels < $1.dropTexels }) {
+                let a = spill.lip, b = spill.impact
+                return fixed(IsoProjection.project((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)) }
         case "fire":
             if let id = world.fires.first(where: { match($0.plotID) || scope == String($0.id) })?.id {
                 return { $0.directives.world.fires.first { $0.id == id }.map { IsoProjection.project($0.point.x, $0.point.y, $0.z) } } }

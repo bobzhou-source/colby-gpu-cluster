@@ -321,6 +321,207 @@ import simd
         }
     }
 
+    func testStationaryCitizensSeparateAtOccupiedCrosswalk() throws {
+        let city = CityScape.build(snapshot: Self.liveColby)
+        let traffic = CityTrafficControl(network: city.roadNetwork)
+        let i = try XCTUnwrap(traffic.crosswalks.firstIndex { $0.band.minX > 4 && $0.band.midY > 4 })
+        let stripe = traffic.crosswalks[i].band
+        let field = WorldField(w: Int(stripe.maxX / 2) + 4, h: Int(stripe.maxY / 2) + 4)
+        var motion = Locomotion(), a = walker(1, Float(stripe.minX - 0.01), Float(stripe.midY))
+        var b = walker(2, a.p.x, a.p.y)
+        let curb = b.p
+        for tick in 0..<12 {
+            motion.citizens = [a, b]; motion.indexBodies([])
+            func step(_ body: inout Locomotion.Body) {
+                body.prev = body.p
+                _ = CityAgentSystem.resolveFooting(&body, active: false, motion: motion, field: field,
+                                                   dt: Float(WorldClock.dt), traffic: traffic,
+                                                   date: Motion.date(Double(tick) * WorldClock.dt), occupied: [i])
+                XCTAssertFalse(stripe.contains(CGPoint(city: body.p)))
+                XCTAssertLessThanOrEqual(simd_distance(body.p, body.prev), body.kind.vmax * Float(WorldClock.dt))
+            }
+            step(&a); step(&b)
+        }
+        XCTAssertGreaterThan(abs(b.p.y - curb.y), 0.01, "Closed crossing must deflect the push along the curb")
+        XCTAssertGreaterThanOrEqual(simd_distance(a.p, b.p), 2 * a.kind.trait.radius - 0.002)
+    }
+
+    func testOccupiedZebraCannotBeBypassedAlongItsOutsideEdge() throws {
+        let traffic = CityTrafficControl(network: CityScape.build(snapshot: Self.liveColby).roadNetwork)
+        let i = try XCTUnwrap(traffic.crosswalks.firstIndex { $0.crossesHorizontal && $0.band.minX > 4 && $0.band.minY > 4 })
+        let band = traffic.crosswalks[i].band
+        let field = WorldField(w: Int(band.maxX / 2) + 4, h: Int(band.maxY / 2) + 4)
+        var b = walker(1, Float(band.minX - 0.1), Float(band.minY - CityTrafficControl.curbWait))
+        // A displaced walker aims diagonally for the far landing. Its first
+        // stride would enter the traffic lane before touching the painted band.
+        b.prev = b.p
+        b.p += SIMD3(0.04, 0.5, 0)
+        _ = CityAgentSystem.resolveFooting(&b, active: true, motion: Locomotion(), field: field, dt: Float(WorldClock.dt),
+                                           traffic: traffic, date: Motion.date(0), occupied: [i], stripe: i)
+        XCTAssertLessThanOrEqual(CGFloat(b.p.y), band.minY)
+        XCTAssertGreaterThan(b.p.x, b.prev.x)
+    }
+
+    // Dec 17, 12:03 Colby replay. Keep scheduler order, identities shared across jobs,
+    // allocations, pending reasons and GPU load; omit account names and command strings.
+    nonisolated static var liveColby: ClusterSnapshot {
+        let start = Motion.date(819_219_880.802349)
+        func job(_ id: Int, _ node: String, _ elapsed: Int, _ limit: Int, _ type: String? = nil, _ count: Int = 0) -> ClusterJob {
+            let user = id == 101833 ? "a" : id == 17414 ? "b" : id == 100342 ? "c" : id == 100481 ? "d" : node == "n9" ? "e" : "f"
+            return ClusterJob(id: String(id), user: user, name: "run", state: "RUNNING", elapsedSeconds: elapsed,
+                              limitSeconds: limit, remainingSeconds: limit - elapsed, nodeList: node, reason: "",
+                              gpuRequests: count == 0 ? [] : [.init(type: type, count: count)],
+                              partition: id == 17414 ? "unlimited" : count > 0 ? "gpu" : "normal", startTime: start - Double(elapsed))
+        }
+        typealias Device = (Double, Double, Double, Double)
+        var telemetry = GPUTelemetrySnapshot(sampledAt: Motion.date(819_219_877.541767))
+        func gpu(_ n: Int, _ model: String, _ vram: Double, _ cores: Int, _ memory: Int, _ allocated: Int,
+                 _ jobs: [ClusterJob], _ devices: [Device]) -> ClusterNode {
+            let name = "n\(n)", reserved = n == 15, profile = n == 16 ? "rtxpro6000" : model.lowercased()
+            let samples = devices.enumerated().map { i, d in
+                GPUDeviceTelemetry(index: i, name: model, utilizationPercent: d.0, memoryUsedMiB: d.1,
+                                   memoryTotalMiB: vram, powerDrawWatts: d.3, temperatureCelsius: d.2)
+            }
+            telemetry.nodes[name] = GPUNodeTelemetry(name: name, devices: samples)
+            let extra = n == 2 ? ["aleja"] : n == 1 ? ["madison"] : []
+            return ClusterNode(name: name, gres: [.init(gpuType: model, profile: profile, vramGB: vram / 1024,
+                               count: devices.count, used: n == 2 ? 1 : devices.count)], state: "mixed",
+                               status: reserved ? .drain : .partial, stateLabel: reserved ? "Reserved" : "Partial",
+                               jobs: jobs, cpu: .init(total: n == 10 ? 32 : 64, allocated: cores),
+                               memoryMB: .init(total: memory, allocated: allocated), partitions: (extra + ["gpu", "unlimited"]).sorted(),
+                               schedulerState: reserved ? "mix+reserved" : "mix")
+        }
+        let nodes = [
+            gpu(2, "L40S", 46068, 16, 1000000, 28672, [job(101833, "n2", 21443, 43200, "l40s", 1)], [(0,0,21,31.13), (94,45425,62,300.87)]),
+            gpu(1, "A100", 81920, 16, 1000000, 368640, [job(104056, "n1", 26861, 43200, "a100", 1), job(104059, "n1", 23441, 43200, "a100", 1)],
+                [(22,13799,48,99.88), (40,27429,64,113.32)]),
+            gpu(7, "L4", 23034, 8, 360000, 122880, [job(104054, "n7", 30371, 43200, "l4", 1)], [(100,16756,59,69.35)]),
+            gpu(8, "L4", 23034, 8, 360000, 61440, [job(103893, "n8", 72433, 86400, "l4", 1)], [(0,3036,42,27.3)]),
+            gpu(10, "A100", 81920, 8, 62000, 51200, [job(104057, "n10", 23801, 43200, "a100", 2)], [(100,74449,61,276.18), (100,74449,65,286.64)]),
+            gpu(15, "H200", 143771, 16, 750000, 524288, [job(100342, "n15", 267959, 475200, "h200", 4)],
+                [(0,135203,38,99.26), (0,135203,39,100.77), (0,135203,40,102.38), (0,135203,42,101.67)]),
+            gpu(16, "RTX", 97887, 32, 375000, 266240, [job(17414, "n16", 6127174, 7200000), job(103266, "n16", 23861, 129600, "rtx", 4)],
+                [(52,88457,48,209.96), (55,88457,52,225.16), (0,31752,28,82.05), (0,30995,31,85.37)])
+        ]
+        let n9 = zip([103940,103976,103988,103994,104000,104001,104014,104028,104033,104044,104048,104049,104050,104051,104052,104055,104060,104061,104062,104063,104064,104065,104066,104067,104068],
+                     [58477,53711,51030,50444,49004,47821,43174,41310,40980,37082,34436,32100,31848,31748,31005,26995,20435,20311,20033,19352,13947,10372,9670,9132,8901])
+            .map { job($0, "n9", $1, 172800) }
+        func cpu(_ name: String, _ cores: Int, _ ram: Int, _ partitions: [String]) -> ClusterNode {
+            let partial = name == "n9", full = name == "n21", drain = name == "webmo-1"
+            return ClusterNode(name: name, gres: [], state: partial ? "mixed" : full ? "allocated" : "idle",
+                               status: partial ? .partial : full ? .busy : drain ? .drain : .idle,
+                               stateLabel: partial ? "Partial" : full ? "Allocated" : drain ? "Drain" : "Idle",
+                               jobs: partial ? n9 : full ? [job(100481, name, 261266, 518400)] : [],
+                               cpu: .init(total: cores, allocated: partial ? 25 : full ? 32 : 0),
+                               memoryMB: .init(total: ram, allocated: partial ? 204800 : full ? 32768 : 0),
+                               kind: .cpu, partitions: partitions, schedulerState: partial ? "mix" : full ? "allocated" : drain ? "idle+drain" : "idle")
+        }
+        let normal = ["normal", "unlimited"]
+        var cpuNodes = (3...6).map { cpu("n\($0)", 64, 360000, normal) }
+        cpuNodes += [cpu("n9", 28, 510000, ["debug"] + normal), cpu("n11", 64, 1500000, normal),
+                     cpu("n12", 8, 60000, normal), cpu("n13", 8, 60000, normal)]
+        cpuNodes += (18...25).map { cpu("n\($0)", 32, 125000, ["ood"]) }
+        cpuNodes += (26...28).map { cpu("n\($0)", 112, 185000, ["normal"]) }
+        cpuNodes += [cpu("webmo-1", 4, 15000, ["webmo"]), cpu("webmo-2", 32, 62000, ["webmo"])]
+        let reserved = "ReqNodeNotAvail, May be reserved for other job"
+        func wait(_ id: Int, _ reason: String, _ type: String? = "rtx", _ count: Int = 4, _ limit: Int = 129600, _ eta: Double? = nil) -> PendingJob {
+            PendingJob(id: String(id), user: id < 102000 ? "a" : "f", name: "queued", reason: reason, limitSeconds: limit,
+                       gpuRequests: [.init(type: type, count: count)], partition: "gpu", startEstimate: eta.map(Motion.date))
+        }
+        let pending = [wait(101834, reserved, "h200", 1, 43200), wait(101885, "Dependency", nil, 1, 108000),
+                       wait(103269, "Dependency"), wait(103982, "Resources", "rtx", 4, 129600, 820292706),
+                       wait(103983, "Priority", "rtx", 4, 129600, 820292706), wait(103989, reserved, "h200"),
+                       wait(103990, reserved, "h200"), wait(104058, "Priority", "l4", 1, 86400, 819232709)]
+        let cpuIDs = [95452] + Array(100943...100949) + Array(100953...100959) + [101884, 101886]
+        let cpuPending = cpuIDs.map { id in
+            PendingJob(id: String(id), user: id > 101000 ? "a" : "e", name: "queued",
+                       reason: id == 95452 ? "JobArrayTaskLimit" : id == 101884 ? "DependencyNeverSatisfied" : "Dependency",
+                       limitSeconds: id == 95452 ? 172800 : id == 101884 ? 43200 : id == 101886 ? 36000 : 604800,
+                       gpuRequests: [], partition: "normal")
+        }
+        let running = ["103893", "104056", "104054", "104057", "104059", "103266"]
+        let open: [String?] = [nil, "103983", "103269", "104058", nil, "103989", "103990", "103982", nil]
+        var leases = running.map { id -> SnapshotLease in
+            let node = nodes.first { $0.jobs.contains { $0.id == id } }!
+            let job = node.jobs.first { $0.id == id }!
+            return SnapshotLease(id: "held-\(id)", profile: node.profile, state: "held", jobID: id, jobState: "RUNNING",
+                                 node: node.name, expiresAt: start + Double(job.remainingSeconds!), stage: "started",
+                                 runKind: id == "104057" ? .eval : .other, queuedCount: id == "103893" ? 0 : 1)
+        }
+        leases += open.enumerated().map { i, id in
+            SnapshotLease(id: "pending-\(i)", profile: i == 3 ? "l4" : [5,6,8].contains(i) ? "h200" : "rtxpro6000",
+                          state: "acquiring", jobID: id, jobState: id == nil ? nil : "PENDING", node: nil, expiresAt: nil, queuedCount: i == 8 ? 1 : 0)
+        }
+        return ClusterSnapshot(generatedAt: start, nodes: nodes, pending: pending, jobsScope: "cluster_queue",
+                               leases: leases, staleLeases: [], telemetry: telemetry, incomplete: ["capacity.topology"],
+                               cpuNodes: cpuNodes, cpuPending: cpuPending)
+    }
+
+    func testLiveColbyMobilityProgress() {
+        let snapshot = Self.liveColby, start = snapshot.generatedAt
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+        let sim = CityWorldSimulation(), size = CGSize(width: 1280, height: 800)
+        sim.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
+        let system = sim.agentSystem(scape: scape, staticPaths: paths)
+        var lod = CrowdLOD(band: .street)
+        lod.update(.centered(on: system.crowdAnchor.cityProjection, scale: 2.6, in: size), size, .street, dt: WorldClock.dt)
+        var anchors: [String: (tick: Int, position: SIMD3<Float>, since: Int)] = [:], failures = Set<String>()
+        var walkers = Set<String>(), queued = Set<String>()
+        var mergedSince: [String: Int] = [:]
+        // Check displacement, not the commanded walk distance: a rejected step can
+        // increment the odometer indefinitely. Legitimate waits leave locomotion.
+        let limit = Int(ceil((CityTrafficControl.cycle + 2) / WorldClock.dt))
+        for tick in 0...Int(150 / WorldClock.dt) {
+            func track(_ id: String, _ p: SIMD3<Float>, _ label: String) {
+                if let old = anchors[id], old.tick == tick - 1, simd_distance(old.position, p) < Locomotion.Kind.civilian.trait.radius {
+                    if tick - old.since >= limit, failures.insert(id).inserted { XCTFail("\(id) stuck at \(p) since tick \(old.since): \(label)") }
+                    anchors[id] = (tick, old.position, old.since)
+                } else { anchors[id] = (tick, p, tick) }
+            }
+            let date = start + Double(tick) * WorldClock.dt
+            let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, lod: lod,
+                                  reduceMotion: false, sample: CityPalette.frame(date: date, demo: false).sample)
+            let world = frame.directives.world
+            var line: [(id: String, p: CGPoint)] = [], touching = Set<String>()
+            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors && a.remains == nil && a.scaffoldLift == nil {
+                let waiting = a.reasonText.hasPrefix("Waiting ·")
+                if waiting { queued.insert(a.id) }
+                if waiting && a.state == .wait || a.reasonText == "Getting a coffee" {
+                    let p = CGPoint(x: a.x, y: a.y)
+                    for other in line where other.p.cityDistance(p) < CGFloat(Locomotion.Kind.civilian.trait.radius) {
+                        let pair = min(a.id, other.id) + ":" + max(a.id, other.id)
+                        touching.insert(pair)
+                        if tick - mergedSince[pair, default: tick] >= limit, failures.insert(pair).inserted {
+                            XCTFail("Counter or queue residents \(pair) remained merged at \(p)")
+                        }
+                        if mergedSince[pair] == nil { mergedSince[pair] = tick }
+                    }
+                    line.append((a.id, p))
+                }
+                if a.state == .walk || a.state == .hurry || a.state == .umbrellaWalk || a.state == .sprintPanic {
+                    walkers.insert(a.id)
+                    track(a.id, .init(Float(a.x), Float(a.y), Float(a.z)), a.reasonText)
+                }
+            }
+            if !mergedSince.isEmpty { mergedSince = mergedSince.filter { touching.contains($0.key) } }
+            for crew in world.crews where crew.phase == .rolling || crew.phase == .returning {
+                let p = crew.position(world.alpha)
+                track("crew-\(crew.id)", .init(Float(p.x), Float(p.y), Float(crew.height(world.alpha))), crew.role.rawValue)
+            }
+            for hospital in world.medicine.hospitals {
+                for unit in hospital.ambulances where unit.path != nil {
+                    let p = unit.path!.p
+                    track(unit.id, .init(Float(p.x), Float(p.y), 0), String(describing: unit.phase))
+                }
+                for walker in hospital.waiting where walker.pause <= 0 {
+                    track("clinic-\(walker.body.id)", walker.body.p, String(describing: walker.destination))
+                }
+            }
+        }
+        XCTAssertGreaterThan(walkers.count, 100)
+        XCTAssertGreaterThanOrEqual(queued.count, snapshot.pending.count)
+    }
+
     func testHeadOnPass() {
         var motion = Locomotion(), a = walker(1, 12, 10.27), b = walker(2, 16, 9.73)
         let field = WorldField(w: 16, h: 16)

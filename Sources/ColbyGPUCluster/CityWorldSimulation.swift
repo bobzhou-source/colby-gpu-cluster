@@ -181,6 +181,12 @@ struct WorldClock: Sendable {
         while acc + 1e-7 >= Self.dt {
             acc -= Self.dt; simTime += Self.dt; step += 1
             tick(self, date - acc) } } }
+private extension CityAtmosphere {
+    var surfaceGrade: Grade {
+        grade.approach(overcast, max(wetness, 0.8 * liquid), snowCover, chill, Self.phi(dread),
+                       max(autumn, dormant * 2 / 3), dayOfYear: dayOfYear)
+    }
+}
 struct WorldSky: Sendable {
     var atmosphere = CityAtmosphere.june
     var storm: Double { atmosphere.storm }
@@ -214,8 +220,7 @@ struct WorldSky: Sendable {
         a.wind = SIMD2(0.90, -0.43) * (wind + 0.3 * CityAtmosphere.phi(a.storm))
         (a.autumn, a.dormant) = CityPalette.foliage(dayOfYear: a.dayOfYear)
         if gradeAt.map({ $0 + 20 <= date }) != false {
-            let next = a.grade.approach(a.overcast, max(a.wetness, 0.8 * a.liquid), a.snowCover, a.chill,
-                                       CityAtmosphere.phi(dread), max(a.autumn, a.dormant * 2 / 3))
+            let next = a.surfaceGrade
             if next != a.grade || initial { a.grade = next; gradeAt = date } }
         atmosphere = a } }
 struct FireCluster: Sendable { let id, cell: Int, point: CGPoint, z: CGFloat, plotID: String, intensity, mass: Double }
@@ -525,8 +530,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 for i in links.indices where points[links[i].from].cityDistance(a.p) < 4 { emergency.insert(i) }
             }
         }
+        // The previous frame published lane end poses after the last
+        // physics step. Admit freight against those poses, not stale hulls.
+        motion.indexBodies(crews)
+        let occupancy = motion.occupancy
         fleet!.step(dt: WorldClock.dt, population: labor.cap, ioBytesPerSecond: ioRate, workplaces: workLots, freight: freight,
-                    closures: closures, emergencyEdges: emergency) { v in
+                    closures: closures, emergencyEdges: emergency, occupied: { CityFleet.overlaps($0, in: occupancy) }) { v in
             if let id = drivers[v.id] { return labor.people[id] != nil }
             // Planning does not claim a person. Only a departure can debit the unplaced pool.
             if v.target == nil { return true }
@@ -778,15 +787,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let perch = kaijuHome.sampleTangent(distance: kaijuHome.length / 2).0, edge = CGPoint(x: field.origin.x - 48, y: field.origin.y - 48)
         // W41 §5.4: three Works Sky-Shuttles at depot-side Skyport pads (a physical fleet, not a cap). The UFO stays last.
         let across = CGVector(dx: -home.heading.dy, dy: home.heading.dx)
-        for s in 0..<3 { let pad = center.cityShift(across, 5 + 4 * CGFloat(s)).cityShift(home.heading, -4)
+        for s in 0..<3 {
+            let pad = field.routes?.shuttlePads[s] ?? center.cityShift(across, 5 + 4 * CGFloat(s)).cityShift(home.heading, -4)
             crews.append(Crew(slot: crews.count, role: .shuttle, reserve: 0, lane: CityPathGraph.Edge(pad, pad, reversing: false), air: .init(home: pad))) }
         crews.append(.init(slot: crews.count, role: .kaiju, reserve: 0, lane: .init(perch, perch, reversing: false)))
         crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge)))
         motion.staff(crews, capacity: census?.seats ?? Crew.stationCapacity); motion.seedHomes(census?.households, field: field)
         let portal = field.pathGraph?.medicalPortal ?? center
-        medicine = CityMedicine(sites: field.hospitalSites.map { site in
-            .init(door: site.door, curb: site.curb, bays: site.bays, portal: portal, beds: 24, cell: { site.cell($0) })
-        }, seed: seed)
+        medicine = CityMedicine(sites: field.hospitalSites.map { .hospital($0, portal: portal) }, seed: seed)
         blasts.reserveCapacity(16); parcels.reserveCapacity(256); landed.reserveCapacity(256)
         burningBits = .init(repeating: 0, count: field.activeBits.count) }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
@@ -1257,7 +1265,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func shuttle(_ c: inout Crew, _ air: inout CrewFlight, taken: inout Set<Int>) {
         let now = clock.simTime, dt = Float(WorldClock.dt)
         c.body.prev = c.body.p; defer { c.syncBody() }
-        func pad(_ k: Int) -> CGPoint { let r = field.plotRects[Int(isles.ord[k])]; return CGPoint(x: r.midX + 3.5, y: r.maxY - 1.6) }
+        func pad(_ k: Int) -> CGPoint { CivicArchetype.shuttleLanding(on: field.plotRects[Int(isles.ord[k])]) }
         func drop(_ o: UInt16) -> CGPoint { let r = field.plotRects[Int(o)]; return CGPoint(x: r.midX, y: r.maxY + 1.2) }
         if c.phase == .idle {
             // Recover from a physically reachable site, not from a scalar count of
@@ -1276,15 +1284,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if let guardian = crews.first(where: { $0.role == .golem && $0.plot == id && $0.phase != .idle && $0.phase != .returning }) {
                     let speed = CGFloat(guardian.body.kind.vmax)
                     let flight = 1.75 + max(1.5, air.home.cityDistance(center) / 14)
-                    if craters[id] == nil, let plot = plots[id], !plot.pressure.allocated {
-                        let walk = max(0, field.plotRects[Int(o)].cityDistance(to: guardian.position(1)) - CityScale.titanReach) / speed
-                        if walk <= flight && now - plot.since < walk + flight { continue }
-                    } else {
-                        // Flight relief follows remaining distance, not distance already
-                        // walked across earlier calls or an endlessly stalled vehicle.
-                        let remaining = max(0, guardian.position(1).cityDistance(center) - CityScale.titanReach) / speed
-                        if let plot = plots[id], now - plot.since < remaining + flight + 12 { continue }
-                    }
+                    let walk = max(0, field.plotRects[Int(o)].cityDistance(to: guardian.position(1)) - CityScale.titanReach) / speed
+                    // Ground and air approaches run concurrently. Give a
+                    // committed guardian first claim, but don't charge the
+                    // lot for a flight twice just because the base is distant.
+                    if let plot = plots[id], (walk <= flight || craters[id] != nil || plot.pressure.allocated),
+                       now - plot.since < max(walk, flight) { continue }
                 }
                 consider(o, center, 2 + log1p((now - plots[id]!.since) / 15)) }
             for b in motion.remains where b.target < 0 && b.plot > 0 {
@@ -1565,7 +1570,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 plot.buildings[k] = b; revise(id) }
             plots[id] = plot; updateUtility(id) } }
     private func landing(_ id: String) -> [CGPoint] { guard let r = field.bounds[id] else { return [] }
-        let front = CGPoint(x: r.midX + 3.5, y: r.maxY - 1.6), ordinal = field.ordinal[id]
+        let front = CivicArchetype.shuttleLanding(on: r), ordinal = field.ordinal[id]
         var sites: [CGPoint] = []
         // Prefer the front promenade. Reject blocked cells even on a freshly cratered deck.
         for dy in [0.0, -1.4, -2.8, -4.2] {
@@ -1884,7 +1889,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             func free(_ cell: Int) -> Bool { !crews.contains { $0.air == nil && $0.role == c.role && $0.phase != .idle && $0.phase != .returning && $0.goal == cell } }
             if c.phase == .idle { let call: (Int, String)?
                 if c.role.isVehicle, c.commit < 0.55 { continue }
-                var firePath: [CityPathGraph.Edge]?, fireTarget: Int?, engaging = false
+                var planned: [CityPathGraph.Edge]?, fireTarget: Int?, engaging = false
+                // A blocked berth disqualifies this stop, not every lower-priority
+                // call for the same truck. Keep the winning route for dispatch.
+                func reachable(_ cell: Int, _ id: String) -> (Int, String)? {
+                    let path = routes.route(to: field.center(cell), role: c.role, slot: k, crews: crews)
+                    guard !path.isEmpty else { return nil }
+                    planned = path
+                    return (cell, id)
+                }
                 switch c.role {
                 case .kaiju, .ufo, .shuttle, .ambulance: continue
                 case .fire:
@@ -1897,42 +1910,43 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         return (fire, path) }
                     guard let (fire, path) = fires.cityFirst({ free($0.id) ? plan($0) : nil })
                         ?? fires.cityFirst({ free($0.id) ? nil : plan($0) }) else { continue }
-                    call = (fire.id, fire.plotID); firePath = path; fireTarget = fire.cell
+                    call = (fire.id, fire.plotID); planned = path; fireTarget = fire.cell
                 case .tow:
-                    call = wrecks.lazy.filter { $0.value.tow < 0 }.min { $0.key < $1.key }.map { ($0.key, $0.value.id) }
+                    call = wrecks.keys.sorted().cityFirst { cell in
+                        guard let wreck = wrecks[cell], wreck.tow < 0, free(cell) else { return nil }
+                        return reachable(cell, wreck.id)
+                    }
                 case .golem:
                     call = golemTarget(from: c.position(1)).map { ($0.cell, $0.plot) }
                 case .utility:
                     call = utilityCalls.cityFirst { id in
                         guard safeToRepair(id), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
                         if let ord = field.ordinal[id], let b = motion.remains.first(where: { $0.plot == ord && $0.target < 0 }),
-                           let pickup = field.index(CGPoint(city: b.p)) { return (pickup, id) }
-                        return (task(id, from: c.position(1)) ?? i, id) }
+                           let pickup = field.index(CGPoint(city: b.p)), let call = reachable(pickup, id) { return call }
+                        return reachable(task(id, from: c.position(1)) ?? i, id) }
                 case .military:
                     // A returning convoy must reload before taking another call; initial patrols start supplied.
                     if !c.route.isEmpty && now - c.since < 20 { continue }
                     if let t = thermal, !crews.contains(where: { $0.air == nil && $0.thermal != nil }), let i = field.index(t.center) {
-                        engaging = true
-                        call = (i, t.plot); break }
+                        let path = routes.route(to: t.center, role: c.role, slot: k, breach: t.breach, crews: crews)
+                        if !path.isEmpty { engaging = true; planned = path; call = (i, t.plot); break } }
                     if containments.isEmpty { continue }
                     // Two patrols open new lines. The depot's relief truck can take
                     // over an established cordon when its original squad withdraws.
                     let relief = crews[..<k].count(where: { $0.role == .military && $0.air == nil }) >= 2
-                    var best: (priority: Int, id: String, cell: Int)?
+                    var candidates: [(priority: Int, id: String, cell: Int)] = []
                     for (id, zone) in containments {
                         guard zone.strength > 0, !relief || !zone.blueprint.isEmpty, !field.islands.contains(id),
                               let status = phase(id), status != .cleared || wallWork(id) else { continue }
                         let rank = status == .spreading ? 0 : status == .holding ? 1 : 2
-                        if let best, (rank, id) >= (best.priority, best.id) { continue }
                         guard let r = field.bounds[id], let i = field.index(r.cityCenter), free(i) else { continue }
-                        best = (rank, id, i)
+                        candidates.append((rank, id, i))
                     }
-                    call = best.map { ($0.cell, $0.id) } }
+                    candidates.sort { ($0.priority, $0.id) < ($1.priority, $1.id) }
+                    call = candidates.cityFirst { reachable($0.cell, $0.id) } }
                 guard let (i, id) = call else { continue }
-                var path = if let firePath { firePath } else if let t = thermal, engaging { routes.route(to: t.center, role: c.role, slot: k, breach: t.breach, crews: crews) }
-                    else if c.role == .golem { golemRoute(from: c.position(1), to: field.center(i)) }
-                    else { routes.route(to: field.center(i), role: c.role, slot: k, crews: crews) }
-                guard !path.isEmpty || firePath != nil else { continue }
+                var path = planned ?? golemRoute(from: c.position(1), to: field.center(i))
+                guard !path.isEmpty || fireTarget != nil else { continue }
                 // Reserve the actual curb cut, not each vehicle’s private berth.
                 if c.role.isVehicle, let first = path.first {
                     if crews.contains(where: { $0.air == nil && $0.role.isVehicle && $0.phase == .rolling &&
@@ -2068,16 +2082,22 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         snowRoofSums = [Float](repeating: 0, count: field.plotSnow.count)
         snowRoofCounts = [Int](repeating: 0, count: field.plotSnow.count)
         guard floor > 0 else { return }
+        var landCover = 0.0, landCells = 0
         for i in field.flags.indices where field.flags[i] & WorldField.riverWater == 0 {
             let t = field.columnTemperature(i, air: air)
             field.snow[i] = LogByte.encode(t > 0 ? 0 : floor * Curve.ss(1, -3, t))
             let water = UInt8(clamping: Int(120 * Curve.ss(0, 4, t)))
             field.water[i] = max(field.water[i], water)
             let ord = Int(field.plot[i])
-            if ord > 0, field.flags[i] & WorldField.building != 0 {
+            if field.flags[i] & WorldField.building == 0 {
+                landCover += Double(field.snowCover(i)); landCells += 1
+            } else if ord > 0 {
                 snowRoofSums[ord] += field.snowCover(i); snowRoofCounts[ord] += 1 }
             if ord > 0, water > 0 { field.meltSteam[ord] += Float(water) / 120 * 0.01 }
         }
+        // The very first, possibly paused frame needs the same cover as the ground field.
+        sky.atmosphere.snowCover = landCover / Double(max(1, landCells))
+        sky.atmosphere.grade = sky.atmosphere.surfaceGrade
         publishSnowRoofs()
         field.snowEpoch &+= 1
         field.markDecals()
@@ -2351,9 +2371,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var rubble = worldState?.field.closures ?? .empty
         let base: CityRoadCondition?
         for (index, hospital) in (worldState?.medicine.hospitals ?? []).enumerated() where p.hospitalSites.indices.contains(index) {
-            guard hospital.spillCount > 0 || hospital.ambulances.count > hospital.site.bays.count else { continue }
+            guard hospital.spillCount > 0 || hospital.ambulances.count > CityHospitalSite.baseBays else { continue }
             var closures = p.hospitalSites[index].spill.closures(throughCell: hospital.spillCount - 1).map(\.rect)
-            for a in hospital.ambulances where a.bay >= hospital.site.bays.count { closures.append(hospital.site.bay(a.bay).citySquare(1.6)) }
+            for a in hospital.ambulances where a.bay >= CityHospitalSite.baseBays { closures.append(p.hospitalSites[index].stall(a.bay)) }
             if !closures.isEmpty { rubble = .init(footprints: rubble.footprints + closures) }
         }
         if let old, old.revision == roadRevision {
@@ -2879,7 +2899,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
             state.advanceFleet(crewLedger, agents: agentCache?.system, closures: roadCache?.condition?.closures ?? state.field.closures)
-            state.fleet?.stageOverflow(p.placement.queueAnchors.dropFirst(queueLedger.highwaySlots))
+            let reserved = max(queueLedger.highwaySlots, vehicles.reservedHighwaySlots)
+            state.fleet?.stageOverflow(p.placement.queueAnchors.dropFirst(reserved))
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil

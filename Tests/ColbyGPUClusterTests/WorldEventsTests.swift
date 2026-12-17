@@ -408,6 +408,148 @@ final class WorldEventsTests: XCTestCase {
     private static let paths = CitySceneStaticPaths(scape: city)
     private static let field = WorldField(scape: city, paths: paths)
 
+    func testLoadedCitySharesTheBridgeBetweenFreightAndCommuters() throws {
+        var prior: ClusterSnapshot?
+        let snapshot = try CityRenderHarness.replay("w43-freight-1w", at: now, prior: &prior, ledger: CityWorldSimulation().siteLedger)
+        let network = CityFleet.Network(scape: CityScape.build(snapshot: snapshot))
+        let depot = try XCTUnwrap(network.depot)
+        var fleet = CityFleet(network: network)
+        let work = Array(network.lots.indices)
+        func step(blocked: Bool) {
+            fleet.step(dt: WorldClock.dt, population: 1_419, ioBytesPerSecond: 16e9, workplaces: work,
+                       freight: [], occupied: { _ in blocked })
+            XCTAssertTrue(fleet.isConserved)
+        }
+        step(blocked: true)
+        XCTAssertEqual(fleet.census.offmap, fleet.census.total)
+        XCTAssertFalse(network.portals.contains(network.lots[depot].node))
+        step(blocked: false)
+        let truck = try XCTUnwrap(fleet.roadVehicles().first { $0.paintRow == .freightTruck })
+        XCTAssertEqual(truck.worldPosition.cityDistance(CityRoadNetwork.commuteLaneEntry), 0, accuracy: 0.001)
+        step(blocked: true)
+        XCTAssertEqual(fleet.roadVehicles().first { $0.id == truck.id }?.worldPosition, truck.worldPosition)
+        step(blocked: false)
+        let moved = try XCTUnwrap(fleet.roadVehicles().first { $0.id == truck.id })
+        XCTAssertGreaterThan(moved.y, truck.y)
+        XCTAssertLessThanOrEqual(moved.y - truck.y, CityFleet.Kind.truck.cruise * WorldClock.dt)
+        for _ in 0..<Int(10 * CityFleet.portalSeconds / WorldClock.dt) {
+            step(blocked: false)
+            if fleet.roadVehicles().contains(where: { $0.paintRow == nil }) { return }
+        }
+        XCTFail("No commuter admitted alongside freight")
+    }
+
+    func testVanReservesBothStripesWhenItCannotWaitBetweenThem() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let traffic = city.trafficControl, style = CityScale.Vehicle.van
+        let stripes = traffic.crosswalks.filter(\.crossesHorizontal)
+        for entry in stripes {
+            guard let exit = stripes.first(where: {
+                $0.center.y == entry.center.y && $0.band.minX > entry.band.maxX &&
+                    $0.band.minX - entry.band.maxX < style.length + CityTrafficControl.stopBarGap
+            }) else { continue }
+            let p = entry.center, q = exit.center
+            let route = CityWorldDirector.RouteMetrics([p.cityPair, (q.x + style.length, q.y)])
+            var van = Locomotion.Lane(path: .init(route), style: style, cruise: 3, start: now, admitted: true)
+            var occupied = Set<Int>()
+            traffic.occupyCrosswalks(for: van, in: &occupied)
+            let curb = exit.landings.0
+            XCTAssertTrue(occupied.contains { traffic.crosswalks[$0] == exit })
+            XCTAssertFalse(traffic.permitsStep(from: curb, to: q, at: now, vehiclesInCrosswalks: occupied))
+            van.advance(q.x - p.x + style.length)
+            occupied.removeAll()
+            traffic.occupyCrosswalks(for: van, in: &occupied)
+            XCTAssertFalse(occupied.contains { traffic.crosswalks[$0] == exit })
+            return
+        }
+        XCTFail("Expected a narrow Colby junction")
+    }
+
+    func testCarClearsCrossingBesideCrowdButStopsForWalkerAhead() throws {
+        let traffic = Self.city.trafficControl
+        let zebra = try XCTUnwrap(traffic.crosswalks.first { $0.crossesHorizontal && $0.band.height > 2 })
+        let p = zebra.band.cityCenter, heading = CGVector(dx: 1, dy: 0)
+        let style = CityScale.Vehicle.sedan
+        let route = CityWorldDirector.RouteMetrics([p.cityPair, p.cityShift(heading, 2 * style.length).cityPair])
+        let car = Locomotion.Lane(path: .init(route), style: style, cruise: 3, start: now, admitted: true)
+        let hull = Locomotion.VehicleHull(center: p, heading: heading, style: style)
+        let shoulder = p.cityShift(heading, min(zebra.band.width, style.length) / 4).cityShift(heading.cityNormal, style.width / 2)
+        let beside = CGPoint(city: hull.push(SIMD3(Float(shoulder.x), Float(shoulder.y), hull.z), radius: Locomotion.Kind.civilian.trait.radius))
+        XCTAssertTrue(zebra.band.contains(beside))
+        func step(_ start: Locomotion.Lane, walker: CGPoint) -> CGFloat {
+            var drivers = [start], state = CityTrafficControl.RoadState()
+            let limits = traffic.limits(["car"], &drivers, state: &state, nearby: WorldSpace([start.position]),
+                                        pedestrians: traffic.occupied([walker]), at: now, dt: WorldClock.dt)
+            drivers[0].advance(toward: limits[0], dt: WorldClock.dt)
+            return drivers[0].distance
+        }
+        XCTAssertGreaterThan(step(car, walker: beside), 0)
+        let nose = p.cityShift(heading, -(style.length / 2 + CGFloat(Locomotion.Kind.civilian.trait.radius)))
+        let approach = CityWorldDirector.RouteMetrics([nose.cityPair, p.cityShift(heading, 2 * style.length).cityPair])
+        XCTAssertEqual(step(.init(path: .init(approach), style: style, cruise: 3, start: now, admitted: true), walker: p), 0)
+    }
+
+    func testDepotAirfieldClearance() throws {
+        func check(_ name: String, _ city: CityScape, _ paths: CitySceneStaticPaths) throws {
+            let depot = try XCTUnwrap(paths.pathGraph.depotRoutes, name)
+            XCTAssertEqual(depot.pads.count, 2, name)
+            XCTAssertEqual(depot.shuttlePads.count, 3, name)
+            for (a, b) in depot.pads.cityEdges {
+                XCTAssertLessThan(a.cityDistance(b), 2 * CityPathGraph.Depot.padWidth, "\(name) split helicopter compound")
+            }
+            let helipads = depot.pads.map { $0.citySquare(CityPathGraph.Depot.padWidth / 2) }
+            let shuttles = depot.shuttlePads.map { $0.citySquare(CityPathGraph.Depot.shuttlePadWidth / 2) }
+            let skiff = CityVoxelSkiff(beat: 0, still: true, crates: 0).sculpt()
+            let skiffs = depot.shuttlePads.map { skiff.worldBox(at: $0, z: 0, angle: 0, scale: CityVoxelSkiff.scale) }
+            for (i, hull) in skiffs.enumerated() {
+                XCTAssertFalse(skiffs.prefix(i).contains { hull.footprint.intersects($0.footprint) }, "\(name) skiff \(i) ducts collide")
+                XCTAssertFalse(depot.canopy.box.projectedBounds.intersects(hull.projectedBounds), "\(name) skiff \(i) behind canopy")
+                XCTAssertTrue(paths.forestIndices(intersecting: hull.projectedBounds).isEmpty, "\(name) skiff \(i) behind tree")
+            }
+            let pads = helipads + shuttles
+            let trees = paths.forest + city.plots.flatMap(\.trees)
+            let trucks = depot.berths.map { CityVoxelVehicles.footprint(center: $0.start, heading: $0.heading, style: .serviceTruck) }
+            let cars = city.parkingBays + city.parkingLotSpots
+            let truck = CityScale.Vehicle.serviceTruck, awning = depot.canopy.box
+            XCTAssertGreaterThan(awning.minZ, truck.height, name)
+            XCTAssertLessThan(awning.minZ, 4 * truck.height, name)
+            XCTAssertTrue(depot.berths.contains { awning.footprint.contains($0.start) }, name)
+            for i in depot.berths.indices {
+                let post = depot.canopyPost(i)
+                XCTAssertTrue(awning.footprint.contains(post), name)
+                XCTAssertFalse(trucks.contains { $0.intersects(post.citySquare(0.15)) }, name)
+            }
+            for (index, pad) in pads.enumerated() {
+                let label = "\(name) pad \(index) at \(pad.cityCenter)"
+                XCTAssertTrue(paths.groundWorldBounds.contains(pad), label)
+                XCTAssertTrue(depot.airfieldAprons.contains { $0.cityInset(-1e-6).contains(pad) }, "\(label) outside pavement")
+                XCTAssertFalse(pads.prefix(index).contains(where: pad.intersects), label)
+                XCTAssertFalse(pad.intersects(depot.depot), label)
+                XCTAssertFalse(trucks.contains(where: pad.intersects), label)
+                XCTAssertFalse(cars.contains { pad.intersects($0.footprint) }, label)
+                XCTAssertFalse(trees.contains { tree in
+                    pad.cityDistance(to: CGPoint(x: tree.x, y: tree.y)) < CitySceneStaticPaths.treeCanopyRadius(tree)
+                }, label)
+                for obstacle in paths.occupancy.footprints where pad.intersects(obstacle.rect) {
+                    XCTFail("\(label) intersects \(obstacle.tag) at \(obstacle.rect)")
+                }
+                for obstacle in paths.occupancy.polygons where obstacle.intersects(rect: pad) {
+                    XCTFail("\(label) intersects \(obstacle.tag)")
+                }
+                for p in pad.cityCorners + [pad.cityCenter] {
+                    XCTAssertEqual(paths.terrain.elevation(p.x, p.y), 0, label)
+                }
+            }
+        }
+        try check("Demo", Self.city, Self.paths)
+        let colby = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        try check("Colby", colby, .init(scape: colby))
+        let civic = CityScape.build(snapshot: CityRenderHarness.fixture(.civic, date: now))
+        try check("Civic", civic, .init(scape: civic))
+        let live = CityScape.build(snapshot: LocomotionTests.liveColby)
+        try check("Live Colby", live, .init(scape: live))
+    }
+
     private func completion(civic: Bool, partial: Bool, terminal: String = "COMPLETED") throws -> (CityPlot, CityFrameState, WorldSnapshot) {
         let name = civic ? "c1" : "n1"
         func poll(_ ids: [String], _ date: Date) -> ClusterSnapshot {

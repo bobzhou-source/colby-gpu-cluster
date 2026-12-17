@@ -25,25 +25,66 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
     func posed(_ key: String, angle: Int, scale: CGFloat = 1, _ build: () -> Voxels) -> ActorModel { let yaw = angle & 15
       func base() -> ActorModel { model(key) { .init(build(), scale: scale) } }
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
-// Helicopter datum is the lowest skid; +X is the nose, and roll is sculpted into the texel rows.
-/// W41 §5.6 Works Sky-Skiff: 2.6 × 1.3 × 0.8 u hull (`shuttleHull`), belly stripe, cabin glass, four ducted fans and a
-/// top `worksBeacon`; rasterised per heading like the helicopters. `crates` hangs a slung stack under the belly.
+/// Works sky-skiff. Four outboard ducts leave the cargo rails clear of the sling.
 struct CityVoxelSkiff {
   static let scale: CGFloat = 2.45
   let duct: Int, crates: Int, beacon: Bool
   init(beat: Double, still: Bool, crates: Int) {
     duct = still ? 0 : Int(beat * 28) & 3; self.crates = min(crates, 4); beacon = still || Motion.cycle(beat, period: 1.0) < 0.2 }
   var key: String { "crew.skiff.\(duct).\(crates).\(beacon)" }
-  func sculpt() -> Voxels { .sculpt { s in
-    let hull: UInt32 = 0xD9CBA6, stripe: UInt32 = 0xAA7158, slate: UInt32 = 0x454D61, glass: UInt32 = 0x8FC6D4, ink: UInt32 = 0x2B2F3A
-    s.box(-14, -7, 4, 28, 14, 3, stripe, material: .metal); s.box(-15, -8, 7, 30, 16, 6, hull, material: .metal)
-    s.box(4, -6, 13, 9, 12, 4, glass, material: .glass); s.box(-12, -6, 13, 15, 12, 2, hull, material: .metal)
-    s.box(-15, -1, 3, 30, 2, 1, ink, material: .metal)
-    for (x, y) in [(-18, -11), (-18, 7), (12, -11), (12, 7)] {
-      s.box(x, y, 8, 6, 4, 3, slate, material: .metal); s.box(x + 1 + duct % 2, y + 1, 11, 4 - duct % 2, 2, 1, 0x9EA4AD, material: .metal) }
-    s.box(-1, -1, 15, 2, 2, 2, 0x36E0C8, material: .glass, emission: beacon ? 230 : 60)
-    for i in 0..<crates { s.box(-4 + (i % 2) * 5, -4 + (i / 2) * 5, -2, 4, 4, 4, 0xB98A52, material: .wood) } } }
+  private static let nacelle = Voxels.sculpt { s in
+    Voxels.roundRows(5, step: 1) { y, r in
+      s.paint(-r, y, 7, 2 * r, 1, 4, .metal(0x3E4857))
+      s.paint(-r, y, 11, 2 * r, 1, 1, .metal(y < 0 ? 0xEADDBA : 0xBAA887)) }
+    Voxels.roundRows(4, step: 1) { y, r in
+      s.box(-r, y, 11, 2 * r, 1, 1, 0x1D2938, material: .metal, ao: 32) }
+    s.cross(z: 6, span: 8, thickness: 6, height: 1, color: 0x8496A0, material: .metal)
+    s.cross(z: 5, span: 6, thickness: 4, height: 1, color: 0x354052, material: .metal) }
+  private static let chassis = Voxels.sculpt { s in
+    s.layers(-13, -6, 26, 12, (3, 2, .metal(0x474657)), (5, 2, .metal(0xB75435)), (7, 6, .metal(0xD9CBA6)))
+    s.paint(-14, -5, 6, 29, 10, 6, .metal(0xC0A684))
+    s.paint(-12, -5, 13, 17, 10, 2, .metal(0xFFF0CC))
+    for side in [-1, 1] {
+      let rail = side < 0 ? -7 : 5
+      s.paint(-12, rail, 0, 24, 2, 2, .metal(0x354052))
+      for x in [-10, 7] {
+        s.paint(x, rail, 2, 3, 2, 4, .metal(0x7A8490))
+        s.paint(x - 2, side < 0 ? -10 : 5, 8, 7, 5, 2, .metal(0x566678)) }
+      s.paint(-10, rail, 6, 13, 2, 7, .metal(0x453C42))
+      for x in stride(from: -9, through: 0, by: 4) {
+        s.paint(x, rail, 7, 3, 2, 5, .metal(0xBC7941))
+        s.paint(x, rail, 11, 3, 2, 1, .metal(0xFFBA65))
+        s.paint(x, side < 0 ? -5 : 1, 15, 1, 4, 1, .metal(0x9A846C)) }
+      s.paint(4, rail, 8, 8, 2, 2, .metal(0xED773C))
+      s.paint(5, rail, 11, 7, 2, 4, .glass(0x305066))
+      s.paint(6, rail, 14, 4, 2, 1, .glass(0x93E1E5)) }
+    s.paint(5, -5, 12, 9, 10, 4, .glass(0x467F95))
+    s.paint(12, -4, 11, 4, 8, 3, .glass(0x24465A))
+    s.paint(12, -4, 15, 2, 8, 1, .glass(0x99DFE3))
+    s.paint(5, -4, 16, 7, 8, 1, .metal(0xF6E7C3))
+    s.paint(14, -1, 11, 2, 2, 4, .metal(0x667584))
+    s.paint(-2, -2, 15, 4, 4, 1, .metal(0x415569))
+    s.paint(-6, -3, 2, 12, 6, 2, .metal(0x2D3342))
+    Voxels.corners(x: (-13, 13), y: (-10, 10)) { x, y in
+      s.add(nacelle, at: .init(Float(x), Float(y), 0), reversed: false)
+      s.paint(x - 1, y < 0 ? y - 5 : y + 4, 9, 2, 1, 2, .glass(y < 0 ? 0xFF5942 : 0x50F4BB, 225)) } }
+  func sculpt() -> Voxels { .sculpt(Self.chassis) { s in
+    Voxels.corners(x: (-13, 13), y: (-10, 10)) { x, y in
+      // A two-bladed fan repeats after half a turn; opposite corners counter-rotate.
+      let v = Voxels.directions[(x * y < 0 ? -2 * duct : 2 * duct) & 15]
+      for i in -3...3 {
+        let dx = Int((v.x * Float(i)).rounded()), dy = Int((v.y * Float(i)).rounded())
+        s.paint(x + dx - 1, y + dy - 1, 12, 2, 2, 1, .metal(0x9AA9AE)) }
+      s.paint(x - 1, y - 1, 13, 2, 2, 1, .metal(0xEC8C43)) }
+    s.paint(-1, -1, 16, 2, 2, 2, .glass(0x36E0C8, beacon ? 230 : 60))
+    for i in 0..<crates {
+      let x = -5 + (i % 2) * 5, y = -5 + (i / 2) * 5
+      s.paint(x, y, -2, 5, 5, 5, .timber(0xB87942))
+      s.paint(x, y, -2, 5, 5, 1, .timber(0x835338))
+      s.paint(x + 2, y, -2, 1, 5, 5, .metal(0xF2C479))
+      s.paint(x, y + 2, -2, 5, 1, 5, .metal(0xF2C479)) } } }
 }
+// Helicopter datum is the lowest skid; +X is the nose, and roll is sculpted into the texel rows.
 struct CityVoxelHelicopter {
   static let scale: CGFloat = 2.45
   let fire, strobe: Bool, rotor, bank: Int
@@ -58,43 +99,101 @@ struct CityVoxelHelicopter {
   func socket(_ x: Int, _ y: Int, _ z: Int, at a: CityWorldAnchor, angle: Int) -> CityWorldAnchor {
     ActorModel.socket(.init(Float(x), Float(y), Float(z + roll(y))), yaw: angle, at: a, scale: Self.scale) }
   func sculpt() -> Voxels { .sculpt { s in
-    let hull: UInt32 = fire ? 0xC63038 : 0x65744B, edge: UInt32 = fire ? 0xF05A47 : 0x88936A, belly: UInt32 = fire ? 0xF4EFE0 : 0x454F3A
-    let ink: UInt32 = 0x272C35, frame: UInt32 = fire ? 0xE6DCCD : 0x38423B, glass: UInt32 = fire ? 0x386A85 : 0x395F62
+    let hull: UInt32 = fire ? 0xC63238 : 0x687650, edge: UInt32 = fire ? 0xF55C42 : 0x95A372
+    let belly: UInt32 = fire ? 0x8C2832 : 0x38463C, stripe: UInt32 = fire ? 0xFFF1D1 : 0xD7BC6D
+    let ink: UInt32 = 0x222C39, steel: UInt32 = 0x697786, glass: UInt32 = 0x315872
     func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ c: UInt32, _ m: CityVoxelMaterial = .metal, _ glow: UInt8 = 0) {
       let step = bank == 0 ? d : 3
-      for row in stride(from: y, to: y + d, by: step) { let n = min(step, y + d - row)
+      for row in stride(from: y, to: y + d, by: step) {
+        let n = min(step, y + d - row)
         s.box(x, row, z + roll(row + n / 2), w, n, h, c, material: m, emission: glow) } }
-    box(-17, -8, 5, 33, 16, 5, belly); box(-20, -10, 10, 36, 20, 11, hull); box(-15, -8, 21, 29, 16, 3, edge)
-    box(14, -8, 9, 8, 16, 10, frame); box(21, -6, 10, 4, 12, 6, hull)
-    box(13, -9, 14, 8, 18, 7, glass, .glass); box(20, -7, 14, 3, 14, 5, glass, .glass)
-    box(22, -1, 14, 2, 2, 6, frame); box(15, -8, 21, 6, 16, 2, edge)
-    box(24, -2, 10, 2, 4, 3, ink)
-    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235)
-      for side in [-1, 1] { let y = side < 0 ? -15 : 11
-        box(-5, y + 1, 13, 3, 2, 3, frame); box(-4, y, 14, 2, 4, 2, ink)
-        box(-8, y + (side < 0 ? 4 : -2), 16, 4, 3, 5, 0x4E5B3C)
-        box(-8, y + (side < 0 ? 4 : -2), 21, 4, 3, 3, 0x3D4A2E) } }
-    box(-13, -6, 24, 19, 12, 4, hull); box(-10, -7, 26, 4, 14, 3, ink)
-    box(-6, -2, 28, 4, 4, 7, ink); box(-7, -3, 34, 6, 6, 2, frame)
-    for (x, w, y, z) in [(-30, 13, 4, 14), (-41, 13, 3, 16), (-49, 9, 2, 18)] { box(x, -y, z, w, 2 * y, 5, hull) }
-    box(-49, -2, 21, 7, 4, 10, edge); box(-51, -1, 29, 6, 2, 6, hull)
-    box(-44, -9, 19, 7, 18, 2, edge); box(-53, -1, 23, 4, 2, 2, frame, .metal, strobe ? 255 : 85)
-    for side in [-1, 1] { let y = side < 0 ? -13 : 11, door = side < 0 ? -11 : 9
-      box(-18, y, 0, 34, 2, 2, ink); box(14, y, 1, 5, 2, 2, frame); box(17, y, 3, 3, 2, 2, frame)
-      for x in [-12, 9] { box(x, y, 2, 3, 2, 6, frame); box(x, side < 0 ? -12 : 7, 6, 3, 5, 2, frame) }
-      box(-13, door, 12, 18, 2, 8, fire ? edge : ink); box(-10, door, 16, 11, 2, 4, fire ? glass : 0x465D53, .glass)
-      box(-1, door, 13, 3, 2, 1, frame); box(4, door, 19, 8, 2, 1, 0x9CBCC5)
-      box(-16, y, 7, 18, 4, 5, belly); box(-14, y, 10, 4, 4, 2, hull); box(-3, y, 10, 3, 4, 2, hull)
-      let lamp: UInt32 = fire ? (side < 0 ? 0xFF5549 : 0xFFFAEC) : (side < 0 ? 0xFFAD32 : 0x60EBAD)
-      box(-12, y, 13, 3, 3, 2, lamp, .glass, strobe ? 255 : 88) }
-    box(-13, -7, 4, 19, 14, 2, belly); box(-1, -4, 3, 7, 8, 2, fire ? 0xA12B36 : ink)
-    box(-11, -2, 27, 3, 4, 3, 0xFFF4CC, .glass, strobe ? 255 : 42)
-    for arm in [rotor, rotor + 8] { let v = Voxels.directions[arm]
-      for i in stride(from: 2, to: 38, by: 2) {
-        let x = -4 + Int((v.x * Float(i)).rounded()), y = Int((v.y * Float(i)).rounded())
-        box(x - 1, y - 1, 35, 3, 3, 1, i >= 34 ? belly : i < 8 ? frame : ink) } }
+    // Stagger the cheek and chin cuts; the windscreen rakes back into a shorter roof.
+    func course(_ back: Int, _ nose: Int, _ radius: Int, _ z: Int, _ height: Int, _ color: UInt32) {
+      box(back, 3 - radius, z, nose - back, 2 * radius - 6, height, color)
+      box(back + 2, 1 - radius, z, nose - back - 5, 2 * radius - 2, height, color)
+      box(back + 5, -radius, z, nose - back - 11, 2 * radius, height, color) }
+    course(-16, 18, 7, 5, 2, belly)
+    course(-19, 23, 9, 7, 3, hull)
+    course(-20, 25, 10, 10, 2, stripe)
+    course(-20, 25, 10, 12, 3, hull)
+    course(-19, 21, 10, 15, 5, hull)
+    course(-17, 18, 9, 20, 2, edge)
+    course(-14, 15, 8, 22, 2, edge)
+    for j in 0..<4 {
+      let nose = 25 - j * 2, r = 9 - j / 2, z = 14 + 2 * j
+      let tone: UInt32 = j == 0 ? 0x20384D : j == 3 ? 0x7AB9C9 : glass
+      box(9, -r, z, nose - 13, 2 * r, 2, tone, .glass)
+      box(nose - 5, 2 - r, z, 4, 2 * r - 4, 2, tone, .glass)
+      box(nose - 2, 4 - r, z, 2, 2 * r - 8, 2, tone, .glass)
+      box(nose - 2, -1, z, 2, 2, 2, ink) }
+    box(24, -2, 11, 2, 4, 2, ink)
+    box(-13, -6, 24, 19, 12, 3, hull)
+    box(-10, -5, 27, 14, 10, 2, edge)
+    for side in [-1, 1] {
+      func flank(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32, _ material: CityVoxelMaterial = .metal, _ glow: UInt8 = 0) {
+        box(x, side < 0 ? -y - d : y, z, w, d, h, color, material, glow) }
+      flank(-18, 11, 0, 35, 2, 2, ink)
+      flank(-16, 11, 1, 33, 2, 1, steel)
+      flank(15, 11, 1, 4, 2, 2, steel)
+      flank(18, 11, 3, 3, 2, 2, ink)
+      for x in [-11, 9] {
+        flank(x, 10, 2, 2, 2, 3, ink)
+        flank(x, 7, 4, 2, 5, 2, steel)
+        flank(x, 6, 6, 2, 3, 2, belly) }
+      flank(-14, 9, 12, 15, 2, 9, belly)
+      flank(-13, 10, 13, 13, 1, 7, hull)
+      flank(-12, 10, 15, 11, 1, 5, ink)
+      flank(-11, 10, 16, 9, 1, 4, glass, .glass)
+      flank(-10, 10, 19, 5, 1, 1, 0x8EC3CA, .glass)
+      flank(-4, 11, 13, 3, 1, 1, stripe)
+      flank(3, 9, 14, 12, 1, 7, ink)
+      flank(4, 9, 15, 10, 1, 6, glass, .glass)
+      flank(5, 9, 19, 8, 1, 2, 0x669EB4, .glass)
+      flank(11, 9, 19, 2, 1, 2, 0xD1F6EA, .glass)
+      flank(20, 4, 18, 1, 2, 2, 0xB1EAE6, .glass)
+      flank(-15, 3, 24, 5, 4, 3, steel)
+      flank(-16, 4, 25, 2, 2, 2, ink)
+      for x in [-9, -6, -3] { flank(x, 5, 25, 2, 2, 3, ink) }
+      if fire {
+        flank(-16, 8, 7, 16, 3, 3, stripe)
+        flank(-9, 11, 7, 2, 1, 5, hull)
+      } else {
+        flank(-8, 10, 14, 5, 3, 5, belly)
+        flank(-5, 12, 14, 3, 4, 2, ink) }
+      let lamp: UInt32 = side < 0 ? 0xFF5141 : 0x5BF3AD
+      flank(-13, 10, 12, 2, 2, 2, lamp, .glass, strobe ? 255 : 88) }
+    box(-10, -5, 4, 17, 10, 2, fire ? stripe : belly)
+    box(-1, -4, 3, 7, 8, 2, fire ? belly : ink)
+    if !fire {
+      box(10, -3, 4, 6, 6, 3, ink)
+      box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235) }
+    // Taper the boom toward a swept fin and a separate, offset anti-torque rotor.
+    for i in 0..<8 {
+      let x = -21 - i * 4, z = 13 + i, r = 5 - i / 2
+      box(x, -r, z, 5, 2 * r, r + 1, hull)
+      box(x, -r, z + 1, 5, 2 * r, 1, stripe)
+      box(x, 1 - r, z + r + 1, 5, 2 * r - 2, 1, edge) }
+    box(-43, -10, 19, 5, 20, 2, hull)
+    box(-42, -10, 20, 2, 20, 1, stripe)
+    for j in 0..<5 { box(-48 - j, -1, 21 + 2 * j, 7 - j / 2, 2, 3, j == 3 ? stripe : edge) }
+    box(-52, -1, 32, 3, 2, 1, 0xFF534B, .glass, strobe ? 255 : 85)
+    box(-49, -2, 24, 3, 6, 3, ink)
     let v = Voxels.directions[(rotor * 3) & 7]
-    for i in -7...7 { box(-48 + Int((v.x * Float(i)).rounded()), 2, 25 + Int((v.y * Float(i)).rounded()), 2, 2, 2, abs(i) > 5 ? edge : ink) }
+    for i in -7...7 {
+      let x = -49 + Int((v.x * Float(i)).rounded()), z = 25 + Int((v.y * Float(i)).rounded())
+      box(x, 4, z, 2, 1, 2, abs(i) > 5 ? 0xFFD271 : ink) }
+    box(-49, 5, 25, 2, 1, 2, steel)
+    box(-12, -2, 28, 3, 4, 2, 0xFFF4CC, .glass, strobe ? 255 : 42)
+    box(-7, -3, 29, 6, 6, 2, steel)
+    box(-5, -1, 31, 2, 2, 4, ink)
+    for arm in 0..<4 {
+      let direction = Voxels.directions[(rotor + arm * 4) & 15]
+      for i in stride(from: 3, through: 37, by: 2) {
+        let x = -4 + Int((direction.x * Float(i)).rounded()), y = Int((direction.y * Float(i)).rounded())
+        let blade: UInt32 = i < 8 ? steel : arm.isMultiple(of: 2) ? ink : 0x424E60
+        box(x - 1, y - 1, 35, 3, 3, 1, i >= 35 ? 0xFFCD62 : blade) } }
+    box(-7, -3, 34, 6, 6, 2, steel)
+    box(-6, -2, 36, 4, 4, 1, stripe)
   } } }
 
 // Local +X is forward, +Y across the shoulders. The stack turns in 16 steps only when drawn.
@@ -824,7 +923,8 @@ struct KaijuRig {
   private var tipWag: CGFloat { wag + curl * 0.5 }
   private var tailTip: XYZ { world(0, tipWag, 0) }
   var groundContact: Path { var path = Path()
-    func outline(_ points: [(CGFloat, CGFloat)]) { path.cityFill(points.map { Self.screen(world($0.0, $0.1, 0)) }) }
+    let grid = CityPixelGrid.detail
+    func outline(_ points: [(CGFloat, CGFloat)]) { grid.addPolygon(&path, points.map { Self.screen(world($0.0, $0.1, 0)) }) }
     outline([(-74, 19 + tipWag), (-64, 12 + tipWag), (-51, 6 + wag), (-28, -4 + wag), (-8, -11),
              (11, -10), (17, 0), (11, 10), (-8, 11), (-28, 11 + wag), (-51, 16 + wag), (-65, 21 + tipWag)])
     for near in [false, true] { let (x, lift, y, _) = step(near), spread = 11 - lift * 0.42
@@ -984,7 +1084,9 @@ extension CityRenderer {
   func drawVoxelKaiju(context: inout GraphicsContext, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }
     let rig = KaijuRig(pose, still: reduceMotion, night: frame.sample.night)
     if let lighting = shadowLighting {
-      CityFantasyFX.fill(&context, rig.groundContact, 0x171F1D, 1.45 * lighting.contactOpacity)
+      let alpha = 1.45 * lighting.contactOpacity
+      if alpha > 0.02 {
+        context.fill(rig.groundContact, with: .color(CityFantasyFX.color(0x171F1D).opacity(min(1, alpha))), style: FillStyle(antialiased: false)) }
       return }
     let base = KaijuRig.screen(rig.world(0, 0, 0))
     rig.forEachPart { key, model, position in drawVoxel(context: &context, key: key, at: KaijuRig.screen(position), angle: model.angle,
@@ -1048,10 +1150,13 @@ struct CityVoxelTitan {
     return [point(SIMD3(-42, -14, shoulder + 19), at: anchor, angle: angle), point(SIMD3(36, -9, shoulder + 17), at: anchor, angle: angle)] }
   func drawPupils(context: inout GraphicsContext, at anchor: CGPoint, target: CGPoint?, wake: Double, reduceMotion: Bool) {
     let normal = turned(.init(0, 1, 0)); guard awake, normal.x + normal.y > 0.1 else { return }
+    let grid = CityPixelGrid.detail, crisp = FillStyle(antialiased: false)
+    let width = 3 * grid.pitch, height = grid.snap(0.65 + 0.23 * CGFloat(lidStage))
     for side in [-1, 1] where side > 0 || !wink { let center = Self.point(eye(side) &+ SIMD3(0, 0, 1), at: anchor, angle: yaw), shift = CityTitanGaze.pupilOffset(from: center, toward: target, wake: wake, reduceMotion: reduceMotion)
-      let iris = CGRect(x: center.x + shift.x - 0.85, y: center.y + shift.y - 0.65, width: 1.7, height: 0.65 + 0.23 * CGFloat(lidStage))
-      context.fill(Path(iris), with: .color(Color(red: 0.25, green: 0.16, blue: 0.17)))
-      context.fill(Path(CGRect(x: iris.minX, y: iris.minY, width: 0.6, height: 0.6)), with: .color(Color(red: 1, green: 0.95, blue: 0.73))) } }
+      let iris = grid.rect(center.x + shift.x - width / 2, center.y + shift.y - 0.65, width, height)
+      context.fill(Path(iris), with: .color(Color(red: 0.25, green: 0.16, blue: 0.17)), style: crisp)
+      let glint = CGRect(origin: iris.origin, size: CGSize(width: grid.pitch, height: grid.pitch))
+      context.fill(Path(glint), with: .color(Color(red: 1, green: 0.95, blue: 0.73)), style: crisp) } }
   var lights: [CityPixelLight] { func light(_ p: Texel, _ color: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { CityPixelLight(position: turned(p), color: color, radius: radius, intensity: power) }
     let heart = light(heartSocket &+ SIMD3(0, 6, 0), rune, 20 + 7 * load, 0.18 + 0.80 * load)
     guard awake else { return [heart] }
@@ -1563,11 +1668,18 @@ enum CityAbyssBasalt {
 enum CityVoxelFantasy {
   static let ink: UInt32 = 0x211E30, scoutSkin: UInt32 = 0xA2EE7C, scoutShade: UInt32 = 0x6CC25E, scoutSuit: UInt32 = 0x3F8E9C, scanner: UInt32 = 0x59E8F6
   static func scoutKey(beat: Int, walking: Bool, scanning: Bool) -> String { "fantasy.scout.\(walking ? beat & 3 : 0).\(scanning)" }
-  private static let scoutTorso: VoxelKit = [.init(-2, -2, 6, 4, 5, 5, scoutSuit), .init(-2, -2, 6, 4, 5, 1, 0x2C5D69), .init(1, -1, 7, 1, 3, 1, 0x7FF6FF, glow: 200), .init(-1, -4, 7, 2, 2, 4, scoutSkin)]
+  private static let scoutTorso: VoxelKit = [
+    .init(-2, -2, 6, 4, 5, 5, scoutSuit, .metal), .init(-2, -2, 6, 4, 5, 1, 0x2C5D69, .metal),
+    .init(-3, -1, 7, 1, 3, 3, 0x294A60, .metal), .init(-3, -1, 9, 1, 3, 1, scanner, .glass, glow: 105),
+    .init(-2, -2, 10, 4, 5, 1, 0xA4D7C9, .metal), .init(1, -1, 7, 1, 3, 1, 0x7FF6FF, .glass, glow: 200),
+    .init(-1, -4, 7, 2, 2, 4, scoutSkin), .init(-1, -4, 8, 2, 2, 1, 0x306579, .metal)]
   private static let scannerRaised: VoxelKit = [.init(0, 3, 9, 3, 2, 2, scoutSkin), .init(3, 3, 9, 2, 2, 2, 0x2F4F63), .init(5, 3, 10, 1, 2, 1, scanner, glow: 255)]
   private static let scannerLowered: VoxelKit = [.init(-1, 3, 7, 2, 2, 4, scoutSkin), .init(1, 3, 7, 2, 2, 1, 0x2F4F63), .init(2, 3, 8, 1, 1, 1, scanner, glow: 230)]
-  private static let scoutHead: VoxelKit = [.init(-3, -3, 11, 6, 7, 5, scoutSkin, glow: 46), .init(-2, -2, 16, 4, 5, 2, scoutSkin, glow: 46),
-    .init(-3, -3, 11, 6, 7, 1, scoutShade), .init(3, -3, 13, 1, 2, 2, 0x1A1630), .init(3, -3, 15, 1, 1, 1, 0x1A1630), .init(3, -2, 14, 1, 1, 1, 0xC8FBFF, glow: 160),
+  private static let scoutHead: VoxelKit = [
+    .init(-2, -2, 11, 5, 5, 2, scoutShade), .init(-3, -2, 12, 6, 5, 4, scoutSkin, glow: 46),
+    .init(-2, -3, 12, 5, 7, 4, scoutSkin, glow: 46), .init(-2, -2, 16, 4, 5, 2, 0xC1FA91, glow: 46),
+    .init(-2, -3, 12, 4, 7, 1, scoutShade), .init(3, 0, 12, 1, 1, 1, 0x376456),
+    .init(3, -3, 13, 1, 2, 2, 0x1A1630), .init(3, -3, 15, 1, 1, 1, 0x1A1630), .init(3, -2, 14, 1, 1, 1, 0xC8FBFF, glow: 160),
     .init(3, 2, 13, 1, 2, 2, 0x1A1630), .init(3, 3, 15, 1, 1, 1, 0x1A1630), .init(3, 2, 14, 1, 1, 1, 0xC8FBFF, glow: 160),
     .init(0, -2, 18, 1, 1, 2, 0x4A9A74), .init(0, -2, 20, 1, 1, 2, 0xB8FF9A, glow: 255), .init(0, 2, 18, 1, 1, 2, 0x4A9A74), .init(0, 2, 20, 1, 1, 2, 0xB8FF9A, glow: 255)]
   static func scout(beat: Int, walking: Bool, scanning: Bool) -> Voxels { .sculpt { s in for y in [-2, 1] {
@@ -1620,52 +1732,147 @@ enum CityVoxelFantasy {
   private static let dragonStroke = [1, 11, 16, 10, 0, -8, -12, -6]
   static func dragonWing(phase: Double) -> Int { Int(phase * Double(dragonStroke.count)) & (dragonStroke.count - 1) }
   static func dragonKey(wing: Int) -> String { "fantasy.dragon.\(wing)" }
-  private static let dragonTail: [(Int, Int, Int, Int)] = [(-10, 0, 11, 6), (-17, -3, 11, 5), (-23, -7, 9, 4), (-29, -8, 7, 4), (-35, -6, 7, 3), (-40, -2, 8, 2), (-44, 3, 10, 2), (-47, 9, 13, 1), (-48, 14, 16, 1)]
-  private static let dragonWingEdge = [(7, -10), (10, -16), (10, -23), (8, -17), (5, -26), (2, -20), (-2, -27), (-7, -21), (-12, -13)]
-  private static let jade: UInt32 = 0x438D67, deep: UInt32 = 0x245A51, light: UInt32 = 0x6DB889, gold: UInt32 = 0xDBA649, bright: UInt32 = 0xF8D486
-  private static let dragonHull: VoxelKit = [.init(-50, 12, 16, 3, 7, 2, light), .init(-51, 14, 17, 3, 5, 3, gold, .metal),
-    .init(-52, 17, 20, 3, 4, 2, bright), .init(-48, 17, 14, 2, 5, 2, bright), .init(-12, -6, 8, 22, 12, 9, jade), .init(-10, -5, 16, 19, 10, 3, light), .init(-10, -5, 6, 18, 10, 3, gold)]
-  private static let dragonHead: VoxelKit = [.init(7, -5, 11, 9, 10, 12, jade), .init(13, -4, 16, 8, 8, 11, light), .init(15, -4, 13, 4, 8, 5, gold),
-    .init(18, -6, 21, 9, 12, 9, jade), .init(21, -5, 28, 7, 10, 3, light), .init(25, -4, 24, 8, 8, 4, jade), .init(29, -3, 24, 5, 6, 3, light), .init(24, -4, 21, 9, 8, 3, deep), .init(25, -3, 20, 8, 6, 2, bright)]
-  private static let dragonCheek: VoxelKit = [.init(19, 5, 23, 7, 2, 4, deep), .init(23, 5, 27, 4, 2, 3, ink),
-    .init(24, 5, 28, 2, 2, 2, 0xFFCE65, glow: 105), .init(21, 5, 30, 7, 2, 1, light), .init(16, 4, 29, 5, 3, 4, gold, .metal), .init(13, 5, 32, 5, 3, 4, gold, .metal)]
-  private static let dragonLeg: VoxelKit = [.init(0, 6, 5, 5, 3, 7, deep), .init(-3, 6, 2, 6, 3, 4, jade), .init(-4, 5, 2, 3, 5, 2, bright)]
-  // Only the wings animate. Scale the rigid pieces together, once.
+  private static let dragonTail = [(-9, 0, 12, 6), (-16, -3, 11, 5), (-23, -7, 9, 4), (-29, -8, 7, 4),
+    (-35, -6, 7, 3), (-40, -2, 8, 2), (-44, 3, 10, 2), (-47, 9, 13, 1), (-48, 15, 16, 1)]
+  private static let deep: UInt32 = 0x194550, jade: UInt32 = 0x27846E, light: UInt32 = 0x6BC695
+  private static let gold: UInt32 = 0xD79739, bright: UInt32 = 0xFFE19A, ivory: UInt32 = 0xFFF2C4
+  private static let scales: [UInt32] = [deep, 0x20625E, jade, 0x35A07D, light, 0xAAEAB0]
+  private static let dragonHull = [(-3, 0, 12, 12, 7, 7), (6, 0, 14, 8, 8, 8), (11, 0, 18, 6, 6, 7),
+    (15, 0, 22, 5, 5, 7), (19, 0, 25, 5, 5, 5), (23, 0, 26, 6, 7, 6)]
+  private static let dragonHead: VoxelKit = [
+    .init(22, -4, 20, 10, 8, 2, gold), .init(25, -3, 20, 8, 6, 2, bright),
+    .init(25, -4, 22, 8, 8, 2, 0x472939), .init(27, -3, 22, 6, 6, 1, 0xC46255),
+    .init(25, -5, 24, 7, 10, 3, jade), .init(30, -4, 24, 4, 8, 3, 0x359779),
+    .init(25, -3, 27, 8, 6, 1, light), .init(28, -2, 28, 4, 4, 1, 0x9BDD98),
+    .init(21, -1, 31, 5, 2, 1, light), .init(23, -1, 32, 2, 2, 1, bright, .metal)]
+  private static let dragonCheek: VoxelKit = [
+    .init(17, 4, 23, 8, 3, 3, deep), .init(16, 6, 25, 6, 2, 2, jade),
+    .init(14, 7, 26, 5, 2, 2, light), .init(12, 8, 27, 4, 1, 1, bright),
+    .init(18, 5, 22, 4, 2, 2, jade), .init(16, 6, 22, 3, 2, 1, light),
+    .init(22, 5, 26, 6, 2, 4, ink), .init(23, 6, 27, 4, 1, 2, 0xFF9924, .glass, glow: 215),
+    .init(25, 6, 27, 1, 1, 2, ink), .init(26, 6, 28, 1, 1, 1, ivory, .glass, glow: 255),
+    .init(20, 5, 30, 5, 2, 2, light), .init(24, 5, 29, 4, 2, 1, 0x95D991),
+    .init(31, 2, 27, 2, 2, 1, deep), .init(32, 3, 26, 2, 1, 1, deep),
+    .init(27, 4, 22, 1, 1, 2, ivory), .init(31, 3, 23, 1, 1, 1, ivory)]
+  private static let dragonLeg: VoxelKit = [
+    .init(-2, 5, 8, 6, 4, 6, jade), .init(-1, 7, 11, 4, 3, 3, 0x359C76),
+    .init(0, 8, 13, 3, 2, 1, light), .init(-3, 6, 6, 6, 4, 4, deep),
+    .init(-4, 7, 4, 4, 3, 4, jade), .init(-3, 7, 3, 4, 3, 2, gold),
+    .init(-3, 6, 2, 5, 5, 2, deep), .init(-2, 7, 3, 3, 3, 1, jade)]
+  private static func dragonSpine(_ s: inout Voxels, _ x: Int, _ y: Int, _ z: Int, _ h: Int) {
+    // Thin swept sails, with a single ridge line rather than separate bright caps.
+    for i in 0..<h {
+      let width = 1 + 4 * (h - i - 1) / h
+      let color: UInt32 = i == 0 ? deep : i * 3 < h * 2 ? 0x27796E : 0x87CB83
+      s.box(x - 2 - i / 4, y - 1, z + i, width, 2, 1, color, normal: .init(0.4, 0, 1)) } }
+  // Rigid surfaces are built once. Only the membranes and their spars follow the stroke.
   private static let dragonCore = Voxels.sculpt { s in
-    for i in 1..<dragonTail.count { let (ax, ay, az, aw) = dragonTail[i - 1], (bx, by, bz, bw) = dragonTail[i], steps = max(ax - bx, abs(by - ay))
-      for j in 0..<steps { let x = ax + (bx - ax) * j / steps, y = ay + (by - ay) * j / steps, z = az + (bz - az) * j / steps, w = aw + (bw - aw) * j / steps
-        s.joint(.init(x - 2, y - w, z - w / 2, 3, w * 2, w + 1, jade), .init(x - 2, y - w + 1, z - w / 2 - 1, 3, max(1, w * 2 - 2), 2, gold))
-        if j == 1 { s.box(x - 1, y - 1, z + (w + 2) / 2, 2, 2, w > 2 ? 3 : 2, bright, material: .metal) } } }
-    s.stamp(dragonHull)
-    for x in stride(from: -8, through: 7, by: 5) { s.joint(.init(x, -5, 6, 1, 10, 2, 0xB6793A), .init(x - 1, -1, 19, 3, 2, 3, bright, .metal)) }
+    for i in 1..<dragonTail.count {
+      let (ax, ay, az, aw) = dragonTail[i - 1], (bx, by, bz, bw) = dragonTail[i]
+      let steps = max(ax - bx, abs(by - ay))
+      for j in 0..<steps {
+        let x = ax + (bx - ax) * j / steps, y = ay + (by - ay) * j / steps
+        let z = az + (bz - az) * j / steps, r = aw + (bw - aw) * j / steps, crown = z + (r + 1) / 2
+        s.box(x - 2, y - r, z - r / 2, 3, 2 * r, r, j % 3 == 0 ? deep : 0x20625E)
+        s.box(x - 2, y - r + 1, z - r / 2 - 1, 3, max(1, 2 * r - 2), 2, j == 0 ? gold : bright)
+        s.box(x - 2, y - r, z, 3, 2 * r, crown - z, j % 3 == 0 ? jade : 0x359C76)
+        s.box(x - 1, y - r / 2, crown, 2, r, 1, light)
+        if (-41 ... -16).contains(x), (x + 1).isMultiple(of: 5) { dragonSpine(&s, x, y, crown, r) } } }
+    for j in 0...7 {
+      let r = j < 3 ? j + 1 : 1 + (7 - j) / 2
+      s.box(-48 - r, 14 + j, 15 + j / 2, 2 * r, 1, r, jade)
+      s.paint(-49, 14 + j, 15 + j / 2 + r, 2, 1, 1, .metal(j < 5 ? gold : bright)) }
+    for (cx, cy, cz, rx, ry, rz) in dragonHull {
+      s.sculptOval(cx, cy, cz, rx, ry, rz, step: 2, glow: 0, trim: { x, z, depth in
+        depth + (cx < 19 && ((x + z / 2) & 3) == 0 ? 1 : 0)
+      }) { u, v, _, x, z in
+        if v < -0.57 || (cx >= 11 && cx <= 19 && u - v > 0.83) { return z % 4 < 2 ? gold : bright }
+        let fleck = ((x + (z / 2 & 1) * 2) * 13 + z * 7) & 7
+        let band = v < -0.4 ? 0 : v < -0.1 ? 1 : v < 0.52 ? 2 : 3
+        return scales[band + (fleck == 0 ? 2 : fleck < 3 ? 1 : 0)] } }
+    for (x, z, h) in [(-11, 16, 6), (-6, 18, 7), (-1, 19, 8), (4, 21, 8), (9, 24, 7), (14, 28, 5), (19, 30, 3)] {
+      dragonSpine(&s, x, 0, z, h) }
     s.stamp(dragonHead)
-    for far in [true, false] { s.stamp(dragonCheek, mirror: far)
-      let (horn, nostril) = far ? (-9, -4) : (6, 3)
-      s.joint(.init(11, horn, 35, 4, 2, 3, bright, .metal), .init(10, horn, 38, 2, 2, 1, bright))
-      s.joint(.init(30, nostril, 26, 2, 1, 2, deep), .init(29, nostril, 21, 1, 1, 2, 0xFFF1BB))
-      for x in [-8, 8] { s.stamp(dragonLeg, x: x, mirror: far) } }
+    for far in [true, false] {
+      s.stamp(dragonCheek, mirror: far)
+      for i in 0..<10 {
+        let r = 2 - i / 5, y = 4 + i / 2
+        let color = i < 3 ? gold : i < 7 ? bright : ivory
+        s.paint(20 - i - r, (far ? -y : y) - r, 29 + i, 2 * r + 1, 2 * r, 1, .metal(color)) }
+      for x in [-9, 8] {
+        let z = x < 0 ? 0 : 2
+        s.stamp(dragonLeg, x: x, z: z, mirror: far)
+        for toe in 0..<3 {
+          let y = 6 + toe * 2, reach = toe == 1 ? 4 : 3
+          s.placeBlock(.init(-1, y, 1, reach, 1, 2, bright), x: x, z: z, mirror: far)
+          s.placeBlock(.init(reach - 2, y, 0, 1, 1, 2, ivory), x: x, z: z, mirror: far) } } }
     s.magnify(by: Float(skySculptDensity)) }
+  // The wrist is at span 15. Each fingertip ends at a long chord between two scallops.
+  private static let dragonWingEdge = [(6, -9), (9, -21), (11, -16), (13, -14), (12, -18),
+    (9, -26), (5, -15), (0, -19), (-6, -6)]
+  private static let dragonFingers = [(7, -21), (23, -26), (31, -19)]
+  private static let membrane: [UInt32] = [0x16474E, 0x1B5C60, 0x226F70, 0x2F8980, 0x48A68D, 0x65C29C, 0x86D9AF]
   static func dragon(wing: Int) -> Voxels { .sculpt(dragonCore) { s in
-    let n = skySculptDensity, lift = dragonStroke[wing]
-    func wingBox(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height: Int, _ color: UInt32, _ material: CityVoxelMaterial = .matte) -> Voxels.Block {
-      return .init(x * n, y * n, z * n, width * n, n, height * n, color, material) }
-    for side in [-1, 1] { for span in 3...35 { let knot = min((span - 3) / 4, dragonWingEdge.count - 2), t = (span - 3) - knot * 4, (l0, r0) = dragonWingEdge[knot], (l1, r1) = dragonWingEdge[knot + 1]
-      let lead = l0 + (l1 - l0) * t / 4, trail = r0 + (r1 - r0) * t / 4, reach = 3 + (span - 3) * (32 - abs(lift) / 2) / 32, y = side < 0 ? -reach - 1 : reach
-      let z = 14 + lift * (span - 3) / 32, chord = lead - trail + 1, split = trail + chord / 3
-      s.joint(wingBox(trail, y, z, chord, 2, 0x438D72, .foliage), wingBox(split, y, z + 1, lead - split + 1, 1, side < 0 ? 0x72BA8E : 0x85CBA2, .foliage), wingBox(lead - 1, y, z + 1, 3, 2, gold, .metal))
-      for tip in [13, 21, 29] where span <= tip { let x = lead - (chord - 1) * (span - 3) / (tip - 3)
-        s.paint(x * n, y * n, (z + 2) * n, 2 * n, n, n, 0xB2B471) } } } } }
+    let n = skySculptDensity, lift = dragonStroke[wing], reach = 32 - abs(lift) / 4
+    // A raised wrist and a drooping outer fan expose the web even on the upstroke.
+    func altitude(_ span: Int) -> Int {
+      let arch = min((span - 3) * 6 * n / 12, (35 - span) * 9 * n / 20 - 3 * n)
+      return 15 * n + arch + lift * (span - 3) * n / 32 }
+    for side in [-1, 1] {
+      func row(_ span: Int) -> Int {
+        let offset = 3 * n + (span - 3) * reach * n / 32
+        return side < 0 ? -offset - n : offset }
+      func normal(_ span: Int) -> XYZ {
+        let slope = Float(lift) / Float(reach) + (span < 15 ? 0.5 : -0.45)
+        return .init(-0.12, -Float(side) * slope, 1) }
+      for span in 3...35 {
+        let k = min((span - 3) / 4, dragonWingEdge.count - 2), t = span - 3 - k * 4
+        let (l0, r0) = dragonWingEdge[k], (l1, r1) = dragonWingEdge[k + 1]
+        let lead = l0 + (l1 - l0) * t / 4, trail = r0 + (r1 - r0) * t / 4
+        let y = row(span), z = altitude(span), face = normal(span)
+        for x in stride(from: trail, through: lead, by: 2) {
+          let width = min(2, lead - x + 1), radial = max(0, 13 - x)
+          var fold: Float = 6
+          for (tip, end) in dragonFingers {
+            let ray = 15 + Float((tip - 15) * radial) / Float(13 - end)
+            fold = min(fold, abs(Float(span) - ray)) }
+          let tone = min(6, (span - 3) / 7 + radial / 10 + 1)
+          let shade = fold > 4 ? 2 : fold > 2 ? 1 : 0
+          let panel = membrane[max(0, tone - shade)]
+          s.box(x * n, y, z, width * n, n, n, panel, material: .matte, emission: 24, normal: face) }
+        s.box(trail * n, y, z, n, n, n, 0x23635E, normal: face)
+        s.box(lead * n, y, z, n, n, n, deep, normal: face)
+        s.box(lead * n, y, z + n, n, n, 1, 0xBC914C, normal: face) }
+      // One native-texel vein per finger. Shared normals keep stepped joints from sparkling.
+      for (tip, end) in dragonFingers {
+        for x in end...13 {
+          let span = 15 + (tip - 15) * (13 - x) / (13 - end)
+          s.box(x * n, row(span), altitude(span) + n, n, n, 1, 0xC5A55C, normal: normal(span)) } }
+      s.paint(12 * n, row(15), altitude(15) + n, 3 * n, n, n, .metal(gold))
+      s.paint(14 * n, row(15), altitude(15) + 2 * n, 2 * n, n, 1, .metal(bright)) } } }
   static func dragonSwiftKey(beat: Int) -> String { "fantasy.dragon.swift.\(beat)" }
-  private static let swiftBody: VoxelKit = [.init(-4, -1, 2, 7, 3, 3, 0xFFFAE8), .init(2, -1, 4, 3, 3, 2, 0xFFFAE8), .init(5, 0, 4, 2, 1, 1, 0xDBAA63), .init(4, -1, 5, 1, 1, 1, ink)]
-  static func dragonSwift(beat: Int) -> Voxels { .sculpt { s in let feather: UInt32 = 0xD5E3DB
+  private static let swiftBody: VoxelKit = [
+    .init(-4, -1, 2, 7, 2, 2, 0xCADAD8), .init(-2, -2, 3, 5, 4, 2, 0xFFFAE8),
+    .init(-3, -1, 5, 6, 2, 1, 0x9BBCC1), .init(2, -2, 4, 3, 4, 2, 0xFFFAE8),
+    .init(3, -1, 6, 2, 2, 1, 0x6093A2), .init(5, -1, 4, 2, 2, 1, 0xEAA045, .metal),
+    .init(4, -2, 5, 1, 1, 1, ink), .init(4, 1, 5, 1, 1, 1, ink)]
+  private static let swiftLift = [2, 0, -2, -1]
+  static func dragonSwift(beat: Int) -> Voxels { .sculpt { s in
     s.stamp(swiftBody)
-    let lift = [2, 0, -2, -1][beat]
-    for side in [-1, 1] { s.box(-7, side < 0 ? -2 : 1, 2, 4, 1, 1, feather)
-      for i in 0..<4 { let y = side < 0 ? -2 - (i + 1) * 2 : 2 + i * 2
-        s.box(-i - 2, y, 3 + lift * i / 3, 5 - i, 2, 2, i == 3 ? 0x81939A : feather) } } } }
+    for far in [true, false] {
+      s.placeBlock(.init(-6, 0, 3, 3, 2, 1, 0xC1D9DE), mirror: far)
+      s.placeBlock(.init(-8, 1, 3, 3, 1, 1, 0x5A8097), mirror: far)
+      for i in 0..<5 {
+        let y = 1 + 2 * i, z = 4 + swiftLift[beat] * i / 4, lead = 3 - i * i / 3
+        s.placeBlock(.init(lead - 6 + i, y, z, 6 - i, 2, 1, i < 3 ? 0xCADDE3 : 0x597C94), mirror: far)
+        s.placeBlock(.init(lead - 2, y, z + 1, 2, 2, 1, i < 4 ? 0xFFFBE6 : 0x9DBFC9), mirror: far) } } } }
   static func birdKey(beat: Int) -> String { "fantasy.bird.\(beat & 1)" }
-  private static let birdHead: VoxelKit = [.init(1, -1, 0, 2, 3, 2, 0x5E86C2), .init(3, 0, 0, 1, 1, 1, 0xF7C548), .init(2, -1, 1, 1, 1, 1, ink)]
-  private static let birdBody: VoxelKit = [.init(-2, -1, 1, 4, 3, 3, 0x5E86C2), .init(-1, -1, 1, 3, 3, 1, 0xF2B66D), .init(-3, 0, 2, 1, 1, 1, 0x3C5B8E)]
+  private static let birdHead: VoxelKit = [
+    .init(1, -1, 0, 2, 3, 2, 0x5E86C2), .init(1, 0, 2, 2, 1, 1, 0x90C4DC),
+    .init(3, 0, 0, 1, 1, 1, 0xF7C548), .init(2, -1, 1, 1, 1, 1, ink), .init(2, 1, 1, 1, 1, 1, ink)]
+  private static let birdBody: VoxelKit = [
+    .init(-2, -1, 1, 4, 3, 3, 0x5E86C2), .init(-1, -1, 1, 3, 3, 1, 0xF2B66D),
+    .init(-2, -1, 2, 2, 3, 1, 0x3C5B8E), .init(-4, 0, 3, 3, 1, 1, 0x3C5B8E)]
   static func bird(beat: Int) -> Voxels { .sculpt { s in let peck = beat & 1
     s.stamp(birdBody)
     s.stamp(birdHead, z: 3 - peck)

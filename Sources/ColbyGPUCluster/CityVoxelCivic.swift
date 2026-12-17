@@ -203,9 +203,10 @@ struct CityHospitalSite: Equatable, Sendable {
     private static func local(_ c: CGPoint, _ a: CGVector, _ f: CGVector, _ u: CGFloat, _ v: CGFloat) -> CGPoint {
         let back = depth / 2 - v
         return CGPoint(x: c.x + a.dx * u + f.dx * back, y: c.y + a.dy * u + f.dy * back) }
+    fileprivate static func apronBayU(_ k: Int) -> CGFloat { -9.6 + 2.6 * CGFloat(k) }
     /// Apron stalls back in toward the building; bays beyond the apron park along the frontage curb lane, away from the triage side.
     private static func bayLocal(_ k: Int, curbDepth: CGFloat) -> (u: CGFloat, v: CGFloat, stall: (CGFloat, CGFloat, CGFloat, CGFloat)) {
-        if k < baseBays { let u = -9.6 + 2.6 * CGFloat(k); return (u, 4.9, (u - 1.3, u + 1.3, 0.2, 5.4)) }
+        if k < baseBays { let u = apronBayU(k); return (u, 4.9, (u - 1.3, u + 1.3, 0.2, 5.4)) }
         let u = -13.9 - 5.4 * CGFloat(k - baseBays)
         return (u + 2.3, curbDepth, (u - 2.6, u + 2.6, curbDepth - 1.3, curbDepth + 1.3)) }
     func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint { Self.local(center, along, street, u, v) }
@@ -359,51 +360,207 @@ private enum Palette {
 private typealias Span = Pavilion.RoofSpan
 private typealias Part = (s: Span, top: Int, facade: UInt32)
 private extension Mason {
-    /// Wall patch on hospital face 0 (+y), 1 (+x), 2 (−y) or 3 (−x); `a` runs from the face's low corner, `proud` texels beyond the wall plane.
-    mutating func ward(_ face: Int, _ a: Int, _ z: Int, _ w: Int, _ h: Int, proud p: Int, _ color: UInt32, _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0) {
+    typealias H = Civic.Hospital
+
+    /// Faces run +y, +x, −y, −x. All relief fits inside the three-texel facade reveal.
+    func wardWall(_ face: Int, at a: Int = 0) -> VoxelSpan {
         let alongX = face.isMultiple(of: 2), back = face >= 2
-        let (along, across) = alongX ? (Civic.Hospital.halfLength, Civic.Hospital.halfDepth) : (Civic.Hospital.halfDepth, Civic.Hospital.halfLength)
-        let wall = VoxelSpan(alongX, -along, back ? inset - across : across - inset, back: back)
-        wall.lay(&stack, a, z, w, h, p, .init(tone(color, material), material, lit ? emission : 0, group))
+        let (along, across) = alongX ? (H.halfLength, H.halfDepth) : (H.halfDepth, H.halfLength)
+        return VoxelSpan(alongX, a - along, back ? inset - across : across - inset, back: back)
     }
-    /// Masonry hospital: plinth, limestone wards with white string courses, windows on every face, emergency canopy, roof plant and the lantern.
+
     mutating func hospital(_ look: Civic.HospitalLook) {
-        typealias H = Civic.Hospital
-        let hx = H.halfLength, hy = H.halfDepth, storey = H.storey, eave = 2 * storey, plinth = H.plinth, w = H.windowWidth, h = H.windowHeight
-        box(-hx, -hy, 0, 2 * hx, 2 * hy, plinth, H.shade, ao: 70)
-        box(-hx + inset, -hy + inset, plinth, 2 * hx - 2 * inset, 2 * hy - 2 * inset, eave - plinth, H.stone)
-        for z in [storey, eave - 1] { box(-hx + inset - 1, -hy + inset - 1, z, 2 * hx - 2 * inset + 2, 2 * hy - 2 * inset + 2, 1, H.crossWhite) }
-        // Golden-ratio ranks spread lit wards evenly and nest: a higher occupancy bucket only lights more rooms.
+        let hx = H.halfLength, hy = H.halfDepth, floor = H.storey, eave = 2 * floor
+        let span = Span(x: -hx, y: -hy, w: 2 * hx, d: 2 * hy, z: eave)
+        let belt = Civic.mix(Palette.coolGlass, H.glass, 0.32)
+        courses(span, (0, 0, 4, Palette.plinth), (1, 4, H.plinth - 7, H.shade), (0, H.plinth - 3, 3, Palette.trim),
+                (inset, H.plinth, floor - H.plinth - 6, Civic.mix(H.stone, H.shade, 0.22)),
+                (2, floor - 6, 3, Palette.slate), (1, floor - 3, 6, belt), (0, floor + 3, 3, H.crossWhite),
+                (inset, floor + 6, floor - 16, H.stone), (2, eave - 10, 4, Palette.slate),
+                (1, eave - 6, 3, belt), (0, eave - 3, 3, H.crossWhite), baseAO: 70)
+        hospitalWindows(look)
+        hospitalEntrance(look.door)
+        hospitalRoof()
+        hospitalLantern()
+    }
+
+    mutating func hospitalWindows(_ look: Civic.HospitalLook) {
+        let w = H.windowWidth, h = H.windowHeight, pitch = H.windowPitch
+        let surround = MasonryGrammar(stone: Palette.trim, cap: H.crossWhite)
+        let joint = Voxels.Paint.stone(Civic.mix(H.stone, Palette.slate, 0.32))
+        // Keep the same nested golden-ratio occupancy ranks, including the apron glazing and lobby sidelights.
         var rank = 0
         for face in 0..<4 {
-            let length = face % 2 == 0 ? 2 * hx : 2 * hy, count = (length - 40) / H.windowPitch, start = (length - count * H.windowPitch) / 2
-            for k in 0..<count { let a = start + k * H.windowPitch + (H.windowPitch - w) / 2
+            let wall = wardWall(face), length = face.isMultiple(of: 2) ? 2 * H.halfLength : 2 * H.halfDepth
+            let count = (length - 40) / pitch, start = (length - count * pitch) / 2
+            for floor in 0..<2 {
+                let base = floor == 0 ? H.plinth : H.storey + 6
+                let depth = (floor + 1) * H.storey - (floor == 0 ? 6 : 10) - base
+                for a in [inset, length - inset - 10] {
+                    wall.lay(&stack, a, base, 10, depth, 2, .stone(Palette.trim))
+                    for z in stride(from: base + 12, to: base + depth, by: 14) {
+                        wall.lay(&stack, a, z, 10, 2, 2, .stone(H.shade))
+                    }
+                }
+                guard face != 0 || floor != 0 else { continue }
+                for k in 0...count { wall.lay(&stack, start + k * pitch, base, 2, depth, 1, joint) }
+                wall.lay(&stack, inset + 10, base + 8, length - 2 * (inset + 10), 2, 1, joint)
+            }
+            for k in 0..<count {
+                let a = start + k * pitch + (pitch - w) / 2
                 for floor in 0..<2 {
-                    if face == 0, floor == 0, abs(a + w / 2 - (H.doorX + hx)) < H.windowPitch { continue }
-                    let z = floor * storey + plinth + 16, lit = (Double(rank) * 0.618_033_988_75).truncatingRemainder(dividingBy: 1) < look.litFraction
+                    if face == 0, floor == 0, abs(a + w / 2 - (H.doorX + H.halfLength)) < pitch { continue }
+                    let occupied = (Double(rank) * 0.618_033_988_75).truncatingRemainder(dividingBy: 1) < look.litFraction
+                    let tint = occupied ? H.glass : (rank.isMultiple(of: 3) ? Palette.coolGlass : Palette.skyGlass)
+                    let glass = Voxels.Paint(tint, .glass, occupied ? 165 : 0, occupied ? Mask.transom : 0)
                     rank += 1
-                    ward(face, a - 2, z - 2, w + 4, h + 4, proud: 1, H.shade)
-                    ward(face, a, z, w, h, proud: 2, H.glass, .glass, emission: lit ? 165 : 0, group: lit ? Mask.transom : 0) } } }
-        // Double door: leaves slide 0.6 u apart in 3 steps over a dark lobby.
-        let door = H.doorX + hx, leaf = Units.texels(0.8), tall = Units.texels(2.1), slide = Units.texels(0.6) * look.door / 3
-        ward(0, door - leaf - 4, plinth, 2 * leaf + 8, tall + 4, proud: 1, H.mast, .metal)
-        ward(0, door - leaf, plinth, 2 * leaf, tall, proud: 2, H.interior, .matte)
-        for (x, sign) in [(door - leaf, -1), (door, 1)] { ward(0, x + sign * slide, plinth, leaf, tall, proud: 3, H.glass, .glass) }
-        // Emergency canopy 4 × 2.6 u over the door: deck at 2.2 u, crossRed fascia, four mast posts.
-        let c0 = Units.texels(2), c1 = hx, deck = Units.texels(2.2), front = hy + Units.texels(2.6) - inset, post = Units.texels(0.2)
-        box(c0, hy - inset, deck, c1 - c0, front - hy + inset, post, H.canopy)
-        box(c0 - 1, front, deck + 1, c1 - c0 + 2, 1, Units.texels(0.15), H.crossRed)
-        for x in [c0 - 1, c1] { box(x, hy - inset, deck + 1, 1, front - hy + inset, Units.texels(0.15), H.crossRed) }
-        Voxels.corners(x: (c0 + 2, c1 - post - 2), y: (hy - inset + 2, front - post - 1)) { x, y in box(x, y, 0, post, post, deck, H.mast, .metal) }
-        // Flat membrane roof inside a 0.3 u parapet with white coping, plus two HVAC housings (fans spin as overlays).
-        let ix = hx - inset, iy = hy - inset, wall = 4, parapet = Units.texels(0.3)
-        box(-ix, -iy, eave, 2 * ix, 2 * iy, 3, H.roof, .slate)
-        for (x, y, dx, dy) in [(-ix, iy - wall, 2 * ix, wall), (-ix, -iy, 2 * ix, wall), (-ix, -iy + wall, wall, 2 * iy - 2 * wall), (ix - wall, -iy + wall, wall, 2 * iy - 2 * wall)] {
-            box(x, y, eave, dx, dy, parapet - 2, H.shade)
-            box(x, y, eave + parapet - 2, dx, dy, 2, H.crossWhite) }
+                    if face == 0, floor == 0 {
+                        if k < CityHospitalSite.baseBays { ambulancePortal(wall, k, glass) }
+                        else {
+                            let edge = k == CityHospitalSite.baseBays ? -65 : 53
+                            wall.lay(&stack, H.halfLength + H.doorX + edge, H.plinth + 4, 12, 57, 2, glass)
+                        }
+                        continue
+                    }
+                    let z = floor * H.storey + H.plinth + 16
+                    let window = wardWall(face, at: a)
+                    window.lay(&stack, -5, z - 6, w + 10, h + 11, 1, .stone(H.shade))
+                    surround.window(&stack, window, z, w, h, glass, Palette.trimLight, recess: 1, transom: true)
+                    if rank % 3 == 1 {
+                        let drape = occupied ? Palette.paper : Palette.glint
+                        window.lay(&stack, rank.isMultiple(of: 2) ? 0 : w - 7, z, 7, h, 2, .init(drape, .matte))
+                    }
+                    window.lay(&stack, 0, z + h - 10, w, 2, 3, .stone(Palette.trimLight))
+                    window.lay(&stack, -5, z - 5, w + 10, 5, 2, .stone(Palette.cornice))
+                    window.lay(&stack, -6, z - 3, w + 12, 3, 3, .stone(H.crossWhite))
+                }
+            }
+        }
+    }
+
+    mutating func ambulancePortal(_ wall: VoxelSpan, _ bay: Int, _ glass: Voxels.Paint) {
+        let center = Units.texels(CityHospitalSite.length / 2 + CityHospitalSite.apronBayU(bay))
+        let x = center - 40, z = H.plinth
+        wall.lay(&stack, x, z, 80, 65, 1, .init(H.interior, .metal))
+        for row in 0..<4 {
+            wall.lay(&stack, x + 4, z + 1 + row * 6, 72, 5, 2, .init(Palette.zinc, .metal))
+        }
+        wall.lay(&stack, x + 5, z + 26, 70, 23, 2, glass)
+        for a in [x, x + 76, center - 2] { wall.lay(&stack, a, z, 4, 51, 3, .init(H.mast, .metal)) }
+        wall.lay(&stack, x - 2, z + 51, 84, 14, 3, .stone(H.crossWhite))
+        wall.lay(&stack, x - 2, z + 54, 84, 8, 3, .init(H.crossRed, .metal))
+        wall.lay(&stack, center - 11, z + 53, 22, 10, 3, .init(H.hoop, .metal))
+        wall.lay(&stack, center - 8, z + 55, 16, 6, 3, .init(0xFFE3A4, .glass, 165, Mask.transom))
+    }
+
+    mutating func hospitalEntrance(_ doorStep: Int) {
+        let hy = H.halfDepth, c0 = Units.texels(2), c1 = H.halfLength
+        let deck = Units.texels(2.2), front = hy + Units.texels(2.6) - inset, post = Units.texels(0.2)
+        let wall = wardWall(0, at: c1 + H.doorX), leaf = Units.texels(0.8), slide = Units.texels(0.6) * doorStep / 3
+        let tall = Units.texels(2.1)
+        wall.lay(&stack, -leaf - 4, H.plinth, 2 * leaf + 8, tall + 4, 1, .init(H.mast, .metal))
+        wall.lay(&stack, -leaf, H.plinth, 2 * leaf, tall, 2, .init(H.interior, .matte))
+        for (x, sign) in [(-leaf - slide, -1), (slide, 1)] {
+            wall.lay(&stack, x, H.plinth, leaf, tall, 3, .init(H.glass, .glass))
+            wall.lay(&stack, x + (sign < 0 ? leaf - 3 : 0), H.plinth, 3, tall, 3, .init(H.hoop, .metal))
+            wall.lay(&stack, x, H.plinth + 23, leaf, 4, 3, .stone(H.crossWhite))
+        }
+        for a in [-68, -53, 50, 65] { wall.lay(&stack, a, H.plinth, 3, deck - H.plinth, 3, .init(H.mast, .metal)) }
+        wall.lay(&stack, -65, deck - 5, 130, 5, 3, .init(Palette.slate, .metal))
+        let run = front - hy + inset, sign = H.doorX
+        box(c0, hy - inset, deck, c1 - c0, run, post, H.canopy)
+        for x in stride(from: c0 + 18, to: c1, by: 18) {
+            box(x, hy - inset, deck + post - 1, 2, run, 1, Palette.zinc, .metal)
+        }
+        // Wrap the emergency band over the leading edge so it reads from the high street view.
+        let enamel = deck + post - 1
+        box(c0, front - 24, enamel, c1 - c0, 24, 1, H.crossRed, .metal)
+        box(sign - 9, front - 15, enamel, 18, 6, 1, H.crossWhite, .metal)
+        box(sign - 3, front - 21, enamel, 6, 18, 1, H.crossWhite, .metal)
+        for a in [sign - 60, sign + 18] { box(a, front - 14, enamel, 42, 4, 1, H.crossWhite, .metal) }
+        for x in [c0 - 1, c1] { box(x, hy - inset, deck + 1, 1, run, post - 2, H.crossRed) }
+        box(c0 - 1, front, deck, c1 - c0 + 2, 1, post, H.crossRed)
+        box(sign - 4, front, deck + 2, 9, 1, 3, H.crossWhite)
+        box(sign - 1, front, deck, 3, 1, post, H.crossWhite)
+        for a in [sign - 48, sign + 12] { box(a, front, deck + 2, 36, 1, 3, H.crossWhite) }
+        Voxels.corners(x: (c0 + 2, c1 - post - 2), y: (hy - inset + 2, front - post - 1)) { x, y in
+            box(x, y, 0, post, post, deck, H.mast, .metal)
+            box(x, y, 0, post, post, 12, H.shade)
+            box(x, y, 13, post, post, 5, H.crossRed)
+        }
+    }
+
+    mutating func hospitalRoof() {
+        let ix = H.halfLength - inset, iy = H.halfDepth - inset, z = H.plantZ
+        let seam = Civic.mix(H.roof, Palette.slate, 0.52), lap = Civic.mix(H.roof, H.crossWhite, 0.28)
+        box(-ix, -iy, z - 3, 2 * ix, 2 * iy, 3, H.roof, .slate)
+        for y in stride(from: -96, through: 96, by: 48) {
+            box(-ix, y, z - 1, 2 * ix, 2, 1, seam, .slate)
+            box(-ix, y + 2, z - 1, 2 * ix, 2, 1, lap, .slate)
+        }
+        for x in stride(from: -144, through: 144, by: 72) {
+            box(x, -iy, z - 1, 2, 2 * iy, 1, seam, .slate)
+            box(x + 2, -iy, z - 1, 2, 2 * iy, 1, lap, .slate)
+        }
+        let wall = 4, coping = 2 * H.storey + Units.texels(0.3)
+        for (x, y, dx, dy) in [(-ix, iy - wall, 2 * ix, wall), (-ix, -iy, 2 * ix, wall),
+                               (-ix, -iy + wall, wall, 2 * iy - 2 * wall), (ix - wall, -iy + wall, wall, 2 * iy - 2 * wall)] {
+            box(x, y, z, dx, dy, coping - z - 3, H.shade)
+            box(x, y, coping - 3, dx, dy, 3, H.crossWhite)
+        }
+        // Two banks of shallow glazed lights leave the lantern corner clear.
+        for (y, panes) in [(-112, 9), (74, 7)] {
+            let x = -164, length = panes * 36 + 4
+            box(x - 3, y - 3, z, length + 6, 42, 2, seam, .slate)
+            box(x, y, z + 2, length, 36, 4, H.hoop, .metal)
+            for i in 0..<panes {
+                let a = x + 4 + i * 36
+                box(a, y + 4, z + 6, 32, 28, 1, Palette.coolGlass, .glass)
+                box(a, y + 7, z + 6, 32, 21, 1, H.glass, .glass)
+                box(a + 3, y + 7, z + 6, 5, 21, 1, lap, .glass)
+                box(a - 4, y, z + 6, 3, 36, 2, Palette.zinc, .metal)
+            }
+            box(x, y + 32, z + 6, length, 4, 2, H.canopy, .metal)
+        }
+        hospitalPlant()
+    }
+
+    mutating func hospitalPlant() {
+        let z = H.plantZ, first = H.plantX[0] + 13, lift = Units.texels(1.6)
+        // Galvanised return trunk and crimped joints, connected to the two fan cabinets.
+        box(first, 0, z, lift - first, 18, 7, Palette.zincDark, .metal)
+        box(first, 1, z + 7, lift - first, 14, 2, H.canopy, .metal)
+        for x in stride(from: first + 25, to: lift, by: 32) {
+            box(x, 0, z + 7, 3, 18, 3, H.mast, .metal)
+        }
         for x in H.plantX {
-            box(x, H.plantY, H.plantZ, Units.texels(1.2), Units.texels(0.8), H.plantHeight, H.roof, .metal)
-            box(x + 11, H.plantY + 4, H.plantZ + H.plantHeight, 20, 20, 1, H.hoop, .metal) }
+            let y = H.plantY, top = z + H.plantHeight
+            box(x + 13, y + 29, z, 16, -y - 29, 9, Palette.zinc, .metal)
+            box(x - 2, y - 2, z, 47, 33, 3, Palette.slate, .metal)
+            box(x, y, z + 3, 43, 29, H.plantHeight - 5, Palette.zinc, .metal)
+            for h in stride(from: 6, through: 15, by: 4) {
+                for side in [y, y + 28] { box(x + 4, side, z + h, 35, 1, 2, H.hoop, .metal) }
+            }
+            box(x, y, top - 2, 43, 29, 2, H.canopy, .metal)
+            box(x + 11, y + 4, top, 20, 20, 1, H.hoop, .metal)
+        }
+        // Ribbed lift overrun stays below the existing fan caps.
+        box(lift - 3, -38, z, 110, 76, 3, Palette.slate, .metal)
+        box(lift, -35, z + 3, 104, 70, 13, H.stone)
+        for y in [-35, 34] {
+            for x in [lift + 8, lift + 58] {
+                box(x, y, z + 5, 38, 1, 9, H.hoop, .metal)
+                box(x, y, z + 8, 38, 1, 2, Palette.zinc, .metal)
+            }
+        }
+        box(lift, -35, z + 16, 104, 70, 2, Palette.zincDark, .metal)
+        box(lift + 2, -32, z + 18, 100, 64, 2, H.canopy, .metal)
+        for x in stride(from: lift + 10, to: lift + 100, by: 14) {
+            box(x, -32, z + 20, 3, 64, 1, Palette.zinc, .metal)
+        }
+    }
+
+    mutating func hospitalLantern() {
         // Lantern: a 1.2 u cube centred at z 5.4 u with a lit red cross on all four faces and the top, so every quarter-turn view sees one.
         let side = H.lanternSide, lx = Units.texels(5) - side / 2, ly = Units.texels(3) - side / 2, lz = Units.texels(5.4) - side / 2
         let arm = Units.texels(0.9), bar = Units.texels(0.3), a0 = (side - arm) / 2, b0 = (side - bar) / 2

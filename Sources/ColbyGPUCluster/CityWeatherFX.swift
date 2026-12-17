@@ -14,6 +14,8 @@ struct CityPaletteFrame: Equatable, Sendable { let key: Int, sample: CityPalette
 /// W38 quantized weather render key (§3.3): the only way cached renderers see weather.
 struct Grade: Hashable, Sendable {
     let bits: UInt16
+    // The weather field's overall foliage level alone cannot distinguish fall from dormancy.
+    private var season = SIMD3<UInt8>.zero
     static let clear = Grade(o: 0, w: 0, s: 0, k: 0, d: 0, f: 0)
     static let levels: [UInt16] = [12, 4, 4, 4, 4, 4], shifts: [UInt16] = [0, 4, 6, 8, 10, 12]
     init(bits: UInt16) { self.bits = bits }
@@ -28,14 +30,29 @@ struct Grade: Hashable, Sendable {
     var chill: Double { Double(level(3)) / 3 }
     var dread: Double { Double(level(4)) / 3 }
     var foliage: Double { Double(level(5)) / 3 }
-    /// Plate-relevant mask (`o`, `w`, `f`).
-    var plate: UInt16 { bits & 0x303F }
+    /// The plate also paints snow on elevated vegetation outside the flat snow raster.
+    var plate: Grade {
+        var result = Grade(bits: bits & 0x30FF)
+        result.season = season
+        return result
+    }
+    var vegetationTint: CityPalette.Vegetation { .init(season) }
+    func vegetation(_ color: RGB, top: Bool = false) -> RGB {
+        let base = vegetationTint.tint(SIMD3(Float(color.r), Float(color.g), Float(color.b)))
+        let pigment = RGB(r: Double(base.x), g: Double(base.y), b: Double(base.z))
+        return top ? .mix(pigment, CityPalette.snowAlbedo, snow) : pigment
+    }
     /// Schmitt-quantized commit toward raw [0,1] inputs: a field moves only once its value clears the level by ±0.65 step.
-    func approach(_ o: Double, _ w: Double, _ s: Double, _ k: Double, _ d: Double, _ f: Double) -> Grade {
+    func approach(_ o: Double, _ w: Double, _ s: Double, _ k: Double, _ d: Double, _ f: Double, dayOfYear: Double) -> Grade {
         func step(_ n: Int, _ x: Double) -> UInt16 {
             let v = min(max(x, 0), 1) * Double(Self.levels[n] - 1), cur = level(n)
             return UInt16(abs(v - Double(cur)) > 0.65 ? Int(v.rounded()) : cur) << Self.shifts[n] }
-        return Grade(bits: step(0, o) | step(1, w) | step(2, s) | step(3, k) | step(4, d) | step(5, f)) }
+        var result = Grade(bits: step(0, o) | step(1, w) | step(2, s) | step(3, k) | step(4, d) | step(5, f))
+        let leaves = CityPalette.foliage(dayOfYear: dayOfYear)
+        func bucket(_ value: Double) -> UInt8 { UInt8((value * 15).rounded()) }
+        result.season = SIMD3(bucket(leaves.autumn), bucket(leaves.dormant), bucket(CityPalette.blossom(dayOfYear: dayOfYear)))
+        return result
+    }
 }
 
 /// W38 one climate/atmosphere value driving every weather-facing system (§5.1).
@@ -155,6 +172,26 @@ enum CityPalette {
     static func foliage(dayOfYear doy: Double) -> (autumn: Double, dormant: Double) {
         return (Curve.ss(255, 290, doy) * (1 - Curve.ss(300, 320, doy)),
                 1 - Curve.ss(105, 140, doy) + Curve.ss(305, 335, doy)) }
+    static func blossom(dayOfYear doy: Double) -> Double { Curve.ss(115, 130, doy) * (1 - Curve.ss(155, 170, doy)) }
+    static let snowAlbedo = cityRGB(0xEEF4FD)
+    /// Apply the same pigment transform to plate inks and voxel style runs, before lighting.
+    /// Keep the original value contrast in leaf clusters, even on dormant or charred plants.
+    struct Vegetation: Sendable {
+        private let retained: Float, hue, bloom: SIMD3<Float>
+        init(_ season: SIMD3<UInt8>) {
+            let autumn = Float(season.x) / 15, dormant = Float(season.y) / 15
+            let spring = Float(season.z) / 15 * 0.18 * (1 - dormant)
+            let fall = autumn * (1 - dormant)
+            retained = (1 - autumn) * (1 - dormant) - spring
+            hue = SIMD3<Float>(1.45, 0.88, 0.38) * fall + SIMD3<Float>(1.08, 1, 0.76) * dormant
+            let flower = CalmCityStyle.blossom
+            bloom = SIMD3(Float(flower.r), Float(flower.g), Float(flower.b)) * spring
+        }
+        func tint(_ pigment: SIMD3<Float>) -> SIMD3<Float> {
+            let value = (pigment.x + 2 * pigment.y + pigment.z) * 0.25
+            return pigment * retained + hue * value + bloom
+        }
+    }
     static func frame(date: Date, demo: Bool, beat: Double = 0, dayFraction: Double? = nil) -> CityPaletteFrame {
         let key: Int
         if let pin = dayFraction ?? pinnedDayFraction { key = 2_000 + Int(Motion.cycle(pin, period: 1) * 10_000) } else if demo {
@@ -255,7 +292,7 @@ enum CityWeatherFX {
                 if right > left { $0.addRect(grid.rect(left, p.y + y, right - left, block)) } } }
             var shade = context
             shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness)
-            shade.fill(path, with: .color(cityRGB(0x101126).color)) } }
+            shade.fill(path, with: .color(cityRGB(0x101126).color), style: FillStyle(antialiased: false)) } }
     static func shroudPigment(night: Double) -> RGB {
         RGB.mix(.init(r: 185, g: 201, b: 198), .init(r: 55, g: 73, b: 99), night) }
     // This is absolute world height, not the vertical position on screen:
@@ -275,33 +312,33 @@ enum CityWeatherFX {
         return Image(decorative: CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB), scale: 1).interpolation(.none) }
     static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sample: CityPalette.Sample, time: TimeInterval) {
         var mist = context
-        mist.clip(to: ground)
+        mist.clip(to: ground, style: FillStyle(antialiased: false))
         let area = Path(visible)
-        mist.fill(area, with: .color(shroudPigment(night: sample.night).color.opacity(0.90)))
+        let hardEdge = FillStyle(antialiased: false)
+        mist.fill(area, with: .color(shroudPigment(night: sample.night).color.opacity(0.90)), style: hardEdge)
         for (pace, height, scale) in [(3.4, -24.0, 3.0), (7.1, 30.0, 2.0)] {
             let travel = (time * pace / scale).rounded(.down) * scale
             let origin = CGPoint(x: Motion.cycle(travel, period: 96 * scale), y: height + Motion.cycle((travel / 6).rounded(.down) * scale, period: 56 * scale))
             mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sample.night)
-            mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: scale)) } }
+            mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: scale), style: hardEdge) } }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
                               scale: CGFloat, reduceMotion: Bool, into batch: inout PrecipBatch) {
+        let pixel = max(fxTexel, 1 / scale), precipitationGrid = CityPixelGrid(pitch: pixel)
         PrecipKernel.emit(time: reduceMotion ? 0 : time, atmosphere: atmosphere, window: window, field: field) { p, z, floor, m, ash, ember, h, speed in
-            let at = IsoProjection.project(p.x, p.y, z), pixel = max(fxTexel, 1 / scale)
+            let at = IsoProjection.project(p.x, p.y, z)
             if ash {
-                let size = ember ? 1.5 * pixel : pixel
-                batch.bins[ember ? 6 : 5].addRect(CGRect(x: at.x - size / 2, y: at.y - size / 2, width: size, height: size))
+                precipitationGrid.addCell(&batch.bins[ember ? 6 : 5], at: at, cells: ember ? 2 : 1)
             } else if m >= 0.75 {
-                let size = scale > 1.6 && h >= 0.7 ? 2 * pixel : pixel
-                batch.bins[4].addRect(CGRect(x: at.x - size / 2, y: at.y - size / 2, width: size, height: size))
+                precipitationGrid.addCell(&batch.bins[4], at: at, cells: scale > 1.6 && h >= 0.7 ? 2 : 1)
             } else {
                 let bin = m >= 0.25 ? 3 : min(2, Int(3 * h))
                 let length = scale < 0.8 || bin == 3 ? 2 : max(2, Int(speed * 0.055 * IsoProjection.fz / pixel))
-                let dx = (atmosphere.wind.x - atmosphere.wind.y) * 0.45 * pixel
-                for k in 0..<length {
-                    let step = CGFloat(k)
-                    batch.bins[bin].addRect(grid.rect(at.x - step * dx, at.y - step * pixel, pixel, pixel)) }
+                let dx = (atmosphere.wind.x - atmosphere.wind.y) * 0.45 * pixel, run = CGFloat(length - 1)
+                let tail = CGPoint(x: at.x - run * dx, y: at.y - run * pixel)
+                precipitationGrid.addLine(&batch.bins[bin], from: at, to: tail)
                 if !reduceMotion, bin == 0, h < 0.1, z - floor < speed * 0.04 {
-                    batch.bins[bin].addRect(grid.rect(at.x - pixel, at.y, 3 * pixel, pixel)) }
+                    let a = CGPoint(x: at.x - pixel, y: at.y), b = CGPoint(x: at.x + pixel, y: at.y)
+                    precipitationGrid.addLine(&batch.bins[bin], from: a, to: b) }
             } } }
     static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, night: Double, reduceMotion: Bool) {
         let precipitation = Curve.ss(0, 0.3, atmosphere.precip), still = reduceMotion ? 0.6 : 1.0
@@ -341,9 +378,10 @@ enum CityWeatherFX {
         for i in visible {
             surface.addPath(decals[i].surface)
             glints.addPath(decals[i].glints) }
-        context.fill(surface, with: .color(Color(red: 0.065, green: 0.083, blue: 0.115).opacity(0.63 * intensity)))
+        let hardEdge = FillStyle(antialiased: false)
+        context.fill(surface, with: .color(Color(red: 0.065, green: 0.083, blue: 0.115).opacity(0.63 * intensity)), style: hardEdge)
         let sheen = Color(red: 0.44, green: 0.52, blue: 0.59)
-        context.fill(glints, with: .color(sheen.opacity(0.24 * intensity * (1 - 0.55 * sample.night)))) }
+        context.fill(glints, with: .color(sheen.opacity(0.24 * intensity * (1 - 0.55 * sample.night))), style: hardEdge) }
     static func drawPuddleRipples(_ ripples: [Ripple], in context: inout GraphicsContext, sample: CityPalette.Sample) {
         let pigment = RGB.mix(Ink.water, Ink.paper, 0.25 + sample.night * 0.2)
         for r in ripples {
@@ -479,7 +517,7 @@ enum CityWeatherFX {
             rect(&context, x, y, block, block, tint, alpha)
             rect(&context, x - dx * block, y - dy * block, fxTexel, fxTexel, tint, alpha * 0.75) } }
     private static func fill(_ context: inout GraphicsContext, _ path: Path, _ color: RGB, _ alpha: Double) {
-        context.fill(path, with: .color(color.color.opacity(alpha))) }
+        context.fill(path, with: .color(color.color.opacity(alpha)), style: FillStyle(antialiased: false)) }
     private static func rect(_ context: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: RGB, _ alpha: Double) {
         if alpha > 0.02 { fill(&context, Path(grid.rect(x, y, w, h)), color, min(1, alpha)) } } }
 
@@ -491,7 +529,7 @@ extension Parcels {
         let butterflies = Curve.ss(12, 18, a.tempC) * (1 - Curve.ss(0.02, 0.2, a.precip)) * sample.dayAmount
         let fireflies = Curve.ss(16, 21, a.tempC) * Curve.ss(0.45, 0.7, sample.night)
         let debris = 1 - Curve.ss(0.05, 0.4, a.liquid)
-        let petals = debris * Curve.ss(115, 130, a.dayOfYear) * (1 - Curve.ss(155, 170, a.dayOfYear))
+        let petals = debris * CityPalette.blossom(dayOfYear: a.dayOfYear)
         let leaves = debris * Curve.ss(0.05, 0.8, hypot(a.wind.x, a.wind.y)) * (0.3 + 0.6 * a.autumn)
         guard max(butterflies, fireflies, petals, leaves) > 0 else { return }
         let density = SIMD4(butterflies, fireflies, petals, leaves)
@@ -510,7 +548,7 @@ extension Parcels {
             let leaf = kind == .leaf, h = CityWeatherFX.noise(seed, index * 5 + slot), age = Motion.cycle(h * 4 + time, period: 4)
             let offset = PrecipKernel.drift(h: h, t: age, wind: a.wind, carry: leaf ? 4 : 2, sway: 0.35)
             let autumn = h < 0.33 ? 0xD8823A : h < 0.67 ? 0xB9472F : 0xE2B04A
-            let tint = leaf ? RGB.mix(Ink.leaf, cityRGB(autumn), a.autumn) : Ink.blossom
+            let tint = leaf ? RGB.mix(a.grade.vegetation(Ink.leaf), cityRGB(autumn), a.autumn) : Ink.blossom
             return (x + offset.x, y + offset.y, 2.4 - 0.6 * age, kind, 0.78, leaf ? 2 : 1, tint)
         }
         let butterfly = kind == .butterfly, h = CityWeatherFX.noise(seed, butterfly ? index : index * 3 + slot)
@@ -543,7 +581,8 @@ extension Parcels {
                 add(grid.rect(at.x + texel, at.y, wing, size), RGB.mix(p.tint, Ink.paper, 0.25).color, alpha)
                 add(grid.rect(at.x, at.y, texel, wing), Ink.ink.color, alpha * 0.8)
             case .petal, .leaf: add(grid.rect(at.x, at.y, size, size + texel), p.tint.color, alpha) } }
-        for (ink, path) in bins { context.fill(path, with: .color(ink.tint.opacity(Double(ink.alpha) / 32))) } }
+        let hardEdge = FillStyle(antialiased: false)
+        for (ink, path) in bins { context.fill(path, with: .color(ink.tint.opacity(Double(ink.alpha) / 32)), style: hardEdge) } }
     private static func firefly(_ at: CGPoint, _ tint: Color, _ alpha: Double, _ emit: (CGRect, Color, Double, CGRect?) -> Void) {
         let block = 2 * texel, core = grid.rect(at.x - block, at.y - block, 2 * block, 2 * block)
         emit(core.insetBy(dx: -block, dy: 0), tint, alpha * 0.22, core.insetBy(dx: 0, dy: -block))
@@ -553,7 +592,7 @@ extension Parcels {
         guard alpha > 0.02 else { return }
         firefly(at, tint, alpha) { rect, color, opacity, cross in
             let path = Path { $0.addRect(rect); if let cross { $0.addRect(cross) } }
-            context.fill(path, with: .color(color.opacity(opacity))) } }
+            context.fill(path, with: .color(color.opacity(opacity)), style: FillStyle(antialiased: false)) } }
 }
 
 extension CityRenderer {
@@ -661,26 +700,54 @@ struct CityPixelGrid {
     func addRing(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, phase: Int = 0) {
         func point(_ i: Int) -> CGPoint { CGPoint(x: center.x + rx * Self.circle[i].x, y: center.y + ry * Self.circle[i].y) }
         for i in 0..<16 where ((i + phase) & 3) != 3 { addLine(&path, from: point(i), to: point(i + 1)) } }
-    func addDisc(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, fringe: Bool = false) {
+    private func discSpan(_ row: Int, x: CGFloat, rx: CGFloat, ry: CGFloat) -> (left: CGFloat, right: CGFloat)? {
+        let t = (CGFloat(row) + 0.5) * pitch / ry
+        guard abs(t) <= 1 else { return nil }
+        let half = max(pitch * 0.5, snap(rx * sqrt(1 - t * t))), left = snap(x - half)
+        return (left, max(left + pitch, snap(x + half))) }
+    func discSpans(at center: CGPoint, rx: CGFloat, ry: CGFloat, fringe: Bool = false, emit: (CGRect) -> Void) {
         let x = snap(center.x), y = snap(center.y), vertical = max(pitch * 0.5, ry), rows = Int(ceil(vertical / pitch))
         for row in -rows..<rows {
-            let t = (CGFloat(row) + 0.5) * pitch / vertical
-            guard abs(t) <= 1 else { continue }
-            let half = max(pitch * 0.5, snap(rx * sqrt(1 - t * t)))
-            let left = snap(x - half), right = max(left + pitch, snap(x + half)), py = y + CGFloat(row) * pitch
-            path.addRect(CGRect(x: left, y: py, width: right - left, height: pitch))
-            if fringe { path.addRect(CGRect(x: row.isMultiple(of: 2) ? left - pitch : right, y: py, width: pitch, height: pitch)) } } }
+            guard let (left, right) = discSpan(row, x: x, rx: rx, ry: vertical) else { continue }
+            let py = y + CGFloat(row) * pitch
+            emit(CGRect(x: left, y: py, width: right - left, height: pitch))
+            if fringe { emit(CGRect(x: row.isMultiple(of: 2) ? left - pitch : right, y: py, width: pitch, height: pitch)) } } }
+    func addDisc(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, fringe: Bool = false) {
+        discSpans(at: center, rx: rx, ry: ry, fringe: fringe) { path.addRect($0) } }
+    /// Solid pixel annulus on the same lattice as `addDisc`: `width` is the band
+    /// thickness in points along x (scaled by ry/rx vertically, like an iso ring).
+    /// A row keeps its hole only where the rows above and below are hole too, so
+    /// the band never breaks at the flat top and bottom of a thin ellipse.
+    func addRing(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, width: CGFloat) {
+        guard rx > 0, ry > 0 else { return }
+        let x = snap(center.x), y = snap(center.y), vertical = max(pitch * 0.5, ry), rows = Int(ceil(vertical / pitch))
+        let band = max(pitch, width), innerX = rx - band, innerY = ry - band * ry / rx
+        guard innerX > 0, innerY > 0 else { addDisc(&path, at: center, rx: rx, ry: ry); return }
+        for row in -rows..<rows {
+            guard let outer = discSpan(row, x: x, rx: rx, ry: vertical) else { continue }
+            let py = y + CGFloat(row) * pitch
+            // Of the three adjacent rows, the one farthest from y has the narrowest hole.
+            let neighbour = row + (row < 0 ? -1 : 1)
+            let inner = discSpan(neighbour, x: x, rx: innerX, ry: innerY)
+            let holeLeft = max(outer.left + pitch, inner?.left ?? outer.right)
+            let holeRight = min(outer.right - pitch, inner?.right ?? outer.left)
+            if holeRight > holeLeft {
+                path.addRect(CGRect(x: outer.left, y: py, width: holeLeft - outer.left, height: pitch))
+                path.addRect(CGRect(x: holeRight, y: py, width: outer.right - holeRight, height: pitch))
+            } else {
+                path.addRect(CGRect(x: outer.left, y: py, width: outer.right - outer.left, height: pitch)) } } }
     static func wash(_ context: inout GraphicsContext, at p: CGPoint, rx: CGFloat, ry: CGFloat, color: Color) {
         guard rx > 0, ry > 0 else { return }
         let grid = rx > 55 || ry > 29 ? Self(pitch: 16 * texel) : rx > 8 ? effect : detail
         for (x, y, alpha) in [(1.0, 1.0, 0.18), (0.73, 0.71, 0.31), (0.45, 0.45, 0.43)] {
-            context.fill(Path { grid.addDisc(&$0, at: p, rx: rx * x, ry: ry * y, fringe: x == 1) }, with: .color(color.opacity(alpha))) } }
-    // Depth slices share one continuous light field. Only internal cuts use hard
-    // half-open edges; the outer silhouette remains antialiased at device resolution.
+            context.fill(Path { grid.addDisc(&$0, at: p, rx: rx * x, ry: ry * y, fringe: x == 1) },
+                         with: .color(color.opacity(alpha)), style: FillStyle(antialiased: false)) } }
+    // All depth slices share the same flat bands. Adjacent inks meet at the same
+    // stop (no interpolation) so each nested width still needs only one draw.
     func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector,
                    color: Color, bands: [Double], slice: ClosedRange<CGFloat> = 0...1) {
         let dx = end.x - start.x, dy = end.y - start.y, length = hypot(dx, dy)
-        guard length > 0.001 else { return }
+        guard length > 0.001, let first = bands.first else { return }
         var ink = context
         if slice != 0...1 {
             let extent = max(hypot(near.dx, near.dy), hypot(far.dx, far.dy)) + 2
@@ -689,11 +756,25 @@ struct CityPixelGrid {
             let a = slice.lowerBound, b = slice.upperBound
             ink.clip(to: cityClosedPath([edge(a, -1), edge(a, 1), edge(b, 1), edge(b, -1)]), style: FillStyle(antialiased: false))
         }
-        let gradient = Gradient(colors: bands.map { color.opacity($0 * 0.24) })
-        let light = GraphicsContext.Shading.linearGradient(gradient, startPoint: start, endPoint: end)
+        let light: GraphicsContext.Shading
+        if bands.count == 1 { light = .color(color.opacity(first * 0.24)) }
+        else {
+            let steps = 2 * bands.count
+            var stops: [Gradient.Stop] = []
+            stops.reserveCapacity(steps * 2)
+            for step in 0..<steps {
+                let t0 = CGFloat(step) / CGFloat(steps), t1 = CGFloat(step + 1) / CGFloat(steps)
+                let u = (Double(step) + 0.5) / Double(steps) * Double(bands.count - 1), i = Int(u)
+                let tint = color.opacity((bands[i] + (bands[i + 1] - bands[i]) * (u - Double(i))) * 0.24)
+                stops.append(.init(color: tint, location: t0))
+                stops.append(.init(color: tint, location: t1))
+            }
+            light = .linearGradient(Gradient(stops: stops), startPoint: start, endPoint: end)
+        }
         for width: CGFloat in [1, 0.82, 0.6, 0.36] {
-            ink.fill(cityClosedPath([start.cityShift(near, -width), start.cityShift(near, width),
-                                     end.cityShift(far, width), end.cityShift(far, -width)]), with: light)
+            let shaft = Path { addWedge(&$0, start.cityShift(near, -width), start.cityShift(near, width),
+                                       end.cityShift(far, width), end.cityShift(far, -width)) }
+            ink.fill(shaft, with: light, style: FillStyle(antialiased: false))
         }
     }
 }

@@ -13,8 +13,8 @@ final class CrewLedgerTests: XCTestCase {
 
     private func medicineSite(beds: Int = 24) -> CityMedicine.Site {
         .init(door: .init(x: 8, y: 4), curb: .init(x: 8, y: 2),
-              bays: [.init(x: 5, y: 2), .init(x: 8, y: 2), .init(x: 11, y: 2)],
               portal: .init(x: 0, y: 2), beds: beds,
+              bay: { .init(x: 5 + 3 * $0, y: 3) }, parked: { .init(x: 5 + 3 * $0, y: 2) },
               cell: { .init(x: 8 + 2 * ($0 % 8), y: 8 + 2 * ($0 / 8)) })
     }
 

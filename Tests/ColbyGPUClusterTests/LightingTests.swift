@@ -513,6 +513,31 @@ final class CityVoxelLightingTests: XCTestCase {
         return stamp.image.dataProvider!.data! as Data
     }
 
+    func testSnowRecolorsCachedMeadowAndFoliageAtDayAndNight() {
+        func grade(_ day: Double, snow: Double) -> Grade {
+            let f = CityPalette.foliage(dayOfYear: day)
+            return Grade.clear.approach(0, 0, snow, 0, 0, max(f.autumn, f.dormant * 2 / 3), dayOfYear: day)
+        }
+        let summer = grade(200, snow: 0), winter = grade(15, snow: 1)
+        for material in [CityVoxelMaterial.meadow, .foliage] {
+            let pixel = CityVoxelPixel(color: 0x6E994D, alpha: 255, normal: SIMD3(0, 0, 1), z: 0,
+                                       material: material, ao: 0, emission: 0, rim: 0)
+            let buffer = CityVoxelBuffer(width: 1, height: 1, anchor: CGPoint(x: 0.5, y: 0.5), pixels: [pixel])
+            for t in [0.5, 0.95] {
+                func top(_ grade: Grade) -> [Int] {
+                    let stamp = cache.sprite(key: "verge.\(material)", angle: 0, sample: CityPalette.sample(t: t),
+                                             lights: [], grade: grade, flash: 0, modelScale: buffer.modelScale,
+                                             stride: buffer.stride) { buffer }
+                    return (stamp.image.dataProvider!.data! as Data).prefix(3).map(Int.init)
+                }
+                let grass = top(summer), snow = top(winter)
+                XCTAssertGreaterThan(snow.reduce(0, +), grass.reduce(0, +))
+                XCTAssertLessThanOrEqual(snow[1], max(snow[0], snow[2]) + 8)
+                XCTAssertEqual(top(summer), grass)
+            }
+        }
+    }
+
     func testDaylightFavorsTheRoofAtNoonAndChangesTheLitFacade() {
         func surface(_ normal: SIMD3<Float>) -> CityVoxelBuffer {
             let pixel = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: normal, z: 0,
@@ -742,6 +767,14 @@ final class HospitalLightingTests: XCTestCase {
             XCTAssertTrue(site.bounds.contains(site.apron))
             XCTAssertEqual(site.bays.count, 3)
             for i in site.bays.indices { XCTAssertTrue(site.apron.contains(site.stall(i))) }
+            let fleet = CityMedicine(sites: [.hospital(site, portal: .zero)], seed: 0).ambulances
+            for a in fleet {
+                let hull = CityVoxelVehicles.footprint(center: a.p, heading: a.heading,
+                    length: CityScale.world(CityVoxelVehicles.AmbulanceBar.lengthTexels),
+                    width: CityScale.world(CityVoxelVehicles.AmbulanceBar.widthTexels))
+                XCTAssertTrue(site.stall(a.bay).contains(hull), "Parked chassis must stay inside its own painted stall")
+                XCTAssertGreaterThan(a.heading.dx * street.dx + a.heading.dy * street.dy, 0.99)
+            }
             let centers = (0...400).map(site.cell)
             XCTAssertEqual(Set(centers.map { SIMD2(Double($0.x), Double($0.y)) }).count, centers.count)
             XCTAssertTrue(site.lawn.contains(centers[0]))
