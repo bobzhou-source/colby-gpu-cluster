@@ -227,6 +227,65 @@ enum Curve {
   @inline(__always) static func clamp01(_ x: Float) -> Float { min(max(x, 0), 1) }
   /// C¹ continuation past an old ceiling: identity up to 1, then rising asymptotically toward `1 + headroom`.
   @inline(__always) static func extend(_ x: Double, headroom k: Double) -> Double { x <= 1 ? x : 1 + k * (x - 1) / (k + x - 1) } }
+struct DurationIntegrator: Sendable, Equatable {
+  var age: Double = 0, seeded = false
+
+  mutating func step(x: Double, dt: Double, wake: Double) {
+    let rate = (1 - x) / wake
+    let relaxation = -expm1(-dt * rate)
+    age += rate == 0 ? dt * x : relaxation * (x / rate - age)
+  }
+
+  mutating func sync(_ data: Double?, dt: Double) {
+    guard let data, data.isFinite else { return }
+    let target = max(0, data)
+    if seeded { age += (target - age) * -expm1(-dt / 30) }
+    else { (age, seeded) = (target, true) }
+  }
+
+  func r(_ tau: Double) -> Double { log1p(age / tau) }
+  func band(_ lower: Double, _ upper: Double) -> Double { Curve.ss(lower, upper, age) }
+
+  static func advance(_ age: inout Float, x: Float, dt: Float, wake: Float) {
+    let rate = (1 - x) / wake
+    age += rate == 0 ? dt * x : -expm1(-dt * rate) * (x / rate - age)
+  }
+}
+
+struct LadderKit: Sendable {
+  enum Axis: Int, CaseIterable, Sendable { case parked, burn, calm, queue, down, jobless, hazard }
+  static let ages: [Double] = [600, 3_600, 21_600, 86_400, 259_200, 604_800]
+  let axis: Axis, tau: Double, origin: Double, spread: Double
+
+  init(_ axis: Axis) {
+    self.axis = axis
+    switch axis {
+    case .parked: (tau, origin, spread) = (3_600, 1.5, 3.0)
+    case .burn: (tau, origin, spread) = (3_600, 2, 3)
+    case .calm: (tau, origin, spread) = (1_800, 2, 2.5)
+    case .queue: (tau, origin, spread) = (600, 1, 2.2)
+    case .down: (tau, origin, spread) = (7_200, 1.5, 3.8)
+    case .jobless: (tau, origin, spread) = (300, 2, 2.4)
+    case .hazard: (tau, origin, spread) = (600, 2, 3)
+    }
+  }
+
+  func radius(_ age: DurationIntegrator) -> Double { origin + spread * age.r(tau) }
+  func weight(_ rung: Int, _ age: DurationIntegrator) -> Double {
+    let threshold = Self.ages[rung]
+    return age.band(threshold / 3, threshold)
+  }
+
+  func density(_ rung: Int, _ age: DurationIntegrator, distance: Double) -> Double {
+    let radius = radius(age)
+    return weight(rung, age) * (1 - Curve.ss(radius - 2, radius, distance))
+  }
+
+  func admits(_ cell: UInt64, density: Double) -> Bool {
+    let hash = SplitMix64.mix(cell ^ (UInt64(axis.rawValue) &* 0x9E37_79B9_7F4A_7C15))
+    return Double(hash >> 11) * 0x1p-53 < density
+  }
+}
 enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
 extension Locomotion {
   struct Walk {
@@ -1684,13 +1743,18 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     forest.removeAll { $0.worldFoot.cityDistance(best) < 8 }
     forest.append(.init(x: best.x, y: best.y, size: Tree.landmarkSize))
     var campgrounds: [Campground] = []
-    for (index, center) in centers.enumerated() { guard campgrounds.count < 2 else { break }
-      guard center.cityDistance(best) >= max(14, groveRadius * 1.05), unreserved(center.citySquare(6.5)), !titanZone.cityInset(-6.5).contains(center),
-          clearsArterials(center, 7, inclusive: true), campgrounds.allSatisfy({ $0.center.cityDistance(center) >= groveRadius * 1.75 }),
-          forest.lazy.filter({ (3.2...9.5).contains($0.worldFoot.cityDistance(center)) }).prefix(16).count == 16 else { continue }
-      let hash = Self.forestHash("campground-\(index)")
+    let candidates = stride(from: Double(land.minY + 5), to: Double(land.maxY - 5), by: 4).flatMap { y in
+      stride(from: Double(land.minX + 5), to: Double(land.maxX - 5), by: 4).map { x in
+        (Self.forestHash("camp-site-\(Int(x))-\(Int(y))"), CGPoint(x: x, y: y)) }
+    }.sorted { $0.0 < $1.0 }
+    for (hash, center) in candidates {
+      guard unreserved(center.citySquare(4)), !titanZone.cityInset(-4).contains(center),
+        !plotBuffer.encloses(center.citySquare(4)), !riverKeepout.contains(center), distance(center, scape.river) > 4,
+        streets.allSatisfy({ distance(center, $0) > 5 }), clearsArterials(center, 5),
+        hills.allSatisfy({ hypot($0.x - center.x, $0.y - center.y) > $0.radius + 4 }),
+        campgrounds.allSatisfy({ $0.center.cityDistance(center) >= 14 }),
+        !forest.contains(where: { $0.worldFoot.cityDistance(center) < 4 + Self.treeCanopyRadius($0) }) else { continue }
       campgrounds.append(.init(center: center, heading: CGFloat(hash % 6_283) / 1_000, seed: Int(hash & UInt(Int.max)))) }
-    forest.removeAll { tree in campgrounds.contains { Self.campClearingExcludes(tree, camp: $0.center) } }
     golemKeepouts = scape.plots.compactMap { subjectPlots.contains($0.id) ? CityVoxelRuins.apron(of: $0) : nil }
       + (subjectCamp ? campgrounds.map { $0.center.citySquare(6.5) } : [])
     let woodlandCount = forest.count
@@ -1714,8 +1778,6 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     for (index, tree) in forest.enumerated() { let model = CityVoxelTree.model(for: tree)
       if index < woodlandCount { occupancy.register(center: (tree.x, tree.y), half: model.canopyRadius(tree), tag: .woodland) }
       occupancy.register(center: (tree.x, tree.y), half: model.trunkRadius(tree), tag: .tree) }
-    for camp in campgrounds { occupancy.register(center: camp.center.cityPair, half: 6.5, tag: .campClearing)
-      for obstacle in camp.obstacles { occupancy.register(rect: obstacle, tag: .campground) } }
     occupancy.register(rect: titanZone, tag: .terrain)
     var placement = CityPlacementResolver.resolve(scape: scape, occupancy: &occupancy, groundBounds: land)
     placement.fantasy = CityFantasySites.resolve(scape: scape, occupancy: &occupancy, groundBounds: land,

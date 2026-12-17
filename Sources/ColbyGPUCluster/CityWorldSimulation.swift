@@ -688,9 +688,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         for id in zones where (containments[id]?.strength ?? 0) > 0 && phase(id) != .sweeping {
             if let r = field.perimeters[id] { stimuli.append(.init(kind: .outbreak, center: r.cityCenter, radius: max(r.width, r.height) / 2 + 2)) } }
         for k in motion.bodies.indices where motion.loose(motion.bodies[k], field) {
-            let b = motion.bodies[k], p = CGPoint(city: b.p); stimuli.append(.init(kind: .outbreak, center: p, radius: 5))
-            for c in camps.indices where campers.indices.contains(c) && campers[c] > 0 && p.cityDistance(camps[c]) <= 8 && !motion.bodies.contains(where: { $0.camp == c }) {
-                motion.residents(b.plot, at: camps[c], count: campers[c], camp: c, field: field) } }
+            let p = CGPoint(city: motion.bodies[k].p)
+            stimuli.append(.init(kind: .outbreak, center: p, radius: 5)) }
         for i in wrecks.keys.sorted() where wrecks[i]!.tow < 0 { stimuli.append(.init(kind: .wreck, center: field.center(i), radius: 8)) } }
     private func wallWork(_ id: String) -> Bool { guard let z = containments[id] else { return false }
         if z.strength == 0 && !z.recovered { return z.blueprint.contains { field.sealed[$0] < 255 } }
@@ -700,8 +699,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             guard containments[id] == nil, plots[id]?.pressure.fortified != true else { continue }
             seedZone(id, strength: 0.25, spill: true)
             let p = activities[id]?.footprint.cityCenter ?? field.plotRects[Int(n)].cityCenter
-            let near = camps.indices.first { camps[$0].cityDistance(p) <= 8 && campers.indices.contains($0) }
-            motion.residents(n, at: p, count: 2 + (near.map { campers[$0] } ?? 0) + (plots[id]?.pressure.allocated == true ? 1 : 0), field: field) }
+            motion.residents(n, at: p, count: 2 + (plots[id]?.pressure.allocated == true ? 1 : 0), field: field) }
         motion.pendingSpills.removeAll(keepingCapacity: true) }
     private func wantsUtility(_ id: String) -> Bool { guard let p = plots[id], let ord = field.ordinal[id] else { return false }
         return (!field.islandOrd[Int(ord)] && motion.needsHaul(ord)) || containments[id]?.strength == 0 && wallWork(id) || p.life != .swept && (incidents.contains(id) || stalled.contains(id) || p.pressure.handoffPending && p.craterRadius > 0 ||
@@ -1321,14 +1319,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 for id in ids { if incoming[id]?.handoff == false { incoming[id] = nil }
                     presentation.append((.arrival(id), date)) }
             case let .jobCompleted(job, ids, confirmed, own, _):
+                crewLedger.noteTerminal(job.id, "COMPLETED")
                 mark(ids, job, Cue.gentleExit)
                 if confirmed { finish(job, ids, own: own, violent: false) }
             case let .jobFailedOrCancelled(job, ids, state):
+                crewLedger.noteTerminal(job.id, state)
                 crewLedger.noteFailure(date)
                 let violent = CityBlockPower.isIncident(state)
                 mark(ids, job, violent ? Cue.hazardExit : Cue.gentleExit)
                 if violent { finish(job, ids, own: false, violent: true) }
-            case let .departedUnknown(job, ids): mark(ids, job, nil)
+            case let .departedUnknown(job, ids):
+                crewLedger.noteTerminal(job.id, job.state)
+                mark(ids, job, nil)
             default: break } }
         eventSerial += events.count
         if recentEvents.count > 32 { recentEvents.removeFirst(recentEvents.count - 32) }
@@ -1541,7 +1543,6 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if pressureChanged, tick >= stamp || state.plots.isEmpty { for (id, payload) in incoming { state.schedule(id, payload) }
                 incoming.removeAll(keepingCapacity: true)
                 state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)
-                campground.reconcile(scape.plots, sites: sites, camps: state.camps, date: stamp)
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
             buildEnvelopes(&state, sky.policy)
@@ -1602,11 +1603,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
         if worldState.clock.step != step || crewFreshness != fresh { let start = stepping
+            agents.labor = crewLedger.labor
+            crewLedger.labor.advance(beat: d.world.beat, ferry: cars.ferry.portCall, agents: agents)
+            campground.reconcile(scape.plots, sites: sites, camps: p.campgrounds.map(\.center), date: date, labor: crewLedger.labor)
             agents.plans = worldState.motion.plans; agents.plans.begin(worldState.clock.step)
             var masons: [CityActivityCitizen] = []
             let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
-                reduceMotion: still)
+                reduceMotion: still, scape: scape, sites: sites, campers: campground.memberIDs)
             citizens.append(contentsOf: masons)
             CityFrameProfiler.stop(.population, start)
             stepping = CityFrameProfiler.start()
@@ -1617,7 +1621,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
-                ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
+                ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground,
+                leisureIDs: crewLedger.leisureIDs.filter { !campground.memberIDs.contains($0) && !crewLedger.errandIDs.contains($0) }),
+                stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
                 world: d.world, authority: worldState.clock, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
             worldState.motion.plans = agents.plans
             agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
@@ -1815,6 +1821,60 @@ enum AbandonmentStage: Int, CaseIterable, Comparable, Sendable { case maintained
 struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
     var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
     var verifiedIdle = 0.0, uncertain = true, fortified = false, downFor: TimeInterval = 0
+    var parked = DurationIntegrator(), burn = DurationIntegrator(), calm = DurationIntegrator()
+    var queueAge = DurationIntegrator(), down = DurationIntegrator(), jobless = DurationIntegrator(), hazard = DurationIntegrator()
+    var utilization = 0.0
+
+    func duration(_ axis: LadderKit.Axis) -> DurationIntegrator {
+        switch axis {
+        case .parked: parked
+        case .burn: burn
+        case .calm: calm
+        case .queue: queueAge
+        case .down: down
+        case .jobless: jobless
+        case .hazard: hazard
+        }
+    }
+
+    mutating func updateDurations(_ prior: Self?, node: ClusterNode, device: GPUDeviceTelemetry?,
+                                  at stamp: Date, elapsed dt: Double, reservation: Date?, submitted: Date?) {
+        if let prior {
+            (parked, burn, calm, queueAge, down, jobless, hazard) =
+                (prior.parked, prior.burn, prior.calm, prior.queueAge, prior.down, prior.jobless, prior.hazard)
+        }
+        let trend = node.trend, duty = trend?.duty3d ?? 0, recent = trend?.duty30m ?? 0
+        let util = device?.utilizationPercent.map { $0 / 100 }
+        let boardWatts = node.boardWatts ?? 500
+        let watts = device?.powerDrawWatts.map { $0 / boardWatts }
+        utilization = util ?? recent
+        let up: Double = health == nil && occupancy != .unavailable ? 1 : 0
+        let held: Double = occupancy == .allocated || occupancy == .reserved ? up : 0
+        let free: Double = occupancy == .free ? up : 0
+        let parkedInput = held * (1 - Curve.ss(0.03, 0.15, util ?? recent))
+            * (1 - Curve.ss(0.15, 0.35, watts ?? recent))
+        let hot = held * Curve.ss(0.6, 0.85, util ?? recent) * Curve.ss(0.5, 0.8, watts ?? recent)
+        let jobStart = node.jobs.compactMap(\.startTime).max()
+        let heldAt = [reservation, jobStart].compactMap { $0 }.max()
+        let parkedSeed = trend?.lastActiveAt.map { stamp.timeIntervalSince($0) }
+            ?? (duty < 0.02 ? heldAt.map { stamp.timeIntervalSince($0) } : nil)
+            ?? (recent < 0.02 ? 259_200 * (1 - Curve.ss(0, 0.05, duty)) : 0)
+        let burnSeed = (recent >= 0.7 ? jobStart.map { stamp.timeIntervalSince($0) } : nil)
+            ?? max(259_200 * Curve.ss(0.7, 0.95, duty), 1_800 * Curve.ss(0.6, 0.9, trend?.thermal30m ?? 0))
+        let wear = Curve.ss(0.85, 1, trend?.wear24h ?? 0)
+        func advance(_ axis: inout DurationIntegrator, _ activity: Double, _ age: Double?, wake: Double) {
+            axis.step(x: activity, dt: dt, wake: wake)
+            if activity > 0 { axis.sync(age.map { max(0, $0) * activity }, dt: dt) }
+        }
+        advance(&parked, parkedInput, parkedSeed, wake: 20)
+        advance(&burn, hot, burnSeed, wake: 1_800)
+        let calmSeed = [node.lastJobEnd, node.lastBusyAt].compactMap { $0 }.max().map { stamp.timeIntervalSince($0) }
+        advance(&calm, free, max(verifiedIdle, calmSeed ?? 0), wake: 600)
+        advance(&queueAge, submitted == nil ? 0 : 1, submitted.map { stamp.timeIntervalSince($0) }, wake: 60)
+        advance(&down, 1 - up, downFor, wake: 600)
+        advance(&jobless, 1 - up, downFor, wake: 60)
+        advance(&hazard, wear * hot, 86_400 * wear, wake: 3_600)
+    }
     /// Idle green is open-ended (W37 §13A.8): 1 at two weeks, still rising after.
     var green: Double { occupancy == .free ? log1p(max(0, verifiedIdle) / 1800) / log1p(672.0) : 0 }
     /// Scorch keeps deepening past 12 h toward the byte limit instead of stopping at a ceiling.
@@ -1848,6 +1908,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     private let defaults: UserDefaults?, gap: TimeInterval
     private var source, key: String?, history: Records = [:], inactive: [String: Records] = [:], open: [Resource: Date] = [:]
     private var seeds: [String: (idle: Double, down: Double?)] = [:]
+    private var durationSites: [String: SiteLifecycle] = [:], durationStamp: Date?
     func inject(_ id: String, idle: Double = 0, down: Double? = nil) { seeds[id] = (idle, down) }
     init(defaults: UserDefaults? = nil, maximumGap: TimeInterval = 60) { (self.defaults, gap) = (defaults, maximumGap) }
     func interrupt() { open.removeAll(keepingCapacity: true) }
@@ -1857,7 +1918,8 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             (key, history) = (name, defaults.data(forKey: name).flatMap { try? PropertyListDecoder().decode(Records.self, from: $0) } ?? [:])
         } else { if let source { inactive[source] = history }
             history = inactive.removeValue(forKey: id) ?? [:] }
-        source = id }
+        source = id
+        durationSites.removeAll(keepingCapacity: true); durationStamp = nil }
     func reconcile(scape: CityScape, observation o: WorldObservation, clusterID: String, date: Date, leases: CityLeaseLedger? = nil,
                    queue: QueueLedger = .empty) -> [String: SiteLifecycle] {
         select(clusterID)
@@ -1884,6 +1946,14 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             guard measured, let u = telemetry.nodes[n.name]?.device(at: p.gpuIndex - 1)?.utilizationPercent else { return .unknown }
             return (0...100).contains(u) ? .free : .unknown }
         var result = [String: SiteLifecycle](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
+        let dt = durationStamp.map { max(0, stamp.timeIntervalSince($0)) } ?? 0
+        let runningReservations = (s.reservations ?? []).filter { $0.start <= stamp && stamp <= $0.end }
+        var pendingByHost: [String: Date] = [:]
+        for job in [s.pending, s.cpuPending].joined() {
+            guard let submitted = job.submittedAt else { continue }
+            let names = (job.reqNodes ?? []).union(job.schedNodes ?? []).union(SlurmParser.expandNodeList(job.nodeList ?? ""))
+            for name in names { pendingByHost[name] = min(pendingByHost[name] ?? submitted, submitted) }
+        }
         for p in scape.plots { let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
             let scheduled = queue.fortified(p.id)
             var row = old ?? History(), uncertain = true
@@ -1898,8 +1968,15 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                 row.fortified = host.planned ? true : nil }
             if row != old { (history[id], changed) = (row, true) }
             let tier = row.health.flatMap(RuinTier.init(rawValue:)), fortified = tier?.dark != true && (row.fortified == true || scheduled)
-            result[p.id] = .init(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy, lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified,
-                verifiedIdle: row.idle, uncertain: uncertain, fortified: fortified, downFor: fortified ? 0 : row.down ?? 0) }
+            var site = SiteLifecycle(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy,
+                lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified,
+                verifiedIdle: row.idle, uncertain: uncertain, fortified: fortified, downFor: fortified ? 0 : row.down ?? 0)
+            let reservation = runningReservations.lazy.filter { $0.nodes.contains(n.name) }.map(\.start).max()
+            site.updateDurations(durationSites[p.id], node: n, device: telemetry.nodes[n.name]?.device(at: p.gpuIndex - 1),
+                at: stamp, elapsed: dt, reservation: reservation, submitted: pendingByHost[n.name])
+            result[p.id] = site
+        }
+        (durationSites, durationStamp) = (result, stamp)
         (open, seeds) = (next, [:])
         if changed, let defaults, let key, let data = try? PropertyListEncoder().encode(history) { defaults.set(data, forKey: key) }
         return result } }

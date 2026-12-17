@@ -350,6 +350,17 @@ struct CityScape: Sendable { let layoutID = UUID()
     private let drawOrder: [Int]
     func groundZ(x: CGFloat, y: CGFloat) -> CGFloat { worldLayout.podiumContains(CGPoint(x: x, y: y)) ? CityScale.plotSlabHeight : 0.05 }
     var runningJobs: [ClusterJob] { allocations.jobs }
+    var hostRAM_MB: Int {
+        var seen = Set<String>()
+        return plots.reduce(0) { sum, plot in
+            seen.insert(plot.node.name).inserted ? sum + max(0, plot.node.memoryMB?.total ?? 0) : sum
+        }
+    }
+    func staffShare(_ plot: CityPlot, totalRAM: Int) -> Double {
+        guard totalRAM > 0 else { return 0 }
+        let slots = allocations.plotIDsByHost[plot.node.name]?.count ?? 1
+        return Double(max(0, plot.node.memoryMB?.total ?? 0)) / Double(max(1, slots)) / Double(totalRAM)
+    }
     private(set) var blocks: [CityBlock]
     let localStreets: [CityLine], localStreetRoles: [CityLocalStreetRole], arterials: [CityRoad], roadNetwork: CityRoadNetwork, parkingLots: [CityParkingLot]
     let parkingLotSpots, parkingBays: [CityParkingSpot], lamps: CityLine, avenue: CityLine, worksGate: CGPoint?
@@ -751,6 +762,20 @@ enum CityCampgroundLayout {
              half: CGSize(width: extent.length / 2, height: extent.width / 2), height: extent.height + raisedBy) }
     static let hearth = part((0, 0), extent: CityScale.Prop.campfire)
     static let tents = CityVoxelProps.campTentSites.map { part($0, extent: CityScale.Prop.campTent) }
+    static func ringTent(_ slot: Int) -> Part {
+        var ring = 0, index = slot, radius = 2.4
+        var capacity = Int(2 * Double.pi * radius / 1.5)
+        while index >= capacity {
+            index -= capacity; ring += 1
+            radius = 2.4 + 1.6 * Double(ring)
+            capacity = Int(2 * Double.pi * radius / 1.5)
+        }
+        let theta = 2 * Double.pi * Double(index) / Double(capacity)
+        return .init(center: CGPoint(x: cos(theta) * radius, y: sin(theta) * radius),
+                     half: CGSize(width: CityScale.world(CityScale.Prop.campTent.lengthTexels) / 2,
+                                  height: CityScale.world(CityScale.Prop.campTent.widthTexels) / 2),
+                     height: CityScale.Prop.campTent.height)
+    }
     static let benches = CityVoxelProps.campBenchPivots.enumerated().map {
         part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? CityScale.Prop.campMug.height : 0) }
     static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
@@ -758,22 +783,30 @@ enum CityCampgroundLayout {
     static let gear = [hearth] + tents.map(\.backpack) + benches + [thermos, bedroll] }
 struct CityCampRoster: Equatable, Sendable {
     struct Entry: Equatable, Sendable { let plot: String, slot: Int, since: Date
-        var pack: Date?; var packEnd: Date? { pack.map { $0 + 3 } }
+        var pack: Date?, people: [String] = [], age = 0.0
+        var key: String { people.first ?? plot }
+        var packEnd: Date? { pack.map { $0 + 3 } }
         func packing(at date: Date) -> Bool { guard let pack, let packEnd else { return false }; return (pack..<packEnd).contains(date) } }
     private var groups: [[Entry]] = []
+    private(set) var memberIDs = Set<String>()
     func tents(_ camp: Int) -> [Entry] { groups.indices.contains(camp) ? groups[camp] : [] }
-    func count(_ camp: Int) -> Int { 2 * tents(camp).count(where: { $0.pack == nil }) }
+    func count(_ camp: Int) -> Int { tents(camp).reduce(0) { $0 + ($1.pack == nil ? ($1.people.isEmpty ? 2 : $1.people.count) : 0) } }
     func reasonText(_ camp: Int) -> String { let crew = tents(camp), ids = crew.compactMap { $0.pack == nil ? $0.plot : nil }
         if ids.isEmpty { return crew.isEmpty ? "No crews laid off" : "Back to work · " + crew.map(\.plot).joined(separator: ", ") }
         return "\(ids.count) \(ids.count == 1 ? "crew" : "crews") laid off · \(ids.joined(separator: ", ")) · waiting for work" }
     mutating func finish(_ ids: Set<String>) { for i in groups.indices { groups[i].removeAll { $0.pack != nil && ids.contains($0.plot) } } }
-    mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteLifecycle], camps: [CGPoint], date: Date) {
+    mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteLifecycle], camps: [CGPoint], date: Date, labor: LaborLedger? = nil) {
+        if let labor {
+            reconcilePeople(plots, camps: camps, date: date, labor: labor)
+            return
+        }
         var next = [[Entry]](repeating: [], count: camps.count), arriving: [(String, [Int], Date)] = []
         func before(_ a: String, _ b: String) -> Bool { a.compare(b, options: [.numeric, .forcedOrdering]) == .orderedAscending }
         for plot in plots { let id = plot.id, p = plot.footprint.cityCenter
             guard let site = sites[id], !camps.isEmpty else { continue }
             let i = camps.indices.first { c in tents(c).contains { $0.plot == id } }, old = i.flatMap { tents($0).first { $0.plot == id } }
-            if old?.pack == nil, site.occupancy == .free, let since = site.lastConfirmedBusyAt, (0..<43_200).contains(date.timeIntervalSince(since)) {
+            if old?.pack == nil, site.occupancy == .free || site.occupancy == .unavailable,
+               let since = site.lastConfirmedBusyAt, since <= date {
                 if let i, let old { next[i].append(.init(plot: id, slot: old.slot, since: since)) }
                 else { arriving.append((id, camps.indices.sorted { (p.cityDistance(camps[$0]), $0) < (p.cityDistance(camps[$1]), $1) }, since)) }
             } else if let i, var e = old { e.pack = e.pack ?? date; next[i].append(e) } }
@@ -783,7 +816,55 @@ struct CityCampRoster: Equatable, Sendable {
             if let slot = CityCampgroundLayout.tents.indices.first(where: { s in !next[i].contains { $0.slot == s && ($0.pack == nil || $0.packing(at: date)) } }) {
                 next[i].append(.init(plot: id, slot: slot, since: since)); break } } }
         for i in next.indices { next[i].sort { before($0.plot, $1.plot) } }
-        groups = next } }
+        groups = next
+    }
+
+    private mutating func reconcilePeople(_ plots: [CityPlot], camps: [CGPoint], date: Date, labor: LaborLedger) {
+        guard !camps.isEmpty else { return }
+        let origins = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, $0.footprint.cityCenter) })
+        var next = [[Entry]](repeating: [], count: camps.count)
+        var kept = Set<String>()
+        for i in camps.indices {
+            for var entry in tents(i) {
+                let members = entry.people.filter { labor.people[$0]?.releasedFrom != nil }
+                if !members.isEmpty {
+                    entry.people = members
+                    entry.age = members.compactMap { labor.people[$0]?.jobless.age }.max() ?? 0
+                    kept.formUnion(members); next[i].append(entry)
+                } else {
+                    entry.pack = entry.pack ?? date
+                    if entry.packing(at: date) { next[i].append(entry) }
+                }
+            }
+        }
+        var destinations: [String: [Int]] = [:]
+        let unemployed = Double(labor.ids.count { labor.people[$0]?.releasedFrom != nil }) / Double(max(1, labor.ids.count))
+        for id in labor.ids where !kept.contains(id) {
+            guard let person = labor.people[id], let plot = person.releasedFrom, let origin = origins[plot] else { continue }
+            let patience = Double(cityStableByteHash(id) & 255) / 256
+            let propensity = max(person.carry == 2 ? 1.0 : person.severity,
+                (1 - exp(-person.jobless.age / 900)) * Curve.ss(0.25, 0.6, unemployed))
+            guard patience < propensity else { continue }
+            let order = destinations[plot] ?? camps.indices.sorted { (origin.cityDistance(camps[$0]), $0) < (origin.cityDistance(camps[$1]), $1) }
+            destinations[plot] = order
+            for i in order {
+                if let j = next[i].firstIndex(where: { $0.pack == nil && $0.people.count == 1 }) {
+                    next[i][j].people.append(id); kept.insert(id); break
+                }
+                // Keep the next ring inside its clearing; another site takes the overflow.
+                let envelope = camps.indices.lazy.filter { $0 != i }.map { camps[i].cityDistance(camps[$0]) }.min() ?? 14
+                let ground = max(0, (envelope - 4) / 2)
+                var slot = 0
+                while next[i].contains(where: { $0.slot == slot }) { slot += 1 }
+                let tent = CityCampgroundLayout.ringTent(slot)
+                guard hypot(tent.center.x, tent.center.y) <= ground else { continue }
+                next[i].append(.init(plot: plot, slot: slot, since: date, people: [id], age: person.jobless.age))
+                kept.insert(id); break
+            }
+        }
+        groups = next; memberIDs = kept
+    }
+}
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1
     private let roster: CityCampRoster, camp: Int; let light: CityPixelLight?, fireIntensity: Double, stokeProgress: Double?, tentCount: Int
     var entries: [CityCampRoster.Entry] { roster.tents(camp) }; var reasonText: String { roster.reasonText(camp) }
