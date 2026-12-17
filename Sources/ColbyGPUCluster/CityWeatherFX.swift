@@ -201,7 +201,7 @@ enum CalmCityStyle {
     static let sun = RGB(r: 240, g: 196, b: 104), moon = RGB(r: 240, g: 234, b: 210)
     static let leaf = RGB(r: 116, g: 152, b: 98), leafDeep = RGB(r: 70, g: 112, b: 92)
     static func buildingState(for plot: CityPlot, slot: Int? = nil) -> CityVoxelBuildings.State {
-        if plot.node.status == .drain { return .drained }
+        if plot.node.cityOutage { return .drained }
         if plot.node.status == .unknown { return .unknown }
         if slot == 0, plot.mode != .closed, plot.mode != .unknown, plot.node.jobs.contains(where: { $0.state == "CONFIGURING" || $0.state == "STARTING" }) { return .building }
         return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
@@ -253,8 +253,8 @@ enum CityWeatherFX {
                 let left = grid.snap(middle - half), right = grid.snap(middle + half)
                 if right > left { $0.addRect(grid.rect(left, p.y + y, right - left, block)) } } }
             var shade = context
-            shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness) * CityBayer.castGain
-            shade.fill(path, with: .tiledImage(cloudDither, scale: block)) } }
+            shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness)
+            shade.fill(path, with: .color(cityRGB(0x101126).color)) } }
     static func shroudPigment(night: Double) -> RGB {
         RGB.mix(.init(r: 185, g: 201, b: 198), .init(r: 55, g: 73, b: 99), night) }
     // This is absolute world height, not the vertical position on screen:
@@ -268,9 +268,6 @@ enum CityWeatherFX {
         let u = Double(x) / 96 * 2 * .pi, v = Double(y) / 56 * 2 * .pi
         let swell = 0.5 + 0.5 * cos(v + 0.7 * sin(u) + 0.54 * cos(2 * u))
         return Double(CityBayer.rank(x, y)) < 16 * swell * swell ? 0x5C5C5C5C : 0 }
-    private static let cloudDither = atmosphereTile(4, 4) { x, y in
-        CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
-    }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
@@ -646,10 +643,25 @@ struct CityPixelGrid {
         let grid = rx > 55 || ry > 29 ? Self(pitch: 16 * texel) : rx > 8 ? effect : detail
         for (x, y, alpha) in [(1.0, 1.0, 0.18), (0.73, 0.71, 0.31), (0.45, 0.45, 0.43)] {
             context.fill(Path { grid.addDisc(&$0, at: p, rx: rx * x, ry: ry * y, fringe: x == 1) }, with: .color(color.opacity(alpha))) } }
-    func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector, color: Color, bands: [Double]) {
-        func corner(_ t: CGFloat, _ sign: CGFloat) -> CGPoint {
-            let x = start.x + (end.x - start.x) * t, y = start.y + (end.y - start.y) * t
-            return CGPoint(x: x + (near.dx + (far.dx - near.dx) * t) * sign, y: y + (near.dy + (far.dy - near.dy) * t) * sign) }
-        for (i, alpha) in bands.enumerated() where alpha > 0 {
-            let lo = CGFloat(i) / CGFloat(bands.count), hi = CGFloat(i + 1) / CGFloat(bands.count)
-            context.fill(Path { addWedge(&$0, corner(lo, -1), corner(lo, 1), corner(hi, 1), corner(hi, -1)) }, with: .color(color.opacity(alpha))) } } }
+    // Depth slices share one continuous light field. Only internal cuts use hard
+    // half-open edges; the outer silhouette remains antialiased at device resolution.
+    func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector,
+                   color: Color, bands: [Double], slice: ClosedRange<CGFloat> = 0...1) {
+        let dx = end.x - start.x, dy = end.y - start.y, length = hypot(dx, dy)
+        guard length > 0.001 else { return }
+        var ink = context
+        if slice != 0...1 {
+            let extent = max(hypot(near.dx, near.dy), hypot(far.dx, far.dy)) + 2
+            func edge(_ t: CGFloat, _ sign: CGFloat) -> CGPoint {
+                .init(x: start.x + dx * t - dy * sign * extent / length, y: start.y + dy * t + dx * sign * extent / length) }
+            let a = slice.lowerBound, b = slice.upperBound
+            ink.clip(to: cityClosedPath([edge(a, -1), edge(a, 1), edge(b, 1), edge(b, -1)]), style: FillStyle(antialiased: false))
+        }
+        let gradient = Gradient(colors: bands.map { color.opacity($0 * 0.24) })
+        let light = GraphicsContext.Shading.linearGradient(gradient, startPoint: start, endPoint: end)
+        for width: CGFloat in [1, 0.82, 0.6, 0.36] {
+            ink.fill(cityClosedPath([start.cityShift(near, -width), start.cityShift(near, width),
+                                     end.cityShift(far, width), end.cityShift(far, -width)]), with: light)
+        }
+    }
+}

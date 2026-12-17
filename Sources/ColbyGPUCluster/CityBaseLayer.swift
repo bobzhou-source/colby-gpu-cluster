@@ -90,45 +90,79 @@ struct CityBaseDemand: Equatable { let key: CityBaseRenderKey, scale: CGFloat, d
             band: ZoomBand(scale: fit), grade: key.grade, snowEpoch: key.snowEpoch, roadConditionID: key.roadConditionID)
         (self.key, self.scale, self.delay) = (overview, fit, .zero) } }
 struct CitySnowSnapshot: Sendable {
-    let snow, water, flags: [UInt8], origin: CGPoint, cell: CGFloat, w, h: Int
+    let snow, water: [UInt8], origin: CGPoint, cell: CGFloat, w, h: Int
     init?(_ field: WorldField) {
         guard field.snowEpoch != 0 else { return nil }
-        (snow, water, flags, origin, cell, w, h) = (field.snow, field.water, field.flags, field.origin, field.cell, field.w, field.h)
+        (snow, water, origin, cell, w, h) = (field.snow, field.water, field.origin, field.cell, field.w, field.h)
     }
-    func image(night: Double, colorSpace: CGColorSpace) -> CGImage? {
-        let width = w * 4, height = h * 4
-        func channels(_ hex: Int) -> (UInt8, UInt8, UInt8) {
-            let c = CityPalette.nightify(cityRGB(hex), night: night)
-            return (UInt8(c.r.rounded()), UInt8(c.g.rounded()), UInt8(c.b.rounded())) }
-        let bright = channels(0xEEF2F7), shade = channels(0xC9D3E2), slush = channels(0x8C8E8A), wet = channels(0x313942)
-        let coverage = snow.indices.map { i -> Float in
-            flags[i] & WorldField.riverWater != 0 ? 0 : Curve.psi(LogByte.decode(snow[i]) / 1.5) * (flags[i] & WorldField.road == 0 ? 1 : 0.75) }
+    static let samples = 8
+    // Rasterize the actual road centerlines, not the field's coarse road flags. At a
+    // crossing, the clearer of the two passes wins; worn side streets fill back in.
+    private func plowing(_ request: CityGroundPlateRequest, width: Int, height: Int) -> [Float] {
+        var mask = [Float](repeating: 0, count: width * height)
+        let density = CGFloat(Self.samples) / cell
+        func clear(_ road: CityRoadNetwork.Segment, _ gain: Float) {
+            guard gain > 0 else { return }
+            let a = CGPoint(x: (road.a.x - origin.x) * density, y: (road.a.y - origin.y) * density)
+            let b = CGPoint(x: (road.b.x - origin.x) * density, y: (road.b.y - origin.y) * density)
+            let half = road.half * density, margin = half + 2
+            let x0 = max(0, Int(min(a.x, b.x) - margin)), x1 = min(width, Int(max(a.x, b.x) + margin))
+            let y0 = max(0, Int(min(a.y, b.y) - margin)), y1 = min(height, Int(max(a.y, b.y) + margin))
+            guard x1 > x0, y1 > y0 else { return }
+            for y in y0..<y1 { for x in x0..<x1 {
+                let p = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)
+                let d = Float(cityPointSegmentDistance(p, a, b) / half)
+                let rut = Curve.ss(0.16, 0.035, abs(abs(d - 0.48) - 0.19))
+                let swath = Curve.ss(1.05, 0.67, d) * (0.82 + 0.16 * rut)
+                let i = y * width + x
+                mask[i] = max(mask[i], gain * swath)
+            } }
+        }
+        let stages = request.roadCondition?.frontageStages ?? []
+        for (i, span) in request.staticPaths.roadFrontages.spans.enumerated() {
+            let wear = stages.isEmpty ? .maintained : stages[i]
+            let gain: Float = span.protected ? 1 : wear >= .overgrown ? 0 : wear == .weathered ? 0.36 : 0.85
+            clear(span.segment, gain)
+        }
+        for r in request.scape.roadNetwork.segments where !r.isGrid || r.layer == .country { clear(r, 0.56) }
+        return mask
+    }
+    func image(_ request: CityGroundPlateRequest, colorSpace: CGColorSpace) -> CGImage? {
+        let n = Self.samples, width = w * n, height = h * n, night = request.sample.night
+        let plow = plowing(request, width: width, height: height)
+        func pigment(_ day: Int, _ moon: Int) -> SIMD3<Float> {
+            let c = RGB.mix(cityRGB(day), cityRGB(moon), night)
+            return SIMD3(Float(c.r), Float(c.g), Float(c.b)) }
+        let bright = pigment(0xF2F6FB, 0x192540), shade = pigment(0xCAD6E3, 0x121D34)
+        let slush = pigment(0x86939E, 0x101A2D), wet = pigment(0x343C46, 0x090F1C)
+        let field = snow.indices.map { i in SIMD2(Curve.psi(LogByte.decode(snow[i]) / 1.5), Curve.ss(36, 145, Float(water[i]))) }
         var data = Data(count: width * height * 4)
         data.withUnsafeMutableBytes { raw in
             let pixels = raw.bindMemory(to: UInt8.self)
             for y in 0..<height {
-                let fy = max(0, (Float(y) + 0.5) / 4 - 0.5), y0 = Int(fy), y1 = min(h - 1, y0 + 1), v = fy - Float(y0)
+                let fy = max(0, (Float(y) + 0.5) / Float(n) - 0.5), y0 = Int(fy), y1 = min(h - 1, y0 + 1), v = fy - Float(y0)
                 for x in 0..<width {
-                    let i = (y / 4) * w + x / 4
-                    guard flags[i] & WorldField.riverWater == 0 else { continue }
-                    let fx = max(0, (Float(x) + 0.5) / 4 - 0.5), x0 = Int(fx), x1 = min(w - 1, x0 + 1), u = fx - Float(x0)
-                    let a = coverage[y0 * w + x0] * (1 - u) + coverage[y0 * w + x1] * u
-                    let b = coverage[y1 * w + x0] * (1 - u) + coverage[y1 * w + x1] * u
-                    let cov = a * (1 - v) + b * v, rank = CityBayer.rank(x, y)
-                    let ink: (UInt8, UInt8, UInt8)
-                    if Float(rank) < 16 * cov {
-                        let glaze = Curve.ss(64, 160, Float(water[i])) * cov
-                        ink = Float(rank) < 16 * glaze ? slush : rank >= 12 ? shade : bright
-                    } else if Float(rank) < 12 * Curve.ss(40, 120, Float(water[i])) { ink = wet }
-                    else { continue }
+                    let fx = max(0, (Float(x) + 0.5) / Float(n) - 0.5), x0 = Int(fx), x1 = min(w - 1, x0 + 1), u = fx - Float(x0)
+                    let a = field[y0 * w + x0] * (1 - u) + field[y0 * w + x1] * u
+                    let b = field[y1 * w + x0] * (1 - u) + field[y1 * w + x1] * u
+                    let f = a * (1 - v) + b * v
+                    guard f.x > 0 || f.y > 0 else { continue }
+                    let seed = SplitMix64.mix(UInt64(y) << 32 | UInt64(x))
+                    let grain = Float(seed & 255) / 255 - 0.5, lane = plow[y * width + x]
+                    let bank = f.x * (1 - lane), depth = bank + grain * 0.24 * bank * (1 - bank)
+                    let cover = Curve.ss(0, 0.92, depth), glaze = max(f.y, lane * f.x * 0.36)
+                    let alpha = cover + (1 - cover) * glaze * 0.58
+                    let ice = bright + (shade - bright) * (0.12 + 0.14 * grain + 0.48 * (1 - bank))
+                    let color = ice + (slush - ice) * min(1, 0.72 * f.y + 0.68 * lane)
+                    let rgb = color * cover + wet * (alpha - cover)
                     let j = ((height - 1 - y) * width + x) * 4
-                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (ink.0, ink.1, ink.2, 255)
+                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), UInt8(alpha * 255))
                 }
             }
         }
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: colorSpace, bitmapInfo: CityRGBABitmap.format, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+                       space: colorSpace, bitmapInfo: CityRGBABitmap.format, provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, staticPaths: CitySceneStaticPaths, sample: CityPalette.Sample, key: CityBaseRenderKey, cameraScale: CGFloat
@@ -136,7 +170,7 @@ struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, stati
     var snow: CitySnowSnapshot? }
 enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
     private struct UncheckedPixels: @unchecked Sendable { let base: UnsafeMutableRawPointer }
-    static func render(_ request: CityGroundPlateRequest) -> CityBaseFrame? { let tile = request.key.tile
+    static func render(_ request: CityGroundPlateRequest, inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? { let tile = request.key.tile
         guard !tile.isEmpty else { return nil }
         let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale), bytesPerRow = raster.width * 4
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
@@ -146,7 +180,8 @@ enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
         cg.clear(CGRect(x: 0, y: 0, width: raster.width, height: raster.height))
         // Each context owns disjoint rows and shifts the same world transform by whole pixels.
         let bands = max(1, min(ProcessInfo.processInfo.activeProcessorCount, maxBands, raster.height / minBandRows))
-        let snow = request.snow?.image(night: request.sample.night, colorSpace: colorSpace)
+        let snow = request.snow?.image(request, colorSpace: colorSpace)
+        if let snow { inspectSnow?(snow) }
         @Sendable func draw(_ strip: CGContext, top: Int, bottom: Int) {
             strip.interpolationQuality = .none
             strip.setShouldAntialias(true)
@@ -374,7 +409,11 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         if let snow, let field = request.snow {
             context.saveGState()
             context.clip(to: paths.ground)
-            let p = field.cell / 4, origin = Iso.project(field.origin.x, field.origin.y)
+            context.addPath(paths.ground.cgPath)
+            context.addPath(paths.river.cgPath)
+            context.clip(using: .evenOdd)
+            context.interpolationQuality = .medium
+            let p = field.cell / CGFloat(CitySnowSnapshot.samples), origin = Iso.project(field.origin.x, field.origin.y)
             context.concatenate(CGAffineTransform(a: Iso.s * p, b: Iso.fy * p, c: -Iso.s * p, d: Iso.fy * p, tx: origin.x, ty: origin.y))
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()

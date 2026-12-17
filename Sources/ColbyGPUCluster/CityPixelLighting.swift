@@ -5,8 +5,6 @@ import simd
 import SwiftUI
 
 enum CityBayer {
-    static let castCoverage = 10
-    static let castGain = 16.0 / Double(castCoverage)
     static func rank(_ x: Int, _ y: Int) -> Int {
         Int((UInt64(0x5D7F_91B3_6E4C_A280) >> (((y & 3) * 4 + (x & 3)) * 4)) & 15) } }
 
@@ -17,7 +15,6 @@ enum CityLighting {
     struct Sample: Equatable, Sendable {
         let orbit: SIMD3<Float>, ambientIntensity, directionalIntensity, localLightIntensity: Double
         let altitude, screenSide: Double, shadowOffset: CGSize, shadowOpacity, contactOpacity: Double
-        var castInkOpacity: Double { shadowOpacity * CityBayer.castGain }
         var geometryKey: GeometryKey {
             GeometryKey(shadowXQuarterUnits: Int((shadowOffset.width * 4).rounded()), shadowYQuarterUnits: Int((shadowOffset.height * 4).rounded()),
                         castAlpha: Int((shadowOpacity * 255).rounded()), contactAlpha: Int((contactOpacity * 255).rounded())) }
@@ -48,7 +45,7 @@ enum CityLighting {
         let clear = min(1, max(0, (0.3 - palette.night) / 0.3))
         let cast = 0.38 * pow(day, 0.7) * sun * clear * clear * (3 - 2 * clear) * open * open
         let direct = day + (1 - sun) * (0.09 + 0.41 * altitude), transmission = 1 / (1 + max(0, smoke) * 0.85)
-        let bounce = 1 + 0.18 * grade.snow * (1 - 0.5 * palette.night)
+        let bounce = 1 + 0.06 * grade.snow * day
         return Sample(orbit: SIMD3<Float>(orbit), ambientIntensity: (0.32 + day * 0.22) * (1 - 0.24 * grade.overcast) * bounce * (0.82 + 0.18 * transmission),
                       directionalIntensity: direct * (1 - 0.78 * grade.overcast) * transmission, localLightIntensity: 0.12 + palette.night * 0.88,
                       altitude: altitude, screenSide: body.side, shadowOffset: CGSize(width: -x * length, height: -y * length),
@@ -101,9 +98,9 @@ enum CityPixelLighting {
         let offset = abs(beam.x * d.y - beam.y * d.x), width = forward * coneSlope, span = width + filter
         let amount = unit(1 - offset * offset / (span * span))
         return amount * amount * (width / span) * unit(forward * 14 / radius) }
-    fileprivate static func localIntensity(_ lighting: CityLighting.Sample, grade: Grade, night: Double) -> Double {
+    fileprivate static func localIntensity(_ lighting: CityLighting.Sample, grade: Grade) -> Double {
         let local = lighting.localLightIntensity, clear = min(1, local * (1.36 - 0.36 * local))
-        return (clear + grade.overcast * (0.47 + 0.53 * local - clear)) * (1 + 0.30 * grade.snow * night) }
+        return clear + grade.overcast * (0.47 + 0.53 * local - clear) }
     // Diffuse, glint, dither and warmth, in CityVoxelMaterial order.
     private static let materials: [(diffuse: Float, glint: Float, dither: Float, warmth: Float)] = [
         (1.00, 0.08, 0.065, 0.00), (0.93, 0.09, 0.085, 0.18), (0.96, 0.07, 0.060, 0.48), (1.10, 0.28, 0.035, -0.56),
@@ -113,12 +110,14 @@ enum CityPixelLighting {
         SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90), SIMD3(1.06, 0.99, 0.92), ]
     fileprivate struct Sky {
         let palette: CityPalette.Sample, orbit, ink, edge, directTint: SIMD3<Float>, ambient, directional: Double, local: Float
+        let snowAlbedo: SIMD3<Float>
         let ramps: [(scale: SIMD3<Float>, lift: SIMD3<Float>)]
         init(_ sample: CityPalette.Sample, grade: Grade, sunPeak: Double) {
             let light = CityLighting.sample(palette: sample, grade: grade, sunPeak: sunPeak), night = powf(Float(sample.night), 1.18)
             let o = Float(grade.overcast), snow = Float(grade.snow)
             (palette, orbit) = (sample, light.orbit)
-            (ambient, directional, local) = (light.ambientIntensity, light.directionalIntensity, Float(localIntensity(light, grade: grade, night: sample.night)))
+            (ambient, directional, local) = (light.ambientIntensity, light.directionalIntensity, Float(localIntensity(light, grade: grade)))
+            snowAlbedo = mix(SIMD3(238, 244, 253), SIMD3(64, 72, 81), night)
             ink = mix(mix(mix(SIMD3(31, 29, 52), SIMD3(11, 16, 34), night), SIMD3(7, 15, 35), o),
                       SIMD3(12, 30, 26), 0.3 * Float(grade.dread))
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
@@ -181,9 +180,8 @@ enum CityPixelLighting {
                 if wet > 0 { color += simd_max(.zero, wetEdge - color) * (wet * max(0, n.z) * (1 - ao) * m.glint * (0.32 + 1.85 * rim)) }
                 return color }
             if snowRank > 0, Float(roofRank) < snowRank * Curve.ss(0.35, 0.75, n.z) {
-                let snowLight = ambient * (0.15 + 0.85 * ((1 + n.z) * 0.5)) + direct * 0.92
-                let snow = SIMD3<Float>(238, 242, 248) * snowLight + sky.ramps[kind * 7 + 6].lift
-                return (snow, nil) }
+                let ramp = sky.ramps[kind * 7 + Int(rank(bayer))]
+                return (sky.snowAlbedo * ramp.scale + ramp.lift, nil) }
             let a = rank(bayer), first = pigment(a)
             guard alternates, m.dither != 0 else { return (first, nil) }
             let b = rank(bayer ^ 2)
@@ -245,10 +243,10 @@ enum CityPixelLighting {
         if alpha < 255 { c *= Float(alpha) * (1 / 255) }
         return (UInt32(c.x + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.z + 0.5) << 16 | UInt32(alpha) << 24).littleEndian }
     fileprivate static func poolImage(_ color: UInt32, _ width: Int, _ height: Int, strength: (Int, Int) -> Float) -> CGImage {
-        let tint = rgb(color), bands = (0...8).map { pack(tint, UInt8(($0 * 255 + 4) / 8)) }
+        let tint = rgb(color), bands = (0...255).map { pack(tint, UInt8($0)) }
         return bitmap(width, height) { y, pixels in
             for x in 0..<width { let power = strength(x, y), toe = min(1, power * 8)
-                let band = Int(power * toe * (2 - toe) * 8 + (Float(CityBayer.rank(x, y)) + 0.5) / 16)
+                let band = Int(power * toe * (2 - toe) * 255 + 0.5)
                 pixels[x] = bands[band] } }.0 }
     private static func bitmap(_ w: Int, _ h: Int, row: (Int, UnsafeMutablePointer<UInt32>) -> Void) -> (CGImage, UnsafeRawPointer) {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
@@ -523,7 +521,7 @@ struct LightReceiver: Sendable {
         let darkness = min(1, sample.night + 0.25 * frame.atmosphere.overcast)
         poolGain = 0.66 * (CityWorldPolicy.smoothstep(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)
         lighting = CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: Double(peak) / 16)
-        localIntensity = Shader.localIntensity(lighting, grade: frame.atmosphere.grade, night: sample.night)
+        localIntensity = Shader.localIntensity(lighting, grade: frame.atmosphere.grade)
         rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
         prior = Self.latest
         Self.latest = queried }
