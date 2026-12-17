@@ -87,6 +87,14 @@ struct CityVoxelStack: Sendable {
     private var boxes: [Box] = []
     private var bottom = Float.infinity, top = -Float.infinity
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
+    func section(fromY start: Float, toY end: Float) -> Self {
+        var slice = Self(baseZ: Int(baseZ), silhouetteInk: false)
+        for var box in boxes where box.high.y > start && box.low.y < end {
+            box.low.y = max(box.low.y, start); box.high.y = min(box.high.y, end)
+            slice.boxes.append(box); slice.bottom = min(slice.bottom, box.low.z); slice.top = max(slice.top, box.high.z)
+        }
+        return slice
+    }
 
     /// Native texel height of the supporting plane in model coordinates.
     private let baseZ: Float, silhouetteInk: Bool

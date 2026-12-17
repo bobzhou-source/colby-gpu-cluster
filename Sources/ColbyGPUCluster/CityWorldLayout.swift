@@ -251,7 +251,7 @@ extension Locomotion {
         left = walk.leftover; waiting = walk.waiting; travelled += walk.distance
         let fraction = length > 0.00001 ? min(1, walk.distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
         b.p += (dest - b.p) * Float(fraction)
-        if fraction < 1 { let grade = CityBridge.shared.surfaceZ(at: CGPoint(city: b.p)); if grade > 0 { b.p.z = Float(grade) }; return false }
+        if fraction < 1 { let grade = Locomotion.bridgeSupport(CGPoint(city: b.p)); if grade > 0 { b.p.z = grade }; return false }
         b.p = dest
         if let n = next { if node != n { previous = node }; node = n; next = nil } else { stops.removeLast() }
         if stops.isEmpty && nodes.isEmpty && node == goal { return true } }
@@ -340,10 +340,42 @@ struct Locomotion: Sendable {
   enum Controller: Sendable { case flow(FlowClass), seek(SIMD3<Float>), script, hold, combat; indirect case lane(Driver), air(CrewFlight) }
   static func limit(_ v: SIMD2<Float>, _ cap: Float) -> SIMD2<Float> { let d = simd_length_squared(v); return d > cap * cap ? v * (cap / sqrt(d)) : v }
   var citizens: [Body] = [], plans = PlanQueue(), occupancy = Occupancy(), planted: [CGPoint] = []
+  struct VehicleHull: Sendable {
+    let center: CGPoint, heading: CGVector, style: CityScale.Vehicle
+    var z: Float { Locomotion.bridgeSupport(center) }
+    func push(_ p: SIMD3<Float>, radius: Float) -> SIMD3<Float> {
+      let point = CGPoint(city: p), d = center.toward(point), fore = d.dot(heading), side = d.cross(heading)
+      guard abs(p.z - z) < 0.7 else { return p }
+      let length = style.length / 2 + CGFloat(radius) + 0.01, width = style.width / 2 + CGFloat(radius) + 0.01
+      let dx = length - abs(fore), dy = width - abs(side)
+      guard dx > 0, dy > 0 else { return p }
+      let n = dx < dy ? heading : .init(dx: heading.dy, dy: -heading.dx)
+      let signed = dx < dy ? (fore < 0 ? -dx : dx) : (side < 0 ? -dy : dy)
+      let moved = point.cityShift(n, signed)
+      return .init(Float(moved.x), Float(moved.y), p.z)
+    }
+  }
+  var civilianHulls = Occupancy(), responseHulls: [VehicleHull] = []
+  private func clearVehicleHulls(_ p: SIMD3<Float>, radius: Float) -> SIMD3<Float> {
+    var q = p
+    for hull in responseHulls { q = hull.push(q, radius: radius) }
+    _ = civilianHulls.contains(near: CGPoint(city: q), radius: 4.5 + CGFloat(radius)) { i in
+      let shape = civilianHulls.shapes[i]
+      if let heading = shape.heading, let style = shape.style {
+        q = VehicleHull(center: civilianHulls.positions[i], heading: heading, style: style).push(q, radius: radius)
+      }
+      return false
+    }
+    return q
+  }
   mutating func indexBodies(_ crews: [Crew]) {
     occupancy.reset()
     for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
-    for c in crews where c.role != .kaiju && c.phase != .idle && !c.body.kind.trait.flies { occupancy.insert(c.body) }
+    responseHulls.removeAll(keepingCapacity: true)
+    for c in crews where c.phase != .idle && !c.body.kind.trait.flies {
+      if c.role.isVehicle { responseHulls.append(.init(center: c.position(1), heading: c.lane.heading,
+                                                     style: CityVehicle.roadStyle(forHash: c.role == .utility ? 7 : 9))) }
+      else if c.role != .kaiju { occupancy.insert(c.body) } }
     for b in bodies { occupancy.insert(b) }; for b in citizens { occupancy.insert(b) } }
   enum Surface: UInt8, Sendable { case ground, wall, roof, air, water, dead, mantle }
   enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build, bag }
@@ -508,11 +540,17 @@ struct Locomotion: Sendable {
   func support(_ p: SIMD3<Float>, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) { let xy = CGPoint(city: p)
     guard let i = f.index(xy) else { return (Self.water, .air, -1) }
     let ord = f.exactPlot(xy, i)
+    let bridge = Self.bridgeSupport(xy, approachingFrom: p.z)
+    if bridge > 0 { return (bridge, .ground, -2) }
     if !boxes.isEmpty, boxRange.indices.contains(ord) { var roof = -Float.infinity, j: Int32 = -1
       for k in boxRange[ord] where boxes[k].footprint.contains(xy) { let z = Float(boxes[k].maxZ)
         if z > roof { (roof, j) = (z, Int32(k)) } }
       if j >= 0 { return (roof, p.z >= roof - 0.1 ? .roof : .wall, j) } }
     return ground(xy, i, ord, f) }
+  static func bridgeSupport(_ point: CGPoint, approachingFrom z: Float = .infinity) -> Float {
+    let deck = Float(CityBridge.shared.surfaceZ(at: point))
+    return z >= deck - 0.52 ? deck : 0
+  }
   private func ground(_ xy: CGPoint, _ i: Int, _ ord: Int, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) {
     if ord != 0 { return (Float(f.plotZ[ord]), .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
@@ -718,6 +756,7 @@ struct Locomotion: Sendable {
       if held(b, to: q, f, step: step), let r = perimeter(b, f), support(q, f).surface != .air {
         q.x = q.x.clamped(to: Float(r.minX + 0.01)...Float(r.maxX - 0.01))
         q.y = q.y.clamped(to: Float(r.minY + 0.01)...Float(r.maxY - 0.01)) }
+      if b.surface == .ground { q = clearVehicleHulls(q, radius: b.kind.trait.radius) }
       if q != b.p { q = slide(&b, to: q, f) }
       var s = support(q, f)
       if s.surface == .air || s.z < b.p.z - b.kind.trait.stepH {
@@ -1987,6 +2026,7 @@ extension Locomotion {
   func standable(_ p: SIMD3<Float>, _ f: WorldField) -> Bool { dry(p, f) != nil }
   func displace(_ b: inout Body, _ field: WorldField, dt: Float) {
     let mode = b.kind.trait
+    b.p = clearVehicleHulls(b.p, radius: mode.radius)
     if sweep(b.prev, b.p, field) != nil { let goal = b.p; b.p = b.prev; b.p = slide(&b, to: goal, field) }
     let here = SIMD2(b.p.x, b.p.y), previous = SIMD2(b.prev.x, b.prev.y)
     var displacement = here - previous + occupancy.separation(&b, dt: dt) * dt
@@ -2145,8 +2185,12 @@ extension Locomotion {
           spawn(squad[i], ord, pos(c.position(1), c.body.p.z), slot: c.slot, member: i)
           bodies[bodies.count - 1].winching = true; crews[j].phase = .onScene; crews[j].air?.winch = now
         } else {
-          let p = replacement ? start : station(start, center: center, member: i)
-          guard let q = dry(p, f, r) ?? berth(start, f, r), distance(q, start) <= 2 else { continue }
+          let heading = c.lane.heading, style = CityVehicle.roadStyle(forHash: c.role == .utility ? 7 : 9)
+          let tail = c.position(1).cityShift(heading, -(style.length / 2 + 0.62))
+          let curb = CGVector(dx: -heading.dy, dy: heading.dx)
+          let dismount = pos(tail.cityShift(curb, CGFloat(i - squad.count / 2) * 0.55), start.z)
+          let p = r == nil ? dismount : replacement ? start : station(start, center: center, member: i)
+          guard let q = dry(p, f, r) ?? berth(p, f, r), distance(q, p) <= 1.2 else { continue }
           spawn(squad[i], ord, q, slot: c.slot, member: i) }
         if replacement { crews[j].reserve -= 1 } else { crews[j].deployedMask |= bit } } }
     var work = WallWork(), threats = [Int: [SIMD3<Float>]]()

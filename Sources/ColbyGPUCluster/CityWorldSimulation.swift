@@ -1578,6 +1578,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             state.omens(sky, sitesLayout, show, applySignals: accept, cold: step == 0 && state.clock.step == 1 && show == nil)
             let lease = accept ? leaseDestination(ingress?.leases, scape.plots, tick, ufoVisit, layout: layout, revision: state.structureRevision) : nil
             state.stepUFO(lease, applySignals: accept)
+            vehicles.indexHulls(into: &state.motion)
             var inputs = WorldInputs(crashes: vehicles.takeCrushed(state.motion.planted, field: state.field))
             if let crash = vehicles.takeCrash() { inputs.crashes.append(crash) }
             if tick >= stamp, !pendingCrashes.isEmpty { inputs.crashes += pendingCrashes; pendingCrashes.removeAll(keepingCapacity: true) }
@@ -1691,13 +1692,15 @@ struct CitySceneEntity: Equatable {
     let id: String, layer: CityLiveLayer, anchor: CityWorldAnchor, sortKey: CGFloat, box: CityWorldBox, depthBounds, projectedVisualBounds: CGRect
     let hitTarget: CityHitTarget?, hitsProjectedBox: Bool, minimumHitRadius: CGFloat
     private(set) var visualBounds: CGRect = .null, hitBounds: CGRect = .null
-    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat, box: CityWorldBox? = nil,
+    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat? = nil, box: CityWorldBox,
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
-        (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, sortKey, target, hits, radius)
-        self.box = box ?? .around(x: a.x, y: a.y, radius: 0.22, z0: a.z, z1: a.z + 1.3)
-        let bounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
+        let center = box.centroidKey, key = sortKey.map { center + ($0 - center).clamped(to: -0.01...0.01) } ?? center
+        (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, key, target, hits, radius)
+        self.box = box
+        let limit = box.projectedBounds.insetBy(dx: -8, dy: -8)
+        let bounds = screenBounds.flatMap { $0.isNull ? nil : $0.intersection(limit) } ?? box.projectedBounds
         projectedVisualBounds = visual ?? bounds
-        depthBounds = layer == .aerial ? bounds.union(projectedVisualBounds) : bounds }
+        depthBounds = layer == .aerial ? bounds.union(projectedVisualBounds).intersection(limit) : bounds }
     func onScreen(camera: CityCamera) -> Self { var next = self
         let r = camera.placing(projectedVisualBounds)
         (next.visualBounds, next.hitBounds) = (r, r.insetBy(dx: -max(0, minimumHitRadius - r.width / 2), dy: -max(0, minimumHitRadius - r.height / 2)))
@@ -1723,8 +1726,6 @@ struct CityLiveQueue {
     mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
         if !isKnownUniquelyReferenced(&box) { box = Box(box.scene) }
         box.scene.add(entity, payload: draw) }
-    mutating func add(box: CityWorldBox, screenBounds: CGRect?, priority: CGFloat, draw: @escaping CityLiveDraw) {
-        enqueue(.init(sortKey: priority, box: box, screenBounds: screenBounds), draw: draw) }
     @MainActor func draw(context c: inout GraphicsContext, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true) {
         if drawGroundShadows { let start = CityFrameProfiler.start()
             shadows.drawGround(in: &c)
