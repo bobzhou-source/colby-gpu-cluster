@@ -60,6 +60,8 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
     var commit = 0.0, urgency = 0.0
     var phase = Phase.idle, lane: LaneEdge, s: CGFloat = 0, prevS: CGFloat = 0, goal = 0, target = 0, since = 0.0, plot = ""
     var route: [LaneEdge] = [], edge = 0, thermal: CityWorldAnchor?, body: Locomotion.Body, onTask: Double?
+    /// W41 §4.1 shuttle payload: commitment `c` (§7.4), carried crates, job (1 cargo, 2 salvage, 3 tether), island slot, GPU drop ordinal.
+    var commit: Float = 0, crates: UInt8 = 0, job: UInt8 = 0, isle = 0, dropOrd: UInt16 = 0
     var air: CrewFlight? {
         get { if case .air(let air) = body.ctl { return air }; return nil }
         set { if let newValue { body.ctl = .air(newValue) } } }
@@ -74,10 +76,11 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         body.prev = .init(Float(a.x), Float(a.y), body.prev.z); body.p = .init(Float(p.x), Float(p.y), body.p.z) }
     var id: String { switch role {
         case .kaiju, .ufo: role.rawValue
+        case .shuttle: "shuttle-\(slot)"
         default: air == nil ? "crew-\(slot)" : role == .fire ? "fireHeli" : "milHeli" } }
     var deployed: Bool { phase == .onScene || phase == .working }
     static let loadWindow = 24.0
-    var defaultReserve: UInt8 { role == .kaiju || role == .ufo ? 0 : air == nil ? 3 : 2 }
+    var defaultReserve: UInt8 { role == .kaiju || role == .ufo || role == .shuttle ? 0 : air == nil ? 3 : 2 }
     func position(_ alpha: Double) -> CGPoint {
         role.isWalker ? CGPoint(city: body.position(alpha)) : lane.point(prevS + (s - prevS) * alpha)
     }
@@ -360,6 +363,15 @@ struct Isles: Equatable, Sendable {
     var rig: [Float] = [], splash: [Float] = [], blast: [Float] = [], dust: [Float] = [], tilt: [SIMD2<Float>] = []
     /// Duration ages (s): each grows while its state weight holds and bleeds off at 1/30 s⁻¹ otherwise (no tiers).
     var idleAge: [Float] = [], burnAge: [Float] = [], wreckAge: [Float] = []
+    /// W41 §5.5/§7.3: shuttle tether pull (1 while a shuttle works the rig), salvage progress, island corpse count,
+    /// and crates delivered to each GPU plot ordinal (`drops`, unbounded, drained by couriers).
+    var pull: [Float] = [], salvaged: [Float] = [], dead: [Float] = [], drops: [Float] = []
+    var cargoTrips: UInt32 = 0, salvageTrips: UInt32 = 0, tetherTrips: UInt32 = 0
+    /// §7.4 demands, each ≥ 0 and continuous in state.
+    func demand(_ k: Int, job: UInt8) -> Float { switch job {
+        case 1: return dest[k] == 0 ? 0 : Curve.psi(stock[k] / 2) * gamma[k]
+        case 2: return Curve.psi(max(0, dead[k] + 0.5 * wreck[k] - salvaged[k]) / 2) * Curve.ss(0.3, 0.6, wreck[k] + dead[k])
+        default: return hT[k] * Curve.ss(1, 6, zf[k] - z[k]) } }
     func season(_ age: Float) -> CGFloat { CGFloat(Curve.lg(age / 600)) }
     /// Lifetime counters for QA probes (monotone, part of the A11 digest).
     var splashes: UInt32 = 0, blasts: UInt32 = 0, dustChips: UInt32 = 0
@@ -371,12 +383,13 @@ struct Isles: Equatable, Sendable {
         area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
         gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
         splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt)
+        pull.append(0); salvaged.append(0); dead.append(0)
         let th = Float(pose.theta), w = Float(pose.wreck)
         idleAge.append(1800 * Curve.ss(0.25, 0.05, th) * (1 - w)); burnAge.append(1800 * Curve.ss(0.6, 0.9, th)); wreckAge.append(1800 * Curve.ss(0.5, 0.9, w)) }
     /// Buoyancy spring (ω 0.45, ζ 0.6), water drag, bedrock contact; thermal inertia; wreck lag; P5 carries (W41 §7.1–§7.3).
     mutating func step(_ k: Int, dt: Float) -> (splash: Int, blast: Float, dust: Int) {
         let target = hT[k], h0 = h[k]
-        h[k] += (target - h0) * min(1, dt / (target < h0 ? 6 : 45 / (1 + 2 * rig[k])))
+        h[k] += (target - h0) * min(1, dt / (target < h0 ? 6 : 45 / (1 + 5 * rig[k])))
         let water = Float(CanyonTerrain.waterZ), zT = rest[k] + (zf[k] - rest[k]) * h[k], z0 = z[k], v = vz[k]
         let sub = Curve.ss(0, 2, water - (z0 - depth[k]))
         var a = 0.2025 * (zT - z0) - 0.54 * v - 3 * sub * v
@@ -391,6 +404,8 @@ struct Isles: Equatable, Sendable {
         blast[k] += 0.02 * area[k] * vz[k] * vz[k] * dt * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k])) * (vz[k] < 0 ? 1 : 0)
         dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + (1 - h[k]) * 0.1)
         let w = wreck[k], wT = Curve.ss(0.4, 0.05, h[k]); wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
+        rig[k] += (pull[k] - rig[k]) * min(1, dt / (pull[k] > rig[k] ? 4 : 2)); pull[k] = 0
+        salvaged[k] *= 1 - Curve.ss(0.15, 0.02, wreck[k]) * min(1, dt / 30)
         func age(_ a: inout Float, _ weight: Float) { a += dt * weight - a * (1 - weight) * dt / 30 }
         age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * h[k]); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
         let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
@@ -585,6 +600,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let bank = CityScape.riverPoint(0.5, lateral: CityScape.riverHalfWidth(0.5) + 8)
         kaijuHome = corridor.flatMap { $0.sampleTangent(distance: 0).0 == .zero ? nil : $0 } ?? .init([bank])
         let perch = kaijuHome.sampleTangent(distance: kaijuHome.length / 2).0, edge = CGPoint(x: field.origin.x - 48, y: field.origin.y - 48)
+        // W41 §5.4: three Works Sky-Shuttles at depot-side Skyport pads (a physical fleet, not a cap). The UFO stays last.
+        let across = CGVector(dx: -home.heading.dy, dy: home.heading.dx)
+        for s in 0..<3 { let pad = center.cityShift(across, 5 + 4 * CGFloat(s)).cityShift(home.heading, -4)
+            crews.append(Crew(slot: crews.count, role: .shuttle, reserve: 0, lane: LaneEdge(pad, pad, reversing: false), air: .init(home: pad))) }
         crews.append(.init(slot: crews.count, role: .kaiju, reserve: 0, lane: .init(perch, perch, reversing: false)))
         crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge)))
         blasts.reserveCapacity(16); parcels.reserveCapacity(256); landed.reserveCapacity(256)
@@ -773,7 +792,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var best: (Float, UInt16) = (0, 0)
         for (index, p) in layout.enumerated() where !p.isCivic { let g = plots[p.id]?.pressure.compute ?? 0
             if g > best.0 { best = (g, UInt16(index + 1)) } }
-        for k in isles.ord.indices { (isles.gamma[k], isles.dest[k]) = best } }
+        for k in isles.ord.indices { (isles.gamma[k], isles.dest[k]) = best }
+        if isles.drops.count != field.plotRects.count { isles.drops = Array(repeating: 0, count: field.plotRects.count) } }
     mutating func formBerms() {
         if field.barrierCount > 0 { for foot in motion.planted {
             for i in field.cells(in: foot.citySquare(2.5)) where field.sealed[i] > 0 && field.center(i).cityDistance(foot) <= 2.5 {
@@ -935,6 +955,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func stepIsles() { let dt = Float(WorldClock.dt)
         for k in isles.ord.indices { let o = Int(isles.ord[k]), r = field.plotRects[o], out = isles.step(k, dt: dt)
             field.plotZ[o] = CGFloat(isles.z[k]); field.plotTilt[o] = isles.tilt[k]
+            var dead = 0; for b in motion.remains where Int(b.plot) == o { dead += 1 }
+            isles.dead[k] = Float(dead)
             let id = field.plotIDs[o - 1]
             if var plot = plots[id] { plot.pressure.thermal = max(plot.pressure.thermal, 0.9 * isles.theta[k]); plots[id] = plot }
             let under = isles.z[k] - isles.depth[k], water = Float(CanyonTerrain.waterZ)
@@ -945,10 +967,57 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     launchParcel(from: edge, to: edge + SIMD3(cos(a) * 2.5, sin(a) * 2.5, 0), kind: .water, mass: 24, src: -Int16(200 + k), slope: 1.6, target: .scatter) } }
             if out.blast > 0 { let c = CGPoint(x: r.minX + r.width * 0.70, y: r.minY + r.height * 0.70)
                 shock(c, min(12, 4 + out.blast), min(18, 6 + out.blast), 0, z: CGFloat(water)) } } }
+    /// W41 §7.4: a Works Sky-Shuttle. Idle shuttles integrate the W37 commitment `ċ = (max pull − c)/τ_c` over every island's
+    /// cargo, salvage and tether demand (pull = D·exp(−ETA/90 s)) and sortie past 0.6; flights reuse `CrewFlight`.
+    private mutating func shuttle(_ c: inout Crew, _ air: inout CrewFlight, taken: inout Set<Int>) {
+        let now = clock.simTime, dt = Float(WorldClock.dt)
+        c.body.prev = c.body.p; defer { c.syncBody() }
+        func pad(_ k: Int) -> CGPoint { let r = field.plotRects[Int(isles.ord[k])]; return CGPoint(x: r.midX + 3.5, y: r.maxY - 1.6) }
+        func drop(_ o: UInt16) -> CGPoint { let r = field.plotRects[Int(o)]; return CGPoint(x: r.midX, y: r.maxY + 1.2) }
+        if c.phase == .idle {
+            var best: (pull: Float, k: Int, job: UInt8) = (0, -1, 0)
+            for k in isles.ord.indices { let decay = exp(-Float(air.home.cityDistance(pad(k)) / 14 + 1.5) / 90)
+                for job: UInt8 in 1...3 where !taken.contains(k * 4 + Int(job)) {
+                    let pull = isles.demand(k, job: job) * decay
+                    if pull > best.pull { best = (pull, k, job) } } }
+            c.commit += (best.pull - c.commit) * min(1, dt / 8)
+            guard best.k >= 0, c.commit >= 0.6 else { return }
+            let k = best.k
+            (c.job, c.isle, c.commit, c.goal, c.crates) = (best.job, k, 0, 0, 0)
+            taken.insert(k * 4 + Int(best.job))
+            switch best.job { case 1: isles.cargoTrips &+= 1; case 2: isles.salvageTrips &+= 1; default: isles.tetherTrips &+= 1 }
+            c.plot = field.plotIDs[Int(isles.ord[k]) - 1]; air.stations = [pad(k)]
+            air.fly(&c, to: pad(k), at: now); return }
+        if !c.deployed { air.advance(&c, at: now, deck: field.plotZ[Int(field.ordinal[c.plot] ?? 0)]); return }
+        let k = c.isle
+        guard isles.ord.indices.contains(k) else { air.fly(&c, to: air.home, at: now, returning: true); return }
+        c.phase = .working
+        let age = now - c.since
+        switch c.job {
+        case 1 where c.goal == 0: // load at the island pad, 1.5 s per crate
+            let n = max(1, min(8, Int(isles.stock[k])))
+            guard age >= 1.5 * Double(n) else { return }
+            let o = isles.dest[k]
+            guard o != 0 else { air.fly(&c, to: air.home, at: now, returning: true); return }
+            isles.stock[k] = max(0, isles.stock[k] - Float(n))
+            (c.crates, c.goal, c.dropOrd, c.plot) = (UInt8(n), 1, o, field.plotIDs[Int(o) - 1])
+            air.stations = [drop(o)]; air.fly(&c, to: drop(o), at: now)
+        case 1: // sling the stack down at the GPU doorway, then fly home
+            guard air.lift(now) == 0 else { return }
+            if isles.drops.indices.contains(Int(c.dropOrd)) { isles.drops[Int(c.dropOrd)] += Float(c.crates) }
+            c.crates = 0; air.fly(&c, to: air.home, at: now, returning: true)
+        case 2: // salvage crew bags corpses (6 s each) and clears rubble at 0.05/s per member
+            isles.salvaged[k] += dt * (0.1 + (isles.dead[k] > isles.salvaged[k] ? 1 / 6 : 0))
+            if isles.demand(k, job: 2) < 0.05 || age > 90 { air.fly(&c, to: air.home, at: now, returning: true) }
+        default: // tether: the rig shortens the lift recovery while the shuttle holds station
+            isles.pull[k] = 1
+            if isles.z[k] >= isles.zf[k] - 0.3 || isles.hT[k] < 0.5 || age > 120 { air.fly(&c, to: air.home, at: now, returning: true) } } }
     mutating func stepField(inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
         for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { resolveAnalytic(p) } }
         arriveParcels(); combatTiming?.mark(.parcels)
         if !isles.ord.isEmpty { stepIsles() }
+        // GPU couriers carry delivered crates indoors at one crate per 4 s per block (W41 §5.5).
+        for o in isles.drops.indices where isles.drops[o] > 0 { isles.drops[o] = max(0, isles.drops[o] - Float(WorldClock.dt) / 4) }
         if let counts = inputs.campers { campers = counts }
         if let next = inputs.wind { wind = next }
         if !inputs.crashes.isEmpty || inputs.campers != nil || inputs.wind != nil { log.inputs[clock.step] = inputs }
@@ -1361,8 +1430,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         commitFleet()
         let now = clock.simTime
         for i in utilityCalls.indices.reversed() where !wantsUtility(utilityCalls[i]) { utilityCalls.remove(at: i) }
+        var taken = Set(crews.lazy.filter { $0.role == .shuttle && $0.phase != .idle }.map { $0.isle * 4 + Int($0.job) })
         for k in crews.indices where crews[k].role != .kaiju && crews[k].role != .ufo { var c = crews[k]
             defer { if c.phase == .idle { c.reserve = c.defaultReserve; c.deployedMask = 0 }; crews[k] = c }
+            if c.role == .shuttle { if var air = c.air { shuttle(&c, &air, taken: &taken); c.air = air }; continue }
             if var air = c.air { sortie(&c, &air)
                 if c.phase != .idle {
                     let p = c.body.p
@@ -1384,7 +1455,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if c.role.isVehicle, c.commit < 0.55 { continue }
                 var firePath: [LaneEdge]?, fireTarget: Int?
                 switch c.role {
-                case .kaiju, .ufo: continue
+                case .kaiju, .ufo, .shuttle: continue
                 case .fire:
                     let home = !routes.depot.isNull && !crews.contains { $0.air == nil && $0.role == .fire && $0.deployed && $0.route.isEmpty }
                     func plan(_ fire: FireCluster) -> (FireCluster, [LaneEdge])? { guard !field.islands.contains(fire.plotID) else { return nil }
@@ -1438,7 +1509,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 c.phase = .working
                 let i = c.goal, age = now - c.since
                 switch c.role {
-                case .kaiju, .ufo: continue
+                case .kaiju, .ufo, .shuttle: continue
                 case .fire:
                     let station = c.position(1)
                     func reachable(_ fire: FireCluster) -> Bool { !field.islands.contains(fire.plotID) && field.inHoseRange(station, fire.point) }

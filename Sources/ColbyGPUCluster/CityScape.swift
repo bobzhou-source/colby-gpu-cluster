@@ -649,7 +649,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
     func target(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> (zf: CGFloat, h: CGFloat, u: CGFloat) {
         let on: CGFloat = plot.mode != .closed && plot.mode != .unknown ? 1 : 0
         let rho = CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1), cpu = CGFloat(plot.cpuFraction ?? 0).clamped(to: 0...1)
-        let ruinWeight = CGFloat(Curve.psi(Float(ruin.map { 3 * (1 + $0.rawValue) } ?? 0)))
+        let ruinWeight = CGFloat(Curve.psi(Float(ruin.map { 6 * (1 + $0.rawValue) } ?? 0)))
         let zf = Self.deckIdleZ + (activeDeckZ - Self.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, Double(rho)))
         return (zf, on * (1 - ruinWeight) * (reclaimed ? 0 : 1), 0.7 * cpu + 0.3 * rho) }
     /// The rest state the integrator converges to; idle online islands float at street level, not in the canyon.

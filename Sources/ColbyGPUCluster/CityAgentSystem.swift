@@ -877,7 +877,9 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     if a.moving { let controller = a.body.ctl
       if a.walk.step(&a.body, graph: graph, traffic: traffic, speed: speed(a), dt: dt, date: stepDate, hop: { node in
         if case .flow(let key) = controller { return self.field(key)?.hop(node) }; return nil }, clear: {
-        graph.permits($0, $1, exiting: true) && (calm || stimuli.canTraverse(from: $0, to: $1)) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
+        graph.permits($0, $1, exiting: true) && (calm || stimuli.canTraverse(from: $0, to: $1)) }, lift: { o, p in
+        guard let f = world?.field, f.plotZ.indices.contains(Int(o)) else { return CivicArchetype.slabHeight }
+        return f.plotZ[Int(o)] + CGFloat(f.deckOffset(Int(o), p)) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
       else if a.waiting && !stimuli.isEmpty { a.review = true; reviewCrossings = true } } else if a.pose.dwell > dt { a.pose.dwell -= dt }
     else { a.pose.dwell = 0; begin(a) }
     if let world, !a.courtier, !a.aboard, !a.indoors,

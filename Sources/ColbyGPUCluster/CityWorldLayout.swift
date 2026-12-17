@@ -314,21 +314,32 @@ extension Locomotion {
     var moving: Bool { goal != nil || !stops.isEmpty }
     mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); goal = nil; next = nil; waiting = false; end = nil; local = false }
     mutating func step(_ b: inout Body, graph: CityNavGraph, traffic: CityTrafficControl, speed: CGFloat, dt: Double,
-                       date: Date, hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool) -> Bool {
+                       date: Date, hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool,
+                       lift: (UInt16, CGPoint) -> CGFloat = { _, _ in CivicArchetype.slabHeight }) -> Bool {
       var left = dt; waiting = false
       while left > 0.00001 && moving {
         let p = CGPoint(city: b.p)
         if next == nil, let node, let goal, node != goal || !nodes.isEmpty { next = nodes.popLast() ?? hop(node); if next == node || next == nil { next = nil; return false } }
         let target: CityWorldAnchor
-        if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.z) }
+        // W41 §4.2: deck nodes resolve their z live from the island's lift and tilt; a deck↔mainland edge is an `.air`
+        // passenger leg flown in the Works shuttle cabin (rider hidden, 14 u/s, 12 u cruise arc).
+        let air = next.flatMap { n in node.map { graph.isAir($0, n) } } ?? false
+        let deck = next.map { graph.nodes[$0].deckOrd != 0 } == true && node.map { graph.nodes[$0].deckOrd != 0 } == true
+        if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.deckOrd == 0 ? n.z : lift(n.deckOrd, n.point)) }
         else if let stop = stops.last { target = stop }
         else { return node == goal }
         let q = target.cityFoot, length = p.cityDistance(q)
-        guard goal == nil || clear(p, q) else { waiting = true; return false }
-        let walk = traffic.stepSegment(from: p, to: q, length: length, speed: speed, time: left, endingAt: date, checkingSignals: goal != nil)
+        guard goal == nil || air || deck || clear(p, q) else { waiting = true; return false }
+        let walk = traffic.stepSegment(from: p, to: q, length: length, speed: air ? 14 : speed, time: left, endingAt: date, checkingSignals: goal != nil && !air && !deck)
         left = walk.leftover; waiting = walk.waiting; travelled += walk.distance
         let fraction = length > 0.00001 ? min(1, walk.distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
+        let from = node.map { graph.nodes[$0] }
         b.p += (dest - b.p) * Float(fraction)
+        if air, let from { let span = max(0.001, from.point.cityDistance(q)), f = Float(1 - CGPoint(city: b.p).cityDistance(q) / span)
+          let z0 = Float(from.deckOrd == 0 ? from.z : lift(from.deckOrd, from.point))
+          b.p.z = z0 + (dest.z - z0) * f + 48 * f * (1 - f); b.opacity = fraction < 1 ? 0 : b.opacity }
+        if fraction < 1 && deck, let next { b.p.z = Float(lift(graph.nodes[next].deckOrd, CGPoint(city: b.p))); return false }
+        if fraction < 1 && air { return false }
         if fraction < 1 { let grade = Locomotion.bridgeSupport(CGPoint(city: b.p)); if grade > 0 { b.p.z = grade }; return false }
         b.p = dest
         if let n = next { if node != n { previous = node }; node = n; next = nil } else { stops.removeLast() }
@@ -361,11 +372,12 @@ struct CrewFlight: Sendable { let home: CGPoint
     launchZ = crew.height(1); extracting = false; bearing = crew.lane.heading
     if returning { stations = []; crew.thermal = nil } }
   mutating func advance(_ c: inout Crew, at now: Double, deck: CGFloat) {
-    let back = c.phase == .returning, age = now - c.since, sky = c.role == .ufo
-    let hover = sky ? hoverZ ?? max(15, deck + 12) : c.thermal != nil ? 17 : max(10, deck + 12)
-    let cruise = sky ? max(launchZ, skyCruise) : 21, end = back ? (sky ? skyCruise : 0) : hover
+    let back = c.phase == .returning, age = now - c.since, sky = c.role == .ufo, ship = c.role == .shuttle
+    // W41 §5.4: Works shuttles cruise at 12 u, 14 u/s, and hover 6 u over the deck or drop.
+    let hover = sky ? hoverZ ?? max(15, deck + 12) : ship ? deck + 6 : c.thermal != nil ? 17 : max(10, deck + 12)
+    let cruise = sky ? max(launchZ, skyCruise) : ship ? max(12, deck + 8) : 21, end = back ? (sky ? skyCruise : 0) : hover
     let liftOff = sky ? max(0.5, (cruise - launchZ) / 12) : launchZ == 0 ? 0.75 : 0.5, settle = sky ? max(0.75, abs(end - cruise) / 12) : 0.75
-    let travel = sky ? max(0.75, c.lane.length * 1.5 / 53) : min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
+    let travel = sky ? max(0.75, c.lane.length * 1.5 / 53) : ship ? max(1.5, c.lane.length / 14) : min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
     c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
     c.body.p.z = Float(launchZ + (cruise - launchZ) * cityEase(age / liftOff) + (end - cruise) * cityEase(descent / settle))
     // Crab into the drop run parallel to the island frontage as forward speed falls away.

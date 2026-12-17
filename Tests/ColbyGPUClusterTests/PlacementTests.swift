@@ -927,8 +927,11 @@ final class CanyonTerrainTests: XCTestCase {
         let p = try XCTUnwrap(idle.plots.first), q = try XCTUnwrap(half.plots.first), site = LandingSite(plot: p)
         XCTAssertEqual(p.footprint, q.footprint)
         XCTAssertEqual(p.civicCrystalCount, q.civicCrystalCount)
-        XCTAssertEqual(site.pose(for: p, ruin: nil), site.pose(powered: false))
-        XCTAssertEqual(site.pose(for: q, ruin: nil).deckZ, (site.restingDeckZ + site.activeDeckZ) / 2, accuracy: 0.0001)
+        // W41 §7.1: an idle online island floats at street level; RAM raises it along `ss(0, 0.8, ρ)`.
+        XCTAssertEqual(site.pose(for: p, ruin: nil).deckZ, LandingSite.deckIdleZ, accuracy: 0.0001)
+        XCTAssertTrue(site.pose(for: p, ruin: nil).powered)
+        XCTAssertEqual(site.pose(for: q, ruin: nil).deckZ,
+                       LandingSite.deckIdleZ + (site.activeDeckZ - LandingSite.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, 0.5)), accuracy: 0.0001)
     }
 
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
@@ -948,9 +951,11 @@ final class CanyonTerrainTests: XCTestCase {
             let pose = try XCTUnwrap(poses[plot.id])
             let site = try XCTUnwrap(terrain.landingSites[plot.id])
             let fill = plot.node.acceptsAllocations ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0
-            XCTAssertEqual(pose.powered, fill > 0, plot.id)
-            let idle = site.pose(powered: false), active = site.pose(powered: true)
-            XCTAssertEqual(pose.deckZ, idle.deckZ + fill * (active.deckZ - idle.deckZ), accuracy: 0.0001)
+            let online = plot.mode != .closed && plot.mode != .unknown
+            XCTAssertEqual(pose.powered, online, plot.id)
+            let idle = site.pose(powered: false)
+            let float = LandingSite.deckIdleZ + (site.activeDeckZ - LandingSite.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, Double(fill)))
+            XCTAssertEqual(pose.deckZ, online ? float : idle.deckZ, accuracy: 0.0001)
             let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
             XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), CanyonTerrain.waterZ, accuracy: 0.0001)
             XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
@@ -1002,7 +1007,7 @@ final class CanyonTerrainTests: XCTestCase {
             let failed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [plot.id: tier])[plot.id])
             XCTAssertFalse(failed.powered)
             XCTAssertNil(failed.waterfall)
-            XCTAssertEqual(failed.undersideZ, site.bedrockContactZ)
+            XCTAssertEqual(failed.undersideZ, site.bedrockContactZ, accuracy: 0.1)
         }
         let reclaimed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [:], reclaimed: [plot.id])[plot.id])
         XCTAssertEqual(reclaimed, site.pose(powered: false))

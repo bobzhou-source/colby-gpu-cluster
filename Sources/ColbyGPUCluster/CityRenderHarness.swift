@@ -952,6 +952,25 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             return .init(generatedAt: date, nodes: nodes + [service, spare], pending: queue, cpuNodes: islands,
                 cpuPending: (1...12).map { .init(id: "cpu-\($0)", user: "visitor", name: "analysis", reason: "Priority", limitSeconds: 3600, partition: "normal") },
                 reservations: [.init(name: "MAINT", nodes: ["n3"], start: date - 600, end: date + 2700)])
+        case "w41-deck-busy", "w41-cargo-run", "w41-idle-vs-hot", "w41-crash-salvage":
+            // W41 §9.3: c1 slammed (112/128 cores, 1.3/1.4 TB, 3 RUNNING jobs) coupled to n1's 95 % GPU block by user riley;
+            // c2 online at 0 %. The crash drill drains c1 from that slammed prior so the lift sinks, splashes and is salvaged.
+            let resource = GPUResource(gpuType: "A100", profile: "a100", vramGB: 40, count: 1, used: 1)
+            func job(_ id: String, _ host: String, gpu: Bool) -> ClusterJob { runningJob(id, user: "riley", name: gpu ? "forecast" : "prep",
+                host: host, elapsed: 1800, limit: 43_200, requests: gpu ? [.init(type: "a100", count: 1)] : nil) }
+            let gpu = ClusterNode(name: "n1", gres: [resource], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job("w41-g", "n1", gpu: true)],
+                kind: .gpu)
+            func island(_ host: String, cores: Int, memory: Int) -> ClusterNode { let busy = cores > 0
+                return .init(name: host, gres: [], state: busy ? "ALLOCATED" : "IDLE", status: busy ? .busy : .idle, stateLabel: busy ? "Allocated" : "Idle",
+                    jobs: busy ? (1...3).map { job("w41-c\($0)", host, gpu: false) } : [], cpu: .init(total: 128, allocated: cores),
+                    memoryMB: .init(total: 1_468_006, allocated: memory), kind: .cpu, partitions: ["normal"]) }
+            let hot = scenario == "w41-idle-vs-hot" ? island("c2", cores: 112, memory: 1_300_000) : island("c2", cores: 0, memory: 0)
+            var w41 = ClusterSnapshot(generatedAt: date, nodes: [gpu], pending: [], cpuNodes: [scenario == "w41-idle-vs-hot" ? island("c1", cores: 0, memory: 0)
+                : island("c1", cores: 112, memory: 1_300_000), hot])
+            w41.telemetry = .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [.init(index: 0, name: "A100", utilizationPercent: 95)])])
+            guard scenario == "w41-crash-salvage" else { return w41 }
+            prior = w41
+            return try drainedSnapshot(w41, node: "c1")
         case let recipe where handoffPlots[recipe] != nil:
             if scenario == "handoff" || scenario == "meteor" { s.pending = [ticket("n7", 1, 1)] }
             prior = s
@@ -1271,10 +1290,10 @@ enum TourCheck: String, CaseIterable {
                     || !block.node.jobs.contains(where: { $0.id != finished && $0.holdsAllocation }) { fail(.partialNoImpact, "\(host) roster") }
                 for id in block.plotIDs where w.pendingImpacts[id] != nil || w.log.impacts[id] != nil || w.craters[id] != nil
                     || (42...55).contains(elapsed) && w.plots[id]?.buildings.allSatisfy({ $0.integrity == 1 }) != true { fail(.partialNoImpact, id) } }
-            if w.step != lastStep, w.crews.map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "tow", "ufo", "utility"] {
+            if w.step != lastStep, w.crews.filter({ $0.role != .shuttle }).map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "tow", "ufo", "utility"] {
                 fail(.crewBudget, "invalid fleet") }
             for c in w.crews { if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
-                if c.air != nil, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
+                if c.air != nil, c.role != .shuttle, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
                    c.height(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
                 if c.air == nil, c.s != c.prevS, c.role.isVehicle { let p = c.position(0), q = c.position(1)
                     if !frame.vehicles.ambient.contains(where: { car in let h = car.voxelHeading.direction

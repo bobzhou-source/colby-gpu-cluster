@@ -334,6 +334,26 @@ final class CityNavGraphTests: XCTestCase {
         }
     }
 
+    func testEveryIslandDeckIsWalkableAndReachedOnlyByAir() throws {
+        let graph = self.graph
+        for plot in scape.plots where plot.isCivic {
+            let pad = try XCTUnwrap(graph.deckPad(forPlot: plot.id), plot.id), landing = try XCTUnwrap(graph.islandLanding(forPlot: plot.id))
+            let door = try XCTUnwrap(graph.doorway(forPlot: plot.id)), ord = graph.nodes[pad].deckOrd
+            XCTAssertNotEqual(ord, 0, plot.id)
+            XCTAssertEqual(graph.nodes[pad].kind, .deckPad)
+            XCTAssertTrue(graph.neighbors[pad].contains(landing), plot.id)
+            XCTAssertTrue(graph.isAir(pad, landing))
+            XCTAssertEqual(graph.mode(pad, landing) & CityNavGraph.walkMode, 0, "the canyon is crossed by shuttle, never on foot")
+            XCTAssertEqual(graph.nodes[door].deckOrd, ord, "civic staff enter halls from the deck, not the canyon floor")
+            var seen = Set<Int>(), stack = [door]
+            while let id = stack.popLast() {
+                guard seen.insert(id).inserted else { continue }
+                stack += graph.neighbors[id].filter { !graph.isAir(id, $0) } }
+            XCTAssertTrue(seen.contains(pad), "deck of \(plot.id) is one walkable component")
+            XCTAssertTrue(seen.allSatisfy { graph.nodes[$0].deckOrd == ord }, "walk edges never leave deck \(plot.id)")
+            XCTAssertGreaterThan(seen.count, 8, plot.id) }
+    }
+
     func testParkingAislesConnectToSidewalksAndGPUDoorways() throws {
         let graph = self.graph
         let doorway = try XCTUnwrap(scape.plots.lazy.filter { !$0.isCivic }.compactMap { graph.doorway(forPlot: $0.id) }.first)

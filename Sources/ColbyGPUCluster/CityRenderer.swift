@@ -2602,6 +2602,7 @@ private extension CityRenderer {
     let w = pass.field.directives.world, beat = reduceMotion ? 0 : w.beat
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }
       let p = c.position(w.alpha), at = Anchor3D(p, c.height(w.alpha)), h = air.bearing, yaw = bearing(atan2(h.dy, h.dx))
+      if c.role == .shuttle { enqueueShuttle(c, air, at, yaw, pass, into: &queue); continue }
       let rotor = c.phase == .idle ? Curve.ss(0.15, 0.55, c.commit) : 1
       let recoil = CGFloat(CitySkyOmens.phi(air.barrelHeat)) * 0.11 * sin(beat * 86)
       let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat * rotor, still: reduceMotion, hover: c.deployed), id = c.id
@@ -2632,6 +2633,29 @@ private extension CityRenderer {
       let entity = Entity(id, at, .aerial, box: box, bounds: bounds)
       pass.sprites.put(&queue, entity, model, at: Iso.project(at.x, at.y, at.z + recoil), angle: yaw, scale: scale, nearby: false, casts: false)
     } }
+  /// W41 §5.6: the Works shuttle — skiff voxel, landing pad decal at home, the sling line to its crate stack over a GPU
+  /// doorway (winch lowered by `CrewFlight.lift`), and the taut tether cable on a re-lift.
+  private func enqueueShuttle(_ c: Crew, _ air: CrewFlight, _ at: Anchor3D, _ yaw: Int, _ pass: Pass, into queue: inout DrawQueue) {
+    let w = pass.field.directives.world, id = c.id, home = Anchor3D(air.home, 0.02)
+    enqueueAirSpan("\(id).pad", home, Anchor3D(CGPoint(x: air.home.x + 0.01, y: air.home.y), 0.02), 1.6, pass, into: &queue) { ink, a, _ in
+      ink.pixels(FX.color(0x3A3F4A)) { $0.addRect(CGRect(x: a.x - 10, y: a.y - 5, width: 20, height: 10)) }
+      ink.pixels(FX.color(0xE8D9A8)) { path in Grid.detail.addLine(&path, from: CGPoint(x: a.x - 3, y: a.y - 2), to: CGPoint(x: a.x - 3, y: a.y + 2))
+        Grid.detail.addLine(&path, from: CGPoint(x: a.x + 3, y: a.y - 2), to: CGPoint(x: a.x + 3, y: a.y + 2))
+        Grid.detail.addLine(&path, from: CGPoint(x: a.x - 3, y: a.y), to: CGPoint(x: a.x + 3, y: a.y)) } }
+    if c.phase != .idle { enqueueAirShadow(id, at, air.bearing, pass, into: &queue) }
+    if c.deployed, let foot = air.stations.first {
+      let deck = w.field.plotZ[Int(w.field.ordinal[c.plot] ?? 0)], u = c.job == 1 && c.goal == 1 ? air.lift(w.beat) : 1
+      let lower = Anchor3D(foot, deck + (at.z - deck) * u), tether = c.job == 3
+      if c.job == 1 && c.goal == 1 || tether {
+        enqueueAirSpan("\(id).sling", at, tether ? Anchor3D(foot, deck - 1) : lower, 0.09, pass, into: &queue) { ink, a, b in
+          ink.pixels(FX.color(0x282B36).opacity(0.9)) { Grid.native.addLine(&$0, from: a, to: b, cells: tether ? 2 : 1) }
+          if !tether { ink.pixels(FX.color(0xB98A52)) { $0.addRect(CGRect(x: b.x - 3, y: b.y - 4, width: 6, height: 5)) } } } } }
+    guard pass.visible.intersects(at.footprint(8, 6).projectedBounds) else { return }
+    let pose = CityVoxelSkiff(beat: reduceMotion ? 0 : w.beat, still: reduceMotion, crates: c.goal == 1 && c.job == 1 && !c.deployed ? Int(c.crates) : 0)
+    let model = Model(pose.key, pose.sculpt), stack = CityStackLibrary.shared.model(model.key, build: model.build), scale = CityVoxelSkiff.scale
+    let box = stack.worldBox(at: at.cityFoot, z: at.z, angle: yaw, scale: scale), bounds = stack.projectedBounds(at: at.projected, angle: yaw, scale: scale)
+    guard pass.visible.intersects(bounds) else { return }
+    pass.sprites.put(&queue, Entity(id, at, .aerial, box: box, bounds: bounds), model, angle: yaw, scale: scale, nearby: false, casts: false) }
   static func airPoint(_ a: Anchor3D, _ b: Anchor3D, _ u: CGFloat) -> Anchor3D {
     .init(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u) }
   private func enqueueVolume(_ id: String, _ a: Anchor3D, _ b: Anchor3D, _ width: CGFloat, visible: CGRect,
