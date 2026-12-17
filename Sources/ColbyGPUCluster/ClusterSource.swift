@@ -126,7 +126,7 @@ struct HTTPStatusClient: Sendable {
     static let maximumPayloadBytes = 8 * 1_024 * 1_024
     private let session: URLSession?
     private let now: @Sendable () -> Date
-    init(session: URLSession? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(session: URLSession? = nil, now: @escaping @Sendable () -> Date = { Date.now }) {
         (self.session, self.now) = (session, now)
     }
     static func url(from raw: String) -> URL? {
@@ -176,7 +176,7 @@ enum LocalSnapshotReader {
 }
 enum StatusFeedMapper {
     static let supportedSchema = "colby-gpu-status/1"
-    static func snapshot(from data: Data, now: Date = Date(), localPath: String? = nil, inferStaleLeases: Bool = false) throws -> ClusterSnapshot {
+    static func snapshot(from data: Data, now: Date = Date.now, localPath: String? = nil, inferStaleLeases: Bool = false) throws -> ClusterSnapshot {
         let json: Any
         do { json = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) }
         catch { throw StatusFeedError.malformedJSON(reason: error.localizedDescription) }
@@ -614,7 +614,7 @@ enum HTMLStatusPageMapper {
         guard let first = data.first(where: { !Character(UnicodeScalar($0)).isWhitespace }) else { return false }
         return first == UInt8(ascii: "<")
     }
-    static func snapshot(from data: Data, now: Date = Date()) throws -> ClusterSnapshot {
+    static func snapshot(from data: Data, now: Date = Date.now) throws -> ClusterSnapshot {
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw StatusFeedError.unreadableHTML
         }

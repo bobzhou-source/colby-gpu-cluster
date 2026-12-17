@@ -765,7 +765,7 @@ struct CityHUDView: View {
     let plot: CityPlot, isStale: Bool
     var lastSuccessfulAt: Date?
     let sshHost: String, palette: AppPalette, identity: ClusterIdentity, availableHeight: CGFloat
-    var gpuTelemetry: GPUTelemetrySnapshot = .empty, showsSSHCommand = true, showsTelemetry = true, now = Date()
+    var gpuTelemetry: GPUTelemetrySnapshot = .empty, showsSSHCommand = true, showsTelemetry = true, now = Date.now
     var activity: String?
     var blocker: QueueLedger.FullNodeBlocker?
     let onDismiss: () -> Void

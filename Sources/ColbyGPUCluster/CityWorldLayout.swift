@@ -98,9 +98,7 @@ struct StimulusField: Equatable, Sendable {
     var center: CGPoint { court.center } }
   let stimuli: [Stimulus], blight: [CGRect], river: CGPoint?, king: King?
   private let barrier: BarrierGrid?
-  func wallsOverlap(_ route: CGRect) -> Bool { barrier?.bounds.intersects(route) == true }
-  func onlyAddingWalls(to old: Self) -> Bool {
-    guard let barrier else { return false }
+  func onlyAddingWalls(to old: Self) -> Bool { guard let barrier else { return false }
     if let prior = old.barrier, barrier.count <= prior.count || barrier.revision != prior.revision + 1 { return false }
     return stimuli == old.stimuli && blight == old.blight && river == old.river && king == old.king }
   init(_ stimuli: [Stimulus] = [], field: WorldField? = nil, river: CGPoint? = nil, king: King? = nil, blight: [CGRect] = []) {
@@ -108,16 +106,14 @@ struct StimulusField: Equatable, Sendable {
     barrier = field.flatMap { $0.barrierCount > 0 ? BarrierGrid($0) : nil } }
   var thermal: CGPoint? { stimuli.first { $0.kind == .thermal }?.center }
   var isEmpty: Bool { stimuli.isEmpty && blight.isEmpty && river == nil && barrier == nil }
-  func threat(at p: CGPoint) -> Threat? {
-    if waterfront(p) { return .lagoon }
+  func threat(at p: CGPoint) -> Threat? { if waterfront(p) { return .lagoon }
     var nearest: Threat?
     for s in stimuli where s.kind.rawValue < (nearest?.rawValue ?? Int.max) && s.contains(p) { nearest = s.kind }
     return nearest ?? (blight.contains { $0.contains(p) } ? .blight : nil) }
   func affects(_ p: CGPoint, threat: Threat) -> Bool {
     (threat == .lagoon && waterfront(p)) || (threat == .blight && blight.contains { $0.contains(p) })
       || stimuli.contains { $0.kind == threat && $0.contains(p) } }
-  func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool {
-    if barrier?.intersects(a, b) == true { return false }
+  func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool { if barrier?.intersects(a, b) == true { return false }
     let dx = b.x - a.x, dy = b.y - a.y
     guard dx * dx + dy * dy > 1e-9 else { return true }
     for s in stimuli {
@@ -136,8 +132,7 @@ struct StimulusField: Equatable, Sendable {
     return !waterfront(b) && !waterfront(a.cityMid(b)) }
   func isRefuge(_ p: CGPoint, from a: CGPoint) -> Bool {
     threat(at: p) == nil && barrier?.intersects(p, p) != true && (!waterfront(a) || inland(a, p, 1)) }
-  private func inland(_ a: CGPoint, _ b: CGPoint, _ gap: CGFloat) -> Bool {
-    guard let start = bank(a), let end = bank(b) else { return false }
+  private func inland(_ a: CGPoint, _ b: CGPoint, _ gap: CGFloat) -> Bool { guard let start = bank(a), let end = bank(b) else { return false }
     return start.west == end.west && end.depth >= start.depth + gap }
   private func waterfront(_ p: CGPoint) -> Bool {
     guard let river, abs(p.x - river.x) < 24, abs(p.y - river.y) < 16, let bank = bank(p) else { return false }
@@ -159,8 +154,7 @@ struct StimulusField: Equatable, Sendable {
       for y in span(a.y, b.y, origin.y, h) { for x in columns where sealed[y * w + x] != 0 {
         if citySegmentInterval(a, b, CGRect(x: origin.x + CGFloat(x) * cell, y: origin.y + CGFloat(y) * cell, width: cell, height: cell)) != nil { return true } } }
       return false } } }
-func cityBallistic(_ o: SIMD3<Float>, _ v: SIMD3<Float>, _ t: Float) -> SIMD3<Float> {
-  var p = o + v * t; p.z -= 14 * t * t; return p }
+func cityBallistic(_ o: SIMD3<Float>, _ v: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { var p = o + v * t; p.z -= 14 * t * t; return p }
 struct Occupancy: Sendable {
   struct Tile: Sendable, Hashable { let x, y: Int
     init(x: Int, y: Int) { (self.x, self.y) = (x, y) }
@@ -177,23 +171,20 @@ struct Occupancy: Sendable {
   init(_ positions: [CGPoint] = [], pitch: CGFloat = 3) { self.pitch = pitch; for p in positions { append(p) } }
   private func slot(_ tile: Tile) -> Int? { let x = tile.x &+ 32, y = tile.y &+ 32
     return ((x | y) & ~63) == 0 ? y * 64 + x : nil }
-  mutating func reset() {
-    for slot in occupied { dense[slot] = (-1, -1) }
+  mutating func reset() { for slot in occupied { dense[slot] = (-1, -1) }
     occupied.removeAll(keepingCapacity: true); bins.removeAll(keepingCapacity: true)
     shapes.removeAll(keepingCapacity: true); positions.removeAll(keepingCapacity: true); next.removeAll(keepingCapacity: true) }
   mutating func append(_ p: CGPoint) { let i = positions.count, tile = Tile(p, pitch: pitch)
     positions.append(p); next.append(-1)
     if let slot = slot(tile) { let last = dense[slot].last
       if last < 0 { dense[slot] = (i, i); occupied.append(slot) }
-      else { next[last] = i; dense[slot].last = i }
-    } else { var last = i
+      else { next[last] = i; dense[slot].last = i } } else { var last = i
       swap(&last, &bins[tile, default: (i, i)].last)
       if last != i { next[last] = i } } }
   func contains(near p: CGPoint, radius: CGFloat, where includes: (Int) -> Bool) -> Bool {
     Tile.contains(in: p.citySquare(radius), pitch: pitch) { tile in
       var i = slot(tile).map { dense[$0].first } ?? bins[tile]?.first ?? -1
-      while i >= 0 {
-        if includes(i) { return true }
+      while i >= 0 { if includes(i) { return true }
         i = next[i] }
       return false } }
   struct Shape: Sendable { let id: UInt32, kind: Locomotion.Kind; var radius: Float, z: Float = 0, panic = false, loose = false
@@ -229,7 +220,7 @@ extension Locomotion {
       var left = dt; waiting = false
       while left > 0.00001 && moving {
         let p = CGPoint(city: b.p)
-        if next == nil, let node, let goal, node != goal { next = nodes.popLast() ?? flow?.hop(node) }
+        if next == nil, let node, let goal, node != goal { next = nodes.popLast() ?? flow?.hop(node); if next == node || next == nil { next = nil; return false } }
         let target: CityWorldAnchor
         if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.z) }
         else if let stop = stops.last { target = stop }
@@ -240,8 +231,7 @@ extension Locomotion {
         let crossings = goal == nil ? [] : traffic.walkCrossings(along: [p, q])
         let walk = traffic.walk(crossings, next: &index, travelled: &distance, length: length, speed: speed, time: left, endingAt: date)
         left = walk.leftover; waiting = walk.waiting; travelled += distance
-        let fraction = length > 0.00001 ? min(1, distance / length) : 1
-        let dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
+        let fraction = length > 0.00001 ? min(1, distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
         b.p += (dest - b.p) * Float(fraction)
         if fraction < 1 { let grade = CityBridge.shared.surfaceZ(at: CGPoint(city: b.p)); if grade > 0 { b.p.z = Float(grade) }; return false }
         b.p = dest
@@ -251,8 +241,7 @@ extension Locomotion {
 }
 // A flight uses the same interpolated route coordinate as a road crew, but never occupies a traffic lane.
 struct CrewFlight: Sendable { let home: CGPoint
-  var launchZ: CGFloat = 0, bearing = CGVector.zero
-  var stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false
+  var launchZ: CGFloat = 0, bearing = CGVector.zero, stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false
   var hoverZ: CGFloat?, beam: CGFloat = 0, previousBeam: CGFloat = 0
   private var skyCruise: CGFloat { max(21, (hoverZ ?? 15) + 8) }
   func beam(_ alpha: Double) -> CGFloat { previousBeam + (beam - previousBeam) * alpha }
@@ -271,8 +260,7 @@ struct CrewFlight: Sendable { let home: CGPoint
     let back = c.phase == .returning, age = now - c.since, sky = c.role == .ufo
     let hover = sky ? hoverZ ?? max(15, deck + 12) : c.thermal != nil ? 17 : max(10, deck + 12)
     let cruise = sky ? max(launchZ, skyCruise) : 21, end = back ? (sky ? skyCruise : 0) : hover
-    let liftOff = sky ? max(0.5, (cruise - launchZ) / 12) : launchZ == 0 ? 0.75 : 0.5
-    let settle = sky ? max(0.75, abs(end - cruise) / 12) : 0.75
+    let liftOff = sky ? max(0.5, (cruise - launchZ) / 12) : launchZ == 0 ? 0.75 : 0.5, settle = sky ? max(0.75, abs(end - cruise) / 12) : 0.75
     let travel = sky ? max(0.75, c.lane.length * 1.5 / 53) : min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
     c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
     c.body.p.z = Float(launchZ + (cruise - launchZ) * cityEase(age / liftOff) + (end - cruise) * cityEase(descent / settle))
@@ -329,7 +317,7 @@ struct Locomotion: Sendable {
   mutating func indexBodies(_ crews: [Crew]) {
     occupancy.reset()
     for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
-    for c in crews where c.phase != .idle && !c.body.kind.trait.flies { occupancy.insert(c.body) }
+    for c in crews where c.role != .kaiju && c.phase != .idle && !c.body.kind.trait.flies { occupancy.insert(c.body) }
     for b in bodies { occupancy.insert(b) }; for b in citizens { occupancy.insert(b) } }
   enum Surface: UInt8, Sendable { case ground, wall, roof, air, water, dead, mantle }
   enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build, bag }
@@ -377,17 +365,14 @@ struct Locomotion: Sendable {
   private struct PlotTileIndex: Sendable {
     let plotTiles: [[UInt16]], left, top, width, height: Int
     static func tile(_ position: CGFloat) -> Int { Int(floor(position / 16)) }
-    init(_ rects: [CGRect]) {
-      let bounds = rects.dropFirst().reduce(CGRect.null) { $0.union($1) }
+    init(_ rects: [CGRect]) { let bounds = rects.dropFirst().reduce(CGRect.null) { $0.union($1) }
       guard !bounds.isNull else { (plotTiles, left, top, width, height) = ([], 0, 0, 0, 0); return }
-      let tile = Self.tile, x = tile(bounds.minX), y = tile(bounds.minY)
-      let w = tile(bounds.maxX) - x + 1, h = tile(bounds.maxY) - y + 1
+      let tile = Self.tile, x = tile(bounds.minX), y = tile(bounds.minY), w = tile(bounds.maxX) - x + 1, h = tile(bounds.maxY) - y + 1
       var plots = [[UInt16]](repeating: [], count: w * h)
       for (ord, r) in rects.enumerated().dropFirst() {
         for row in tile(r.minY)...tile(r.maxY) { for col in tile(r.minX)...tile(r.maxX) {
           plots[(row - y) * w + col - x].append(UInt16(ord)) } } }
-      (plotTiles, left, top, width, height) = (plots, x, y, w, h) }
-  }
+      (plotTiles, left, top, width, height) = (plots, x, y, w, h) } }
   private let index: PlotTileIndex
   init(plotRects: [CGRect] = []) { index = PlotTileIndex(plotRects) }
   private(set) var barriers: [CityWorldBox] = [], barrierCell: [Int] = []
@@ -442,8 +427,7 @@ struct Locomotion: Sendable {
     let left = max(x, tile(bounds.minX)), right = min(x + w - 1, tile(bounds.maxX))
     let top = max(y, tile(bounds.minY)), bottom = min(y + index.height - 1, tile(bounds.maxY))
     guard left <= right, top <= bottom else { return }
-    if left == right, top == bottom {
-      for ord in index.plotTiles[(top - y) * w + left - x] { scan(boxRange[Int(ord)]) }
+    if left == right, top == bottom { for ord in index.plotTiles[(top - y) * w + left - x] { scan(boxRange[Int(ord)]) }
       return }
     withUnsafeTemporaryAllocation(of: Bool.self, capacity: boxRange.count) { seen in
       seen.initialize(repeating: false)
@@ -480,8 +464,7 @@ struct Locomotion: Sendable {
     for (offset, p) in plots.enumerated() {
       let ord = offset + 1, start = boxes.count, dirty = changed?.contains(UInt16(ord)) != false
       if reuse && !dirty { boxes.append(contentsOf: old[ranges[ord]]) }
-      else { for slot in 0..<(p.isCivic ? 1 : p.buildings.count) {
-        guard let plan = plans[.init(plotID: p.id, slot: slot)] else { continue }
+      else { for slot in 0..<(p.isCivic ? 1 : p.buildings.count) { guard let plan = plans[.init(plotID: p.id, slot: slot)] else { continue }
         assert(plan.solids.allSatisfy { field.perimeterRects[ord].contains($0.footprint) })
         boxes.append(contentsOf: plan.solids) } }
       let range = start..<boxes.count
@@ -519,8 +502,7 @@ struct Locomotion: Sendable {
                field: WorldField? = nil, radius: CGFloat = 0) -> (Float, Int32, Bool)? {
     var hit: (Float, Int32, Bool)?
     crossings(a, b, field, radius: radius) { i, box, enter, exit in
-      let top = Float(box.maxZ), base = Float(box.minZ), z = height(enter)
-      let peak = min(exit, max(enter, apex))
+      let top = Float(box.maxZ), base = Float(box.minZ), z = height(enter), peak = min(exit, max(enter, apex))
       let roof = z > top || z >= top - 0.0001 && apex > enter
       if roof { let end = height(exit); guard end < top || exit > peak && end == top else { return } }
       else if z < base && height(peak) < base { return }
@@ -576,16 +558,14 @@ struct Locomotion: Sendable {
       let r = box.footprint.cityInset(-0.3)
       guard let (t, exit) = citySegmentInterval(a, b, r), exit > 0, hit == nil || t < CGFloat(hit!.0),
             t != 0 || !Self.leaves(a, b, box.footprint) else { return }
-      let x = a.x + (b.x - a.x) * t
-      let axis = b.x != a.x && abs(x - (b.x > a.x ? r.minX : r.maxX)) < 0.00001 ? 0 : 1
+      let x = a.x + (b.x - a.x) * t, axis = b.x != a.x && abs(x - (b.x > a.x ? r.minX : r.maxX)) < 0.00001 ? 0 : 1
       hit = (Float(t), axis, box, cell) }
     if walls, !boxes.isEmpty { nearby(span) { _, box in test(box, -1) } }
     nearbyBarrier(span, f) { i, box in test(box, barrierCell[i]) }
     return hit }
   private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
     var p = b.p, d = q - p
-    for _ in 0..<2 {
-      guard let h = sweep(p, p + d, f) else { p += d; break }
+    for _ in 0..<2 { guard let h = sweep(p, p + d, f) else { p += d; break }
       let t = max(0, h.t - 0.01)
       p += d * t; d *= 1 - t; d[h.axis] = 0; b.v[h.axis] = 0
       if d == .zero { break }
@@ -654,8 +634,7 @@ struct Locomotion: Sendable {
     if retirements.values.contains(where: { step - $0.step >= 8 }) { retirements = retirements.filter { step - $0.value.step < 8 } }
     var expired = false
     for i in bodies.indices { var b = bodies[i]; b.prev = b.p; b.impactTime = 0; b.bend = nil
-      defer {
-        if !b.winching, b.surface == .air, fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }
+      defer { if !b.winching, b.surface == .air, fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }
         if b.surface == .ground, bodies[i].surface == .ground, loose(b, f), let j = f.index(CGPoint(city: b.p)) {
           let n = f.exactPlot(CGPoint(city: b.p), j)
           if n != 0, !f.islandOrd[n], f.plotRects[n].contains(CGPoint(city: b.prev)) { b.plot = UInt16(n); pendingSpills.append(b.plot) } }
@@ -690,8 +669,7 @@ struct Locomotion: Sendable {
         if attached { let box = boxes[j], z = Float(box.maxZ)
           if b.surface == .wall {
             b.v = .init(0, 0, 1.1); b.p.z = min(z, b.p.z + b.v.z * Self.dt)
-            if b.p.z >= z { (b.surface, b.since, b.floor) = (.mantle, now, z) }
-          } else {
+            if b.p.z >= z { (b.surface, b.since, b.floor) = (.mantle, now, z) } } else {
             let axis = Int(b.face), top = Float(axis == 0 ? box.maxX : box.maxY), low = Float(axis == 0 ? box.minX : box.minY)
             let end = top - min(0.4, (top - low) * 0.5), next = max(end, b.p[axis] - (top + 0.31 - end) * 0.5)
             var q = b.p; q[axis] = next
@@ -777,8 +755,7 @@ struct WorldField: Sendable {
     return r.origin == origin && Self.pitch(r) == cell && Int(ceil(r.width / cell)) == w && Int(ceil(r.height / cell)) == h &&
       scape.plots.elementsEqual(plotIDs, by: { $0.id == $1 }) && scape.plots.elementsEqual(plotRects.dropFirst(), by: { $0.footprint == $1 }) }
   mutating func stamp(_ ord: UInt16, _ solids: ArraySlice<CityWorldBox>) {
-    for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord {
-      let p = center(i), occupied = solids.contains { $0.footprint.contains(p) }
+    for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord { let p = center(i), occupied = solids.contains { $0.footprint.contains(p) }
       guard occupied != (flags[i] & Self.building != 0) else { continue }
       flags[i] = occupied ? (flags[i] | Self.building) & ~Self.walkable : (flags[i] | Self.walkable) & ~Self.building
       if fire[i] == 0 { fuel[i] = occupied ? 255 : 0 } } }
@@ -946,8 +923,7 @@ struct WorldField: Sendable {
     setWall(i, breach ? 0 : next); flags[i] |= marker
     if breach { depositRubble(i, 140) }; return breach }
   func blocksDriving(_ i: Int) -> Bool { flags[i] & Self.barrier != 0 || max(fire[i], rubble[i]) >= 128 }
-  mutating func setFire(_ i: Int, _ level: UInt8) {
-    guard fire[i] != level else { return }
+  mutating func setFire(_ i: Int, _ level: UInt8) { guard fire[i] != level else { return }
     if flags[i] & Self.road != 0, rubble[i] < 128, (fire[i] >= 128) != (level >= 128) { dirtyRoads = true }
     fire[i] = level }
   func isActive(_ i: Int) -> Bool { activeBits[i >> 6] & (1 << (i & 63)) != 0 }
@@ -1624,8 +1600,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
   let puddleIndex: ProjectedCullIndex, bridgeTop: Path, renderBoundsByPlotID, lightBoundsByPlotID: [String: CGRect], occupancy: CityOccupancy
   let groundCover: GroundCover, placement: CityPlacementPlan, forest: [Tree], campgrounds: [Campground], terrain: CityTerrainField
   var canyon: CanyonTerrain? { terrain.canyon }
-  let kaijuHabitat: CityWorldDirector.KaijuHabitat
-  let golemKeepouts: [CGRect]
+  let kaijuHabitat: CityWorldDirector.KaijuHabitat, golemKeepouts: [CGRect]
   private let raisedForest: [CityFootKey: (z: CGFloat, receiver: Path)]
   let hills: [Hill], framedWorldBounds, projectedGroundBounds: CGRect
   private let layoutID: UUID, forestIndex, forestShadowIndex, propIndex: ProjectedCullIndex, propShadowIndex: ProjectedCullIndex
@@ -1979,15 +1954,20 @@ extension Locomotion {
   private func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { simd_length(xy(a - b)) }
   func standable(_ p: SIMD3<Float>, _ f: WorldField) -> Bool { dry(p, f) != nil }
   func displace(_ b: inout Body, _ field: WorldField, dt: Float) {
-    let delta = occupancy.separation(&b, dt: dt) * dt
+    let mode = b.kind.trait, here = SIMD2(b.p.x, b.p.y), previous = SIMD2(b.prev.x, b.prev.y)
+    var displacement = here - previous + occupancy.separation(&b, dt: dt) * dt
+    for foot in planted { let d = previous - SIMD2(Float(foot.x), Float(foot.y)), distance = simd_length(d)
+      guard distance < 7 else { continue }
+      let n = distance > 0.0001 ? d / distance : SIMD2<Float>(1, 0)
+      displacement = n * max(2.5 + mode.radius - distance, 6 * dt * (1 - distance / 7)); b.panic = 2 }
+    let delta = previous + Self.limit(displacement, mode.vmax * dt) - here
     guard simd_length_squared(delta) > 0.00001, let end = dry(b.p + SIMD3(delta.x, delta.y, 0), field),
-          abs(end.z - b.p.z) <= b.kind.trait.stepH, sweep(b.p, end, field) == nil else { return }
+          abs(end.z - b.p.z) <= mode.stepH, sweep(b.p, end, field) == nil else { return }
     b.p = end }
   private func dry(_ p: SIMD3<Float>, _ f: WorldField, _ r: CGRect? = nil) -> SIMD3<Float>? {
     let (z, surface, _) = support(p, f), q = SIMD3(p.x, p.y, z)
     return surface == .ground && r?.contains(CGPoint(city: p)) != false && sweep(q, q, f) == nil ? q : nil }
-  private func berth(_ p: SIMD3<Float>, _ f: WorldField, _ r: CGRect?) -> SIMD3<Float>? {
-    if let q = dry(p, f, r) { return q }
+  private func berth(_ p: SIMD3<Float>, _ f: WorldField, _ r: CGRect?) -> SIMD3<Float>? { if let q = dry(p, f, r) { return q }
     for d in [Float(0.45), 0.75, 1.5, 3, 6] { for y in [-d, 0, d] { for x in [-d, 0, d] where x != 0 || y != 0 {
       if let q = dry(p + SIMD3(x, y, 0), f, r) { return q } } } }
     if let r { return f.cells(in: r).lazy.compactMap { dry(pos(f.center($0), p.z), f, r) }
@@ -2016,8 +1996,7 @@ extension Locomotion {
     for _ in n..<count { spawn(.zombie, ord, center) }
     spawned[ord] = count; spawnedAt[ord] = step
     if room > count { spawn(.runner, ord, dry(center + SIMD3(0.45, 0.12, 0), field, r) ?? center) } }
-  static func squad(_ role: CityResponse) -> [Kind] {
-    if role == .military { return [.rifle, .rifle, .rifle, .heavy, .hazmat] }
+  static func squad(_ role: CityResponse) -> [Kind] { if role == .military { return [.rifle, .rifle, .rifle, .heavy, .hazmat] }
     return role == .fire ? [.fireman, .fireman, .fireman] : role == .utility ? [.worker, .worker] : [] }
   func gate(_ c: Crew, _ f: WorldField, _ r: CGRect?) -> SIMD3<Float> {
     let stop = c.position(1), z = Float(f.plotZ[Int(f.ordinal[c.plot] ?? 0)])
@@ -2043,8 +2022,7 @@ extension Locomotion {
     if b.destination != p { b.destination = p; b.route.removeAll(keepingCapacity: true); b.reroute = step }
     if let last = b.route.last, distance(last, b.p) < 0.1 { b.route.removeLast() }
     if let last = b.route.last, sweep(b.p, last, f) != nil { b.route.removeAll(keepingCapacity: true); b.reroute = step }
-    if b.route.isEmpty, step >= b.reroute, sweep(b.p, p, f) != nil {
-      guard plans.admit(b.id) else { return .zero }
+    if b.route.isEmpty, step >= b.reroute, sweep(b.p, p, f) != nil { guard plans.admit(b.id) else { return .zero }
       let start = b.p, search = CGRect.citySpan(CGPoint(city: start), CGPoint(city: p)).cityInset(-6)
       var nodes = [start, p]
       func corners(_ box: CityWorldBox) { for q in box.footprint.cityInset(-0.42).cityCorners {
@@ -2088,8 +2066,7 @@ extension Locomotion {
     b.desired = serviceMove(&b, to: goal, f, nil, step); return true }
   private mutating func bag(_ b: inout Body, _ f: WorldField, _ bounds: CGRect?, _ step: Int) -> Bool {
     var next: Int?, best = Float.infinity
-    for i in corpses.indices where corpses[i].plot == b.plot && corpses[i].load == 0 {
-      if corpses[i].target == Int32(b.id) { next = i; break }
+    for i in corpses.indices where corpses[i].plot == b.plot && corpses[i].load == 0 { if corpses[i].target == Int32(b.id) { next = i; break }
       let d = simd_distance_squared(corpses[i].p, b.p)
       if corpses[i].target < 0, d < best, abs(corpses[i].p.z - b.p.z) <= 0.5, dry(corpses[i].p, f, bounds) != nil { (next, best) = (i, d) } }
     guard let i = next else { return false }
@@ -2098,8 +2075,7 @@ extension Locomotion {
     (b.tactic, b.load, b.target, corpses[i].target) = (.bag, 0, id, Int32(b.id))
     if simd_distance_squared(b.p, p) > 0.25 {
       b.aim = nil; b.desired = serviceMove(&b, to: p, f, bounds, step)
-      if b.desired == .zero { (b.target, corpses[i].target) = (-1, -1); return false }
-    } else if b.aim == nil { b.aim = p; b.cooldown = 7 }
+      if b.desired == .zero { (b.target, corpses[i].target) = (-1, -1); return false } } else if b.aim == nil { b.aim = p; b.cooldown = 7 }
     else if b.cooldown == 0 { b.aim = nil; b.load = 2; corpses[i].load = 2 }
     return true }
   mutating func orders(_ f: inout WorldField, crews: inout [Crew], zones: [String: Containment], step: Int, seed: UInt64) {
@@ -2148,11 +2124,9 @@ extension Locomotion {
           b.aim = b.aim ?? exit(b, f); b.target = -1
           if let p = b.aim {
             if distance(b.p, p) < 0.54 { retire(b, .evacuate, at: p, step: step); leaving = true }
-            else { b.desired = serviceMove(&b, to: p, f, nil, step) } }
-        } else { swarm(&b, field: f, step: step, work: &work) }
+            else { b.desired = serviceMove(&b, to: p, f, nil, step) } } } else { swarm(&b, field: f, step: step, work: &work) }
       } else if let c = crew {
-        let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0
-        let bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
+        let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0, bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
         if b.load == 2 && !corpses.contains(where: { Int32($0.id) == b.target }) { b.load = 0; b.target = -1 }
         if b.load != 2, c.thermal == nil, c.phase == .working, b.kind == .worker || b.kind == .hazmat,
            active || b.tactic == .bag, !corpses.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
@@ -2164,13 +2138,11 @@ extension Locomotion {
           if c.air == nil, let p = berth(gate(c, f, bounds), f, bounds) {
             if distance(b.p, p) < 0.72, sweep(b.p, p, f) == nil {
               if !active || b.load == 2 && c.role == .utility { retire(b, .board, at: p, step: step); leaving = true }
-            } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } }
-        } else if b.kind == .worker {
+            } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } } } else if b.kind == .worker {
           let p = pos(f.center(c.target), b.p.z), u = unit(xy(p - pos(c.position(1), 0)))
           let goal = dry(p + SIMD3(-u.y, u.x, 0) * (b.member == 0 ? -0.38 : 0.38), f, bounds) ?? berth(p, f, bounds)
           b.target = -1; b.aim = goal.map { distance($0, b.p) <= 0.24 } == true ? p : nil; b.tactic = b.aim == nil ? .advance : .hold
-          if let goal, b.aim == nil { b.desired = serviceMove(&b, to: goal, f, bounds, step, speed: 2.8) }
-        } else if b.kind == .fireman {
+          if let goal, b.aim == nil { b.desired = serviceMove(&b, to: goal, f, bounds, step, speed: 2.8) } } else if b.kind == .fireman {
           b.plot = f.ordinal[c.plot] ?? 0
           let x = c.target % f.w, y = c.target / f.w
           var near = Float.infinity
@@ -2256,8 +2228,7 @@ extension Locomotion {
       let goal = (finish || distance(b.p, formation) < 0.7) && alive > 0 ? p : formation
       if distance(b.p, goal) > 0.25 { b.desired = steer(b, to: goal, speed: 1.2, f) } }
     guard target != nil, !cover, b.cooldown == 0, b.kind != .hazmat else { return }
-    if b.kind == .heavy {
-      guard thermal != nil || packed >= 3 && range <= 5 else { return }
+    if b.kind == .heavy { guard thermal != nil || packed >= 3 && range <= 5 else { return }
       emit(.blast, muzzle, shot, step, b.id); b.cooldown = 6
       if thermal == nil { impulses.append(.init(o: b.p, dir: dir, radius: 5, force: 11, damage: 2, cone: true)) }
     } else if range <= 14 || thermal != nil { var rng = SplitMix64(state: seed ^ UInt64(step) ^ UInt64(b.id))
