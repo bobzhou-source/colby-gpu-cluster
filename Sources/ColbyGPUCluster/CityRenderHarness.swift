@@ -831,11 +831,73 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
         "w32-meteor-debris": ("meteor", nil, "meteor:n7"), "w32-corpses": ("meteor", "n10", nil), "w32-truck-reinforcement": ("meteor", "n10", nil),
         "w32-wall-tiers": ("tinder", "n1", nil), "w32-wall-breach": ("tinder", "n1", nil), "w32-spill-overwhelm": ("colby-healthy", "n8", nil),
         "w32-embers": ("tinder", "n1", nil), "w32-moss-fire-scorch": ("tinder", "n1", nil)]
+    private static func laborShot(_ shot: String, at date: Date, prior: inout ClusterSnapshot?) throws -> ClusterSnapshot {
+        let age: Double
+        if shot.hasSuffix("-15m") { age = 900 }
+        else if shot.hasSuffix("-4h") { age = 14_400 }
+        else if shot.hasSuffix("-2d") { age = 172_800 }
+        else if shot.hasSuffix("-1w") { age = 604_800 }
+        else { age = 259_200 }
+        var snapshot = healthySnapshot(fixture(.colby, date: date))
+        var readings: [String: GPUNodeTelemetry] = [:]
+        let contrast = shot == "w40-extremes-contrast" || shot == "w40-ladder-mosaic" || shot == "w40-parked-vs-ruin-vs-vacant"
+        let preferred = ["n13", "n14", "n15", "n16"].compactMap { host in snapshot.nodes.firstIndex { $0.name == host } }
+        let indices = preferred.count == 4 ? preferred : Array(snapshot.nodes.indices.prefix(4))
+        let modes = ["burn", "down", "parked", "calm"]
+        var reservations: [ClusterReservation] = []
+        for (position, i) in indices.enumerated() {
+            let original = snapshot.nodes[i], mode = contrast ? modes[position] : shot
+            let parked = mode.contains("parked"), down = mode.contains("down") || mode.contains("jobless") || mode.contains("camps-3plus")
+            let calm = mode.contains("calm"), burn = mode.contains("burn") || mode.contains("thermal") || mode.contains("hazard")
+            let active = !down && !calm && !parked
+            let runs = active ? original.jobs.map { existing -> ClusterJob in
+                var job = existing
+                job.startTime = date - age
+                return job
+            } : []
+            let resources = original.gres.map { usage($0, active ? $0.count : 0) }
+            var node = ClusterNode(name: original.name, gres: resources, state: down ? "DRAIN" : active ? "ALLOCATED" : "IDLE",
+                status: down ? .drain : active ? .busy : .idle, stateLabel: down ? "Drained" : active ? "Allocated" : "Idle",
+                jobs: runs, memoryMB: .init(total: 524_288, allocated: active ? 490_000 : 0),
+                lastBusyAt: calm ? date - age : nil, lastJobEnd: calm ? date - age : nil)
+            node.trend = .init(duty30m: burn ? 0.98 : 0, duty3d: burn ? 0.97 : 0, wear24h: mode.contains("hazard") ? 1 : 0,
+                thermal30m: burn ? 0.96 : 0, downSince: down ? date - age : nil, lastActiveAt: parked ? date - age : nil)
+            snapshot.nodes[i] = node
+            if parked {
+                reservations.append(.init(name: "standby-\(node.name)", nodes: [node.name], start: date - age, end: date + age))
+            }
+            let count = resources.reduce(0) { $0 + $1.count }
+            let utilization = active ? 95.0 : 0.0
+            let devices = (0..<count).map { GPUDeviceTelemetry(index: $0, name: node.gpuType, utilizationPercent: utilization,
+                memoryUsedMiB: active ? 75_000 : 0, memoryTotalMiB: 80_000, powerDrawWatts: active ? 620 : 35) }
+            readings[node.name] = .init(name: node.name, devices: devices)
+        }
+        snapshot.telemetry = .init(sampledAt: date, nodes: readings)
+        snapshot.reservations = reservations
+        if let target = indices.first.map({ snapshot.nodes[$0].name }), contrast || shot.contains("queue") {
+            snapshot.pending = [.init(id: "w40-queue", user: "qzhou29", name: "waiting crew",
+                reason: shot.contains("begintime") ? "BeginTime" : "Priority", limitSeconds: 3_600,
+                startEstimate: date + 900, reqNodes: [target], submittedAt: date - age)]
+        }
+        if shot.contains("layoff") || shot.contains("clean-finish") || shot.contains("camp") || contrast {
+            prior = healthySnapshot(fixture(.colby, date: date - 1))
+            var terminals: [String: String] = [:]
+            let current = Set(snapshot.nodes.flatMap(\.jobs).map(\.id))
+            for job in prior?.nodes.flatMap(\.jobs) ?? [] where !current.contains(job.id) {
+                terminals[job.id] = shot.contains("clean") ? "COMPLETED" : "OUT_OF_MEMORY"
+            }
+            snapshot.terminalStates = terminals
+        }
+        return snapshot
+    }
     private static let handoffPlots: [String: [(host: String, terminal: String)]] = [
         "handoff": [("n7", "COMPLETED")], "outbreak": [("n7", "FAILED")],
         "meteor": [("n7", "COMPLETED"), ("n10", "FAILED")], "lifecycle": [("n7", "COMPLETED")]]
     static func replay(_ shot: String, at date: Date, prior: inout ClusterSnapshot?, ledger: SiteLifecycleLedger, observedAt: Date? = nil) throws -> ClusterSnapshot {
         let scenario = drills[shot]?.source ?? shot
+        if scenario.hasPrefix("w40-") {
+            return try laborShot(scenario, at: observedAt ?? date, prior: &prior)
+        }
         if let layout = scenarioPlots[scenario] {
             var s = layout.inDemo ? fixture(.demo, date: date) : ClusterSnapshot(generatedAt: date, nodes: [], pending: [])
             for (i, row) in layout.rows.enumerated() {

@@ -955,7 +955,13 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     return corridors.contains(where: body.intersects) }
   private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityMobilityGraph, phase: Double,
     wrecked: Set<String>, crews: [Car], corridors: [CGRect]) {
-    let jobs = scape.runningJobs, traffic = scape.ambientTraffic, count = min(traffic.count, jobs.isEmpty ? 0 : min(AmbientTraffic.maximumDrivers, 4 + jobs.count * 2))
+    let traffic = scape.ambientTraffic
+    let commuterRAM = scape.plots.reduce(0.0) { total, plot in
+      let share = Double(plot.node.memoryMB?.total ?? 0) / Double(max(1, plot.gpuCount))
+      let live = plot.isCivic ? plot.ramFraction ?? 0 : (plot.mode == .lit ? 1 : plot.mode == .half ? 0.5 : 0)
+      return total + share * live
+    }
+    let count = min(traffic.count, Int((commuterRAM * 160 / 1_048_576 / 12).rounded()))
     if count < ambientCount { for i in count..<ambientCount { setDriver(traffic.id(i), nil) } }
     ambientCount = count
     for i in 0..<count { let id = traffic.id(i)
@@ -1214,12 +1220,13 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let signature: Int
     static let maximumDrivers = 40
     init(routes: [[(CGFloat, CGFloat)]], network: CityRoadNetwork) {
-      let routes = routes.map { network.drivingPath($0.map(CGPoint.init(city:))) }, counts = routes.map { $0.length > 0 ? min(3, max(1, Int($0.length / 50))) : 0 }
+      let routes = routes.map { network.drivingPath($0.map(CGPoint.init(city:))) }
+      let counts = routes.map { $0.length > 0 ? max(1, Int($0.length / 28)) : 0 }
       lanes = routes.map { (.init($0.inbound, loops: true), .init($0.outbound, loops: true), Double($0.length)) }
       var seeds: [Seed] = []
       for slot in 0..<(counts.max() ?? 0) {
         let ordered = routes.indices.filter { counts[$0] > slot }.map { (CityWorldDirector.unitSeed("far-traffic-order:\(slot):\($0)"), $0) }.sorted(by: <)
-        for (_,i) in ordered where seeds.count < Self.maximumDrivers { func unit(_ key: String) -> Double { CityWorldDirector.unitSeed("far-traffic:\(i):\(slot):\(key)") }
+        for (_,i) in ordered { func unit(_ key: String) -> Double { CityWorldDirector.unitSeed("far-traffic:\(i):\(slot):\(key)") }
           seeds.append(.init(id: "far-traffic-\(seeds.count)", route: i, speed: 2.2 + unit("speed") * 2, start: unit("start") * Double(routes[i].length),
             brightness: 0.4 + unit("brightness") * 0.6, forward: unit("direction") >= 0.5)) } }
       var hash = seeds.count &* 1_000_003 &+ routes.count

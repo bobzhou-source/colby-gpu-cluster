@@ -203,6 +203,7 @@ struct CrowdDots {
     var queue = DrawQueue()
     let boatCrew = CityWatercraftCrew(agents: frame.agents), bounds = staticPaths.groundWorldBounds
     drawCampgroundClearings(&context, pass)
+    drawDurationDistricts(&context, pass, aerial: false)
     let canyon = staticPaths.canyon.flatMap { visible.intersects($0.opening.boundingRect) ? $0 : nil }
     var pavement = groundReceiver(context, chasm: canyon?.rim)
     drawMoodGround(&pavement, pass)
@@ -400,6 +401,7 @@ struct CrowdDots {
     retained?.composite(in: &context, queue: &queue, sink: hitSink)
     if !frame.directives.shroud, let canyon { drawChasmMist(context: &context, canyon: canyon, visibleRect: visible, sample: sample, travel: frame.cloudTravel) }
     queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
+    drawDurationDistricts(&context, pass, aerial: true)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
     if frame.fantasy.doomsday { VolumetricPlume(fxTime, mood.wind).fallout(in: context, visible: visible) }
@@ -1226,13 +1228,125 @@ extension CityRenderer {
     var grass = CityPalette.nightify(RGB.mix(Paint.ground, Paint.paper, 0.14), night: night)
     if storm { grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: night)) }
     let color = grass.color.opacity(0.74)
-    visitCamps(in: pass.visible.padded(44, 24)) { _, camp in Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
+    visitCamps(in: pass.visible.padded(44, 24)) { index, camp in
+      guard !pass.frame.campground.tents(index).isEmpty else { return }
+      Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
+  private func drawDurationDistricts(_ context: inout CanvasInk, _ pass: Pass, aerial: Bool) {
+    let time = reduceMotion ? 0 : pass.time
+    for plot in scape.plots {
+      guard let site = pass.frame.directives.sites[plot.id] else { continue }
+      let center = plot.footprint.cityCenter
+      for axis in LadderKit.Axis.allCases {
+        let kit = LadderKit(axis), age = site.duration(axis), rise = kit.weight(0, age)
+        guard rise > 0 else { continue }
+        let radius = CGFloat(kit.radius(age)), core = center.cityProjection
+        guard pass.visible.intersects(core.citySquare(radius * Iso.s + 30)) else { continue }
+        let hour = kit.weight(1, age), day = kit.weight(3, age), old = kit.weight(4, age)
+        let colors: (UInt32, UInt32) = switch axis {
+        case .parked: (0x2F6FB5, 0xC9A227)
+        case .burn: (0x3A3632, 0xFF9A3C)
+        case .calm: (0x4E813C, 0xE0479E)
+        case .queue: (0x483069, 0xFF3B30)
+        case .down: (0x2A2826, 0xE8C547)
+        case .jobless: (0x7A5B35, 0xFF9A3C)
+        case .hazard: (0x8A8580, 0xF2C94C)
+        }
+        if !aerial {
+          Grid.wash(&context, at: core, rx: radius * Iso.s, ry: radius * Iso.fy,
+            color: FX.color(colors.0).opacity(rise * (0.12 + 0.35 * day)))
+        }
+        func mark(_ path: Path, _ color: UInt32, _ strength: Double) {
+          context.paint(path, FX.color(color).opacity(strength))
+        }
+        func panel(_ p: CGPoint, _ w: CGFloat, _ h: CGFloat, _ ink: UInt32, _ alpha: Double) {
+          mark(Path(CGRect(x: p.x - w / 2, y: p.y - h, width: w, height: h)), ink, alpha)
+        }
+        func flag(_ p: CGPoint, _ w: CGFloat, _ h: CGFloat, _ ink: UInt32, _ alpha: Double) {
+          var path = Path()
+          path.move(to: p); path.addLine(to: p.shifted(w, 0)); path.addLine(to: p.shifted(w / 2, -h)); path.closeSubpath()
+          mark(path, ink, alpha)
+        }
+        if aerial {
+          let roof = plot.buildings.map(\.h).max() ?? 0
+          let p = project(plot.x, plot.y, roof).shifted(0, -3)
+          switch axis {
+          case .parked:
+            panel(p, 12, 4, 0x2F6FB5, day * 0.92)
+            panel(p.shifted(0, -3), 1.6, 8, 0xF4F1EA, day)
+            panel(p.shifted(0, -11), 4, 2, 0xFFB020, day * (0.65 + 0.35 * sin(time * .pi)))
+          case .burn:
+            panel(p, 8, 3, 0xFFE8B0, kit.weight(2, age))
+            for stack in 0..<5 {
+              let t = Motion.cycle(time * 0.8 + Double(stack), period: 5)
+              let puff = p.shifted(2 + t * 2.2, -2 - t * (3 + old * 6))
+              let width = 5 + CGFloat(t) * 1.7
+              panel(puff, width, width * 0.6, 0x4A4440, rise * (1 - t / 5) * 0.67)
+            }
+            for jet in 0..<3 {
+              let pulse = 0.65 + 0.35 * sin(time * 8 * .pi + Double(jet))
+              panel(p.shifted(CGFloat(jet - 1) * 4, -3), 1.6, 10 * pulse, 0xF5EFDC, day * pulse)
+            }
+          case .calm:
+            for i in 0..<8 {
+              let x = CGFloat(i - 4) * 5, y = abs(x) * 0.22
+              flag(core.shifted(x, -13 + y + 1.2 * sin(time * 3 * .pi + Double(i))), 4, 3,
+                i.isMultiple(of: 2) ? 0x2BB3A3 : 0xE0479E, old)
+              panel(core.shifted(x + 2, -7 + y), 2.8, 3, 0xFFD27A, day * (0.55 + 0.45 * pass.sample.night))
+            }
+          case .queue:
+            for i in 0..<8 {
+              let drift = sin(time * 1.2 + Double(i) * 0.5) * 0.8
+              panel(core.shifted(CGFloat(i) * 3 - 10 + drift, 10 + CGFloat(i) * 0.8), 2, 4, colors.1, hour)
+            }
+          case .down:
+            for i in 0..<3 { flag(p.shifted(CGFloat(i - 1) * 5, 2), 4, 7 + 8 * old, colors.1, old * 0.72) }
+          case .jobless:
+            for i in 0..<5 {
+              let q = core.shifted(CGFloat(i - 2) * 5, 9 + CGFloat(i & 1) * 5)
+              flag(q, 7, 6, 0xB89B6E, hour); panel(q.shifted(3, 2), 2, 2, colors.1, day)
+            }
+          case .hazard:
+            panel(core, 6, 5, sin(time * 4 * .pi) > 0 ? 0x3A7BFF : 0xFF3B30, day)
+          }
+          continue
+        }
+        let sampleCount = Int(ceil(Double(radius) * 3))
+        for i in 0..<sampleCount {
+          let angle = Double(i) * 2.399963229728653, distance = sqrt((Double(i) + 0.5) / Double(sampleCount)) * Double(radius)
+          let p = CGPoint(x: center.x + cos(angle) * distance, y: center.y + sin(angle) * distance).cityProjection
+          let weight = kit.density(1, age, distance: distance)
+          guard kit.admits(UInt64(i), density: weight) else { continue }
+          switch axis {
+          case .parked:
+            panel(p, 2, 8, colors.1, hour)
+            panel(p.shifted(3, -3), 7, 2, 0xD8343C, day)
+            if i.isMultiple(of: 3) { panel(p, 8, 4, 0x2F6FB5, old) }
+          case .burn:
+            panel(p, 9, 2.3, 0x685651, day)
+            panel(p.shifted(-2.5, -1), 4, 2.4, 0xD9C59A, old)
+            let flight = Motion.cycle(time * 3 + Double(i), period: 5)
+            panel(p.shifted(flight * 3, -2 - flight), 2.3, 1.5, 0xF4EFE6, old * (1 - flight / 5))
+          case .calm:
+            panel(p, 1.25, 4, 0x4E813C, hour)
+            panel(p.shifted(0, -3), 3.5, 2.5, i.isMultiple(of: 2) ? colors.1 : 0xF2D13A, day)
+            if i.isMultiple(of: 7) { panel(p, 7, 2, 0xE8B989, old) }
+          case .jobless:
+            flag(p, 7, 5, i.isMultiple(of: 4) ? 0x2F6FB5 : 0xB89B6E, old)
+            if i.isMultiple(of: 4) { panel(p.shifted(1, 2), 2.8, 3, colors.1, day) }
+          case .queue, .down, .hazard:
+            panel(p, axis == .hazard ? 6 : 2.5, 2, colors.1, day * 0.7)
+          }
+        }
+      }
+    }
+  }
   nonisolated private static let logCamps = ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1"
   // Sort tents, logs and hearth independently so campers can sit behind them.
   private func enqueueCampgrounds(_ pass: Pass, into queue: inout DrawQueue) {
     typealias Layout = CityCampgroundLayout
     visitCamps(in: pass.visible.padded(48, 42)) { index, camp in
       let frame = pass.frame, state = campState(index, camp, frame, pass.date), angle = camp.headingStep, prefix = "campground-\(index)-"
+      guard !state.entries.isEmpty else { return }
       let clearance = Self.logCamps ? Layout.tents.lazy.map { camp.tentHearthClearance(camp.worldRect($0).cityInset(-Layout.guyRopePadding)) }.min()! : 0
       func loggedID(_ id: String, _ key: String) -> String {
         let name = prefix + id
@@ -1247,8 +1361,10 @@ extension CityRenderer {
         pass.sprites.put(&queue, entity, model, at: base.cityCenter.cityProjection, angle: angle, scale: Units.campgroundScale, silhouette: shadow) }
       let hearth = Model("camp-hearth", Props.campHearth)
       part("fire", Layout.hearth, state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth, shadow: hearth)
-      for entry in state.entries { let i = entry.slot, tent = Layout.tents[i]
-        if entry.packing(at: pass.date) {
+      for entry in state.entries {
+        let i = entry.slot, tent = entry.people.isEmpty ? Layout.tents[i] : Layout.ringTent(i)
+        let pitched = entry.people.isEmpty || entry.age >= 60 + Double(cityStableByteHash(entry.key) & 255) * 0.70
+        if entry.packing(at: pass.date) || !pitched {
           part("bedroll-\(i)", .init(center: tent.center, half: Layout.bedroll.half, height: Layout.bedroll.height), .init("camp-bedroll", Props.campBedroll))
         } else if entry.pack == nil { let plain = Model(Self.campTentVoxelKeys[i % 3]) { Props.campTent(index: i) }
           let model = frame.policy.campersOutside ? plain : Model(Self.occupiedCampTentVoxelKeys[i % 3]) { Props.campTent(index: i, occupied: true) }
@@ -1264,7 +1380,8 @@ extension CityRenderer {
           plume.fire($0, ember, size: 0.39 + flash * 0.13, strength: unit(state.fireIntensity * 1.35 + flash * 0.18)) } }
       if Self.logCamps {
         let tentPrefix = prefix + "tent-", rendered = queue.entities.lazy.map(\.id).filter { $0.hasPrefix(tentPrefix) }.sorted()
-        let expected = state.entries.filter { $0.pack == nil }.map { tentPrefix + "\($0.slot)" }.sorted()
+        let expected = state.entries.filter { $0.pack == nil && ($0.people.isEmpty || $0.age >= 60 + Double(cityStableByteHash($0.key) & 255) * 0.70) }
+          .map { tentPrefix + "\($0.slot)" }.sorted()
         precondition(rendered == expected && clearance >= Layout.hearthClearance, "\(prefix) tents \(rendered), expected \(expected); clearance \(clearance)") } } }
   func streetLampLevel(at point: CGPoint) -> Double { let stage = roadCondition?.lampStage(at: point) ?? .maintained
     guard stage < .overgrown, !power.lampOut(point) else { return 0 }
@@ -3469,7 +3586,12 @@ enum CityWhyText {
       lifecycle += " · VRAM " + CityHUDModel.Meter(.vram, allocated: slot.memoryUsedMiB, total: slot.memoryTotalMiB).value }
     if let site { if site.uncertain { lifecycle += " · Last known, status uncertain" }
       if site.abandonment != .maintained { lifecycle += " · \(String(describing: site.abandonment).capitalized)" }
-      if site.verifiedIdle >= 1 { lifecycle += " · \(DurationText.compact(Int(site.verifiedIdle))) verified idle" } }
+      if site.verifiedIdle >= 1 { lifecycle += " · \(DurationText.compact(Int(site.verifiedIdle))) verified idle" }
+      if site.parked.age >= 60 {
+        let held = site.occupancy == .allocated ? "Allocated" : "Reserved"
+        lifecycle += " · \(held) · \(Int(site.utilization * 100))% util · idle \(DurationText.compact(Int(site.parked.age)))"
+      }
+    }
     if plot.isCivic { let allocated = node.cpu?.allocated.map(String.init) ?? "?", total = node.cpu?.total.map(String.init) ?? "?"
       let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"

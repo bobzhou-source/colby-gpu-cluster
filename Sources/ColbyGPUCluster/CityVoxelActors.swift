@@ -83,18 +83,26 @@ struct CityVoxelHelicopter {
 struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, variant, beat: Int, lantern: Bool
   private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold, hazmat, elevatedAim: Bool
   private let remains: CityAgentFrame.Remains?
+  private let laborTeam, laborCarry: UInt8, seniority: Int
+  private static let laborColors: [UInt32] = [0xE85D5D, 0xF2994A, 0xF2C94C, 0xA3D65C, 0x4CBF73, 0x3CC8C8,
+    0x4FA3F7, 0x6C7CF5, 0xA368F0, 0xE06BD0, 0xD9D9D9, 0xC08A5B]
   private static func angle(_ heading: AgentHeading) -> Int { heading == .se ? 0 : heading == .sw ? 4 : heading == .nw ? 8 : 12 }
   @MainActor init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil) {
     let mutation: (Double?, CityMutationStrain?) = if case let .mutation(progress, strain)? = agent.effect { (progress, strain) } else { (nil, agent.strain) }
     self.init(role: agent.archetype, state: agent.state, angle: agent.angle ?? Self.angle(agent.heading), seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
           reduceMotion: reduceMotion, speed: agent.workPace, nightWalk: agent.carriesLantern && field.sample.night >= 0.28, chair: agent.activity != .picnic, oarGripX: oarGripX,
           mutationProgress: mutation.0, strain: mutation.1, duty: agent.duty, aiming: agent.aim != nil, scaffold: agent.activity == .scaffold,
-          travelled: agent.travelled, moving: agent.speed > 0, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains) }
+          travelled: agent.travelled, moving: agent.speed > 0, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains,
+          laborTeam: agent.laborTeam, laborCarry: agent.laborCarry, lifeAge: agent.lifeAge) }
   @MainActor init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil,
      duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true,
-     hazmat: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil) { let dog = role == .corgi, seated = !dog && state == .sit
+     hazmat: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil,
+     laborTeam: UInt8 = 0, laborCarry: UInt8 = 0, lifeAge: Double = -1) { let dog = role == .corgi, seated = !dog && state == .sit
     self.remains = remains
+    self.laborTeam = laborTeam
+    self.laborCarry = laborCarry
+    seniority = lifeAge < 0 ? -1 : Int((LaborLedger.seniority(lifeAge) * 6).rounded())
     self.hazmat = duty == .military && hazmat
     self.elevatedAim = duty == .military && !hazmat && elevatedAim
     (self.role, self.angle, variant) = (role, angle, seed & (dog ? 1 : 15))
@@ -127,7 +135,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     if duty == .military { return "\(pose):military:\(hazmat ? "spray" : elevatedAim ? "sky" : "level")" }
     if let duty { return "\(pose):\(duty.rawValue):\(aiming ? 1 : 0)" }
     if scaffold && repairing { return "\(pose):scaffold" }
-    return seatTop != nil ? "\(pose):chair" : pose }
+    let dressed = seatTop != nil ? "\(pose):chair" : pose
+    return seniority < 0 ? dressed : "\(dressed):labor:\(seniority):\(laborTeam):\(laborCarry)" }
   private var stride: Int { beat == 0 ? 1 : beat == 2 ? -1 : 0 }
   private static func isGait(_ state: AgentState) -> Bool { switch state {
     case .walk, .hurry, .umbrellaWalk, .sprintPanic, .shambleZombie, .shamblePallid, .climb, .barkCorgi: true; default: false } }
@@ -194,7 +203,18 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let hairColors: [UInt32] = [0x332939, 0x773F30, 0x42303B, 0xBA683F, 0x283149, 0x603831, 0xAFA5AB, 0x392333]
   private static let skinColors: [UInt32] = [0xFFCE9B, 0xCB825A, 0xF6B682, 0x96553D], coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9]
   private var skin: UInt32 { pallid ? 0xB0A09B : abyssal ? 0x57BC91 : outbreak ? 0xB7D778 : Self.skinColors[(variant >> 1) & 3] }
-  private var hair: UInt32 { outbreak ? 0x244F30 : role == .own ? 0x55302A : Self.hairColors[(variant * 5 + variant / 8) & 7] }
+  private var hair: UInt32 {
+    let pigment = outbreak ? 0x244F30 : role == .own ? 0x55302A : Self.hairColors[(variant * 5 + variant / 8) & 7]
+    return seniority < 2 || infected ? pigment : Self.dye(pigment, 0xD8D8D0, seniority - 2, 4)
+  }
+  private static func dye(_ from: UInt32, _ to: UInt32, _ n: Int, _ d: Int) -> UInt32 {
+    var result: UInt32 = 0
+    for shift in [0, 8, 16] {
+      let start = Int((from >> shift) & 255), end = Int((to >> shift) & 255)
+      result |= UInt32(start + (end - start) * n / d) << shift
+    }
+    return result
+  }
   private var coat: UInt32 {
     if let duty { return switch duty {
     case .fire: 0x373345; case .utility, .golem, .kaiju, .ufo: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745 } }
@@ -266,11 +286,35 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       s.joint(.init(seated ? -2 : min(hipX, kneeX), y, knee, seated ? shin + 4 : 2 + abs(hipX - kneeX), 2, z - knee + (seated ? 1 : 0), pants),
         .init(seated ? shin : min(shin, kneeX), y, sole + 1, seated ? 2 : 2 + abs(kneeX - shin), 2, knee - sole - 1, pants), .init(shin, y, sole, 3, 2, 1, shoe))
       if duty == .fire { s.box(shin, y, sole + 2, 2, 2, 1, Self.tape, emission: 48) } }
-    let body = role == .worker && !trance && !infected && duty == nil ? Self.hiVis : coat, torsoTop = min(waist + 8, headZ)
+    let original = role == .worker && !trance && !infected && duty == nil ? Self.hiVis : coat
+    let teamInk = laborTeam > 0 ? Self.laborColors[Int(laborTeam) - 1] : original
+    let body = seniority < 0 || infected || duty != nil ? original : Self.dye(teamInk, 0x4B3E3D, seniority, 6)
+    let torsoTop = min(waist + 8, headZ)
     s.box(-2, -3, z - (seatTop != nil ? 0 : 1), 4, 6, 2, pants)
     if robe && state != .sit { s.joint(.init(-2, -3, jump + 3, 4, 6, z - jump - 3, coat, glow: trance ? 60 : 0), .init(-2, -3, jump + 3, 4, 6, 1, Self.shade(coat))) }
     s.joint(.init(-2 + x / 2, -3, z, 4, 6, 3, body), .init(-2 + x, -3 + sy, z + 3, 4, 6, torsoTop - z - 3, body), .init(-2 + x, -3 + sy, torsoTop - 1, 4, 6, 1, Self.tint(body)))
     if !robe { s.box(-2 + x / 2, -3, z, 4, 6, 1, Self.shade(body)) }
+    if laborTeam > 0 { s.box(x + 2, -2 + sy, torsoTop - 3, 1, 2, 1, teamInk) }
+    if seniority >= 4 && !infected {
+      s.box(-2, -3, z - 3, 4, 6, 3, body)
+      s.box(4, 4, 0, 1, 1, z + 1, 0x886C48)
+      s.box(3, 4, z, 3, 1, 1, 0xB29A68)
+    } else if seniority >= 0 && seniority < 2 && laborCarry == 0 {
+      s.box(-4, -2, z, 2, 4, 4, 0xAE684C)
+      s.box(-5, -2, z + 3, 1, 4, 1, 0xD9C59A)
+    }
+    switch laborCarry {
+    case 1: s.box(1, 4, z - 4, 3, 1, 3, 0x4D3F36)
+    case 2, 4:
+      s.box(x + 2, -2, z, 3, 4, 3, laborCarry == 2 ? 0xB98B55 : 0x8A6A3B)
+      s.box(x + 2, -1, z + 3, 3, 1, 1, 0xD9C59A)
+    case 3, 6: s.box(x - 4, -2, z, 2, 4, 5, laborCarry == 6 ? 0x32494F : 0x6A4343)
+    case 5: s.box(x + 1, 4, z, 2, 1, 3, 0xF4EFE6)
+    case 7: s.box(x + 2, 3, z + 1, 1, 1, 2, 0xF4EFE6)
+    case 8, 9, 10: s.box(x + 1, 4, z - 3, 3, 1, 3, laborCarry == 8 ? 0xC9A66B : laborCarry == 9 ? 0x5E8F4A : 0x2B2B2B)
+    case 11, 12: s.box(x - 2, -3, headZ + 5, 5, 6, 2, laborCarry == 11 ? 0x2E3A5C : 0xF28C28)
+    default: break
+    }
     if duty == .fire { s.joint(.init(x / 2 - 2, -4, z - 2, 5, 8, 3, body),
         .init(x / 2 - 2, -4, z + 1, 5, 8, 2, Self.tape, glow: 62), .init(x + 2, -1, z + 3, 1, 2, 4, 0xB28657))
       s.joint(.init(x - 5, -2, z + 1, 3, 4, 7, 0x864132, .metal), .init(x - 6, -2, z + 4, 1, 4, 2, Self.tape, glow: 50))
