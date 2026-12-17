@@ -9,13 +9,13 @@ struct CityVehicleHeading: Equatable, Sendable { let angle: Int
   var direction: CGVector { Self.directions[angle] }
   private static let directions = CityVoxelStack.directions.enumerated().map { angle, unit in let yaw = CityVoxelStack.heading(angleStep: angle)
     return CGVector(dx: unit.x == 0 ? 0 : cos(yaw), dy: unit.y == 0 ? 0 : sin(yaw)) } }
-enum CityResponse: String, Equatable, Sendable { case fire, military, tow, utility, golem, kaiju, ufo
+enum CityResponse: String, Equatable, Sendable { case fire, military, tow, utility, golem, kaiju, ufo, shuttle
   var isWalker: Bool { self == .golem || self == .kaiju }
   var isVehicle: Bool { self == .fire || self == .military || self == .tow || self == .utility }
   var style: CityScale.Vehicle { self == .utility ? .van : .serviceTruck }
   fileprivate var label: String { switch self {
     case .fire: "Fire engine"; case .military: "Hazmat truck"; case .tow: "Tow truck"; case .utility: "Utility van"; case .golem: "Moss Golem"
-    case .kaiju: "Kaiju"; case .ufo: "UFO" } } }
+    case .kaiju: "Kaiju"; case .ufo: "UFO"; case .shuttle: "Works shuttle" } } }
 struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Sendable {
     case commute(RGB), pickup, queued(RGB)
     case ambient(direction: CGVector, forward: Bool, brightness: Double)
@@ -1257,7 +1257,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       paint = switch car.response {
       case .fire: 0xc82b25; case .military: 0x5b7541
       case .tow: 0xffbd34; case .utility: 0xf0a628
-      case .golem, .kaiju, .ufo, nil: civilian }
+      case .golem, .kaiju, .ufo, .shuttle, nil: civilian }
       jobVehicle = false
     case .ferry: preconditionFailure("The ferry is not a road vehicle") }
     let lights = car.canRunLights ? (headlightsOn ? 1 : 0) | (hazardOn ? 2 : 0) | (braking ? 4 : 0) : 0

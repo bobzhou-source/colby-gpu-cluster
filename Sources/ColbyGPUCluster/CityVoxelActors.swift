@@ -30,6 +30,24 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
       func base() -> ActorModel { model(key) { .init(build(), scale: scale) } }
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
 // Helicopter datum is the lowest skid; +X is the nose, and roll is sculpted into the texel rows.
+/// W41 §5.6 Works Sky-Skiff: 2.6 × 1.3 × 0.8 u hull (`shuttleHull`), belly stripe, cabin glass, four ducted fans and a
+/// top `worksBeacon`; rasterised per heading like the helicopters. `crates` hangs a slung stack under the belly.
+struct CityVoxelSkiff {
+  static let scale: CGFloat = 2.45
+  let duct: Int, crates: Int, beacon: Bool
+  init(beat: Double, still: Bool, crates: Int) {
+    duct = still ? 0 : Int(beat * 28) & 3; self.crates = min(crates, 4); beacon = still || Motion.cycle(beat, period: 1.0) < 0.2 }
+  var key: String { "crew.skiff.\(duct).\(crates).\(beacon)" }
+  func sculpt() -> Voxels { .sculpt { s in
+    let hull: UInt32 = 0xD9CBA6, stripe: UInt32 = 0xAA7158, slate: UInt32 = 0x454D61, glass: UInt32 = 0x8FC6D4, ink: UInt32 = 0x2B2F3A
+    s.box(-14, -7, 4, 28, 14, 3, stripe, material: .metal); s.box(-15, -8, 7, 30, 16, 6, hull, material: .metal)
+    s.box(4, -6, 13, 9, 12, 4, glass, material: .glass); s.box(-12, -6, 13, 15, 12, 2, hull, material: .metal)
+    s.box(-15, -1, 3, 30, 2, 1, ink, material: .metal)
+    for (x, y) in [(-18, -11), (-18, 7), (12, -11), (12, 7)] {
+      s.box(x, y, 8, 6, 4, 3, slate, material: .metal); s.box(x + 1 + duct % 2, y + 1, 11, 4 - duct % 2, 2, 1, 0x9EA4AD, material: .metal) }
+    s.box(-1, -1, 15, 2, 2, 2, 0x36E0C8, material: .glass, emission: beacon ? 230 : 60)
+    for i in 0..<crates { s.box(-4 + (i % 2) * 5, -4 + (i / 2) * 5, -2, 4, 4, 4, 0xB98A52, material: .wood) } } }
+}
 struct CityVoxelHelicopter {
   static let scale: CGFloat = 2.45
   let fire, strobe: Bool, rotor, bank: Int
@@ -197,7 +215,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var hair: UInt32 { outbreak ? 0x244F30 : role == .own ? 0x55302A : Self.hairColors[(variant * 5 + variant / 8) & 7] }
   private var coat: UInt32 {
     if let duty { return switch duty {
-    case .fire: 0x373345; case .utility, .golem, .kaiju, .ufo: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745 } }
+    case .fire: 0x373345; case .utility, .golem, .kaiju, .ufo, .shuttle: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745 } }
     if pallid { return variant & 1 == 0 ? 0xAC782F : 0x9F672C }
     if abyssal { return 0x254C4B }
     if outbreak { return variant & 1 == 0 ? 0x485543 : 0x474255 }
