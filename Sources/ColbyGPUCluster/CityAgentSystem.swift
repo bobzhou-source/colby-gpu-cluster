@@ -501,7 +501,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       }.sorted { ($0.0, $0.1.id) > ($1.0, $1.1.id) }
       for e in drivers.roster.tents(c) {
         let names = e.people.isEmpty ? (0..<2).map { "camper-\(e.plot)-\($0)" } : e.people
-        let pair = e.pack != nil && !e.people.isEmpty ? [] : names.enumerated().map { i, name in
+        let pair: [Agent] = e.pack != nil && !e.people.isEmpty ? [] : names.enumerated().map { i, name in
           if let a = agents[name] { return a }
           let a = Agent(name, .worker, .activity), n = graph.nodes[seats[(2 * e.slot + i) % seats.count]]
           (a.point, a.z, a.node, agents[a.id]) = (n.point, n.z, n.id, a)

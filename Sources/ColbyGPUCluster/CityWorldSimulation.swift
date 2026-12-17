@@ -496,6 +496,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let i = Int(p.cell), mass = Int(p.mass)
         switch p.kind {
         case .debris: depositEjecta(i, mass: p.mass, zone: p.zone)
+        case .blood: field.depositBlood(i, Float(mass) / 64, ink: p.ink)
         case .ember: if field.fuel[i] > 25 && max(field.water[i], field.waterLevel[i]) < 51 { ignite(i, strength: 38) }
         case .water:
             field.heat[i] = UInt8(clamping: Int(field.heat[i]) - mass / 2)

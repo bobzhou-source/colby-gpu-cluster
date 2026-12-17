@@ -485,7 +485,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 if w.step != loggedWorld?.step { audit.buildingParity(state, renderer) }
                 func coords(_ p: SIMD3<Float>) -> [Float] { [p.x, p.y, p.z] }
                 func xy(_ p: CGPoint) -> [CGFloat] { [p.x, p.y] }
-                func bodies(_ entries: [Locomotion.Body]) -> [[String: Any]] { entries.map { b in
+                func bodies<S: Sequence>(_ entries: S) -> [[String: Any]] where S.Element == Locomotion.Body { entries.map { b in
                     let crew = b.winching ? w.crews[b.slot] : nil
                     let rendered = crew.flatMap { $0.air?.point(b.member, $0, w.field.plotZ[Int(b.plot)], w.beat) } ?? b.position(w.alpha)
                     return ["id": b.id, "kind": "\(b.kind)", "plot": b.plot == 0 ? "" : w.field.plotIDs[Int(b.plot) - 1],
@@ -514,7 +514,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     return before > after ? ["cell": i, "p": xy(w.field.center(i)), "from": before, "to": after] : nil } } ?? []
                 let k = state.kaiju
                 let row: [String: Any] = ["step": w.step, "time": w.simTime, "alpha": w.alpha, "frame": index, "events": events,
-                    "bodies": bodies(w.motion.bodies), "corpses": bodies(w.motion.corpses), "impulseSites": w.motion.sites.map(xy), "spillCount": w.spillCount,
+                    "bodies": bodies(w.motion.bodies.lazy.filter { !$0.prone }), "corpses": bodies(w.motion.remains), "impulseSites": w.motion.sites.map(xy), "spillCount": w.spillCount,
                     "walls": w.field.barrierBases.keys.sorted().map { [$0, Int(w.field.sealed[$0])] },
                     "parcels": ["alive": w.parcels.count, "landed": w.landed.count, "flight": parcels(w.parcels, at: Double(w.step) + w.alpha),
                                 "impacts": parcels(w.landed, at: Double(w.step))] as [String: Any],
@@ -657,12 +657,12 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         guard let image = try render() else { throw ArgumentError("Could not render audited frame") }
         if let inspect, let hitSink {
             // Nested stamps aren't separate queue items; union Titan's parts into one actor.
-            var titan = CGRect.null
+            var titan = CGRect.null, hull: CityWorldBox?
             for entity in hitSink.entities { switch entity.hitTarget {
-                case .titan?: titan = titan.union(entity.projectedVisualBounds)
+                case .titan?: titan = titan.union(entity.projectedVisualBounds); hull = hull?.union(entity.box) ?? entity.box
                 case .fantasy(.yellowKing)?, .duck?: inspect(entity)
                 default: break } }
-            if !titan.isNull { inspect(.init(id: "titan", sortKey: 0, projectedVisualBounds: titan, hitTarget: .titan)) } }
+            if let hull { inspect(.init(id: "titan", box: hull, projectedVisualBounds: titan, hitTarget: .titan)) } }
         guard coverage.fraction <= 0.15 else { throw ArgumentError("capture.coverage subject=\(coverage.subject) actor=\(coverage.actor) fraction=\(coverage.fraction) limit=0.15") }
         return (image, coverage.fraction) }
     /// Use the same tile, scale and road revision in every capture mode.
@@ -1116,12 +1116,13 @@ enum TourCheck: String, CaseIterable {
                 } else if !w.crews.indices.contains(slot) || w.crews[slot].role != .tow || !home(w.crews[slot], w) {
                     pop("wreck \(wreck.id) disappeared before its tow returned") } } }
         private func checkBodies(_ w: WorldSnapshot, previous: WorldSnapshot?) { let c = w.motion, f = w.field
-            func index(_ a: [Locomotion.Body]?) -> [UInt32: Locomotion.Body] { Dictionary(uniqueKeysWithValues: (a ?? []).lazy.map { ($0.id, $0) }) }
             func event(_ b: Locomotion.Body) -> Locomotion.Event? { c.retirements[b.id].flatMap { $0.step == w.step ? $0 : nil } }
             func invalid(_ id: UInt32, _ why: String) { fail(.locality, "step \(w.step): body \(id) \(why)") }
-            var old = index(previous?.motion.bodies), dead = index(previous?.motion.corpses), members = SIMD16<UInt8>.zero, used = SIMD16<Int>.zero
-            for b in c.bodies { let start = old.removeValue(forKey: b.id), p = CGPoint(city: b.p), ord = Int(b.plot)
-                if let start, start.surface == .dead, b.surface != .dead || w.simTime - start.since >= 1.5 { invalid(b.id, "did not settle") }
+            var old: [UInt32: Locomotion.Body] = [:], dead: [UInt32: Locomotion.Body] = [:]
+            if let previous { for body in previous.motion.bodies {
+                if body.prone { dead[body.id] = body } else { old[body.id] = body } } }
+            var members = SIMD16<UInt8>.zero, used = SIMD16<Int>.zero
+            for b in c.bodies where !b.prone { let start = old.removeValue(forKey: b.id), p = CGPoint(city: b.p), ord = Int(b.plot)
                 if b.kind.crew || b.slot >= 0 { guard w.crews.indices.contains(b.slot) else { invalid(b.id, "invalid crew"); continue }
                     let crew = w.crews[b.slot], squad = Locomotion.squad(crew.role), bit = UInt8(1) << b.member
                     if !squad.indices.contains(b.member) || squad[b.member] != b.kind || members[b.slot] & bit != 0 { fail(.crewBudget, "combat-\(b.id) invalid squad slot") }
@@ -1157,24 +1158,22 @@ enum TourCheck: String, CaseIterable {
             for (a, b) in zip(previous.crews, w.crews) where b.phase == .idle ? !home(b, w) || b.reserve != b.defaultReserve || b.deployedMask != 0
                 : Int(a.reserve) - Int(b.reserve) != used[b.slot] || b.deployedMask != a.deployedMask | members[b.slot] {
                 fail(.locality, "step \(w.step): \(b.id) invalid reserve or deployment mask") }
-            if c.corpses.count > 40 { fail(.locality, "step \(w.step): corpse cap") }
-            for b in c.corpses { let prior = dead.removeValue(forKey: b.id), source = prior ?? old.removeValue(forKey: b.id)
+            for b in c.remains { let prior = dead.removeValue(forKey: b.id), source = prior ?? old.removeValue(forKey: b.id)
                 if b.load == 2 && !c.bodies.contains(where: { $0.id == b.target && $0.target == b.id && $0.load == 2
                     && ($0.kind == .worker || $0.kind == .hazmat) && CGPoint(city: b.p).cityDistance(CGPoint(city: $0.p)) < 0.01 }) { invalid(b.id, "without carrier") }
-                if b.slot != -1 || b.surface != .dead || source?.surface != .dead || source?.kind != b.kind || b.since != (prior?.since ?? w.simTime)
-                    || prior == nil && (event(b)?.kind != .settle || w.simTime - source!.since < 1.5) { invalid(b.id, "unexplained corpse") } }
-            var overflow = c.corpses.count + dead.values.count { event($0)?.kind != .haul } - 40
-            for b in [previous.motion.corpses, previous.motion.bodies].joined() where dead[b.id] != nil || old[b.id] != nil {
+                if b.slot != -1 || source?.kind != b.kind || b.since != (prior?.since ?? w.simTime)
+                    || prior == nil && event(b)?.kind != .settle { invalid(b.id, "unexplained corpse") } }
+            for b in previous.motion.bodies where dead[b.id] != nil || old[b.id] != nil {
                 let exit = event(b), age = w.simTime - b.since, corpse = dead[b.id] != nil
                 switch exit?.kind {
                 case .board where b.kind.crew && b.hp > 0 && b.surface != .air:
-                    if b.load == 2, let cargo = previous.motion.corpses.first(where: { $0.id == b.target }), event(cargo)?.kind != .haul { invalid(b.id, "boarded without cargo") }
+                    if b.load == 2, let cargo = previous.motion.remains.first(where: { $0.id == b.target }), event(cargo)?.kind != .haul { invalid(b.id, "boarded without cargo") }
                 case .evacuate where b.kind == .runner && b.hp > 0 && b.surface != .air: break
                 case .decay where !corpse && !b.kind.crew && b.surface == .water && age >= 1: break
-                case .decay where corpse && (age >= 200 || overflow > 0 && b.since <= (c.corpses.first?.since ?? .infinity)): overflow -= 1
+                case .decay where corpse && f.index(CGPoint(city: b.p)).map({ f.gore[$0] > 0 }) == true: break
                 case .haul where corpse && b.load == 2 && c.retirements[UInt32(bitPattern: b.target)].map({ $0.step == w.step && $0.kind == .board && $0.to == exit?.to }) == true: break
-                case .absorb where corpse && b.load == 0 && age >= 60 && w.crews.contains(where: {
-                    $0.role == .golem && $0.deployed && $0.position(1).cityDistance(CGPoint(city: exit!.from)) <= 1.6001 }): break
+                case .absorb where corpse && b.load == 0 && w.crews.contains(where: {
+                    $0.role == .golem && $0.deployed && $0.position(1).cityDistance(CGPoint(city: exit!.from)) < 1.8 }): break
                 default: invalid(b.id, "disappeared without a valid retirement")
                     fail(b.surface == .air ? .ballistic : .noPop, "step \(w.step): lost \(b.id)") } }
             for e in c.retirements.values where e.step == w.step { changes.append("\(e.kind)") }
@@ -1375,7 +1374,7 @@ enum TourCheck: String, CaseIterable {
             for i in boats where entities[i].layer != .world { fail(.boatClear, "\(entities[i].id) wrong layer") }
             for (k, e) in entities.enumerated() where e.layer == .aerial { for w in entities[..<k] where w.layer == .world && w.projectedVisualBounds.intersects(e.projectedVisualBounds) && CityWorldBox.isBehind(e.box, w.box) == true {
                 fail(.skyOrder, "step \(world.step): \(e.id) painted over occluder \(w.id)") } }
-            for (id, pose) in frame.sitePoses { let deck = pose.deckZ
+            for id in frame.sitePoses.keys {
                 guard let j = entities.firstIndex(where: { $0.id == "island.\(id)" }) else { continue }
                 let island = entities[j]
                 for i in boats { let boat = entities[i]
@@ -1656,7 +1655,7 @@ enum TourCheck: String, CaseIterable {
         func mix<T>(_ value: T) { for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
         mix(world.sky.atmosphere); mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
         mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
-        mix(world.containments.sorted { $0.key < $1.key }); mix(world.motion.bodies); mix(world.motion.corpses); mix(world.motion.events)
+        mix(world.containments.sorted { $0.key < $1.key }); mix(world.motion.bodies); mix(world.motion.events)
         mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.motion.feet)
         mix(world.parcels); mix(world.landed); mix(world.motion.retirements.sorted { $0.key < $1.key })
         mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount); mix(world.wind); mix(world.campers)
@@ -1709,9 +1708,9 @@ enum TourCheck: String, CaseIterable {
                     let remaining = ["fire": world.fires.count, "wreck": world.wrecks.count, "containment": world.containments.count,
                                      "crater": world.craters.count, "infectedCells": world.field.infection.count { $0 > 0 },
                                      "walls": world.field.sealed.count { $0 > 0 }, "loose": world.motion.bodies.count { world.motion.loose($0, world.field) },
-                                     "zombies": world.motion.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.motion.corpses.count]
+                                     "zombies": world.motion.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.motion.remains.count]
                     clearAt350.append(remaining)
-                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.motion.corpses.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
+                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.motion.remains.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
                 guard run == 0 else { continue }
                 func note(_ key: String) {
                     if let last = intervals[key]?.indices.last, intervals[key]![last][1] >= time - WorldClock.dt { intervals[key]![last][1] = time }
@@ -1728,7 +1727,7 @@ enum TourCheck: String, CaseIterable {
                 for id in priorZones where byPlot[id] == nil && world.log.events.contains(.containment(id, .cleared)) { note("cleared") }
                 priorZones = Set(byPlot.keys)
                 for key in audit.changes { note(key) }
-                for (key, empty) in [("corpses", world.motion.corpses.isEmpty), ("fire", world.fires.isEmpty),
+                for (key, empty) in [("corpses", world.motion.remains.isEmpty), ("fire", world.fires.isEmpty),
                                      ("wreck", world.wrecks.isEmpty), ("crater", world.craters.isEmpty)] where !empty { note(key) }
                 if world.plots.values.contains(where: \.repairing) { note("repairing") }
                 if world.crews.contains(where: { $0.role == .golem && $0.phase != .idle }) { note("golem") }

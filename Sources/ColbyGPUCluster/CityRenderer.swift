@@ -468,7 +468,9 @@ struct CrowdDots {
       put(&queue, depth, model, angle: angle, scale: scale, nearby: nearby, opacity: opacity, casts: casts, receiver: receiver, hit: hit, locator: locator, before: before, after: after)
     }
     func bird(_ queue: inout DrawQueue, _ name: String, _ at: Anchor3D, _ point: CGPoint, _ model: Model, _ heading: CGFloat, _ scale: CGFloat, opacity: Double = 1, visual: CGRect? = nil) {
-      put(&queue, .init(name, at, visual: visual), model, at: point, angle: bearing(heading), scale: scale, nearby: false, opacity: opacity, casts: false) } }
+      let angle = bearing(heading), stack = CityStackLibrary.shared.model(model.key, build: model.build)
+      let box = stack.worldBox(at: at.cityFoot, z: at.z, angle: angle, scale: scale)
+      put(&queue, .init(name, at, box: box, visual: visual), model, at: point, angle: angle, scale: scale, nearby: false, opacity: opacity, casts: false) } }
   func outlineInk(_ sample: CityPalette.Sample) -> Color { nightified(Paint.ink, sample: sample).opacity(0.66) }
   func nightified(_ token: RGB, sample: CityPalette.Sample, attenuation: Double = 1) -> Color { CityPalette.nightify(token, night: sample.night * attenuation).color }
   private func enqueueExitPuff(_ queue: inout DrawQueue, _ plot: CityPlot, _ t: Double, hazard: Bool, opacity: Double) {
@@ -2302,7 +2304,7 @@ extension CityRenderer {
       if strike.skyBeam > 0.025 { let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
         let visible = pass.visible
         let start = Anchor3D(CGFloat(mouth.x), CGFloat(mouth.y), CGFloat(mouth.z))
-        if visible.intersects(bounds) { enqueueVolume("kaiju.plasma", start, at, 2.4, pass, into: &queue) { ink, _, _, u, v in
+        if visible.intersects(bounds) { enqueueVolume("kaiju.plasma", start, at, 2.4, visible: visible, into: &queue) { ink, _, _, u, v in
           let a = Self.airPoint(start, at, u), b = Self.airPoint(start, at, v)
           plume.torrent(ink, a.xyz, b.xyz, strike.skyBeam, visible: visible, coarse: pass.camera.scale < 3) } } }
     }
@@ -2613,7 +2615,7 @@ private extension CityRenderer {
           let start = lens.projected, end = tip.projected
           let cone = CGVector(dx: start.y - end.y, dy: end.x - start.x), light = 0.85 + 0.15 * pass.sample.night
           let width = cone.cityScaled(9 / max(1, hypot(cone.dx, cone.dy)))
-          enqueueVolume("\(id).cone", lens, tip, 2, pass, into: &queue) { ink, start, end, u, v in
+          enqueueVolume("\(id).cone", lens, tip, 2, visible: pass.visible, into: &queue) { ink, start, end, u, v in
             var glow = ink.shaded(light)
             Grid.effect.fillShaft(&glow, from: start, to: end, near: width.cityScaled(u), far: width.cityScaled(v),
                                   color: FX.color(0xFCFFD1), bands: [0.39, 0.32, 0.26, 0.20])
@@ -2632,7 +2634,7 @@ private extension CityRenderer {
     } }
   static func airPoint(_ a: Anchor3D, _ b: Anchor3D, _ u: CGFloat) -> Anchor3D {
     .init(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u) }
-  private func enqueueVolume(_ id: String, _ a: Anchor3D, _ b: Anchor3D, _ width: CGFloat, _ pass: Pass,
+  private func enqueueVolume(_ id: String, _ a: Anchor3D, _ b: Anchor3D, _ width: CGFloat, visible: CGRect,
                              layer: CityLiveLayer = .aerial, into queue: inout DrawQueue,
                              paint: @escaping @MainActor (inout CanvasInk, CGPoint, CGPoint, CGFloat, CGFloat) -> Void) {
     let distance = hypot(hypot(b.x - a.x, b.y - a.y), b.z - a.z), n = max(1, Int(ceil(distance / 1.5)))
@@ -2640,7 +2642,7 @@ private extension CityRenderer {
       let u = CGFloat(i) / CGFloat(n), v = CGFloat(i + 1) / CGFloat(n)
       let p = Self.airPoint(a, b, u), q = Self.airPoint(a, b, v), mid = Self.airPoint(p, q, 0.5)
       let box = p.footprint(width, width).union(q.footprint(width, width)), bounds = box.projectedBounds.padded(2, 3)
-      guard pass.visible.intersects(bounds) else { continue }
+      guard visible.intersects(bounds) else { continue }
       queue.enqueue(.init(n == 1 ? id : "\(id).\(i)", mid, layer, box: box, bounds: bounds)) { ctx in
         var ink = ctx
         if box.minZ < 0, staticPaths.canyon?.rim.contains(mid.cityFoot) == true { clipCanyonDepth(&ink) }
@@ -2648,14 +2650,14 @@ private extension CityRenderer {
   }
   private func enqueueAirSpan(_ id: String, _ a: Anchor3D, _ b: Anchor3D, _ width: CGFloat, _ pass: Pass, into queue: inout DrawQueue,
                               paint: @escaping @MainActor (inout CanvasInk, CGPoint, CGPoint) -> Void) {
-    enqueueVolume(id, a, b, width, pass, into: &queue) { ctx, p, q, _, _ in paint(&ctx, p, q) }
+    enqueueVolume(id, a, b, width, visible: pass.visible, into: &queue) { ctx, p, q, _, _ in paint(&ctx, p, q) }
   }
   private func enqueueSearchlight(_ id: String, roof: Anchor3D, angle: Angle, target: CGPoint?, targetZ: CGFloat,
                                   opacity: Double, _ pass: Pass, _ queue: inout DrawQueue) {
     let geometry = Policy.searchlightGeometry(apex: roof.projected, angle: angle, cameraScale: pass.camera.scale, target: target)
     let xy = Iso.unproject(geometry.tip.shifted(0, targetZ * Iso.fz)), tip = Anchor3D(xy.x, xy.y, targetZ)
     let width = geometry.halfWidth, worldWidth = hypot(width.dx, width.dy) / Iso.fy
-    enqueueVolume(id, roof, tip, worldWidth, pass, into: &queue) { ctx, a, b, u, v in
+    enqueueVolume(id, roof, tip, worldWidth, visible: pass.visible, into: &queue) { ctx, a, b, u, v in
       var ink = ctx.shaded(opacity * (0.35 + 0.65 * pass.sample.night))
       Grid.effect.fillShaft(&ink, from: a, to: b, near: width.cityScaled(u), far: width.cityScaled(v),
                             color: tint(0.31, 0.89, 0.76), bands: [0.31, 0.22, 0.13, 0.05])
@@ -2861,7 +2863,7 @@ extension CityRenderer {
             sprites.put(&queue, .init("convoy-bay-\(block.id)-\(i)", at, box: box),
               .init("convoy.gate.\(red).\(blink)") { Self.stagingGate(red: red, lit: blink) }, scale: 2, opacity: detail) }
           let a = Anchor3D(rect.minX + 0.4, y, 0.88), b = Anchor3D(rect.maxX - 0.4, y, 0.88)
-          enqueueVolume("convoy-chain-\(block.id)", a, b, 0.06, pass, layer: .world, into: &queue) { ctx, a, b, _, _ in
+          enqueueVolume("convoy-chain-\(block.id)", a, b, 0.06, visible: plan.visibleRect, layer: .world, into: &queue) { ctx, a, b, _, _ in
               let line = Path.line(a, b)
               ctx.stroke(line, with: .color(cityRGB(0x52372B).color.opacity(detail)), lineWidth: 1.35)
               ctx.stroke(line, with: .color(cityRGB(0xFFC553).color.opacity(detail)), style: .init(lineWidth: 1.15, dash: [3, 3])) } }
@@ -3319,7 +3321,7 @@ extension CityRenderer {
       let facing = CGFloat(dog.angle ?? 0) * .pi / 8, neck = Units.world(2), jump = CityVoxelActors(agent: dog, field: pass.field, reduceMotion: reduceMotion).height - Units.corgiHeight
       let hand = Anchor3D(owner.x, owner.y, owner.z + Units.humanHeight * 0.55)
       let collar = Anchor3D(dog.x + cos(facing) * neck, dog.y + sin(facing) * neck, dog.z + jump + Units.world(3))
-      enqueueVolume("\(id)-leash", hand, collar, 0.05, pass, layer: .world, into: &queue) { ctx, a, b, _, _ in
+      enqueueVolume("\(id)-leash", hand, collar, 0.05, visible: pass.visible, layer: .world, into: &queue) { ctx, a, b, _, _ in
         ctx.pixels(outlineInk(sample).opacity(0.8 * opacity)) { Grid.native.addLine(&$0, from: a, to: b) } }
     case .ballGame:
       guard participants.count == 2 else { return }
@@ -3481,8 +3483,8 @@ extension CityRenderer {
       let heading = atan2(aheadWorld.y - behindWorld.y, aheadWorld.x - behindWorld.x), angle = bearing(heading), bob = reduceMotion ? 0 : CGFloat(sin(seconds * 3.2 + Double(duck) * 1.9)) * (0.012 + run * 0.012)
       let anchor = project(world.x, world.y, z + bob), drake = duck.isMultiple(of: 2)
       decal(context, drake ? "river.duck.drake" : "river.duck.hen", anchor, z: z + bob, angle: angle) { CityVoxelWatercraft.duck(drake: drake) }
-      if let hitSink = pass.sink { let size = hypot(duckSize.length, duckSize.width) / 2, bounds = Anchor3D(world, z + bob).footprint(size, duckSize.height).projectedBounds
-        hitSink.record(.init("river-duck-\(duck)", .init(world, z), visual: bounds, target: .duck(duck), radius: 5)) } } } }
+      if let hitSink = pass.sink { let size = hypot(duckSize.length, duckSize.width) / 2, at = Anchor3D(world, z + bob)
+        hitSink.record(.init("river-duck-\(duck)", at, box: at.footprint(size, duckSize.height), target: .duck(duck), radius: 5)) } } } }
 // MARK: - Bank profile and clipping
 enum CityWaterline { static let surfaceZ: CGFloat = -0.55, turfZ: CGFloat = -0.12, clayZ: CGFloat = -0.36
   static var screenDrop: CGFloat { -surfaceZ * Iso.fz } }

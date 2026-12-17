@@ -137,11 +137,12 @@ enum CityParkingGeometry { private typealias Road = CityRoadNetwork
     }
     return result } }
 private extension CityRoadNetwork.Intersection { var conflictBox: CGRect { CGRect(origin: point, size: .zero).insetBy(dx: -verticalHalf, dy: -horizontalHalf) } }
-private extension CGPoint { func toward(_ p: CGPoint) -> CGVector { .init(dx: p.x - x, dy: p.y - y) } }
-private extension CGVector { var norm: CGFloat { hypot(dx, dy) }
+extension CGPoint { func toward(_ p: CGPoint) -> CGVector { .init(dx: p.x - x, dy: p.y - y) } }
+extension CGVector {
+  fileprivate var norm: CGFloat { hypot(dx, dy) }
   func dot(_ v: Self) -> CGFloat { dx * v.dx + dy * v.dy }
   func cross(_ v: Self) -> CGFloat { cityNormal.dot(v) }
-  func turn(to v: Self) -> CGFloat { atan2(cross(v), dot(v)) } }
+  fileprivate func turn(to v: Self) -> CGFloat { atan2(cross(v), dot(v)) } }
 extension CityRoadNetwork { struct DrivingPath: Equatable, Sendable { let inbound, outbound: CityWorldDirector.RouteMetrics
     var length: CGFloat { inbound.length } }
   func drivingPath(_ centerline: [CGPoint], parkingApproach: [CGPoint] = [], outboundCenterline: [CGPoint]? = nil, outboundApproach: [CGPoint]? = nil) -> DrivingPath {
@@ -238,9 +239,11 @@ struct CrewRoutes: Sendable {
     let site = apron.isNull ? focus : apron.cityCenter, alongX = apron.isNull || apron.width >= apron.height
     let axis = alongX ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
     let normal = CGVector(dx: -axis.dy, dy: axis.dx)
-    berths = (0..<8).map { i in
+    berths = (0..<8).map { (i: Int) -> LaneEdge in
       let side: CGFloat = i < 4 ? -1 : 1
-      let p = site.cityShift(axis, (CGFloat(i % 4) - 1.5) * pitch).cityShift(normal, side * width / 2)
+      let along = (CGFloat(i % 4) - 1.5) * pitch
+      let across = side * (width / 2)
+      let p = site.cityShift(axis, along).cityShift(normal, across)
       return LaneEdge(p, p.cityShift(axis, side * pitch), reversing: false) }
     let lot = scape.parkingLots.lazy.map(\.rect).filter { $0.cityCenter.cityDistance(site) <= 40 && min($0.width, $0.height) >= 4.4 && max($0.width, $0.height) >= 9.6 }
       .min { $0.cityCenter.cityDistance(site) < $1.cityCenter.cityDistance(site) }

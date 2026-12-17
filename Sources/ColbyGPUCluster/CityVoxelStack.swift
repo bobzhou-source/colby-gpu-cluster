@@ -79,7 +79,8 @@ struct CityVoxelStack: Sendable {
                       width: CGFloat(rect.width) * unit, height: CGFloat(rect.height) * unit) }
     private struct Box: Sendable { var low, high: SIMD3<Float>
         var normal: SIMD3<Float>?
-        let color: UInt32, material: CityVoxelMaterial, emission: UInt8, emissionGroup: UInt16, ao: UInt8
+        var color: UInt32
+        let material: CityVoxelMaterial, emission: UInt8, emissionGroup: UInt16, ao: UInt8
         func transformed(sign: SIMD3<Float>?, offset: SIMD3<Float> = .zero) -> Self { var box = self
             if let sign { let a = low * sign, b = high * sign
                 (box.low, box.high, box.normal) = (simd_min(a, b), simd_max(a, b), normal.map { $0 * sign }) }

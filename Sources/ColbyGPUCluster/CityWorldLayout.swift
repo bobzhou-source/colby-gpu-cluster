@@ -305,7 +305,7 @@ enum LogByte {
   static func encode(_ value: Float) -> UInt8 { UInt8(min(255, encoded(value).rounded())) }
   static func add(_ byte: UInt8, _ value: Float) -> UInt8 { encode(decode(byte) + value) }
 }
-enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
+enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront }
 extension Locomotion {
   struct Walk {
     var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
@@ -503,6 +503,7 @@ struct Locomotion: Sendable {
     var vitality: Float, trauma: Float = 0
     var viral: Float16 = 0
     var burn: UInt8 = 0, flat: UInt8 = 0, smear: UInt8 = 0
+    static let recycleVitality: Float = -1.6
     var prone: Bool { surface == .dead }
     var hp: Int8 {
       get { Int8(clamping: Int((max(0, Float(vitality)) * Float(kind.health)).rounded(.up))) }
@@ -917,7 +918,7 @@ struct Locomotion: Sendable {
         b.vitality -= Self.dt / 200 * Curve.ss(0.05, -0.25, b.vitality)
         if b.slot >= 0 { (b.slot, b.target, b.load, b.aim, b.route) = (-1, -1, 0, nil, [])
           retirements[b.id] = .init(kind: .settle, from: b.p, to: b.p, step: step, body: b.id) }
-        if b.vitality < -1.6 {
+        if b.vitality < Body.recycleVitality {
           if let i = f.index(CGPoint(city: b.p)) {
             f.gore[i] = LogByte.encode(LogByte.decode(f.gore[i]) + 0.6); f.depositBlood(i, 0.6, ink: b.bloodInk)
           }
@@ -1065,7 +1066,7 @@ struct WorldField: Sendable {
       }
       guard f.kind == .tree else { continue }
       let n = fixtures.direction(i), a = f.point, length = f.height * 0.82 * CGFloat(Curve.psi(1.2 * Float(fixtures.w[i])))
-      let width = 0.22 * min(1, length), b = a.shifted(CGFloat(n.x) * length, CGFloat(n.y) * length)
+      let width = 0.22 * min(1, length), b = a.cityShift(.init(dx: CGFloat(n.x), dy: CGFloat(n.y)), length)
       let box = length >= 0.4 ? CGRect.citySpan(a, b).cityInset(-width).cityBox(f.z, f.z + 0.30) : nil
       if felledLogs[i] != box { felledLogs[i] = box; changed = true } }
     dirtyRoads = dirtyRoads || changed }
@@ -1389,7 +1390,7 @@ struct WorldField: Sendable {
       let x = i % w, y = i / w, owner = plot[i]
       let shift = CGAffineTransform(a: cell, b: 0, c: 0, d: cell, tx: base.x + CGFloat(x - y) * sx, ty: base.y + CGFloat(x + y) * sy)
       if present[7] {
-        let level = gougeLevel(gouge[i]), key = DecalLevel.gouge(level), path = paths[owner]?[key] ?? CGMutablePath()
+        let level = Self.gougeLevel(gouge[i]), key = DecalLevel.gouge(level), path = paths[owner]?[key] ?? CGMutablePath()
         if path.isEmpty { paths[owner, default: [:]][key] = path }
         let center = CGPoint(x: shift.tx, y: shift.ty + sy), size = CGFloat(level)
         if level < 3 {
