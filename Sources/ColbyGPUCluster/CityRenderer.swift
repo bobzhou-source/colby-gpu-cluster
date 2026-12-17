@@ -1637,6 +1637,17 @@ extension CityRenderer {
       enqueueGolemFern(pass, into: &queue, at: ground(offset), index: i, vigor: bloom, scale: 1.12 + CGFloat(i % 4) * 0.17) }
     enqueueGolemDust(pass, into: &queue, id: "golem.meadow-dust", at: ground(xy(1.6, 6.5)), spread: .init(width: 10.5, height: 4.2),
                      strength: 0.48 + 0.52 * bloom)
+    let clash = pass.field.directives.world.giantClash
+    let aura = CitySkyOmens.phi(log1p(2 * f.restoration + 18 * clash))
+    if aura > 0.02, visible.intersects(titan.foot.footprint(7, 26).projectedBounds) {
+      queue.enqueue(.init("golem.rune-aura", titan.foot, box: titan.foot.footprint(7, 26))) { ctx in
+        ctx.pixels(FX.color(CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, clash)).opacity(aura)) { path in
+          for i in 0..<11 { let t = Double(i), h = 2 + t * 1.5, d = 2.2 + 1.1 * sin(t)
+            path.spark(Iso.project(titan.foot.x + d * sin(t), titan.foot.y + d * cos(t), titan.foot.z + h), 5.5 * aura)
+          }
+        }
+      }
+    }
     if f.heading != nil {
       enqueueGolemDust(pass, into: &queue, id: "golem.trail-dust", at: titan.foot, spread: .init(width: 8, height: 5),
                        strength: !reduceMotion && f.gait == .stride ? 0.33 : f.restoration * 0.57) }
@@ -1975,7 +1986,7 @@ private extension VolumetricPlume {
 private extension CityWorldAnchor { var xyz: VolumetricPlume.P { .init(x, y, z) } }
 extension CityRenderer {
   private static func abyssBodyZ(_ cthulhu: CityFantasyFrame.Cthulhu) -> CGFloat {
-    Eldritch.abyssBaseZ - (cthulhu.stage == .risen ? 13 * CGFloat(1 - cthulhu.rise) : 2) }
+    Eldritch.abyssBaseZ - 14 * CGFloat(1 - CitySkyOmens.phi(cthulhu.abyss / 0.17)) }
   func gatherFantasyLights(into field: CityVoxelFrame, frame f: CityFantasyFrame, visible: CGRect) {
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.cityInset(-30).contains(project(x, y, z)) }
     if let visit = f.alien, seen(visit.landing.center.x, visit.landing.center.y) {
@@ -1983,9 +1994,13 @@ extension CityRenderer {
     if !field.directives.shroud, let target = f.golem.location, f.golem.restoration > 0.02, let cell = field.directives.world.field.index(target) {
       let z = field.directives.world.surfaceZ(ordinal: field.directives.world.field.plot[cell]) + 1.6
       if seen(target.x, target.y, z) { VolumetricPlume.illuminate(field, world(target.x, target.y, z), color: 0x80DE8E, power: Float(0.37 * f.golem.restoration)) } }
-    if let cthulhu = f.cthulhu, cthulhu.stage == .risen {
+    if let cthulhu = f.cthulhu {
       let site = cthulhu.site, eyeZ = Self.abyssBodyZ(cthulhu) + Units.world(48) * Eldritch.cthulhuScale
-      if seen(site.x, site.y, eyeZ) { field.emit(world(site.x + 5, site.y - 1, eyeZ), 0x9FFFE0, 6, 1.4 * Float(cthulhu.rise), castsPool: false) } }
+      if seen(site.x, site.y, eyeZ) { field.emit(world(site.x + 5, site.y - 1, eyeZ), 0x9FFFE0, 6, 2.6 * Float(CitySkyOmens.phi(cthulhu.abyss)), castsPool: false) }
+      for p in cthulhu.tentacles where seen(p.x, p.y, 1) {
+        field.emit(world(p.x, p.y, 1), 0x66FFE2, 6, Float(1.7 * CitySkyOmens.phi(cthulhu.abyss / 0.6)))
+      }
+    }
     if let king = f.yellowKing, seen(king.x, king.y, king.floor) { let sign = king.court.point(13, 0)
       let flame = king.intensity * king.rise
       field.emit(world(sign.x, sign.y, king.court.paving + 0.19), 0xFFE385, 2.7, Float(0.86 * flame))
@@ -2140,8 +2155,28 @@ extension CityRenderer {
   private func enqueueEldritch(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk) {
     let f = pass.frame.fantasy, visible = pass.visible.cityInset(-12)
     if let cthulhu = f.cthulhu {
-      let site = cthulhu.site, stirring = cthulhu.stage != .risen, clock = reduceMotion ? 0 : cthulhu.clock
-      let beat = Int(clock * 1.3) & 3, z = Self.abyssBodyZ(cthulhu), at = Anchor3D(site, z), presence = stirring ? 1 : cthulhu.rise
+      let site = cthulhu.site, clock = reduceMotion ? 0 : cthulhu.clock
+      let beat = Int(clock * 1.3) & 3, z = Self.abyssBodyZ(cthulhu), at = Anchor3D(site, z), presence = CitySkyOmens.phi(cthulhu.abyss / 0.1)
+      let stirring = false
+      let surge = CitySkyOmens.phi(log1p(cthulhu.abyss / 0.2))
+      for (i, p) in cthulhu.tentacles.enumerated() {
+        let height = CGFloat(0.24 + 2.15 * surge - 0.19 * CitySkyOmens.phi(cthulhu.flinch))
+        let foot = Anchor3D(p, CityWaterline.surfaceZ - 1.7 + height), v = i % 3, b = (beat + i) & 3
+        let limb = Eldritch.rimTentacleModel(variant: v, beat: b), scale = limb.scale * (0.45 + 0.35 * surge)
+        let box = foot.footprint(9, 10)
+        guard visible.intersects(box.projectedBounds) else { continue }
+        pass.sprites.masked(&queue, "abyss-river-limb-\(i)", foot, box: box, target: .fantasy(.cthulhu),
+          model: .init(Eldritch.cthulhuTentacleKey(variant: v, beat: b)) { limb.stack },
+          angle: limb.angle, scale: scale, nearby: false, opacity: presence, casts: false)
+        let wave = Anchor3D(p, CityWaterline.surfaceZ + 0.06)
+        queue.enqueue(.init("abyss-brine-\(i)", wave, box: wave.footprint(8, 6))) { ctx in
+          let t = Motion.cycle(clock * (0.7 + 0.08 * Double(i)), period: 1)
+          let plume = VolumetricPlume(clock + Double(i), pass.field.mood.wind)
+          plume.dustWave(ctx, wave.xyz, age: t, spread: 4.6 + 5.4 * surge, strength: presence)
+          plume.mist(ctx.shaded(presence * surge), wave.xyz)
+          ctx.pixels(FX.color(0xA0FFF4).opacity(presence * surge)) { $0.spark(wave.projected, 7 + 20 * surge * (1 - t)) }
+        }
+      }
       for (index, rock) in cthulhu.monoliths.enumerated() { let box = WorldBox(rock.footprint, z: Eldritch.abyssBaseZ, height: rock.height)
         guard visible.intersects(box.projectedBounds) else { continue }
         pass.sprites.masked(&queue, "abyss-monolith-\(index)", .init(rock.center, Eldritch.abyssBaseZ), box: box, target: .abyssMonolith,
@@ -2166,7 +2201,7 @@ extension CityRenderer {
         if visible.intersects(mist.projectedBounds) { queue.enqueue(.init("abyss-rim-mist", seam, box: mist)) { ctx in
             abyssVeil(ctx, at: seam.projected, span: 46, reach: 15, hex: 0x10262D, opacity: 0.85 * presence)
             VolumetricPlume(clock, pass.field.mood.wind).mist(ctx.shaded(presence), seam.xyz) } }
-        if !stirring { for (i, lane) in Eldritch.rimTentacleLanes.enumerated() {
+        for (i, lane) in Eldritch.rimTentacleLanes.enumerated() {
           let root = Eldritch.rimTentacleRoot(on: edge, lane: lane), foot = Anchor3D(root, Eldritch.abyssBaseZ)
           guard visible.intersects(foot.footprint(18, 12).projectedBounds) else { continue }
           let v = i % 3, b = (beat + i) & 3, limb = Eldritch.rimTentacleModel(variant: v, beat: b), box = limb.worldBox(at: root, z: foot.z)
@@ -2175,7 +2210,7 @@ extension CityRenderer {
           abyssVeil(ground, at: grip.cityProjection, span: 1.8, reach: 2.8, hex: 0x0C2427, opacity: 0.68)
           pass.sprites.masked(&queue, "fantasy-tentacle-\(i)", foot, box: box, target: .fantasy(.cthulhu),
             model: .init(Eldritch.cthulhuTentacleKey(variant: v, beat: b)) { limb.stack }, angle: limb.angle, scale: limb.scale, nearby: false, opacity: presence, casts: false)
-        } } } }
+        } } }
     guard let king = f.yellowKing, king.rise > 0 else { return }
     let center = king.court.center, floor = king.floor, clock = king.clock, throne = king.court.throne
     guard visible.intersects(king.footprint.cityBox(floor, king.z + Eldritch.yellowKingHeight).projectedBounds) else { return }
@@ -2187,6 +2222,13 @@ extension CityRenderer {
         let entity = Entity("fantasy-yellow-king", body, box: kingBox, target: .fantasy(.yellowKing), radius: 8)
         let stamp = Stamp(Eldritch.yellowKingKey(beat: Int(clock * 1.7)), body.projected, sculpt.angle, sculpt.scale, pass.field)
         stamp.paint(in: ctx, z: king.z, center: nil, lights: [], nearby: true, pick: stamp.pick(pass.sink, entity, nil)) { sculpt.stack }
+        let regalia = CitySkyOmens.phi(log1p(king.rise * king.intensity * 5))
+        let crown = project(throne.x, throne.y, king.z + Eldritch.yellowKingHeight * 0.78)
+        ctx.pixels(FX.color(0xFFE388).opacity(regalia)) { path in
+          path.spark(crown, 11 + 12 * regalia)
+          for i in 0..<4 { let t = Double(i + 1), drift = 2 + 5 * regalia
+            let end = xy(crown.x + t * drift, crown.y + t * (4 + Motion.wave(clock, hz: 0.3, phase: t)))
+            Grid.detail.addLine(&path, from: crown, to: end, cells: 2) } }
         for side in [-1, 1] { let p = king.court.point(Eldritch.brazierX, side * Eldritch.brazierY)
           let brazier = Anchor3D(p, floor + Units.world(13) * Eldritch.theaterScale)
           VolumetricPlume(clock + Double(side), pass.field.mood.wind).fire(ctx, brazier, size: 0.54, strength: king.intensity) } }) }

@@ -228,7 +228,9 @@ struct CrewRoutes: Sendable {
         // A small city may have only a paved stub: reserve its clear asphalt if it has no dedicated midblock berth.
         let rank = (half < length || stops.intersectsAny(box) ? 1 : 0, distance)
         if rank < score, !obstructions.intersectsAny(box) { (apron, score) = (box, rank) } } }
-    if apron.isNull, let road = streets.min(by: { $0.distance(focus) < $1.distance(focus) }) {
+    if apron.isNull, let road = streets.min(by: {
+      cityPointSegmentDistance(focus, $0.a, $0.b) < cityPointSegmentDistance(focus, $1.a, $1.b)
+    }) {
       let p = road.point(along: (road.range.lowerBound + road.range.upperBound) / 2)
       apron = CGRect(x: p.x - (road.isHorizontal ? length : width), y: p.y - (road.isHorizontal ? width : length),
                     width: 2 * (road.isHorizontal ? length : width), height: 2 * (road.isHorizontal ? width : length))
@@ -271,14 +273,71 @@ struct CrewRoutes: Sendable {
     if !golemKeepouts.isEmpty, rank.0 > 0 {
       for q in [p] + ground.cityInset(8).cityCorners { consider(q, toward: q.cityShift(.init(dx: 1, dy: 0), 1)) } }
     return .init(a, b, reversing: false) }
+  static func walkerRoute(from a: CGPoint, to b: CGPoint, role: CityResponse, field f: WorldField,
+                          integrity: (BuildingID) -> Float = { _ in 1 }, radius: CGFloat? = nil) -> [LaneEdge] {
+    let crush = role == .kaiju, r = radius ?? (crush ? 3.2 : 1.6), stepH: Float = crush ? 4 : 1.2
+    guard let start = f.index(a), let requested = f.index(b), a != b else { return [] }
+    let goal: Int
+    if !crush, f.clearance(requested) < r {
+      guard let clear = f.cells(in: b.citySquare(10)).filter({ f.clearance($0) >= r && f.walkerDepth(f.center($0)) < 0.5 })
+        .min(by: { f.center($0).cityDistance(b) < f.center($1).cityDistance(b) }) else { return [] }
+      goal = clear
+    } else { goal = requested }
+    let end = goal == requested ? b : f.center(goal)
+    func weight(_ j: Int) -> CGFloat {
+      let p = f.center(j), k = f.clearance(j), depth = f.walkerDepth(p)
+      let terrain = CGFloat(4 * Curve.ss(0.3 * stepH, stepH, depth))
+      let deck: CGFloat = crush && CityBridge.gradeBounds.contains(p) ? 8 : 0
+      let gate: CGFloat = f.valley?.contains(p) == true && deck == 0 && !CityBridge.gradeBounds.contains(p) ? 18 : 0
+      let building = CGFloat(f.buildings[j].map { max(0, integrity($0)) } ?? 0)
+      let clear: CGFloat = crush ? 0.6 * CGFloat(Curve.ss(Double(r + 2), Double(r - 1), Double(k))) +
+        8 * building * CGFloat(Curve.ss(Double(r), 0, Double(k))) : exp((r + 0.4 - k) / 0.35)
+      return 1 + clear + terrain + deck + gate + 3 * CGFloat(f.fire[j]) / 255
+    }
+    let result = CityMobilityGraph.search(count: f.w * f.h, from: start, neighbors: { i -> [Int] in
+      let x = i % f.w, y = i / f.w
+      var next: [Int] = []; next.reserveCapacity(8)
+      for dy in -1...1 where (0..<f.h).contains(y + dy) {
+        for dx in -1...1 where (dx != 0 || dy != 0) && (0..<f.w).contains(x + dx) {
+          let j = i + dy * f.w + dx
+          if !crush && (f.clearance(j) < r || dx != 0 && dy != 0 && min(f.clearance(i + dx), f.clearance(i + dy * f.w)) < r) { continue }
+          next.append(j)
+        }
+      }
+      return next
+    }, cost: { i, j in (j, f.center(i).cityDistance(f.center(j)) * weight(j)) },
+       estimate: { f.center($0).cityDistance(f.center(goal)) }, goal: { $0 == goal })
+    guard result.destination != nil else { return [] }
+    let cells = Array(result.ancestors(from: goal).reversed())
+    if cells.count == 1 { return [.init(a, end, reversing: false)] }
+    func p(_ i: Int) -> CGPoint { i == 0 ? a : i == cells.count - 1 ? end : f.center(cells[i]) }
+    var lanes: [LaneEdge] = [], i = 0
+    while i + 1 < cells.count {
+      var next = i + 1
+      for j in ((i + 2)..<max(i + 2, cells.count)) {
+        let from = p(i), to = p(j), length = from.cityDistance(to), count = max(1, Int(ceil(length / (f.cell * 0.5))))
+        let unit = from.cityUnit(to: to)
+        var cost: CGFloat = 0, clear = true
+        for n in 1...count {
+          guard let k = f.index(from.cityShift(unit, length * CGFloat(n) / CGFloat(count))), crush || f.clearance(k) >= r else { clear = false; break }
+          cost += weight(k)
+        }
+        let limit = result.distances[cells[j]] - result.distances[cells[i]]
+        guard clear, cost * length / CGFloat(count) <= 1.05 * limit else { break }
+        next = j
+      }
+      if p(i) != p(next) { lanes.append(.init(p(i), p(next), reversing: false)) }
+      i = next
+    }
+    return lanes
+  }
   func route(to focus: CGPoint, role: CityResponse, slot: Int, breach: CGPoint? = nil, home: CGPoint? = nil, crews: [Crew] = []) -> [LaneEdge] {
     let alternate = slot.isMultiple(of: 2), key = Destination(point: focus, role: role, alternate: alternate, breach: breach, home: home)
     func available(_ p: CGPoint) -> Bool { role.isWalker || !crews.contains { c in c.air == nil && c.role.isVehicle && (c.deployed || c.phase == .rolling) && (c.route.last?.end ?? c.lane.end).cityDistance(p) < 2.51 } }
     if let cached = recent.withLock({ $0[key] }), let stop = cached.last, available(stop.end) { return cached }
     let points: [CGPoint]
-    if role.isWalker, let home { let road = streets.map { projection(focus, on: $0) }.min { $0.cityDistance(focus) < $1.cityDistance(focus) }
-      points = role == .golem && road != nil ? [home, road!, focus] : [home, focus]
-    } else { points = vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available) }
+    guard !role.isWalker else { return [] }
+    points = vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available)
     let lanes = points.cityEdges.compactMap { a, b in a == b ? nil : LaneEdge(a, b, reversing: false) }
     if lanes.isEmpty && !crews.isEmpty { return lanes }
     recent.withLock { if $0.count >= 128 { $0.removeAll(keepingCapacity: true) }; $0[key] = lanes }
@@ -710,7 +769,7 @@ extension Occupancy {
   struct Gap { var stop = CGFloat.infinity, yield = false, crash = false, overlap = false }
   func gap(_ car: Driver, at p: CGPoint, heading h: CGVector) -> Gap {
     var result = Gap(stop: car.roadGap)
-    _ = contains(near: p, radius: 9) { i in
+    _ = contains(near: p, radius: 15) { i in
       let shape = shapes[i], d = p.toward(positions[i]), along = d.dot(h), across = abs(d.cross(h))
       if !shape.panic && (shape.kind == .civilian || shape.kind == .dog) { return false }
       if let style = shape.style, let k = shape.heading {
@@ -721,9 +780,10 @@ extension Occupancy {
           if across < (car.style.width + style.width * parallel + style.length * cross) / 2 + 0.12 {
             result.stop = min(result.stop, max(0, along - (car.style.length + style.length * parallel + style.width * cross) / 2 - 0.3)) } }
       } else {
-        let radius = CGFloat(shape.radius), side = max(0, across - car.style.width / 2)
+        let giant = shape.kind == .golem || shape.kind == .kaiju
+        let radius = CGFloat(shape.radius) + (giant ? 2 : 0), side = max(0, across - car.style.width / 2)
         if shape.kind == .zombie && !shape.loose && car.speed > 1 && d.norm < 1.65 { result.crash = true }
-        if (0...8).contains(along), side < radius {
+        if (0...(giant ? 15 : 8)).contains(along), side < radius {
           let stop = max(0, along - car.style.length / 2 - sqrt(radius * radius - side * side))
           if shape.loose && stop < car.brakingDistance { result.crash = true }
           result.stop = min(result.stop, stop) } }
@@ -957,7 +1017,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       let step = crew.phase == .rolling ? 1 : -1, style = crew.role.style
       var i = crew.edge, lane = crew.lane, start = crew.position(world.alpha), reach: CGFloat = crew.role.isWalker ? 12 : 54
       while reach > 0 {
-        let body = CityVoxelVehicles.footprint(center: start, heading: CityVehicleHeading(direction: lane.heading).direction, style: style)
+        let body = crew.role.isWalker ? start.citySquare(CGFloat(crew.body.kind.trait.radius) + 1) :
+          CityVoxelVehicles.footprint(center: start, heading: CityVehicleHeading(direction: lane.heading).direction, style: style)
         let end = start.cityShift(lane.heading, min(reach, start.cityDistance(lane.end)))
         result.append(body.union(body.offsetBy(dx: end.x - start.x, dy: end.y - start.y)).cityInset(-0.12))
         reach -= start.cityDistance(end)
@@ -1098,6 +1159,10 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if let world { let field = world.field
       for c in crews { obstacles.insert(c.worldPosition, .init(id: 0, kind: .truck, radius: 1, heading: c.voxelHeading.direction, style: c.roadStyle)) }
       for b in world.motion.citizens { obstacles.insert(b) }
+      for c in world.crews where c.role.isWalker { obstacles.insertCrew(c) }
+      for (i, tip) in world.tentacles.enumerated() {
+        obstacles.insert(tip, .init(id: 0x7fff_ff00 + UInt32(i), kind: .kaiju, radius: 1.4, z: Float(CityWaterline.surfaceZ)))
+      }
       for foot in world.motion.feet { obstacles.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
       for b in world.motion.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {
         let p = CGPoint(city: b.p)

@@ -706,7 +706,7 @@ extension CityRenderer {
         }
         if let pads = world.field.routes?.pads {
             for p in pads where visible.contains(IsoProjection.project(p.x, p.y)) {
-                field.emit(.init(Float(p.x), Float(p.y), 0.1), 0x7CFF9E, 3.2, Float(0.6 * field.policy.darkness))
+                field.emit(.init(Float(p.x), Float(p.y), 0.1), 0x7CFF9E, 3.2, 0.6)
             }
         }
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {

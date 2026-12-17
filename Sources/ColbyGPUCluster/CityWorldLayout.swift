@@ -194,13 +194,18 @@ struct Occupancy: Sendable {
   mutating func insert(_ b: Locomotion.Body) { guard b.surface == .ground, !b.winching else { return }
     let carrier: Int? = if case .crew(let slot) = b.owner { slot } else { nil }
     insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0, carrier: carrier)) }
+  mutating func insertCrew(_ c: Crew) {
+    c.forEachDisc { p, r in
+      insert(p, .init(id: c.body.id, kind: c.body.kind, radius: r, z: c.body.p.z, carrier: c.slot)) }
+  }
   func separation(_ b: inout Locomotion.Body, dt: Float) -> SIMD2<Float> {
     guard !shapes.isEmpty else { return .zero }
     let t = b.kind.trait, p = CGPoint(city: b.p), origin = SIMD2(b.p.x, b.p.y)
     var nearest = SIMD8<Int32>(repeating: -1), distance = SIMD8<Float>(repeating: .infinity)
     _ = contains(near: p, radius: CGFloat(t.radius + maxRadius + 0.05)) { i in
       let shape = shapes[i], q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), d2 = simd_length_squared(d), r = t.radius + shape.radius
-      guard shape.id != b.id, shape.carrier != b.slot, d2 < r * r, d2 <= distance[7], abs(shape.z - b.p.z) < t.stepH, !shape.kind.trait.flies else { return false }
+      guard shape.id != b.id, shape.carrier != b.slot, d2 < r * r, d2 <= distance[7],
+            shape.z < b.p.z + t.height, b.p.z < shape.z + shape.kind.trait.height, !shape.kind.trait.flies else { return false }
       var k = 0
       while k < 8, distance[k] < d2 || distance[k] == d2 && shapes[Int(nearest[k])].id < shape.id { k += 1 }
       guard k < 8 else { return false }
@@ -227,7 +232,7 @@ enum Curve {
   @inline(__always) static func clamp01(_ x: Float) -> Float { min(max(x, 0), 1) }
   /// C¹ continuation past an old ceiling: identity up to 1, then rising asymptotically toward `1 + headroom`.
   @inline(__always) static func extend(_ x: Double, headroom k: Double) -> Double { x <= 1 ? x : 1 + k * (x - 1) / (k + x - 1) } }
-enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
+enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront }
 extension Locomotion {
   struct Walk {
     var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
@@ -299,7 +304,7 @@ struct CrewFlight: Sendable { let home: CGPoint
     if back { c.plot = ""; return }
     winch = now; duration = ceil((c.height(1) - deck) / 9 * 4) / 4 } }
 extension Locomotion {
-  static func step(_ c: inout Crew, at now: Double) {
+  static func step(_ c: inout Crew, at now: Double, motion: Locomotion? = nil, field: WorldField? = nil, structureDrag: Float = 0) {
     let returning = c.phase == .returning
     if c.s == c.lane.length && c.phase != .idle && !c.deployed {
       c.edge += returning ? -1 : 1
@@ -310,10 +315,32 @@ extension Locomotion {
     let speed: CGFloat = c.role == .military && returning ? 3 : CGFloat(c.body.kind.vmax)
     if c.role.isWalker {
       let end = c.lane.end, start = c.position(1), remaining = start.cityDistance(end)
-      c.body.ctl = c.role == .kaiju ? .flow(.kaijuPath) : returning ? .flow(.golemHome) : .seek(.init(Float(end.x), Float(end.y), 0))
-      let dir = start.cityUnit(to: end), v = min(speed, remaining / WorldClock.dt)
-      c.body.desired = .init(Float(dir.dx * v), Float(dir.dy * v))
-      c.s = remaining <= speed * WorldClock.dt ? c.lane.length : c.s + CGFloat(simd_length(c.body.desired)) * WorldClock.dt
+      c.body.ctl = .seek(.init(Float(end.x), Float(end.y), 0))
+      let dt = Float(WorldClock.dt), t = c.body.kind.trait, crush = t.crushes
+      let depth = field?.walkerDepth(start) ?? 0
+      let drag = Curve.ss(0.3 * t.stepH, t.stepH, depth)
+      let gait = CGFloat(t.vmax * (1 - 0.6 * drag) / (1 + 2.5 * structureDrag))
+      let dir = start.cityUnit(to: end), v = min(gait, remaining / WorldClock.dt)
+      c.body.prev = c.body.p
+      var advance = SIMD2(Float(dir.dx * v), Float(dir.dy * v)) * dt
+      if let motion, let field {
+        if !crush {
+          let p = c.body.p
+          let correction = motion.occupancy.separation(&c.body, dt: dt) * dt
+          advance += limit(correction, 0.3)
+          let q = p + SIMD3(advance.x, advance.y, 0)
+          let slid = motion.slide(&c.body, to: q, field, inset: CGFloat(t.radius))
+          c.body.p = slid
+        } else { c.body.p += SIMD3(advance.x, advance.y, 0) }
+        let here = CGPoint(city: c.body.p), support = motion.support(c.body.p, field)
+        let bed = field.walkerDepth(here)
+        let floor = bed > 0 ? Float(CityWaterline.surfaceZ) - bed : support.box >= 0 ? min(c.body.p.z, 0) : support.z
+        c.body.p.z += (floor - c.body.p.z).clamped(to: -(4 * dt)...(4 * dt))
+      } else { c.body.p += SIMD3(advance.x, advance.y, 0) }
+      let p = CGPoint(city: c.body.p)
+      c.s = p.cityDistance(end) < 0.03 ? c.lane.length : min(max(0, c.lane.start.toward(p).dot(c.lane.heading)), max(0, c.lane.length - 0.001))
+      c.body.desired = advance / dt
+      return
     } else {
       var rail = Driver(path: .init(edges: [c.lane]), style: c.role.style, cruise: speed, start: Motion.date(c.since), s: c.s, distance: c.s)
       for _ in 0..<4 { rail.advance(speed * WorldClock.dt / 4, dt: WorldClock.dt / 4) }
@@ -322,6 +349,7 @@ extension Locomotion {
 struct Locomotion: Sendable {
   struct Trait: Sendable {
     let radius, mass, vmax, stepH: Float
+    var height: Float = 1.75
     var health: Int8 = 1, crew = false, trooper = false, crushes = false, crushable = false, flies = false
     func crushes(_ other: Trait) -> Bool { crushes && other.crushable && mass >= 25 * other.mass } }
   enum Kind: UInt8, Sendable { case zombie, rifle, heavy, hazmat, runner, fireman, worker, civilian, dog, golem, kaiju, car, truck, heli, ufo, flyer
@@ -332,10 +360,10 @@ struct Locomotion: Sendable {
     case .runner: .init(radius: 0.28, mass: 70, vmax: 3.2, stepH: 0.65)
     case .rifle, .hazmat, .fireman, .worker: .init(radius: 0.3, mass: 90, vmax: 3.2, stepH: 0.65, health: self == .rifle || self == .hazmat ? 2 : 1, crew: true, trooper: self == .rifle || self == .hazmat)
     case .heavy: .init(radius: 0.32, mass: 110, vmax: 3.2, stepH: 0.65, health: 3, crew: true, trooper: true)
-    case .kaiju: .init(radius: 3.2, mass: 2e6, vmax: 3.2, stepH: 4, crushes: true)
-    case .golem: .init(radius: 1.6, mass: 40000, vmax: 15, stepH: 1.2)
-    case .car, .truck: .init(radius: 1, mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, crushable: true)
-    case .heli, .ufo, .flyer: .init(radius: self == .ufo ? 4 : self == .heli ? 2 : 3, mass: self == .flyer ? 0 : 5000, vmax: self == .ufo ? 53 / 1.5 : 53, stepH: 0, flies: true) } }
+    case .kaiju: .init(radius: 3.2, mass: 2e6, vmax: 3.2, stepH: 4, height: 11, crushes: true)
+    case .golem: .init(radius: 1.6, mass: 40000, vmax: 2.4, stepH: 1.2, height: 4.2)
+    case .car, .truck: .init(radius: self == .car ? 0.95 : 1.25, mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, height: self == .car ? 1.5 : 3.2, crushable: true)
+    case .heli, .ufo, .flyer: .init(radius: self == .ufo ? 4 : self == .heli ? 2 : 3, mass: self == .flyer ? 0 : 5000, vmax: self == .ufo ? 53 / 1.5 : 53, stepH: 0, height: 2.2, flies: true) } }
     var trooper: Bool { trait.trooper }; var crew: Bool { trait.crew }
     var health: Int8 { trait.health }; var vmax: Float { trait.vmax } }
   enum Owner: Equatable, Sendable { case combat, citizen(UInt32), car(String), crew(Int), flyer(Int) }
@@ -345,7 +373,7 @@ struct Locomotion: Sendable {
   mutating func indexBodies(_ crews: [Crew]) {
     occupancy.reset()
     for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
-    for c in crews where c.role != .kaiju && c.phase != .idle && !c.body.kind.trait.flies { occupancy.insert(c.body) }
+    for c in crews where !c.body.kind.trait.flies { occupancy.insertCrew(c) }
     for b in bodies { occupancy.insert(b) }; for b in citizens { occupancy.insert(b) } }
   enum Surface: UInt8, Sendable { case ground, wall, roof, air, water, dead, mantle }
   enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build, bag }
@@ -499,6 +527,7 @@ struct Locomotion: Sendable {
       let range = start..<boxes.count
       boxRange.append(range)
       if dirty { field.stamp(UInt16(ord), boxes[range]) } }
+    if field.clear.isEmpty || old != boxes || ranges != boxRange { field.rebuildClearance(boxes: boxes, barriers: barriers) }
     guard !bodies.isEmpty, old != boxes || ranges != boxRange else { return }
     for i in bodies.indices where bodies[i].box >= 0 {
       let j = Int(bodies[i].box)
@@ -516,6 +545,8 @@ struct Locomotion: Sendable {
       if j >= 0 { return (roof, p.z >= roof - 0.1 ? .roof : .wall, j) } }
     return ground(xy, i, ord, f) }
   private func ground(_ xy: CGPoint, _ i: Int, _ ord: Int, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) {
+    let bridge = CityBridge.shared.surfaceZ(at: xy)
+    if bridge > 0 { return (Float(bridge), .ground, -2) }
     if ord != 0 { return (Float(f.plotZ[ord]), .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
     return (f.drop[i], .air, -1) }
@@ -578,13 +609,13 @@ struct Locomotion: Sendable {
     p.z < Float(box.maxZ) - 0.001 && p.z + 0.55 >= Float(box.minZ) }
   private static func leaves(_ a: CGPoint, _ b: CGPoint, _ r: CGRect) -> Bool {
     a.x <= r.minX && b.x < a.x || a.x >= r.maxX && b.x > a.x || a.y <= r.minY && b.y < a.y || a.y >= r.maxY && b.y > a.y }
-  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
+  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = 0.3) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
     guard !barriers.isEmpty || walls && !boxes.isEmpty else { return nil }
-    let a = CGPoint(city: p), b = CGPoint(city: q), span = CGRect.citySpan(a, b).cityInset(-0.3)
+    let a = CGPoint(city: p), b = CGPoint(city: q), span = CGRect.citySpan(a, b).cityInset(-inset)
     var hit: (Float, Int, CityWorldBox, Int)?
     func test(_ box: CityWorldBox, _ cell: Int) {
       guard Self.blocksFeet(p, box), span.maxX >= box.minX, span.minX <= box.maxX, span.maxY >= box.minY, span.minY <= box.maxY else { return }
-      let r = box.footprint.cityInset(-0.3)
+      let r = box.footprint.cityInset(-inset)
       guard let (t, exit) = citySegmentInterval(a, b, r), exit > 0, hit == nil || t < CGFloat(hit!.0),
             t != 0 || !Self.leaves(a, b, box.footprint) else { return }
       let x = a.x + (b.x - a.x) * t, axis = b.x != a.x && abs(x - (b.x > a.x ? r.minX : r.maxX)) < 0.00001 ? 0 : 1
@@ -592,9 +623,18 @@ struct Locomotion: Sendable {
     if walls, !boxes.isEmpty { nearby(span) { _, box in test(box, -1) } }
     nearbyBarrier(span, f) { i, box in test(box, barrierCell[i]) }
     return hit }
-  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
+  func roofZ(at p: SIMD3<Float>) -> Float {
+    let xy = CGPoint(city: p)
+    var z: CGFloat = 0
+    nearby(xy.citySquare(0.5)) { _, box in if box.footprint.contains(xy) { z = max(z, box.maxZ) } }
+    return Float(z)
+  }
+  func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
+    slide(&b, to: q, f, inset: CGFloat(b.kind.trait.radius))
+  }
+  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3) -> SIMD3<Float> {
     var p = b.p, d = q - p
-    for _ in 0..<2 { guard let h = sweep(p, p + d, f) else { p += d; break }
+    for _ in 0..<2 { guard let h = sweep(p, p + d, f, inset: inset) else { p += d; break }
       let t = max(0, h.t - 0.01)
       p += d * t; d *= 1 - t; d[h.axis] = 0; b.v[h.axis] = 0
       if d == .zero { break }
@@ -761,6 +801,40 @@ struct WorldField: Sendable {
   let perimeters: [String: CGRect], routes: CrewRoutes?, depot: CGRect
   let plotRects, perimeterRects: [CGRect], islandOrd: [Bool]
   var plotZ: [CGFloat], flags: [UInt8], drop: [Float]
+  private(set) var clear: [UInt8] = [], clearanceRevision = 0
+  func clearance(_ i: Int) -> CGFloat { clear.isEmpty ? (flags[i] & Self.building == 0 && sealed[i] == 0 ? 63.75 : 0) : CGFloat(clear[i]) * 0.25 }
+  func walkerDepth(_ p: CGPoint) -> Float {
+    guard let i = index(p), flags[i] & Self.riverWater != 0 else { return 0 }
+    return 1.2
+  }
+  mutating func rebuildClearance(boxes: [CityWorldBox], barriers: [CityWorldBox]) {
+    let diagonal = Int((cell * sqrt(2) * 4).rounded()), stride = Int((cell * 4).rounded())
+    var distances = flags.indices.map { flags[$0] & Self.building != 0 || sealed[$0] > 0 ? UInt8(0) : 255 }
+    func seed(_ box: CityWorldBox) {
+      guard box.maxZ >= 0.55 else { return }
+      for i in cells(in: box.footprint.cityInset(-cell * 2)) {
+        let d = UInt8(clamping: Int((4 * box.footprint.cityDistance(to: center(i))).rounded(.down)))
+        distances[i] = min(distances[i], d)
+      }
+    }
+    for b in boxes { seed(b) }; for b in barriers { seed(b) }
+    func relax(_ i: Int, _ j: Int, _ step: Int) { distances[i] = min(distances[i], UInt8(clamping: Int(distances[j]) + step)) }
+    for i in distances.indices {
+      let x = i % w
+      if x > 0 { relax(i, i - 1, stride) }
+      if i >= w { relax(i, i - w, stride)
+        if x > 0 { relax(i, i - w - 1, diagonal) }
+        if x + 1 < w { relax(i, i - w + 1, diagonal) } }
+    }
+    for i in distances.indices.reversed() {
+      let x = i % w
+      if x + 1 < w { relax(i, i + 1, stride) }
+      if i + w < distances.count { relax(i, i + w, stride)
+        if x > 0 { relax(i, i + w - 1, diagonal) }
+        if x + 1 < w { relax(i, i + w + 1, diagonal) } }
+    }
+    if clear != distances { clear = distances; clearanceRevision &+= 1 }
+  }
   let valley: CGRect?, islands: Set<String>, islandCells: [Int]
   var infectionChanged = false
   private var dirtyRoads = false

@@ -616,8 +616,13 @@ private struct KaijuSculpt {
 }
 extension CityRenderer {
   func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) { let rig = KaijuRig(pose, still: reduceMotion, night: field.sample.night), cyan: UInt32 = 0x39E6FF
+    let overload = Curve.ss(0.48, 0.86, pose.dorsalCharge)
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
-      if strength > 0.04 && i.isMultiple(of: 2) { field.emit(point, cyan, 7, strength * rig.power) } } }
+      if strength > 0.04 && i.isMultiple(of: 2) {
+        let glow = CityVoxelCivic.mix(cyan, 0xEFFDFF, overload)
+        field.emit(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2))
+        if overload > 0.03 { field.emit(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7)) }
+      } } }
     if rig.open, pose.target != nil { field.emit(rig.mouth, cyan, 5, 2.5 * rig.power) }
     if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } }
   func drawVoxelKaiju(context: inout GraphicsContext, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }

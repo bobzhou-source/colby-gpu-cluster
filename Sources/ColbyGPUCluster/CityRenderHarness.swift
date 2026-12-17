@@ -1354,6 +1354,7 @@ enum TourCheck: String, CaseIterable {
         Scenario(name: "street-night", map: .colby, dayFraction: 0.95, streetScale: 3.2),
         Scenario(name: "street-storm", map: .colby, weather: .storm, streetScale: 3.2),
         Scenario(name: "street-incident", map: .colby, streetScale: 3.2),
+        Scenario(name: "w37-giants-clash", map: .colby, dayFraction: 0.8, fantasy: .eldritch),
         Scenario(name: "pan-sweep-night", map: .colby, dayFraction: 0.95, streetScale: 1.8,
                  pan: CGSize(width: -14, height: -7), interacting: true), ]
     static let size = CGSize(width: 1600, height: 1000), displayScale: CGFloat = 2, date = captureDate
@@ -1709,6 +1710,11 @@ enum TourCheck: String, CaseIterable {
                            moodOverride: moodOverride, sample: sample, fantasyShowcase: scenario.fantasy) }
         if scenario.fantasy != nil { for lead in fantasyWarmup { _ = simulate(date + lead, .province) } }
         var camera = CityRenderHarness.fittedCamera(scape, staticPaths, in: size)
+        if scenario.name == "w37-giants-clash" {
+            director.worldState.stageGiantsClash()
+            let bank = CityScape.riverPoint(0.48, lateral: -0.86)
+            camera = .centered(on: IsoProjection.project(bank.x, bank.y, 3), scale: 2.4, in: size)
+        }
         if let scale = scenario.streetScale {
             guard let junction = scape.trafficControl.controls.first(where: { $0.kind == .signal }) else {
                 throw ArgumentError("\(scenario.name): no signalled junction") }
