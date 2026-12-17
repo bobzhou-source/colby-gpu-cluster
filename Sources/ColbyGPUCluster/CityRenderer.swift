@@ -212,7 +212,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
       CityFrameProfiler.stop(.staticWorld, start) }
     func lights(stationary: Bool?) { let start = CityFrameProfiler.start()
       gatherLights(into: voxelFrame, plan: plan, frame: frame, date: date, stationary: stationary)
-      if stationary != true, !reduceMotion, !frame.directives.shroud { for event in snapshot.combat.events where Self.isShot(event.kind) {
+      if stationary != true, !reduceMotion, !frame.directives.shroud { for event in snapshot.motion.events where Self.isShot(event.kind) {
         let age = Self.combatAge(event, snapshot), at = Anchor3D(event.from)
         if (0..<0.19).contains(age), visible.padded(16, 16).contains(at.projected) {
           voxelFrame.emit(event.from, 0xFFD05A, event.kind == .blast ? 2.4 : 1.3, Float(1.4 * (1 - age / 0.19))) } } }
@@ -2277,12 +2277,12 @@ private extension CityRenderer {
   private func enqueueAirCrews(_ pass: Pass, into queue: inout DrawQueue) {
     let w = pass.field.directives.world, beat = reduceMotion ? 0 : w.beat
     for c in w.crews where c.phase != .idle && c.role != .ufo { guard let air = c.air else { continue }
-      let p = c.position(w.alpha), at = Anchor3D(p, air.altitude(w.alpha)), h = air.bearing, yaw = bearing(atan2(h.dy, h.dx))
+      let p = c.position(w.alpha), at = Anchor3D(p, c.height(w.alpha)), h = air.bearing, yaw = bearing(atan2(h.dy, h.dx))
       let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat, still: reduceMotion, hover: c.deployed), id = c.id
       enqueueAirShadow(id, at, h, pass, into: &queue)
       if !pose.fire, c.deployed {
         let ord = w.field.ordinal[c.plot] ?? 0
-        let zombie = w.combat.bodies.first { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 && $0.surface != .water }
+        let zombie = w.motion.bodies.first { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 && $0.surface != .water }
         if let tip = c.thermal ?? zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) }) {
           let lens = pose.socket(13, 0, 4, at: at, angle: yaw), start = lens.projected, end = tip.projected
           let cone = CGVector(dx: start.y - end.y, dy: end.x - start.x), light = 0.85 + 0.15 * pass.sample.night
@@ -2291,7 +2291,7 @@ private extension CityRenderer {
             var glow = ink.shaded(light)
             Grid.effect.fillShaft(&glow, from: start, to: end, near: .zero, far: width, color: FX.color(0xFCFFD1), bands: [0.39, 0.32, 0.26, 0.20])
             Grid.wash(&glow, at: end, rx: 10, ry: 5, color: FX.color(0xFFFDB9).opacity(0.7)) } }
-        for b in w.combat.bodies where b.slot == c.slot && b.winching {
+        for b in w.motion.bodies where b.slot == c.slot && b.winching {
           let lower = Anchor3D(air.point(b.member, c, w.field.plotZ[Int(b.plot)], w.beat))
           enqueueAirSpan("\(id).rope.\(b.member)", at, lower, 0.09, pass, into: &queue) { ink, a, b in
             ink.pixels(FX.color(0x282B36).opacity(0.90)) { Grid.native.addLine(&$0, from: a, to: b, cells: 3) }
@@ -2733,11 +2733,11 @@ extension CityRenderer {
         if case let .mutation(progress, .outbreak) = frame.effect { Self.contagion(ctx, at, progress * 2, burst: min(1, progress)) }
         else if frame.strain == .outbreak, frame.state == .shambleZombie, frame.appearanceSeed % 4 == 0 { Self.contagion(ctx, at, painter.reduceMotion ? 0 : beat + frame.animationPhase) }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed) } } }
-  private static func combatAge(_ event: Combat.Event, _ world: WorldSnapshot) -> Double {
+  private static func combatAge(_ event: Locomotion.Event, _ world: WorldSnapshot) -> Double {
     (Double(world.step - event.step) + world.alpha) * WorldClock.dt }
-  private static func isShot(_ kind: Combat.Event.Kind) -> Bool { kind == .rifle || kind == .blast || kind == .miss }
+  private static func isShot(_ kind: Locomotion.Event.Kind) -> Bool { kind == .rifle || kind == .blast || kind == .miss }
   private func volley(_ pass: Pass, into queue: inout DrawQueue) { let world = pass.field.directives.world
-    for (i, event) in world.combat.events.enumerated() where event.kind != .turn {
+    for (i, event) in world.motion.events.enumerated() where event.kind != .turn {
       let age = Self.combatAge(event, world), shot = Self.isShot(event.kind), heavy = event.kind == .blast, splash = event.kind == .splash
       let duration = splash ? 0.76 : heavy ? 0.54 : 0.35
       guard (0..<duration).contains(age) else { continue }

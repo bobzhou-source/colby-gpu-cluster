@@ -136,7 +136,7 @@ enum CityWorldDirector {
         else if let c = world.crews.first(where: { $0.role == .ufo && $0.phase != .idle }), let air = c.air, let lease = world.ufoLease {
             let p = c.position(world.alpha), beam = air.beam(world.alpha) * (lease.boost ? 1 : 0.82)
             let bob = c.phase == .working && !still ? 0.3 * beam * Motion.wave(world.beat, hz: 0.175) : 0
-            ufo = .init(x: p.x, y: p.y, altitude: air.altitude(world.alpha) + bob, beam: beam, tint: lease.tint, reasonText: lease.reason)
+            ufo = .init(x: p.x, y: p.y, altitude: c.height(world.alpha) + bob, beam: beam, tint: lease.tint, reasonText: lease.reason)
         } else { ufo = .absent }
         let notice = CityUFOGroundNotice(ufo: ufo)
         var kaiju = pose, panic: [CGPoint] = [], elapsed: Double?

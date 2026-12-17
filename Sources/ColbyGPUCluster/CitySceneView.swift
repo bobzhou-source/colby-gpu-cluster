@@ -823,7 +823,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case .godzilla: frame.kaiju.target.map { IsoProjection.project(($0.x + frame.kaiju.x) / 2, ($0.y + frame.kaiju.y) / 2 + 2, 5) } ?? frame.kaiju.strikeFocus
         case .live, .demoCycle, .zombies:
             world.field.plotIDs.cityFirst { id -> CGPoint? in
-                guard let ord = world.field.ordinal[id], world.combat.alive(ord) > 0, let r = world.field.bounds[id],
+                guard let ord = world.field.ordinal[id], world.motion.alive(ord) > 0, let r = world.field.bounds[id],
                       let stop = world.crews.first(where: { $0.role == .military && $0.plot == id })?.route.last?.end else { return nil }
                 return r.cityCenter.cityMid(stop).cityProjection
             } ?? (frame.kaiju.strike == nil ? nil : frame.kaiju.strikeFocus)

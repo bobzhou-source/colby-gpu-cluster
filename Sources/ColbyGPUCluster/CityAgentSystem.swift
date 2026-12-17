@@ -48,8 +48,8 @@ struct CityAgentFrame: Sendable, Equatable { let id: String, archetype: AgentArc
 func combatFigures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] {
   var figures = [CityAgentFrame]()
   let beat = world.simTime + alpha * WorldClock.dt, step = Double(world.step) + alpha
-  figures.reserveCapacity(world.combat.bodies.count + world.combat.corpses.count)
-  for b in [world.combat.bodies, world.combat.corpses].joined() {
+  figures.reserveCapacity(world.motion.bodies.count + world.motion.corpses.count)
+  for b in [world.motion.bodies, world.motion.corpses].joined() {
     let zombie = b.kind == .zombie, runner = b.kind == .runner, hazmat = b.kind == .hazmat, worker = b.kind == .worker
     let crew = b.slot >= 0 ? world.crews[b.slot] : nil
     let p = if b.winching, let crew, let air = crew.air { air.point(b.member, crew, world.field.plotZ[Int(b.plot)], beat) } else { b.position(alpha) }
@@ -398,7 +398,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     if !input.reduceMotion, old.celebrationPulse <= 0.2, input.celebrationPulse > 0.2 { celebrate() }
     if lastDate == nil && !input.reduceMotion { for a in roster where a.moving && !paused(a) { a.speed = speed(a) } }
     handedOff.removeAll(keepingCapacity: true)
-    if let world { for body in world.combat.bodies where body.camp >= 0 { handedOff.insert(body.camp) } }
+    if let world { for body in world.motion.bodies where body.camp >= 0 { handedOff.insert(body.camp) } }
     lastDate = date
     publish(date) }
   func react(near point: CGPoint, radius: CGFloat, kind: CityAgentReaction, at date: Date) {
@@ -469,7 +469,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       guard j < priorCrowd.count else { break }; let a = priorCrowd[j]; guard a.id == b.id else { continue }; j += 1
       if a.x != b.x || a.y != b.y || a.z != b.z {
         result[i].x = a.x + (b.x - a.x) * blend; result[i].y = a.y + (b.y - a.y) * blend; result[i].z = a.z + (b.z - a.z) * blend } }
-    if !d.world.combat.bodies.isEmpty || !d.world.combat.corpses.isEmpty { result += combatFigures(world: d.world, alpha: d.world.alpha) }
+    if !d.world.motion.bodies.isEmpty || !d.world.motion.corpses.isEmpty { result += combatFigures(world: d.world, alpha: d.world.alpha) }
     return result }
   private func departAtTwilight(_ plot: String, _ bounds: CGRect) {
     func depart(_ a: Agent) -> Bool {

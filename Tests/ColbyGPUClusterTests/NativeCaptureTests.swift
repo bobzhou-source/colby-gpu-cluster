@@ -152,7 +152,7 @@ final class NativeCaptureTests: XCTestCase {
         let frames = stride(from: 1.25, through: 2.25, by: WorldClock.dt).lazy.map { afterArrival($0).directives.world }
         let strike = try XCTUnwrap(frames.first { $0.parcels.contains { $0.kind == .debris } })
         let masonry = try XCTUnwrap(strike.parcels.first { $0.kind == .debris }), apron = try XCTUnwrap(masonry.aim)
-        XCTAssertTrue(strike.combat.standable(apron, strike.field))
+        XCTAssertTrue(strike.motion.standable(apron, strike.field))
         XCTAssertEqual(strike.field.rubble[Int(masonry.cell)], 0)
         let shot = afterArrival(2.4)
         let fire = try XCTUnwrap(shot.directives.world.fires.first { $0.plotID == call.plotID })
@@ -227,7 +227,7 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertTrue(hit.directives.hazards.affects(outbreak.point, threat: .outbreak))
         let scene = sample(4), w = scene.directives.world
         let ord = try XCTUnwrap(w.field.ordinal[outbreak.plotID])
-        let moving = try XCTUnwrap(w.combat.bodies.first { $0.kind == .zombie && $0.plot == ord && $0.p != $0.prev })
+        let moving = try XCTUnwrap(w.motion.bodies.first { $0.kind == .zombie && $0.plot == ord && $0.p != $0.prev })
         XCTAssertTrue(scene.agents.contains { $0.id == "combat-\(moving.id)" && $0.infectionOrigin == outbreak.plotID })
         var state = try XCTUnwrap(world.worldState), dispatchedUtility = false, deployed = false
         for t in stride(from: 4.25, through: 90.0, by: WorldClock.dt) {
@@ -235,7 +235,7 @@ final class NativeCaptureTests: XCTestCase {
             dispatchedUtility = dispatchedUtility || state.crews.contains {
                 $0.role == .utility && $0.plot == rebuild.plotID && $0.phase != .idle
             }
-            deployed = deployed || state.combat.bodies.contains { $0.plot == ord && $0.kind.trooper }
+            deployed = deployed || state.motion.bodies.contains { $0.plot == ord && $0.kind.trooper }
             if dispatchedUtility && deployed { break }
         }
         XCTAssertTrue(dispatchedUtility)
@@ -305,7 +305,7 @@ final class NativeCaptureTests: XCTestCase {
                 crew.id == "fireHeli" && crew.phase == .working && w.parcels.contains { $0.kind == .water && $0.src == -Int16(crew.slot + 1) }
             }
             guard let c = w.crews.first(where: { $0.id == "milHeli" && $0.phase == .working }) else { continue }
-            for b in w.combat.bodies where b.slot == c.slot {
+            for b in w.motion.bodies where b.slot == c.slot {
                 let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(b.id)" })
                 XCTAssertEqual(actor.duty, .military)
                 if b.kind == .hazmat, let hit = w.landed.first(where: { $0.kind == .decon && $0.src == Int16(truncatingIfNeeded: b.id) && $0.land == Int32(w.step) }) {
@@ -313,7 +313,7 @@ final class NativeCaptureTests: XCTestCase {
                     func cleaned(_ i: Int) { if before.field.infection[i] > w.field.infection[i] { spray = true } }
                     cleaned(j); w.field.neighbors(j, cleaned)
                 }
-                if w.combat.events.contains(where: { $0.step == w.step && $0.body == b.id && ($0.kind == .rifle || $0.kind == .blast) }) {
+                if w.motion.events.contains(where: { $0.step == w.step && $0.body == b.id && ($0.kind == .rifle || $0.kind == .blast) }) {
                     strike = true
                 }
             }
@@ -325,23 +325,23 @@ final class NativeCaptureTests: XCTestCase {
     func testFleeingRunnerTurnsOnTheSameBodyTwoTicksAfterBite() throws {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         var state = WorldState(field: .init(w: 8, h: 8))
-        state.combat.spawn(.zombie, 0, .init(4, 4, 0))
-        state.combat.spawn(.runner, 0, .init(4.4, 4, 0))
-        let runner = state.combat.bodies[1].id, id = "combat-\(runner)"
+        state.motion.spawn(.zombie, 0, .init(4, 4, 0))
+        state.motion.spawn(.runner, 0, .init(4.4, 4, 0))
+        let runner = state.motion.bodies[1].id, id = "combat-\(runner)"
         state.advance(to: start)
         for tick in 1...3 {
             state.advance(to: start + Double(tick) * WorldClock.dt)
-            let w = state.snapshot(), b = try XCTUnwrap(w.combat.bodies.first { $0.id == runner })
+            let w = state.snapshot(), b = try XCTUnwrap(w.motion.bodies.first { $0.id == runner })
             let actor = try XCTUnwrap(combatFigures(world: w, alpha: 0.5).first { $0.id == id })
-            let bite = try XCTUnwrap(w.combat.events.first { $0.kind == .bite && $0.body == runner })
+            let bite = try XCTUnwrap(w.motion.events.first { $0.kind == .bite && $0.body == runner })
             XCTAssertEqual(bite.step, 1)
             XCTAssertLessThan(hypot(bite.to.x - bite.from.x, bite.to.y - bite.from.y), 0.7)
-            XCTAssertEqual(w.combat.bodies[0].target, Int32(runner))
+            XCTAssertEqual(w.motion.bodies[0].target, Int32(runner))
             XCTAssertEqual(actor.state, .mutateBurst)
             XCTAssertEqual(actor.strain, .outbreak)
             XCTAssertEqual(b.kind, tick < 3 ? .runner : .zombie)
-            XCTAssertEqual(w.combat.alive(0), tick < 3 ? 1 : 2)
-            XCTAssertEqual(w.combat.events.first { $0.kind == .turn && $0.body == runner }?.step, tick < 3 ? nil : 3)
+            XCTAssertEqual(w.motion.alive(0), tick < 3 ? 1 : 2)
+            XCTAssertEqual(w.motion.events.first { $0.kind == .turn && $0.body == runner }?.step, tick < 3 ? nil : 3)
         }
     }
 
@@ -373,27 +373,27 @@ final class NativeCaptureTests: XCTestCase {
         var crews = [Crew(slot: 2, role: .military, reserve: 0, deployedMask: 0b11111,
                           phase: .working, lane: .init(a, q, reversing: false))]
         let zone = Containment(strength: 1)
-        state.combat.spawn(.rifle, 0, .init(4, 4, 0), slot: crews[0].slot)
-        state.combat.spawn(.zombie, 0, .init(10, 4, 0))
-        state.combat.bodies[1].hp = 1
-        let rifle = state.combat.bodies[0].id, victim = state.combat.bodies[1].id
-        state.combat.orders(&state.field, crews: &crews, zones: ["": zone], step: 1, seed: 0)
-        let shot = try XCTUnwrap(state.combat.events.first { $0.body == rifle })
+        state.motion.spawn(.rifle, 0, .init(4, 4, 0), slot: crews[0].slot)
+        state.motion.spawn(.zombie, 0, .init(10, 4, 0))
+        state.motion.bodies[1].hp = 1
+        let rifle = state.motion.bodies[0].id, victim = state.motion.bodies[1].id
+        state.motion.orders(&state.field, crews: &crews, zones: ["": zone], step: 1, seed: 0)
+        let shot = try XCTUnwrap(state.motion.events.first { $0.body == rifle })
         XCTAssertEqual(shot.kind, .rifle)
         XCTAssertEqual(shot.from.x, 4)
         XCTAssertEqual(shot.to.x, 10)
-        XCTAssertEqual(state.combat.alive(0), 1)
-        state.combat.resolve(&state.field, step: 1)
-        let body = try XCTUnwrap(state.combat.bodies.first { $0.id == victim })
+        XCTAssertEqual(state.motion.alive(0), 1)
+        state.motion.step(&state.field, step: 1)
+        let body = try XCTUnwrap(state.motion.bodies.first { $0.id == victim })
         XCTAssertEqual(body.surface, .air)
         XCTAssertGreaterThan(body.p.x, 10)
-        XCTAssertEqual(state.combat.alive(0), 0)
+        XCTAssertEqual(state.motion.alive(0), 0)
         state.clock.simTime = WorldClock.dt
         let flying = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
         XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
-        for tick in 2...12 { state.combat.resolve(&state.field, step: tick) }
-        XCTAssertFalse(state.combat.bodies.contains { $0.id == victim })
-        let corpse = try XCTUnwrap(state.combat.corpses.first { $0.id == victim })
+        for tick in 2...12 { state.motion.step(&state.field, step: tick) }
+        XCTAssertFalse(state.motion.bodies.contains { $0.id == victim })
+        let corpse = try XCTUnwrap(state.motion.corpses.first { $0.id == victim })
         state.clock.simTime = 12 * WorldClock.dt
         let fallen = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
         XCTAssertNil(fallen.tilt)
@@ -415,8 +415,8 @@ final class NativeCaptureTests: XCTestCase {
             guard let c = w.crews.first(where: { $0.phase == .working && $0.role == .military && $0.thermal != nil }),
                   let aim = c.thermal else { continue }
             XCTAssertTrue((14...20).contains(c.position(1).cityDistance(aim.cityFoot)))
-            for event in w.combat.events where event.step == w.step {
-                guard w.combat.bodies.contains(where: { $0.id == event.body && $0.slot == c.slot }) else { continue }
+            for event in w.motion.events where event.step == w.step {
+                guard w.motion.bodies.contains(where: { $0.id == event.body && $0.slot == c.slot }) else { continue }
                 let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(event.body)" })
                 let aim = try XCTUnwrap(actor.aim)
                 XCTAssertTrue(actor.elevatedAim)

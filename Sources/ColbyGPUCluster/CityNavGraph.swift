@@ -1,6 +1,16 @@
 import CoreGraphics
 import Foundation
 
+struct PlanQueue: Sendable {
+    private var pending: [UInt32] = [], waiting = Set<UInt32>(), admitted = Set<UInt32>()
+    private(set) var searches = 0, tick = -1
+    mutating func begin(_ step: Int) { guard tick != step else { return }
+        tick = step; searches = 0; admitted = Set(pending.prefix(12))
+        waiting.subtract(admitted); pending.removeFirst(admitted.count) }
+    mutating func admit(_ id: UInt32) -> Bool {
+        if admitted.remove(id) != nil || searches + admitted.count < 12 && pending.isEmpty { searches += 1; return true }
+        if waiting.insert(id).inserted { pending.append(id) }; return false } }
+
 extension CityMobilityGraph {
     struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
         func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }

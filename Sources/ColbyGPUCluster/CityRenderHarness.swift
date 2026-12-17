@@ -272,9 +272,9 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
             var hit = false
             director.benchmarkInputs = { w, _ in
                 if shot == "w32-heli-reinforcement", w.clock.step == 1, let island = w.field.islands.sorted().last { w.seedZone(island, strength: 1) }
-                guard !hit, let b = w.combat.bodies.first(where: { $0.kind == .rifle && !$0.winching && $0.surface == .ground && $0.hp > 0
+                guard !hit, let b = w.motion.bodies.first(where: { $0.kind == .rifle && !$0.winching && $0.surface == .ground && $0.hp > 0
                     && (w.crews[$0.slot].air != nil) == (shot == "w32-heli-reinforcement") }) else { return }
-                w.combat.impulses.append(.init(o: b.p, dir: nil, radius: 0.6, force: 0, damage: b.hp, body: b.id)); hit = true }
+                w.motion.impulses.append(.init(o: b.p, dir: nil, radius: 0.6, force: 0, damage: b.hp, body: b.id)); hit = true }
         case "w32-spill-overwhelm":
             let ids = ["n15", "n16", "n8"].map { scape.allocations.plotIDsByHost[$0]!.first! }
             director.benchmarkInputs = { w, _ in if w.clock.step == 1 { for id in ids { w.seedZone(id, strength: 1) } } }
@@ -293,16 +293,16 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                 for (k, i) in front.enumerated() { w.field.setWall(i, hp[k % hp.count]) }
                 guard shot == "w32-wall-breach", !front.isEmpty else { return }
                 let p = w.field.center(front[front.count / 2]), z = Float(w.field.plotZ[Int(ord)])
-                w.combat.rebuildBarriers(w.field, changed: front)
-                w.combat.spawned[ord] = 2; w.combat.spawnedAt[ord] = w.clock.step
-                for x: Float in [-0.3, 0.3] { w.combat.spawn(.zombie, ord, .init(Float(p.x) + x, Float(p.y) - 1.2, z)) }
-                w.combat.spawn(.runner, ord, .init(Float(p.x), Float(p.y) + 1.3, 0)) }
+                w.motion.rebuildBarriers(w.field, changed: front)
+                w.motion.spawned[ord] = 2; w.motion.spawnedAt[ord] = w.clock.step
+                for x: Float in [-0.3, 0.3] { w.motion.spawn(.zombie, ord, .init(Float(p.x) + x, Float(p.y) - 1.2, z)) }
+                w.motion.spawn(.runner, ord, .init(Float(p.x), Float(p.y) + 1.3, 0)) }
         case "wall-fire", "ruin-repair":
             let plot = scape.plots.first { !$0.isCivic }!
             var climber = false
             director.benchmarkInputs = { w, _ in
-                let ord = w.field.ordinal[plot.id]!, range = w.combat.boxRange[Int(ord)]
-                guard let wall = w.combat.boxes[range].last else { return }
+                let ord = w.field.ordinal[plot.id]!, range = w.motion.boxRange[Int(ord)]
+                guard let wall = w.motion.boxes[range].last else { return }
                 let point = CGPoint(x: wall.maxX - 0.01, y: wall.footprint.midY)
                 if w.clock.step == 1 {
                     func distance(_ k: Int) -> CGFloat { plot.buildings[k].footprint(at: plot.footprint.origin).cityCenter.cityDistance(wall.footprint.cityCenter) }
@@ -311,17 +311,17 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                     else { w.strike(id, at: point, z: wall.minZ + 0.9, origin: plot.footprint.origin) } }
                 if !climber, scenario == "wall-fire", w.clock.step >= 14, w.crews.contains(where: { $0.role == .fire && $0.phase == .rolling }) {
                     let start = SIMD3(Float(wall.maxX - 1.95), Float(wall.maxY + 0.31), Float(w.field.plotZ[Int(ord)]))
-                    guard w.combat.standable(start, w.field) else { return }
-                    w.combat.spawn(.zombie, ord, start); climber = true
-                    var b = w.combat.bodies.last!
-                    _ = w.combat.climb(&b, w.clock.step, w.field)
-                    w.combat.bodies[w.combat.bodies.count - 1] = b } }
+                    guard w.motion.standable(start, w.field) else { return }
+                    w.motion.spawn(.zombie, ord, start); climber = true
+                    var b = w.motion.bodies.last!
+                    _ = w.motion.climb(&b, w.clock.step, w.field)
+                    w.motion.bodies[w.motion.bodies.count - 1] = b } }
         default: break }
         var nextPoll = 1.0
         func fixtureFrame(_ date: Date, _ band: ZoomBand, _ palette: CityPaletteFrame) -> CityFrameState {
             let elapsed = date.timeIntervalSince(observedAt)
             if fireDrill, elapsed >= 3, nextPoll == 1, let state = director.worldState,
-               let firefighter = state.combat.bodies.first(where: { $0.kind == .fireman }) {
+               let firefighter = state.motion.bodies.first(where: { $0.kind == .fireman }) {
                 let f = state.field, p = CGPoint(x: CGFloat(firefighter.p.x), y: CGFloat(firefighter.p.y))
                 if let cell = f.cells(in: p.citySquare(6)).filter({ f.flags[$0] & WorldField.road != 0 })
                     .min(by: { f.center($0).cityDistance(p) < f.center($1).cityDistance(p) }) {
@@ -479,20 +479,20 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                 if w.step != loggedWorld?.step { audit.buildingParity(state, renderer) }
                 func coords(_ p: SIMD3<Float>) -> [Float] { [p.x, p.y, p.z] }
                 func xy(_ p: CGPoint) -> [CGFloat] { [p.x, p.y] }
-                func bodies(_ entries: [Combat.Body]) -> [[String: Any]] { entries.map { b in
+                func bodies(_ entries: [Locomotion.Body]) -> [[String: Any]] { entries.map { b in
                     let crew = b.winching ? w.crews[b.slot] : nil
                     let rendered = crew.flatMap { $0.air?.point(b.member, $0, w.field.plotZ[Int(b.plot)], w.beat) } ?? b.position(w.alpha)
                     return ["id": b.id, "kind": "\(b.kind)", "plot": b.plot == 0 ? "" : w.field.plotIDs[Int(b.plot) - 1],
                      "p": coords(b.p), "renderP": coords(rendered), "v": coords(b.v), "hp": b.hp,
-                     "tactic": "\(b.tactic)", "surface": "\(b.surface)", "slot": b.slot, "member": b.member, "load": b.load, "loose": w.combat.loose(b, w.field),
+                     "tactic": "\(b.tactic)", "surface": "\(b.surface)", "slot": b.slot, "member": b.member, "load": b.load, "loose": w.motion.loose(b, w.field),
                      "since": b.since, "floor": b.floor, "target": b.target, "aim": b.aim.map(coords) ?? [], "winching": b.winching, "camp": b.camp] } }
-                let events: [[String: Any]] = (w.combat.events + w.combat.retirements.values.sorted { $0.body < $1.body })
+                let events: [[String: Any]] = (w.motion.events + w.motion.retirements.values.sorted { $0.body < $1.body })
                     .filter { $0.step > (loggedWorld?.step ?? -1) }.map {
                         ["kind": "\($0.kind)", "step": $0.step, "body": $0.body, "from": coords($0.from), "to": coords($0.to)] }
                 let crews: [[String: Any]] = w.crews.map { c in
                     let p = c.position(w.alpha)
                     return ["id": c.id, "role": c.role.rawValue, "slot": c.slot, "phase": "\(c.phase)", "plot": c.plot,
-                            "p": [p.x, p.y, c.air?.altitude(w.alpha) ?? 0], "target": c.target, "deployed": c.deployed, "reserve": c.reserve, "deployedMask": c.deployedMask] }
+                            "p": [p.x, p.y, c.height(w.alpha)], "target": c.target, "deployed": c.deployed, "reserve": c.reserve, "deployedMask": c.deployedMask] }
                 func parcels(_ entries: [WorldState.Parcel], at step: Double) -> [[String: Any]] { entries.map { p in
                     ["p": coords(p.position(step)), "aim": p.aim.map(coords) ?? [], "zone": p.zone, "kind": "\(p.kind)",
                      "src": p.src, "t0": p.t0, "land": p.land, "cell": p.cell, "mass": p.mass] } }
@@ -508,7 +508,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                     return before > after ? ["cell": i, "p": xy(w.field.center(i)), "from": before, "to": after] : nil } } ?? []
                 let k = state.kaiju
                 let row: [String: Any] = ["step": w.step, "time": w.simTime, "alpha": w.alpha, "frame": index, "events": events,
-                    "bodies": bodies(w.combat.bodies), "corpses": bodies(w.combat.corpses), "impulseSites": w.combat.sites.map(xy), "spillCount": w.spillCount,
+                    "bodies": bodies(w.motion.bodies), "corpses": bodies(w.motion.corpses), "impulseSites": w.motion.sites.map(xy), "spillCount": w.spillCount,
                     "walls": w.field.barrierBases.keys.sorted().map { [$0, Int(w.field.sealed[$0])] },
                     "parcels": ["alive": w.parcels.count, "landed": w.landed.count, "flight": parcels(w.parcels, at: Double(w.step) + w.alpha),
                                 "impacts": parcels(w.landed, at: Double(w.step))] as [String: Any],
@@ -516,7 +516,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                     "wrecks": w.wrecks.keys.sorted(), "wreckPoses": haul, "crews": crews, "repairs": repairs, "rubbleDrops": cleared,
                     "craters": w.craters.keys.sorted(), "zones": w.containments.keys.reduce(into: [String: String]()) { $0[$1] = w.phase($1).map { "\($0)" } },
                     "abyss": state.fantasy.cthulhu.map { ["stage": "\($0.stage)", "site": xy($0.site)] as [String: Any] } ?? [:],
-                    "kaiju": ["p": [k.x, k.y], "stride": k.stride, "phase": k.step, "feet": w.combat.feet.map(xy)] as [String: Any],
+                    "kaiju": ["p": [k.x, k.y], "stride": k.stride, "phase": k.step, "feet": w.motion.feet.map(xy)] as [String: Any],
                     "thermal": k.target.map { [$0.x, $0.y, k.targetZ] } ?? []]
                 trace.append(try JSONSerialization.data(withJSONObject: row, options: .sortedKeys)); trace.append(10)
                 (loggedWorld, loggedViolations) = (w, audit.violations) }
@@ -1050,16 +1050,16 @@ enum TourCheck: String, CaseIterable {
                     if slot >= 0 && next.tow != wreck.tow { pop("wreck \(wreck.id) changed its tow assignment") }
                 } else if !w.crews.indices.contains(slot) || w.crews[slot].role != .tow || !home(w.crews[slot], w) {
                     pop("wreck \(wreck.id) disappeared before its tow returned") } } }
-        private func checkBodies(_ w: WorldSnapshot, previous: WorldSnapshot?) { let c = w.combat, f = w.field
-            func index(_ a: [Combat.Body]?) -> [UInt32: Combat.Body] { Dictionary(uniqueKeysWithValues: (a ?? []).lazy.map { ($0.id, $0) }) }
-            func event(_ b: Combat.Body) -> Combat.Event? { c.retirements[b.id].flatMap { $0.step == w.step ? $0 : nil } }
+        private func checkBodies(_ w: WorldSnapshot, previous: WorldSnapshot?) { let c = w.motion, f = w.field
+            func index(_ a: [Locomotion.Body]?) -> [UInt32: Locomotion.Body] { Dictionary(uniqueKeysWithValues: (a ?? []).lazy.map { ($0.id, $0) }) }
+            func event(_ b: Locomotion.Body) -> Locomotion.Event? { c.retirements[b.id].flatMap { $0.step == w.step ? $0 : nil } }
             func invalid(_ id: UInt32, _ why: String) { fail(.locality, "step \(w.step): body \(id) \(why)") }
-            var old = index(previous?.combat.bodies), dead = index(previous?.combat.corpses), members = SIMD16<UInt8>.zero, used = SIMD16<Int>.zero
+            var old = index(previous?.motion.bodies), dead = index(previous?.motion.corpses), members = SIMD16<UInt8>.zero, used = SIMD16<Int>.zero
             for b in c.bodies { let start = old.removeValue(forKey: b.id), p = CGPoint(city: b.p), ord = Int(b.plot)
                 if let start, start.surface == .dead, b.surface != .dead || w.simTime - start.since >= 1.5 { invalid(b.id, "did not settle") }
                 if b.kind.crew || b.slot >= 0 {
                     guard w.crews.indices.contains(b.slot) else { invalid(b.id, "invalid crew"); continue }
-                    let crew = w.crews[b.slot], squad = Combat.squad(crew.role), bit = UInt8(1) << b.member
+                    let crew = w.crews[b.slot], squad = Locomotion.squad(crew.role), bit = UInt8(1) << b.member
                     if !squad.indices.contains(b.member) || squad[b.member] != b.kind || members[b.slot] & bit != 0 { fail(.crewBudget, "combat-\(b.id) invalid squad slot") }
                     members[b.slot] |= bit
                     if b.surface == .water { fail(.noPop, "step \(w.step): crew \(b.id) in water") }
@@ -1067,7 +1067,7 @@ enum TourCheck: String, CaseIterable {
                         let origin = CGPoint(city: b.prev), bounds = b.kind == .worker && f.islandOrd[ord] ? f.plotRects[ord] : nil
                         if let air = crew.air {
                             if !b.winching || crew.phase != .onScene || air.extracting || origin.cityDistance(crew.position(1)) > 0.01
-                                || abs(b.prev.z - Float(air.z)) > 0.01 { invalid(b.id, "not winching under \(crew.id)") }
+                                || abs(b.prev.z - Float(crew.height(1))) > 0.01 { invalid(b.id, "not winching under \(crew.id)") }
                         } else if !crew.deployed || origin.cityDistance(CGPoint(city: c.gate(crew, f, bounds))) > 2.0001 { invalid(b.id, "not at \(crew.id)") }
                         if previous.crews[b.slot].deployedMask & bit != 0 { used[b.slot] += 1; changes.append("reinforcement") } }
                 } else if start == nil, previous != nil, c.spawnedAt[b.plot] != w.step,
@@ -1081,7 +1081,7 @@ enum TourCheck: String, CaseIterable {
                     if f.islandOrd[ord] && !f.plotRects[ord].contains(p) { fail(.containmentSealed, "step \(w.step): \(b.id) left island \(ord)") }
                     if let start, start.surface == .ground, b.impactTime == 0, start.p != b.p {
                         let a = CGPoint(city: start.p), m = CGPoint(city: b.position(0.5))
-                        if previous!.combat.held(start, to: b.p, f, step: w.step) || w.combat.barriers.contains(where: {
+                        if previous!.motion.held(start, to: b.p, f, step: w.step) || w.motion.barriers.contains(where: {
                             start.p.z < Float($0.maxZ) - 0.001 && start.p.z + 0.55 >= Float($0.minZ)
                                 && (citySegmentIntersects(a, m, $0.footprint) || citySegmentIntersects(m, p, $0.footprint))
                         }) { fail(.containmentSealed, "step \(w.step): \(b.id) crossed a held line or wall") } } }
@@ -1100,11 +1100,11 @@ enum TourCheck: String, CaseIterable {
                 if b.slot != -1 || b.surface != .dead || source?.surface != .dead || source?.kind != b.kind || b.since != (prior?.since ?? w.simTime)
                     || prior == nil && (event(b)?.kind != .settle || w.simTime - source!.since < 1.5) { invalid(b.id, "unexplained corpse") } }
             var overflow = c.corpses.count + dead.values.count { event($0)?.kind != .haul } - 40
-            for b in [previous.combat.corpses, previous.combat.bodies].joined() where dead[b.id] != nil || old[b.id] != nil {
+            for b in [previous.motion.corpses, previous.motion.bodies].joined() where dead[b.id] != nil || old[b.id] != nil {
                 let exit = event(b), age = w.simTime - b.since, corpse = dead[b.id] != nil
                 switch exit?.kind {
                 case .board where b.kind.crew && b.hp > 0 && b.surface != .air:
-                    if b.load == 2, let cargo = previous.combat.corpses.first(where: { $0.id == b.target }), event(cargo)?.kind != .haul { invalid(b.id, "boarded without cargo") }
+                    if b.load == 2, let cargo = previous.motion.corpses.first(where: { $0.id == b.target }), event(cargo)?.kind != .haul { invalid(b.id, "boarded without cargo") }
                 case .evacuate where b.kind == .runner && b.hp > 0 && b.surface != .air: break
                 case .decay where !corpse && !b.kind.crew && b.surface == .water && age >= 1: break
                 case .decay where corpse && (age >= 200 || overflow > 0 && b.since <= (c.corpses.first?.since ?? .infinity)): overflow -= 1
@@ -1115,27 +1115,27 @@ enum TourCheck: String, CaseIterable {
                     fail(b.surface == .air ? .ballistic : .noPop, "step \(w.step): lost \(b.id)") } }
             for e in c.retirements.values where e.step == w.step { changes.append("\(e.kind)") }
             for key in changes { counts[key, default: 0] += 1 } }
-        private func grounded(_ b: Combat.Body, _ w: WorldSnapshot) -> Bool { b.surface != .air && b.surface != .water && !winching(b, w) }
-        private func checkSolid(_ b: Combat.Body, at position: SIMD3<Float>, world w: WorldSnapshot) {
+        private func grounded(_ b: Locomotion.Body, _ w: WorldSnapshot) -> Bool { b.surface != .air && b.surface != .water && !winching(b, w) }
+        private func checkSolid(_ b: Locomotion.Body, at position: SIMD3<Float>, world w: WorldSnapshot) {
             let p = CGPoint(city: position), z = CGFloat(position.z), own = b.surface == .roof || b.surface == .wall || b.surface == .mantle ? Int(b.box) : -1
             func inside(_ box: CityWorldBox) -> Bool { z >= box.minZ && z < box.maxZ - 0.001 && box.footprint.cityInset(-0.28).contains(p) }
-            var hit = w.combat.barriers.contains(where: inside)
-            w.combat.nearby(p.citySquare(0.28)) { i, box in if i != own && inside(box) { hit = true } }
+            var hit = w.motion.barriers.contains(where: inside)
+            w.motion.nearby(p.citySquare(0.28)) { i, box in if i != own && inside(box) { hit = true } }
             if hit { fail(.continuity, "step \(w.step) alpha \(w.alpha): body \(b.id) (\(b.kind) \(b.surface)) inside a solid at \(position), travelling to \(b.p)") } }
         private func checkLocality(_ old: WorldSnapshot, _ w: WorldSnapshot) { let a = old.field, b = w.field
             guard a.w == b.w, a.h == b.h, a.origin == b.origin, a.cell == b.cell else {
                 fail(.locality, "step \(w.step): field changed geometry"); return }
             if a.sealed != b.sealed {
                 for i in a.sealed.indices where a.sealed[i] != b.sealed[i] { let delta = Int(b.sealed[i]) - Int(a.sealed[i]), p = b.center(i)
-                    let builders = old.combat.bodies.count { body in
+                    let builders = old.motion.bodies.count { body in
                         (body.kind == .heavy || body.kind == .hazmat || body.kind == .worker) && body.hp > 0 && body.surface == .ground
                             && (delta < 0 || body.load == 1) && p.cityDistance(CGPoint(city: body.p)) <= 0.9001 }
-                    let pounders = old.combat.bodies.count { body in
-                        body.kind == .zombie && body.hp > 0 && body.surface == .ground && old.combat.barrierCell.indices.contains { k in
-                            old.combat.barrierCell[k] == i && old.combat.barriers[k].footprint.cityDistance(to: CGPoint(city: body.p)) <= 2.5 } }
+                    let pounders = old.motion.bodies.count { body in
+                        body.kind == .zombie && body.hp > 0 && body.surface == .ground && old.motion.barrierCell.indices.contains { k in
+                            old.motion.barrierCell[k] == i && old.motion.barriers[k].footprint.cityDistance(to: CGPoint(city: body.p)) <= 2.5 } }
                     let breach = b.sealed[i] == 0 && b.flags[i] & WorldField.walled != 0 && a.sealed[i] >= 200
                     let valid = breach ? a.flags[i] & WorldField.walled != 0 && Int(a.sealed[i]) - 12 * pounders < 200
-                        && w.combat.events.contains { $0.kind == .breach && $0.step == w.step && b.index(CGPoint(city: $0.to)) == i }
+                        && w.motion.events.contains { $0.kind == .breach && $0.step == w.step && b.index(CGPoint(city: $0.to)) == i }
                         : (0...pounders).contains { hits in (0...builders).contains { n in
                             let base = Int(a.sealed[i]) - 12 * hits
                             return UInt8(clamping: base + n * 64) == b.sealed[i] || UInt8(clamping: base - n * 128) == b.sealed[i] } }
@@ -1153,7 +1153,7 @@ enum TourCheck: String, CaseIterable {
                 if p.kind == .debris { deposits.insert(i) }
                 if p.kind == .ember || p.hot { charred.insert(i) } }
             for world in [old, w] {
-                for body in world.combat.bodies { if let i = b.index(CGPoint(city: body.p)) { allow(i) } }
+                for body in world.motion.bodies { if let i = b.index(CGPoint(city: body.p)) { allow(i) } }
                 for c in world.crews where c.air == nil && c.deployed { if let i = b.index(c.position(1)) { allow(i) } }
                 for i in world.wrecks.keys { allow(i) } }
             let golem = w.crews.first { $0.role == .golem && $0.deployed }?.position(1)
@@ -1166,11 +1166,11 @@ enum TourCheck: String, CaseIterable {
                 guard infection || other || a.rubble[i] != b.rubble[i] || a.moss[i] != b.moss[i] || a.scorch[i] != b.scorch[i] else { continue }
                 let p = b.center(i)
                 func near(_ test: (Int) -> Bool) -> Bool { var found = test(i); b.neighbors(i) { if !found { found = test($0) } }; return found }
-                func clearing() -> Bool { golem.map({ p.cityDistance($0) <= 3 }) == true || w.combat.bodies.contains {
+                func clearing() -> Bool { golem.map({ p.cityDistance($0) <= 3 }) == true || w.motion.bodies.contains {
                     $0.kind == .worker && $0.surface == .ground && $0.hp > 0 && p.cityDistance(CGPoint(city: $0.p)) <= 1.2 } }
                 let tending = Int(b.plot[i]) == current, moss = Int(b.moss[i]) - Int(a.moss[i])
                 if moss != 0, !(tending && abs(moss) <= 16), !(moss < 0 && (a.fire[i] > 0 || b.fire[i] > 0 && moss >= -47 || clearing())),
-                   !w.combat.retirements.values.contains(where: { $0.step == w.step && ($0.kind == .absorb || $0.kind == .decay) && b.index(CGPoint(city: $0.from)) == i }),
+                   !w.motion.retirements.values.contains(where: { $0.step == w.step && ($0.kind == .absorb || $0.kind == .decay) && b.index(CGPoint(city: $0.from)) == i }),
                    !w.craters.contains(where: { b.index($0.value) == i && (old.craters[$0.key] != $0.value || w.pendingImpacts[$0.key] == w.step) }) {
                     fail(.locality, "step \(w.step): unexplained moss change at \(i)") }
                 if a.rubble[i] > b.rubble[i], (w.wrecks[i]?.tow ?? -1) < 0, !clearing() {
@@ -1182,12 +1182,12 @@ enum TourCheck: String, CaseIterable {
                        && b.bounds[$0]?.cityInset(-3.5 - b.cell / 2).contains(p) == true }) {
                     fail(.locality, "step \(w.step): rubble at \(i) without contact or debris") }
                 if b.scorch[i] > a.scorch[i], !(tending && b.scorch[i] - a.scorch[i] <= 16), Int(b.scorch[i]) > Int(b.fire[i]) * 4 / 5, !charred.contains(i),
-                   !w.combat.feet.contains(where: { p.cityDistance($0) <= b.cell * 1.5 }) {
+                   !w.motion.feet.contains(where: { p.cityDistance($0) <= b.cell * 1.5 }) {
                     fail(.locality, "step \(w.step): scorch at \(i) without decay, fire, foot or parcel") }
                 if local.contains(i) || near({ a.isActive($0) || b.isActive($0) }) || reconcile.contains(where: { $0.contains(p) }) { continue }
                 if !other && (!infection || near({ j in a.infection[j] > 0 && spores.contains { $0.contains(b.center(j)) } })) { continue }
                 fail(.locality, "step \(w.step): cell \(i) (\(p)) changed without a local source; water \(a.water[i])→\(b.water[i]), infection \(a.infection[i])→\(b.infection[i]), fire \(a.fire[i])→\(b.fire[i]), heat \(a.heat[i])→\(b.heat[i])") } }
-        private func winching(_ b: Combat.Body, _ w: WorldSnapshot) -> Bool {
+        private func winching(_ b: Locomotion.Body, _ w: WorldSnapshot) -> Bool {
             b.winching || w.crews.indices.contains(b.slot) && w.crews[b.slot].phase == .onScene && w.crews[b.slot].air?.extracting == true }
         func checkFrame(_ frame: CityFrameState, interpolated: Bool = true) { let w = frame.directives.world
             lifecycle(w)
@@ -1196,7 +1196,7 @@ enum TourCheck: String, CaseIterable {
                 for b in parked where a.worldPosition.cityDistance(b.worldPosition) < 2.5 {
                     fail(.continuity, "parked vehicles \(min(a.id, b.id)) and \(max(a.id, b.id)) within 2.5u at step \(w.step)") }
                 parked.append(a) }
-            if interpolated { for b in w.combat.bodies where b.p != b.prev && b.impactTime == 0 && grounded(b, w) {
+            if interpolated { for b in w.motion.bodies where b.p != b.prev && b.impactTime == 0 && grounded(b, w) {
                 checkSolid(b, at: b.position(w.alpha), world: w) } } }
         func observe(_ frame: CityFrameState, _ scape: CityScape) { let w = frame.directives.world, f = w.field, elapsed = w.beat - (start ?? w.beat)
             if start == nil { start = w.beat; checkDepot(w, "start") }
@@ -1213,16 +1213,16 @@ enum TourCheck: String, CaseIterable {
                 fail(.crewBudget, "invalid fleet") }
             for c in w.crews {
                 if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
-                if let air = c.air, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
-                   air.altitude(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
+                if c.air != nil, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
+                   c.height(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
                 if c.air == nil, c.s != c.prevS, c.role.isVehicle { let p = c.position(0), q = c.position(1)
                     if !frame.vehicles.ambient.contains(where: { car in let h = car.voxelHeading.direction
                         return car.id == c.id && h.dx * (q.x - p.x) + h.dy * (q.y - p.y) > 0 }) { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
-            for b in w.combat.bodies where !winching(b, w) { let id = "combat-\(b.id)", p = CGPoint(city: b.p)
-                if b.surface == .ground { let support = w.combat.support(b.p, f)
+            for b in w.motion.bodies where !winching(b, w) { let id = "combat-\(b.id)", p = CGPoint(city: b.p)
+                if b.surface == .ground { let support = w.motion.support(b.p, f)
                     if support.surface != .ground || abs(b.p.z - support.z) > 0.05 { fail(.surfaceZ, id) } }
                 if b.surface == .wall || b.surface == .roof {
-                    if w.combat.boxes.indices.contains(Int(b.box)) { let box = w.combat.boxes[Int(b.box)]
+                    if w.motion.boxes.indices.contains(Int(b.box)) { let box = w.motion.boxes[Int(b.box)]
                         if b.surface == .roof ? !box.footprint.contains(p) || abs(CGFloat(b.p.z) - box.maxZ) > 0.05
                             : !box.footprint.cityInset(-0.37).contains(p) || abs((b.face == 0 ? p.x - box.maxX : p.y - box.maxY) - 0.31) > 0.05
                                 || !(box.minZ - 0.05...box.maxZ + 0.05).contains(CGFloat(b.p.z)) { fail(.surfaceZ, id) }
@@ -1244,14 +1244,14 @@ enum TourCheck: String, CaseIterable {
                     guard bounds.contains(f.center(i)) else { fail(.containmentSealed, "\(id): cordon leaks at \(i)"); break }
                     f.neighbors(i) { if open($0), seen.insert($0).inserted { queue.append($0) } } } }
             // Exercise the same interpolation at 60 Hz between unrendered 4 Hz samples.
-            guard w.crews.contains(where: \.deployed) || w.combat.bodies.contains(where: { $0.kind.crew }) else { previousCrew.removeAll(); return }
+            guard w.crews.contains(where: \.deployed) || w.motion.bodies.contains(where: { $0.kind.crew }) else { previousCrew.removeAll(); return }
             let maxScale = CityRenderBenchmark.scales.max()!, airborne = fallingIDs(w)
             for i in 0..<15 { let sampled = combatFigures(world: w, alpha: Double(i) / 15).filter { $0.duty != nil && !airborne.contains($0.id) }
                 for a in sampled where previousCrew.contains(where: { $0.id == a.id && projected(a).cityDistance(projected($0)) * maxScale > 6 }) { fail(.crewBudget, a.id) }
                 previousCrew = sampled } }
         private func projected(_ a: CityAgentFrame) -> CGPoint { IsoProjection.project(a.x, a.y, a.z) }
         private func fallingIDs(_ w: WorldSnapshot) -> Set<String> {
-            Set(w.combat.bodies.lazy.filter { $0.surface == .air || $0.impactTime > 0 || $0.surface == .water || self.winching($0, w) }.map { "combat-\($0.id)" }) }
+            Set(w.motion.bodies.lazy.filter { $0.surface == .air || $0.impactTime > 0 || $0.surface == .water || self.winching($0, w) }.map { "combat-\($0.id)" }) }
         func motion(_ frame: CityFrameState, _ camera: CityCamera) { var current: [String: CGPoint] = [:]
             func track(_ id: String, _ p: CGPoint, crew: Bool = false) {
                 if let q = previous[id], p.cityDistance(q) * camera.scale > 6 {
@@ -1268,7 +1268,7 @@ enum TourCheck: String, CaseIterable {
                 && max(abs(a.minX - b.minX), abs(a.maxX - b.maxX), abs(a.minY - b.minY), abs(a.maxY - b.maxY)) <= 0.25 }) else { return false }
             boxes.remove(at: i); return true }
         func buildingParity(_ frame: CityFrameState, _ renderer: CityRenderer) { var painter = renderer
-            let d = frame.directives, world = d.world, combat = world.combat, f = world.field
+            let d = frame.directives, world = d.world, combat = world.motion, f = world.field
             (painter.buildingPlans, painter.sitePoses, painter.ruinTiers, painter.power) = (frame.buildingPlans, frame.sitePoses, d.ruinTiers, d.power)
             painter.voxelFrame = .init(sample: CityPalette.sample(t: 0.5), frame: frame, time: world.beat, flash: 0, cameraScale: 1, interacting: false, displayScale: 1)
             for plot in renderer.scape.plots {
@@ -1294,7 +1294,7 @@ enum TourCheck: String, CaseIterable {
             defer { CityLiveQueue.audit = nil; CityLiveQueue.courtAudit = nil; CityLiveQueue.decalAudit = nil }
             let image = render(sink), view = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
             buildingParity(frame, renderer)
-            var barriers = world.combat.barriers, buildings = world.combat.boxes
+            var barriers = world.motion.barriers, buildings = world.motion.boxes
             for entity in entities { let id = entity.id, box = entity.box
                 let matches: Bool
                 if id.hasPrefix("cordon.") { matches = matchSolid(box, &barriers, exact: true) }
@@ -1487,7 +1487,7 @@ enum TourCheck: String, CaseIterable {
             if world.plots[plot.id]?.life == .foundations { add("foundations", plot.id, plot.footprint.cityCenter, frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight) }
             if ledger.reserved(plot.id) { add("reservation", plot.id, plot.footprint.cityCenter, CityScale.plotSlabHeight) } }
         for c in world.crews where c.air != nil && c.role.isVehicle && c.phase == .working && !c.plot.isEmpty { let deck = frame.sitePoses[c.plot]?.deckZ ?? 0
-            add(c.id, c.plot, c.position(world.alpha), (deck + c.air!.altitude(world.alpha)) / 2) }
+            add(c.id, c.plot, c.position(world.alpha), (deck + c.height(world.alpha)) / 2) }
         // Follow a moving flame front or advancing road closure once per street frontage.
         func street(_ p: CGPoint) -> String { let spans = paths.roadFrontages.spans
             func distance(_ i: Int) -> CGFloat { let s = spans[i].segment; return cityPointSegmentDistance(p, s.a, s.b) }
@@ -1596,9 +1596,9 @@ enum TourCheck: String, CaseIterable {
         func mix<T>(_ value: T) { for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
         mix(world.sky.tier); mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
         mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
-        mix(world.containments.sorted { $0.key < $1.key }); mix(world.combat.bodies); mix(world.combat.corpses); mix(world.combat.events)
-        mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.combat.feet)
-        mix(world.parcels); mix(world.landed); mix(world.combat.retirements.sorted { $0.key < $1.key })
+        mix(world.containments.sorted { $0.key < $1.key }); mix(world.motion.bodies); mix(world.motion.corpses); mix(world.motion.events)
+        mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.motion.feet)
+        mix(world.parcels); mix(world.landed); mix(world.motion.retirements.sorted { $0.key < $1.key })
         mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount); mix(world.wind); mix(world.campers)
         let f = world.field
         for i in f.rubble.indices {
@@ -1649,10 +1649,10 @@ enum TourCheck: String, CaseIterable {
                 if i == 1400 {
                     let remaining = ["fire": world.fires.count, "wreck": world.wrecks.count, "containment": world.containments.count,
                                      "crater": world.craters.count, "infectedCells": world.field.infection.count { $0 > 0 },
-                                     "walls": world.field.sealed.count { $0 > 0 }, "loose": world.combat.bodies.count { world.combat.loose($0, world.field) },
-                                     "zombies": world.combat.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.combat.corpses.count]
+                                     "walls": world.field.sealed.count { $0 > 0 }, "loose": world.motion.bodies.count { world.motion.loose($0, world.field) },
+                                     "zombies": world.motion.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.motion.corpses.count]
                     clearAt350.append(remaining)
-                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.combat.corpses.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
+                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.motion.corpses.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
                 guard run == 0 else { continue }
                 func note(_ key: String) {
                     if let last = intervals[key]?.indices.last, intervals[key]![last][1] >= time - WorldClock.dt { intervals[key]![last][1] = time }
@@ -1669,7 +1669,7 @@ enum TourCheck: String, CaseIterable {
                 for id in priorZones where byPlot[id] == nil && world.log.events.contains(.containment(id, .cleared)) { note("cleared") }
                 priorZones = Set(byPlot.keys)
                 for key in audit.changes { note(key) }
-                for (key, empty) in [("corpses", world.combat.corpses.isEmpty), ("fire", world.fires.isEmpty),
+                for (key, empty) in [("corpses", world.motion.corpses.isEmpty), ("fire", world.fires.isEmpty),
                                      ("wreck", world.wrecks.isEmpty), ("crater", world.craters.isEmpty)] where !empty { note(key) }
                 if world.plots.values.contains(where: \.repairing) { note("repairing") }
                 if world.crews.contains(where: { $0.role == .golem && $0.phase != .idle }) { note("golem") }
@@ -1790,14 +1790,14 @@ enum TourCheck: String, CaseIterable {
                 let state = director.worldState!, grid = state.field, seedStep = state.clock.step + 1
                 guard state.containments.isEmpty, let truck = state.crews.first(where: { $0.role == .military && $0.air == nil && $0.phase == .idle }),
                       let (plot, ord) = scape.plots.cityFirst({ p -> (CityPlot, UInt16)? in
-                    guard !p.isCivic, let n = grid.ordinal[p.id], !state.combat.boxRange[Int(n)].isEmpty, let i = grid.index(p.footprint.cityCenter),
+                    guard !p.isCivic, let n = grid.ordinal[p.id], !state.motion.boxRange[Int(n)].isEmpty, let i = grid.index(p.footprint.cityCenter),
                           let stop = grid.routes?.route(to: grid.center(i), role: truck.role, slot: truck.slot, crews: state.crews).last?.end,
                           stop.y >= p.footprint.maxY, stop.cityDistance(CGPoint(x: p.footprint.midX, y: p.footprint.maxY - 3)) <= 14 else { return nil }
                     return (p, n) }) else { violations.append("\(name) has no eligible outbreak plot"); continue }
                 director.benchmarkInputs = { w, _ in if w.clock.step == seedStep { w.seedZone(plot.id, strength: 1) } }
                 while shots == 0 && warm < 240 * WorldClock.dt {
                     warm += WorldClock.dt
-                    let combat = tick(warm).directives.world.combat
+                    let combat = tick(warm).directives.world.motion
                     if combat.alive(ord) > 0 { shots = combat.events.count { $0.kind == .rifle || $0.kind == .blast || $0.kind == .miss } } }
                 director.benchmarkInputs = nil
                 if shots == 0 { violations.append("\(name) outbreak never engaged") }
@@ -1838,7 +1838,7 @@ enum TourCheck: String, CaseIterable {
                     if timing.scanned > count + 1 { violations.append("\(name) step \(w.step) scanned \(timing.scanned) for \(count) arrivals") }
                     if outbreak { landed.append(w.landed.count { $0.src >= syntheticSrc && $0.src < syntheticSrc + Int16(cap) && Int($0.land) == w.step }) }
                     stepped.append(ms); worldSteps.append(worldMs); lastStep = w.step }
-                peak = max(peak, w.combat.bodies.count) }
+                peak = max(peak, w.motion.bodies.count) }
             director.benchmarkInputs = nil
             let spills = director.worldState.spillCount, drops = director.worldState.parcelsDropped
             if !outbreak && drops > 0 { violations.append("\(name) dropped \(drops) parcels") }

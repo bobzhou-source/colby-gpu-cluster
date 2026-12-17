@@ -282,7 +282,7 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertTrue(zone.blueprint.isEmpty, "Island lockdowns never dispatch ground builders")
         XCTAssertEqual(active.directives.world.field.barrierCount, 0)
         XCTAssertFalse(active.directives.world.crews.contains { $0.role == .military && $0.phase != .idle })
-        XCTAssertTrue(active.directives.world.combat.bodies.isEmpty)
+        XCTAssertTrue(active.directives.world.motion.bodies.isEmpty)
         XCTAssertNil(active.fantasy.golem.threat)
         let after = sample(8)
         XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
@@ -316,7 +316,7 @@ final class SiteLifecycleTests: XCTestCase {
         let hold = sample(1, state: "drng+maint", running: true)
         XCTAssertEqual(hold.directives.sites[id]?.occupancy, .reserved)
         XCTAssertNil(hold.directives.ruinTiers[id])
-        XCTAssertEqual(hold.directives.world.combat.alive(try XCTUnwrap(hold.directives.world.field.ordinal[id])), 0)
+        XCTAssertEqual(hold.directives.world.motion.alive(try XCTUnwrap(hold.directives.world.field.ordinal[id])), 0)
         XCTAssertTrue(outbreak.cells.allSatisfy { hold.directives.world.field.infection[$0] == 0 })
         XCTAssertNil(hold.fantasy.golem.threat)
 

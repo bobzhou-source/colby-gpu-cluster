@@ -126,13 +126,13 @@ final class CityTrafficControlTests: XCTestCase {
         let cars = traffic(&baseline, at: now, clear)
         XCTAssertNil(baseline.takeCrash())
         for useImpulse in [false, true] {
-            var combat = Combat()
+            var combat = Locomotion()
             for car in cars {
                 let p = car.worldPosition
                 if useImpulse { combat.sites.append(p) }
                 else { combat.spawn(.zombie, 0, SIMD3(Float(p.x), Float(p.y), 0)) }
             }
-            simulation.worldState.combat = combat
+            simulation.worldState.motion = combat
             let threatened = trafficDirectives(simulation, now)
             var drivers = baseline
             for _ in 0..<3 { _ = traffic(&drivers, at: now, threatened) }
@@ -147,7 +147,7 @@ final class CityTrafficControlTests: XCTestCase {
             XCTAssertEqual(state.field.index(car.worldPosition), crash.cell)
             XCTAssertTrue(state.field.blocksDriving(crash.cell))
             let impact = state.field.center(crash.cell)
-            XCTAssertFalse(state.combat.sites.contains { $0.cityDistance(impact) < 0.001 }, "A wreck's shock must not trigger another crash")
+            XCTAssertFalse(state.motion.sites.contains { $0.cityDistance(impact) < 0.001 }, "A wreck's shock must not trigger another crash")
         }
     }
 
@@ -156,7 +156,7 @@ final class CityTrafficControlTests: XCTestCase {
         var baseline = CityVehicleSystem()
         let cars = traffic(&baseline, at: now, clear)
         var free = baseline
-        let moving = traffic(&free, at: now + step, clear)
+        let moving = traffic(&free, at: now + WorldClock.dt, clear)
         func road(_ p: CGPoint) -> Bool {
             guard let i = field.index(p), !field.blocksDriving(i) else { return false }
             return field.flags[i] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road
@@ -164,7 +164,7 @@ final class CityTrafficControlTests: XCTestCase {
         for car in cars {
             guard case let .ambient(h, _, _) = car.kind, road(car.worldPosition),
                   let next = moving.first(where: { $0.id == car.id && !$0.braking }) else { continue }
-            let travel = car.worldPosition.cityDistance(next.worldPosition), v = travel / step
+            let travel = car.worldPosition.cityDistance(next.worldPosition), v = travel / WorldClock.dt
             guard v > 2, cars.allSatisfy({ $0.id == car.id || $0.worldPosition.cityDistance(car.worldPosition) > 6 }) else { continue }
             func ahead(_ factor: CGFloat) -> CGPoint {
                 car.worldPosition.cityShift(h, car.roadStyle.length / 2 + 0.6 + factor * v * v / 18)
@@ -175,11 +175,11 @@ final class CityTrafficControlTests: XCTestCase {
                       !field.islandOrd[$0] && field.perimeterRects[$0].cityDistance(to: near) > 5
                   }) else { continue }
             for p in [far, near] {
-                var combat = Combat(), drivers = baseline
+                var combat = Locomotion(), drivers = baseline
                 combat.spawn(.zombie, UInt16(ord), SIMD3(Float(p.x), Float(p.y), 0))
-                simulation.worldState.combat = combat
+                simulation.worldState.motion = combat
                 let hazard = trafficDirectives(simulation, now)
-                let stopped = try XCTUnwrap(traffic(&drivers, at: now + step, hazard).first { $0.id == car.id })
+                let stopped = try XCTUnwrap(traffic(&drivers, at: now + WorldClock.dt, hazard).first { $0.id == car.id })
                 XCTAssertTrue(stopped.braking)
                 if p == far {
                     XCTAssertGreaterThan(stopped.worldPosition.cityDistance(car.worldPosition), 0)
@@ -217,13 +217,13 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertEqual(all.count, 4)
         XCTAssertEqual(neighbors.count, 2)
         var state = try XCTUnwrap(simulation.worldState)
-        for kind in [Combat.Kind.runner, .zombie] {
-            state.combat.spawn(kind, 0, SIMD3(Float(p.x), Float(p.y), 0))
-            state.combat.bodies[state.combat.bodies.count - 1].camp = camp
+        for kind in [Locomotion.Kind.runner, .zombie] {
+            state.motion.spawn(kind, 0, SIMD3(Float(p.x), Float(p.y), 0))
+            state.motion.bodies[state.motion.bodies.count - 1].camp = camp
         }
         for _ in 0..<2 {
             XCTAssertEqual(visible(state.snapshot()), neighbors)
-            state.combat.bodies.remove(at: try XCTUnwrap(state.combat.bodies.firstIndex { $0.camp == camp }))
+            state.motion.bodies.remove(at: try XCTUnwrap(state.motion.bodies.firstIndex { $0.camp == camp }))
         }
         XCTAssertEqual(visible(state.snapshot()), all)
     }
@@ -233,7 +233,7 @@ final class CityTrafficControlTests: XCTestCase {
         var baseline = CityVehicleSystem()
         let before = traffic(&baseline, at: now, clear)
         var free = baseline
-        let moving = traffic(&free, at: now + step, clear)
+        let moving = traffic(&free, at: now + WorldClock.dt, clear)
         let car = try XCTUnwrap(before.first { c in
             let p = c.worldPosition.cityShift(c.voxelHeading.direction, 0.25)
             guard let cell = field.index(p), field.flags[cell] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road else { return false }
@@ -241,13 +241,13 @@ final class CityTrafficControlTests: XCTestCase {
         })
         for foot in [false, true] {
             let p = car.worldPosition.cityShift(car.voxelHeading.direction, foot ? 2.4 : 0.25)
-            var combat = Combat()
+            var combat = Locomotion()
             if foot { combat.feet = [p] }
             else { combat.spawn(.runner, 0, SIMD3(Float(p.x), Float(p.y), 0)) }
-            simulation.worldState.combat = combat
+            simulation.worldState.motion = combat
             let blocked = trafficDirectives(simulation, now)
             var drivers = baseline
-            let stopped = try XCTUnwrap(traffic(&drivers, at: now + step, blocked).first { $0.id == car.id })
+            let stopped = try XCTUnwrap(traffic(&drivers, at: now + WorldClock.dt, blocked).first { $0.id == car.id })
             XCTAssertTrue(stopped.braking)
             XCTAssertEqual(stopped.worldPosition, car.worldPosition)
             XCTAssertNil(drivers.takeCrash())
@@ -259,7 +259,7 @@ final class CityTrafficControlTests: XCTestCase {
         var baseline = CityVehicleSystem()
         let starting = traffic(&baseline, at: now, clear)
         var clearDrivers = baseline
-        let arrived = traffic(&clearDrivers, at: now + step, clear), threshold = 1.4 * CGFloat(step) + 0.002
+        let arrived = traffic(&clearDrivers, at: now + WorldClock.dt, clear), threshold = 1.4 * WorldClock.dt + 0.002
         let (car, cell, unobstructed) = try XCTUnwrap(starting.lazy.compactMap { car -> (CityVehicle, Int, CGFloat)? in
             guard let i = field.index(car.worldPosition), field.flags[i] & WorldField.road != 0,
                   let ahead = arrived.first(where: { $0.id == car.id && !$0.braking }) else { return nil }
@@ -268,7 +268,7 @@ final class CityTrafficControlTests: XCTestCase {
         }.first)
         simulation.worldState.field.depositRubble(cell, 40)
         let rubble = trafficDirectives(simulation, now)
-        let slowed = try XCTUnwrap(traffic(&baseline, at: now + step, rubble).first { $0.id == car.id })
+        let slowed = try XCTUnwrap(traffic(&baseline, at: now + WorldClock.dt, rubble).first { $0.id == car.id })
         XCTAssertTrue(slowed.braking)
         XCTAssertGreaterThan(car.worldPosition.cityDistance(slowed.worldPosition), 0)
         XCTAssertLessThan(car.worldPosition.cityDistance(slowed.worldPosition), unobstructed)
@@ -353,7 +353,7 @@ final class CityTrafficControlTests: XCTestCase {
     private func advance(_ cars: inout [Car], using street: CityTrafficControl,
                          state: inout CityTrafficControl.RoadState, walkers: [CGPoint] = [], at date: Date) {
         var drivers = cars.map(\.driver)
-        let nearby = CityTrafficControl.Neighborhood(drivers.map(\.position))
+        let nearby = Occupancy(drivers.map(\.position))
         let limits = street.limits(cars.map(\.id), &drivers, state: &state, nearby: nearby,
                                    pedestrians: street.occupied(walkers), at: date, dt: step)
         for i in cars.indices {

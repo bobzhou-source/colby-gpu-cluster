@@ -91,7 +91,8 @@ final class BuildingEffectsTests: XCTestCase {
         var airborne = false, launch: Int32?, hit = false, returning = false
         for tick in 1...160 {
             state.advance(to: epoch + Double(tick) * WorldClock.dt)
-            let crew = try XCTUnwrap(state.crews.first { $0.id == "fireHeli" }), air = try XCTUnwrap(crew.air)
+            let crew = try XCTUnwrap(state.crews.first { $0.id == "fireHeli" })
+            XCTAssertNotNil(crew.air)
             XCTAssertFalse(state.crews.contains { $0.role == .fire && $0.air == nil && $0.plot == plot.id })
             if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
             let src = -Int16(crew.slot + 1)
@@ -100,11 +101,11 @@ final class BuildingEffectsTests: XCTestCase {
                 XCTAssertLessThanOrEqual(crew.position(1).cityDistance(destination), 0.30)
                 XCTAssertLessThanOrEqual(CGPoint(city: parcel.position(Double(parcel.land))).cityDistance(CGPoint(city: aim)), 1)
                 XCTAssertEqual(state.field.plot[Int(parcel.cell)], state.field.ordinal[plot.id])
-                XCTAssertEqual(air.z, deck.deckZ + 12, accuracy: 0.001)
+                XCTAssertEqual(crew.height(1), deck.deckZ + 12, accuracy: 0.001)
             }
             if launch == nil, let first = state.parcels.first(where: { $0.kind == .water && $0.src == src }) {
                 launch = first.t0; XCTAssertEqual(first.land - first.t0, 4)
-                XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
+                XCTAssertGreaterThan(crew.height(0), deck.deckZ + plot.civicArchetype.maxHeight)
                 XCTAssertEqual(state.field.water[cell], 0)
             }
             if let launch, state.landed.contains(where: { $0.kind == .water && $0.src == src && $0.cell == Int32(cell) }),
@@ -115,7 +116,7 @@ final class BuildingEffectsTests: XCTestCase {
             if crew.phase == .returning { returning = true }
             if returning && crew.phase == .idle {
                 XCTAssertTrue(state.field.depot.contains(crew.position(1)))
-                XCTAssertEqual(air.z, 0, accuracy: 0.001)
+                XCTAssertEqual(crew.height(1), 0, accuracy: 0.001)
                 XCTAssertTrue(airborne && hit)
                 return
             }
@@ -143,15 +144,15 @@ final class BuildingEffectsTests: XCTestCase {
                 replay.advance(to: date)
                 XCTAssertEqual(replay.field.infection, state.field.infection)
                 XCTAssertEqual(replay.crews.map { $0.position(1) }, state.crews.map { $0.position(1) })
-                XCTAssertEqual(replay.crews.map { $0.air?.z }, state.crews.map { $0.air?.z })
-                XCTAssertEqual(replay.combat.bodies.map(\.id), state.combat.bodies.map(\.id))
-                XCTAssertEqual(replay.combat.bodies.map(\.p), state.combat.bodies.map(\.p))
-                XCTAssertEqual(replay.combat.bodies.map(\.hp), state.combat.bodies.map(\.hp))
+                XCTAssertEqual(replay.crews.map { $0.height(1) }, state.crews.map { $0.height(1) })
+                XCTAssertEqual(replay.motion.bodies.map(\.id), state.motion.bodies.map(\.id))
+                XCTAssertEqual(replay.motion.bodies.map(\.p), state.motion.bodies.map(\.p))
+                XCTAssertEqual(replay.motion.bodies.map(\.hp), state.motion.bodies.map(\.hp))
             }
             let snap = state.snapshot(), crew = try XCTUnwrap(snap.crews.first { $0.id == "milHeli" })
             let air = try XCTUnwrap(crew.air)
             let figures = combatFigures(world: snap, alpha: 0.5).filter { $0.plotID == plot.id && $0.duty == .military }
-            let squad = snap.combat.bodies.filter { $0.slot == crew.slot }.sorted { $0.member < $1.member }
+            let squad = snap.motion.bodies.filter { $0.slot == crew.slot }.sorted { $0.member < $1.member }
             let infected = snap.field.islandCells.count { snap.field.plot[$0] == ordinal && snap.field.infection[$0] > 0 }
             if crew.phase == .working, !squad.isEmpty {
                 if !deployed {
@@ -159,14 +160,14 @@ final class BuildingEffectsTests: XCTestCase {
                     XCTAssertEqual(squad.map(\.id), squadIDs, "The soldiers who rappelled must be the ones on deck")
                     XCTAssertTrue(squad.allSatisfy { !$0.winching })
                     XCTAssertEqual(figures.count, squad.count)
-                    XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
+                    XCTAssertGreaterThan(crew.height(0), deck.deckZ + plot.civicArchetype.maxHeight)
                 }
                 deployed = true
-                fired = fired || snap.combat.events.contains { e in
+                fired = fired || snap.motion.events.contains { e in
                     (e.kind == .rifle || e.kind == .blast) && squad.contains { $0.id == e.body }
                 }
                 reduced = reduced || infected > 0 && infected < previous
-            } else if let a = figures.first, a.z > deck.deckZ && a.z < air.z {
+            } else if let a = figures.first, a.z > deck.deckZ && a.z < crew.height(1) {
                 if air.extracting {
                     XCTAssertEqual(squad.map(\.id), squadIDs)
                     XCTAssertEqual(Set(figures.map(\.id)), Set(squadIDs.map { "combat-\($0)" }))
@@ -182,7 +183,7 @@ final class BuildingEffectsTests: XCTestCase {
                 }
             }
             if snap.phase(plot.id) == .sweeping {
-                XCTAssertEqual(snap.combat.alive(ordinal), 0)
+                XCTAssertEqual(snap.motion.alive(ordinal), 0)
                 swept = true
             }
             previous = infected
@@ -205,37 +206,37 @@ final class BuildingEffectsTests: XCTestCase {
         let ord = try XCTUnwrap(state.field.ordinal[plot.id]), r = plot.footprint, water = Float(CanyonTerrain.waterZ)
         // The near rim opens onto a narrow channel, not twelve units of unobstructed ocean.
         let p = SIMD3(Float(r.midX), Float(r.maxY - 0.15), Float(deck.deckZ))
-        XCTAssertEqual(state.combat.support(p, state.field).surface, .ground)
-        XCTAssertEqual(state.combat.support(p + SIMD3(0, 0.16, 0), state.field).surface, .air)
-        state.combat.spawn(.zombie, ord, p)
-        let id = state.combat.bodies[0].id
+        XCTAssertEqual(state.motion.support(p, state.field).surface, .ground)
+        XCTAssertEqual(state.motion.support(p + SIMD3(0, 0.16, 0), state.field).surface, .air)
+        state.motion.spawn(.zombie, ord, p)
+        let id = state.motion.bodies[0].id
         let responderPoint = p + SIMD3(3.5, 0, 0)
-        state.combat.spawn(.fireman, ord, responderPoint)
-        let responder = state.combat.bodies[1].id
+        state.motion.spawn(.fireman, ord, responderPoint)
+        let responder = state.motion.bodies[1].id
         // Drive both bodies outward. The stronger crew shock stays aloft for more than one tick.
-        state.combat.impulses.append(.init(o: p - SIMD3(0, 2.45, 0), dir: nil, radius: 3.5, force: 9, damage: 2))
-        state.combat.impulses.append(.init(o: responderPoint - SIMD3(0, 0.55, 0), dir: nil, radius: 3.5, force: 12, damage: 2))
+        state.motion.impulses.append(.init(o: p - SIMD3(0, 2.45, 0), dir: nil, radius: 3.5, force: 9, damage: 2))
+        state.motion.impulses.append(.init(o: responderPoint - SIMD3(0, 0.55, 0), dir: nil, radius: 3.5, force: 12, damage: 2))
         state.advance(to: epoch)
         state.advance(to: epoch + WorldClock.dt)
-        let body = try XCTUnwrap(state.combat.bodies.first)
+        let body = try XCTUnwrap(state.motion.bodies.first)
         XCTAssertEqual(body.surface, .air)
-        let crew = try XCTUnwrap(state.combat.bodies.first { $0.id == responder })
+        let crew = try XCTUnwrap(state.motion.bodies.first { $0.id == responder })
         XCTAssertEqual(crew.surface, .air)
         let landing = crew.arc(crew.launchV.z / 14)
         XCTAssertLessThanOrEqual(CGFloat(landing.y), r.maxY - 0.29)
         let actor = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first)
         let t = Float(WorldClock.dt) / 2
         XCTAssertEqual(Float(actor.z), body.launch.z + body.launchV.z * t - 14 * t * t, accuracy: 0.05)
-        var splash: Combat.Event?
+        var splash: Locomotion.Event?
         for tick in 2...12 {
             state.advance(to: epoch + Double(tick) * WorldClock.dt)
-            let crew = try XCTUnwrap(state.combat.bodies.first { $0.id == responder })
+            let crew = try XCTUnwrap(state.motion.bodies.first { $0.id == responder })
             XCTAssertNotEqual(crew.surface, .water)
             XCTAssertEqual(crew.hp, 1)
-            if let event = state.combat.events.first(where: { $0.body == id && $0.kind == .splash }) { splash = event; break }
+            if let event = state.motion.events.first(where: { $0.body == id && $0.kind == .splash }) { splash = event; break }
         }
         XCTAssertEqual(try XCTUnwrap(splash).to.z, water, accuracy: 0.01)
-        XCTAssertEqual(state.combat.alive(ord), 0)
+        XCTAssertEqual(state.motion.alive(ord), 0)
     }
 
     @MainActor func testStandDownEvacuatesTheRunnerSettlesTheDeadAndSinksDrownedBodies() throws {
@@ -244,7 +245,7 @@ final class BuildingEffectsTests: XCTestCase {
         var field = WorldField(scape: city, paths: .init(scape: city))
         let ord = try XCTUnwrap(field.ordinal[plot.id]), deck = Float(field.plotZ[Int(ord)])
         let p = SIMD3(Float(r.midX), Float(r.maxY - 1.65), deck)
-        var combat = Combat()
+        var combat = Locomotion()
         combat.spawn(.runner, ord, p)
         combat.spawn(.zombie, ord, p)
         combat.spawn(.zombie, ord, p)
@@ -255,7 +256,7 @@ final class BuildingEffectsTests: XCTestCase {
         var crews: [Crew] = []
         for step in 1...8 {
             combat.orders(&field, crews: &crews, zones: [:], step: step, seed: 0)
-            combat.resolve(&field, step: step)
+            combat.step(&field, step: step)
             if step < 4 { XCTAssertTrue(combat.bodies.contains { $0.id == 2 && $0.surface == .water }) }
             if step < 6 { XCTAssertTrue(combat.bodies.contains { $0.id == 1 && $0.surface == .dead }) }
         }
@@ -484,8 +485,8 @@ final class BuildingEffectsTests: XCTestCase {
 
     func testBallisticWaterStopsAtFirstWallAndRetainsItsSplashForTwoTicks() throws {
         var state = WorldState(field: .init(w: 16, h: 10))
-        state.combat.boxes = [.init(x: 8, y: 6, w: 2, d: 4, z1: 6)]
-        state.combat.boxRange = [0..<1]
+        state.motion.boxes = [.init(x: 8, y: 6, w: 2, d: 4, z1: 6)]
+        state.motion.boxRange = [0..<1]
         let aim = SIMD3<Float>(19, 8.5, 0), target = try XCTUnwrap(state.field.index(.init(x: 19, y: 8.5)))
         state.advance(to: epoch)
         state.advance(to: epoch + WorldClock.dt) { world, _ in

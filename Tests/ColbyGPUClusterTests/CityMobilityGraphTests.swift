@@ -41,7 +41,7 @@ final class CityMobilityGraphTests: XCTestCase {
         let c = Driver(path: joined, style: .taxi, cruise: 4, start: start)
         var cars = [a, b, c]
         var reservations = CityTrafficControl.RoadState()
-        let nearby = CityTrafficControl.Neighborhood(cars.map(\.position))
+        let nearby = Occupancy(cars.map(\.position))
         let rules = CityTrafficControl(network: .empty)
         let limits = rules.limits(["a", "b", "c"], &cars, state: &reservations, nearby: nearby,
                                   pedestrians: [], at: start, dt: 1 / 30)
@@ -91,11 +91,11 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertEqual(system.lastTrafficSteps, 0)
         let car = try XCTUnwrap(initial.commuteByPlotID[plot.id]?.first)
         XCTAssertEqual(initial.assets[car.id]?.phase, .driving)
-        let rolling = sample(0.8)
-        XCTAssertLessThanOrEqual(system.lastTrafficSteps, CityVehicleSystem.maxTrafficSteps)
+        let rolling = sample(3 * WorldClock.dt)
+        XCTAssertEqual(system.lastTrafficSteps, 3 * CityVehicleSystem.laneSubsteps)
         XCTAssertNotEqual(rolling.assets[car.id]?.position, car.worldPosition)
         let resumed = sample(1800)
-        XCTAssertEqual(system.lastTrafficSteps, 0)
+        XCTAssertEqual(system.lastTrafficSteps, (7200 - 3) * 4)
         let asset = try XCTUnwrap(resumed.assets[car.id])
         XCTAssertEqual(asset.phase, .parked)
         XCTAssertEqual(asset.position, asset.spot?.center)
@@ -107,7 +107,7 @@ final class CityMobilityGraphTests: XCTestCase {
                          date: start + 1810, animate: true)
         XCTAssertEqual(sample(1810).assets[car.id]?.phase, .departing)
         XCTAssertNil(sample(3610).assets[car.id])
-        XCTAssertEqual(system.lastTrafficSteps, 0)
+        XCTAssertTrue(system.lastTrafficSteps.isMultiple(of: 4))
     }
 
     func testBackfillPullsOutAlongsideWaitingCarsWithoutLosingIdentityOrPaint() throws {
@@ -137,7 +137,7 @@ final class CityMobilityGraphTests: XCTestCase {
                          endedJobs: [], date: start, animate: true)
         let finish = CityVoxelVehicles.appearance(for: waitingCar).cacheKey
         for tick in 0...80 {
-            let live = frame(Double(tick) / 30)
+            let live = frame(Double(tick) * WorldClock.dt)
             let moving = try XCTUnwrap(live.commuteByPlotID[plot.id]?.first)
             XCTAssertEqual(moving.id, waitingCar.id)
             XCTAssertEqual(moving.roadStyleHash, waitingCar.roadStyleHash)
