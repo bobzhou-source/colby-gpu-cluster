@@ -1591,12 +1591,14 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       }
       if conflicts(stride) || entersHull(stride) {
         let leg = a.node.flatMap { zebraLegs[$0] }, stripe = leg?.to == a.walk.next ? leg?.stripe : nil
+        let recover = stripe == nil && !a.waiting && a.unspent >= 2 * radius
         let side = SIMD3(-stride.y, stride.x, 0)
         a.body.p = start
         for d in [(stride + side) * 0.70710677, (stride - side) * 0.70710677, side, -side, stride * 0.5, stride * 0.25] {
           var end = start + d
           let point = CGPoint(city: end)
-          guard !conflicts(d), graph.permits(origin, point, exiting: true), graph.isStaticallyClear(segmentFrom: origin, to: point),
+          guard !conflicts(d), graph.permits(origin, point, exiting: true),
+                graph.isStaticallyClear(segmentFrom: origin, to: point) || recover && graph.returnsToPavement(from: origin, to: point),
                 Self.onStripe(point, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
                 stimuli.canTraverse(from: origin, to: point), !entersHull(d) else { continue }
           // A rotated stride is no longer climbing the original step.

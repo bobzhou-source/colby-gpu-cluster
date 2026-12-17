@@ -2021,15 +2021,37 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
   }
   private static let walkerBuffer: CGFloat = 0.6
   func occupyCrosswalks(for car: Locomotion.Lane, in occupied: inout Set<Int>) {
-    let p = car.position, h = car.heading
-    _ = visitCrosswalks(at: p, heading: h, style: car.style) { i in
+    // Pedestrians take a full fixed step between vehicle publications. A
+    // turning nose may already be committed before it reaches the stripe.
+    let now = (car.position, car.heading)
+    var entry: CGFloat = 0, pose = now
+    if !onZebra(car, at: now.0, heading: now.1) {
+      // A car on a straight approach can still wait at the bar; do not
+      // reserve its crossing early and strand people on the opposite curb.
+      guard car.lane.curvature != 0 else { return }
+      entry = min(car.roadGap, car.speed * WorldClock.dt)
+      guard entry > 0 else { return }
+      pose = car.pose(entry)
+      guard onZebra(car, at: pose.0, heading: pose.1) else { return }
+    }
+    _ = visitCrosswalks(at: pose.0, heading: pose.1, style: car.style) { i in
       occupied.insert(i)
-      // On narrow junctions the rear bumper is still on the first zebra
-      // when the nose needs to brake for the second. Reserve both before
-      // someone steps into the exit lane, following the actual route.
-      guard abs(crosswalks[i].crossesHorizontal ? h.dx : h.dy) > 0.999 else { return false }
-      let rearClear = p.toward(bands[i].cityCenter).dot(h) + (Road.crosswalkDepth + car.style.length) / 2
-      let exit = car.pose(rearClear + Self.walkerBuffer)
+      // A narrow exit can leave no waiting room between stripes. Measure
+      // along the actual turn until the rear is clear, not the entry tangent.
+      let band = bands[i]
+      var d = entry
+      if abs(crosswalks[i].crossesHorizontal ? pose.1.dx : pose.1.dy) > 0.999 {
+        d += pose.0.toward(band.cityCenter).dot(pose.1) + (Road.crosswalkDepth + car.style.length) / 2
+      } else {
+        let reach = min(car.roadGap, entry + hypot(band.width, band.height) + car.style.length)
+        while d < reach {
+          d += Self.walkerBuffer / 2
+          let q = car.pose(d)
+          if !trafficBodiesOverlap(q.0, CityVehicleHeading(direction: q.1).direction, car.style.length, car.style.width,
+                                   band.cityCenter, .init(dx: 1, dy: 0), band.width, band.height) { break }
+        }
+      }
+      let exit = car.pose(d + Self.walkerBuffer)
       _ = visitCrosswalks(at: exit.0, heading: exit.1, style: car.style) { j in
         occupied.insert(j)
         return false

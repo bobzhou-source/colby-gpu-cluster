@@ -635,6 +635,12 @@ struct CityPathGraph: Sendable {
     func isClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool { permits(a, b) && isStaticallyClear(segmentFrom: a, to: b) }
     /// The closure-independent part of `isClear(segmentFrom:to:)`; stable for the graph's lifetime.
     func isStaticallyClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool { !surface.blocks(a, b, by: .solid) && walkable(a, b) }
+    /// A separation impulse can strand a foot outside the authored pavement.
+    /// Recovery must end on dry land, not a zebra or another traffic lane.
+    /// The body sweep still checks the full stride against physical obstacles.
+    func returnsToPavement(from a: CGPoint, to b: CGPoint) -> Bool {
+        !walkable(a) && !surface.blocks(b, b)
+    }
     private func walkable(_ a: CGPoint, _ b: CGPoint) -> Bool { let count = max(1, Int(ceil(a.cityDistance(b) / 0.15)))
         return (0...count).allSatisfy { walkable(blend(a, b, CGFloat($0) / CGFloat(count))) } }
     private mutating func add(_ p: CGPoint, _ kind: Kind? = nil, z: CGFloat? = nil, plot: String? = nil, authored: Bool = false) -> Int? {
