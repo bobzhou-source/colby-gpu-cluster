@@ -334,8 +334,8 @@ struct WorldSpace: Sendable {
     if shape.style != nil { hullEnd = positions.count }
     shapes.append(shape) }
   mutating func insert(_ b: Locomotion.Body) { guard b.surface == .ground, !b.winching else { return }
-    let carrier: Int? = if case .crew(let slot) = b.owner { slot } else { nil }
-    insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0, carrier: carrier,
+    // A dismounted responder is a separate disc, not part of the truck.
+    insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0,
                                   zombiePlot: b.kind == .zombie && b.vitality > 0 ? b.plot : nil)) }
   mutating func insert(_ hull: Locomotion.VehicleHull, carrier: Int? = nil, speed: Float = 0) {
     let style = hull.style
@@ -790,6 +790,11 @@ struct Locomotion: Sendable {
       set { vitality = Float(newValue) / Float(max(1, kind.health)) }
     }
     var stagger: UInt8 = 0, cooldown: UInt8 = 0, target: Int32 = -1, tactic: Tactic = .hold
+    // Street responders route around furnishings. Direct rescue and combat
+    // contacts use their own working envelopes at the incident itself.
+    var followsStreet: Bool {
+      kind == .worker && (tactic == .advance || tactic == .build) || kind == .runner && evacuating && plot == 0
+    }
     var slot = -1, member = 0, aim: SIMD3<Float>?, turn = -1, hit = -1, desired: SIMD2<Float> = .zero, jump: SIMD3<Float>?
     var load: UInt8 = 0, camp = -1, winching = false
     var launch: SIMD3<Float> = .zero, launchV: SIMD3<Float> = .zero, flight: Float = 0, impactTime: Float = 0
@@ -1483,7 +1488,7 @@ struct Locomotion: Sendable {
       if held(b, to: q, f, step: step), let r = perimeter(b, f), support(q, f).surface != .air {
         q.x = q.x.clamped(to: Float(r.minX + 0.01)...Float(r.maxX - 0.01))
         q.y = q.y.clamped(to: Float(r.minY + 0.01)...Float(r.maxY - 0.01)) }
-      if q != b.p { q = slide(&b, to: q, f) }
+      if q != b.p { q = slide(&b, to: q, f, street: b.followsStreet) }
       var s = support(q, f)
       if s.surface == .air || s.z < b.p.z - b.kind.trait.stepH {
         if !b.kind.crew {
@@ -1492,7 +1497,7 @@ struct Locomotion: Sendable {
           continue }
         b.bend = nil
         for axis in (0...1).reversed() { var edge = q; edge[axis] = b.p[axis]
-          guard let foot = dry(edge, f), foot.z >= b.p.z - b.kind.trait.stepH, sweep(b.p, edge, f) == nil else { continue }
+          guard let foot = dry(edge, f), foot.z >= b.p.z - b.kind.trait.stepH, sweep(b.p, edge, f, street: b.followsStreet) == nil else { continue }
           q = foot; s = (foot.z, .ground, -1); b.v[axis] = 0; break }
         if s.surface != .ground || s.z < b.p.z - b.kind.trait.stepH { b.v = .zero; continue } }
       if s.surface != .wall {
@@ -3412,7 +3417,8 @@ extension Locomotion {
     let tail = hull.center.cityShift(hull.heading, -(hull.style.length / 2 + 0.62))
     let p = pos(tail.cityShift(hull.heading.cityNormal, (CGFloat(member) - middle) * 0.67), hull.z)
     func open(_ q: SIMD3<Float>) -> Bool {
-      hull.push(q, radius: 0.32) == q && !occupancy.visitHulls(near: q, radius: 0.32) { other, _ in other.push(q, radius: 0.32) != q } }
+      walkable(from: q, to: q, field: f) && hull.push(q, radius: 0.32) == q &&
+        !occupancy.visitHulls(near: q, radius: 0.32) { other, _ in other.push(q, radius: 0.32) != q } }
     if let q = dry(p, f), open(q) { return q }
     for d in Self.berthDirections {
       if let q = dry(p + d * 0.85, f), open(q) { return q }
@@ -3422,16 +3428,20 @@ extension Locomotion {
     let center = f.center(cell), p = pos(center, Float(f.plotZ[Int(f.plot[cell])]))
     let u = unit(xy(p - pos(origin, 0))), side: Float = member.isMultiple(of: 2) ? -1 : 1
     let lateral = SIMD3(-u.y, u.x, 0) * side
-    if let q = dry(p + lateral * 0.42, f) { return q }
+    func open(_ point: SIMD3<Float>) -> SIMD3<Float>? {
+      guard let q = dry(point, f), walkable(from: q, to: q, field: f) else { return nil }
+      return q
+    }
+    if let q = open(p + lateral * 0.42) { return q }
     for radius in [Float(0.48), 0.84] {
       for d in Self.berthDirections where simd_dot(d, lateral) >= 0 {
-        if let q = dry(p + d * radius, f) { return q }
+        if let q = open(p + d * radius) { return q }
       }
       for d in Self.berthDirections where simd_dot(d, lateral) < 0 {
-        if let q = dry(p + d * radius, f) { return q }
+        if let q = open(p + d * radius) { return q }
       }
     }
-    return dry(p, f) }
+    return open(p) }
   private func station(_ p: SIMD3<Float>, center: SIMD3<Float>, member: Int) -> SIMD3<Float> {
     let u = unit(xy(center - p)), side = Float(member == 0 ? 0 : member.isMultiple(of: 2) ? (member + 1) / 2 : -(member + 1) / 2)
     return p + SIMD3(-u.y, u.x, 0) * (side * 0.78) - SIMD3(u.x, u.y, 0) * (member < 3 ? 0 : 0.7) }
@@ -3444,10 +3454,26 @@ extension Locomotion {
       let q = b.p + SIMD3(v.x, v.y, 0) * min(0.55, length), floor = support(q, f)
       if k == 0, b.kind == .zombie, floor.surface != .air { return dir * min(speed, length / Self.dt) }
       if b.tactic == .kite && b.plot != 0 && !f.perimeterRects[Int(b.plot)].contains(CGPoint(city: q)) { continue }
-      if floor.surface == .ground, floor.z >= b.p.z - b.kind.trait.stepH, r?.contains(CGPoint(city: q)) != false, sweep(b.p, q, f) == nil {
+      if floor.surface == .ground, floor.z >= b.p.z - b.kind.trait.stepH, r?.contains(CGPoint(city: q)) != false,
+         sweep(b.p, q, f, street: b.followsStreet) == nil {
         return v * min(speed, length / Self.dt) } }
     return .zero }
   private func exit(_ b: Body, _ f: WorldField) -> SIMD3<Float>? {
+    // A blast can transfer a passerby on a public road: plot zero has no
+    // perimeter. Seek a physical, reachable sidewalk instead of seeking
+    // CGRect.null forever in front of an emergency vehicle.
+    if b.plot == 0, let graph = f.pathGraph {
+      let p = CGPoint(city: b.p)
+      guard let i = graph.nearestNode(to: p, within: f.cell * 6, nearFirst: true, where: { n in
+        guard n.kind == .sidewalk || n.kind == .apron, n.deckOrd == 0,
+              graph.permits(p, n.point, exiting: true), let q = dry(pos(n.point, b.p.z), f),
+              walkable(from: b.p, to: q, field: f) else { return false }
+        return !occupancy.visitHulls(near: q, radius: b.kind.trait.radius) { hull, _ in
+          hull.push(q, radius: b.kind.trait.radius) != q
+        }
+      }) else { return nil }
+      return dry(pos(graph.nodes[i].point, b.p.z), f)
+    }
     let ord = Int(b.plot), r = (f.islandOrd[ord] ? f.plotRects[ord] : f.perimeterRects[ord]).cityInset(0.5)
     guard !r.isEmpty else { return nil }
     let p = CGPoint(city: b.p), x = p.x.clamped(to: r.minX...r.maxX), y = p.y.clamped(to: r.minY...r.maxY)
@@ -3460,7 +3486,7 @@ extension Locomotion {
     // Use the same oriented hulls as the contact solver. A tailboard approached
     // from the cab side requires a walk around the vehicle, not a straight seek.
     func blocked(_ a: SIMD3<Float>, _ z: SIMD3<Float>) -> Bool {
-      if sweep(a, z, f) != nil { return true }
+      if sweep(a, z, f, street: b.followsStreet) != nil { return true }
       return occupancy.visitHulls(near: (a + z) * 0.5, radius: distance(a, z) * 0.5 + radius) { hull, _ in
         hull.crosses(a, z, radius: radius) } }
     if let last = b.route.last, distance(last, b.p) < 0.1 { b.route.removeLast() }
@@ -3477,6 +3503,12 @@ extension Locomotion {
           let corner = hull.center.cityShift(u, fore * (hull.style.length / 2 + margin)).cityShift(v, side * (hull.style.width / 2 + margin))
           if let q = dry(pos(corner, start.z), f, r) { nodes.append(q) } } }
         return false }
+      if b.followsStreet {
+        f.streetSolids.visit(search) { site in
+          if site.rect.intersects(search) { corners(site.districtBox) }
+          return false
+        }
+      }
       for pier in gatePiers where pier.intersects(search) { corners(pier.cityBox(0, 2.6)) }
       nearby(search) { _, box in corners(box) }; nearbyBarrier(search, f) { i, box in
         let mask = f.barrierMask(barrierCell[i]); if mask != 3 && mask != 12 { corners(box) } }
@@ -3512,7 +3544,8 @@ extension Locomotion {
       for corner in 0..<4 {
         let shift = SIMD3(corner & 1 == 0 ? x : -x, corner & 2 == 0 ? y : -y, 0)
         guard removing || simd_dot(xy(outward), xy(shift)) >= 0,
-              let q = dry(p + shift, f), hull.map({ $0.push(q, radius: b.kind.trait.radius) == q }) != false else { continue }
+              let q = dry(p + shift, f), b.kind != .worker || walkable(from: q, to: q, field: f),
+              hull.map({ $0.push(q, radius: b.kind.trait.radius) == q }) != false else { continue }
         (best, score, goal) = (i, rank, q)
         break
       }

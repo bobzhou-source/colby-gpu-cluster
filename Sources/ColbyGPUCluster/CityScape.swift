@@ -292,7 +292,14 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             let x = p.x + 0.25 + CGFloat(random.next()) * (style.width - 0.5), y = p.y + 0.25 + CGFloat(random.next()) * (style.depth - 0.5)
             guard !footprints.contains(where: { $0.contains(CGPoint(x: x, y: y)) }) else { continue }
             let size = sizes.lowerBound + CGFloat(random.next()) * (sizes.upperBound - sizes.lowerBound)
-            result.append(.init(x: x, y: y, size: size)) }
+            let tree = Tree(x: x, y: y, size: size)
+            // A trunk between two close facades must leave a body-wide
+            // passage beside it. Keep sampling the plot for an open site.
+            let clearance = CityVoxelTree.model(for: tree).trunkRadius(tree) + 2 * CGFloat(Locomotion.Kind.civilian.trait.radius)
+            if footprints.count(where: { $0.cityDistance(to: CGPoint(x: x, y: y)) < clearance }) < 2 {
+                result.append(tree)
+            }
+        }
         for i in result.indices { result[i].revealStage = CityDensity.revealStage(index: i, baseline: baselineTreeCount, total: result.count) }
         return result }
     private static func buildings(_ style: DistrictStyle, _ id: String, _ node: String) -> [BuildingSpec] {

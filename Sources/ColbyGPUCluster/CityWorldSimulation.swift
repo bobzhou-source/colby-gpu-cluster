@@ -1910,8 +1910,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 var planned: [CityPathGraph.Edge]?, fireTarget: Int?, engaging = false
                 // A blocked berth disqualifies this stop, not every lower-priority
                 // call for the same truck. Keep the winning route for dispatch.
-                func reachable(_ cell: Int, _ id: String) -> (Int, String)? {
-                    let path = routes.route(to: field.center(cell), role: c.role, slot: k, crews: crews)
+                func reachable(_ cell: Int, _ id: String, at point: CGPoint? = nil) -> (Int, String)? {
+                    let path = routes.route(to: point ?? field.center(cell), role: c.role, slot: k, crews: crews)
                     guard !path.isEmpty else { return nil }
                     planned = path
                     return (cell, id)
@@ -1939,8 +1939,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 case .utility:
                     call = utilityCalls.cityFirst { id in
                         guard safeToRepair(id), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
-                        if let ord = field.ordinal[id], let b = motion.remains.first(where: { $0.plot == ord && $0.target < 0 }),
-                           let pickup = field.index(CGPoint(city: b.p)), let call = reachable(pickup, id) { return call }
+                        // Stage near the whole recovery site. Choosing the first victim
+                        // by storage order can send every bearer across the block twice.
+                        if let ord = field.ordinal[id] {
+                            var sum = CGPoint.zero, count: CGFloat = 0
+                            for b in motion.remains where b.plot == ord && b.target < 0 {
+                                sum.x += CGFloat(b.p.x); sum.y += CGFloat(b.p.y); count += 1
+                            }
+                            if count > 0 {
+                                let center = CGPoint(x: sum.x / count, y: sum.y / count)
+                                if let pickup = field.index(center), let call = reachable(pickup, id, at: center) { return call }
+                            }
+                        }
                         return reachable(task(id, from: c.position(1)) ?? i, id) }
                 case .military:
                     // A returning convoy must reload before taking another call; initial patrols start supplied.

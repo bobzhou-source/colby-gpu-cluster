@@ -232,16 +232,16 @@ struct CityPathGraph: Sendable {
 
     // The atlas knows lot outlines, but only the installed building plan includes
     // stoops and façade details. Fit the *anchors*, not just the links: no corner
-    // detour can finish inside a swept solid. Keep the same node IDs and topology.
+    // detour can finish inside a swept solid. Keep all authored node identities.
     mutating func fitFrontages(_ world: WorldSnapshot) {
         let radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
         var changed = false
         for i in nodes.indices {
             let n = nodes[i]
-            guard n.deckOrd == 0, n.kind == .doorway || n.kind == .apron || n.kind == .park || n.kind == .sidewalk else { continue }
+            guard n.deckOrd == 0, n.kind == .doorway || n.kind == .apron || n.kind == .park || n.kind == .sidewalk || n.kind == .crosswalk else { continue }
             let p = SIMD3(Float(n.x), Float(n.y), Float(n.z))
             guard !world.motion.walkable(from: p, to: p, field: world.field) else { continue }
-            var best: CGPoint?, distance = 2 * radius
+            var best: CGPoint?, distance = n.kind == .crosswalk ? 0.42 : 4 * radius
             func consider(_ q: CGPoint) {
                 let d = n.point.cityDistance(q)
                 guard d < distance, bounds.contains(q), walkable(q) else { return }
@@ -256,6 +256,7 @@ struct CityPathGraph: Sendable {
                 guard r.contains(n.point), box.minZ <= n.z + 0.55, box.maxZ > n.z + 0.001 else { return }
                 consider(.init(x: r.minX, y: n.y)); consider(.init(x: r.maxX, y: n.y))
                 consider(.init(x: n.x, y: r.minY)); consider(.init(x: n.x, y: r.maxY))
+                for corner in r.cityCorners { consider(corner) }
             }
             let area = n.point.citySquare(2 * radius)
             world.motion.nearby(area) { _, box in fit(box) }
@@ -264,12 +265,61 @@ struct CityPathGraph: Sendable {
             nodes[i] = .init(id: i, point: best, z: n.z, kind: n.kind, plotID: n.plotID)
             changed = true
         }
-        guard changed else { return }
-        grid = WorldSpace.Grid(4)
-        for n in nodes { grid.insert(n.id, at: n.point) }
+        if changed {
+            grid = WorldSpace.Grid(4)
+            for n in nodes { grid.insert(n.id, at: n.point) }
+        }
+        fitWalkLinks(world)
         reindexFootEdges()
         let active = closures
         if !active.isEmpty { setDynamicClosures(.empty); setDynamicClosures(active) }
+    }
+
+    // A path admitted for a point can be too narrow for a walker. Prefer the
+    // connected network of clear sweeps; only leave an obstructed link to the
+    // corner solver when it is the sole connection to an authored destination.
+    private mutating func fitWalkLinks(_ world: WorldSnapshot) {
+        var parent = Array(nodes.indices), blocked: [(Int, Int)] = []
+        func root(_ i: Int) -> Int {
+            var j = i
+            while parent[j] != j { parent[j] = parent[parent[j]]; j = parent[j] }
+            return j
+        }
+        func clear(_ a: Node, _ b: Node) -> Bool {
+            world.motion.walkable(from: .init(Float(a.x), Float(a.y), Float(a.z)),
+                                  to: .init(Float(b.x), Float(b.y), Float(b.z)), field: world.field)
+        }
+        for a in nodes {
+            for j in links[a.id] where j > a.id {
+                let b = nodes[j]
+                if a.deckOrd != 0 || b.deckOrd != 0 || clear(a, b) {
+                    let u = root(a.id), v = root(j)
+                    parent[v] = u
+                } else { blocked.append((a.id, j)) }
+            }
+        }
+        // Repair narrow bridges at construction, not on each resident's
+        // approach. In particular a tree can pinch off an entire plot's exit.
+        for (i, j) in blocked {
+            let u = root(i), v = root(j)
+            if u != v {
+                let a = nodes[i], b = nodes[j]
+                let start = SIMD3(Float(a.x), Float(a.y), Float(a.z))
+                let end = SIMD3(Float(b.x), Float(b.y), Float(b.z))
+                parent[v] = u
+                guard let turns = footDetour(from: start, to: end, world: world, hazards: .init(), onDeck: false) else { continue }
+                var prior = i
+                for turn in turns.reversed() {
+                    let p = CGPoint(city: turn)
+                    let next = insertNode(p, z: CGFloat(turn.z), kind: .sidewalk, plot: surface.plot(p))
+                    links[prior].append(next); links[next].append(prior)
+                    prior = next
+                }
+                links[prior].append(j); links[j].append(prior)
+            }
+            links[i].removeAll { $0 == j }
+            links[j].removeAll { $0 == i }
+        }
     }
 
     /// Rebuild after adding or compacting the foot graph; closures do not change the index.
@@ -399,7 +449,7 @@ struct CityPathGraph: Sendable {
     func footDetour(from p: SIMD3<Float>, to q: SIMD3<Float>, world: WorldSnapshot,
                     hazards: WorldSpace.Hazards, onDeck: Bool, vehicle: Locomotion.VehicleHull? = nil) -> [SIMD3<Float>]? {
         let a = CGPoint(city: p), b = CGPoint(city: q), radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
-        let clearance = 0.3 + radius / 2, bounds = CGRect.citySpan(a, b).cityInset(-clearance)
+        let clearance: CGFloat = 0.31, bounds = CGRect.citySpan(a, b).cityInset(-6 * radius)
         var points = [p, q]
         // A car can cover a sidewalk link without closing the entire street.
         // Use its oriented corners, not another approach to the same bumper.
