@@ -245,8 +245,13 @@ struct CrewRoutes: Sendable {
       let across = side * (width / 2)
       let p = site.cityShift(axis, along).cityShift(normal, across)
       return LaneEdge(p, p.cityShift(axis, side * pitch), reversing: false) }
-    let lot = scape.parkingLots.lazy.map(\.rect).filter { $0.cityCenter.cityDistance(site) <= 40 && min($0.width, $0.height) >= 4.4 && max($0.width, $0.height) >= 9.6 }
-      .min { $0.cityCenter.cityDistance(site) < $1.cityCenter.cityDistance(site) }
+    var lot: CGRect?, nearest: CGFloat = 40
+    for parking in scape.parkingLots {
+      let rect = parking.rect
+      guard min(rect.width, rect.height) >= 4.4, max(rect.width, rect.height) >= 9.6 else { continue }
+      let distance = rect.cityCenter.cityDistance(site)
+      if distance < nearest || lot == nil && distance == nearest { (lot, nearest) = (rect, distance) }
+    }
     let padAxis = lot.map { $0.width >= $0.height ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1) } ?? axis
     let padBase = lot?.cityCenter ?? site.cityShift(normal, width + 3.1)
     pads = [padBase.cityShift(padAxis, -2.6), padBase.cityShift(padAxis, 2.6)]

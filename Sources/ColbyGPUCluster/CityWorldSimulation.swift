@@ -60,8 +60,8 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
     var commit = 0.0, urgency = 0.0
     var phase = Phase.idle, lane: LaneEdge, s: CGFloat = 0, prevS: CGFloat = 0, goal = 0, target = 0, since = 0.0, plot = ""
     var route: [LaneEdge] = [], edge = 0, thermal: CityWorldAnchor?, body: Locomotion.Body, onTask: Double?
-    /// W41 §4.1 shuttle payload: commitment `c` (§7.4), carried crates, job (1 cargo, 2 salvage, 3 tether), island slot, GPU drop ordinal.
-    var commit: Float = 0, crates: UInt8 = 0, job: UInt8 = 0, isle = 0, dropOrd: UInt16 = 0
+    /// Shuttle payload: carried crates, job (1 cargo, 2 salvage, 3 tether), island slot, GPU drop ordinal.
+    var crates: UInt8 = 0, job: UInt8 = 0, isle = 0, dropOrd: UInt16 = 0
     var air: CrewFlight? {
         get { if case .air(let air) = body.ctl { return air }; return nil }
         set { if let newValue { body.ctl = .air(newValue) } } }
@@ -980,7 +980,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 for job: UInt8 in 1...3 where !taken.contains(k * 4 + Int(job)) {
                     let pull = isles.demand(k, job: job) * decay
                     if pull > best.pull { best = (pull, k, job) } } }
-            c.commit += (best.pull - c.commit) * min(1, dt / 8)
+            c.commit += (Double(best.pull) - c.commit) * (WorldClock.dt / 8)
             guard best.k >= 0, c.commit >= 0.6 else { return }
             let k = best.k
             (c.job, c.isle, c.commit, c.goal, c.crates) = (best.job, k, 0, 0, 0)
@@ -1055,7 +1055,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     seedZone(id, strength: 1) } }
             field.infectionChanged = false }
         stepAbyss()
-        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !motion.remains.isEmpty || !fires.isEmpty || !wrecks.isEmpty || !field.active.isEmpty || crews.contains(where: { ($0.phase != .idle || $0.commit > 0.001) && $0.role != .kaiju && $0.role != .ufo }) { respond() }
+        if !isles.ord.isEmpty || thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty
+            || !motion.remains.isEmpty || !fires.isEmpty || !wrecks.isEmpty || !field.active.isEmpty
+            || crews.contains(where: { ($0.phase != .idle || $0.commit > 0.001) && $0.role != .kaiju && $0.role != .ufo }) { respond() }
         resolveGiants(); combatTiming?.mark(.routes)
         for id in changing.sorted() { evolve(id) }
         sync(&self); combatTiming?.mark(.configure); let revision = structureRevision
@@ -1071,7 +1073,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         motion.step(&field, step: clock.step, crews: crews)
         if !motion.bloodDrops.isEmpty {
             var room = max(0, 48 - parcels.count { $0.kind == .blood })
-            for p in motion.bloodDrops where room > 0 && parcels.count < 256 { insert(p); room -= 1 }
+            for p in motion.bloodDrops {
+                if room > 0 && parcels.count < 256 { insert(p); room -= 1 }
+                else { resolveAnalytic(p) }
+            }
             motion.bloodDrops.removeAll(keepingCapacity: true)
         }
         if !motion.retirements.isEmpty { for body in motion.remains where motion.retirements[body.id]?.kind == .settle && body.plot > 0 &&
