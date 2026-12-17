@@ -1213,8 +1213,13 @@ final class ClusterMoodTests: XCTestCase {
             let canvas = Canvas { context, size in
                 Self.paintRain(&context, time: time, intensity: intensity, still: still)
             }.frame(width: 160, height: 96)
-            let image = try XCTUnwrap(ImageRenderer(content: canvas).cgImage)
-            return try XCTUnwrap(image.dataProvider?.data) as Data
+            // A preceding opaque Canvas can change the default renderer's rounding by
+            // one color bit. Compare every channel in an explicit, fresh sRGB target.
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let target = try XCTUnwrap(CGContext(data: nil, width: 160, height: 96, bitsPerComponent: 8,
+                bytesPerRow: 160 * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ImageRenderer(content: canvas).render(rasterizationScale: 1) { _, render in render(target) }
+            return Data(bytes: try XCTUnwrap(target.data), count: target.bytesPerRow * target.height)
         }
         let wet = try rain(4)
         XCTAssertNotEqual(wet, try rain(4, intensity: 0))

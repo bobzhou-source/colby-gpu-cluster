@@ -1002,6 +1002,7 @@ struct Edge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: Int,
 struct Depot: Sendable {
   private typealias Index = CitySceneStaticPaths.ProjectedCullIndex
   let depot: CGRect, berths: [CityPathGraph.Edge], pads: [CGPoint]
+  let canopy: (box: CityWorldBox, underside: SwiftUI.Path, top: SwiftUI.Path)
   let ward: CGPoint
   private let network: CityRoadNetwork, streets: [CityRoadNetwork.Segment], routes: CityPathGraph.RoadTree?
   private let obstructions, stopBounds: Index, valley: CGRect?, gate: CGPoint?
@@ -1016,13 +1017,7 @@ struct Depot: Sendable {
     let streets = network.segments.filter { $0.layer != .country && $0.isGrid && $0.visible(above: valley) }
     // The hospital building, ambulance apron and triage lawn are reserved parcels: the motor pool never squats on them.
     let tags: Set<WorldSpace.Statics.Tag> = [.building, .fixture, .lamp, .prop, .shop, .tree, .hospital, .triageLawn]
-    var fixed: [CGRect] = [], hospitalSilhouettes: [CGRect] = []
-    for entry in occupancy.footprints where tags.contains(entry.tag) {
-      fixed.append(entry.rect)
-      if entry.tag == .hospital || entry.tag == .triageLawn {
-        hospitalSilhouettes.append(entry.rect.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds.cityInset(-2))
-      }
-    }
+    var fixed = occupancy.footprints.compactMap { tags.contains($0.tag) ? $0.rect : nil }
     fixed.append(contentsOf: placement.commuteSpots.values.joined().lazy.map(\.footprint))
     fixed.append(contentsOf: placement.fleetSpots.values.lazy.map(\.footprint))
     fixed.append(contentsOf: scape.parkingLots.lazy.map(\.drivewayRect))
@@ -1036,15 +1031,14 @@ struct Depot: Sendable {
     // not in the motor pool: neither stopped trucks nor their apron own a through lane.
     let roads = Index(bounds: streets.map { $0.strip(half: $0.half + 0.15) })
     let parcels = Index(bounds: scape.plots.map(\.footprint))
-    // Prefer daylight between the roof and the hospital silhouettes, but retain a physically valid fallback.
-    var apron = CGRect.null, access = focus, score = (overlap: 1, distance: CGFloat.infinity)
+    var apron = CGRect.null, access = focus, score = CGFloat.infinity
     for road in streets {
       let lo = road.range.lowerBound, hi = road.range.upperBound
       let steps = max(1, Int(ceil((hi - lo) / 1.6)))
       for i in 0...steps {
         let along = lo + (hi - lo) * CGFloat(i) / CGFloat(steps), p = road.point(along: along)
         let distance = p.cityDistance(focus)
-        guard score.overlap != 0 || distance < score.distance, !stops.intersectsAny(p.citySquare(style.width + 0.4)),
+        guard distance < score, !stops.intersectsAny(p.citySquare(style.width + 0.4)),
               !CityRenderer.isCivicRoadPoint(p.cityPair, chasm: valley, gate: gate) else { continue }
         for side: CGFloat in [-1, 1] {
           let center = road.point(along: along, offset: side * (road.half + width + 1.25))
@@ -1052,10 +1046,7 @@ struct Depot: Sendable {
           let drive = p.citySquare(style.width + 0.25).union(center.citySquare(style.width + 0.25))
           guard bounds.contains(box), !roads.intersectsAny(box), !parcels.intersectsAny(box),
                 !obstructions.intersectsAny(box), !obstructions.intersectsAny(drive) else { continue }
-          let overlap = !hospitalSilhouettes.isEmpty && hospitalSilhouettes.contains(where: box.cityBox(2.65, 2.93).projectedBounds.intersects)
-          let candidate = (overlap ? 1 : 0, distance)
-          if candidate < score { (apron, access, score) = (box, p, candidate) }
-          if !overlap { break }
+          (apron, access, score) = (box, p, distance); break
         }
       }
     }
@@ -1068,6 +1059,18 @@ struct Depot: Sendable {
       let across = side * (width / 2)
       let p = site.cityShift(axis, along).cityShift(normal, across)
       return CityPathGraph.Edge(p, p.cityShift(axis, side * pitch), reversing: false) }
+    // A sight line is not a traffic obstruction. Trim the awning at the hospital
+    // silhouette instead of moving the curb cut and rerouting the emergency fleet.
+    let overhang = berths.reduce(CGRect.null) { $0.union($1.start.citySquare(1.45)) }
+    let roof = (apron.isNull ? overhang : overhang.intersection(apron)).cityBox(2.65, 2.93)
+    var lower = roof.footprint.citySurface(at: roof.minZ), upper = roof.footprint.citySurface(at: roof.maxZ)
+    for entry in occupancy.footprints where entry.tag == .hospital || entry.tag == .triageLawn {
+      let envelope = entry.rect.cityInset(-0.45).cityBox(0, CityHospitalSite.projectedHeight)
+      guard roof.projectedBounds.intersects(envelope.projectedBounds) else { continue }
+      let shadow = envelope.projectedHull
+      lower = lower.subtracting(shadow); upper = upper.subtracting(shadow)
+    }
+    canopy = (roof, lower, upper)
     var lot: CGRect?, nearest: CGFloat = 40
     for parking in scape.parkingLots {
       let rect = parking.rect

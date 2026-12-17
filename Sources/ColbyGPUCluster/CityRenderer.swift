@@ -2879,15 +2879,12 @@ private extension CityRenderer {
   private func enqueueCompound(_ pass: Pass, into queue: inout DrawQueue) {
     let world = pass.field.directives.world
     guard let site = world.field.routes, let first = site.berths.first else { return }
-    let bounds = site.berths.reduce(CGRect.null) { $0.union($1.start.citySquare(2.1)) }
-    if pass.visible.intersects(bounds.cityBox(0, 3).projectedBounds) {
-      let at = Anchor3D(bounds.cityCenter, 2.65), horizontal = abs(first.heading.dx) > abs(first.heading.dy)
-      let canopy = bounds.cityInset(0.65)
-      let roof = (site.depot.isNull ? canopy : canopy.intersection(site.depot)).cityBox(2.65, 2.93)
-      queue.enqueue(.init("compound.canopy", at, box: roof)) { ctx in
-        let r = roof.footprint
-        FX.fill(&ctx, r.citySurface(at: 2.65), 0x333B47, 0.83)
-        FX.fill(&ctx, r.citySurface(at: 2.93), 0x687684, 0.72) }
+    let canopy = site.canopy, bounds = canopy.box.footprint
+    if pass.visible.intersects(bounds.cityInset(-1).cityBox(0, 3).projectedBounds) {
+      let at = Anchor3D(bounds.cityCenter, canopy.box.minZ), horizontal = abs(first.heading.dx) > abs(first.heading.dy)
+      queue.enqueue(.init("compound.canopy", at, box: canopy.box)) { ctx in
+        FX.fill(&ctx, canopy.underside, 0x333B47, 0.83)
+        FX.fill(&ctx, canopy.top, 0x687684, 0.72) }
       for (i, berth) in site.berths.enumerated() {
         let p = berth.start, c = world.crews[i], hex: UInt32 = c.role == .fire ? 0xEE4852 : c.role == .military ? 0x9BB16E : 0xFFD36B
         let edge = p.cityShift(horizontal ? .init(dx: 0, dy: i < 4 ? -1 : 1) : .init(dx: i < 4 ? 1 : -1, dy: 0), 1.15)

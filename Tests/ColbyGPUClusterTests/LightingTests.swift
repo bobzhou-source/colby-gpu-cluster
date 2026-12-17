@@ -713,17 +713,21 @@ final class HospitalLightingTests: XCTestCase {
             let scape = CityScape.build(snapshot: CityRenderHarness.fixture(fixture, date: CityDioramaFixture.snapshot.generatedAt))
             let paths = CitySceneStaticPaths(scape: scape)
             let hospital = try XCTUnwrap(paths.hospitalSites.first, fixture.rawValue)
-            let depot = try XCTUnwrap(paths.pathGraph.depotRoutes?.depot)
+            let routes = try XCTUnwrap(paths.pathGraph.depotRoutes), depot = routes.depot
             if let gate = scape.worksGateBox {
                 let silhouette = hospital.bounds.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
                 XCTAssertFalse(gate.projectedBounds.cityInset(-2).intersects(silhouette), fixture.rawValue)
             }
             XCTAssertFalse(depot.isNull, fixture.rawValue)
-            let canopy = depot.cityBox(2.65, 2.93).projectedBounds
+            let canopy = routes.canopy
+            // A SwiftUI Path wrapping a disjoint boolean operation isn't itself
+            // empty; the resulting Core Graphics path has zero elements.
+            XCTAssertFalse(canopy.top.cgPath.isEmpty || canopy.underside.cgPath.isEmpty)
             for area in [hospital.lawn, hospital.building, hospital.apron] {
                 XCTAssertFalse(depot.intersects(area), "\(fixture) depot overlaps \(area)")
-                let projection = area.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
-                XCTAssertFalse(canopy.intersects(projection), "\(fixture) canopy projects over \(area)")
+                let projection = area.cityBox(0, CityHospitalSite.projectedHeight).projectedHull
+                XCTAssertTrue(canopy.top.intersection(projection).cgPath.isEmpty, "\(fixture) canopy projects over \(area)")
+                XCTAssertTrue(canopy.underside.intersection(projection).cgPath.isEmpty, "\(fixture) canopy underside projects over \(area)")
             }
         }
     }

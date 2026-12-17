@@ -952,6 +952,13 @@ final class CityProvincePlate {
         draw(image, in: &context)
         sink?.appendProjected(hits)
         queue.provinceDepth = occlusion } }
+extension CityWorldBox {
+    var projectedHull: Path {
+        cityClosedPath([IsoProjection.project(minX, minY, maxZ), IsoProjection.project(maxX, minY, maxZ),
+                        IsoProjection.project(maxX, minY, minZ), IsoProjection.project(maxX, maxY, minZ),
+                        IsoProjection.project(minX, maxY, minZ), IsoProjection.project(minX, maxY, maxZ)])
+    }
+}
 @MainActor
 final class CityProvinceDepth {
     private struct Hull {
@@ -980,12 +987,9 @@ final class CityProvinceDepth {
         for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } } }
     func record(_ box: CityWorldBox) { let bounds = box.projectedBounds
         guard !bounds.isEmpty, box.maxZ > box.minZ else { return }
-        let a = box.minX, b = box.maxX, c = box.minY, d = box.maxY, low = box.minZ, high = box.maxZ
-        let top = IsoProjection.project(a, c, high), bottom = IsoProjection.project(b, d, low)
-        let path = cityClosedPath([top, IsoProjection.project(b, c, high), IsoProjection.project(b, c, low),
-                                   bottom, IsoProjection.project(a, d, low), IsoProjection.project(a, d, high)])
         let index = solids.count
-        solids.append(.init(box: box, bounds: bounds, top: top, bottom: bottom, path: path))
+        solids.append(.init(box: box, bounds: bounds, top: IsoProjection.project(box.minX, box.minY, box.maxZ),
+                            bottom: IsoProjection.project(box.maxX, box.maxY, box.minZ), path: box.projectedHull))
         seen.append(0)
         visitCells(in: bounds) { cells[$0, default: []].append(index) } }
     func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) { var layer = context
