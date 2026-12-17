@@ -681,8 +681,8 @@ struct Locomotion: Sendable {
   func support(_ p: SIMD3<Float>, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) { let xy = CGPoint(city: p)
     guard let i = f.index(xy) else { return (Self.water, .air, -1) }
     let ord = f.exactPlot(xy, i)
-    let bridge = Self.bridgeSupport(xy, approachingFrom: p.z)
-    if bridge > 0 { return (bridge, .ground, -2) }
+    let bridge = f.bridgeSurface(xy) ?? Self.bridgeSupport(xy, approachingFrom: p.z)
+    if bridge > 0, p.z >= bridge - 0.52 { return (bridge, .ground, -2) }
     if !boxes.isEmpty, boxRange.indices.contains(ord) { var roof = -Float.infinity, j: Int32 = -1
       for k in boxRange[ord] where boxes[k].footprint.contains(xy) { let z = Float(boxes[k].maxZ)
         if z > roof { (roof, j) = (z, Int32(k)) } }
@@ -699,7 +699,7 @@ struct Locomotion: Sendable {
     if let z = f.bridgeSurface(xy), z < Float(bridge) {
       return z > Self.water ? (z, .ground, -2) : (Self.water, .air, -1) }
     if bridge > 0 { return (Float(bridge), .ground, -2) }
-    if ord != 0 { return (Float(f.plotZ[ord]) - f.gougeDepth(i), .ground, -1) }
+    if ord != 0 { return (Float(f.plotZ[ord]) + f.deckOffset(ord, xy) - f.gougeDepth(i), .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (-f.gougeDepth(i), .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
@@ -1036,7 +1036,12 @@ struct WorldField: Sendable {
     }
     if clear != distances { clear = distances; clearanceRevision &+= 1 }
   }
+  /// Deck plane gradient `dz/dx, dz/dy` per plot (W41 §7.1); zero on the mainland.
+  var plotTilt: [SIMD2<Float>] = []
   let valley: CGRect?, islands: Set<String>, islandCells: [Int]
+  /// Planar deck tilt about the plot centre: props, walkers and the court share one shear.
+  @inline(__always) func deckOffset(_ ord: Int, _ xy: CGPoint) -> Float { guard plotTilt.indices.contains(ord), islandOrd[ord] else { return 0 }
+    let t = plotTilt[ord], c = plotRects[ord]; return t.x * Float(xy.x - c.midX) + t.y * Float(xy.y - c.midY) }
   var infectionChanged = false
   private var dirtyRoads = false
   private(set) var barrierRevision = 0, barrierBounds = CGRect.null, barrierBases: [Int: CGFloat] = [:], barrierRefs: [Int: UInt8] = [:]
@@ -1189,6 +1194,7 @@ struct WorldField: Sendable {
     (self.flags, self.plot, self.block, self.buildings, self.circuitByPlot) = (flags, plot, block, masses, circuitByPlot)
     self.drop = drop
     (plotIDs, plotZ) = (plots.map(\.id), [0] + plots.map { $0.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight })
+    plotTilt = Array(repeating: .zero, count: plots.count + 1)
     ordinal = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, UInt16($0 + 1)) })
     islands = Set(plots.lazy.filter(\.isCivic).map(\.id)); islandCells = deckCells
     plotRects = [.null] + plots.map(\.footprint); perimeterRects = [.null] + plotRects.dropFirst().map { $0.cityInset(-1) }
