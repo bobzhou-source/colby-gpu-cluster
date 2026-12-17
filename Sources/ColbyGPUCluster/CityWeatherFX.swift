@@ -1167,7 +1167,7 @@ extension CitySoundscape {
         fileprivate var river = SIMD2<Float>(repeating: 0), myth = SIMD2<Float>(repeating: 0)
         fileprivate var mains: Float = 0, lantern: Float = 0, humWash: Float = 0
         fileprivate var pink = SIMD2<Float>(repeating: 0), brown = SIMD2<Float>(repeating: 0)
-        fileprivate var rainLP = SIMD2<Float>(repeating: 0), drops = SIMD2<Float>(repeating: 0)
+        fileprivate var rainLP = SIMD2<Float>(repeating: 0), dropLP = SIMD2<Float>(repeating: 0), drops = SIMD2<Float>(repeating: 0)
         fileprivate var riverLP = SIMD2<Float>(repeating: 0), fireLP = SIMD2<Float>(repeating: 0)
         fileprivate var low = SIMD2<Float>(repeating: 0), shelf = SIMD2<Float>(repeating: 0)
         fileprivate var dc = SIMD2<Float>(repeating: 0), dcInput = SIMD2<Float>(repeating: 0)
@@ -1421,7 +1421,8 @@ extension CitySoundscape {
         @inline(__always) fileprivate mutating func mix(_ count: Int, _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>) {
             // Wet and dry keep separate normalization. Pre-dynamics meters measure the zoom buses.
             var energy = SIMD3<Float>(repeating: 0), power: Float = 0
-            let gains = SIMD3(air, wash, street) * norms
+            // Loudness-match the bright wet pavement to the drier street bed.
+            let gains = SIMD3(air, wash, street * (1 - 0.26 * weather.x)) * norms
             let nearFX = min(1, (street + wash * 0.7) * 7.5)
             let midSide = 0.30 + 0.20 * width, duckDry = 1 - 0.29 * duck
             let rainRate = (40 + 560 * weather.x) * (1 / 48_000)
@@ -1455,12 +1456,16 @@ extension CitySoundscape {
                 if windScale > 0.00001 { s += SIMD2(windL.run(pink.x), windR.run(pink.y)) * windScale }
                 if weather.x > 0.00001 {
                     rainLP += 0.544 * (w - rainLP) + anti
+                    dropLP += 0.408 * (w - dropLP) + anti
                     if rainNoise.unit() < rainRate {
                         let rain = rainNoise.bipolar()
                         if rain > 0 { drops.x = rain } else { drops.y = -rain }
                     }
-                    let splash = (w - pink) * (drops * 2.2 + weather.x * 0.85) + rainLP * (0.12 * weather.x)
-                    s += splash * weather.x
+                    // Only droplets carry the 4 kHz high pass. Keep the continuous
+                    // curtain pink and soft so it doesn't mask the spatial transients.
+                    let curtain = pink * 0.60 + rainLP * 0.45
+                    let splash = (w - dropLP) * (drops * 1.65)
+                    s += (splash + curtain * weather.x) * weather.x
                     drops *= 0.976
                 }
                 if riverOn {
