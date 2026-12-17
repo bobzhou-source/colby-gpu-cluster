@@ -7,6 +7,49 @@ import simd
         .init(id: UInt32(id), kind: .civilian, plot: 0, p: .init(x, y, 0), hp: 1)
     }
 
+    func testNoTeleportAcrossLaborCampWinterOutbreakAndRecovery() throws {
+        let start = Date(timeIntervalSince1970: 1_788_998_400)
+        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: start))
+        let paths = CitySceneStaticPaths(scape: scape), sim = CityWorldSimulation()
+        let system = sim.agentSystem(scape: scape, staticPaths: paths), labor = LaborLedger()
+        labor.configure(ram: 131_072); system.labor = labor
+        let worker = try XCTUnwrap(labor.ids.first), site = try XCTUnwrap(scape.plots.last { !$0.isCivic })
+        let index = try XCTUnwrap(system.navGraph.doorway(forPlot: site.id)), door = system.navGraph.nodes[index]
+        let shift = CityActivityCitizen(id: worker, role: .worker,
+            pose: .init(kind: .telemetry, foot: .init(x: door.x, y: door.y, z: door.z), state: .work,
+                        plotID: site.id, reason: "Reading instruments"), managedByLedger: true)
+        var drivers = CityAgentDrivers(), prior = [String: SIMD3<Float>](), distance: Float = 0
+        let bands: [ZoomBand] = [.province, .province, .street, .city, .street]
+        for tick in 0..<112 {
+            let phase = tick / 16, now = start + WorldClock.dt * Double(tick)
+            let winter = phase == 4, outbreak = phase == 5, busy = phase == 1 || phase == 6
+            if tick == 16 || tick == 96 { labor.bind(worker, user: "researcher") }
+            if tick == 32 { labor.release(worker, from: site.id, severity: 1) }
+            if phase >= 3 { drivers.roster.reconcile(scape.plots, sites: [:], camps: paths.campgrounds.map(\.center), date: now, labor: labor) }
+            if tick == 48 { XCTAssertTrue(drivers.roster.memberIDs.contains(worker)) }
+            drivers.activePlotIDs = busy ? [site.id] : []; drivers.busyPlotIDs = drivers.activePlotIDs
+            drivers.leisureIDs = busy || (3...5).contains(phase) ? Array(labor.ids.dropFirst()) : labor.ids
+            drivers.pedestrianHurryFactor = winter ? 1.6 : 1; drivers.workerPace[site.id] = 1.4
+            let hazards = outbreak ? StimulusField([.init(kind: .outbreak, center: site.footprint.cityCenter, radius: 10)]) : .init()
+            system.lod = .init(band: bands[tick % bands.count])
+            system.advance(to: now, drivers: drivers, stimuli: hazards, evacuating: outbreak,
+                           policy: .init(night: winter ? 1 : 0, weatherTier: winter ? .storm : .calm, storm: winter, wind: 0.2),
+                           activityCitizens: busy ? [shift] : [])
+            for alpha in [0.0, 0.5, 1.0] {
+                let frames = system.figures(alpha: alpha)
+                XCTAssertTrue(frames.contains { $0.id == worker }, "Lost the same worker at tick \(tick)")
+                for a in frames {
+                    let p = SIMD3(Float(a.x), Float(a.y), Float(a.z))
+                    if let last = prior[a.id] {
+                        let delta = simd_distance(last, p), vmax: Float = a.archetype == .corgi ? 4.2 : 3.6
+                        let budget = alpha == 0 ? 0 : vmax * Float(WorldClock.dt) / 2
+                        XCTAssertLessThanOrEqual(delta, budget + 0.001, "\(a.id) at \(tick)+\(alpha): \(last) → \(p)")
+                        if a.id == worker { distance += delta } }
+                    prior[a.id] = p } }
+            XCTAssertEqual(system.visiblePassengers, 0) }
+        XCTAssertGreaterThan(distance, 3, "Reassignment must lead to real travel")
+    }
+
     func testKaijuCrushesCar() throws {
         var world = WorldState(field: .init(w: 24, h: 24)), traffic = CityVehicleSystem()
         let pose = CityWorldDirector.KaijuPose(x: 22, y: 22, heading: -1, bob: 0, stride: 0)

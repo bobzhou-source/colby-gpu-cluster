@@ -419,7 +419,10 @@ enum RuinTier: Int, Comparable, Sendable {
     var dark: Bool { self >= .abandoned }
     static func tier(for plot: CityPlot) -> Self? { tier(for: plot.node) }
     static func tier(for node: ClusterNode) -> Self? {
-        let state = (node.schedulerState ?? node.state).lowercased(), label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Historical polls can retain the previous scheduler flag after a healthy
+        // observation. An explicit current allocation state supersedes stale drain flags.
+        let state = (node.status == .drain || node.status == .unknown ? node.schedulerState ?? node.state : node.state).lowercased()
+        let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if state.contains("*") || ["down", "not responding", "not_responding", "failed", "failing"].contains(label) { return .collapsed }
         var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
         for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {

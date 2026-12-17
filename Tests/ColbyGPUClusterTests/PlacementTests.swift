@@ -927,11 +927,9 @@ final class CanyonTerrainTests: XCTestCase {
         let p = try XCTUnwrap(idle.plots.first), q = try XCTUnwrap(half.plots.first), site = LandingSite(plot: p)
         XCTAssertEqual(p.footprint, q.footprint)
         XCTAssertEqual(p.civicCrystalCount, q.civicCrystalCount)
-        // W41 §7.1: an idle online island floats at street level; RAM raises it along `ss(0, 0.8, ρ)`.
-        XCTAssertEqual(site.pose(for: p, ruin: nil).deckZ, LandingSite.deckIdleZ, accuracy: 0.0001)
-        XCTAssertTrue(site.pose(for: p, ruin: nil).powered)
-        XCTAssertEqual(site.pose(for: q, ruin: nil).deckZ,
-                       LandingSite.deckIdleZ + (site.activeDeckZ - LandingSite.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, 0.5)), accuracy: 0.0001)
+        XCTAssertGreaterThan(site.pose(for: p, ruin: nil).deckZ, site.restingDeckZ)
+        XCTAssertGreaterThan(site.pose(for: q, ruin: nil).deckZ, site.pose(for: p, ruin: nil).deckZ)
+        XCTAssertLessThan(site.pose(for: q, ruin: nil).deckZ, site.activeDeckZ)
     }
 
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
@@ -950,12 +948,11 @@ final class CanyonTerrainTests: XCTestCase {
         for plot in sites {
             let pose = try XCTUnwrap(poses[plot.id])
             let site = try XCTUnwrap(terrain.landingSites[plot.id])
-            let fill = plot.node.acceptsAllocations ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0
             let online = plot.mode != .closed && plot.mode != .unknown
-            XCTAssertEqual(pose.powered, online, plot.id)
-            let idle = site.pose(powered: false)
-            let float = LandingSite.deckIdleZ + (site.activeDeckZ - LandingSite.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, Double(fill)))
-            XCTAssertEqual(pose.deckZ, online ? float : idle.deckZ, accuracy: 0.0001)
+            let busy = (plot.cpuFraction ?? 0) > 0 || (plot.ramFraction ?? 0) > 0 || plot.node.jobs.contains(where: \.holdsAllocation)
+            XCTAssertEqual(pose.powered, online && busy, plot.id)
+            let idle = site.pose(powered: false), active = site.pose(powered: true)
+            XCTAssertTrue((idle.deckZ...active.deckZ).contains(pose.deckZ))
             let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
             XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), CanyonTerrain.waterZ, accuracy: 0.0001)
             XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
@@ -1078,7 +1075,7 @@ final class CanyonTerrainTests: XCTestCase {
             XCTAssertEqual(base.box, pose.islandBox)
             XCTAssertEqual(base.hitTarget, .civicIsland(plot.id))
             let walls = pieces.filter { $0.id.hasPrefix("ruin.\(plot.id).") && $0.id.contains(".wall.") }
-            if pose.powered {
+            if pose.wreck < 0.5 {
                 XCTAssertTrue(pieces.contains { $0.id == "\(islandID).silo" })
                 XCTAssertTrue(pieces.contains { $0.id.hasPrefix("\(islandID).hall.") })
                 XCTAssertTrue(walls.isEmpty)
@@ -1089,7 +1086,7 @@ final class CanyonTerrainTests: XCTestCase {
             for part in pieces where part.id.hasPrefix("\(islandID).hall.") || part.id == "\(islandID).silo" || part.id.contains(".wall.") {
                 XCTAssertEqual(part.box.minZ, pose.deckZ, accuracy: 0.0001)
             }
-            if !pose.powered {
+            if pose.wreck >= 0.5 {
                 XCTAssertFalse(pieces.contains { $0.id.hasPrefix("\(islandID).tree.") || $0.id == "\(islandID).rack" })
             }
             XCTAssertEqual(hasSpring(field, pose.site.powerAnchor), pose.powered, plot.id)

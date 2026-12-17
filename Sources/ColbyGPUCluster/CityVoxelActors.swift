@@ -966,7 +966,7 @@ enum CityVoxelAerial {
         x += width } } } }
 // MARK: - Eldritch visitors
 enum CityVoxelEldritch {
-  static let cthulhuScale: CGFloat = 14, abyssBaseZ: CGFloat = -5, rimTentacleScale: CGFloat = 9
+  static let cthulhuScale: CGFloat = 18, abyssBaseZ: CGFloat = -5, rimTentacleScale: CGFloat = 9
   static let cthulhuAngle = 15, rimTentacleAngle = 12, rimTentacleLanes: [CGFloat] = [-16, -10, -4, 3, 9, 16]
   static func rimTentacleRoot(on edge: CGPoint, lane: CGFloat) -> CGPoint { .init(x: edge.x + lane, y: edge.y + 4.5) }
   private static func rimWave(_ beat: Int) -> Float { [0, 1, 0, -1][beat & 3] }
@@ -985,6 +985,12 @@ enum CityVoxelEldritch {
   static func cthulhuModel(_ beat: Int, stirring: Bool = false) -> ActorModel {
     library.posed(cthulhuKey(beat, stirring: stirring), angle: cthulhuAngle, scale: cthulhuScale) {
       stirring ? cthulhuStirring(beat: beat) : sculptCthulhu(beat: beat) } }
+  static func riverTendril(variant: Int, beat: Int) -> Voxels {
+    let wave = rimWave(beat), side: Float = variant == 1 ? -1 : 1
+    return EldritchSculpt.build { s in
+      s.curl(from: .zero, length: 34 + Float(variant * 6), lean: -0.28 + wave * 0.12,
+             curl: 2.05 + 0.26 * Float(variant) + 0.22 * wave, yaw: side > 0 ? -0.55 : 2.15,
+             sway: wave * 3, root: 5.8, tip: 1.05, glowTip: true, jadeFrom: 0.28, tint: 1) } }
   static func rimTentacleModel(variant: Int, beat: Int) -> ActorModel {
     library.posed(cthulhuTentacleKey(variant: variant, beat: beat), angle: rimTentacleAngle, scale: rimTentacleScale) { rimTentacle(variant: variant, beat: beat) } }
   private static func lobe(_ s: inout EldritchSculpt, _ x: Int, _ y: Int, _ z: Int, _ rx: Int, _ ry: Int, _ rz: Int, _ step: Int, _ gx: Int = 0, _ gz: Int = 0, low: Bool = false) {

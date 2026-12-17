@@ -84,10 +84,16 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
     func position(_ alpha: Double) -> CGPoint {
         role.isWalker ? CGPoint(city: body.position(alpha)) : lane.point(prevS + (s - prevS) * alpha)
     }
+    func groundHull(_ alpha: Double) -> Locomotion.VehicleHull? {
+        guard role.isVehicle, air == nil, phase != .idle else { return nil }
+        return .init(center: position(alpha), heading: lane.heading, style: CityVehicle.roadStyle(forHash: role == .utility ? 7 : 9)) }
     func forEachDisc(_ visit: (CGPoint, Float) -> Void) {
         let p = position(1), t = body.kind.trait
         visit(p, t.radius)
-        if role == .kaiju { visit(p.cityShift(lane.heading, -4.6), 1.9); visit(p.cityShift(lane.heading, 3.0), 2.15) }
+        if role == .kaiju {
+            let unit = CityScale.kaijuScale / CityScale.groundTexelsPerWorldUnit
+            visit(p.cityShift(lane.heading, -55 * unit), Float(21 * unit))
+            visit(p.cityShift(lane.heading, 38 * unit), Float(20 * unit)) }
     }
     // Patrols already out on the grid join on the last approach; retain the full return path.
     mutating func approach(_ path: [LaneEdge], nearby: Bool, from firstEdge: Int = 0) {
@@ -361,6 +367,8 @@ struct Isles: Equatable, Sendable {
     var rest: [Float] = [], depth: [Float] = [], area: [Float] = [], axis: [SIMD2<Float>] = []
     var theta: [Float] = [], u: [Float] = [], gamma: [Float] = [], dest: [UInt16] = [], stock: [Float] = [], wreck: [Float] = []
     var rig: [Float] = [], splash: [Float] = [], blast: [Float] = [], dust: [Float] = [], tilt: [SIMD2<Float>] = []
+    var wreckT: [Float] = []
+    func targetZ(_ k: Int) -> Float { rest[k] + (zf[k] - rest[k]) * hT[k] }
     /// Duration ages (s): each grows while its state weight holds and bleeds off at 1/30 s⁻¹ otherwise (no tiers).
     var idleAge: [Float] = [], burnAge: [Float] = [], wreckAge: [Float] = []
     /// W41 §5.5/§7.3: shuttle tether pull (1 while a shuttle works the rig), salvage progress, island corpse count,
@@ -371,7 +379,7 @@ struct Isles: Equatable, Sendable {
     func demand(_ k: Int, job: UInt8) -> Float { switch job {
         case 1: return dest[k] == 0 ? 0 : Curve.psi(stock[k] / 2) * gamma[k]
         case 2: return Curve.psi(max(0, dead[k] + 0.5 * wreck[k] - salvaged[k]) / 2) * Curve.ss(0.3, 0.6, wreck[k] + dead[k])
-        default: return hT[k] * Curve.ss(1, 6, zf[k] - z[k]) } }
+        default: return hT[k] * Curve.ss(1, 6, targetZ(k) - z[k]) } }
     func season(_ age: Float) -> CGFloat { CGFloat(Curve.lg(age / 600)) }
     /// Lifetime counters for QA probes (monotone, part of the A11 digest).
     var splashes: UInt32 = 0, blasts: UInt32 = 0, dustChips: UInt32 = 0
@@ -379,7 +387,7 @@ struct Isles: Equatable, Sendable {
     mutating func admit(_ ordinal: UInt16, _ pose: SitePose, footprint: CGRect) {
         let s = pose.site
         ord.append(ordinal); z.append(Float(pose.deckZ)); vz.append(0); h.append(Float(pose.h)); hT.append(Float(pose.h))
-        zf.append(Float(pose.deckZ)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth))
+        zf.append(Float(s.activeDeckZ)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth)); wreckT.append(Float(pose.wreck))
         area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
         gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
         splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt)
@@ -396,18 +404,19 @@ struct Isles: Equatable, Sendable {
         if z0 < rest[k] { a += 40 * (rest[k] - z0) - 6 * min(0, v) }
         vz[k] = v + a * dt; z[k] = z0 + vz[k] * dt
         if z[k] < rest[k] - 0.05 { z[k] = rest[k] - 0.05; vz[k] = max(0, vz[k]) }
-        let prev = tilt[k]; tilt[k] = axis[k] * (0.06 * tanh(vz[k] / 1.5) + 0.03 * (1 - h[k]))
+        if target == 0 && h[k] < 1e-5 { h[k] = 0 }
+        let prev = tilt[k]; tilt[k] = axis[k] * (0.06 * tanh(vz[k] / 1.5) + 0.03 * wreck[k])
         let heat = u[k] * h[k], th = theta[k]; theta[k] += (heat - th) * dt / (heat > th ? 60 : 180)
         stock[k] += dt * 0.04 * min(theta[k], gamma[k])
         let entry = max(0, -vz[k]) * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k]))
         splash[k] += dt * area[k] / 40 * entry
         blast[k] += 0.02 * area[k] * vz[k] * vz[k] * dt * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k])) * (vz[k] < 0 ? 1 : 0)
-        dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + (1 - h[k]) * 0.1)
-        let w = wreck[k], wT = Curve.ss(0.4, 0.05, h[k]); wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
+        dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + wreck[k] * 0.1)
+        let w = wreck[k], wT = wreckT[k]; wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
         rig[k] += (pull[k] - rig[k]) * min(1, dt / (pull[k] > rig[k] ? 4 : 2)); pull[k] = 0
         salvaged[k] *= 1 - Curve.ss(0.15, 0.02, wreck[k]) * min(1, dt / 30)
         func age(_ a: inout Float, _ weight: Float) { a += dt * weight - a * (1 - weight) * dt / 30 }
-        age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * h[k]); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
+        age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * (1 - wreck[k])); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
         let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
         var e: Float = 0; if blast[k] >= 1 { e = blast[k]; blast[k] = 0 }
         splashes &+= UInt32(n); dustChips &+= UInt32(d); if e > 0 { blasts &+= 1 }
@@ -752,10 +761,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         incidents.formUnion(signals.incidents.subtracting(notices)); notices = signals.incidents
         stalled = Set(layout.compactMap { cues[$0.id]?.isStalled == true ? $0.id : nil })
         for (index, p) in layout.enumerated() {
-            let id = p.id, site = sites[id], allocated = site?.occupancy == .allocated, ordinal = UInt16(index + 1)
+            let id = p.id, site = sites[id], ordinal = UInt16(index + 1)
+            // A reservation closes the gate to new jobs, not power to the current tenant.
+            let allocated = site?.occupancy == .allocated || (site?.occupancy == .reserved && (p.mode == .lit || p.mode == .half))
             if let deck = decks[id] { let t = deck.site.target(for: p, ruin: nil)
                 if isles.slot(ordinal) == nil { isles.admit(ordinal, deck, footprint: p.footprint); field.plotZ[index + 1] = deck.deckZ }
-                let k = isles.slot(ordinal)!; (isles.hT[k], isles.zf[k], isles.u[k]) = (Float(deck.h), Float(t.zf), Float(t.u)) }
+                let k = isles.slot(ordinal)!; (isles.hT[k], isles.wreckT[k], isles.u[k]) = (Float(deck.h), Float(deck.wreck), Float(t.u)) }
             let waiting = impacts[id].map { f in f.handoff && !p.node.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
@@ -1011,7 +1022,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if isles.demand(k, job: 2) < 0.05 || age > 90 { air.fly(&c, to: air.home, at: now, returning: true) }
         default: // tether: the rig shortens the lift recovery while the shuttle holds station
             isles.pull[k] = 1
-            if isles.z[k] >= isles.zf[k] - 0.3 || isles.hT[k] < 0.5 || age > 120 { air.fly(&c, to: air.home, at: now, returning: true) } } }
+            if isles.z[k] >= isles.targetZ(k) - 0.3 || isles.hT[k] == 0 || age > 120 { air.fly(&c, to: air.home, at: now, returning: true) } } }
     mutating func stepField(inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
         for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { resolveAnalytic(p) } }
         arriveParcels(); combatTiming?.mark(.parcels)
@@ -1349,8 +1360,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         }
         let bend = CGFloat(CitySkyOmens.phi(depth / 2.2)), t = clock.simTime
         tentacles = (0..<5).map { i in
-            let s = tentacleReach + CGFloat(i) * (0.009 + 0.035 * (1 - tentacleReach)) + 0.013 * CGFloat(sin(t * 1.3 + Double(i)))
-            let lateral = (-0.8 + CGFloat(i) * 0.4) * (0.35 + 0.65 * bend) + 0.12 * CGFloat(sin(t * 1.7 + Double(i)))
+            // Keep the entire train in the channel even as the lead arm withdraws.
+            let s = min(tentacleReach, 0.76) + CGFloat(i) * 0.047 + 0.003 * CGFloat(sin(t * 0.8 + Double(i)))
+            let lane: CGFloat = i.isMultiple(of: 2) ? -0.26 : 0.22
+            let lateral = lane * (CityScape.riverHalfWidth(s) - CityScape.riverIslandHalfLens(s) * 2) + 0.28 * CGFloat(sin(t + Double(i)))
             return CGPoint(city: CityScape.riverPoint(s, lateral: lateral))
         }
         for tip in tentacles {
@@ -1389,24 +1402,25 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let dt = Float(WorldClock.dt)
         guard let g = crews.firstIndex(where: { $0.role == .golem }) else { return }
         let k = kaijuSlot, golem = crews[g].position(1), kaiju = crews[k].position(1)
-        var closest = kaiju, distance = golem.cityDistance(kaiju)
-        crews[k].forEachDisc { p, r in
-            let gap = golem.cityDistance(p) + CGFloat(3.2 - r)
-            if gap < distance { (closest, distance) = (p, gap) }
-        }
-        let tension = Curve.ss(7.2, 4.6, Double(distance))
+        let contact = CityScale.titanReach + CityScale.kaijuReach
+        let distance = golem.cityDistance(kaiju)
+        let tension = Curve.ss(Double(contact + 2.4), Double(contact), Double(distance))
         clash += (tension - clash) * (-expm1(-WorldClock.dt / 0.36))
         let a = crews[k].body.p, b = crews[g].body.p
         if tension > 0 {
-            let v = closest.cityUnit(to: golem), separation = Float(max(0, 4.8 - distance))
-            let n = SIMD3(Float(v.dx), Float(v.dy), 0), side = SIMD3(-n.y, n.x, 0)
-            let shove = min(0.3, separation * 0.37)
-            var body = crews[g].body
-            let q = b + shove * (0.82 * n + 0.36 * side)
-            let settled = motion.slideGiant(&body, to: q, field)
-            body.p = settled
-            crews[g].body = body
-            crews[k].body.p -= 0.18 * shove * n
+            if distance < contact {
+                let v = distance > 0.001 ? kaiju.cityUnit(to: golem) : CGVector(dx: 1, dy: 0)
+                let n = SIMD3(Float(v.dx), Float(v.dy), 0), overlap = Float(contact - distance) + 0.001
+                var guardian = crews[g].body, beast = crews[k].body
+                let settled = motion.slideGiant(&guardian, to: b + overlap * 0.65 * n, field)
+                let retreat = motion.slideGiant(&beast, to: a - max(0, overlap - simd_dot(settled - b, n)) * n, field)
+                if CGPoint(city: settled).cityDistance(CGPoint(city: retreat)) >= contact {
+                    guardian.p = settled; beast.p = retreat
+                } else {
+                    // Both pinned: do not force either hull through a wall to solve the pair.
+                    guardian.p = guardian.prev; beast.p = beast.prev
+                }
+                crews[g].body = guardian; crews[k].body = beast }
             if clock.step.isMultiple(of: 5), clash > 0.18 {
                 let mid = CGPoint(city: (a + b) / 2)
                 shock(mid, 4 + 9 * Float(clash), 9 * Float(clash), 0)
@@ -1416,7 +1430,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         }
         var drag: Float = 0
         if crews[k].phase != .idle {
-            for i in field.cells(in: kaiju.citySquare(3.2)) where field.center(i).cityDistance(kaiju) < 3.2 {
+            for i in field.cells(in: kaiju.citySquare(CityScale.kaijuRadius)) where field.center(i).cityDistance(kaiju) < CityScale.kaijuRadius {
                 if let id = field.buildings[i] {
                     let intact = plots[id.plotID].flatMap { $0.buildings.indices.contains(id.slot) ? $0.buildings[id.slot].integrity : nil } ?? 1
                     drag = max(drag, intact); damage(id, by: dt * 0.07 * intact)
@@ -1426,7 +1440,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         }
         for tip in tentacles where tip.cityDistance(kaiju) < 5.4 {
             let v = tip.cityUnit(to: kaiju), u = Float(Curve.ss(5.4, 1.5, Double(tip.cityDistance(kaiju))))
-            drag += u; crews[k].body.p += dt * u * SIMD3(Float(v.dx), Float(v.dy), 0)
+            drag += u
+            var beast = crews[k].body
+            let q = beast.p + dt * u * SIMD3(Float(v.dx), Float(v.dy), 0)
+            let next = motion.slideGiant(&beast, to: q, field)
+            if CGPoint(city: next).cityDistance(crews[g].position(1)) >= contact { crews[k].body.p = next }
             tentacleFlinch += Double(dt * u)
         }
         structureDrag += (drag + Float(clash) - structureDrag) * min(1, 4 * dt)
@@ -1438,6 +1456,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var taken = Set(crews.lazy.filter { $0.role == .shuttle && $0.phase != .idle }.map { $0.isle * 4 + Int($0.job) })
         for k in crews.indices where crews[k].role != .kaiju && crews[k].role != .ufo { var c = crews[k]
             defer { if c.phase == .idle { c.reserve = c.defaultReserve; c.deployedMask = 0 }; crews[k] = c }
+            // A parked crew has no remaining interpolation debt. Never replay the final
+            // approach while responders are walking around the truck.
+            c.prevS = c.s
+            if c.role.isWalker { c.body.prev = c.body.p }
             if c.role == .shuttle { if var air = c.air { shuttle(&c, &air, taken: &taken); c.air = air }; continue }
             if var air = c.air { sortie(&c, &air)
                 if c.phase != .idle {
@@ -1507,7 +1529,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if path.isEmpty { c.route = []; c.phase = .onScene }
                 else { c.approach(path, nearby: false) }
             } else if !c.deployed { if c.phase == .returning && motion.awaitingBoarding(c.slot) { continue }
-                if c.route.isEmpty { c.phase = .idle } else { Locomotion.step(&c, at: now, motion: motion, field: field) }
+                if c.route.isEmpty { c.phase = .idle } else {
+                    let prior = c
+                    Locomotion.step(&c, at: now, motion: motion, field: field)
+                    if let hull = c.groundHull(1) {
+                        func blocks(_ body: Locomotion.Body) -> Bool {
+                            guard body.surface == .ground, !body.winching else { return false }
+                            return hull.push(body.p, radius: body.kind.trait.radius) != body.p }
+                        if motion.bodies.contains(where: blocks) || motion.citizens.contains(where: blocks) { c = prior } } }
                 if c.phase == .idle, c.role.isVehicle { c.lane = c.berth; c.s = 0; c.prevS = 0; c.syncBody() }
                 if c.role == .tow && c.phase == .idle { wrecks[c.goal] = nil } }
             else {
@@ -1955,7 +1984,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if nextWorldBoundary != nextDate { nextWorldBoundary = nextDate }
         ingress = .init(observation: next, date: date, allocations: scape.allocations, leases: leases, identity: identity, fresh: fresh == .fresh)
         observedSignals = .make(scape: scape, vitals: vitals, sites: sites)
-        if rebuild { poseLayout = nil }
+        if rebuild || nodes { poseLayout = nil }
         let cues = telemetryDirectives(scape: scape, telemetry: telemetry, date: date)
         var dependencies = Set<String>()
         for cue in cues.queue.values where cue.kind == .dependency { dependencies.formUnion(cue.targetPlotIDs) }
@@ -2237,6 +2266,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 var initial = WorldState(field: .init(scape: scape, paths: p), seed: seed, wardCenter: sitesLayout.wardCenter, kaijuHome: p.kaijuHabitat.corridor)
                 // Populate the static field from the already planned layout. The first telemetry tick only restamps deltas.
                 initial.motion.configure(scape.plots, plans: buildingPlans, field: &initial.field)
+                if let gate = scape.worksGate {
+                    initial.motion.gatePiers = CityPlacementResolver.worksGatePiers(gate: gate).map { $0.cityInset(-0.31) } }
                 initial.fixtures = .init(scape: scape, paths: p, plans: buildingPlans, field: &initial.field, seed: seed)
                 initial.camps = p.campgrounds.map(\.center); initial.activities = p.placement.activities
                 if let oldSky = worldState?.sky { initial.sky = oldSky }
@@ -2419,6 +2450,7 @@ typealias CityLiveDraw = @MainActor (inout GraphicsContext) -> Void
 struct CityLiveQueue {
     @MainActor static var audit: ((CitySceneEntity) -> Void)?
     @MainActor static var courtAudit: ((String, Bool, String, Int) -> Void)?
+    @MainActor static var spotAudit: ((CGFloat) -> Void)?
     @MainActor static var decalAudit: ((String, UInt16) -> Void)?
     private final class Box { typealias Scene = CityDepthScene<CityLiveDraw>
         private static let lock = NSLock()
@@ -2662,11 +2694,11 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         let timedReservations = Set((s.reservations ?? []).map(\.name))
         let reserved = Set((s.reservationNodes ?? [:]).lazy.filter { !timedReservations.contains($0.key) }.flatMap(\.value))
         var hosts: [String: (tier: RuinTier?, planned: Bool)] = [:]
-        for n in [s.nodes, s.cpuNodes].joined() { hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance) }
+        for n in [s.nodes, s.cpuNodes].joined() { hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance && !n.cityOutage) }
         func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?) -> SiteLifecycle.Occupancy { let n = p.node
             if tier != nil || fortified { return tier?.dark == true ? .unavailable : .reserved }
             if p.mode == .lit || p.mode == .half || p.isCivic && ((n.cpu?.allocated ?? 0) > 0 || n.jobs.contains(where: \.holdsAllocation)) { return .allocated }
-            if leased.contains(p.id) || reserved.contains(n.name) { return .reserved }
+            if leased.contains(p.id) || reserved.contains(n.name) || hosts[n.name]?.planned == true { return .reserved }
             if p.mode == .closed { return .unavailable }
             guard !gap, p.mode == .vacant else { return .unknown }
             if p.isCivic { return n.cpu?.allocated == 0 && (n.cpu?.total ?? 0) > 0 ? .free : .unknown }
@@ -2766,7 +2798,7 @@ struct AllocationLedger: Equatable, Sendable {
             if let j = s.owner {
                 owners[j].plots.append(id)
                 if s.physical { owners[j].devices.append(i) } } else if !s.physical && used { left[s.group] -= 1 }
-            let mode: CityMode = n.status == .drain ? .closed : n.status == .unknown ? .unknown : used ? .lit : g.used == nil ? .unknown : .vacant
+            let mode: CityMode = n.cityOutage ? .closed : n.status == .unknown ? .unknown : used ? .lit : g.used == nil ? .unknown : .vacant
             sites[id] = .init(jobs: s.owner.map { [jobs[$0]] } ?? [], mode: mode, binding: s.owner == nil ? .hostOnly : s.physical ? .schedulerConfirmed : .deterministicEstimate, resource: g)
         }
         for (job, owner) in zip(jobs, owners) {
@@ -3219,8 +3251,9 @@ struct ClusterMood: Sendable, Equatable {
             for j in n.jobs { (mine, running) = (mine || identity.isOwn(j.user), running + (j.state == "RUNNING" ? 1 : 0)) }
             if mine { own.append(id) }
             if running > 0 && !p.isCivic { active.append(id) }
-            if n.status == .drain { drained.append(id) }
-            nodes[id] = .init(load: ClusterPressure.load(n, fraction), utilization: util, slotTelemetry: slot, hasOwnJob: mine, isHot: hot, isDrained: n.status == .drain, hasDome: hot, runningJobs: running)
+            let outage = n.cityOutage
+            if outage { drained.append(id) }
+            nodes[id] = .init(load: ClusterPressure.load(n, fraction), utilization: util, slotTelemetry: slot, hasOwnJob: mine, isHot: hot, isDrained: outage, hasDome: hot, runningJobs: running)
         }
         return .init(load: load, tier: tier, wind: wind(tier: tier, load: load), nodesByPlotID: nodes,
                      cpuLoadByPlotID: cpu, ownJobPlotIDs: own.sorted(), activePlotIDs: active.sorted(), drainedPlotIDs: drained.sorted()) }
@@ -3243,7 +3276,7 @@ extension WorldState {
         guard let g = crews.firstIndex(where: { $0.role == .golem }) else { return }
         let bank = CGPoint(city: CityScape.riverPoint(0.48, lateral: -0.86))
         let toward = CGPoint(city: CityScape.riverPoint(0.49, lateral: -0.5))
-        let p = bank.cityShift(toward.cityUnit(to: bank), 1.1)
+        let p = toward.cityShift(toward.cityUnit(to: bank), CityScale.titanReach + CityScale.kaijuReach)
         crews[g].lane = .init(p, bank, reversing: false); crews[g].s = 0; crews[g].prevS = 0
         crews[g].syncBody()
         let k = kaijuSlot

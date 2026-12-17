@@ -364,6 +364,15 @@ for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
 `--city-camera-scale` for a fixed scale and `--city-center x,y[,z]` to center
 on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
+Use `--city-day-of-year 351` for December or `--city-day-of-year 196` for July.
+A local ClusterSnapshot JSON path also works as the `--city-scenario` value.
+
+Run `--replay-corpus DIR --replay-out /tmp/city-replay --city-scale 1` to
+check movement, collisions, island power and night exposure while rendering
+one PNG per snapshot and season. DIR contains `snapshots/` and a
+`manifest.json` with `snapshots` (filenames), `dates_to_test` (objects with
+`label`, `dayOfYear` and `dayFraction`), and optional `transitions` (ordered
+lists of filenames). Adjacent numbered a/b pairs replay together by default.
 
 `--city-scenario vacant` opens the Colby map with simulated last-job end
 times on four idle hosts, using the normal decay thresholds.

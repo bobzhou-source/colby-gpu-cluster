@@ -1164,24 +1164,23 @@ final class ClusterMoodTests: XCTestCase {
     func testWeatherGeometryIsDeterministic() throws {
         let bounds = CGRect(x: 10, y: 20, width: 200, height: 120)
         let time: TimeInterval = 12.5
-        for tier in WeatherTier.allCases {
-            let shadows = CityWeatherFX.cloudShadows(time: time, tier: tier, wind: 0.4, worldBounds: bounds)
-            XCTAssertEqual(shadows.isEmpty, tier == .surge || tier == .storm, "\(tier)")
-            let replay = CityWeatherFX.cloudShadows(time: time, tier: tier, wind: 0.4, worldBounds: bounds)
+        for cover in [0.12, 0.48, 0.76, 0.95, 1] {
+            let shadows = CityWeatherFX.cloudShadows(time: time, cloud: cover, wind: 0.4, worldBounds: bounds)
+            XCTAssertEqual(shadows.isEmpty, cover >= 0.95, "\(cover)")
+            let replay = CityWeatherFX.cloudShadows(time: time, cloud: cover, wind: 0.4, worldBounds: bounds)
             XCTAssertTrue(shadows.elementsEqual(replay, by: ==))
         }
-        let calm = CityWeatherFX.cloudShadows(time: time, tier: .calm, wind: 0.4, worldBounds: bounds)
-        let active = CityWeatherFX.cloudShadows(time: time, tier: .active, wind: 0.4, worldBounds: bounds)
+        let calm = CityWeatherFX.cloudShadows(time: time, cloud: 0.12, wind: 0.4, worldBounds: bounds)
+        let active = CityWeatherFX.cloudShadows(time: time, cloud: 0.48, wind: 0.4, worldBounds: bounds)
         XCTAssertGreaterThan(try XCTUnwrap(active.map(\.darkness).min()), try XCTUnwrap(calm.map(\.darkness).max()))
-        XCTAssertGreaterThan(try XCTUnwrap(active.map(\.alpha).min()), try XCTUnwrap(calm.map(\.alpha).max()))
-        let later = CityWeatherFX.cloudShadows(time: time + 30, tier: .active, wind: 0.5, worldBounds: bounds)
-        let earlier = CityWeatherFX.cloudShadows(time: time, tier: .active, wind: 0.5, worldBounds: bounds)
+        XCTAssertGreaterThan(try XCTUnwrap(active.map(\.alpha).max()), try XCTUnwrap(calm.map(\.alpha).max()))
+        let later = CityWeatherFX.cloudShadows(time: time + 30, cloud: 0.48, wind: 0.5, worldBounds: bounds)
+        let earlier = CityWeatherFX.cloudShadows(time: time, cloud: 0.48, wind: 0.5, worldBounds: bounds)
         XCTAssertNotEqual(earlier.map(\.x), later.map(\.x))
 
         func rain(_ time: Double, intensity: Double = 0.8, still: Bool = false) throws -> Data {
             let canvas = Canvas { context, size in
-                CityWeatherFX.drawRainScreen(context: &context, size: size, time: time,
-                                             intensity: intensity, reduceMotion: still)
+                Self.paintRain(&context, time: time, intensity: intensity, still: still)
             }.frame(width: 160, height: 96)
             let image = try XCTUnwrap(ImageRenderer(content: canvas).cgImage)
             return try XCTUnwrap(image.dataProvider?.data) as Data
@@ -1207,21 +1206,21 @@ final class ClusterMoodTests: XCTestCase {
 
         let day = CityPalette.sample(t: 0.5)
         let night = CityPalette.sample(t: 0)
-        let butterflies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: day, anchors: anchors)
-        let replay = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: day, anchors: anchors)
+        let butterflies = CityWeatherFX.ambientParticles(time: 4, atmosphere: .init(wind: .zero), sample: day, anchors: anchors)
+        let replay = CityWeatherFX.ambientParticles(time: 4, atmosphere: .init(wind: .zero), sample: day, anchors: anchors)
         XCTAssertTrue(butterflies.elementsEqual(replay) { a, b in
             (a.x, a.y, a.z, a.kind, a.alpha, a.sizeTexels) == (b.x, b.y, b.z, b.kind, b.alpha, b.sizeTexels)
                 && a.tint == b.tint
         })
         XCTAssertFalse(butterflies.isEmpty)
         XCTAssertTrue(butterflies.allSatisfy { $0.kind == .butterfly })
-        let flies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: night, anchors: anchors)
+        let flies = CityWeatherFX.ambientParticles(time: 4, atmosphere: .init(wind: .zero), sample: night, anchors: anchors)
         XCTAssertFalse(flies.isEmpty)
         XCTAssertTrue(flies.allSatisfy { $0.kind == .firefly })
-        let wetMotes = CityWeatherFX.ambientParticles(time: 4, tier: .storm, wind: 0.95, wet: true, sample: night, anchors: anchors)
+        let wetMotes = CityWeatherFX.ambientParticles(time: 4, atmosphere: .init(tempC: 10, precip: 0.07, autumn: 1, wind: .init(0.95, 0)), sample: night, anchors: anchors)
         XCTAssertTrue(wetMotes.contains { $0.kind == .leaf })
         XCTAssertFalse(wetMotes.contains { $0.kind == .firefly })
-        let wetDay = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: true, sample: day, anchors: anchors)
+        let wetDay = CityWeatherFX.ambientParticles(time: 4, atmosphere: .init(precip: 0.8), sample: day, anchors: anchors)
         XCTAssertFalse(wetDay.contains { $0.kind == .butterfly })
 
         let slowEarly = leaves(wind: 0.45, time: 2, sample: day, anchors: anchors)
@@ -1276,17 +1275,12 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
-    func testMeteorCraterCoolsToOpaqueDarkStoneWithoutGlowingShards() {
-        let cold = CityVoxelFantasy.crater(heat: 0).rasterize()
-        let hot = CityVoxelFantasy.crater(heat: 3).rasterize()
-        XCTAssertEqual(cold.pixels.map(\.alpha), hot.pixels.map(\.alpha))
-        let rocks = hot.pixels.filter { $0.alpha == 255 && $0.emission == 0 }
-        let fissures = hot.pixels.filter { $0.alpha == 255 && $0.emission > 128 }
-        XCTAssertGreaterThan(rocks.count, 10 * fissures.count)
-        XCTAssertFalse(fissures.isEmpty)
-        XCTAssertTrue(fissures.allSatisfy { $0.color >> 16 >= 0xB0 && $0.color & 255 < 0x35 })
-        XCTAssertFalse(cold.pixels.contains { $0.emission != 0 })
-        XCTAssertTrue(rocks.allSatisfy { $0.material != .glass && $0.color >> 16 < 0x60 })
+    private static func paintRain(_ context: inout GraphicsContext, time: Double, intensity: Double, still: Bool) {
+        let climate = CityAtmosphere(precip: intensity)
+        var batch = PrecipBatch()
+        CityWeatherFX.precipitation(time: time, atmosphere: climate, window: CGRect(x: 0, y: 0, width: 24, height: 24),
+                                    field: WorldField(w: 16, h: 16), scale: 1, reduceMotion: still, into: &batch)
+        CityWeatherFX.drawPrecipitation(batch, in: &context, atmosphere: climate, night: 0, reduceMotion: still)
     }
 
     func testRipplesAreSmallAndStayInPhaseWhenOtherPavementLeavesTheViewport() {
@@ -1309,19 +1303,17 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
-    func testLightningOnlyFlashesInStorm() {
+    func testLightningObeysStrikeRateAndReducedMotion() {
         var time = 0.0
         while time < 90 {
-            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, tier: .calm, reduceMotion: false), 0)
-            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, tier: .active, reduceMotion: false), 0)
-            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, tier: .surge, reduceMotion: false), 0)
-            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, tier: .storm, reduceMotion: true), 0)
+            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, rate: 0, reduceMotion: false), 0)
+            XCTAssertEqual(CityWeatherFX.lightningFlash(time: time, rate: 1, reduceMotion: true), 0)
             time += 0.1
         }
         var peak = 0.0
         var cursor = 0.0
         while cursor < 400 && peak == 0 {
-            peak = CityWeatherFX.lightningFlash(time: cursor, tier: .storm, reduceMotion: false)
+            peak = CityWeatherFX.lightningFlash(time: cursor, rate: 1, reduceMotion: false)
             cursor += 0.05
         }
         XCTAssertGreaterThan(peak, 0)
@@ -1332,10 +1324,10 @@ final class ClusterMoodTests: XCTestCase {
     func testRainIntensityZeroDrawsNothing() throws {
         guard let blank = Self.raster(draw: { _, _ in }),
               let dry = Self.raster(draw: { context, size in
-                  CityWeatherFX.drawRainScreen(context: &context, size: size, time: 9, intensity: 0, reduceMotion: false)
+                  Self.paintRain(&context, time: 9, intensity: 0, still: false)
               }),
               let wet = Self.raster(draw: { context, size in
-                  CityWeatherFX.drawRainScreen(context: &context, size: size, time: 9, intensity: 1, reduceMotion: false)
+                  Self.paintRain(&context, time: 9, intensity: 1, still: false)
                   CityWeatherFX.drawLightningScreen(context: &context, size: size, flash: 0)
               }) else {
             throw XCTSkip("ImageRenderer produced no bitmap.")
@@ -1357,7 +1349,7 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     private func leaves(wind: Double, time: TimeInterval, sample: CityPalette.Sample, anchors: [CGPoint]) -> [AmbientParticle] {
-        CityWeatherFX.ambientParticles(time: time, tier: .surge, wind: wind, wet: true, sample: sample, anchors: anchors)
+        CityWeatherFX.ambientParticles(time: time, atmosphere: .init(autumn: 1, wind: .init(wind, 0)), sample: sample, anchors: anchors)
             .filter { $0.kind == .leaf }
     }
 

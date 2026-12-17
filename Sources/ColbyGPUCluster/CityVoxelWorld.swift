@@ -356,7 +356,7 @@ enum CityVoxelProps {
   } }
   /// One island model for every lift state (W41 §7.3): `wreck` 0…8 adds 3·wreck crack lines and 4·wreck rubble chips;
   /// the canyon-grounded silhouette is `crashedIsland`, chosen by the renderer only once wreck passes half.
-  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int, wreck: Int = 0) -> Voxels { .sculpt { s in
+  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int, wreck: Int = 0, charge: Int = 16) -> Voxels { .sculpt { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width, y1 = y0 + depth
     let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight)
     let spillY = islandSpillY(depth: depth), channel = islandSpillHalfWidth(depth: depth), plate = min(23, rockHeight)
@@ -369,7 +369,7 @@ enum CityVoxelProps {
     let bottom = rockHeight, cx = width / 5, cy = depth / 5
     for (dx, dy, w, d, loss, seed) in [(width / 5, depth / 6, 3, 3, 0, 113 + variant * 23), (width / 9, depth / 10, 4, 4, 6, 179 + variant * 13), (width / 4, 0, 4, 5, 14, 17 + variant * 37)] {
       crag(&s, cx - dx, cy - dy, width / w, depth / d, bottom - loss, seed) }
-    grid.forEachCrystal(count: crystalCount) { crystal(&s, $0) }
+    grid.forEachCrystal(count: crystalCount) { crystal(&s, $0, charge) }
     s.layers(x0, y0, width, depth, (-9, 3, .stone(0x474A55)), (-6, 6, .leaf(0xA5AA70)))
     for side in [false, true] { let span = side ? width : depth, count = max(1, span / 12)
       for i in 0..<count { let (a, run) = tileSpan(i, of: count, length: span), color: UInt32 = (i + variant) % 3 == 0 ? 0x8A909D : 0x797F8D
@@ -428,11 +428,13 @@ enum CityVoxelProps {
     for i in 0..<3 { for j in 0..<(3 + (seed / (i + 1)) % 9) { let t = seed + i * 19 + j, along = i * 5 - 6 + (t / 3) % 2, z = base - 4 * j
         tuft(along, 1, z - 4, j < 3 ? 2 : 1, 1, 5, 0x506346)
         tuft(along + (t % 2 == 0 ? -2 : 1), 1, z - 3, 2, 2, 2, t % 3 == 0 ? 0x90A159 : 0x71844C) } } }
-  private static func crystal(_ s: inout Voxels, _ cluster: IslandCrystal) {
-    let x = cluster.x, y = cluster.y, z = cluster.z, rank = cluster.rank, body: UInt32 = cluster.blue ? 0x67A7BE : 0x968ACD, glint: UInt32 = cluster.blue ? 0xACDFE3 : 0xD4C5F7
-    let glow = UInt8(min(160, 64 + rank * 18)), shine = UInt8(min(220, 98 + rank * 24))
+  private static func crystal(_ s: inout Voxels, _ cluster: IslandCrystal, _ charge: Int) {
+    let x = cluster.x, y = cluster.y, z = cluster.z, rank = cluster.rank
+    let body: UInt32 = charge == 0 ? 0x384057 : cluster.blue ? 0x67A7BE : 0x968ACD
+    let glint: UInt32 = charge == 0 ? 0x57657B : cluster.blue ? 0xACDFE3 : 0xD4C5F7
+    let glow = UInt8(min(160, 64 + rank * 18) * charge / 16), shine = UInt8(min(220, 98 + rank * 24) * charge / 16)
     for (dx, dy, base) in [(0, 0, 14), (-4, 3, 7), (3, -3, 9), (5, 3, 6), (-3, -4, 8)].prefix(rank >= 3 ? 5 : 3) { let h = cluster.shardHeight(base)
-      s.place((-2, -2, 0, 5, 5, h + 4, .glass(body, glow)), (0, 2, 0, 2, 1, h, .glass(glint, shine)), (-1, -1, -3, 3, 3, 3, .glass(body, glow &+ 10)), x: x + dx, y: y + dy, z: z - h) } }
+      s.place((-2, -2, 0, 5, 5, h + 4, .glass(body, glow)), (0, 2, 0, 2, 1, h, .glass(glint, shine)), (-1, -1, -3, 3, 3, 3, .glass(body, glow + UInt8(10 * charge / 16))), x: x + dx, y: y + dy, z: z - h) } }
   static func ownJobPennant(phase: Int) -> Voxels { .sculpt { s in s.place((-6, -5, -8, 12, 10, 11, .metal(0x454451)), (-2, -2, 2, 4, 4, 50, .metal(0xBD9560)), (-3, -3, 50, 6, 6, 5, .metal(0xF0CA72)))
     for i in 0..<10 { let wave = sin(Double(phase - i) * .pi / 4), x = 1 + i * 4, y = Int((wave * Double(min(10, i * 2))).rounded()), z = 44 - i / 2 + Int((wave * 2).rounded())
       let height = 20 - i, fabric = Ink(i % 3 == 0 ? 0xDA7F25 : 0xEBA533), badge = 8 - abs(4 - i) * 3

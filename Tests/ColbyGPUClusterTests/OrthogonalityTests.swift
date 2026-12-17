@@ -238,7 +238,7 @@ final class OrthogonalityTests: XCTestCase {
         let size = CGSize(width: 1024, height: 672), camera = CityCamera.centered(on: focus, scale: scale, in: size)
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, densityStages: sim.stages)
         let surface = CityRenderHarness.Surface(renderer, snapshot: sim.previousObservation!.snapshot, size: size, scale: 2)
-        let request = surface.request(at: camera, palette: palette, storm: frame.mood.tier == .storm, roads: frame.roadCondition)
+        let request = surface.request(at: camera, palette: palette, state: frame)
         if ground?.key != request.key { ground = CityGroundPlate.render(request) }
         let sink = CitySceneHitSink(), band = ZoomBand(scale: scale)
         let (image, amount) = try CityRenderHarness.covered(renderer, frame, camera, size, subjects, subjects.isEmpty, sink) {
@@ -424,7 +424,7 @@ extension OrthogonalityTests {
         let size = CGSize(width: 1024, height: height), camera = CityCamera.centered(on: focus, scale: zoom, in: size)
         let renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false, densityStages: sim.stages)
         let surface = CityRenderHarness.Surface(renderer, snapshot: sim.previousObservation!.snapshot, size: size, scale: 1)
-        let request = surface.request(at: camera, palette: palette, storm: frame.mood.tier == .storm, roads: frame.roadCondition)
+        let request = surface.request(at: camera, palette: palette, state: frame)
         let plate = try XCTUnwrap(CityGroundPlate.render(request))
         var order: [CitySceneEntity] = []
         let previous = CityLiveQueue.audit

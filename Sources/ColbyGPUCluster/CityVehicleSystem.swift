@@ -283,11 +283,11 @@ struct CrewRoutes: Sendable {
     return .init(a, b, reversing: false) }
   static func walkerRoute(from a: CGPoint, to b: CGPoint, role: CityResponse, field f: WorldField,
                           integrity: (BuildingID) -> Float = { _ in 1 }, radius: CGFloat? = nil) -> [LaneEdge] {
-    let crush = role == .kaiju, r = radius ?? (crush ? 3.2 : 1.6), stepH: Float = crush ? 4 : 1.2
+    let crush = role == .kaiju, r = radius ?? (crush ? CityScale.kaijuRadius : CityScale.titanRadius), stepH: Float = crush ? 4 : 1.2
     guard let start = f.index(a), let requested = f.index(b), a != b else { return [] }
     let goal: Int
-    if !crush, f.clearance(requested) < r {
-      guard let clear = f.cells(in: b.citySquare(10)).filter({ f.clearance($0) >= r && f.walkerDepth(f.center($0)) < 0.5 })
+    if f.clearance(requested) < r {
+      guard let clear = f.cells(in: b.citySquare(2 * r + 10)).lazy.filter({ f.clearance($0) >= r && f.walkerDepth(f.center($0)) < 0.5 })
         .min(by: { f.center($0).cityDistance(b) < f.center($1).cityDistance(b) }) else { return [] }
       goal = clear
     } else { goal = requested }
@@ -308,7 +308,7 @@ struct CrewRoutes: Sendable {
       for dy in -1...1 where (0..<f.h).contains(y + dy) {
         for dx in -1...1 where (dx != 0 || dy != 0) && (0..<f.w).contains(x + dx) {
           let j = i + dy * f.w + dx
-          if !crush && (f.clearance(j) < r || dx != 0 && dy != 0 && min(f.clearance(i + dx), f.clearance(i + dy * f.w)) < r) { continue }
+          if f.clearance(j) < r || dx != 0 && dy != 0 && min(f.clearance(i + dx), f.clearance(i + dy * f.w)) < r { continue }
           next.append(j)
         }
       }
@@ -327,7 +327,7 @@ struct CrewRoutes: Sendable {
         let unit = from.cityUnit(to: to)
         var cost: CGFloat = 0, clear = true
         for n in 1...count {
-          guard let k = f.index(from.cityShift(unit, length * CGFloat(n) / CGFloat(count))), crush || f.clearance(k) >= r else { clear = false; break }
+          guard let k = f.index(from.cityShift(unit, length * CGFloat(n) / CGFloat(count))), f.clearance(k) >= r else { clear = false; break }
           cost += weight(k)
         }
         let limit = result.distances[cells[j]] - result.distances[cells[i]]
@@ -775,10 +775,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     }) && !walkers.contains { clear.contains($0.walker) && abs(exit.0.toward($0.walker).cross(exit.1)) < 1.2 } } }
 extension Occupancy {
   struct Gap { var stop = CGFloat.infinity, yield = false, crash = false, overlap = false }
-  func gap(_ car: Driver, at p: CGPoint, heading h: CGVector) -> Gap {
+  func gap(_ car: Driver, at p: CGPoint, heading h: CGVector, walkersOnly: Bool = false) -> Gap {
     var result = Gap(stop: car.roadGap)
     _ = contains(near: p, radius: 15) { i in
       let shape = shapes[i], d = p.toward(positions[i]), along = d.dot(h), across = abs(d.cross(h))
+      if walkersOnly && shape.kind != .golem && shape.kind != .kaiju { return false }
       if !shape.panic && (shape.kind == .civilian || shape.kind == .dog) { return false }
       if let style = shape.style, let k = shape.heading {
         let parallel = abs(h.dot(k)), cross = abs(h.cross(k))
@@ -791,7 +792,8 @@ extension Occupancy {
         let giant = shape.kind == .golem || shape.kind == .kaiju
         let radius = CGFloat(shape.radius) + (giant ? 2 : 0), side = max(0, across - car.style.width / 2)
         if shape.kind == .zombie && !shape.loose && car.speed > 1 && d.norm < 1.65 { result.crash = true }
-        if (0...(giant ? 15 : 8)).contains(along), side < radius {
+        if giant && hypot(max(0, abs(along) - car.style.length / 2), side) < radius { result.overlap = true }
+        if (0...(giant ? radius + car.style.length / 2 + car.brakingDistance + 2 : 8)).contains(along), side < radius {
           let stop = max(0, along - car.style.length / 2 - sqrt(radius * radius - side * side))
           if shape.loose && stop < car.brakingDistance { result.crash = true }
           result.stop = min(result.stop, stop) } }

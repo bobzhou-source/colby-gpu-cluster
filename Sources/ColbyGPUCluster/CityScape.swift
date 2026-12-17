@@ -33,12 +33,16 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSee
         building.h *= scale
         return building } }
 enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
+extension ClusterNode {
+    /// Slurm blocks new allocations on reserved hosts, even when existing jobs are healthy.
+    var cityOutage: Bool { status == .drain && (!plannedMaintenance || RuinTier.tier(for: self) != nil) }
+}
 enum CivicActivity {
     static func fraction(for allocation: SchedulerAllocation?) -> Double? {
         guard let allocated = allocation?.allocated, let total = allocation?.total, total > 0 else { return nil }
         return Double(allocated) / Double(total) }
     static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
-    static func mode(for node: ClusterNode) -> CityMode { if node.status == .drain { return .closed }
+    static func mode(for node: ClusterNode) -> CityMode { if node.cityOutage { return .closed }
         let utilization = max(bucket(fraction(for: node.cpu)) ?? -1, bucket(fraction(for: node.memoryMB)) ?? -1)
         guard node.status != .unknown, utilization >= 0 else { return .unknown }
         if utilization == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
@@ -181,17 +185,23 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                                           plots: inout [CityPlot], blocks: inout [CityBlock]) -> CGPoint? {
         guard !nodes.isEmpty else { return nil }
         let style = DistrictStyle.style(for: .civic), width = (blocks.lazy.map { $0.footprint.maxX }.max() ?? firstBlockX) - firstBlockX
-        let span = CGFloat((nodes.lazy.map(CityPlot.civicCrystalCount).max() ?? 2) - 2)
+        // Keep the smallest courtyard at its authored width. Grow both dimensions
+        // with physical capacity, independent of transient load and crystal count.
+        func expansion(_ node: ClusterNode) -> CGFloat {
+            let cores = Double(max(4, node.cpu?.total ?? 4)), mb = Double(max(15_360, node.memoryMB?.total ?? 15_360))
+            return CGFloat(1.48 * log2(cores / 4) + 1.08 * log2(mb / 15_360)) }
+        let span = nodes.map(expansion).max() ?? 0
         func grid(_ cols: Int) -> Grid { Grid(columns: cols, rows: 1, w: style.width + span, d: style.depth + span * 0.8, gap: streetWidth * 2) }
         var cols = min(6, (nodes.count + 1) / 2)
         while cols > 2 && grid(cols).width > max(width, 70) { cols -= 1 }
         let lot = grid(cols), y = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY
         let origin = CGPoint(x: firstBlockX + max(0, width - lot.width).rounded() / 2, y: y)
         for (index, node) in nodes.sorted(by: ClusterNode.nameOrder).enumerated() {
-            let (x, y) = lot.origin(index, in: origin).cityPair
+            let corner = lot.origin(index, in: origin), growth = expansion(node)
+            let x = corner.x + (span - growth) / 2, y = corner.y
             let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total)
-            let span = CGFloat(CityPlot.civicCrystalCount(node) - 2), w = style.width + span, d = style.depth + span * 0.8
-            var trees = [CGFloat(2), archetype.silo.footprint.contains(CGPoint(x: 20, y: 14.5)) ? 12 : 20].map { Tree(x: x + $0, y: y + 14.5, size: 0.4) }
+            let w = style.width + growth, d = style.depth + growth * 0.8
+            var trees = [CGFloat(2), w - 2].map { Tree(x: x + $0, y: y + d - 1.5, size: 0.4) }
             if archetype == .courtyard { trees.append(.init(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound)) }
             let buildings = (archetype.halls + [archetype.silo]).map {
                 BuildingSpec(ox: $0.x, oy: $0.y, bw: $0.w, bd: $0.d, h: $0.h + CivicArchetype.slabHeight, crackSeed: false, facade: $0.facade) }
@@ -641,31 +651,28 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         return rock || toe }
     var sweptFootprint: CGRect { CGRect(x: footprint.minX, y: footprint.minY, width: footprint.width + 2.5, height: footprint.height + 2.1) }
     var sweptBounds: CityWorldBox { sweptFootprint.cityBox(bedrockContactZ, activeDeckZ + 14) }
-    static let deckIdleZ: CGFloat = CivicArchetype.slabHeight
     /// Unit downslope direction for this island (W41 §7.1): stable per site, never random.
     var tiltAxis: SIMD2<Float> { let a = Float(footprint.minX * 0.37 + footprint.minY * 0.61 + bedrockContactZ * 3.1)
         return SIMD2(cos(a), sin(a)) }
-    /// Telemetry sets only the target (W41 §7.1): float height `zf` from RAM and lift health `h*`.
-    func target(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> (zf: CGFloat, h: CGFloat, u: CGFloat) {
-        let on: CGFloat = plot.mode != .closed && plot.mode != .unknown ? 1 : 0
-        let rho = CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1), cpu = CGFloat(plot.cpuFraction ?? 0).clamped(to: 0...1)
-        let ruinWeight = CGFloat(Curve.psi(Float(ruin.map { 6 * (1 + $0.rawValue) } ?? 0)))
-        let zf = Self.deckIdleZ + (activeDeckZ - Self.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, Double(rho)))
-        return (zf, on * (1 - ruinWeight) * (reclaimed ? 0 : 1), 0.7 * cpu + 0.3 * rho) }
-    /// The rest state the integrator converges to; idle online islands float at street level, not in the canyon.
-    func equilibrium(zf: CGFloat, h: CGFloat, theta: CGFloat = 0) -> SitePose {
-        let hf = Float(h), tilt = tiltAxis * (0.03 * (1 - hf))
-        return SitePose(site: self, deckZ: restingDeckZ + (zf - restingDeckZ) * h, h: h, theta: theta,
-                        wreck: CGFloat(Curve.ss(0.4, 0.05, hf)), tilt: tilt) }
+    /// Independent core and RAM loads each consume some of the remaining lift headroom.
+    /// A running job without allocation counters still draws one core's worth of power.
+    func target(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> (h: CGFloat, u: CGFloat, wreck: CGFloat) {
+        guard plot.mode != .closed, plot.mode != .unknown, ruin == nil, !reclaimed else { return (0, 0, 1) }
+        let floor: CGFloat = plot.node.jobs.contains(where: \.holdsAllocation) ? 1 / CGFloat(max(1, plot.node.cpu?.total ?? 64)) : 0
+        let cpu = max(floor, CGFloat(plot.cpuFraction ?? 0).clamped(to: 0...1)), ram = CGFloat(plot.ramFraction ?? 0).clamped(to: 0...1)
+        let spare = (1 - cpu) * (1 - ram)
+        return (1 - spare * spare, 0.7 * cpu + 0.3 * ram, 0) }
+    private func equilibrium(h: CGFloat, theta: CGFloat, wreck: CGFloat) -> SitePose {
+        SitePose(site: self, deckZ: restingDeckZ + (activeDeckZ - restingDeckZ) * h, h: h, theta: theta,
+                 wreck: wreck, tilt: tiltAxis * (0.03 * Float(wreck))) }
     func pose(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> SitePose {
         let t = target(for: plot, ruin: ruin, reclaimed: reclaimed)
-        return equilibrium(zf: t.zf, h: t.h, theta: t.u * t.h) }
-    func pose(powered: Bool) -> SitePose { equilibrium(zf: activeDeckZ, h: powered ? 1 : 0, theta: powered ? 1 : 0) } }
+        return equilibrium(h: t.h, theta: t.u * t.h, wreck: t.wreck) }
+    func pose(powered: Bool) -> SitePose { equilibrium(h: powered ? 1 : 0, theta: powered ? 1 : 0, wreck: powered ? 0 : 1) } }
 struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h: CGFloat, theta: CGFloat, wreck: CGFloat, tilt: SIMD2<Float>
     /// Open-ended duration reads `log1p(age/τ)` (τ = 10 min): long-idle calm, long-slammed burn, long-drowned wreck.
     var calm: CGFloat = 0, burn: CGFloat = 0, drown: CGFloat = 0
-    /// Lift health above the spring floor; the binary `load > 0` read idle nodes as wrecks.
-    var powered: Bool { h > 0.02 }
+    var powered: Bool { h > 0 && wreck < 0.5 }
     /// Lift fraction between the canyon rest and the slammed deck height.
     var load: CGFloat { ((deckZ - site.restingDeckZ) / (site.activeDeckZ - site.restingDeckZ)).clamped(to: 0...1) }
     var wreck8: Int { Int((wreck * 8).rounded()) }
@@ -957,7 +964,12 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
     static let giantTreeHeightTexels = 166, giantTreeTrunkRadiusTexels = 13, giantTreeScale: CGFloat = 4
     static var giantTreeHeight: CGFloat { world(giantTreeHeightTexels) * giantTreeScale }
     static let campgroundScale: CGFloat = 1, islandScale: CGFloat = 3
-    static let titanScale = 34 * groundTexelsPerWorldUnit / 216, kaijuScale: CGFloat = 6 }
+    // Rig-space envelopes: planted golem boot (±40, ±54), kaiju stride and hip (±36, ±26).
+    static let titanScale = 37 * groundTexelsPerWorldUnit / 156, kaijuScale = 32 * groundTexelsPerWorldUnit / 96
+    static let titanRadius = hypot(CGFloat(40), 54) * titanScale / groundTexelsPerWorldUnit
+    static let kaijuRadius = hypot(CGFloat(36), 26) * kaijuScale / groundTexelsPerWorldUnit
+    static let titanReach = hypot(CGFloat(73), 34) * titanScale / groundTexelsPerWorldUnit
+    static let kaijuReach = 58 * kaijuScale / groundTexelsPerWorldUnit }
 struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
     static let scaleRange: ClosedRange<CGFloat> = 0.6...8.0, minimumScale: CGFloat = 0.000_001
     func apply(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * scale + translation.width, y: p.y * scale + translation.height) }

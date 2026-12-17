@@ -27,7 +27,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         case auto, clear, active, rain, storm, lightning
         static let effects: [Weather: (tier: WeatherTier, flash: Double)] = [.clear: (.calm, 0), .active: (.active, 0), .rain: (.surge, 0), .storm: (.storm, 0), .lightning: (.storm, 1)] }
     private struct Options { let flags: Set<String>, values: [String: String], outputPath: String
-        let dayFraction, duration, preRoll, speed: Double, endFraction: Double?
+        let dayFraction, dayOfYear, duration, preRoll, speed: Double, endFraction: Double?
         let date: Date, weather: Weather, nightWeather: Weather?, theme: AppTheme
         let size: CGSize, zoom, renderScale: CGFloat, cameraScale: CGFloat?, cameraCenter, hover: CGPoint?
         let fantasy: CityFantasyShowcase?, hoverFantasy: CityFantasyKind?, fps: Int32, jobElapsedSeconds: Int?, benchFrames: Int
@@ -59,6 +59,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             guard let path = params[command] else { throw ArgumentError("Missing output path") }
             outputPath = path
             (dayFraction, endFraction) = try (number("--city-t") ?? 0.55, number("--city-t-end"))
+            dayOfYear = try number("--city-day-of-year") ?? CityPalette.midsummer
+            guard (1...366).contains(dayOfYear) else { throw ArgumentError("Day of year must be between 1 and 366") }
             (duration, speed) = try (number("--duration", positive: true) ?? 4, number("--city-speed", positive: true) ?? 1)
             guard speed <= 12 else { throw ArgumentError("Simulation speed is limited to 12×") }
             preRoll = try number("--city-preroll") ?? 0
@@ -80,14 +82,178 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city"].first(where: args.contains) else { return nil }
+        guard let command = ["--record-video", "--render-city", "--replay-corpus"].first(where: args.contains) else { return nil }
         do { let options = try Options(args, command: command)
-            try pinned(options.dayFraction) { try render(options: options, video: command == "--record-video") }
+            if command == "--replay-corpus" { return try auditCorpus(options) ? 0 : 1 }
+            try pinned(options.dayFraction, dayOfYear: options.dayOfYear) { try render(options: options, video: command == "--record-video") }
             print("\(command.dropFirst(2)): wrote \(options.outputPath)")
             return 0
         } catch {
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
+    // Archived polls use 'node' in telemetry and omit redundant host/reason
+    // fields on running, node-local jobs. Normalize only at the replay boundary.
+    private static func readSnapshot(_ url: URL) throws -> ClusterSnapshot {
+        let raw = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        do { return try decoder.decode(ClusterSnapshot.self, from: raw) }
+        catch DecodingError.keyNotFound {
+            guard var record = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else { throw ArgumentError("Invalid snapshot: \(url.lastPathComponent)") }
+            if var telemetry = record["telemetry"] as? [String: Any], var nodes = telemetry["nodes"] as? [String: [String: Any]] {
+                for (host, node) in nodes where node["name"] == nil { nodes[host]?["name"] = node["node"] ?? host }
+                telemetry["nodes"] = nodes; record["telemetry"] = telemetry }
+            for key in ["nodes", "cpuNodes"] {
+                guard var nodes = record[key] as? [[String: Any]] else { continue }
+                for i in nodes.indices {
+                    guard var jobs = nodes[i]["jobs"] as? [[String: Any]] else { continue }
+                    for j in jobs.indices {
+                        if jobs[j]["nodeList"] == nil { jobs[j]["nodeList"] = nodes[i]["name"] }
+                        if jobs[j]["reason"] == nil { jobs[j]["reason"] = "" } }
+                    nodes[i]["jobs"] = jobs }
+                record[key] = nodes }
+            return try decoder.decode(ClusterSnapshot.self, from: JSONSerialization.data(withJSONObject: record)) } }
+    private struct Corpus: Decodable {
+        struct Season: Decodable { let label: String, dayOfYear, dayFraction: Double }
+        let snapshots: [String], dates_to_test: [Season]
+        var transitions: [[String]]? }
+    private final class ReplayAudit {
+        var previous = [String: SIMD3<Float>](), failures = [String: Int](), maxSpeed: Float = 0
+        var samples = 0, images = 0, ticks = 0, context = "", longestSpot: CGFloat = 0
+        func fail(_ kind: String, _ detail: String) {
+            failures[kind, default: 0] += 1
+            if failures[kind]! <= 36 { print("VIOLATION \(context) \(kind): \(detail)") } }
+        var snowImages = 0
+        func inspectSnow(_ image: CGImage) {
+            guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { fail("snow", "empty bitmap"); return }
+            snowImages += 1
+            let row = image.bytesPerRow
+            // An isolated hole cannot be part of a continuous plow lane or heat gradient.
+            for y in 1..<(image.height - 1) {
+                var i = y * row + 7
+                for _ in 1..<(image.width - 1) {
+                    if bytes[i] == 0, bytes[i - 4] > 160, bytes[i + 4] > 160, bytes[i - row] > 160, bytes[i + row] > 160 {
+                        fail("snow lattice", "transparent texel surrounded by opaque snow at \(i/4)"); return }
+                    i += 4 } } }
+        func check(_ frame: CityFrameState, _ scape: CityScape, _ system: CityAgentSystem, settled: Bool) {
+            ticks += 1
+            let world = frame.directives.world, motion = world.motion
+            if system.visiblePassengers > 0 { fail("visible passenger", "step \(world.step)") }
+            var current = [String: SIMD3<Float>](minimumCapacity: frame.agents.count)
+            let piers = scape.worksGate.map(CityPlacementResolver.worksGatePiers) ?? []
+            let trucks = world.crews.compactMap { $0.groundHull(world.alpha) }
+            let fleet = frame.vehicles.ambient + frame.vehicles.queue + frame.vehicles.commuteByPlotID.values.joined()
+            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors && !a.afloat && a.remains == nil && a.scaffoldLift == nil {
+                let p = SIMD3(Float(a.x), Float(a.y), Float(a.z)), foot = CGPoint(city: p)
+                if a.strain == nil, let old = previous[a.id] {
+                    let speed = simd_distance(old, p) / Float(WorldClock.dt)
+                    samples += 1; maxSpeed = max(maxSpeed, speed)
+                    if speed > 4.201 { fail("speed", "\(a.id) \(a.state) \(old) -> \(p) at \(speed) step \(world.step)") } }
+                if a.strain == nil { current[a.id] = p }
+                let r: CGFloat = a.archetype == .corgi ? 0.18 : 0.28
+                func intersects(_ box: CityWorldBox) -> Bool {
+                    a.z < box.maxZ - 0.01 && a.z + 0.55 >= box.minZ && box.footprint.cityDistance(to: foot) < r - 0.01 }
+                motion.nearby(foot.citySquare(r)) { _, box in
+                    if intersects(box) { fail("building", "\(a.id) \(a.reasonText) \(p) \(box)") } }
+                if motion.barriers.contains(where: intersects) { fail("wall", "\(a.id) \(p)") }
+                if piers.contains(where: { $0.cityDistance(to: foot) < r - 0.01 }) { fail("pier", "\(a.id) \(p)") }
+                for hull in trucks where hull.push(p, radius: Float(r) - 0.02) != p {
+                    fail("truck", "\(a.id) \(p) vs \(hull.center)") } }
+            previous = current
+            let walkers = world.crews.filter { $0.role.isWalker }
+            for (i, giant) in walkers.enumerated() {
+                let p = giant.position(world.alpha), r = CGFloat(giant.body.kind.trait.radius)
+                for car in fleet where abs(giant.height(world.alpha) - car.surfaceZ) < 2 && car.groundFootprint.cityDistance(to: p) < r - 0.01 {
+                    fail("giant vehicle", "\(giant.role) \(p) vs \(car.id) \(car.worldPosition)") }
+                for hull in trucks where hull.center.cityDistance(p) < r + hull.style.width / 2 {
+                    fail("giant truck", "\(giant.role) \(p) vs \(hull.center)") }
+                for actor in frame.agents where actor.opacity > 0 && !actor.shelteredIndoors && !actor.afloat && actor.remains == nil && abs(actor.z - giant.height(world.alpha)) < 2 {
+                    let foot = CGPoint(x: actor.x, y: actor.y)
+                    if foot.cityDistance(p) < r + 0.26 { fail("giant pedestrian", "\(giant.role) \(p) vs \(actor.id) \(foot)") } }
+                for other in walkers.prefix(i) where p.cityDistance(other.position(world.alpha)) + 0.01 < CityScale.kaijuReach + CityScale.titanReach {
+                    fail("giants", "\(p) \(other.position(world.alpha))") }
+                motion.nearby(p.citySquare(r)) { _, box in
+                    if box.maxZ > giant.height(world.alpha) + 0.55 && box.footprint.cityDistance(to: p) < r - 0.01 {
+                        fail("giant building", "\(giant.role) \(p) \(box)") } } }
+            guard settled else { return }
+            for plot in scape.plots {
+                // Healthy reservations have a staffed cordon with zero infection, not an outbreak.
+                if plot.node.plannedMaintenance && !plot.node.cityOutage && (plot.mode == .closed || frame.directives.ruinTiers[plot.id] != nil || (world.containments[plot.id]?.strength ?? 0) > 0) {
+                    fail("reservation", plot.id) }
+                if plot.node.plannedMaintenance, !plot.node.cityOutage, !plot.isCivic, plot.mode == .lit,
+                   world.plots[plot.id]?.pressure.allocated != true { fail("unpowered tenant", plot.id) }
+                guard plot.isCivic else { continue }
+                guard let pose = frame.sitePoses[plot.id] else { fail("missing deck", plot.id); continue }
+                if plot.node.cityOutage {
+                    if pose.powered || pose.wreck < 0.5 || pose.tilt == .zero { fail("wreck", plot.id) }
+                } else if plot.mode != .unknown {
+                    let busy = (plot.cpuFraction ?? 0) > 0 || (plot.ramFraction ?? 0) > 0 || plot.node.jobs.contains(where: \.holdsAllocation)
+                    if busy ? !pose.powered || pose.deckZ <= pose.site.restingDeckZ : pose.h != 0 || abs(pose.deckZ - pose.site.restingDeckZ) > 0.001 || pose.tilt != .zero || pose.wreck != 0 {
+                        fail("lift", "\(plot.id) h=\(pose.h) z=\(pose.deckZ) busy=\(busy)") } } } }
+    }
+    private static func auditCorpus(_ options: Options) throws -> Bool {
+        let root = URL(fileURLWithPath: options.outputPath, isDirectory: true)
+        let manifest = try JSONDecoder().decode(Corpus.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
+        let out = options.values["--replay-out"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("renders")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let audit = ReplayAudit(), size = options.size, bands: [ZoomBand] = [.province, .city, .street, .city, .province]
+        var data = [String: ClusterSnapshot]()
+        for name in manifest.snapshots { data[name] = try readSnapshot(root.appendingPathComponent("snapshots").appendingPathComponent(name)) }
+        guard !data.isEmpty, !manifest.dates_to_test.isEmpty else { throw ArgumentError("Empty replay corpus") }
+        let transitions = manifest.transitions ?? zip(manifest.snapshots, manifest.snapshots.dropFirst()).compactMap { a, b in
+            let prefix = a.prefix(while: \.isNumber)
+            return a.hasPrefix(prefix + "a-") && b.hasPrefix(prefix + "b-") ? [a, b] : nil }
+        CityLiveQueue.spotAudit = { audit.longestSpot = max(audit.longestSpot, $0) }
+        defer { CityLiveQueue.spotAudit = nil }
+        for season in manifest.dates_to_test { try pinned(season.dayFraction, dayOfYear: season.dayOfYear) {
+            for run in manifest.snapshots.map({ [$0] }) + transitions { try autoreleasepool {
+                let sim = CityWorldSimulation(); audit.previous.removeAll(keepingCapacity: true)
+                var layout: (CityScape, CitySceneStaticPaths)?, date = captureDate
+                for (stage, name) in run.enumerated() {
+                    guard var snapshot = data[name] else { throw ArgumentError("Missing transition input \(name)") }
+                    snapshot.stamp(at: date)
+                    let scape = layout?.0.updatingActivity(from: snapshot) ?? CityScape.build(snapshot: snapshot)
+                    let paths = layout?.1 ?? CitySceneStaticPaths(scape: scape)
+                    layout = (scape, paths)
+                    sim.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+                    let system = sim.agentSystem(scape: scape, staticPaths: paths)
+                    audit.context = season.label + "/" + run.prefix(stage + 1).joined(separator: "+")
+                    let count = run.count == 1 ? 10 : 32
+                    for tick in 0..<count {
+                        let band = bands[tick % bands.count], palette = CityPalette.frame(date: date, demo: false)
+                        let zoom: CGFloat = band == .province ? 1 : band == .city ? 1.8 : 2.6
+                        let focus = system.crowdAnchor.cityProjection
+                        var lod = CrowdLOD(band: band)
+                        lod.update(.centered(on: focus, scale: zoom, in: size), size, band, dt: WorldClock.dt)
+                        let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod, reduceMotion: false, sample: palette.sample)
+                        audit.check(frame, scape, system, settled: tick == 0 && stage == 0)
+                        if tick == count - 1 && stage == run.count - 1 {
+                            let gpuIncident = scape.plots.first { !$0.isCivic && ($0.node.cityOutage || $0.node.plannedMaintenance) }
+                            let active = scape.plots.filter { $0.isCivic && ($0.cpuFraction ?? 0) > 0 }
+                            let cpu = active.max { $0.w < $1.w }
+                            let hottest = scape.plots.max { (frame.directives.world.plots[$0.id]?.pressure.compute ?? 0) < (frame.directives.world.plots[$1.id]?.pressure.compute ?? 0) }
+                            let target = gpuIncident ?? (active.count > 2 ? cpu : hottest) ?? cpu ?? scape.plots[0]
+                            var point = target.footprint.cityCenter
+                            var z = frame.sitePoses[target.id]?.deckZ ?? 0
+                            if snapshot.gpuPending.count > snapshot.totalGPUs, let wave = frame.directives.world.tentacles.first { point = wave; z = 3 }
+                            let camera = CityCamera.centered(on: IsoProjection.project(point.x, point.y, z), scale: options.cameraScale ?? 2.6, in: size)
+                            let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, densityStages: sim.stages)
+                            let surface = Surface(renderer, snapshot: snapshot, size: size, scale: options.renderScale)
+                            let plate = CityGroundPlate.render(surface.request(at: camera, palette: palette, state: frame), inspectSnow: audit.inspectSnow)
+                            let image = composite(renderer, date: date, frame: frame, sample: palette.sample, camera: camera, band: ZoomBand(scale: camera.scale), plate: plate, size: size, scale: options.renderScale)
+                            let file = run.map { ($0 as NSString).deletingPathExtension }.joined(separator: "+") + "-" + season.label + ".png"
+                            try save(image, to: out.appendingPathComponent(file)); audit.images += 1
+                            if palette.sample.night > 0.95, let image {
+                                var rgb = [UInt8](repeating: 0, count: 64 * 40 * 4)
+                                rgb.withUnsafeMutableBytes { bytes in
+                                    let ctx = CGContext(data: bytes.baseAddress, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 256, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                                    ctx?.draw(image, in: .init(x: 0, y: 0, width: 64, height: 40)) }
+                                let mean = stride(from: 0, to: rgb.count, by: 4).reduce(0) { $0 + Int(rgb[$1 + 1]) } / (64 * 40)
+                                if mean > 90 || mean < 4 { audit.fail("night exposure", "mean green \(mean)") } } }
+                        date += WorldClock.dt }
+                } } } } }
+        if audit.longestSpot > CrewFlight.spotLength { audit.fail("shaft", "slant \(audit.longestSpot)") }
+        print("replay: \(audit.images) images, \(audit.snowImages) snow plates, \(audit.ticks) ticks, \(audit.samples) human steps, max speed \(audit.maxSpeed), longest spot \(audit.longestSpot), violations \(audit.failures)")
+        return audit.failures.isEmpty }
     @discardableResult static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths,
         vehicles: CityVehicleFrame? = nil, fantasy: CityFantasyLayout? = nil, carcosa: CityFantasyFrame.YellowKing? = nil,
         ruinTiers: [String: RuinTier]? = nil) -> Int {
@@ -582,6 +748,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         func vehicle(_ car: CityVehicle) -> CGPoint { IsoProjection.project(car.x, car.y, car.surfaceZ + 0.7) }
         func fixed(_ point: CGPoint) -> (CityFrameState) -> CGPoint? { { _ in point } }
         switch shot {
+        case "tentacles":
+            if let p = world.tentacles.first { return fixed(IsoProjection.project(p.x, p.y, 4)) }
         case "fireHeli", "milHeli":
             if let c = world.crews.first(where: { $0.id == shot }),
                let plot = scape.plots.first(where: { $0.isCivic && (scope == nil ? c.plot == $0.id : match($0.id)) }) {
@@ -897,6 +1065,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         "meteor": [("n7", "COMPLETED"), ("n10", "FAILED")], "lifecycle": [("n7", "COMPLETED")]]
     static func replay(_ shot: String, at date: Date, prior: inout ClusterSnapshot?, ledger: SiteLifecycleLedger, observedAt: Date? = nil) throws -> ClusterSnapshot {
         let scenario = drills[shot]?.source ?? shot
+        if scenario.hasSuffix(".json") {
+            var snapshot = try readSnapshot(URL(fileURLWithPath: scenario))
+            snapshot.stamp(at: date); return snapshot }
         if scenario.hasPrefix("w40-") {
             return try laborShot(scenario, at: observedAt ?? date, prior: &prior)
         }

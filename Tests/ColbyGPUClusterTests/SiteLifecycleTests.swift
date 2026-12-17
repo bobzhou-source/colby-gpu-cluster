@@ -825,11 +825,16 @@ extension SiteLifecycleTests {
         return (plot, LandingSite(plot: plot))
     }
 
-    func testIdleIslandFloatsAtStreetLevel() throws {
+    func testIdleIslandDocksLevelWithoutWrecking() throws {
         let idle = try island(cores: 0, memory: 0), pose = idle.site.pose(for: idle.plot, ruin: nil)
-        XCTAssertEqual(pose.deckZ, LandingSite.deckIdleZ, accuracy: 0.0001)
-        XCTAssertTrue(pose.powered)
-        XCTAssertLessThan(pose.wreck, 0.5, "an idle online island is not a wreck")
+        XCTAssertEqual(pose.deckZ, idle.site.restingDeckZ)
+        XCTAssertFalse(pose.powered)
+        var isles = Isles()
+        isles.admit(1, pose, footprint: idle.plot.footprint)
+        for _ in 0..<240 { _ = isles.step(0, dt: 0.25) }
+        XCTAssertEqual(isles.wreck[0], 0)
+        XCTAssertEqual(isles.tilt[0], .zero)
+        XCTAssertEqual(isles.z[0], Float(idle.site.restingDeckZ))
         let hot = try island(cores: 112, memory: 1_300_000)
         XCTAssertEqual(hot.site.pose(for: hot.plot, ruin: nil).deckZ, hot.site.activeDeckZ, accuracy: 0.05)
         let drained = hot.site.pose(for: hot.plot, ruin: .quarantined)
@@ -841,7 +846,7 @@ extension SiteLifecycleTests {
         let hot = try island(cores: 112, memory: 1_300_000)
         var isles = Isles()
         isles.admit(1, hot.site.pose(for: hot.plot, ruin: nil), footprint: hot.plot.footprint)
-        isles.hT[0] = 0
+        isles.hT[0] = 0; isles.wreckT[0] = 1
         var z = isles.z[0], jump: Float = 0, low = z, splashes = 0, tilt: Float = 0
         for _ in 0..<480 {
             let e = isles.step(0, dt: 0.25)
@@ -863,7 +868,7 @@ extension SiteLifecycleTests {
         func relift(rig: Bool) -> Float {
             var isles = Isles()
             isles.admit(1, idle.site.pose(powered: false), footprint: idle.plot.footprint)
-            isles.hT[0] = 1; isles.zf[0] = Float(LandingSite.deckIdleZ)
+            isles.hT[0] = 1; isles.wreckT[0] = 0
             let goal = isles.z[0] + 0.9 * (isles.zf[0] - isles.z[0])
             for tick in 1...1200 {
                 if rig { isles.pull[0] = 1 }

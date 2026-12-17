@@ -425,7 +425,7 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(exit.fantasy.meteor?.fall, 0)
             XCTAssertNil(exit.directives.world.impactText(plot.id))
             XCTAssertEqual(world.craters[plot.id], plot.footprint.cityCenter)
-            XCTAssertGreaterThan(world.field.index(plot.middle).map { world.field.gougeDepth($0) } ?? 0, 0)
+            XCTAssertGreaterThan(world.field.index(plot.footprint.cityCenter).map { world.field.gougeDepth($0) } ?? 0, 0)
             XCTAssertLessThan(world.building(.init(plotID: plot.id, slot: 0))?.integrity ?? 1, 1)
             XCTAssertEqual(world.impactText(plot.id), "job 100 finished · outbreak impact")
             XCTAssertTrue(world.log.events.contains(.impact(plot.footprint.cityCenter, job: "100", plot: plot.id, handoff: false)))
