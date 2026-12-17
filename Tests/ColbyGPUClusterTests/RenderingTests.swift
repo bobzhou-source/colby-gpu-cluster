@@ -878,3 +878,19 @@ final class CityPerformanceTests: XCTestCase {
     }
 
 }
+
+private extension CityBaseRenderKey {
+    init(geometrySignature: String, paletteBucket: Int, displayScale: CGFloat, scaleBucket: CGFloat,
+         tile: CGRect, content: CGRect, band: ZoomBand, storm: Bool) {
+        self.init(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale,
+                  scaleBucket: scaleBucket, tile: tile, content: content, band: band,
+                  grade: Grade.legacy(storm: storm, rain: false).plate)
+    }
+    static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int,
+                     camera: CityCamera, band: ZoomBand, storm: Bool, content: CGRect = .infinite,
+                     roadConditionID: UUID? = nil) -> Self {
+        make(geometrySignature: geometrySignature, viewport: viewport, displayScale: displayScale,
+             paletteBucket: paletteBucket, camera: camera, band: band, grade: .legacy(storm: storm, rain: false),
+             content: content, roadConditionID: roadConditionID)
+    }
+}

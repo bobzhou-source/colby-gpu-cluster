@@ -440,9 +440,9 @@ struct Driver: Sendable { static let maxYawRate: CGFloat = 2.4
     var future = self
     future.advance(ahead)
     return (future.position, future.heading) }
-  mutating func advance(_ travel: CGFloat, dt: CGFloat? = nil) { let travel = min(travel, roadGap)
+  mutating func advance(_ travel: CGFloat, dt: CGFloat? = nil, grip: CGFloat = 1) { let travel = min(travel, roadGap)
     guard travel > 0, !finished, !path.edges.isEmpty else { return }
-    let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate } ?? .infinity
+    let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate * grip } ?? .infinity
     var left = dt == nil && path.loops ? CGFloat(Motion.cycle(Double(travel), period: Double(path.length))) : travel
     var budget = maximum, moved: CGFloat = 0, shift = false
     while left > 0 { let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = min(left, room, k == 0 ? .infinity : budget / k)
@@ -459,10 +459,10 @@ struct Driver: Sendable { static let maxYawRate: CGFloat = 2.4
         if abs(angle) > maximum + 1e-9 { yaw = atan2(h.dy, h.dx) + min(maximum, max(-maximum, angle)) } }
       speed = finished || shift ? 0 : moved / dt
     } }
-  mutating func advance(toward limit: CityTrafficControl.Limit, dt: TimeInterval) {
-    let t = CGFloat(dt), next = min(limit.gap / t, max(speed - 9 * t, min(limit.speed, speed + 2.4 * t)))
+  mutating func advance(toward limit: CityTrafficControl.Limit, dt: TimeInterval, grip: CGFloat = 1) {
+    let t = CGFloat(dt), next = min(limit.gap / t, max(speed - 9 * t * grip, min(limit.speed * grip.squareRoot(), speed + 2.4 * t * grip)))
     (speed, brake) = (next, next < speed - 0.02 * t || (limit.gap.isFinite && next < 0.08) ? 0.25 : max(0, brake - dt))
-    advance(next * t, dt: t) }
+    advance(next * t, dt: t, grip: grip) }
   var desiredSpeed: CGFloat { var target = path.loops || staging ? cruise : min(cruise, max(0.65, (path.length - distance) * 1.7)), reach = -s
     let reverse = lane.reversing
     for leg in path.edges[edge...] { if reach > 7 { break }
@@ -984,7 +984,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       if trips[id] != nil { remove(id) } }
     return crashes }
   private mutating func stepTraffic(_ date: Date, _ control: CityTrafficControl, _ obstacles: Occupancy, _ corridors: [CGRect],
-    _ field: WorldField?, _ notice: CityUFOGroundNotice?, _ steps: Int) {
+    _ field: WorldField?, _ notice: CityUFOGroundNotice?, _ steps: Int, air: Float) {
     if driverOrder == nil { driverOrder = drivers.keys.sorted { (trips[$0]?.pickup == true ? 0 : 1, $0) < (trips[$1]?.pickup == true ? 0 : 1, $1) } }
     let ids = driverOrder!
     guard !ids.isEmpty, steps > 0 || ids.contains(where: { drivers[$0].map { !$0.finished && !$0.admitted && $0.start <= date } == true }) else { return }
@@ -1027,8 +1027,11 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         c.yielding = gap.yield || yieldApproach
         if yieldApproach || pendingCrash?.id == names[i] { limits[i].stop(0) }
         if notice?.contains(p) == true, control.canPause(c) { limits[i].stop(0) }
-        if let field, let cell = field.index(p), field.rubble[cell] > 0 { limits[i].speed = min(1.4, limits[i].speed) }
-        c.advance(toward: limits[i], dt: delta)
+        var grip: CGFloat = 1
+        if let field, let cell = field.index(p) {
+          if field.rubble[cell] > 0 { limits[i].speed = min(1.4, limits[i].speed) }
+          grip = CGFloat(field.grip(cell, air: air)) }
+        c.advance(toward: limits[i], dt: delta, grip: grip)
         if c.edge != cars[i].edge || c.s != cars[i].s || c.yaw != cars[i].yaw { let q = c.position
           if nearby.contains(near: q, radius: 4, where: { i != $0 && c.conflicts(with: cars[$0], entering: false, at: q, otherAt: nearby.positions[$0]) })
             || (!gap.overlap && obstacles.gap(c, at: q, heading: c.heading).overlap) { c = cars[i]
@@ -1093,9 +1096,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     timer.follow(authority, at: date, paused: reduceMotion) { _, tick in
       if trips.isEmpty && queue.isEmpty && ambientCount == 0 { return }
       lastTrafficSteps += 4
-      stepTraffic(tick, scape.trafficControl, obstacles, corridors, world?.field, directives?.ufoNotice, 4) }
+      stepTraffic(tick, scape.trafficControl, obstacles, corridors, world?.field, directives?.ufoNotice, 4, air: Float(world?.sky.atmosphere.tempC ?? 22)) }
     clock = timer
-    if lastTrafficSteps == 0 { stepTraffic(date, scape.trafficControl, obstacles, corridors, world?.field, directives?.ufoNotice, 0) }
+    if lastTrafficSteps == 0 { stepTraffic(date, scape.trafficControl, obstacles, corridors, world?.field, directives?.ufoNotice, 0, air: Float(world?.sky.atmosphere.tempC ?? 22)) }
     if reduceMotion { for id in driverOrder ?? [] where drivers[id]?.path.loops == false {
       if let length = drivers[id]?.path.length { drivers[id]?.advance(length) } } }
     recentDropoffs.removeAll { date.timeIntervalSince($0.date) > 4 }
@@ -1426,7 +1429,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       return s } } }
 extension CityRenderer { func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
               sample: CityPalette.Sample, band: ZoomBand, date: Date, hitSink: CitySceneHitSink?) { guard !frame.vehicles.commuteByPlotID.isEmpty else { return }
-    let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)), cull = plan.visibleRect.cityInset(-19)
+    let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: frame.atmosphere.sunPeak)), cull = plan.visibleRect.cityInset(-19)
     for plot in scape.sortedPlots {
       for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] where cull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) && chasm?.contains(car.worldPosition) != true {
         queue.shadows.add(on: car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil) { caster.drawVehicle(context: &$0, car: car) }

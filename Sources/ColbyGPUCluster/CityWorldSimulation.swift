@@ -213,6 +213,10 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         return .init(x: p.x, y: p.y, z: surfaceZ(ordinal: field.plot[i])) } }
 struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog(), sky = WorldSky()
     private let seed: UInt64
+    private var snowSeeded = false, snowChanged = false
+    private var snowTotals = SIMD4<Double>.zero
+    private var snowRoofSums: [Float] = []
+    private var snowRoofCounts: [Int] = []
     private var hotBreaches: [Int: BuildingID] = [:]
     private(set) var fires: [FireCluster] = [], anchors: [Int: CityWorldAnchor] = [:], craters: [String: CGPoint] = [:], structureRevision = 0
     private(set) var containments: [String: Containment] = [:], wrecks: [Int: Crash] = [:]
@@ -697,7 +701,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             !field.islandOrd[Int(body.plot)] { updateUtility(field.plotIDs[Int(body.plot) - 1]) } }
         combatTiming?.resolved()
         if !motion.pendingSpills.isEmpty { spread() }; if !zones.isEmpty { spores(zones) }
-        reclaim(); if !field.active.isEmpty { burn(); cluster() }; combatTiming?.mark(.burn)
+        reclaim(); if !field.active.isEmpty { burn(); cluster() }
+        if !snowSeeded { settleSnow() }
+        stepSnow()
+        combatTiming?.mark(.burn)
         for id in damagePlots.sorted() { updateUtility(id) }
         if crews.contains(where: { ($0.role == .utility || $0.role == .golem) && $0.deployed }) { restore() }
         if !zones.isEmpty { finishContainments(zones); refreshWalls() }; combatTiming?.mark(.containments)
@@ -974,6 +981,87 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if !grows && delta > 0 { field.neighbors(i) { if field.moss[$0] > moss { grows = true } } }
                 if delta < 0 || grows && field.fire[i] == 0 { field.moss[i] = UInt8(Int(moss) + delta.clamped(to: -16...16)); field.markDecals() } }
             if field.flags[i] & WorldField.building == 0, field.moss[i] >> 1 > field.fuel[i] { field.fuel[i] = field.moss[i] >> 1 } } }
+    mutating func settleSnow() {
+        let a = sky.atmosphere, floor = Float(CityPalette.snowFloor(dayOfYear: a.dayOfYear)), air = Float(a.tempC)
+        snowSeeded = true
+        snowRoofSums = [Float](repeating: 0, count: field.plotSnow.count)
+        snowRoofCounts = [Int](repeating: 0, count: field.plotSnow.count)
+        guard floor > 0 else { return }
+        for i in field.flags.indices where field.flags[i] & WorldField.riverWater == 0 {
+            let t = field.columnTemperature(i, air: air)
+            field.snow[i] = LogByte.encode(t > 0 ? 0 : floor * Curve.ss(1, -3, t))
+            let water = UInt8(clamping: Int(120 * Curve.ss(0, 4, t)))
+            field.water[i] = max(field.water[i], water)
+            let ord = Int(field.plot[i])
+            if ord > 0, field.flags[i] & WorldField.building != 0 {
+                snowRoofSums[ord] += field.snowCover(i); snowRoofCounts[ord] += 1 }
+            if ord > 0, water > 0 { field.meltSteam[ord] += Float(water) / 120 * 0.01 }
+        }
+        publishSnowRoofs()
+        field.snowEpoch &+= 1
+        field.markDecals()
+    }
+    private mutating func publishSnowRoofs() {
+        for ord in 1..<field.plotSnow.count {
+            let n = snowRoofCounts[ord]
+            field.plotSnow[ord] = n == 0 ? 0 : UInt8(clamping: Int((15 * snowRoofSums[ord] / Float(n)).rounded()))
+            snowRoofSums[ord] = 0; snowRoofCounts[ord] = 0
+        } }
+    mutating func stepSnow() {
+        let a = sky.atmosphere, floor = Float(CityPalette.snowFloor(dayOfYear: a.dayOfYear))
+        guard floor > 0 || a.precip > 0 || a.snowCover > 0 || a.wetness > 0 || snowChanged else { return }
+        let step = clock.step, rowEpoch = (step - 1) & 3, epoch = (step - 1) >> 2
+        let air = Float(a.tempC), liquid = Float(a.liquid), frozen = Float(a.frozen)
+        for row in stride(from: rowEpoch, to: field.h, by: 4) { for col in 0..<field.w {
+            let i = row * field.w + col, flags = field.flags[i]
+            guard flags & WorldField.riverWater == 0 else { continue }
+            let h = field.columnHeat(i), t = air + 16 * h + 6 * Curve.lg(LogByte.decode(field.fire[i]) / 8)
+            let old = field.snow[i], s = LogByte.decode(old), water = field.water[i]
+            let precip = 0.06 * frozen * (1 - Curve.ss(0, 4, t))
+            let settle = max(0, floor - s) * Curve.ss(1, -3, t) / 600
+            let melt = min(s, 0.012 * max(0, t) + 0.03 * liquid * s / (s + 1))
+            let road = flags & WorldField.road != 0
+            let depth = max(0, s + precip + settle - melt) * (road ? 0.99445985 : 1)
+            let next = WorldField.dither(LogByte.encoded(depth), column: col, row: row, epoch: epoch)
+            if next != old {
+                field.snow[i] = next
+                let factor: Float = road ? 12 : 16
+                if Int(factor * Curve.psi(s / 1.5)) != Int(factor * field.snowCover(i)) { snowChanged = true } }
+            if !field.isActive(i) {
+                let evaporation = (1.5 + 3 * Curve.ss(5, 25, t)) * (1 - 0.75 * Curve.ss(0.5, -0.5, t))
+                let meltRing: Float = floor > 0 ? 120 * Curve.ss(0, 4, t) * Curve.ss(0.05, 0.30, h) : 0
+                let value = WorldField.dither(max(meltRing, Float(water) + melt * 9 + liquid * 6 - evaporation),
+                                              column: col, row: row, epoch: epoch)
+                if value != water {
+                    field.water[i] = value
+                    if (water == 0) != (value == 0) || (water >= 128) != (value >= 128) { field.markDecals() }
+                    if water / 16 != value / 16, next > 0 { snowChanged = true } }
+                if flags & WorldField.lowGround != 0 {
+                    let flood = max(0, liquid - 1)
+                    field.waterLevel[i] = WorldField.dither(max(0, Float(field.waterLevel[i]) + 2 * Curve.phi(flood) - 0.5),
+                                                           column: col, row: row, epoch: epoch) }
+            }
+            if field.blood[i] > 0 {
+                let burial = 4 * (LogByte.encoded(s + precip) - Float(old))
+                field.blood[i] = WorldField.dither(max(0, Float(field.blood[i]) - 3 * liquid - burial), column: col, row: row, epoch: epoch) }
+            if field.spores[i] > 0 {
+                field.spores[i] = WorldField.dither(max(0, Float(field.spores[i]) - 2 * liquid - 1.2 * frozen), column: col, row: row, epoch: epoch) }
+            let cover = field.snowCover(i), ord = Int(field.plot[i])
+            if flags & WorldField.building == 0 { snowTotals.x += Double(cover); snowTotals.y += 1 }
+            else if ord > 0 { snowRoofSums[ord] += cover; snowRoofCounts[ord] += 1 }
+            if flags & WorldField.walkable != 0 { snowTotals.z += Double(field.water[i]); snowTotals.w += 1 }
+            if ord > 0 {
+                field.meltSteam[ord] += melt * h + liquid * Curve.ss(20, 35, t)
+                if floor > 0 { field.meltSteam[ord] += 0.002 * h * Curve.ss(0, 6, t) } }
+        } }
+        if rowEpoch == 3 {
+            sky.atmosphere.snowCover = snowTotals.x / max(1, snowTotals.y)
+            sky.atmosphere.wetness = snowTotals.z / max(1, snowTotals.w * 255)
+            snowTotals = .zero
+            for ord in field.meltSteam.indices { field.meltSteam[ord] *= 0.5 }
+            if step.isMultiple(of: 8) { publishSnowRoofs() }
+            if step.isMultiple(of: 16), snowChanged { field.snowEpoch &+= 1; snowChanged = false }
+        } }
     private mutating func burn() { var rng = SplitMix64(state: seed ^ UInt64(clock.step))
         let liquid = sky.atmosphere.liquid
         // Only a live fire radiates. Hot telemetry alone must not leave a permanent active fringe.
@@ -1567,7 +1655,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
             buildEnvelopes(&state, sky.policy)
-            let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, tier: m.tier, reduceMotion: still)
+            let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil
             let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase) : nil
             let pose = state.stepKaiju(toward: staged, lure: lure, showcase: showcase, applySignals: accept, salute: salute, date: tick, still: still, flash: light)
@@ -1599,7 +1687,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let snapshot = worldState.snapshot(showcase: showcase)
         CityFrameProfiler.stop(.snapshot, copying)
         let directing = CityFrameProfiler.start()
-        let policy = sky.policy, lightning = still ? 0 : flash ?? CityWeatherFX.lightningFlash(time: time, tier: m.tier, reduceMotion: false)
+        let policy = sky.policy, lightning = still ? 0 : flash ?? CityWeatherFX.lightningFlash(time: time, rate: snapshot.sky.atmosphere.strikeRate, reduceMotion: false)
         let monster = worldState.kaijuPose(salute: salute, date: date, still: still, flash: lightning, alpha: snapshot.alpha)
         ripple(monster, agents, date)
         var exits: ByPlot<Date> = [:], hazards: ByPlot<Date> = [:], arrivals: ByPlot<Date> = [:]

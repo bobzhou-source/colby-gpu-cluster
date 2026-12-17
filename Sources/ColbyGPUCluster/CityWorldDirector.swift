@@ -100,8 +100,7 @@ struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.S
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
         (0.74, 0.067), (0.824, 0.136), (0.868, 0.099), (0.942, 0.182)].map(CGPoint.init(city:))
     func blackStarVisibility(night: Double) -> Double { doomsday ? 1 : carcosa ? min(1, max(0, (night - 0.3) / 0.55)) : 0 }
-    static func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time, period: 13.7)
-        return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) } }
+}
 enum CityWorldDirector {
     struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar], staged: Bool
         func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? { guard omens.carcosa else { return nil }

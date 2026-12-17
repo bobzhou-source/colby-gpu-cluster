@@ -26,7 +26,7 @@ struct CityAgentDrivers: Sendable, Equatable { var pedestrianUmbrellas = false, 
   var eventSerial: Int = 0, reduceMotion: Bool = false, celebrationPulse = 0.0, ruinTiers: [String: RuinTier] = [:]
   var workerPace: [String: Double] = [:], roster = CityCampRoster() }
 enum AgentArchetype: String, CaseIterable, Sendable { case own, researcher, scholar, courier, worker, visitor, corgi }
-enum AgentState: String, CaseIterable, Sendable { case walk, umbrellaWalk, hurry, idle, chat, work, wait, sit, cheer, repair
+enum AgentState: String, CaseIterable, Sendable { case walk, umbrellaWalk, huddleWalk, hurry, idle, chat, work, wait, sit, cheer, repair
   case sprintPanic, cower, mutateBurst, shambleZombie, shamblePallid, carcosaTrance, studyInspect, workRepair, barkCorgi, climb }
 enum CityMutationStrain: Sendable, Equatable { case outbreak, abyssal, pallid }
 enum CityAgentEffect: Sendable, Equatable { case mutation(progress: Double, strain: CityMutationStrain) }

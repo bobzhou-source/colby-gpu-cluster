@@ -101,14 +101,17 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     (self.duty, self.aiming, self.scaffold) = (duty, duty == .fire && aiming, scaffold)
     self.strain = state == .shamblePallid || state == .carcosaTrance ? .pallid : strain
     (self.oarGripX, seatTop) = seated ? (oarGripX, oarGripX != nil ? CityVoxelWatercraft.rowerSeatHeightTexels : chair ? Scale.benchSeatHeightTexels : nil) : (nil, nil)
-    let walking = state == .walk || state == .hurry || state == .umbrellaWalk, rain = !dog && state == .walk && field.policy.pedestrianUmbrellas && role != .worker && role != .courier
-    if dog { self.state = walking || state == .sprintPanic ? .walk : state == .barkCorgi || state == .cheer ? state : .sit } else { self.state = rain ? .umbrellaWalk : state == .repair ? .workRepair : state }
+    let walking = state == .walk || state == .hurry || state == .umbrellaWalk || state == .huddleWalk
+    let chance = Double((seed &* 5917 &+ 41) & 1023) / 1024
+    let rain = state == .walk && chance < Curve.ss(0.02, 0.65, field.atmosphere.liquid) && role != .worker && role != .courier
+    if dog { self.state = walking || state == .sprintPanic ? .walk : state == .barkCorgi || state == .cheer ? state : .sit }
+    else { self.state = duty == nil && walking && chance < field.atmosphere.huddle ? .huddleWalk : rain ? .umbrellaWalk : state == .repair ? .workRepair : state }
     lantern = nightWalk && walking && (role == .own || (role == .courier && seed & 1 == 0))
     if remains != nil { beat = 0 } else if reduceMotion { beat = travelled != nil && Self.isGait(self.state) ? 4 : self.state == .barkCorgi ? 1 : self.state == .mutateBurst ? 2 : 0 }
     else if Self.isGait(self.state), let travelled { beat = moving ? Self.gaitBeat(travelled: travelled, state: state) : 4 }
     else if self.state == .mutateBurst, let mutationProgress { beat = min(3, max(0, Int(4 * mutationProgress))) } else {
       let (fps, mask): (Double, Int) = switch self.state {
-      case .walk: (dog ? 8 : 5.5, 3)
+      case .walk, .huddleWalk: (dog ? 8 : 5.5, 3)
       case .hurry, .cheer: (9, 3)
       case .sprintPanic: (12, 3)
       case .umbrellaWalk, .barkCorgi: (6.5, 3)
@@ -130,7 +133,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     return seatTop != nil ? "\(pose):chair" : pose }
   private var stride: Int { beat == 0 ? 1 : beat == 2 ? -1 : 0 }
   private static func isGait(_ state: AgentState) -> Bool { switch state {
-    case .walk, .hurry, .umbrellaWalk, .sprintPanic, .shambleZombie, .shamblePallid, .climb, .barkCorgi: true; default: false } }
+    case .walk, .hurry, .umbrellaWalk, .huddleWalk, .sprintPanic, .shambleZombie, .shamblePallid, .climb, .barkCorgi: true; default: false } }
   static func gaitBeat(travelled: CGFloat, state: AgentState) -> Int {
     Int(2 * travelled / (state == .sprintPanic ? 0.54 : state == .hurry ? 0.48 : 0.42)) & 3 }
   private var walking: Bool { Self.isGait(state) }
@@ -156,12 +159,12 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .work, .workRepair: (1 - stride, 0, 8)
     case .sit where seatTop != nil: (0, 0, 7)
     default: (0, 0, 8 + (state == .idle ? beat : 0)) } }
-  private var lean: Int { joints.lean }
+  private var lean: Int { joints.lean + (state == .huddleWalk ? 2 : 0) }
   private var sway: Int { infected ? stride : 0 }
   private var waist: Int { if state == .cower { return 5 + (beat & 1) }
     if state == .sit { return seatTop.map { $0 + 1 } ?? Scale.humanSittingHeightTexels - 15 }
     return Scale.humanHeightTexels - 15 + bob + jump - (infected ? 1 : 0) }
-  private var headZ: Int { waist + joints.neck }
+  private var headZ: Int { waist + joints.neck - (state == .huddleWalk ? 2 : 0) }
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
   fileprivate var bodyScale: CGFloat { duty == .military ? 1.06 : outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
@@ -295,6 +298,10 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     else if abyssal { for i in 0..<4 { s.box(x - 4 + i / 2, sy - i / 2, z + 2 * i, 3, 2, 2, 0x366E5C, emission: 82) } }
     arms(&s)
     head(&s)
+    if state == .huddleWalk {
+      let scarf: UInt32 = variant & 1 == 0 ? 0xAC5147 : 0x327C87
+      s.box(lean - 4, sway - 3, headZ - 1, 7, 6, 3, scarf)
+      s.box(lean - 5, sway + 1, headZ - 5, 2, 2, 5, scarf) }
     if state == .umbrellaWalk { umbrella(&s) } }
   private func head(_ s: inout Voxels) { let x = lean + joints.reach, z = headZ, y = sway
     if hazmat { s.stamp(Self.hazmatHood, x: x, z: z); return }
@@ -348,6 +355,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .cheer: let reach = y + 2 * side
       return ((x - 1, y + side, z + 7, 2, 3), (x - 1, reach, z + 10, 2, 2), (x - 1, reach, z + 12 + ((side + beat) & 1), 2, 1), false)
     case _ where side < 0 && lantern: return (shoulder, (x, y, z + 1, 2, 3), (lamp.x - 1, y, lamp.z + 2, 2, 1), false)
+    case .huddleWalk: return (shoulder, (x + 1, y, z + 3, 3, 3), (x + 3, y - side, z + 5, 2, 2), false)
     case .umbrellaWalk where side > 0: return (shoulder, (x + 1, y, z + 4, 2, 2), (x + 1, y, z + 6, 2, 1), false)
     case _ where side > 0 && repairing: let stroke = toolStroke
       return (shoulder, (x + 1, y, z + 5 + stroke, 3, 2), (x + 4, y, z + 5 + stroke, 1, 2), false)

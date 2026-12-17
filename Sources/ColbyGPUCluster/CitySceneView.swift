@@ -523,7 +523,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let refreshState: SnapshotRefreshState = preview.map { $0.choice == .shroud ? .stale : .fresh } ?? store.refreshState(at: date)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), key = CityBaseRenderKey.make(
             geometrySignature: layout.content.geometry, viewport: viewport, displayScale: displayScale,
-            paletteBucket: world.palette.key, camera: camera, band: band, storm: mood.tier == .storm,
+            paletteBucket: world.palette.key, camera: camera, band: band, grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
             content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths), roadConditionID: world.frame.roadCondition?.id
         )
         let plate = baseCoordinator.displayFrame(for: key, visible: visible), interacting = live && isSceneInteracting
@@ -534,9 +534,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             ? CityBaseDemand(overview: key, fit: fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
-                CityBackdropPaper(sample: world.skySample, doomsday: world.frame.directives.skyOmens.doomsday).equatable()
+                CityBackdropPaper(sample: world.skySample, doomsday: world.frame.directives.skyOmens.doomsday, atmosphere: world.frame.atmosphere).equatable()
                 CityBackdropView(scape: scape, staticPaths: staticPaths, geometrySignature: layout.content.geometry,
-                    beat: world.frame.beat, sample: world.skySample, date: date, tier: mood.tier, wind: mood.wind,
+                    beat: world.frame.beat, sample: world.skySample, date: date, atmosphere: world.frame.atmosphere, wind: mood.wind,
                     cloudTravel: world.frame.cloudTravel, reduceMotion: reduceMotion,
                     shootingStars: world.frame.fantasy.stars, omens: world.frame.directives.skyOmens
                 )
@@ -566,9 +566,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard let demand else { baseCoordinator.cancel(primaryOnly: true); return }
-            requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition) }
+            requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition, snow: CitySnowSnapshot(world.frame.directives.world.field)) }
         .onChange(of: atlas, initial: true) { _, atlas in
-            if let atlas { requestBase(atlas, layout: layout, roadCondition: world.frame.roadCondition, background: true) } } }
+            if let atlas { requestBase(atlas, layout: layout, roadCondition: world.frame.roadCondition, snow: CitySnowSnapshot(world.frame.directives.world.field), background: true) } } }
     private func interactionSurface(_ scape: CityScape, viewport: CGSize, date: Date) -> some View {
         Color.clear.contentShape(Rectangle())
             .onContinuousHover { phase in
@@ -659,10 +659,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func select(_ plot: CityPlot) {
         selectedPlotID = plot.id
         focus(on: plot, viewport: viewportSize, animated: !reduceMotion) }
-    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?, background: Bool = false) {
+    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?, snow: CitySnowSnapshot?, background: Bool = false) {
         let key = demand.key, request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
                                              sample: CityPalette.sample(for: key.paletteBucket),
-                                             key: key, cameraScale: demand.scale, roadCondition: roadCondition)
+                                             key: key, cameraScale: demand.scale, roadCondition: roadCondition, snow: snow)
         baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request) } }
     private func updateBand() { let next = ZoomBand.next(from: band, scale: camera.scale)
         if next != band { band = next } }
@@ -882,10 +882,10 @@ enum CitySceneScrollZoom {
     ) -> Bool {
         eventWindow === sceneWindow && sceneWindow != nil && sceneBounds.contains(locationInScene)
             && !(contentView.map { occluderContains(locationInWindow, in: $0) } ?? false) } }
-private struct CityBackdropPaper: View, Equatable { let sample: CityPalette.Sample, doomsday: Bool
+private struct CityBackdropPaper: View, Equatable { let sample: CityPalette.Sample, doomsday: Bool, atmosphere: CityAtmosphere
     var body: some View {
         Canvas { context, size in
-            CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: doomsday) } } }
+            CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: doomsday, atmosphere: atmosphere) } } }
 struct CityCachedBaseCanvas: View, Equatable {
     let frame: CityBaseFrame, camera: CityCamera, displayScale: CGFloat
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -898,17 +898,17 @@ struct CityCachedBaseCanvas: View, Equatable {
             context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: frame.projectedRect, camera: camera)) } } }
 struct CityBackdropView: View, Equatable {
     let scape: CityScape, staticPaths: CitySceneStaticPaths, geometrySignature: String, beat: Double, sample: CityPalette.Sample
-    let date: Date, tier: WeatherTier, wind: Double, cloudTravel: Double, reduceMotion: Bool
+    let date: Date, atmosphere: CityAtmosphere, wind: Double, cloudTravel: Double, reduceMotion: Bool
     var shootingStars: [CityFantasyFrame.ShootingStar] = []
     var omens: CitySkyOmens
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.geometrySignature == rhs.geometrySignature && lhs.beat == rhs.beat && lhs.shootingStars == rhs.shootingStars
-            && lhs.omens == rhs.omens && lhs.sample == rhs.sample && lhs.date == rhs.date && lhs.tier == rhs.tier && lhs.wind == rhs.wind
+            && lhs.omens == rhs.omens && lhs.sample == rhs.sample && lhs.date == rhs.date && lhs.atmosphere == rhs.atmosphere && lhs.wind == rhs.wind
             && lhs.cloudTravel == rhs.cloudTravel && lhs.reduceMotion == rhs.reduceMotion }
     var body: some View {
         Canvas { context, size in
             CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
-                .drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, tier: tier, wind: wind,
+                .drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, atmosphere: atmosphere, wind: wind,
                                  cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens) } } }
 private struct ScrollWheelZoomCapture: NSViewRepresentable { let onScroll: (CGPoint, CGFloat) -> Bool
     func makeNSView(context: Context) -> ScrollView { let view = ScrollView()

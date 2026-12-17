@@ -227,6 +227,13 @@ enum Curve {
   @inline(__always) static func clamp01(_ x: Float) -> Float { min(max(x, 0), 1) }
   /// C¹ continuation past an old ceiling: identity up to 1, then rising asymptotically toward `1 + headroom`.
   @inline(__always) static func extend(_ x: Double, headroom k: Double) -> Double { x <= 1 ? x : 1 + k * (x - 1) / (k + x - 1) } }
+enum LogByte {
+  private static let depths = (0...255).map { expm1(Float($0) / 32) }
+  static func decode(_ byte: UInt8) -> Float { depths[Int(byte)] }
+  static func encoded(_ value: Float) -> Float { 32 * log1p(max(0, value)) }
+  static func encode(_ value: Float) -> UInt8 { UInt8(clamping: Int(encoded(value).rounded())) }
+  static func add(_ byte: UInt8, _ value: Float) -> UInt8 { encode(decode(byte) + value) }
+}
 enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
 extension Locomotion {
   struct Walk {
@@ -665,6 +672,8 @@ struct Locomotion: Sendable {
         if b.surface == .ground, bodies[i].surface == .ground, loose(b, f), let j = f.index(CGPoint(city: b.p)) {
           let n = f.exactPlot(CGPoint(city: b.p), j)
           if n != 0, !f.islandOrd[n], f.plotRects[n].contains(CGPoint(city: b.prev)) { b.plot = UInt16(n); pendingSpills.append(b.plot) } }
+        if b.surface == .ground, b.p != b.prev, let j = f.index(CGPoint(city: b.p)), f.snow[j] > 0 {
+          f.compactSnow(j, factor: 0.94, step: step) }
         bodies[i] = b }
       if b.winching { continue }
       if b.surface == .dead || b.surface == .water { let sunk = b.surface == .water
@@ -767,6 +776,9 @@ struct WorldField: Sendable {
   var barrierCount: Int { barrierBases.count }
   var changedWalls: [Int] = []
   var heat, fuel, fire, water, scorch, rubble, blight, moss, power, waterLevel, sealed: [UInt8]
+  var roof, snow, blood, spores: [UInt8]
+  var snowEpoch: UInt32 = 0
+  var plotSnow: [UInt8], meltSteam: [Float]
   var infection: [UInt8] { didSet { infectionChanged = true } }
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
   private(set) var revision = 0, closures = CityRoadClosures.empty
@@ -782,7 +794,12 @@ struct WorldField: Sendable {
     return r.origin == origin && Self.pitch(r) == cell && Int(ceil(r.width / cell)) == w && Int(ceil(r.height / cell)) == h &&
       scape.plots.elementsEqual(plotIDs, by: { $0.id == $1 }) && scape.plots.elementsEqual(plotRects.dropFirst(), by: { $0.footprint == $1 }) }
   mutating func stamp(_ ord: UInt16, _ solids: ArraySlice<CityWorldBox>) {
-    for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord { let p = center(i), occupied = solids.contains { $0.footprint.contains(p) }
+    for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord {
+      let p = center(i)
+      var height: CGFloat = 0
+      for solid in solids where solid.footprint.contains(p) { height = max(height, solid.maxZ) }
+      roof[i] = UInt8(clamping: Int((4 * height).rounded(.up)))
+      let occupied = height > 0
       guard occupied != (flags[i] & Self.building != 0) else { continue }
       flags[i] = occupied ? (flags[i] | Self.building) & ~Self.walkable : (flags[i] | Self.walkable) & ~Self.building
       if fire[i] == 0 { fuel[i] = occupied ? 255 : 0 } } }
@@ -796,6 +813,9 @@ struct WorldField: Sendable {
     depot = routes.flatMap { $0.depot.isNull ? nil : $0.depot } ?? origin.citySquare(cell)
     let count = w * h, zero = [UInt8](repeating: 0, count: count), plots = layout?.0.plots ?? []
     (heat, fire, water, scorch, rubble, infection, blight, moss, waterLevel, sealed) = (zero, zero, zero, zero, zero, zero, zero, zero, zero, zero)
+    (roof, snow, blood, spores) = (zero, zero, zero, zero)
+    plotSnow = [UInt8](repeating: 0, count: plots.count + 1)
+    meltSteam = [Float](repeating: 0, count: plots.count + 1)
     (power, activeBits) = ([UInt8](repeating: 255, count: count), [UInt64](repeating: 0, count: (count + 63) / 64))
     var flags = [UInt8](repeating: Self.walkable, count: count), plot = [UInt16](repeating: 0, count: count), block = plot, masses: [Int: BuildingID] = [:]
     var drop = [Float](repeating: Float(CanyonTerrain.waterZ), count: count)
@@ -856,6 +876,27 @@ struct WorldField: Sendable {
     roadCells = flags.indices.filter { flags[$0] & Self.road != 0 }
     fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 }
     if layout != nil { _ = Self.decalStamps } }
+  func roofHeight(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+    index(CGPoint(x: x, y: y)).map { CGFloat(roof[$0]) * 0.25 } ?? 0 }
+  func columnHeat(_ i: Int) -> Float {
+    var adjacent: UInt8 = 0
+    neighbors(i) { adjacent = max(adjacent, heat[$0]) }
+    return max(Float(heat[i]), 0.5 * Float(adjacent)) / 255 }
+  func columnTemperature(_ i: Int, air: Float) -> Float {
+    air + 16 * columnHeat(i) + 6 * Curve.lg(LogByte.decode(fire[i]) / 8) }
+  func snowCover(_ i: Int) -> Float { Curve.psi(LogByte.decode(snow[i]) / 1.5) }
+  func ice(_ i: Int, air: Float) -> Float {
+    Curve.ss(0.5, -2, columnTemperature(i, air: air)) * max(Float(water[i]) / 255, 0.6 * snowCover(i)) }
+  func grip(_ i: Int, air: Float) -> Float {
+    (1 - 0.40 * ice(i, air: air)) * (1 - 0.25 * snowCover(i)) * (1 - 0.08 * Float(water[i]) / 255) }
+  mutating func compactSnow(_ i: Int, factor: Float, step: Int) {
+    let old = snow[i]
+    guard old > 0 else { return }
+    let next = Self.dither(LogByte.encoded(LogByte.decode(old) * factor), column: i % w, row: i / w, epoch: step)
+    if old != next { snow[i] = next } }
+  static func dither(_ x: Float, column: Int, row: Int, epoch: Int) -> UInt8 {
+    let rank = CityBayer.rank(column, row) ^ ((5 &* epoch) & 15)
+    return UInt8(clamping: Int(floor(x + (Float(rank) + 0.5) / 16))) }
   private static func cellCenter(_ i: Int, _ w: Int, _ cell: CGFloat, _ origin: CGPoint) -> CGPoint {
     origin.cityShift(.init(dx: CGFloat(i % w) + 0.5, dy: CGFloat(i / w) + 0.5), cell) }
   func center(_ i: Int) -> CGPoint { Self.cellCenter(i, w, cell, origin) }

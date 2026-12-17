@@ -102,7 +102,7 @@ struct CrowdDots {
 @MainActor struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, reduceMotion: Bool
   var densityStages: [String: Int] = [:], isInteracting = false, voxelFrame: CityVoxelFrame?, sitePoses: [String: SitePose] = [:]
   var shadowLighting: CityLighting.Sample?, telemetry: CityTelemetryDirectives?
-  var buildingPlans: [BuildingID: BuildingPlan] = [:], occupiedRooms: Set<RoomID> = [], storm = false
+  var buildingPlans: [BuildingID: BuildingPlan] = [:], occupiedRooms: Set<RoomID> = [], atmosphere = CityAtmosphere.june
   var ruinTiers: [String: RuinTier]?, ruinAprons: [CGRect] = [], ruinTime: TimeInterval = 0, power = CityBlockPower()
   var roadCondition: CityRoadCondition?
   var worldSnapshot: WorldSnapshot? { voxelFrame?.directives.world }
@@ -125,7 +125,7 @@ struct CrowdDots {
     var renderer = self
     let directives = frame.directives, time = reduceMotion ? 0 : frame.beat
     let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
-    (renderer.telemetry, renderer.power, renderer.storm) = (directives.telemetry, directives.power, frame.mood.tier == .storm)
+    (renderer.telemetry, renderer.power, renderer.atmosphere) = (directives.telemetry, directives.power, frame.atmosphere)
     (renderer.buildingPlans, renderer.occupiedRooms) = (frame.buildingPlans, frame.occupiedRooms)
     (renderer.sitePoses, renderer.roadCondition) = (frame.sitePoses, frame.roadCondition)
     (renderer.ruinTiers, renderer.ruinAprons, renderer.ruinTime) = (directives.ruinTiers, frame.ruinAprons, time)
@@ -237,7 +237,7 @@ struct CrowdDots {
       $0.life == .occupied && $0.pressure.allocated && $0.pressure.health == nil && $0.renovating }),
        max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
       let key = CityProvincePlate.Key(layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
-        size: size, scale: displayScale, sample: sample, weather: mood.tier, flash: pass.flash > 0.02,
+        size: size, scale: displayScale, sample: sample, grade: voxelFrame.grade, flash: voxelFrame.flash, snowEpoch: snapshot.field.snowEpoch,
         still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
         structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision,
@@ -384,7 +384,7 @@ struct CrowdDots {
     let casts = queue.shadows, plate = retained
     voxelFrame.drawGround(in: &surface, footprint: bounds, canyon: canyon) { ink in
       if lighting.shadowOpacity > 0 { var pavement = groundReceiver(ink, chasm: canyon?.rim)
-        Weather.drawCloudShadows(Weather.cloudShadows(time: fxTime, tier: mood.tier, wind: mood.wind, worldBounds: bounds), in: &pavement, sample: sample, visible: visible) }
+        Weather.drawCloudShadows(Weather.cloudShadows(time: fxTime, cloud: frame.atmosphere.cloud, wind: mood.wind, worldBounds: bounds), in: &pavement, sample: sample, visible: visible) }
       if let plate {
         plate.drawCasts(in: &ink)
         var pavement = groundReceiver(ink, chasm: canyon?.rim)
@@ -402,7 +402,6 @@ struct CrowdDots {
     queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
-    if frame.fantasy.doomsday { VolumetricPlume(fxTime, mood.wind).fallout(in: context, visible: visible) }
     CityFrameProfiler.stop(.skyFX, skyStart)
     return titanBounds }
   private static let decalInks: [(WorldField.DecalLevel, UInt32, Double)] = [
@@ -541,7 +540,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
       let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
       text += " · \(phase): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
     return text }
-  func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? Weather.lightningFlash(time: beat, tier: mood.tier, reduceMotion: false) } }
+  func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? Weather.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false) } }
 struct ClusterVitals: Equatable, Sendable {
   var pendingJobs = 0, totalGPUs = 0, usedGPUs = 0, allocationFraction = 0.0
   static func build(scape: CityScape, pendingCount: Int) -> Self { var vitals = Self(pendingJobs: pendingCount)
@@ -1034,7 +1033,7 @@ extension CityRenderer {
       drawVoxelShadow(context: &context, key: pavilion.silhouetteKey(plotID: plot.id), at: anchor.raised(Units.plotSlabHeight), layer: .contact, modelKey: key, build: shell) } else {
       let center = project(anchor.x + building.bw / 2, anchor.y + building.bd / 2), emission = pavilion.activity.emission
       func layer(_ key: String, _ mask: RoomEmissionMask, _ build: () -> Stack) { let hit = hitSink.map { _ in Entity(key, .init(anchor), target: .plot(plot.id)) }
-        drawVoxel(context: &context, key: key, at: point, lightCenter: center, emission: mask, hitSink: hitSink, hit: hit, build: build) }
+        drawVoxel(context: &context, key: key, at: point, lightCenter: center, emission: mask, snow: plotSnow(plot.id), hitSink: hitSink, hit: hit, build: build) }
       layer(key, pavilion.separateFittings ? emission.glazingOnly : emission, shell)
       if pavilion.separateFittings {
         layer(pavilion.fittingsKey(plotID: plot.id), emission.hardwareOnly) { pavilion.stack(building: building, layout: voxelRoofLayout(plot, building, pavilion), layer: .fittings) } }
@@ -1225,7 +1224,7 @@ extension CityRenderer {
     .init(roster: frame.campground, camp: i, center: camp.center, seed: camp.seed, policy: frame.policy, beat: frame.beat, date: date, stokedAt: frame.campfireStokes[i], reduceMotion: reduceMotion) }
   private func drawCampgroundClearings(_ context: inout CanvasInk, _ pass: Pass) { let night = pass.sample.night
     var grass = CityPalette.nightify(RGB.mix(Paint.ground, Paint.paper, 0.14), night: night)
-    if storm { grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: night)) }
+    grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: night) * atmosphere.grade.overcast)
     let color = grass.color.opacity(0.74)
     visitCamps(in: pass.visible.padded(44, 24)) { _, camp in Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
   nonisolated private static let logCamps = ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1"
@@ -1303,24 +1302,29 @@ extension CityRenderer {
   private static let backdropCloudRows: [(seed: Double, y: CGFloat, pace: Double, scale: CGFloat, opacity: Double)] = [(0.14, 0.10, 0.85, 0.85, 0.80),
     (0.78, 0.14, 1.05, 0.95, 0.85), (0.34, 0.22, 0.95, 0.75, 0.72)]
   func drawBackdrop(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample,
-    beat: Double, date: Date, tier: WeatherTier = .calm, wind: Double = ClusterMood.calm.wind, cloudTravel: Double? = nil,
+    beat: Double, date: Date, atmosphere: CityAtmosphere = .june, wind: Double = ClusterMood.calm.wind, cloudTravel: Double? = nil,
     shootingStars: [CityFantasyFrame.ShootingStar] = [], omens: CitySkyOmens = CitySkyOmens(frame: .empty)) {
-    Self.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: omens.doomsday)
-    drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, tier: tier, wind: wind, cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens)
+    Self.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: omens.doomsday, atmosphere: atmosphere)
+    drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, atmosphere: atmosphere, wind: wind, cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens)
   }
-  static func drawBackdropPaper(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, doomsday: Bool) {
-    let sheet = RGB.mix(sample.skyHorizon, Paint.paper, 0.78 * (1 - sample.night)), stops: [(Double, RGB)] = doomsday ? [(0, inkRGB(30, 21, 42)), (0.15, inkRGB(119, 36, 61)),
+  static func drawBackdropPaper(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, doomsday: Bool, atmosphere: CityAtmosphere = .june) {
+    let overcast = 0.7 * atmosphere.overcast
+    let top = RGB.mix(sample.skyTop, nightifiedSky(0x7E8794, sample.night), overcast)
+    let grey = RGB.mix(sample.skyHorizon, nightifiedSky(0xB4BAC2, sample.night), overcast)
+    let horizon = RGB.mix(grey, cityRGB(0xE3E8EE), 0.25 * atmosphere.frozen * (1 - sample.night))
+    let sheet = RGB.mix(horizon, Paint.paper, 0.78 * (1 - sample.night)), stops: [(Double, RGB)] = doomsday ? [(0, inkRGB(30, 21, 42)), (0.15, inkRGB(119, 36, 61)),
       (0.31, inkRGB(177, 67, 71)), (0.56, inkRGB(69, 34, 55)), (1, inkRGB(33, 23, 43))
-   ] : [(0, sample.skyTop), (0.22, RGB.mix(sample.skyTop, sample.skyHorizon, 0.58)), (0.44, sample.skyHorizon), (0.7, sheet), (1, sheet)]
+   ] : [(0, top), (0.22, RGB.mix(top, horizon, 0.58)), (0.44, horizon), (0.7, sheet), (1, sheet)]
     var upper = 1
     for row in 0..<40 { let f = (Double(row) + 0.5) / 40
       while f > stops[upper].0 { upper += 1 }
       let (a, from) = stops[upper - 1], (b, to) = stops[upper], ink = RGB.mix(from, to, (f - a) / (b - a))
       let y = (size.height * CGFloat(row) / 40).rounded(.up), end = (size.height * CGFloat(row + 1) / 40).rounded(.up)
       context.paint(region(0, y, size.width, end - y), ink.color) } }
+  private static func nightifiedSky(_ hex: Int, _ night: Double) -> RGB { CityPalette.nightify(cityRGB(hex), night: night) }
   func drawBackdropSky(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, beat: Double, date: Date,
-    tier: WeatherTier, wind: Double, cloudTravel: Double?, shootingStars: [CityFantasyFrame.ShootingStar], omens: CitySkyOmens) {
-    let unit = min(size.width, size.height), time = reduceMotion ? 0 : beat, celestialVisibility = Weather.celestialVisibility(tier: tier)
+    atmosphere: CityAtmosphere, wind: Double, cloudTravel: Double?, shootingStars: [CityFantasyFrame.ShootingStar], omens: CitySkyOmens) {
+    let unit = min(size.width, size.height), time = reduceMotion ? 0 : beat, celestialVisibility = Weather.celestialVisibility(overcast: atmosphere.overcast)
     let travel = reduceMotion ? 0 : cloudTravel ?? time * Weather.cloudDriftSpeed(wind: wind)
     if sample.night > 0.3, !omens.doomsday { let step = Int(floor(time * 8))
       if Self.cachedStarTwinkles.step != step { Self.cachedStarTwinkles.step = step
@@ -1330,11 +1334,7 @@ extension CityRenderer {
         context.paint(center.centered(2 * r, 2 * r), pigment.opacity(strength * fade * Self.cachedStarTwinkles.values[index])) }
       let pixel = max(1, (unit / 320).rounded())
       for star in shootingStars { FX.drawShootingStar(context: &context, star: star, size: size, pixel: pixel, alpha: min(1, strength * 1.6)) } }
-    if omens.abyss != nil, tier == .storm, !reduceMotion { let pulse = CitySkyOmens.lightning(time), step = (size.height / 40).rounded(.up)
-      if pulse > 0 { for row in 0..<13 {
-        FX.fill(&context, Path(region(0, CGFloat(row) * step, size.width, step)), 0x97FFDA, (0.26 - 0.02 * Double(row)) * pulse)
-      } } }
-    drawPixelBackdropClouds(context, size: size, sample: sample, travel: travel, tier: tier)
+    drawPixelBackdropClouds(context, size: size, sample: sample, travel: travel, overcast: atmosphere.overcast)
     if size.width >= 300, size.height >= 300 { let ink = RGB.mix(Paint.ink, Paint.paper, min(1, sample.night * 1.4))
       let entries: [(String, RGB)] = [("allocated", Paint.coral), ("partly free", Paint.marigold), ("available", Paint.spruce), ("drained", Paint.lavender)], mark: CGFloat = 5.5
       var right = size.width - 14
@@ -1365,13 +1365,13 @@ extension CityRenderer {
     let center = Self.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: sample))
     drawPixelMoon(context, center: xy(size.width * center.x, size.height * center.y), diameter: unit * 0.11, presence: presence, waxing: CityLighting.waxing(at: date)) }
   static func printedCelestialAnchor(arc position: CGPoint) -> CGPoint { xy(0.5 + 0.37 * tanh(3 * ((position.x - 0.48) / 0.30)), 0.075 + 0.065 * position.y) }
-  private func drawPixelBackdropClouds(_ context: CanvasInk, size: CGSize, sample: Day, travel: Double, tier: WeatherTier) {
-    let squall = tier >= .surge, body = RGB.mix(sample.skyHorizon, squall ? sample.skyTop : Paint.paper, squall ? 0.69 : 0.52)
-    let base = RGB.mix(body, Paint.ink, squall ? 0.37 : 0.17), rim = RGB.mix(body, Paint.paper, squall ? 0.12 : 0.36)
-    let unit = min(size.width, size.height), scale = max(1, (unit / (squall ? 255 : 390)).rounded())
+  private func drawPixelBackdropClouds(_ context: CanvasInk, size: CGSize, sample: Day, travel: Double, overcast: Double) {
+    let q = Curve.ss(0.3, 0.8, overcast), body = RGB.mix(sample.skyHorizon, RGB.mix(Paint.paper, sample.skyTop, q), 0.52 + 0.17 * q)
+    let base = RGB.mix(body, Paint.ink, 0.17 + 0.20 * q), rim = RGB.mix(body, Paint.paper, 0.36 - 0.24 * q)
+    let unit = min(size.width, size.height), scale = max(1, unit / (390 - 135 * q))
     for (index, row) in Self.backdropCloudRows.enumerated() {
       let x = Weather.wrappedCloudX(seed: row.seed, travel: travel * row.pace, padding: 0.43), point = xy((size.width * CGFloat(x)).rounded(), (size.height * row.y).rounded())
-      let alpha = row.opacity * (squall ? 0.82 : 0.58) * (1 - 0.38 * sample.night)
+      let alpha = row.opacity * (0.58 + 0.24 * q) * (1 - 0.38 * sample.night)
       cloud(context.shaded(alpha), at: point, scale: scale, flip: !index.isMultiple(of: 2), inks: (base.color, body.color, rim.color.opacity(0.64))) } }
   func islandShadow(for pose: SitePose, receiverZ: CGFloat, lighting: CityLighting.Sample) -> CGRect {
     let r = pose.site.footprint, gap = pose.deckZ - receiverZ, delta = lighting.displacement(height: gap)
@@ -1964,14 +1964,7 @@ private extension VolumetricPlume {
       let t = age(i, 0.29), a = Double(i) * 2.4, p = at.xyz + P(cos(a) * spread.width, sin(a * 3) * spread.height, 0)
       field.add(p + flow(t, a) * P(2, 1.1, 5), 0.22 * sin(.pi * t), 7.5) }
     field.draw(ctx, Self.jade, 0.31, strength) }
-  func fallout(in ctx: CanvasInk, visible: CGRect) { let area = Iso.groundWindow(visible.cityInset(-130))
-    var ink = ctx
-    FX.scatter(&ink, 320, (0x211D2B, 0.6), (0xFF5929, 0.32), (0xFFB04A, 0.95)) { batch, i in
-      let t = age(i, 0.085), d = flow(t, Double(i)) * 13
-      let x = area.minX + area.width * Double(i * 137 % 331) / 331, y = area.minY + area.height * Double(i * 83 % 337) / 337
-      let point = project(x + d.x, y + d.y, 18 - d.z)
-      guard visible.contains(point) else { return }
-      batch.dot(point, 8, middle: i % 3 != 0); batch.top.spark(point, 4) } } }
+}
 private extension CityWorldAnchor { var xyz: VolumetricPlume.P { .init(x, y, z) } }
 extension CityRenderer {
   private static func abyssBodyZ(_ cthulhu: CityFantasyFrame.Cthulhu) -> CGFloat {
@@ -2467,21 +2460,42 @@ extension CityRenderer {
   nonisolated static let stormWashInk = inkRGB(14, 29.3, 57.4)
   nonisolated static func stormWashOpacity(night: Double) -> Double { 0.48 - 0.25 * night }
   nonisolated static func stormWash(night: Double) -> Color { stormWashInk.color.opacity(stormWashOpacity(night: night)) }
-  private func drawMoodGround(_ context: inout CanvasInk, _ pass: Pass) { let mood = pass.field.mood, time = pass.time, sample = pass.sample
-    guard pass.field.policy.wet else { return }
+  func plotSnow(_ id: String) -> UInt8 {
+    guard let field = worldSnapshot?.field, let i = field.ordinal[id] else { return 0 }
+    return field.plotSnow[Int(i)] }
+  private func drawMoodGround(_ context: inout CanvasInk, _ pass: Pass) { let a = pass.frame.atmosphere, time = pass.time, sample = pass.sample
+    let field = pass.frame.directives.world.field
+    for (i, plot) in scape.plots.enumerated() where field.meltSteam.indices.contains(i + 1) {
+      let strength = Double(Curve.phi(field.meltSteam[i + 1] / 0.18)), p = plot.footprint.cityCenter
+      if strength > 0.01, pass.visible.padded(32, 40).contains(p.cityProjection) {
+        VolumetricPlume(time + Double(i), pass.field.mood.wind).vapor(context, Anchor3D(p, Units.plotSlabHeight),
+          rise: 0.35 + log1p(Double(field.meltSteam[i + 1])), strength: strength, heat: .cool) }
+    }
+    let intensity = CityAtmosphere.phi(3 * a.liquid + 2 * a.wetness)
+    guard intensity > 0 else { return }
     let index = roadCondition?.puddleIndex ?? staticPaths.puddleIndex, visible = index.indices(intersecting: pass.visible)
     guard !visible.isEmpty else { return }
-    let anchors = roadCondition?.puddles ?? staticPaths.puddleAnchors, road = visible.map { anchors[$0] }, intensity = mood.tier == .storm ? 1.0 : 0.5
+    let anchors = roadCondition?.puddles ?? staticPaths.puddleAnchors
+    let road = visible.map { anchors[$0] }.filter { p in
+      guard let i = field.index(p.center) else { return true }
+      return field.ice(i, air: Float(a.tempC)) < 0.35 }
     var pavement = context.clipped(roadCondition?.asphalt ?? staticPaths.asphalt)
     Weather.drawPuddles(roadCondition?.puddleInk ?? staticPaths.puddleInk, visible: visible, in: &pavement, sample: sample, intensity: intensity)
-    Weather.drawPuddleRipples(Weather.puddleRipples(time: time, anchors: road, intensity: intensity), in: &pavement, sample: sample) }
+    Weather.drawPuddleRipples(Weather.puddleRipples(time: time, anchors: road, intensity: CityAtmosphere.phi(3 * a.liquid)), in: &pavement, sample: sample)
+    let puddles = roadCondition?.puddleInk ?? staticPaths.puddleInk
+    for j in visible {
+      guard let i = field.index(anchors[j].center) else { continue }
+      let ice = Double(field.ice(i, air: Float(a.tempC)))
+      if ice > 0 { pavement.paint(puddles[j].surface, nightified(cityRGB(0xCBD9E4), sample: sample).opacity(ice))
+        pavement.paint(puddles[j].glints, nightified(cityRGB(0xF0F8FF), sample: sample).opacity(ice)) } } }
   func telemetryQueueEmote(jobID: String?) -> String? { guard let jobID, let cue = telemetry?.queue[jobID] else { return nil }
     return switch cue.kind {
     case .dependency: "emote.dependency"; case .reservation: "emote.reservation"
     case .blocked: cue.isQuota ? "emote.clock" : cue.reason.localizedCaseInsensitiveContains("NotAvail") ? "emote.alarm" : nil } }
   func enqueueTelemetry(queue: inout CityLiveQueue, plan: CityRenderPlan, frame: CityFrameState, sample: CityPalette.Sample, band: ZoomBand, date: Date, hitSink: CitySceneHitSink? = nil) {
     let data = frame.directives.telemetry, time = reduceMotion ? 0 : frame.beat, blinkClock = Motion.date(frame.beat)
-    let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm), sprites = Sprites(field: voxelFrame, lighting: lighting, sink: hitSink)
+    let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: frame.atmosphere.sunPeak)
+    let sprites = Sprites(field: voxelFrame, lighting: lighting, sink: hitSink)
     let ledger = data.ledger, frontages = staticPaths.placement.telemetryFrontages, detail = voxelFrame.map { Self.streetDetail($0.cameraScale) } ?? (band == .province ? 0 : 1)
     let reservedByJob = data.queueReservationPlotIDs
     if detail > 0 {
@@ -2728,6 +2742,14 @@ extension CityRenderer {
           painter.drawVoxelActor(actor, context: &body, at: foot, beat: beat, surfaceZ: frame.z, emote: emote, phase: frame.animationPhase, hitSink: tilt == nil ? hitSink : nil, hit: entity)
           if tilt != nil { hitSink?.record(entity) } }
         guard frame.remains == nil, tilt == nil, !pass.frame.directives.shroud else { return }
+        let cold = pass.frame.atmosphere.chill
+        if cold > 0.05, pass.plan.band == .street, frame.archetype != .corgi {
+          let u = Motion.cycle(beat * 0.62 + frame.animationPhase, period: 1)
+          let steam = cold * Curve.ss(0.48, 0, u)
+          if steam > 0.02 {
+            let mouth = Anchor3D(center, frame.z + actor.height * 0.83)
+            VolumetricPlume(beat + frame.animationPhase, pass.field.mood.wind).vapor(ctx, mouth,
+              rise: 0.18 + 0.42 * cold, strength: steam, heat: .cool) } }
         if case let .mutation(progress, .outbreak) = frame.effect { Self.contagion(ctx, at, progress * 2, burst: min(1, progress)) }
         else if frame.strain == .outbreak, frame.state == .shambleZombie, frame.appearanceSeed % 4 == 0 { Self.contagion(ctx, at, painter.reduceMotion ? 0 : beat + frame.animationPhase) }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed)
@@ -2868,12 +2890,20 @@ extension CityRenderer {
       ? lightningTargets(mood: mood, plan: plan, camera: pass.camera, size: size, kaiju: pass.frame.kaiju, titan: titan, time: time) : (nil, nil)
     if !pass.frame.directives.shroud {
       let anchors = staticPaths.forest.lazy .map { xy($0.x, $0.y + 0.6) } .filter { plan.visibleRect.contains(project($0.x, $0.y, 0)) } .prefix(40)
-      let particles = Weather.ambientParticles(time: time, tier: mood.tier, wind: mood.wind, wet: pass.frame.policy.wet, sample: sample, anchors: Array(anchors))
+      let particles = Weather.ambientParticles(time: time, atmosphere: pass.frame.atmosphere, sample: sample, anchors: Array(anchors))
       Weather.drawAmbientParticles(particles, in: &worldContext, sample: sample) }
-    let weather: (cover: Double, rain: Double) = mood.tier == .storm ? (0.045, 1) : mood.tier == .surge ? (0.07, 0.4) : (0, 0)
-    if weather.cover > 0 { screenContext.paint(CGRect(origin: .zero, size: size), Paint.ink.color.opacity(weather.cover)) }
-    Weather.drawRainScreen(context: &screenContext, size: size, time: time, intensity: weather.rain, reduceMotion: reduceMotion)
-    Weather.drawLightningScreen(context: &screenContext, size: size, flash: pass.flash, time: time, targets: targets) }
+    let a = pass.frame.atmosphere, screen = CGRect(origin: .zero, size: size)
+    if a.precip + a.ash > 0 {
+      var batch = PrecipBatch()
+      let column = 18 * Iso.fz
+      let window = Iso.groundWindow(plan.visibleRect.union(plan.visibleRect.offsetBy(dx: 0, dy: column)))
+      Weather.precipitation(time: time, atmosphere: a, window: window, field: pass.frame.directives.world.field,
+                            scale: pass.camera.scale, reduceMotion: reduceMotion, into: &batch)
+      Weather.drawPrecipitation(batch, in: &worldContext, atmosphere: a, night: sample.night, reduceMotion: reduceMotion) }
+    if a.veil > 0 { screenContext.paint(screen, Paint.ink.color.opacity(a.veil)) }
+    if a.whiteout > 0 { screenContext.paint(screen, cityRGB(0xE6ECF2).color.opacity(a.whiteout)) }
+    let eldritch = a.strikeRate > 0 ? a.dread * (1 + 3 * a.dread) / (13.7 * a.strikeRate) : 0
+    Weather.drawLightningScreen(context: &screenContext, size: size, flash: pass.flash, time: time, targets: targets, eldritch: eldritch) }
   func enqueueSmoke(queue: inout CityLiveQueue, id: String, x: CGFloat, y: CGFloat, z: CGFloat, period: TimeInterval, phase: TimeInterval, sample: CityPalette.Sample, sortKeyOverride: CGFloat? = nil, visible: CGRect? = nil) {
     let anchor = Anchor3D(x, y, z), tip = anchor.projected, bounds = region(tip.x - 9, tip.y - 32, 15, 37)
     guard visible?.intersects(bounds.cityInset(-6)) != false else { return }
@@ -2900,7 +2930,7 @@ extension CityRenderer {
       let basket = Anchor3D(scene.x, scene.y, scene.z + blanket.height)
       prop("\(id)-basket", "prop.picnic.basket.voxel", basket, Fixture.picnicBasket, angle: 1, hit: target, build: Props.picnicBasket)
     case .kite:
-      guard !storm, pass.field.policy.kitesFlying, let flyer = participants.first(where: { $0.activity == .kite }) else { return }
+      guard pass.field.policy.kitesFlying, let flyer = participants.first(where: { $0.activity == .kite }) else { return }
       let wind = 0.65 + 1.6 * pass.field.mood.wind, hz = wind / (2 * .pi), seed = Double(Self.byteHash("\(plotID)-kite") & 7)
       let x = scene.x + 1.6 + 1.1 * CGFloat(Motion.wave(time, hz: 0.8 * hz, phase: seed)), y = scene.y - 0.6
       let z = scene.z + 4.6 + 0.4 * CGFloat(Motion.wave(time, hz: 1.7 * hz, phase: seed)), size = Fixture.kite, bottom = z - Units.world(Props.kiteTailTexels) - size.height / 2, extent = size.length / 2
@@ -3233,7 +3263,7 @@ extension CityRenderer {
     guard let voxelFrame, visibleRect.intersects(Self.bridgeSpanBounds) else { return }
     let deck = Bridge.deck, waterZ = Water.surfaceZ, origin = project(deck.midX, deck.midY, waterZ)
     let sample = voxelFrame.sample, asphalt = CityPalette.surface(day: cityRGB(0x54585E), night: cityRGB(0x1E243A), sample: sample)
-    func vein(_ color: RGB) -> Color { let wet = voxelFrame.storm ? RGB.mix(color, Self.stormWashInk, Self.stormWashOpacity(night: sample.night)) : color
+    func vein(_ color: RGB) -> Color { let wet = RGB.mix(color, Self.stormWashInk, Self.stormWashOpacity(night: sample.night) * voxelFrame.grade.overcast)
       return (voxelFrame.directives.shroud ? RGB.mix(wet, Weather.shroudPigment(night: sample.night), 0.90) : wet).color }
     let gradient = Gradient(stops: [.init(color: vein(asphalt).opacity(0), location: 0), .init(color: vein(asphalt), location: 0.30),
                                     .init(color: vein(CityPalette.nightify(cityRGB(0x776F63), night: sample.night)), location: 1)])
@@ -3267,7 +3297,7 @@ extension CityRenderer {
   private let models = Retained<NSString, Model>(limit: 384)
   private struct ShadowKey: Hashable { let model: String, angle, stride, elevation: Int, layer: Stack.ShadowLayer, lighting: CityLighting.GeometryKey }
   private var shadows = CityVoxelCache.CostCache<ShadowKey, Stamp>(byteLimit: 96 << 20, countLimit: 1536)
-  private struct PlacementKey: Hashable { let asset: String, angle, stride: Int, modelScale: Float, groundX, groundY, zBucket, timeBucket: Int, storm, flash: Bool, fogDatum: Int?, smoke: UInt8 }
+  private struct PlacementKey: Hashable { let asset: String, angle, stride: Int, modelScale: Float, groundX, groundY, zBucket, timeBucket: Int, grade: Grade, peak, flash, snow: UInt8, fogDatum: Int?, smoke: UInt8 }
   private struct Receiver: Equatable { let revision: UInt64, pivot: SIMD3<Float>, center: SIMD2<Float>, extent: Float, localIntensity: Float }
   private final class Placement { weak var stamp: Stamp?
     var zRange: ClosedRange<Float>?, receiver: Receiver?, relit: Double?
@@ -3290,17 +3320,17 @@ extension CityRenderer {
     return result }
   /// Freeze local lights while panning; room occupancy remains live.
   func sprite(key: String, angle: Int, origin: CGPoint, surfaceZ: CGFloat, frame: Frame, lightCenter: CGPoint?, scale: CGFloat, extraLights: [CityPixelLight], nearbyLights: Bool,
-        emission: RoomEmissionMask, build: () -> Stack) -> Stamp {
+        emission: RoomEmissionMask, snow: UInt8 = 0, build: () -> Stack) -> Stamp {
     let stride = frame.stride(for: scale), modelScale = Float(scale), shroud = frame.directives.shroud
     let offset = Stack.heroLightOffset, elevation = surfaceZ + offset.worldZ
     let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y, pivot = xy(x, y - offset.worldZ * Iso.fz)
     let fog = shroud ? Int((elevation * 2).rounded()) : nil, smoke = frame.smoke(at: pivot, surfaceZ: elevation)
     func shade(_ lights: [CityPixelLight]) -> Stamp {
-      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke, extraLights: extraLights) {
+      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, grade: frame.grade, flash: frame.flash, snow: snow, peak: frame.peak, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke, extraLights: extraLights) {
         model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: max(1, modelScale)) } }
     guard nearbyLights, frame.hasSurfaceLights else { return shade([]) }
     let zBucket = Int((elevation * Units.groundTexelsPerWorldUnit).rounded()), id = PlacementKey(asset: key, angle: angle & 15, stride: stride, modelScale: modelScale, groundX: Int(x),
-               groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), storm: frame.storm, flash: frame.flash, fogDatum: fog, smoke: smoke)
+               groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), grade: frame.grade, peak: frame.peak, flash: frame.flash, snow: snow, fogDatum: fog, smoke: smoke)
     let previous = recent.value(for: id), placement = previous ?? Placement(), cache = CityVoxelCache.shared
     let reusable = placement.emission == emission && placement.extraLights == extraLights ? placement.stamp : nil
     // Stagger nearby light updates only; changes to emission, weather, smoke or sun are immediate.
@@ -3336,10 +3366,10 @@ extension CityRenderer {
       let stride = max(minimumStride, frame?.stride(for: scale) ?? 1)
       let shade = CityStackLibrary.shared.shadow(key: key, angle: angle, lighting: lighting, stride: stride, elevation: elevation, layer: layer, modelKey: modelKey, build: build)
       shade?.draw(in: ink, at: point, scale: scale, frame: frame, visibleRect: visible) }
-    func paint(in ink: CanvasInk, z: CGFloat, center: CGPoint?, lights: [CityPixelLight], nearby: Bool, emission: RoomEmissionMask = .empty, pick: Pick?, build: () -> Stack) {
+    func paint(in ink: CanvasInk, z: CGFloat, center: CGPoint?, lights: [CityPixelLight], nearby: Bool, emission: RoomEmissionMask = .empty, snow: UInt8 = 0, pick: Pick?, build: () -> Stack) {
       guard let frame else { return }
       let sprite = CityStackLibrary.shared.sprite(key: key, angle: angle, origin: point, surfaceZ: z,
-        frame: frame, lightCenter: center, scale: scale, extraLights: lights, nearbyLights: nearby, emission: emission, build: build)
+        frame: frame, lightCenter: center, scale: scale, extraLights: lights, nearbyLights: nearby, emission: emission, snow: snow, build: build)
       sprite.draw(in: ink, at: point, scale: scale, frame: frame)
       pick?(sprite) }
     func pick(_ sink: HitSink?, _ hit: Entity?, _ locator: CityTelemetryLocator?) -> Pick? { guard let sink, let hit else { return nil }
@@ -3355,10 +3385,10 @@ extension CityRenderer {
     drawVoxel(context: &layer, key: key, at: pivot, angle: angle, surfaceZ: z, scale: scale, nearbyLights: false, build: build) }
   func drawVoxel(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
           surfaceZ: CGFloat = 0, lightCenter: CGPoint? = nil, scale: CGFloat = 1, extraLights: [CityPixelLight] = [], nearbyLights: Bool = true,
-          emission: RoomEmissionMask = .empty, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil, locator: CityTelemetryLocator? = nil, build: () -> CityVoxelStack) {
+          emission: RoomEmissionMask = .empty, snow: UInt8 = 0, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil, locator: CityTelemetryLocator? = nil, build: () -> CityVoxelStack) {
     let stamp = Stamp(key, origin, angle, scale, voxelFrame)
     if let shadowLighting { return stamp.cast(in: context, lighting: shadowLighting, build: build) }
-    stamp.paint(in: context, z: surfaceZ, center: lightCenter, lights: extraLights, nearby: nearbyLights, emission: emission, pick: stamp.pick(hitSink, hit, locator), build: build)
+    stamp.paint(in: context, z: surfaceZ, center: lightCenter, lights: extraLights, nearby: nearbyLights, emission: emission, snow: snow, pick: stamp.pick(hitSink, hit, locator), build: build)
   } }
 // MARK: - Screen-space artwork and HUD
 extension CGContext {

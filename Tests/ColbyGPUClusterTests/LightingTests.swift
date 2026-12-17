@@ -186,7 +186,7 @@ final class CityLightingTests: XCTestCase {
         for t in [0.0, 0.25, 0.3, 0.5, 0.7, 0.75, 0.9] {
             let palette = CityPalette.sample(t: t)
             let clear = CityLighting.sample(palette: palette)
-            let storm = CityLighting.sample(palette: palette, storm: true)
+            let storm = CityLighting.sample(palette: palette, grade: Grade(o: 11, w: 3, s: 0, k: 0, d: 0, f: 0))
             XCTAssertEqual(storm.orbit, clear.orbit, "t=\(t)")
             XCTAssertLessThan(storm.ambientIntensity, clear.ambientIntensity, "t=\(t)")
             XCTAssertLessThan(storm.directionalIntensity, clear.directionalIntensity, "t=\(t)")
@@ -340,8 +340,8 @@ final class CityUnifiedShadowsTests: XCTestCase {
             XCTAssertLessThanOrEqual(hypot(ray.width, ray.height), 32.00001)
             XCTAssertLessThan(ray.width * CGFloat(sky.x) + ray.height * CGFloat(sky.y), 0)
             XCTAssertEqual(ray.width * CGFloat(sky.y), ray.height * CGFloat(sky.x), accuracy: 0.00001)
-            let storm = CityLighting.sample(palette: sample, storm: true)
-            let rain = CityLighting.sample(palette: sample, rain: true)
+            let storm = CityLighting.sample(palette: sample, grade: Grade(o: 11, w: 3, s: 0, k: 0, d: 0, f: 0))
+            let rain = CityLighting.sample(palette: sample, grade: Grade(o: 11, w: 2, s: 0, k: 0, d: 0, f: 0))
             XCTAssertEqual(storm.shadowOpacity, 0)
             XCTAssertEqual(rain.shadowOpacity, 0)
             XCTAssertGreaterThanOrEqual(storm.contactOpacity, 0.16)
@@ -374,7 +374,7 @@ final class CityUnifiedShadowsTests: XCTestCase {
         let print = tile(0, 0)
         XCTAssertEqual(print, [255, 255, 255, 0, 0, 255, 0, 255, 255, 0, 255, 255, 0, 255, 0, 255])
         XCTAssertEqual(print, tile(4, 4))
-        XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: day, rain: true), layer: .opaqueCast))
+        XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: day, grade: Grade(o: 11, w: 2, s: 0, k: 0, d: 0, f: 0)), layer: .opaqueCast))
         XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0)), layer: .opaqueCast))
     }
 
@@ -385,7 +385,7 @@ final class CityUnifiedShadowsTests: XCTestCase {
         stack.box(-12, -12, 320, 24, 24, 16, 0x8D4231)
         func render(_ fog: Int?) throws -> (CGImage, Data) {
             let image = CityVoxelCache.shared.sprite(key: "shroud-test-masonry", angle: 0, sample: sample,
-                lights: [], storm: false, flash: false, fogDatum: fog) { stack.rasterize() }.image
+                lights: [], grade: .clear, flash: 0, fogDatum: fog) { stack.rasterize() }.image
             return (image, try XCTUnwrap(image.dataProvider?.data) as Data)
         }
         let (clear, original) = try render(nil), (_, mist) = try render(0)
@@ -493,7 +493,7 @@ final class CityVoxelLightingTests: XCTestCase {
                         storm: Bool = false, flash: Bool = false) -> Data {
         spriteID += 1
         let stamp = cache.sprite(key: "test.\(spriteID)", angle: 0, sample: CityPalette.sample(t: t),
-                                 lights: lights, storm: storm, flash: flash,
+                                 lights: lights, grade: .legacy(storm: storm, rain: false), flash: flash ? 2 : 0,
                                  modelScale: buffer.modelScale, stride: buffer.stride) { buffer }
         return stamp.image.dataProvider!.data! as Data
     }
@@ -607,7 +607,7 @@ final class CityVoxelLightingTests: XCTestCase {
         let model = active.stack(building: building, layer: .shell).rasterize(stride: 6)
 
         func render(_ pavilion: CityRenderer.VoxelPavilion) -> Data {
-            cache.sprite(key: "pavilion-night", angle: 0, sample: sample, lights: [], storm: false, flash: false,
+            cache.sprite(key: "pavilion-night", angle: 0, sample: sample, lights: [], grade: .clear, flash: 0,
                          stride: model.stride, emission: pavilion.activity.emission.glazingOnly) { model }.image.dataProvider!.data! as Data
         }
         let on = render(active), off = render(vacant)
