@@ -1049,9 +1049,13 @@ final class CityProvinceDepth {
         }
     }
     private var cells: [SIMD2<Int>: [Int]] = [:], solids: [Hull] = [], seen: [Int] = [], stamp = 0
+    // The retained plate is immutable once recorded. Large, fixed batches (e.g. street
+    // crowds) change their contents every frame but not their projected stencil.
+    private static let pitch: CGFloat = 64
+    private var stencils = CityVoxelCache.CostCache<CityWorldBox, Path>(byteLimit: 2 << 20, countLimit: 1024)
     // Use the same cell order for recording and clipping, with one stamp per moving entity.
     private func visitCells(in bounds: CGRect, _ visit: (SIMD2<Int>) -> Void) {
-        func cell(_ value: CGFloat) -> Int { Int(floor(value / 64)) }
+        func cell(_ value: CGFloat) -> Int { Int(floor(value / Self.pitch)) }
         for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } } }
     func record(_ box: CityWorldBox) { let bounds = box.projectedBounds
         guard !bounds.isEmpty, box.maxZ > box.minZ else { return }
@@ -1068,18 +1072,29 @@ final class CityProvinceDepth {
             let coverage = bounds.union(entity.projectedVisualBounds)
             // Hulls are wound identically. A nonzero union gives the same occlusion
             // as intersecting individual inverse clips, without a deep clip stack.
+            let cacheable = hitCenter == nil && bounds.width >= Self.pitch && coverage == bounds && bounds == entity.box.projectedBounds
             var occlusion = Path()
-            stamp &+= 1
-            visitCells(in: bounds) { cell in
-                guard let indices = cells[cell] else { return }
-                for i in indices where seen[i] != stamp {
-                    seen[i] = stamp
-                    let hull = solids[i]
-                    guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true,
-                          hull.overlapsDiagonalAxes(of: coverage) else { continue }
-                    if let hitCenter, !hidden, hull.path.contains(hitCenter) { hidden = true }
-                    if occlusion.isEmpty { occlusion = hull.path } else { occlusion.addPath(hull.path) }
+            if cacheable, CityFrameProfiler.isEnabled { CityFrameProfiler.work.stencilQueries += 1 }
+            if cacheable, let existing = stencils.value(for: entity.box) {
+                occlusion = existing
+                if CityFrameProfiler.isEnabled { CityFrameProfiler.work.stencilHits += 1 }
+            }
+            else {
+                var cost = MemoryLayout<CityWorldBox>.stride
+                stamp &+= 1
+                visitCells(in: bounds) { cell in
+                    guard let indices = cells[cell] else { return }
+                    for i in indices where seen[i] != stamp {
+                        seen[i] = stamp
+                        let hull = solids[i]
+                        guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true,
+                              hull.overlapsDiagonalAxes(of: coverage) else { continue }
+                        if let hitCenter, !hidden, hull.path.contains(hitCenter) { hidden = true }
+                        if occlusion.isEmpty { occlusion = hull.path } else { occlusion.addPath(hull.path) }
+                        cost += 6 * MemoryLayout<CGPoint>.stride
+                    }
                 }
+                if cacheable { stencils.insert(occlusion, for: entity.box, cost: cost) }
             }
             if !occlusion.isEmpty { layer.clip(to: occlusion, style: FillStyle(antialiased: false), options: .inverse) } }
         if !hidden { sink?.record(entity) }

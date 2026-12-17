@@ -611,7 +611,33 @@ struct LightReceiver: Sendable {
         return max(lod, Int((CGFloat(rasterStride) / max(1, scale)).rounded())) }
     struct LightQuery { let pivot: SIMD3<Float>, center: SIMD2<Float>, revision: UInt64
         fileprivate let sources: [CityPixelLight], indices: [Int] }
-    private final class LightCells { var sources: [CityPixelLight] = [], cells: [SIMD2<Int>: [Int]] = [:], revisions: [SIMD2<Int>: UInt64] = [:] }
+    private final class LightCells {
+        // Insert one span per row. Only materialize columns that actually contain
+        // a receiver, preserving emission order (including tied top-four lights).
+        struct Span { let columns: ClosedRange<Int>, index: Int }
+        var sources: [CityPixelLight] = [], rows: [Int: [Span]] = [:]
+        var cells: [SIMD2<Int>: [Int]] = [:], revisions: [SIMD2<Int>: UInt64] = [:]
+        func append(_ light: CityPixelLight, columns: ClosedRange<Int>, lines: ClosedRange<Int>) {
+            let span = Span(columns: columns, index: sources.count)
+            sources.append(light)
+            for y in lines { rows[y, default: []].append(span) }
+            // A retained plate can query stationary emitters before vehicle lights arrive.
+            if !cells.isEmpty {
+                for y in lines { for x in columns {
+                    let key = SIMD2(x, y)
+                    if cells.removeValue(forKey: key) != nil { revisions.removeValue(forKey: key) }
+                } }
+            }
+        }
+        func indices(at key: SIMD2<Int>) -> [Int]? {
+            if let cached = cells[key] { return cached.isEmpty ? nil : cached }
+            guard let row = rows[key.y] else { return nil }
+            var found: [Int] = []
+            for span in row where span.columns.contains(key.x) { found.append(span.index) }
+            cells[key] = found
+            return found.isEmpty ? nil : found
+        }
+    }
     private static var latest = LightCells(), revision: UInt64 = 0
     private let prior: LightCells, queried = LightCells()
     var hasSurfaceLights: Bool { !queried.sources.isEmpty }
@@ -623,12 +649,13 @@ struct LightReceiver: Sendable {
     func add(_ light: CityPixelLight, castsPool: Bool = true) {
         let p = light.position, r = light.radius, opacity = Double(light.intensity) * poolGain
         if light.intensity * Float(localIntensity) > 0.05 {
-            let reach = r + Self.maximumReceiverExtent * Self.density, index = queried.sources.count
-            let columns = cell(p.x - reach)...cell(p.x + reach), invalidate = !queried.revisions.isEmpty
-            queried.sources.append(light)
-            for y in cell(p.y - reach)...cell(p.y + reach) { for x in columns { let key = SIMD2(x, y)
-                queried.cells[key, default: []].append(index)
-                if invalidate { queried.revisions.removeValue(forKey: key) } } } }
+            let reach = r + Self.maximumReceiverExtent * Self.density
+            let columns = cell(p.x - reach)...cell(p.x + reach), lines = cell(p.y - reach)...cell(p.y + reach)
+            if CityFrameProfiler.isEnabled {
+                CityFrameProfiler.work.lightSpans += lines.count
+                CityFrameProfiler.work.lightCellCoverage += lines.count * columns.count
+            }
+            queried.append(light, columns: columns, lines: lines) }
         guard castsPool, opacity > 0.012 else { return }
         let u = CGFloat(Self.density), diameter = CGFloat(2 * r) / u
         let box = CGRect(x: CGFloat(p.x - r) / u, y: CGFloat(p.y - r) / u, width: diameter, height: diameter)
@@ -649,7 +676,7 @@ struct LightReceiver: Sendable {
             return SIMD2(Float(w.x), Float(w.y)) * Self.density }
         let base = xy(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz)), pivot = SIMD3(base, Float(surfaceZ) * Self.density)
         let center = groundCenter.map(xy) ?? base, key = SIMD2(cell(center.x), cell(center.y))
-        guard let indices = queried.cells[key] else { return nil }
+        guard let indices = queried.indices(at: key) else { return nil }
         let revision = queried.revisions[key] ?? revise(key, indices)
         return LightQuery(pivot: pivot, center: center, revision: revision, sources: queried.sources, indices: indices) }
     private func revise(_ key: SIMD2<Int>, _ indices: [Int]) -> UInt64 { let revision: UInt64

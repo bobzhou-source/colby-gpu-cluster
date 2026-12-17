@@ -1797,8 +1797,29 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
       return p.cityShift(direction, crossHalf + pad).cityShift(right, roadHalf + pad) } }
   private struct Gate: Sendable { let control: Int, approach: Int?, heading: CGVector, half, setback: CGFloat }
   private typealias Tile = WorldSpace.Tile
+  // Freeze each network's buckets in WorldSpace's sparse tile layout. Keep full
+  // keys (including off-atlas tiles) and the original order inside each bucket.
+  private struct TileTable<Element: Sendable>: Sendable {
+    private var bins: [(tile: Tile, entries: [Element])?]
+    init(_ source: [Tile: [Element]]) {
+      var capacity = 1
+      while capacity < source.count * 2 { capacity *= 2 }
+      bins = .init(repeating: nil, count: capacity)
+      for (tile, entries) in source {
+        let i = slot(tile)
+        bins[i] = (tile, entries)
+      }
+    }
+    private func slot(_ tile: Tile) -> Int {
+      let mask = bins.count - 1
+      var i = ((tile.x &* 73_856_093) ^ (tile.y &* 19_349_663)) & mask
+      while let bin = bins[i], bin.tile != tile { i = (i + 1) & mask }
+      return i
+    }
+    subscript(_ tile: Tile) -> [Element]? { bins[slot(tile)]?.entries }
+  }
   let controls: [Control], approaches: [Approach], crosswalks: [CityRoadNetwork.Crosswalk], walkSignals: [Int?]
-  private let gates: [Tile: [Gate]], zebras: [Tile: [Int]], junctionBoxes, bands: [CGRect]
+  private let gates: TileTable<Gate>, zebras: TileTable<Int>, junctionBoxes, bands: [CGRect]
   var stopApproachCount: Int { approaches.lazy.filter(\.stopSign).count }
   static let stopBarWidth: CGFloat = 0.16, stopBarGap: CGFloat = 0.12, curbWait: CGFloat = 0.12, cycle = 18.4, stopSignDwell = 1.0
   private typealias Road = CityRoadNetwork
@@ -1836,7 +1857,9 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
         return c.kind == .signal && abs(h ? d.dy : d.dx) < 1e-4 && abs(abs(h ? d.dx : d.dy) - half - Road.crosswalkSetback) < 0.01
       }?.control }
     let bands = walks.map(\.band); (self.bands, junctionBoxes) = (bands, controls.map { $0.intersection.conflictBox })
-    (self.controls, self.approaches, crosswalks, walkSignals, self.gates, self.zebras) = (controls, approaches, walks, signals, gates, zebras) }
+    (self.controls, self.approaches, crosswalks, walkSignals) = (controls, approaches, walks, signals)
+    self.gates = TileTable(gates)
+    self.zebras = TileTable(zebras) }
   private func clock(_ i: Int, _ horizontal: Bool, _ date: Date) -> Double {
     Motion.cycle(vehicleSeconds(date) + controls[i].phaseOffset - (horizontal ? Self.cycle / 2 : 0), period: Self.cycle) }
   private func walkPhase(_ i: Int, at date: @autoclosure () -> Date) -> Double? {
@@ -1928,23 +1951,55 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
   }
   enum Crossing { case zebra(CGRect, Bool, radius: CGFloat), approaching(CGRect), loose }
   typealias Occupied = (walker: CGPoint, crossing: Crossing)
+  // One immutable set of crossings feeds all lane substeps in a frame. Only
+  // boolean holds use spatial order; ordered stop reductions still read entries.
+  fileprivate struct CrossingIndex {
+    var entries: [Occupied] = []
+    var reserved = Set<Int>()
+    private var centers = WorldSpace(pitch: 8)
+    private var reach: CGFloat = 0
+    mutating func rebuild() {
+      centers.reset()
+      var extent: CGFloat = 0
+      for (walker, crossing) in entries {
+        let band: CGRect
+        switch crossing {
+        case let .zebra(rect, _, _), let .approaching(rect): band = rect
+        case .loose: centers.append(walker); continue
+        }
+        let center = band.cityCenter
+        centers.append(center)
+        if case .zebra = crossing {
+          let d = center.toward(walker)
+          extent = max(extent, max(abs(d.dx), abs(d.dy)) + CityTrafficControl.walkerBuffer)
+        }
+        extent = max(extent, max(band.width, band.height) / 2)
+      }
+      // Both the buffered walker and the entire band fit this square about
+      // the band center. Add the largest rotated hull and roundoff slack.
+      reach = extent + CityScale.Vehicle.maximumTurningRadius + 0.01
+    }
+    func contains(near p: CGPoint, where matches: (Occupied) -> Bool) -> Bool {
+      centers.contains(near: p, radius: reach) { matches(entries[$0]) }
+    }
+  }
   fileprivate func appendOccupied(_ p: CGPoint, radius: Float = Locomotion.Kind.civilian.trait.radius, to result: inout [Occupied]) {
     for i in zebras[Tile(p)] ?? [] { let z = crosswalks[i], band = bands[i]
       if band.cityInset(-0.12).contains(p) { result.append((p, .zebra(band, z.crossesHorizontal, radius: CGFloat(radius)))) } } }
   func occupied(_ walkers: [CGPoint]) -> [Occupied] { var result: [Occupied] = []
     for p in walkers { appendOccupied(p, to: &result) }
     return result }
-  fileprivate func includeApproaching(_ walkers: [Locomotion.Body], at date: Date, in occupied: inout [Occupied]) {
+  fileprivate func includeApproaching(_ walkers: [Locomotion.Body], at date: Date, in crossings: inout CrossingIndex) {
     // A vehicle takes time to clear the full marking even after its nose has entered.
     // Reserve it for walkers already heading off the curb in that interval.
     let horizon = 2.0
-    var reserved = Set<Int>()
+    crossings.reserved.removeAll(keepingCapacity: true)
     for walker in walkers where walker.surface == .ground && !walker.winching {
       let p = CGPoint(city: walker.p), v = CGVector(dx: CGFloat(walker.v.x), dy: CGFloat(walker.v.y))
-      guard v.norm > 0.1 else { continue }
+      guard v != .zero, v.norm > 0.1 else { continue }
       let q = p.cityShift(v, horizon)
       forEachCrosswalk(from: p, to: q) { i in
-        guard !reserved.contains(i) else { return }
+        guard !crossings.reserved.contains(i) else { return }
         let band = bands[i], horizontal = crosswalks[i].crossesHorizontal
         let across = horizontal ? v.dy : v.dx, along = horizontal ? v.dx : v.dy
         let station = horizontal ? p.y : p.x, lo = horizontal ? band.minY : band.minX, hi = horizontal ? band.maxY : band.maxX
@@ -1952,8 +2007,8 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
               let (entry, exit) = citySegmentInterval(p, q, band), exit > entry else { return }
         let eta = Double(entry) * horizon
         if let phase = walkPhase(i, at: date + eta), phase >= Self.greenEnd && eta + Self.cycle - phase >= horizon { return }
-        reserved.insert(i)
-        occupied.append((p, .approaching(band)))
+        crossings.reserved.insert(i)
+        crossings.entries.append((p, .approaching(band)))
       }
     }
   }
@@ -1978,12 +2033,16 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
   func limits(_ ids: [String], _ cars: inout [Locomotion.Lane], state: inout RoadState, nearby: WorldSpace, pedestrians: [Occupied], at date: Date, dt: Double,
               obstacles: WorldSpace? = nil, constrain: (Int, inout Locomotion.Lane, inout Limit) -> Void = { _, _, _ in }) -> [Limit] {
     var result: [Limit] = []
-    fillLimits(ids, &cars, into: &result, state: &state, nearby: nearby, pedestrians: pedestrians, at: date, dt: dt, obstacles: obstacles, constrain: constrain)
+    var crossings = CrossingIndex()
+    crossings.entries = pedestrians
+    crossings.rebuild()
+    fillLimits(ids, &cars, into: &result, state: &state, nearby: nearby, crossings: crossings, at: date, dt: dt, obstacles: obstacles, constrain: constrain)
     return result
   }
   fileprivate func fillLimits(_ ids: [String], _ cars: inout [Locomotion.Lane], into limits: inout [Limit], state: inout RoadState,
-                              nearby: WorldSpace, pedestrians: [Occupied], at date: Date, dt: Double, obstacles: WorldSpace?,
+                              nearby: WorldSpace, crossings: CrossingIndex, at date: Date, dt: Double, obstacles: WorldSpace?,
                               constrain: (Int, inout Locomotion.Lane, inout Limit) -> Void) {
+    let pedestrians = crossings.entries
     limits.removeAll(keepingCapacity: true); limits.reserveCapacity(cars.count)
     for i in cars.indices {
       var limit = Limit(speed: cars[i].desiredSpeed, heading: cars[i].heading)
@@ -2019,7 +2078,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
       // Adjacent junctions can form a continuous chain of crossings. Stop
       // at the first clear pose, a physical limit, or one full route lap.
       let remaining = car.path.loops ? car.path.length : car.path.length - car.distance
-      let hold = max(0, d - 2 * stride), end = min(limit.gap, car.roadGap, remaining)
+      let entry = d, hold = max(0, d - 2 * stride), end = min(limit.gap, car.roadGap, remaining)
       while true {
         let heading = CityVehicleHeading(direction: pose.1).direction
         let hull = (pose.0, heading)
@@ -2033,7 +2092,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
             && (0..<trafficHeadway(car.style, other.style)).contains(separation.dot(heading))
           return following || car.hits(hull, other, (point, direction))
         }) { return hold }
-        if pedestrians.contains(where: { pedestrian in
+        if crossings.contains(near: hull.0, where: { pedestrian in
           let band: CGRect
           switch pedestrian.crossing {
           case let .zebra(rect, _, _):
@@ -2053,7 +2112,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
           let gap = obstacles.gap(car, at: hull.0, heading: heading)
           if gap.overlap || gap.stop <= stride { return hold }
         }
-        if !onZebra(car, at: pose.0, heading: pose.1) {
+        if d != entry, !onZebra(car, at: pose.0, heading: pose.1) {
           // A sliver between two stripes is not a safe waiting space.
           let exit = car.pose(d + Self.walkerBuffer)
           if !onZebra(car, at: exit.0, heading: exit.1) { return nil }
@@ -2084,10 +2143,9 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
           limits[i].stop(gap + (clearing ? 0.25 : 0), leader: cars[j].speed)
         } }
       if !pedestrians.isEmpty {
-        let clearing = onOriginZebra(i)
         for (walker, crossing) in pedestrians { let d = p.toward(walker), ahead = d.dot(h), across = abs(d.cross(h))
           guard ahead > 0, across < 1.3, case let .zebra(band, horizontal, bodyRadius) = crossing else { continue }
-          if clearing || limits[i].committed {
+          if limits[i].committed || onOriginZebra(i) {
             // A car already crossing must clear the markings, but still yields
             // to a person actually in its path rather than to the whole band.
             let side = max(0, across - car.style.width / 2), radius = Self.walkerBuffer
@@ -2284,6 +2342,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   private var trips: [String: Trip] = [:], drivers: [String: Locomotion.Body] = [:], jobs: [String: String] = [:], curb: [String: Set<String>] = [:]
   private var driverOrder, tripOrder: [String]?
   private var nearby = WorldSpace(pitch: 12), ambientCount = 0
+  private var crossings = CityTrafficControl.CrossingIndex()
   private var fleetCrossings = Set<Int>()
   private var ambientObservation: UUID?, ambientTarget = 0
   private var queue: [Berth] = [], queueJobs: [QueueLedger.Entry] = [], queueOwner = ClusterIdentity(), anchors: [CGPoint] = [], queueChange: (Date, Bool)?, changed = true
@@ -2557,7 +2616,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       crashes.append(.init(cell: cell, id: id, crushed: true, point: d.position)); setDriver(id, nil)
       if trips[id] != nil { remove(id) } }
     return crashes }
-  private mutating func stepTraffic(_ date: Date, _ control: CityTrafficControl, _ obstacles: WorldSpace, _ pedestrians: [CityTrafficControl.Occupied],
+  private mutating func stepTraffic(_ date: Date, _ control: CityTrafficControl, _ obstacles: WorldSpace,
     _ corridors: [CGRect], _ notice: WorldSpace.Hazards.Notice?, _ steps: Int, traction: (CGPoint, CGFloat) -> (speed: CGFloat, grip: CGFloat)) {
     if driverOrder == nil { driverOrder = drivers.keys.sorted { (trips[$0]?.pickup == true ? 0 : 1, $0) < (trips[$1]?.pickup == true ? 0 : 1, $1) } }
     let ids = driverOrder!
@@ -2590,7 +2649,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       guard !cars.isEmpty else { continue }
       if dt == 0 { continue }
       let crashID = pendingCrash?.id
-      control.fillLimits(names, &cars, into: &limits, state: &road, nearby: nearby, pedestrians: pedestrians, at: now, dt: dt, obstacles: obstacles) { [positions = nearby.positions] i, c, limit in
+      control.fillLimits(names, &cars, into: &limits, state: &road, nearby: nearby, crossings: crossings, at: now, dt: dt, obstacles: obstacles) { [positions = nearby.positions] i, c, limit in
         let p = positions[i], h = limit.heading, gap = obstacles.gap(c, at: p, heading: h), reach = max(2, c.speed * 0.7)
         limit.originOverlap = gap.overlap
         if c.staging, abs(p.x - Self.queueShoulderX) < 0.01, let end = c.path.edges.last?.end.y {
@@ -2710,15 +2769,15 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     fleet(scape, freeing: freeing, reset: reset, date: date, still: reduceMotion)
     prepare(graph)
     let control = scape.trafficControl
-    var pedestrians: [CityTrafficControl.Occupied] = []
+    crossings.entries.removeAll(keepingCapacity: true)
     if let world { let field = world.field
       for c in crews { obstacles.insert(c.worldPosition, .init(id: 0, kind: .truck, radius: 1, heading: c.voxelHeading.direction, style: c.roadStyle)) }
       for i in obstacles.positions.indices {
-        control.appendOccupied(obstacles.positions[i], radius: obstacles.shapes[i].radius, to: &pedestrians)
+        control.appendOccupied(obstacles.positions[i], radius: obstacles.shapes[i].radius, to: &crossings.entries)
       }
       // Calm civilians and dogs still occupy crossings, but gap() ignores their hulls.
       for b in world.motion.citizens where b.surface == .ground && !b.winching {
-        control.appendOccupied(CGPoint(city: b.p), radius: b.kind.trait.radius, to: &pedestrians)
+        control.appendOccupied(CGPoint(city: b.p), radius: b.kind.trait.radius, to: &crossings.entries)
         if b.panic > 0 || (b.kind != .civilian && b.kind != .dog) { obstacles.insert(b) } }
       let afterCitizens = obstacles.positions.count
       for c in world.crews where c.role.isWalker { obstacles.insertCrew(c) }
@@ -2731,7 +2790,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         guard let i = field.index(p), field.flags[i] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road else { continue }
         obstacles.insert(p, .init(id: b.id, kind: b.kind, radius: 0.6, loose: world.motion.loose(b, field))) }
       for i in afterCitizens..<obstacles.positions.count {
-        control.appendOccupied(obstacles.positions[i], radius: obstacles.shapes[i].radius, to: &pedestrians)
+        control.appendOccupied(obstacles.positions[i], radius: obstacles.shapes[i].radius, to: &crossings.entries)
       }
       if !reduceMotion, pendingCrash == nil {
         for i in 0..<ambientCount { let id = streets.id(i)
@@ -2742,18 +2801,21 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
              c.speed > 1 && world.motion.sites.contains(where: { p.cityDistance($0) < 6 }) {
             pendingCrash = .init(cell: cell, id: id); break } } } }
     var timer = clock
-    if let world { control.includeApproaching(world.motion.citizens, at: date, in: &pedestrians) }
-    for i in waitingCrosswalks where control.crosswalks.indices.contains(i) {
-      let band = control.crosswalks[i].band
-      pedestrians.append((band.cityCenter, .approaching(band)))
-    }
     lastTrafficSteps = 0
     timer.follow(authority, at: date, paused: reduceMotion) { _, tick in
       if trips.isEmpty && queue.isEmpty && ambientCount == 0 { return }
+      if lastTrafficSteps == 0 {
+        if let world { control.includeApproaching(world.motion.citizens, at: date, in: &crossings) }
+        for i in waitingCrosswalks where control.crosswalks.indices.contains(i) {
+          let band = control.crosswalks[i].band
+          crossings.entries.append((band.cityCenter, .approaching(band)))
+        }
+        crossings.rebuild()
+      }
       lastTrafficSteps += Self.laneSubsteps
-      stepTraffic(tick, control, obstacles, pedestrians, corridors, directives?.hazards.notice, Self.laneSubsteps, traction: traction) }
+      stepTraffic(tick, control, obstacles, corridors, directives?.hazards.notice, Self.laneSubsteps, traction: traction) }
     clock = timer
-    if lastTrafficSteps == 0 { stepTraffic(date, control, obstacles, pedestrians, corridors, directives?.hazards.notice, 0, traction: traction) }
+    if lastTrafficSteps == 0 { stepTraffic(date, control, obstacles, corridors, directives?.hazards.notice, 0, traction: traction) }
     if reduceMotion { for id in driverOrder ?? [] {
       guard var driver = drivers[lane: id], !driver.path.loops else { continue }
       driver.advance(driver.path.length)
@@ -3183,6 +3245,7 @@ extension CityRenderer {
   func enqueueRoadBodies(_ cars: some Sequence<CityVehicle>, role: RoadBodyRole, depth: CityBodyDepth, caster: CityRenderer,
                          frame: CityFrameState, date: Date, beat: Double, opacity: Double = 1, into queue: inout CityLiveQueue) {
     let view = depth.viewport(role.margin), night = frame.policy.headlightLamp > 0
+    let painters = CityBodyDepth.Painters(painter: self, caster: caster)
     for car in cars {
       let at = CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ)
       let scene: CitySceneEntity, mask: CitySceneEntity?, locator: CityTelemetryLocator?, emote: String?
@@ -3207,7 +3270,8 @@ extension CityRenderer {
         emote = car.staging.map { $0.wait == .held ? "emote.dependency" : telemetryQueueEmote(jobID: car.pendingJobID) } ?? nil
       }
       let lights = car.queueLights(night: night, at: date, still: reduceMotion), sink = mask == nil ? nil : depth.sink
-      CityBodyDepth.paint(&queue, scene, painter: self, caster: caster, receiver: at.z > 0 ? CityBridgeArtwork.receiverID : nil, opacity: opacity) { painter, ink in
+      if CityFrameProfiler.isEnabled { CityFrameProfiler.work.roadBodies += 1 }
+      painters.paint(&queue, scene, receiver: at.z > 0 ? CityBridgeArtwork.receiverID : nil, opacity: opacity) { painter, ink in
         painter.drawVehicle(context: &ink, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, hitSink: sink, hit: mask, locator: locator)
         if painter.shadowLighting == nil, let emote { painter.drawEmoteBubble(key: emote, context: &ink, at: at.cityProjected, aboveWorldHeight: car.roadStyle.height, beat: beat) }
       }

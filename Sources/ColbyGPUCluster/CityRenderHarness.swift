@@ -2275,10 +2275,17 @@ enum TourCheck: String, CaseIterable {
         let cold = frame(at: date, camera: camera, plate: plate), coldPhases = CityFrameProfiler.drain()
         try CityRenderHarness.save(cold.image, to: directory.appendingPathComponent("\(scenario.name).png"))
         var plateMs: [Double] = [], frameMs: [Double] = [], worldSteps: [Double] = [], worldTotal = 0.0
+        var fixedFrameIndices: [Int] = [], simulationMs: [Double] = [], overlayMs: [Double] = []
+        simulationMs.reserveCapacity(frames)
+        overlayMs.reserveCapacity(frames)
         frameMs.reserveCapacity(frames)
         var lastImage: CGImage?, panned = camera, missesAtStart: [String: Int] = [:]
         for index in 1...(warmup + frames) { let measuring = index > warmup
-            if index == warmup + 1 { _ = CityFrameProfiler.drain(); missesAtStart = CityRenderer.voxelCacheMisses }
+            if index == warmup + 1 {
+                _ = CityFrameProfiler.drain()
+                CityFrameProfiler.work = .init()
+                missesAtStart = CityRenderer.voxelCacheMisses
+            }
             if scenario.pan != .zero {
                 panned.translation.width += scenario.pan.width
                 panned.translation.height += scenario.pan.height
@@ -2292,10 +2299,14 @@ enum TourCheck: String, CaseIterable {
             if measuring {
                 frameMs.append(result.ms)
                 let worldMs = CityFrameProfiler.take(.world); worldTotal += worldMs
-                if result.stepped { worldSteps.append(worldMs) }
+                if result.stepped { worldSteps.append(worldMs); fixedFrameIndices.append(frameMs.count - 1) }
+                simulationMs.append(CityFrameProfiler.take(.sim))
+                overlayMs.append(CityFrameProfiler.take(.overlay))
                 lastImage = result.image } }
         var steadyPhases = CityFrameProfiler.drain()
         steadyPhases[.world] = worldTotal
+        steadyPhases[.sim] = simulationMs.reduce(0, +)
+        steadyPhases[.overlay] = overlayMs.reduce(0, +)
         let steadyMisses = CityRenderer.voxelCacheMisses.mapValues(Double.init).merging(
             missesAtStart.mapValues { -Double($0) }, uniquingKeysWith: +
         ).mapValues { $0 / Double(frames) }
@@ -2306,6 +2317,8 @@ enum TourCheck: String, CaseIterable {
             "streetHumans": director.worldState.motion.citizens.count { $0.kind == .civilian },
             "scenario": scenario.name, "cameraScale": Double(camera.scale), "band": "\(band)", "coldFrameMs": cold.ms,
             "coldPlateMs": coldPlate.ms, "frames": stats(frameMs), "framesMs": frameMs,
+            "fixedFrameIndices": fixedFrameIndices, "simulationMs": simulationMs, "overlayMs": overlayMs,
+            "renderWork": CityFrameProfiler.work.totals,
             "phasesPerFrameMs": phaseDictionary(steadyPhases, wall: frameMs.reduce(0, +), frames: frames),
             "coldPhasesMs": phaseDictionary(coldPhases, wall: cold.ms, frames: 1), "worldGrid": grid,
             "worldStepP95Ms": p95(worldSteps.sorted()), "cacheMissesPerFrame": steadyMisses,
@@ -2437,20 +2450,31 @@ enum TourCheck: String, CaseIterable {
         mutating func decided() { mark(.orders) }
         mutating func resolved() { mark(.resolve) } }
     enum Phase: Int, CaseIterable {
-        case sim, backdrop, overlay, lights, staticWorld, depthSort, depthDraw, groundShadows, skyFX, labels
+        case sim, backdrop, overlay, lights, staticWorld, enqueueAgents, depthSort, depthDraw, groundShadows, skyFX, labels
         case voxelBuild, voxelShade, traffic, population, world, snapshot, director, agents, hose, parcel, plume, smoke, combat
         var label: String {
             switch self {
             case .sim: "sim.frame"; case .traffic, .population, .world, .snapshot, .director, .agents: "sim.\(self)"
             case .hose, .parcel, .plume, .smoke, .combat: "depthDraw.\(self)"
             case .backdrop: "backdrop"; case .overlay: "overlay (total)"
-            case .lights, .staticWorld, .depthSort, .depthDraw, .groundShadows: "overlay.\(self)"
+            case .lights, .staticWorld, .enqueueAgents, .depthSort, .depthDraw, .groundShadows: "overlay.\(self)"
             case .skyFX: "overlay.weatherSkyFX"
             case .labels: "overlay.labels+ui"; case .voxelBuild: "voxel.build (miss)"
             case .voxelShade: "voxel.shade (miss)" } } }
     private static let prefixes: [(String, Phase)] = [("fireHeli.", .hose), ("parcel.", .parcel), ("field.fire.", .plume), ("smoke-", .smoke), ("combat-", .combat), ("agent-combat-", .combat)]
     static func kind(_ id: String) -> Phase? {
         id == "kaiju.plasma" ? .plume : prefixes.first { id.hasPrefix($0.0) }?.1 }
+    // Measured frames only. Report counts alongside durations so host contention
+    // cannot disguise a change in population, drawing work or cache effectiveness.
+    struct RenderWork {
+        var drawItems = 0, crowdSamples = 0, crowdBatches = 0, roadBodies = 0
+        var lightSpans = 0, lightCellCoverage = 0, stencilQueries = 0, stencilHits = 0
+        var totals: [String: Int] {
+            ["drawItems": drawItems, "crowdSamples": crowdSamples, "crowdBatches": crowdBatches, "roadBodies": roadBodies,
+             "lightSpans": lightSpans, "lightCellCoverage": lightCellCoverage, "stencilQueries": stencilQueries, "stencilHits": stencilHits]
+        }
+    }
+    static var work = RenderWork()
     static var isEnabled = false
     private static var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
     private(set) static var lastWorldMs = 0.0

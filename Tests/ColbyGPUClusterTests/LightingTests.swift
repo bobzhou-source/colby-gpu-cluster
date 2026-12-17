@@ -471,6 +471,26 @@ final class CityUnifiedShadowsTests: XCTestCase {
                        street.y - higher.anchor.y * pitch + delta.y + CityWaterline.screenDrop, accuracy: pitch)
     }
 
+    func testLateHeadlightsReachPreviouslyQueriedCellsWithoutRelightingDistantRows() throws {
+        let frame = CityWorldSimulation().frame(scape: CityDioramaFixture.scape, staticPaths: CityDioramaFixture.paths,
+                                                date: Date(timeIntervalSince1970: 1_700_000_000),
+                                                band: .province, reduceMotion: false)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
+                                   flash: 0, cameraScale: 1, interacting: false)
+        let east = IsoProjection.project(64, -8), west = IsoProjection.project(-8, -8)
+        field.emit(SIMD3(64, -8, 0), 0xFFEEDD, 3, 2)
+        let lamp = try XCTUnwrap(field.lightQuery(at: east, surfaceZ: 0, around: nil))
+        XCTAssertNil(field.lightQuery(at: west, surfaceZ: 0, around: nil))
+        field.emit(SIMD3(-8, -8, 0), 0xFFDDEE, 3, 2)
+        let westQuery = try XCTUnwrap(field.lightQuery(at: west, surfaceZ: 0, around: nil))
+        XCTAssertEqual(field.lights(westQuery, extent: 0, zRange: 0...0).map(\.color), [0xFFDDEE])
+        field.emit(SIMD3(-8, -8, 0), 0xDDFFEE, 3, 2)
+        let lit = try XCTUnwrap(field.lightQuery(at: west, surfaceZ: 0, around: nil))
+        XCTAssertEqual(field.lights(lit, extent: 0, zRange: 0...0).map(\.color), [0xFFDDEE, 0xDDFFEE])
+        XCTAssertNotEqual(lit.revision, westQuery.revision)
+        XCTAssertEqual(field.lightQuery(at: east, surfaceZ: 0, around: nil)?.revision, lamp.revision)
+    }
+
     func testCanyonFloorLightsCannotDisplaceARoofEmitterAtTheSameXY() throws {
         let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
         let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths,

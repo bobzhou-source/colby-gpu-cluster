@@ -103,10 +103,15 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
   typealias Paint = @MainActor (CityRenderer, inout GraphicsContext) -> Void
   fileprivate static func paintLayer(_ painter: CityRenderer, _ context: inout GraphicsContext, _ opacity: Double, _ draw: Paint) {
     if opacity == 1 { draw(painter, &context) } else { var ink = context.shaded(opacity); draw(painter, &ink) } }
-  static func paint(_ queue: inout CityLiveQueue, _ entity: CitySceneEntity, painter: CityRenderer, caster: CityRenderer?,
-                    receiver: String? = nil, opacity: Double = 1, draw: @escaping Paint) {
-    if let caster { queue.shadows.add(on: receiver) { paintLayer(caster, &$0, opacity, draw) } }
-    queue.enqueue(entity) { paintLayer(painter, &$0, opacity, draw) } }
+  // Retain a single pair of scene-sized renderers, not two copies per body.
+  @MainActor class Painters {
+    let painter, caster: CityRenderer
+    init(painter: CityRenderer, caster: CityRenderer) { self.painter = painter; self.caster = caster }
+    final func paint(_ queue: inout CityLiveQueue, _ entity: CitySceneEntity, casts: Bool = true,
+                     receiver: String? = nil, opacity: Double = 1, draw: @escaping Paint) {
+      if casts { queue.shadows.add(on: receiver) { CityBodyDepth.paintLayer(self.caster, &$0, opacity, draw) } }
+      queue.enqueue(entity) { CityBodyDepth.paintLayer(self.painter, &$0, opacity, draw) } }
+  }
 }
 struct CrowdDots {
   static let budget = 150
@@ -114,12 +119,21 @@ struct CrowdDots {
   static let skin: [UInt32] = [0xffce9b, 0xcb825a, 0xf6b682, 0x96553d], palette = (colors + skin).map(CityFantasyFX.color)
   struct Sample {
     let foot: CGPoint, opacity: Double, actor: Int?, coat: Int, skin: Int
+    var next = -1
   }
-  var points: [Sample] = [], tiles: [WorldSpace.Tile: [Int]] = [:], full = 0
+  // Intrusive FIFO lists keep insertion order through crossfades without an array allocation per tile.
+  struct Chain {
+    var first = -1, last = -1
+    mutating func append(to points: inout [Sample]) {
+      if last < 0 { first = points.count } else { points[last].next = points.count }
+      last = points.count
+    }
+  }
+  var points: [Sample] = [], tiles: [WorldSpace.Tile: Chain] = [:], full = 0
   mutating func enqueue(_ actor: CityAgentFrame, at p: CGPoint, opacity: Double, band: ZoomBand, index: Int) -> Bool {
     if band == .street && full < Self.budget { full += 1; return false }
     let shade = actor.strain != nil ? 11 : actor.hazmat ? 10 : actor.duty == .military ? 9 : actor.archetype == .worker ? 8 : actor.appearanceSeed & 7
-    tiles[.init(.init(x: actor.x, y: actor.y), pitch: 16), default: []].append(points.count)
+    tiles[.init(.init(x: actor.x, y: actor.y), pitch: 16), default: Chain()].append(to: &points)
     points.append(.init(foot: p, opacity: opacity, actor: band == .province ? nil : index, coat: shade, skin: Self.colors.count + (actor.appearanceSeed & 3)))
     return true }
 }
@@ -191,14 +205,14 @@ struct CrowdDots {
     } else if let bubble, opacity > 0, let p = hitSink.bubbleAnchor(for: bubble.target, entityID: bubble.entityID, viewport: .init(origin: .zero, size: size)), let title = why(bubble.target) {
       renderer.drawWhyBubble(context: &overlay, text: title, at: p, size: size, avoiding: tooltipHUD, opacity: opacity, pointer: true) } }
   /// Passes never own their queues: a retained draw can safely capture a pass.
-  @MainActor private final class Pass {
+  @MainActor private final class Pass: CityBodyDepth.Painters {
     let frame: CityFrameState, field: Frame, plan: CityRenderPlan, camera: CityCamera, size: CGSize, flash: Double, hover: CGPoint?, date: Date, wind: TreeWind
-    let painter, caster: CityRenderer, sink: HitSink?, opacity: Double
+    let sink: HitSink?, opacity: Double
     init(frame: CityFrameState, field: Frame, plan: CityRenderPlan, camera: CityCamera, size: CGSize, flash: Double, hover: CGPoint?, date: Date, wind: TreeWind, painter: CityRenderer, sink: HitSink?, opacity: Double) {
       (self.frame, self.field, self.plan, self.camera) = (frame, field, plan, camera)
       (self.size, self.flash, self.wind, self.hover, self.date) = (size, flash, wind, hover, date)
-      self.painter = painter
-      (caster, self.sink, self.opacity) = (painter.shadowPainter(field.lighting), sink, opacity) }
+      (self.sink, self.opacity) = (sink, opacity)
+      super.init(painter: painter, caster: painter.shadowPainter(field.lighting)) }
     func phase(since start: Date?, duration: TimeInterval, still: Double) -> Double? {
       Simulation.eventProgress(since: start, duration: duration, at: date).map { caster.reduceMotion ? still : $0 } }
     var sprites: Sprites { .init(field: field, lighting: lighting, sink: sink) }
@@ -207,12 +221,7 @@ struct CrowdDots {
     var time: TimeInterval { field.time }
     var visible: CGRect { plan.visibleRect }
     var bodies: CityBodyDepth { .init(visible: visible, sink: sink) }
-    var chasm: CGRect? { painter.staticPaths.canyon?.rim }
-    func paint(_ queue: inout DrawQueue, _ entity: Entity, casts: Bool = true, receiver: String? = nil,
-               opacity: Double = 1, draw: @escaping CityBodyDepth.Paint) {
-      // Capture the shared pass; the renderer and shadow painter are large values.
-      if casts { queue.shadows.add(on: receiver) { CityBodyDepth.paintLayer(self.caster, &$0, opacity, draw) } }
-      queue.enqueue(entity) { CityBodyDepth.paintLayer(self.painter, &$0, opacity, draw) } } }
+    var chasm: CGRect? { painter.staticPaths.canyon?.rim } }
   private func compose(_ pass: Pass, world context: inout CanvasInk, screen: inout CanvasInk) -> CGRect {
     let plan = pass.plan, visible = pass.visible, frame = pass.frame, camera = pass.camera, size = pass.size, date = pass.date, sample = pass.sample, lighting = pass.lighting, voxelFrame = pass.field
     let band = plan.band, chasm = pass.chasm, hitSink = pass.sink, mood = frame.mood, kaiju = frame.kaiju, ufo = frame.ufo, vitals = frame.vitals, fxTime = pass.time
@@ -295,7 +304,9 @@ struct CrowdDots {
     if let pose = frame.rowboat, let rower = boatCrew.rower { enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower, depth: bodies, lighting: lighting) }
     enqueueNodeMoodFX(pass, into: &queue)
     enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: band, date: date, hitSink: hitSink)
+    let enqueueStart = CityFrameProfiler.start()
     enqueueAgents(pass, into: &queue)
+    CityFrameProfiler.stop(.enqueueAgents, enqueueStart)
     enqueueCampgrounds(pass, into: &queue)
     enqueueFestivalLights(pass, into: &queue)
     let vehicleClock = Motion.date(frame.beat)
@@ -3637,26 +3648,37 @@ extension CityRenderer {
         else if frame.strain == .outbreak, frame.state == .shambleZombie, frame.appearanceSeed % 4 == 0 { Self.contagion(ctx, at, painter.reduceMotion ? 0 : beat + frame.animationPhase) }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed)
     } }
-    for tile in dots.tiles.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
+    if CityFrameProfiler.isEnabled {
+      CityFrameProfiler.work.crowdSamples += dots.points.count
+      CityFrameProfiler.work.crowdBatches += dots.tiles.count
+    }
+    for (tile, chain) in dots.tiles.sorted(by: { ($0.key.x, $0.key.y) < ($1.key.x, $1.key.y) }) {
       let center = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8), box = CityWorldBox(center.citySquare(8), height: 2)
-      let entity = Entity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: box, bounds: box.projectedBounds)
-      queue.enqueue(entity) { [points = dots.points, indices = dots.tiles[tile]!] ctx in
+      let entity = Entity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: box)
+      queue.enqueue(entity) { [points = dots.points, first = chain.first] ctx in
         let scale = 1 / pass.camera.scale, palette = CrowdDots.palette
-        var paths: [Path] = [], alpha = 0.0
+        var paths: [Path] = [], alpha = 0.0, active = 0, i = first
         func flush() {
-          for j in paths.indices where !paths[j].isEmpty { ctx.paint(paths[j], palette[j].opacity(alpha)) }
-          paths.removeAll(keepingCapacity: true) }
-        for i in indices {
+          while active != 0 {
+            let j = active.trailingZeroBitCount
+            ctx.paint(paths[j], alpha == 1 ? palette[j] : palette[j].opacity(alpha))
+            paths[j] = Path()
+            active &= active - 1
+          }
+        }
+        while i >= 0 {
           let dot = points[i], foot = dot.foot
+          i = dot.next
           guard let index = dot.actor else {
             if alpha != dot.opacity { flush(); alpha = dot.opacity }
-            if paths.isEmpty { paths.append(contentsOf: repeatElement(Path(), count: palette.count)) }
+            if paths.isEmpty { paths = Array(repeating: Path(), count: palette.count) }
+            active |= (1 << dot.coat) | (1 << dot.skin)
             paths[dot.coat].addRect(region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale))
             paths[dot.skin].addRect(region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale)); continue }
-          if !paths.isEmpty { flush() }
-          let frame = pass.frame.agents[index], actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
+          flush()
+          let frame = pass.frame.agents[index], actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: pass.painter.reduceMotion)
           var ink = ctx; ink.opacity *= dot.opacity
-          drawVoxelActor(actor, context: &ink, at: foot, beat: beat, surfaceZ: frame.z,
+          pass.painter.drawVoxelActor(actor, context: &ink, at: foot, beat: beat, surfaceZ: frame.z,
             emote: frame.state == .sprintPanic || frame.emote == "emote.alarm" ? "emote.alarm" : nil, phase: frame.animationPhase) }
         flush() } } }
   private static func combatAge(_ event: Locomotion.Event, _ world: WorldSnapshot) -> Double {
@@ -4662,7 +4684,7 @@ extension CityRenderer {
     case .drained: palette.status(.drain)
     default: palette.status(.unknown) } } }
 // MARK: - Depth and picking
-struct CityWorldBox: Equatable, Sendable { var minX, maxX, minY, maxY, minZ, maxZ: CGFloat
+struct CityWorldBox: Hashable, Sendable { var minX, maxX, minY, maxY, minZ, maxZ: CGFloat
   init(minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat, minZ: CGFloat, maxZ: CGFloat) { (self.minX, self.maxX) = (min(minX, maxX), max(minX, maxX))
     (self.minY, self.maxY) = (min(minY, maxY), max(minY, maxY))
     (self.minZ, self.maxZ) = (min(minZ, maxZ), max(minZ, maxZ)) }

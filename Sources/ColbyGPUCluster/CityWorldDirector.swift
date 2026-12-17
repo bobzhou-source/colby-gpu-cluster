@@ -4,11 +4,18 @@ enum WorldTempo { static let kaijuCooldown = 18.0, meteorFall = 2.2, reclaim = 7
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
-    let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives, power: CityBlockPower
+    let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives
+    private(set) var power: CityBlockPower
     let hazards: WorldSpace.Hazards
     let shroud: Bool
-    var world: WorldSnapshot
+    private(set) var world: WorldSnapshot
     let closing: Set<String>, skyOmens: CitySkyOmens
+    mutating func publishStreet(_ snapshot: WorldSnapshot) {
+        // Street publication leaves the power grid unchanged. Don't pin the
+        // pre-walk bodies through the renderer's copy of the power lookup.
+        world = snapshot
+        power.world = snapshot
+    }
     var sites: [String: SiteLifecycle] { power.sites } }
 enum CityFantasyShowcase: String, CaseIterable, Sendable { case alien, meteor, zombies, kaijuBeam = "kaiju-beam", golemWard = "golem-ward", dragon, cthulhu, yellowKing = "yellow-king", eldritch }
 enum CityFantasyKind: String, CaseIterable, Sendable { case cthulhu, yellowKing, meteor, dragon, alien, zombie, fairyRing }
@@ -337,7 +344,8 @@ struct CityBlockPower {
         var arc: Bool { !still && (age < 0.24 || (0.46..<0.65).contains(age)) }
         var strength: Double { min(1, (18 - age) / 6) } }
     private(set) var sites: [String: SiteLifecycle] = [:]
-    private var world: WorldSnapshot?, failures: [String: Failure] = [:], interference: WorldSpace.Hazards.Notice?, tick = 0
+    fileprivate var world: WorldSnapshot?
+    private var failures: [String: Failure] = [:], interference: WorldSpace.Hazards.Notice?, tick = 0
     private(set) var abyssEdge: CGPoint?
     var revision: UInt64 { world?.field.powerRevision ?? 0 }
     init() {}

@@ -516,16 +516,17 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     }
     mutating func advanceFleet(_ ledger: CrewLedger, agents: CityAgentSystem?, closures: WorldSpace.Closures) {
         guard fleet != nil else { return }
-        let labor = ledger.labor
-        // Before the first street frame, reserve the same pool the clinic and
-        // district seats will draw from. Only unstaffed posts need a reservation:
-        // hired workers have already transferred out of the labor ledger.
-        let local = ledger.districts.values.reduce(0) { $0 + $1.leisure(1) }
-        let hiring = medicine.hospitals.reduce(0) { $0 + $1.vacancies }
-        var next = ledger.leisureIDs.dropFirst(local + hiring).reversed().makeIterator()
+        let labor = ledger.labor, hospitals = medicine.hospitals
+        // Only a new departure draws from the pool. Reserve district seats and
+        // vacant clinic posts once, on that first draw, in the same ledger order.
+        lazy var next = {
+            let local = ledger.districts.values.reduce(0) { $0 + $1.leisure(1) }
+            let hiring = hospitals.reduce(0) { $0 + $1.vacancies }
+            return ledger.leisureIDs.dropFirst(local + hiring).reversed().makeIterator()
+        }()
         var emergency = Set<Int>()
         let links = fleet!.network.links, points = fleet!.network.points
-        for h in medicine.hospitals {
+        for h in hospitals {
             for a in h.ambulances where a.responding > 0 && (a.phase == .outbound || a.phase == .returning) {
                 for i in links.indices where points[links[i].from].cityDistance(a.p) < 4 { emergency.insert(i) }
             }
@@ -2284,6 +2285,34 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private(set) var mood = ClusterMood.calm
     private(set) var cpuPending: [PendingJob] = []
     private(set) var campground = LaborLedger.Camps()
+    @ObservationIgnored private var campCenters: [CGPoint] = []
+    @ObservationIgnored private var emptyCampCount: Int?
+    @ObservationIgnored private var streetScratch: [Locomotion.Body] = []
+    @ObservationIgnored private var leisure = LeisureRoster()
+    private struct LeisureRoster {
+        private var source: [String] = [], available: [String] = [], errands: [String] = []
+        private var campers = Set<String>(), drivers = Set<String>()
+        mutating func residents(_ ids: [String], campers: Set<String>, errands: Set<String>, drivers: Set<String>) -> [String] {
+            if campers.isEmpty && errands.isEmpty && drivers.isEmpty { return ids }
+            // One ordered result. The ledger clears and refills errands each tick;
+            // keep its keys, not its storage, so the producer can refill in place.
+            if source == ids, self.campers == campers, self.drivers == drivers,
+               self.errands.count == errands.count, self.errands.allSatisfy(errands.contains) { return available }
+            source = ids; self.campers = campers; self.drivers = drivers
+            self.errands.removeAll(keepingCapacity: true)
+            self.errands.append(contentsOf: errands)
+            available = ids.filter { !campers.contains($0) && !errands.contains($0) && !drivers.contains($0) }
+            return available
+        }
+    }
+    private func reconcileCamps(_ roster: inout LaborLedger.Camps, _ plots: [CityPlot], _ date: Date) {
+        // Empty groups stay empty until a release. Packing groups still need their
+        // normal date updates even after the last active member has left.
+        let labor = crewLedger.labor
+        if emptyCampCount == campCenters.count && !labor.people.values.contains(where: { $0.releasedFrom != nil }) { return }
+        roster.reconcile(plots, sites: sites, camps: campCenters, date: date, labor: labor)
+        emptyCampCount = campCenters.indices.allSatisfy { roster.tents($0).isEmpty } ? campCenters.count : nil
+    }
     private var ufoVisit: Date?
     private var burner: Date?
     private var wakeSignal = Director.EasedSignal<Double>(from: 0, to: 0, start: .distantPast)
@@ -2435,7 +2464,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             interruptObservations()
             (ingress, vehicles, crewLedger, agentCache, strikeCache) = (nil, .init(), .init(), nil, nil)
             (recentEvents, mythicEvents, incoming, presentation, pendingCrashes) = ([], [], [:], [], [])
-            (worldState, fieldLayout, roadCache, campground) = (nil, nil, nil, .init()) }
+            (worldState, fieldLayout, roadCache, campground) = (nil, nil, nil, .init())
+            emptyCampCount = nil; streetScratch = []; leisure = .init() }
         clusterID = source; pressureChanged = true; prune(date)
         crewLedger.labor.open(scape)
         let previous = previousObservation, old = previous?.snapshot, snap = next.snapshot, telemetry = next.telemetry, fresh = telemetry.freshness(at: date)
@@ -2852,6 +2882,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let wake = still ? titanWakeTarget : titanWake(at: date), stamp = skySample?.date ?? ingress?.date ?? date
         let sitesLayout = fantasyLayout(scape: scape, staticPaths: p), crater = show == .meteor ? sitesLayout.sites.crater : nil
         if fieldLayout != layout {
+            campCenters = p.campgrounds.map(\.center)
             let seed = (clusterID ?? "fixture").utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
             if worldState?.field.matches(scape, p) != true {
                 var initial = WorldState(field: .init(scape: scape, paths: p), seed: seed, wardCenter: sitesLayout.wardCenter, census: crewLedger.labor)
@@ -2860,7 +2891,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if let gate = scape.worksGate {
                     initial.motion.gatePiers = CityPlacementResolver.worksGatePiers(gate: gate).map { $0.cityInset(-0.31) } }
                 initial.fixtures = .init(scape: scape, paths: p, plans: buildingPlans, field: &initial.field, seed: seed)
-                initial.camps = p.campgrounds.map(\.center); initial.activities = p.placement.activities
+                initial.camps = campCenters; initial.activities = p.placement.activities
                 if let oldSky = worldState?.sky { initial.sky = oldSky }
                 initial.plots.reserveCapacity(scape.plots.count); worldState = initial
                 worldState.advance(to: min(date, stamp) - WorldClock.dt) }
@@ -2869,7 +2900,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         // Time each fixed step, including its inputs and plan updates, separately from cold layout creation and other catch-up steps.
         var started: UInt64 = 0
         CityFrameProfiler.beginSteps()
-        func advance(_ date: Date) -> CityFrameState {
+        func advance(_ date: Date, presenting: Bool) -> CityFrameState? {
         let step = worldState.clock.step
         // Short gaps can still finish active site work; the presentation followers never replay the whole gap.
         let settle = !worldState.clock.isWake(at: date, after: 240) &&
@@ -2983,14 +3014,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if worldState.clock.step != step || crewFreshness != fresh { let start = stepping
             agents.labor = crewLedger.labor
             crewLedger.labor.advance(beat: d.world.beat, ferry: cars.ferry.portCall, agents: agents, fatalities: d.world.motion.table.fatalities)
-            let camps = p.campgrounds.map(\.center)
-            campground.reconcile(scape.plots, sites: sites, camps: camps, date: date, labor: crewLedger.labor)
+            reconcileCamps(&campground, scape.plots, date)
             agents.plans = worldState.motion.plans; agents.plans.begin(worldState.clock.step)
             var masons: [CityActivityCitizen] = []
             let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
                 reduceMotion: still, scape: scape, sites: sites, campers: campground.memberIDs,
-                campSites: camps, relayOrders: relayOrders,
+                campSites: campCenters, relayOrders: relayOrders,
                 moduleIntegrity: Dictionary(uniqueKeysWithValues: d.world.field.hardware.lazy.map { (d.world.field.plotIDs[$0.key], Double($0.value.x)) }))
             worldState.field.repairStaff = crewLedger.repairStaff
             citizens.append(contentsOf: masons)
@@ -3004,20 +3034,24 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
                 ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground,
-                leisureIDs: crewLedger.leisureIDs.filter { !campground.memberIDs.contains($0) && !crewLedger.errandIDs.contains($0) && !crewLedger.drivers.contains($0) }),
+                leisureIDs: leisure.residents(crewLedger.leisureIDs, campers: campground.memberIDs,
+                    errands: crewLedger.errandIDs, drivers: crewLedger.drivers)),
                 stimuli: d.hazards, ferry: cars.ferry.portCall,
                 world: d.world, authority: worldState.clock, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens,
                 vehiclesInCrosswalks: vehicles.occupiedCrosswalks(using: scape.trafficControl))
             worldState.motion.plans = agents.plans
             agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
             vehicles.indexHulls(into: &worldState.motion)
+            // The decision snapshot still owns the pre-walk array. Refill the
+            // previous buffer instead; retained frames remain protected by COW.
+            swap(&streetScratch, &worldState.motion.citizens)
             agents.index(into: &worldState.motion)
-            // Decisions used the pre-walk view. Publish the exact same street
-            // sample the next fixed step will test for bites and impulses.
-            d.world = worldState.snapshot(showcase: showcase) }
+            if presenting { d.publishStreet(worldState.snapshot(showcase: showcase)) } }
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
-        let people = agents.response(directives: d, date: date, still: still)
+        // Catch-up still applies twilight, watch and chat state before the next step.
+        let people = agents.response(directives: d, date: date, still: still, presenting: presenting)
         CityFrameProfiler.stop(.agents, stepping)
+        guard presenting else { return nil }
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
@@ -3028,8 +3062,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             arrivalsByPlot: arrivals, lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalPlots) }
         var ticks = worldState.clock
         if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in
-            if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp) } } }
-        return advance(date) }
+            if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp, presenting: false) } } }
+        return advance(date, presenting: true)! }
     private func worldSky(date: Date, beat: Double, mood m: ClusterMood, sample: CityPalette.Sample, showcase: CityFantasyShowcase?, reduceMotion: Bool) -> Director.Sky {
         var s = observedSignals
         s.tier = m.tier
@@ -3102,6 +3136,7 @@ struct CityLiveQueue {
         let scene = box.scene, sort = CityFrameProfiler.start(), order = scene.paintOrder()
         CityFrameProfiler.stop(.depthSort, sort)
         let start = CityFrameProfiler.start()
+        if CityFrameProfiler.isEnabled { CityFrameProfiler.work.drawItems += order.count }
         for index in order { let item = scene.items[index]
             Self.audit?(item.entity)
             let phase = CityFrameProfiler.isEnabled ? CityFrameProfiler.kind(item.entity.id) : nil
