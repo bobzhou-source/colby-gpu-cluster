@@ -22,7 +22,7 @@ final class BuildingEffectsTests: XCTestCase {
             XCTAssertEqual(drawn.maxZ, wall.minZ + CityScale.world(top), accuracy: 0.015)
         }
         let crater = CityVoxelBuildings.plan(for: plot, building: pavilion, slot: 0, stage: 0,
-            condition: .init(crater: bounds.cityCenter, craterRadius: 1), era: .idle, host: false)
+            condition: .init(court: bounds), era: .idle, host: false)
         XCTAssertEqual(crater.form, .rubble)
         XCTAssertTrue(crater.solids.isEmpty)
     }
@@ -405,10 +405,10 @@ final class BuildingEffectsTests: XCTestCase {
             XCTAssertFalse(accepted.contains { $0.src == Int16(limit) })
         }
         XCTAssertEqual(state.parcels.count, 256)
-        XCTAssertEqual(state.parcelsDropped, 1, "Kind budgets are not global-cap losses")
+        XCTAssertEqual(state.parcelsAnalytic, 1, "Kind budgets are not global-cap losses")
         var full = state
         full.stepField(wet: false, inputs: .init(parcels: Array(state.parcels.prefix(3))))
-        XCTAssertEqual(full.parcelsDropped, 4)
+        XCTAssertEqual(full.parcelsAnalytic, 4)
         XCTAssertEqual(state.parcels.map(\.land), state.parcels.map(\.land).sorted())
         var total = 0
         for tick in 1...12 {

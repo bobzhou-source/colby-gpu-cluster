@@ -504,6 +504,13 @@ extension StructuralDamage {
     private static let fractures = [[14, 37, 53, 86, 57, 29, 0, 0, 20, 11],
                                     [11, 10, 0, 0, 19, 48, 30, 15, 0, 0], [31, 19, 0, 6, 0, 0, 11, 17, 0, 0],
                                     [16, 27, 51, 33, 0, 0, 12, 0, 0, 0]]
+    static func cutHeight(height: Int, integrity: Float, seed: UInt32, u: Float, storey: Int) -> Int {
+        let h = Float(height) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, integrity))
+        let phase = u * 4, edge = (Int(phase) + Int(seed & 3)) & 3
+        let slot = (phase - floor(phase)) * 9, i = Int(slot), f = slot - Float(i)
+        let row = fractures[edge], v = (Float(row[i]) * (1 - f) + Float(row[min(9, i + 1)]) * f) / 86
+        let cut = Int(h * (1 - 0.55 * Curve.ss(0.45, -0.1, integrity) * v))
+        return integrity < 0.45 && v > 0.5 ? cut / storey * storey : cut }
     func collapse(_ stack: inout Voxels, stage: AbandonmentStage, cold: Bool = false, round: Bool = false) {
         let x = span.x, y = span.y, w = span.w, d = span.d, h = max(16, span.z - bottom), t = min(15, max(5, min(w, d) / 12))
         if stage == .reclaimed {

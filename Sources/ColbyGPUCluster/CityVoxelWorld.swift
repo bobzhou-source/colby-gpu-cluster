@@ -124,24 +124,17 @@ enum CityVoxelProps {
       s.lay(0xDED2B6, (x + w - 4, -1, seat, mug.lengthTexels - 1, mug.widthTexels, mug.heightTexels), (x + w - 2, 0, seat + 1, 1, 1, 1)) } } }
   static func campThermos() -> Voxels { .kit((-1, -1, 0, 2, 2, 3, .metal(0x698F83)), (-1, -1, 3, 2, 2, 1, .metal(0x94B6A2))) }
   static func campBedroll() -> Voxels { .kit((-7, -4, 0, 14, 8, 2, 0x719A8D), (-5, -4, 2, 10, 8, 1, 0x94B6A2), (-1, -5, 1, 2, 10, 2, 0x5C7469)) }
-  private static let fallenLamp: [Voxels.Block] = [.init(26, -6, 0, 2, 12, 12, brass, .metal), .init(28, -5, 1, 9, 10, 9, 0x483B40, .glass),
-    .init(30, 4, 3, 4, 2, 4, 0xFF7030, glow: 206), .init(37, -6, 0, 3, 12, 12, iron, .metal)]
-  static func brokenLantern() -> Voxels { weatheredLamp(fallen: true) }
-  private static let leaningLamp: [Voxels.Block] = [.init(18, -5, 43, 11, 10, 3, iron, .metal), .init(20, -4, 46, 8, 8, 10, 0x48434A, .glass), .init(21, -5, 55, 11, 11, 3, iron, .metal)]
-  static func derelictLantern() -> Voxels { weatheredLamp(fallen: false) }
-  private static func weatheredLamp(fallen: Bool) -> Voxels { .sculpt { s in let base = fallen ? 2 : 3
-    s.place((-6, -6, 0, 12, 12, base, .stone(0x777079)), (-3, -3, base, 6, 6, fallen ? 9 : 7, steel))
-    for i in 0..<(fallen ? 7 : 12) { let x = fallen ? 4 * i : 2 * i - 2, z = fallen ? 9 - i : 9 + 3 * i
-      s.paint(x, -2, z, 5, 4, fallen ? 4 : 5, steel)
-      if fallen { s.paint(x, -1, z + 4, 4, 1, 1, edge) } else { s.paint(x + 4, -1, z + 1, 1, 2, 3, edge) } }
-    s.stamp(fallen ? fallenLamp : leaningLamp) } }
-  static func lantern(emission e: UInt8, blackedOut off: Bool = false, abyssal: Bool = false) -> Voxels { .sculpt { s in
+  static func lantern(emission e: UInt8, blackedOut off: Bool = false, abyssal: Bool = false, bend: Float = 0, glass: Float = 1) -> Voxels {
+    let upright: Voxels = .sculpt { s in
     let g = lanternGlassZ, h = lanternGlassHeight, pane = Ink.glass(off ? 0x575759 : abyssal ? abyssLampColor : lanternLightColor, e)
     s.place((-6, -6, 0, 12, 12, 2, .stone(0x777079)), (-4, -4, 2, 8, 8, 3, steel), (-3, -3, 5, 6, 6, 7, edge), (-2, -2, 12, 4, 4, g - 21, steel), (1, -1, 16, 1, 2, g - 29, edge))
     s.place((-3, -3, -10, 6, 6, 3, bronze), (-4, -4, -7, 8, 8, 3, steel), (-5, -5, -4, 10, 10, 2, bronze), (-7, -7, -2, 14, 14, 2, steel), (-6, -6, 0, 12, 12, h, .glass(off ? 0x494950 : abyssal ? 0x458B74 : 0xD28E50, e / 2)), z: g)
     s.posts(z: g, rx: 7, ry: 7, size: 2, height: h, iron)
-    s.lay(pane, (-3, 6, g + 2, 6, 1, h - 4), (6, -3, g + 2, 1, 6, h - 4))
-    s.place((-8, -8, 0, 16, 16, 2, edge), (-6, -6, 2, 12, 12, 2, Ink(iron, .slate)), (-4, -4, 4, 8, 8, 2, Ink(iron, .slate)), (-3, -3, 6, 6, 6, 2, edge), (-1, -1, 8, 2, 2, 2, bronze), z: g + h) } }
+    let paneRise = Int(Float(h - 4) * glass)
+    s.lay(pane, (-3, 6, g + 2, 6, 1, paneRise), (6, -3, g + 2, 1, 6, paneRise))
+    s.place((-8, -8, 0, 16, 16, 2, edge), (-6, -6, 2, 12, 12, 2, Ink(iron, .slate)), (-4, -4, 4, 8, 8, 2, Ink(iron, .slate)), (-3, -3, 6, 6, 6, 2, edge), (-1, -1, 8, 2, 2, 2, bronze), z: g + h) }
+    return upright.bent(hinge: 3, angle: bend)
+  }
   static func bench() -> Voxels { .prop(Model.bench) { s, x, y, w, d, h in let z = Scale.benchSeatHeightTexels
     for end in [x + 3, x + w - 6] { s.place((0, 0, 0, 3, 3, 1, edge), (0, d - 3, 0, 3, 3, 1, edge), (0, 1, 1, 3, 2, z - 3, steel),
           (0, d - 2, 1, 3, 2, h - 2, steel), (0, 1, z - 3, 3, d - 2, 1, steel), (0, 1, z, 2, 2, 4, steel), (0, 1, z + 3, 2, d - 2, 1, edge), x: end, y: y) }
@@ -828,6 +821,21 @@ extension CityRenderer {
   func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
     let model = CityVoxelTree.model(for: tree, lollipop: lollipop), anchor = Iso.project(tree.x, tree.y, surfaceZ), scale = model.scale(tree)
     var crown = context
+    if let world = worldSnapshot, let i = world.fixtures.fixture(at: .init(x: tree.x, y: tree.y)),
+       world.fixtures.entries[i].kind == .tree {
+      let entry = world.fixtures.entries[i], x = Float(world.fixtures.x[i]), b = Float(world.field.burnt[entry.cell]) / 255
+      if x != 1 || b > 0 || world.fixtures.w[i] > 0 {
+        let h = Int((5 * Structure.treeHeight(x)).rounded()), f = Int((4 * Structure.foliage(x, char: b)).rounded())
+        let c = Int((3 * b).rounded()), angle = Int((3 * Curve.ss(0.6, 0, x)).rounded())
+        let n = world.fixtures.direction(i), azimuth = Voxels.angleStep(heading: CGFloat(atan2(n.y, n.x)))
+        let length = Int((6 * Curve.psi(1.2 * Float(world.fixtures.w[i]))).rounded())
+        if length > 0 {
+          let texels = CityScale.texels(entry.height * 0.82 * CGFloat(length) / 6)
+          drawVoxel(context: &context, key: "log.\(texels).\(c)", at: anchor, angle: azimuth, surfaceZ: surfaceZ) {
+            CityVoxelTree.log(length: texels, char: c) } }
+        drawVoxel(context: &crown, key: "\(model.rawValue).h\(h).f\(f).c\(c).b\(angle)", at: anchor, angle: azimuth, surfaceZ: surfaceZ, scale: scale) {
+          model.build(height: Float(h) / 5, foliage: Float(f) / 4, char: Float(c) / 3, bend: Float(angle) * .pi / 18) }
+        return } }
     if let wind, !reduceMotion, let field = voxelFrame { let shear = model.windShear(gust: wind.gust), threshold = field.rasterStride == 6 ? 0.25 / (model.height(tree) * Iso.fz * field.cameraScale) : 0
       if shear >= threshold { let phase = Double(tree.x * 0.17 + tree.y * 0.11)
         let bend = shear * CGFloat(0.56 + 0.32 * Motion.wave(wind.beat, hz: 1.24 / (2 * .pi), phase: phase) + 0.12 * Motion.wave(wind.beat, hz: 2.74 / (2 * .pi), phase: phase))
@@ -855,6 +863,15 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
     let pitch = scale(tree) * Iso.s / Scale.groundTexelsPerWorldUnit, halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
     return CGRect(x: foot.x - halfWidth, y: foot.y - top * pitch, width: 2 * halfWidth, height: (top + bottom) * pitch) }
   private var giantCrownLift: Int { Scale.giantTreeHeightTexels - Self.oak.profile.height }
+  func build(height: Float, foliage: Float, char: Float, bend: Float) -> Voxels {
+    build().scorched(char: char, top: .infinity, density: foliage, canopy: Float(profile.height) * 0.27)
+      .bent(hinge: Float(profile.height) * 0.12, angle: bend, flatten: height) }
+  static func log(length: Int, char: Int) -> Voxels {
+    .sculpt { s in
+      let tint: UInt32 = [0x76523C, CityVoxelRuins.burntTimber, CityVoxelRuins.char, 0x1F1A1B][char]
+      s.box(0, -8, 1, length, 16, 14, tint, material: .wood)
+      s.box(length - 1, -6, 3, 2, 12, 10, CityVoxelRuins.splinter, material: .wood)
+      s.box(2, -5, 15, max(1, length - 4), 10, 2, tint, material: .wood) } }
   func build() -> Voxels { .sculpt { s in let radius = profile.trunk
     for i in 0..<6 { let a = Double(i) * .pi / 3 + 0.32, reach = Double(radius * 2 + i % 4)
       limb(&s, (0, 0, radius + 4), (Int(cos(a) * reach), Int(sin(a) * reach), 1), radius / 2 + 1) }

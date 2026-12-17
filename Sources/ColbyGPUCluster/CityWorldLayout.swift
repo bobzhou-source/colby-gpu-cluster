@@ -286,6 +286,40 @@ struct LadderKit: Sendable {
     return Double(hash >> 11) * 0x1p-53 < density
   }
 }
+/// W39 §5: one structure law for every destructible class. `x` integrity ∈ (−∞, 1], `t` trauma (P7), `w` wreck mass.
+enum Structure {
+  enum Kind: UInt8, Sendable { case tree, pole, furniture, tent, kiosk, cradle, fence, span }
+  struct Class: Sendable { let m, s, crush, wf, kappa: Float; let fuel: UInt8 }
+  /// §5.1 class table, indexed by `Kind.rawValue`.
+  static let rows: [Class] = [
+    .init(m: 0.8, s: 0.45, crush: 1.2, wf: 0.020, kappa: 0.8, fuel: 220), .init(m: 0.6, s: 0.70, crush: 2.0, wf: 0.004, kappa: 0, fuel: 0),
+    .init(m: 0.4, s: 1.0, crush: 3.0, wf: 0.03, kappa: 0.5, fuel: 160), .init(m: 0.15, s: 2.5, crush: 4.0, wf: 0.12, kappa: 0.6, fuel: 240),
+    .init(m: 0.5, s: 0.9, crush: 2.5, wf: 0.05, kappa: 0.5, fuel: 140), .init(m: 0.3, s: 1.5, crush: 3.0, wf: 0.08, kappa: 0.7, fuel: 180),
+    .init(m: 0.25, s: 1.2, crush: 3.5, wf: 0.06, kappa: 0.4, fuel: 120), .init(m: 6.0, s: 0.15, crush: 0, wf: 0.002, kappa: 0, fuel: 0)]
+  /// One tick of `dx/dt = W − R`: trauma drains half per tick, fire and recovery are continuous, wreck follows integrity loss.
+  @inline(__always) static func step(_ x: inout Float16, _ t: inout Float16, _ w: inout Float16, m: Float,
+                                     fire: Float, repair: Float, clear: Float, kappa: Float, dt: Float) {
+    var xf = Float(x), tf = Float(t), wf = Float(w); let x0 = xf
+    let hit = 0.5 * tf; tf -= hit; xf -= hit / m + dt * fire / m
+    let gap = 1 - xf; xf += dt * repair * exp(min(0, xf) / 0.3) * gap / (0.05 + gap)
+    wf += kappa * max(0, x0 - xf) - dt * clear * wf / (0.05 + wf)
+    x = Float16(settle(xf, 1)); t = Float16(settle(tf, 0)); w = Float16(settle(max(0, wf), 0)) } // mass floor, not a cap
+  /// A20 label "ulp": a Float16 quantum from rest snaps to rest.
+  @inline(__always) static func settle(_ v: Float, _ rest: Float) -> Float { abs(v - rest) < 0x1p-10 ? rest : v }
+  /// Log-domain byte for open-ended magnitudes: `b = 32·log1p(G)`.
+  @inline(__always) static func decode(_ b: UInt8) -> Float { expm1(Float(b) / 32) }
+  @inline(__always) static func encode(_ g: Float) -> UInt8 { UInt8(min(255, (32 * log1p(max(0, g))).rounded())) }
+  @inline(__always) static func add(_ b: UInt8, _ g: Float) -> UInt8 { encode(decode(b) + g) }
+  /// Crater bowl depth in world units: `0.09·log2(1+G)`.
+  @inline(__always) static func depth(_ b: UInt8) -> Float { 0.09 * log2(1 + decode(b)) }
+  /// Pole bend about the hinge (degrees) and light factor, continuous in integrity.
+  static func bend(_ x: Float) -> Float { 80 * Curve.ss(0.75, -0.1, x) }
+  static func light(_ x: Float) -> Float { Curve.ss(0.15, 0.7, x) }
+  /// Tree standing height fraction and foliage density from integrity and char.
+  static func treeHeight(_ x: Float) -> Float { 0.18 + 0.82 * Curve.ss(-0.3, 0.35, x) }
+  static func foliage(_ x: Float, char b: Float) -> Float { Curve.ss(0.25, 0.85, x) * (1 - Curve.psi(2 * b)) }
+  static func spanSag(_ x: Float) -> Float { 0.5 * (1 - Curve.ss(0.1, 0.9, x)) + 3 * (1 - Curve.ss(-1, -0.2, x)) }
+  static func spanSpeed(_ x: Float) -> Float { Curve.ss(-0.3, 0.6, x) } }
 enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront, golemHome, kaijuPath }
 extension Locomotion {
   struct Walk {
@@ -430,9 +464,16 @@ struct Locomotion: Sendable {
     fileprivate mutating func lift(_ now: Double) { if surface != .air { surface = .air; since = now; box = -1; apex = p.z }
       (launch, launchV, flight, relaunch) = (p, v, 0, false) } }
   struct Impulse: Sendable { let o: SIMD3<Float>, dir: SIMD2<Float>?, radius, force: Float, damage: Int8
-    var cone = false, ward = false, body: UInt32? = nil
+    var cone = false, ward = false, body: UInt32? = nil, inner: Float = 0, energy: Float = 0
     func effect(_ b: Body) -> (SIMD3<Float>, Int8)? { guard (!ward && !cone || b.kind == .zombie), body == nil || body == b.id else { return nil }
       let d = b.p - o, d2 = simd_length_squared(d)
+      if energy > 0 {
+        let xy = SIMD2(d.x, d.y), d2 = simd_length_squared(xy)
+        guard d2 < radius * radius, d2 >= inner * inner else { return nil }
+        let length = sqrt(d2), k = cbrtf(energy), u = length / (1.6 * k), q = k / (1 + u * u * u)
+        let radial = length > 0 ? xy / length : SIMD2<Float>(b.id.isMultiple(of: 2) ? 1 : -1, 0)
+        let push = radial * (5 * q)
+        return (.init(push.x, push.y, 2 * Curve.psi(q / 3)), Int8(clamping: Int((0.9 * q).rounded()))) }
       guard d2 < radius * radius else { return nil }
       let f = 1 - sqrt(d2) / radius, damage = b.kind.crew && body == nil ? 0 : Int8((Float(self.damage) * f).rounded())
       if let dir, !cone { let push = dir * (force * f); return (.init(push.x, push.y, 0), damage) }
@@ -573,8 +614,12 @@ struct Locomotion: Sendable {
       if j >= 0 { return (roof, p.z >= roof - 0.1 ? .roof : .wall, j) } }
     return ground(xy, i, ord, f) }
   private func ground(_ xy: CGPoint, _ i: Int, _ ord: Int, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) {
-    if ord != 0 { return (Float(f.plotZ[ord]), .ground, -1) }
-    if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
+    for box in f.felledLogs.values where box.footprint.contains(xy) {
+      return (Float(box.maxZ), .ground, -1) }
+    if let z = f.bridgeSurface(xy), z < Float(CityBridge.shared.surfaceZ(at: xy)) {
+      return z > Self.water ? (z, .ground, -1) : (Self.water, .air, -1) }
+    if ord != 0 { return (Float(f.plotZ[ord]) - f.gougeDepth(i), .ground, -1) }
+    if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (-f.gougeDepth(i), .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
   func crossings(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ field: WorldField?, radius: CGFloat = 0,
@@ -811,7 +856,7 @@ struct WorldField: Sendable {
   static let road: UInt8 = 1, walkable: UInt8 = 2, riverWater: UInt8 = 4, building: UInt8 = 8, lowGround: UInt8 = 16, depotApron: UInt8 = 32
   struct PowerCircuit: Sendable { let plotID: String, station: BuildingID, stationCells, cells: [Int] }
   static let barrier: UInt8 = 64, walled: UInt8 = 128
-  enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool) }
+  enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool), gouge(Int) }
   let origin: CGPoint, cell: CGFloat, w, h: Int, plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
   let circuits: [PowerCircuit], circuitByPlot: [String: Int], ordinal: [String: UInt16], bounds: [String: CGRect]
   private let roadCells: [Int], roads: [CityRoadNetwork.Segment]
@@ -826,6 +871,45 @@ struct WorldField: Sendable {
   var barrierCount: Int { barrierBases.count }
   var changedWalls: [Int] = []
   var heat, fuel, fire, water, scorch, rubble, blight, moss, power, waterLevel, sealed: [UInt8]
+  /// W39: crater/pock depth (log byte, `Structure.depth`) and cumulative char that only succession recovers.
+  var gouge: [UInt8], burnt: [UInt8]
+  let structureFootprints: [BuildingID: CGRect]
+  var bridgeSag: [Float], bridgeSpeed: [Float]
+  private(set) var felledLogs: [Int: CityWorldBox] = [:], closedSpans: Set<Int> = []
+  mutating func setLogs(from fixtures: Fixtures) {
+    var changed = false
+    for i in felledLogs.keys where fixtures.w[i] == 0 { felledLogs[i] = nil; changed = true }
+    for raw in fixtures.active { let i = Int(raw), f = fixtures.entries[i]
+      if f.kind == .span {
+        let closed = Structure.spanSpeed(Float(fixtures.x[i])) < 0.10
+        if closed { changed = closedSpans.insert(f.source).inserted || changed }
+        else { changed = closedSpans.remove(f.source) != nil || changed }
+      }
+      guard f.kind == .tree else { continue }
+      let n = fixtures.direction(i), a = f.point, length = f.height * 0.82 * CGFloat(Curve.psi(1.2 * Float(fixtures.w[i])))
+      let width = 0.22 * min(1, length), b = a.shifted(CGFloat(n.x) * length, CGFloat(n.y) * length)
+      let box = length >= 0.4 ? CGRect.citySpan(a, b).cityInset(-width).cityBox(f.z, f.z + 0.30) : nil
+      if felledLogs[i] != box { felledLogs[i] = box; changed = true } }
+    dirtyRoads = dirtyRoads || changed }
+  func bridgeSurface(_ p: CGPoint) -> Float? {
+    let deck = CityBridge.deck
+    guard !bridgeSag.isEmpty, deck.contains(p) else { return nil }
+    let u = min(Float(bridgeSag.count - 1), Float((p.y - deck.minY) / deck.height) * Float(bridgeSag.count) - 0.5)
+    let l = max(0, Int(floor(u))), r = min(bridgeSag.count - 1, l + 1), f = max(0, u - Float(l))
+    return Float(CityBridge.shared.surfaceZ(alongY: p.y)) - (bridgeSag[l] + (bridgeSag[r] - bridgeSag[l]) * f) }
+  func drivingSpeed(_ p: CGPoint) -> CGFloat {
+    let gouge = index(p).map { Structure.decode(self.gouge[$0]) } ?? 0
+    let deck = CityBridge.deck
+    let span = !bridgeSpeed.isEmpty && deck.contains(p)
+      ? bridgeSpeed[min(bridgeSpeed.count - 1, Int((p.y - deck.minY) * CGFloat(bridgeSpeed.count) / deck.height))] : 1
+    return CGFloat(span * (1 - 0.6 * Curve.ss(0.5, 24, gouge))) }
+  func gougeDepth(_ i: Int) -> Float { Structure.depth(gouge[i]) }
+  func structureWeather(_ id: BuildingID) -> (Float, Float) {
+    guard !active.isEmpty, let bounds = structureFootprints[id] else { return (0, 0) }
+    var char: Int = 0, flame: Int = 0, n = 0
+    for i in cells(in: bounds) where buildings[i] == id { char += Int(burnt[i]); flame += Int(fire[i]); n += 1 }
+    guard n > 0 else { return (0, 0) }
+    return (Float(char) / (255 * Float(n)), Float(flame) / Float(n)) }
   var infection: [UInt8] { didSet { infectionChanged = true } }
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
   private(set) var revision = 0, closures = CityRoadClosures.empty
@@ -855,6 +939,15 @@ struct WorldField: Sendable {
     depot = routes.flatMap { $0.depot.isNull ? nil : $0.depot } ?? origin.citySquare(cell)
     let count = w * h, zero = [UInt8](repeating: 0, count: count), plots = layout?.0.plots ?? []
     (heat, fire, water, scorch, rubble, infection, blight, moss, waterLevel, sealed) = (zero, zero, zero, zero, zero, zero, zero, zero, zero, zero)
+    (gouge, burnt) = (zero, zero)
+    let spanCount = layout == nil ? 0 : max(4, Int(ceil(CityBridge.deck.height / 3)))
+    bridgeSag = .init(repeating: 0, count: spanCount); bridgeSpeed = .init(repeating: 1, count: spanCount)
+    var footprints: [BuildingID: CGRect] = [:]
+    for p in plots {
+      if p.isCivic { footprints[.init(plotID: p.id, slot: 0)] = p.footprint }
+      else { for (slot, b) in p.buildings.enumerated() {
+        footprints[.init(plotID: p.id, slot: slot)] = b.footprint(at: p.footprint.origin) } } }
+    structureFootprints = footprints
     (power, activeBits) = ([UInt8](repeating: 255, count: count), [UInt64](repeating: 0, count: (count + 63) / 64))
     var flags = [UInt8](repeating: Self.walkable, count: count), plot = [UInt16](repeating: 0, count: count), block = plot, masses: [Int: BuildingID] = [:]
     var drop = [Float](repeating: Float(CanyonTerrain.waterZ), count: count)
@@ -1008,7 +1101,16 @@ struct WorldField: Sendable {
     let next = UInt8(clamping: Int(sealed[i]) - damage), breach = sealed[i] >= 200 && next < 200, marker = flags[i] & Self.walled
     setWall(i, breach ? 0 : next); flags[i] |= marker
     if breach { depositRubble(i, 140) }; return breach }
-  func blocksDriving(_ i: Int) -> Bool { flags[i] & Self.barrier != 0 || max(fire[i], rubble[i]) >= 128 }
+  private func roadHazard(_ i: Int) -> Float { max(Float(max(fire[i], rubble[i])), 1.6 * Structure.decode(gouge[i])) }
+  func blocksDriving(_ i: Int) -> Bool { flags[i] & Self.barrier != 0 || roadHazard(i) >= 128 }
+  mutating func setGouge(_ i: Int, _ b: UInt8) {
+    let prior = gouge[i], blocked = blocksDriving(i)
+    guard prior != b else { return }
+    gouge[i] = b
+    if WorldField.gougeLevel(prior) != WorldField.gougeLevel(b) { markDecals() }
+    if flags[i] & Self.road != 0, blocked != blocksDriving(i) { dirtyRoads = true } }
+  static func gougeLevel(_ b: UInt8) -> Int {
+    switch b { case 0..<13: 0; case 13..<37: 1; case 37..<74: 2; case 74..<123: 3; case 123..<173: 4; default: 5 } }
   mutating func setFire(_ i: Int, _ level: UInt8) { guard fire[i] != level else { return }
     if flags[i] & Self.road != 0, rubble[i] < 128, (fire[i] >= 128) != (level >= 128) { dirtyRoads = true }
     fire[i] = level }
@@ -1043,28 +1145,44 @@ struct WorldField: Sendable {
   mutating func refresh(at time: Double) {
     if dirtyRoads {
       dirtyRoads = false
+      let deck = CityBridge.deck, pitch = deck.height / CGFloat(max(1, bridgeSpeed.count))
+      let spans = closedSpans.sorted().map { CGRect(x: deck.minX, y: deck.minY + CGFloat($0) * pitch, width: deck.width, height: pitch) }
+      let logs = felledLogs.keys.sorted().compactMap { felledLogs[$0]?.footprint }
       closures = .init(footprints: roadCells.compactMap { i in
         guard blocksDriving(i) else { return nil }
         let p = center(i)
-        if max(fire[i], rubble[i]) >= 128 { return p.citySquare(cell / 2) }
+        if roadHazard(i) >= 128 { return p.citySquare(cell / 2) }
         // A curb barricade closes its shoulder, never the arterial centerline.
         let half = roads.reduce(min(0.8, cell / 2)) { half, road in
           let s = road.station(p)
           guard (s - half...s + half).overlaps(road.range) else { return half }
           return min(half, abs(road.cross(p) - road.cross(road.a)) * 0.75) }
-        return half > 0 ? p.citySquare(half) : nil }) }
+        return half > 0 ? p.citySquare(half) : nil } + logs + spans) }
     guard dirtyDecals, time - lastDecals >= 0.5 else { return }
     (dirtyDecals, lastDecals, revision) = (false, time, revision + 1)
     // Share one immutable revision; catch-up ticks that never paint need no CoreGraphics paths.
-    decalFrame = DecalFrame { [scorch, rubble, blight, moss, infection, waterLevel, water, plot, origin, cell, w, h] in
+    decalFrame = DecalFrame { [scorch, rubble, blight, moss, infection, waterLevel, water, gouge, plot, origin, cell, w, h] in
     var paths: [UInt16: [DecalLevel: CGMutablePath]] = [:]
     let channels: [([UInt8], (Bool) -> DecalLevel)] = [(scorch, DecalLevel.scorch), (rubble, DecalLevel.rubble), (blight, DecalLevel.blight),
       (moss, DecalLevel.moss), (infection, DecalLevel.infection), (waterLevel, DecalLevel.flood), (water, DecalLevel.wet)]
-    let minimum = SIMD8<UInt8>(32, 32, 32, 32, 32, 32, 1, 255), base = origin.cityProjection, sx = cell * IsoProjection.s, sy = cell * IsoProjection.fy
-    for i in plot.indices { let levels = SIMD8(scorch[i], rubble[i], blight[i], moss[i], infection[i], waterLevel[i], water[i], 0), present = levels .>= minimum
+    let minimum = SIMD8<UInt8>(32, 32, 32, 32, 32, 32, 1, 13), base = origin.cityProjection, sx = cell * IsoProjection.s, sy = cell * IsoProjection.fy
+    for i in plot.indices { let levels = SIMD8(scorch[i], rubble[i], blight[i], moss[i], infection[i], waterLevel[i], water[i], gouge[i]), present = levels .>= minimum
       guard any(present) else { continue }
       let x = i % w, y = i / w, owner = plot[i]
       let shift = CGAffineTransform(a: cell, b: 0, c: 0, d: cell, tx: base.x + CGFloat(x - y) * sx, ty: base.y + CGFloat(x + y) * sy)
+      if present[7] {
+        let level = gougeLevel(gouge[i]), key = DecalLevel.gouge(level), path = paths[owner]?[key] ?? CGMutablePath()
+        if path.isEmpty { paths[owner, default: [:]][key] = path }
+        let center = CGPoint(x: shift.tx, y: shift.ty + sy), size = CGFloat(level)
+        if level < 3 {
+          for j in 0..<(level + 2) {
+            let v = CGFloat((i * 13 + j * 7) & 7) - 3.5
+            path.addEllipse(in: CGRect(x: center.x + v * sx * 0.15, y: center.y + CGFloat(j - 1) * sy * 0.18, width: 4 + size, height: 2 + size))
+          }
+        } else {
+          let rx = sx * (0.35 + 0.08 * size), ry = sy * (0.35 + 0.08 * size)
+          path.addEllipse(in: CGRect(x: center.x - rx, y: center.y - ry, width: 2 * rx, height: 2 * ry))
+        } }
       for j in channels.indices where present[j] { let (bytes, key) = channels[j], t = minimum[j], level = key(levels[j] >= 128)
         let sides = Self.cardinalMask(i, x, y, w, h) { bytes[$0] >= t }
         let stamp = Self.decalStamps[16 * ((x ^ (3 * y) ^ (5 * j) ^ (x >> 3)) & 7) + sides], path = paths[owner]?[level] ?? CGMutablePath()

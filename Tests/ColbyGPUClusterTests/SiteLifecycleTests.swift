@@ -705,7 +705,6 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertNotNil(power.failure("timed-out"))
         XCTAssertNil(power.failure("other"))
         XCTAssertFalse(power.brownout(site.id))
-        XCTAssertFalse(power.lampFallen(.zero))
         XCTAssertTrue(CityMythicSignals().applying(events: events, date: date.addingTimeInterval(120)).incidents.isEmpty)
     }
 

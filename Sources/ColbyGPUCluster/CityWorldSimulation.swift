@@ -5,7 +5,8 @@ import simd
 import SwiftUI
 struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8, burn: UInt8 }
 struct BuildingState: Equatable, Sendable { let id: BuildingID
-    var integrity: Float = 1, breaches: [Breach] = [], healed: Float = 0 }
+    var integrity: Float = 1, breaches: [Breach] = [], healed: Float = 0
+    var blastTrauma: Float16 = 0 }
 enum PlotLife: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, swept, surveyed, foundations, occupied }
 struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, health: RuinTier?, fortified = false, downFor: TimeInterval = 0
     var compute: Float = 0, vram: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
@@ -40,7 +41,7 @@ struct PlotState: Sendable { var repairing = false, soot: UInt8 = 0
         massingProgress += Float(WorldClock.dt / 240)
         if massingProgress >= 0.99999 {
             (massing, baseCourse, massingProgress) = (massingTarget, Float(massingTarget), 0) } }
-    var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], craterRadius: CGFloat = 0, since = 0.0, progress = 1.0
+    var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], since = 0.0, progress = 1.0
     mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
 enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared, lockdown }
 struct Containment: Sendable { var strain = CityMutationStrain.outbreak
@@ -155,11 +156,126 @@ struct WorldSky: Sendable {
         default: return }
         (tier, changedAt) = (next, date) } }
 struct FireCluster: Sendable { let id, cell: Int, point: CGPoint, z: CGFloat, plotID: String, intensity, mass: Double }
+struct Blast: Sendable {
+    var o: SIMD3<Float>; let e, heat, couple: Float; var r, rPrev: Float; let r0, rMax: Float; let id: UInt32; var age: Float
+    var mossSeed: Float = 0
+    init(o: SIMD3<Float>, e: Float, heat: Float, couple: Float, id: UInt32, mossSeed: Float = 0) {
+        self.o = o; self.e = e; self.heat = heat; self.couple = couple; self.id = id; self.mossSeed = mossSeed
+        let k = cbrtf(e); r0 = 1.6 * k; rMax = r0 * cbrtf(max(0, k / 0.05 - 1)); (r, rPrev, age) = (0, 0, 0) }
+    var bowl: Float { 0.55 * r0 }
+    func pressure(_ d: Float) -> Float { let u = d / r0; return (r0 / 1.6) / (1 + u * u * u) }
+}
+struct Fixtures: Sendable {
+    struct Entry: Sendable { let kind: Structure.Kind, cell: Int, point: CGPoint, z, height: CGFloat, mass: Float
+        var source = -1 }
+    struct Arc: Sendable { let fixture, step: Int }
+    private(set) var entries: [Entry] = [], x: [Float16] = [], t: [Float16] = [], w: [Float16] = []
+    private(set) var lean: [SIMD2<Float16>] = [], active: [UInt16] = [], arcs: [Arc] = []
+    private var slots: [Int] = [], sparkAcc: [Float] = [], offsets: [Int] = [], ids: [UInt16] = []
+    private var byPoint: [CityFootKey: Int] = [:]
+    var spans: Range<Int> = 0..<0
+    init() {}
+    init(scape: CityScape, paths: CitySceneStaticPaths, plans: [BuildingID: BuildingPlan], field: inout WorldField, seed: UInt64) {
+        var counts = [Int](repeating: 0, count: field.fire.count)
+        func add(_ kind: Structure.Kind, _ p: CGPoint, _ z: CGFloat, _ h: CGFloat, source: Int = -1, fuel: UInt8? = nil, scale: Float = 1) {
+            guard let cell = field.index(p) else { return }
+            let row = Structure.rows[Int(kind.rawValue)], id = entries.count
+            let tau = 0.6 + 0.8 * Float(SplitMix64.mix(seed ^ UInt64(id)) & 255) / 255
+            entries.append(.init(kind: kind, cell: cell, point: p, z: z, height: h, mass: row.m * tau * scale, source: source))
+            byPoint[CityFootKey(p)] = id; counts[cell] += 1
+            field.fuel[cell] = max(field.fuel[cell], fuel ?? row.fuel) }
+        for p in scape.lamps { add(.pole, CGPoint(city: p), 0, CGFloat(CityVoxelProps.lanternLightHeight)) }
+        for p in paths.placement.trafficSignals { add(.pole, p.position, 0, p.mastBox.maxZ) }
+        for p in paths.placement.stopSigns { add(.pole, p.position, 0, p.worldBox.maxZ) }
+        for p in paths.placement.props {
+            let fuel: UInt8? = switch p.kind { case .hydrant, .mailbox: 0; default: nil }
+            add(.furniture, .init(x: p.x, y: p.y), p.z, p.extent.height, fuel: fuel) }
+        for tree in paths.forest {
+            add(.tree, .init(x: tree.x, y: tree.y), paths.forestSurfaceZ(tree), CityVoxelTree.model(for: tree).height(tree), scale: tree.size > 4 ? 3 : 1) }
+        for plot in scape.plots {
+            let z = field.plotZ[Int(field.ordinal[plot.id] ?? 0)]
+            for tree in plot.trees { add(.tree, .init(x: tree.x, y: tree.y), z, CityVoxelTree.model(for: tree).height(tree)) }
+            if let p = CityVoxelRuins.barricadeAnchor(for: plot, occupancy: paths.occupancy) { add(.fence, p, z, 0.6) }
+            if let frontage = paths.placement.telemetryFrontages[plot.id] {
+                if let p = frontage.stanchions { add(.fence, p.cityFoot, p.z, 0.6) }
+                let p = frontage.staging; add(.kiosk, p.cityFoot, p.z, 1.3) }
+            for (slot, building) in plot.buildings.enumerated() {
+                guard let site = plans[.init(plotID: plot.id, slot: slot)]?.scaffold,
+                      let lift = CityRenderer.scaffoldLift(for: site, origin: CityVoxelBuildings.origin(plot: plot, building: building),
+                                                          time: 0, reduceMotion: true) else { continue }
+                add(.cradle, lift.foot.cityFoot, lift.top, 0.7) } }
+        for (i, camp) in paths.campgrounds.enumerated() {
+            for tent in CityCampgroundLayout.tents { add(.tent, camp.worldRect(tent).cityCenter, 0, tent.height, source: i) }
+            for bench in CityCampgroundLayout.benches { add(.furniture, camp.worldRect(bench).cityCenter, 0, bench.height) } }
+        let deck = CityBridge.deck, first = entries.count, count = max(4, Int(ceil(deck.height / 3)))
+        for i in 0..<count { let y = deck.minY + deck.height * (CGFloat(i) + 0.5) / CGFloat(count)
+            add(.span, .init(x: deck.midX, y: y), CityBridge.shared.surfaceZ(alongY: y), 0.45, source: i) }
+        spans = first..<entries.count
+        for socket in CityBridge.lampSockets {
+            add(.pole, CGPoint(city: socket), CityBridge.lampBaseZ, CGFloat(socket.z) - CityBridge.lampBaseZ) }
+        let n = entries.count
+        x = .init(repeating: 1, count: n); t = .init(repeating: 0, count: n); w = t
+        lean = .init(repeating: .zero, count: n); slots = .init(repeating: -1, count: n); sparkAcc = .init(repeating: 0, count: n)
+        offsets.reserveCapacity(counts.count + 1); offsets.append(0)
+        for count in counts { offsets.append(offsets.last! + count) }
+        ids = .init(repeating: 0, count: n)
+        var cursor = offsets
+        for (i, entry) in entries.enumerated() { ids[cursor[entry.cell]] = UInt16(i); cursor[entry.cell] += 1 }
+        active.reserveCapacity(n); arcs.reserveCapacity(32) }
+    func fixture(at p: CGPoint) -> Int? { byPoint[CityFootKey(p)] }
+    func integrity(at p: CGPoint) -> Float { fixture(at: p).map { Float(x[$0]) } ?? 1 }
+    func direction(_ i: Int) -> SIMD2<Float> {
+        let v = SIMD2(Float(lean[i].x), Float(lean[i].y)), length = simd_length(v)
+        return length > 0 ? v / length : SIMD2(cos(Float(i) * 2.39996), sin(Float(i) * 2.39996)) }
+    mutating func activate(_ i: Int) {
+        guard slots[i] < 0 else { return }; slots[i] = active.count; active.append(UInt16(i)) }
+    mutating func dose(_ i: Int, _ value: Float, _ direction: SIMD2<Float>) {
+        guard value > 0 else { return }; activate(i); t[i] += Float16(value)
+        let v = direction * value
+        lean[i] += SIMD2(Float16(v.x), Float16(v.y)) }
+    mutating func step(_ field: WorldField, motion: Locomotion, crews: [Crew], campers: [Int], tick: Int) {
+        arcs.removeAll(keepingCapacity: true)
+        if !offsets.isEmpty { for raw in field.active where field.fire[Int(raw)] > 0 {
+            let cell = Int(raw); for k in offsets[cell]..<offsets[cell + 1] { activate(Int(ids[k])) } } }
+        var cursor = 0
+        let dt = Float(WorldClock.dt)
+        while cursor < active.count {
+            let i = Int(active[cursor]), entry = entries[i], c = entry.cell, row = Structure.rows[Int(entry.kind.rawValue)]
+            let b = Float(field.burnt[c]) / 255, g = 0.25 + 0.75 * Float(field.moss[c]) / 255
+            let fire = Curve.phi(Float(field.fire[c]) / 8)
+            let crew = Float(motion.bodies.count { $0.kind == .worker && $0.hp > 0 && $0.slot >= 0
+                && crews.indices.contains($0.slot) && crews[$0.slot].role == .utility && entry.point.cityDistance(CGPoint(city: $0.p)) <= 1.5 })
+            let r: Float = switch entry.kind {
+            case .tree: 0.0035 * g * (1 - Curve.psi(2 * b))
+            case .pole, .kiosk, .cradle: 0.03 * crew
+            case .furniture: 0.04 * crew
+            case .fence: 0.05 * crew
+            case .span: 0.006 * crew
+            case .tent: 0.02 * Float(campers.indices.contains(entry.source) ? campers[entry.source] : 0)
+            }
+            let clear = 0.05 * crew + 0.0008 * g + 0.02 * fire
+            let flame = entry.kind == .furniture && field.fuel[c] == 0 ? 0 : row.wf * fire * (0.4 + 0.6 * b)
+            var xi = x[i], ti = t[i], wi = w[i]
+            Structure.step(&xi, &ti, &wi, m: entry.mass, fire: flame, repair: r, clear: clear, kappa: row.kappa, dt: dt)
+            (x[i], t[i], w[i]) = (xi, ti, wi)
+            let v = lean[i] * Float16(1 - dt * 0.5 * Curve.ss(0.6, 1, Float(xi)))
+            lean[i] = .init(Float16(Structure.settle(Float(v.x), 0)), Float16(Structure.settle(Float(v.y), 0)))
+            if entry.kind == .pole {
+                sparkAcc[i] += dt * 2.5 * Curve.ss(0.8, 0.35, Float(xi)) * Curve.ss(-0.5, 0.15, Float(xi)) * Float(field.power[c]) / 255
+                while sparkAcc[i] >= 1 { sparkAcc[i] -= 1
+                    if arcs.count == 32 { arcs.removeFirst() }; arcs.append(.init(fixture: i, step: tick)) } }
+            if xi == 1, ti == 0, wi == 0, lean[i] == .zero, field.fire[c] == 0 {
+                let last = Int(active.removeLast())
+                if cursor < active.count { active[cursor] = UInt16(last); slots[last] = cursor }
+                slots[i] = -1; sparkAcc[i] = 0
+            } else { cursor += 1 } } }
+}
 final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double
     let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
     let containments: [String: Containment], wrecks: [Int: Crash], beamPhase: Int, alpha: Double
     let crews: [Crew], stimuli: [Stimulus], step, spillCount: Int, pendingImpacts: [String: Int], impacts: [String: Impact]
     let parcels, landed: [WorldState.Parcel]
+    let fixtures: Fixtures, blasts: [Blast]
     var beat: Double { simTime + alpha * WorldClock.dt }
     let motion: Locomotion, abyssSince, wardSince: Double?, damagePlots: Set<String>
     let changing: Set<String>, sky: WorldSky, kaijuHome: CityWorldDirector.RouteMetrics
@@ -173,6 +289,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         (containments, wrecks) = (state.containments, state.wrecks)
         (crews, stimuli, motion) = (state.crews, state.stimuli, state.motion)
         (parcels, landed) = (state.parcels, state.landed)
+        (fixtures, blasts) = (state.fixtures, state.blasts)
         (abyssSince, wardSince, damagePlots) = (state.abyssSince, state.wardSince, state.damagePlots)
         (changing, sky, kaijuHome) = (state.changing, state.sky, state.kaijuHome)
         (step, spillCount, pendingImpacts, impacts) = (state.clock.step, state.spillCount, state.pendingImpacts, state.impacts)
@@ -226,7 +343,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         func position(_ step: Double) -> SIMD3<Float> {
             let t = Float(WorldClock.dt) * Float(max(0, min(step, Double(land)) - Double(t0)))
             return cityBallistic(o, v, min(t, flight ?? t)) } }
-    private(set) var parcelsDropped: UInt32 = 0, parcels: [Parcel] = [], landed: [Parcel] = [], wind = SIMD2<Float>.zero
+    private(set) var parcelsAnalytic: UInt32 = 0, parcels: [Parcel] = [], landed: [Parcel] = [], wind = SIMD2<Float>.zero
+    var fixtures = Fixtures()
+    private(set) var blasts: [Blast] = []
+    private var blastID: UInt32 = 0, lastFootfall: CGPoint?, traumaSites = Set<BuildingID>()
+    private var burnSparks: [Int] = [], burnEmbers: [Int] = [], burnHeat: [(Int, UInt8)] = []
     let kaijuHome: CityWorldDirector.RouteMetrics
     fileprivate var kaijuStrike: KaijuPose?, kaijuBeamTick = 0
     private var kaijuLure: CityWorldDirector.KaijuLure?, kaijuWalked: CGFloat = 0, prevKaijuWalked: CGFloat = 0, kaijuFootfall: CGPoint?
@@ -243,8 +364,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     enum ParcelTarget { case point, surface, scatter }
     mutating func launchParcel(from o: SIMD3<Float>, to point: SIMD3<Float>, kind: Parcel.Kind, mass: UInt8, src: Int16,
                                zone: UInt16 = 0, slope: Float = 1, hot: Bool = false, target: ParcelTarget = .point) {
-        guard parcels.count < 256 else { parcelsDropped &+= 1; return }
-        if kind == .ember || kind == .debris, parcels.count(where: { $0.kind == kind }) >= (kind == .ember ? 24 : 32) { return }
+        let analytic = parcels.count >= 256
         let run = simd_length(SIMD2(point.x - o.x, point.y - o.y))
         var aim = point, rise = run * slope
         if target != .point { aim.z = motion.support(point, field).z }
@@ -268,8 +388,26 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let p = arc(hit), inside = p + SIMD3(d.x, d.y, 0) * (hit < t ? 0.001 / max(1, run) : 0)
         guard let cell = field.index(CGPoint(city: inside)) else { return }
         let step = Int32(clock.step), land = step + max(1, Int32(ceil(hit / Float(WorldClock.dt))))
-        insert(.init(o: o, v: v, t0: step, land: land, cell: Int32(cell), mass: mass, kind: kind, src: src, flight: hit, zone: zone,
-                     aim: target == .scatter && hit < t - 0.0001 ? p : aim, hot: hot)) }
+        let parcel = Parcel(o: o, v: v, t0: step, land: land, cell: Int32(cell), mass: mass, kind: kind, src: src, flight: hit, zone: zone,
+                     aim: target == .scatter && hit < t - 0.0001 ? p : aim, hot: hot)
+        if analytic { resolveAnalytic(parcel) } else { insert(parcel) } }
+    private mutating func resolveAnalytic(_ p: Parcel) {
+        parcelsAnalytic &+= 1
+        let i = Int(p.cell), mass = Int(p.mass)
+        switch p.kind {
+        case .debris: depositEjecta(i, mass: p.mass, zone: p.zone)
+        case .ember: if field.fuel[i] > 25 && max(field.water[i], field.waterLevel[i]) < 51 { ignite(i, strength: 38) }
+        case .water:
+            field.heat[i] = UInt8(clamping: Int(field.heat[i]) - mass / 2)
+            field.water[i] = UInt8(clamping: Int(field.water[i]) + mass); field.activate(i); field.markDecals()
+        case .decon:
+            field.infection[i] = UInt8(clamping: Int(field.infection[i]) - mass)
+            field.blight[i] = UInt8(clamping: Int(field.blight[i]) - mass); field.markDecals()
+        } }
+    private mutating func depositEjecta(_ i: Int, mass: UInt8, zone: UInt16) {
+        guard field.flags[i] & WorldField.riverWater == 0 else { return }
+        field.depositRubble(i, UInt8(clamping: Int(field.rubble[i]) + Int(mass)))
+        if zone > 0 { spills[field.plotIDs[Int(zone) - 1], default: []].append(i) } }
     private mutating func insert(_ p: Parcel) { var lo = 0, hi = parcels.count
         while lo < hi { let m = (lo + hi) >> 1; if parcels[m].land > p.land { hi = m } else { lo = m + 1 } }
         parcels.insert(p, at: lo) }
@@ -298,8 +436,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         motion.impulses.append(.init(o: b.p, dir: xy / speed, radius: 0.8, force: 2.4, damage: 0, body: b.id)) } }
             } else if p.kind == .ember || p.kind == .debris {
                 if p.kind == .ember && field.fire[i] == 0 && field.fuel[i] > 25 && max(field.water[i], field.waterLevel[i]) < 51 { ignite(i, strength: 38); continue }
-                if p.kind == .debris { field.depositRubble(i, p.mass); let q = p.position(Double(p.land))
-                    if p.zone > 0 { spills[field.plotIDs[Int(p.zone)-1], default: []].append(i) }
+                if p.kind == .debris { depositEjecta(i, mass: p.mass, zone: p.zone); let q = p.position(Double(p.land))
                     shock(CGPoint(city: q), 1, 4, wardRadius > 0 && crews.contains { $0.role == .golem && $0.position(1).cityDistance(CGPoint(city: q)) <= wardRadius } ? 0 : 1, z: CGFloat(q.z)) }
                 if p.hot || p.kind == .ember { field.scorch[i] = max(field.scorch[i], p.hot ? 160 : 48); field.activate(i); field.markDecals() }
             } else if p.zone != 0 { let area = field.perimeterRects[Int(p.zone)]
@@ -345,7 +482,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         kaijuHome = corridor.flatMap { $0.sampleTangent(distance: 0).0 == .zero ? nil : $0 } ?? .init([bank])
         let perch = kaijuHome.sampleTangent(distance: kaijuHome.length / 2).0, edge = CGPoint(x: field.origin.x - 48, y: field.origin.y - 48)
         crews.append(.init(slot: crews.count, role: .kaiju, reserve: 0, lane: .init(perch, perch, reversing: false)))
-        crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge))) }
+        crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge)))
+        blasts.reserveCapacity(16); parcels.reserveCapacity(256); landed.reserveCapacity(256)
+        burnSparks.reserveCapacity(field.fire.count); burnEmbers.reserveCapacity(field.fire.count); burnHeat.reserveCapacity(field.fire.count) }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
     mutating func advance(to date: Date, paused: Bool = false, coalescingWake: Bool = false, wet: Bool? = nil, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }, sync: (inout Self) -> Void = { _ in }) {
@@ -359,11 +498,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         guard max(field.water[i], field.waterLevel[i]) < 77, field.fuel[i] > 0 else { return }
         field.setFire(i, max(field.fire[i], strength)); field.heat[i] = 255; field.activate(i) }
     mutating func damage(_ id: BuildingID, by amount: Float) {
-        guard let prior = plots[id.plotID]?.buildings[id.slot].integrity, prior > 0 else { return }
-        let value = max(0, prior - amount)
+        guard let prior = plots[id.plotID]?.buildings[id.slot].integrity, amount > 0 else { return }
+        let value = prior - amount
         plots[id.plotID]?.buildings[id.slot].integrity = value
         damagePlots.insert(id.plotID)
-        guard value == 0 else { return }
+        guard prior > 0, value <= 0 else { return }
         log.append(.collapsed(id)); revise(id.plotID); guard plots[id.plotID]?.life != .impacted else { return }
         // One spill onto the nearest frontage, not a ring sealing every approach to the block.
         var spill: Int?, onRoad = false
@@ -376,23 +515,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     mutating func strike(_ id: BuildingID, at p: CGPoint, z: CGFloat, origin: CGPoint) {
         guard let i = field.index(p), var holes = plots[id.plotID]?.buildings[id.slot].breaches else { return }
         log.append(.thermalStrike(id, p)); revise(id.plotID)
-        shock(p, 5, 12, 2, z: z)
+        blast(at: .init(Float(p.x), Float(p.y), Float(z)), e: 3, heat: 0.9, couple: 1)
         if holes.count == 6 { let old = holes.removeFirst()
             holes[0].radius = UInt8(clamping: Int(max(old.radius, holes[0].radius)) + 1)
             holes[0].burn = max(old.burn, holes[0].burn) }
         func texel(_ x: CGFloat) -> Int16 { Int16(clamping: CityScale.texels(x)) }
         if field.flags[i] & WorldField.building == 0 { field.fuel[i] = max(field.fuel[i], 180) }
-        field.heat[i] = 255; field.activate(i); ignite(i)
-        holes.append(.init(texel: .init(texel(p.x - origin.x), texel(p.y - origin.y), texel(z)), radius: 14, burn: field.fire[i]))
+        holes.append(.init(texel: .init(texel(p.x - origin.x), texel(p.y - origin.y), texel(z)), radius: 14, burn: 128))
         plots[id.plotID]?.buildings[id.slot].breaches = holes
-        damage(id, by: 0.3)
-        // Masonry falls to the nearest accessible apron, not inside the intact tower.
-        let debris = field.cells(in: p.citySquare(5)).filter { j in
-            let q = field.center(j)
-            return (field.plot[j] == 0 || field.plot[j] == field.plot[i]) && motion.standable(.init(Float(q.x), Float(q.y), Float(field.plotZ[Int(field.plot[j])])), field)
-        }.min { field.center($0).cityDistance(p) < field.center($1).cityDistance(p) }
-        if let j = debris { lob(i, at: p, z: z, to: field.center(j), mass: 100) }
-        if field.fire[i] > 0 { hotBreaches[i] = id; anchors[i] = .init(x: p.x, y: p.y, z: z); sources[i] = id.plotID } }
+        hotBreaches[i] = id; anchors[i] = .init(x: p.x, y: p.y, z: z); sources[i] = id.plotID }
     private mutating func lob(_ i: Int, at p: CGPoint, z: CGFloat, to q: CGPoint, mass: UInt8, target: ParcelTarget = .surface) {
         var o = SIMD3(Float(p.x), Float(p.y), Float(z)); o.z = max(o.z, motion.support(o, field).z + 0.01)
         launchParcel(from: o, to: .init(Float(q.x), Float(q.y), 0), kind: mass == 38 ? .ember : .debris, mass: mass,
@@ -400,20 +531,98 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     mutating func impact(_ p: CGPoint, plot id: String, handoff: Bool, radius: CGFloat, job: String = "") {
         guard let i = field.index(p) else { return }
         log.append(.impact(p, job: job, plot: id, handoff: handoff))
-        shock(p, 6, 14, 3, z: field.plotZ[Int(field.plot[i])])
-        craters[id] = p; plots[id]?.craterRadius = radius; revise(id); changing.insert(id)
+        craters[id] = p; revise(id); changing.insert(id)
         plots[id]?.enter(.impacted, clock.simTime); updateUtility(id)
-        for b in plots[id]?.buildings ?? [] { damage(b.id, by: 1) }
-        field.depositRubble(i, 255); field.moss[i] = 128
-        field.neighbors(i) { field.depositRubble($0, 180); spills[id, default: []].append($0) }
-        sources[i] = id; field.fuel[i] = max(180, field.fuel[i]); ignite(i)
-        let z = field.plotZ[Int(field.plot[i])] + 0.6
-        for name in impacts[id]?.siblings ?? [] where plots[name]?.pressure.allocated == false && plots[name]?.pressure.locked == false {
-            if let q = field.bounds[name]?.cityCenter { lob(i, at: p, z: z, to: q, mass: 160) } }
-        var rng = SplitMix64(state: seed ^ UInt64(i) ^ UInt64(clock.step))
-        for k in 0..<8 { let a = Double(k) * .pi / 4, d = CGFloat(3 + rng.next() % 5)
-            lob(i, at: p, z: z, to: .init(x: p.x + cos(a) * d, y: p.y + sin(a) * d), mass: 100, target: .scatter) }
+        let e = Float(pow(radius / 0.88, 3)) * (impacts[id]?.grand == true ? 2.9 : 1)
+        blast(at: .init(Float(p.x), Float(p.y), Float(field.plotZ[Int(field.plot[i])])), e: e, heat: 0.5, couple: 1, mossSeed: 128)
         if !handoff { seedZone(id, strength: impacts[id]?.violent == false ? 0.55 : 1) } }
+    mutating func blast(at o: SIMD3<Float>, e: Float, heat: Float, couple: Float, mossSeed: Float = 0) {
+        guard e > 0 else { return }
+        let b = Blast(o: o, e: e, heat: heat, couple: couple, id: blastID, mossSeed: mossSeed)
+        blastID &+= 1
+        var rng = SplitMix64(state: seed ^ UInt64(b.id))
+        func u() -> Float { Float(rng.next() >> 40) / 16_777_216 }
+        let zone = field.index(CGPoint(city: o)).map { field.plot[$0] } ?? 0
+        var mass = Int((40 * cbrtf(e) * cbrtf(e)).rounded()), k = 0
+        while mass > 0 {
+            let a = Float(k) * 2.39996 + 0.6 * (u() - 0.5), m = min(mass, Int((80 * (0.5 + u())).rounded()))
+            let d = b.bowl * (1.2 + 1.8 * pow(u(), 0.7)) * sqrt(80 / Float(m))
+            let aim = o + SIMD3(cos(a) * d, sin(a) * d, 0)
+            launchParcel(from: o + SIMD3(0, 0, 0.5), to: aim, kind: .debris, mass: UInt8(m), src: -1, zone: zone,
+                         slope: 1, hot: heat > 0, target: .scatter)
+            mass -= m; k += 1 }
+        for _ in 0..<Int(2 * heat * sqrt(e)) {
+            let a = 2 * Float.pi * u(), d = b.bowl * (1 + 3 * u())
+            let aim = o + SIMD3(cos(a) * d + wind.x, sin(a) * d + wind.y, 0)
+            launchParcel(from: o + SIMD3(0, 0, 0.6), to: aim, kind: .ember, mass: 24, src: -1, target: .scatter) }
+        if blasts.count == 16, let i = blasts.indices.min(by: {
+            (blasts[$0].rMax - blasts[$0].r) * blasts[$0].e < (blasts[$1].rMax - blasts[$1].r) * blasts[$1].e
+        }) {
+            var prior = blasts[i]; prior.rPrev = prior.r; prior.r = prior.rMax
+            if prior.r > prior.rPrev { doseShell(prior) }
+            blasts[i] = b
+        } else { blasts.append(b) } }
+    private mutating func doseShell(_ b: Blast) {
+        let p = CGPoint(city: b.o), lo = b.rPrev * b.rPrev, hi = b.r * b.r, origin = SIMD2(b.o.x, b.o.y)
+        for ord in field.plotRects.indices.dropFirst() where field.plotRects[ord].cityDistance(to: p) < CGFloat(b.r) {
+            let id = field.plotIDs[ord - 1]
+            guard let buildings = plots[id]?.buildings else { continue }
+            for building in buildings {
+                let i = building.id
+                let bounds = field.structureFootprints[i] ?? field.plotRects[ord]
+                let d = Float(bounds.cityDistance(to: p))
+                if d >= b.rPrev, d < b.r {
+                    plots[id]?.buildings[i.slot].blastTrauma += Float16(b.couple * 0.55 * b.pressure(d))
+                    traumaSites.insert(i)
+                } } }
+        for (i, entry) in fixtures.entries.enumerated() {
+            let d = SIMD2(Float(entry.point.x), Float(entry.point.y)) - origin, squared = simd_length_squared(d)
+            guard squared >= lo, squared < hi else { continue }
+            let length = sqrt(squared), row = Structure.rows[Int(entry.kind.rawValue)]
+            fixtures.dose(i, row.s * b.pressure(length), length > 0 ? d / length : fixtures.direction(i)) }
+        let box = p.citySquare(CGFloat(b.r)), pitch = field.cell
+        let left = max(0, Int(floor((box.minX - field.origin.x) / pitch)))
+        let right = min(field.w - 1, Int(floor((box.maxX - field.origin.x) / pitch)))
+        let top = max(0, Int(floor((box.minY - field.origin.y) / pitch)))
+        let bottom = min(field.h - 1, Int(floor((box.maxY - field.origin.y) / pitch)))
+        if left <= right, top <= bottom {
+            let g = 3 * cbrtf(b.e) * cbrtf(b.e)
+            for y in top...bottom {
+                let dy = Float(field.origin.y + (CGFloat(y) + 0.5) * pitch) - origin.y
+                let dy2 = dy * dy
+                for x in left...right {
+                    let dx = Float(field.origin.x + (CGFloat(x) + 0.5) * pitch) - origin.x, squared = dx * dx + dy2
+                    guard squared >= lo, squared < hi else { continue }
+                    let i = y * field.w + x, d = sqrt(squared), q = b.pressure(d), h = b.heat * q
+                    if h > 0 {
+                        field.heat[i] = max(field.heat[i], UInt8((255 * Curve.phi(5 * h)).rounded()))
+                        if max(field.water[i], field.waterLevel[i]) < 77 {
+                            field.setFire(i, Structure.add(field.fire[i], 4 * h * Float(field.fuel[i]) / 255)) }
+                        let s = Float(field.scorch[i]) / 255
+                        field.scorch[i] = UInt8((255 * (s + (1 - s) * Curve.psi(0.35 * h))).rounded())
+                        field.activate(i); field.markDecals() }
+                    let falloff: Float = b.heat > 0 || b.e >= 2 ? 1 - Curve.ss(0, b.bowl, d) : 0
+                    if falloff > 0 {
+                        field.setGouge(i, Structure.add(field.gouge[i], g * falloff))
+                        field.moss[i] = max(field.moss[i], UInt8((b.mossSeed * falloff).rounded()))
+                        field.activate(i) } } } }
+        motion.impulses.append(.init(o: b.o, dir: nil, radius: b.r, force: 0, damage: 0, inner: b.rPrev, energy: b.e)) }
+    mutating func sweepBlasts() {
+        var i = 0
+        while i < blasts.count {
+            var b = blasts[i]
+            b.rPrev = b.r; b.r = min(b.rMax, b.r + 24 * Float(WorldClock.dt)); b.age += Float(WorldClock.dt)
+            if b.r > b.rPrev { doseShell(b) }
+            if b.r >= b.rMax, b.age > b.rMax / 24 + 1.6 { blasts.swapAt(i, blasts.count - 1); blasts.removeLast() }
+            else { blasts[i] = b; i += 1 } }
+        if !traumaSites.isEmpty {
+            for id in traumaSites.sorted(by: { ($0.plotID, $0.slot) < ($1.plotID, $1.slot) }) {
+                guard let t = plots[id.plotID]?.buildings[id.slot].blastTrauma, t > 0 else { traumaSites.remove(id); continue }
+                let drain = Float(t) * 0.5
+                plots[id.plotID]?.buildings[id.slot].blastTrauma = Float16(Structure.settle(drain, 0))
+                let previous = plots[id.plotID]?.buildings[id.slot].integrity ?? 1
+                damage(id, by: drain / 0.6)
+                if Int(8 * previous) != Int(8 * (plots[id.plotID]?.buildings[id.slot].integrity ?? 1)) { revise(id.plotID) } } } }
     mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
                             _ signals: CityMythicSignals, decks: [String: SitePose] = [:]) {
         succession.removeAll(keepingCapacity: true)
@@ -442,10 +651,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if strength == nil && (recovered || arrival || prior.containmentStrength == 0) { containments[id]?.recovered = true }
             if recovered && (containments[id]?.strength ?? 0) > 0 { motion.standDown(ordinal); motion.spawned[ordinal] = 0 }
             if recovered || arrival && (containments[id]?.strength ?? 0) == 0 &&
-                (plot.craterRadius > 0 || plot.life == .infested || plot.buildings.contains { $0.integrity == 0 }) {
+                (craters[id] != nil || plot.life == .infested || plot.buildings.contains { $0.integrity <= 0 }) {
                 plot.enter(.swept, clock.simTime); changing.insert(id)
             } else if arrival && plot.life == .vacant { plot.enter(.foundations, clock.simTime); changing.insert(id) }
-            else if strength == 0 && plot.life == .infested { plot.enter(plot.craterRadius > 0 ? .impacted : .occupied, clock.simTime) }
+            else if strength == 0 && plot.life == .infested { plot.enter(craters[id] != nil ? .impacted : .occupied, clock.simTime) }
             if let duty = pressure.duty, !p.isCivic && !pressure.locked {
                 plot.retarget(duty)
                 if plot.renovating { remodels.insert(id) } else { remodels.remove(id) } }
@@ -465,9 +674,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         motion.planted = pose.stride == 0 ? motion.feet : [pose.step < 0.5 ? near : far]
         if let foot = kaijuFootfall { motion.planted.append(foot) }
         formBerms()
-        if let foot = kaijuFootfall {
-            shock(foot, 7, 6, 0)
-            if let i = field.index(foot) { field.scorch[i] = 144; field.activate(i); field.markDecals() } }
+        if let foot = kaijuFootfall, foot != lastFootfall {
+            lastFootfall = foot
+            blast(at: .init(Float(foot.x), Float(foot.y), 0), e: 6, heat: 0, couple: 0.15) }
         let staged = showcase == .kaijuBeam || showcase == .eldritch, tick = kaijuStrike == nil ? clock.step : kaijuBeamTick, cycle = staged ? -1 : tick / 40
         if !staged && (beam == -1 || tick % 40 == 0) { beam = nil }
         thermal = pose.strike.flatMap { id in pose.target.map { (CGPoint(x: pose.x, y: pose.y), $0, id.plotID) } }
@@ -531,7 +740,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         for id in ids { guard let zone = containments[id], let phase = phase(id) else { continue }
             log.noteContainment(id, phase)
             if zone.strength > 0, (phase == .sweeping || phase == .cleared), var plot = plots[id], plot.life == .infested {
-                let restore = zone.recovered || plot.craterRadius > 0 || plot.buildings.contains { $0.integrity == 0 }
+                let restore = zone.recovered || craters[id] != nil || plot.buildings.contains { $0.integrity <= 0 }
                 plot.enter(restore ? .swept : .occupied, clock.simTime); plots[id] = plot }
             if phase == .cleared { let ordinal = field.ordinal[id]!
                 guard !wallWork(id) else { updateUtility(id); continue }
@@ -586,7 +795,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         case .surveyed:
             for i in plot.buildings.indices { plot.buildings[i] = .init(id: plot.buildings[i].id) }
             plot.enter(plot.pressure.allocated ? .foundations : .vacant, now)
-            plot.craterRadius = 0; revise(id); field.markDecals()
+            revise(id); field.markDecals()
         case .foundations where !plot.pressure.allocated: plot.enter(.vacant, now); revise(id); changing.remove(id)
         case .foundations:
             let prior = max(1, ceil(plot.progress * 8))
@@ -627,8 +836,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if !ward { wardRadius = 0 }
         wardSince = ward || CityWorldSimulation.titanWakeTarget(cpuFraction: sky.signals.cpuLoad) > 0 ? wardSince ?? now : nil }
     mutating func stepField(wet: Bool, inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
-        if inputs.parcels.count == 256 { parcels = inputs.parcels }
-        else { for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { parcelsDropped &+= 1 } } }
+        for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { resolveAnalytic(p) } }
         arriveParcels(); combatTiming?.mark(.parcels)
         if let counts = inputs.campers { campers = counts }
         if let next = inputs.wind { wind = next }
@@ -648,8 +856,17 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if crash.crushed { crash.step = clock.step }; wrecks[i] = crash
             field.depositRubble(i, max(field.rubble[i], crash.crushed ? 96 : 160)); field.markDecals()
             if crash.crushed { continue }
-            shock(field.center(i), 2.5, 8, 1)
+            let p = crash.point ?? field.center(i)
+            blast(at: .init(Float(p.x), Float(p.y), 0), e: 0.5, heat: 0.2, couple: 0.1)
             if crash.ignites || rng.next() & 3 == 0 { field.fuel[i] = 96; ignite(i, strength: 150) } }
+        sweepBlasts()
+        fixtures.step(field, motion: motion, crews: crews, campers: campers, tick: clock.step)
+        if !fixtures.active.isEmpty || field.bridgeSag.contains(where: { $0 != 0 }) || !field.felledLogs.isEmpty {
+            field.setLogs(from: fixtures)
+            for i in fixtures.spans {
+                let x = Float(fixtures.x[i]), k = fixtures.entries[i].source
+                field.bridgeSag[k] = Structure.spanSag(x)
+                field.bridgeSpeed[k] = Structure.spanSpeed(x) } }
         if field.infectionChanged {
             for i in field.islandCells where field.infection[i] > 0 { let id = field.plotIDs[Int(field.plot[i]) - 1]
                 if plots[id]?.pressure.fortified == true { field.infection[i] = 0; field.markDecals(); continue }
@@ -702,7 +919,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             motion.residents(n, at: p, count: 2 + (plots[id]?.pressure.allocated == true ? 1 : 0), field: field) }
         motion.pendingSpills.removeAll(keepingCapacity: true) }
     private func wantsUtility(_ id: String) -> Bool { guard let p = plots[id], let ord = field.ordinal[id] else { return false }
-        return (!field.islandOrd[Int(ord)] && motion.needsHaul(ord)) || containments[id]?.strength == 0 && wallWork(id) || p.life != .swept && (incidents.contains(id) || stalled.contains(id) || p.pressure.handoffPending && p.craterRadius > 0 ||
+        return (!field.islandOrd[Int(ord)] && motion.needsHaul(ord)) || containments[id]?.strength == 0 && wallWork(id) || p.life != .swept && (incidents.contains(id) || stalled.contains(id) || p.pressure.handoffPending && craters[id] != nil ||
             p.life == .occupied && !p.pressure.locked && p.buildings.contains { $0.integrity < 1 }) }
     private mutating func updateUtility(_ id: String) { if !wantsUtility(id) { utilityCalls.removeAll { $0 == id } }
         else if containments[id]?.recovered == true && utilityCalls.first != id { utilityCalls.removeAll { $0 == id }; utilityCalls.insert(id, at: 0) }
@@ -956,7 +1173,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let radiating = field.active.contains { field.fire[Int($0)] > 0 }
         if radiating { for k in field.active.indices { let i = Int(field.active[k])
             if field.fire[i] > 0 || field.heat[i] > 160 { field.neighbors(i) { field.activate($0) } } } }
-        var sparks: [Int] = [], embers: [Int] = [], heat: [(Int, UInt8)] = [], keep = 0; let fade = clock.step.isMultiple(of: 12) ? 1 : 0
+        burnSparks.removeAll(keepingCapacity: true); burnEmbers.removeAll(keepingCapacity: true); burnHeat.removeAll(keepingCapacity: true)
+        var keep = 0; let fade = clock.step.isMultiple(of: 12) ? 1 : 0
         for k in field.active.indices { let i = Int(field.active[k]), old = Int(field.fire[i]), ordinal = Int(field.plot[i])
             let ambient = ordinal == 0 || succession.isEmpty ? 0 : Int(succession[ordinal - 1].z)
             var sum = 0, count = 0, peak = 0, burning = false
@@ -980,22 +1198,33 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         for k in holes.indices { plots[id.plotID]?.buildings[id.slot].breaches[k].burn = 0 }
                         revise(id.plotID) } }
                 if let id = field.buildings[i] { damage(id, by: 0.004 * Float(fire) / 255) }
-            } else if burning, sum * 100 > 55 * 255 * count, field.fuel[i] > 25, max(damp, water) < 51, rng.next() & 3 == 0 { sparks.append(i) }
+            } else if burning, sum * 100 > 55 * 255 * count, field.fuel[i] > 25, max(damp, water) < 51, rng.next() & 3 == 0 { burnSparks.append(i) }
             field.setFire(i, UInt8(fire))
-            if fire > 200 && wind != .zero && rng.next() & 31 == 0 { embers.append(i) }
+            if fire > 0 {
+                let oldChar = Float(field.burnt[i]), increment = (255 - oldChar) * Curve.psi(Float(fire) / 3200)
+                field.burnt[i] = UInt8((oldChar + increment).rounded())
+            } else if field.burnt[i] > 0 {
+                let g = 0.25 + 0.75 * Float(field.moss[i]) / 255
+                let decay = 0.0015 * Float(WorldClock.dt) * Float(field.burnt[i]) * g
+                if Float(rng.next() >> 40) / 16_777_216 < decay { field.burnt[i] -= 1 } }
+            if field.gouge[i] > 0, field.flags[i] & WorldField.road == 0 {
+                let g = 0.25 + 0.75 * Float(field.moss[i]) / 255, value = Structure.decode(field.gouge[i])
+                let decay = 32 * 0.002 * Float(WorldClock.dt) * value * g / (1 + value)
+                if Float(rng.next() >> 40) / 16_777_216 < decay { field.setGouge(i, field.gouge[i] - 1) } }
+            if fire > 200 && wind != .zero && rng.next() & 31 == 0 { burnEmbers.append(i) }
             let target = radiating ? min(255, max(peak * (wet ? 2 : 4) / 5, fire + ambient)) : ambient
             let h = Int(field.heat[i]), next = UInt8(h + (target - h).clamped(to: -32...64))
-            if next != h { heat.append((i, next)) }
+            if next != h { burnHeat.append((i, next)) }
             let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
             if before != after { field.scorch[i] = after
                 if WorldField.decalLevel(before) != WorldField.decalLevel(after) { field.markDecals() } }
-            if fire > 0 || water > 0 || after > 0 || next != ambient || burning {
+            if fire > 0 || water > 0 || after > 0 || next != ambient || burning || field.burnt[i] > 0 || field.gouge[i] > 0 && field.flags[i] & WorldField.road == 0 {
                 field.active[keep] = Int32(i); keep += 1
             } else { field.activeBits[i >> 6] &= ~(1 << (i & 63)) } }
         field.active.removeLast(field.active.count - keep)
-        for (i, h) in heat { field.heat[i] = h }
-        for i in sparks { ignite(i, strength: 38) }
-        for i in embers { let a = anchors[i], p = a?.cityFoot ?? field.center(i), d = wind * Float(3 + rng.next() % 6)
+        for (i, h) in burnHeat { field.heat[i] = h }
+        for k in burnSparks.indices { ignite(burnSparks[k], strength: 38) }
+        for k in burnEmbers.indices { let i = burnEmbers[k], a = anchors[i], p = a?.cityFoot ?? field.center(i), d = wind * Float(3 + rng.next() % 6)
             lob(i, at: p, z: (a?.z ?? field.plotZ[Int(field.plot[i])]) + 0.5, to: CGPoint(x: p.x + CGFloat(d.x), y: p.y + CGFloat(d.y)), mass: 38, target: .scatter) } }
     private mutating func cluster() { let previous = fires
         fires = []
@@ -1271,14 +1500,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 var condition = BuildingPlan.Condition(ruin: ruin, decay: decay, progress: progress,
                     deckZ: p.isCivic ? ordinal.flatMap { world?.field.plotZ[Int($0)] } ?? pose?.deckZ : nil,
                     crashed: p.isCivic && (pose.map { !$0.powered } ?? (p.mode == .unknown || p.mode == .closed)),
-                    crater: world?.craters[id], craterRadius: site?.craterRadius ?? 0,
                     court: world?.court.flatMap { $0.plotID == id ? $0.footprint : nil })
                 if let site { (condition.course, condition.remodel) = (site.course, site.renovating && site.life == .occupied && site.pressure.allocated)
-                    for b in site.buildings where b.integrity == 0 { condition.collapsed.insert(b.id.slot) } }
+                    for b in site.buildings where b.integrity <= 0 { condition.collapsed.insert(b.id.slot) } }
                 let input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
                     civic: p.isCivic ? p.civicArchetype : nil, state: CalmCityStyle.buildingState(for: p), worksite: p.hasStartingJob,
                     stage: stages[id] ?? 0, era: eras[id] ?? .idle, condition: condition,
-                    cleared: site?.life == .surveyed || (!p.isCivic && (decay == .reclaimed || (vacancies.contains(id) && progress == nil && condition.crater == nil))))
+                    cleared: site?.life == .surveyed || (!p.isCivic && (decay == .reclaimed || (vacancies.contains(id) && progress == nil && world?.craters[id] == nil))))
                 if cold, let ordinal { changed.insert(ordinal) }
                 guard planInputs[id] != input else { continue }
                 planInputs[id] = input
@@ -1512,6 +1740,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 var initial = WorldState(field: .init(scape: scape, paths: p), seed: seed, wardCenter: sitesLayout.wardCenter, kaijuHome: p.kaijuHabitat.corridor)
                 // Populate the static field from the already planned layout. The first telemetry tick only restamps deltas.
                 initial.motion.configure(scape.plots, plans: buildingPlans, field: &initial.field)
+                initial.fixtures = .init(scape: scape, paths: p, plans: buildingPlans, field: &initial.field, seed: seed)
                 initial.camps = p.campgrounds.map(\.center); initial.activities = p.placement.activities
                 if let oldSky = worldState?.sky { initial.sky = oldSky }
                 initial.plots.reserveCapacity(scape.plots.count); worldState = initial

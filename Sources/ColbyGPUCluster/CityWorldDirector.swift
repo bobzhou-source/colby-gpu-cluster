@@ -312,9 +312,6 @@ struct CityBlockPower {
     func brownout(_ id: String) -> Bool { if stage(for: id) != .maintained || sites[id]?.health?.dark == true { return true }
         return world?.field.unpowered(id) ?? false }
     func failure(_ id: String) -> Failure? { failures[id] }
-    func lampFallen(_ p: CGPoint) -> Bool { guard let world, let i = world.field.index(p), world.field.block[i] > 0 else { return false }
-        let id = world.field.circuits[Int(world.field.block[i]) - 1].plotID
-        return (world.plots[id]?.pressure.health ?? sites[id]?.health) == .collapsed }
     func lampOut(_ p: CGPoint) -> Bool { if let field = world?.field, let i = field.index(p), field.power[i] == 0 { return true }
         guard interference?.contains(p) == true else { return false }
         let phase = (tick &+ Int(p.x * 13 + p.y * 7)) & 7

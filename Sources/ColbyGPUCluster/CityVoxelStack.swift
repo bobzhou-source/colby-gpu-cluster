@@ -142,6 +142,80 @@ struct CityVoxelStack: Sendable {
             if let char, box.material != .glass {
                 append(.init(low: a, high: b, normal: nil, color: char, material: .slate, emission: glow, emissionGroup: 0, ao: 42)) } }
         boxes = carved }
+    /// Resample vertical courses about an X-facing hinge without adding paper-thin faces.
+    func bent(hinge: Float, angle: Float, flatten: Float = 1, axis: Int = 0) -> Self {
+        guard angle != 0 || flatten != 1 else { return self }
+        let c = cos(angle) * flatten, s = sin(angle)
+        return .sculpt(.init(baseZ: Int(baseZ))) { output in
+            for box in boxes {
+                let base = box.low.z, top = box.high.z
+                var low = base
+                while low < top {
+                    let high = min(top, low + 3), z = (low + high) * 0.5
+                    var b = box
+                    let shift = (z - hinge) * s
+                    b.low[axis] += shift; b.high[axis] += shift
+                    b.low.z = max(0, hinge + (low - hinge) * c); b.high.z = max(b.low.z + 1, hinge + (high - hinge) * c)
+                    output.boxes.append(b); output.bottom = min(output.bottom, b.low.z); output.top = max(output.top, b.high.z)
+                    low = high } } }
+    }
+    func scorched(char: Float, top limit: Float, density: Float = 1, canopy: Float = .infinity, seed: UInt32 = 0) -> Self {
+        guard char > 0 || density < 1 else { return self }
+        return .sculpt(.init(baseZ: Int(baseZ))) { output in
+            for (i, var box) in boxes.enumerated() {
+                if box.low.z >= canopy && box.material != .wood {
+                    let hash = SplitMix64.mix(UInt64(seed) ^ UInt64(i))
+                    guard Float(hash & 65535) < 65536 * density else { continue }
+                    let tint: UInt32 = char < 0.45 ? 0x7A6A34 : 0x4A4440
+                    box.color = Self.weatherMix(box.color, tint, Curve.ss(0, 0.8, char))
+                } else if box.low.z < limit, box.material != .glass {
+                    box.color = Self.weatherMix(box.color, 0x1F1A1B, 0.85 * Curve.psi(1.2 * char)) }
+                output.boxes.append(box); output.bottom = min(output.bottom, box.low.z); output.top = max(output.top, box.high.z)
+            } }
+    }
+    private static func weatherMix(_ a: UInt32, _ b: UInt32, _ f: Float) -> UInt32 {
+        func channel(_ s: Int) -> UInt32 {
+            let x = Float((a >> s) & 255), y = Float((b >> s) & 255)
+            return UInt32((x + (y - x) * f).rounded()) << s }
+        return channel(16) | channel(8) | channel(0)
+    }
+    /// Cut each face into eight authored columns. A floor-line cut exposes the iron slab.
+    mutating func jaggedSink(_ damage: StructuralDamage, integrity: Float, height: Int, storey: Int, glow: UInt8) {
+        guard integrity < 0.45 else { return }
+        let p = damage.span, cap = Int(ceil(top)) + 2, storey = max(1, storey)
+        let planes = [(p.x, p.y, p.w, p.d / 2), (p.x, p.y, p.w / 2, p.d),
+                      (p.x, p.y + p.d / 2, p.w, p.d - p.d / 2), (p.x + p.w / 2, p.y, p.w - p.w / 2, p.d)]
+        // One core cut, and an independently carved silhouette on each of its four faces.
+        let sink = Int(Float(height) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, integrity))) + damage.bottom
+        carve(x: p.x - 24, y: p.y - 24, z: sink, w: p.w + 48, d: p.d + 48, h: cap - sink)
+        for (side, plane) in planes.enumerated() {
+            let alongX = side.isMultiple(of: 2), width = alongX ? plane.2 : plane.3
+            for j in 0..<8 {
+                let u = (Float(side) + (Float(j) + 0.5) / 8) / 4
+                let z = damage.bottom + StructuralDamage.cutHeight(height: height, integrity: integrity, seed: damage.seed, u: u, storey: storey)
+                guard z < sink else { continue }
+                let a = j * width / 8, b = (j + 1) * width / 8
+                let x = alongX ? plane.0 + a : plane.0, y = alongX ? plane.1 : plane.1 + a
+                let w = alongX ? b - a : plane.2, d = alongX ? plane.3 : b - a
+                carve(x: x, y: y, z: z, w: w, d: d, h: cap - z)
+                if (z - damage.bottom).isMultiple(of: storey) {
+                    carve(x: x, y: y, z: z - 2, w: w, d: d, h: 2, char: CityVoxelRuins.ironFlange, glow: glow / 3)
+                } else { carve(x: x, y: y, z: z - 3, w: w, d: d, h: 3, char: CityVoxelRuins.cavity, glow: glow) }
+            } }
+    }
+    func saggingBridge(_ spans: [Int], pitch: Float) -> Self {
+        guard spans.contains(where: { $0 != 0 }) else { return self }
+        return .sculpt(.init(baseZ: Int(baseZ))) { output in
+            for var box in boxes {
+                let y = (box.low.y + box.high.y) * 0.5
+                let i = min(spans.count - 1, max(0, Int(floor(y / pitch + Float(spans.count) / 2))))
+                let sag = Float(spans[i]) * 0.12 * Float(CityBridge.modelTexelsPerWorldUnit)
+                box.high.z -= sag
+                if box.high.z <= box.low.z { box.low.z = box.high.z - 1 }
+                if sag > 1 { box.color = Self.weatherMix(box.color, 0x3C353B, 0.37) }
+                output.boxes.append(box); output.bottom = min(output.bottom, box.low.z); output.top = max(output.top, box.high.z)
+            } }
+    }
     func reflectingY(_ reflect: Bool) -> Self {
         guard reflect else { return self }
         return .sculpt(self) { s in s.boxes = boxes.map { $0.transformed(sign: SIMD3(1, -1, 1)) } } }

@@ -96,6 +96,7 @@ enum CityVoxelBuildings {
     var acceptsOccupants: Bool { self == .free || self == .allocated } }
   struct Activity { let state: State, heat: Int, owner: Bool
     var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
+    var integrity: Float = 1, embers: UInt8 = 0
     var intact: Bool { ruin == nil && decay == .maintained && breaches.isEmpty } }
   enum ScaffoldFace: CaseIterable, Sendable { case front, right, back, left
     var alongX: Bool { self == .front || self == .back } }
@@ -595,7 +596,7 @@ enum CityVoxelBuildings {
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era, remodel: activity.remodel) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy ? era : .idle, scaffoldFace: scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
-    if ruin == .collapsed || decay.removesBuildings {
+    if (ruin == .collapsed && activity.integrity == 1) || decay.removesBuildings {
       let main = decay == .reclaimed ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
       main.collapse(&painter.stack, stage: decay)
       if design.crossWing && decay != .reclaimed { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
@@ -621,8 +622,11 @@ enum CityVoxelBuildings {
     if let shell {
       let damage = StructuralDamage(span: roof, bottom: slab, seed: design.seed), root = shell.tiers.first?.halls.first?.span
       if decay != .maintained { damage.breach(&painter.stack, stage: decay, root: root) }
-      for breach in activity.breaches { damage.breach(&painter.stack, stage: decay, impact: breach, inventory: shell.inventory, root: root) } }
-    return painter.stack }
+      for breach in activity.breaches { damage.breach(&painter.stack, stage: decay, impact: breach, inventory: shell.inventory, root: root) }
+      painter.stack.jaggedSink(collapse(design: design, height: height), integrity: activity.integrity, height: height,
+                               storey: courseHeight, glow: activity.embers) }
+    let char = Float(activity.soot) / 255
+    return painter.stack.scorched(char: char, top: Float(slab) + Float(height) * (0.3 + 0.7 * Curve.ss(0, 0.6, char))) }
   private struct Painter: CityVoxelMason { let design: Design, activity: Activity, era: CityRuntimeEra, scaffoldFace: ScaffoldFace?
     var stack = Voxels(baseZ: slab)
     private var lush: Bool { era >= .thriving && !drained && !unknown }
@@ -1022,9 +1026,8 @@ struct BuildingPlan: Sendable {
         && (state == other.state || state.acceptsOccupants && other.state.acceptsOccupants) } }
   struct Condition: Equatable, Sendable {
     var ruin: RuinTier? = nil, decay = AbandonmentStage.maintained, collapsed = Set<Int>(), progress: Int? = nil, course: UInt8 = 0, remodel = false
-    var deckZ: CGFloat? = nil, crashed = false, crater: CGPoint? = nil, craterRadius: CGFloat = 0, court: CGRect? = nil
-    func razed(_ footprint: CGRect) -> Bool {
-      court?.intersects(footprint) == true || crater.map { footprint.cityCenter.cityDistance($0) <= craterRadius } == true } }
+    var deckZ: CGFloat? = nil, crashed = false, court: CGRect? = nil
+    func razed(_ footprint: CGRect) -> Bool { court?.intersects(footprint) == true } }
   struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox]
     var bounds: CityWorldBox? { BuildingPlan.envelope(solids) } }
   static func envelope(_ solids: [CityWorldBox]) -> CityWorldBox? {
