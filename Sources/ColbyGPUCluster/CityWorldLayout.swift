@@ -514,7 +514,7 @@ struct Locomotion: Sendable {
       if j >= 0 { return (roof, p.z >= roof - 0.1 ? .roof : .wall, j) } }
     return ground(xy, i, ord, f) }
   private func ground(_ xy: CGPoint, _ i: Int, _ ord: Int, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) {
-    if ord != 0 { return (Float(f.plotZ[ord]), .ground, -1) }
+    if ord != 0 { return (Float(f.plotZ[ord]) + f.deckOffset(ord, xy), .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
@@ -759,7 +759,12 @@ struct WorldField: Sendable {
   let perimeters: [String: CGRect], routes: CrewRoutes?, depot: CGRect
   let plotRects, perimeterRects: [CGRect], islandOrd: [Bool]
   var plotZ: [CGFloat], flags: [UInt8], drop: [Float]
+  /// Deck plane gradient `dz/dx, dz/dy` per plot (W41 §7.1); zero on the mainland.
+  var plotTilt: [SIMD2<Float>] = []
   let valley: CGRect?, islands: Set<String>, islandCells: [Int]
+  /// Planar deck tilt about the plot centre: props, walkers and the court share one shear.
+  @inline(__always) func deckOffset(_ ord: Int, _ xy: CGPoint) -> Float { guard plotTilt.indices.contains(ord), islandOrd[ord] else { return 0 }
+    let t = plotTilt[ord], c = plotRects[ord]; return t.x * Float(xy.x - c.midX) + t.y * Float(xy.y - c.midY) }
   var infectionChanged = false
   private var dirtyRoads = false
   private(set) var barrierRevision = 0, barrierBounds = CGRect.null, barrierBases: [Int: CGFloat] = [:], barrierRefs: [Int: UInt8] = [:]
@@ -846,6 +851,7 @@ struct WorldField: Sendable {
     (self.flags, self.plot, self.block, self.buildings, self.circuitByPlot) = (flags, plot, block, masses, circuitByPlot)
     self.drop = drop
     (plotIDs, plotZ) = (plots.map(\.id), [0] + plots.map { $0.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight })
+    plotTilt = Array(repeating: .zero, count: plots.count + 1)
     ordinal = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, UInt16($0 + 1)) })
     islands = Set(plots.lazy.filter(\.isCivic).map(\.id)); islandCells = deckCells
     plotRects = [.null] + plots.map(\.footprint); perimeterRects = [.null] + plotRects.dropFirst().map { $0.cityInset(-1) }

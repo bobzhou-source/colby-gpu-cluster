@@ -164,6 +164,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     let motion: Locomotion, abyssSince, wardSince: Double?, damagePlots: Set<String>
     let changing: Set<String>, sky: WorldSky, kaijuHome: CityWorldDirector.RouteMetrics
     let ufoLease: WorldState.UFOLease?, carcosa: WorldState.CarcosaOmen?
+    let isles: Isles
     let cthulhuStage: CityFantasyFrame.Cthulhu.Stage?, cthulhuReason: String, cthulhuRise, carcosaRise: Double
     var court: CityCarcosaCourt? { carcosa?.court }
     func impactAge(_ id: String) -> Double { (Double(step - pendingImpacts[id]! + WorldState.fallSteps) + alpha) * WorldClock.dt }
@@ -172,6 +173,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         (craters, structureRevision, anchors) = (state.craters, state.structureRevision, state.anchors)
         (containments, wrecks) = (state.containments, state.wrecks)
         (crews, stimuli, motion) = (state.crews, state.stimuli, state.motion)
+        isles = state.isles
         (parcels, landed) = (state.parcels, state.landed)
         (abyssSince, wardSince, damagePlots) = (state.abyssSince, state.wardSince, state.damagePlots)
         (changing, sky, kaijuHome) = (state.changing, state.sky, state.kaijuHome)
@@ -182,6 +184,13 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         cthulhuRise = state.prevCthulhuRise + (state.cthulhuRise - state.prevCthulhuRise) * a
         carcosaRise = state.prevCarcosaRise + (state.carcosaRise - state.prevCarcosaRise) * a }
     func impactText(_ id: String) -> String? { log.impacts[id] }
+    /// The world class rebuilds poses from the integrated `Isles` (W41 §10.1): telemetry poses are only targets.
+    func livePoses(_ targets: [String: SitePose]) -> [String: SitePose] { guard !isles.ord.isEmpty else { return targets }
+        var out = targets
+        for (k, o) in isles.ord.enumerated() { let id = field.plotIDs[Int(o) - 1]; guard let t = targets[id] else { continue }
+            out[id] = SitePose(site: t.site, deckZ: CGFloat(isles.z[k]), h: CGFloat(isles.h[k]), theta: CGFloat(isles.theta[k]),
+                               wreck: CGFloat(isles.wreck[k]), tilt: isles.tilt[k]) }
+        return out }
     func surfaceZ(ordinal: UInt16) -> CGFloat { field.plotZ[Int(ordinal)] }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
     func building(_ id: BuildingID) -> BuildingState? {
@@ -190,6 +199,44 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     func anchor(_ i: Int) -> CityWorldAnchor { if let a = anchors[i] { return a }
         let p = field.center(i)
         return .init(x: p.x, y: p.y, z: surfaceZ(ordinal: field.plot[i])) } }
+/// W41 §4.1 island SoA, indexed by civic slot k. Every field integrates in sim time; nothing is a tier.
+struct Isles: Equatable, Sendable {
+    var ord: [UInt16] = [], z: [Float] = [], vz: [Float] = [], h: [Float] = [], hT: [Float] = [], zf: [Float] = []
+    var rest: [Float] = [], depth: [Float] = [], area: [Float] = [], axis: [SIMD2<Float>] = []
+    var theta: [Float] = [], u: [Float] = [], gamma: [Float] = [], dest: [UInt16] = [], stock: [Float] = [], wreck: [Float] = []
+    var rig: [Float] = [], splash: [Float] = [], blast: [Float] = [], dust: [Float] = [], tilt: [SIMD2<Float>] = []
+    /// Lifetime counters for QA probes (monotone, part of the A11 digest).
+    var splashes: UInt32 = 0, blasts: UInt32 = 0, dustChips: UInt32 = 0
+    func slot(_ ordinal: UInt16) -> Int? { ord.firstIndex(of: ordinal) }
+    mutating func admit(_ ordinal: UInt16, _ pose: SitePose, footprint: CGRect) {
+        let s = pose.site
+        ord.append(ordinal); z.append(Float(pose.deckZ)); vz.append(0); h.append(Float(pose.h)); hT.append(Float(pose.h))
+        zf.append(Float(pose.deckZ)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth))
+        area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
+        gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
+        splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt) }
+    /// Buoyancy spring (ω 0.45, ζ 0.6), water drag, bedrock contact; thermal inertia; wreck lag; P5 carries (W41 §7.1–§7.3).
+    mutating func step(_ k: Int, dt: Float) -> (splash: Int, blast: Float, dust: Int) {
+        let target = hT[k], h0 = h[k]
+        h[k] += (target - h0) * min(1, dt / (target < h0 ? 6 : 45 / (1 + 2 * rig[k])))
+        let water = Float(CanyonTerrain.waterZ), zT = rest[k] + (zf[k] - rest[k]) * h[k], z0 = z[k], v = vz[k]
+        let sub = Curve.ss(0, 2, water - (z0 - depth[k]))
+        var a = 0.2025 * (zT - z0) - 0.54 * v - 3 * sub * v
+        if z0 < rest[k] { a += 40 * (rest[k] - z0) - 6 * min(0, v) }
+        vz[k] = v + a * dt; z[k] = z0 + vz[k] * dt
+        if z[k] < rest[k] - 0.05 { z[k] = rest[k] - 0.05; vz[k] = max(0, vz[k]) }
+        let prev = tilt[k]; tilt[k] = axis[k] * (0.06 * tanh(vz[k] / 1.5) + 0.03 * (1 - h[k]))
+        let heat = u[k] * h[k], th = theta[k]; theta[k] += (heat - th) * dt / (heat > th ? 60 : 180)
+        stock[k] += dt * 0.04 * min(theta[k], gamma[k])
+        let entry = max(0, -vz[k]) * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k]))
+        splash[k] += dt * area[k] / 40 * entry
+        blast[k] += 0.02 * area[k] * vz[k] * vz[k] * dt * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k])) * (vz[k] < 0 ? 1 : 0)
+        dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + (1 - h[k]) * 0.1)
+        let w = wreck[k], wT = Curve.ss(0.4, 0.05, h[k]); wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
+        let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
+        var e: Float = 0; if blast[k] >= 1 { e = blast[k]; blast[k] = 0 }
+        splashes &+= UInt32(n); dustChips &+= UInt32(d); if e > 0 { blasts &+= 1 }
+        return (n, e, d) } }
 struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog(), sky = WorldSky()
     private let seed: UInt64
     private var hotBreaches: [Int: BuildingID] = [:]
@@ -218,6 +265,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private(set) var crews: [Crew], stimuli: [Stimulus] = [], spillCount = 0, campers: [Int] = []
     fileprivate var camps: [CGPoint] = [], activities: [String: CityWorldDirector.ActivityScene] = [:]
     var motion: Locomotion, combatTiming: CityFrameProfiler.CombatTiming?
+    private(set) var isles = Isles()
     struct Parcel: Equatable, Sendable {
         enum Kind: UInt8, Sendable { case water, decon, ember, debris }
         var o, v: SIMD3<Float>
@@ -421,7 +469,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         stalled = Set(layout.compactMap { cues[$0.id]?.isStalled == true ? $0.id : nil })
         for (index, p) in layout.enumerated() {
             let id = p.id, site = sites[id], allocated = site?.occupancy == .allocated, ordinal = UInt16(index + 1)
-            if let deck = decks[id] { field.plotZ[index + 1] = deck.deckZ }
+            if let deck = decks[id] { let t = deck.site.target(for: p, ruin: nil)
+                if isles.slot(ordinal) == nil { isles.admit(ordinal, deck, footprint: p.footprint); field.plotZ[index + 1] = deck.deckZ }
+                let k = isles.slot(ordinal)!; (isles.hT[k], isles.zf[k], isles.u[k]) = (Float(deck.h), Float(t.zf), Float(t.u)) }
             let waiting = impacts[id].map { f in f.handoff && !p.node.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
@@ -453,7 +503,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if let strength, old == nil || prior.containmentStrength != strength {
                 // The source fades continuously: a live zone keeps its bodies and only its strength follows `s(downFor)`.
                 if strength > 0, (containments[id]?.strength ?? 0) > 0 { containments[id]!.strength = strength } else { seedZone(id, strength: strength) } }
-            updateUtility(id) } }
+            updateUtility(id) }
+        // CPU→GPU coupling Γ_k = max_g γ_g, destination by argmax then plot id (W41 §5.5).
+        var best: (Float, UInt16) = (0, 0)
+        for (index, p) in layout.enumerated() where !p.isCivic { let g = plots[p.id]?.pressure.compute ?? 0
+            if g > best.0 { best = (g, UInt16(index + 1)) } }
+        for k in isles.ord.indices { (isles.gamma[k], isles.dest[k]) = best } }
     mutating func formBerms() {
         if field.barrierCount > 0 { for foot in motion.planted {
             for i in field.cells(in: foot.citySquare(2.5)) where field.sealed[i] > 0 && field.center(i).cityDistance(foot) <= 2.5 {
@@ -626,10 +681,25 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             containments.contains { $0.value.strength > 0 && phase($0.key).map { $0 == .spreading || $0 == .holding } == true }
         if !ward { wardRadius = 0 }
         wardSince = ward || CityWorldSimulation.titanWakeTarget(cpuFraction: sky.signals.cpuLoad) > 0 ? wardSince ?? now : nil }
+    /// W41-C1: the world integrates every deck; telemetry only moves targets.
+    private mutating func stepIsles() { let dt = Float(WorldClock.dt)
+        for k in isles.ord.indices { let o = Int(isles.ord[k]), r = field.plotRects[o], out = isles.step(k, dt: dt)
+            field.plotZ[o] = CGFloat(isles.z[k]); field.plotTilt[o] = isles.tilt[k]
+            let id = field.plotIDs[o - 1]
+            if var plot = plots[id] { plot.pressure.thermal = max(plot.pressure.thermal, 0.9 * isles.theta[k]); plots[id] = plot }
+            let under = isles.z[k] - isles.depth[k], water = Float(CanyonTerrain.waterZ)
+            for j in 0..<out.splash { // six perimeter jets per splash unit
+                let t = Float((clock.step &* 7 &+ j &* 13 &+ k &* 29) % 64) / 64 * 2 * .pi
+                let edge = SIMD3(Float(r.midX) + cos(t) * Float(r.width) * 0.55, Float(r.midY) + sin(t) * Float(r.height) * 0.55, max(water, under))
+                for m in 0..<6 { let a = t + Float(m) * 1.047
+                    launchParcel(from: edge, to: edge + SIMD3(cos(a) * 2.5, sin(a) * 2.5, 0), kind: .water, mass: 24, src: -Int16(200 + k), slope: 1.6, target: .scatter) } }
+            if out.blast > 0 { let c = CGPoint(x: r.minX + r.width * 0.70, y: r.minY + r.height * 0.70)
+                shock(c, min(12, 4 + out.blast), min(18, 6 + out.blast), 0, z: CGFloat(water)) } } }
     mutating func stepField(wet: Bool, inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
         if inputs.parcels.count == 256 { parcels = inputs.parcels }
         else { for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { parcelsDropped &+= 1 } } }
         arriveParcels(); combatTiming?.mark(.parcels)
+        if !isles.ord.isEmpty { stepIsles() }
         if let counts = inputs.campers { campers = counts }
         if let next = inputs.wind { wind = next }
         if !inputs.crashes.isEmpty || inputs.campers != nil || inputs.wind != nil { log.inputs[clock.step] = inputs }
@@ -1272,7 +1342,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let ruin = site?.pressure.health ?? observedSignals.ruinTiers[id], decay = sites[id]?.abandonment ?? .maintained
                 var condition = BuildingPlan.Condition(ruin: ruin, decay: decay, progress: progress,
                     deckZ: p.isCivic ? ordinal.flatMap { world?.field.plotZ[Int($0)] } ?? pose?.deckZ : nil,
-                    crashed: p.isCivic && (pose.map { !$0.powered } ?? (p.mode == .unknown || p.mode == .closed)),
+                    crashed: p.isCivic && (world.flatMap { w in ordinal.flatMap { w.isles.slot($0) }.map { w.isles.wreck[$0] > 0.5 } } ?? pose.map { $0.wreck > 0.5 } ?? (p.mode == .unknown || p.mode == .closed)),
                     crater: world?.craters[id], craterRadius: site?.craterRadius ?? 0,
                     court: world?.court.flatMap { $0.plotID == id ? $0.footprint : nil })
                 if let site { (condition.course, condition.remodel) = (site.course, site.renovating && site.life == .occupied && site.pressure.allocated)
@@ -1589,9 +1659,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             case .hazardExit(let id) where age < Self.exitPuffDuration: hazards[id] = start
             case .arrival(let id) where age < Self.arrivalDuration: arrivals[id] = start
             default: break } }
+        let livePoses = snapshot.livePoses(sitePoses)
         let d = Director.frame(sky: sky, layout: sitesLayout, plots: scape.plots, date: date, reduceMotion: still,
             showcase: show, wind: m.wind, events: recentEvents, kaiju: monster, roarAt: salute?.start,
-            burner: burner, telemetry: cues, sites: sites, world: snapshot, decks: sitePoses)
+            burner: burner, telemetry: cues, sites: sites, world: snapshot, decks: livePoses)
         let ferry = vehicles.sampleFerry(date: Motion.date(d.world.beat), reduceMotion: still, speedMultiplier: tempo, halted: d.fantasy.cthulhu != nil)
         CityFrameProfiler.stop(.director, directing)
         let traffic = CityFrameProfiler.start()
@@ -1626,7 +1697,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let people = agents.response(directives: d, date: date, still: still)
         CityFrameProfiler.stop(.agents, stepping)
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
-            vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
+            vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,

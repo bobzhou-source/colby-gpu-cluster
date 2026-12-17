@@ -766,7 +766,7 @@ extension CityRenderer {
     if let plan = buildingPlans[.init(plotID: plot.id, slot: 0)] { return plan }
     guard worldSnapshot == nil else { return nil }
     let pose = sitePose(for: plot)
-    return Civic.plan(for: plot, condition: .init(ruin: ruinTier(for: plot), decay: power.stage(for: plot.id), deckZ: pose.deckZ, crashed: !pose.powered)) }
+    return Civic.plan(for: plot, condition: .init(ruin: ruinTier(for: plot), decay: power.stage(for: plot.id), deckZ: pose.deckZ, crashed: pose.wreck > 0.5)) }
   private func drawConstructionProps(_ context: inout CanvasInk, _ plot: CityPlot, _ building: BuildingSpec) {
     let x = plot.x + building.ox, y = plot.y + building.oy, z = Units.plotSlabHeight, pallet = Fixture.loadingPallet
     let px = min(x + building.bw + 0.95, plot.x + plot.w - pallet.length / 2), py = y + building.bd * 0.35
@@ -786,7 +786,7 @@ extension CityRenderer {
     return (trees, intact?() ?? fountain(0)) }
   func enqueueVoxelCivicPlot(queue: inout CityLiveQueue, plot: CityPlot, sample: CityPalette.Sample, caster: CityRenderer,
     band: ZoomBand, wind: TreeWind, cpuLoad: Double, visible: CGRect, clearCourt: Bool, hitSink: CitySceneHitSink?) {
-    let type = plot.civicArchetype, time = wind.beat, pose = sitePose(for: plot), crashed = !pose.powered
+    let type = plot.civicArchetype, time = wind.beat, pose = sitePose(for: plot), crashed = pose.wreck > 0.5
     let civic = civicPlan(for: plot), cleared = civic == nil, hallCollapsed = civicCollapsed(plot), working = !crashed && !hallCollapsed && !rebuilding(plot.id)
     let slabZ = pose.deckZ, offset = xy((plot.x - plot.y) * Iso.s, (plot.x + plot.y) * Iso.fy), islandID = "island.\(plot.id)"
     let decay = power.stage(for: plot.id), interactive = hitSink != nil, target: CityHitTarget? = interactive ? .civicIsland(plot.id) : nil
@@ -1465,18 +1465,20 @@ extension CityRenderer {
   private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: Model, w: Int, d: Int, variant: Int, era: CityRuntimeEra, rock: Int) {
     func count(_ length: CGFloat) -> Int { max(1, Int((length * Props.islandTexelsPerUnit).rounded())) }
     let w = count(plot.w), d = count(plot.d), variant = Self.byteHash(plot.id) & 7, dimensions = "\(w).\(d).\(variant)"
-    if !pose.powered {
+    if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, stage = power.stage(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded())
       let wreck = Model("island.crashed.\(dimensions).\(type.rawValue).\(stage.rawValue).\(water)") {
         Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, stage: stage, waterZ: water) }
       return (wreck, w, d, variant, .idle, 0) }
-    let era = runtimeEra(for: plot), crystals = plot.civicCrystalCount, rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
-    let slate = Model("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock)") {
-      Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock) }
+    let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
+    let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
+    let slate = Model("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck)") {
+      Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock, wreck: wreck) }
     return (slate, w, d, variant, era, rock) }
   func drawCivicIsland(context: inout GraphicsContext, plot: CityPlot, pose: SitePose, sample: CityPalette.Sample, time: TimeInterval, load: Double) {
     clipCanyonDepth(&context)
-    if !pose.powered { let foot = pose.site.contactPoint
+    context.concatenate(tiltShear(pose, plot.footprint.cityCenter))
+    if pose.wreck > 0.5 { let foot = pose.site.contactPoint
       Grid.wash(&context, at: project(foot.x, foot.y, pose.undersideZ), rx: 21, ry: 10, color: Self.shadowInk.opacity(0.50)) }
     let fall = pose.waterfall, waterfall = (fall?.dropTexels ?? 0) > 0
     let (model, width, depth, variant, era, rock) = islandRecipe(plot, pose, waterfall: waterfall), surfaceZ = pose.deckZ, center = plot.middle
@@ -1486,13 +1488,24 @@ extension CityRenderer {
       VolumetricPlume(reduceMotion ? 0 : time, 0).spring(context, project(tap.x, tap.y, CanyonTerrain.waterZ), 0.32 + 0.24 * pose.load + 0.26 * power) }
     drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
     guard pose.powered else { return }
-    let texels = Props.islandTexelsPerUnit, x = center.x, y = center.y, fill = Double(pose.load)
+    let texels = Props.islandTexelsPerUnit, x = center.x, y = center.y, rise = Double(((pose.deckZ - CivicArchetype.slabHeight) / 2.8).clamped(to: 0...1))
+    let fill = Double(Curve.psi(Float(3 * pose.h))) * (0.16 + 0.62 * rise + 0.22 * Double(pose.theta))
     Props.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rock, count: plot.civicCrystalCount) { crystal in
       let p = crystal.glint, facet = project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels, surfaceZ + CGFloat(p.z) / texels)
-      Weather.drawIslandCrystalGlow(context: &context, at: facet, load: fill, time: reduceMotion ? 0 : time, era: era, crystalBlue: crystal.blue) }
+      Weather.drawIslandCrystalGlow(context: &context, at: facet, load: fill, time: reduceMotion ? 0 : time * (1 + 4 * Double(pose.theta)), era: era, crystalBlue: crystal.blue) }
     guard let fall, waterfall else { return }
     let lip = project(fall.lip.x, fall.lip.y, surfaceZ), phase = reduceMotion ? 0 : Int((time * (1 + 1.4 * load) * 4).rounded(.down)) & 3, span = Props.islandSpillHalfWidth(depth: depth), drop = fall.dropTexels
     drawVoxel(context: &context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip, surfaceZ: surfaceZ, scale: Units.islandScale) { Props.islandWaterfall(halfWidth: span, drop: drop, phase: phase) } }
+  /// Exact screen-space affine shear for a planar deck tilt `z = t·(p − c)` (W41 §7.5).
+  func tiltShear(_ pose: SitePose, _ center: CGPoint) -> CGAffineTransform { let t = pose.tilt
+    guard t != .zero else { return .identity }
+    let o = project(0, 0, 0), px = project(1, 0, 0), py = project(0, 1, 0), pz = project(0, 0, 1)
+    let ax = CGPoint(x: px.x - o.x, y: px.y - o.y), ay = CGPoint(x: py.x - o.x, y: py.y - o.y), bz = CGPoint(x: pz.x - o.x, y: pz.y - o.y)
+    let det = ax.x * ay.y - ay.x * ax.y; guard abs(det) > 1e-6 else { return .identity }
+    // gᵀ = tᵀ·A⁻¹, then M = I + b·gᵀ about the projected deck centre.
+    let gx = (CGFloat(t.x) * ay.y - CGFloat(t.y) * ax.y) / det, gy = (-CGFloat(t.x) * ay.x + CGFloat(t.y) * ax.x) / det
+    let m = CGAffineTransform(a: 1 + bz.x * gx, b: bz.y * gx, c: bz.x * gy, d: 1 + bz.y * gy, tx: 0, ty: 0), c = project(center.x, center.y, pose.deckZ)
+    return CGAffineTransform(translationX: -c.x, y: -c.y).concatenating(m).concatenating(CGAffineTransform(translationX: c.x, y: c.y)) }
   func drawTitanFallingLeaves(context: inout GraphicsContext, from canopy: CGPoint, progress: Double, sample: CityPalette.Sample) { for index in 0..<7 {
       let t = max(0, min(1, progress * 1.65 - Double(index) * 0.10))
       guard t > 0, t < 1 else { continue }
@@ -1503,21 +1516,81 @@ extension CityRenderer {
   nonisolated static func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?, gate: CGPoint?) -> Bool { guard let chasm else { return false }
     return chasm.cityInset(-0.5).contains(xy(point.0, point.1)) || gate.map { point.1 >= $0.y - 1.2 && point.0 >= $0.x - 1.5 } == true }
   nonisolated static let annexVents = [xy(4.6, 13.2), xy(7.4, 13.2)]
+  /// W41-C4 deck machinery for every archetype. Each element is a continuous function of heat θ, lift health h and CPU:
+  /// idle decks read still, white and cold; slammed decks read lit, steaming, spinning and stacked with crates.
   private func enqueueCivicMachinery(queue: inout DrawQueue, plot: CityPlot, phase: TimeInterval, sample: Day, pose: SitePose, visible: CGRect) {
-    guard pose.powered, !power.brownout(plot.id), !civicCollapsed(plot), !rebuilding(plot.id) else { return }
-    let load = min(1, plot.cpuFraction ?? 0), archetype = plot.civicArchetype, islandSortKey = Iso.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01
-    if let bucket = plot.cpuBucket, bucket > 0 { for secondary in [false, true] {
-        if secondary && (bucket < 3 || archetype != .assembly) { break }
-        let stack = secondary ? archetype.silo : archetype.chimney ?? archetype.silo
-        enqueueSmoke(queue: &queue, id: secondary ? "\(plot.id)-silo" : plot.id, x: plot.x + stack.x + stack.w / 2, y: plot.y + stack.y + stack.d / 2,
-               z: pose.deckZ + stack.roofH, period: 3.6 - 2.1 * load, phase: phase, sample: sample, sortKeyOverride: islandSortKey, visible: visible) } }
-    guard archetype == .assembly, plot.mode == .lit else { return }
-    let angle = reduceMotion ? 0 : phase * 2 * .pi * (0.18 + 0.72 * load), dx = 0.32 * CGFloat(cos(angle)), dy = 0.32 * CGFloat(sin(angle))
-    for (i, vent) in Self.annexVents.enumerated() { let x = plot.x + vent.x, y = plot.y + vent.y, z = pose.deckZ + 2.5, p = project(x, y, z), at = Anchor3D(x, y, z)
-      let bounds = p.centered(10, 8); guard visible.intersects(bounds) else { continue }
-      queue.enqueue(.init("fan-\(plot.id)-\(i)", at, box: at.footprint(0.35, 0.2), order: islandSortKey, bounds: bounds)) { ctx in
-        ctx.pixels(outlineInk(sample)) { Grid.detail.addLine(&$0, from: project(x - dx, y - dy, z), to: project(x + dx, y + dy, z)) } }
-    } }
+    guard !civicCollapsed(plot), !rebuilding(plot.id) else { return }
+    let cpu = min(1, plot.cpuFraction ?? 0), theta = Double(pose.theta), h = Double(pose.h), archetype = plot.civicArchetype, deck = pose.deckZ
+    let islandSortKey = Iso.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01, t = reduceMotion ? 0 : phase
+    let brown = power.brownout(plot.id) ? 0.0 : 1.0, drive = h * brown, ink = outlineInk(sample)
+    func z(_ x: CGFloat, _ y: CGFloat) -> CGFloat { deck + CGFloat(pose.tilt.x) * (x - plot.footprint.midX) + CGFloat(pose.tilt.y) * (y - plot.footprint.midY) }
+    func rgb(_ hex: UInt32, _ a: Double) -> Color { Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255).opacity(a) }
+    func put(_ name: String, _ x: CGFloat, _ y: CGFloat, _ zz: CGFloat, _ w: CGFloat, _ hh: CGFloat, _ draw: @escaping (inout GraphicsContext) -> Void) {
+      let at = Anchor3D(x, y, zz), bounds = project(x, y, zz).centered(w, hh); guard visible.intersects(bounds) else { return }
+      queue.enqueue(.init("\(name)-\(plot.id)", at, box: at.footprint(0.35, 0.2), order: islandSortKey, bounds: bounds), draw) }
+    // Vent steam: plume count rises continuously with θ (1 → 5); smoke period 3.6 − 2.1θ s (W41 §7.2).
+    let stacks = ([archetype.chimney].compactMap { $0 } + [archetype.silo] + archetype.halls.prefix(3).map { $0 })
+    let plumes = drive > 0.02 ? Int((Double(stacks.count + 2) * Double(Curve.ss(0.04, 0.95, Float(theta)))).rounded()) : 0
+    for (i, stack) in stacks.prefix(plumes).enumerated() {
+      enqueueSmoke(queue: &queue, id: i == 0 ? plot.id : "\(plot.id)-vent\(i)", x: plot.x + stack.x + stack.w / 2, y: plot.y + stack.y + stack.d / 2,
+             z: z(plot.x + stack.x, plot.y + stack.y) + stack.roofH, period: 3.6 - 2.1 * theta, phase: phase + Double(i) * 0.7, sample: sample, sortKeyOverride: islandSortKey, visible: visible) }
+    // Fans on every hall roof: f = 0.05 + 1.15θ Hz, spinning down to a crawl when idle and stopped when lift dies.
+    let hz = (0.05 + 1.15 * theta) * drive
+    for (i, hall) in archetype.halls.enumerated() { for side in 0..<2 {
+      let x = plot.x + hall.x + hall.w * (side == 0 ? 0.3 : 0.7), y = plot.y + hall.y + hall.d * 0.5, zz = z(x, y) + hall.roofH + 0.15
+      let a = t * 2 * .pi * hz + Double(i * 2 + side), dx = 0.34 * CGFloat(cos(a)), dy = 0.34 * CGFloat(sin(a))
+      put("fan\(i).\(side)", x, y, zz, 10, 8) { ctx in
+        ctx.pixels(ink) { Grid.detail.addLine(&$0, from: project(x - dx, y - dy, zz), to: project(x + dx, y + dy, zz))
+          Grid.detail.addLine(&$0, from: project(x + dy, y - dx, zz), to: project(x - dy, y + dx, zz)) } } } }
+    // Conveyor from silo to the first hall wall: belt plus crate blips scrolling at 0.6·cpu·h u/s.
+    if let hall = archetype.halls.first {
+      let a = CGPoint(x: plot.x + archetype.silo.x + archetype.silo.w / 2, y: plot.y + archetype.silo.y + archetype.silo.d / 2)
+      let b = CGPoint(x: plot.x + hall.x + hall.w / 2, y: plot.y + hall.y + hall.d / 2), len = max(0.1, a.cityDistance(b))
+      let scroll = (t * 0.6 * cpu * drive).truncatingRemainder(dividingBy: 1.2)
+      put("belt", (a.x + b.x) / 2, (a.y + b.y) / 2, z(a.x, a.y) + 0.4, max(12, len * 9), 10) { ctx in
+        ctx.pixels(rgb(0x454D61, 1)) { Grid.detail.addLine(&$0, from: project(a.x, a.y, z(a.x, a.y) + 0.4), to: project(b.x, b.y, z(b.x, b.y) + 0.4)) }
+        guard cpu > 0.02 else { return }
+        ctx.pixels(rgb(0xB8864B, 1)) { path in var s = CGFloat(scroll)
+          while s < len { let u = s / len, x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u, q = project(x, y, z(x, y) + 0.45)
+            path.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)); s += 1.2 } } } }
+    // Yard crate stacks: P5 count of crates from heat (stacked levels unbounded), cargoCrate with crateBand straps.
+    let crates = Int((6 * theta * h + 0.5 * cpu).rounded())
+    if crates > 0 { let ox = plot.x + archetype.silo.x - 2.6, oy = plot.y + archetype.silo.y + archetype.silo.d + 0.6
+      put("crates", ox + 1.2, oy, z(ox, oy) + 0.7, 30, 30) { ctx in
+        for n in 0..<crates { let gx = CGFloat(n % 3) * 0.8, gy = CGFloat((n / 3) % 4) * 0.8, lvl = CGFloat(n / 12) * 0.7
+          let base = project(ox + gx, oy + gy, z(ox + gx, oy + gy) + lvl), top = project(ox + gx, oy + gy, z(ox + gx, oy + gy) + lvl + 0.7)
+          let r = CGRect(x: base.x - 3, y: top.y, width: 6, height: max(3, base.y - top.y))
+          ctx.pixels(rgb(0xB8864B, 1)) { $0.addRect(r) }
+          ctx.pixels(rgb(0x5A4632, 1)) { $0.addRect(CGRect(x: r.minX, y: r.maxY - r.height * 0.52, width: r.width, height: 1)) } } } }
+    // Safety rail around the lookout (posts every 1.6 u).
+    let rail = plot.footprint.cityInset(0.9)
+    put("rail", rail.midX, rail.maxY, z(rail.midX, rail.maxY) + 0.9, rail.width * 12, 16) { ctx in
+      ctx.pixels(rgb(0xAA7158, 0.9)) { path in
+        Grid.detail.addLine(&path, from: project(rail.minX, rail.maxY, z(rail.minX, rail.maxY) + 0.9), to: project(rail.maxX, rail.maxY, z(rail.maxX, rail.maxY) + 0.9))
+        Grid.detail.addLine(&path, from: project(rail.maxX, rail.minY, z(rail.maxX, rail.minY) + 0.9), to: project(rail.maxX, rail.maxY, z(rail.maxX, rail.maxY) + 0.9)) }
+      ctx.pixels(rgb(0x454D61, 1)) { path in var x = rail.minX
+        while x <= rail.maxX { let q = project(x, rail.maxY, z(x, rail.maxY)); path.addRect(CGRect(x: q.x, y: q.y - 4, width: 1, height: 4)); x += 1.6 } } }
+    // Deck work lamps: I = (0.25 + 0.75·ss(0.1, 0.6, u))·(0.35 + 0.65·night)·h (W41 §7.2).
+    let u = 0.7 * cpu + 0.3 * Double(pose.load), lamp = (0.25 + 0.75 * Curve.ss(0.10, 0.60, u)) * (0.35 + 0.65 * sample.night) * drive
+    if lamp > 0.02 { for (i, hall) in archetype.halls.enumerated() {
+      let x = plot.x + hall.x + hall.w / 2, y = plot.y + hall.y + hall.d + 0.5, zz = z(x, y) + 2.2
+      put("lamp\(i)", x, y, zz, 14, 14) { ctx in let q = project(x, y, zz)
+        ctx.pixels(rgb(0xFFB547, 0.25 * lamp)) { $0.addEllipse(in: CGRect(x: q.x - 5, y: q.y - 3, width: 10, height: 6)) }
+        ctx.pixels(rgb(0xFFB547, min(1, 0.4 + lamp))) { $0.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)) }
+        ctx.pixels(rgb(0x454D61, 1)) { $0.addRect(CGRect(x: q.x, y: q.y + 1, width: 1, height: 6)) } } } }
+    // Island beacon on the silo: teal when healthy, sliding to red as lift fails; blink 0.4 + 0.6(1 − h) Hz, duty 0.25.
+    let sx = plot.x + archetype.silo.x + archetype.silo.w / 2, sy = plot.y + archetype.silo.y + archetype.silo.d / 2, sz = z(sx, sy) + archetype.silo.roofH + 0.3
+    let blink = reduceMotion ? 1.0 : ((t * (0.4 + 0.6 * (1 - h))).truncatingRemainder(dividingBy: 1) < 0.25 ? 1 : 0.25)
+    let mixed = SIMD3<Double>(1, 0.231, 0.188) * (1 - h) + SIMD3<Double>(0.212, 0.878, 0.784) * h
+    put("beacon", sx, sy, sz, 8, 8) { ctx in let q = project(sx, sy, sz)
+      ctx.pixels(Color(red: mixed.x, green: mixed.y, blue: mixed.z).opacity(0.6 * blink)) { $0.addRect(CGRect(x: q.x - 1.5, y: q.y - 1.5, width: 3, height: 3)) } }
+    // Deck pad: padAsphalt square with padPaint ring at the front promenade (W41 §5.6).
+    let px = plot.footprint.midX + 3.5, py = plot.footprint.maxY - 1.6
+    put("pad", px, py, z(px, py) + 0.02, 30, 18) { ctx in
+      let c = [project(px - 1.3, py - 1.3, z(px - 1.3, py - 1.3) + 0.02), project(px + 1.3, py - 1.3, z(px + 1.3, py - 1.3) + 0.02),
+               project(px + 1.3, py + 1.3, z(px + 1.3, py + 1.3) + 0.02), project(px - 1.3, py + 1.3, z(px - 1.3, py + 1.3) + 0.02)]
+      ctx.pixels(rgb(0x3A3F4C, 0.92)) { $0.addLines(c); $0.closeSubpath() }
+      ctx.pixels(rgb(0xF3D36B, 0.9)) { path in for k in 0..<4 { Grid.detail.addLine(&path, from: c[k], to: c[(k + 1) & 3]) } } } }
   private func enqueueWorksEntrance(_ gate: CGPoint, _ pass: Pass, into queue: inout DrawQueue) {
     let camera = pass.camera, detail = pass.opacity, sample = pass.sample, visibleRect = pass.visible, x = gate.x, y = gate.y, p = project(x, y), bounds = region(p.x - 32, p.y - 40, 75, 50)
     guard visibleRect.intersects(bounds) else { return }
@@ -3473,7 +3546,7 @@ enum CityWhyText {
     if plot.isCivic { let allocated = node.cpu?.allocated.map(String.init) ?? "?", total = node.cpu?.total.map(String.init) ?? "?"
       let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
-      if let pose = frame.sitePoses[plot.id] { text += pose.powered ? " · Floating CPU site" : " · Crashed CPU site" }
+      if let pose = frame.sitePoses[plot.id] { text += pose.wreck > 0.5 ? " · Crashed CPU site" : String(format: " · Floating CPU site · Deck lift %.1f u · heat %.2f", pose.deckZ - CivicArchetype.slabHeight, pose.theta) }
       text += era
       if band == .street { for job in CityRenderer.jobPlateLines(node: node) { text += " · \(job)" } }
       return text + lifecycle + leaseText(reading) }

@@ -361,7 +361,9 @@ enum CityVoxelProps {
             (10, 6, 2, 8, 5, 4, cut), (15, 10, 2, 5, 5, 2, rim))
     Ruins.tuft(&s, x: 25, y: 27, z: 1, size: 5 + age)
   } }
-  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int) -> Voxels { .sculpt { s in
+  /// One island model for every lift state (W41 §7.3): `wreck` 0…8 adds 3·wreck crack lines and 4·wreck rubble chips;
+  /// the canyon-grounded silhouette is `crashedIsland`, chosen by the renderer only once wreck passes half.
+  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int, wreck: Int = 0) -> Voxels { .sculpt { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width, y1 = y0 + depth
     let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight)
     let spillY = islandSpillY(depth: depth), channel = islandSpillHalfWidth(depth: depth), plate = min(23, rockHeight)
@@ -395,7 +397,11 @@ enum CityVoxelProps {
       for puff in 0..<min(1 + rank * 2, (rockHeight - 7) / 5) {
         let y = spillY - channel + (puff * 7 + variant * 3) % max(1, 2 * channel), fall = 6 + puff * 5, size = 3 + puff % 3 + rank / 2, color: UInt32 = puff % 2 == 0 ? 0xE4F5F6 : 0xC6E6EC
         s.paint(x1 + 1 + puff % 4, y - size / 2, -fall - size, size, size, size, .glass(color, UInt8(min(90, 18 + rank * 12)))) } }
-    if rank > 0 { machinery(&s, x1 - 20, y0 + 10, rank) } } }
+    if rank > 0 { machinery(&s, x1 - 20, y0 + 10, rank) }
+    for k in 0..<(3 * wreck) { let h = cityStableByteHash("crack\(variant).\(k)"), cx = x0 + 3 + abs(h % max(1, width - 12)), cy = y0 + 3 + abs((h >> 3) % max(1, depth - 8))
+      s.paint(cx, cy, -1, k & 1 == 0 ? 6 + Int(h & 3) : 1, k & 1 == 0 ? 1 : 5 + Int(h & 3), 1, Ink(0x3A2F28, .slate)) }
+    for k in 0..<(4 * wreck) { let h = cityStableByteHash("chip\(variant).\(k)")
+      s.paint(x0 + 2 + abs(h % max(1, width - 4)), y0 + 2 + abs((h >> 2) % max(1, depth - 4)), 0, 1, 1, 1, Ink(0x8C8274, .slate)) } } }
   private static func machinery(_ s: inout Voxels, _ x: Int, _ y: Int, _ rank: Int) {
     let w = 10 + rank * 2, d = 8 + rank, housing = 4 + rank * 2, x0 = x - w / 2, y0 = y - d / 2, lamp: UInt32 = rank >= 4 ? 0x9FE7FF : 0xFFB45E
     s.place((x0 - 1, y0 - 1, 0, w + 2, d + 2, 1, .stone(0x4A4F5E)), (x0, y0, 1, w, d, housing, .metal(0x5D6272)))

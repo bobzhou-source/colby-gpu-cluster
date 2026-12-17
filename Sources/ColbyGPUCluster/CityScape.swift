@@ -630,13 +630,32 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         return rock || toe }
     var sweptFootprint: CGRect { CGRect(x: footprint.minX, y: footprint.minY, width: footprint.width + 2.5, height: footprint.height + 2.1) }
     var sweptBounds: CityWorldBox { sweptFootprint.cityBox(bedrockContactZ, activeDeckZ + 14) }
+    static let deckIdleZ: CGFloat = CivicArchetype.slabHeight
+    /// Unit downslope direction for this island (W41 §7.1): stable per site, never random.
+    var tiltAxis: SIMD2<Float> { let a = Float(footprint.minX * 0.37 + footprint.minY * 0.61 + bedrockContactZ * 3.1)
+        return SIMD2(cos(a), sin(a)) }
+    /// Telemetry sets only the target (W41 §7.1): float height `zf` from RAM and lift health `h*`.
+    func target(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> (zf: CGFloat, h: CGFloat, u: CGFloat) {
+        let on: CGFloat = plot.mode != .closed && plot.mode != .unknown ? 1 : 0
+        let rho = CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1), cpu = CGFloat(plot.cpuFraction ?? 0).clamped(to: 0...1)
+        let ruinWeight = CGFloat(Curve.psi(Float(ruin.map { 3 * (1 + $0.rawValue) } ?? 0)))
+        let zf = Self.deckIdleZ + (activeDeckZ - Self.deckIdleZ) * CGFloat(Curve.ss(0, 0.8, Double(rho)))
+        return (zf, on * (1 - ruinWeight) * (reclaimed ? 0 : 1), 0.7 * cpu + 0.3 * rho) }
+    /// The rest state the integrator converges to; idle online islands float at street level, not in the canyon.
+    func equilibrium(zf: CGFloat, h: CGFloat, theta: CGFloat = 0) -> SitePose {
+        let hf = Float(h), tilt = tiltAxis * (0.03 * (1 - hf))
+        return SitePose(site: self, deckZ: restingDeckZ + (zf - restingDeckZ) * h, h: h, theta: theta,
+                        wreck: CGFloat(Curve.ss(0.4, 0.05, hf)), tilt: tilt) }
     func pose(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> SitePose {
-        let online = plot.mode != .closed && plot.mode != .unknown
-        return .init(site: self, load: online && ruin == nil && !reclaimed ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0) }
-    func pose(powered: Bool) -> SitePose { SitePose(site: self, load: powered ? 1 : 0) } }
-struct SitePose: Equatable, Sendable { let site: LandingSite, load: CGFloat
-    var powered: Bool { load > 0 }
-    var deckZ: CGFloat { site.restingDeckZ + (site.activeDeckZ - site.restingDeckZ) * load }
+        let t = target(for: plot, ruin: ruin, reclaimed: reclaimed)
+        return equilibrium(zf: t.zf, h: t.h, theta: t.u * t.h) }
+    func pose(powered: Bool) -> SitePose { equilibrium(zf: activeDeckZ, h: powered ? 1 : 0, theta: powered ? 1 : 0) } }
+struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h: CGFloat, theta: CGFloat, wreck: CGFloat, tilt: SIMD2<Float>
+    /// Lift health above the spring floor; the binary `load > 0` read idle nodes as wrecks.
+    var powered: Bool { h > 0.02 }
+    /// Lift fraction between the canyon rest and the slammed deck height.
+    var load: CGFloat { ((deckZ - site.restingDeckZ) / (site.activeDeckZ - site.restingDeckZ)).clamped(to: 0...1) }
+    var wreck8: Int { Int((wreck * 8).rounded()) }
     var undersideZ: CGFloat { site.bedrockContactZ + (site.activeDeckZ - site.floatingDepth - site.bedrockContactZ) * load }
     var lift: CGFloat { deckZ - CivicArchetype.slabHeight }
     var islandBox: CityWorldBox { site.footprint.cityBox(undersideZ, deckZ) }
