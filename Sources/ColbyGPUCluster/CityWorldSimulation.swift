@@ -1510,7 +1510,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             func free(_ cell: Int) -> Bool { !crews.contains { $0.air == nil && $0.role == c.role && $0.phase != .idle && $0.phase != .returning && $0.goal == cell } }
             if c.phase == .idle { let call: (Int, String)?
                 if c.role.isVehicle, c.commit < 0.55 { continue }
-                var firePath: [LaneEdge]?, fireTarget: Int?
+                var firePath: [LaneEdge]?, fireTarget: Int?, engaging = false
                 switch c.role {
                 case .kaiju, .ufo, .shuttle: continue
                 case .fire:
@@ -1537,7 +1537,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     // A returning convoy must reload before taking another call; initial patrols start supplied.
                     if !c.route.isEmpty && now - c.since < 20 { continue }
                     if let t = thermal, !crews.contains(where: { $0.air == nil && $0.thermal != nil }), let i = field.index(t.center) {
-                        c.thermal = .init(x: t.center.x, y: t.center.y, z: 8)
+                        engaging = true
                         call = (i, t.plot); break }
                     if containments.isEmpty { continue }
                     let candidates = containments.compactMap { id, zone -> (Int, String)? in
@@ -1547,7 +1547,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     call = candidates.cityFirst { _, id in guard let r = field.bounds[id],
                         let i = field.index(r.cityCenter), free(i) else { return nil }; return (i, id) } }
                 guard let (i, id) = call else { continue }
-                var path = if let firePath { firePath } else if let t = thermal, c.thermal != nil { routes.route(to: t.center, role: c.role, slot: k, breach: t.breach, crews: crews) }
+                var path = if let firePath { firePath } else if let t = thermal, engaging { routes.route(to: t.center, role: c.role, slot: k, breach: t.breach, crews: crews) }
                     else if c.role == .golem { CrewRoutes.walkerRoute(from: c.position(1), to: field.center(i), role: .golem, field: field) }
                     else { routes.route(to: field.center(i), role: c.role, slot: k, crews: crews) }
                 guard !path.isEmpty || firePath != nil else { continue }
@@ -1555,6 +1555,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     path.insert(.init(c.position(1), first.start, reversing: false), at: 0) }
                 // Crews sharing an apron exit pull out one body apart; equal speeds keep that gap to the scene.
                 if let exit = path.first?.start, crews.contains(where: { $0.air == nil && $0.role.isVehicle && $0.phase == .rolling && $0.position(1).cityDistance(exit) < 3 }) { continue }
+                // A failed route or occupied apron must not reserve the incident indefinitely.
+                if engaging, let t = thermal { c.thermal = .init(x: t.center.x, y: t.center.y, z: 8) }
                 (c.goal, c.target, c.plot, c.since) = (i, fireTarget ?? i, id, now)
                 if path.isEmpty { c.route = []; c.phase = .onScene }
                 else { c.approach(path, nearby: false) }

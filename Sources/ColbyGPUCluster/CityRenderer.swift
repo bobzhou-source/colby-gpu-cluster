@@ -2179,17 +2179,21 @@ private extension VolumetricPlume {
     smoke.draw(ctx, Self.soot, pitch * 1.55, strength, visible: visible, diffuse: true)
     fire.draw(ctx, Self.flame, pitch, strength * 1.5, visible: visible)
     ctx.paint(sparks, FX.color(0xFF6922).opacity(strength)); ctx.paint(gold, FX.color(0xFFF69A).opacity(strength)) }
-  func torrent(_ ctx: CanvasInk, _ from: P, _ to: P, _ strength: Double, visible: CGRect, coarse: Bool) {
+  func torrent(_ from: P, _ to: P, coarse: Bool) -> (Image, CGRect) {
+    // Depth cuts partition one moving jet. Restarting the phase, head and impact
+    // in each cut produced a string of explosive rings all the way to the mouth.
     let delta = to - from, side = P(-delta.y, delta.x, 0) / max(0.01, hypot(delta.x, delta.y))
-    let up = simd_cross(delta / max(0.01, simd_length(delta)), side), samples = coarse ? 36 : 96
-    var jet = Field(capacity: 2 * (samples + 1) + samples / 2 + 2 + 3 * 54)
+    let length = max(0.01, simd_length(delta)), up = simd_cross(delta / length, side)
+    let samples = max(1, Int(ceil(length * (coarse ? 6 : 10))))
+    var jet = Field(capacity: 3 * (samples + 1))
     for i in 0...samples {
-      let u = Double(i) / Double(samples), swell = 0.96 + 0.21 * sin(19 * u - time * 12) + 0.13 * sin(37 * u - time * 17)
+      let u = Double(i) / Double(samples)
+      let swell = 0.96 + 0.21 * sin(19 * u - time * 12) + 0.13 * sin(37 * u - time * 17)
       let r = (0.52 + 0.68 * u) * swell, arc = u * (1 - u)
       let sway = arc * (1.7 * sin(10 * u - time * 6) + wind), lift = arc * sin(15 * u - time * 9), p = from + delta * u + side * sway + up * lift
       jet.add(p, r, 6.2 + swell)
       jet.add(p, r * 0.63, 10.4 + 0.67 * sin(25 * u - time * 15))
-      if i % 2 == 0 { let a = Double(i) * 2.4 + time * 8
+      if i < samples, i % 2 == 0 { let a = u * length * 9.7 + time * 8
         jet.add(p + (side * sin(a) + up * cos(a)) * (r * 0.86), r * (0.49 + 0.22 * sin(3 * a)), 5.1) } }
     // Three expanding shells peel backward off the moving front.
     for i in 0..<3 { let t = age(i, 1.7)
@@ -2201,7 +2205,8 @@ private extension VolumetricPlume {
     jet.add(from, 0.9, 10); jet.add(to, 1.1 + 0.15 * Motion.wave(time, hz: 19 / (2 * .pi)), 10.8)
     for i in 0..<26 { let t = age(i, 1.7), a = Double(i) * 2.4
       jet.add(to + P(2.4 * cos(a), 2.4 * sin(a), 6 * (1 - t)) * t, 0.42 - t * 0.24, 8.8 - t * 5) }
-    jet.draw(ctx, Self.plasma, coarse ? 0.56 : 0.24, min(1, strength * 1.25), visible: visible) }
+    let (image, rect) = jet.raster(Self.plasma, pitch: coarse ? 0.56 : 0.24)
+    return (Image(decorative: image, scale: 1).interpolation(.none), rect) }
   func bolide(_ ctx: CanvasInk, _ head: P, _ tail: P, size: Double) { let delta = tail - head
     var smoke = Field(), body = Field()
     for i in 0...44 { let u = Double(i) / 44, a = u * 22 - time * 11, p = head + delta * u
@@ -2338,9 +2343,20 @@ extension CityRenderer {
       if strike.skyBeam > 0.025 { let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
         let visible = pass.visible
         let start = Anchor3D(CGFloat(mouth.x), CGFloat(mouth.y), CGFloat(mouth.z))
-        if visible.intersects(bounds) { enqueueVolume("kaiju.plasma", start, at, 2.4, visible: visible, into: &queue) { ink, _, _, u, v in
-          let a = Self.airPoint(start, at, u), b = Self.airPoint(start, at, v)
-          plume.torrent(ink, a.xyz, b.xyz, strike.skyBeam, visible: visible, coarse: pass.camera.scale < 3) } } }
+        if visible.intersects(bounds) {
+          let (jet, rect) = plume.torrent(start.xyz, at.xyz, coarse: pass.camera.scale < 3)
+          let a = start.projected, b = at.projected
+          let horizontal = abs(b.x - a.x) >= abs(b.y - a.y)
+          let origin = horizontal ? a.x : a.y, end = horizontal ? b.x : b.y
+          let lo = horizontal ? rect.minX : rect.minY, hi = horizontal ? rect.maxX : rect.maxY
+          enqueueVolume("kaiju.plasma", start, at, 2.4, visible: visible, into: &queue) { ink, _, _, u, v in
+            let left = u == 0 ? (origin < end ? lo : hi) : origin + (end - origin) * u
+            let right = v == 1 ? (origin < end ? hi : lo) : origin + (end - origin) * v
+            var clip = rect
+            if horizontal { clip.origin.x = min(left, right); clip.size.width = abs(right - left) }
+            else { clip.origin.y = min(left, right); clip.size.height = abs(right - left) }
+            ink.clip(to: Path(clip), style: FillStyle(antialiased: false))
+            ink.shaded(min(1, strike.skyBeam * 1.25)).draw(jet, in: rect) } } }
     }
     let snapshot = pass.frame.directives.world, field = snapshot.field, coarse = pass.camera.scale < 3
     func fire(_ id: Int, cell: Int, radius: CGFloat, height: CGFloat, strength: @autoclosure () -> Double, size: @autoclosure () -> Double) {

@@ -2791,12 +2791,26 @@ extension Locomotion {
     let cover = target != nil && blocked(muzzle, shot), kite = thermal == nil && nearest < 0.7 + (3 + 2.4) * Self.dt && !blocked(muzzle, near + Self.chest)
     b.tactic = kite ? .kite : cover ? .flank : nearest > 5 || finish ? .advance : .hold
     if kite { b.desired = steer(b, to: 2 * b.p - near, speed: 2.4, f) }
-    else if cover { b.desired = serviceMove(&b, to: p, f, r, step, speed: 1.5) }
-    else if b.tactic == .advance {
-      // Spread out on the approach instead of sniping indefinitely from the truck's tailgate.
-      let stationGoal = thermal.map { station(from, center: $0, member: b.member) + SIMD3(dir.x, dir.y, 0) * min(4, max(0, distance(from, $0) - 6)) }
-      let goal = stationGoal ?? ((finish || distance(b.p, formation) < 0.7) && alive > 0 ? p : formation)
-      if distance(b.p, goal) > 0.25 { b.desired = serviceMove(&b, to: goal, f, r, step, speed: 1.8) } }
+    else if let thermal {
+      // The aim point is eight units in the air. Do not route a ground squad
+      // through the titan to reach it. Fan out along the near edge of its hull.
+      let radial = unit(xy(from - thermal)), tangent = SIMD2(-radial.y, radial.x)
+      let stand = xy(thermal) + radial * Float(CityScale.kaijuReach + 0.6)
+      let side: Float = b.member.isMultiple(of: 2) ? 1 : -1
+      for i in 0..<(cover ? 6 : 1) {
+        let offset = side * (Float(b.member / 2 + 1) * 1.2 + Float(i) * 1.8)
+        let point = stand + tangent * offset
+        guard let q = dry(.init(point.x, point.y, b.p.z), f),
+              !blocked(q + Self.chest, thermal), sweep(b.p, q, f) == nil else { continue }
+        if distance(b.p, q) > 0.25 { b.desired = steer(b, to: q, speed: 1.8, f) }
+        break
+      }
+    } else if cover || b.tactic == .advance {
+      let goal = cover || (finish || distance(b.p, formation) < 0.7) && alive > 0 ? p : formation
+      // A formation marker or wall-climbing target may lie inside masonry. Route
+      // to the accessible side instead of exhausting a graph with no legal last edge.
+      if let pad = berth(.init(goal.x, goal.y, b.p.z), f, nil), distance(b.p, pad) > 0.25 {
+        b.desired = serviceMove(&b, to: pad, f, nil, step, speed: cover ? 1.5 : 1.8) } }
     guard target != nil, !cover, b.cooldown == 0, b.kind != .hazmat else { return }
     if b.kind == .heavy { guard thermal != nil || packed >= 3 && range <= 5 else { return }
       emit(.blast, muzzle, shot, step, b.id); b.cooldown = 6

@@ -356,6 +356,7 @@ struct CrewRoutes: Sendable {
   private func vehicleRoute(to focus: CGPoint, role: CityResponse, alternate: Bool, breach: CGPoint?, available: (CGPoint) -> Bool) -> [CGPoint] {
     guard let routes else { return [] }
     let style = role.style, half = style.length / 2 + 0.2
+    let clearance = CityScale.kaijuReach + hypot(half, style.width / 2)
     var best: [CGPoint] = [], score = CGFloat.infinity
     for road in streets { let curb = road.half - style.width / 2 - (road.half >= 1.5 ? 0.24 : 0.10)
       let lo = road.range.lowerBound + half, hi = road.range.upperBound - half
@@ -365,15 +366,16 @@ struct CrewRoutes: Sendable {
       let aim = road.point(along: station, offset: lateral), axis = road.a.cityUnit(to: road.b), near = lateral < 0 ? -curb : curb
       let shoulders = [near, -near, near * 0.67, -near * 0.67]
       let approachBias: CGFloat = role == .military && lateral < 0 ? (road.isHorizontal ? 4 : 2) : 0
-      let reach = breach == nil ? score + approachBias : 22
-      for offset in shoulders where hypot(preferred - station, lateral - offset) < reach { for i in 0..<(breach == nil ? 25 : 57) {
+      let reach = breach == nil ? score + approachBias : clearance + 10
+      let probes = breach == nil ? 25 : Int(ceil(reach / 0.78)) * 2 + 1
+      for offset in shoulders where hypot(preferred - station, lateral - offset) < reach { for i in 0..<probes {
         let shift = CGFloat((i + 1) / 2) * 0.78 * (i.isMultiple(of: 2) ? -1 : 1), s = preferred + shift
         guard (lo...hi).contains(s) else { continue }
         let stop = road.point(along: s, offset: offset)
         var rank: CGFloat
         if let breach { let view = focus.toward(stop), range = view.norm
-          guard (14...20).contains(range) else { continue }
-          rank = abs(range - 17) + 0.45 * stop.cityDistance(breach) - 0.4 * (view.dx + view.dy)
+          guard range >= clearance, range <= clearance + 8 else { continue }
+          rank = abs(range - clearance - 3) + 0.45 * stop.cityDistance(breach) - 0.4 * (view.dx + view.dy)
         } else { rank = stop.cityDistance(aim) - (stop.cityDistance(focus) <= 14 ? approachBias : 0) }
         rank += (curb - abs(offset)) * 1.1
         guard rank < score, available(stop), !CityRenderer.isCivicRoadPoint(stop.cityPair, chasm: valley, gate: gate) else { continue }
@@ -391,8 +393,8 @@ struct CrewRoutes: Sendable {
         guard paved.contains(sweep), !obstructions.intersectsAny(sweep), !stopBounds.intersectsAny(parked) else { continue }
         if previous.cityDistance(start) > 1e-6 { points.append(start) }
         points.append(stop)
-        // Only the patrol's last approach is driven while the kaiju is present.
-        if breach != nil, cityPointSegmentDistance(focus, start, stop) < 4 { continue }
+        // A convoy drives the whole route from the depot, not just its last turn.
+        if breach != nil, points.cityEdges.contains(where: { cityPointSegmentDistance(focus, $0.0, $0.1) < clearance }) { continue }
         (best, score) = (points, rank)
       } } }
     return best } }

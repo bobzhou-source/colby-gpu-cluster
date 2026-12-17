@@ -138,7 +138,8 @@ final class NativeCaptureTests: XCTestCase {
             arrival += WorldClock.dt
             warning = sample(arrival)
         }
-        let id = try XCTUnwrap(warning.kaiju.strike)
+        let beast = try XCTUnwrap(warning.directives.world.crews.first { $0.role == .kaiju })
+        let id = try XCTUnwrap(warning.kaiju.strike, "Kaiju \(beast.phase) at \(beast.position(1)), route \(beast.edge)/\(beast.route.count) to \(String(describing: beast.route.last?.end))")
         XCTAssertTrue(warning.directives.world.crews.contains { $0.role == .kaiju && $0.deployed })
         XCTAssertEqual(warning.directives.world.beamPhase, 0)
         func afterArrival(_ t: Double) -> CityFrameState { sample(arrival + t) }
@@ -410,11 +411,19 @@ final class NativeCaptureTests: XCTestCase {
         let opening = sample(0)
         XCTAssertNotNil(opening.kaiju.strike)
         var rifle = false, blast = false
-        for tick in 1...32 {
+        // Only the ground convoy dismounts a rifle squad. The helicopter can arrive
+        // first and has a different standoff; the truck drives all the way from base.
+        var last: Crew?
+        for tick in 1...240 {
             let scene = sample(Double(tick) * WorldClock.dt), w = scene.directives.world
-            guard let c = w.crews.first(where: { $0.phase == .working && $0.role == .military && $0.thermal != nil }),
+            guard let c = w.crews.first(where: { $0.air == nil && $0.role == .military && $0.thermal != nil }),
                   let aim = c.thermal else { continue }
-            XCTAssertTrue((14...20).contains(c.position(1).cityDistance(aim.cityFoot)))
+            last = c
+            guard c.phase == .working else { continue }
+            let style = c.role.style
+            let offset = c.position(1).cityDistance(aim.cityFoot) - CityScale.kaijuReach - hypot(style.length / 2 + 0.2, style.width / 2)
+            XCTAssertGreaterThanOrEqual(offset, -0.001)
+            XCTAssertLessThanOrEqual(offset, 8.001)
             for event in w.motion.events where event.step == w.step {
                 guard w.motion.bodies.contains(where: { $0.id == event.body && $0.slot == c.slot }) else { continue }
                 let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(event.body)" })
@@ -427,7 +436,7 @@ final class NativeCaptureTests: XCTestCase {
             }
             if rifle && blast { return }
         }
-        XCTFail("Expected upward rifle and heavy shots with a visible live muzzle origin")
+        XCTFail("Expected upward rifle and heavy shots; convoy \(String(describing: last?.phase)) on edge \(last?.edge ?? -1)/\(last?.route.count ?? 0) at \(String(describing: last?.position(1)))")
     }
 
     func testSustainedStallDispatchesAmberVanThenTechnician() throws {
