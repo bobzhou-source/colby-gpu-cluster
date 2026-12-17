@@ -246,12 +246,16 @@ struct CityPathGraph: Sendable {
             return false }
         return best.1 == Int.max ? nil : best.1 }
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
+        path(from: start, to: goal, onExhaustion: { _ in }, allowingEdge: allowingEdge) }
+    func path(from start: Int, to goal: Int, onExhaustion: ([CGFloat]) -> Void,
+              allowingEdge: ((Node, Node) -> Bool)?) -> [Int]? {
         guard nodes.indices.contains(goal), nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
         let target = nodes[goal].point, edges = neighbors
         let tree = CityPathGraph.search(count: nodes.count, from: start, neighbors: { edges[$0] }, cost: { a, b in
             allowingEdge?(nodes[a], nodes[b]) == false ? nil : (b, nodes[a].point.cityDistance(nodes[b].point))
         }, estimate: { nodes[$0].point.cityDistance(target) }, goal: { $0 == goal })
-        return tree.destination.map { Array(tree.ancestors(from: $0).reversed()) } }
+        guard let end = tree.destination else { onExhaustion(tree.distances); return nil }
+        return Array(tree.ancestors(from: end).reversed()) }
 
     enum ConduitRoute: Sendable, Equatable {
         case span(from: CGPoint, to: CGPoint)

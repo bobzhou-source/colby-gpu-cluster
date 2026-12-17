@@ -44,6 +44,31 @@ final class TrafficTests: XCTestCase {
         XCTAssertFalse(CityFleet.admits(length: length, occupancy: 4, weight: 1))
     }
 
+    func testW43HighwayBerthsStayPutWhenTheLeadCarMerges() throws {
+        let grid = Self.grid()
+        var fleet = CityFleet(network: .init(points: grid.points, links: grid.links, portals: [0],
+                                             lots: grid.lots, curbs: grid.curbs, depot: grid.depot))
+        let shoulder = [CGPoint(x: -3, y: -4), CGPoint(x: -3, y: -8), CGPoint(x: -3, y: -12)]
+        fleet.step(dt: 0.25, population: 160, ioBytesPerSecond: 0, workplaces: [0], freight: [], crewAvailable: { _ in false })
+        fleet.stageOverflow(shoulder[...])
+        let initial = fleet.queueVehicles()
+        XCTAssertEqual(initial.map(\.worldPosition), shoulder)
+        for car in initial {
+            guard case .queued = car.kind else { return XCTFail("Invisible in the queue render pass") }
+        }
+        let lead = try XCTUnwrap(initial.first)
+        fleet.step(dt: 0.25, population: 160, ioBytesPerSecond: 0, workplaces: [0], freight: [])
+        fleet.stageOverflow(shoulder[...])
+        let merging = try XCTUnwrap(fleet.roadVehicles(alpha: 0).first(where: { $0.id == lead.id }))
+        XCTAssertEqual(merging.worldPosition, lead.worldPosition)
+        let remaining = fleet.queueVehicles()
+        for car in initial.dropFirst() {
+            XCTAssertEqual(remaining.first { $0.id == car.id }?.worldPosition, car.worldPosition)
+        }
+        XCTAssertFalse(remaining.contains { $0.worldPosition == lead.worldPosition })
+        XCTAssertTrue(fleet.isConserved)
+    }
+
     func testW43NoGridlockUnderFreight() {
         let graph = Self.grid()
         var fleet = CityFleet(network: graph)

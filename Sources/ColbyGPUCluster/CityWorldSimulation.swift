@@ -2805,6 +2805,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
             state.advanceFleet(crewLedger, agents: agentCache?.system, closures: roadCache?.condition?.closures ?? state.field.closures)
+            let reserved = queueLedger.gpu.reduce(0) { $0 + ($1.isHighway ? 1 + $1.trailers : 0) }
+            state.fleet?.stageOverflow(p.placement.queueAnchors.dropFirst(reserved))
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil

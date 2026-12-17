@@ -176,10 +176,25 @@ struct CityFleet: Sendable {
   }
   struct Slots: Sendable {
     private(set) var holders: [Sink: Int] = [:]
+    private var nextStall = [Int: Int]()
+    mutating func claim(lot: Int, stalls: Int, levels: Int, for id: Int) -> Sink? {
+      guard stalls > 0 else { return nil }
+      var cursor = nextStall[lot, default: 0]
+      while cursor < levels * stalls {
+        let sink = Sink.stall(lot: lot, level: cursor / stalls, index: cursor % stalls)
+        cursor += 1
+        if reserve(sink, for: id) { nextStall[lot] = cursor; return sink }
+      }
+      nextStall[lot] = cursor
+      return nil
+    }
     mutating func reserve(_ sink: Sink, for id: Int) -> Bool {
       guard holders[sink] == nil else { return false }
       holders[sink] = id; return true }
-    mutating func release(_ sink: Sink) { holders[sink] = nil }
+    mutating func release(_ sink: Sink) {
+      holders[sink] = nil
+      if case let .stall(lot, _, _) = sink { nextStall[lot] = 0 }
+    }
   }
   struct Network: Sendable {
     struct Link: Sendable {
@@ -231,6 +246,8 @@ struct CityFleet: Sendable {
     var loaded = false, retiring = false, delivering = false, returning = false
     var dwell = 0.0, stationary = 0.0
     var station: CGFloat = 0, previous: CGFloat = 0, speed: CGFloat = 0
+    // A negative first-edge station is the remaining merge from a shoulder berth.
+    var approach: CGPoint?
     var home: Sink?
   }
   struct Census: Equatable, Sendable {
@@ -250,6 +267,7 @@ struct CityFleet: Sendable {
   private var lanes: [Int: Lane] = [:], order: [Int] = [], cars: [Int] = [], trucks: [Int] = [], nextID = 0
   private var wave: [String: Double] = [:], portalReady: [Int: Double] = [:], routes: [RouteKey: Routes] = [:]
   private var closures = WorldSpace.Closures.empty, closedLanes = Set<Int>()
+  private var shoulder = [Int: CGPoint]()
   init(network: Network) {
     self.network = network
     garages = Array(repeating: CityGarage(), count: network.lots.count)
@@ -311,8 +329,8 @@ struct CityFleet: Sendable {
   private mutating func resize(cars carTarget: Int, trucks truckTarget: Int) {
     while cars.count < carTarget { let id = add(.car, owner: cars.count); cars.append(id) }
     while trucks.count < truckTarget { let id = add(.truck, owner: trucks.count); trucks.append(id) }
-    for i in cars.indices { vehicles[cars[i]]?.retiring = i >= carTarget }
-    for i in trucks.indices { vehicles[trucks[i]]?.retiring = i >= truckTarget }
+    for i in cars.indices where vehicles[cars[i]]?.retiring != (i >= carTarget) { vehicles[cars[i]]?.retiring = i >= carTarget }
+    for i in trucks.indices where vehicles[trucks[i]]?.retiring != (i >= truckTarget) { vehicles[trucks[i]]?.retiring = i >= truckTarget }
   }
   private mutating func add(_ kind: Kind, owner: Int) -> Int {
     let id = nextID; nextID += 1
@@ -345,7 +363,7 @@ struct CityFleet: Sendable {
     for id in cars {
       guard let v = vehicles[id], !v.retiring, !workplaces.isEmpty else { vehicles[id]?.lot = nil; continue }
       let lot = workplaces[v.owner % workplaces.count]
-      vehicles[id]?.lot = lot
+      if v.lot != lot { vehicles[id]?.lot = lot }
       demand[lot] += 1
     }
     if let depot = network.depot {
@@ -420,13 +438,8 @@ struct CityFleet: Sendable {
   private mutating func reserveStall(lot: Int, for v: inout Vehicle, from node: Int) -> Bool {
     let via = v.returning ? network.gate : nil
     guard let goal = reachableDestination(network.lots[lot].node, from: node, via: via, weight: v.kind.weight) else { return false }
-    for level in 0..<garages[lot].openLevels {
-      for index in network.lots[lot].stalls.indices {
-        let sink = Sink.stall(lot: lot, level: level, index: index)
-        if slots.reserve(sink, for: v.id) { v.target = sink; v.via = goal; v.home = sink; return true }
-      }
-    }
-    return false
+    guard let sink = slots.claim(lot: lot, stalls: network.lots[lot].stalls.count, levels: garages[lot].openLevels, for: v.id) else { return false }
+    v.target = sink; v.via = goal; v.home = sink; return true
   }
   private mutating func reserve(_ sink: Sink, for v: inout Vehicle, from node: Int, via: Int? = nil) -> Bool {
     guard slots.holders[sink] == nil,
@@ -505,7 +518,14 @@ struct CityFleet: Sendable {
     if v.place == .offmap { portalReady[edge] = seconds + Self.portalSeconds }
     leave(&v)
     lanes[edge, default: Lane()].append(v.id, weight: v.kind.weight)
-    v.place = .lane(edge); v.station = 0; v.previous = 0; v.stationary = 0
+    v.approach = shoulder.removeValue(forKey: v.id)
+    v.station = 0
+    if let origin = v.approach {
+      let link = network.links[edge], from = network.points[link.from]
+      let start = from.cityShift(from.cityUnit(to: network.points[link.to]).cityNormal, link.offset)
+      v.station = -(abs(start.x - origin.x) + abs(start.y - origin.y))
+    }
+    v.place = .lane(edge); v.previous = v.station; v.stationary = 0
     census.network += 1
   }
   private mutating func leave(_ v: inout Vehicle) {
@@ -564,6 +584,14 @@ struct CityFleet: Sendable {
     case let .lane(i):
       let edge = network.links[i], a = network.points[edge.from], b = network.points[edge.to]
       let heading = a.cityUnit(to: b), distance = vehicle.previous + (vehicle.station - vehicle.previous) * alpha
+      if distance < 0, let origin = vehicle.approach {
+        // Pull out sideways before moving down the through lane, never through the next parked car.
+        let start = a.cityShift(heading.cityNormal, edge.offset), corner = CGPoint(x: start.x, y: origin.y)
+        let along = abs(start.y - origin.y) + distance
+        let h = along < 0 ? origin.cityUnit(to: corner) : corner.cityUnit(to: start)
+        let point = corner.cityShift(h, along)
+        return (point, h, CityBridge.shared.surfaceZ(at: point))
+      }
       let t = distance / edge.length
       let point = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t).cityShift(heading.cityNormal, edge.offset)
       return (point, heading, CityBridge.shared.surfaceZ(at: point))
@@ -781,19 +809,40 @@ extension CityFleet {
     }
   }
 
-  /// Parked outside the lane layer; these frames don't grant a lane reservation.
+  /// Share the validated W40 shoulder with scheduler trailers. Unrepresented vehicles
+  /// remain off map; assigning by queue rank used to move every parked car on each admission.
+  mutating func stageOverflow(_ anchors: ArraySlice<CGPoint>) {
+    guard !anchors.isEmpty, !network.portals.isEmpty else { shoulder.removeAll(keepingCapacity: true); return }
+    func waiting(_ v: Vehicle) -> Bool {
+      v.place == .offmap && !v.retiring && (v.kind == .truck ? network.depot != nil : v.lot != nil && onShift(v.owner))
+    }
+    for (id, point) in shoulder where !anchors.contains(point) || closures.blocks(point, point) || vehicles[id].map(waiting) != true {
+      shoulder.removeValue(forKey: id)
+    }
+    guard shoulder.count < anchors.count else { return }
+    var spots = anchors.makeIterator()
+    for id in order where shoulder[id] == nil {
+      guard let v = vehicles[id], waiting(v) else { continue }
+      while let p = spots.next() {
+        if shoulder.values.contains(p) || closures.blocks(p, p) { continue }
+        // Don't refill the berth underneath a vehicle that has just pulled out.
+        if lanes.values.contains(where: { lane in
+          guard let last = lane.ids.last, let car = vehicles[last], car.approach == p,
+                let pose = pose(car, alpha: 0) else { return false }
+          return pose.point.cityDistance(p) < CityScale.Vehicle.serviceTruck.width
+        }) { continue }
+        shoulder[id] = p
+        break
+      }
+      if shoulder.count == anchors.count || shoulder[id] == nil { break }
+    }
+  }
+
   func queueVehicles() -> [CityVehicle] {
-    var positions: [Int: Int] = [:]
-    return order.compactMap { id in
-      guard let v = vehicles[id], v.place == .offmap, !v.retiring, !network.portals.isEmpty,
-            v.kind == .truck ? network.depot != nil : v.lot != nil && onShift(v.owner) else { return nil }
-      let portal = v.owner % network.portals.count, ordinal = positions[portal, default: 0]
-      positions[portal] = ordinal + 1
-      let p = network.points[network.portals[portal]], h = CGVector(dx: 0, dy: 1)
-      let point = CGPoint(x: p.x + (CityVehicleSystem.queueHead.x - CityRoadNetwork.commuteEntry.x),
-                          y: p.y + (CityVehicleSystem.queueHead.y - CityRoadNetwork.commuteEntry.y) - CGFloat(ordinal) * CityVehicleSystem.queueTailPitch)
+    shoulder.keys.sorted().compactMap { id in
+      guard let point = shoulder[id], let v = vehicles[id] else { return nil }
       return CityVehicle(id: v.host, x: point.x, y: point.y, alongX: false,
-                         kind: .ambient(direction: h, forward: true, brightness: 1), parked: true,
+                         kind: .queued(carColorRGB(for: v.host)), parked: true,
                          reasonText: "Waiting at highway portal", commuteStyleSeed: v.kind == .car ? v.owner % 6 * 10 : nil,
                          paintRow: v.kind == .truck ? .freightTruck : nil)
     }

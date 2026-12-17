@@ -1554,7 +1554,11 @@ extension CityRenderer {
             guard pass.visible.padded(12, 18).contains(p.cityProjection), staticPaths.groundWorldBounds.contains(p),
                   staticPaths.pathGraph.clearance(at: p, upTo: radius + 0.34) >= radius + 0.34,
                   staticPaths.occupancy.isClear(rect: p.citySquare(radius), clearances: Self.hammererBlockers) else { continue }
-            let z = staticPaths.terrain.elevation(p.x, p.y), anchor = Anchor3D(p, z)
+            let ground = staticPaths.terrain, z = ground.elevation(p.x, p.y)
+            let x = recipe.halfX, y = recipe.halfY
+            guard ground.elevation(p.x - x, p.y - y) == z, ground.elevation(p.x - x, p.y + y) == z,
+                  ground.elevation(p.x + x, p.y - y) == z, ground.elevation(p.x + x, p.y + y) == z else { continue }
+            let anchor = Anchor3D(p, z)
             let box = p.citySquare(radius).cityBox(z, z + 2.2), name = "belt-\(amount.kit.rawValue)"
             let entity = Entity(prefix + name + "-\(i)", anchor, box: box, target: .campground(index))
             let fraction = amount.fraction(i)

@@ -137,7 +137,10 @@ struct Hazards: Equatable, Sendable {
   func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool { if barrier?.intersects(a, b) == true { return false }
     let dx = b.x - a.x, dy = b.y - a.y
     guard dx * dx + dy * dy > 1e-9 else { return true }
+    let left = min(a.x, b.x), right = max(a.x, b.x), top = min(a.y, b.y), bottom = max(a.y, b.y)
     for s in stimuli {
+      if s.center.x + s.radius < left || s.center.x - s.radius > right
+        || s.center.y + s.radius < top || s.center.y - s.radius > bottom { continue }
       if s.contains(a) {
         if (a.x - s.center.x) * dx + (a.y - s.center.y) * dy < -1e-6 { return false }
       } else if cityPointSegmentDistance(s.center, a, b) < s.radius { return false } }

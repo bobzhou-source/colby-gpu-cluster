@@ -281,12 +281,16 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   var visiblePassengers: Int { roster.count { $0.walk.airborne && $0.body.opacity > 0 } }
   var plans = PlanQueue()
   private var flows = FlowCache(), clock = WorldClock()
+  // An exhausted search proves no node it reached can lead outside that set.
+  // This remains true for directed hazards (escaping a fire is not reversible).
+  private var exhaustedReach: [CGFloat] = []
   var navGraph: CityPathGraph { graph }
   fileprivate func apron(for plot: CityPlot) -> CGPoint {
     guard let node = graph.islandLanding(forPlot: plot.id) ?? graph.doorway(forPlot: plot.id) else { return plot.footprint.cityCenter }
     return nodePoint(node) }
   func setDynamicClosures(_ closures: WorldSpace.Closures) { guard graph.setDynamicClosures(closures) else { return }
     flows.invalidate()
+    exhaustedReach = []
     closureRevision &+= 1
     if hasOnlookers { reviewClosures = true }
     for a in roster {
@@ -398,6 +402,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let populationChanged = self.evacuating != evacuating || damage
     let stimuliChanged = self.stimuli != stimuli || old.reduceMotion && !input.reduceMotion || reviewClosures
     let closing = stimuliChanged && !populationChanged && stimuli.onlyAddingWalls(to: self.stimuli)
+    if stimuliChanged { exhaustedReach = [] }
     if stimuliChanged && (self.stimuli.isEmpty || stimuli.isEmpty || self.stimuli.king != stimuli.king) { flows.invalidate() }
     let oldCourt = self.stimuli.king?.court
     reviewClosures = false
@@ -950,7 +955,11 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var route: [Int] = []
     if kind == nil && start != goal {
       if graph.neighbors[start].contains(goal) && clear(graph.nodes[start], n) { route = [goal] }
-      else { guard plans.admit(a.body.id), let path = graph.path(from: start, to: goal, allowingEdge: stimuli.isEmpty ? nil : clear) else { return false }
+      else {
+        guard plans.admit(a.body.id) else { return false }
+        if !exhaustedReach.isEmpty, exhaustedReach[start].isFinite, !exhaustedReach[goal].isFinite { return false }
+        guard let path = graph.path(from: start, to: goal, onExhaustion: { exhaustedReach = $0 },
+                                    allowingEdge: stimuli.isEmpty ? nil : clear) else { return false }
         route = Array(path.dropFirst().reversed()) } }
     a.walk.stop(); a.walk.nodes = route; a.walk.goal = goal; a.walk.end = end
     if let end { let foot = a.activity?.foot
