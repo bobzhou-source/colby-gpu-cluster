@@ -1039,7 +1039,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     motion.civilianHulls.reset()
     for driver in drivers.values where driver.admitted {
       motion.civilianHulls.insert(driver.position, .init(id: 0, kind: .car, radius: Float(hypot(driver.style.length, driver.style.width) / 2),
-                                                        heading: driver.heading, style: driver.style))
+                                                        heading: driver.heading, style: driver.style, speed: Float(driver.speed)))
     }
   }
   mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
@@ -1094,7 +1094,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         for i in 0..<ambientCount { let id = streets.id(i)
           guard let c = drivers[id], c.admitted, c.speed > 0, let cell = field.index(c.position),
             field.flags[cell] & WorldField.road != 0, !field.blocksDriving(cell) else { continue }
-          if obstacles.gap(c, at: c.position, heading: c.heading).crash || c.speed > 1 && world.motion.sites.contains(where: { c.position.cityDistance($0) < 6 }) {
+          if c.speed > 1 && world.motion.sites.contains(where: { c.position.cityDistance($0) < 6 }) {
             pendingCrash = .init(cell: cell, id: id); break } } } }
     var timer = clock; lastTrafficSteps = 0
     timer.follow(authority, at: date, paused: reduceMotion) { _, tick in

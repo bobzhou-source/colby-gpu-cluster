@@ -188,7 +188,8 @@ struct Occupancy: Sendable {
         i = next[i] }
       return false } }
   struct Shape: Sendable { let id: UInt32, kind: Locomotion.Kind; var radius: Float, z: Float = 0, panic = false, loose = false
-    var heading: CGVector?, style: CityScale.Vehicle?, carrier: Int? }
+    var heading: CGVector?, style: CityScale.Vehicle?, carrier: Int?
+    var speed: Float = 0 }
   private(set) var shapes: [Shape] = [], maxRadius: Float = 0
   mutating func insert(_ p: CGPoint, _ shape: Shape) { append(p); shapes.append(shape); maxRadius = max(maxRadius, shape.radius) }
   mutating func insert(_ b: Locomotion.Body) { guard b.surface == .ground, !b.winching else { return }
@@ -368,6 +369,18 @@ struct Locomotion: Sendable {
       return false
     }
     return q
+  }
+  private func tireTrauma(_ b: Body) -> Float {
+    var pressure: Float = 0
+    _ = civilianHulls.contains(near: CGPoint(city: b.p), radius: CGFloat(civilianHulls.maxRadius + b.kind.trait.radius)) { i in
+      let s = civilianHulls.shapes[i]
+      guard s.speed > 0, let heading = s.heading, let style = s.style else { return false }
+      let hull = VehicleHull(center: civilianHulls.positions[i], heading: heading, style: style)
+      let depth = simd_length(hull.push(b.p, radius: b.kind.trait.radius) - b.p)
+      pressure += depth * Curve.lg(s.speed * s.speed * 0.35)
+      return false
+    }
+    return pressure
   }
   mutating func indexBodies(_ crews: [Crew]) {
     occupancy.reset()
@@ -735,6 +748,18 @@ struct Locomotion: Sendable {
         continue
       }
       let wasProne = b.prone
+      if b.surface == .ground || wasProne {
+        let pressure = tireTrauma(b)
+        if pressure > 0 {
+          b.trauma += pressure
+          b.flat = UInt8(clamping: Int(b.flat) + Int(36 * pressure))
+          b.smear = UInt8(clamping: Int(b.smear) + Int(24 * pressure))
+          if let cell = f.index(CGPoint(city: b.p)) {
+            f.depositBlood(cell, pressure, ink: b.bloodInk)
+            f.gore[cell] = LogByte.encode(LogByte.decode(f.gore[cell]) + pressure * 0.4)
+          }
+        }
+      }
       let attached = b.surface == .wall || b.surface == .mantle
       if b.stagger > 0 { b.stagger -= 1 }
       var push = SIMD3<Float>.zero, grip: Float = 0
@@ -802,7 +827,7 @@ struct Locomotion: Sendable {
       if b.kind == .zombie && b.surface == .ground && (b.tactic == .pound || b.hit >= 0 && step - b.hit < 4), climb(&b, step, f) { continue }
       if b.surface == .ground { let dv = occupancy.separation(&b, dt: Self.dt); push += SIMD3(dv.x, dv.y, 0) }
       b.v.x += (b.desired.x - b.v.x) * 0.6 + push.x; b.v.y += (b.desired.y - b.v.y) * 0.6 + push.y; b.v.z = 0
-      let speed = simd_length_squared(b.v), vmax = b.kind.vmax
+      let speed = simd_length_squared(b.v), vmax = b.kind.vmax * (0.2 + 0.8 * Curve.ss(0, 0.65, b.vitality))
       if speed > vmax * vmax { b.v *= vmax / sqrt(speed) }
       var q = b.p + b.v * Self.dt
       if b.surface == .roof { let r = boxes[Int(b.box)]
@@ -2282,7 +2307,7 @@ extension Locomotion {
         let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0, bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
         if b.load == 2 && !remains.contains(where: { Int32($0.id) == b.target }) { b.load = 0; b.target = -1 }
         if b.load != 2, c.thermal == nil, c.phase == .working, b.kind == .worker || b.kind == .hazmat,
-           active || b.tactic == .bag, !bodies.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
+           active || b.tactic == .bag, !remains.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
            bag(&b, f, bounds, step) { continue }
         if active, let z, build(&b, c, z, f, step, threats, &work) { continue }
         if !active || b.load == 2 {
@@ -2316,9 +2341,15 @@ extension Locomotion {
       if let p = bodies[i].aim, let j = f.index(CGPoint(city: p)), f.sealed[j] == 255 { bodies[i].load = 0 } } }
     if leaving { bodies.removeAll { if let e = retirements[$0.id] { return e.kind != .settle }; return false } } }
   private mutating func swarm(_ b: inout Body, field f: WorldField, step: Int, work: inout WallWork) {
-    if b.kind == .runner && b.turn >= 0 {
-      if step >= b.turn { b.kind = .zombie; b.hp = Kind.zombie.health; emit(.turn, b.p, b.p + Self.chest, step, b.id) }
-      return }
+    if b.kind == .runner, b.viral > 0 {
+      let load = Float(b.viral)
+      b.viral = Float16(load + Self.dt * (0.04 + 0.1 * Curve.phi(load)))
+      if b.viral >= 0.65 {
+        b.kind = .zombie
+        b.turn = step
+        emit(.turn, b.p, b.p + Self.chest, step, b.id)
+      }
+    }
     let zombie = b.kind == .zombie, ord = Int(b.plot)
     let free = loose(b, f), limit = ord == 0 || free ? nil : f.islandOrd[ord] ? f.plotRects[ord] : f.perimeterRects[ord]
     var prey: Int?, rank = Float.infinity, runnerFirst = false, pack = SIMD2<Float>.zero, neighbors: Float = 0
@@ -2349,7 +2380,11 @@ extension Locomotion {
     let lunging = b.tactic == .lunge && b.cooldown == 3
     if let prey, close && d < 0.7 && (b.cooldown == 0 || lunging || (b.tactic == .lunge && b.impactTime > 0)) {
       let o = bodies[prey]; b.cooldown = 4
-      if o.kind == .runner && o.turn < 0 { bodies[prey].turn = step + 2; emit(.bite, b.p + Self.chest, o.p + Self.chest, step, o.id) }
+      if o.kind == .runner {
+        bodies[prey].viral += Float16(0.14 + 0.16 * Curve.phi(Float(b.viral)))
+        bodies[prey].evacuating = false
+        emit(.bite, b.p + Self.chest, o.p + Self.chest, step, o.id)
+      }
       if o.kind.crew { impulses.append(.init(o: o.p, dir: dir, radius: 0.6, force: 3, damage: 1, body: o.id)) }
     } else if close && b.cooldown == 0 { b.tactic = .lunge; b.cooldown = 4; b.desired = dir * min(6, (d - 0.5) / Self.dt); return }
     b.tactic = blocked(b.p + Self.chest, b.p + SIMD3(dir.x, dir.y, 0) * min(2, d) + Self.chest) ? .pound : .hunt
