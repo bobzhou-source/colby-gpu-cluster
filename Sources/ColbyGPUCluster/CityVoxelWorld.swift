@@ -591,6 +591,32 @@ struct CityTerrainField {
     if let bed = canyon?.bedrockZ(at: point) { return max(bed, CanyonTerrain.waterZ) }
     if river?.contains(point) == true, island?.contains(point) != true { return Water.surfaceZ }
     return grid.cellIndex(x, y).map { CGFloat(grid.heights[$0]) / Self.texelsPerUnit } ?? 0 }
+  // The rendered banks have vertical risers. Use the exact occupied cells,
+  // not the chunk bounds (which include the paths between two banks).
+  func registerBanks(in solids: inout WorldSpace.Statics) {
+    var runs: [Range<Int>: Int] = [:]
+    for row in 0...grid.rows {
+      var next: [Range<Int>: Int] = [:]
+      if row < grid.rows {
+        let base = row * grid.columns
+        var col = 0
+        while col < grid.columns {
+          guard grid.heights[base + col] > 0 else { col += 1; continue }
+          let start = col
+          repeat { col += 1 } while col < grid.columns && grid.heights[base + col] > 0
+          let span = start..<col
+          next[span] = runs.removeValue(forKey: span) ?? row
+        }
+      }
+      for span in runs.keys.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        let start = runs[span]!, pitch = Self.pitch
+        solids.register(rect: CGRect(x: bounds.minX + CGFloat(span.lowerBound) * pitch,
+          y: bounds.minY + CGFloat(start) * pitch, width: CGFloat(span.count) * pitch,
+          height: CGFloat(row - start) * pitch), tag: .terrain)
+      }
+      runs = next
+    }
+  }
   func visibleChunks(intersecting rect: CGRect) -> [Int] { index.indices(intersecting: rect) }
   func foothillPines(avoiding forest: [Tree], occupancy: WorldSpace.Statics) -> [Tree] { var pines: [Tree] = []
     let (rows, columns) = (grid.rows, grid.columns), site = 7

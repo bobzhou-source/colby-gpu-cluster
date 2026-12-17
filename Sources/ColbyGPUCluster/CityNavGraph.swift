@@ -251,12 +251,15 @@ struct CityPathGraph: Sendable {
                       world.motion.walkable(from: foot, to: foot, field: world.field) else { return }
                 best = q; distance = d
             }
-            world.motion.nearby(n.point.citySquare(2 * radius)) { _, box in
+            func fit(_ box: CityWorldBox) {
                 let r = box.footprint.cityInset(-0.31)
                 guard r.contains(n.point), box.minZ <= n.z + 0.55, box.maxZ > n.z + 0.001 else { return }
                 consider(.init(x: r.minX, y: n.y)); consider(.init(x: r.maxX, y: n.y))
                 consider(.init(x: n.x, y: r.minY)); consider(.init(x: n.x, y: r.maxY))
             }
+            let area = n.point.citySquare(2 * radius)
+            world.motion.nearby(area) { _, box in fit(box) }
+            world.field.streetSolids.visit(area) { f in fit(f.rect.cityBox(0, 1.5)); return false }
             guard let best else { continue }
             nodes[i] = .init(id: i, point: best, z: n.z, kind: n.kind, plotID: n.plotID)
             changed = true
@@ -409,6 +412,10 @@ struct CityPathGraph: Sendable {
             }
         }
         world.motion.nearby(bounds) { _, box in corners(box) }
+        world.field.streetSolids.visit(bounds) { f in
+            if f.rect.intersects(bounds) { corners(f.rect.cityBox(0, 1.5)) }
+            return false
+        }
         for site in world.field.districtSolids.footprints where site.rect.intersects(bounds) {
             corners(site.rect.cityBox(0, site.tag == .hospital ? 8.4 : 1.5))
         }

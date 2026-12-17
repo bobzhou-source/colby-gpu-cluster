@@ -1133,8 +1133,9 @@ struct Locomotion: Sendable {
     let x = max(r.minX - a.x, a.x - r.maxX), y = max(r.minY - a.y, a.y - r.maxY)
     return x >= y && (a.x <= r.minX && b.x < a.x || a.x >= r.maxX && b.x > a.x) ||
       y >= x && (a.y <= r.minY && b.y < a.y || a.y >= r.maxY && b.y > a.y) }
-  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = 0.3) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
-    guard !barriers.isEmpty || walls && (!boxes.isEmpty || !gatePiers.isEmpty || !f.districtSolids.footprints.isEmpty) else { return nil }
+  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = 0.3,
+                     street: Bool = false) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
+    guard street || !barriers.isEmpty || walls && (!boxes.isEmpty || !gatePiers.isEmpty || !f.districtSolids.footprints.isEmpty) else { return nil }
     let a = CGPoint(city: p), b = CGPoint(city: q), span = CGRect.citySpan(a, b).cityInset(-inset)
     var hit: (Float, Int, CityWorldBox, Int)?
     func test(_ box: CityWorldBox, _ cell: Int, pier: Bool = false) {
@@ -1153,6 +1154,10 @@ struct Locomotion: Sendable {
       hit = (Float(t), axis, box, cell) }
     if walls, !boxes.isEmpty { nearby(span) { _, box in test(box, -1) } }
     if hit?.0 == 0 { return hit }
+    if street, f.streetSolids.visit(span, { footprint in
+      if footprint.rect.intersects(span) { test(footprint.districtBox, -1) }
+      return hit?.0 == 0
+    }) { return hit }
     if walls, !f.districtSolids.footprints.isEmpty {
       if f.districtSolids.visit(span, { footprint in
         test(footprint.districtBox, -1)
@@ -1164,7 +1169,7 @@ struct Locomotion: Sendable {
     nearbyBarrier(span, f) { i, box in test(box, barrierCell[i]) }
     return hit }
   func walkable(from p: SIMD3<Float>, to q: SIMD3<Float>, field: WorldField) -> Bool {
-    sweep(p, q, field) == nil }
+    sweep(p, q, field, street: true) == nil }
   // Market queues and inspections are authored as points, not routes. Pick the nearest
   // free side of the storefront, keeping the requested elevation on an upper deck.
   func standingRoom(_ p: SIMD3<Float>, _ field: WorldField) -> SIMD3<Float>? {
@@ -1224,14 +1229,14 @@ struct Locomotion: Sendable {
     }) { return b.p }
     return candidate
   }
-  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3,
+  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3, street: Bool = false,
                      firstHit: (t: Float, axis: Int, box: CityWorldBox, cell: Int)? = nil) -> SIMD3<Float> {
     var p = b.p, d = q - p
     for pass in 0..<2 {
       let end = p + d
       // Reconstructing q can round differently from the original goal.
       let known = pass == 0 && end == q ? firstHit : nil
-      guard let h = known ?? sweep(p, end, f, inset: inset) else { p = end; break }
+      guard let h = known ?? sweep(p, end, f, inset: inset, street: street) else { p = end; break }
       let t = max(0, h.t - 0.01)
       p += d * t; d *= 1 - t; d[h.axis] = 0; b.v[h.axis] = 0
       if d == .zero { break }
@@ -1596,6 +1601,9 @@ struct WorldField: Sendable {
   }
   var conduits = [Conduit](), hardware = [Int: Hardware](), circuitGain = [String: Double]()
   var hospitalSites = [CityHospitalSite](), repairStaff = [String: Int]()
+  // Geometry shared by landing, swept movement and local detours. Keep it
+  // separate from combat walls and from replaceable district extensions.
+  private(set) var streetSolids = WorldSpace.Statics()
   var districtSolids = WorldSpace.Statics(), districts = [CityDistrictClusters.Placement]()
   private var districtWords = [UInt64]()
   mutating func growDistricts(_ plots: [CityPlot], sites: [String: SiteLifecycle], paths: CitySceneStaticPaths) {
@@ -1801,6 +1809,16 @@ struct WorldField: Sendable {
   private init(w: Int, h: Int, origin: CGPoint, cell: CGFloat, layout: (CityScape, CitySceneStaticPaths)?) { precondition((1...Self.maxCells).contains(w) && (1...Self.maxCells).contains(h))
     (self.w, self.h, self.origin, self.cell) = (w, h, origin, cell)
     pathGraph = layout?.1.pathGraph
+    if let paths = layout?.1 {
+      for f in paths.occupancy.footprints {
+        switch f.tag {
+        case .tree, .lamp, .fixture, .shop, .prop, .parkedCar, .campground:
+          streetSolids.register(rect: f.rect, tag: f.tag)
+        default: break
+        }
+      }
+      paths.terrain.registerBanks(in: &streetSolids)
+    }
     hospitalSites = layout?.1.hospitalSites ?? []
     kaijuCorridor = layout?.1.kaijuHabitat.corridor
     valley = layout?.1.worldLayout.valley
@@ -2429,7 +2447,7 @@ struct Statics: Sendable, Equatable {
     let rect = footprints[i].rect
     extent = extent.union(rect)
     _ = Tile.contains(in: rect, pitch: Self.pitch) { tiles[$0, default: []].append(i); return false } }
-  fileprivate func visit(_ area: CGRect, _ include: (Footprint) -> Bool) -> Bool {
+  @discardableResult func visit(_ area: CGRect, _ include: (Footprint) -> Bool) -> Bool {
     guard area.maxX >= extent.minX, area.minX <= extent.maxX, area.maxY >= extent.minY, area.minY <= extent.maxY else { return false }
     let lo = Tile(area.origin, pitch: Self.pitch), hi = Tile(area.cityEnd, pitch: Self.pitch)
     if lo == hi { return tiles[lo]?.contains { include(footprints[$0]) } == true }
@@ -3286,11 +3304,11 @@ extension Locomotion {
          || b.p.z != b.prev.z && dryFoot != b.p && !walkable(from: b.p, to: b.p, field: field) { b.p = b.prev }
       b.bend = nil }
     b.p = clearVehicleHulls(b.p, radius: mode.radius)
-    if let first = sweep(b.prev, b.p, field) {
-      let goal = b.p; b.p = b.prev; b.p = slide(&b, to: goal, field, firstHit: first) }
+    if let first = sweep(b.prev, b.p, field, street: true) {
+      let goal = b.p; b.p = b.prev; b.p = slide(&b, to: goal, field, street: true, firstHit: first) }
     else { cleared = b.p }
     if b.p.z < b.prev.z {
-      if sweep(b.p, b.p, field) != nil { b.p = b.prev }
+      if !walkable(from: b.p, to: b.p, field: field) { b.p = b.prev }
       else { dryFoot = b.p } }
     let here = SIMD2(b.p.x, b.p.y), previous = SIMD2(b.prev.x, b.prev.y)
     // A previously resolved neighbour cannot move again this tick. Apply
@@ -3312,7 +3330,7 @@ extension Locomotion {
     let start = b.p
     func trial(_ offset: SIMD2<Float>) -> SIMD3<Float>? {
       guard let end = dry(start + SIMD3(offset.x, offset.y, 0), field),
-            abs(end.z - start.z) <= mode.stepH, sweep(start, end, field) == nil else { return nil }
+            abs(end.z - start.z) <= mode.stepH, walkable(from: start, to: end, field: field) else { return nil }
       dryFoot = end
       return end }
     if let end = trial(delta) { b.p = end; return }
