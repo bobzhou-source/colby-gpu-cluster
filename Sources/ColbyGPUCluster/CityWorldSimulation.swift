@@ -141,19 +141,40 @@ struct WorldClock: Sendable {
             acc -= Self.dt; simTime += Self.dt; step += 1
             tick(self, date - acc) } } }
 struct WorldSky: Sendable {
-    private(set) var tier = WeatherTier.calm
-    private var changedAt: Date?
-    mutating func advance(queue: Double, at date: Date) { guard changedAt.map({ date.timeIntervalSince($0) >= 120 }) != false else { return }
-        let next: WeatherTier
-        switch tier {
-        case .calm where queue >= 0.15: next = .active
-        case .active where queue < 0.08: next = .calm
-        case .active where queue >= 0.45: next = .surge
-        case .surge where queue < 0.30: next = .active
-        case .surge where queue >= 0.90: next = .storm
-        case .storm where queue < 0.65: next = .surge
-        default: return }
-        (tier, changedAt) = (next, date) } }
+    var atmosphere = CityAtmosphere.june
+    var queueTarget = 0.0
+    private var sampledAt: Date?, gradeAt: Date?
+    var tier: WeatherTier { let s = atmosphere.storm
+        return s < 0.25 ? .calm : s < 0.5 ? .active : s < 0.75 ? .surge : .storm }
+    mutating func advance(queue: Double, at date: Date, demo: Bool = false, dayFraction: Double? = nil,
+                          stormOverride: Double? = nil, dread: Double = 0, fire: Double = 0, wind: Double = 0) {
+        queueTarget = queue
+        let dt = sampledAt.map { max(0, date.timeIntervalSince($0)) } ?? WorldClock.dt
+        let initial = sampledAt == nil
+        sampledAt = date
+        func smooth(_ x: Double, _ target: Double, rise: Double, fall: Double) -> Double {
+            x + (target - x) * -expm1(-dt / (target > x ? rise : fall)) }
+        var a = atmosphere
+        let solar = CityPalette.solarGeometry(date), pin = CityPalette.pinnedDayFraction
+        a.dayOfYear = CityPalette.pinnedDayOfYear ?? (demo || pin != nil ? CityPalette.midsummer : solar.dayOfYear)
+        a.sunPeak = CityPalette.sunPeak(dayOfYear: a.dayOfYear)
+        a.storm = stormOverride ?? smooth(a.storm, max(0, queue), rise: 60, fall: 180)
+        a.cloud = CityAtmosphere.cloud(storm: a.storm)
+        let overcast = Curve.ss(0.25, 0.9, a.cloud)
+        a.overcast = initial || stormOverride != nil ? overcast : smooth(a.overcast, overcast, rise: 30, fall: 90)
+        let temp = CityPalette.climate(dayOfYear: a.dayOfYear, t: pin ?? dayFraction ?? solar.t, overcast: a.overcast)
+        a.tempC = initial ? temp : smooth(a.tempC, temp, rise: 120, fall: 120)
+        a.coldness = CityAtmosphere.coldness(tempC: a.tempC)
+        a.precip = CityAtmosphere.precipitation(storm: a.storm)
+        a.dread = dread; a.ash = 0.8 * CityAtmosphere.phi(dread) + CityAtmosphere.phi(fire / 400)
+        a.strikeRate = CityAtmosphere.strikeRate(storm: a.storm, coldness: a.coldness, dread: dread)
+        a.wind = SIMD2(0.90, -0.43) * (wind + 0.3 * CityAtmosphere.phi(a.storm))
+        (a.autumn, a.dormant) = CityPalette.foliage(dayOfYear: a.dayOfYear)
+        if gradeAt.map({ date.timeIntervalSince($0) >= 20 }) != false {
+            let next = a.grade.approach(a.overcast, max(a.wetness, 0.8 * a.liquid), a.snowCover, a.chill,
+                                       CityAtmosphere.phi(dread), max(a.autumn, a.dormant * 2 / 3))
+            if next != a.grade || initial { a.grade = next; gradeAt = date } }
+        atmosphere = a } }
 struct FireCluster: Sendable { let id, cell: Int, point: CGPoint, z: CGFloat, plotID: String, intensity, mass: Double }
 final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double
     let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
@@ -348,12 +369,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge))) }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
-    mutating func advance(to date: Date, paused: Bool = false, coalescingWake: Bool = false, wet: Bool? = nil, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }, sync: (inout Self) -> Void = { _ in }) {
+    mutating func advance(to date: Date, paused: Bool = false, coalescingWake: Bool = false, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }, sync: (inout Self) -> Void = { _ in }) {
         var timer = clock
         timer.advance(to: date, paused: paused, coalescingWake: coalescingWake) { next, stamp in
             clock = next; damagePlots.removeAll(keepingCapacity: true)
             let proposed = inputs(&self, stamp)
-            stepField(wet: wet ?? (sky.tier >= CityWorldPolicy.rainTier), inputs: proposed, sync: sync) }
+            stepField(inputs: proposed, sync: sync) }
         clock = timer }
     mutating func ignite(_ i: Int, strength: UInt8 = 255) {
         guard max(field.water[i], field.waterLevel[i]) < 77, field.fuel[i] > 0 else { return }
@@ -626,7 +647,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             containments.contains { $0.value.strength > 0 && phase($0.key).map { $0 == .spreading || $0 == .holding } == true }
         if !ward { wardRadius = 0 }
         wardSince = ward || CityWorldSimulation.titanWakeTarget(cpuFraction: sky.signals.cpuLoad) > 0 ? wardSince ?? now : nil }
-    mutating func stepField(wet: Bool, inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
+    mutating func stepField(inputs: WorldInputs = .init(), sync: (inout Self) -> Void = { _ in }) {
         if inputs.parcels.count == 256 { parcels = inputs.parcels }
         else { for p in inputs.parcels { if parcels.count < 256 { insert(p) } else { parcelsDropped &+= 1 } } }
         arriveParcels(); combatTiming?.mark(.parcels)
@@ -676,7 +697,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             !field.islandOrd[Int(body.plot)] { updateUtility(field.plotIDs[Int(body.plot) - 1]) } }
         combatTiming?.resolved()
         if !motion.pendingSpills.isEmpty { spread() }; if !zones.isEmpty { spores(zones) }
-        reclaim(); if !field.active.isEmpty { burn(wet); cluster() }; combatTiming?.mark(.burn)
+        reclaim(); if !field.active.isEmpty { burn(); cluster() }; combatTiming?.mark(.burn)
         for id in damagePlots.sorted() { updateUtility(id) }
         if crews.contains(where: { ($0.role == .utility || $0.role == .golem) && $0.deployed }) { restore() }
         if !zones.isEmpty { finishContainments(zones); refreshWalls() }; combatTiming?.mark(.containments)
@@ -953,7 +974,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if !grows && delta > 0 { field.neighbors(i) { if field.moss[$0] > moss { grows = true } } }
                 if delta < 0 || grows && field.fire[i] == 0 { field.moss[i] = UInt8(Int(moss) + delta.clamped(to: -16...16)); field.markDecals() } }
             if field.flags[i] & WorldField.building == 0, field.moss[i] >> 1 > field.fuel[i] { field.fuel[i] = field.moss[i] >> 1 } } }
-    private mutating func burn(_ wet: Bool) { var rng = SplitMix64(state: seed ^ UInt64(clock.step))
+    private mutating func burn() { var rng = SplitMix64(state: seed ^ UInt64(clock.step))
+        let liquid = sky.atmosphere.liquid
         // Only a live fire radiates. Hot telemetry alone must not leave a permanent active fringe.
         let radiating = field.active.contains { field.fire[Int($0)] > 0 }
         if radiating { for k in field.active.indices { let i = Int(field.active[k])
@@ -966,15 +988,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let h = Int(field.heat[j])
                 sum += h; count += 1; peak = max(peak, h); burning = burning || field.fire[j] > 0 }
             let damp = Int(max(field.water[i], field.waterLevel[i]))
-            let evaporation = (wet ? (clock.step.isMultiple(of: 2) ? 2 : 1) : 5) + (old > 0 ? Int(field.heat[i]) >> 3 : 0)
-            let water = max(0, Int(field.water[i]) + (wet && (old > 0 || burning) ? 9 : 0) - evaporation)
+            let evaporation = Int((5 - 3.5 * Curve.ss(0.0, 1.0, liquid)).rounded()) + (old > 0 ? Int(field.heat[i]) >> 3 : 0)
+            let water = max(0, Int(field.water[i]) + (old > 0 || burning ? Int((9 * liquid).rounded()) : 0) - evaporation)
             if (field.water[i] == 0) != (water == 0) || (field.water[i] >= 128) != (water >= 128) { field.markDecals() }
             field.water[i] = UInt8(clamping: water)
             var fire = 0
             if old > 0 { let fuel = max(0, Int(field.fuel[i]) - max(1, (old + 25) / 50))
                 if field.moss[i] > 0 { field.moss[i] = UInt8(clamping: Int(field.moss[i]) - old / 8); field.markDecals() }
                 field.fuel[i] = UInt8(fuel)
-                if fuel > 0, max(damp, water) < 77 { fire = min(255, max(0, old + 13 - damp * (wet ? 3 : 1) / 25)) }
+                if fuel > 0, max(damp, water) < 77 { fire = min(255, max(0, old + 13 - Int(Double(damp) * (1 + 2 * liquid) / 25))) }
                 if i == sustained { fire = damp > 0 ? 166 : 255; field.fuel[i] = 180 }
                 if fire == 0 {
                     anchors[i] = nil; sources[i] = nil
@@ -985,7 +1007,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             } else if burning, sum * 100 > 55 * 255 * count, field.fuel[i] > 25, max(damp, water) < 51, rng.next() & 3 == 0 { sparks.append(i) }
             field.setFire(i, UInt8(fire))
             if fire > 200 && wind != .zero && rng.next() & 31 == 0 { embers.append(i) }
-            let target = radiating ? min(255, max(peak * (wet ? 2 : 4) / 5, fire + ambient)) : ambient
+            let target = radiating ? min(255, max(Int(Double(peak) * (0.8 - 0.4 * Curve.ss(0.0, 1.0, liquid))), fire + ambient)) : ambient
             let h = Int(field.heat[i]), next = UInt8(h + (target - h).clamped(to: -32...64))
             if next != h { heat.append((i, next)) }
             let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
@@ -1491,7 +1513,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         return result }
     func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, lod: CrowdLOD? = nil, reduceMotion still: Bool,
         moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil,
-        sample: CityPalette.Sample? = nil, fantasyShowcase show: CityFantasyShowcase? = nil, sky prepared: Director.Sky? = nil) -> CityFrameState {
+        sample: CityPalette.Sample? = nil, fantasyShowcase show: CityFantasyShowcase? = nil, sky prepared: Director.Sky? = nil, demo: Bool = false) -> CityFrameState {
         prune(date)
         let time = beat(at: date), layout = p.agentLayoutID, telemetry = previousObservation?.telemetry ?? .empty
         func makeSky(_ m: ClusterMood) -> Director.Sky {
@@ -1524,20 +1546,20 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         // Short gaps can still finish active site work; the presentation followers never replay the whole gap.
         let settle = !worldState.clock.isWake(at: date, after: 240) &&
             (pressureChanged || !worldState.changing.isEmpty || !worldState.containments.isEmpty || !worldState.remodels.isEmpty)
-        worldState.advance(to: date, coalescingWake: !settle, wet: prepared != nil || override != nil ? sky.policy.wet : nil, inputs: { state, tick in
+        worldState.advance(to: date, coalescingWake: !settle, inputs: { state, tick in
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
-            if let sample = skySample, tick >= sample.date {
-                skySample = nil
-                let previous = state.sky.tier
-                state.sky.advance(queue: sample.queue, at: tick)
-                if state.sky.tier != previous {
-                    drift = (tick, cloudTravel(at: tick))
-                    mood = mood.withWeatherTier(state.sky.tier)
-                    if override == nil {
-                        m = mood
-                        if prepared == nil { sky = makeSky(m) } }
-                    _ = apply(CollectionOfOne(ClusterWorldEvent.weatherTierChanged(from: previous, to: state.sky.tier)), scape, tick) } }
+            if let sample = skySample, tick >= sample.date { skySample = nil; state.sky.queueTarget = sample.queue }
+            let previous = state.sky.tier
+            let dread = (sky.omens.abyss == nil ? 0.0 : 0.6) + (sky.omens.doomsday ? 0.4 : 0)
+            state.sky.advance(queue: state.sky.queueTarget, at: tick, demo: demo, dayFraction: demo ? sample?.t : nil,
+                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, dread: dread,
+                fire: state.fires.reduce(0) { $0 + $1.mass }, wind: m.wind)
+            if override == nil, state.sky.tier != previous {
+                drift = (tick, cloudTravel(at: tick))
+                mood = mood.withWeatherTier(state.sky.tier); m = mood
+                if prepared == nil { sky = makeSky(m) }
+                _ = apply(CollectionOfOne(ClusterWorldEvent.weatherTierChanged(from: previous, to: state.sky.tier)), scape, tick) }
             if pressureChanged, tick >= stamp || state.plots.isEmpty { for (id, payload) in incoming { state.schedule(id, payload) }
                 incoming.removeAll(keepingCapacity: true)
                 state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)

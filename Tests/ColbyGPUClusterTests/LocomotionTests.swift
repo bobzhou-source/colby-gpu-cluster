@@ -17,7 +17,7 @@ import simd
         let crashes = traffic.takeCrushed(world.motion.planted, field: world.field)
         XCTAssertEqual(crashes.map(\.id), ["parked"])
         XCTAssertTrue(traffic.takeCrushed(world.motion.planted, field: world.field).isEmpty)
-        world.stepField(wet: false, inputs: .init(crashes: crashes))
+        world.stepField(inputs: .init(crashes: crashes))
         let wreck = try XCTUnwrap(world.wrecks[cell])
         XCTAssertTrue(wreck.crushed)
         XCTAssertLessThan(CityRenderer.wreckPose(wreck, in: world.snapshot()).point.cityDistance(p), 0.5)

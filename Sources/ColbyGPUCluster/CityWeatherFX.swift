@@ -8,6 +8,58 @@ struct RGB: Equatable, Sendable {
 
 struct CityPaletteFrame: Equatable, Sendable { let key: Int, sample: CityPalette.Sample }
 
+/// W38 quantized weather render key (§3.3): the only way cached renderers see weather.
+struct Grade: Hashable, Sendable {
+    let bits: UInt16
+    static let clear = Grade(o: 0, w: 0, s: 0, k: 0, d: 0, f: 0)
+    static let levels: [UInt16] = [12, 4, 4, 4, 4, 4], shifts: [UInt16] = [0, 4, 6, 8, 10, 12]
+    init(bits: UInt16) { self.bits = bits }
+    init(o: Int, w: Int, s: Int, k: Int, d: Int, f: Int) {
+        var b: UInt16 = 0
+        for (n, v) in [o, w, s, k, d, f].enumerated() { b |= UInt16(min(max(v, 0), Int(Self.levels[n]) - 1)) << Self.shifts[n] }
+        bits = b }
+    func level(_ n: Int) -> Int { Int((bits >> Self.shifts[n]) & (n == 0 ? 15 : 3)) }
+    var overcast: Double { Double(level(0)) / 11 }
+    var wet: Double { Double(level(1)) / 3 }
+    var snow: Double { Double(level(2)) / 3 }
+    var chill: Double { Double(level(3)) / 3 }
+    var dread: Double { Double(level(4)) / 3 }
+    var foliage: Double { Double(level(5)) / 3 }
+    /// Plate-relevant mask (`o`, `w`, `f`).
+    var plate: UInt16 { bits & 0x303F }
+    /// Schmitt-quantized commit toward raw [0,1] inputs: a field moves only once its value clears the level by ±0.65 step.
+    func approach(_ o: Double, _ w: Double, _ s: Double, _ k: Double, _ d: Double, _ f: Double) -> Grade {
+        func step(_ n: Int, _ x: Double) -> UInt16 {
+            let v = min(max(x, 0), 1) * Double(Self.levels[n] - 1), cur = level(n)
+            return UInt16(abs(v - Double(cur)) > 0.65 ? Int(v.rounded()) : cur) << Self.shifts[n] }
+        return Grade(bits: step(0, o) | step(1, w) | step(2, s) | step(3, k) | step(4, d) | step(5, f)) }
+    /// Legacy binary fixtures: storm → full overcast and full wet glint.
+    static func legacy(storm: Bool, rain: Bool) -> Grade { storm ? Grade(o: 11, w: 3, s: 0, k: 0, d: 0, f: 0) : rain ? Grade(o: 11, w: 2, s: 0, k: 0, d: 0, f: 0) : .clear } }
+
+/// W38 one climate/atmosphere value driving every weather-facing system (§5.1).
+struct CityAtmosphere: Equatable, Sendable {
+    var dayOfYear = CityPalette.midsummer, sunPeak = 1.0, tempC = 22.0, coldness = 0.0, overcast = 0.0, cloud = 0.12, storm = 0.0
+    var precip = 0.0, ash = 0.0, wetness = 0.0, snowCover = 0.0, dread = 0.0, strikeRate = 0.0, autumn = 0.0, dormant = 0.0
+    var wind = SIMD2<Double>(0.6, 0.25), grade = Grade.clear
+    var liquid: Double { precip * (1 - coldness) }
+    var frozen: Double { precip * coldness }
+    var frost: Double { let x = max(0, -tempC) / 8; return x / (1 + x) }
+    var chill: Double { Curve.ss(5, -10, tempC) }
+    var huddle: Double { max(Curve.ss(6, -8, tempC), Curve.ss(0.05, 0.5, frozen)) }
+    static let june = CityAtmosphere()
+    static func precipitation(storm: Double) -> Double { Curve.ss(0.35, 0.9, storm) + 0.25 * phi(max(0, storm - 0.9)) }
+    static func cloud(storm: Double) -> Double { 0.12 + 0.88 * (1 - exp(-2.2 * storm)) }
+    static func coldness(tempC: Double) -> Double { 1 - Curve.ss(-2, 3, tempC) }
+    static func phi(_ x: Double) -> Double { x / (1 + x) }
+    /// Narration/fixture tier → equivalent storm scalar (inverse of the 0.25/0.5/0.75 label boundaries).
+    static func storm(tier: WeatherTier) -> Double { [0, 0.42, 0.7, 1.2][tier.rawValue] }
+    /// Storm veil α (§3.6) and the blizzard whiteout α.
+    var veil: Double { 0.07 * Curve.ss(0.3, 0.9, overcast) * (1 - 0.5 * coldness) }
+    var whiteout: Double { 0.22 * (1 - exp(-max(0, frozen - 0.6))) }
+    /// Strike rate λ (s⁻¹): storm strikes plus abyss lightning; thundersnow ×0.4.
+    static func strikeRate(storm: Double, coldness: Double, dread: Double) -> Double {
+        0.1 * phi(max(0, storm - 0.8) / 0.4) * (1 - 0.6 * coldness) + dread * (1 + 3 * dread) / 13.7 } }
+
 enum CityPalette {
     struct Sample: Equatable, Sendable {
         let t: Double, skyTop, skyHorizon: RGB
@@ -16,14 +68,39 @@ enum CityPalette {
     nonisolated(unsafe) static var pinnedDayFraction: Double?
     static let surfaceDaylightLift = 0.82
     /// USNO low-precision sun from UTC: sunrise 0.25, noon 0.5, sunset 0.75, independent of the Mac's zone and DST.
-    static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double {
+    static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double { solarGeometry(date, latitude: latitude, longitude: longitude).t }
+    /// W38 season pin; pinned fixtures and demo mode default to June 21 (doy 172) so W37 lighting is reproduced exactly.
+    nonisolated(unsafe) static var pinnedDayOfYear: Double?
+    static let midsummer = 172.0, latitude = 44.563
+    /// One ecliptic/declination computation shared by the day clock and the season (W38 §3.1).
+    static func solarGeometry(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> (t: Double, dayOfYear: Double, dec: Double) {
         let rad = Double.pi / 180, days = date.timeIntervalSince1970 / 86_400, d = days - 10_957.5, g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d
         let ecliptic = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad, obliquity = (23.439 - 3.6e-7 * d) * rad, dec = asin(sin(obliquity) * sin(ecliptic)), phi = latitude * rad, h0 = -0.833 * rad
         let eqt = remainder(q - atan2(cos(obliquity) * sin(ecliptic), cos(ecliptic)) / rad, 360), hour = Motion.cycle(days + (longitude + eqt) / 360, period: 1) * 2 * .pi - .pi
         let arc = acos(min(1, max(-1, (sin(h0) - sin(phi) * sin(dec)) / (cos(phi) * cos(dec))))), alt = asin(sin(phi) * sin(dec) + cos(phi) * cos(dec) * cos(hour))
-        if abs(hour) <= arc { return 0.5 + 0.25 * hour / arc }
+        let doy = Motion.cycle(d + 0.5, period: 365.2422)
+        if abs(hour) <= arc { return (0.5 + 0.25 * hour / arc, doy, dec / rad) }
         let deep = max((abs(hour) - arc) / (.pi - arc), (acos(min(1, max(-1, sin(alt - h0) / cos(phi)))) - .pi / 2) / (.pi / 2))
-        return hour > 0 ? 0.75 + 0.25 * deep : 0.25 - 0.25 * deep }
+        return (hour > 0 ? 0.75 + 0.25 * deep : 0.25 - 0.25 * deep, doy, dec / rad) }
+    static func dayOfYear(date: Date, demo: Bool) -> Double { pinnedDayOfYear ?? (demo || pinnedDayFraction != nil ? midsummer : solarGeometry(date).dayOfYear) }
+    static func declination(dayOfYear doy: Double) -> Double { asin(sin(23.44 * .pi / 180) * sin(2 * .pi * (doy - 80) / 365.2422)) * 180 / .pi }
+    /// Real noon sun height relative to the solstice: exactly 1 on doy 172, 0.403 on Dec 17.
+    static func sunPeak(dayOfYear doy: Double) -> Double {
+        func noon(_ d: Double) -> Double { sin((90 - abs(latitude - declination(dayOfYear: d))) * .pi / 180) }
+        return noon(doy) / noon(midsummer) }
+    /// Waterville air temperature (°C): seasonal normal plus a C¹ diurnal swing flattened by cloud.
+    static func climate(dayOfYear doy: Double, t: Double, overcast: Double) -> Double {
+        let c = cos(2 * .pi * (doy - 20) / 365.2422), mean = 6.5 - 14.5 * c, amplitude = 5.75 - 0.75 * c
+        let u = t < 0.25 ? t + 1 : t
+        let shape = u <= 0.62 ? -cos(.pi * (u - 0.25) / 0.37) : cos(.pi * (u - 0.62) / 0.63)
+        return mean + amplitude * shape * (1 - 0.5 * overcast) }
+    /// Seasonal ground snowpack floor `S_clim` (cm).
+    static func snowFloor(dayOfYear doy: Double) -> Double {
+        let d = doy >= 182 ? doy - 365.24 : doy
+        return 34 * Curve.ss(-40, 20, d) * (1 - Curve.ss(60, 105, d)) }
+    static func foliage(dayOfYear doy: Double) -> (autumn: Double, dormant: Double) {
+        return (Curve.ss(255, 290, doy) * (1 - Curve.ss(300, 320, doy)),
+                1 - Curve.ss(105, 140, doy) + Curve.ss(305, 335, doy)) }
     static func frame(date: Date, demo: Bool, beat: Double = 0, dayFraction: Double? = nil) -> CityPaletteFrame {
         let key: Int
         if let pin = dayFraction ?? pinnedDayFraction { key = 2_000 + Int(Motion.cycle(pin, period: 1) * 10_000) } else if demo {

@@ -114,7 +114,7 @@ struct CityScenePublication {
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase) } }
+                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || day != nil) } }
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
     let from, to: CityCamera, start: Date

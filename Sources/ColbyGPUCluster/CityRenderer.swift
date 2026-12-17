@@ -521,6 +521,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   let ferryHorn: Date?, cpuPending: [PendingJob]
   let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
   var beat: Double { directives.world.beat }
+  var atmosphere: CityAtmosphere { directives.world.sky.atmosphere }
   var kaiju: CityWorldDirector.KaijuPose { directives.kaiju }
   var ufo: CityWorldDirector.UFOEvent { directives.ufo }
   var balloon: CityWorldDirector.Balloon { directives.balloon }
