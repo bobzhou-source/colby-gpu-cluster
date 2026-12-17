@@ -131,21 +131,30 @@ final class NativeCaptureTests: XCTestCase {
             world.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
                         moodOverride: world.mood.withWeatherTier(.calm))
         }
-        let warning = sample(0.1)
+        var arrival = 0.0, warning = sample(0)
+        XCTAssertNil(warning.kaiju.strike, "A hot start must not place the beast at the wall")
+        while warning.kaiju.strike == nil && arrival < 180 {
+            XCTAssertEqual(warning.kaiju.skyBeam, 0)
+            arrival += WorldClock.dt
+            warning = sample(arrival)
+        }
         let id = try XCTUnwrap(warning.kaiju.strike)
+        XCTAssertTrue(warning.directives.world.crews.contains { $0.role == .kaiju && $0.deployed })
+        XCTAssertEqual(warning.directives.world.beamPhase, 0)
+        func afterArrival(_ t: Double) -> CityFrameState { sample(arrival + t) }
         let call = (plotID: id.plotID, point: try XCTUnwrap(warning.kaiju.target))
         XCTAssertTrue(warning.directives.world.fires.isEmpty)
         XCTAssertNil(warning.agents.first { $0.duty == .fire })
         XCTAssertFalse(warning.directives.world.crews.contains { $0.role == .fire && $0.phase != .idle })
         XCTAssertTrue(warning.directives.hazards.affects(call.point, threat: .thermal))
-        _ = sample(0.5)
-        _ = sample(1.2)
-        let frames = stride(from: 1.25, through: 2.25, by: WorldClock.dt).lazy.map { sample($0).directives.world }
+        _ = afterArrival(0.5)
+        _ = afterArrival(1.2)
+        let frames = stride(from: 1.25, through: 2.25, by: WorldClock.dt).lazy.map { afterArrival($0).directives.world }
         let strike = try XCTUnwrap(frames.first { $0.parcels.contains { $0.kind == .debris } })
         let masonry = try XCTUnwrap(strike.parcels.first { $0.kind == .debris }), apron = try XCTUnwrap(masonry.aim)
         XCTAssertTrue(strike.combat.standable(apron, strike.field))
         XCTAssertEqual(strike.field.rubble[Int(masonry.cell)], 0)
-        let shot = sample(2.4)
+        let shot = afterArrival(2.4)
         let fire = try XCTUnwrap(shot.directives.world.fires.first { $0.plotID == call.plotID })
         XCTAssertTrue(shot.directives.world.field.blocksDriving(fire.cell))
         XCTAssertTrue(shot.directives.hazards.affects(fire.point, threat: .fire))
@@ -153,12 +162,12 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertEqual(shot.kaiju.targetZ, fire.z)
         // Remove the lure before the next beam cycle. A distant crew may arrive after the fire burns out.
         var cool = snapshot
-        cool.generatedAt = start + 2.5
+        cool.generatedAt = start + arrival + 2.5
         cool.telemetry?.sampledAt = cool.generatedAt
         cool.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 45
         world.reconcile(scape: city, date: cool.generatedAt, reduceMotion: false,
                         observation: .init(snapshot: cool, telemetry: try XCTUnwrap(cool.telemetry)))
-        let dispatch = sample(2.5)
+        let dispatch = afterArrival(2.5)
         let inbound = try XCTUnwrap(dispatch.directives.world.crews.first {
             $0.role == .fire && $0.plot == call.plotID && $0.phase != .idle
         })
@@ -172,12 +181,12 @@ final class NativeCaptureTests: XCTestCase {
         }
         XCTAssertFalse(beaconColors(hazard: false).isEmpty)
         XCTAssertNotEqual(beaconColors(hazard: false), beaconColors(hazard: true))
-        let later = sample(5)
+        let later = afterArrival(5)
         let moving = try XCTUnwrap(later.directives.world.crews.first { $0.id == inbound.id })
         XCTAssertGreaterThan(moving.position(1).cityDistance(inbound.position(1)), 0)
         XCTAssertEqual(KaijuRig(shot.kaiju, still: true).recoil, 0)
         XCTAssertGreaterThan(KaijuRig(shot.kaiju, still: false).recoil, 0)
-        let cooled = sample(12)
+        let cooled = afterArrival(12)
         XCTAssertEqual(cooled.kaiju.skyBeam, 0)
         XCTAssertFalse(try XCTUnwrap(cooled.directives.world.building(id)).breaches.isEmpty)
         let landing = CGPoint(city: masonry.position(Double(masonry.land)))
@@ -336,6 +345,28 @@ final class NativeCaptureTests: XCTestCase {
         }
     }
 
+    func testRemainsAreGroundedPosesNotUprightActors() {
+        let date = Date(timeIntervalSinceReferenceDate: 60), sample = CityPalette.sample(t: 0.5)
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: date)), world = CityWorldSimulation()
+        world.reconcile(scape: city, date: date, reduceMotion: true)
+        let frame = world.frame(scape: city, staticPaths: .init(scape: city), date: date, band: .city, reduceMotion: true, sample: sample)
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        for (duty, suit, infected) in [(CityResponse.military, false, false), (.military, true, false), (nil, false, true), (nil, false, false)] as [(CityResponse?, Bool, Bool)] {
+            func model(_ stage: CityAgentFrame.Remains?) -> CityVoxelActors {
+                CityVoxelActors(role: .visitor, state: infected && stage == nil ? .shambleZombie : .idle, angle: 0, seed: 7, phase: 0,
+                                field: field, reduceMotion: true, strain: infected ? .outbreak : nil, duty: duty, hazmat: suit, remains: stage)
+            }
+            let standing = model(nil), fresh = model(.fresh), lying = fresh.worldBox(at: .zero, surfaceZ: 0)
+            XCTAssertLessThan(standing.height, 1)
+            XCTAssertEqual(lying.minZ, 0)
+            XCTAssertLessThan(lying.maxZ, standing.height / 2)
+            XCTAssertGreaterThan(lying.footprint.width, standing.height * 0.8)
+            XCTAssertLessThan(model(.ash).height, fresh.height)
+            XCTAssertLessThan(model(.withered).height, fresh.height)
+            XCTAssertFalse(fresh.build().rasterize().pixels.contains { $0.emission > 0 })
+        }
+    }
+
     func testRifleShotKnocksDownAndSettlesARealZombie() throws {
         let a = CGPoint(x: 4, y: 4), q = CGPoint(x: 10, y: 4)
         var state = WorldState(field: .init(w: 16, h: 8))
@@ -365,7 +396,12 @@ final class NativeCaptureTests: XCTestCase {
         let corpse = try XCTUnwrap(state.combat.corpses.first { $0.id == victim })
         state.clock.simTime = 12 * WorldClock.dt
         let fallen = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
-        XCTAssertEqual(fallen.tilt, 84)
+        XCTAssertNil(fallen.tilt)
+        XCTAssertEqual(fallen.remains, .fresh)
+        XCTAssertNil(fallen.effect)
+        XCTAssertNotEqual(fallen.state, .shambleZombie)
+        state.clock.simTime = corpse.since + 175
+        XCTAssertEqual(combatFigures(world: state.snapshot(), alpha: 0).first { $0.id == flying.id }?.remains, .ash)
         XCTAssertEqual(CGPoint(x: fallen.x, y: fallen.y), CGPoint(city: corpse.p))
     }
 

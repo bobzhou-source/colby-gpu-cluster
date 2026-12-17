@@ -43,7 +43,8 @@ struct CityAgentFrame: Sendable, Equatable { let id: String, archetype: AgentArc
   var shelteredIndoors = false, afloat = false, scaffoldLift: CityRenderer.ScaffoldLift? = nil
   var workPace = 1.0, strain: CityMutationStrain?
   var duty: CityResponse? = nil, aim: CityWorldAnchor? = nil, infectionOrigin: String? = nil, travelled: CGFloat = 0
-  var hazmat = false, elevatedAim = false, tilt: Float? = nil, wallFace: UInt8? = nil }
+  enum Remains: Int, Sendable { case fresh, withered, ash, carried }
+  var hazmat = false, elevatedAim = false, tilt: Float? = nil, wallFace: UInt8? = nil, remains: Remains? = nil }
 func combatFigures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] {
   var figures = [CityAgentFrame]()
   let beat = world.simTime + alpha * WorldClock.dt, step = Double(world.step) + alpha
@@ -61,24 +62,29 @@ func combatFigures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] {
     let d: CGVector = if wall || mantle { .init(dx: b.face == 0 ? -1 : 0, dy: b.face == 1 ? -1 : 0) }
       else if let target = b.aim, aim != nil || pounding { .init(dx: CGFloat(target.x - p.x), dy: CGFloat(target.y - p.y)) }
       else { .init(dx: CGFloat(b.v.x), dy: CGFloat(b.v.y)) }
-    let progress = (step - Double(b.turn) + 2) / 3, burst = b.turn >= 0 && progress < 1 && (runner || zombie)
-    let state: AgentState = burst ? .mutateBurst : zombie ? (wall || mantle || pounding ? .climb : .shambleZombie) :
+    let dead = b.surface == .dead, age = beat - b.since, carried = dead && b.load == 2
+    let remains: CityAgentFrame.Remains? = !dead ? nil : carried ? .carried : age < 65 ? .fresh : age < 155 ? .withered : .ash
+    let progress = (step - Double(b.turn) + 2) / 3, burst = b.hp > 0 && b.turn >= 0 && progress < 1 && (runner || zombie)
+    let state: AgentState = dead ? .idle : burst ? .mutateBurst : zombie ? (wall || mantle || pounding ? .climb : .shambleZombie) :
       runner ? .sprintPanic : speed > 0.15 ? .walk : aim == nil ? .idle : b.kind == .fireman ? .work : .workRepair
     let duty: CityResponse? = zombie || runner ? nil : worker ? .utility : b.kind == .fireman ? .fire : .military
     let strain: CityMutationStrain? = zombie || burst ? host.flatMap { world.containments[$0]?.strain } ?? .outbreak : nil
     let effect: CityAgentEffect? = burst ? .mutation(progress: max(0, progress), strain: strain ?? .outbreak) : nil
-    let tilt: Float? = b.surface == .dead ? (b.load == 2 ? 90 : 84) : b.surface == .air && b.kind.crew ? 35 :
-      b.hp <= 0 ? min(84, Float(max(0, beat - b.since)) * 240) : b.stagger > 0 ? Float(b.stagger) * 5 : nil
+    let tilt: Float? = dead ? nil : b.surface == .air && b.kind.crew ? 35 :
+      b.hp <= 0 ? min(75, Float(max(0, age)) * 240) : b.stagger > 0 ? Float(b.stagger) * 5 : nil
+    let partner = worker || b.target < 0 ? nil : "combat-\(b.target)"
+    let angle = carried ? ((figures.first { $0.id == partner }?.angle ?? 0) + 4) & 15 :
+      dead ? (Int(b.id) * 7 + 3) & 15 : CityVehicleHeading(direction: d).angle
     figures.append(.init(id: id, archetype: runner || b.turn >= 0 ? .visitor : .worker, state: state, heading: .from(dx: d.dx, dy: d.dy),
       x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z), appearanceSeed: Int(b.id),
-      reasonText: zombie ? (mantle ? "Pulling onto the roof" : wall ? "Climbing the facade" : pounding ? "Pounding the barricade" : "Hunting the streets") : runner ? "Fleeing quarantine" :
+      reasonText: dead ? (carried ? "Being carried to the truck" : "Fallen") : zombie ? (mantle ? "Pulling onto the roof" : wall ? "Climbing the facade" : pounding ? "Pounding the barricade" : "Hunting the streets") : runner ? "Fleeing quarantine" :
         b.winching ? (crew?.air?.extracting == true ? "Winching back aboard" : "Rappelling to the island") : worker ? (aim == nil ? "Walking to the repair site" : "Repairing the block") :
         hazmat ? "Decontaminating the block" : duty == .fire ? "Putting out the fire" : "Securing the cordon",
-      carriesLantern: false, emote: runner && !burst ? "emote.alarm" : nil, plotID: host, animationPhase: beat + Double(b.id & 15) / 16,
-      speed: speed, partnerID: worker || b.target < 0 ? nil : "combat-\(b.target)", seatedCamper: false, pendingJobID: nil,
-      effect: effect, angle: CityVehicleHeading(direction: d).angle, afloat: b.winching || b.surface == .water || b.surface == .air, strain: strain,
+      carriesLantern: false, emote: runner && !burst && b.hp > 0 ? "emote.alarm" : nil, plotID: host, animationPhase: beat + Double(b.id & 15) / 16,
+      speed: speed, partnerID: partner, seatedCamper: false, pendingJobID: nil,
+      effect: effect, angle: angle, afloat: b.winching || b.surface == .water || b.surface == .air, strain: strain,
       duty: duty, aim: aim, infectionOrigin: zombie || burst ? host : nil, travelled: beat * (zombie ? 3 : runner ? 4.7 : 1.2),
-      hazmat: hazmat, elevatedAim: thermal && !hazmat && aim != nil, tilt: tilt, wallFace: wall ? b.face : nil)) }
+      hazmat: hazmat, elevatedAim: thermal && !hazmat && aim != nil, tilt: tilt, wallFace: wall ? b.face : nil, remains: remains)) }
   for c in world.crews where c.deployed && c.role == .tow {
     let target = world.field.center(c.target), axis = CityVehicleHeading(direction: c.lane.tangent(c.s)).direction
     let side = c.position(1).cityShift(axis.cityNormal, CityScale.Vehicle.serviceTruck.width / 2 + 0.6)

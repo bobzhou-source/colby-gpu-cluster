@@ -9,23 +9,29 @@ final class CityBaseLayerTests: XCTestCase {
     func testLeasedUFOClearsRoofs() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
         let snapshot = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: snapshot)
-        let boxes = city.plots.flatMap { p in p.buildings.map { CityVoxelBuildings.worldBounds(plot: p, building: $0) } }
-        XCTAssertFalse(boxes.isEmpty)
+        let paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
+        var next = date
         for plot in city.plots where !plot.isCivic {
-            let leased = snapshot.leasing(plot)
-            let ledger = CityLeaseLedger(observation: .init(snapshot: leased), allocations: AllocationLedger(snapshot: leased), at: date)
-            XCTAssertEqual(ledger.entries["proof"]?.plotID, plot.id)
+            var leased = snapshot.leasing(plot); leased.generatedAt = next
+            let scape = city.updatingActivity(from: leased)
+            let boxes = scape.plots.flatMap { p in p.buildings.map { CityVoxelBuildings.worldBounds(plot: p, building: $0) } }
+            XCTAssertFalse(boxes.isEmpty)
+            sim.reconcile(scape: scape, date: next, reduceMotion: false, observation: .init(snapshot: leased))
+            let (arrival, at) = try sim.leaseProofFrame(scape, paths, plotID: plot.id, at: next)
+            XCTAssertEqual(arrival.directives.world.crews.first { $0.role == .ufo }?.plot, plot.id)
             let area = plot.leaseCourt.citySquare(4.1)
             let roof = boxes.filter { $0.footprint.intersects(area) }.map(\.maxZ).max() ?? 0
-            for t in [0.0, 1.43, 2.86, 4.2857] {
-                let event = try XCTUnwrap(CityWorldDirector.leasedUFO(ledger, city.plots, date, t, nil))
-                let box = CityVoxelAerial.ufoBox(event)
+            for offset in [0.0, 1.43, 2.86, 4.2857] {
+                let frame = offset == 0 ? arrival : sim.frame(scape: scape, staticPaths: paths, date: at + offset, band: .street, reduceMotion: false)
+                XCTAssertTrue(frame.ufo.visible); XCTAssertEqual(frame.ufo.worldCenter, plot.leaseCourt)
+                let box = CityVoxelAerial.ufoBox(frame.ufo)
                 XCTAssertGreaterThanOrEqual(box.minZ, roof + 0.5, plot.id)
                 XCTAssertLessThanOrEqual(box.footprint.width, 7.6)
                 for b in boxes where b.footprint.intersects(box.footprint) {
                     XCTAssertEqual(CityWorldBox.isBehind(box, b), false, plot.id)
                 }
             }
+            next = at + 4.5
         }
     }
     func testSkyCeilingGroundsLowAerials() {

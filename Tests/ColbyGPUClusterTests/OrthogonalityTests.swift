@@ -126,7 +126,7 @@ final class OrthogonalityTests: XCTestCase {
             let city = try City(vacant: driver == "green", down: driver == "downFor")
             let key = changed ? driver : ""
             for second in stride(from: 0, through: 600, by: 20) {
-                let watts: Double? = driver == "power" ? (changed ? 560 : 60) : driver == "utilFixedPower" ? 300 : nil
+                let watts: Double? = driver == "power" ? (changed ? 300 : 60) : driver == "utilFixedPower" ? 300 : nil
                 let busy = driver == "utilFixedPower" ? (changed ? 1.0 : 0.05) : driver == "duty" ? 0 : key == "busy" ? 0.05 : 0.55
                 city.publish(Double(second), busy: busy, heat: watts != nil ? nil : key == "thermal" ? 0.68 : 0.2,
                              watts: watts, queue: key == "queue" ? 0.5 : 0,
@@ -382,6 +382,20 @@ extension ClusterSnapshot {
     }
 }
 
+extension CityWorldSimulation {
+    @MainActor func leaseProofFrame(_ scape: CityScape, _ paths: CitySceneStaticPaths, plotID: String, at start: Date,
+                                    sample: CityPalette.Sample? = nil) throws -> (CityFrameState, Date) {
+        for second in 0...24 {
+            let date = start + Double(second)
+            let frame = self.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample)
+            if frame.directives.world.crews.contains(where: { $0.role == .ufo && $0.plot == plotID && $0.phase == .working }), frame.ufo.beam >= 0.75 {
+                return (frame, date)
+            }
+        }
+        throw NSError(domain: "Lease visual proof did not reach a working UFO", code: 1)
+    }
+}
+
 extension OrthogonalityTests {
     private struct Shot {
         let image: CGImage, camera: CityCamera, order: [CitySceneEntity]
@@ -538,10 +552,11 @@ extension OrthogonalityTests {
             let scape = city.updatingActivity(from: census), paths = CitySceneStaticPaths(scape: scape, subjectPlots: [plot.id])
             let sim = CityWorldSimulation()
             sim.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: census, telemetry: census.telemetry ?? .empty))
-            let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: palette.sample)
+            let (frame, at) = try lease ? sim.leaseProofFrame(scape, paths, plotID: plot.id, at: date, sample: palette.sample)
+                : (sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: palette.sample), date)
             XCTAssertEqual(frame.ufo.visible, lease)
-            if lease { XCTAssertLessThan(frame.ufo.worldCenter.cityDistance(plot.leaseCourt), 0.5) }
-            return (try shot(sim, scape, paths, frame, date, palette, focus: focus, zoom: 10.4, height: height), frame.ufo)
+            if lease { XCTAssertEqual(frame.ufo.worldCenter, plot.leaseCourt) }
+            return (try shot(sim, scape, paths, frame, at, palette, focus: focus, zoom: 10.4, height: height), frame.ufo)
         }
         func score(_ plot: CityPlot) -> (Int, CGFloat, CGFloat) {
             let court = plot.leaseCourt
@@ -598,10 +613,15 @@ extension OrthogonalityTests {
         // Find a real foreground roof crossing the shaft, using revealed, occupied
         // pavilions only. The elevated hull itself may be entirely above the roofline.
         var best: (plot: CityPlot, id: String, area: CGFloat, center: CGPoint)?
+        let probe = CityWorldSimulation(), paths = CitySceneStaticPaths(scape: city)
+        var arrival = date
         for plot in plots {
-            let s = base.leasing(plot), scape = city.updatingActivity(from: s)
-            let ledger = CityLeaseLedger(observation: .init(snapshot: s), allocations: AllocationLedger(snapshot: s), at: date)
-            let e = try XCTUnwrap(CityWorldDirector.leasedUFO(ledger, city.plots, date, 0, nil))
+            var s = base.leasing(plot); s.generatedAt = arrival
+            let scape = city.updatingActivity(from: s)
+            probe.reconcile(scape: scape, date: arrival, reduceMotion: false, observation: .init(snapshot: s))
+            let (frame, settled) = try probe.leaseProofFrame(scape, paths, plotID: plot.id, at: arrival, sample: palette.sample)
+            arrival = settled + WorldClock.dt
+            let e = frame.ufo
             let beam = CityWorldBox.around(x: e.x, y: e.y, radius: CityVoxelAerial.beamRadius, z1: CityVoxelAerial.ufoBox(e).minZ)
             let bounds = beam.projectedBounds
             for p in scape.plots where p.mode == .lit || p.mode == .half {

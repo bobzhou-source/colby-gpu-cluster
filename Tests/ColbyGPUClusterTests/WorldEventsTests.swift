@@ -31,9 +31,10 @@ final class CityWorldDirectorTests: XCTestCase {
         let bounds = f.paths.groundWorldBounds
         let sky = CityWorldDirector.Sky(policy: policy, signals: signals, date: date, showcase: showcase, reduceMotion: false)
         var snapshot = world ?? quietWorld
-        if world == nil, let court = sky.court(f.layout) {
+        if world == nil, sky.omens.abyss != nil || sky.omens.carcosa {
             var state = WorldState(field: quietWorld.field)
-            state.court = court
+            state.advance(to: date - 2 * WorldClock.dt)
+            state.advance(to: date) { state, _ in state.omens(sky, f.layout, showcase); return .init() }
             snapshot = state.snapshot()
         }
         return CityWorldDirector.vignettes(
@@ -165,19 +166,81 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertNil(frame(colby, at: 20, t: 0.55, night: 0, signals: s).dragon)
     }
 
-    func testBeamUsesWorldStepsEvenWhenPresentationTimeIsFrozen() {
-        let plot = demo.gpuPlot, target = plot.footprint.cityCenter
-        let pose = KaijuPose(x: target.x + 12, y: target.y, heading: -1, bob: 0, target: target, strike: .init(plotID: plot.id, slot: 0))
-        let policy = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
-        let sky = CityWorldDirector.Sky(policy: policy, signals: .init(), date: now, showcase: nil, reduceMotion: true)
-        var state = WorldState(field: .init(w: 1, h: 1))
+    func testKaijuCrewWalksToHeatChargesThenReturnsToItsBank() throws {
+        let plot = demo.gpuPlot, bank = CityWorldDirector.RouteMetrics([(5, 8), (5, 12)])
+        let id = BuildingID(plotID: plot.id, slot: 0), target = CGPoint(x: 27, y: 10)
+        let strike = KaijuPose(x: 18, y: 10, heading: 1, bob: 0, target: target, strike: id, targetZ: 5)
+        let lure = CityWorldDirector.KaijuLure(plotID: plot.id, reasonText: "Thermal test")
+        let sky = CityWorldDirector.Sky(policy: .init(night: 0, weatherTier: .calm, storm: false, wind: 0),
+                                       signals: .init(), date: now, showcase: nil, reduceMotion: true)
+        var state = WorldState(field: .init(w: 24, h: 16), kaijuHome: bank)
+        state.plots[plot.id] = .init(buildings: [.init(id: id)])
         state.advance(to: now)
-        for step in [7.5, 8, 21.5, 22, 47.5, 48, 62] {
-            state.advance(to: now + step * WorldClock.dt)
-            let frame = CityWorldDirector.vignettes(layout: demo.layout, sky: sky, showcase: nil, reduceMotion: true,
-                kaiju: pose, plots: demo.scape.plots, world: state.snapshot())
-            XCTAssertEqual(frame.kaiju.skyBeam > 0, (8..<22).contains(Int(step) % 40), "step \(step)")
+        let initial = try XCTUnwrap(state.crews.first { $0.role == .kaiju })
+        var previous = initial.position(1), sawApproach = false, sawBeam = false, sawReturn = false
+        for step in 1...110 {
+            let date = now + Double(step) * WorldClock.dt
+            let heat: Float = step < 3 ? 0.5 : step < 18 ? 0.76 : step < 42 ? 0.66 : 0.5
+            state.advance(to: date) { state, _ in
+                state.plots[plot.id]?.pressure.thermal = heat
+                let pose = state.stepKaiju(toward: heat >= 0.74 ? strike : nil, lure: heat >= 0.74 ? lure : nil, date: date, still: true)
+                state.latch(pose: pose, plots: [plot], showcase: nil, crater: nil)
+                return .init()
+            }
+            let w = state.snapshot(), c = w.crews[initial.slot], p = c.position(1)
+            let k = state.kaijuPose(date: date, still: true, alpha: w.alpha)
+            let f = CityWorldDirector.vignettes(layout: demo.layout, sky: sky, showcase: nil, reduceMotion: true, kaiju: k, plots: [], world: w)
+            XCTAssertEqual(k.x, c.position(w.alpha).x)
+            XCTAssertEqual(k.y, c.position(w.alpha).y)
+            XCTAssertLessThanOrEqual(p.cityDistance(previous), 1.2, "step \(step)")
+            XCTAssertLessThanOrEqual(c.position(0).cityDistance(previous), 0.001, "substep continuity")
+            if !c.deployed { XCTAssertNil(k.strike); XCTAssertEqual(f.kaiju.skyBeam, 0) }
+            if !sawBeam && f.kaiju.skyBeam == 0 { XCTAssertFalse(w.log.events.contains(.thermalStrike(id, target))) }
+            if c.phase == .rolling || c.phase == .returning { XCTAssertNotNil(k.travelYaw) }
+            if f.kaiju.skyBeam > 0 {
+                XCTAssertEqual(k.strike, id); XCTAssertEqual(p, CGPoint(x: strike.x, y: strike.y))
+                XCTAssertGreaterThanOrEqual(w.beamPhase, 8); sawBeam = true
+            }
+            sawApproach = sawApproach || c.phase == .rolling
+            sawReturn = sawReturn || c.phase == .returning
+            previous = p
         }
+        XCTAssertTrue(sawApproach && sawBeam && sawReturn)
+        XCTAssertEqual(state.log.events.filter { $0 == .thermalStrike(id, target) }.count, 1)
+        XCTAssertEqual(state.crews[initial.slot].phase, .idle)
+        XCTAssertEqual(previous, initial.position(1))
+    }
+
+    func testEldritchRiseInterpolatesAndTheOldCourtSinksBeforeRetargeting() throws {
+        let courts = colby.layout.carcosaCourts.keys.sorted()
+        let a = try XCTUnwrap(courts.first), b = try XCTUnwrap(courts.last)
+        XCTAssertNotEqual(a, b)
+        var state = WorldState(field: quietWorld.field)
+        state.advance(to: now)
+        var previous = (abyss: 0.0, king: 0.0), reachedNewCourt = false
+        for tick in 1...70 {
+            let date = now + Double(tick) * WorldClock.dt
+            var signals = healthy()
+            if tick < 26 { signals.usedGPUs = 16; signals.pendingGPU = 4 }
+            if tick < 53 {
+                let id = tick < 26 ? a : b
+                signals.faults = [.init(plotID: id, host: id, downFor: 86_400)]
+            }
+            let sky = CityWorldDirector.Sky(policy: .init(night: 0, weatherTier: .calm, storm: false, wind: 0),
+                                           signals: signals, date: date, showcase: nil, reduceMotion: true)
+            state.advance(to: date) { state, _ in state.omens(sky, self.colby.layout, nil); return .init() }
+            let w = state.snapshot(), current = (abyss: w.cthulhuRise, king: w.carcosaRise)
+            XCTAssertLessThanOrEqual(abs(current.abyss - previous.abyss), 0.12)
+            XCTAssertLessThanOrEqual(abs(current.king - previous.king), 0.12)
+            if tick == 25 { XCTAssertEqual(current.abyss, 1); XCTAssertEqual(current.king, 1) }
+            if w.court?.plotID == b && !reachedNewCourt { XCTAssertEqual(current.king, 0); reachedNewCourt = true }
+            if tick >= 26 && !reachedNewCourt && current.king > 0 { XCTAssertEqual(w.court?.plotID, a) }
+            previous = current
+        }
+        XCTAssertTrue(reachedNewCourt)
+        XCTAssertEqual(previous.abyss, 0)
+        XCTAssertEqual(previous.king, 0)
+        XCTAssertNil(state.court)
     }
 
     func testWeatherAndHeadroomDoNotInventTrafficFromSpace() {
@@ -447,9 +510,9 @@ final class WorldEventsTests: XCTestCase {
         }
     }
 
-    private func impact() throws -> (WorldState, CityPlot) {
+    private func impact(kaijuHome: ((CityPlot) -> CityWorldDirector.RouteMetrics)? = nil) throws -> (WorldState, CityPlot) {
         let plot = try XCTUnwrap(Self.city.plots.first { !$0.isCivic && !$0.buildings.isEmpty })
-        var state = WorldState(field: Self.field)
+        var state = WorldState(field: Self.field, kaijuHome: kaijuHome?(plot))
         state.advance(to: now)
         state.advance(to: now + 0.25) { state, _ in
             state.reconcile(Self.city.plots, [:], .empty, .init())
@@ -781,15 +844,17 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testCombatAndFootfallsDoNotDependOnDisplayCadence() throws {
-        let (start, plot) = try impact()
+        let (start, plot) = try impact { p in
+            let site = p.footprint.cityCenter
+            return .init([(site.x - 8, site.y + 4), (site.x + 12, site.y + 4)])
+        }
         var fine = start
-        let site = plot.footprint.cityCenter, goal = CGPoint(x: site.x + 12, y: site.y + 4)
+        let site = plot.footprint.cityCenter
         fine.combat.residents(try XCTUnwrap(fine.field.ordinal[plot.id]), at: site, count: 2, field: fine.field)
         var caughtUp = fine
         XCTAssertFalse(fine.combat.bodies.isEmpty)
-        let path = CityWorldDirector.RouteMetrics([(site.x - 8, goal.y), goal.cityPair])
         func step(_ state: inout WorldState, _ tick: Date) -> WorldInputs {
-            let moving = state.stepKaiju(path, lurePoint: goal, date: tick)
+            let moving = state.stepKaiju(date: tick)
             state.latch(pose: moving, plots: Self.city.plots, showcase: nil, crater: nil)
             return .init()
         }
@@ -1302,9 +1367,11 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let plot = try XCTUnwrap(scape.plots.first { $0.id == plan.id.plotID }), host = plot.node.name
         let read = GPUDeviceTelemetry(index: plot.gpuIndex - 1, name: "GPU", utilizationPercent: 96, temperatureCelsius: 85)
         let telemetry = GPUTelemetrySnapshot(sampledAt: now, nodes: [host: .init(name: host, devices: [read])])
-        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: telemetry))
-        let live = tick(world, scape, paths, now)
-        XCTAssertEqual(live.kaiju.strike?.plotID, plot.id)
+        let liveWorld = CityWorldSimulation()
+        liveWorld.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: telemetry))
+        let live = tick(liveWorld, scape, paths, now)
+        XCTAssertEqual(live.directives.world.crews.first { $0.role == .kaiju }?.plot, plot.id)
+        XCTAssertNil(live.kaiju.strike)
         XCTAssertEqual(live.kaijuReasonText, "Thermal beast · \(host) · 85°C")
     }
 
@@ -1406,15 +1473,68 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertFalse(observe("held", 0, until: 2000).ufo.visible)
         world.triggerUFOInvestigate(at: now + 1)
         XCTAssertFalse(tick(world, scape, paths, now + 1).ufo.visible)
-        let acquired = observe("acquiring", 2, until: 2000)
+        XCTAssertEqual(observe("acquiring", 2, until: 2000).ufo.beam, 0)
+        let acquired = tick(world, scape, paths, now + 14, reduceMotion: true)
         let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" && $0.footprint.contains(acquired.ufo.worldCenter) })
         XCTAssertFalse(plot.buildings.contains { $0.footprint(at: plot.footprint.origin).contains(acquired.ufo.worldCenter) })
         XCTAssertEqual(acquired.directives.ufoNotice?.center, acquired.ufo.worldCenter)
-        XCTAssertTrue(observe("active", 3, until: 2000).ufo.visible)
-        XCTAssertEqual(observe("expiring", 4, until: 9).ufo.tint, .amber)
-        XCTAssertFalse(tick(world, scape, paths, now + 9).ufo.visible)
-        XCTAssertFalse(tick(world, scape, paths, now + 154).directives.shroud)
-        XCTAssertTrue(tick(world, scape, paths, now + 154.01).directives.shroud)
+        XCTAssertTrue(observe("active", 15, until: 2000).ufo.visible)
+        XCTAssertEqual(observe("expiring", 16, until: 20).ufo.tint, .amber)
+        XCTAssertTrue(tick(world, scape, paths, now + 20).ufo.visible)
+        XCTAssertFalse(tick(world, scape, paths, now + 32).ufo.visible)
+        XCTAssertFalse(tick(world, scape, paths, now + 166).directives.shroud)
+        XCTAssertTrue(tick(world, scape, paths, now + 166.01).directives.shroud)
+    }
+
+    func testLeaseUFOFliesContinuouslyAcrossAcquisitionRetargetAndRelease() throws {
+        let base = snapshot([gpu("n1"), gpu("n2")], at: now)
+        let city = CityScape.build(snapshot: base), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
+        let a = try XCTUnwrap(city.plots.first { $0.node.name == "n1" }), b = try XCTUnwrap(city.plots.first { $0.node.name == "n2" })
+        var scape = city
+        func observe(_ census: ClusterSnapshot, at date: Date) {
+            var stamped = census; stamped.generatedAt = date
+            scape = city.updatingActivity(from: stamped)
+            sim.reconcile(scape: scape, date: date, reduceMotion: true, observation: .init(snapshot: stamped))
+        }
+        observe(base, at: now)
+        let initial = tick(sim, scape, paths, now, reduceMotion: true)
+        let slot = try XCTUnwrap(initial.directives.world.crews.first { $0.role == .ufo }).slot
+        let home = try XCTUnwrap(initial.directives.world.crews[slot].air).home
+        XCTAssertFalse(initial.ufo.visible)
+        XCTAssertFalse(paths.groundWorldBounds.contains(home))
+        var previous = home, previousBeam: CGFloat = 0, previousZ: CGFloat?
+        var arrivedA = false, arrivedB = false, sawGlide = false, sawReturn = false
+        let switchAt = 64, endAt = 100
+        for step in 1...165 {
+            let date = now + Double(step) * WorldClock.dt
+            if step == 1 { observe(base.leasing(a), at: date) }
+            if step == switchAt { observe(base.leasing(b), at: date) }
+            if step == endAt { observe(base, at: date) }
+            let f = tick(sim, scape, paths, date, reduceMotion: true), w = f.directives.world, c = w.crews[slot]
+            let air = try XCTUnwrap(c.air), p = c.position(1)
+            XCTAssertLessThanOrEqual(p.cityDistance(previous), 13.26)
+            XCTAssertLessThanOrEqual(c.position(0).cityDistance(previous), 0.001)
+            XCTAssertLessThanOrEqual(abs(air.beam - previousBeam), 0.351)
+            if let previousZ { XCTAssertLessThanOrEqual(abs(air.z - previousZ), 4.51) }
+            if c.phase == .rolling || c.phase == .returning {
+                XCTAssertEqual(air.beam, 0)
+                XCTAssertEqual(f.ufo.beam, 0)
+                XCTAssertGreaterThanOrEqual(air.z, 15)
+                if p != previous { XCTAssertEqual(previousBeam, 0) }
+            }
+            if f.ufo.visible { XCTAssertEqual(f.ufo.worldCenter, c.position(w.alpha)); XCTAssertEqual(f.ufo.altitude, air.altitude(w.alpha)) }
+            if step < switchAt && c.plot == a.id && air.beam == 1 { arrivedA = true; XCTAssertEqual(p, a.leaseCourt) }
+            if step >= switchAt && step < endAt && c.plot == b.id {
+                sawGlide = sawGlide || (c.phase == .rolling && p != previous)
+                if air.beam == 1 { arrivedB = true; XCTAssertEqual(p, b.leaseCourt) } }
+            sawReturn = sawReturn || c.phase == .returning
+            if step >= endAt && c.phase == .idle {
+                XCTAssertFalse(f.ufo.visible); XCTAssertEqual(p, home); XCTAssertTrue(arrivedA && arrivedB && sawGlide && sawReturn)
+                return
+            }
+            (previous, previousBeam, previousZ) = (p, air.beam, air.z)
+        }
+        XCTFail("UFO did not return to its off-screen home")
     }
 
     func testDisappearingAllocationWithoutTerminalEvidenceDoesNotStrike() {
@@ -1437,13 +1557,14 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
         for site in scape.plots { world.siteLedger.inject(site.id, down: 43_200) }
         world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: broken))
-        let silent = tick(world, scape, paths, now).fantasy
+        let silent = tick(world, scape, paths, now + WorldClock.dt).fantasy
         XCTAssertEqual(silent.yellowKing?.plotID, plot.id)
         XCTAssertTrue(silent.doomsday, "Two silent GPU sites on a single host")
         let date = now + 5, healthy = snapshot([gpu("n1")], at: date), online = scape.updatingActivity(from: healthy)
         world.reconcile(scape: online, date: date, reduceMotion: false, observation: .init(snapshot: healthy))
         let recovered = tick(world, online, paths, date + 1)
-        XCTAssertNil(recovered.fantasy.yellowKing)
+        XCTAssertNotNil(recovered.fantasy.yellowKing, "The old court has started to sink")
+        XCTAssertNil(tick(world, online, paths, date + 4).fantasy.yellowKing)
         XCTAssertNil(recovered.directives.ruinTiers[plot.id])
         XCTAssertNotNil(recovered.fantasy.golem.location)
         XCTAssertEqual(recovered.directives.world.plots[plot.id]?.life, .swept)
@@ -1470,16 +1591,14 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertNil(observe(0, measured: 0).fantasy.kaiju.target)
         XCTAssertNil(observe(20, measured: 20).fantasy.kaiju.target)
         let warning = observe(21, measured: 21)
-        XCTAssertNotNil(warning.fantasy.kaiju.target)
+        XCTAssertNil(warning.fantasy.kaiju.target)
         XCTAssertEqual(warning.fantasy.kaiju.skyBeam, 0)
-        let attack = tick(world, scape, paths, now + 22, reduceMotion: true)
-        XCTAssertGreaterThan(attack.fantasy.kaiju.skyBeam, 0.95)
-        XCTAssertNotNil(attack.directives.hazards.thermal)
-        XCTAssertEqual(attack.kaiju.strike?.plotID, scape.plots.first?.id)
-        XCTAssertEqual(attack.kaiju.target, attack.directives.hazards.thermal)
+        XCTAssertEqual(warning.directives.world.crews.first { $0.role == .kaiju }?.phase, .rolling)
+        XCTAssertTrue(warning.kaijuReasonText.contains("30m heat 80%"))
         let preview = world.frame(scape: scape, staticPaths: paths, date: now + 22, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
-        XCTAssertEqual(preview.kaiju.strike, attack.kaiju.strike)
-        XCTAssertEqual(preview.kaijuReasonText, attack.kaijuReasonText)
+        XCTAssertEqual(preview.kaiju.strike?.plotID, scape.plots.first?.id)
+        XCTAssertGreaterThan(preview.fantasy.kaiju.skyBeam, 0.95)
+        XCTAssertEqual(preview.kaijuReasonText, warning.kaijuReasonText)
         world.interruptObservations()
         let shrouded = tick(world, scape, paths, now + 22, reduceMotion: true)
         XCTAssertTrue(shrouded.directives.shroud)

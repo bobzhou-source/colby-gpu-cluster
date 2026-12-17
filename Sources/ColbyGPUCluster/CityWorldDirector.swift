@@ -27,6 +27,7 @@ struct CityFantasyFrame: Sendable, Equatable {
         let site: CGPoint, stage: Stage, rise, clock: Double, reasonText: String
         var monoliths: [CityAbyssMonolith] = [], edge, water: CGPoint? }
     struct YellowKing: Sendable, Equatable { let court: CityCarcosaCourt, intensity, clock: Double, reasonText: String
+        var rise = 1.0
         var plotID: String { court.plotID }
         var x: CGFloat { court.center.x }
         var y: CGFloat { court.center.y }
@@ -123,33 +124,26 @@ enum CityWorldDirector {
     static let handoffDelay = 12.0, thermalTemperature = WorldTempo.thermalLure * 100
     static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let t = 1 - CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
-    static func leasedUFO(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ t: Double, _ visitor: Date?) -> UFOEvent? {
-        guard let lease = leases?.entries.values.filter({ entry in
-            ["acquiring", "active", "expiring"].contains(entry.row.state?.lowercased() ?? "") &&
-                entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
-        }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
-            let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
-        let p = plot.leaseCourt
-        let hull = p.citySquare(4.1), roof = plots.lazy.filter { $0.footprint.intersects(hull) }.flatMap { q in q.buildings.lazy.map { CityVoxelBuildings.worldBounds(plot: q, building: $0) } }.filter { $0.footprint.intersects(hull) }.map(\.maxZ).max() ?? 0
-        let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
-        let boost = visitor.map { (0..<4).contains(date.timeIntervalSince($0)) } == true
-        let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
-        return .init(x: p.x + 0.35 * Motion.wave(t, hz: 0.16), y: p.y + 0.3 * Motion.wave(t, hz: 0.11), altitude: max(15, roof + 3.85) + 0.5 * Motion.wave(t, hz: 0.175),
-                     beam: boost ? 1 : 0.69 + 0.12 * Motion.wave(t, hz: 0.32), tint: warning ? .amber : .marigold,
-                     reasonText: "Tractor beam · \(state) lease · \(plot.node.name)") }
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], date: Date, reduceMotion still: Bool,
         showcase: CityFantasyShowcase?, wind: Double, events: [StampedWorldEvent],
-        kaiju pose: KaijuPose, roarAt: Date?, visitor: Date?, burner: Date?,
-        telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], leases: CityLeaseLedger?, world: WorldSnapshot, decks: [String: SitePose]) -> CityWorldDirectives {
+        kaiju pose: KaijuPose, roarAt: Date?, burner: Date?,
+        telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], world: WorldSnapshot, decks: [String: SitePose]) -> CityWorldDirectives {
         let s = sky.signals
         var f = vignettes(layout: layout, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
         for i in f.meteors.indices { if let id = f.meteors[i].plotID { f.meteors[i].z = decks[id]?.deckZ ?? CityScale.plotSlabHeight } }
-        let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still ? 0 : world.beat, visitor) ?? .absent, notice = CityUFOGroundNotice(ufo: ufo)
+        let ufo: UFOEvent
+        if let staged = f.alien?.ufo { ufo = staged }
+        else if let c = world.crews.first(where: { $0.role == .ufo && $0.phase != .idle }), let air = c.air, let lease = world.ufoLease {
+            let p = c.position(world.alpha), beam = air.beam(world.alpha) * (lease.boost ? 1 : 0.82)
+            let bob = c.phase == .working && !still ? 0.3 * beam * Motion.wave(world.beat, hz: 0.175) : 0
+            ufo = .init(x: p.x, y: p.y, altitude: air.altitude(world.alpha) + bob, beam: beam, tint: lease.tint, reasonText: lease.reason)
+        } else { ufo = .absent }
+        let notice = CityUFOGroundNotice(ufo: ufo)
         var kaiju = pose, panic: [CGPoint] = [], elapsed: Double?
         let abyssAge = world.abyssSince.map { world.beat - $0 } ?? 0
         let risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
         let bend = f.cthulhu.map { CityRiverAvoidance(site: $0.water ?? $0.site,
-            strength: ($0.stage == .risen ? 1 : 0.5) * (still ? 1 : fade(abyssAge, 0, 1.4))) }
+            strength: $0.stage == .risen ? $0.rise : 0.5) }
         var stimuli = world.stimuli
         let king = f.yellowKing.map { StimulusField.King(court: $0.court, radius: 6 + 2 * $0.intensity) }
         if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
@@ -217,14 +211,12 @@ enum CityWorldDirector {
             let step = Double(world.beamPhase) + world.alpha, t = step * WorldClock.dt
             f.kaiju = .init(skyBeam: world.beamPhase < 8 ? 0 : 1 - fade(step, 19, 22), charge: envelope(step, 0, 8, 22, 28),
                 reasonText: kaiju.reasonText, target: target, elapsed: t - 2, targetZ: kaiju.targetZ) }
-        if let stage = omens.abyss, let site = l.abyss {
-            let age = world.abyssSince.map { world.beat - $0 } ?? 0
-            f.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? (still ? 1 : fade(age, 0, 4.4)) : 0, clock: now,
-                              reasonText: stage == .risen && s.totalGPUs > 0 ? "Cthulhu risen · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued" : "Cthulhu · beyond the rim",
+        if let stage = world.cthulhuStage, let site = l.abyss, stage == .stirring || world.cthulhuRise > 0.001 {
+            f.cthulhu = .init(site: site, stage: stage, rise: world.cthulhuRise, clock: now,
+                              reasonText: stage == .stirring ? "Cthulhu · beyond the rim" : world.cthulhuReason,
                               monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater) }
-        if omens.carcosa, let court = world.court, let fault = s.faults.first(where: { $0.plotID == court.plotID && (!live || $0.silent) }) {
-            f.yellowKing = .init(court: court, intensity: live ? fault.intensity : (s.faults.contains { $0.host != fault.host } ? 1 : 0.8), clock: now,
-                reasonText: "The Yellow King · \(fault.host) \(s.ruinTiers[court.plotID] == .collapsed ? "down" : "drained")") }
+        if let omen = world.carcosa, world.carcosaRise > 0.001 {
+            f.yellowKing = .init(court: omen.court, intensity: omen.intensity, clock: now, reasonText: omen.reason, rise: world.carcosaRise) }
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target
             ?? world.containments.lazy.filter { $0.value.strength > 0 && world.phase($0.key).map { $0 == .spreading || $0 == .holding } == true }.map(\.key).min().flatMap(center)
         let golem = world.crews.first { $0.role == .golem }, working = golem?.phase == .working
@@ -551,7 +543,7 @@ extension CityWorldDirector {
     struct KaijuPose: Equatable, Sendable { let x, y, heading: CGFloat
         var bob: CGFloat, step: CGFloat = 0.31, stride: CGFloat = 0.2, tailPhase: CGFloat = 1.1, roar: CGFloat = 0, liveliness: CGFloat = 1
         var state: KaijuState = .meadowLounge, dorsalCharge = 0.0, roarProgress: Double?, reasonText = "Lounging by the river", skyBeam: CGFloat = 0, glance = 0
-        var target: CGPoint?, strike: BuildingID?, targetZ: CGFloat = 0
+        var target: CGPoint?, strike: BuildingID?, targetZ: CGFloat = 0, travelYaw: CGFloat? = nil
         var strikeFocus: CGPoint {
             guard let target else { return IsoProjection.project(x, y, 10) }
             let hit = IsoProjection.project(target.x, target.y, targetZ), body = CityVoxelKaiju.bounds(self, still: true)

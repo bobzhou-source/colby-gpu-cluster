@@ -9,10 +9,13 @@ struct CityVehicleHeading: Equatable, Sendable { let angle: Int
   var direction: CGVector { Self.directions[angle] }
   private static let directions = CityVoxelStack.directions.enumerated().map { angle, unit in let yaw = CityVoxelStack.heading(angleStep: angle)
     return CGVector(dx: unit.x == 0 ? 0 : cos(yaw), dy: unit.y == 0 ? 0 : sin(yaw)) } }
-enum CityResponse: String, Equatable, Sendable { case fire, military, tow, utility, golem
+enum CityResponse: String, Equatable, Sendable { case fire, military, tow, utility, golem, kaiju, ufo
+  var isWalker: Bool { self == .golem || self == .kaiju }
+  var isVehicle: Bool { self == .fire || self == .military || self == .tow || self == .utility }
   fileprivate var style: CityScale.Vehicle { self == .utility ? .van : .serviceTruck }
   fileprivate var label: String { switch self {
-    case .fire: "Fire engine"; case .military: "Hazmat truck"; case .tow: "Tow truck"; case .utility: "Utility van"; case .golem: "Moss Golem" } } }
+    case .fire: "Fire engine"; case .military: "Hazmat truck"; case .tow: "Tow truck"; case .utility: "Utility van"; case .golem: "Moss Golem"
+    case .kaiju: "Kaiju"; case .ufo: "UFO" } } }
 struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Sendable {
     case commute(RGB), pickup, queued(RGB)
     case ambient(direction: CGVector, forward: Bool, brightness: Double)
@@ -173,7 +176,7 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: 
       (dx, dy, offset, self.turn) = (key(d.dx), key(d.dy), key(d.cross(.init(dx: a.x, dy: a.y))), turn) } }
   let start, end: CGPoint, heading: CGVector, length: CGFloat, reversing: Bool, curvature: CGFloat, id: ID, origin: CGFloat
   init(_ a: CGPoint, _ b: CGPoint, reversing: Bool, arc: (CGVector, CGFloat, CGFloat)? = nil) {
-    let delta = a.toward(b), len = arc.map { abs($0.1 * $0.2) } ?? delta.norm, h = arc?.0 ?? delta.cityScaled(1 / len)
+    let delta = a.toward(b), len = arc.map { abs($0.1 * $0.2) } ?? delta.norm, h = arc?.0 ?? (len == 0 ? .init(dx: 1, dy: 0) : delta.cityScaled(1 / len))
     (start, end, self.reversing, length, heading) = (a, b, reversing, len, h)
     (id, origin, curvature) = (.init(a, h, turn: arc != nil), arc == nil ? h.dot(.init(dx: a.x, dy: a.y)) : 0, arc.map { ($0.2 < 0 ? -1 : 1) / $0.1 } ?? 0) }
   func slice(_ a: CGFloat, _ b: CGFloat) -> Self {
@@ -194,28 +197,35 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: 
 struct CrewFlight: Sendable { let home: CGPoint
   var z: CGFloat = 0, previousZ: CGFloat = 0, launchZ: CGFloat = 0, bearing = CGVector.zero
   var stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false
+  var hoverZ: CGFloat?, beam: CGFloat = 0, previousBeam: CGFloat = 0
+  private var skyCruise: CGFloat { max(21, (hoverZ ?? 15) + 8) }
   func altitude(_ alpha: Double) -> CGFloat { previousZ + (z - previousZ) * alpha }
+  func beam(_ alpha: Double) -> CGFloat { previousBeam + (beam - previousBeam) * alpha }
   func lift(_ beat: Double) -> Double { let u = ((beat - winch) / duration).clamped(to: 0...1); return extracting ? u : 1 - u }
   func point(_ member: Int, _ c: Crew, _ deck: CGFloat, _ beat: Double) -> SIMD3<Float> {
     let foot = stations[member], socket = c.position(1), u = lift(beat)
     return .init(Float(foot.x + (socket.x - foot.x) * u), Float(foot.y + (socket.y - foot.y) * u), Float(deck + (z - deck) * u)) }
   mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
     let p = crew.phase == .idle ? home : crew.position(1)
+    if crew.role == .ufo && crew.phase == .idle { (z, previousZ) = (skyCruise, skyCruise) }
     crew.lane = .init(p, destination, reversing: false)
     (crew.phase, crew.since, crew.prevS, crew.s) = (returning ? .returning : .rolling, now, 0, 0)
     launchZ = z; extracting = false; bearing = crew.lane.heading
     if returning { stations = []; crew.thermal = nil } }
   mutating func advance(_ c: inout Crew, at now: Double, deck: CGFloat) {
-    let back = c.phase == .returning, age = now - c.since, liftOff = launchZ == 0 ? 0.75 : 0.5
-    let hover = c.thermal != nil ? 17 : max(10, deck + 12), cruise: CGFloat = 21
-    let travel = min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
+    let back = c.phase == .returning, age = now - c.since, sky = c.role == .ufo
+    let hover = sky ? hoverZ ?? max(15, deck + 12) : c.thermal != nil ? 17 : max(10, deck + 12)
+    let cruise = sky ? max(launchZ, skyCruise) : 21, end = back ? (sky ? skyCruise : 0) : hover
+    let liftOff = sky ? max(0.5, (cruise - launchZ) / 12) : launchZ == 0 ? 0.75 : 0.5
+    let settle = sky ? max(0.75, abs(end - cruise) / 12) : 0.75
+    let travel = sky ? max(0.75, c.lane.length * 1.5 / 53) : min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
     c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
-    z = launchZ + (cruise - launchZ) * cityEase(age / liftOff) + ((back ? 0 : hover) - cruise) * cityEase(descent / 0.75)
+    z = launchZ + (cruise - launchZ) * cityEase(age / liftOff) + (end - cruise) * cityEase(descent / settle)
     // Crab into the drop run parallel to the island frontage as forward speed falls away.
     if c.role == .fire && !back && descent > -0.5 {
       let h = c.lane.heading, turn = atan2(h.dy, abs(h.dx)) * (1 - cityEase(descent + 0.5))
       bearing = CGVector(dx: copysign(cos(turn), h.dx), dy: sin(turn)) }
-    guard descent >= 1 else { return }
+    guard descent >= settle + 0.25 else { return }
     (c.phase, c.since) = (back ? .idle : .onScene, now)
     if back { c.plot = ""; return }
     winch = now; duration = ceil((z - deck) / 9 * 4) / 4 } }
@@ -281,10 +291,10 @@ struct CrewRoutes: Sendable {
     return .init(a, b, reversing: false) }
   func route(to focus: CGPoint, role: CityResponse, slot: Int, breach: CGPoint? = nil, home: CGPoint? = nil, crews: [Crew] = []) -> [LaneEdge] {
     let alternate = slot.isMultiple(of: 2), key = Destination(point: focus, role: role, alternate: alternate, breach: breach, home: home)
-    func available(_ p: CGPoint) -> Bool { role == .golem || !crews.contains { c in c.air == nil && c.role != .golem && (c.deployed || c.phase == .rolling) && (c.route.last?.end ?? c.lane.end).cityDistance(p) < 2.51 } }
+    func available(_ p: CGPoint) -> Bool { role.isWalker || !crews.contains { c in c.air == nil && c.role.isVehicle && (c.deployed || c.phase == .rolling) && (c.route.last?.end ?? c.lane.end).cityDistance(p) < 2.51 } }
     if let cached = recent.withLock({ $0[key] }), let stop = cached.last, available(stop.end) { return cached }
-    let points = role == .golem ? home.map { walkingRoute(from: $0, to: focus) } ?? [] : vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available)
-    let lanes = points.cityEdges.map { LaneEdge($0, $1, reversing: false) }
+    let points = role.isWalker ? home.map { walkingRoute(from: $0, to: focus) } ?? [] : vehicleRoute(to: focus, role: role, alternate: alternate, breach: breach, available: available)
+    let lanes = points.cityEdges.compactMap { a, b in a == b ? nil : LaneEdge(a, b, reversing: false) }
     if lanes.isEmpty && !crews.isEmpty { return lanes }
     recent.withLock { if $0.count >= 128 { $0.removeAll(keepingCapacity: true) }; $0[key] = lanes }
     return lanes }
@@ -293,8 +303,9 @@ struct CrewRoutes: Sendable {
     let graph = CityRoadNetwork.DrivingRoutes(network: network, origin: home, closures: closures)
     var best: [CGPoint] = [], rank = CGFloat.infinity
     for road in streets { let p = projection(focus, on: road), distance = focus.cityDistance(p)
-      // Stay on the road to the nearest reachable bank. Only the Golem can take the final leg to an island.
+      // Walk on the road as far as possible, then take the final leg on foot.
       if distance < rank, let path = graph.path(to: p) { (best, rank) = (path, distance) } }
+    if let start = best.first, start != home { best.insert(home, at: 0) }
     if let end = best.last, end != focus { best.append(focus) }
     return best }
   private func vehicleRoute(to focus: CGPoint, role: CityResponse, alternate: Bool, breach: CGPoint?, available: (CGPoint) -> Bool) -> [CGPoint] {
@@ -987,7 +998,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     for crew in world.crews where crew.air == nil && (crew.phase == .rolling || crew.phase == .returning) {
       guard !wrecked.contains(crew.id) else { continue }
       let step = crew.phase == .rolling ? 1 : -1, style = crew.role.style
-      var i = crew.edge, lane = crew.lane, start = crew.position(world.alpha), reach: CGFloat = crew.role == .golem ? 12 : 54
+      var i = crew.edge, lane = crew.lane, start = crew.position(world.alpha), reach: CGFloat = crew.role.isWalker ? 12 : 54
       while reach > 0 {
         let body = CityVoxelVehicles.footprint(center: start, heading: CityVehicleHeading(direction: lane.heading).direction, style: style)
         let end = start.cityShift(lane.heading, min(reach, start.cityDistance(lane.end)))
@@ -1129,7 +1140,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let world = directives?.world, closures = roadClosures ?? world?.field.closures ?? .empty
     let wrecked = world.map { Set($0.wrecks.values.lazy.map(\.id)) } ?? []
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
-      guard crew.role != .golem, crew.air == nil, crew.phase != .idle, !wrecked.contains(crew.id) else { return nil }
+      guard crew.role.isVehicle, crew.air == nil, crew.phase != .idle, !wrecked.contains(crew.id) else { return nil }
       let p = crew.position(world.alpha), h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
       let parked = crew.phase == .onScene || crew.phase == .working
       let status = crew.phase == .returning ? "Returning to depot" : parked ? "On scene" : "Responding"
@@ -1339,7 +1350,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       paint = switch car.response {
       case .fire: 0xc82b25; case .military: 0x5b7541
       case .tow: 0xffbd34; case .utility: 0xf0a628
-      case .golem, nil: civilian }
+      case .golem, .kaiju, .ufo, nil: civilian }
       jobVehicle = false
     case .ferry: preconditionFailure("The ferry is not a road vehicle") }
     let lights = car.canRunLights ? (headlightsOn ? 1 : 0) | (hazardOn ? 2 : 0) | (braking ? 4 : 0) : 0

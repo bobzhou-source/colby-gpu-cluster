@@ -1158,7 +1158,7 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
-    func testCombustionHasAnimatedSilhouettesAndOpaqueCharcoalBillows() throws {
+    func testCombustionHasAnimatedSilhouettesAndFeatheredBillows() throws {
         func bytes(_ image: CGImage) throws -> [UInt8] {
             Array(try XCTUnwrap(image.dataProvider?.data) as Data)
         }
@@ -1175,14 +1175,14 @@ final class ClusterMoodTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(silhouettes.count, 8)
         for radius in [0.47, 0.79, 1.12] {
-            var smoke = VolumetricPlume.Field()
-            smoke.add(.zero, radius, -1)
-            let image = smoke.raster(VolumetricPlume.flame, pitch: 0.18).0
+            var smoke = VolumetricPlume(0, 0.3).billows(.zero, radius, sampleStride: 1)
+            let image = smoke.raster(VolumetricPlume.soot, pitch: 0.18, diffuse: true).0
             let rgba = try bytes(image), cells = stride(from: 0, to: rgba.count, by: 4)
-            let filled = cells.filter { rgba[$0 + 3] == 255 }
-            XCTAssertGreaterThan(filled.count, image.width * image.height / 2)
-            XCTAssertTrue(filled.allSatisfy { max(rgba[$0], rgba[$0 + 1], rgba[$0 + 2]) < 80 })
-            XCTAssertGreaterThan(Set(filled.map { rgba[$0] }).count, 3)
+            let filled = cells.filter { rgba[$0 + 3] > 0 }
+            XCTAssertTrue(filled.allSatisfy { rgba[$0 + 3] < 255 })
+            XCTAssertGreaterThan(Set(filled.map { rgba[$0 + 3] }).count, 4)
+            XCTAssertTrue(filled.contains { rgba[$0] > rgba[$0 + 2] && $0 / image.bytesPerRow > image.height * 2 / 3 })
+            XCTAssertTrue(filled.contains { rgba[$0] < rgba[$0 + 2] && $0 / image.bytesPerRow < image.height / 3 })
             XCTAssertEqual(rgba[3], 0)
         }
     }

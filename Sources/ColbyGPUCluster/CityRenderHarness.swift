@@ -1008,7 +1008,11 @@ enum TourCheck: String, CaseIterable {
         func fail(_ check: TourCheck, _ detail: String) { violations.insert("\(check.rawValue): \(detail)") }
         func resetLifecycle() { before = nil; counts.removeAll(keepingCapacity: true) }
         private func home(_ c: Crew, _ w: WorldSnapshot) -> Bool {
-            c.phase == .idle && (c.role == .golem ? c.position(1) == c.lane.end || c.position(1) == c.lane.start : w.field.depot.contains(c.position(1))) }
+            guard c.phase == .idle else { return false }
+            let p = c.position(1)
+            if let air = c.air { return p == air.home }
+            if c.role == .kaiju { let bank = w.kaijuHome; return p.cityDistance(bank.sampleTangent(distance: bank.projection(of: p)).0) < 0.001 }
+            return c.role == .golem ? p == c.lane.end || p == c.lane.start : w.field.depot.contains(p) }
         fileprivate func checkDepot(_ w: WorldSnapshot, _ endpoint: String) {
             for c in w.crews where !home(c, w) { fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
         fileprivate func summary(dropped drops: UInt32) -> [String: Any] {
@@ -1086,7 +1090,7 @@ enum TourCheck: String, CaseIterable {
                         fail(.continuity, "step \(w.step): body \(b.id) exceeds \(limit)u from \(start?.p ?? b.prev) to \(b.p)") } }
                 checkSolid(b, at: b.p, world: w) }
             guard let previous else { return }
-            for (a, b) in zip(previous.crews, w.crews) where b.phase == .idle ? !home(b, w) || b.reserve != (b.air == nil ? 3 : 2) || b.deployedMask != 0
+            for (a, b) in zip(previous.crews, w.crews) where b.phase == .idle ? !home(b, w) || b.reserve != b.defaultReserve || b.deployedMask != 0
                 : Int(a.reserve) - Int(b.reserve) != used[b.slot] || b.deployedMask != a.deployedMask | members[b.slot] {
                 fail(.locality, "step \(w.step): \(b.id) invalid reserve or deployment mask") }
             if c.corpses.count > 40 { fail(.locality, "step \(w.step): corpse cap") }
@@ -1205,13 +1209,13 @@ enum TourCheck: String, CaseIterable {
                     || !block.node.jobs.contains(where: { $0.id != finished && $0.holdsAllocation }) { fail(.partialNoImpact, "\(host) roster") }
                 for id in block.plotIDs where w.pendingImpacts[id] != nil || w.log.impacts[id] != nil || w.craters[id] != nil
                     || (42...55).contains(elapsed) && w.plots[id]?.buildings.allSatisfy({ $0.integrity == 1 }) != true { fail(.partialNoImpact, id) } }
-            if w.step != lastStep, w.crews.map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fireHeli", "golem", "milHeli", "military", "military", "tow", "utility"] {
+            if w.step != lastStep, w.crews.map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "tow", "ufo", "utility"] {
                 fail(.crewBudget, "invalid fleet") }
             for c in w.crews {
                 if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
                 if let air = c.air, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
                    air.altitude(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
-                if c.air == nil, c.s != c.prevS, c.role != .golem { let p = c.position(0), q = c.position(1)
+                if c.air == nil, c.s != c.prevS, c.role.isVehicle { let p = c.position(0), q = c.position(1)
                     if !frame.vehicles.ambient.contains(where: { car in let h = car.voxelHeading.direction
                         return car.id == c.id && h.dx * (q.x - p.x) + h.dy * (q.y - p.y) > 0 }) { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
             for b in w.combat.bodies where !winching(b, w) { let id = "combat-\(b.id)", p = CGPoint(city: b.p)
@@ -1482,7 +1486,7 @@ enum TourCheck: String, CaseIterable {
             if let point = world.craters[plot.id] { add("crater", plot.id, point, frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight) }
             if world.plots[plot.id]?.life == .foundations { add("foundations", plot.id, plot.footprint.cityCenter, frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight) }
             if ledger.reserved(plot.id) { add("reservation", plot.id, plot.footprint.cityCenter, CityScale.plotSlabHeight) } }
-        for c in world.crews where c.air != nil && c.phase == .working && !c.plot.isEmpty { let deck = frame.sitePoses[c.plot]?.deckZ ?? 0
+        for c in world.crews where c.air != nil && c.role.isVehicle && c.phase == .working && !c.plot.isEmpty { let deck = frame.sitePoses[c.plot]?.deckZ ?? 0
             add(c.id, c.plot, c.position(world.alpha), (deck + c.air!.altitude(world.alpha)) / 2) }
         // Follow a moving flame front or advancing road closure once per street frontage.
         func street(_ p: CGPoint) -> String { let spans = paths.roadFrontages.spans
