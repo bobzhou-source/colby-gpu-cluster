@@ -197,7 +197,7 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: 
     return .init(point(length - trim), next.point(trim), reversing: reversing, arc: (heading, trim / run, angle)) } }
 struct CrewRoutes: Sendable {
   private typealias Index = CitySceneStaticPaths.ProjectedCullIndex
-  let depot: CGRect
+  let depot: CGRect, berths: [LaneEdge], pads: [CGPoint]
   private let network: CityRoadNetwork, streets: [CityRoadNetwork.Segment], routes: CityRoadNetwork.DrivingRoutes?
   private let obstructions, stopBounds: Index, valley: CGRect?, gate: CGPoint?
   private let golemKeepouts: [CGRect], ground: CGRect
@@ -214,7 +214,8 @@ struct CrewRoutes: Sendable {
     if let valley { fixed.append(valley) }
     let obstructions = Index(bounds: fixed), stops = Index(bounds: network.crosswalks.map { $0.band.cityInset(-0.14) }
       + network.intersections.map { $0.conflictBox.cityInset(-0.20) })
-    let style = CityScale.Vehicle.serviceTruck, length = style.length / 2 + 0.55, width = style.width / 2 + 0.14
+    let style = CityScale.Vehicle.serviceTruck, pitch = style.length + 0.6
+    let length = 2 * pitch + 0.9, width = style.width + 0.35
     let focus = paths.groundWorldBounds.cityCenter
     var apron = CGRect.null, score = (tier: 2, distance: CGFloat.infinity)
     for road in streets where road.half >= width {
@@ -227,6 +228,23 @@ struct CrewRoutes: Sendable {
         // A small city may have only a paved stub: reserve its clear asphalt if it has no dedicated midblock berth.
         let rank = (half < length || stops.intersectsAny(box) ? 1 : 0, distance)
         if rank < score, !obstructions.intersectsAny(box) { (apron, score) = (box, rank) } } }
+    if apron.isNull, let road = streets.min(by: { $0.distance(focus) < $1.distance(focus) }) {
+      let p = road.point(along: (road.range.lowerBound + road.range.upperBound) / 2)
+      apron = CGRect(x: p.x - (road.isHorizontal ? length : width), y: p.y - (road.isHorizontal ? width : length),
+                    width: 2 * (road.isHorizontal ? length : width), height: 2 * (road.isHorizontal ? width : length))
+    }
+    let site = apron.isNull ? focus : apron.cityCenter, alongX = apron.isNull || apron.width >= apron.height
+    let axis = alongX ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
+    let normal = CGVector(dx: -axis.dy, dy: axis.dx)
+    berths = (0..<8).map { i in
+      let side: CGFloat = i < 4 ? -1 : 1
+      let p = site.cityShift(axis, (CGFloat(i % 4) - 1.5) * pitch).cityShift(normal, side * width / 2)
+      return LaneEdge(p, p.cityShift(axis, side * pitch), reversing: false) }
+    let lot = scape.parkingLots.lazy.map(\.rect).filter { $0.cityCenter.cityDistance(site) <= 40 && min($0.width, $0.height) >= 4.4 && max($0.width, $0.height) >= 9.6 }
+      .min { $0.cityCenter.cityDistance(site) < $1.cityCenter.cityDistance(site) }
+    let padAxis = lot.map { $0.width >= $0.height ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1) } ?? axis
+    let padBase = lot?.cityCenter ?? site.cityShift(normal, width + 3.1)
+    pads = [padBase.cityShift(padAxis, -2.6), padBase.cityShift(padAxis, 2.6)]
     (self.network, depot, self.streets, self.valley, self.gate) = (network, apron, streets, valley, gate)
     (self.obstructions, stopBounds) = (obstructions, stops)
     (golemKeepouts, ground) = (paths.golemKeepouts, paths.groundWorldBounds)
@@ -1042,10 +1060,10 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let world = directives?.world, closures = roadClosures ?? world?.field.closures ?? .empty
     let wrecked = world.map { Set($0.wrecks.values.lazy.map(\.id)) } ?? []
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
-      guard crew.role.isVehicle, crew.air == nil, crew.phase != .idle, !wrecked.contains(crew.id) else { return nil }
+      guard crew.role.isVehicle, crew.air == nil, !wrecked.contains(crew.id) else { return nil }
       let p = crew.position(world.alpha), h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
-      let parked = crew.phase == .onScene || crew.phase == .working
-      let status = crew.phase == .returning ? "Returning to depot" : parked ? "On scene" : "Responding"
+      let parked = crew.phase == .idle || crew.phase == .onScene || crew.phase == .working
+      let status = crew.phase == .idle ? "In compound" : crew.phase == .returning ? "Returning to compound" : parked ? "On scene" : "Responding"
       return Car(id: crew.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
         kind: .ambient(direction: h, forward: true, brightness: 1), parked: parked,
         reasonText: "\(crew.role.label) · \(status)", braking: parked, response: crew.role, incidentPlot: crew.plot)
@@ -1065,7 +1083,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     mobility = graph
     if reset || changed || queueChange != nil || placement.queueAnchors != anchors {
       var reserved = crews.map(\.groundFootprint)
-      if let depot = world?.field.depot, !depot.isNull { reserved.append(depot) }
+      if let world {
+        if !world.field.depot.isNull { reserved.append(world.field.depot) }
+        if let pads = world.field.routes?.pads { reserved.append(contentsOf: pads.map { $0.citySquare(2.2) }) } }
       placeQueue(placement.queueAnchors, scape: scape, graph: graph, reserved: reserved, reset: reset, date: date)
       assignSpots(graph, reserved: reserved, reset: reset) }
     let freeing = directives.map { $0.closing.subtracting($0.ruinTiers.keys) }

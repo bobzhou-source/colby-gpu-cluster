@@ -261,6 +261,8 @@ extension Locomotion {
 struct CrewFlight: Sendable { let home: CGPoint
   var launchZ: CGFloat = 0, bearing = CGVector.zero, stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false
   var hoverZ: CGFloat?, beam: CGFloat = 0, previousBeam: CGFloat = 0
+  var trigger = 0.0, barrelHeat = 0.0, rounds: UInt64 = 0
+  var gunAim: CityWorldAnchor?
   private var skyCruise: CGFloat { max(21, (hoverZ ?? 15) + 8) }
   func beam(_ alpha: Double) -> CGFloat { previousBeam + (beam - previousBeam) * alpha }
   func lift(_ beat: Double) -> Double { let u = ((beat - winch) / duration).clamped(to: 0...1); return extracting ? u : 1 - u }

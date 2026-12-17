@@ -2213,6 +2213,7 @@ extension CityRenderer {
       return (crew.position(snapshot.alpha).cityShift(h, -1.3), h) }
     return (crash.point ?? snapshot.field.center(crash.cell), .init(dx: 1, dy: 0.57)) }
   private func enqueueIncidents(_ pass: Pass, into queue: inout DrawQueue) {
+    enqueueCompound(pass, into: &queue)
     enqueueAirCrews(pass, into: &queue)
     let snapshot = pass.field.directives.world, field = snapshot.field
     if !pass.frame.directives.shroud {
@@ -2267,17 +2268,60 @@ extension CityRenderer {
       if !hauling { enqueueSmoke(queue: &queue, id: crash.id, x: p.x + 0.5, y: p.y + 0.2, z: at.z + 0.36, period: 1.8, phase: pass.time, sample: pass.sample) } } }
 }
 private extension CityRenderer {
+  private func enqueueCompound(_ pass: Pass, into queue: inout DrawQueue) {
+    let world = pass.field.directives.world
+    guard let site = world.field.routes, let first = site.berths.first else { return }
+    let bounds = site.berths.reduce(CGRect.null) { $0.union($1.start.citySquare(2.1)) }
+    if pass.visible.intersects(bounds.cityBox(0, 3).projectedBounds) {
+      let at = Anchor3D(bounds.cityCenter, 2.65), horizontal = abs(first.heading.dx) > abs(first.heading.dy)
+      let roof = bounds.cityInset(0.65).cityBox(2.65, 2.93)
+      queue.enqueue(.init("compound.canopy", at, box: roof)) { ctx in
+        let r = roof.footprint
+        func slab(_ z: CGFloat) -> Path { Path { p in
+          p.move(to: Iso.project(r.minX, r.minY, z)); p.addLine(to: Iso.project(r.maxX, r.minY, z))
+          p.addLine(to: Iso.project(r.maxX, r.maxY, z)); p.addLine(to: Iso.project(r.minX, r.maxY, z)); p.closeSubpath() } }
+        FX.fill(&ctx, slab(2.65), 0x333B47, 0.83)
+        FX.fill(&ctx, slab(2.93), 0x687684, 0.72) }
+      for (i, berth) in site.berths.enumerated() {
+        let p = berth.start, c = world.crews[i], hex: UInt32 = c.role == .fire ? 0xEE4852 : c.role == .military ? 0x9BB16E : 0xFFD36B
+        let edge = p.cityShift(horizontal ? .init(dx: 0, dy: i < 4 ? -1 : 1) : .init(dx: i < 4 ? 1 : -1, dy: 0), 1.15)
+        let post = Anchor3D(edge, 0), box = post.footprint(0.35, 2.7)
+        queue.enqueue(.init("compound.post.\(i)", post, box: box)) { ctx in
+          let base = post.projected, top = Iso.project(edge.x, edge.y, 2.74)
+          ctx.pixels(FX.color(0x8A939C)) { Grid.native.addLine(&$0, from: base, to: top, cells: 3) }
+          let pulse = 0.76 + 0.24 * Motion.wave(world.beat, hz: 0.4 + 1.6 * c.commit)
+          ctx.pixels(FX.color(hex).opacity((0.35 + 0.65 * c.commit) * pulse)) { $0.spark(top, 8) }
+          let a = Iso.project(p.x, p.y, 0.03), q = p.cityShift(berth.heading, 1.8)
+          ctx.pixels(FX.color(hex).opacity(0.75)) { Grid.detail.addLine(&$0, from: a, to: Iso.project(q.x, q.y, 0.03), cells: 3) } }
+      }
+    }
+    for (i, p) in site.pads.enumerated() {
+      let a = Anchor3D(p, 0.04), box = a.footprint(4.4, 0.05)
+      guard pass.visible.intersects(box.projectedBounds) else { continue }
+      queue.enqueue(.init("compound.pad.\(i)", a, box: box)) { ctx in
+        let r = CGRect(x: a.projected.x - 3.1 * Iso.s, y: a.projected.y - 3.1 * Iso.fy, width: 6.2 * Iso.s, height: 6.2 * Iso.fy)
+        FX.fill(&ctx, Path(ellipseIn: r), 0x4A4F57, 1)
+        ctx.stroke(Path(ellipseIn: r.insetBy(dx: 2, dy: 1)), with: .color(FX.color(0xF2C94C)), lineWidth: 2)
+        let d = a.projected
+        ctx.pixels(FX.color(i == 0 ? 0xE4474D : 0xF5F5F0)) { path in
+          Grid.native.addLine(&path, from: xy(d.x - 5, d.y - 5), to: xy(d.x - 5, d.y + 5), cells: 2)
+          Grid.native.addLine(&path, from: xy(d.x + 5, d.y - 5), to: xy(d.x + 5, d.y + 5), cells: 2)
+          Grid.native.addLine(&path, from: xy(d.x - 5, d.y), to: xy(d.x + 5, d.y), cells: 2) } }
+    }
+  }
   private func enqueueAirCrews(_ pass: Pass, into queue: inout DrawQueue) {
     let w = pass.field.directives.world, beat = reduceMotion ? 0 : w.beat
-    for c in w.crews where c.phase != .idle && c.role != .ufo { guard let air = c.air else { continue }
+    for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }
       let p = c.position(w.alpha), at = Anchor3D(p, c.height(w.alpha)), h = air.bearing, yaw = bearing(atan2(h.dy, h.dx))
-      let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat, still: reduceMotion, hover: c.deployed), id = c.id
+      let rotor = c.phase == .idle ? Curve.ss(0.15, 0.55, c.commit) : 1
+      let recoil = CGFloat(CitySkyOmens.phi(air.barrelHeat)) * 0.11 * sin(beat * 86)
+      let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat * rotor, still: reduceMotion, hover: c.deployed), id = c.id
       enqueueAirShadow(id, at, h, pass, into: &queue)
       if !pose.fire, c.deployed {
         let ord = w.field.ordinal[c.plot] ?? 0
         let zombie = w.motion.bodies.first { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 && $0.surface != .water }
         let lens = pose.socket(13, 0, 4, at: at, angle: yaw)
-        if let tip = [c.thermal, zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) })].lazy.compactMap({ $0 }).first(where: {
+        if let tip = [air.gunAim, c.thermal, zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) })].lazy.compactMap({ $0 }).first(where: {
              CrewFlight.spotReaches(from: SIMD3(Float(lens.x), Float(lens.y), Float(lens.z)), to: SIMD3(Float($0.x), Float($0.y), Float($0.z))) }) {
           let start = lens.projected, end = tip.projected
           let cone = CGVector(dx: start.y - end.y, dy: end.x - start.x), light = 0.85 + 0.15 * pass.sample.night
@@ -2296,7 +2340,7 @@ private extension CityRenderer {
       let box = stack.worldBox(at: p, z: at.z, angle: yaw, scale: scale), bounds = stack.projectedBounds(at: at.projected, angle: yaw, scale: scale)
       guard pass.visible.intersects(bounds) else { continue }
       let entity = Entity(id, at, .aerial, box: box, bounds: bounds)
-      pass.sprites.put(&queue, entity, model, angle: yaw, scale: scale, nearby: false, casts: false)
+      pass.sprites.put(&queue, entity, model, at: Iso.project(at.x, at.y, at.z + recoil), angle: yaw, scale: scale, nearby: false, casts: false)
     } }
   static func airPoint(_ a: Anchor3D, _ b: Anchor3D, _ u: CGFloat) -> Anchor3D {
     .init(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u) }

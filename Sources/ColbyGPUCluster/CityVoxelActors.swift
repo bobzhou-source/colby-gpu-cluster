@@ -55,7 +55,11 @@ struct CityVoxelHelicopter {
     box(13, -9, 14, 8, 18, 7, glass, .glass); box(20, -7, 14, 3, 14, 5, glass, .glass)
     box(22, -1, 14, 2, 2, 6, frame); box(15, -8, 21, 6, 16, 2, edge)
     box(24, -2, 10, 2, 4, 3, ink)
-    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235) }
+    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235)
+      for side in [-1, 1] { let y = side < 0 ? -15 : 11
+        box(-5, y + 1, 13, 3, 2, 3, frame); box(-4, y, 14, 2, 4, 2, ink)
+        box(-8, y + (side < 0 ? 4 : -2), 16, 4, 3, 5, 0x4E5B3C)
+        box(-8, y + (side < 0 ? 4 : -2), 21, 4, 3, 3, 0x3D4A2E) } }
     box(-13, -6, 24, 19, 12, 4, hull); box(-10, -7, 26, 4, 14, 3, ink)
     box(-6, -2, 28, 4, 4, 7, ink); box(-7, -3, 34, 6, 6, 2, frame)
     for (x, w, y, z) in [(-30, 13, 4, 14), (-41, 13, 3, 16), (-49, 9, 2, 18)] { box(x, -y, z, w, 2 * y, 5, hull) }
