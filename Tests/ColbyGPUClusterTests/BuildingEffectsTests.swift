@@ -71,7 +71,7 @@ final class BuildingEffectsTests: XCTestCase {
         func inside(_ tree: Tree) -> Bool { CGPoint(x: tree.x, y: tree.y).cityDistance(center) <= radius }
         XCTAssertTrue(plot.trees.contains(where: inside))
         state.impact(center, plot: plot.id, handoff: false, radius: radius)
-        state.stepField(wet: false)
+        state.stepField()
         let world = state.snapshot(), court = CityRenderer.civicCourt(plot: plot, snapshot: world)
         XCTAssertFalse(court.trees.contains(where: inside))
         XCTAssertTrue(try XCTUnwrap(court.fountain).key.hasPrefix("civic.fountain.broken"))
@@ -407,7 +407,7 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(state.parcels.count, 256)
         XCTAssertEqual(state.parcelsAnalytic, 1, "Kind budgets are not global-cap losses")
         var full = state
-        full.stepField(wet: false, inputs: .init(parcels: Array(state.parcels.prefix(3))))
+        full.stepField(inputs: .init(parcels: Array(state.parcels.prefix(3))))
         XCTAssertEqual(full.parcelsAnalytic, 4)
         XCTAssertEqual(state.parcels.map(\.land), state.parcels.map(\.land).sorted())
         var total = 0
@@ -541,7 +541,8 @@ final class BuildingEffectsTests: XCTestCase {
     func testRainSuppressesSpread() {
         func reached(_ wet: Bool) -> Int {
             var state = strip()
-            state.advance(to: epoch + 60, wet: wet)
+            state.sky.atmosphere.precip = wet ? 1 : 0
+            state.advance(to: epoch + 60)
             return state.field.scorch.filter { $0 > 0 }.count
         }
         XCTAssertLessThan(reached(true), reached(false))

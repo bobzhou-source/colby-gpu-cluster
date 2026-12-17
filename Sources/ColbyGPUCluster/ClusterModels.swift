@@ -388,11 +388,33 @@ struct ServiceSnapshotGate: Sendable {
 
 public struct DurationIntegrator: Equatable, Sendable {
     public var age: Double = 0
+    private var seeded = false
 
     public init() {}
 
+    init(age: Double) { seed(age) }
+
     public mutating func seed(_ seconds: Double) {
-        if seconds.isFinite { age = max(0, seconds) }
+        if seconds.isFinite { (age, seeded) = (max(0, seconds), true) }
+    }
+
+    mutating func step(x: Double, dt: Double, wake: Double) {
+        let rate = (1 - x) / wake
+        age += rate == 0 ? dt * x : -expm1(-dt * rate) * (x / rate - age)
+    }
+
+    mutating func sync(_ data: Double?, dt: Double) {
+        guard let data, data.isFinite else { return }
+        let target = max(0, data)
+        if seeded { age += (target - age) * -expm1(-dt / 30) }
+        else { seed(target) }
+    }
+
+    func band(_ lower: Double, _ upper: Double) -> Double { Curve.ss(lower, upper, age) }
+
+    static func advance(_ age: inout Float, x: Float, dt: Float, wake: Float) {
+        let rate = (1 - x) / wake
+        age += rate == 0 ? dt * x : -expm1(-dt * rate) * (x / rate - age)
     }
 
     public mutating func step(drive: Double, dt: Double, riseScale: Double = 1, decayHalfLife: Double) {

@@ -840,7 +840,9 @@ extension CityRenderer {
       if shear >= threshold { let phase = Double(tree.x * 0.17 + tree.y * 0.11)
         let bend = shear * CGFloat(0.56 + 0.32 * Motion.wave(wind.beat, hz: 1.24 / (2 * .pi), phase: phase) + 0.12 * Motion.wave(wind.beat, hz: 2.74 / (2 * .pi), phase: phase))
         if bend >= threshold { crown.concatenate(.init(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0)) } } }
-    drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build) }
+    let snow: UInt8
+    if let f = worldSnapshot?.field, let i = f.index(CGPoint(x: tree.x, y: tree.y)) { snow = UInt8(15 * f.snowCover(i)) } else { snow = 0 }
+    drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, snow: snow, build: model.build) }
   func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) { let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
     drawVoxelShadow(context: &context, key: model.rawValue, at: Iso.project(tree.x, tree.y, z), scale: model.scale(tree), build: model.build) } }
 enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel.poplar", birch = "tree.voxel.birch"

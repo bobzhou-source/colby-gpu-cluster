@@ -16,10 +16,10 @@ private func captureTime<T>(_ work: () -> T) -> (value: T, ms: Double) {
     let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), value = work()
     return (value, Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000) }
 private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1] }
-private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -> T {
-    let previous = CityPalette.pinnedDayFraction
-    CityPalette.pinnedDayFraction = dayFraction
-    defer { CityPalette.pinnedDayFraction = previous }
+private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.midsummer, _ body: () throws -> T) rethrows -> T {
+    let previous = CityPalette.pinnedDayFraction, previousDay = CityPalette.pinnedDayOfYear
+    (CityPalette.pinnedDayFraction, CityPalette.pinnedDayOfYear) = (dayFraction, dayOfYear)
+    defer { (CityPalette.pinnedDayFraction, CityPalette.pinnedDayOfYear) = (previous, previousDay) }
     return try body() }
 /// Deterministic PNG, video and benchmark captures of the live simulation.
 @MainActor enum CityRenderHarness {
@@ -530,7 +530,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                 if let point = track?(state) { centerCamera(on: point) }
                 else if focus == nil, options.focuses("titan"), let foot = state.fantasy.golem.location {
                     centerCamera(on: IsoProjection.project(foot.x, foot.y, 5)) } }
-            let request = surface.request(at: camera, palette: palette, storm: state.mood.tier == .storm, roads: state.roadCondition)
+            let request = surface.request(at: camera, palette: palette, state: state)
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: options.size)
             if plate.map({ CityBaseLayerPolicy.covers($0.key, desired: request.key, visible: visible, scale: camera.scale) }) != true {
                 plate = CityGroundPlate.render(request) }
@@ -675,12 +675,14 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
             self.size = size
             displayScale = scale
             bounds = CityBaseLayerPolicy.contentBounds(staticPaths: renderer.staticPaths) }
-        func request(at camera: CityCamera, palette: CityPaletteFrame, storm: Bool, roads: CityRoadCondition?) -> CityGroundPlateRequest {
+        func request(at camera: CityCamera, palette: CityPaletteFrame, state: CityFrameState) -> CityGroundPlateRequest {
+            let roads = state.roadCondition, field = state.directives.world.field
             let key = CityBaseRenderKey.make(geometrySignature: signature, viewport: size,
                 displayScale: displayScale, paletteBucket: palette.key, camera: camera,
-                band: ZoomBand(scale: camera.scale), storm: storm, content: bounds, roadConditionID: roads?.id)
+                band: ZoomBand(scale: camera.scale), grade: state.atmosphere.grade, snowEpoch: field.snowEpoch,
+                content: bounds, roadConditionID: roads?.id)
             return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
-                         key: key, cameraScale: camera.scale, roadCondition: roads) } }
+                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CitySnowSnapshot(field)) } }
     static func save(_ image: CGImage?, to url: URL) throws {
         guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         else { throw ArgumentError("PNG encoding failed: \(url.lastPathComponent)") }
@@ -703,7 +705,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                 guard !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) else { return }
                 let start = CityFrameProfiler.start()
                 renderer.drawBackdrop(context: &context, size: size, sample: sample, beat: frame.beat, date: date,
-                    tier: frame.mood.tier, wind: frame.mood.wind, cloudTravel: frame.cloudTravel,
+                    atmosphere: frame.atmosphere, wind: frame.mood.wind, cloudTravel: frame.cloudTravel,
                     shootingStars: frame.fantasy.stars, omens: CitySkyOmens(frame: frame.fantasy))
                 CityFrameProfiler.stop(.backdrop, start) }
             if let plate { CityCachedBaseCanvas(frame: plate, camera: displayCamera, displayScale: scale) }
@@ -787,7 +789,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
             overlayRenderer.scale = options.renderScale
             live.append(captureTime { _ = overlayRenderer.cgImage }.ms)
             let rendered = captureTime { CityGroundPlate.render(surface.request(at: panned, palette: paletteFrame,
-                storm: state.mood.tier == .storm, roads: state.roadCondition)) }
+                state: state)) }
             plate = rendered.value
             base.append(rendered.ms) }
         printStats("liveOverlay", live)
@@ -1397,7 +1399,7 @@ enum TourCheck: String, CaseIterable {
 
 @MainActor enum CityRenderBenchmark {
     struct Scenario { let name: String, map: CityRenderHarness.Fixture
-        var dayFraction: Double = 0.55, weather: WeatherTier = .calm, fantasy: CityFantasyShowcase?
+        var dayFraction: Double = 0.55, dayOfYear = CityPalette.midsummer, weather: WeatherTier = .calm, fantasy: CityFantasyShowcase?
         /// Street close-up on the first signalled junction at this camera scale.
         var streetScale: CGFloat?
         /// Screen points the camera drags per frame.
@@ -1410,6 +1412,10 @@ enum TourCheck: String, CaseIterable {
         Scenario(name: "street-storm", map: .colby, weather: .storm, streetScale: 3.2),
         Scenario(name: "street-incident", map: .colby, streetScale: 3.2),
         Scenario(name: "w37-giants-clash", map: .colby, dayFraction: 0.8, fantasy: .eldritch),
+        Scenario(name: "w38-summer-rain", map: .colby, weather: .storm, streetScale: 3.2),
+        Scenario(name: "w38-winter-clear", map: .colby, dayOfYear: 351),
+        Scenario(name: "w38-winter-snow", map: .colby, dayOfYear: 351, weather: .storm, streetScale: 3.2),
+        Scenario(name: "w38-ash", map: .colby, dayOfYear: 351, weather: .storm, fantasy: .eldritch),
         Scenario(name: "pan-sweep-night", map: .colby, dayFraction: 0.95, streetScale: 1.8,
                  pan: CGSize(width: -14, height: -7), interacting: true), ]
     static let size = CGSize(width: 1600, height: 1000), displayScale: CGFloat = 2, date = captureDate
@@ -1437,7 +1443,7 @@ enum TourCheck: String, CaseIterable {
             else if ["sim-tick", "sim-tick-outbreak", "sim-tick-crowd"].contains(name) {
                 report = simTick(ticks: name == "sim-tick-crowd" ? 240 : max(frames, 120), outbreak: name == "sim-tick-outbreak", crowd: name == "sim-tick-crowd")
             } else if let scenario = scenarios.first(where: { $0.name == name }) {
-                report = try pinned(scenario.dayFraction) { try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory) }
+                report = try pinned(scenario.dayFraction, dayOfYear: scenario.dayOfYear) { try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory) }
             } else { throw ArgumentError("Unknown scenario \(name); expected gates, tour, demo-cycle, sim-tick, sim-tick-outbreak, sim-tick-crowd or \(scenarios.map(\.name))") }
             let json = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try json.write(to: directory.appendingPathComponent("\(name).json"), options: .atomic)
@@ -1516,7 +1522,7 @@ enum TourCheck: String, CaseIterable {
                         _ size: CGSize, _ scale: CGFloat, _ snapshot: ClusterSnapshot, _ dir: URL) throws {
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, densityStages: pub.densityStages)
         let surface = CityRenderHarness.Surface(renderer, snapshot: snapshot, size: size, scale: scale)
-        let plate = CityGroundPlate.render(surface.request(at: camera, palette: pub.palette, storm: pub.frame.mood.tier == .storm, roads: pub.frame.roadCondition))
+        let plate = CityGroundPlate.render(surface.request(at: camera, palette: pub.palette, state: pub.frame))
         let audit = TourCheck.Audit(), band = ZoomBand(scale: camera.scale), time = pub.date.timeIntervalSince1970
         audit.checkFrame(pub.frame, interpolated: false)
         let image = audit.inspect(pub.frame, renderer, camera, size) { sink in
@@ -1584,7 +1590,7 @@ enum TourCheck: String, CaseIterable {
                     let x = target.translation.width - camera.translation.width, y = target.translation.height - camera.translation.height, length = hypot(x, y)
                     if length <= 14 { camera = target }
                     else { camera.translation.width += x * 14 / length; camera.translation.height += y * 14 / length; pans += 1 }
-                    let request = surface.request(at: camera, palette: palette, storm: current.mood.tier == .storm, roads: current.roadCondition)
+                    let request = surface.request(at: camera, palette: palette, state: current)
                     if CityBaseLayerPolicy.needsRequest(displayed: plate?.key, desired: request.key, visible: CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size), scale: camera.scale) {
                         plate = autoreleasepool { CityGroundPlate.render(request) } }
                 } while camera != target
@@ -1648,13 +1654,14 @@ enum TourCheck: String, CaseIterable {
                 "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid]) { $1 } }
     static func digest(_ world: WorldState) -> String { var hash: UInt64 = 0xcbf29ce484222325
         func mix<T>(_ value: T) { for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
-        mix(world.sky.tier); mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
+        mix(world.sky.atmosphere); mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
         mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
         mix(world.containments.sorted { $0.key < $1.key }); mix(world.motion.bodies); mix(world.motion.corpses); mix(world.motion.events)
         mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.motion.feet)
         mix(world.parcels); mix(world.landed); mix(world.motion.retirements.sorted { $0.key < $1.key })
         mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount); mix(world.wind); mix(world.campers)
         let f = world.field
+        mix(f.snow); mix(f.plotSnow); mix(f.meltSteam)
         for i in f.rubble.indices {
             let cell = UInt64(f.rubble[i]) | UInt64(f.infection[i]) << 8 | UInt64(f.water[i]) << 16 | UInt64(f.heat[i]) << 24
             let surface = UInt64(f.sealed[i]) | UInt64(f.flags[i]) << 8 | UInt64(f.fire[i]) << 16 | UInt64(f.scorch[i]) << 24
@@ -1780,9 +1787,9 @@ enum TourCheck: String, CaseIterable {
         let band = ZoomBand(scale: camera.scale)
         let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, densityStages: director.stages, isInteracting: scenario.interacting)
         let surface = CityRenderHarness.Surface(renderer, snapshot: snapshot, size: size, scale: displayScale)
-        let roads = director.roadCondition(scape: scape, staticPaths: staticPaths)
+        let initial = simulate(date, band)
         func request(_ camera: CityCamera) -> CityGroundPlateRequest {
-            surface.request(at: camera, palette: paletteFrame, storm: scenario.weather == .storm, roads: roads) }
+            surface.request(at: camera, palette: paletteFrame, state: initial) }
         var grid = ""
         func frame(at frameDate: Date, camera: CityCamera, plate: CityBaseFrame?) -> (ms: Double, image: CGImage?, stepped: Bool) {
             let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), simStart = CityFrameProfiler.start(), step = director.worldState?.clock.step

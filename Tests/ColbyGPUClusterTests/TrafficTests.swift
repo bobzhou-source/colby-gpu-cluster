@@ -25,7 +25,7 @@ final class CityTrafficControlTests: XCTestCase {
             guard let id = intact.field.buildings[i], tried.insert(id).inserted else { continue }
             var state = intact
             state.damage(id, by: 1)
-            state.stepField(wet: false)
+            state.stepField()
             let mask = state.field.closures
             guard !mask.isEmpty else { continue }
             var closed = original
