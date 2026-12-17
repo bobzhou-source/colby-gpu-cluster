@@ -19,13 +19,9 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
     let local = Voxels.rotated(p, angle: yaw), pitch = scale / Voxels.groundTexelsPerWorldUnit
     return .init(x: pivot.x + CGFloat(local.x) * pitch, y: pivot.y + CGFloat(local.y) * pitch, z: pivot.z + CGFloat(local.z) * pitch) }
   final class Library: @unchecked Sendable {
-    private let cache = NSCache<NSString, ActorModel>()
-    init(capacity: Int) { cache.countLimit = capacity }
-    func model(_ key: String, _ build: () -> ActorModel) -> ActorModel { let key = key as NSString
-      if let model = cache.object(forKey: key) { return model }
-      let model = build()
-      cache.setObject(model, forKey: key)
-      return model }
+    private let cache: Retained<NSString, ActorModel>
+    init(capacity: Int) { cache = .init(limit: capacity) }
+    func model(_ key: String, _ build: () -> ActorModel) -> ActorModel { cache.cached(key as NSString, build) }
     func posed(_ key: String, angle: Int, scale: CGFloat = 1, _ build: () -> Voxels) -> ActorModel { let yaw = angle & 15
       func base() -> ActorModel { model(key) { .init(build(), scale: scale) } }
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
@@ -220,7 +216,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
   fileprivate var bodyScale: CGFloat { dress != nil && remains == nil ? 1 : duty == .military ? 1.06 : outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
-  var model: ActorModel { Self.library.posed(key, angle: angle, scale: bodyScale, sculpt) }
+  var model: ActorModel { model(for: key) }
+  func model(for poseKey: String) -> ActorModel { Self.library.posed(poseKey, angle: angle, scale: bodyScale, sculpt) }
   var height: CGFloat { Scale.world(Int(model.stack.heightRange.upperBound)) * bodyScale }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { model.worldBox(at: center, z: surfaceZ) }
   private var nozzle: Texel {
@@ -541,7 +538,6 @@ struct CityActorDress: Equatable, Sendable {
 
 enum CityStretcherCarry {
   static let deckHeight: Float = 0.62
-  static let cotDeckHeight = Scale.world(16)
   static let patientSeat = 2
   fileprivate static let handReachTexels = 8
   // Two grips 36 texels either side of the midpoint, plus each bearer's hand reach.
@@ -784,11 +780,13 @@ private extension CityVoxelActors {
   }
 }
 extension CityRenderer {
-  func drawVoxelActor(_ actor: CityVoxelActors, context: inout GraphicsContext, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
+  func drawVoxelActor(_ actor: CityVoxelActors, key: String? = nil, context: inout GraphicsContext, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
             emote: String? = nil, phase: Double = 0, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
+    let pose = key ?? actor.key
+    func build() -> CityVoxelStack { actor.model(for: pose).stack }
     if shadowLighting != nil { let ground = CGPoint(x: foot.x, y: foot.y + lift * IsoProjection.fz), elevation = Scale.texels(lift)
-      return drawVoxelShadow(context: &context, key: actor.key, at: ground, angle: actor.angle, scale: actor.bodyScale, elevation: elevation, build: actor.build) }
-    drawVoxel(context: &context, key: actor.key, at: foot, angle: actor.angle, surfaceZ: surfaceZ + lift, scale: actor.bodyScale, hitSink: hitSink, hit: hit, build: actor.build)
+      return drawVoxelShadow(context: &context, key: pose, at: ground, angle: actor.angle, scale: actor.bodyScale, elevation: elevation, build: build) }
+    drawVoxel(context: &context, key: pose, at: foot, angle: actor.angle, surfaceZ: surfaceZ + lift, scale: actor.bodyScale, hitSink: hitSink, hit: hit, build: build)
     if let emote { drawEmoteBubble(key: emote, context: &context, at: foot, aboveWorldHeight: actor.height, beat: beat, phaseSeed: phase) } } }
 // MARK: - Kaiju
 enum CityVoxelKaiju { static func worldBox(_ pose: KaijuPose, still: Bool = false) -> CityWorldBox { KaijuRig(pose, still: still).geometry.world }

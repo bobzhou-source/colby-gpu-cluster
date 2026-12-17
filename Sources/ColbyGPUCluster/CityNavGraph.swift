@@ -2,11 +2,16 @@ import CoreGraphics
 import Foundation
 
 struct PlanQueue: Sendable {
-    private var pending: [UInt32] = [], waiting = Set<UInt32>(), admitted = Set<UInt32>()
+    private var pending: [UInt32] = [], head = 0, waiting = Set<UInt32>(), admitted = Set<UInt32>()
     private(set) var searches = 0, tick = -1
     mutating func begin(_ step: Int) { guard tick != step else { return }
-        tick = step; searches = 0; admitted = Set(pending.prefix(12))
-        waiting.subtract(admitted); pending.removeFirst(admitted.count) }
+        tick = step; searches = 0; admitted.removeAll(keepingCapacity: true)
+        guard head < pending.count else { return }
+        let end = min(head + 12, pending.count)
+        admitted.formUnion(pending[head..<end]); waiting.subtract(admitted)
+        head = end
+        if head == pending.count { pending.removeAll(keepingCapacity: true); head = 0 }
+        else if head >= pending.count - head { pending.removeFirst(head); head = 0 } }
     mutating func admit(_ id: UInt32) -> Bool {
         if admitted.remove(id) != nil || searches + admitted.count < 12 && pending.isEmpty { searches += 1; return true }
         if waiting.insert(id).inserted { pending.append(id) }; return false } }
@@ -20,9 +25,14 @@ struct FlowCache: Sendable {
     private(set) var builds = 0
     mutating func begin() { builds = 0 }
     mutating func invalidate() { stale.formUnion(fields.keys) }
+    /// Touches `key` in LRU order. `.some` means no build is due (a fresh entry, or this tick's build budget is spent),
+    /// so per-hop callers can skip assembling sources and edge predicates; `nil` means `field` would rebuild.
+    mutating func cached(_ key: FlowClass) -> Field?? {
+        if order.last != key, let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
+        let field = fields[key]
+        return builds == 2 || field != nil && (stale.isEmpty || !stale.contains(key)) ? .some(field) : nil }
     mutating func field(_ key: FlowClass, graph g: CityPathGraph, sources: () -> [Int], allowing: (CGPoint, CGPoint) -> Bool) -> Field? {
-        if let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
-        if builds == 2 || fields[key] != nil && !stale.contains(key) { return fields[key] }
+        if let hit = cached(key) { return hit }
         let root = g.nodes.count, seeds = sources(), edges = g.neighbors
         let tree = CityPathGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
             if a == root { return (b, 0) }
@@ -30,42 +40,64 @@ struct FlowCache: Sendable {
             return allowing(p, q) ? (b, p.cityDistance(q)) : nil })
         let next = g.nodes.indices.map { i in tree.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
         let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
-        if fields[key] == nil { if order.count == 64 { fields[order.removeFirst()] = nil }; order.append(key) }
+        if fields[key] == nil {
+            if order.count == 64 { let evicted = order.removeFirst(); fields[evicted] = nil; stale.remove(evicted) }
+            order.append(key) }
         fields[key] = result; stale.remove(key); builds += 1; return result } }
 extension CityPathGraph {
     struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
         func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }
+    struct SearchScratch {
+        fileprivate var distances: [CGFloat] = [], parents: [Int?] = [], touched: [Int] = []
+        fileprivate var heap: [(f: CGFloat, id: Int, g: CGFloat)] = []
+    }
     static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge], cost: (Int, Edge) -> (Int, CGFloat)?,
                              estimate: (Int) -> CGFloat = { _ in 0 }, goal: (Int) -> Bool = { _ in false }) -> SearchResult {
-        var distances = Array(repeating: CGFloat.infinity, count: count), parents = [Int?](repeating: nil, count: count)
-        var heap = [(f: estimate(start), id: start, g: CGFloat.zero)]
-        distances[start] = 0
-        while let item = heap.first, let tail = heap.popLast() {
-            if !heap.isEmpty {
+        var work = SearchScratch()
+        let end = search(count: count, from: start, scratch: &work, reuse: false, neighbors: neighbors, cost: cost, estimate: estimate, goal: goal)
+        return .init(distances: work.distances, parents: work.parents, destination: end) }
+    private static func search<Edge>(count: Int, from start: Int, scratch: inout SearchScratch, reuse: Bool,
+                                     neighbors: (Int) -> [Edge], cost: (Int, Edge) -> (Int, CGFloat)?,
+                                     estimate: (Int) -> CGFloat, goal: (Int) -> Bool) -> Int? {
+        if scratch.distances.count != count {
+            scratch.distances = Array(repeating: .infinity, count: count)
+            scratch.parents = Array(repeating: nil, count: count)
+        } else {
+            for id in scratch.touched { scratch.distances[id] = .infinity; scratch.parents[id] = nil } }
+        scratch.touched.removeAll(keepingCapacity: true)
+        scratch.heap.removeAll(keepingCapacity: true)
+        scratch.heap.append((estimate(start), start, 0))
+        if reuse { scratch.touched.append(start) }
+        scratch.distances[start] = 0
+        while let item = scratch.heap.first, let tail = scratch.heap.popLast() {
+            if !scratch.heap.isEmpty {
                 var i = 0
-                while i * 2 + 1 < heap.count {
+                while i * 2 + 1 < scratch.heap.count {
                     let left = i * 2 + 1, right = left + 1
-                    let child = right < heap.count && (heap[right].f, heap[right].id) < (heap[left].f, heap[left].id) ? right : left
-                    guard (heap[child].f, heap[child].id) < (tail.f, tail.id) else { break }
-                    heap[i] = heap[child]
+                    let child = right < scratch.heap.count && (scratch.heap[right].f, scratch.heap[right].id) < (scratch.heap[left].f, scratch.heap[left].id) ? right : left
+                    guard (scratch.heap[child].f, scratch.heap[child].id) < (tail.f, tail.id) else { break }
+                    scratch.heap[i] = scratch.heap[child]
                     i = child }
-                heap[i] = tail }
-            guard item.g == distances[item.id] else { continue }
-            if goal(item.id) { return .init(distances: distances, parents: parents, destination: item.id) }
+                scratch.heap[i] = tail }
+            guard item.g == scratch.distances[item.id] else { continue }
+            if goal(item.id) { return item.id }
             for edge in neighbors(item.id) {
-                guard let (next, weight) = cost(item.id, edge), item.g + weight < distances[next] else { continue }
-                let distance = item.g + weight, f = distance + estimate(next)
-                distances[next] = distance
-                parents[next] = item.id
-                var i = heap.count
-                heap.append((f, next, distance))
+                guard let (next, weight) = cost(item.id, edge) else { continue }
+                let distance = item.g + weight
+                guard distance < scratch.distances[next] else { continue }
+                if reuse, scratch.distances[next] == .infinity { scratch.touched.append(next) }
+                let f = distance + estimate(next)
+                scratch.distances[next] = distance
+                scratch.parents[next] = item.id
+                var i = scratch.heap.count
+                scratch.heap.append((f, next, distance))
                 while i > 0 {
                     let parent = (i - 1) / 2
-                    guard (f, next) < (heap[parent].f, heap[parent].id) else { break }
-                    heap[i] = heap[parent]
+                    guard (f, next) < (scratch.heap[parent].f, scratch.heap[parent].id) else { break }
+                    scratch.heap[i] = scratch.heap[parent]
                     i = parent }
-                heap[i] = (f, next, distance) } }
-        return .init(distances: distances, parents: parents, destination: nil) } }
+                scratch.heap[i] = (f, next, distance) } }
+        return nil } }
 
 extension WorldSpace {
 struct Grid: Sendable {
@@ -127,9 +159,7 @@ struct CityPathGraph: Sendable {
         reindexFootEdges()
         // Vehicle routes are generated on demand. Index their swept street/parking envelopes
         // rather than enumerating every possible turn and parking route.
-        for road in network.segments { indexVehicleEdge(road.a, road.b, half: road.half) }
-        for junction in network.intersections {
-            indexVehicleEdge(junction.point, junction.point, half: hypot(junction.horizontalHalf, junction.verticalHalf)) }
+        Self.visitRoadEnvelopes(in: network) { a, b, half in indexVehicleEdge(a, b, half: half) }
         for lot in scape.parkingLots {
             indexVehicleEdge(lot.roadAccess, lot.aisleEntrance, half: 0.5 * min(lot.drivewayRect.width, lot.drivewayRect.height))
             indexVehicleEdge(lot.aisleEntrance, CGPoint(x: lot.aisleRect.maxX, y: lot.aisleRect.midY), half: 0.5 * lot.aisleRect.height)
@@ -143,6 +173,11 @@ struct CityPathGraph: Sendable {
         for i in links.indices { for j in links[i] where i < j {
             edgeGrid.insert(i, .citySpan(nodes[i].point, nodes[j].point)) } } }
 
+    private static func visitRoadEnvelopes(in network: CityRoadNetwork, _ visit: (CGPoint, CGPoint, CGFloat) -> Void) {
+        for road in network.segments { visit(road.a, road.b, road.half) }
+        for j in network.intersections { visit(j.point, j.point, hypot(j.horizontalHalf, j.verticalHalf)) }
+    }
+
     private mutating func indexVehicleEdge(_ a: CGPoint, _ b: CGPoint, half: CGFloat) {
         vehicleGrid.insert(vehicleEdges.count, CGRect.citySpan(a, b).cityInset(-half))
         vehicleEdges.append((a, b, half)) }
@@ -152,26 +187,24 @@ struct CityPathGraph: Sendable {
     func clearance(at p: CGPoint, upTo limit: CGFloat = .infinity) -> CGFloat {
         let edges = neighbors
         var best = limit
+        @discardableResult func include(_ a: CGPoint, _ b: CGPoint, _ half: CGFloat) -> Bool {
+            best = min(best, max(0, cityPointSegmentDistance(p, a, b) - half))
+            return best == 0
+        }
         func foot(_ i: Int) -> Bool {
+            guard nodes[i].deckOrd == 0 else { return false }
             let a = nodes[i].point
-            for j in edges[i] where i < j {
-                switch traversal(i, j) {
-                case .sidewalk, .crosswalk, .lane, .turn, .parking, .curb, .doorway, .park:
-                    best = min(best, cityPointSegmentDistance(p, a, nodes[j].point))
-                case .deck, .water, .air: break }
-                if best == 0 { return true } }
-            return false }
+            return edges[i].contains { i < $0 && nodes[$0].deckOrd == 0 && include(a, nodes[$0].point, 0) }
+        }
         func vehicle(_ i: Int) -> Bool {
             let edge = vehicleEdges[i]
-            best = min(best, max(0, cityPointSegmentDistance(p, edge.a, edge.b) - edge.half))
-            return best == 0 }
+            return include(edge.a, edge.b, edge.half)
+        }
         // The lightweight network-only initializer does not pay the indexing cost.
         if vehicleEdges.isEmpty {
-            for road in network.segments {
-                best = min(best, max(0, cityPointSegmentDistance(p, road.a, road.b) - road.half)) }
-            for junction in network.intersections {
-                best = min(best, max(0, p.cityDistance(junction.point) - hypot(junction.horizontalHalf, junction.verticalHalf))) }
-            if best == 0 { return 0 } }
+            Self.visitRoadEnvelopes(in: network) { include($0, $1, $2) }
+            if best == 0 { return 0 }
+        }
         let reach = min(limit, edgeGrid.pitch)
         if edgeGrid.visit(p, p, margin: reach, until: foot) ||
             vehicleGrid.visit(p, p, margin: reach, until: vehicle) { return 0 }
@@ -222,40 +255,66 @@ struct CityPathGraph: Sendable {
         if a.kind == .park || b.kind == .park { return .park }
         return .sidewalk }
     func mode(_ i: Int, _ j: Int) -> UInt8 {
-        traversal(i, j) == .air ? Self.passengerMode | Self.shuttleMode : nodes[i].kind == .deckPad || nodes[j].kind == .deckPad ? Self.walkMode | Self.passengerMode : Self.walkMode }
+        isAir(i, j) ? Self.passengerMode | Self.shuttleMode : nodes[i].kind == .deckPad || nodes[j].kind == .deckPad ? Self.walkMode | Self.passengerMode : Self.walkMode }
     func deckPad(forPlot id: String) -> Int? { pads[id] }
-    var deckPads: [String: Int] { pads }
     func islandLanding(forPlot id: String) -> Int? { landings[id] }
     func polyline(_ path: [Int]) -> [CGPoint] { path.map { nodes[$0].point } }
-    func nearestNode(to p: CGPoint, kinds: Set<Kind>? = nil) -> Int? { guard !nodes.isEmpty else { return nil }
-        let center = grid.cell(p)
-        var best = (CGFloat.infinity, Int.max)
+    func nearestNode(to p: CGPoint, kinds: Set<Kind>? = nil) -> Int? {
+        nearestNode(to: p, radius: nil) { kinds?.contains($0.kind) != false && permits($0.point, $0.point) }
+    }
+    func nearestNode(to p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> Int? {
+        nearestNode(to: p, radius: radius) { permits($0.point, $0.point) && allows($0) }
+    }
+    private func nearestNode(to p: CGPoint, radius: CGFloat?, accepts: (Node) -> Bool) -> Int? {
+        guard !nodes.isEmpty else { return nil }
+        var best = (radius ?? CGFloat.infinity, Int.max)
         func rank(_ id: Int) { let n = nodes[id], candidate = (p.cityDistance(n.point), id)
-            if candidate < best, kinds?.contains(n.kind) != false, permits(n.point, n.point) { best = candidate } }
-        func visit(_ x: Int, _ y: Int) { for id in grid[.init(x: center.x + x, y: center.y + y)] { rank(id) } }
-        visit(0, 0)
-        for ring in 1..<80 { for x in -ring...ring { visit(x, -ring); visit(x, ring) }
-            for y in (-ring + 1)..<ring { visit(-ring, y); visit(ring, y) }
-            if best.0 < CGFloat(ring) * grid.pitch { break } }
-        if best.1 == Int.max { for id in nodes.indices { rank(id) } }
-        return best.1 == Int.max ? nil : best.1 }
-    func nearestNode(to p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> Int? { var best = (radius, Int.max)
-        _ = grid.visit(p, p, margin: radius) { id in
-            let n = nodes[id], candidate = (p.cityDistance(n.point), id)
-            if candidate < best, permits(n.point, n.point), allows(n) { best = candidate }
-            return false }
-        return best.1 == Int.max ? nil : best.1 }
+            if candidate < best, accepts(n) { best = candidate } }
+        if let radius {
+            _ = grid.visit(p, p, margin: radius) { rank($0); return false }
+        } else {
+            let center = grid.cell(p)
+            func visit(_ x: Int, _ y: Int) { for id in grid[.init(x: center.x + x, y: center.y + y)] { rank(id) } }
+            visit(0, 0)
+            for ring in 1..<80 { for x in -ring...ring { visit(x, -ring); visit(x, ring) }
+                for y in (-ring + 1)..<ring { visit(-ring, y); visit(ring, y) }
+                if best.0 < CGFloat(ring) * grid.pitch { break } }
+            if best.1 == Int.max { for id in nodes.indices { rank(id) } }
+        }
+        return best.1 == Int.max ? nil : best.1
+    }
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
-        path(from: start, to: goal, onExhaustion: { _ in }, allowingEdge: allowingEdge) }
-    func path(from start: Int, to goal: Int, onExhaustion: ([CGFloat]) -> Void,
-              allowingEdge: ((Node, Node) -> Bool)?) -> [Int]? {
+        var scratch = SearchScratch()
+        let allowed = allowingEdge.map { allows in { (a: Int, b: Int) in allows(nodes[a], nodes[b]) } }
+        guard var route = waypoints(from: start, to: goal, scratch: &scratch, onExhaustion: { _ in }, allowingLink: allowed) else { return nil }
+        route.append(start)
+        route.reverse()
+        return route }
+    /// Returns the walk stack in reverse order without the starting node. The index predicate avoids copying nodes.
+    func waypoints(from start: Int, to goal: Int, scratch: inout SearchScratch, onExhaustion: ([CGFloat]) -> Void,
+                   allowingLink: ((Int, Int) -> Bool)?) -> [Int]? {
         guard nodes.indices.contains(goal), nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
-        let target = nodes[goal].point, edges = neighbors
-        let tree = CityPathGraph.search(count: nodes.count, from: start, neighbors: { edges[$0] }, cost: { a, b in
-            allowingEdge?(nodes[a], nodes[b]) == false ? nil : (b, nodes[a].point.cityDistance(nodes[b].point))
-        }, estimate: { nodes[$0].point.cityDistance(target) }, goal: { $0 == goal })
-        guard let end = tree.destination else { onExhaustion(tree.distances); return nil }
-        return Array(tree.ancestors(from: end).reversed()) }
+        let target = nodes[goal].point, edges = neighbors, points = nodes
+        let end = Self.search(count: points.count, from: start, scratch: &scratch, reuse: true, neighbors: { edges[$0] }, cost: { a, b in
+            allowingLink?(a, b) == false ? nil : (b, points[a].point.cityDistance(points[b].point))
+        }, estimate: { points[$0].point.cityDistance(target) }, goal: { $0 == goal })
+        guard var node = end else { onExhaustion(scratch.distances); return nil }
+        var route: [Int] = []
+        while node != start { route.append(node); node = scratch.parents[node]! }
+        return route }
+    /// Every node within `radius` of `p` (inclusive) that `allows` accepts, nearest first with id tie-breaks. Dynamic
+    /// closures are deliberately ignored: callers cache this static list and filter it with `permits` per query.
+    func candidates(near p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> [Int] {
+        rankedNodes(near: p, within: radius, where: allows).map(\.1)
+    }
+    private func rankedNodes(near p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> [(CGFloat, Int)] {
+        var found: [(CGFloat, Int)] = []
+        _ = grid.visit(p, p, margin: radius) { id in
+            let d = p.cityDistance(nodes[id].point)
+            if d <= radius, allows(nodes[id]) { found.append((d, id)) }
+            return false }
+        found.sort(by: <)
+        return found }
 
     enum ConduitRoute: Sendable, Equatable {
         case span(from: CGPoint, to: CGPoint)
@@ -268,11 +327,8 @@ struct CityPathGraph: Sendable {
     func conduit(from a: CGPoint, to b: CGPoint, request: UInt32, queue: inout PlanQueue) -> ConduitRoute? {
         if a.cityDistance(b) <= 40 { return .span(from: a, to: b) }
         guard queue.admit(request) else { return nil }
-        guard let start = trenchAnchor(near: a), let goal = trenchAnchor(near: b),
-              let route = path(from: start, to: goal, allowingEdge: { $0.deckOrd == 0 && $1.deckOrd == 0 })
-        else { return .unrouted }
-        let points = polyline(route)
-        var manholes = [nodes[start].point], remaining: CGFloat = 6
+        guard let points = mainlandRoute(from: a, to: b) else { return .unrouted }
+        var manholes = [points[0]], remaining: CGFloat = 6
         for (p, q) in points.cityEdges {
             let length = p.cityDistance(q)
             while remaining <= length {
@@ -281,13 +337,12 @@ struct CityPathGraph: Sendable {
             remaining -= length }
         return .trench(points: points, manholes: manholes) }
 
-    private func trenchAnchor(near p: CGPoint) -> Int? {
-        if let local = nearestNode(to: p, within: 16, where: { $0.deckOrd == 0 }) { return local }
-        var best = (CGFloat.infinity, Int.max)
-        for node in nodes where node.deckOrd == 0 && permits(node.point, node.point) {
-            let candidate = (p.cityDistance(node.point), node.id)
-            if candidate < best { best = candidate } }
-        return best.1 == Int.max ? nil : best.1 }
+    private func mainlandRoute(from a: CGPoint, to b: CGPoint) -> [CGPoint]? {
+        func anchor(_ p: CGPoint) -> Int? { nearestNode(to: p, radius: nil) { $0.deckOrd == 0 && permits($0.point, $0.point) } }
+        guard let start = anchor(a), let end = anchor(b),
+              let ids = path(from: start, to: end, allowingEdge: { $0.deckOrd == 0 && $1.deckOrd == 0 }) else { return nil }
+        return polyline(ids)
+    }
 
     func isClear(point p: CGPoint) -> Bool { permits(p, p) && walkable(p) }
     private func walkable(_ p: CGPoint) -> Bool { let hit = surface.hit(p, p)
@@ -297,17 +352,24 @@ struct CityPathGraph: Sendable {
         return stripeGrid[stripeGrid.cell(p)].contains { id in
             let (a, b, radius) = stripes[id]
             return cityPointSegmentDistance(p, a, b) <= radius } }
-    func isClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool { permits(a, b) && !surface.blocks(a, b, by: .solid) && walkable(a, b) }
+    func isClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool { permits(a, b) && isStaticallyClear(segmentFrom: a, to: b) }
+    /// The closure-independent part of `isClear(segmentFrom:to:)`; stable for the graph's lifetime.
+    func isStaticallyClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool { !surface.blocks(a, b, by: .solid) && walkable(a, b) }
     private func walkable(_ a: CGPoint, _ b: CGPoint) -> Bool { let count = max(1, Int(ceil(a.cityDistance(b) / 0.15)))
         return (0...count).allSatisfy { walkable(blend(a, b, CGFloat($0) / CGFloat(count))) } }
     private mutating func add(_ p: CGPoint, _ kind: Kind? = nil, z: CGFloat? = nil, plot: String? = nil, authored: Bool = false) -> Int? {
         guard bounds.contains(p), !surface.blocks(p, p, by: authored ? .solid : .all) else { return nil }
-        let at = surface.plot(p), id = nodes.count
-        nodes.append(.init(id: id, point: p, z: z ?? (at == nil ? 0 : CityScale.plotSlabHeight),
-                           kind: kind ?? (at == nil ? .sidewalk : .apron), plotID: plot ?? at))
+        let at = surface.plot(p)
+        return insertNode(p, z: z ?? (at == nil ? 0 : CityScale.plotSlabHeight),
+                          kind: kind ?? (at == nil ? .sidewalk : .apron), plot: plot ?? at)
+    }
+    private mutating func insertNode(_ p: CGPoint, z: CGFloat, kind: Kind, plot: String?, deckOrd: UInt16 = 0) -> Int {
+        let id = nodes.count
+        nodes.append(.init(id: id, point: p, z: z, kind: kind, plotID: plot, deckOrd: deckOrd))
         links.append([])
         grid.insert(id, at: p)
-        return id }
+        return id
+    }
     private mutating func link(_ i: Int, _ j: Int, as kind: Kind? = nil) { guard i != j, !links[i].contains(j) else { return }
         var blockers: WorldSpace.Statics.Hit = .solid
         if kind != .bridge, kind != .crosswalk { blockers.insert(.road) }
@@ -331,24 +393,20 @@ struct CityPathGraph: Sendable {
         // Deck nodes never take mainland walk links: an island joins the hub only through its `.air` legs (W41 §4.2).
         guard nodes[id].deckOrd == 0 else { return }
         let from = nodes[id], adjacent = links[id], target = adjacent.count + limit
-        var candidates: [(CGFloat, Int)] = []
-        _ = grid.visit(from.point, from.point, margin: radius) { other in
-            guard other != id, nodes[other].deckOrd == 0, valid?.contains(other) != false, !adjacent.contains(other),
-                  abs(from.z - nodes[other].z) <= CityScale.plotSlabHeight + 0.01 else { return false }
-            let distance = from.point.cityDistance(nodes[other].point)
-            if distance <= radius { candidates.append((distance, other)) }
-            return false }
-        candidates.sort(by: <)
-        for (_, other) in candidates { guard links[id].count < target else { break }
-            link(id, other) } }
-    var medicalPortal: CGPoint { CityRoadNetwork.commuteEntry }
-    func medicalRoute(from a: CGPoint, to b: CGPoint, ambulance: Bool) -> [CGPoint]? {
-        if !ambulance {
-            if isClear(segmentFrom: a, to: b) { return [b] }
-            guard let start = trenchAnchor(near: a), let end = trenchAnchor(near: b),
-                  let ids = path(from: start, to: end, allowingEdge: { $0.deckOrd == 0 && $1.deckOrd == 0 }) else { return nil }
-            return polyline(ids)
+        for (_, other) in rankedNodes(near: from.point, within: radius, where: {
+            $0.id != id && $0.deckOrd == 0 && valid?.contains($0.id) != false && !adjacent.contains($0.id)
+              && abs(from.z - $0.z) <= CityScale.plotSlabHeight + 0.01
+        }) {
+            guard links[id].count < target else { break }
+            link(id, other)
         }
+    }
+    var medicalPortal: CGPoint { CityRoadNetwork.commuteEntry }
+    func roadCenterline(from start: CGPoint, to end: CGPoint) -> [CGPoint]? {
+        RoadTree(network: network, origin: start, closures: closures).path(to: end)
+    }
+    func medicalRoute(from a: CGPoint, to b: CGPoint, ambulance: Bool) -> [CGPoint]? {
+        if !ambulance { return isClear(segmentFrom: a, to: b) ? [b] : mainlandRoute(from: a, to: b) }
         func shoulder(_ p: CGPoint) -> CGPoint? {
             var distance = CGFloat.infinity, chosen: CGPoint?
             for road in network.segments where road.isGrid {
@@ -360,8 +418,7 @@ struct CityPathGraph: Sendable {
         }
         guard let start = shoulder(a), let stop = shoulder(b) else { return nil }
         if start.cityDistance(stop) < 0.1 { return [stop] }
-        guard let line = RoadTree(network: network, origin: start, closures: closures).path(to: stop) else { return nil }
-        return line
+        return roadCenterline(from: start, to: stop)
     }
     private mutating func build(_ scape: CityScape, campgrounds: [CitySceneStaticPaths.Campground], hospitals: [CityHospitalSite]) {
         let roads = scape.roadNetwork
@@ -445,8 +502,7 @@ struct CityPathGraph: Sendable {
                 let id = "hospital-\(i)"
                 guard let door = add(site.door, .doorway, z: 0, plot: id, authored: true) else { continue }
                 doors[id] = door
-                connect(door, radius: 16, to: roots)
-                if links[door].isEmpty { footpath([door], to: roots, around: site.door) }
+                connectEntrance(door, to: roots)
                 for p in site.bays + [site.curb] {
                     guard let node = add(p, .apron, z: 0, authored: true) else { continue }
                     link(door, node); connect(node, radius: 7, limit: 2, to: roots)
@@ -461,16 +517,16 @@ struct CityPathGraph: Sendable {
         let masses = (a.halls + [a.silo]).map { $0.footprint.offsetBy(dx: plot.x, dy: plot.y).insetBy(dx: -0.35, dy: -0.35) }
         func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } }
         func open(_ p: CGPoint, _ q: CGPoint) -> Bool { !masses.contains { citySegmentIntersects(p, q, $0) } }
-        func put(_ p: CGPoint, _ kind: Kind) -> Int? { guard free(p) else { return nil }
-            let id = nodes.count
-            nodes.append(.init(id: id, point: p, z: CivicArchetype.slabHeight, kind: kind, plotID: plot.id, deckOrd: ord))
-            links.append([]); grid.insert(id, at: p); return id }
+        func put(_ p: CGPoint, _ kind: Kind) -> Int? {
+            free(p) ? insertNode(p, z: CivicArchetype.slabHeight, kind: kind, plot: plot.id, deckOrd: ord) : nil
+        }
         func wire(_ i: Int, _ j: Int) { guard i != j, !links[i].contains(j), open(nodes[i].point, nodes[j].point) else { return }
             links[i].append(j); links[j].append(i) }
         let rail = perimeter(slab.insetBy(dx: 0.9, dy: 0.9), pitch: 1.6).compactMap { put($0, .deck) }
         for (i, id) in rail.enumerated() where rail.count > 1 { wire(id, rail[(i + 1) % rail.count]) }
-        func moor(_ id: Int, _ n: Int) { let p = nodes[id].point
-            for j in rail.sorted(by: { (nodes[$0].point.cityDistance(p), $0) < (nodes[$1].point.cityDistance(p), $1) }).prefix(n) { wire(id, j) } }
+        func nearestFirst(_ ids: some Sequence<Int>, to p: CGPoint) -> [Int] {
+            ids.map { (nodes[$0].point.cityDistance(p), $0) }.sorted(by: <).map(\.1) }
+        func moor(_ id: Int, _ n: Int) { for j in nearestFirst(rail, to: nodes[id].point).prefix(n) { wire(id, j) } }
         for hall in a.halls { let r = hall.footprint.offsetBy(dx: plot.x, dy: plot.y)
             let front = CGPoint(x: r.midX, y: r.maxY + 0.5), side = CGPoint(x: r.maxX + 0.5, y: r.midY)
             guard let door = put(free(front) ? front : side, .doorway) else { continue }
@@ -486,8 +542,7 @@ struct CityPathGraph: Sendable {
         var reached = component(pad)
         for id in start..<nodes.count where !reached.contains(id) {
             let p = nodes[id].point
-            if let host = reached.sorted(by: { (nodes[$0].point.cityDistance(p), $0) < (nodes[$1].point.cityDistance(p), $1) })
-                .first(where: { open(p, nodes[$0].point) }) { wire(id, host); reached = component(pad) } }
+            if let host = nearestFirst(reached, to: p).first(where: { open(p, nodes[$0].point) }) { wire(id, host); reached = component(pad) } }
         if let landing = landings[plot.id] { links[pad].append(landing); links[landing].append(pad) } }
     private mutating func layPlot(_ plot: CityPlot, entry: [(CGFloat, CGFloat)]?) {
         let slab = plot.footprint, inset = slab.cityInset(0.7), apron = perimeter(inset, pitch: 6)
@@ -564,9 +619,11 @@ struct CityPathGraph: Sendable {
                     guard neighbors[previous].contains(id) else { break } }
                 if let role = stop.stop { waterfront[role] = id }
                 previous = id } }
-        if let entrance = waterfront[.entrance] {
-            connect(entrance, radius: 16, to: roots)
-            if !neighbors[entrance].contains(where: roots.contains) { footpath([entrance], to: roots, around: nodes[entrance].point) } } }
+        if let entrance = waterfront[.entrance] { connectEntrance(entrance, to: roots) } }
+    private mutating func connectEntrance(_ id: Int, to roots: Set<Int>) {
+        connect(id, radius: 16, to: roots)
+        if !links[id].contains(where: roots.contains) { footpath([id], to: roots, around: nodes[id].point) }
+    }
     private mutating func compact(_ scape: CityScape) { guard let hub = transitHub else { return }
         let kept = component(hub).sorted()
         var remap = [Int?](repeating: nil, count: nodes.count)
@@ -591,8 +648,9 @@ struct CityPathGraph: Sendable {
         campSeats = campSeats.compactMap { remap[$0] }
         campLoops = campLoops.map { $0.compactMap { remap[$0] } }.filter { $0.count >= 6 } }
     private func component(_ root: Int) -> Set<Int> {
+        let edges = neighbors
         var seen: Set<Int> = [root], stack = [root]
-        while let id = stack.popLast() { for next in neighbors[id] where seen.insert(next).inserted { stack.append(next) } }
+        while let id = stack.popLast() { for next in edges[id] where seen.insert(next).inserted { stack.append(next) } }
         return seen }
 
     @discardableResult
@@ -679,13 +737,13 @@ struct CityTriageSpill: Equatable, Sendable {
 
     func cell(_ index: Int) -> Cell {
         if index < interior.count { return interior[index] }
-        let center = curb.cityShift(axis, (CGFloat(index - interior.count) + 0.5) * Self.pitch)
-        return .init(index: index, center: center, stage: .curb, closure: closureKey(index))
+        return .init(index: index, center: curbCenter(index), stage: .curb, closure: closureKey(index))
     }
 
     func seat(_ index: Int) -> CGPoint {
-        let cell = cell(index / Self.seatsPerCell)
-        return cell.center.cityShift(axis.cityNormal, CGFloat(index % Self.seatsPerCell - 1) * 0.64)
+        let cell = index / Self.seatsPerCell
+        let center = cell < interior.count ? interior[cell].center : curbCenter(cell)
+        return center.cityShift(axis.cityNormal, CGFloat(index % Self.seatsPerCell - 1) * 0.64)
     }
 
     static func density(pLawn: Double, delta: Double) -> Double { 0.17 * pLawn + 1.5 * delta }
@@ -697,9 +755,10 @@ struct CityTriageSpill: Equatable, Sendable {
 
     func closures(throughCell index: Int) -> [(key: String, rect: CGRect)] {
         guard index >= firstCurbCell else { return [] }
-        return (firstCurbCell...index).map { (key: closureKey($0), rect: cell($0).rect) }
+        return (firstCurbCell...index).map { (key: closureKey($0), rect: curbCenter($0).citySquare(Self.pitch / 2)) }
     }
 
+    private func curbCenter(_ index: Int) -> CGPoint { curb.cityShift(axis, (CGFloat(index - interior.count) + 0.5) * Self.pitch) }
     private func closureKey(_ index: Int) -> String { "triage:\(hospital):\(index)" }
 }
 

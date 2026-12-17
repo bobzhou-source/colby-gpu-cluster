@@ -170,13 +170,10 @@ struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, stati
     var hospitalSites: [CityHospitalSite] { staticPaths.hospitalSites } }
 
 enum CityHospitalGround {
-    fileprivate static func path(_ rect: CGRect) -> Path { cityClosedPath(CitySceneStaticPaths.projectedCorners(rect)) }
-
-    fileprivate static func bay(_ rect: CGRect) -> (hatch: Path, border: Path) {
+    fileprivate static func bay(_ rect: CGRect, hatch: inout Path, border: inout Path) {
         let edge: CGFloat = 0.1, inner = rect.insetBy(dx: edge, dy: edge)
         let lo = inner.minX - inner.minY, width: CGFloat = 0.25 * sqrt(2), pitch: CGFloat = 0.6 * sqrt(2)
         // Clip each slanted strip in ground space so line width and pitch hold under projection.
-        var hatch = Path(), border = Path()
         for stripe in stride(from: lo, to: inner.maxX - inner.minY, by: pitch) {
             let a = max(inner.minY, inner.minX - stripe - width), b = min(inner.maxY, inner.maxX - stripe)
             guard b > a else { continue }
@@ -192,13 +189,10 @@ enum CityHospitalGround {
             strip(middle0, middle1)
             strip(middle1, b)
         }
-        for strip in [
-            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: edge),
-            CGRect(x: rect.minX, y: inner.maxY, width: rect.width, height: edge),
-            CGRect(x: rect.minX, y: inner.minY, width: edge, height: inner.height),
-            CGRect(x: inner.maxX, y: inner.minY, width: edge, height: inner.height)
-        ] { border.addPath(path(strip)) }
-        return (hatch, border)
+        border.citySurface(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: edge))
+        border.citySurface(CGRect(x: rect.minX, y: inner.maxY, width: rect.width, height: edge))
+        border.citySurface(CGRect(x: rect.minX, y: inner.minY, width: edge, height: inner.height))
+        border.citySurface(CGRect(x: inner.maxX, y: inner.minY, width: edge, height: inner.height))
     }
 
     /// Live overlays do not invalidate the cached base plate. `opacity` is the kept scar's release envelope.
@@ -210,14 +204,14 @@ enum CityHospitalGround {
         let whole = Int(density.rounded(.down))
         var admitted = Path()
         for i in 0..<whole {
-            let cell = path(site.spill.cell(i).rect)
-            if visible.intersects(cell.boundingRect) { admitted.addPath(cell) }
+            let rect = site.spill.cell(i).rect
+            if visible.intersects(rect.cityBox(0, 0).projectedBounds) { admitted.citySurface(rect) }
         }
         if !admitted.isEmpty { context.fill(admitted, with: .color(ink.opacity(strength))) }
         let fringe = Curve.ss(0, 1, density - Double(whole))
         if fringe > 0 {
-            let cell = path(site.spill.cell(whole).rect)
-            if visible.intersects(cell.boundingRect) { context.fill(cell, with: .color(ink.opacity(strength * fringe))) }
+            let rect = site.spill.cell(whole).rect
+            if visible.intersects(rect.cityBox(0, 0).projectedBounds) { context.fill(rect.citySurface(), with: .color(ink.opacity(strength * fringe))) }
         }
     }
 
@@ -226,12 +220,24 @@ enum CityHospitalGround {
         guard additional > 0 else { return }
         let hatch = CityPalette.nightify(cityRGB(0xF2C94C), night: 0.75 * night).color
         let border = CityPalette.nightify(cityRGB(0xF7F5EF), night: 0.75 * night).color
-        for i in 0..<Int(additional.rounded(.up)) {
+        let whole = Int(additional.rounded(.down))
+        var stripes = Path(), edges = Path()
+        for i in 0..<whole {
             let rect = site.stall(CityHospitalSite.baseBays + i)
-            guard visible.intersects(path(rect).boundingRect) else { continue }
-            let paint = bay(rect), opacity = Curve.ss(0, 1, additional - Double(i))
-            context.fill(paint.hatch, with: .color(hatch.opacity(opacity)))
-            context.fill(paint.border, with: .color(border.opacity(opacity)))
+            if visible.intersects(rect.cityBox(0, 0).projectedBounds) { bay(rect, hatch: &stripes, border: &edges) }
+        }
+        if !stripes.isEmpty {
+            context.fill(stripes, with: .color(hatch))
+            context.fill(edges, with: .color(border))
+        }
+        let fringe = Curve.ss(0, 1, additional - Double(whole))
+        if fringe > 0 {
+            let rect = site.stall(CityHospitalSite.baseBays + whole)
+            guard visible.intersects(rect.cityBox(0, 0).projectedBounds) else { return }
+            var stripes = Path(), edges = Path()
+            bay(rect, hatch: &stripes, border: &edges)
+            context.fill(stripes, with: .color(hatch.opacity(fringe)))
+            context.fill(edges, with: .color(border.opacity(fringe)))
         }
     }
 }
@@ -325,7 +331,13 @@ final class CityBaseRenderCoordinator {
                 overview = rendered
                 if pendingOverview?.key.hasSameLayout(as: rendered.key) == true { pendingOverview = nil } } } } }
 private extension CGImage { func cityRect(at origin: CGPoint, scale: CGFloat) -> CGRect { CGRect(origin: origin, size: CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)) } }
+extension CGRect {
+    func citySurface(at z: CGFloat = 0) -> Path { Path { $0.citySurface(self, at: z) } }
+}
 extension Path {
+    mutating func citySurface(_ rect: CGRect, at z: CGFloat = 0) {
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
+        cityQuad(p(rect.minX, rect.minY), p(rect.maxX, rect.minY), p(rect.maxX, rect.maxY), p(rect.minX, rect.maxY)) }
     mutating func cityFill(_ points: [CGPoint]) {
         addLines(points)
         closeSubpath() }
@@ -375,11 +387,14 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     var roadCondition: CityRoadCondition? { request.roadCondition }
     var chasm: CGRect? { paths.canyon?.rim }
     func night(_ token: RGB, _ attenuation: Double = 1) -> Color { CityPalette.nightify(token, night: sample.night * attenuation).color }
-    func surface(_ day: Int, _ night: Int) -> Color {
-        CityPalette.surface(day: cityRGB(day), night: cityRGB(night), sample: sample, nightAttenuation: 1, daylightLift: CityPalette.surfaceDaylightLift).color }
+    func surface(_ day: Int, _ night: Int) -> Color { surface(cityRGB(day), cityRGB(night)) }
+    private func surface(_ day: RGB, _ night: RGB) -> Color { CityPalette.surface(day: day, night: night, sample: sample).color }
+    private func weathered(_ day: Int, _ night: Int, _ wornDay: Int, _ wornNight: Int, _ amount: Float) -> Color {
+        surface(RGB.mix(cityRGB(day), cityRGB(wornDay), Double(amount)),
+                RGB.mix(cityRGB(night), cityRGB(wornNight), Double(amount))) }
     private static let meadow = cityRGB(0x639B47), washColors = [cityRGB(0x446B43), cityRGB(0x6F9650), cityRGB(0xA6BA68)]
     private static let grassColors = [0x3F7845, 0x81A84F, 0xA5BC5D, 0xDBA5B8, 0xDEBC6A, 0xECE3BC]
-    private static func hash(_ seed: String) -> UInt { UInt(bitPattern: CityRenderer.byteHash(seed)) }
+    private static func hash(_ seed: String) -> UInt { UInt(bitPattern: cityStableByteHash(seed)) }
     private func material(_ token: RGB) -> Color { let lit = CityPalette.nightify(token, night: sample.night)
         return RGB.mix(lit, CityRenderer.stormWashInk, CityRenderer.stormWashOpacity(night: sample.night) * grade.overcast).color }
     private func drawDioramaBase() {
@@ -491,22 +506,24 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     private func drawHospitalAprons() {
         let slab = surface(0xA9A396, 0x67677A), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
         for site in request.hospitalSites {
-            let apron = CityHospitalGround.path(site.apron)
-            guard visible.intersects(apron.boundingRect) else { continue }
-            fill(apron, slab)
-            for i in site.bays.indices {
-                let paint = CityHospitalGround.bay(site.stall(i))
-                fill((paint.hatch, yellow), (paint.border, white))
-            }
+            guard visible.intersects(site.apron.cityBox(0, 0).projectedBounds) else { continue }
+            fill(site.apron.citySurface(), slab)
+            var hatch = Path(), border = Path()
+            for i in site.bays.indices { CityHospitalGround.bay(site.stall(i), hatch: &hatch, border: &border) }
+            fill((hatch, yellow), (border, white))
         }
     }
     private func drawRoadNetwork() { let asphalt = surface(0x54585E, 0x1E243A), sidewalk = surface(0xB6B1A5, 0x858593), curb = surface(0xC8C2B5, 0x9695A3), curbLip = surface(0x98948B, 0x67677A)
         let chippedConcrete = surface(0xA9A18C, 0x717079), chalkStone = surface(0xB8AB98, 0x847E8C), gold = surface(0xE0B652, 0xBA9650), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
-        let roadPaint = batches.lazy.filter { $0.visible(above: valley) }
-        for b in roadPaint { fill(b.paint.sidewalk, b.wear >= 0.25 ? chippedConcrete : sidewalk) }
+        let roadPaint = valley == nil ? batches : batches.filter { $0.visible(above: valley) }
+        for b in roadPaint {
+            let t = Curve.ss(0.15, 0.35, b.wear)
+            fill(b.paint.sidewalk, t == 0 ? sidewalk : t == 1 ? chippedConcrete : weathered(0xB6B1A5, 0x858593, 0xA9A18C, 0x717079, t)) }
         for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.28) }
-        for b in roadPaint { fill((b.paint.curb, b.wear >= 0.10 ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
+        for b in roadPaint {
+            let t = Curve.ss(0.025, 0.175, b.wear)
+            fill((b.paint.curb, t == 0 ? curb : t == 1 ? chalkStone : weathered(0xC8C2B5, 0x9695A3, 0xB8AB98, 0x847E8C, t)), (b.paint.curbLip, curbLip)) }
         let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(Style.leafDeep)
         for batch in roadPaint {
             let stain = Double(Curve.ss(0, 0.15, batch.wear)), moss = Double(Curve.ss(0.15, 0.35, batch.wear))
@@ -514,9 +531,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             func pigment(_ fresh: Int, _ aged: Int, _ green: Int, _ bare: Int) -> RGB {
                 let paving = RGB.mix(cityRGB(fresh), cityRGB(aged), stain)
                 return RGB.mix(RGB.mix(paving, cityRGB(green), moss), cityRGB(bare), dirt) }
-            let roadColor = CityPalette.surface(day: pigment(0x54585E, 0x636468, 0x575B56, 0x75664E),
-                night: pigment(0x1E243A, 0x2C3140, 0x293237, 0x3C3735), sample: sample,
-                nightAttenuation: 1, daylightLift: CityPalette.surfaceDaylightLift).color
+            let roadColor = surface(pigment(0x54585E, 0x636468, 0x575B56, 0x75664E), pigment(0x1E243A, 0x2C3140, 0x293237, 0x3C3735))
             let p = batch.paint
             fill((p.asphalt, roadColor), (p.tracks, track), (p.cracks, crack))
             fill((p.weeds, weed), (p.rubble, chalkStone)) }
@@ -551,8 +566,19 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         if let gate = scape.worksGate { let lip = canyon.rim.minX, y = gate.y - 2, edge = min(gate.x - 1.8, lip), rim = canyon.rim.minY
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { Iso.project(x, y, 0.04) }
             let ledge = cityClosedPath([p(edge, y + 0.25), p(lip + 4.9, y), p(lip + 4, rim - 0.05), p(lip + 0.6, rim - 0.28), p(edge - 0.2, y + 1.8)])
+            let lineWidth: CGFloat = 0.65, extent = ledge.boundingRect.cityInset(-5 * lineWidth)
+            guard visible.intersects(extent) else { return }
+            var clipped = false
+            // This overpaint follows the canyon pass; keep its approach trim off the hospital lot.
+            for site in request.hospitalSites where extent.intersects(site.bounds.cityBox(0, 0).projectedBounds) {
+                if !clipped { context.saveGState(); clipped = true }
+                context.addRect(extent)
+                context.addPath(site.bounds.citySurface().cgPath)
+                context.clip(using: .evenOdd)
+            }
             fill(ledge, material(Self.pebbleLight))
-            stroke(ledge, material(Self.bankSlateWet).opacity(0.55), 0.65) } }
+            stroke(ledge, material(Self.bankSlateWet).opacity(0.55), lineWidth)
+            if clipped { context.restoreGState() } } }
     private static let bankTurf = cityRGB(0x628046), bankClay = cityRGB(0xB2804A), bankClayDark = cityRGB(0x92643A)
     private static let bankSlate = cityRGB(0x545A68), bankSlateWet = cityRGB(0x3A4050), stormSilt = cityRGB(0x5C6264)
     private static let waterShelf = cityRGB(0x56ADAE), waterMid = cityRGB(0x2B7C99), waterDeep = cityRGB(0x205370)
@@ -710,7 +736,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let point = a.cityMid(b).cityShift(a.cityUnit(to: b).cityNormal, road.half * 0.5), mid = point.cityProjection
                 guard visible.contains(mid), asphalt.contains(mid) else { continue }
                 let side: CGFloat = 0.26
-                fill(cityClosedPath(CitySceneStaticPaths.projectedCorners(point.citySquare(side / 2))), manholeInk)
+                fill(point.citySquare(side / 2).citySurface(), manholeInk)
                 for i: CGFloat in [-1, 1] { let y = point.y + i * side / 5, width = side * 0.31
                     stroke([Iso.project(point.x - width, y), Iso.project(point.x + width, y)], color: grate, width: 0.4) } } } }
     private typealias Coat = (Path, Color)
@@ -928,7 +954,25 @@ final class CityProvincePlate {
         queue.provinceDepth = occlusion } }
 @MainActor
 final class CityProvinceDepth {
-    private struct Hull { let box: CityWorldBox, bounds: CGRect, path: Path }
+    private struct Hull {
+        static let slope = IsoProjection.fy / IsoProjection.s
+        let box: CityWorldBox, bounds: CGRect, path: Path
+        let minPlus, maxPlus, minMinus, maxMinus: CGFloat
+
+        init(box: CityWorldBox, bounds: CGRect, top: CGPoint, bottom: CGPoint, path: Path) {
+            (self.box, self.bounds, self.path) = (box, bounds, path)
+            let k = Self.slope
+            (minPlus, maxPlus) = (top.y + k * top.x, bottom.y + k * bottom.x)
+            (minMinus, maxMinus) = (top.y - k * top.x, bottom.y - k * bottom.x)
+        }
+
+        // AABB axes were checked by the caller. These are the remaining separating axes of an isometric box.
+        func overlapsDiagonalAxes(of rect: CGRect) -> Bool {
+            let k = Self.slope
+            return rect.maxY + k * rect.maxX >= minPlus && rect.minY + k * rect.minX <= maxPlus
+                && rect.maxY - k * rect.minX >= minMinus && rect.minY - k * rect.maxX <= maxMinus
+        }
+    }
     private var cells: [SIMD2<Int>: [Int]] = [:], solids: [Hull] = [], seen: [Int] = [], stamp = 0
     // Use the same cell order for recording and clipping, with one stamp per moving entity.
     private func visitCells(in bounds: CGRect, _ visit: (SIMD2<Int>) -> Void) {
@@ -936,25 +980,36 @@ final class CityProvinceDepth {
         for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } } }
     func record(_ box: CityWorldBox) { let bounds = box.projectedBounds
         guard !bounds.isEmpty, box.maxZ > box.minZ else { return }
-        let a = box.minX, b = box.maxX, c = box.minY, d = box.maxY, low = box.minZ, high = box.maxZ, path = cityClosedPath([IsoProjection.project(a, c, high), IsoProjection.project(b, c, high),
-                                   IsoProjection.project(b, c, low), IsoProjection.project(b, d, low), IsoProjection.project(a, d, low), IsoProjection.project(a, d, high)])
+        let a = box.minX, b = box.maxX, c = box.minY, d = box.maxY, low = box.minZ, high = box.maxZ
+        let top = IsoProjection.project(a, c, high), bottom = IsoProjection.project(b, d, low)
+        let path = cityClosedPath([top, IsoProjection.project(b, c, high), IsoProjection.project(b, c, low),
+                                   bottom, IsoProjection.project(a, d, low), IsoProjection.project(a, d, high)])
         let index = solids.count
-        solids.append(.init(box: box, bounds: bounds, path: path))
+        solids.append(.init(box: box, bounds: bounds, top: top, bottom: bottom, path: path))
         seen.append(0)
         visitCells(in: bounds) { cells[$0, default: []].append(index) } }
     func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) { var layer = context
         let bounds = entity.depthBounds
         var hidden = false
+        let hitCenter = sink == nil || entity.hitTarget == nil ? nil : bounds.cityCenter
         if entity.layer != .overlayUI, !bounds.isEmpty, bounds.isFiniteRect {
+            let coverage = bounds.union(entity.projectedVisualBounds)
+            // Hulls are wound identically. A nonzero union gives the same occlusion
+            // as intersecting individual inverse clips, without a deep clip stack.
+            var occlusion = Path()
             stamp &+= 1
             visitCells(in: bounds) { cell in
                 guard let indices = cells[cell] else { return }
                 for i in indices where seen[i] != stamp {
                     seen[i] = stamp
                     let hull = solids[i]
-                    guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true else { continue }
-                    if hull.path.contains(bounds.cityCenter) { hidden = true }
-                    layer.clip(to: hull.path, options: .inverse) } } }
+                    guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true,
+                          hull.overlapsDiagonalAxes(of: coverage) else { continue }
+                    if let hitCenter, !hidden, hull.path.contains(hitCenter) { hidden = true }
+                    if occlusion.isEmpty { occlusion = hull.path } else { occlusion.addPath(hull.path) }
+                }
+            }
+            if !occlusion.isEmpty { layer.clip(to: occlusion, options: .inverse) } }
         if !hidden { sink?.record(entity) }
         paint(&layer) } }
 private extension CGRect { var isFiniteRect: Bool { !isInfinite && minX.isFinite && minY.isFinite && maxX.isFinite && maxY.isFinite } }

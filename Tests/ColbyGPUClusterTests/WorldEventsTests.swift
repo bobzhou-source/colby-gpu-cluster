@@ -1072,7 +1072,7 @@ final class CityWorldPolicyTests: XCTestCase {
         for k in 1...1000 { let next = lamp(Double(k) / 1000)
             XCTAssertGreaterThanOrEqual(next, last); XCTAssertLessThan(next - last, 0.01, "no headlight switch at night \(k)"); last = next }
         XCTAssertEqual(last, 1)
-        XCTAssertGreaterThanOrEqual(0.66 * CityWorldPolicy.smoothstep(0.15, 0.55, CityWorldPolicy(night: 0.3, weatherTier: .calm, storm: false, wind: 0).darkness), 0.18)
+        XCTAssertGreaterThanOrEqual(0.66 * Curve.ss(0.15, 0.55, CityWorldPolicy(night: 0.3, weatherTier: .calm, storm: false, wind: 0).darkness), 0.18)
         XCTAssertGreaterThanOrEqual(lamp(0, .surge), 0.25, "rain keeps a floor of lamp")
     }
 

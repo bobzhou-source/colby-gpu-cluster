@@ -541,7 +541,7 @@ enum CityPixelLighting {
 struct LightReceiver: Sendable {
     enum Material: Sendable { case pavement, podium, deck, water, bedrock }
     let footprint: CGRect, elevation: CGFloat, material: Material
-    @MainActor var path: Path { CityRenderer.surfacePath(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height, z: elevation) }
+    var path: Path { footprint.citySurface(at: elevation) }
     fileprivate func transmission(_ light: CityPixelLight, at center: CGPoint, slab: Float) -> Float {
         switch material {
         case .podium where !footprint.contains(center):
@@ -577,7 +577,7 @@ struct LightReceiver: Sendable {
         (runtimeEras, festivalLights, directives) = (frame.runtimeEras, frame.festivalLights, frame.directives)
         // Pools fade in continuously with darkness (W37 §9.3); rain adds a little sheen, never a switch.
         let darkness = min(1, sample.night + 0.25 * frame.atmosphere.overcast)
-        poolGain = 0.66 * (CityWorldPolicy.smoothstep(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)
+        poolGain = 0.66 * (Curve.ss(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)
         lighting = CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: Double(peak) / 16)
         localIntensity = Shader.localIntensity(lighting, grade: frame.atmosphere.grade)
         rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
@@ -864,21 +864,19 @@ extension CityRenderer {
                        abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level)) }
         let destruction = field.directives.world
         if band != .province, !reduceMotion {
-            for arc in destruction.fixtures.arcs.prefix(4) {
+            for arc in destruction.fixtures.arcs {
                 let p = destruction.fixtures.entries[arc.fixture].point
                 guard visible.contains(p.cityProjection) else { continue }
                 field.emit(bentLamp(at: p), 0xCFE8FF, 2.5, 1.2 * Float(1 - destruction.alpha)) } }
-        var emberLights = 0
         if !destruction.fires.isEmpty {
             for plot in plan.lightPlots {
                 for spec in plot.buildings {
                     let p = voxelPavilion(plot, spec, field.sample, densityStage(for: plot))
                     let glow = Float(p.activity.embers) / 255
-                    guard glow > 0, emberLights < 8 else { continue }
+                    guard glow > 0 else { continue }
                     let center = spec.footprint(at: plot.footprint.origin).cityCenter
                     let z = Float(CityScale.world(p.height)) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, p.activity.integrity))
-                    field.emit(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow)
-                    emberLights += 1 } } }
+                    field.emit(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow) } } }
         if field.policy.headlightLamp > 0, band != .province { let control = scape.trafficControl
             for post in staticPaths.placement.trafficSignals { let head = post.headPoint
                 guard visible.contains(IsoProjection.project(head.x, head.y)),
@@ -925,9 +923,6 @@ extension CityRenderer {
     func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
-    static func surfacePath(x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, z: CGFloat) -> Path {
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
-        return Path { $0.cityQuad(p(x, y), p(x + w, y), p(x + w, y + d), p(x, y + d)) } }
     func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext { var canvas = context
         canvas.clip(to: staticPaths.ground)
         if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, options: .inverse) }

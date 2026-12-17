@@ -21,9 +21,13 @@ private func mix(_ a: UInt32, _ b: UInt32, _ n: Int, _ d: Int = 100) -> UInt32 {
 // Local coordinates are along the wall, up from the sill and out toward the viewer.
 struct VoxelSpan { let alongX: Bool, u, v: Int, back: Bool
   init(_ alongX: Bool, _ u: Int, _ v: Int, back: Bool = false) { (self.alongX, self.u, self.v, self.back) = (alongX, u, v, back) }
-  func lay(_ s: inout Voxels, _ x: Int, _ z: Int, _ w: Int, _ h: Int, _ d: Int, _ paint: Voxels.Paint, out: Int = 0, ao: UInt8 = 0) {
+  func rect(_ x: Int, width w: Int, depth d: Int, out: Int = 0) -> (x: Int, y: Int, w: Int, d: Int) {
     let a = u + x, b = back ? v - out - d : v + out
-    s.box(alongX ? a : b, alongX ? b : a, z, alongX ? w : d, alongX ? d : w, h, paint.color, material: paint.material, emission: paint.glow, emissionGroup: paint.group, ao: ao) }
+    return alongX ? (a, b, w, d) : (b, a, d, w)
+  }
+  func lay(_ s: inout Voxels, _ x: Int, _ z: Int, _ w: Int, _ h: Int, _ d: Int, _ paint: Voxels.Paint, out: Int = 0, ao: UInt8 = 0) {
+    let r = rect(x, width: w, depth: d, out: out)
+    s.box(r.x, r.y, z, r.w, r.d, h, paint.color, material: paint.material, emission: paint.glow, emissionGroup: paint.group, ao: ao) }
 }
 struct MasonryGrammar { let stone, cap: UInt32
   enum Palette { case raw, civic, wall, slate }
@@ -131,22 +135,25 @@ struct AccretionSockets: Sendable, Equatable {
   let byAxis: [[Socket]]
   static let empty = Self(byAxis: [])
 
-  fileprivate static func deal(_ sockets: [Socket], _ axes: [Axis], seed: UInt64, limit: Int = .max, into list: inout [[Socket]]) {
+  fileprivate static func deal(_ sockets: [Socket], _ axes: [Axis], seed: UInt64, limit: Int = .max,
+                               start: Int = 0, dropLast: Bool = false, into list: inout [[Socket]]) {
     var order = axes, random = SplitMix64(state: seed)
     for i in order.indices.dropFirst().reversed() { order.swapAt(i, Int(random.next() % UInt64(i + 1))) }
-    for (i, socket) in sockets.enumerated() where i / order.count < limit {
-      list[order[i % order.count].rawValue].append(socket) }
+    for i in 0..<(sockets.count - (dropLast ? 1 : 0)) {
+      guard i / order.count < limit else { break }
+      list[order[i % order.count].rawValue].append(sockets[(start + i) % sockets.count]) }
   }
   fileprivate static func table() -> [[Socket]] { Array(repeating: [], count: Axis.allCases.count) }
 
   static func make(design: Pavilion.Design, building: BuildingSpec, base: Pavilion.RoofLayout, lot: CGRect? = nil) -> Self {
     let seed = UInt64(design.seed), roof = design.top(building: building)
-    var table = table(), pads: [Socket] = [], layout = base
+    var table = table(), pads: [Socket] = []
     let pad = CGRect(x: -13, y: -13, width: 26, height: 26)
     for y in stride(from: roof.y + 19, through: roof.maxY - 19, by: 30) {
       for x in stride(from: roof.x + 19, through: roof.maxX - 19, by: 30) {
         let rect = pad.offsetBy(dx: CGFloat(x), dy: CGFloat(y))
-        guard !design.crossWing || roof.rear.footprint.contains(rect) ||
+        // The 30-texel grid already separates 26-texel pads from one another.
+        guard base.clear(rect), !design.crossWing || roof.rear.footprint.contains(rect) ||
           roof.front(from: 0).footprint.contains(rect) else { continue }
         let lowX = x - 12, highX = x + 12, lowY = y - 12, highY = y + 12
         let a = design.roofSlope(atX: lowX, y: lowY, on: roof)
@@ -155,15 +162,13 @@ struct AccretionSockets: Sendable, Equatable {
         let d = design.roofSlope(atX: highX, y: highY, on: roof)
         let top = max(a, b, c, d, design.roofSlope(atX: x, y: y, on: roof))
         let point = Texel(x, y, roof.z + top)
-        if layout.reserve(.beacon, point, pad) {
-          pads.append(.init(layer: .roof, point: point, face: -1, extent: .init(26, 26), curb: top - min(a, b, c, d))) } } }
+        pads.append(.init(layer: .roof, point: point, face: -1, extent: .init(26, 26), curb: top - min(a, b, c, d))) } }
     if !pads.isEmpty {
-      let cut = Int(seed % UInt64(pads.count))
-      var ordered = Array(pads[cut...] + pads[..<cut])
+      let cut = Int(seed % UInt64(pads.count)), spare = pads.count > 7
       // Train shares the freight dock, but needs its thermal stack on work sites with a spare pad.
-      if ordered.count > 7 { table[Axis.train.rawValue].append(ordered.removeLast()) }
-      deal(ordered, [.burn, .throttle, .serve, .eval, .relay, .parked, .sync],
-           seed: seed ^ 0xA1, limit: 3, into: &table) }
+      if spare { table[Axis.train.rawValue].append(pads[(cut + pads.count - 1) % pads.count]) }
+      deal(pads, [.burn, .throttle, .serve, .eval, .relay, .parked, .sync],
+           seed: seed ^ 0xA1, limit: 3, start: cut, dropLast: spare, into: &table) }
 
     var facade: [Socket] = [], visitedGround = false
     Pavilion.Masonry.walk(design, building, design.height) { _, a, b in
@@ -175,10 +180,8 @@ struct AccretionSockets: Sendable, Equatable {
         let (wall, grid) = shape.wall(side)
         let length = grid.length, bays = design.bayCount(length, base: true)
         let doorBay = min(bays - 1, max(0, (design.doorX - wall.x) * bays / max(1, length)))
-        for i in 0..<bays where side || i != doorBay {
-          let start = length * i / bays + 3, end = length * (i + 1) / bays - 3
-          appendWall(wall, side: side, u: start, z: shape.bottom, width: end - start,
-                     height: min(wall.z, roof.z - 16) - shape.bottom, into: &facade) } } }
+        appendBays(wall, side: side, length: length, count: bays, skipping: side ? nil : doorBay,
+                   z: shape.bottom, height: min(wall.z, roof.z - 16) - shape.bottom, into: &facade) } }
     deal(facade, [.burn, .throttle, .sync, .vault, .fault, .scar, .eval], seed: seed ^ 0xA2, into: &table)
 
     let front = wallLength(design.wing, side: false, wing: design.crossWing)
@@ -206,10 +209,9 @@ struct AccretionSockets: Sendable, Equatable {
   static func civic(spans: [Pavilion.RoofSpan], bottom: Int, seed: UInt32) -> Self {
     var table = table(), bays: [Socket] = []
     for span in spans { for side in [false, true] {
-      let length = wallLength(span, side: side, wing: false), count = max(1, length / 38)
-      for i in 0..<count where side || i != count / 2 {
-        let lo = i * length / count + 3, hi = (i + 1) * length / count - 3
-        appendWall(span, side: side, u: lo, z: bottom + 5, width: hi - lo, height: span.z - bottom - 21, into: &bays) } } }
+      let length = side ? span.d : span.w, count = max(1, length / 38)
+      appendBays(span, side: side, length: length, count: count, skipping: side ? nil : count / 2,
+                 z: bottom + 5, height: span.z - bottom - 21, into: &bays) } }
     deal(bays, [.vault, .scar, .fault, .freight, .relay], seed: UInt64(seed) ^ 0xA2, into: &table)
     deal(parapets(spans, wing: false), [.relay], seed: UInt64(seed) ^ 0xA4, into: &table)
     return .init(byAxis: table)
@@ -218,19 +220,23 @@ struct AccretionSockets: Sendable, Equatable {
   private static func wallLength(_ span: Pavilion.RoofSpan, side: Bool, wing: Bool) -> Int {
     side ? (wing ? span.rearDepth : span.d) : (wing ? span.frontWidth : span.w)
   }
-  private static func appendWall(_ span: Pavilion.RoofSpan, side: Bool, u: Int, z: Int, width: Int, height: Int,
-                                 layer: Layer = .facade, into sockets: inout [Socket]) {
-    guard width >= 8, height >= 8 else { return }
-    sockets.append(.init(layer: layer, point: span.point(side, u, z, out: 0), face: side ? 1 : 0, extent: .init(width, height)))
+  private static func appendBays(_ span: Pavilion.RoofSpan, side: Bool, length: Int, count: Int, skipping: Int? = nil,
+                                 z: Int, height: Int, layer: Layer = .facade, margin: Int = 3, into sockets: inout [Socket]) {
+    guard height >= 8 else { return }
+    for i in 0..<count where i != skipping {
+      let start = i * length / count + margin, width = (i + 1) * length / count - start - margin
+      if width >= 8 {
+        sockets.append(.init(layer: layer, point: span.point(side, start, z, out: 0), face: side ? 1 : 0, extent: .init(width, height)))
+      }
+    }
   }
   private static func parapets(_ spans: [Pavilion.RoofSpan], wing: Bool) -> [Socket] {
     var sockets: [Socket] = []
     for span in spans { for side in [false, true] {
       let length = wallLength(span, side: side, wing: wing)
       let count = !side && length >= 80 ? 2 : 1
-      for i in 0..<count {
-        appendWall(span, side: side, u: i * length / count + 4, z: span.z - 16,
-                   width: (i + 1) * length / count - i * length / count - 8, height: 10, layer: .parapet, into: &sockets) } } }
+      appendBays(span, side: side, length: length, count: count, z: span.z - 16, height: 10,
+                 layer: .parapet, margin: 4, into: &sockets) } }
     return sockets
   }
 }
@@ -243,12 +249,24 @@ enum Accretion {
   private static let tape: UInt32 = 0xF2C94C, dark: UInt32 = 0x1C1C1C, board: UInt32 = 0x1E2329
   private static let crate: UInt32 = 0xB8864B, band: UInt32 = 0x5A4632, amber: UInt32 = 0xFFB020
 
-  static func visit(_ sockets: AccretionSockets, word: AccretionWord, seed: UInt64, _ emit: (Voxels.Block) -> Void) {
+  private static func active(_ sockets: AccretionSockets, axis: Axis, count: Int, _ visit: (Socket, Int, Int) -> Void) {
+    let index = axis.rawValue
+    guard count > 0, index < sockets.byAxis.count else { return }
+    for (j, socket) in sockets.byAxis[index].prefix(1 + (count - 1) / 3).enumerated() {
+      visit(socket, count - 1 - 3 * j, j) }
+  }
+  static func visit(_ sockets: AccretionSockets, word: AccretionWord, seed: UInt64, burnOverflow: Int = 0, _ emit: (Voxels.Block) -> Void) {
     for (i, axis) in AccretionWord.order.enumerated() {
-      let g = word.bucket(i), index = axis.rawValue
-      guard g > 0, index < sockets.byAxis.count else { continue }
-      for (j, socket) in sockets.byAxis[index].prefix(1 + (g - 1) / 3).enumerated() {
-        kit(axis, socket, stage: g - 1 - 3 * j, word: word, seed: seed ^ UInt64(0xA0 + index) ^ UInt64(j), emit) } }
+      let count = word.bucket(i) + (axis == .burn ? burnOverflow : 0)
+      active(sockets, axis: axis, count: count) { socket, stage, j in
+        kit(axis, socket, stage: stage, word: word, seed: seed ^ UInt64(0xA0 + axis.rawValue) ^ UInt64(j), emit) } }
+  }
+  private static let flueX = -9, finStep = 5
+  private static func flueHeight(_ stage: Int) -> Int { 8 + 3 * stage }
+  /// Emits the mouths of already-built roof flues, without constructing the voxel kits.
+  static func visitBurnStacks(_ sockets: AccretionSockets, word: AccretionWord, burnOverflow: Int = 0, _ visit: (Texel) -> Void) {
+    active(sockets, axis: .burn, count: word.bucket(.burn) + burnOverflow) { socket, stage, _ in
+      if socket.layer == .roof { visit(socket.point &+ Texel(flueX, 0, flueHeight(stage))) } }
   }
 
   static func kit(_ axis: Axis, _ socket: Socket, stage s: Int, word: AccretionWord, seed: UInt64, _ emit: (Voxels.Block) -> Void) {
@@ -285,9 +303,14 @@ enum Accretion {
     case (.roof, .burn):
       box(-7, -6, 0, 14, 12, 6, housing)
       box(4, 6, 3, 3, 2, 2, 0x75827B, glow: 70, group: Mask.indicator)
-      for k in 0...s / 3 {
-        box(-7, -6, 6 + 5 * k, 14, 12, 4, 0x75969B, group: Mask.fins)
-        box(-7, -6, 10 + 5 * k, 14, 12, 1, soot) }
+      for z in stride(from: 6, through: 6 + finStep * (s / 3), by: finStep) {
+        box(-7, -6, z, 14, 12, 4, 0x75969B, group: Mask.fins)
+        box(-7, -6, z + 4, 14, 12, 1, soot) }
+      let height = flueHeight(s), foot = -socket.curb
+      for dx in [-2, 1] {
+        box(flueX + dx, -2, foot, 1, 4, height - foot, conduit)
+        box(flueX - 1, dx, foot, 2, 1, height - foot, soot) }
+      for z in stride(from: 6, to: height, by: 6) { box(flueX - 3, -3, z, 6, 6, 1, soot) }
     case (.roof, .throttle):
       for i in 0...s / 5 {
         let x = i % 2 * 14 - 7, y = i / 2 * 14 - 7
@@ -332,8 +355,13 @@ enum Accretion {
       for (x, y) in [(-9, -8), (8, 7), (-9, 7), (8, -8)] { box(x, y, 6, 1, 1, 8, 0xD8343C) }
       if s >= 6 { box(0, 0, 16, 3, 3, 2, amber, .glass, glow: 90) }
     case (.facade, .burn):
-      for u in stride(from: 0, to: wide, by: 3) {
-        wall(u, 0, 6, 1, 3, max(1, (high - 6) * (35 + 4 * s) / 100), 0x75969B, group: Mask.fins) }
+      let growth = 0.35 - 0.65 * expm1(-Double(s) / 7.4)
+      let reach = max(1, Int(Double(high - 6) * growth))
+      for u in stride(from: 0, to: wide, by: 3) { wall(u, 0, 6, 1, 3, reach, 0x75969B, group: Mask.fins) }
+      for u in stride(from: 1, to: wide, by: 6) {
+        let growth = Double(s * (4 + u % 5)) / 4
+        let run = 2 + Int(Double(high - 2) * growth / (Double(high) + growth))
+        wall(u, 0, high - run, 1, 1, run, soot, .stone) }
     case (.facade, .throttle), (.facade, .parked):
       for k in 0...s / 2 { wall(0, 0, high * 3 / 4 - 2 * k, wide, 2, 1, axis == .parked ? soot : steel) }
     case (.facade, .sync):
@@ -445,11 +473,18 @@ enum BurnoutFittings {
     let x = roof.x + (design.crossWing ? roof.frontWidth : roof.w) - inset, y = roof.maxY - inset
     return .init(x, y, support(design, roof, x: x, y: y))
   }
+  private static func beaconColor(_ depth: Double) -> UInt32 {
+    let alarm = mix(0xFFB020, 0xFF3B30, Int(100 * Curve.ss(1.5, 3.5, depth)))
+    return mix(alarm, 0xB22218, Int(75 * exhaust(depth: max(0, depth - 3.5)))) }
   static func beacon(design: Pavilion.Design, building: BuildingSpec, depth: Double) -> (point: Texel, color: UInt32)? {
     guard depth >= 0.5 else { return nil }
     let p = mount(design, design.top(building: building))
-    return (.init(p.x, p.y, p.z + height + 4), mix(0xFFB020, 0xFF3B30, Int(100 * Curve.ss(1.5, 3.5, depth))))
+    return (.init(p.x, p.y, p.z + height + 4), beaconColor(depth))
   }
+  /// Cache geometry in half-log-depth steps, independently of the fixed 4-bit telemetry word.
+  static func overflow(depth: Double) -> Int { max(0, Int(2 * depth) - 15) }
+  /// Continuous normalized plume strength; the renderer can grow plume height independently.
+  static func exhaust(depth: Double) -> Double { depth / (depth + 2) }
 
   static func visit(_ design: Pavilion.Design, building: BuildingSpec, bucket: Int, _ emit: (Voxels.Block) -> Void) {
     guard bucket > 0 else { return }
@@ -460,12 +495,11 @@ enum BurnoutFittings {
       emit(.init(x, y, z, w, d, h, color, material))
     }
     let p = mount(design, roof), half = thickness / 2, depth = Double(bucket) * 0.5
-    if let beacon = beacon(design: design, building: building, depth: depth) {
-      box(p.x - half, p.y - half, p.z, thickness, thickness, height, post)
-      box(p.x - 3, p.y - 3, p.z + height, 6, 6, 2, post)
-      emit(.init(p.x - 2, p.y - 2, beacon.point.z - 2, 4, 4, 4, beacon.color, .glass, glow: 120))
-    }
-    guard bucket >= 6 else { return }
+    box(p.x - half, p.y - half, p.z, thickness, thickness, height, post)
+    box(p.x - 3, p.y - 3, p.z + height, 6, 6, 2, post)
+    emit(.init(p.x - 2, p.y - 2, p.z + height + 2, 4, 4, 4, beaconColor(depth), .glass, glow: 120))
+    guard bucket > 1 else { return }
+    let fenceProgress = bucket - 1
     // A corner post owns the vertex; each adjoining rail ends against that post. The L-wing
     // uses its actual outline, not two rectangles with a fence across the middle.
     let outline = corners(roof, wing: design.crossWing)
@@ -481,22 +515,25 @@ enum BurnoutFittings {
         box(alongX ? u : x - half, alongX ? y - half : u, support(design, roof, x: x, y: y),
             alongX ? length : thickness, alongX ? thickness : length, height, color) }
       for u in stride(from: start, to: end, by: pitch) {
+        guard fenceProgress > (i + (u - start) / pitch) % 5 else { continue }
         let panelEnd = min(end, u + pitch), postEnd = u == start ? u : min(panelEnd, u + thickness)
         rail(u, postEnd - u, post)
         for v in stride(from: postEnd, to: panelEnd, by: stripe) {
           rail(v, min(stripe, panelEnd - v), (v - postEnd) / stripe % 2 == 0 ? white : tape) } }
     }
 
+    guard bucket >= 6 else { return }
     // Find the second sill in the same wall grammar that lays out the masonry windows.
     var sill: (Pavilion.RoofSpan, Int)?, firstSideSill: Int?
+    func scan(_ shape: Pavilion.Masonry.HallShape) {
+      let (wall, _) = shape.wall(true), z = shape.bottom + shape.rows.center(0)
+      if let first = firstSideSill, z > first { sill = (wall, z); return }
+      if firstSideSill == nil { firstSideSill = z }
+      if shape.rows.count > 1 { sill = (wall, shape.bottom + shape.rows.center(1)) } }
     Pavilion.Masonry.walk(design, building, design.height) { _, a, b in
       guard sill == nil else { return }
-      for shape in [a, b].compactMap({ $0 }) {
-        let (wall, _) = shape.wall(true)
-        let z = shape.bottom + shape.rows.center(0)
-        if let first = firstSideSill, z > first { sill = (wall, z); break }
-        if firstSideSill == nil { firstSideSill = z }
-        if shape.rows.count > 1 { sill = (wall, shape.bottom + shape.rows.center(1)); break } } }
+      scan(a)
+      if sill == nil, let b { scan(b) } }
     if let (wall, z) = sill {
       let length = min(wall.d - 8, 108), start = wall.y + (wall.d - length) / 2, x = wall.maxX
       let reach = Scale.texels(1.2), sag = Scale.texels(0.3)
@@ -516,15 +553,21 @@ enum BurnoutFittings {
     }
 
     guard bucket >= 8 else { return }
-    let stain = Curve.ss(2, 4, depth)
-    let pigment = mix(design.facade, 0x3A3632, Int(40 * stain))
+    // Streaks hang from a fixed eave line and only lengthen downward, so every deeper bucket nests the shallower one.
+    let grow = depth - 4, patina = exhaust(depth: grow * 2), reach = (roof.z - Scale.plotSlabHeightTexels) * 3 / 4
+    let pigment = mix(design.facade, 0x3A3632, Int(40 + 55 * patina))
+    func streak(_ side: Bool, _ u: Int, _ w: Int, _ h: Int) {
+      let length = min(reach, h), span = reach - length, growth = Double(h + 6) * 0.6 * grow
+      let height = length + Int(Double(span) * growth / (Double(span) + growth + 1))
+      let a = roof.point(side, u, roof.z - height - 5, out: 1)
+      box(a.x, a.y, a.z, side ? 1 : w, side ? w : 1, height, pigment, .stone) }
     for side in [false, true] {
       let length = side ? (design.crossWing ? roof.rearDepth : roof.d) : (design.crossWing ? roof.frontWidth : roof.w)
       for u in stride(from: 3, to: length - 3, by: 7) {
         let roll = SplitMix64.mix(UInt64(design.seed) ^ UInt64(u) ^ (side ? 0xB4 : 0x44))
-        let h = 3 + Int(roll % 29), w = min(length - u, 2 + Int((roll >> 6) % 5))
-        let a = roof.point(side, u, roof.z - h - 5, out: 1)
-        box(a.x, a.y, a.z, side ? 1 : w, side ? w : 1, h, pigment, .stone) } }
+        streak(side, u, min(length - u, 2 + Int((roll >> 6) % 5)), 3 + Int(roll % 29))
+        // Density thickens continuously: each bay's secondary run appears once the patina passes its seeded threshold.
+        if u + 4 < length - 3, Double(roll >> 40 & 0xFF) / 256 < patina { streak(side, u + 4, min(length - u - 4, 2), 2 + Int((roll >> 20) % 17)) } } }
   }
 }
 
@@ -532,14 +575,12 @@ protocol CityVoxelMason { var stack: Voxels { get set }
   var weathering: MasonryGrammar.Weathering { get }
   var inset: Int { get } }
 extension CityVoxelMason {
-  mutating func accrete(_ sockets: AccretionSockets, word: AccretionWord, seed: UInt64) {
-    Accretion.visit(sockets, word: word, seed: seed) { p in
-      box(p.x, p.y, p.z, p.w, p.d, p.h, p.color, p.material, emission: p.glow, group: p.group) }
-  }
+  mutating func place(_ p: Voxels.Block, x: Int = 0, y: Int = 0, z: Int = 0) {
+    box(x + p.x, y + p.y, z + p.z, p.w, p.d, p.h, p.color, p.material, emission: p.glow, group: p.group) }
+  mutating func accrete(_ sockets: AccretionSockets, word: AccretionWord, seed: UInt64, burnOverflow: Int = 0) {
+    Accretion.visit(sockets, word: word, seed: seed, burnOverflow: burnOverflow) { place($0) } }
   mutating func burnout(_ design: Pavilion.Design, building: BuildingSpec, bucket: Int) {
-    BurnoutFittings.visit(design, building: building, bucket: bucket) { p in
-      box(p.x, p.y, p.z, p.w, p.d, p.h, p.color, p.material, emission: p.glow, group: p.group) }
-  }
+    BurnoutFittings.visit(design, building: building, bucket: bucket) { place($0) } }
   var lit: Bool { weathering.lit }
   var dark: Bool { weathering.dark }
   func tone(_ color: UInt32, _ material: CityVoxelMaterial) -> UInt32 { weathering.tone(color, material) }
@@ -564,7 +605,7 @@ extension CityVoxelMason {
             _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0, normal: XYZ? = nil, ao: UInt8 = 0) { guard w > 0, d > 0, h > 0 else { return }
     let paint = tone(color, material), glow: UInt8 = lit ? emission : 0
     stack.box(x, y, z, w, d, h, paint, material: material, emission: glow, emissionGroup: group, normal: normal, ao: ao) }
-  mutating func fit(_ kit: VoxelKit, x: Int, y: Int, z: Int) { for p in kit { box(x + p.x, y + p.y, z + p.z, p.w, p.d, p.h, p.color, p.material, emission: p.glow, group: p.group) } }
+  mutating func fit(_ kit: VoxelKit, x: Int, y: Int, z: Int) { for p in kit { place(p, x: x, y: y, z: z) } }
   mutating func face(_ span: Pavilion.RoofSpan, _ side: Bool, _ u: Int, _ z: Int, _ width: Int, _ height: Int,
              out: Int = 0, depth: Int = 1, _ color: UInt32, _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0, ao: UInt8 = 0) {
     let wall = facade(span, side, u, out: out), paint = Voxels.Paint(tone(color, material), material, emission == 0 || !lit ? 0 : emission, group)
@@ -648,8 +689,8 @@ enum CityVoxelBuildings {
           solids.append(solid(p - Self.pillarWidth / 2, d + Self.arcadeOffset, 6, Self.pillarWidth, Self.pillarDepth, doorH + plinth - 14)) } }
       if let scaffold { for u in [scaffold.left, scaffold.middle, scaffold.right] {
         func post(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int) {
-          let a = scaffold.localPoint(u, v), b = scaffold.localPoint(u + w, v + d)
-          solids.append(solid(min(a.x, b.x), min(a.y, b.y), z, abs(a.x - b.x), abs(a.y - b.y), h)) }
+          let r = scaffold.localRect(u, v, w, d)
+          solids.append(solid(r.x, r.y, z, r.w, r.d, h)) }
         post(u - 2, scaffold.outer - 2, 0, 6, 6, scaffold.footingHeight)
         post(u, scaffold.outer, scaffold.footingHeight, 3, 3, scaffold.span)
         post(u, 0, scaffold.footingHeight, 3, 2, scaffold.span) } }
@@ -704,10 +745,10 @@ enum CityVoxelBuildings {
     func chimney(on roof: RoofSpan) -> Texel {
       let x = roof.x + roof.w * (cupola ? 19 : ridgeAlongX ? 28 : 48) / 100, y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 25) / 100)
       return .init(x, y, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28)) }
-    func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture]) -> Int { let mast = fixtures.contains { if case .antennaMast = $0 { true } else { false } }
-      return roof.z + rise(of: roof) + (mast || district == .metropolis ? 89 : cupola || turret ? 81 : 45) }
-    func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: CityRuntimeEra) -> Int { var top = maximumZ(on: roof, fixtures: fixtures)
-      if era >= .campus { top = max(top, roof.z + rise(of: roof) + 60) }
+    func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: CityRuntimeEra = .idle) -> Int {
+      let mast = fixtures.contains { if case .antennaMast = $0 { true } else { false } }, peak = roof.z + rise(of: roof)
+      var top = peak + (mast || district == .metropolis ? 89 : cupola || turret ? 81 : 45)
+      if era >= .campus { top = max(top, peak + 60) }
       if era >= .thriving { top = max(top, crown(on: roof).top + 2) }
       if era == .citadel { top = max(top, spireTop(on: roof) + 2) }
       return top }
@@ -738,7 +779,7 @@ enum CityVoxelBuildings {
     fileprivate func front(from start: Int) -> Self { .init(x: x, y: y + start, w: frontWidth, d: d - start, z: z) }
     fileprivate func returnWing(top: Int) -> Self { .init(x: x + frontWidth, y: y, w: w - frontWidth, d: rearDepth, z: top) }
     func course(_ alongX: Bool, _ u: Int, _ v: Int, _ l: Int, _ b: Int) -> (x: Int, y: Int, w: Int, d: Int) { alongX ? (x + u, y + v, l, b) : (x + v, y + u, b, l) }
-    func facade(_ side: Bool, along: Int, out: Int, width: Int, depth: Int) -> (x: Int, y: Int, w: Int, d: Int) { course(!side, along, (side ? w : d) + out, width, depth) }
+    func facade(_ side: Bool, along: Int, out: Int, width: Int, depth: Int) -> (x: Int, y: Int, w: Int, d: Int) { voxelFace(side, along, out: out).rect(0, width: width, depth: depth) }
     func point(_ side: Bool, _ u: Int, _ z: Int, out: Int) -> Texel { side ? SIMD3(x + w + out, y + u, z) : SIMD3(x + u, y + d + out, z) }
     func voxelFace(_ side: Bool, _ u: Int, out: Int = 0) -> VoxelSpan { VoxelSpan(!side, (side ? y : x) + u, (side ? maxX : maxY) + out) }
     func along(_ p: Texel, side: Bool) -> Int { side ? p.y - y : p.x - x }
@@ -855,7 +896,7 @@ enum CityVoxelBuildings {
       guard clear(footprint) else { return false }
       mounts.append(.init(kind: kind, footprint: footprint, point: p))
       return true }
-    private func clear(_ f: CGRect) -> Bool { !mounts.contains { m in let r = m.footprint
+    fileprivate func clear(_ f: CGRect) -> Bool { !mounts.contains { m in let r = m.footprint
         return f.minX <= r.maxX && f.maxX >= r.minX && f.minY <= r.maxY && f.maxY >= r.minY } }
     fileprivate func nearest(_ target: SIMD2<Int>, _ envelope: CGRect, _ support: CGRect, _ roof: RoofSpan, _ wing: Bool) -> SIMD2<Int>? { var best: SIMD2<Int>?, distance = Int.max
       func consider(_ p: SIMD2<Int>) -> Bool { let dx = p.x - target.x, dy = p.y - target.y, d = dx * dx + dy * dy
@@ -1077,10 +1118,14 @@ enum CityVoxelBuildings {
     func deckTop(_ level: Int) -> Int { footingHeight + span * level / levels - 2 }
     func localPoint(_ u: Int, _ v: Int) -> SIMD2<Int> { let face = design.scaffoldFace
       return face.alongX ? SIMD2(u, face == .front ? design.d + v : -v) : SIMD2(face == .right ? design.w + v : -v, u) }
+    fileprivate func localRect(_ u: Int, _ v: Int, _ w: Int, _ d: Int) -> (x: Int, y: Int, w: Int, d: Int) {
+      let a = localPoint(u, v), b = localPoint(u + w, v + d)
+      return (min(a.x, b.x), min(a.y, b.y), abs(a.x - b.x), abs(a.y - b.y))
+    }
     func worldPoint(origin: CGPoint, _ u: Int, _ v: Int) -> CGPoint { let point = localPoint(u, v)
       return .init(x: origin.x + Scale.world(point.x), y: origin.y + Scale.world(point.y)) }
-    func worldRect(origin: CGPoint, _ u: Int, _ v: Int, _ width: Int, _ depth: Int) -> CGRect { let a = worldPoint(origin: origin, u, v), b = worldPoint(origin: origin, u + width, v + depth)
-      return .init(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)) } }
+    func worldRect(origin: CGPoint, _ u: Int, _ v: Int, _ width: Int, _ depth: Int) -> CGRect {
+      .citySpan(worldPoint(origin: origin, u, v), worldPoint(origin: origin, u + width, v + depth)) } }
   static func scaffold(for design: Design, state: State, height: Int, complete: Bool, era: CityRuntimeEra, remodel: Bool = false) -> Scaffold? { let construction = state == .building || remodel
     guard construction || (complete && era == .kickoff && state.acceptsOccupants) else { return nil }
     let workingHeight = remodel ? height : construction ? max(plinth, complete ? (plinth + height) * 2 / 3 : height) : plinth + (height - plinth) * 55 / 100
@@ -1121,7 +1166,7 @@ enum CityVoxelBuildings {
   enum Layer { case combined, shell, fittings }
   static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
             era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, masonry: Masonry? = nil, layer: Layer = .combined,
-            accretion: AccretionWord = .zero, accretionSockets: AccretionSockets? = nil) -> Voxels {
+            accretion: AccretionWord = .zero, accretionSockets: AccretionSockets? = nil, burnOverflow: Int = 0) -> Voxels {
     let ruin = activity.ruin, decay = activity.decay, healthy = ruin == nil && decay < 0.10, scaffold = healthy
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era, remodel: activity.remodel) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy ? era : .idle, scaffoldFace: scaffold?.design.scaffoldFace)
@@ -1151,8 +1196,8 @@ enum CityVoxelBuildings {
         // W43 C4: telemetry only decides how much of each fixed socket is drawn; the base layout is never touched.
         if complete, healthy, accretion != .zero {
           let sockets = accretionSockets ?? .make(design: design, building: building, base: layout)
-          painter.accrete(sockets, word: accretion, seed: UInt64(design.seed))
-          painter.burnout(design, building: building, bucket: accretion.bucket(.burn)) } }
+          painter.accrete(sockets, word: accretion, seed: UInt64(design.seed), burnOverflow: burnOverflow)
+          painter.burnout(design, building: building, bucket: accretion.bucket(.burn) + burnOverflow) } }
       if let scaffold { painter.scaffold(scaffold) } }
     if let shell {
       let damage = StructuralDamage(span: roof, bottom: slab, seed: design.seed), root = shell.tiers.first?.halls.first?.span
@@ -1192,14 +1237,16 @@ enum CityVoxelBuildings {
     private static let brokenVent: VoxelKit = [ .init(-7, -7, 0, 14, 14, 11, 0x79574e, .stone), .init(-7, -7, 11, 14, 4, 5, 0x85685d, .stone), .init(-7, -3, 11, 4, 8, 3, 0x58505a, .stone)]
     mutating func silentChimney(_ roof: RoofSpan) { let vent = design.chimney(on: roof), base = design.surface(roof, vent) - 3
       fit(Self.brokenVent, x: vent.x, y: vent.y, z: base)
-      if activity.decay >= 0.10 { Ruins.crackChimney(&stack, x: vent.x - 7, y: vent.y - 7, w: 14, d: 14, top: base + 16) } }
+      Ruins.crackChimney(&stack, x: vent.x - 7, y: vent.y - 7, w: 14, d: 14, top: base + 16, wear: activity.decay) }
     mutating func storey(_ tier: Masonry.FloorPlan, inventory: MasonryInventory) { for hall in tier.halls { self.hall(hall, inventory: inventory) }
       if design.arcade, tier.halls.count == 2 { let span = tier.span, deck = tier.halls[1].bottom, recess = span.w - tier.halls[0].span.w
         colonnade(span, side: true, start: 5, length: span.d - 10, floor: tier.bottom, deck: deck, offset: max(-8, -recess / 2))
         box(span.w - recess, 0, deck - 4, recess + 2, span.d, 5, mix(stone, paper, 47)) } }
     private mutating func hall(_ hall: Masonry.Hall, inventory: MasonryInventory) { let shape = hall.shape, span = hall.span, bottom = hall.bottom, index = hall.shape.index, height = span.z - bottom
       guard height > 3 else { return }
-      let upper = index > 0, plaster = mix(mix(wall, paper, index * (drained ? 4 : 11)), 0x4a4440, 45 * Int(activity.soot) / 255)
+      let upper = index > 0, soot = Double(activity.soot) / 255
+      let plaster = mix(mix(wall, paper, index * (drained ? 4 : 11)), 0x4a4440, 45 * Int(activity.soot) / 255)
+      let corniceStain = Int(60 * Curve.ss(0.10, 1, soot))
       box(span.x, span.y, bottom, span.w, span.d, height, plaster)
       let lightBeam = mix(timber, 0xb98960, 21 + variant * 4), frameWidth = design.district == .hamlet ? 7 : 5, rows = shape.rows, masonry = design.masonry
       for side in [false, true] { let (span, grid) = shape.wall(side), length = grid.length, bays = grid.count, rail = masonry ? mix(plaster, stone, 45) : lightBeam, rim = mix(rail, paper, 30)
@@ -1207,7 +1254,7 @@ enum CityVoxelBuildings {
         for row in 0...rows.count { let z = min(span.z - 4, bottom + rows.bay * row)
           face(span, side, 0, z, length, 4, depth: 4, rail, material)
           face(span, side, 0, z + 3, length, 1, depth: 5, rim, material) }
-        if activity.soot >= 128 { face(span, side, 0, span.z - 6, length, 2, depth: 1, mix(plaster, 0x4a4440, 60), .stone) }
+        if corniceStain > 0 { face(span, side, 0, span.z - 6, length, 2, depth: 1, mix(plaster, 0x4a4440, corniceStain), .stone) }
         for bay in 0...bays { let pos = min(length - frameWidth, length * bay / bays), stonePost = masonry && bay != 0 && bay != bays
           face(span, side, pos, bottom, frameWidth, height, depth: 5, stonePost ? mix(plaster, stone, 38) : lightBeam, stonePost ? .stone : .wood)
           guard design.framed else { continue }
@@ -1485,8 +1532,8 @@ enum CityVoxelBuildings {
       barrier() }
     mutating func scaffold(_ site: Scaffold) { let z0 = slab + site.footingHeight, h = site.span, color: UInt32 = 0x8b8c82, deck: UInt32 = 0xb49b74, a = site.left, b = site.right, outer = site.outer
       func member(_ u: Int, _ v: Int, _ z: Int, _ width: Int, _ depth: Int, _ height: Int, _ color: UInt32, _ material: CityVoxelMaterial) -> Voxels.Block {
-        let p = site.localPoint(u, v), q = site.localPoint(u + width, v + depth)
-        return .init(min(p.x, q.x), min(p.y, q.y), z, abs(q.x - p.x), abs(q.y - p.y), height, color, material) }
+        let r = site.localRect(u, v, width, depth)
+        return .init(r.x, r.y, z, r.w, r.d, height, color, material) }
       for x in [a, site.middle, b] { let towerTop = site.hasLift && x != a ? site.hoistBeamBottom + 4 : site.footingHeight + h + 10, column = towerTop - site.footingHeight
         stack.joint(member(x - 2, outer - 2, slab, 6, 6, site.footingHeight, stone, .stone), member(x, outer, z0, 3, 3, column, color, .metal), member(x, 0, z0, 3, 2, column, mix(color, ink, 24), .metal)) }
       if site.hasLift { let cap = slab + site.hoistBeamBottom

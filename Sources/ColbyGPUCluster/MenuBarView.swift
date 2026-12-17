@@ -141,15 +141,13 @@ struct PlotMark: View {
 }
 extension GraphicsContext {
     func atlasLine(_ x: CGFloat, _ y: CGFloat, _ endX: CGFloat, _ endY: CGFloat, _ ink: Color, _ width: CGFloat, dash: [CGFloat] = []) {
-        drawAtlasLine(self, from: .init(x: x, y: y), to: .init(x: endX, y: endY), ink: ink, width: width, dash: dash)
+        stroke(Path { $0.cityLine(.init(x: x, y: y), .init(x: endX, y: endY)) },
+               with: .color(ink), style: StrokeStyle(lineWidth: width, dash: dash))
     }
     func atlasBox(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ color: Color, radius: CGFloat = 0) {
         let rect = CGRect(x: x, y: y, width: width, height: height)
         fill(radius == 0 ? Path(rect) : Path(roundedRect: rect, cornerRadius: radius), with: .color(color))
     }
-}
-func drawAtlasLine(_ context: GraphicsContext, from: CGPoint, to: CGPoint, ink: Color, width: CGFloat, dash: [CGFloat] = []) {
-    context.stroke(Path { $0.cityLine(from, to) }, with: .color(ink), style: StrokeStyle(lineWidth: width, dash: dash))
 }
 func drawAtlasHatch(_ context: GraphicsContext, in band: CGRect, step: CGFloat, ink: Color, lineWidth: CGFloat, crossed: Bool = false) {
     var clipped = context, strokes = Path()
@@ -292,7 +290,7 @@ struct MenuBarPanel: View {
         let identity = ClusterIdentity(clusterUsername: user, sshHost: host, resolvedSSHUser: resolvedSSHUser?.host == host ? resolvedSSHUser?.user : nil)
         let data = PanelData(snapshot: current && store.hasLoaded ? store.snapshot : nil, identity: identity, p: p)
         VStack(spacing: 0) {
-            TimelineView(PanelClock(isRunning: visible)) { header(data, at: $0.date) }
+            ticking { header(data, at: $0) }
             ZStack(alignment: .bottom) {
                 if city, data.empty { sceneMessage(loading: data.snapshot == nil) }
                 CitySceneView(store: store, palette: p, isObscured: !city, selectedPlotID: $plot.selected, focusPlotID: $plot.focus,
@@ -306,9 +304,7 @@ struct MenuBarPanel: View {
                 }.animation(.easeOut(duration: 0.22), value: city).allowsHitTesting(!city).accessibilityHidden(city)
             }.frame(minHeight: 360, maxHeight: .infinity).clipped()
             if city, data.waiting > 0 {
-                TimelineView(PanelClock(isRunning: visible)) { tick in
-                    data.queue($preferences.queueScope, entrance: true, lastKnown: current && store.refreshState(at: tick.date) == .stale)
-                }
+                ticking { data.queue($preferences.queueScope, entrance: true, lastKnown: current && store.refreshState(at: $0) == .stale) }
             }
             p.rule.above(footer)
         }.frame(width: 460, height: 600).background(p.background).foregroundStyle(p.primary).background(WindowVisibilityReader(isVisible: $visible))
@@ -320,6 +316,9 @@ struct MenuBarPanel: View {
             if !Task.isCancelled { resolvedSSHUser = (lookup, user) }
         }.onChange(of: source) { plot = .init() }
     }
+    private func ticking<Content: View>(@ViewBuilder _ content: @escaping (Date) -> Content) -> some View {
+        TimelineView(PanelClock(isRunning: visible)) { content($0.date) }
+    }
     @ViewBuilder private func drawer(_ data: PanelData) -> some View {
         switch preferences.mode {
         case .diorama: EmptyView()
@@ -329,8 +328,8 @@ struct MenuBarPanel: View {
             preferences.mode = .diorama
         }
         case .queue: data.queue($preferences.queueScope)
-        case .router: TimelineView(PanelClock(isRunning: visible)) { tick in
-            RouterView(store: routerStore, socketPath: socket, sourceName: source.displayName, now: tick.date, palette: p,
+        case .router: ticking {
+            RouterView(store: routerStore, socketPath: socket, sourceName: source.displayName, now: $0, palette: p,
                        preferences: preferences, onUseHub: { preferences.dataSourceKind = .hubSocket }, onRetry: refresh)
         }
         }
@@ -406,8 +405,9 @@ struct MenuBarPanel: View {
         (self.snapshot, self.identity, self.p) = (snapshot, identity, p)
         let gpuJobs = snapshot?.gpuPending ?? []
         (gpu, cpu) = (gpuJobs, snapshot?.allCPUPending ?? [])
-        blockers = Dictionary((snapshot.map { QueueLedger.fullNodeBlockers(snapshot: $0, gpu: gpuJobs) } ?? []).lazy.map { ($0.jobID, $0) },
-                              uniquingKeysWith: { first, _ in first })
+        blockers = if let snapshot, !gpuJobs.isEmpty {
+            Dictionary(QueueLedger.fullNodeBlockers(snapshot: snapshot, gpu: gpuJobs).lazy.map { ($0.jobID, $0) }, uniquingKeysWith: { first, _ in first })
+        } else { [:] }
         for node in [snapshot?.nodes ?? [], snapshot?.cpuNodes ?? []].joined() {
             let cores = node.kind == .cpu, allocated = cores ? node.cpu?.allocated ?? 0 : node.allocatedGPUCount
             var share: Int?
@@ -478,7 +478,7 @@ struct MenuBarPanel: View {
         guard let leases = snapshot?.leases else { return visibility }
         let counts = leases.reduce(into: [String: Int]()) { $0[$1.state, default: 0] += 1 }
         let states = counts.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: ", ")
-        return "\(visibility)\n\(leases.count) harness lease\(leases.count == 1 ? "" : "s")" + (states.isEmpty ? "" : " · \(states)")
+        return "\(visibility)\n\(counted(leases.count, "harness lease"))" + (states.isEmpty ? "" : " · \(states)")
     }
     func nodes(onSelect: @escaping (ClusterNode) -> Void) -> some View {
         ScrollView {
@@ -661,10 +661,10 @@ struct CityHUDModel {
         }
     }
     static func jobTimingDetail(_ job: ClusterJob, includesGPURequests: Bool = true) -> String {
-        let limit = job.limitSeconds.flatMap { $0 > 0 ? "\(DurationText.compact($0)) wall-clock limit" : nil }
+        let limit = job.limitSeconds.positive.map { "\(DurationText.compact($0)) wall-clock limit" }
         let timing = "\(job.elapsedSeconds.map(DurationText.compact) ?? "Unknown time") elapsed · \(limit ?? "no time limit reported")"
-        guard includesGPURequests, let count = job.requestedGPUCount, count > 0 else { return timing }
-        return "\(timing) · requests \(count) GPU\(count == 1 ? "" : "s")"
+        guard includesGPURequests, let count = job.requestedGPUCount.positive else { return timing }
+        return "\(timing) · requests \(counted(count, "GPU"))"
     }
 }
 enum InspectorText {
@@ -679,16 +679,17 @@ enum InspectorText {
             count += request.count
         }
         guard let label else { return cpu(cpus, memoryMB) }
-        return "\(count) \(label)" + (includesGPUCores ? cpus.flatMap { $0 > 0 ? " · \($0)c" : nil } ?? "" : "")
+        return "\(count) \(label)" + (includesGPUCores ? cores(cpus).map { " · \($0)" } ?? "" : "")
     }
     private static func short(_ profile: String, _ fallback: String) -> String {
         GPUTier(rawValue: profile).flatMap { $0 == .other ? nil : $0.shortLabel } ?? fallback
     }
     static func gibibytes(_ mib: Double) -> String { String(format: "%.0f", (mib / 1024).rounded()) }
+    private static func cores(_ count: Int?) -> String? { count.positive.map { "\($0)c" } }
     private static func cpu(_ cpus: Int?, _ memoryMB: Int?) -> String? {
-        let cores = cpus.flatMap { $0 > 0 ? "\($0)c" : nil }, memory = memoryMB.flatMap { $0 > 0 ? "\(gibibytes(Double($0)))G" : nil }
-        if let cores, let memory { return "\(cores) · \(memory)" }
-        return cores ?? memory
+        let memory = memoryMB.positive.map { "\(gibibytes(Double($0)))G" }
+        guard let cores = cores(cpus) else { return memory }
+        return memory.map { "\(cores) · \($0)" } ?? cores
     }
 }
 struct GPUTelemetrySummaryView: View {
@@ -834,7 +835,7 @@ struct CityHUDView: View {
             }
             let i = plot.gpuIndex - 1, peers = host.peers?.count { $0.a == i || $0.b == i }
             row("Interconnect", bandwidth(d.nvlinkTxBps, d.nvlinkRxBps, "NVLink"), bandwidth(host.fabricTxBps, host.fabricRxBps, "fabric"),
-                peers.map { "\($0) peer\($0 == 1 ? "" : "s")" })
+                peers.map { counted($0, "peer") })
             let mask = d.throttleMask ?? 0
             row("Clock", d.clockMHz.map { Int($0).formatted() + (d.clockMaxMHz.map { " / " + Int($0).formatted() } ?? "") + " MHz" },
                 mask & 0x60 != 0 ? "thermal" : nil, mask & 4 != 0 ? "power cap" : nil, mask & 0x88 != 0 ? "hardware slowdown" : nil)

@@ -293,8 +293,7 @@ struct SSHCommandRunner: Sendable {
     @discardableResult
     func shutdown(host: String) -> Bool {
         guard let mux, mux.mode == .private, mux.hasSecureDirectory else { return false }
-        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard let trimmed = ClusterIdentity.trimmed(host).nonEmpty else { return false }
         let path = mux.privatePath(host: trimmed)
         guard let socket = SSHSocketIdentity(path),
               let check = control("check", path: path), !check.timedOut,
@@ -494,6 +493,11 @@ struct HubWatchEvent: Equatable, Sendable, Decodable {
     var jobID: String?, state: String?, leaseID: String?, node: String?, profile: String?
     var expiresAt: Date?, remainingSeconds: Int?, observedAt: Date?, eventID: Int?, hubEpoch: String?
 }
+private extension KeyedDecodingContainer where Key == HubKey {
+    var watchMetadata: (eventID: Int?, epoch: String?) {
+        (integer("event_id") ?? integer("eventID"), text("hub_epoch") ?? text("hubEpoch"))
+    }
+}
 extension HubWatchEvent {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: HubKey.self)
@@ -516,8 +520,7 @@ extension HubWatchEvent {
         }
         remainingSeconds = text("remaining_s", "remainingSeconds").flatMap(Int.init)
         observedAt = values.date("observed_at") ?? values.date("observedAt")
-        eventID = values.integer("event_id") ?? values.integer("eventID")
-        hubEpoch = values.text("hub_epoch") ?? values.text("hubEpoch")
+        (eventID, hubEpoch) = values.watchMetadata
     }
 }
 struct HubWatchCursor: Equatable, Sendable { let eventID: Int, epoch: String? }
@@ -599,12 +602,8 @@ struct HubSocketClient: Sendable {
     private static let streamConnectTimeout: TimeInterval = 2
     static func resolvedPath(_ path: String) -> String { (ClusterIdentity.trimmed(path) as NSString).expandingTildeInPath }
     func fetch(socketPath: String, fresh: Bool = false, timeout: TimeInterval = 2) async throws -> ClusterSnapshot {
-        let path = Self.resolvedPath(socketPath)
-        return try await socketWorker { cancellation in
-            let data = try Self.body(
-                path: path, endpoint: fresh ? "/v1/snapshot?fresh=1" : "/v1/snapshot", timeout: timeout, cancellation: cancellation
-            )
-            return try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true)
+        try await request(socketPath: socketPath, endpoint: fresh ? "/v1/snapshot?fresh=1" : "/v1/snapshot", timeout: timeout) {
+            try StatusFeedMapper.snapshot(from: $0, localPath: $1, inferStaleLeases: true)
         }
     }
     func health(socketPath: String, timeout: TimeInterval = 2) async throws -> HubHealth {
@@ -620,11 +619,14 @@ struct HubSocketClient: Sendable {
         try await optionalJSON(socketPath: socketPath, endpoint: "/v1/board/brief", timeout: timeout)
     }
     private func json<Value: Decodable & Sendable>(socketPath: String, endpoint: String, timeout: TimeInterval) async throws -> Value {
-        try await socketWorker { cancellation in
-            try JSONDecoder().decode(Value.self, from: Self.body(
-                path: Self.resolvedPath(socketPath), endpoint: endpoint, timeout: timeout, cancellation: cancellation
-            ))
+        try await request(socketPath: socketPath, endpoint: endpoint, timeout: timeout) { data, _ in
+            try JSONDecoder().decode(Value.self, from: data)
         }
+    }
+    private func request<Value: Sendable>(socketPath: String, endpoint: String, timeout: TimeInterval,
+                                          decode: @escaping @Sendable (Data, String) throws -> Value) async throws -> Value {
+        let path = Self.resolvedPath(socketPath)
+        return try await socketWorker { try decode(Self.body(path: path, endpoint: endpoint, timeout: timeout, cancellation: $0), path) }
     }
     private func optionalJSON<Value: Decodable & Sendable>(socketPath: String, endpoint: String, timeout: TimeInterval) async throws -> Value? {
         do { return try await json(socketPath: socketPath, endpoint: endpoint, timeout: timeout) }
@@ -939,13 +941,12 @@ private struct HubSSEDecoder {
     private struct WatchEnvelope: Decodable {
         let eventID: Int?, epoch: String?
         init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: HubKey.self)
-            eventID = values.integer("event_id") ?? values.integer("eventID")
-            epoch = values.text("hub_epoch") ?? values.text("hubEpoch")
+            (eventID, epoch) = try decoder.container(keyedBy: HubKey.self).watchMetadata
         }
     }
     private enum EventName { case snapshot, watch }
     private static let limit = HubSocketClient.maximumPayloadBytes
+    private let watchDecoder = JSONDecoder()
     private var line = Data(), eventData = Data()
     private var hasData = false, firstLine = true, skipLF = false
     private var eventName: EventName?
@@ -992,13 +993,12 @@ private struct HubSSEDecoder {
                 case .watch:
                     // Unhandled types still occupy a sequence number. Use the SSE
                     // id when available, including when the body cannot be decoded.
-                    let decoder = JSONDecoder()
                     if !eventData.contains(0),
-                       var watch = try? decoder.decode(HubWatchEvent.self, from: eventData) {
+                       var watch = try? watchDecoder.decode(HubWatchEvent.self, from: eventData) {
                         watch.eventID = eventID ?? watch.eventID
                         try emit(.watch(watch))
                     } else {
-                        let envelope = try? decoder.decode(WatchEnvelope.self, from: eventData)
+                        let envelope = try? watchDecoder.decode(WatchEnvelope.self, from: eventData)
                         if let id = eventID ?? envelope?.eventID {
                             try emit(.watchCursor(HubWatchCursor(eventID: id, epoch: envelope?.epoch)))
                         }
@@ -1018,7 +1018,7 @@ private struct HubSSEDecoder {
         if field.elementsEqual("event".utf8) {
             eventName = value.elementsEqual("snapshot".utf8) ? .snapshot : value.elementsEqual("watch".utf8) ? .watch : nil
         } else if field.elementsEqual("id".utf8) {
-            eventID = Int(String(decoding: value, as: UTF8.self)).flatMap { $0 > 0 ? $0 : nil }
+            eventID = Int(String(decoding: value, as: UTF8.self)).positive
         } else if field.elementsEqual("data".utf8) {
             let separator = hasData ? 1 : 0
             guard value.count <= Self.limit - eventData.count - separator else { throw HubSocketError.payloadTooLarge }

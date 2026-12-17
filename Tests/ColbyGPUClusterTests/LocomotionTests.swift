@@ -400,7 +400,7 @@ import simd
         let actor = try XCTUnwrap(cycle.frame(0).agents.first)
         for band in [ZoomBand.province, .city, .street] {
             var dots = CrowdDots()
-            for _ in 0..<1000 { _ = dots.enqueue(actor, at: .zero, opacity: 1, band: band) }
+            for index in 0..<1000 { _ = dots.enqueue(actor, at: .zero, opacity: 1, band: band, index: index) }
             XCTAssertEqual(dots.full, band == .street ? 150 : 0)
             XCTAssertEqual(dots.points.count, 1000 - dots.full)
             XCTAssertEqual(dots.tiles.count, 1)

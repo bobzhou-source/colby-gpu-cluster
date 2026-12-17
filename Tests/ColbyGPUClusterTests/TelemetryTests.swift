@@ -1277,6 +1277,21 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
+    func testShortArcPaletteCoversDenseAndFeatheredPixels() throws {
+        var field = VolumetricPlume.Field()
+        field.add(.zero, 0.75, 8)
+        let image = field.raster([0, 0x9FD8FF], pitch: 0.18).0
+        let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+        var painted = 0
+        for pixel in stride(from: 0, to: bytes.count, by: 4) where bytes[pixel + 3] != 0 {
+            guard bytes[pixel] == 0x9F, bytes[pixel + 1] == 0xD8, bytes[pixel + 2] == 0xFF else {
+                return XCTFail("Arc pixel \(pixel / 4) sampled outside its colour ramp")
+            }
+            painted += 1
+        }
+        XCTAssertGreaterThan(painted, 0)
+    }
+
     func testCombustionHasAnimatedSilhouettesAndFeatheredBillows() throws {
         func bytes(_ image: CGImage) throws -> [UInt8] {
             Array(try XCTUnwrap(image.dataProvider?.data) as Data)

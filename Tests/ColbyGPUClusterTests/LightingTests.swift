@@ -508,7 +508,7 @@ final class CityVoxelLightingTests: XCTestCase {
                         storm: Bool = false, flash: Bool = false) -> Data {
         spriteID += 1
         let stamp = cache.sprite(key: "test.\(spriteID)", angle: 0, sample: CityPalette.sample(t: t),
-                                 lights: lights, grade: .legacy(storm: storm, rain: false), flash: flash ? 2 : 0,
+                                 lights: lights, grade: .fixture(storm: storm), flash: flash ? 2 : 0,
                                  modelScale: buffer.modelScale, stride: buffer.stride) { buffer }
         return stamp.image.dataProvider!.data! as Data
     }
@@ -687,6 +687,10 @@ final class CityVoxelLightingTests: XCTestCase {
 
 }
 
+extension Grade {
+    static func fixture(storm: Bool) -> Grade { storm ? Grade(o: 11, w: 3, s: 0, k: 0, d: 0, f: 0) : .clear }
+}
+
 @MainActor
 final class HospitalLightingTests: XCTestCase {
     func testHospitalFitsBundledDistrictsWithoutTouchingReservedGround() throws {
@@ -701,6 +705,26 @@ final class HospitalLightingTests: XCTestCase {
             XCTAssertTrue(land.contains(site.bounds))
             XCTAssertFalse(blocked.contains(where: site.bounds.intersects))
             XCTAssertTrue(occupancy.isClear(rect: site.bounds, blockedBy: [.road, .avenue, .river, .bridge, .building, .terrain]))
+        }
+    }
+
+    func testDepotCanopyStaysOffHospitalAndTriageGround() throws {
+        for fixture: CityRenderHarness.Fixture in [.colby, .demo, .civic] {
+            let scape = CityScape.build(snapshot: CityRenderHarness.fixture(fixture, date: CityDioramaFixture.snapshot.generatedAt))
+            let paths = CitySceneStaticPaths(scape: scape)
+            let hospital = try XCTUnwrap(paths.hospitalSites.first, fixture.rawValue)
+            let depot = try XCTUnwrap(paths.pathGraph.depotRoutes?.depot)
+            if let gate = scape.worksGateBox {
+                let silhouette = hospital.bounds.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
+                XCTAssertFalse(gate.projectedBounds.cityInset(-2).intersects(silhouette), fixture.rawValue)
+            }
+            XCTAssertFalse(depot.isNull, fixture.rawValue)
+            let canopy = depot.cityBox(2.65, 2.93).projectedBounds
+            for area in [hospital.lawn, hospital.building, hospital.apron] {
+                XCTAssertFalse(depot.intersects(area), "\(fixture) depot overlaps \(area)")
+                let projection = area.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
+                XCTAssertFalse(canopy.intersects(projection), "\(fixture) canopy projects over \(area)")
+            }
         }
     }
 

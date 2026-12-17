@@ -33,6 +33,17 @@ struct TierSection: Identifiable, Sendable {
 struct ClusterHeadline: Equatable, Sendable { let primary: String, secondary: String?, statusKey: NodeStatus }
 
 struct JobGPURequest: Hashable, Codable, Sendable { let type: String?, count: Int }
+private extension Optional where Wrapped == [JobGPURequest] {
+    var requestedCount: Int? { self?.reduce(0) { $0 + $1.count } }
+    var hasGPURequest: Bool { self?.contains { $0.count > 0 } == true }
+}
+/// Feeds report unknown counts and rates as negative (or zero) sentinels.
+extension Optional where Wrapped: Comparable & Numeric {
+    var nonNegative: Wrapped? { flatMap { $0 >= 0 ? $0 : nil } }
+    var positive: Wrapped? { flatMap { $0 > 0 ? $0 : nil } }
+}
+extension Collection { var nonEmpty: Self? { isEmpty ? nil : self } }
+func counted(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 struct AllocatedGPU: Hashable, Codable, Sendable { let index: Int?, type: String? }
 struct JobEfficiency: Hashable, Codable, Sendable {
     var rssMB, reqMemMB, cpuEfficiency, diskWriteBps, diskReadBps: Double?
@@ -77,28 +88,27 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
     var efficiency: JobEfficiency?
-    var dependencyEdges: [DependencyEdge] { DependencyEdge.parse(dependency) }
     private static let allocationStates: Set = ["RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING"]
     var holdsAllocation: Bool { Self.allocationStates.contains(state) }
-    var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
-    var requestsGPU: Bool { gpuRequests?.contains { $0.count > 0 } == true }
+    var requestedGPUCount: Int? { gpuRequests.requestedCount }
+    var requestsGPU: Bool { gpuRequests.hasGPURequest }
     var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: requestsGPU) }
     var pendingJob: PendingJob {
         PendingJob(
             id: id, user: user, name: name, reason: reason.isEmpty ? "Pending" : reason,
             limitSeconds: limitSeconds, gpuRequests: gpuRequests, partition: partition, cpus: cpus, memoryMB: memoryMB,
-            nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation,
+            nodeList: nodeList.nonEmpty, dependency: dependency, reservation: reservation,
             startEstimate: startEstimate, reqNodes: reqNodes, schedNodes: schedNodes,
             requestedNodes: requestedNodes, submittedAt: submittedAt
         )
     }
     static func remaining(elapsed: Int?, limit: Int?) -> Int? {
-        guard let elapsed, let limit, elapsed >= 0, limit >= 0 else { return nil }
+        guard let elapsed = elapsed.nonNegative, let limit = limit.nonNegative else { return nil }
         return max(0, limit - elapsed)
     }
     var isFreeingSoon: Bool { state == "RUNNING" && remainingSeconds.map { (0...1_800).contains($0) } == true }
     var progress: Double? {
-        guard let elapsedSeconds, let limitSeconds, limitSeconds > 0 else { return nil }
+        guard let elapsedSeconds, let limitSeconds = limitSeconds.positive else { return nil }
         return min(1, max(0, Double(elapsedSeconds) / Double(limitSeconds)))
     }
 }
@@ -158,7 +168,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var gpuCount: Int { primaryGPU?.count ?? 0 }
     var acceptsAllocations: Bool { status != .drain && status != .unknown }
     var plannedMaintenance: Bool {
-        let raw = (schedulerState ?? state).lowercased(), label = stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let raw = (schedulerState ?? state).lowercased(), label = ClusterIdentity.trimmed(stateLabel).lowercased()
         if raw.contains("$") || label.hasSuffix("held for a queued job") || label == "maintenance" || label == "reserved" { return true }
         return raw.split(whereSeparator: { $0 == "+" || $0 == "," }).contains { token in
             switch token.drop(while: \.isWhitespace).prefix(while: \.isLetter) {
@@ -229,8 +239,8 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     var startEstimate: Date?
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
-    var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
-    var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true) }
+    var requestedGPUCount: Int? { gpuRequests.requestedCount }
+    var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: gpuRequests.hasGPURequest) }
 }
 struct SchedulerAllocation: Hashable, Codable, Sendable {
     let total: Int?, allocated: Int?
@@ -242,8 +252,7 @@ struct SchedulerAllocation: Hashable, Codable, Sendable {
     }
     var text: String { "\(allocated?.formatted() ?? "—") / \(total?.formatted() ?? "—")" }
     static func reported(total: Int?, allocated: Int?, idle: Int? = nil) -> Self? {
-        func valid(_ value: Int?) -> Int? { value.flatMap { $0 >= 0 ? $0 : nil } }
-        let result = Self(total: valid(total), allocated: valid(allocated), idle: valid(idle))
+        let result = Self(total: total.nonNegative, allocated: allocated.nonNegative, idle: idle.nonNegative)
         return result.total == nil && result.allocated == nil && result.idle == nil ? nil : result
     }
 }
@@ -283,17 +292,19 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var queue10m: Double? = nil
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
     static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
+    private static let schedulerCoverage: [(section: String, field: String)] = [("nodes", "capacity.nodes"), ("jobs", "snapshot.jobs")]
+    private func isUnobserved(_ section: String) -> Bool {
+        guard let coverage else { return false }
+        return coverage[section]?.isObserved != true
+    }
     var missingHubSchedulerFields: [String] {
         var missing = incomplete.filter { !Self.optionalHubFields.contains($0) }
-        if let coverage {
-            for (section, field) in [("nodes", "capacity.nodes"), ("jobs", "snapshot.jobs")]
-                where coverage[section]?.isObserved != true && !missing.contains(field) {
-                missing.append(field)
-            }
-        }
+        for (section, field) in Self.schedulerCoverage where isUnobserved(section) && !missing.contains(field) { missing.append(field) }
         return missing
     }
-    var hasMissingHubSchedulerData: Bool { !missingHubSchedulerFields.isEmpty }
+    var hasMissingHubSchedulerData: Bool {
+        incomplete.contains { !Self.optionalHubFields.contains($0) } || Self.schedulerCoverage.contains { isUnobserved($0.section) }
+    }
     var partialSnapshotRibbonText: String? {
         let missing = missingHubSchedulerFields
         guard !missing.isEmpty else { return nil }
@@ -355,8 +366,8 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         func headline(_ primary: String, _ secondary: String?, _ status: NodeStatus) -> ClusterHeadline {
             var detail = secondary
             func append(_ part: String) { detail = detail.map { "\($0) · \(part)" } ?? part }
-            if unknown > 0 { append("\(unknown) GPU\(unknown == 1 ? "" : "s") unknown") }
-            if commuters > 0 { append("\(commuters) commuter\(commuters == 1 ? "" : "s") at the bridge") }
+            if unknown > 0 { append(counted(unknown, "GPU") + " unknown") }
+            if commuters > 0 { append(counted(commuters, "commuter") + " at the bridge") }
             return ClusterHeadline(primary: primary, secondary: detail, statusKey: status)
         }
 
@@ -589,6 +600,7 @@ struct GPUPeer: Hashable, Codable, Sendable { var a, b, lanes: Int }
 private struct DeepPoll {
     let previous: Date, oldest: Date
     var inherited: [Int: Date]?, carried: [Int: Date]?
+    var changed = false
     mutating func fill<T>(_ id: Int, _ value: inout T?, _ prior: T?) {
         guard value == nil, let prior else { return }
         let observed = inherited?[id] ?? previous
@@ -596,6 +608,7 @@ private struct DeepPoll {
         value = prior
         if carried == nil { carried = [:] }
         carried?[id] = observed
+        changed = true
     }
 }
 struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
@@ -612,7 +625,7 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
         guard let clockMHz, let clockMaxMHz, clockMaxMHz > 0 else { return nil }
         return clockMHz / clockMaxMHz
     }
-    fileprivate mutating func merge(_ old: Self, previous: Date, oldest: Date) {
+    fileprivate mutating func merge(_ old: Self, previous: Date, oldest: Date) -> Bool {
         var poll = DeepPoll(previous: previous, oldest: oldest, inherited: old.carriedAt, carried: carriedAt)
         poll.fill(0, &memoryUtilPercent, old.memoryUtilPercent)
         poll.fill(1, &clockMHz, old.clockMHz)
@@ -630,7 +643,8 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
         poll.fill(13, &pcieRxBps, old.pcieRxBps)
         poll.fill(14, &archetype, old.archetype)
         poll.fill(15, &apps, old.apps)
-        carriedAt = poll.carried
+        if poll.changed { carriedAt = poll.carried }
+        return poll.changed
     }
     var hasReading: Bool {
         utilizationPercent != nil || memoryUsedMiB != nil || memoryTotalMiB != nil ||
@@ -687,7 +701,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     }
 }
 struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
-    static let freshWindow: TimeInterval = 60, futureTolerance: TimeInterval = 5
+    static let freshWindow: TimeInterval = 60, futureTolerance: TimeInterval = 5, deepWindow: TimeInterval = 90
     static let empty = GPUTelemetrySnapshot()
     var isEmpty: Bool { sampledAt == nil && nodes.isEmpty && readError == nil }
     var sampledAt: Date?
@@ -701,21 +715,25 @@ struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
         return age <= Self.freshWindow ? .fresh : .stale
     }
     mutating func mergeDeep(from old: Self) {
-        guard let sampledAt, let previous = old.sampledAt, sampledAt >= previous,
-              sampledAt <= previous.addingTimeInterval(90), sourcePath == old.sourcePath else { return }
-        let oldest = sampledAt.addingTimeInterval(-90)
-        for name in nodes.keys {
-            guard let prior = old.nodes[name], var node = nodes[name] else { continue }
+        guard !nodes.isEmpty, let sampledAt, let previous = old.sampledAt, sampledAt >= previous,
+              sampledAt <= previous.addingTimeInterval(Self.deepWindow), sourcePath == old.sourcePath else { return }
+        let oldest = sampledAt.addingTimeInterval(-Self.deepWindow)
+        for (name, prior) in old.nodes {
+            guard var node = nodes[name] else { continue }
             var poll = DeepPoll(previous: previous, oldest: oldest, inherited: prior.carriedAt, carried: node.carriedAt)
             poll.fill(0, &node.fabricTxBps, prior.fabricTxBps)
             poll.fill(1, &node.fabricRxBps, prior.fabricRxBps)
             poll.fill(2, &node.peers, prior.peers)
+            var changed = poll.changed
             node.carriedAt = poll.carried
             for i in node.devices.indices {
-                guard let index = node.devices[i].index, let device = prior.device(at: index) else { continue }
-                node.devices[i].merge(device, previous: previous, oldest: oldest)
+                var current = node.devices[i]
+                guard let index = current.index, let device = prior.device(at: index),
+                      current.merge(device, previous: previous, oldest: oldest) else { continue }
+                node.devices[i] = current
+                changed = true
             }
-            nodes[name] = node
+            if changed { nodes[name] = node }
         }
     }
     func markingReadError(_ message: String) -> GPUTelemetrySnapshot {

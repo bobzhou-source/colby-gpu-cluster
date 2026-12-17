@@ -94,8 +94,8 @@ enum CityVoxelCivic {
         let all = type.halls + [type.silo]
         let masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
-            if condition.court?.intersects(rect) == true { return .init(form: .rubble, footprint: .null, solids: []) }
-            if condition.decay.footingsOnly || condition.razed(rect) { return .init(form: .rubble, footprint: rect, solids: []) }
+            if condition.razed(rect) { return .init(form: .rubble, footprint: .null, solids: []) }
+            if condition.decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: []) }
             if collapsed {
                 let top = Ruins.shellTop(bottom: 0, eave: Units.texels(mass.h), wear: condition.decay)
                 let entrance = model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX
@@ -167,7 +167,7 @@ enum CityVoxelCivic {
 /// (ambulance apron in front of the building, walkway in front of the lawn), so the lot is 22 × 13.6 u.
 /// The voxel model is authored with its front at +y and drawn at `angle` (quarter turns of 16).
 struct CityHospitalSite: Equatable, Sendable {
-    static let length: CGFloat = 22, depth: CGFloat = 13.6, frontage: CGFloat = 5.6
+    static let length: CGFloat = 22, depth: CGFloat = 13.6, frontage: CGFloat = 5.6, projectedHeight: CGFloat = 8.4
     private static let laneCenter: CGFloat = -1.3
     static let baseBays = 3
     let center: CGPoint, angle: Int, along: CGVector, street: CGVector
@@ -190,7 +190,7 @@ struct CityHospitalSite: Equatable, Sendable {
         let heading = CityVoxelStack.directions[angle]
         let along = CGVector(dx: CGFloat(heading.x), dy: CGFloat(heading.y)), street = CGVector(dx: -along.dy, dy: along.dx)
         func p(_ u: CGFloat, _ v: CGFloat) -> CGPoint { Self.local(center, along, street, u, v) }
-        func r(_ u0: CGFloat, _ u1: CGFloat, _ v0: CGFloat, _ v1: CGFloat) -> CGRect { Self.rect(p(u0, v0), p(u1, v1)) }
+        func r(_ u0: CGFloat, _ u1: CGFloat, _ v0: CGFloat, _ v1: CGFloat) -> CGRect { .citySpan(p(u0, v0), p(u1, v1)) }
         let door = p(-1, 5.2), lawn = r(1, 11, Self.frontage, Self.depth)
         let lane = frontageCurb ?? (from: p(12, Self.laneCenter), to: p(14, Self.laneCenter))
         let curbDepth = Self.depth / 2 - ((lane.from.x - center.x) * street.dx + (lane.from.y - center.y) * street.dy)
@@ -203,7 +203,6 @@ struct CityHospitalSite: Equatable, Sendable {
     private static func local(_ c: CGPoint, _ a: CGVector, _ f: CGVector, _ u: CGFloat, _ v: CGFloat) -> CGPoint {
         let back = depth / 2 - v
         return CGPoint(x: c.x + a.dx * u + f.dx * back, y: c.y + a.dy * u + f.dy * back) }
-    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect { CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)) }
     /// Apron stalls back in toward the building; bays beyond the apron park along the frontage curb lane, away from the triage side.
     private static func bayLocal(_ k: Int, curbDepth: CGFloat) -> (u: CGFloat, v: CGFloat, stall: (CGFloat, CGFloat, CGFloat, CGFloat)) {
         if k < baseBays { let u = -9.6 + 2.6 * CGFloat(k); return (u, 4.9, (u - 1.3, u + 1.3, 0.2, 5.4)) }
@@ -218,7 +217,7 @@ struct CityHospitalSite: Equatable, Sendable {
     func bay(_ k: Int) -> CGPoint { let b = Self.bayLocal(max(0, k), curbDepth: curbDepth); return point(b.u, b.v) }
     func stall(_ k: Int) -> CGRect {
         let s = Self.bayLocal(max(0, k), curbDepth: curbDepth).stall
-        return Self.rect(point(s.0, s.2), point(s.1, s.3))
+        return .citySpan(point(s.0, s.2), point(s.1, s.3))
     }
     func cell(_ index: Int) -> CGPoint { spill.cell(index).center }
     /// Masts use grid vertices between tents; later masts extend down the curb between spill cells.
@@ -246,6 +245,9 @@ struct CityHospitalSite: Equatable, Sendable {
         protected += scape.plazas.map { CGPoint(x: $0.x, y: $0.y).citySquare(4) }
         if let depot { protected.append(depot.cityInset(-10)) }
         let forbidden = CitySceneStaticPaths.ProjectedCullIndex(bounds: protected, cellSize: 16)
+        // Keep the whole lot's projected silhouette (roof plant, lantern, triage tents) clear of the Works Gate span on screen,
+        // not just its ground footprint; the gate origin and ground collision are unchanged.
+        let gateClearance = scape.worksGateBox?.projectedBounds.cityInset(-2)
         let focus = land.cityCenter, depotCenter = depot?.cityCenter ?? focus
         typealias Candidate = (center: CGPoint, road: CityRoadNetwork.Segment, side: CGFloat, score: CGFloat, tie: Int)
         var best: Candidate?
@@ -257,44 +259,37 @@ struct CityHospitalSite: Equatable, Sendable {
             let rect = bounds(center, horizontal: road.isHorizontal)
             let score = 0.6 * center.cityDistance(focus) + 0.4 * center.cityDistance(depotCenter)
             if let best, score > best.score { return }
-            guard inside.contains(rect), !forbidden.intersectsAny(rect), occupancy.isClear(rect, against: table) else { return }
+            guard inside.contains(rect), !forbidden.intersectsAny(rect), occupancy.isClear(rect, against: table),
+                  gateClearance.map({ !$0.intersects(rect.cityBox(0, Self.projectedHeight).projectedBounds) }) ?? true else { return }
             let tie = cityStableByteHash("hospital-\(center.x)-\(center.y)")
             if let best, (score, tie) >= (best.score, best.tie) { return }
             best = (center, road, side, score, tie)
         }
-        // Enumerate only grid points in a legal frontage band instead of scanning the whole map.
-        let inner = land.cityInset(8)
-        for road in roads {
-            let a = max(road.range.lowerBound + Self.length / 2, road.station(inner.origin))
-            let b = min(road.range.upperBound - Self.length / 2, road.station(inner.cityEnd))
-            let axis = road.cross(road.a)
-            guard a <= b else { continue }
-            for side: CGFloat in [-1, 1] {
-                let v0 = axis + side * (road.half + Self.depth / 2 + 0.5)
-                let v1 = axis + side * (road.half + Self.depth / 2 + 2)
-                for v in stride(from: ceil(min(v0, v1) / 2) * 2, through: max(v0, v1), by: 2) {
-                    for u in stride(from: ceil(a / 2) * 2, through: b, by: 2) {
-                        let center = road.point(along: u, offset: v - axis)
-                        if inner.contains(center) { consider(center, road: road, side: side, inside: land, table: regular) }
-                    }
-                }
-            }
-        }
-        // A narrow frontage strip can fall between two 2-u grid lines. Try its actual midline
-        // without weakening clearance, land containment or the required road gap.
-        if best == nil {
+        func scanFrontage(grid: Bool) {
+            let search = grid ? land.cityInset(8) : land, margin = grid ? Self.length / 2 : 2
             for road in roads {
-                let a = max(road.range.lowerBound + 2, road.station(land.origin))
-                let b = min(road.range.upperBound - 2, road.station(land.cityEnd))
+                let a = max(road.range.lowerBound + margin, road.station(search.origin))
+                let b = min(road.range.upperBound - margin, road.station(search.cityEnd))
                 guard a <= b else { continue }
+                let stations = stride(from: ceil(a / 2) * 2, through: b, by: 2), axis = road.cross(road.a)
                 for side: CGFloat in [-1, 1] {
-                    let offset = side * (road.half + Self.depth / 2 + 1.25)
-                    for u in stride(from: ceil(a / 2) * 2, through: b, by: 2) {
-                        consider(road.point(along: u, offset: offset), road: road, side: side, inside: land, table: regular)
+                    let verge = road.half + Self.depth / 2
+                    func scan(_ offset: CGFloat) {
+                        for u in stations {
+                            let center = road.point(along: u, offset: offset)
+                            if !grid || search.contains(center) { consider(center, road: road, side: side, inside: land, table: regular) }
+                        }
                     }
+                    if grid {
+                        let v0 = axis + side * (verge + 0.5), v1 = axis + side * (verge + 2)
+                        for v in stride(from: ceil(min(v0, v1) / 2) * 2, through: max(v0, v1), by: 2) { scan(v - axis) }
+                    } else { scan(side * (verge + 1.25)) }
                 }
             }
         }
+        // First scan the legal grid band, then its midline if the band falls between grid lines.
+        scanFrontage(grid: true)
+        if best == nil { scanFrontage(grid: false) }
         // A parking fallback may replace parking paint, but must still fit on dry, unreserved land.
         var replacedLot: String?
         if best == nil {
@@ -332,13 +327,11 @@ extension CityVoxelCivic {
         static let windowPitch = Units.texels(1.6), windowWidth = Units.texels(0.8), windowHeight = Units.texels(1.0), lanternSide = Units.texels(1.2)
         static let plantX = [-Units.texels(4.2), -Units.texels(2.2)], plantY = -Units.texels(1.6)
         static let plantZ = 2 * storey + 3, plantHeight = Units.texels(0.6)
-        static func fan() -> CityVoxelStack {
-            var fan = CityVoxelStack()
-            fan.box(-1, -9, 0, 2, 18, 1, roof, material: .metal)
-            fan.box(-9, -1, 0, 18, 2, 1, roof, material: .metal)
-            fan.box(-2, -2, 1, 4, 4, 1, shade, material: .metal)
-            return fan
-        }
+        private static let fanStack = CityVoxelStack.sculpt {
+            $0.box(-1, -9, 0, 2, 18, 1, roof, material: .metal)
+            $0.box(-9, -1, 0, 18, 2, 1, roof, material: .metal)
+            $0.box(-2, -2, 1, 4, 4, 1, shade, material: .metal) }
+        static func fan() -> CityVoxelStack { fanStack }
     }
     /// Rebuild buckets: 8 lit-window steps (ward occupancy) × 4 door-slide steps.
     struct HospitalLook: Hashable, Sendable {
@@ -368,12 +361,11 @@ private typealias Part = (s: Span, top: Int, facade: UInt32)
 private extension Mason {
     /// Wall patch on hospital face 0 (+y), 1 (+x), 2 (−y) or 3 (−x); `a` runs from the face's low corner, `proud` texels beyond the wall plane.
     mutating func ward(_ face: Int, _ a: Int, _ z: Int, _ w: Int, _ h: Int, proud p: Int, _ color: UInt32, _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0) {
-        let hx = Civic.Hospital.halfLength, hy = Civic.Hospital.halfDepth
-        switch face {
-        case 0: box(-hx + a, hy - inset, z, w, p, h, color, material, emission: emission, group: group)
-        case 1: box(hx - inset, -hy + a, z, p, w, h, color, material, emission: emission, group: group)
-        case 2: box(-hx + a, -hy + inset - p, z, w, p, h, color, material, emission: emission, group: group)
-        default: box(-hx + inset - p, -hy + a, z, p, w, h, color, material, emission: emission, group: group) } }
+        let alongX = face.isMultiple(of: 2), back = face >= 2
+        let (along, across) = alongX ? (Civic.Hospital.halfLength, Civic.Hospital.halfDepth) : (Civic.Hospital.halfDepth, Civic.Hospital.halfLength)
+        let wall = VoxelSpan(alongX, -along, back ? inset - across : across - inset, back: back)
+        wall.lay(&stack, a, z, w, h, p, .init(tone(color, material), material, lit ? emission : 0, group))
+    }
     /// Masonry hospital: plinth, limestone wards with white string courses, windows on every face, emergency canopy, roof plant and the lantern.
     mutating func hospital(_ look: Civic.HospitalLook) {
         typealias H = Civic.Hospital
@@ -417,11 +409,11 @@ private extension Mason {
         let arm = Units.texels(0.9), bar = Units.texels(0.3), a0 = (side - arm) / 2, b0 = (side - bar) / 2
         box(lx, ly, lz, side, side, side, H.crossWhite, .glass, emission: 150)
         func cross(_ place: (_ a: Int, _ b: Int, _ w: Int, _ h: Int) -> Void) { place(a0, b0, arm, bar); place(b0, a0, bar, b0 - a0); place(b0, b0 + bar, bar, a0 + arm - b0 - bar) }
-        cross { a, b, w, h in box(lx + a, ly + side, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
-        cross { a, b, w, h in box(lx + a, ly - 1, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
-        cross { a, b, w, h in box(lx + side, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
-        cross { a, b, w, h in box(lx - 1, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
-        cross { a, b, w, h in box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
+        // The five crosses (±y, ±x, top) sit on disjoint outer faces, so one pass per stroke is order-independent.
+        cross { a, b, w, h in
+            for y in [ly + side, ly - 1] { box(lx + a, y, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
+            for x in [lx + side, lx - 1] { box(x, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
+            box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
 private struct Mason: CityVoxelMason {
     typealias Doorway = (door: Civic.Door, along: Int)
     var stack = Voxels()
@@ -448,7 +440,10 @@ private struct Mason: CityVoxelMason {
             for (side, x, w) in [(false, s.w - inset - a, a), (true, s.d - inset - b, b), (true, inset, a), (false, inset, b)] { face(s, side, x, z, w, 6, color) } } }
     mutating func window(_ s: Span, _ o: MasonryInventory.Opening, arched: Bool, shutters: Bool) {
         let side = o.side, center = s.along(o.position, side: side), z = o.sill, width = o.width, height = o.height, group = o.group, a = center - width / 2
-        if shutters && !dark && look.decay < 0.25 { for x in [center - 20, center + 13] { face(s, true, x, 17, 7, 34, depth: 2, Palette.shutterGreen, .wood) } }
+        if shutters && !dark {
+            let width = Int((7 * Curve.ss(0.35, 0.15, look.decay)).rounded())
+            for x in [center - 13 - width, center + 13] where width > 0 {
+                face(s, true, x, 17, width, 34, depth: 2, Palette.shutterGreen, .wood) } }
         if boardedWindow(s, side, a, z, width, height, sequence: center + z, relief: inset) { return }
         casement(s, side, a, z, width, height, Palette.coolGlass, Palette.trim, Palette.trimLight, group, rise: arched ? 5 : 0) }
     private mutating func panel(_ center: Int, y: Int, z: Int, width: Int, height: Int) {
@@ -517,7 +512,7 @@ private struct Mason: CityVoxelMason {
         for z in stride(from: from + 4, to: top - 14, by: 6) { mortar(c.x + 1, c.y + 1, z, c.w - 2, c.d - 2, joint) }
         courses(c, (0, top - 12, 2, Civic.mix(part.facade, Palette.paper, 0.15)), (0, top - 5, 5, Civic.mix(Palette.ink, Palette.paper, 0.3)))
         box(c.x + 6, c.y + 6, top - 1, c.w - 12, c.d - 12, 1, Palette.soot, .matte)
-        if look.decay >= 0.10 { Ruins.crackChimney(&stack, x: c.x, y: c.y, w: c.w, d: c.d, top: top) } }
+        Ruins.crackChimney(&stack, x: c.x, y: c.y, w: c.w, d: c.d, top: top, wear: look.decay) }
     mutating func hallPart(_ type: CivicArchetype, at index: Int, parts: [Part], doors: [Doorway], pivot: CGPoint) {
         let part = parts[index], s = part.s, eave = s.z, top = part.top
         if type == .workshop && index == 2 {
@@ -716,10 +711,11 @@ extension StructuralDamage {
         for o in inventory.openings where abs(o.position.z - p.z) < radius {
             let a = o.position, u = o.side ? a.y : a.x, v = o.side ? a.x : a.y
             guard abs(u - (o.side ? p.y : p.x)) < radius, abs(v - (o.side ? p.x : p.y)) < radius else { continue }
-            let x = u - o.width / 2, y = v - 15, z = o.sill, w = o.width, h = o.height
-            carve(&s, o.side ? y : x, o.side ? x : y, z, o.side ? 36 : w, o.side ? w : 36, h, soot: 4)
-            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 2 : w, o.side ? w : 2, h, burn == 0 ? Ruins.char : 0x9D3017, emission: UInt8(142 * burn / 3))
-            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 4 : w, o.side ? w : 4, 4, burn == 0 ? Ruins.char : Ruins.emberCore, emission: UInt8(232 * burn / 3)) } }
+            let face = VoxelSpan(!o.side, u - o.width / 2, v - 15), z = o.sill, w = o.width, h = o.height
+            let hole = face.rect(0, width: w, depth: 36)
+            carve(&s, hole.x, hole.y, z, hole.w, hole.d, h, soot: 4)
+            face.lay(&s, 0, z, w, h, 2, .init(burn == 0 ? Ruins.char : 0x9D3017, .matte, UInt8(142 * burn / 3)))
+            face.lay(&s, 0, z, w, 4, 4, .init(burn == 0 ? Ruins.char : Ruins.emberCore, .matte, UInt8(232 * burn / 3))) } }
     static func breachKey(_ breaches: [Breach]) -> String {
         breaches.reduce(into: "") { key, b in key += ":b\(b.texel.x),\(b.texel.y),\(b.texel.z),\(b.radius),\(b.burn >> 6)" } }
     func breach(_ s: inout Voxels, wear: Wear, impact: Breach? = nil, inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
@@ -730,7 +726,8 @@ extension StructuralDamage {
         let center = strike.map { span.along($0, side: side) } ?? length * (43 + noise(7) % 19) / 100
         let radius = max(9, min(length / 2, impact.map { Int($0.radius) } ?? Int(Float(length) * (0.10 + 0.13 * erosion))))
         let mid = min(length - radius / 2, max(radius / 2, center))
-        let fall = 8 + Int(Float(min(height / 2, max(24, height / 4)) - 8) * erosion), hitZ = min(span.z, strike?.z ?? span.z), top = Int(s.heightRange.upperBound) + 1
+        // Weathered breaches open from nothing: notch drop, recess and jitter all scale with `erosion` (blasts keep erosion 1).
+        let fall = Int(Float(min(height / 2, max(24, height / 4))) * erosion), hitZ = min(span.z, strike?.z ?? span.z), top = Int(s.heightRange.upperBound) + 1
         if let strike, let inventory { blowOutWindows(&s, inventory, at: strike, radius: radius + 24, burn: burn) }
         if blasted {
             // Flash-char the exposed shell beyond the lip, including roof trim and glazing.
@@ -741,7 +738,8 @@ extension StructuralDamage {
         for pass in 0..<passes { for i in 0..<count {
             let a = mid - radius + 2 * radius * i / count, b = mid - radius + 2 * radius * (i + 1) / count
             let n = noise(i), edge = abs(2 * i + 1 - count), bowl = 100 - edge * edge * 80 / (count * count)
-            let recess = depth * (blasted ? 79 : 24 + Int(36 * erosion)) / 100, rear = max(4, depth - recess * bowl / 100 - n % (blasted ? 20 : 9))
+            let recess = depth * (blasted ? 79 : Int(60 * erosion)) / 100, jitter = blasted ? n % 20 : Int(Float(n % 9) * erosion)
+            let rear = max(4, depth - recess * bowl / 100 - jitter)
             let shoulder = (span.z - hitZ) * (100 - bowl) / 100
             let z = max(bottom + 6, hitZ + shoulder - fall * bowl / 100 + n % max(3, fall / 4))
             if pass == 0 { let cut = span.course(!side, a, rear, b - a, depth + 36 - rear)
@@ -780,7 +778,8 @@ extension StructuralDamage {
         let slot = (phase - floor(phase)) * 9, i = Int(slot), f = slot - Float(i)
         let row = fractures[edge], v = (Float(row[i]) * (1 - f) + Float(row[min(9, i + 1)]) * f) / 86
         let cut = Int(h * (1 - 0.55 * Curve.ss(0.45, -0.1, integrity) * v))
-        return integrity < 0.45 && v > 0.5 ? cut / storey * storey : cut }
+        let terrace = Curve.ss(0.45, 0.15, integrity) * Curve.ss(0.5, 0.75, v)
+        return cut - Int((Float(cut % storey) * terrace).rounded()) }
     func collapse(_ stack: inout Voxels, wear: Wear, cold: Bool = false, round: Bool = false) {
         let x = span.x, y = span.y, w = span.w, d = span.d, h = max(16, span.z - bottom), t = min(15, max(5, min(w, d) / 12))
         if wear.footingsOnly {
@@ -858,9 +857,10 @@ enum CityVoxelRuins {
             if occupancy.isClear(rect: extent, blockedBy: barricadeObstacles) { return CGPoint(x: x, y: y) } }
         return nil }
     static let char: UInt32 = 0x342D2F, burntTimber: UInt32 = 0x614034, ironFlange: UInt32 = 0x976049, ember: UInt32 = 0xEA5D2D, emberCore: UInt32 = 0xFFAD55
-    static func crackChimney(_ stack: inout CityVoxelStack, x: Int, y: Int, w: Int, d: Int, top: Int) {
-        let step = max(2, w / 8)
-        for index in 0..<4 { stack.carve(x: x + w * 2 / 3 - index * step, y: y + d - max(3, d / 3), z: top - 4 - 3 * index, w: step + (index == 0 ? 4 : 2), d: d / 2 + 4, h: index == 0 ? 6 : 4) }
+    /// Stepped crack down the stack; `wear` grows it one 3-texel step at a time from decay 0.10 (default: fully cracked).
+    static func crackChimney(_ stack: inout CityVoxelStack, x: Int, y: Int, w: Int, d: Int, top: Int, wear: Wear = 1) {
+        let step = max(2, w / 8), steps = Int((4 * Curve.ss(0.10, 0.40, wear)).rounded(.up))
+        for index in 0..<steps { stack.carve(x: x + w * 2 / 3 - index * step, y: y + d - max(3, d / 3), z: top - 4 - 3 * index, w: step + (index == 0 ? 4 : 2), d: d / 2 + 4, h: index == 0 ? 6 : 4) }
     }
     private static func scatter(_ seed: UInt32, _ index: Int) -> UInt32 { seed &+ UInt32(index) &* 0x9e37_79b9 }
     static func footings(_ stack: inout CityVoxelStack, x: Int, y: Int, w: Int, d: Int, z: Int, unit: Int, seed: UInt32) {
@@ -908,7 +908,8 @@ enum CityVoxelRuins {
         return bottom + max(34, height * (94 - wallLoss(wear)) / 100 + 3) }
     static func fallout(seed: UInt32, side: Bool, drop: Int, scale: Int) -> CityVoxelStack { .sculpt { stack in
         func fan(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ hash: UInt32) {
-            StructuralDamage.scatterRubble(&stack, x: side ? v : u, y: side ? u : v, z: z, width: side ? d : w, depth: side ? w : d, rise: h, seed: hash, hot: true) }
+            let r = VoxelSpan(!side, u, v).rect(0, width: w, depth: d)
+            StructuralDamage.scatterRubble(&stack, x: r.x, y: r.y, z: z, width: r.w, depth: r.d, rise: h, seed: hash, hot: true) }
         fan(0, -max(8, scale / 2), 0, scale * 2, scale, scale * 55 / 100, seed)
         if drop > 0 { fan(scale / 3, max(4, scale / 5), -drop, scale, scale / 2, scale / 3, seed ^ 0xBB67_AE85) }
     } }

@@ -244,7 +244,7 @@ enum CitySceneChoice: String, CaseIterable {
             default: break } }
         last = t
         snapshot.stamp(at: date)
-        return .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty, crashes: crashes, kaijuStrike: (66..<72).contains(t), islandDrill: (6..<12).contains(t)) }
+        return snapshot.fixtureObservation(crashes: crashes, kaijuStrike: (66..<72).contains(t), islandDrill: (6..<12).contains(t)) }
 
     private static func ticket(_ host: String, cpu: Bool = false) -> PendingJob {
         .init(id: "cycle-\(host)", user: "visitor", name: "forecast", reason: "Resources", limitSeconds: 3600,
@@ -267,9 +267,7 @@ enum CitySceneChoice: String, CaseIterable {
         let i = seed[keyPath: nodes].firstIndex { $0.name == host }!
         let j = snapshot[keyPath: queue].remove(at: snapshot[keyPath: queue].firstIndex { $0.id == "cycle-\(host)" }!)
         var node = seed[keyPath: nodes][i]
-        node.jobs = [.init(id: j.id, user: j.user, name: j.name, state: "RUNNING", elapsedSeconds: 1,
-                          limitSeconds: j.limitSeconds, remainingSeconds: j.limitSeconds, nodeList: host, reason: "",
-                          gpuRequests: j.gpuRequests, cpus: j.cpus)]
+        node.jobs = [.init(starting: j, on: host, cpus: j.cpus)]
         snapshot[keyPath: nodes][i] = node } }
 
 @MainActor final class CityScenePreview {
@@ -303,19 +301,15 @@ enum CitySceneChoice: String, CaseIterable {
     func observation(at date: Date, world: WorldSnapshot? = nil) -> WorldObservation {
         if choice == .meteor, !promoted, let prior, let startedAt, date.timeIntervalSince(startedAt) >= CityWorldDirector.handoffDelay {
             promoted = CityRenderHarness.promoteHandoff(&snapshot, prior: prior) }
-        let observation: WorldObservation
-        if let poll = timeline?.observation(at: date, world: world) { observation = poll }
-        else { var sample = snapshot
-            sample.stamp(at: choice == .shroud ? date.addingTimeInterval(-190) : date)
-            observation = .init(snapshot: sample, telemetry: sample.telemetry ?? .empty) }
+        let observation = timeline?.observation(at: date, world: world)
+            ?? snapshot.stamped(at: choice == .shroud ? date.addingTimeInterval(-190) : date).fixtureObservation()
         latest = observation
         return observation }
     func seed(scape: CityScape, at date: Date, identity: ClusterIdentity) { guard startedAt == nil else { return }
         startedAt = date
-        guard var previous = prior else { return }
-        previous.stamp(at: date.addingTimeInterval(-12))
+        guard let previous = prior?.stamped(at: date.addingTimeInterval(-12)) else { return }
         director.reconcile(scape: scape.updatingActivity(from: previous), date: previous.generatedAt, reduceMotion: true, identity: identity,
-                           observation: .init(snapshot: previous, telemetry: previous.telemetry ?? .empty)) } }
+                           observation: previous.fixtureObservation()) } }
 @MainActor final class CitySceneSelection: ObservableObject {
     let liveDirector: CityWorldSimulation
     @Published private(set) var preview: CityScenePreview?
@@ -366,6 +360,9 @@ struct CitySceneView: View {
     private func selectScene(_ choice: CitySceneChoice) { guard choice != selection.choice else { return }
         previewPlotID = nil
         selection.select(choice) }
+    static func fitCamera(to bounds: CGRect, in viewport: CGSize) -> CityCamera {
+        CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: 24, labelInset: 30)
+    }
     static func framedWorldBounds(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CGRect {
         if staticPaths.matchesFramedScape(scape) { return staticPaths.framedWorldBounds }
         return scape.plots.lazy.map(CitySceneStaticPaths.renderBounds)
@@ -414,6 +411,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var soundHovered = false
 
     private var worldBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
+    private var hasViewport: Bool { viewportSize.width > 0 && viewportSize.height > 0 }
     private enum SceneInput: Equatable { case live(ClusterSource), preview }
     private var source: SceneInput { preview == nil ? .live(store.activeSource ?? store.preferences.source) : .preview }
     private var requestedSource: SceneInput { preview == nil ? .live(store.preferences.source) : .preview }
@@ -453,7 +451,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 if live { fitCameraIfNeeded() }
                 consumeFocusCommand() } }
         .background(ScrollWheelZoomCapture { location, dy in
-            guard isSceneLive, layout != nil, viewportSize.width > 0, viewportSize.height > 0 else { return false }
+            guard isSceneLive, layout != nil, hasViewport else { return false }
             scrollZoomHoldUntil = .now.addingTimeInterval(0.25)
             zoom(by: exp(-dy * 0.01), anchor: location, viewport: viewportSize)
             return true
@@ -468,8 +466,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onChange(of: live ? source : nil, initial: true) { last, next in
             resetInteraction(focused: next != nil)
             if last != nil { suspendScene() }
-            if next != nil { let date = Date.now
-                ingestSnapshot(preview?.observation(at: date, world: publication?.frame.directives.world).snapshot ?? store.snapshot, at: date)
+            if next != nil {
+                ingestCurrentSnapshot(at: .now)
                 fitCameraIfNeeded() } }
         .background {
             if preview == nil {
@@ -479,8 +477,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .task(id: live ? preview?.choice : nil) { guard live, let preview, preview.choice != .shroud else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(preview.pollingInterval)) } catch { break }
-                let date = Date.now
-                ingestSnapshot(preview.observation(at: date, world: publication?.frame.directives.world).snapshot, at: date) } }
+                ingestCurrentSnapshot(at: .now) } }
         .task(id: sound) {
             guard !Task.isCancelled else { return }
             if sound.live, sound.prefs.enabled, sound.prefs.volume > 0, soundEngine == nil {
@@ -593,9 +590,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard let demand else { baseCoordinator.cancel(primaryOnly: true); return }
-            requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition, snow: CitySnowSnapshot(world.frame.directives.world.field)) }
+            requestBase(demand, layout: layout, frame: world.frame) }
         .onChange(of: atlas, initial: true) { _, atlas in
-            if let atlas { requestBase(atlas, layout: layout, roadCondition: world.frame.roadCondition, snow: CitySnowSnapshot(world.frame.directives.world.field), background: true) } } }
+            if let atlas { requestBase(atlas, layout: layout, frame: world.frame, background: true) } } }
     private func interactionSurface(_ scape: CityScape, viewport: CGSize, date: Date) -> some View {
         Color.clear.contentShape(Rectangle())
             .onContinuousHover { phase in
@@ -618,7 +615,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 case let .first(value):
                     switch hitSink.target(at: value.location) {
                     case let .plot(id), let .civicIsland(id):
-                        if let plot = scape.plots.first(where: { $0.id == id }) { select(plot) }
+                        select(id, in: scape)
                     case nil: resetFromControl()
                     default: break }
                 case let .second(value): handleTap(at: value.location, date: date) }
@@ -651,7 +648,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         publishSound(cameraOnly: false) }
     private func publishSound(cameraOnly: Bool, force: Bool = false) {
         guard let soundEngine, soundKey.live, soundKey.prefs.enabled, soundKey.prefs.volume > 0,
-              let publication, let layout, viewportSize.width > 0, viewportSize.height > 0 else { return }
+              let publication, let layout, hasViewport else { return }
         let now = ContinuousClock.now
         if !force {
             if let lastSoundPublish, lastSoundPublish.duration(to: now) < .seconds(1.0 / 30) { return }
@@ -673,13 +670,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         director.interruptObservations()
         cancelWorldBuild()
         baseCoordinator.cancel() }
+    private func ingestCurrentSnapshot(at date: Date) {
+        ingestSnapshot(preview?.observation(at: date, world: publication?.frame.directives.world).snapshot ?? store.snapshot, at: date) }
     private func ingestSnapshot(_ snapshot: ClusterSnapshot, at date: Date) {
         guard isSceneLive, rebuildScapeIfNeeded(snapshot: snapshot) else { return }
         reconcileSimulation(at: date, snapshot: snapshot)
         consumeFocusCommand() }
     private func fitCameraIfNeeded() {
-        guard let layout, !layout.scape.plots.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else { return }
-        let fit = cameraFit(viewport: viewportSize)
+        guard let layout, !layout.scape.plots.isEmpty, hasViewport else { return }
+        let fit = CitySceneView.fitCamera(to: worldBounds, in: viewportSize)
         if fittedCamera == nil || fittedCamera == camera { camera = fit; updateBand() }
         fittedCamera = fit }
     private func reconcileSimulation(at date: Date, snapshot: ClusterSnapshot? = nil) {
@@ -697,17 +696,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         publicationSource = source
         publishSimulation(at: date) }
     private func consumeFocusCommand() {
-        guard let layout, isSceneLive, pendingWorld == nil,
-              viewportSize.width > 0, viewportSize.height > 0, let id = focusPlotID else { return }
+        guard let layout, isSceneLive, pendingWorld == nil, hasViewport, let id = focusPlotID else { return }
         focusPlotID = nil
-        if let plot = layout.scape.plots.first(where: { $0.id == id }) { select(plot) } }
-    private func select(_ plot: CityPlot) {
-        selectedPlotID = plot.id
-        focus(on: plot, viewport: viewportSize, animated: !reduceMotion) }
-    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?, snow: CitySnowSnapshot?, background: Bool = false) {
+        select(id, in: layout.scape) }
+    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, frame: CityFrameState, background: Bool = false) {
         let key = demand.key, request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
-                                             sample: CityPalette.sample(for: key.paletteBucket),
-                                             key: key, cameraScale: demand.scale, roadCondition: roadCondition, snow: snow)
+                                             sample: CityPalette.sample(for: key.paletteBucket), key: key, cameraScale: demand.scale,
+                                             roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field))
         baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request) } }
     private func updateBand() { let next = ZoomBand.next(from: band, scale: camera.scale)
         if next != band { band = next } }
@@ -720,11 +715,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             showsSSHCommand: preview == nil && store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
             showsTelemetry: !gpuTelemetry.isEmpty, now: now, activity: frame.activityText(for: plot.id, includesQueue: blocker == nil),
             blocker: blocker, scheduler: preview == nil ? store.snapshot : preview?.latest?.snapshot, onDismiss: { selectedPlotID = nil }) }
-    private func zoomFromControl(by factor: CGFloat) { guard viewportSize.width > 0, viewportSize.height > 0 else { return }
+    private func zoomFromControl(by factor: CGFloat) { guard hasViewport else { return }
         zoom(by: factor, anchor: CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2), viewport: viewportSize) }
     private func resetFromControl() {
         selectedPlotID = nil
-        let target = cameraFit(viewport: viewportSize)
+        let target = CitySceneView.fitCamera(to: worldBounds, in: viewportSize)
         fittedCamera = target
         moveCamera(to: target, animated: !reduceMotion) }
     @ViewBuilder
@@ -865,8 +860,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         camera = .centered(on: point, scale: scale, in: viewportSize)
         camera.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
         updateBand() }
-    private func cameraFit(viewport: CGSize) -> CityCamera {
-        CityCamera.fitting(worldScreenBounds: worldBounds, in: viewport, margin: 24, labelInset: 30) }
     private func pan(by delta: CGSize) {
         editCamera(in: viewportSize) {
             $0.translation.width += delta.width
@@ -883,14 +876,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
         camera = next
         updateBand() }
-    private func focus(on plot: CityPlot, viewport: CGSize, animated: Bool) {
+    private func select(_ id: String, in scape: CityScape) {
+        guard let plot = scape.plots.first(where: { $0.id == id }) else { return }
+        selectedPlotID = id
+        let viewport = viewportSize
         let targetScale = plot.isCivic ? CGFloat(1.8) : max(3.5, camera.scale).clamped(to: CityCamera.scaleRange)
         let clearWidth = max(viewport.width - CityHUDView.cardWidth - 12, viewport.width * 0.35)
         let deck = publication?.frame.sitePoses[plot.id]?.deckZ ?? 0
         let projectedCenter = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, deck)
         var target = CityCamera.centered(on: projectedCenter, scale: targetScale, in: CGSize(width: clearWidth, height: viewport.height))
         target.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
-        moveCamera(to: target, animated: animated) }
+        moveCamera(to: target, animated: !reduceMotion) }
     private func handleTap(at point: CGPoint, date: Date) { guard let layout else { return }
         guard let entity = hitSink.entity(at: point), let target = entity.hitTarget else {
             bubble = nil

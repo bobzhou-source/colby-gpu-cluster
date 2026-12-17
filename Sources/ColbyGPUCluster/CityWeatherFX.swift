@@ -36,8 +36,7 @@ struct Grade: Hashable, Sendable {
             let v = min(max(x, 0), 1) * Double(Self.levels[n] - 1), cur = level(n)
             return UInt16(abs(v - Double(cur)) > 0.65 ? Int(v.rounded()) : cur) << Self.shifts[n] }
         return Grade(bits: step(0, o) | step(1, w) | step(2, s) | step(3, k) | step(4, d) | step(5, f)) }
-    /// Legacy binary fixtures: storm → full overcast and full wet glint.
-    static func legacy(storm: Bool, rain: Bool) -> Grade { storm ? Grade(o: 11, w: 3, s: 0, k: 0, d: 0, f: 0) : rain ? Grade(o: 11, w: 2, s: 0, k: 0, d: 0, f: 0) : .clear } }
+}
 
 /// W38 one climate/atmosphere value driving every weather-facing system (§5.1).
 struct CityAtmosphere: Equatable, Sendable {
@@ -46,7 +45,6 @@ struct CityAtmosphere: Equatable, Sendable {
     var wind = SIMD2<Double>(0.6, 0.25), grade = Grade.clear
     var liquid: Double { precip * (1 - coldness) }
     var frozen: Double { precip * coldness }
-    var frost: Double { let x = max(0, -tempC) / 8; return x / (1 + x) }
     var chill: Double { Curve.ss(5, -10, tempC) }
     var huddle: Double { max(Curve.ss(6, -8, tempC), Curve.ss(0.05, 0.5, frozen)) }
     static let june = CityAtmosphere()
@@ -421,12 +419,15 @@ enum CityWeatherFX {
     enum ExhaustHeat: Equatable { case cool, warm, ember
         init(thermal: Float) { self = thermal >= 0.75 ? .ember : thermal >= 0.45 ? .warm : .cool } }
     struct Exhaust {
-        let heat: ExhaustHeat, rise, strength, rate, shimmer: Double
+        let heat: ExhaustHeat, rise, strength, rate, shimmer, warmMix, emberMix: Double
         init?(thermal: Float) {
             guard thermal >= 0.40 else { return nil }
             let level = Double((thermal - 0.40) / 0.60)
             heat = .init(thermal: thermal)
-            (rise, strength, rate) = (1.65 + 1.25 * level, 0.22 + 0.54 * level, 1.5 + 1.32 * level)
+            let load = Double(thermal)
+            warmMix = Curve.ss(0.40, 0.50, load)
+            emberMix = Curve.ss(0.70, 0.80, load)
+            (rise, strength, rate) = (1.65 + 1.25 * level, (0.22 + 0.54 * level) * Curve.ss(0.40, 0.45, load), 1.5 + 1.32 * level)
             shimmer = 0.35 * smooth(unit(Double((thermal - 0.45) / 0.45)))
         }
     }

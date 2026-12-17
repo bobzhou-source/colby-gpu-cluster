@@ -61,7 +61,9 @@ struct CityMythicSignals: Equatable, Sendable {
     struct Fault: Equatable, Sendable { let plotID, host: String, downFor: TimeInterval
         static let silence = 43_200.0
         var silent: Bool { downFor >= Self.silence }
-        var intensity: Double { 0.6 + 0.4 * DurationIntegrator(age: downFor).depth(tau: Self.silence, delay: Self.silence) / log(28.0) } }
+        // Ease through the last hour before silence, then keep accumulating depth.
+        var emergence: Double { silent ? 1 : Curve.ss(Self.silence - 3600, Self.silence, downFor) }
+        var intensity: Double { 0.6 * emergence + 0.4 * DurationIntegrator(age: downFor).depth(tau: Self.silence, delay: Self.silence) / log(28.0) } }
     struct JobBeat: Equatable, Sendable { let jobID, user: String, gpus: Int, own: Bool, plotIDs: [String], at: Date }
     static let memory: TimeInterval = 1_800
     var totalGPUs = 0, usedGPUs = 0, pendingGPU = 0, tier: WeatherTier = .calm
@@ -78,8 +80,8 @@ struct CityMythicSignals: Equatable, Sendable {
         guard !site.fortified, let tier = site.health else { return }
         ruinTiers[p.id] = tier
         if tier.dark { ruinAprons.append(CityVoxelRuins.apron(of: p)) }
-        else if site.downFor < Fault.silence { return }
-        faults.append(.init(plotID: p.id, host: p.node.name, downFor: site.downFor))
+        let fault = Fault(plotID: p.id, host: p.node.name, downFor: site.downFor)
+        if tier.dark || fault.emergence > 0 { faults.append(fault) }
     }
     func applying(events: [StampedWorldEvent], date: Date) -> Self { var s = self
         for e in events.reversed() { let at = e.date, age = date.timeIntervalSince(at)
@@ -99,8 +101,6 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
     var doomsday: Bool { dread >= 0.8 }
     var carcosa: Bool { carcosaLevel > 0 }
     var abyss: CityFantasyFrame.Cthulhu.Stage? { abyssLevel >= 0.4999 ? .risen : abyssLevel >= 0.42 ? .stirring : nil }
-    /// Open-ended abyss depth `y` (the drive behind `φ`), used for tentacle reach upriver.
-    var abyssDepth: Double { abyssLevel / max(1e-6, 1 - abyssLevel) }
     static func phi(_ x: Double) -> Double { x / (1 + x) }
     static func psi(_ x: Double) -> Double { 1 - exp(-x) }
     static func follow(_ x: Double, _ target: Double, rise: Double = 20, fall: Double = 60) -> Double {
@@ -108,7 +108,7 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
     init(dread: Double = 0, carcosa: Double = 0, abyss: Double = 0, storm: Double = 0) { (self.dread, carcosaLevel, abyssLevel, self.storm) = (dread, carcosa, abyss, storm) }
     init(frame: CityFantasyFrame) {
         self.init(dread: frame.dread, carcosa: frame.yellowKing.map { $0.rise * Self.psi(3 * $0.intensity) } ?? 0,
-                  abyss: frame.cthulhu.map { $0.stage == .risen ? max(0.5, $0.abyss) : max(0.43, $0.abyss) } ?? 0) }
+                  abyss: frame.cthulhu?.abyss ?? 0) }
     init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
         let storm = Double(s.tier.rawValue) / 3
         if let showcase {
@@ -117,8 +117,12 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
                       carcosa: !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch) ? Self.psi(9) : 0,
                       abyss: showcase == .cthulhu || showcase == .eldritch ? Self.phi(9) : 0, storm: storm)
         } else {
-            let xd = s.faults.reduce(0.0) { $0 + ($1.silent ? 1 : 0.3) * $1.downFor / 14_400 }
-            let hs = s.faults.reduce(0.0) { $0 + ($1.silent ? $1.downFor / 3_600 : 0) }
+            var xd = 0.0, hs = 0.0
+            for fault in s.faults {
+                let weight = fault.emergence, base = s.ruinTiers[fault.plotID]?.dark == false ? 0.0 : 0.3
+                xd += (base + (1 - base) * weight) * fault.downFor / 14_400
+                hs += weight * fault.downFor / 3_600
+            }
             // A queue only pulls the abyss in when fewer than one in eight slots are free.
             let saturation = s.totalGPUs > 0 ? 1 - Curve.ss(0.0625, 0.125, s.freeFraction) : 0
             let y = Double(max(0, s.pendingGPU)) / 4 * saturation
@@ -126,18 +130,23 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
     static let moons = [CGPoint(x: 0.147, y: 0.114), CGPoint(x: 0.201, y: 0.079)]
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
         (0.74, 0.067), (0.824, 0.136), (0.868, 0.099), (0.942, 0.182)].map(CGPoint.init(city:))
-    func blackStarVisibility(night: Double) -> Double { max(dread, carcosaLevel * CityWorldPolicy.smoothstep(0.3, 0.85, night)) }
+    func blackStarVisibility(night: Double) -> Double { max(dread, carcosaLevel * Curve.ss(0.3, 0.85, night)) }
     /// Strike period shortens continuously with dread: `13.7 s / (1 + 3·dread)`.
     func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time * (1 + 3 * dread), period: 13.7)
         return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) }
     static func lightning(_ time: TimeInterval) -> Double { CitySkyOmens().lightning(time) } }
 enum CityWorldDirector {
     struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar], staged: Bool
-        func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? { guard omens.carcosa else { return nil }
-            if staged { let choices = signals.faults.lazy.compactMap { layout.carcosaCourts[$0.plotID] }
-                return choices.first { !$0.civic } ?? choices.first }
-            return signals.faults.lazy.filter { $0.silent && layout.carcosaCourts[$0.plotID] != nil }
-                .max { $0.downFor < $1.downFor }.flatMap { layout.carcosaCourts[$0.plotID] } }
+        func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? { audience(layout)?.court }
+        func audience(_ layout: CityFantasyLayout) -> (court: CityCarcosaCourt, fault: CityMythicSignals.Fault)? {
+            guard omens.carcosa else { return nil }
+            var best: (court: CityCarcosaCourt, fault: CityMythicSignals.Fault)?
+            for fault in signals.faults {
+                guard let court = layout.carcosaCourts[fault.plotID] else { continue }
+                if staged && !court.civic { return (court, fault) }
+                if staged ? best == nil : fault.emergence > 0 && fault.downFor > (best?.fault.downFor ?? 0) { best = (court, fault) }
+            }
+            return best }
         init(policy: CityWorldPolicy, signals: CityMythicSignals, date: Date, beat: Double = 0, showcase: CityFantasyShowcase?, reduceMotion: Bool) {
             (self.policy, self.signals, omens, staged) = (policy, signals, .init(signals: signals, showcase: showcase), showcase != nil)
             stars = shootingStars(date: date, beat: beat, policy: policy, signals: signals, showcase: showcase, reduceMotion: reduceMotion) } }
@@ -167,14 +176,14 @@ enum CityWorldDirector {
         let abyssAge = world.abyssSince.map { world.beat - $0 } ?? 0
         let risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
         // Monotone in rise (addendum §3.5): no stage-switch steps.
-        let bend = f.cthulhu.map { WorldSpace.Hazards.Current(site: $0.water ?? $0.site, strength: max(0.5 * CityWorldPolicy.smoothstep(0, 1, abyssAge / 8), $0.rise)) }
+        let bend = f.cthulhu.map { WorldSpace.Hazards.Current(site: $0.water ?? $0.site, strength: max(0.5 * Curve.ss(0, 1, abyssAge / 8), $0.rise)) }
         var stimuli = world.stimuli
         let king = f.yellowKing.map { WorldSpace.Hazards.King(court: $0.court, radius: 6 + 2 * $0.intensity) }
         if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
         if let target = f.kaiju.target { stimuli.append(.init(kind: .thermal, center: target, radius: 9)) }
         if let edge = f.cthulhu?.edge ?? f.cthulhu?.site { stimuli.append(.init(kind: .lagoon, center: edge, radius: 15)) }
         let hazards = WorldSpace.Hazards(stimuli, field: world.field, river: f.cthulhu?.water, king: king, blight: s.ruinAprons, notice: notice, current: bend)
-        let closing = Set(plots.compactMap { telemetry[$0.id]?.freeingSoonSeconds != nil ? $0.id : nil })
+        let closing = telemetry.closing.isEmpty ? telemetry.closing : telemetry.closing.intersection(plots.lazy.map(\.id))
         func startle(_ point: CGPoint, _ age: Double) { guard !still, (0..<panicDuration).contains(age) else { return }
             panic.insert(point, at: age < (elapsed ?? .infinity) ? 0 : panic.count)
             elapsed = min(elapsed ?? age, age) }
@@ -184,7 +193,7 @@ enum CityWorldDirector {
         var pulse = 0.0, since: Double?
         func celebrate(_ age: Double, _ strength: Double) { if age >= 0, strength > 0, strength > pulse || strength == pulse && age < (since ?? .infinity) { (pulse, since) = (strength, age) } }
         for case let start? in [s.completed?.at, s.ownMilestone] { let age = date.timeIntervalSince(start)
-            celebrate(age, 1 - fade(age, 2, 8)) }
+            celebrate(age, 1 - Curve.ss(2, 8, age)) }
         if let dragon = f.dragon { celebrate(dragon.elapsed, dragon.opacity) }
         let balloon = balloon(date: date, beat: world.beat, reduceMotion: still, celebration: pulse, wind: wind, burnerSince: burner)
         func lookout() -> (CGFloat, CGFloat, CGFloat) {
@@ -202,8 +211,7 @@ enum CityWorldDirector {
             abyssEdge: f.cthulhu?.edge), hazards: hazards,
             shroud: s.shroud, world: world, closing: closing, skyOmens: world.omens) }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
-    private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
-    private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { fade(x, a, b) * (1 - fade(x, c, d)) }
+    private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { Curve.ss(a, b, x) * (1 - Curve.ss(c, d, x)) }
     static func vignettes(layout l: CityFantasyLayout, sky: Sky, showcase show: CityFantasyShowcase?,
         reduceMotion still: Bool, kaiju: KaijuPose, plots: [CityPlot], world: WorldSnapshot) -> CityFantasyFrame {
         let s = sky.signals, p = sky.policy, sites = l.sites, omens = world.omens, live = show == nil
@@ -218,9 +226,12 @@ enum CityWorldDirector {
                          .init(x: c.x + 0.42, y: c.y, z: 0, heading: 0, phase: 0.3)], reasonText: reason)
             f.cropCircle = .init(center: c, opacity: 1) }
 
-        if live {
+        var next: (key: String, value: Impact, age: Double)?
+        if live || show == .dragon {
             for (id, impact) in world.impacts { let t = world.impactAge(id), a = meteorFallDuration
-                guard (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.pressure.fortified != true, let site = center(id) else { continue }
+                if impact.handoff, (handoffDelay..<(handoffDelay + dragonFlight)).contains(t),
+                   next.map({ (t, id) < ($0.age, $0.key) }) ?? true { next = (id, impact, t) }
+                guard live, (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.pressure.fortified != true, let site = center(id) else { continue }
                 let text = t < a ? "job \(impact.job) finished · incoming" : world.impactText(id)
                 guard let text, t < a || world.craters[id] != nil else { continue }
                 f.meteors.append(.init(site: site, fall: t < a ? t / a : nil, impact: (a..<(a + 2.4)).contains(t) ? (t - a) / 2.4 : nil,
@@ -232,7 +243,7 @@ enum CityWorldDirector {
 
         if let target = kaiju.target, kaiju.strike != nil {
             let step = Double(world.beamPhase) + world.alpha, t = step * WorldClock.dt
-            f.kaiju = .init(skyBeam: world.beamPhase < 8 ? 0 : 1 - fade(step, 19, 22), charge: envelope(step, 0, 8, 22, 28),
+            f.kaiju = .init(skyBeam: world.beamPhase < 8 ? 0 : 1 - Curve.ss(19, 22, step), charge: envelope(step, 0, 8, 22, 28),
                 reasonText: kaiju.reasonText, target: target, elapsed: t - 2, targetZ: kaiju.targetZ) }
         if let stage = world.cthulhuStage, let site = l.abyss, stage == .stirring || world.cthulhuRise > 0.001 {
             f.cthulhu = .init(site: site, stage: stage, rise: world.cthulhuRise, clock: now,
@@ -263,16 +274,14 @@ enum CityWorldDirector {
                 f.golem.recoverySite = plot.footprint.cityCenter
                 f.golem.reasonText = "Moss Golem · restoring \(plot.node.name)"
                 f.golem.restoration = working ? window(world.beat - golem.since, 0, 2) : 0 } }
-        let next = world.impacts.lazy.filter { $0.value.handoff && (handoffDelay..<(handoffDelay + dragonFlight)).contains(world.impactAge($0.key)) }
-            .min { (world.impactAge($0.key), $0.key) < (world.impactAge($1.key), $1.key) }
-        let flight = show == .dragon ? dragonFlight * 0.807 : live ? next.map { world.impactAge($0.key) - handoffDelay } : nil, path = l.dragonPath
+        let flight = show == .dragon ? dragonFlight * 0.807 : next.map { $0.age - handoffDelay }, path = l.dragonPath
         if let t = flight, path.length > 0 {
             let u = t / dragonFlight, (point, tangent) = path.sampleTangent(distance: path.length * u)
             var position = point, heading = atan2(tangent.dy, tangent.dx)
             // Sweep the actual handoff first, then bank toward the river route.
             if live, t < 22, let next, let plot = center(next.key) {
                 func fly(_ seconds: Double) -> CGPoint {
-                    let local = CGPoint(x: plot.x - 26 + 6 * seconds, y: plot.y + 12 - 2.8 * seconds), blend = fade(seconds, 7, 22)
+                    let local = CGPoint(x: plot.x - 26 + 6 * seconds, y: plot.y + 12 - 2.8 * seconds), blend = Curve.ss(7, 22, seconds)
                     guard blend > 0 else { return local }
                     let pathPoint = path.sampleTangent(distance: path.length * seconds / dragonFlight).0
                     return CGPoint(x: local.x + blend * (pathPoint.x - local.x), y: local.y + blend * (pathPoint.y - local.y)) }
@@ -282,7 +291,7 @@ enum CityWorldDirector {
             f.dragon = .init(x: position.x, y: position.y, z: 26 + 1.6 * Motion.wave(t, hz: 0.11), heading: heading,
                 wing: Motion.cycle(t * 0.85, period: 1), opacity: window(u, 0, 0.04) * (1 - window(u, 0.92, 1)),
                 elapsed: t, reasonText: next.map { "Sky-Dragon · new build after job \($0.value.job)" } ?? "Sky-Dragon · gliding") }
-        f.fairy = sites.fairyRing.map { .init(center: $0, glow: fade(s.freeFraction, 0, 0.5) * max(0.35, p.fairyGlow),
+        f.fairy = sites.fairyRing.map { .init(center: $0, glow: Curve.ss(0, 0.5, s.freeFraction) * max(0.35, p.fairyGlow),
             reasonText: free > 0 ? "Fairy Ring · \(free) \(free == 1 ? "GPU" : "GPUs") free" : "Fairy Ring · dormant · every GPU busy") }
         return f }
     static func shootingStars(date: Date, beat: Double, policy p: CityWorldPolicy, signals s: CityMythicSignals, showcase show: CityFantasyShowcase?, reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
@@ -367,14 +376,13 @@ struct CityFantasySites: Sendable, Equatable {
     var footprints: [(name: String, rect: CGRect)] {
         [("fairy-ring", fairyRing, Self.fairyHalf), ("meteor-crater", crater, Self.craterHalf), ("alien-landing", landing?.center, Self.landingHalf)]
             .compactMap { name, center, half in center.map { (name, $0.citySquare(half)) } } }
-    private static func ring(_ p: CGPoint, _ radius: CGFloat, _ steps: Int) -> [CGPoint] {
-        (0..<steps).map { i in let a = CGFloat(i) / CGFloat(steps) * 2 * .pi
-            return CGPoint(x: p.x + cos(a) * radius, y: p.y + sin(a) * radius) } }
     static func resolve(scape: CityScape, occupancy o: inout WorldSpace.Statics, groundBounds b: CGRect, intactMeadow: (CGRect) -> Bool = { _ in true }) -> Self {
         let safe = b.cityInset(4), plots = scape.plots, n = CGFloat(plots.count)
         let hub = plots.isEmpty ? b.cityCenter : CGPoint(x: plots.reduce(0) { $0 + $1.footprint.midX } / n, y: plots.reduce(0) { $0 + $1.footprint.midY } / n)
         func reserve(_ center: CGPoint, _ radii: some Sequence<CGFloat>, _ steps: Int, _ half: CGFloat, _ pad: CGFloat = 0) -> CGPoint? {
-            for r in radii { for p in ring(center, r, steps) { let rect = p.citySquare(half + pad)
+            for r in radii { for i in 0..<steps {
+                let a = CGFloat(i) / CGFloat(steps) * 2 * .pi
+                let p = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r), rect = p.citySquare(half + pad)
                 guard safe.contains(rect), intactMeadow(rect), o.isClear(rect: rect.cityInset(-siteGap), blockedBy: CityWorldDirector.meadowActivityBlockers) else { continue }
                 o.register(rect: p.citySquare(half), tag: .activity)
                 return p
@@ -651,18 +659,17 @@ struct CityWorldPolicy: Equatable, Sendable { static let rainTier: WeatherTier =
     let shootingStars, zombieHour, golemBirds: Bool
     var kitesFlying: Bool { balloonsFlying && lawnLeisureOpacity > 0 }
     init(night: Double, weatherTier tier: WeatherTier, storm: Bool, wind: Double) {
-        let n = min(max(night, 0), 1), rain = storm || tier >= Self.rainTier, ease = Self.smoothstep, clear = !rain && tier <= .active, severe = storm || tier == .storm
+        let n = min(max(night, 0), 1), rain = storm || tier >= Self.rainTier, clear = !rain && tier <= .active, severe = storm || tier == .storm
         (self.night, wet, balloonsFlying, birdsActive, pedestrianUmbrellas) = (n, rain, !rain && wind <= Self.highWind, !rain && n < 0.45, rain)
         (campersOutside, rowboatActive, scaffoldWorkersActive, scaffoldWorkLampsOn) = (!rain, !rain, !severe && n < 0.6, n >= 0.25 || severe)
         darkness = Self.darkness(night: n, wet: rain)
-        headlightLamp = max(ease(0.10, 0.45, darkness), rain ? 0.25 : 0)
+        headlightLamp = max(Curve.ss(0.10, 0.45, darkness), rain ? 0.25 : 0)
         (shootingStars, zombieHour, golemBirds) = (clear && n >= 0.75, n >= 0.6, clear && n < 0.6)
-        (pedestrianHurryFactor, lawnLeisureOpacity) = (storm ? 1.6 : rain ? 1.35 : 1, rain ? 0 : 1 - ease(0.52, 0.72, n))
-        (cafePatronOpacity, campfireIntensity) = rain ? (0, 0.22) : (1 - 0.75 * ease(0.75, 0.85, n), 0.55 + 0.45 * ease(0.2, 0.5, n))
-        fairyGlow = ease(0.4, 0.75, n) * (rain ? 0.45 : 1) }
+        (pedestrianHurryFactor, lawnLeisureOpacity) = (storm ? 1.6 : rain ? 1.35 : 1, rain ? 0 : 1 - Curve.ss(0.52, 0.72, n))
+        (cafePatronOpacity, campfireIntensity) = rain ? (0, 0.22) : (1 - 0.75 * Curve.ss(0.75, 0.85, n), 0.55 + 0.45 * Curve.ss(0.2, 0.5, n))
+        fairyGlow = Curve.ss(0.4, 0.75, n) * (rain ? 0.45 : 1) }
     init(sample: CityPalette.Sample, weatherTier: WeatherTier, storm: Bool, wind: Double) {
         self.init(night: sample.night, weatherTier: weatherTier, storm: storm, wind: wind) }
     static func darkness(night: Double, wet: Bool) -> Double { min(1, max(0, night) + (wet ? 0.25 : 0)) }
     func permitsScaffoldWork(brownout: Bool) -> Bool { scaffoldWorkersActive && !brownout }
-    static func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1)
-        return t * t * (3 - 2 * t) } }
+}

@@ -154,6 +154,18 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertLessThan(hospital.tents, previousTents)
     }
 
+    func testCurbsideDemandContinuesPastTwoDaysAndUnwindsWithBurnDepth() {
+        let depths = [48.0, 168, 720].map { log1p($0) }
+        let staff = depths.map { ErrandMarket.standbyWant(burnDepth: $0) }
+        let breaks = depths.map { ErrandMarket.snackWant(staff: 30, meanFatigue: 1 + 0.6 * $0) }
+        for wants in [staff, breaks] {
+            XCTAssertLessThan(wants[0], wants[1])
+            XCTAssertLessThan(wants[1], wants[2])
+        }
+        XCTAssertEqual(ErrandMarket.standbyWant(burnDepth: 0), 0)
+        XCTAssertEqual(ErrandMarket.snackWant(staff: 30, meanFatigue: 0), 0)
+    }
+
     func testVenueBookStaffsWithoutCloningAndRelayPassesAfterHalfSecond() {
         var market = ErrandMarket.Book<Int>()
         let pool = Array(1...6), want = ErrandMarket.repairWant(fault: 0.5, integrity: 0.8)

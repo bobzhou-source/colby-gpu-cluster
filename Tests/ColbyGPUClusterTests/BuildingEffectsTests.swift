@@ -140,6 +140,29 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(packed.next(axes: axes).0.bucket(.burn), 15)
     }
 
+    func testBurnExhaustAndRoofFluesOutgrowPackedWord() {
+        let word = AccretionWord(rawValue: 15 << 4)
+        var inspected = 0
+        for seed in 0..<16 {
+            let (design, building, layout) = accretionHost(seed)
+            let sockets = AccretionSockets.make(design: design, building: building, base: layout)
+            func outlets(_ depth: Double) -> [Texel] {
+                var result: [Texel] = []
+                Accretion.visitBurnStacks(sockets, word: word, burnOverflow: BurnoutFittings.overflow(depth: depth)) { result.append($0) }
+                return result
+            }
+            let earlier = outlets(8.1), later = outlets(20.1)
+            for mouth in earlier {
+                XCTAssertTrue(later.contains { $0.x == mouth.x && $0.y == mouth.y && $0.z > mouth.z })
+                inspected += 1
+            }
+        }
+        XCTAssertGreaterThan(inspected, 0)
+        let strengths = [48.0, 168, 720].map { BurnoutFittings.exhaust(depth: log1p($0)) }
+        XCTAssertLessThan(strengths[0], strengths[1])
+        XCTAssertLessThan(strengths[1], strengths[2])
+    }
+
     func testBurnoutFittingsGrowFromBeaconThroughClosedPerimeterAndNet() {
         let (design, building, _) = accretionHost(3)
         let roof = design.top(building: building)

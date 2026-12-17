@@ -29,6 +29,7 @@ enum ClusterSource: Hashable, Sendable {
         else { nil }
     }
     var usesSSH: Bool { if case .ssh = self { true } else { false } }
+    var usesLocalSnapshot: Bool { if case .localSnapshotFile = self { true } else { false } }
     var identity: String {
         switch self {
         case .ssh: "ssh:\(sshHost!)"
@@ -130,14 +131,13 @@ struct HTTPStatusClient: Sendable {
         (self.session, self.now) = (session, now)
     }
     static func url(from raw: String) -> URL? {
-        let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        let url = URL(string: ClusterIdentity.trimmed(raw))
         guard let url, let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return nil }
         return url
     }
     func fetch(urlString: String) async throws -> ClusterSnapshot {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = Self.url(from: trimmed) else { throw StatusFeedError.invalidURL(trimmed) }
+        guard let url = Self.url(from: urlString) else { throw StatusFeedError.invalidURL(ClusterIdentity.trimmed(urlString)) }
         var request = URLRequest(url: url)
         request.timeoutInterval = Self.defaultTimeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -363,10 +363,10 @@ enum StatusFeedMapper {
     }
     private static func efficiency(_ raw: Any?) -> JobEfficiency? {
         guard let e = raw as? [String: Any] else { return nil }
-        func value(_ name: String) -> Double? { jsonNumber(e[name]).flatMap { $0 >= 0 ? $0 : nil } }
+        func value(_ name: String) -> Double? { jsonNumber(e[name]).nonNegative }
         let result = JobEfficiency(rssMB: value("rss_mb"), reqMemMB: value("req_mem_mb"), cpuEfficiency: value("cpu_efficiency"),
             diskWriteBps: value("disk_write_bps"), diskReadBps: value("disk_read_bps"),
-            restarts: integer(e["restarts"]).flatMap { $0 >= 0 ? $0 : nil }, observedAt: ISO8601Parsing.date(e["observed_at"]))
+            restarts: integer(e["restarts"]).nonNegative, observedAt: ISO8601Parsing.date(e["observed_at"]))
         return result == JobEfficiency() ? nil : result
     }
     private static func job(from raw: Any) -> ClusterJob? {
@@ -375,15 +375,15 @@ enum StatusFeedMapper {
         let state = SlurmParser.jobState(string(entry["state"]) ?? "")
         let elapsed = integer(entry["elapsed_s"]), limit = integer(entry["time_limit_s"])
         let parsedGres = string(entry["gres"]).map(SlurmParser.parseJobGPURequests)
-        let gpuRequests = parsedGres.flatMap { $0.isEmpty ? nil : $0 }
+        let gpuRequests = parsedGres?.nonEmpty
             ?? integer(entry["gpus"]).map { $0 > 0 ? [JobGPURequest(type: nil, count: $0)] : [] }
         return ClusterJob(
             id: id, user: string(entry["user"]) ?? "", name: string(entry["name"]) ?? "", state: state,
             elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
             nodeList: nodeList(entry["nodes"]), reason: SlurmParser.jobReason(string(entry["reason"]) ?? ""), gpuRequests: gpuRequests,
             partition: string(entry["partition"]).flatMap { SlurmParser.jobPartition($0[...]) },
-            cpus: integer(entry["cpus"]).flatMap { $0 >= 0 ? $0 : nil },
-            memoryMB: integer(entry["mem_mb"]).flatMap { $0 >= 0 ? $0 : nil },
+            cpus: integer(entry["cpus"]).nonNegative,
+            memoryMB: integer(entry["mem_mb"]).nonNegative,
             dependency: string(entry["dependency"]),
             reservation: string(entry["reservation"]),
             allocatedGPUs: allocatedGPUs(from: entry["allocated_gpus"]),
@@ -392,7 +392,7 @@ enum StatusFeedMapper {
                 ? ISO8601Parsing.date(entry["start_time"]) ?? ISO8601Parsing.date(entry["begin_time"]) : nil),
             reqNodes: SlurmParser.placement(nodeList(entry["req_nodes"])),
             schedNodes: SlurmParser.placement(nodeList(entry["sched_nodes"])),
-            requestedNodes: integer(entry["requested_nodes"]).flatMap { $0 > 0 ? $0 : nil },
+            requestedNodes: integer(entry["requested_nodes"]).positive,
             submittedAt: ISO8601Parsing.date(entry["submit_time"]), efficiency: efficiency(entry["efficiency"])
         )
     }
@@ -401,7 +401,7 @@ enum StatusFeedMapper {
         return hosts.compactMapValues { value -> [AllocatedGPU]? in
             guard let rows = value as? [[String: Any]] else { return nil }
             let devices = rows.compactMap { row -> AllocatedGPU? in
-                let index = integer(row["index"]).flatMap { $0 >= 0 ? $0 : nil }, type = string(row["type"])
+                let index = integer(row["index"]).nonNegative, type = string(row["type"])
                 guard index != nil || type != nil else { return nil }
                 return AllocatedGPU(index: index, type: type)
             }
@@ -431,7 +431,7 @@ enum StatusFeedMapper {
         }
         if let blocked { return (state, .drain, blocked) }
         if unknownFlag { return (state, .unknown, reason ?? rawState.capitalized) }
-        let completing = rawState.trimmingCharacters(in: .whitespacesAndNewlines).last == "+"
+        let completing = ClusterIdentity.trimmed(rawState).last == "+"
         let (status, label) = baseStatusAndLabel(completing ? "completing" : state, reason: reason)
         return (state, status, planned ? "\(label) · held for a queued job" : label)
     }
@@ -450,11 +450,10 @@ enum StatusFeedMapper {
         if let presentation = allocationPresentation(state) { return presentation }
         if state == "planned" { return (.busy, "Held for a queued job") }
         if state.isEmpty { return (.unknown, "Unknown") }
-        return (.unknown, reason.flatMap { $0.isEmpty ? nil : $0 } ?? state.capitalized)
+        return (.unknown, reason?.nonEmpty ?? state.capitalized)
     }
     private static func string(_ raw: Any?) -> String? {
-        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        return text.isEmpty ? nil : text
+        (raw as? String).map(ClusterIdentity.trimmed)?.nonEmpty
     }
     private static func identifier(_ raw: Any?) -> String? { string(raw) ?? integer(raw).map(String.init) }
 }
@@ -477,7 +476,7 @@ enum ISO8601Parsing {
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let seconds = Date.ISO8601FormatStyle()
     static func date(_ raw: Any?) -> Date? {
-        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        guard let text = (raw as? String).map(ClusterIdentity.trimmed) else { return nil }
         return text.wholeMatch(of: fractional)?.output ?? text.wholeMatch(of: seconds)?.output
     }
 }
@@ -543,7 +542,7 @@ enum GPUTelemetryReader {
         }
         var result = GPUTelemetrySnapshot(sampledAt: sampledAt, nodes: nodes(from: latest), sourcePath: sourcePath)
         if samples.count > 1, let sampledAt {
-            let oldest = sampledAt.addingTimeInterval(-90)
+            let oldest = sampledAt.addingTimeInterval(-GPUTelemetrySnapshot.deepWindow)
             let recent = samples.compactMap { raw -> (Date, Row)? in
                 guard let sample = raw as? Row, let stamp = ISO8601Parsing.date(sample["timestamp"]),
                       stamp >= oldest, stamp < sampledAt else { return nil }
@@ -568,30 +567,31 @@ enum GPUTelemetryReader {
                     return GPUPeer(a: a, b: b, lanes: lanes)
                 }
                 result[name] = GPUNodeTelemetry(name: name, devices: [],
-                    fabricTxBps: jsonNumber(row["fabric_tx_bps"]).flatMap { $0 >= 0 ? $0 : nil },
-                    fabricRxBps: jsonNumber(row["fabric_rx_bps"]).flatMap { $0 >= 0 ? $0 : nil }, peers: peers)
+                    fabricTxBps: jsonNumber(row["fabric_tx_bps"]).nonNegative,
+                    fabricRxBps: jsonNumber(row["fabric_rx_bps"]).nonNegative, peers: peers)
             }
             for case let device as Row in row["gpus"] as? [Any] ?? [] {
-                let index = integer(device["index"]).flatMap { $0 >= 0 ? $0 : nil }
+                let index = integer(device["index"]).nonNegative
                 // Repeated indexed devices represent the same physical GPU.
                 if let index, !seen[name, default: []].insert(index).inserted { continue }
-                func metric(_ field: String, valid: (Double) -> Bool = { $0 >= 0 }) -> Double? {
-                    jsonNumber(device[field]).flatMap { valid($0) ? $0 : nil }
+                func metric(_ field: String) -> Double? { jsonNumber(device[field]).nonNegative }
+                func percent(_ field: String) -> Double? {
+                    jsonNumber(device[field]).flatMap { (0...100).contains($0) ? $0 : nil }
                 }
                 let apps = (device["apps"] as? [Any])?.compactMap { raw -> GPUApp? in
                     guard let row = raw as? Row, let kind = row["archetype"] as? String,
                           let archetype = GPUApp.Archetype(rawValue: kind) else { return nil }
-                    return GPUApp(archetype: archetype, usedMiB: jsonNumber(row["used_mib"]).flatMap { $0 >= 0 ? $0 : nil })
+                    return GPUApp(archetype: archetype, usedMiB: jsonNumber(row["used_mib"]).nonNegative)
                 }
                 result[name]?.devices.append(GPUDeviceTelemetry(
                     index: index, name: ClusterIdentity.trimmed(device["name"] as? String ?? ""),
-                    utilizationPercent: metric("utilization_percent") { (0...100).contains($0) },
+                    utilizationPercent: percent("utilization_percent"),
                     memoryUsedMiB: metric("memory_used_mib"), memoryTotalMiB: metric("memory_total_mib"),
                     powerDrawWatts: metric("power_draw_watts"),
-                    temperatureCelsius: metric("temperature_celsius") { $0 > -273.15 },
-                    memoryUtilPercent: metric("memory_utilization_percent") { (0...100).contains($0) },
+                    temperatureCelsius: jsonNumber(device["temperature_celsius"]).flatMap { $0 > -273.15 ? $0 : nil },
+                    memoryUtilPercent: percent("memory_utilization_percent"),
                     clockMHz: metric("clock_mhz"), clockMaxMHz: metric("clock_max_mhz"),
-                    fanPercent: metric("fan_percent") { (0...100).contains($0) }, eccUncorrected: metric("ecc_uncorrected"),
+                    fanPercent: percent("fan_percent"), eccUncorrected: metric("ecc_uncorrected"),
                     powerLimitWatts: metric("power_limit_watts"), throttleMask: integer(device["throttle_mask"]).flatMap(UInt32.init(exactly:)),
                     pstate: metric("pstate").flatMap(Int.init(exactly:)), pcieGen: metric("pcie_gen").flatMap(Int.init(exactly:)),
                     pcieWidth: metric("pcie_width").flatMap(Int.init(exactly:)),
@@ -733,7 +733,7 @@ enum SlurmParser {
         guard (1...3).contains(clock.count) else { return nil }
         var seconds = 0
         for part in clock {
-            guard let amount = Int(part), amount >= 0, seconds <= (Int.max - amount) / 60 else { return nil }
+            guard let amount = Int(part).nonNegative, seconds <= (Int.max - amount) / 60 else { return nil }
             seconds = seconds * 60 + amount
         }
         guard days <= (Int.max - seconds) / 86_400 else { return nil }
@@ -926,8 +926,7 @@ enum SlurmParser {
         }
     }
     fileprivate static func jobPartition(_ text: Substring) -> String? {
-        let partitions = partitionNames(text)
-        return partitions.isEmpty ? nil : partitions.joined(separator: ",")
+        partitionNames(text).nonEmpty?.joined(separator: ",")
     }
     private static func cpuAllocation(_ text: Substring) -> SchedulerAllocation? {
         // CPUsState is allocated/idle/other/total. Other cores are not free.
@@ -944,11 +943,11 @@ enum SlurmParser {
             let base = entry.prefix { $0 != "(" }
             let fields = base.split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "=" }
             guard (2...3).contains(fields.count), let last = fields.last,
-                  let count = Int(last.trimmingCharacters(in: .whitespaces)), count >= 0 else { continue }
+                  let count = Int(last.trimmingCharacters(in: .whitespaces)).nonNegative else { continue }
             let resource = fields[0].trimmingCharacters(in: .whitespaces).lowercased()
             guard resource == "gpu" || resource == "gres/gpu" else { continue }
             let name = fields.count == 3 ? fields[1].trimmingCharacters(in: .whitespaces) : ""
-            let type = name.isEmpty ? nil : name
+            let type = name.nonEmpty
             if type == nil, base.contains("=") {
                 aggregate = max(aggregate, count)
                 continue
@@ -986,8 +985,7 @@ enum SlurmParser {
         return schedulerValue(ClusterIdentity.trimmed(value)) ?? ""
     }
     fileprivate static func placement(_ value: String) -> Set<String>? {
-        let nodes = expandNodeList(value)
-        return nodes.isEmpty ? nil : nodes
+        expandNodeList(value).nonEmpty
     }
     private static func schedulerDate(_ value: String) -> Date? {
         // The SSH command pins UTC; old Slurm time output may omit the zone.
@@ -1006,7 +1004,7 @@ enum SlurmParser {
             let elapsed = parseDuration(String(fields[4])), limit = parseDuration(String(fields[5]))
             // Old captures used a node count in place of GRES.
             let gres = field(all || fields.count == 9 ? 6 : fields.count - 1)
-            let cpus = all ? Int(field(10)).flatMap { $0 >= 0 ? $0 : nil } : nil
+            let cpus = all ? Int(field(10)).nonNegative : nil
             func optional(_ i: Int) -> String? { all && fields.indices.contains(i) ? schedulerValue(field(i)) : nil }
             let state = jobState(field(3)), pending = state == "PENDING", start = optional(18).flatMap(schedulerDate)
             let requested = pending ? (optional(14) ?? gres) : ""
@@ -1018,7 +1016,7 @@ enum SlurmParser {
                 memoryMB: all ? memoryRequestMB(fields[11], cpus: cpus) : nil, dependency: optional(12), reservation: optional(13),
                 startTime: pending ? nil : start, startEstimate: pending ? start : nil,
                 reqNodes: optional(15).flatMap(placement), schedNodes: optional(16).flatMap(placement),
-                requestedNodes: Int(requested).flatMap { $0 > 0 ? $0 : nil },
+                requestedNodes: Int(requested).positive,
                 submittedAt: optional(17).flatMap(schedulerDate))
         }
     }
@@ -1033,7 +1031,7 @@ enum SlurmParser {
     }
     private static let memoryUnitMB: [String: Double] = ["k": 1.0 / 1_024, "m": 1, "g": 1_024, "t": 1_048_576]
     static func expandNodeList(_ raw: String) -> Set<String> {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = ClusterIdentity.trimmed(raw)
         guard schedulerValue(trimmed) != nil else { return [] }
         // A compact hostlist can expand far beyond the transport's byte budget.
         var budget = 16_384, bytesLeft = 4 * 1_024 * 1_024

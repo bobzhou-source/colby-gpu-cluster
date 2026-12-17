@@ -36,6 +36,18 @@ final class TrafficTests: XCTestCase {
         XCTAssertEqual(garage.openLevels, 1)
     }
 
+    func testSustainedSingleStallDeficitAddsOnlyTheNeededDeckAndReverses() {
+        var garage = CityGarage()
+        garage.observePressure(demand: 101, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.openLevels, 2)
+        garage.observePressure(demand: 201, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.openLevels, 3)
+        XCTAssertEqual(garage.deckTexels(level: 2), 2 * CityGarage.levelHeight)
+        garage.observePressure(demand: 0, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.levels, 1)
+        XCTAssertEqual(garage.phase, .open)
+    }
+
     func testW43AdmissionLeavesOneSlotEvenForTrucks() {
         let length: CGFloat = 9.6 // five 1.9 u slots
         XCTAssertTrue(CityFleet.admits(length: length, occupancy: 2, weight: 2))

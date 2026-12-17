@@ -56,6 +56,8 @@ extension Voxels {
       let mid = Double(y) + Double(min(step, radius - y)) * 0.5
       let half = Int((Double(radius * radius) - mid * mid).squareRoot().rounded())
       if half > 0 { visit(y, half) } } }
+  fileprivate mutating func roundCourse(_ radius: Int, z: Int, height: Int, _ paint: Paint) {
+    Self.roundRows(radius, step: 2) { y, half in self.paint(-half, y, z, 2 * half, min(2, radius - y), height, paint) } }
   static func bevelRows(_ radius: Int, cut: Int, step: Int, _ visit: (Int, Int, Int, Int) -> Void) {
     for y in pitches(-radius, radius, step) { let depth = min(step, radius - y), edge = max(abs(y), abs(y + depth))
       visit(y, depth, min(radius, cut - edge), edge) } }
@@ -1422,26 +1424,31 @@ extension CityVoxelProps {
     static let tarpBlue: UInt32 = 0x2F6FB5, tarpTan: UInt32 = 0xB89B6E, cardboard: UInt32 = 0xA8835A, bedroll: UInt32 = 0x5E6B4E, barrelRust: UInt32 = 0x6E3B23
     static let hearth: UInt32 = 0xFF9A3C, plank: UInt32 = 0x7A6248, cartChrome: UInt32 = 0xA9B0B7 }
 
-  /// One-texel ground decal (flat class: exempt from the T9 graph clearance, still statics-checked).
-  static func decal(_ color: UInt32, width w: Int = 30, depth d: Int = 30, ring: Bool = false) -> Voxels { .sculpt { s in let ink = Ink(color)
-    guard ring else { s.paint(-w / 2, -d / 2, 0, w, d, 1, ink); return }
-    s.lay(ink, (-w / 2, -d / 2, 0, w, 3, 1), (-w / 2, d / 2 - 3, 0, w, 3, 1), (-w / 2, -d / 2 + 3, 0, 3, d - 6, 1), (w / 2 - 3, -d / 2 + 3, 0, 3, d - 6, 1)) } }
+  /// One-texel ground decal (flat class: exempt from the T9 graph clearance, still statics-checked); a `ring` outline is `stroke` texels wide.
+  static func decal(_ color: UInt32, width w: Int = 30, depth d: Int = 30, ring: Bool = false, stroke: Int = 3) -> Voxels { .sculpt { s in
+    let ink = Ink(color), x = -w / 2, y = -d / 2, t = ring ? stroke : 0
+    guard t > 0 else { s.paint(x, y, 0, w, d, 1, ink); return }
+    s.lay(ink, (x, y, 0, w, t, 1), (x, d / 2 - t, 0, w, t, 1),
+          (x, y + t, 0, t, d - 2 * t, 1), (w / 2 - t, y + t, 0, t, d - 2 * t, 1)) } }
 
   // W43 §5.7 NEW kits (texel extents from the rung table).
-  static func chillerSkid() -> Voxels { .sculpt { s in let housing = Ink.metal(Tone.housing), fin = Ink.metal(Tone.finMetal)
+  static func chillerSkid(exhaustRise rise: Int = 0) -> Voxels { .sculpt { s in
+    let housing = Ink.metal(Tone.housing), fin = Ink.metal(Tone.finMetal), soot = Ink.metal(Tone.soot)
     s.place((-10, -7, 0, 20, 14, 2, .metal(Tone.mastSteel)), (-9, -6, 2, 18, 12, 8, housing), (-9, -6, 10, 18, 12, 1, fin))
     for x in pitches(-8, 9, 3) { s.paint(x, -7, 3, 1, 1, 6, fin) }
-    for cx in [-5, 4] { s.place((-3, -3, 11, 6, 6, 1, .metal(Tone.rotorBlade)), (-1, -1, 11, 2, 2, 1, .metal(Tone.soot)), x: cx) }
+    for cx in [-5, 4] { s.place((-3, -3, 11, 6, 6, 1, .metal(Tone.rotorBlade)), (-1, -1, 11, 2, 2, 1, soot), x: cx)
+      if rise > 0 {
+        s.paint(cx - 2, 3, 11, 4, 3, rise, housing)
+        for z in pitches(14, 11 + rise, 4) { s.paint(cx - 3, 2, z, 6, 5, 1, soot) } } }
     s.paint(8, -7, 7, 1, 1, 2, Ink(Tone.indicatorGreen, .glass, 70)) } }
   static let coolingTowerRadius = 14, coolingTowerHeight = 60
   /// Hyperboloid stack (r 14 at the foot, waist at 0.7 h) with a glowing mouth.
-  static func coolingTower(glow: UInt8 = 150) -> Voxels { .sculpt { s in let h = coolingTowerHeight, shell = Ink.stone(Tone.burnPlume), band = Ink.stone(Tone.soot)
+  static func coolingTower(rise: Int = 0, glow: UInt8 = 150) -> Voxels { .sculpt { s in
+    let h = coolingTowerHeight + rise, shell = Ink.stone(Tone.burnPlume), band = Ink.stone(Tone.soot)
     func radius(_ z: Int) -> Int { let t = (Double(z) + 2) / Double(h), waist = (t - 0.7) / 0.7
       return min(coolingTowerRadius, Int((9 + 5 * waist * waist).rounded())) }
-    for z in pitches(0, h, 4) { let r = radius(z)
-      Voxels.roundRows(r, step: 2) { y, half in s.paint(-half, y, z, 2 * half, min(2, r - y), min(4, h - z), z % 16 == 0 ? band : shell) } }
-    let mouth = radius(h - 4) - 2
-    Voxels.roundRows(mouth, step: 2) { y, half in s.paint(-half, y, h, 2 * half, min(2, mouth - y), 1, .glass(Tone.burnGlow, glow)) } } }
+    for z in pitches(0, h, 4) { s.roundCourse(radius(z), z: z, height: min(4, h - z), z % 16 == 0 ? band : shell) }
+    s.roundCourse(radius(h - 4) - 2, z: h, height: 1, .glass(Tone.burnGlow, glow)) } }
   static func cableSpool() -> Voxels { .sculpt { s in let r = 5, cable = Ink.metal(Tone.conduitJacket), flange = Ink.timber(woodEdge)
     Voxels.roundRows(r, step: 2) { u, half in for y in [-6, 4] { s.paint(-half, y, r + u, 2 * half, 2, min(2, r - u), flange) } }
     s.place((-4, -4, 1, 8, 8, 8, cable), (-2, -4, 9, 4, 8, 1, .metal(Tone.mastSteel)), (4, -1, 0, 6, 2, 1, cable)) } }
@@ -1537,7 +1544,7 @@ extension CityVoxelProps {
     for k in 0..<8 { s.paint(-12 + 3 * k, -10, 0, 3, 20, 22 - 3 * k, board) }
     s.paint(-13, -10, 0, 1, 20, 22, Ink(0x8C6B45)) } }
   static func cart() -> Voxels { .sculpt { s in let chrome = Ink.metal(Tone.cartChrome)
-    for (x, y) in [(-8, -5), (6, -5), (-8, 4), (6, 4)] { s.paint(x, y, 0, 2, 2, 2, .metal(Tone.soot)) }
+    Voxels.corners(x: (-8, 6), y: (-5, 4)) { s.paint($0, $1, 0, 2, 2, 2, .metal(Tone.soot)) }
     s.paint(-9, -6, 2, 18, 12, 1, chrome)
     for x in pitches(-9, 10, 3) { s.lay(chrome, (x, -6, 3, 1, 1, 11), (x, 5, 3, 1, 1, 11)) }
     s.lay(chrome, (-9, -5, 3, 1, 10, 11), (8, -5, 3, 1, 10, 11), (-9, -6, 13, 18, 12, 1), (-12, -6, 14, 3, 12, 1)) } }
@@ -1546,7 +1553,7 @@ extension CityVoxelProps {
     for y in pitches(-14, 14, 4) { s.paint(-16, y, 28 - abs(y) * 3 / 4, 32, 4, 2, cloth) } } }
   /// Burn barrel r 0.28 u, h 0.62 u; `flame` ∈ [0, 1] is the fractional barrel's flame size.
   static func barrel(flame: Double = 1) -> Voxels { .sculpt { s in let r = Scale.texels(0.28), h = Scale.texels(0.62), tongue = Int((10 * max(0, min(1, flame))).rounded())
-    Voxels.roundRows(r, step: 2) { y, half in s.paint(-half, y, 0, 2 * half, min(2, r - y), h, .metal(Tone.barrelRust)) }
+    s.roundCourse(r, z: 0, height: h, .metal(Tone.barrelRust))
     for z in [h / 4, h * 2 / 3] { s.paint(-r, -r - 1, z, 2 * r, 1, 1, .metal(Tone.soot)) }
     if tongue > 0 { s.place((-3, -3, h, 6, 6, max(1, tongue / 2), Ink(Tone.hearth, .matte, 220)), (-1, -1, h, 2, 2, tongue, Ink(0xFFD27A, .matte, 255))) } } }
   static func soupTable(steam: UInt8 = 60) -> Voxels { .sculpt { s in
@@ -1568,10 +1575,9 @@ extension CityVoxelProps {
     let u = max(0, min(1, unfold)), w = triageTentLength, half = triageTentWidth / 2
     guard u > 0 else { return }
     let h = max(2, Int((Double(triageTentHeight) * u).rounded())), eave = h / 2
-    let canvas = Ink(Tone.canopyWhite), post = Ink.metal(Tone.floodMast)
+    let canvas = Ink(Tone.canopyWhite)
     s.paint(-w / 2, -half, 0, w, 2 * half, 1, Ink(Tone.triageMat))
-    for x in [-w / 2, w / 2 - 2] {
-      s.lay(post, (x, -half, 1, 2, 2, eave), (x, half - 2, 1, 2, 2, eave)) }
+    s.posts(z: 1, rx: w / 2, ry: half, size: 2, height: eave, Tone.floodMast)
     for y in pitches(0, half, 2) {
       let d = min(2, half - y), z = h - 2 - (h - eave - 1) * (y + d) / half
       s.lay(canvas, (-w / 2, y, z, w, d, 3), (-w / 2, -y - d, z, w, d, 3))
@@ -1583,7 +1589,7 @@ extension CityVoxelProps {
   /// Cot 0.6 × 1.8 u (long axis y), deck z 0.45 u. Patients are Bodies; `blanket` is only for still frames.
   static func triageCot(blanket: Bool = false) -> Voxels { .sculpt { s in
     let w = Scale.texels(0.6), l = Scale.texels(1.8), deck = Scale.texels(0.45) - 2, frame = Ink.metal(Tone.stretcherFrame)
-    for (x, y) in [(-w / 2, -l / 2), (w / 2 - 2, -l / 2), (-w / 2, l / 2 - 2), (w / 2 - 2, l / 2 - 2)] { s.paint(x, y, 0, 2, 2, deck, .metal(Tone.floodMast)) }
+    Voxels.corners(x: (-w / 2, w / 2 - 2), y: (-l / 2, l / 2 - 2)) { s.paint($0, $1, 0, 2, 2, deck, .metal(Tone.floodMast)) }
     s.place((-w / 2, -l / 2, deck, w, l, 1, frame), (-w / 2 + 2, -l / 2 + 2, deck + 1, w - 4, l - 4, 1, Ink(0xE6E2D6)))
     if blanket { s.paint(-w / 2 + 2, -l / 2 + 12, deck + 2, w - 4, l - 16, 3, Ink(Tone.blanketBlue)) } } }
   /// Floodlight mast: 0.15 u post, 3.6 u tall, 0.5 × 0.3 u head facing −y; `intensity` ∈ [0, 1] is the lens glow (beam cone 38° is drawn by lighting).
@@ -1591,11 +1597,11 @@ extension CityVoxelProps {
     let post = Scale.texels(0.15), top = Scale.texels(3.6), head = Scale.texels(0.5), deep = Scale.texels(0.3), mast = Ink.metal(Tone.floodMast)
     let glow = UInt8(max(0, min(255, (255 * intensity).rounded())))
     s.place((-6, -6, 0, 12, 12, 2, mast), (-post / 2, -post / 2, 2, post, post, top - 2, mast), (-head / 2, -deep / 2 - 2, top, head, deep, 6, mast), (-head / 2 + 1, -deep / 2 - 3, top + 1, head - 2, 1, 4, .glass(Tone.floodWhite, glow))) } }
-  static let floodlightHeadZ = Float(Scale.world(Scale.texels(3.6) + 3)), stretcherCarryZ = Scale.texels(0.62)
+  static let stretcherCarryZ = Scale.texels(0.62)
   /// Stretcher 0.55 × 1.9 u (long axis y). Carried: deck at local z 0 (the renderer lifts it to 0.62 u); `legs`: standing deck at 0.62 u.
   static func stretcher(legs: Bool = false) -> Voxels { .sculpt { s in
     let w = Scale.texels(0.55), l = Scale.texels(1.9), z = legs ? stretcherCarryZ : 0, frame = Ink.metal(Tone.stretcherFrame)
-    if legs { for (x, y) in [(-w / 2 + 1, -l / 2 + 6), (w / 2 - 3, -l / 2 + 6), (-w / 2 + 1, l / 2 - 8), (w / 2 - 3, l / 2 - 8)] { s.place((0, 0, 0, 3, 3, 1, .metal(Tone.soot)), (0, 0, 1, 2, 2, z - 1, frame), x: x, y: y) } }
+    if legs { Voxels.corners(x: (-w / 2 + 1, w / 2 - 3), y: (-l / 2 + 6, l / 2 - 8)) { s.place((0, 0, 0, 3, 3, 1, .metal(Tone.soot)), (0, 0, 1, 2, 2, z - 1, frame), x: $0, y: $1) } }
     s.place((-w / 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (w / 2 - 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (-w / 2 + 2, -l / 2, z, w - 4, l, 1, Ink(0x3E6E8C)), (-w / 2 + 2, -l / 2 + 2, z + 1, w - 4, 10, 2, Ink(0xF2F2EE))) } }
 }
 
@@ -1753,16 +1759,16 @@ enum CityDistrictRungs {
   static func burnout(_ age: DurationIntegrator) -> [Amount] {
     let k = LadderKit(.burn), beta = age.depth(tau: k.tau)
     func w(_ i: Int) -> Double { k.weight(i, age) }
-    let tents = w(5) * (1 + max(0, beta - log1p(LadderKit.ages[5] / k.tau)))
-    return amounts([(.strobe, w(1)), (.coffee, w(2)), (.vending, 2 * w(2)), (.cup, 4 * beta * w(2)),
-                    (.barrier, w(3)), (.net, w(3)), (.tape, w(4)), (.tent, tents)])
+    let scale = 1 + beta / log1p(LadderKit.ages[5] / k.tau)
+    return amounts([(.strobe, w(1)), (.chiller, w(1) * scale), (.coffee, w(2)), (.vending, 2 * w(2)), (.cup, 4 * beta * w(2)),
+                    (.barrier, w(3)), (.net, w(3)), (.soot, w(3) * scale), (.tape, w(4)), (.tower, w(5) * scale), (.tent, w(5) * scale)])
   }
 
   static func shantytown(_ age: DurationIntegrator, members: Double) -> [Amount] {
     let k = LadderKit(.jobless), gamma = age.depth(tau: k.tau), m = max(0, members)
     func w(_ i: Int) -> Double { k.weight(i, age) }
     let week = log1p(LadderKit.ages[5] / k.tau), phase = gamma / week
-    let openEnded = Curve.extend(phase, headroom: 0.5) + max(0, phase - 1)
+    let openEnded = phase * (1 + 0.5 * (phase - 1) / (phase + 1))
     return amounts([(.bedroll, m * w(0)), (.mat, m * w(0)), (.leanTo, m / 2 * w(1)), (.cart, m / 3 * w(1)),
                     (.tarp, m / 4 * w(2)), (.barrel, m / 8 * w(2)), (.soupTable, min(1, m) * w(3)),
                     (.planks, m * w(4)), (.shack, m * w(5) * openEnded)])
@@ -1797,6 +1803,8 @@ enum CityDistrictRungs {
 }
 
 enum CityDistrictClusters {
+  private static let axes = DurationBank.Axis.allCases, ladders = axes.map(LadderKit.init)
+  private static let burnLadder = LadderKit(.burn)
   struct Cell: Hashable, Sendable, Comparable {
     let x: Int, y: Int
     static func < (a: Self, b: Self) -> Bool { (a.y, a.x) < (b.y, b.x) }
@@ -1805,20 +1813,21 @@ enum CityDistrictClusters {
   }
 
   struct Plot: Sendable {
-    let id: String, doorway: CGPoint, seed: UInt64, axes: DurationBank
+    let id: String, doorway: CGPoint, seed: UInt64, axes: DurationBank, burnStep: Int
     init(id: String, doorway: CGPoint, axes: DurationBank, seed: UInt64? = nil) {
       (self.id, self.doorway, self.axes) = (id, doorway, axes)
       self.seed = seed ?? UInt64(truncatingIfNeeded: cityStableByteHash(id))
+      burnStep = Int(4 * axes[.burn].depth(tau: CityDistrictClusters.burnLadder.tau))
     }
 
     var word: UInt64 {
       var rungs: UInt64 = 0, radii: UInt64 = 0
-      for axis in DurationBank.Axis.allCases {
-        let kit = LadderKit(axis), age = axes[axis]
-        rungs |= UInt64(min(7, floor(age.depth(tau: kit.tau)))) << (3 * axis.rawValue)
+      for kit in CityDistrictClusters.ladders {
+        let age = axes[kit.axis]
+        rungs |= UInt64(min(7, floor(age.depth(tau: kit.tau)))) << (3 * kit.axis.rawValue)
         radii = SplitMix64.mix(radii ^ UInt64((2 * kit.radius(age)).rounded(.down)))
       }
-      return SplitMix64.mix(rungs ^ radii)
+      return SplitMix64.mix(rungs ^ radii ^ UInt64(burnStep) &* 0x9E37_79B9_7F4A_7C15)
     }
   }
 
@@ -1835,9 +1844,12 @@ enum CityDistrictClusters {
 
   struct Placement: Sendable, Equatable {
     let id: String, word: UInt64, stamps: [Stamp], key: String
+    private let burnStep: Int
+    private var towerRise: Int { 2 * burnStep }
+    var visualHeight: CGFloat { 2.5 + Scale.world(towerRise) }
 
-    init(id: String, word: UInt64, stamps: [Stamp]) {
-      (self.id, self.word, self.stamps) = (id, word, stamps)
+    init(id: String, word: UInt64, stamps: [Stamp], burnStep: Int = 0) {
+      (self.id, self.word, self.stamps, self.burnStep) = (id, word, stamps, burnStep)
       let geometry = stamps.reduce(UInt64(0)) { hash, stamp in
         SplitMix64.mix(hash ^ stamp.cell.seed ^ (UInt64(stamp.kit.rawValue) << 48))
       }
@@ -1846,11 +1858,28 @@ enum CityDistrictClusters {
 
     func model(at anchor: CGPoint, heightAt: (CGPoint) -> CGFloat = { _ in 0 }) -> Voxels {
       let unit = Float(Voxels.groundTexelsPerWorldUnit)
+      let patina = BurnoutFittings.exhaust(depth: Double(burnStep) * 0.25)
+      var chiller: Voxels?, tower: Voxels?, soot: Voxels?
+      func cached(_ model: inout Voxels?, _ make: @autoclosure () -> Voxels) -> Voxels {
+        if let model { return model }
+        let built = make()
+        model = built
+        return built }
       return .sculpt { s in
         for stamp in stamps {
           let p = stamp.center
           let offset = SIMD3(Float(p.x - anchor.x) * unit, Float(p.y - anchor.y) * unit, Float(heightAt(p)) * unit)
-          s.add(stamp.kit.recipe.model, at: offset, reversed: stamp.cell.seed & 1 == 1)
+          let model: Voxels
+          switch stamp.kit {
+          case .chiller where burnStep > 0:
+            model = cached(&chiller, Props.chillerSkid(exhaustRise: burnStep))
+          case .tower where burnStep > 0:
+            model = cached(&tower, Props.coolingTower(rise: towerRise, glow: UInt8(150 + 100 * patina)))
+          case .soot where burnStep > 0:
+            model = cached(&soot, Props.decal(Tone.soot, ring: true, stroke: 3 + Int(11 * patina)))
+          default: model = stamp.kit.recipe.model
+          }
+          s.add(model, at: offset, reversed: stamp.cell.seed & 1 == 1)
         }
       }
     }
@@ -1884,18 +1913,23 @@ enum CityDistrictClusters {
     var stamps = Array(repeating: [Stamp](), count: plots.count)
     for winner in winning.values { stamps[winner.plot].append(winner.stamp) }
     return plots.indices.map { i in
-      .init(id: plots[i].id, word: plots[i].word, stamps: stamps[i].sorted { $0.cell < $1.cell })
+      let plot = plots[i]
+      return .init(id: plot.id, word: plot.word, stamps: stamps[i].sorted { $0.cell < $1.cell }, burnStep: plot.burnStep)
     }
   }
 
   private static func visit(_ plot: Plot, in bounds: CGRect, isClear: (CGRect) -> Bool,
                             clearance: (CGPoint, CGFloat) -> CGFloat, emit: (Stamp) -> Void) {
-    let axes = DurationBank.Axis.allCases, kits = axes.map(LadderKit.init)
-    let ages = axes.map { plot.axes[$0] }
-    let radii = kits.indices.map { i in
-      kits[i].weight(axes[i] == .burn ? 1 : 0, ages[i]) > 0 ? kits[i].radius(ages[i]) : 0
+    let rungs = LadderKit.ages.count
+    var radii = [Double](repeating: 0, count: axes.count), weights = [Double](repeating: 0, count: axes.count * rungs), reach = 0.0
+    for (i, kit) in ladders.enumerated() {
+      let age = plot.axes[kit.axis], start = kit.axis == .burn ? 1 : 0
+      guard kit.weight(start, age) > 0 else { continue }
+      radii[i] = kit.radius(age)
+      reach = max(reach, radii[i])
+      for rung in start..<rungs { weights[i * rungs + rung] = kit.weight(rung, age) }
     }
-    guard let reach = radii.max(), reach > 0 else { return }
+    guard reach > 0 else { return }
     let rotation = Double(SplitMix64.mix(plot.seed ^ 0xC1) >> 11) * 0x1p-53
     let window = plot.doorway.citySquare(reach).intersection(bounds)
     guard !window.isEmpty else { return }
@@ -1906,16 +1940,18 @@ enum CityDistrictClusters {
         let dx = Double(p.x - plot.doorway.x), dy = Double(p.y - plot.doorway.y)
         let turn = atan2(dy, dx) / (2 * .pi) - rotation
         let i = min(axes.count - 1, Int((turn - floor(turn)) * Double(axes.count)))
-        let distance = hypot(dx, dy), kit = kits[i], axis = axes[i], age = ages[i]
-        guard distance > 0, distance < radii[i] else { continue }
-        let radial = 1 - Curve.ss(radii[i] - 2, radii[i], distance)
+        let radius = radii[i]
+        guard radius > 0 else { continue }
+        let distance = hypot(dx, dy), kit = ladders[i], axis = kit.axis
+        guard distance > 0, distance < radius else { continue }
+        let radial = 1 - Curve.ss(radius - 2, radius, distance)
         let seed = cell.seed
         // Keep every achieved inner rung; the outer annuli acquire higher rungs as the petal expands.
-        let rungOffset = Int(SplitMix64.mix(seed ^ plot.seed) % UInt64(LadderKit.ages.count))
+        let rungOffset = Int(SplitMix64.mix(seed ^ plot.seed) % UInt64(rungs))
         for j in LadderKit.ages.indices.reversed() {
-          let rung = (j + rungOffset) % LadderKit.ages.count
+          let rung = (j + rungOffset) % rungs, density = radial * weights[i * rungs + rung]
           let row = CityDistrictKit.row(axis, rung)
-          guard !row.isEmpty, kit.admits(seed ^ (UInt64(rung) << 56), density: radial * kit.weight(rung, age)) else { continue }
+          guard !row.isEmpty, kit.admits(seed ^ (UInt64(rung) << 56), density: density) else { continue }
           let variant = Int(SplitMix64.mix(seed ^ (UInt64(rung) << 32)) % UInt64(row.count))
           let stamp = Stamp(cell: cell, axis: axis, rung: rung, kit: row[variant]), distanceNeeded = 0.6 + stamp.radius
           guard isClear(stamp.rect.cityInset(-0.15)),

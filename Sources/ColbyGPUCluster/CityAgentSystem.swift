@@ -155,6 +155,12 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     case park = "Patrolling parks and campfires", district = "Taking a walk between jobs" }
   private struct Arrival { var reason = "", state: AgentState = .idle, dwell: TimeInterval = .infinity, emote, partner: String? }
   private struct Trip { let goal: Int, reason: String, arrival: Arrival, end: CGPoint? }
+  private final class ActivityApproaches {
+    let point: CGPoint, footprint: CGRect?
+    var candidates: [(node: Int, rejected: Bool)]
+    init(_ point: CGPoint, _ footprint: CGRect?, _ nodes: [Int]) {
+      (self.point, self.footprint, candidates) = (point, footprint, nodes.map { ($0, false) }) }
+  }
   private enum Evacuation: Equatable { case global, stimulus(WorldSpace.Hazards.Threat, CGPoint)
     var reason: String { switch self {
       case .global: "Evacuating the city"
@@ -176,6 +182,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var leap, cheer: Date?, deferred: Trip?, review = false
     var site: CGPoint?, studying = false, activity: CityActivityActor?, managed = false, watch: (Stimulus, WatchPost)?
     var leisureDoor: Int?, leavingLeisure = false
+    var approaches: ActivityApproaches?
     var pallid: Date?, evacuation: Evacuation?, refuge: Int?, closing: String?, camp: Int?
     var courtier: Bool { if case .courtier = job { true } else { false } }
     var moving: Bool { walk.moving }
@@ -202,8 +209,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let id: String, door: Int, seats: [(citizen: CityActivityCitizen, home: Int)]
     var limit = 0 }
   var lod = CrowdLOD(), districts: [String: Census.District] = [:], population: Census?, crowdOverride: Int?
-  private var lastPopulation: Census?, ambient = Set<String>(), hotNodes = Set<Int>(), leisurePlots: [LeisurePlot] = []
-  private let plotByID: [String: Plot], watchPosts: [WatchPost]
+  private var lastPopulation: Census?, ambient = Set<String>(), leisurePlots: [LeisurePlot] = []
+  private let hotNodes: [Bool]
+  private var walkerDiscs: [(point: CGPoint, radius: CGFloat)] = []
+  private var tickCrashes: [Crash] = []
+  private let plotByID: [String: Plot], apronByPlot: [String: CGPoint], watchPosts: [WatchPost]
+  private var watchCandidates: [(distance: CGFloat, post: WatchPost)] = []
+  private var takenPosts: [(Stimulus, WatchPost)] = []
   private var graph: CityPathGraph, reviewClosures = false, districtNodes: [Int] = [], vacancies = Set<String>()
   private var stepDate = Date.distantPast, startDate: Date?
   private let strollIDs, petNodes: [Int], benchSites: [Int: CGPoint]
@@ -283,11 +295,11 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private var flows = FlowCache(), clock = WorldClock()
   // An exhausted search proves no node it reached can lead outside that set.
   // This remains true for directed hazards (escaping a fire is not reversible).
-  private var exhaustedReach: [CGFloat] = []
+  private var exhaustedReach: [CGFloat] = [], pathScratch = CityPathGraph.SearchScratch()
   var navGraph: CityPathGraph { graph }
   fileprivate func apron(for plot: CityPlot) -> CGPoint {
-    guard let node = graph.islandLanding(forPlot: plot.id) ?? graph.doorway(forPlot: plot.id) else { return plot.footprint.cityCenter }
-    return nodePoint(node) }
+    if let point = apronByPlot[plot.id] { return point }
+    return (graph.islandLanding(forPlot: plot.id) ?? graph.doorway(forPlot: plot.id)).map(nodePoint) ?? plot.footprint.cityCenter }
   func setDynamicClosures(_ closures: WorldSpace.Closures) { guard graph.setDynamicClosures(closures) else { return }
     flows.invalidate()
     exhaustedReach = []
@@ -295,7 +307,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if hasOnlookers { reviewClosures = true }
     for a in roster {
       if !a.aboard, a.home == nil, let activity = a.activity {
-        a.home = access(activity)
+        a.home = access(activity, cachingFor: a)
         if !a.moving && a.node == nil { a.node = a.home } }
       if graph.hasClosures, let next = a.walk.next, !graph.permits(a.point, nodePoint(next), exiting: true) {
         if a.free { if let trip = current(a) { send(a, trip, rerouting: true) } else if a.walk.local { begin(a) } }
@@ -304,15 +316,22 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       if !a.moving, a.evacuation != nil && a.refuge == nil { reviewClosures = true } } }
   func baselineCensus(_ input: CityAgentDrivers) -> Census {
     Census(plotByID.values.map { .init(gpus: $0.civic ? 0 : 1, memory: 0.6, busy: 0.6) }, pending: input.pendingCPU + input.pendingGPU, running: input.activePlotIDs.count, failed: 0, day: 1, hour: 12) }
-  private func refresh() { roster = agents.values.sorted { $0.id < $1.id }; pets = roster.filter(\.dog) }
+  private func refresh() {
+    roster.removeAll(keepingCapacity: true)
+    roster.append(contentsOf: agents.values)
+    roster.sort { $0.id < $1.id }
+    pets.removeAll(keepingCapacity: true)
+    for a in roster where a.dog { pets.append(a) } }
   private func nodePoint(_ id: Int) -> CGPoint { graph.nodes[id].point }
   init(scape: CityScape, graph: CityPathGraph, placement: CityPlacementPlan, campgrounds: [CGPoint] = []) {
     (self.graph, self.campgrounds, traffic, activities) = (graph, campgrounds, scape.trafficControl, placement.activities)
     plotByID = Dictionary(uniqueKeysWithValues: scape.plots.lazy.map { ($0.id, ($0.node.name, $0.footprint, $0.isCivic, !$0.buildings.isEmpty)) })
     let road = scape.roadNetwork, arterials = road.segments.filter { $0.isArterial && $0.hasSidewalks }
     let nodes = graph.nodes, doors = nodes.filter { $0.kind == .doorway }, landing = nodes.compactMap { $0.kind == .islandLanding ? $0.id : nil }
+    apronByPlot = Dictionary(uniqueKeysWithValues: scape.plots.lazy.compactMap { plot in
+      (graph.islandLanding(forPlot: plot.id) ?? graph.doorway(forPlot: plot.id)).map { (plot.id, nodes[$0].point) } })
     let hot = road.crosswalks.map { $0.band.cityInset(-2) } + road.intersections.map { CGRect(origin: $0.point, size: .zero).insetBy(dx: -$0.verticalHalf - 2, dy: -$0.horizontalHalf - 2) }
-    hotNodes = Set(nodes.compactMap { n in hot.contains { $0.contains(n.point) } ? n.id : nil })
+    hotNodes = nodes.map { n in hot.contains { $0.contains(n.point) } }
     let ground = nodes.compactMap { [.sidewalk, .crosswalk, .bridge, .park].contains($0.kind) ? $0.id : nil }
     streetIDs = ground.filter { id in nodes[id].kind == .sidewalk && !graph.neighbors[id].isEmpty }
     watchPosts = streetIDs.compactMap { id in
@@ -344,7 +363,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var pairs: [(Int, Int)] = [], used = Set<Int>()
     for i in order + parks + ground where !used.contains(i) {
       guard let j = graph.neighbors[i].first(where: { !used.contains($0) && (0.35...1.8).contains(nodes[i].point.cityDistance(nodes[$0].point)) }) else { continue }
-      pairs.append((i, j)); used.formUnion([i, j])
+      pairs.append((i, j)); used.insert(i); used.insert(j)
       }
     chatPairs = pairs
     var patrol: [String: Int] = [:], tables: [String: [CityActivityCitizen]] = [:], plazas: [CGPoint] = []
@@ -418,13 +437,20 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       pendingEntrances.removeAll(keepingCapacity: true) }
     var timer = clock
     let feet = world?.motion.planted ?? [], feetRange = feet.reduce(CGRect.null) { $0.union($1.citySquare(8)) }
-    let calm = self.stimuli.isEmpty
+    let nav = graph, hazard = self.stimuli, incomingDanger = !stimuli.isEmpty
+    let calm = hazard.isEmpty
+    walkerDiscs.removeAll(keepingCapacity: true)
+    tickCrashes.removeAll(keepingCapacity: true)
+    if let world {
+      for c in world.crews where c.role.isWalker { walkerDiscs.append((c.position(1), CGFloat(c.body.kind.trait.radius) + 4)) }
+      for crash in world.wrecks.values where crash.crushed && crash.step == world.step { tickCrashes.append(crash) }
+      tickCrashes.sort { $0.id < $1.id } }
     timer.follow(authority, at: date, paused: false) { tick, stamp in
       stepDate = stamp; plans.begin(tick.step); flows.begin()
       waitingCrosswalks.removeAll(keepingCapacity: true)
-      if let world { for crash in world.wrecks.values.sorted(by: { $0.id < $1.id }) where crash.crushed && crash.step == world.step {
+      if let world { for crash in tickCrashes {
         evacuate(at: crash.point ?? world.field.center(crash.cell), count: 2, incident: crash.id) } }
-      for a in roster { let crew = crewWalkers.contains(a.id)
+      for a in roster { let crew = !crewWalkers.isEmpty && crewWalkers.contains(a.id)
         if let trip = a.deferred, a.free && !a.moving { send(a, trip) }
         // Finish the interpolation interval we already promised before choosing a new
         // cadence. A camera change must not compress four ticks into the next one.
@@ -437,10 +463,10 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         if crew, let start = firstWalkStep.removeValue(forKey: a.id), start >= stamp { continue }
         let p = a.point, base = Int(lod.stride(at: p, hot: false))
         let hot = base > 1 && (crew || a.body.panic > 0 || a.managed || a.activity != nil || a.danger
-          || hotNodes.contains(a.node ?? -1) || hotNodes.contains(a.walk.next ?? -1)
-          || !stimuli.isEmpty && stimuli.threat(at: p) != nil || feetRange.contains(p) && feet.contains { p.cityDistance($0) < 8 })
+          || a.node.map { hotNodes[$0] } == true || a.walk.next.map { hotNodes[$0] } == true
+          || incomingDanger && stimuli.threat(at: p) != nil || feetRange.contains(p) && feet.contains { p.cityDistance($0) < 8 })
         let stride = hot ? 1 : base - (tick.step + a.phase) % base
-        step(a, Double(stride) * WorldClock.dt, world, feetRange, calm, vehiclesInCrosswalks)
+        step(a, Double(stride) * WorldClock.dt, world, feetRange, nav, hazard, calm, vehiclesInCrosswalks)
         if let crossing = a.walk.waitingCrosswalk { waitingCrosswalks.insert(crossing) }
         a.body.lastStep = tick.step; a.body.stride = UInt8(stride) }
       if roster.count != agents.count { refresh() } }
@@ -479,8 +505,9 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     lastDate = date
     stepDate = date }
   func react(near point: CGPoint, radius: CGFloat, kind: CityAgentReaction, at date: Date) {
-    for a in roster where !a.aboard && !a.danger && a.point.cityDistance(point) <= max(0, radius) {
-      if kind == .cheer { a.cheer = date + 2.5 } else if a.dog { a.leap = date + 2.5 } }
+    let reach = max(0, radius), until = date + 2.5
+    for a in roster where (kind == .cheer || a.dog) && !a.aboard && !a.danger && a.point.cityDistance(point) <= reach {
+      if kind == .cheer { a.cheer = until } else { a.leap = until } }
     stepDate = date }
   func reactToActivityCorgi(plotID: String, at date: Date) { guard let scene = activities[plotID], scene.kind.includesPet else { return }
     if lastDate == nil { advance(to: date, drivers: drivers) }
@@ -615,14 +642,34 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         if !crewWalkers.contains(a.id) && !ambient.contains(a.id) { retire(a.id) } }
     }
     campers = next }
-  private func access(_ pose: CityActivityActor) -> Int? { guard !pose.afloat, pose.scaffoldLift == nil else { return nil }
-    let p = pose.point, exit = pose.footprint?.cityInset(-0.26)
-    return graph.nearestNode(to: p, within: 12) { n in
-      guard [.sidewalk, .apron, .park, .doorway, .transit, .islandLanding].contains(n.kind) else { return false }
-      guard let r = exit, r.contains(p) else { return graph.isClear(segmentFrom: p, to: n.point) }
+  private func access(_ pose: CityActivityActor, cachingFor agent: Agent? = nil) -> Int? {
+    guard !pose.afloat, pose.scaffoldLift == nil else { return nil }
+    let p = pose.point, exit = pose.footprint?.cityInset(-0.26), nav = graph
+    func eligible(_ n: Node) -> Bool {
+      switch n.kind {
+      case .sidewalk, .apron, .park, .doorway, .transit, .islandLanding: true
+      default: false } }
+    func approach(_ n: Node) -> CGPoint? {
+      guard let r = exit, r.contains(p) else { return p }
       func hit(_ u: CGFloat, _ d: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { d == 0 ? .infinity : ((d > 0 ? hi : lo) - u) / d }
       let dx = n.x - p.x, dy = n.y - p.y, t = min(hit(p.x, dx, r.minX, r.maxX), hit(p.y, dy, r.minY, r.maxY)) + 0.0001
-      return t <= 1 && graph.isClear(segmentFrom: .init(x: p.x + dx * t, y: p.y + dy * t), to: n.point) } }
+      return t <= 1 ? .init(x: p.x + dx * t, y: p.y + dy * t) : nil }
+    guard let agent else {
+      return nav.nearestNode(to: p, within: 12) { n in
+        eligible(n) && approach(n).map { nav.isClear(segmentFrom: $0, to: n.point) } == true } }
+    // Retrying a stranded activity after a closure change must recheck live walls, but never rewalk a static segment.
+    let search: ActivityApproaches
+    if let prev = agent.approaches, prev.point == p, prev.footprint == exit { search = prev }
+    else {
+      search = .init(p, exit, nav.candidates(near: p, within: 12, where: eligible))
+      agent.approaches = search }
+    for i in search.candidates.indices where !search.candidates[i].rejected {
+      let n = nav.nodes[search.candidates[i].node]
+      if let start = approach(n) {
+        guard nav.permits(n.point, n.point), nav.permits(start, n.point) else { continue }
+        if nav.isStaticallyClear(segmentFrom: start, to: n.point) { agent.approaches = nil; return n.id } }
+      search.candidates[i].rejected = true }
+    return nil }
   private func updateActivities(_ policy: CityWorldPolicy, _ extras: [CityActivityCitizen], beat: Double, world: WorldSnapshot?) -> Bool {
     var changed = false
     nextActivityIDs.removeAll(keepingCapacity: true)
@@ -634,8 +681,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         guard let resident = occupants[c.id] else { return }; id = resident
       } else { id = c.id }
       if let plot = c.pose.plotID, blockPower.wear(for: plot).shellLost || door != nil && vacancies.contains(plot) { return }
-      let present = agents[id] != nil
-      let old = recall(id)
+      let current = agents[id], present = current != nil
+      let old = current ?? recall(id)
       guard nextActivityIDs.insert(id).inserted, old?.danger != true else { return }
       var p = c.sample(time: time, reduceMotion: drivers.reduceMotion)
       if !p.afloat, p.scaffoldLift == nil, let world {
@@ -651,6 +698,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let transfer = !present || a.job != .activity || a.activity?.kind != p.kind || a.activity?.plotID != p.plotID
         || (a.activity?.scaffoldLift == nil) != (p.scaffoldLift == nil)
       if transfer {
+        a.approaches = nil
         (a.home, a.leisureDoor, a.role, a.job) = (home ?? access(p), door, c.role, .activity)
         (a.camp, a.packEnd, a.deferred, a.tripIndex) = (nil, nil, nil, 0)
         if old == nil { a.node = a.home; agents[id] = a }
@@ -731,20 +779,19 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let previousSeats = occupants
     occupants.removeAll(keepingCapacity: true)
     var free = Set(next.leisureIDs ?? [])
+    let seats = leisurePlots.lazy
+      .filter { !self.vacancies.contains($0.id) && !self.blockPower.wear(for: $0.id).shellLost }
+      .flatMap { $0.seats.prefix($0.limit) }.map(\.citizen).filter { $0.role != .corgi }
     if next.leisureIDs != nil {
-      for plot in leisurePlots where !vacancies.contains(plot.id) && !blockPower.wear(for: plot.id).shellLost {
-        for (seat, _) in plot.seats.prefix(plot.limit) where seat.role != .corgi {
-          if let id = previousSeats[seat.id], free.remove(id) != nil { occupants[seat.id] = id }
-        }
+      for seat in seats {
+        if let id = previousSeats[seat.id], free.remove(id) != nil { occupants[seat.id] = id }
       }
     }
     var people = next.leisureIDs?.lazy.filter { free.contains($0) }.makeIterator()
     if people != nil {
-      for plot in leisurePlots where !vacancies.contains(plot.id) && !blockPower.wear(for: plot.id).shellLost {
-        for (seat, _) in plot.seats.prefix(plot.limit) where seat.role != .corgi && occupants[seat.id] == nil {
-          guard let id = people?.next() else { break }
-          occupants[seat.id] = id
-        }
+      for seat in seats where occupants[seat.id] == nil {
+        guard let id = people?.next() else { break }
+        occupants[seat.id] = id
       }
     }
     districtNodes = sites.compactMap { graph.doorway(forPlot: $0) }
@@ -786,13 +833,14 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     for i in 0..<census.pairs { let job = Job.promenade(.park, i)
       if let owner = cast("dogwalker-\(i)", .visitor, 42+i, job, stopOn(petNodes, 2*i)) {
         cast("corgi-\(i)", .corgi, i, job, stopOn(petNodes, 2*i+1))?.handlerID = owner.id } }
-    for id in ambient.subtracting(live) where !next.roster.memberIDs.contains(id) && !crewWalkers.contains(id) && !activityIDs.contains(id)
-      && !incoming.contains(where: { $0.id == id }) { retire(id) }
+    let incomingIDs = Set(incoming.lazy.map(\.id))
+    for id in ambient where !live.contains(id) && !next.roster.memberIDs.contains(id) && !crewWalkers.contains(id) && !activityIDs.contains(id)
+      && !incomingIDs.contains(id) { retire(id) }
     ambient = live; refresh() }
   private func reviewOnlookers(recruit: Bool, hazardsUnchanged: Bool) { guard hasOnlookers || recruit else { return }
     let incidents = evacuating ? [] : stimuli.stimuli.filter { $0.kind == .fire || $0.kind == .wreck || $0.kind == .outbreak }
     guard hasOnlookers || !incidents.isEmpty else { return }
-    var taken: [(Stimulus, WatchPost)] = []
+    takenPosts.removeAll(keepingCapacity: true)
     func safe(_ p: WatchPost) -> Bool { let start = nodePoint(p.node)
       return graph.permits(start, p.foot) && stimuli.threat(at: start) == nil
         && stimuli.isRefuge(p.foot, from: start) && stimuli.canTraverse(from: start, to: p.foot) }
@@ -800,28 +848,32 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       if a.free, a.closing == nil, a.deferred == nil, let live = incidents.first(where: {
         $0.kind == s.kind && $0.center.cityDistance(s.center) < 4
           && (hazardsUnchanged && $0 == s || ($0.radius + 1...$0.radius + 22).contains(p.foot.cityDistance($0.center)) && safe(p))
-      }) { a.watch = (live, p); taken.append((live, p)); continue }
+      }) { a.watch = (live, p); takenPosts.append((live, p)); continue }
       a.watch = nil
       if a.deferred?.end == p.foot { a.deferred = nil }
       if a.free, a.closing == nil, !crossing(a) { begin(a) } else if a.free { a.arrival.dwell = 0 } }
     // Always release unsafe posts, but don't retry unreachable routes on every crosswalk update.
-    guard recruit else { hasOnlookers = !taken.isEmpty; return }
+    guard recruit else { hasOnlookers = !takenPosts.isEmpty; return }
     nextRecruit = stepDate + 1
     for s in incidents where !drivers.reduceMotion {
-      var needed = 4 - taken.count(where: { $0.0 == s })
+      var needed = 4 - takenPosts.count(where: { $0.0 == s })
       guard needed > 0 else { continue }
-      let posts = watchPosts.lazy.map { ($0.foot.cityDistance(s.center), $0.node, $0) }
-        .filter { (s.radius + 1...s.radius + 22).contains($0.0) }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+      let band = s.radius + 1...s.radius + 22
+      watchCandidates.removeAll(keepingCapacity: true)
+      for p in watchPosts { let d = p.foot.cityDistance(s.center)
+        if band.contains(d) { watchCandidates.append((d, p)) } }
+      watchCandidates.sort { ($0.distance, $0.post.node) < ($1.distance, $1.post.node) }
       let subject = s.kind == .fire ? "the fire" : s.kind == .wreck ? "the crash" : "the quarantine cordon"
-      for (_, _, p) in posts where !taken.contains(where: { $0.1.foot.cityDistance(p.foot) < 1.8 }) && safe(p) {
+      let going = "Walking over to see \(subject)", watching = "Watching \(subject)"
+      for (_, p) in watchCandidates where !takenPosts.contains(where: { $0.1.foot.cityDistance(p.foot) < 1.8 }) && safe(p) {
         if plans.searches == 12 { break }
         guard let a = nearest(56, { a, _ in
           guard a.free, a.watch == nil, a.closing == nil, !a.studying, !a.waiting, case let .promenade(c, _) = a.job, c != .park else { return nil }
           return a.point.cityDistance(p.foot)
-        }), plan(a, .init(goal: p.node, reason: "Walking over to see \(subject)", arrival: .init(reason: "Watching \(subject)", emote: "emote.wonder"), end: p.foot)) else { continue }
-        (a.watch, a.deferred) = ((s, p), nil); taken.append((s, p)); needed -= 1
+        }), plan(a, .init(goal: p.node, reason: going, arrival: .init(reason: watching, emote: "emote.wonder"), end: p.foot)) else { continue }
+        (a.watch, a.deferred) = ((s, p), nil); takenPosts.append((s, p)); needed -= 1
         if needed == 0 { break } } }
-    hasOnlookers = !taken.isEmpty }
+    hasOnlookers = !takenPosts.isEmpty }
   private func stopOn(_ nodes: [Int], _ i: Int) -> Int? { nodes.isEmpty ? graph.transitHub : nodes[i % nodes.count] }
   private func seat(_ i: Int, _ role: AgentArchetype) -> Int { role == .scholar ? chatPairs[i].1 : chatPairs[i].0 }
   private func curb(_ p: CGPoint) -> Int? { graph.nearestNode(to: p, kinds: [.sidewalk, .apron, .crosswalk]) }
@@ -846,17 +898,19 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if !evacuating || crew { begin(a) } }
   private func reassign(_ a: Agent, _ job: Job, restart: Bool = false) { guard restart || a.job != job else { return }
     activityIDs.remove(a.id)
-    (a.activity, a.home, a.managed, a.camp, a.packEnd) = (nil, nil, false, nil, nil)
+    (a.activity, a.home, a.approaches, a.managed, a.camp, a.packEnd) = (nil, nil, nil, false, nil, nil)
     (a.job, a.tripIndex, a.speed, a.deferred, a.leisureDoor, a.leavingLeisure) = (job, 0, 0, nil, nil, false)
     if a.free { begin(a) } }
   enum Handoff: Equatable { case walking, arrived, noRoute }
+  private func handoff(_ a: Agent, to target: Int) -> Handoff {
+    if a.moving || !a.free || a.deferred != nil { return .walking }
+    return a.node == target ? .arrived : .noRoute }
   func guideParty(id: String, job: String, plot: String, own: Bool, from access: CGPoint, since date: Date) -> Handoff {
     guide(id, plot, own, date, .dispatched(plot, job), access) }
   func guideBreak(id: String, plot: String, own: Bool, at date: Date) -> Handoff { guide(id, plot, own, date, .crewBreak(plot), nil) }
   func guideExit(id: String, plot: String, own: Bool, to access: CGPoint, since date: Date) -> Handoff {
     if crewWalkers.contains(id), let a = agents[id], case let .crewExit(p, target, destination) = a.job, p == plot, destination == access {
-      if a.moving || !a.free || a.deferred != nil { return .walking }
-      return a.node == target ? .arrived : .noRoute }
+      return handoff(a, to: target) }
     guard let door = graph.doorway(forPlot: plot) ?? graph.islandLanding(forPlot: plot), let target = curb(access) else { return .noRoute }
     return stageParty(id, own, date, .crewExit(plot, target, access), door) ? .walking : door == target ? .arrived : .noRoute }
   private func guide(_ id: String, _ plot: String, _ own: Bool, _ date: Date, _ job: Job, _ access: CGPoint?) -> Handoff {
@@ -887,10 +941,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     else { target = curb(point) ?? graph.nearestNode(to: point, kinds: [.park, .sidewalk]) }
     guard let target else { return .noRoute }
     let job = Job.market(venue, target, plot, state, reason)
-    if crewWalkers.contains(id), let a = agents[id], a.job == job {
-      if a.moving || !a.free || a.deferred != nil { return .walking }
-      return a.node == target ? .arrived : .noRoute
-    }
+    if crewWalkers.contains(id), let a = agents[id], a.job == job { return handoff(a, to: target) }
     guard let start = agents[id]?.node ?? agents[id].flatMap({ curb($0.point) }) ?? plot.flatMap({ graph.doorway(forPlot: $0) }) ?? graph.transitHub else { return .noRoute }
     let walking = stageParty(id, false, date, job, start)
     agents[id]?.role = .worker
@@ -916,7 +967,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     return stageParty(id, false, date, .wandering(camp), start)
   }
 
-  func retainParties(_ live: Set<String>) { for id in crewWalkers where !live.contains(id) {
+  fileprivate func retainParties(swapping live: inout Set<String>) { for id in crewWalkers where !live.contains(id) {
       (firstWalkStep[id], pendingEntrances[id], crewRosterChanged) = (nil, nil, true)
       if let a = agents[id], case .market(.repair, _, _, _, _) = a.job, let n = a.node {
         let node = graph.nodes[n]
@@ -930,14 +981,16 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         }
       }
       retire(id) }
-    crewWalkers = live
+    swap(&crewWalkers, &live)
     if crewRosterChanged { refresh() }
     crewRosterChanged = false }
   private func clear(_ p: Node, _ q: Node) -> Bool { stimuli.canTraverse(from: p.point, to: q.point) }
   private func healthy(_ n: Node) -> Bool { guard n.kind == .doorway, let p = n.plotID, plotByID[p]?.built == true else { return false }
     return drivers.ruinTiers[p] == nil && !drivers.drainedPlotIDs.contains(p) }
   private func field(_ key: FlowClass) -> FlowCache.Field? {
+    if let hit = flows.cached(key) { return hit }
     let graph = graph, hazard = stimuli, seats = strollIDs
+    let calm = hazard.isEmpty
     return flows.field(key, graph: graph, sources: {
       switch key {
       case .door(let i): [i]
@@ -948,7 +1001,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       case .refuge: graph.nodes.compactMap { n in
         (healthy(n) || warded(n.point) || n.kind == .park) && hazard.isRefuge(n.point, from: n.point) ? n.id : nil }
       }
-    }, allowing: { graph.permits($0, $1) && (hazard.isEmpty || hazard.canTraverse(from: $0, to: $1)) }) }
+    }, allowing: { graph.permits($0, $1) && (calm || hazard.canTraverse(from: $0, to: $1)) }) }
   private func intent(_ a: Agent, _ goal: Int, _ arrival: Arrival, end: CGPoint? = nil, flow key: FlowClass? = nil) -> Bool {
     guard let start = a.node else { return false }
     let n = graph.nodes[goal], kind = key ?? (n.kind == .doorway || n.kind == .islandLanding ? .door(goal) : nil)
@@ -958,17 +1011,23 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       else {
         guard plans.admit(a.body.id) else { return false }
         if !exhaustedReach.isEmpty, exhaustedReach[start].isFinite, !exhaustedReach[goal].isFinite { return false }
-        guard let path = graph.path(from: start, to: goal, onExhaustion: { exhaustedReach = $0 },
-                                    allowingEdge: stimuli.isEmpty ? nil : clear) else { return false }
-        route = Array(path.dropFirst().reversed()) } }
+        let hazard = stimuli, points = graph.nodes
+        guard let path = graph.waypoints(from: start, to: goal, scratch: &pathScratch, onExhaustion: { exhaustedReach = $0 },
+                                         allowingLink: hazard.isEmpty ? nil : {
+          hazard.canTraverse(from: points[$0].point, to: points[$1].point)
+        }) else { return false }
+        route = path } }
     a.walk.stop(); a.walk.nodes = route; a.walk.goal = goal; a.walk.end = end
     if let end { let foot = a.activity?.foot
       a.walk.stops = [.init(x: end.x, y: end.y, z: foot?.cityFoot == end ? foot!.z : n.z)] }
     a.walk.length = a.point.cityDistance(n.point); a.arrival = arrival
     a.body.ctl = kind.map(Locomotion.Controller.flow) ?? .seek(.init(Float(n.x), Float(n.y), Float(n.z)))
     if start == goal && a.point.cityDistance(end ?? n.point) < 0.001 { arrive(a) }
-    else { if a.point.cityDistance(nodePoint(start)) > 0.001 { a.walk.next = start }; a.pose.state = .walk; a.pose.dwell = 0 }
+    else { walkFrom(a, start) }
     return true }
+  private func walkFrom(_ a: Agent, _ start: Int) {
+    if a.point.cityDistance(nodePoint(start)) > 0.001 { a.walk.next = start }
+    (a.pose.state, a.pose.dwell) = (.walk, 0) }
   private func go(_ a: Agent, _ goal: Int?, _ reason: String, _ dwell: Double = .infinity, _ state: AgentState = .idle,
           _ rest: String? = nil, plot: String? = nil, emote: String? = nil, partner: String? = nil, end: CGPoint? = nil) { guard let goal else { return hold(a) }
     a.plotID = plot
@@ -1073,7 +1132,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let person = labor?.people[a.id]
     let years = person.map { LaborLedger.seniority($0.body.lifeAge) }
     let pace = years.map { 1.10 - 0.30 * $0 } ?? 1
-    let cap: CGFloat = rush || base > 2.5 || drivers.pedestrianHurryFactor > 1 ? 2.8 : 2.2
+    let weatherPace = drivers.pedestrianHurryFactor
+    let cap: CGFloat = rush || base > 2.5 || weatherPace >= 1.35 ? 2.8 : 2.2 + (2.8 - 2.2) * Curve.ss(1, 1.35, weatherPace)
     let fatigue = Double(person?.body.fatigue ?? 0)
     return min(cap, base * drivers.pedestrianHurryFactor * workPace(a) * pace * (1 + 0.35 * (person?.severity ?? 0)))
       * (1 - 0.35 * Curve.ss(1.5, 3.5, fatigue)) }
@@ -1090,15 +1150,16 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private func paused(_ a: Agent) -> Bool { if a.danger || a.closing != nil || a.packEnd != nil { return false }
     return golem(a) != nil || saucer(a) != nil || a.dog && stepDate <= (a.leap ?? .distantPast)
       || stepDate <= (a.cheer ?? .distantPast) || celebrating(a, stepDate) }
-  private func step(_ a: Agent, _ dt: Double, _ world: WorldSnapshot?, _ feetRange: CGRect, _ calm: Bool, _ vehiclesInCrosswalks: Set<Int>) {
+  private func step(_ a: Agent, _ dt: Double, _ world: WorldSnapshot?, _ feetRange: CGRect, _ nav: CityPathGraph,
+                    _ hazard: WorldSpace.Hazards, _ calm: Bool, _ vehiclesInCrosswalks: Set<Int>) {
     guard !a.body.riding else { return }
     if !a.walk.airborne && a.body.opacity < 1 { a.body.opacity = min(1, a.body.opacity + Float(dt / 0.6)) }
     a.previousTravel = a.walk.travelled
     let before = a.body.p; a.body.prev = before; a.body.panic = max(0, a.body.panic - Float(dt))
     if a.moving { let controller = a.body.ctl
-      if a.walk.step(&a.body, graph: graph, traffic: traffic, speed: speed(a), dt: dt, date: stepDate, vehiclesInCrosswalks: vehiclesInCrosswalks, hop: { node in
+      if a.walk.step(&a.body, graph: nav, traffic: traffic, speed: speed(a), dt: dt, date: stepDate, vehiclesInCrosswalks: vehiclesInCrosswalks, hop: { node in
         if case .flow(let key) = controller { return self.field(key)?.hop(node) }; return nil }, clear: {
-        graph.permits($0, $1, exiting: true) && (calm || stimuli.canTraverse(from: $0, to: $1)) }, lift: { o, p in
+        nav.permits($0, $1, exiting: true) && (calm || hazard.canTraverse(from: $0, to: $1)) }, lift: { o, p in
         guard let f = world?.field, f.plotZ.indices.contains(Int(o)) else { return CivicArchetype.slabHeight }
         return f.plotZ[Int(o)] + CGFloat(f.deckOffset(Int(o), p)) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
       else if a.waiting && !stimuli.isEmpty { a.review = true; reviewCrossings = true } } else if a.pose.dwell > dt { a.pose.dwell -= dt }
@@ -1106,7 +1167,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if let world, !a.courtier, !a.aboard, !a.indoors, !a.walk.airborne, a.body.opacity > 0,
        before != a.body.p || a.moving || feetRange.contains(a.point) && world.motion.planted.contains(where: { a.point.cityDistance($0) < 7 })
          || world.tentacles.contains(where: { a.point.cityDistance($0) < 7 })
-         || world.crews.contains(where: { $0.role.isWalker && a.point.cityDistance($0.position(1)) < CGFloat($0.body.kind.trait.radius) + 4 }) {
+         || walkerDiscs.contains(where: { a.point.cityDistance($0.point) < $0.radius }) {
       let planned = a.body.p
       world.motion.displace(&a.body, world.field, dt: Float(dt))
       let origin = CGPoint(city: before)
@@ -1205,9 +1266,9 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let sit = !a.dog && c != .park && benches[goal] != nil
       let dwell = c == .park ? 0.7 + seed * 0.8 : sit ? 3 + seed * 3 : a.role == .visitor ? 1.1 + seed * 1.4 : 2.2 + seed * 3.2
       a.walk.nodes.reverse(); (a.walk.goal, a.walk.local, a.body.ctl) = (goal, true, .script)
-      if a.point.cityDistance(nodePoint(n)) > 0.001 { a.walk.next = n }
       a.arrival = .init(reason: c.rawValue, state: sit ? .sit : .idle, dwell: dwell)
-      a.pose = .init(reason: c.rawValue, state: .walk, dwell: 0)
+      a.pose = .init(reason: c.rawValue)
+      walkFrom(a, n)
     case let .jog(c, i):
       let loop = graph.campLoops[c], n = loop.count, offset = i * n / CityCampgroundLayout.tents.count + (i == 0 ? leg + 1 : -leg - 1)
       go(a, loop[(offset % n + n) % n], "Jogging around the campground", 0, .walk, plot: a.plotID) } }
@@ -1227,7 +1288,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   }
   func figures(alpha: Double, world: WorldSnapshot? = nil) -> [CityAgentFrame] {
     let date = stepDate, labor = self.labor; var figures: [CityAgentFrame] = []
-    figures.reserveCapacity(roster.count + max(56, world?.motion.bodies.count ?? 0))
+    figures.reserveCapacity(roster.count + (world?.motion.bodies.count ?? 0))
     for a in roster where !a.body.riding { let rebirth = golem(a), incident = a.free && !a.moving && a.deferred == nil && a.closing == nil ? a.watch?.0.center : nil
       if let c = a.camp, a.packEnd == nil && handedOff.contains(c) { continue }
       let focus = a.courtier && !a.moving ? stimuli.king?.court.throne : a.danger ? nil : incident ?? rebirth ?? saucer(a)
@@ -1263,10 +1324,12 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         standby: { if case .market(.standby, _, _, _, _) = a.job { return true }; return false }())) }
     if let world { Self.appendResponders(&figures, world, alpha) }; return figures }
   static func figures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] { var result: [CityAgentFrame] = []
+    result.reserveCapacity(world.motion.bodies.count)
     appendResponders(&result, world, alpha); return result }
   private static func appendResponders(_ figures: inout [CityAgentFrame], _ world: WorldSnapshot, _ alpha: Double) {
   let beat = world.simTime + alpha * WorldClock.dt, step = Double(world.step) + alpha
-  figures.reserveCapacity(world.motion.bodies.count)
+  // Carried bodies follow their carrier's earlier frame, never one resolved later in body order.
+  var priorAngles: [String: Int]?
   for b in world.motion.bodies {
     if b.kind == .civilian && !b.prone {
       let p = b.position(alpha), speed = CGFloat(hypot(b.v.x, b.v.y))
@@ -1300,8 +1363,11 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let tilt: Float? = dead ? nil : b.surface == .air && b.kind.crew ? 35 :
       b.hp <= 0 ? min(75, Float(max(0, age)) * 240) : b.stagger > 0 ? Float(b.stagger) * 5 : nil
     let partner = worker || b.target < 0 ? nil : "combat-\(b.target)"
-    let angle = carried ? ((figures.first { $0.id == partner }?.angle ?? 0) + 4) & 15 :
+    if carried, priorAngles == nil {
+      priorAngles = Dictionary(figures.lazy.map { ($0.id, $0.angle ?? 0) }, uniquingKeysWith: { first, _ in first }) }
+    let angle = carried ? ((partner.flatMap { priorAngles?[$0] } ?? 0) + 4) & 15 :
       dead ? (Int(b.id) * 7 + 3) & 15 : CityVehicleHeading(direction: d).angle
+    if priorAngles?[id] == nil { priorAngles?[id] = angle }
     figures.append(.init(id: id, archetype: runner || b.turn >= 0 ? .visitor : .worker, state: state, heading: .from(dx: d.dx, dy: d.dy),
       x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z), appearanceSeed: Int(b.id),
       reasonText: dead ? (carried ? "Being carried to the truck" : "Fallen") : zombie ? (mantle ? "Pulling onto the roof" : wall ? "Climbing the facade" : pounding ? "Pounding the barricade" : "Hunting the streets") : runner ? "Fleeing quarantine" :
@@ -1494,23 +1560,18 @@ final class LaborLedger {
   // ErrandMarket fit per venue: one continuous score per person, negative = not a candidate.
   func fit(_ id: String, for venue: ErrandMarket.Venue) -> Double {
     guard let p = people[id] else { return -1 }
-    let fatigue = Double(p.body.fatigue), idle = p.working ? 0 : 0.3
+    let fatigue = p.body.fatigue
     switch venue {
-    case .medic, .doctor, .standby: return 1 - 0.4 * fatigue + idle
+    case .medic, .doctor, .standby: return ErrandMarket.medicFit(fatigue: fatigue) + (p.working ? 0 : 0.3)
     case .clinic: return ErrandMarket.clinicScore(need: CityMedicine.need(p.body), mobility: CityMedicine.mobility(p.body))
-    case .snack: return p.working ? Curve.ss(1, 3, fatigue) : -1
+    case .snack: return p.working ? Curve.ss(1, 3, Double(fatigue)) : -1
     case .ration: return p.releasedFrom == nil ? -1 : 0.1 + Double(p.body.appetite) + Double(p.body.heat)
     case .volunteer: return p.releasedFrom == nil ? Double(p.body.morale) : -1
     case .wander: return p.releasedFrom == nil ? -1 : 0.1 + log1p(p.jobless.age / 300)
-    case .repair: return p.working ? 1 - 0.4 * fatigue : -1
-    case .relay: return p.working ? 1.2 - 0.4 * fatigue : -1
+    case .repair: return p.working ? ErrandMarket.medicFit(fatigue: fatigue) : -1
+    case .relay: return p.working ? 1.2 - 0.4 * Double(fatigue) : -1
     case .clinicDischarge: return -1
     }
-  }
-
-  // Staff one venue from the resident pool. Returns the ids that changed so the agent layer can retarget them.
-  @discardableResult func staff(_ book: inout ErrandMarket.Book<String>, _ venue: ErrandMarket.Venue, want: Double) -> (hired: [String], released: [String]) {
-    book.clear(venue, want: want, pool: ids) { fit($0, for: venue) }
   }
 
   // A served ration or snack relieves the need it was scored on (no cliff: relief scales with the need).
@@ -1551,10 +1612,14 @@ enum ErrandMarket {
 
   static func medicWant(urgency: Double) -> Double { 2 * Curve.ss(0, 0.3, urgency + 0.2) }
   static func doctorWant(patients: Int) -> Double { 1 + 0.25 * Double(patients) }
-  static let clinicWant = Double.infinity
   static func clinicScore(need: Double, mobility: Double) -> Double { 2.2 * need * mobility }
-  static func standbyWant(burnDepth: Double) -> Double { 2 * Curve.ss(1, 3, burnDepth) }
-  static func snackWant(staff: Int, meanFatigue: Double) -> Double { 0.15 * Double(staff) * Curve.ss(1, 3, meanFatigue) }
+  // Same onset and value at 3 as the old smoothstep, but demand keeps growing beyond 3.
+  private static func logDemand(_ value: Double) -> Double {
+    let x = max(0, value - 1) / 2
+    return log1p(x * x) / log(2)
+  }
+  static func standbyWant(burnDepth: Double) -> Double { 2 * logDemand(burnDepth) }
+  static func snackWant(staff: Int, meanFatigue: Double) -> Double { 0.15 * Double(staff) * logDemand(meanFatigue) }
   static func rationWant(members: Int, meanAppetite: Double) -> Double { Double(members) * Curve.ss(0.3, 1, meanAppetite) }
   static func volunteerWant(members: Int) -> Double { 1 + Double(members) / 12 }
   static func wanderWant(members: Int, age: Double) -> Double { Double(members) * Curve.ss(86_400, 259_200, age) }
@@ -1570,22 +1635,24 @@ enum ErrandMarket {
     @discardableResult mutating func clear(_ venue: Venue, want: Double, pool: [ID], fit: (ID) -> Double)
       -> (hired: [ID], released: [ID]) {
       let available = Set(pool)
-      var keep = [(id: ID, fit: Double)](), hired = [ID](), released = [ID]()
+      typealias Candidate = (id: ID, fit: Double)
+      func outranks(_ a: Candidate, _ b: Candidate) -> Bool { a.fit == b.fit ? a.id < b.id : a.fit > b.fit }
+      var keep = [Candidate](), hired = [ID](), released = [ID]()
       for id in members(venue) {
         let score = available.contains(id) ? fit(id) + 0.5 : -.infinity
         if score > 0 && want > 0 { keep.append((id, score)) }
         else { assigned[id] = nil; released.append(id) }
       }
-      keep.sort { $0.fit == $1.fit ? $0.id < $1.id : $0.fit > $1.fit }
+      keep.sort(by: outranks)
       while Double(keep.count) >= want + 1, let id = keep.popLast()?.id {
         assigned[id] = nil; released.append(id)
       }
       if Double(keep.count) < want {
-        let candidates = pool.compactMap { id -> (id: ID, fit: Double)? in
+        let candidates = pool.compactMap { id -> Candidate? in
           guard assigned[id] == nil else { return nil }
           let score = fit(id)
           return score > 0 ? (id, score) : nil
-        }.sorted { $0.fit == $1.fit ? $0.id < $1.id : $0.fit > $1.fit }
+        }.sorted(by: outranks)
         for c in candidates where Double(keep.count) < want {
           keep.append(c); assigned[c.id] = venue; hired.append(c.id)
         }
@@ -1689,6 +1756,11 @@ struct CityMedicine: Sendable {
       p = from; points = via
       if points.last != to { points.append(to) }
     }
+    static func planned(from: CGPoint, to: CGPoint, travel: Travel, route: Route, stopAtRouteEnd: Bool = false) -> Self? {
+      guard let via = route(from, to, travel) else { return nil }
+      return .init(from: from, to: stopAtRouteEnd ? via.last ?? to : to, via: via)
+    }
+
     mutating func advance(_ distance: CGFloat) -> Bool {
       var available = distance
       while next < points.count {
@@ -1812,19 +1884,18 @@ struct CityMedicine: Sendable {
         var bay = 0
         while occupied.contains(bay) { bay += 1 }
         let end = site.bay(bay)
-        guard let via = route(site.portal, end, .ambulance) else { return }
+        guard let path = Path.planned(from: site.portal, to: end, travel: .ambulance, route: route) else { return }
         addAmbulance(at: bay, hospital: hospital, p: site.portal)
-        ambulances[ambulances.count - 1].phase = .incoming
-        ambulances[ambulances.count - 1].path = .init(from: site.portal, to: end, via: via)
+        let i = ambulances.count - 1
+        (ambulances[i].phase, ambulances[i].path) = (.incoming, path)
         aid -= 1
       } else if aid <= -1, fleet > 3, let i = ambulances.lastIndex(where: { $0.phase == .idle }),
                 !waiting.contains(where: { $0.destination == .medic(ambulances[i].id) }),
-                let via = route(ambulances[i].p, site.portal, .ambulance) {
+                let path = Path.planned(from: ambulances[i].p, to: site.portal, travel: .ambulance, route: route) {
         let p = ambulances[i].p
         for b in ambulances[i].crew { CityMedicine.release(b, at: p, field: &field) }
         ambulances[i].crew.removeAll()
-        ambulances[i].phase = .outgoing
-        ambulances[i].path = .init(from: p, to: site.portal, via: via)
+        (ambulances[i].phase, ambulances[i].path) = (.outgoing, path)
         aid += 1
       }
     }
@@ -1893,15 +1964,14 @@ struct CityMedicine: Sendable {
       }
       for i in cots.keys.sorted() {
         let discharged = cots[i]!.recover(dt: dt, care: 0.6 * care, seed: seed)
-        if cots[i]!.body.vitality < Body.recycleVitality {
-          deaths.append(cots.removeValue(forKey: i)!.body); freeCot = min(freeCot, i)
-        } else if discharged {
-          let b = cots.removeValue(forKey: i)!.body
-          freeCot = min(freeCot, i)
-          let p = CGPoint(city: b.p)
-          waiting.append(.init(body: b, destination: .clinicDischarge, path: .init(from: p, to: site.door, via: []), pause: 1.2))
-          lastTransfer = now
-        }
+        let dead = cots[i]!.body.vitality < Body.recycleVitality
+        guard dead || discharged else { continue }
+        let b = cots.removeValue(forKey: i)!.body
+        freeCot = min(freeCot, i)
+        if dead { deaths.append(b); continue }
+        waiting.append(.init(body: b, destination: .clinicDischarge,
+                             path: .init(from: CGPoint(city: b.p), to: site.door, via: []), pause: 1.2))
+        lastTransfer = now
       }
       let work = Float(dt / 10_800 * (1 + 0.5 * Curve.ss(0.5, 2, rho)))
       for i in staff.indices.reversed() {
@@ -2077,9 +2147,9 @@ struct CityMedicine: Sendable {
       guard hazard >= Self.threshold(seed ^ UInt64(s.id) ^ 0xC11C),
             let h = hospitals.indices.min(by: { hospitals[$0].site.curb.cityDistance(s.p) < hospitals[$1].site.curb.cityDistance(s.p) }) else { continue }
       let to = hospitals[h].site.curb
-      guard let via = route(s.p, to, .foot),
+      guard let path = Path.planned(from: s.p, to: to, travel: .foot, route: route),
             let b = Self.take(s.id, street: &street, field: &field, transfers: &transfers) else { continue }
-      hospitals[h].waiting.append(.init(body: b, destination: .clinic(h), path: .init(from: s.p, to: to, via: via)))
+      hospitals[h].waiting.append(.init(body: b, destination: .clinic(h), path: path))
       clearSample(b.id)
       claims.insert(s.id)
     }
@@ -2118,21 +2188,18 @@ struct CityMedicine: Sendable {
     walkHazards[id] = nil
   }
   private mutating func recruit(hospital h: Int, claims: inout Set<UInt32>, street: inout [Body], field: inout [Body], route: Route) {
-    let site = hospitals[h].site
-    let doctor = ErrandMarket.Venue.doctor(h)
-    if Double(hospitals[h].staff.count + hospitals[h].waiting.count { $0.destination == doctor }) <
-       ErrandMarket.doctorWant(patients: hospitals[h].patients),
-       let walker = Self.hire(doctor, to: site.door, claims: &claims, street: &street, field: &field, transfers: &transfers, route: route) {
+    func fill(_ venue: ErrandMarket.Venue, at point: CGPoint, staffed: Int, want: Double) {
+      let expected = staffed + hospitals[h].waiting.count { $0.destination == venue }
+      guard Double(expected) < want,
+            let walker = Self.hire(venue, to: point, claims: &claims, street: &street, field: &field, transfers: &transfers, route: route) else { return }
       clearSample(walker.body.id)
       hospitals[h].waiting.append(walker)
     }
+    fill(.doctor(h), at: hospitals[h].site.door, staffed: hospitals[h].staff.count,
+         want: ErrandMarket.doctorWant(patients: hospitals[h].patients))
     for i in hospitals[h].ambulances.indices {
-      let a = hospitals[h].ambulances[i], venue = ErrandMarket.Venue.medic(a.id)
-      let expected = a.crew.count + hospitals[h].waiting.count { $0.destination == venue }
-      guard a.phase == .idle, Double(expected) < ErrandMarket.medicWant(urgency: a.urgency),
-            let walker = Self.hire(venue, to: a.p, claims: &claims, street: &street, field: &field, transfers: &transfers, route: route) else { continue }
-      clearSample(walker.body.id)
-      hospitals[h].waiting.append(walker)
+      let a = hospitals[h].ambulances[i]
+      if a.phase == .idle { fill(.medic(a.id), at: a.p, staffed: a.crew.count, want: ErrandMarket.medicWant(urgency: a.urgency)) }
     }
   }
 
@@ -2148,10 +2215,10 @@ struct CityMedicine: Sendable {
     for b in field { rank(b) }
     guard let best, bestFit > 0 else { return nil }
     let from = CGPoint(city: best.p)
-    guard let via = route(from, to, .foot),
+    guard let path = Path.planned(from: from, to: to, travel: .foot, route: route),
           let body = take(best.id, street: &street, field: &field, transfers: &transfers, asStaff: true) else { return nil }
     claims.insert(best.id)
-    return .init(body: body, destination: venue, path: .init(from: from, to: to, via: via))
+    return .init(body: body, destination: venue, path: path)
   }
 
   private static func dispatch(_ a: inout Ambulance, dt: Double, seed: UInt64, samples: [[Sample]], claims: inout Set<UInt32>, route: Route) {
@@ -2165,9 +2232,8 @@ struct CityMedicine: Sendable {
     guard let candidate else { return }
     a.hazard += dt * 0.5 * urgency
     guard a.hazard >= threshold(seed ^ UInt64(a.serial) ^ a.dispatchCount) else { return }
-    guard let via = route(a.p, candidate.p, .ambulance) else { return }
-    (a.phase, a.claim, a.urgency, a.hazard) = (.outbound, candidate.id, urgency, 0)
-    a.path = .init(from: a.p, to: via.last ?? candidate.p, via: via)
+    guard let path = Path.planned(from: a.p, to: candidate.p, travel: .ambulance, route: route, stopAtRouteEnd: true) else { return }
+    (a.phase, a.claim, a.urgency, a.hazard, a.path) = (.outbound, candidate.id, urgency, 0, path)
     a.dispatchCount &+= 1; claims.insert(candidate.id)
   }
 
@@ -2177,11 +2243,8 @@ struct CityMedicine: Sendable {
     switch a.phase {
     case .idle: break
     case .incoming, .outbound, .returning, .outgoing:
-      if a.path == nil, a.phase == .returning {
-        guard let via = route(a.p, home, .ambulance) else { return nil }
-        a.path = .init(from: a.p, to: home, via: via)
-      }
-      guard var path = a.path else { return nil }
+      guard var path = a.path ?? (a.phase == .returning ? Path.planned(from: a.p, to: home, travel: .ambulance, route: route) : nil)
+      else { return nil }
       let arrived = path.advance(CGFloat(dt * (6 + 2 * a.responding)))
       a.p = path.p; a.heading = path.heading; a.path = arrived ? nil : path
       a.seatCrew()
@@ -2211,11 +2274,7 @@ struct CityMedicine: Sendable {
     case .carry, .unload:
       guard let patient = a.patient else { return nil }
       let from = CGPoint(city: patient.p), end = a.phase == .carry ? a.p : site.door
-      if a.path == nil {
-        guard let via = route(from, end, .foot) else { return nil }
-        a.path = .init(from: from, to: end, via: via)
-      }
-      guard var path = a.path else { return nil }
+      guard var path = a.path ?? Path.planned(from: from, to: end, travel: .foot, route: route) else { return nil }
       let arrived = path.advance(CGFloat(0.7 * 3.6 * dt))
       a.setStretcher(at: path.p, carrying: true)
       a.path = arrived ? nil : path
@@ -2303,19 +2362,23 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
   private weak var previousAgents: CityAgentSystem?
   private var previousClosures = 0
   private(set) var crews: [String: Crew] = [:], occupiedRooms = Set<RoomID>(), arrivals = 0, departures = 0, anonymous: [String: [String]] = [:]
-  private var memoryTransit: Places = [:], accounted = Set<String>()
+  private var memoryTransit: Places = [:], accounted = Set<String>(), presentScratch = Set<String>()
+  private var scratchWalkers = Set<String>(), scratchTransport: Places = [:], scratchRoutes: Places = [:]
+  private var scratchShifts: Places = [:], scratchMemory: Places = [:]
+  private var indexObservation: UUID?, plotIndices: [String: Int] = [:], hostIndices: [String: Int] = [:]
   var locations: [String: CitizenLocation] { roster.posts.merging(transit) { $1 }.merging(memoryTransit) { $1 }.merging(duty) { $1 } }
   private func accountLocations() {
-    var present = Set(roster.posts.keys)
-    present.formUnion(transit.keys)
-    present.formUnion(memoryTransit.keys)
-    present.formUnion(duty.keys)
+    presentScratch.removeAll(keepingCapacity: true)
+    presentScratch.formUnion(roster.posts.keys)
+    presentScratch.formUnion(transit.keys)
+    presentScratch.formUnion(memoryTransit.keys)
+    presentScratch.formUnion(duty.keys)
     // Count assignment membership, not transitions between its work, trip,
     // and errand phases. Physical admissions and deaths belong to LaborLedger.
-    let retained = accounted.reduce(0) { $0 + (present.contains($1) ? 1 : 0) }
-    arrivals += present.count - retained
+    let retained = accounted.count(where: { presentScratch.contains($0) })
+    arrivals += presentScratch.count - retained
     departures += accounted.count - retained
-    accounted = present
+    swap(&accounted, &presentScratch)
   }
   private var budgets: [String: ([BuildingSpec], CityDistrict, Int)] = [:], orders: [String: ([(BuildingID, Int)], [RoomID])] = [:]
   private struct Shift { let plot: String, incoming: Bool, own: Set<String>
@@ -2395,9 +2458,9 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     // A queue-only snapshot has no surveyed host memory yet. The residents
     // physically waiting at the portal still belong to the opening census.
     labor.configure(ram: totalRAM, unmetered: totalRAM == 0 ? max(unmetered, pending.count) : unmetered)
-    let reserved = Set(crews.values.flatMap(\.members)).union(anonymous.values.flatMap { $0 })
+    let reserved = Set(crews.values.lazy.flatMap(\.members)).union(anonymous.values.lazy.flatMap { $0 })
     var claimed = drivers
-    var available = labor.ids.filter { !reserved.contains($0) }.makeIterator()
+    var available = labor.ids.lazy.filter { !reserved.contains($0) }.makeIterator()
     var pool = labor.ids.makeIterator()
     func allocate(_ count: Int, keeping prior: [String]) -> [String] {
       var result: [String] = []
@@ -2405,10 +2468,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       for id in prior where result.count < count && labor.people[id] != nil {
         if claimed.insert(id).inserted { result.append(id) }
       }
-      while result.count < count, let id = available.next() {
-        if claimed.insert(id).inserted { result.append(id) }
-      }
-      while result.count < count, let id = pool.next() {
+      while result.count < count, let id = available.next() ?? pool.next() {
         if claimed.insert(id).inserted { result.append(id) }
       }
       return result
@@ -2567,7 +2627,13 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
          scape: CityScape? = nil, sites: [String: SiteLifecycle] = [:], campers: Set<String> = [],
          campSites: [CGPoint] = [], relayOrders: [String: ErrandMarket.RelayOrder] = [:],
          moduleIntegrity: [String: Double] = [:]) -> [CityActivityCitizen] {
-    var visible: [CityActivityCitizen] = [], walkers = Set<String>(), transport: Places = [:], routes: Places = [:], shifts: Places = [:]
+    var visible: [CityActivityCitizen] = [], walkers = Set<String>(), transport: Places = [:], routes: Places = [:], shifts: Places = [:], currentMemory: Places = [:]
+    visible.reserveCapacity(duty.count)
+    swap(&walkers, &scratchWalkers); walkers.removeAll(keepingCapacity: true)
+    swap(&transport, &scratchTransport); transport.removeAll(keepingCapacity: true)
+    swap(&routes, &scratchRoutes); routes.removeAll(keepingCapacity: true)
+    swap(&shifts, &scratchShifts); shifts.removeAll(keepingCapacity: true)
+    swap(&currentMemory, &scratchMemory); currentMemory.removeAll(keepingCapacity: true)
     if agents !== previousAgents || agents.closureRevision != previousClosures {
       for job in landings.keys { landings[job]?.blocked.removeAll() }
       for car in shiftsByCar.keys { shiftsByCar[car]?.blocked.removeAll() }
@@ -2597,14 +2663,14 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       if complete { landings[j]?.complete = true } }
     let moving = transport != inVehicles || routes != onFoot
     if moving {
-      (inVehicles, onFoot, transit) = (transport, routes, [:])
-      for (j, state) in transport { for id in crews[j]?.members ?? [] where memoryTransit[id] == nil { transit[id] = state } }
-      for (id, state) in routes where transit[id] == nil { transit[id] = state
+      swap(&inVehicles, &transport); swap(&onFoot, &routes)
+      transit.removeAll(keepingCapacity: true)
+      for (j, state) in inVehicles { for id in crews[j]?.members ?? [] where memoryTransit[id] == nil { transit[id] = state } }
+      for (id, state) in onFoot where transit[id] == nil { transit[id] = state
         for m in roster.followers[id] ?? [] where transit[m] == nil && memoryTransit[m] == nil { transit[m] = state } } }
-    var currentMemory: Places = [:]
     if !shiftsByCar.isEmpty { moveShifts(vehicles.assets, agents, date, reduceMotion, &currentMemory, &walkers) }
     let memoryMoved = currentMemory != memoryTransit
-    if memoryMoved { memoryTransit = currentMemory }
+    if memoryMoved { swap(&memoryTransit, &currentMemory) }
     func free(_ id: String) -> Bool { !drivers.contains(id) && labor.people[id]?.body.riding == false && transit[id] == nil && memoryTransit[id] == nil && shifts[id] == nil }
     func show(_ id: String, _ role: AgentArchetype, _ pose: CityActivityActor, _ location: CitizenLocation) {
       visible.append(.init(id: id, role: role, pose: pose, managedByLedger: true))
@@ -2629,7 +2695,16 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     repairStaff.removeAll(keepingCapacity: true)
     labor.cold = policy.night * (policy.wet ? 1 : 0.6)
     if open, let scape {
-      let time = beat ?? 0, plots = Dictionary(uniqueKeysWithValues: scape.plots.indices.lazy.map { (scape.plots[$0].id, $0) })
+      let time = beat ?? 0
+      if indexObservation != scape.observationID {
+        indexObservation = scape.observationID
+        plotIndices.removeAll(keepingCapacity: true); hostIndices.removeAll(keepingCapacity: true)
+        for i in scape.plots.indices {
+          let plot = scape.plots[i]
+          plotIndices[plot.id] = i
+          if hostIndices[plot.node.name] == nil { hostIndices[plot.node.name] = i } }
+      }
+      let plots = plotIndices
       func idle(_ id: String) -> Bool { free(id) && !campers.contains(id) && !errandIDs.contains(id) }
       var spare = labor.ids.lazy.filter { !self.reassigned.contains($0) && !campers.contains($0) }.makeIterator()
       func offset(_ p: CGPoint, _ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: p.x + x, y: p.y + y) }
@@ -2637,12 +2712,10 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         while let id = spare.next() { if idle(id) { return id } }
         return nil
       }
-      var cafes: [ShopSpec]?, nodePlots: [String: Int]?
+      var cafes: [ShopSpec]?
+      let hostsByIndex = hostIndices
       func targetPlot(_ hosts: Set<String>) -> CityPlot? {
-        if hosts.isEmpty { return nil }
-        if nodePlots == nil {
-          nodePlots = Dictionary(scape.plots.indices.lazy.map { (scape.plots[$0].node.name, $0) }, uniquingKeysWith: min) }
-        return hosts.lazy.map { host in min(plots[host] ?? Int.max, nodePlots![host] ?? Int.max) }.min()
+        hosts.lazy.map { host in min(plots[host] ?? Int.max, hostsByIndex[host] ?? Int.max) }.min()
           .flatMap { $0 == Int.max ? nil : scape.plots[$0] }
       }
       func visit(_ id: String, _ plot: CityPlot?, _ point: CGPoint, _ state: AgentState, _ reason: String,
@@ -2671,13 +2744,14 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         }
       }
       var live = Set<ErrandMarket.Venue>()
+      func clearVenue(_ venue: ErrandMarket.Venue, want: Double, pool: [String]) {
+        let (hired, released) = market.clear(venue, want: want, pool: pool) { labor.fit($0, for: venue) }
+        for id in released { served[id] = nil; labor.prop(id, carry: 0) }
+        for id in hired { served[id] = nil }
+      }
       func staff(_ venue: ErrandMarket.Venue, want: Double, pool: @autoclosure () -> [String]) -> [String] {
         live.insert(venue)
-        if review {
-          let (hired, released) = market.clear(venue, want: want, pool: pool()) { labor.fit($0, for: venue) }
-          for id in released { served[id] = nil; labor.prop(id, carry: 0) }
-          for id in hired { served[id] = nil }
-        }
+        if review { clearVenue(venue, want: want, pool: pool()) }
         return market.members(venue).filter { free($0) && !errandIDs.contains($0) }
       }
       func guide(_ id: String, venue: ErrandMarket.Venue, plot: CityPlot? = nil, point: CGPoint,
@@ -2688,9 +2762,16 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         shifts[id] = .walking(plot?.id ?? reason)
         return result
       }
-      func serve(_ id: String, _ venue: ErrandMarket.Venue) {
-        guard served[id] != venue else { return }
-        served[id] = venue; labor.serve(id, at: venue)
+      func serveAt(_ venue: ErrandMarket.Venue, want: Double, pool: @autoclosure () -> [String],
+                   plot: CityPlot? = nil, point: @autoclosure () -> CGPoint, state: AgentState, reason: String,
+                   carry: UInt8, relieveNeed: Bool = false) {
+        for id in staff(venue, want: want, pool: pool()) {
+          let result = guide(id, venue: venue, plot: plot, point: point(), state: state, reason: reason, carry: carry)
+          if relieveNeed, result == .arrived, served[id] != venue {
+            served[id] = venue
+            labor.serve(id, at: venue)
+          }
+        }
       }
 
       // A relay order survives the predecessor's disappearance from the feed.
@@ -2741,19 +2822,15 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         let stand = ErrandMarket.standbyWant(burnDepth: depth)
         let standby = ErrandMarket.Venue.standby(plot.id)
         if stand > 0 || !market.members(standby).isEmpty {
-          for id in staff(standby, want: stand, pool: labor.ids.filter { idle($0) && labor.people[$0]?.working == false }) {
-            _ = guide(id, venue: standby, plot: plot, point: agents.apron(for: plot),
-                      state: .idle, reason: "Medical standby at the curb", carry: 13)
-          }
+          serveAt(standby, want: stand, pool: labor.ids.filter { idle($0) && labor.people[$0]?.working == false },
+                  plot: plot, point: agents.apron(for: plot), state: .idle, reason: "Medical standby at the curb", carry: 13)
         }
         let fatigue = members.reduce(0.0) { $0 + Double(labor.people[$1]?.body.fatigue ?? 0) } / Double(max(1, members.count))
         let snack = ErrandMarket.Venue.snack(plot.id)
         let want = ErrandMarket.snackWant(staff: members.count, meanFatigue: fatigue) * site.duration(.burn).band(7_200, 21_600)
         if want > 0 || !market.members(snack).isEmpty {
-          for id in staff(snack, want: want, pool: members.filter(idle)) {
-            if guide(id, venue: snack, plot: plot, point: agents.apron(for: plot),
-                     state: .wait, reason: "Queuing for a coffee break", carry: 7) == .arrived { serve(id, snack) }
-          }
+          serveAt(snack, want: want, pool: members.filter(idle), plot: plot, point: agents.apron(for: plot),
+                  state: .wait, reason: "Queuing for a coffee break", carry: 7, relieveNeed: true)
         }
       }
       let centers = campSites.isEmpty ? agents.marketCamps : campSites
@@ -2767,15 +2844,10 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
           let ration = ErrandMarket.Venue.ration(c), volunteer = ErrandMarket.Venue.volunteer(c)
           let supply = Curve.ss(28_800, 86_400, age)
           if supply > 0 {
-            for id in staff(volunteer, want: supply * ErrandMarket.volunteerWant(members: members.count), pool: labor.ids.filter(idle)) {
-              _ = guide(id, venue: volunteer, point: center, state: .work, reason: "Serving rations at the camp", carry: 9)
-            }
-            for id in staff(ration, want: supply * ErrandMarket.rationWant(members: members.count, meanAppetite: appetite),
-                            pool: members.filter(free)) {
-              if guide(id, venue: ration, point: center, state: .wait, reason: "Waiting for camp rations", carry: 9) == .arrived {
-                serve(id, ration)
-              }
-            }
+            serveAt(volunteer, want: supply * ErrandMarket.volunteerWant(members: members.count), pool: labor.ids.filter(idle),
+                    point: center, state: .work, reason: "Serving rations at the camp", carry: 9)
+            serveAt(ration, want: supply * ErrandMarket.rationWant(members: members.count, meanAppetite: appetite),
+                    pool: members.filter(free), point: center, state: .wait, reason: "Waiting for camp rations", carry: 9, relieveNeed: true)
           }
           let wander = ErrandMarket.Venue.wander(c), want = ErrandMarket.wanderWant(members: members.count, age: age)
           if want > 0 {
@@ -2787,8 +2859,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       }
       if review {
         for venue in market.crews.keys.filter({ !live.contains($0) }) {
-          let (_, released) = market.clear(venue, want: 0, pool: []) { _ in 0 }
-          for id in released { served[id] = nil; labor.prop(id, carry: 0) }
+          clearVenue(venue, want: 0, pool: [])
         }
       }
       for (job, hosts) in pendingJobs {
@@ -2842,14 +2913,15 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         var apron: CGPoint?
         func door() -> CGPoint { if let apron { return apron }
           let point = agents.apron(for: plot); apron = point; return point }
-        if plot.node.plannedMaintenance || site?.occupancy == .reserved {
+        let maintenance = plot.node.plannedMaintenance
+        if maintenance || site?.occupancy == .reserved {
           for i in 0..<2 {
             guard let id = nextResident() else { break }
             let angle = time * 0.22 + Double(i) * .pi
-            let p = plot.node.plannedMaintenance ? offset(door(), cos(angle) * 3, sin(angle) * 3) : offset(door(), Double(i) * 1.2, 1.1)
-            visit(id, plot, p, plot.node.plannedMaintenance ? .walk : .idle,
-              plot.node.plannedMaintenance ? "Inspecting plant equipment" : "Staffing the reserved block",
-              carry: plot.node.plannedMaintenance ? 12 : 11)
+            let p = maintenance ? offset(door(), cos(angle) * 3, sin(angle) * 3) : offset(door(), Double(i) * 1.2, 1.1)
+            visit(id, plot, p, maintenance ? .walk : .idle,
+              maintenance ? "Inspecting plant equipment" : "Staffing the reserved block",
+              carry: maintenance ? 12 : 11)
           }
         }
         if (ClusterPressure.thermalHistory(plot.node) ?? 0) > 0.6,
@@ -2882,11 +2954,12 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     if stroll && !policy.zombieHour && !policy.wet && (time >= nextBreakReview || time < nextBreakReview - 2) { nextBreakReview = time + 2
       for (p, id, phase, period) in roster.breaks where free(id) {
         if Motion.cycle(time + phase, period: period) < 2.5, walk(id, p) { onBreak[id] = p } } }
-    agents.retainParties(walkers)
+    agents.retainParties(swapping: &walkers)
     if retired || moving || memoryMoved || shifts != duty {
-      duty = shifts
+      swap(&duty, &shifts)
       accountLocations()
       refreshPresence() }
+    (scratchWalkers, scratchTransport, scratchRoutes, scratchShifts, scratchMemory) = (walkers, transport, routes, shifts, currentMemory)
     return visible } }
 extension CityPathGraph {
 struct Watercraft { private typealias Craft = CityVoxelWatercraft

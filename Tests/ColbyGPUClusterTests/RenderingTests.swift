@@ -888,13 +888,13 @@ private extension CityBaseRenderKey {
          tile: CGRect, content: CGRect, band: ZoomBand, storm: Bool) {
         self.init(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale,
                   scaleBucket: scaleBucket, tile: tile, content: content, band: band,
-                  grade: Grade.legacy(storm: storm, rain: false).plate)
+                  grade: Grade.fixture(storm: storm).plate)
     }
     static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int,
                      camera: CityCamera, band: ZoomBand, storm: Bool, content: CGRect = .infinite,
                      roadConditionID: UUID? = nil) -> Self {
         make(geometrySignature: geometrySignature, viewport: viewport, displayScale: displayScale,
-             paletteBucket: paletteBucket, camera: camera, band: band, grade: .legacy(storm: storm, rain: false),
+             paletteBucket: paletteBucket, camera: camera, band: band, grade: .fixture(storm: storm),
              content: content, roadConditionID: roadConditionID)
     }
 }

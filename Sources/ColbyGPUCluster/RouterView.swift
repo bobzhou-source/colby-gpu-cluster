@@ -14,7 +14,7 @@ struct RouterQuery: Hashable, Sendable {
     init(minVRAMGB: Int = 40, durationMinutes: Int = 30, role: Role = .train, gpus: Int = 1,
          hostMemoryGB: Int? = nil, checkpointable: Bool = false) {
         (self.minVRAMGB, self.durationMinutes, self.gpus) = (max(1, minVRAMGB), max(1, durationMinutes), max(1, gpus))
-        (self.role, self.checkpointable, self.hostMemoryGB) = (role, checkpointable, hostMemoryGB.flatMap { $0 > 0 ? $0 : nil })
+        (self.role, self.checkpointable, self.hostMemoryGB) = (role, checkpointable, hostMemoryGB.positive)
     }
     var endpoint: String {
         var path = "/v1/router/state?min_vram_gb=\(minVRAMGB)&duration_minutes=\(durationMinutes)&gpus=\(gpus)&role=\(role.rawValue)"
@@ -60,8 +60,7 @@ extension KeyedDecodingContainer where Key == HubKey {
     func flag(_ key: HubKey) -> Bool { value(key) ?? ((integer(key) ?? 0) != 0) }
     func text(_ key: HubKey) -> String? {
         guard let raw: String = value(key) else { return integer(key).map(String.init) }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        return ClusterIdentity.trimmed(raw).nonEmpty
     }
     func requiredText(_ key: HubKey, for record: String) throws -> String {
         guard let text = text(key) else {
@@ -196,8 +195,10 @@ struct HarnessLeaseStatus: HubRecord {
     static func read(_ row: HubFields) throws -> Self {
         let stale = row.list("stale_leases", of: HarnessLease.self), ids = Set(row.list("stale_lease_ids", of: String.self)).union(stale.lazy.map(\.id))
         var leases: [HarnessLease] = row.list("leases")
-        let listed = Set(leases.lazy.map(\.id))
-        leases.append(contentsOf: stale.lazy.filter { !listed.contains($0.id) })
+        if !stale.isEmpty {
+            let listed = Set(leases.lazy.map(\.id))
+            leases.append(contentsOf: stale.lazy.filter { !listed.contains($0.id) })
+        }
         for i in leases.indices where ids.contains(leases[i].id) { leases[i].isStale = true }
         return Self(leases: leases)
     }
@@ -799,7 +800,7 @@ struct RouterView: View {
                 ForEach(rows.indices, id: \.self) { i in
                     p.row(15, spacing: 6, inset: 0) {
                         p.micro(rows[i].0).atlasCell(width)
-                        p.caption(rows[i].1.flatMap { $0.isEmpty ? nil : $0 } ?? "—", size: 10.5).lineLimit(1).minimumScaleFactor(0.85)
+                        p.caption(rows[i].1?.nonEmpty ?? "—", size: 10.5).lineLimit(1).minimumScaleFactor(0.85)
                         Spacer(minLength: 0)
                     }
                 }
@@ -826,9 +827,8 @@ struct RouterView: View {
     private var ledger: some View {
         let rows = HarnessLeaseRow.rows(leases: store.leases, board: store.board), open = preferences.routerShowsLedger
         let agents = store.board?.agents ?? [], claims = store.board?.claims ?? [], loaded = store.hasLoadedHarness
-        func count(_ n: Int, _ name: String) -> String { "\(n) \(name)\(n == 1 ? "" : "s")" }
         let summary = joined([store.routing?.calibration.flatMap { $0.n > 0 ? $0.maeSeconds : nil }.map { "forecast ±\(DurationText.precise($0))" },
-            loaded ? count(rows.count, "lease") : nil, agents.isEmpty ? nil : count(agents.count, "agent"), claims.isEmpty ? nil : count(claims.count, "claim"),
+            loaded ? counted(rows.count, "lease") : nil, agents.isEmpty ? nil : counted(agents.count, "agent"), claims.isEmpty ? nil : counted(claims.count, "claim"),
             store.routing?.observedAt.map { "seen \(DurationText.age(from: $0, to: now)) ago" }])
         return VStack(spacing: 0) {
             p.insetRule
@@ -862,8 +862,10 @@ struct RouterView: View {
         }.padding(.horizontal, panelInset).frame(minHeight: 24)
     }
     private func entry(_ title: String, @ViewBuilder fields: () -> some View) -> some View {
-        Text(title).atlasMono(10).foregroundStyle(p.tertiary).atlasCell(50).beside(fields()).padding(.horizontal, panelInset).frame(height: 24)
-            .font(p.text(11.5)).foregroundStyle(p.secondary).lineLimit(1).accessibilityElement(children: .combine)
+        p.row(24) {
+            Text(title).atlasMono(10).foregroundStyle(p.tertiary).atlasCell(50)
+            fields()
+        }.font(p.text(11.5)).foregroundStyle(p.secondary).lineLimit(1).accessibilityElement(children: .combine)
     }
     private func calibration(_ routing: RouterState) -> some View {
         entry("forecast") {

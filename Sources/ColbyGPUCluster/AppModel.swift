@@ -62,16 +62,24 @@ final class ClusterStore {
 
     private struct CacheContent: Equatable {
         let snapshot: ClusterSnapshot, source: String, fromHub: Bool
+        let coverage: [String: SnapshotSectionCoverage]?
         init(_ snapshot: ClusterSnapshot, source: ClusterSource, fromHub: Bool) {
-            // Timestamps alone don't change the cached scheduler content.
             var content = snapshot
-            let epoch = Date(timeIntervalSinceReferenceDate: 0)
-            content.generatedAt = epoch
-            content.coverage = snapshot.coverage?.mapValues {
-                SnapshotSectionCoverage(status: $0.status, observedAt: $0.observedAt.map { _ in epoch },
-                                        partitions: $0.partitions)
+            content.generatedAt = Date(timeIntervalSinceReferenceDate: 0)
+            content.coverage = nil
+            (self.snapshot, self.source, self.fromHub, coverage) = (content, source.identity, fromHub, snapshot.coverage)
+        }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.fromHub == rhs.fromHub, lhs.source == rhs.source,
+                  lhs.coverage?.count == rhs.coverage?.count else { return false }
+            // An observation appearing or disappearing matters; advancing its timestamp does not.
+            if let coverage = lhs.coverage {
+                for (key, row) in coverage {
+                    guard let other = rhs.coverage?[key], row.status == other.status, row.partitions == other.partitions,
+                          (row.observedAt == nil) == (other.observedAt == nil) else { return false }
+                }
             }
-            (self.snapshot, self.source, self.fromHub) = (content, source.identity, fromHub)
+            return lhs.snapshot == rhs.snapshot
         }
     }
     init(
@@ -133,12 +141,9 @@ final class ClusterStore {
     }
     private func selectSource(_ source: ClusterSource) -> Bool {
         guard source != activeSource else { return false }
-        cancelWakeRefresh()
-        cancelHubStream()
+        cancelRefreshRoute(includingScheduled: true)
         activeSource = source
         resetHubWatchHistory()
-        cancelScheduledRefresh()
-        invalidateRefresh()
         assign(\.snapshot, .empty)
         assign(\.snapshotTransport, nil)
         assign(\.lastSuccessfulAt, nil)
@@ -260,7 +265,7 @@ final class ClusterStore {
                                   afterHubFailure: Error?) async throws -> (ClusterSnapshot, SnapshotTransport) {
         let settings = configuration?.source == source ? configuration : nil
         let hub = source.hubSocketPath == nil ? settings?.hubSource : source
-        guard hub != nil || source.usesSSH else { return (try await fetch(source), source.localSnapshotPath == nil ? .page : .localFile) }
+        guard hub != nil || source.usesSSH else { return (try await fetch(source), source.usesLocalSnapshot ? .localFile : .page) }
         var failure = afterHubFailure
         if let hub, let path = hub.hubSocketPath, failure == nil {
             let socketReady: Bool
@@ -448,7 +453,7 @@ final class ClusterStore {
         if let previous = schedulerSnapshot.telemetry { next.telemetry?.mergeDeep(from: previous) }
         let schedulerChanged = schedulerSnapshot != next
         if schedulerChanged { schedulerSnapshot = next }
-        if source.localSnapshotPath != nil {
+        if source.usesLocalSnapshot {
             assign(\.gpuTelemetry, next.telemetry ?? .empty)
             assign(\.snapshot, next)
         } else { updateDisplayedTelemetry(schedulerChanged: schedulerChanged) }
@@ -498,11 +503,11 @@ final class ClusterStore {
         }
     }
     private func readSeparateTelemetry(for source: ClusterSource) async {
-        guard source.localSnapshotPath == nil, source == activeSource, !Task.isCancelled else { return }
+        guard !source.usesLocalSnapshot, source == activeSource, !Task.isCancelled else { return }
         await refreshGPUTelemetry(host: source.sshHost ?? configuration?.sshFallback?.sshHost ?? preferences.gpuTelemetryHost)
     }
     func refreshGPUTelemetry(host: String) async {
-        guard activeSource?.localSnapshotPath == nil, !Task.isCancelled else { return }
+        guard activeSource?.usesLocalSnapshot != true, !Task.isCancelled else { return }
         let host = ClusterIdentity.trimmed(host), pathPreference = preferences.gpuTelemetryPath
         let hostPreference = preferences.gpuTelemetryHost, source = GPUTelemetryReader.resolvedPath(pathPreference)
         let boundHost = ClusterIdentity.trimmed(hostPreference)
@@ -581,7 +586,7 @@ final class ClusterStore {
         networkWasSatisfied = isSatisfied
         guard recovered, !isSleeping, !isSettlingWake,
               let configuration, configuration.enabled, configuration.source == activeSource,
-              configuration.source.localSnapshotPath == nil else { return nil }
+              !configuration.source.usesLocalSnapshot else { return nil }
         if let wakeRefresh {
             // Hub attempts already reconnect on the new wake epoch; a local socket does not
             // need a second fetch when the network path changes during the wake fetch.
@@ -844,7 +849,7 @@ struct AppSettingsView: View {
     private var configuration: RefreshConfiguration { preferences.refreshConfiguration }
     private var source: ClusterSource { configuration.source }
     private var usesHub: Bool { configuration.hubSource != nil }
-    private var isLocal: Bool { source.localSnapshotPath != nil }
+    private var isLocal: Bool { source.usesLocalSnapshot }
     private var connectionHost: String? { source.sshHost ?? configuration.sshFallback?.sshHost }
     private var reload: TelemetryReload? {
         guard !isLocal else { return nil }
@@ -957,23 +962,21 @@ struct AppSettingsView: View {
             note("Quieter when zoomed out. Louder at street level.")
         }
     }
-    private var telemetry: some View {
-        Group {
-            Section("Measured GPU telemetry") {
-                if isLocal {
-                    note("Telemetry is shown only when the harness includes a measurement in the local snapshot.")
-                } else {
-                    field("Telemetry file", $preferences.gpuTelemetryPath, "~/path/to/gpu-telemetry.json")
-                    note(usesHub || source.usesSSH
-                         ? "A local JSON file can supply a newer reading than the cached remote sample."
-                         : "Optional local JSON file for measured GPU telemetry.")
-                    field("Feed's cluster", $preferences.gpuTelemetryHost)
-                    note("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
-                }
-                note("The app never starts collection.")
+    @ViewBuilder private var telemetry: some View {
+        Section("Measured GPU telemetry") {
+            if isLocal {
+                note("Telemetry is shown only when the harness includes a measurement in the local snapshot.")
+            } else {
+                field("Telemetry file", $preferences.gpuTelemetryPath, "~/path/to/gpu-telemetry.json")
+                note(usesHub || source.usesSSH
+                     ? "A local JSON file can supply a newer reading than the cached remote sample."
+                     : "Optional local JSON file for measured GPU telemetry.")
+                field("Feed's cluster", $preferences.gpuTelemetryHost)
+                note("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
             }
-            Section("Current source") { TimelineView(.periodic(from: .now, by: 5)) { time in telemetryStatus(at: time.date) } }
+            note("The app never starts collection.")
         }
+        Section("Current source") { TimelineView(.periodic(from: .now, by: 5)) { time in telemetryStatus(at: time.date) } }
     }
     private func telemetryStatus(at now: Date) -> some View {
         let reading = store.gpuTelemetry, freshness = reading.freshness(at: now)
@@ -989,7 +992,7 @@ struct AppSettingsView: View {
             note(GPUTelemetrySummaryView.sampleStatusText(freshness: freshness, sampledAt: reading.sampledAt, now: now),
                  color: GPUTelemetrySummaryView.tint(freshness, palette: preferences.appTheme.palette,
                                                      hasReadError: reading.readError != nil)).monospacedDigit()
-            note(count > 0 ? "\(count) node\(count == 1 ? "" : "s") measured" : cpuOnly
+            note(count > 0 ? counted(count, "node") + " measured" : cpuOnly
                  ? "This snapshot contains only CPU nodes. GPU telemetry does not apply." : "No GPU measurements in this reading")
             if let error = reading.readError { note("Last read failed: \(error)", color: .red).lineLimit(3).textSelection(.enabled) }
             if mismatch { note("Local file is ignored: its cluster must match the connection’s host.", color: .orange) }
