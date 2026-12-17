@@ -314,7 +314,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     spillouts = (plazas + scape.plazas.map { CGPoint(x: $0.x, y: $0.y) }).compactMap { near($0, 6, [.park, .apron, .sidewalk]) }.filter { seen.insert($0).inserted }
     ferryPlot = graph.waterfront[.pier].flatMap { i in let p = nodes[i].point
       return doors.min { p.cityDistance($0.point) < p.cityDistance($1.point) }?.plotID }
-    for plot in scape.plots.sorted(by: { $0.id < $1.id }) where !plot.isCivic {
+    for plot in scape.plots.sorted(by: { $0.id < $1.id }) {
       if let door = graph.doorway(forPlot: plot.id) { leisurePlots.append(leisurePlot(plot, door, tables[plot.id] ?? [])) }
     } }
   private func leisurePlot(_ plot: CityPlot, _ door: Int, _ patrons: [CityActivityCitizen]) -> LeisurePlot {
@@ -1184,6 +1184,8 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       var unknown = 0
       if p.isCivic { let used = max(0, p.node.cpu?.allocated ?? 0)
         let units = staffed(BuildingPlan.staffingCapacity(for: p, installed: built.reduce(0) { $0 + $1.rooms.count }))
+        // W41 §5.2: island halls are worksites too, so their staff take breaks at the lookout benches.
+        if units > 0 { limits[id] = units }
         var weights: [String: Int] = [:]
         for j in jobs where bindings[j.id]?.count == 1 && (j.cpus ?? 0) > 0 { weights[j.id] = j.cpus }
         let missing = used - weights.values.reduce(0,+)

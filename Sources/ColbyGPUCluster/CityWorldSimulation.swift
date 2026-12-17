@@ -552,7 +552,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 guard p.footprint.cityDistance(to: front) <= 12 else { continue }
                 landfall = front; seedZone(p.id, strength: 0.5, strain: .abyssal); break } }
         self.abyss = abyss
-        if drill && !drillActive { let decks = layout.filter { $0.isCivic && field.plotZ[Int(field.ordinal[$0.id]!)] > -2 }
+        if drill && !drillActive { let decks = layout.filter { $0.isCivic && Curve.ss(-4, 0, Double(field.plotZ[Int(field.ordinal[$0.id]!)])) > 0.5 }
             if let fire = decks.first(where: { $0.civicArchetype == .workshop }) ?? decks.first {
                 let r = fire.footprint
                 for offset in -1...1 {
