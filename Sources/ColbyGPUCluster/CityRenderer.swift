@@ -88,16 +88,13 @@ private extension CitySceneEntity { init(_ name: String, _ at: Anchor3D, _ plane
   } }
 private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CGFloat) { self.init(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height, z0: z, z1: z + height) } }
 struct CrowdDots {
-  static let coat = Path(CGRect(x: -1.5, y: -5, width: 3, height: 4)), head = Path(CGRect(x: -1, y: -7, width: 2, height: 2))
-  static let trim = Path { p in for x in [-1.5, 0.5] { p.addRect(.init(x: x, y: -1, width: 1, height: 1)) }
-    p.addRect(.init(x: -1.5, y: -7.5, width: 3, height: 1)) }
   static let budget = 150
-  static let colors: [UInt32] = [0xfcc670, 0x44c7be, 0xeb755c, 0x64a5ed, 0xbb8cdb, 0xc7d665, 0xe28fbd, 0xe3d9ad, 0x91798e, 0x4595ac, 0xffecc9, 0xac8746, 0xff432f, 0x77c95f, 0xf9d447, 0xd8763e]
-  var points: [CGPoint] = [], shades: [Int] = [], alpha: [Double] = [], tiles: [Occupancy.Tile: [Int]] = [:], full = 0
+  static let colors: [UInt32] = [0xc45738, 0x418f93, 0x637eb5, 0x99456a, 0x66965d, 0xe08d43, 0x8b66a1, 0x4ea0b9, 0xff8f2b, 0x637745, 0xffd328, 0xb7d778]
+  static let skin: [UInt32] = [0xffce9b, 0xcb825a, 0xf6b682, 0x96553d]
+  var points: [CGPoint] = [], shades: [Int] = [], indices: [Int] = [], alpha: [Double] = [], tiles: [Occupancy.Tile: [Int]] = [:], full = 0
   mutating func enqueue(_ actor: CityAgentFrame, at p: CGPoint, opacity: Double, band: ZoomBand) -> Bool {
     if band == .street && full < Self.budget { full += 1; return false }
-    let alarm = actor.state == .sprintPanic || actor.emote == "emote.alarm"
-    let shade = alarm ? 12 : actor.strain != nil ? 13 : actor.archetype == .own ? 14 : actor.archetype == .corgi ? 15 : Int(UInt(bitPattern: actor.appearanceSeed) % 12)
+    let shade = actor.strain != nil ? 11 : actor.hazmat ? 10 : actor.duty == .military ? 9 : actor.archetype == .worker ? 8 : actor.appearanceSeed & 7
     tiles[.init(.init(x: actor.x, y: actor.y), pitch: 16), default: []].append(points.count)
     points.append(p); shades.append(shade); alpha.append(opacity); return true }
 }
@@ -519,7 +516,7 @@ struct CrowdDots {
 struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: CityWorldPolicy, cloudTravel: Double
   let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
-  var activeCrewByPlot: [String: Int] = [:], crowdDamped = false
+  var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
   let roadCondition: CityRoadCondition?, rowboat: CityWatercraftCrew.RowboatPose?, campground: CityCampRoster, campfireStokes: [Int: Date]
   let ferryHorn: Date?, cpuPending: [PendingJob]
   let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
@@ -2669,18 +2666,27 @@ extension CityRenderer {
     } }
   private func enqueueAgents(_ pass: Pass, into queue: inout CityLiveQueue) {
     let voxelFrame = pass.field, plan = pass.plan, hitSink = pass.sink, beat = pass.time, scenicOpacity = pass.opacity, visible = pass.visible.padded(18, 30)
-    var dots = CrowdDots()
-    for frame in pass.frame.agents where frame.activity != .watercraft && !frame.shelteredIndoors {
-      if frame.seatedCamper && frame.state == .sit && !voxelFrame.policy.campersOutside { continue }
-      let foot = project(frame.x, frame.y, frame.z)
-      guard visible.contains(foot) else { continue }
+    let crowd = pass.frame.crowd ?? CrowdLOD(band: plan.band), tier = crowd.tier, prior = crowd.previous, mix = crowd.mix
+    var dots = CrowdDots(), visibleActors: [(index: Int, foot: CGPoint)] = []
+    for (i, a) in pass.frame.agents.enumerated() where a.activity != .watercraft && !a.shelteredIndoors && a.opacity > 0 {
+      if a.seatedCamper && a.state == .sit && !voxelFrame.policy.campersOutside { continue }
+      let foot = project(a.x, a.y, a.z); if visible.contains(foot) { visibleActors.append((i, foot)) } }
+    if visibleActors.count > CrowdDots.budget && (tier == .street || prior == .street) {
+      let center = visible.cityCenter; visibleActors.sort { $0.foot.cityDistance(center) < $1.foot.cityDistance(center) } }
+    for (index, foot) in visibleActors {
+      let frame = pass.frame.agents[index]
       let activityOpacity: Double = switch frame.activity {
       case .picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe, .lunchBreak, .scaffold, .telemetry: scenicOpacity
       case .watercraft, .worksQueue, nil: 1 }
-      let opacity = frame.opacity * activityOpacity
+      let strength = frame.opacity * activityOpacity
+      guard strength > 0 else { continue }
+      func layer(_ band: ZoomBand, _ weight: Double) -> Double {
+        guard weight > 0 else { return 0 }
+        let opacity = weight * strength
+        if !dots.enqueue(frame, at: foot, opacity: opacity, band: band) { return opacity }
+        dots.indices.append(band == .province ? ~index : index); return 0 }
+      let opacity = layer(tier, mix) + (prior.map { layer($0, 1 - mix) } ?? 0)
       guard opacity > 0 else { continue }
-      let tier: ZoomBand = pass.frame.crowdDamped && plan.band == .street ? .city : plan.band
-      if dots.enqueue(frame, at: foot, opacity: opacity, band: tier) { continue }
       let center = xy(frame.x, frame.y), at = Anchor3D(center, frame.z)
       let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
       let alarm = frame.state == .barkCorgi || frame.state == .sprintPanic || frame.state == .cower || frame.emote == "emote.alarm"
@@ -2721,18 +2727,20 @@ extension CityRenderer {
         else if frame.strain == .outbreak, frame.state == .shambleZombie, frame.appearanceSeed % 4 == 0 { Self.contagion(ctx, at, painter.reduceMotion ? 0 : beat + frame.animationPhase) }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed)
     } }
-    let tiny = plan.band == .province
     for tile in dots.tiles.keys.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
       let center = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8), box = CityWorldBox(center.citySquare(8), height: 2)
       let entity = Entity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: box, bounds: box.projectedBounds)
       queue.enqueue(entity) { [dots] ctx in
         for i in dots.tiles[tile]! {
-          let foot = dots.points[i], color = CityFantasyFX.color(CrowdDots.colors[dots.shades[i]]).opacity(dots.alpha[i])
-          if tiny { ctx.paint(region(foot.x - 0.9, foot.y - 1.8, 1.8, 2.4), color); continue }
-          var ink = ctx; ink.translateBy(x: foot.x.rounded(), y: foot.y.rounded())
-          ink.paint(CrowdDots.coat, color); ink.paint(CrowdDots.head, CityFantasyFX.color(0xf4c59f))
-          ink.paint(CrowdDots.trim, CityFantasyFX.color(0x433244))
-          if dots.shades[i] == 12 { ink.paint(region(-0.5, -11, 1, 3), .red) } } } } }
+          let foot = dots.points[i], index = dots.indices[i]
+          if index < 0 {
+            let scale = 1 / pass.camera.scale, skin = pass.frame.agents[~index].appearanceSeed & 3
+            ctx.paint(region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale), CityFantasyFX.color(CrowdDots.colors[dots.shades[i]]).opacity(dots.alpha[i]))
+            ctx.paint(region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale), CityFantasyFX.color(CrowdDots.skin[skin]).opacity(dots.alpha[i])); continue }
+          let frame = pass.frame.agents[index], actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
+          var ink = ctx; ink.opacity *= dots.alpha[i]
+          drawVoxelActor(actor, context: &ink, at: foot, beat: beat, surfaceZ: frame.z,
+            emote: frame.state == .sprintPanic || frame.emote == "emote.alarm" ? "emote.alarm" : nil, phase: frame.animationPhase) } } } }
   private static func combatAge(_ event: Locomotion.Event, _ world: WorldSnapshot) -> Double {
     (Double(world.step - event.step) + world.alpha) * WorldClock.dt }
   private static func isShot(_ kind: Locomotion.Event.Kind) -> Bool { kind == .rifle || kind == .blast || kind == .miss }

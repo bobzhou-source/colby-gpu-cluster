@@ -1599,7 +1599,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.stop(.agents, stepping)
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
-            activeCrewByPlot: crewLedger.activeCrewByPlot, crowdDamped: lod?.damped ?? false,
+            activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,

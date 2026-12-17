@@ -411,6 +411,13 @@ struct Driver: Sendable { static let maxYawRate: CGFloat = 2.4
   let style: CityScale.Vehicle, cruise: CGFloat, start: Date
   var edge = 0, s: CGFloat = 0, speed: CGFloat = 0, distance: CGFloat = 0, admitted = false, staging = false, unused: CGFloat = 0
   var stop: Int?, waited: Double = 0, brake: Double = 0, yaw: CGFloat?, yielding = false, obstruction: CGFloat?
+  private(set) var prior: (yaw: CGFloat, brake: Double)?
+  mutating func snapshot() { let h = heading; prior = (atan2(h.dy, h.dx), brake) }
+  func presented(_ alpha: Double) -> Driver {
+    guard let prior, alpha < 1 else { return self }
+    let from = CGVector(dx: cos(prior.yaw), dy: sin(prior.yaw))
+    var pose = self; pose.yaw = prior.yaw + alpha * from.turn(to: heading)
+    pose.brake = alpha < 0.5 ? prior.brake : brake; return pose }
   var roadGap: CGFloat { obstruction.map { max(0, $0 - distance - style.length / 2 - 0.1) } ?? .infinity }
   fileprivate var brakingDistance: CGFloat { speed * speed / 18 }
   mutating func apply(_ graph: CityMobilityGraph) {
@@ -983,7 +990,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       cars.removeAll(keepingCapacity: true); names.removeAll(keepingCapacity: true)
       merging.removeAll(keepingCapacity: true); entering.removeAll(keepingCapacity: true)
       nearby.reset()
-      func add(_ id: String, _ c: Driver, _ p: CGPoint) {
+      func add(_ id: String, _ car: Driver, _ p: CGPoint) {
+        var c = car; if tick == 0 && steps > 0 { c.snapshot() }
         if let end = c.path.entryManeuverEnd, c.distance < end, let first = c.path.edges.first { merging.append(first.start.y) }
         nearby.append(p)
         cars.append(c)
@@ -1085,6 +1093,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if reduceMotion { for id in driverOrder ?? [] where drivers[id]?.path.loops == false {
       if let length = drivers[id]?.path.length { drivers[id]?.advance(length) } } }
     recentDropoffs.removeAll { date.timeIntervalSince($0.date) > 4 }
+    let alpha = reduceMotion ? 1 : world?.alpha ?? 1
     func presented(_ id: String, _ d: Driver) -> CGPoint {
       guard !reduceMotion, let world, let b = drivers.bodies[id], b.prev != b.p else { return d.position }
       return .init(city: b.position(world.alpha)) }
@@ -1123,15 +1132,15 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       let phase: CityVehicleAsset.Phase = t.overflow ? .overflow : t.parked ? .parked : t.phase == .leaving ? .departing : p == nil ? .queued : .driving
       ledger[t.id] = .init(id: t.id, jobID: t.jobID, plotID: t.plot, phase: phase, position: p, spot: spot)
       guard let p, let spot else { continue }
-      let h = t.parked ? spot.heading : d?.heading ?? spot.heading, kind: Car.Kind = t.pickup ? .pickup : .commute(t.color)
+      let pose = d?.presented(alpha), h = t.parked ? spot.heading : pose?.heading ?? spot.heading, kind: Car.Kind = t.pickup ? .pickup : .commute(t.color)
       commute[t.plot, default: []].append(.init(id: t.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy), kind: kind,
-        voxelDirection: h, parked: t.parked, reasonText: t.reason, braking: (d?.brake ?? 0) > 0, commuteStyleSeed: t.seed,
+        voxelDirection: h, parked: t.parked, reasonText: t.reason, braking: (pose?.brake ?? 0) > 0, commuteStyleSeed: t.seed,
         ownAllocation: !t.release && t.user.map(queueOwner.isOwn) == true, yieldingToResponse: d?.yielding == true)) }
     for i in 0..<ambientCount { let id = streets.id(i)
       guard let c = drivers[id] else { continue }
       let p = c.admitted ? presented(id, c) : nil
       ledger[id] = .init(id: id, jobID: nil, plotID: nil, phase: c.admitted ? .driving : .queued, position: p, spot: nil)
-      if let p { traffic.append(streets.vehicle(i, c, at: p)) } }
+      if let p { traffic.append(streets.vehicle(i, c.presented(alpha), at: p)) } }
     if let pendingCrash, let i = traffic.firstIndex(where: { $0.id == pendingCrash.id }) {
       traffic[i].braking = true; traffic[i].yieldingToResponse = true }
     for car in crews {

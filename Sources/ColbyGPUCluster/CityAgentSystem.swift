@@ -120,9 +120,12 @@ extension CityPlacementResolver {
     return firstClear } }
 struct CrowdLOD: Sendable, Equatable {
   var viewport = CGRect.infinite, band: ZoomBand = .street, panVelocity = 0.0, zoomRate = 0.0, damped = false
+  private(set) var previous: ZoomBand?, mix = 1.0
+  var tier: ZoomBand { !damped ? band : band == .street ? .city : .province }
   private var quiet = 0.0, scale: CGFloat = 0
   init(band: ZoomBand = .street) { self.band = band }
   mutating func update(_ camera: CityCamera, _ size: CGSize, _ band: ZoomBand, dt: Double) {
+    let oldTier = tier, first = scale == 0
     let view = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
     let bounds = view.cityCorners.reduce(CGRect.null) { r, p in let q = IsoProjection.unproject(p)
       return r.union(CGRect(x: q.x, y: q.y, width: 0, height: 0)) }
@@ -132,7 +135,9 @@ struct CrowdLOD: Sendable, Equatable {
       zoomRate = abs(log(camera.scale / scale)) / dt
       quiet = panVelocity < 0.5 && zoomRate < 0.4 ? quiet + dt : 0
       damped = panVelocity > 1.5 || zoomRate > 1.2 || damped && quiet < 0.15 }
-    (viewport, self.band, scale) = (next, band, camera.scale) }
+    (viewport, self.band, scale) = (next, band, camera.scale)
+    if !first && oldTier != tier { previous = oldTier; mix = 0 }
+    mix = min(1, mix + max(0, dt) / 0.12); if mix == 1 { previous = nil } }
   func stride(at p: CGPoint, hot: Bool) -> UInt8 { if hot { return 1 }
     if band == .street && !damped && viewport.contains(p) { return 1 }
     return band != .province && (viewport.contains(p) || band == .street && viewport.cityDistance(to: p) < viewport.width) ? 2 : 4 } }

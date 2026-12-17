@@ -195,16 +195,21 @@ struct Occupancy: Sendable {
     insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0)) }
   func separation(_ b: inout Locomotion.Body, dt: Float) -> SIMD2<Float> {
     let t = b.kind.trait, p = CGPoint(city: b.p), origin = SIMD2(b.p.x, b.p.y)
-    var correction = SIMD2<Float>.zero, shove = correction, count = 0
+    var nearest = SIMD8<Int32>(repeating: -1), distance = SIMD8<Float>(repeating: .infinity)
     _ = contains(near: p, radius: 3.6) { i in
-      let other = shapes[i], a = other.kind.trait
-      guard other.id != b.id, !a.flies, abs(other.z - b.p.z) < t.stepH else { return false }
-      let q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), r = t.radius + other.radius, d2 = simd_length_squared(d)
-      guard d2 < r * r else { return false }
-      let length = sqrt(d2), n = length > 0.001 ? d / length : SIMD2<Float>(b.id < other.id ? -1 : 1, 0)
+      let shape = shapes[i], q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), d2 = simd_length_squared(d), r = t.radius + shape.radius
+      guard shape.id != b.id, d2 < r * r, d2 <= distance[7], abs(shape.z - b.p.z) < t.stepH, !shape.kind.trait.flies else { return false }
+      var k = 0
+      while k < 8, distance[k] < d2 || distance[k] == d2 && shapes[Int(nearest[k])].id < shape.id { k += 1 }
+      guard k < 8 else { return false }
+      for j in stride(from: 7, to: k, by: -1) { distance[j] = distance[j-1]; nearest[j] = nearest[j-1] }
+      nearest[k] = Int32(i); distance[k] = d2; return false }
+    var correction = SIMD2<Float>.zero, shove = correction
+    for k in 0..<8 { let i = Int(nearest[k]); if i < 0 { break }
+      let other = shapes[i], a = other.kind.trait, q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), r = t.radius + other.radius
+      let length = sqrt(distance[k]), n = length > 0.001 ? d / length : SIMD2<Float>(b.id < other.id ? -1 : 1, 0)
       if a.mass >= 25 * t.mass { shove += n * (6 * (1 - length / r)) }
-      correction += n * ((r - length) * 0.8 * a.mass / (t.mass + a.mass)); count += 1
-      return count == 8 }
+      correction += n * ((r - length) * 0.8 * a.mass / (t.mass + a.mass)) }
     if simd_length_squared(shove) >= 1 { b.panic = 2 }
     return Locomotion.limit(correction / dt, t.vmax * 0.5) + Locomotion.limit(shove, 1.5 * t.vmax) }
 }
@@ -283,9 +288,11 @@ extension Locomotion {
     c.prevS = c.s
     let speed: CGFloat = c.role == .military && returning ? 3 : CGFloat(c.body.kind.vmax)
     if c.role.isWalker {
-      let end = c.lane.end
+      let end = c.lane.end, start = c.position(1), remaining = start.cityDistance(end)
       c.body.ctl = c.role == .kaiju ? .flow(.kaijuPath) : returning ? .flow(.golemHome) : .seek(.init(Float(end.x), Float(end.y), 0))
-      c.s = min(c.lane.length, c.s + speed * WorldClock.dt)
+      let dir = start.cityUnit(to: end), v = min(speed, remaining / WorldClock.dt)
+      c.body.desired = .init(Float(dir.dx * v), Float(dir.dy * v))
+      c.s = remaining <= speed * WorldClock.dt ? c.lane.length : c.s + CGFloat(simd_length(c.body.desired)) * WorldClock.dt
     } else {
       var rail = Driver(path: .init(edges: [c.lane]), style: c.role.style, cruise: speed, start: Motion.date(c.since), s: c.s, distance: c.s)
       for _ in 0..<4 { rail.advance(speed * WorldClock.dt / 4, dt: WorldClock.dt / 4) }
