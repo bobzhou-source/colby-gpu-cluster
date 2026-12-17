@@ -1277,7 +1277,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     let front = Float(s.lengthTexels / 2 - 2) + 0.5, z: Float = s == .serviceTruck ? 13.5 : 12.5, b = car.braking
     // Two headlamps at the front lens faces (sculpt: x = e…e+1, y = ±(w−4), z = r+6…r+9).
     if headlightsOn { let lens = Float(s.widthTexels / 2 - 6)
-      for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 0.92 * lamp, ahead, side: side) } }
+      for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 1.22 * lamp, ahead, side: side) } }
     if headlightsOn || b { light(-front - 1, z, b ? brake : tail, b ? 1.05 : 0.75, b ? 0.58 : 0.34, behind) }
     if car.yieldingToResponse && b { light(-front - 3, z, brake, 1.88, 1.6) }
     if headlightsOn && s == .serviceTruck && car.response == nil { light(Float(axle(s) - 11), Float(s.heightTexels - 1), amber, 0.52, 0.38) }

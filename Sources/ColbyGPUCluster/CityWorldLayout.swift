@@ -362,7 +362,7 @@ struct Locomotion: Sendable {
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
       (self.id, self.kind, self.plot, self.p, prev, self.hp, self.slot, self.member, floor) = (id, kind, plot, p, p, hp, slot, member, p.z) }
     func arc(_ t: Float) -> SIMD3<Float> { cityBallistic(launch, launchV, t) }
-    func absorbable(at now: Double) -> Bool { target < 0 && now - since >= 60 }
+    var reclamation: Float = 0
     func position(_ alpha: Double) -> SIMD3<Float> { let a = Float(alpha)
       if impactTime == 0 { guard let bend else { return prev + (p - prev) * a }
         let first = simd_distance(prev, bend), last = simd_distance(bend, p), d = a * (first + last)
@@ -492,7 +492,7 @@ struct Locomotion: Sendable {
       let ord = offset + 1, start = boxes.count, dirty = changed?.contains(UInt16(ord)) != false
       if reuse && !dirty { boxes.append(contentsOf: old[ranges[ord]]) }
       else { for slot in 0..<(p.isCivic ? 1 : p.buildings.count) { guard let plan = plans[.init(plotID: p.id, slot: slot)] else { continue }
-        assert(plan.solids.allSatisfy { field.perimeterRects[ord].contains($0.footprint) })
+        assert(plan.solids.first.map { field.perimeterRects[ord].contains($0.footprint) } ?? true)
         boxes.append(contentsOf: plan.solids) } }
       let range = start..<boxes.count
       boxRange.append(range)
@@ -645,8 +645,11 @@ struct Locomotion: Sendable {
     return b.surface == .water }
   mutating func absorb(at p: CGPoint, field f: inout WorldField, step: Int) {
     let now = Double(step) * WorldClock.dt
-    for i in corpses.indices.reversed() where corpses[i].absorbable(at: now) && p.cityDistance(CGPoint(city: corpses[i].p)) <= 1.6 {
-      recycle(i, .absorb, &f, step) } }
+    for i in corpses.indices.reversed() where corpses[i].target < 0 {
+      let proximity = 1 - Curve.ss(0.8, 1.8, Float(p.cityDistance(CGPoint(city: corpses[i].p))))
+      let age = Curve.psi(Float(now - corpses[i].since) / 45)
+      corpses[i].reclamation += Self.dt * proximity * (0.4 + age)
+      if corpses[i].reclamation >= 1 { recycle(i, .absorb, &f, step) } } }
   private mutating func recycle(_ index: Int, _ kind: Event.Kind, _ f: inout WorldField, _ step: Int) {
     let b = corpses.remove(at: index); retire(b, kind, at: b.p, step: step)
     guard let i = f.index(CGPoint(city: b.p)) else { return }
@@ -1353,7 +1356,10 @@ extension CityOccupancy { static let propBlockers: [Tag: CGFloat] = [
     for plot in scape.plots { let slab = plot.footprint
       register(rect: plot.isCivic ? slab.cityInset(-4.5) : slab, tag: .plot)
       register(rect: slab.cityInset(0.8), tag: .plotCore)
-      for mass in plot.buildings { register(rect: mass.footprint(at: slab.origin), tag: .building) }
+      for (slot, mass) in plot.buildings.enumerated() {
+        register(rect: mass.footprint(at: slab.origin), tag: .building)
+        if !plot.isCivic { let design = Pavilion.Design(plot: plot, building: mass, slot: slot, construction: false)
+          for solid in design.frontage(at: Pavilion.origin(plot: plot, building: mass)) { register(rect: solid.footprint, tag: .fixture) } } }
       for shop in plot.shops { register(center: (shop.x, shop.y), half: 0.4, tag: .shop) }
       for tree in plot.trees { register(center: (tree.x, tree.y), half: 0.3, tag: .tree) }
       register(center: (plot.lotCorner.x, plot.lotCorner.y), half: 0.5, tag: .lotCorner) }
@@ -1436,9 +1442,8 @@ enum CityPlacementResolver { static let slabZ: CGFloat = CityWorldDirector.plotS
     guard occupancy.isClear(rect, against: mask), world.surface(for: rect) != nil else { return nil }
     if occupancy.isClear(rect, against: slab) { return 0 }
     return world.podiumContains(rect.cityInset(-slabEdgeInset)) ? slabZ : nil }
-  static func buildingDressing(_ r: CGRect) -> [CGRect] { var front = r
-    front.size.height += CityNavGraph.buildingFrontDepth
-    return [front, CityNavGraph.buildingYard(r), .init(x: r.midX - 0.9, y: r.maxY, width: 1.8, height: 1.2)] }
+  static func buildingDressing(_ r: CGRect) -> [CGRect] {
+    [r, CityNavGraph.buildingYard(r), .init(x: r.midX - 0.9, y: r.maxY, width: 1.8, height: 1.2)] }
   private typealias Prop = CityPlacementPlan.Prop
   // Claim in priority order: intersection equipment, activities, furniture, fleet, commuters.
   static func resolve(scape: CityScape, occupancy: inout CityOccupancy, groundBounds: CGRect? = nil) -> CityPlacementPlan {
@@ -1981,7 +1986,9 @@ extension Locomotion {
   private func distance(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { simd_length(xy(a - b)) }
   func standable(_ p: SIMD3<Float>, _ f: WorldField) -> Bool { dry(p, f) != nil }
   func displace(_ b: inout Body, _ field: WorldField, dt: Float) {
-    let mode = b.kind.trait, here = SIMD2(b.p.x, b.p.y), previous = SIMD2(b.prev.x, b.prev.y)
+    let mode = b.kind.trait
+    if sweep(b.prev, b.p, field) != nil { let goal = b.p; b.p = b.prev; b.p = slide(&b, to: goal, field) }
+    let here = SIMD2(b.p.x, b.p.y), previous = SIMD2(b.prev.x, b.prev.y)
     var displacement = here - previous + occupancy.separation(&b, dt: dt) * dt
     for foot in planted { let d = previous - SIMD2(Float(foot.x), Float(foot.y)), distance = simd_length(d)
       guard distance < 7 else { continue }

@@ -140,6 +140,26 @@ enum CityVoxelBuildings {
     var clock: Bool { masonry && variants == 1 }
     var arcade: Bool { course < 3 && (variants == 1 || variants == 3 || variants == 8) && w >= 140 }
     var doorX: Int { winged ? w / 3 : w * (variants % 2 == 0 ? 44 : 56) / 100 }
+    var arcadeRadius: Int { min(69, doorX - 8, w - doorX - 8) }
+    static let entrySteps: [(margin: Int, lift: Int, depth: Int, rise: Int)] = [(7, 0, 16, 3), (5, 3, 11, 4), (4, 7, 7, 5)]
+    static let arcadeOffset = 20, pillarWidth = 8, pillarDepth = 9, plinthWidth = 12, plinthDepth = 13
+    func frontage(at base: CGPoint, finished: Bool = true, scaffold: Scaffold? = nil) -> [CityWorldBox] {
+      func solid(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int) -> CityWorldBox {
+        .init(x: base.x + Scale.world(x), y: base.y + Scale.world(y), w: Scale.world(w), d: Scale.world(d),
+              z0: Scale.world(slab + z), z1: Scale.world(slab + z + h)) }
+      var solids = finished ? Self.entrySteps.map { s in solid(doorX - doorW / 2 - s.margin, d, s.lift, doorW + 2 * s.margin, s.depth, s.rise) } : []
+      if finished, arcade, scaffold?.design.scaffoldFace != .front {
+        for i in 0...3 { let p = doorX - arcadeRadius + arcadeRadius * 2 * i / 3
+          solids.append(solid(p - Self.plinthWidth / 2, d + Self.arcadeOffset - 2, 0, Self.plinthWidth, Self.plinthDepth, 6))
+          solids.append(solid(p - Self.pillarWidth / 2, d + Self.arcadeOffset, 6, Self.pillarWidth, Self.pillarDepth, doorH + plinth - 14)) } }
+      if let scaffold { for u in [scaffold.left, scaffold.middle, scaffold.right] {
+        func post(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int) {
+          let a = scaffold.localPoint(u, v), b = scaffold.localPoint(u + w, v + d)
+          solids.append(solid(min(a.x, b.x), min(a.y, b.y), z, abs(a.x - b.x), abs(a.y - b.y), h)) }
+        post(u - 2, scaffold.outer - 2, 0, 6, 6, scaffold.footingHeight)
+        post(u, scaffold.outer, scaffold.footingHeight, 3, 3, scaffold.span)
+        post(u, 0, scaffold.footingHeight, 3, 2, scaffold.span) } }
+      return solids }
     var doorW: Int { min(46, max(Scale.minBuildingDoorWidthTexels + 2 * doorLeafInset, w * 27 / 100)) }
     var doorH: Int { min(60, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
     var doorLamp: XYZ { .init(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
@@ -306,14 +326,15 @@ enum CityVoxelBuildings {
       let top = Ruins.shellTop(bottom: slab, eave: slab + (condition.collapsed.contains(slot) ? min(height, Scale.texels(1.3)) : height), stage: decay) - slab
       (form, solids, layout) = (.shell(ruin ?? .collapsed, top), BuildingPlan.walls(footprint, z: foundationZ, top: top, entrance: base.x + Scale.world(design.doorX)), nil)
     } else if let previous, reuseMasonry, previous.look.matchesGeometry(of: look), previous.era == era,
-              previous.telemetryRoof == host, previous.solids.count == 1 {
+              previous.telemetryRoof == host, !previous.solids.isEmpty, { if case .shell = previous.form { return false }; return true }() {
       (form, solids, layout) = (previous.form, previous.solids, previous.roof)
     } else {
       layout = complete ? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: host) : nil
       let top = stack(design: design, building: building, activity: activity, height: height, complete: complete, era: era, layout: layout, masonry: masonry).worldBox(at: base)
-      let scaffolding = activity.intact && scaffold(for: design, state: assigned, height: height, complete: complete, era: era, remodel: look.remodel) != nil
+      let staging = activity.intact ? scaffold(for: design, state: assigned, height: height, complete: complete, era: era, remodel: look.remodel) : nil
       let drawn = Scale.texels(top.maxZ - foundationZ)
-      (form, solids) = (scaffolding ? .scaffold(drawn) : .intact(drawn), [top]) }
+      (form, solids) = (staging != nil ? .scaffold(drawn) : .intact(drawn),
+                        [footprint.cityBox(foundationZ, top.maxZ)] + design.frontage(at: base, finished: complete && activity.intact, scaffold: staging)) }
     let bounds = BuildingPlan.envelope(solids) ?? footprint.cityBox(foundationZ, foundationZ)
     if reuseMasonry, var previous {
       previous.update(form: form, bounds: bounds, solids: solids, look: look, era: era, roof: layout, telemetryRoof: host)
@@ -724,8 +745,8 @@ enum CityVoxelBuildings {
     private mutating func colonnade(_ span: RoofSpan, side: Bool, start: Int, length: Int, floor: Int, deck: Int, offset: Int) {
       let count = side ? max(1, length / 48) : 3, limestone = mix(stone, paper, 68), spring = deck - 19
       for i in 0...count { let p = start + length * i / count
-        face(span, side, p - 4, floor, 8, spring - floor, out: offset, depth: 9, limestone)
-        for level in [floor, spring - 5] { face(span, side, p - 6, level, 12, 6, out: offset - 2, depth: 13, mix(stone, paper, 42)) }
+        face(span, side, p - Design.pillarWidth / 2, floor, Design.pillarWidth, spring - floor, out: offset, depth: Design.pillarDepth, limestone)
+        for level in [floor, spring - 5] { face(span, side, p - Design.plinthWidth / 2, level, Design.plinthWidth, 6, out: offset - 2, depth: Design.plinthDepth, mix(stone, paper, 42)) }
         guard i < count else { break }
         let width = start + length * (i + 1) / count - p, wall = facade(span, side, p, out: offset)
         MasonryGrammar(stone: limestone, cap: paper).arch(&stack, wall, 0, spring - 3, width, 16, 6, 9, deck: deck) } }
@@ -740,13 +761,13 @@ enum CityVoxelBuildings {
       box(x + doorLeafInset, d + 5, z + 1, design.doorW - 2 * doorLeafInset, 3, h, door, .wood, group: Mask.door, ao: 44)
       for u in pitches(6, width - doorLeafInset, 6) { box(x + u, d + 8, z + 3, 1, 1, h - 5, mix(door, ink, 40), .wood) }
       box(x + width / 2 - 1, d + 8, z + h / 2 - 2, 3, 4, 3, brass, .metal)
-      for (margin, lift, depth, rise, tint) in [(7, 0, 16, 3, stone), (5, 3, 11, 4, mix(stone, paper, 24)), (4, 7, 7, 5, mix(stone, paper, 36))] {
-        box(x - margin, d, slab + lift, width + 2 * margin, depth, rise, tint) }
+      for (step, tint) in zip(Design.entrySteps, [stone, mix(stone, paper, 24), mix(stone, paper, 36)]) {
+        box(x - step.margin, d, slab + step.lift, width + 2 * step.margin, step.depth, step.rise, tint) }
       if !unknown { let lamp = Texel(design.doorLamp)
         fit(Self.doorLantern, x: lamp.x, y: lamp.y, z: lamp.z) }
       guard scaffoldFace != .front else { return }
-      if design.arcade { let deck = z + h + 11, radius = min(69, design.doorX - 8, w - design.doorX - 8), left = design.doorX - radius
-        colonnade(design.wing, side: false, start: left, length: radius * 2, floor: slab, deck: deck, offset: 20)
+      if design.arcade { let deck = z + h + 11, radius = design.arcadeRadius, left = design.doorX - radius
+        colonnade(design.wing, side: false, start: left, length: radius * 2, floor: slab, deck: deck, offset: Design.arcadeOffset)
         balcony(left - 5, d, deck + 2, radius * 2 + 10, 32)
         return }
       awning(x - 7, z + h + 7, width + 14)
