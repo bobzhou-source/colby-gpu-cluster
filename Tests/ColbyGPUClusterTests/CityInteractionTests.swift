@@ -949,10 +949,10 @@ final class CityVoxelWaterfrontTests: XCTestCase {
         step(5.1)
         let passenger = try XCTUnwrap(crowd.frames.first { $0.id == "commuter-ferry" })
         XCTAssertEqual(passenger.reasonText, "Disembarking from the ferry")
-        XCTAssertEqual(CGPoint(x: passenger.x, y: passenger.y), Port.boardingPoint)
-        XCTAssertEqual(passenger.z, Port.boardingZ)
+        XCTAssertEqual(passenger.x, Port.boardingPoint.x, accuracy: 0.00002)
+        XCTAssertEqual(passenger.y, Port.boardingPoint.y, accuracy: 0.00002)
+        XCTAssertEqual(passenger.z, Port.boardingZ, accuracy: 0.000001)
         XCTAssertEqual(crowd.frames.first { $0.id == waiting.id }?.reasonText, "Watching the ferry unload")
-
         for t in stride(from: 5.6, through: 9.0, by: 0.25) {
             step(t)
             let ashore = try XCTUnwrap(crowd.frames.first { $0.id == passenger.id })

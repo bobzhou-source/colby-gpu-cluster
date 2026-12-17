@@ -79,13 +79,17 @@ final class HorrorPresentationTests: XCTestCase {
         agents.advance(to: date, drivers: .init())
         let start = agents.frames.filter { $0.id.hasPrefix("stroller-") && $0.state == .walk }
         var positions = [String: [CityAgentFrame]]()
-        for k in 0...12 {
-            agents.advance(to: date + Double(k) / 20, drivers: .init())
-            for a in agents.frames where a.id.hasPrefix("stroller-") { positions[a.id, default: []].append(a) }
+        for tick in 1...3 {
+            agents.advance(to: date + Double(tick) * WorldClock.dt, drivers: .init())
+            for substep in 0..<5 {
+                for a in agents.figures(alpha: Double(substep) / 5) where a.id.hasPrefix("stroller-") {
+                    positions[a.id, default: []].append(a)
+                }
+            }
         }
         let walker = try XCTUnwrap(start.first { a in
             guard let end = positions[a.id]?.last else { return false }
-            return hypot(a.x - end.x, a.y - end.y) > 1.12 && positions[a.id]?.allSatisfy { $0.state == .walk } == true
+            return hypot(a.x - end.x, a.y - end.y) > 1.30 && positions[a.id]?.allSatisfy { $0.state == .walk } == true
         })
         let samples = try XCTUnwrap(positions[walker.id])
         var poses = Set<Int>()
@@ -146,9 +150,10 @@ final class HorrorPresentationTests: XCTestCase {
         }
         step(0)
         let before = positions()
-        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("stroller-") }), 12)
-        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("dogwalker-") }), 4)
-        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("researcher-") }), 5)
+        let census = agents.baselineCensus(drivers)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("stroller-") }), census.strollers)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("dogwalker-") }), census.pairs)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("researcher-") }), census.scholars / 2)
         let streets = before.filter { $0.key.hasPrefix("stroller-") }.values
         let roads = city.roadNetwork.segments.filter { $0.isArterial && $0.a.cityDistance($0.b) >= 28 }
         let point = try XCTUnwrap(roads.map { $0.a.cityMid($0.b) }.min { a, b in

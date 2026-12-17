@@ -213,7 +213,7 @@ enum CityWorldDirector {
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target
             ?? world.containments.lazy.filter { $0.value.strength > 0 && world.phase($0.key).map { $0 == .spreading || $0 == .holding } == true }.map(\.key).min().flatMap(center)
         let golem = world.crews.first { $0.role == .golem }, working = golem?.phase == .working
-        let ward = threat != nil || show == .golemWard || working, runes = CityWorldSimulation.titanWakeTarget(cpuFraction: s.cpuLoad)
+        let ward = threat != nil || s.thermal != nil || show == .golemWard || working, runes = CityWorldSimulation.titanWakeTarget(cpuFraction: s.cpuLoad)
         let bloom = world.wardSince.map { still ? 1 : window(world.beat - $0, 0, 1.15) } ?? 0
         f.golem = .init(runes: runes, birds: !ward && runes == 0 && p.golemBirds ? 2 : 0,
             ward: ward ? 1 : 0, center: l.wardCenter, radius: l.wardRadius,

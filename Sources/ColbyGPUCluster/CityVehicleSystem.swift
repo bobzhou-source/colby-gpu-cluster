@@ -608,7 +608,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
       if side > 0.02, side < g.half + 0.15, gap >= -0.05, gap < min(7, best?.1 ?? .infinity), car.pose(max(0, gap)).1.dot(d) >= 0.9 { best = (g, max(0, gap)) } }
     return best }
   func limits(_ ids: [String], _ cars: inout [Driver], state: inout RoadState, nearby: Occupancy, pedestrians: [Occupied], at date: Date, dt: Double) -> [Limit] {
-    var limits = cars.map { Limit(speed: $0.desiredSpeed, heading: $0.heading, forecast: $0.pose(max($0.speed, 1) * 0.5)) }
+    var limits = cars.map { Limit(speed: $0.desiredSpeed, heading: $0.heading, forecast: $0.pose(max($0.speed * 0.6, $0.style.length))) }
     for (j,o) in state.owners { if let i = o.index(in: ids) {
         let car = cars[i], moved = o.entry.toward(nearby.positions[i]).dot(o.direction), zone = junctionBoxes[j]
         if (0..<o.gap + 0.5).contains(moved) || car.overlaps(zone.cityInset(-Self.zebraReach - 0.06)) { limits[i].committed = true
@@ -657,7 +657,9 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
         let b = cars[j], q = limits[j].forecast, k = limits[j].heading
         if !lane.turn, lane == b.lane.id, h == p.1, k == q.1 { return false }
         let other = nearby.positions[j]
-        guard a.hits(p, b, (other,k)) || a.hits(p, b, q) else { return false }
+        let blocked = a.hits(p, b, (other,k)), blocks = b.hits(q, a, (origin,h))
+        if blocked != blocks { return blocked }
+        guard blocked || a.hits(p, b, q) else { return false }
         let crossing = onZebra(a, at: origin, heading: h), otherCrossing = onZebra(b, at: other, heading: k)
         if crossing != otherCrossing { return otherCrossing }
         if limits[i].committed != limits[j].committed { return limits[j].committed }
@@ -665,7 +667,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
         return my > theirs + 0.01 || (abs(my - theirs) <= 0.01 && ids[i] > ids[j])
       }) { limits[i].stop(0) } }
     for i in cars.indices where limits[i].gap < 9 && !limits[i].committed {
-      let car = cars[i], target = car.pose(limits[i].gap)
+      let car = cars[i]
+      if onZebra(car, at: car.position, heading: car.heading) {
+        // Clear the stripes; swept collision checks still apply.
+        limits[i].speed = car.desiredSpeed; limits[i].gap = .infinity; continue }
+      let target = car.pose(limits[i].gap)
       guard onZebra(car, at: target.0, heading: target.1) else { continue }
       var gap = limits[i].gap
       repeat { gap = max(0, gap - 0.2) } while gap > 0 && onZebra(car, at: car.pose(gap).0, heading: car.pose(gap).1)
@@ -1093,10 +1099,10 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if reduceMotion { for id in driverOrder ?? [] where drivers[id]?.path.loops == false {
       if let length = drivers[id]?.path.length { drivers[id]?.advance(length) } } }
     recentDropoffs.removeAll { date.timeIntervalSince($0.date) > 4 }
-    let alpha = reduceMotion ? 1 : world?.alpha ?? 1
+    let alpha = reduceMotion || authority == nil ? 1 : world?.alpha ?? 1
     func presented(_ id: String, _ d: Driver) -> CGPoint {
-      guard !reduceMotion, let world, let b = drivers.bodies[id], b.prev != b.p else { return d.position }
-      return .init(city: b.position(world.alpha)) }
+      guard alpha < 1, d.distance > 0, !d.finished, let b = drivers.bodies[id], b.prev != b.p else { return d.position }
+      return .init(city: b.position(alpha)) }
     var ledger: [String: CityVehicleAsset] = [:], commute: [String: [Car]] = [:], staged: [Car] = [], traffic: [Car] = []
     ledger.reserveCapacity(trips.count + queue.count + ambientCount + crews.count)
     staged.reserveCapacity(queue.count)
@@ -1123,7 +1129,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         d = nil
         (t.phase, t.origin, t.since, t.rejectedRoute) = (leaving ? .waiting : t.release ? .leaving : .parked, nil, date, nil)
         updated = true }
-      let spot = t.spot, p = t.parked ? spot?.center : d.flatMap { $0.admitted ? presented(id, $0) : nil }
+      let spot = t.spot, p = t.parked || t.phase == .leaving && d?.admitted != true ? spot?.center : d.flatMap { $0.admitted ? presented(id, $0) : nil }
       if t.parked, t.handoff, let job = t.jobID {
         let walk = spot?.walkAccess ?? scape.plots.first(where: { $0.id == t.plot }).map { CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.d + 0.4) } ?? CityBridge.join
         recentDropoffs.append(.init(jobID: job, plotID: t.plot, position: p ?? walk, walkAccess: walk, date: date))

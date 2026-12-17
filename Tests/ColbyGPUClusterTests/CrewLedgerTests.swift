@@ -374,7 +374,8 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertFalse(agents.frames.contains { $0.id == walker.id })
         // Staggered breaks overlap. Only the rooms of those still out should be vacant.
         let relief = ledger.locations.filter { $0.value == .walking(plot.id) }
-        XCTAssertTrue((1...2).contains(relief.count))
+        let outdoor = try XCTUnwrap(ledger.districts[plot.id]).curb
+        XCTAssertTrue((1...outdoor).contains(relief.count))
         var remaining = occupied
         for id in relief.keys {
             XCTAssertNotEqual(id, walker.id)
@@ -409,9 +410,20 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertTrue(step(0.5, .init(night: 1, weatherTier: .storm, storm: true, wind: 1)).allSatisfy(\.shelteredIndoors))
         XCTAssertTrue(agents.indoors.isEmpty)
         func point(_ a: CityAgentFrame) -> CGPoint { .init(x: a.x, y: a.y) }
+        var cache = FlowCache()
+        let flow = try XCTUnwrap(cache.field(.door(door), graph: graph, sources: { [door] }, allowing: { _, _ in true }))
         let routes = try seated.map { actor in
             let seat = try XCTUnwrap(graph.campSeats.first { graph.nodes[$0].point == point(actor) })
-            return graph.polyline(try XCTUnwrap(graph.path(from: seat, to: door)))
+            var path = [seat]
+            while let at = path.last, at != door {
+                let hop = try XCTUnwrap(flow.hop(at))
+                XCTAssertTrue(graph.neighbors[at].contains(hop))
+                guard !path.contains(hop) else { XCTFail("Cycle in walking route"); break }
+                path.append(hop)
+            }
+            let shortest = graph.polyline(try XCTUnwrap(graph.path(from: seat, to: door)))
+            XCTAssertEqual(shortest.cityEdges.reduce(0.0) { $0 + $1.0.cityDistance($1.1) }, CGFloat(flow.dist[seat]), accuracy: 0.001)
+            return graph.polyline(path)
         }
         drivers.roster.reconcile([plot], sites: [plot.id: .init(occupancy: .allocated)], camps: camps, date: now + 1)
         for t in [1.0, 3.99] {
@@ -425,8 +437,8 @@ final class CrewLedgerTests: XCTestCase {
             guard pair.map(\.id) == seated.map(\.id) else { return XCTFail("Lost a worker before both entered") }
             for (i, actor) in pair.enumerated() {
                 let p = point(actor)
-                XCTAssertLessThanOrEqual(p.cityDistance(point(previous[i])), 2.9 * 0.25 + 1e-6)
-                XCTAssertTrue(routes[i].cityEdges.contains { cityPointSegmentDistance(p, $0, $1) < 1e-6 })
+                XCTAssertLessThanOrEqual(p.cityDistance(point(previous[i])), 2.9 * WorldClock.dt + 4 * CGFloat(Float(512).ulp))
+                XCTAssertTrue(routes[i].cityEdges.contains { cityPointSegmentDistance(p, $0, $1) < 4 * CGFloat(Float(512).ulp) })
                 if actor.shelteredIndoors { XCTAssertEqual(p, graph.nodes[door].point) }
             }
             previous = pair

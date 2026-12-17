@@ -633,7 +633,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if wrecks.count == 16 {
                 guard crash.crushed, let oldest = wrecks.min(by: { ($0.value.step, $0.key) < ($1.value.step, $1.key) }) else { continue }
                 wrecks[oldest.key] = nil }
-            crash.step = clock.step; wrecks[i] = crash
+            if crash.crushed { crash.step = clock.step }; wrecks[i] = crash
             field.depositRubble(i, max(field.rubble[i], crash.crushed ? 96 : 160)); field.markDecals()
             if crash.crushed { continue }
             shock(field.center(i), 2.5, 8, 1)
@@ -1650,8 +1650,9 @@ struct CitySceneEntity: Equatable {
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
         (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, sortKey, target, hits, radius)
         self.box = box ?? .around(x: a.x, y: a.y, radius: 0.22, z0: a.z, z1: a.z + 1.3)
-        depthBounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
-        projectedVisualBounds = visual ?? depthBounds }
+        let bounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
+        projectedVisualBounds = visual ?? bounds
+        depthBounds = layer == .aerial ? bounds.union(projectedVisualBounds) : bounds }
     func onScreen(camera: CityCamera) -> Self { var next = self
         let r = camera.placing(projectedVisualBounds)
         (next.visualBounds, next.hitBounds) = (r, r.insetBy(dx: -max(0, minimumHitRadius - r.width / 2), dy: -max(0, minimumHitRadius - r.height / 2)))

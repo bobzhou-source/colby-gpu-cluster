@@ -188,17 +188,18 @@ struct Occupancy: Sendable {
         i = next[i] }
       return false } }
   struct Shape: Sendable { let id: UInt32, kind: Locomotion.Kind; var radius: Float, z: Float = 0, panic = false, loose = false
-    var heading: CGVector?, style: CityScale.Vehicle? }
+    var heading: CGVector?, style: CityScale.Vehicle?, carrier: Int? }
   var shapes: [Shape] = []
   mutating func insert(_ p: CGPoint, _ shape: Shape) { append(p); shapes.append(shape) }
   mutating func insert(_ b: Locomotion.Body) { guard b.surface == .ground, !b.winching else { return }
-    insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0)) }
+    let carrier: Int? = if case .crew(let slot) = b.owner { slot } else { nil }
+    insert(.init(city: b.p), .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius, z: b.p.z, panic: b.panic > 0, carrier: carrier)) }
   func separation(_ b: inout Locomotion.Body, dt: Float) -> SIMD2<Float> {
     let t = b.kind.trait, p = CGPoint(city: b.p), origin = SIMD2(b.p.x, b.p.y)
     var nearest = SIMD8<Int32>(repeating: -1), distance = SIMD8<Float>(repeating: .infinity)
     _ = contains(near: p, radius: 3.6) { i in
       let shape = shapes[i], q = positions[i], d = origin - SIMD2(Float(q.x), Float(q.y)), d2 = simd_length_squared(d), r = t.radius + shape.radius
-      guard shape.id != b.id, d2 < r * r, d2 <= distance[7], abs(shape.z - b.p.z) < t.stepH, !shape.kind.trait.flies else { return false }
+      guard shape.id != b.id, shape.carrier != b.slot, d2 < r * r, d2 <= distance[7], abs(shape.z - b.p.z) < t.stepH, !shape.kind.trait.flies else { return false }
       var k = 0
       while k < 8, distance[k] < d2 || distance[k] == d2 && shapes[Int(nearest[k])].id < shape.id { k += 1 }
       guard k < 8 else { return false }
@@ -684,8 +685,8 @@ struct Locomotion: Sendable {
             if abs(q[axis] - end) < 0.001 { (b.surface, b.since) = (.roof, now) } }
           continue } }
       if b.kind == .zombie && b.surface == .ground && (b.tactic == .pound || b.hit >= 0 && step - b.hit < 4), climb(&b, step, f) { continue }
-      b.v.x += (b.desired.x - b.v.x) * 0.6 + push.x; b.v.y += (b.desired.y - b.v.y) * 0.6 + push.y; b.v.z = 0
       if b.surface == .ground { let dv = occupancy.separation(&b, dt: Self.dt); push += SIMD3(dv.x, dv.y, 0) }
+      b.v.x += (b.desired.x - b.v.x) * 0.6 + push.x; b.v.y += (b.desired.y - b.v.y) * 0.6 + push.y; b.v.z = 0
       let speed = simd_length_squared(b.v), vmax = b.kind.vmax
       if speed > vmax * vmax { b.v *= vmax / sqrt(speed) }
       var q = b.p + b.v * Self.dt
@@ -2015,9 +2016,17 @@ extension Locomotion {
     let u = unit(xy(center - p)), side = Float(member == 0 ? 0 : member.isMultiple(of: 2) ? (member + 1) / 2 : -(member + 1) / 2)
     return p + SIMD3(-u.y, u.x, 0) * (side * 0.78) - SIMD3(u.x, u.y, 0) * (member < 3 ? 0 : 0.7) }
   func steer(_ b: Body, to p: SIMD3<Float>, speed: Float, _ f: WorldField, _ r: CGRect? = nil) -> SIMD2<Float> {
-    let v = Self.limit(xy(p - b.p) / Self.dt, speed), q = b.p + SIMD3(v.x, v.y, 0) * Self.dt
-    if b.tactic == .kite && b.plot != 0 && !f.perimeterRects[Int(b.plot)].contains(CGPoint(city: q)) { return .zero }
-    return r?.contains(CGPoint(city: q)) == false ? .zero : v }
+    let delta = xy(p - b.p), length = simd_length(delta)
+    guard length > 0.001 else { return .zero }
+    let dir = delta / length, side = SIMD2(-dir.y, dir.x) * (b.id.isMultiple(of: 2) ? 1 : -1)
+    for k in 0..<5 {
+      let v = switch k { case 0: dir; case 1: (dir + side) * 0.7071068; case 2: (dir - side) * 0.7071068; case 3: side; default: -side }
+      let q = b.p + SIMD3(v.x, v.y, 0) * min(0.55, length), floor = support(q, f)
+      if k == 0, b.kind == .zombie, floor.surface != .air { return dir * min(speed, length / Self.dt) }
+      if b.tactic == .kite && b.plot != 0 && !f.perimeterRects[Int(b.plot)].contains(CGPoint(city: q)) { continue }
+      if floor.surface == .ground, floor.z >= b.p.z - b.kind.trait.stepH, r?.contains(CGPoint(city: q)) != false, sweep(b.p, q, f) == nil {
+        return v * min(speed, length / Self.dt) } }
+    return .zero }
   private func exit(_ b: Body, _ f: WorldField) -> SIMD3<Float>? {
     let ord = Int(b.plot), r = (f.islandOrd[ord] ? f.plotRects[ord] : f.perimeterRects[ord]).cityInset(0.5)
     guard !r.isEmpty else { return nil }
@@ -2030,18 +2039,20 @@ extension Locomotion {
     if let last = b.route.last, distance(last, b.p) < 0.1 { b.route.removeLast() }
     if let last = b.route.last, sweep(b.p, last, f) != nil { b.route.removeAll(keepingCapacity: true); b.reroute = step }
     if b.route.isEmpty, step >= b.reroute, sweep(b.p, p, f) != nil { guard plans.admit(b.id) else { return .zero }
-      let start = b.p, search = CGRect.citySpan(CGPoint(city: start), CGPoint(city: p)).cityInset(-6)
+      let start = b.p, bounds = b.kind.crew && !barriers.isEmpty ? f.perimeterRects[Int(b.plot)] : .null
+      let search = CGRect.citySpan(CGPoint(city: start), CGPoint(city: p)).union(bounds).cityInset(-6)
       var nodes = [start, p]
       func corners(_ box: CityWorldBox) { for q in box.footprint.cityInset(-0.42).cityCorners {
         if let n = dry(pos(q, start.z), f, r) { nodes.append(n) } } }
-      nearby(search) { _, box in corners(box) }; nearbyBarrier(search, f) { _, box in corners(box) }
+      nearby(search) { _, box in corners(box) }; nearbyBarrier(search, f) { i, box in
+        let mask = f.barrierMask(barrierCell[i]); if mask != 3 && mask != 12 { corners(box) } }
       let indices = Array(nodes.indices)
       let tree = CityMobilityGraph.search(count: nodes.count, from: 0, neighbors: { _ in indices }, cost: { i, j in
         i != j && abs(nodes[i].z - nodes[j].z) <= b.kind.trait.stepH && sweep(nodes[i], nodes[j], f) == nil ? (j, CGFloat(distance(nodes[i], nodes[j]))) : nil
       }, estimate: { CGFloat(distance(nodes[$0], p)) }, goal: { $0 == 1 })
       if tree.destination != nil { b.route = tree.ancestors(from: 1).dropLast().map { nodes[$0] } }; b.reroute = step + 8 }
     let next = b.route.last ?? p
-    if distance(next, b.p) <= b.kind.vmax * Self.dt { return (xy(next - b.p) / Self.dt - xy(b.v) * 0.4) / 0.6 }
+    if !b.route.isEmpty, distance(next, b.p) <= b.kind.vmax * Self.dt { return (xy(next - b.p) / Self.dt - xy(b.v) * 0.4) / 0.6 }
     return steer(b, to: next, speed: min(speed, 3 * distance(b.p, p)), f, r) }
   private typealias WallWork = [Int: (damage: Int, body: UInt32, removing: Bool)]
   private func tile(_ p: SIMD3<Float>) -> Int { Int(floor(p.x / 12)) + 65536 * Int(floor(p.y / 12)) }
@@ -2230,7 +2241,7 @@ extension Locomotion {
     let cover = target != nil && blocked(muzzle, shot), kite = thermal == nil && nearest < 1.6 && !blocked(muzzle, near + Self.chest)
     b.tactic = kite ? .kite : cover ? .flank : nearest > 5 || finish ? .advance : .hold
     if kite { b.desired = steer(b, to: 2 * b.p - near, speed: 2.4, f) }
-    else if cover { b.desired = steer(b, to: p, speed: 1.5, f) }
+    else if cover { b.desired = serviceMove(&b, to: p, f, r, step, speed: 1.5) }
     else if b.tactic == .advance, thermal == nil, alive > 0 || b.kind != .hazmat {
       let goal = (finish || distance(b.p, formation) < 0.7) && alive > 0 ? p : formation
       if distance(b.p, goal) > 0.25 { b.desired = steer(b, to: goal, speed: 1.2, f) } }

@@ -2683,7 +2683,7 @@ extension CityRenderer {
       func layer(_ band: ZoomBand, _ weight: Double) -> Double {
         guard weight > 0 else { return 0 }
         let opacity = weight * strength
-        if !dots.enqueue(frame, at: foot, opacity: opacity, band: band) { return opacity }
+        if frame.activity == .telemetry && band != .street || !dots.enqueue(frame, at: foot, opacity: opacity, band: band) { return opacity }
         dots.indices.append(band == .province ? ~index : index); return 0 }
       let opacity = layer(tier, mix) + (prior.map { layer($0, 1 - mix) } ?? 0)
       guard opacity > 0 else { continue }
