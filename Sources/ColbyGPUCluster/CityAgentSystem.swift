@@ -683,6 +683,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         if !crewWalkers.contains(a.id) && !ambient.contains(a.id) { retire(a.id) } }
     }
     campers = next }
+  private static let approachRadius: CGFloat = 12
   private func access(_ pose: CityActivityActor, cachingFor agent: Agent? = nil) -> Int? {
     guard !pose.afloat, pose.scaffoldLift == nil else { return nil }
     let p = pose.point, exit = pose.footprint?.cityInset(-0.26), nav = graph
@@ -696,13 +697,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let dx = n.x - p.x, dy = n.y - p.y, t = min(hit(p.x, dx, r.minX, r.maxX), hit(p.y, dy, r.minY, r.maxY)) + 0.0001
       return t <= 1 ? .init(x: p.x + dx * t, y: p.y + dy * t) : nil }
     guard let agent else {
-      return nav.nearestNode(to: p, within: 12) { n in
+      return nav.nearestNode(to: p, within: Self.approachRadius) { n in
         eligible(n) && approach(n).map { nav.isClear(segmentFrom: $0, to: n.point) } == true } }
     // Retrying a stranded activity after a closure change must recheck live walls, but never rewalk a static segment.
     let search: ActivityApproaches
     if let prev = agent.approaches, prev.point == p, prev.footprint == exit { search = prev }
     else {
-      search = .init(p, exit, nav.candidates(near: p, within: 12, where: eligible))
+      search = .init(p, exit, nav.candidates(near: p, within: Self.approachRadius, where: eligible))
       agent.approaches = search }
     for i in search.candidates.indices where !search.candidates[i].rejected {
       let n = nav.nodes[search.candidates[i].node]
@@ -804,9 +805,21 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let stillAssignment = drivers.reduceMotion && c.managedByLedger && !a.danger
       if stillAssignment { a.walk = .init(); a.node = a.home; a.deferred = nil; a.speed = 0 }
       if transfer && old != nil && !a.aboard && !stillAssignment {
-        if a.node == nil { a.node = graph.nearestNode(to: a.point, within: 12) { _ in true } }
+        if a.node == nil { a.node = graph.nearestNode(to: a.point, within: Self.approachRadius) { _ in true } }
         if a.home != nil { begin(a); return }
         hold(a, .infinity) }
+      // A counter can be inside a shop's static footprint, with no direct
+      // sightline to the sidewalk. A reassigned patron is not already there.
+      // Travel across town on the street network, then use the local corner
+      // solver only for the final approach from the nearest open frontage.
+      if place, old != nil, !stillAssignment, !a.aboard,
+         a.point.cityDistance(p.point) > Self.approachRadius,
+         a.home.map({ nodePoint($0).cityDistance(p.point) > Self.approachRadius }) ?? true,
+         let start = curb(a.point), let end = curb(p.point), start != end {
+        a.node = start; a.home = end
+        begin(a)
+        return
+      }
       if place || stillAssignment {
         let target = SIMD3(Float(p.point.x), Float(p.point.y), Float(p.foot.z))
         if old == nil || a.aboard || stillAssignment {
@@ -1122,7 +1135,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if crewRosterChanged { refresh() }
     crewRosterChanged = false }
   private func clear(_ p: Node, _ q: Node) -> Bool {
-    if graph.isAir(p.id, q.id) { return stimuli.canTraverse(from: p.point, to: p.point) && stimuli.canTraverse(from: q.point, to: q.point) }
+    if p.airLink(to: q) { return stimuli.canTraverse(from: p.point, to: p.point) && stimuli.canTraverse(from: q.point, to: q.point) }
     return stimuli.canTraverse(from: p.point, to: q.point) }
   private func healthy(_ n: Node) -> Bool { guard n.kind == .doorway, let p = n.plotID, plotByID[p]?.built == true else { return false }
     return drivers.ruinTiers[p] == nil && !drivers.drainedPlotIDs.contains(p) }
@@ -1321,7 +1334,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private func reviewProgress(_ a: Agent, request: Float, world: WorldSnapshot, occupiedStripe: Int?) {
     guard a.free, let start = a.node, let next = a.walk.next, let goal = a.goal, start != goal,
           start != next, a.bypass.isEmpty, !a.walk.waiting || occupiedStripe != nil,
-          !graph.isAir(start, next), graph.nodes[start].deckOrd == 0 else { a.progress = .init(); return }
+          graph.nodes[start].deckOrd == 0, graph.nodes[next].deckOrd == 0 else { a.progress = .init(); return }
     let radius = a.body.kind.trait.radius, q = graph.nodes[next]
     let target = SIMD3(Float(q.x), Float(q.y), Float(q.z)), p = a.body.p
     let distance = simd_distance(p, target)

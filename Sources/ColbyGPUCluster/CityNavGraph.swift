@@ -130,7 +130,8 @@ struct CityPathGraph: Sendable {
         /// `plotZ[deckOrd] + tilt·(p − centre)`; the stored `z` is the idle deck height for static consumers.
         var deckOrd: UInt16 = 0
         var x: CGFloat { point.x }
-        var y: CGFloat { point.y } }
+        var y: CGFloat { point.y }
+        func airLink(to other: Node) -> Bool { (deckOrd == 0) != (other.deckOrd == 0) } }
     static let blockers: [WorldSpace.Statics.Tag: CGFloat] = [
         .road: 0.05, .avenue: 0.05, .intersection: 0, .river: 0, .building: 0.08, .shop: 0.16,
         .hospital: 0.08, .accretion: 0.1,
@@ -284,7 +285,7 @@ struct CityPathGraph: Sendable {
     }
     // Do not cache endpoint-derived metadata separately from the adjacency: a deck moves with its plot.
     static let walkMode: UInt8 = 1, passengerMode: UInt8 = 2, shuttleMode: UInt8 = 4
-    func isAir(_ i: Int, _ j: Int) -> Bool { (nodes[i].deckOrd == 0) != (nodes[j].deckOrd == 0) }
+    func isAir(_ i: Int, _ j: Int) -> Bool { nodes[i].airLink(to: nodes[j]) }
     func traversal(_ i: Int, _ j: Int) -> Surface {
         if isAir(i, j) { return .air }
         let a = nodes[i], b = nodes[j]

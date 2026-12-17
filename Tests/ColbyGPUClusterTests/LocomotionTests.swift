@@ -321,6 +321,30 @@ import simd
         }
     }
 
+    func testRemoteShopReassignmentUsesTheStreetBeforeTakingTheCounterPose() throws {
+        let start = Motion.date(0), city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: start))
+        let paths = CitySceneStaticPaths(scape: city)
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
+        let graph = agents.navGraph
+        let counter = try XCTUnwrap(city.plots.flatMap(\.shops).map { CGPoint(x: $0.x, y: $0.y + 0.9) }
+            .first { !graph.isClear(point: $0) })
+        let origin = try XCTUnwrap(graph.nodes.first { $0.kind == .sidewalk && $0.point.cityDistance(counter) > 50 })
+        let policy = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
+        func sample(_ tick: Int, _ point: CGPoint) throws -> CityAgentFrame {
+            let visitor = CityActivityCitizen(id: "patron", role: .visitor, pose: .init(kind: .telemetry,
+                foot: .init(x: point.x, y: point.y, z: city.groundZ(x: point.x, y: point.y)), state: .idle,
+                reason: "Getting a coffee"), managedByLedger: true)
+            agents.advance(to: start + Double(tick) * WorldClock.dt, drivers: .init(), policy: policy, activityCitizens: [visitor])
+            return try XCTUnwrap(agents.frames.first { $0.id == visitor.id })
+        }
+        let first = try sample(0, origin.point)
+        let next = try sample(1, counter)
+        XCTAssertNil(next.activity, "The patron must not appear to be shopping while still across town")
+        XCTAssertLessThanOrEqual(hypot(next.x - first.x, next.y - first.y), 3.6 * WorldClock.dt + 0.001)
+        let walking = try sample(2, counter)
+        XCTAssertEqual(walking.state, .walk)
+    }
+
     func testStationaryCitizensSeparateAtOccupiedCrosswalk() throws {
         let city = CityScape.build(snapshot: Self.liveColby)
         let traffic = CityTrafficControl(network: city.roadNetwork)
