@@ -159,9 +159,11 @@ final class Hazards: Equatable, Sendable {
     barrier = field.flatMap { $0.barrierCount > 0 ? BarrierGrid($0) : nil } }
   // Each bit represents a contiguous group in the snapshot. Inclusive cell
   // ranges can admit extras, never drop a touching edge or reorder stimuli.
-  private struct StimulusBins: Sendable {
+  // A query borrows one reference rather than projecting two SIMD16 masks
+  // from optional storage at every edge of a route search.
+  private final class StimulusBins: Sendable {
     let x, y: CityCellAxis, group: Int
-    private var columns = SIMD16<UInt64>.zero, rows = SIMD16<UInt64>.zero
+    private let columns, rows: SIMD16<UInt64>
     init(_ stimuli: [Stimulus]) {
       var left = CGFloat.infinity, top = left, right = -left, bottom = -left
       for s in stimuli {
@@ -171,10 +173,12 @@ final class Hazards: Equatable, Sendable {
       x = .init(left, count: 16, pitch: max(1, (right - left) / 16))
       y = .init(top, count: 16, pitch: max(1, (bottom - top) / 16))
       group = (stimuli.count + 63) / 64
+      var columns = SIMD16<UInt64>.zero, rows = SIMD16<UInt64>.zero
       for (i, s) in stimuli.enumerated() {
         let bit = UInt64(1) << (i / group), r = abs(s.radius)
         for j in x.cell(s.center.x - r)...x.cell(s.center.x + r) { columns[j] |= bit }
-        for j in y.cell(s.center.y - r)...y.cell(s.center.y + r) { rows[j] |= bit } } }
+        for j in y.cell(s.center.y - r)...y.cell(s.center.y + r) { rows[j] |= bit } }
+      (self.columns, self.rows) = (columns, rows) }
     func candidates(_ left: CGFloat, _ top: CGFloat, _ right: CGFloat, _ bottom: CGFloat) -> UInt64 {
       var horizontal: UInt64 = 0, vertical: UInt64 = 0
       for i in x.cell(left)...x.cell(right) { horizontal |= columns[i] }
@@ -3427,8 +3431,8 @@ extension Locomotion {
         let mask = f.barrierMask(barrierCell[i]); if mask != 3 && mask != 12 { corners(box) } }
       let indices = Array(nodes.indices)
       let tree = CityPathGraph.search(count: nodes.count, from: 0, neighbors: { _ in indices }, cost: { i, j in
-        i != j && abs(nodes[i].z - nodes[j].z) <= b.kind.trait.stepH && !blocked(nodes[i], nodes[j]) ? (j, CGFloat(distance(nodes[i], nodes[j]))) : nil
-      }, estimate: { CGFloat(distance(nodes[$0], p)) }, goal: { $0 == 1 })
+        i != j && abs(nodes[i].z - nodes[j].z) <= b.kind.trait.stepH ? (j, CGFloat(distance(nodes[i], nodes[j]))) : nil
+      }, estimate: { CGFloat(distance(nodes[$0], p)) }, goal: { $0 == 1 }, allowed: { !blocked(nodes[$0], nodes[$1]) })
       if tree.destination != nil { b.route = tree.ancestors(from: 1).dropLast().map { nodes[$0] } }; b.reroute = step + 8 }
     let next = b.route.last ?? p
     if !b.route.isEmpty, distance(next, b.p) <= b.kind.vmax * Self.dt { return (xy(next - b.p) / Self.dt - xy(b.v) * 0.4) / 0.6 }

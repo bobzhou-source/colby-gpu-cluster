@@ -35,10 +35,11 @@ struct FlowCache: Sendable {
         if let hit = cached(key) { return hit }
         let root = g.nodes.count, seeds = sources(), edges = g.neighbors
         let tree = CityPathGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
-            if a == root { return (b, 0) }
+            (b, a == root ? 0 : g.nodes[b].point.cityDistance(g.nodes[a].point))
+        }, allowed: { a, b in
+            if a == root { return true }
             let p = g.nodes[b].point, q = g.nodes[a].point
-            let clear = g.isAir(a, b) ? allowing(p, p) && allowing(q, q) : allowing(p, q)
-            return clear ? (b, p.cityDistance(q)) : nil })
+            return g.isAir(a, b) ? allowing(p, p) && allowing(q, q) : allowing(p, q) })
         let next = g.nodes.indices.map { i in tree.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
         let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
         if fields[key] == nil {
@@ -53,9 +54,11 @@ extension CityPathGraph {
         fileprivate var heap: [(f: CGFloat, id: Int, g: CGFloat)] = []
     }
     static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge], cost: (Int, Edge) -> (Int, CGFloat)?,
-                             estimate: (Int) -> CGFloat = { _ in 0 }, goal: (Int) -> Bool = { _ in false }) -> SearchResult {
+                             estimate: (Int) -> CGFloat = { _ in 0 }, goal: (Int) -> Bool = { _ in false },
+                             allowed: (Int, Edge) -> Bool = { _, _ in true }) -> SearchResult {
         var work = SearchScratch()
-        let end = search(count: count, from: start, scratch: &work, reuse: false, neighbors: neighbors, cost: cost, estimate: estimate, goal: goal)
+        let end = search(count: count, from: start, scratch: &work, reuse: false, neighbors: neighbors, cost: cost,
+                         estimate: estimate, goal: goal, allowed: allowed)
         return .init(distances: work.distances, parents: work.parents, destination: end) }
     private static func search<Edges: Sequence>(count: Int, from start: Int, scratch: inout SearchScratch, reuse: Bool,
                                                 neighbors: (Int) -> Edges, cost: (Int, Edges.Element) -> (Int, CGFloat)?,
@@ -365,12 +368,13 @@ struct CityPathGraph: Sendable {
         let indices = Array(points.indices)
         let tree = Self.search(count: points.count, from: 0, neighbors: { _ in indices }, cost: { i, j in
             guard i != j, j != 0, !(i == 0 && j == 1) else { return nil }
+            return (j, CGPoint(city: points[i]).cityDistance(CGPoint(city: points[j])))
+        }, estimate: { CGPoint(city: points[$0]).cityDistance(b) }, goal: { $0 == 1 }, allowed: { i, j in
             let u = CGPoint(city: points[i]), v = CGPoint(city: points[j])
-            guard permits(u, v, exiting: i == 0), hazards.canTraverse(from: u, to: v),
-                  world.motion.walkable(from: points[i], to: points[j], field: world.field),
-                  onDeck || !surface.blocks(u, v, by: [.road, .river]) || walkable(u, v) else { return nil }
-            return (j, u.cityDistance(v))
-        }, estimate: { CGPoint(city: points[$0]).cityDistance(b) }, goal: { $0 == 1 })
+            return permits(u, v, exiting: i == 0) && hazards.canTraverse(from: u, to: v)
+                && world.motion.walkable(from: points[i], to: points[j], field: world.field)
+                && (onDeck || !surface.blocks(u, v, by: [.road, .river]) || walkable(u, v))
+        })
         guard tree.destination != nil else { return nil }
         return tree.ancestors(from: 1).dropFirst().compactMap { $0 == 0 ? nil : points[$0] }
     }

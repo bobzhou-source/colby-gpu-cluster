@@ -310,9 +310,10 @@ struct CityFleet: Sendable {
   private(set) var census = Census(), seconds = 0.0
   private var lanes: [Int: Lane] = [:], order: [Int] = [], nextID = 0
   private var rosters: [[Int]] = [[], []] // Indexed by Kind; ordinals persist across changes in demand.
+  private var requested = [0, 0], targetIDs: [Int] = []
   private var wave: [String: Double] = [:], portalReady: [Int: Double] = [:], routes: [RouteKey: [Int?]] = [:]
   private var demand: [Double]
-  private var closures = WorldSpace.Closures.empty, closedLanes = Set<Int>()
+  private var closures = WorldSpace.Closures.empty, closedLanes = Set<Int>(), nextClosedLanes = Set<Int>()
   private var shoulder = [Int: CGPoint]()
   private var sweeps = WorldSpace(pitch: 6)
   private struct PassagePoint: Sendable {
@@ -336,10 +337,15 @@ struct CityFleet: Sendable {
     events.removeAll(keepingCapacity: true)
     if closures != self.closures {
       self.closures = closures
-      closedLanes = Set(network.links.indices.filter { i in
-        let link = network.links[i]
-        return closures.blocks(network.points[link.from], network.points[link.to], exiting: true) })
-      routes.removeAll(keepingCapacity: true)
+      nextClosedLanes.removeAll(keepingCapacity: true)
+      for (i, link) in network.links.enumerated() {
+        if closures.blocks(network.points[link.from], network.points[link.to], exiting: true) { nextClosedLanes.insert(i) }
+      }
+      // Shoulder staging needs the new closures even when routing sees the same links.
+      if nextClosedLanes != closedLanes {
+        swap(&closedLanes, &nextClosedLanes)
+        routes.removeAll(keepingCapacity: true)
+      }
     }
     resize(.car, to: Self.carCount(population: population))
     resize(.truck, to: Self.truckCount(ioBytesPerSecond: ioBytesPerSecond))
@@ -372,8 +378,12 @@ struct CityFleet: Sendable {
     // Reserve each starting footprint before anyone moves. Both simulators
     // then see every committed part of the motion, not just the end pose.
     sweeps.reset()
+    // Planning is complete. A target can now be cleared, but none can be
+    // added until the next tick. Recheck eligibility in each priority pass.
+    targetIDs.removeAll(keepingCapacity: true)
     for id in order {
       guard let v = vehicles[id] else { continue }
+      if v.target != nil { targetIDs.append(id) }
       if let hull = roadHull(v) { reserve(hull, for: id) }
       if var path = passages[id] {
         guard requiresExit(v), case let .lane(edge) = v.place else { passages[id] = nil; continue }
@@ -389,13 +399,13 @@ struct CityFleet: Sendable {
     advance(dt: dt, emergencyEdges: emergencyEdges, occupied: occupied)
     // Release sinks first, then admit egress before through traffic. A driver waits
     // on the approach edge until the exit has room, never inside the box.
-    for id in order {
+    for id in targetIDs {
       guard var v = vehicles[id], v.target != nil, case .lane = v.place,
             let node = readyNode(for: v), let goal = goal(for: &v, at: node), node == goal else { continue }
       if canArrive(v, occupied: occupied) { finish(&v); vehicles[id] = v }
     }
     for priority in 0...2 {
-      for id in order {
+      for id in targetIDs {
         guard var v = vehicles[id], v.target != nil, v.place.entryOrder == priority else { continue }
         enter(&v, emergencyEdges: emergencyEdges, occupied: occupied, crewAvailable: crewAvailable)
         vehicles[id] = v
@@ -405,7 +415,15 @@ struct CityFleet: Sendable {
   }
 
   private mutating func resize(_ kind: Kind, to target: Int) {
-    let k = kind.rawValue
+    let k = kind.rawValue, previous = requested[k]
+    guard previous != target else { return }
+    // Only the active/retiring boundary moves. Portal removals trim the
+    // retiring suffix, never the active prefix; new vehicles start active.
+    let end = min(rosters[k].count, max(previous, target))
+    for i in min(previous, target)..<end {
+      vehicles[rosters[k][i]]?.retiring = i >= target
+    }
+    requested[k] = target
     while rosters[k].count < target {
       vehicles[nextID] = Vehicle(id: nextID, owner: rosters[k].count, kind: kind)
       rosters[k].append(nextID)
@@ -413,14 +431,11 @@ struct CityFleet: Sendable {
       events.append(.added(nextID))
       nextID += 1
     }
-    for (i, id) in rosters[k].enumerated() where vehicles[id]?.retiring != (i >= target) {
-      vehicles[id]?.retiring = i >= target
-    }
   }
   private mutating func retireAtPortal() {
     // Remove only contiguous tails so the remaining residents keep their ordinals.
     var removed = Set<Int>()
-    for k in rosters.indices {
+    for k in rosters.indices where rosters[k].count > requested[k] {
       let count = rosters[k].reversed().prefix { id in
         vehicles[id]?.retiring == true && vehicles[id]?.place == .offmap
       }.count
