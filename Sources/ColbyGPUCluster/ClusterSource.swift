@@ -286,7 +286,8 @@ enum StatusFeedMapper {
         guard let fields = raw as? [String: Any] else { return nil }
         let trend = NodeTrend(duty30m: boundedNumber(fields["duty_30m"]), duty3d: boundedNumber(fields["duty_3d"]),
                               wear24h: boundedNumber(fields["wear_24h"]), thermal30m: boundedNumber(fields["thermal_30m"]),
-                              downSince: ISO8601Parsing.date(fields["down_since"]))
+                              downSince: ISO8601Parsing.date(fields["down_since"]),
+                              lastActiveAt: ISO8601Parsing.date(fields["last_active_at"]))
         return trend == NodeTrend() ? nil : trend
     }
     private static func boundedNumber(_ raw: Any?, upper: Double = 1) -> Double? {

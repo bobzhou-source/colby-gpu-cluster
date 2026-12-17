@@ -95,6 +95,12 @@ enum NodeComputeKind: String, CaseIterable, Codable, Sendable {
 struct NodeTrend: Codable, Hashable, Sendable {
     var duty30m, duty3d, wear24h, thermal30m: Double?
     var downSince: Date?
+    var lastActiveAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case duty30m, duty3d, wear24h, thermal30m, downSince
+        case lastActiveAt = "last_active_at"
+    }
 }
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
@@ -377,6 +383,73 @@ struct ServiceSnapshotGate: Sendable {
     func freshness(at now: Date) -> SnapshotRefreshState {
         guard let snapshot else { return .unavailable }
         return now > snapshot.staleAfter ? .stale : snapshot.refreshState
+    }
+}
+
+public struct DurationIntegrator: Equatable, Sendable {
+    public var age: Double = 0
+
+    public init() {}
+
+    public mutating func seed(_ seconds: Double) {
+        if seconds.isFinite { age = max(0, seconds) }
+    }
+
+    public mutating func step(drive: Double, dt: Double, riseScale: Double = 1, decayHalfLife: Double) {
+        if drive > 0 {
+            age += dt * drive * riseScale
+        } else if age != 0 {
+            age *= exp(-0.6931471805599453 * dt / max(1, decayHalfLife))
+            if age < 1e-6 { age = 0 }
+        }
+    }
+
+    public func depth(tau: Double) -> Double {
+        log1p(max(0, age) / max(1, tau))
+    }
+
+    public func blend(tau: Double) -> Double {
+        let d = depth(tau: tau)
+        return d / (1 + d)
+    }
+}
+
+public struct DurationBank: Equatable, Sendable {
+    public enum Axis: Int, CaseIterable, Sendable {
+        case parked, burn, calm, queue, down, jobless, hazard
+    }
+
+    public static let zero = DurationBank()
+
+    private var parked = DurationIntegrator(), burn = DurationIntegrator(), calm = DurationIntegrator()
+    private var queue = DurationIntegrator(), down = DurationIntegrator(), jobless = DurationIntegrator()
+    private var hazard = DurationIntegrator()
+
+    public init() {}
+
+    public subscript(axis: Axis) -> DurationIntegrator {
+        get {
+            switch axis {
+            case .parked: parked
+            case .burn: burn
+            case .calm: calm
+            case .queue: queue
+            case .down: down
+            case .jobless: jobless
+            case .hazard: hazard
+            }
+        }
+        set {
+            switch axis {
+            case .parked: parked = newValue
+            case .burn: burn = newValue
+            case .calm: calm = newValue
+            case .queue: queue = newValue
+            case .down: down = newValue
+            case .jobless: jobless = newValue
+            case .hazard: hazard = newValue
+            }
+        }
     }
 }
 

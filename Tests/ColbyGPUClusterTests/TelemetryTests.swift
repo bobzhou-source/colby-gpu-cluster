@@ -4,6 +4,95 @@ import XCTest
 import CoreGraphics
 import SwiftUI
 
+final class DurationTelemetryTests: XCTestCase {
+    func testNodeTrendDecodesLastActiveAtWithoutRequiringItInOldSnapshots() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let present = #"{"last_active_at":"2026-08-25T23:00:00Z"}"#
+        let absent = #"{"duty30m":0.25}"#
+
+        let trend = try decoder.decode(NodeTrend.self, from: Data(present.utf8))
+        XCTAssertEqual(trend.lastActiveAt, Date(timeIntervalSince1970: 1_787_698_800))
+        let legacy = try decoder.decode(NodeTrend.self, from: Data(absent.utf8))
+        XCTAssertNil(legacy.lastActiveAt)
+        XCTAssertEqual(legacy.duty30m, 0.25)
+    }
+
+    func testStatusFeedKeepsLastActiveAtWhenItIsTheOnlyTrend() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"n15","state":"reserved","gpus_total":4,"gpus_used":4,
+           "trend":{"last_active_at":"2026-08-25T19:00:00.500000-04:00"}},
+          {"name":"n16","state":"idle","gpus_total":4,"gpus_used":0}
+        ],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8),
+                                                      now: Date(timeIntervalSince1970: 1_787_763_600))
+        let updated = try XCTUnwrap(snapshot.nodes.first { $0.name == "n15" })
+        let legacy = try XCTUnwrap(snapshot.nodes.first { $0.name == "n16" })
+        XCTAssertEqual(updated.trend?.lastActiveAt, Date(timeIntervalSince1970: 1_787_698_800.5))
+        XCTAssertNil(legacy.trend)
+    }
+
+    func testDurationDepthAndBlendIncreaseFromMinutesToMonths() {
+        var duration = DurationIntegrator()
+        for seconds: Double in [60, 3_600, 86_400, 604_800, 2_592_000] {
+            let before = duration
+            duration.step(drive: 1, dt: seconds - before.age, decayHalfLife: 60)
+            XCTAssertEqual(duration.age, seconds)
+            XCTAssertGreaterThan(duration.depth(tau: 60), before.depth(tau: 60))
+            XCTAssertGreaterThan(duration.blend(tau: 60), before.blend(tau: 60))
+            XCTAssertLessThan(duration.blend(tau: 60), 1)
+        }
+    }
+
+    func testDurationDecaysByElapsedTimeAndSettlesAtZero() {
+        var duration = DurationIntegrator()
+        duration.seed(8)
+        duration.step(drive: 0, dt: 5, decayHalfLife: 10)
+        XCTAssertEqual(duration.age, 8 / sqrt(2), accuracy: 1e-12)
+        duration.step(drive: -1, dt: 5, decayHalfLife: 10)
+        XCTAssertEqual(duration.age, 4, accuracy: 1e-12)
+        duration.step(drive: 0, dt: 210, decayHalfLife: 10)
+        XCTAssertEqual(duration.age, 4 / 2_097_152, accuracy: 1e-12)
+        duration.step(drive: 0, dt: 10, decayHalfLife: 10)
+        XCTAssertEqual(duration.age, 0)
+        XCTAssertEqual(duration.blend(tau: 60), 0)
+    }
+
+    func testDurationPreservesAnEighteenHourColdSeed() {
+        let capturedAt = Date(timeIntervalSince1970: 1_787_763_600)
+        let lastActiveAt = Date(timeIntervalSince1970: 1_787_698_800)
+        var duration = DurationIntegrator()
+        duration.seed(capturedAt.timeIntervalSince(lastActiveAt))
+        XCTAssertEqual(duration.age, 64_800)
+        XCTAssertEqual(duration.depth(tau: 3_600), log(19), accuracy: 1e-12)
+        duration.seed(.infinity)
+        duration.seed(.nan)
+        XCTAssertEqual(duration.age, 64_800)
+        duration.step(drive: 0.5, dt: 10, riseScale: 2, decayHalfLife: 60)
+        XCTAssertEqual(duration.age, 64_810)
+        duration.seed(-1)
+        XCTAssertEqual(duration.age, 0)
+    }
+
+    func testDurationBankAxesStayIndependentAndUnwindToZero() {
+        var bank = DurationBank.zero
+        for axis in DurationBank.Axis.allCases {
+            XCTAssertEqual(bank[axis].blend(tau: 60), 0)
+            bank[axis].step(drive: 0, dt: 60, decayHalfLife: 10)
+            bank[axis].step(drive: 0.25, dt: Double(axis.rawValue + 1), decayHalfLife: 10)
+        }
+        for axis in DurationBank.Axis.allCases {
+            XCTAssertEqual(bank[axis].age, 0.25 * Double(axis.rawValue + 1))
+            XCTAssertGreaterThan(bank[axis].blend(tau: 60), 0)
+            XCTAssertLessThan(bank[axis].blend(tau: 60), 0.03)
+            bank[axis].step(drive: 0, dt: 210, decayHalfLife: 10)
+        }
+        XCTAssertEqual(bank, .zero)
+    }
+}
+
 final class GPUTelemetryParsingTests: XCTestCase {
     /// A state ledger shaped as `telemetry.last_poll.result.samples`, with a
     /// device that reported no utilization and devices that legitimately reported zero.
