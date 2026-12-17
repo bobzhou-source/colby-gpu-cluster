@@ -1211,19 +1211,6 @@ enum CityVoxelFantasy {
     basalt(&s, 5, -3, 0, 8, 4, 1, 3)
     basalt(&s, -4, 3, 0, 7, 4, 3, 2)
   } }
-  static let scorchKey = "fantasy.meteor.scorch"
-  private static let cell = 4
-  static func scorch() -> Voxels { .sculpt(.init(baseZ: 1)) { s in
-    scanTiles(80, 80, from: (-80, -80), step: cell) { y, x in
-      let cx = x + cell / 2, cy = y + cell / 2, r2 = cx * cx + cy * cy
-      let grain = ((x / cell * 27) ^ (y / cell * 19)) & 15, reach = 67 + (cx - cy) / 13 + grain / 2
-      guard r2 < reach * reach, r2 < 57 * 57 || grain > (r2 < 65 * 65 ? 2 : 8) else { return }
-      let color: UInt32 = r2 < 56 * 56 ? (grain < 5 ? 0x2E2221 : 0x251C1E)
-        : r2 < 64 * 64 ? (grain < 6 ? 0x494039 : 0x352A27) : (grain < 12 ? 0x53463A : 0x413632)
-      s.box(x, y, 0, cell, cell, 1, color, material: .stone) }
-  } }
-  static let craterHeight = 9
-  static func craterKey(heat: Int) -> String { "fantasy.crater.\(heat)" }
   private static let magma: [(UInt32, UInt8)] = [(0x382120, 0), (0xC5351A, 132), (0xF94A12, 229), (0xFF7C1F, 255)]
   private static func basalt(_ s: inout Voxels, _ x: Int, _ y: Int, _ floor: Int, _ h: Int, _ radius: Int, _ phase: Int, _ heat: Int) {
     let lean = phase % 2 == 0 ? 1 : -1, (lava, glow) = magma[heat]
@@ -1239,22 +1226,6 @@ enum CityVoxelFantasy {
         let fx = cx - r + cut + (z / 2 + phase) % (2 * (r - cut)), fy = cy + (z / 2 + phase) % (d - cut)
         s.box(fx, cy + d - 1, floor + z, 1, 1, step, lava, emission: glow)
         s.box(cx + r - 1, fy, floor + z + step - 1, 1, 1, 1, lava, emission: glow) } } }
-  static func crater(heat: Int) -> Voxels { .sculpt { s in
-    // The bed stays at grade; the near lip occludes it, while the far scarp faces the light.
-    let (lava, glow) = magma[heat]
-    scanTiles(60, 60, from: (-60, -60), step: 4) { y, x in
-      let grain = ((x * 37 ^ y * 59 ^ x * y) >> 2) & 31, r = hypot(Double(x + 2), Double(y + 2)) + Double(grain % 6) - 3
-      guard r < 51 || r < 58 && grain < 17 else { return }
-      let crest = max(0, 8 - Int(abs(r - 42))), rise = 1 + crest * (3 + grain % 6) / 8
-      let rock: UInt32 = r < 26 ? (grain < 9 ? 0x1B171F : 0x100F16) : r < 35 ? 0x27212A :
-        r < 42 ? (y + x < 0 ? 0x4A3D3A : 0x231F26) : grain < 16 ? 0x554841 : 0x423836
-      s.box(x, y, 0, 4, 4, rise, rock, material: .slate, ao: r < 35 ? 60 : 15) }
-    for i in 0..<8 { let a = Double(i) * 2.39996, dx = cos(a), dy = sin(a)
-      for t in stride(from: 3, to: 24 + i % 4 * 4, by: 2) { let r = Double(t), drift = Double((t / 5 + i) % 3 - 1)
-        s.box(Int(dx * r - dy * drift), Int(dy * r + dx * drift), 1, 2, 2, 1, heat == 0 ? 0x39323A : t % 7 < 2 ? 0xB53015 : lava, emission: glow) } }
-    for i in 0..<39 { let a = Double(i) * 2.39996, r = Double(i < 8 ? 12 + i * 3 : 42 + i * 17 % 29)
-      basalt(&s, Int(cos(a) * r), Int(sin(a) * r), r < 54 ? 1 : 0, i < 8 ? 2 : 3 + i * 7 % 6, 2 + i % 4, i, 0) }
-  } }
   static func fairyKey(lush: Bool) -> String { "fantasy.fairy.\(lush ? "scarlet" : "dormant")" }
   static func fairyRing(lush: Bool) -> Voxels { .sculpt { s in for (i, tuft) in fairyTufts.enumerated() { let (x, y, cap, stem) = tuft, moss: UInt32 = lush ? (i % 3 == 0 ? 0x76A447 : 0x4D793F) : 0x6F7546
       s.joint(.init(x - 6, y - 5, 0, 12, 10, 2, moss, .foliage), .init(x - 4, y - 7, 0, 8, 14, 1, moss, .foliage))

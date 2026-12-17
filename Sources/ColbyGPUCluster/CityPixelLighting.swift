@@ -748,8 +748,25 @@ extension CityRenderer {
             let level = streetLampLevel(at: p)
             guard level > 0, roadCondition?.closures.blocks(p, p) != true else { continue }
             let abyssal = abyssalStreetLamp(at: p)
-            field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight),
+            field.emit(bentLamp(at: p),
                        abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level)) }
+        let destruction = field.directives.world
+        if band != .province, !reduceMotion {
+            for arc in destruction.fixtures.arcs.prefix(4) {
+                let p = destruction.fixtures.entries[arc.fixture].point
+                guard visible.contains(p.cityProjection) else { continue }
+                field.emit(bentLamp(at: p), 0xCFE8FF, 2.5, 1.2 * Float(1 - destruction.alpha)) } }
+        var emberLights = 0
+        if !destruction.fires.isEmpty {
+            for plot in plan.lightPlots {
+                for spec in plot.buildings {
+                    let p = voxelPavilion(plot, spec, field.sample, densityStage(for: plot))
+                    let glow = Float(p.activity.embers) / 255
+                    guard glow > 0, emberLights < 8 else { continue }
+                    let center = spec.footprint(at: plot.footprint.origin).cityCenter
+                    let z = Float(CityScale.world(p.height)) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, p.activity.integrity))
+                    field.emit(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow)
+                    emberLights += 1 } } }
         if field.policy.headlightLamp > 0, band != .province { let control = scape.trafficControl
             for post in staticPaths.placement.trafficSignals { let head = post.headPoint
                 guard visible.contains(IsoProjection.project(head.x, head.y)),

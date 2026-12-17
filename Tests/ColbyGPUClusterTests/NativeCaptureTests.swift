@@ -6,7 +6,7 @@ import XCTest
 final class NativeCaptureTests: XCTestCase {
     func testDemoCycleHaulsBodiesAndPreservesParcelWrites() {
         let report = CityRenderBenchmark.demoCycle()
-        XCTAssertEqual(report["parcelsDropped"] as? UInt32, 0)
+        XCTAssertEqual(report["parcelsAnalytic"] as? UInt32, 0)
         XCTAssertGreaterThanOrEqual(report["haulRatio"] as? Double ?? 0, 0.30)
         XCTAssertEqual(report["violations"] as? [String], [])
     }

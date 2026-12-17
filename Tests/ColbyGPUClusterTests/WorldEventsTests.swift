@@ -425,8 +425,8 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(exit.fantasy.meteor?.fall, 0)
             XCTAssertNil(exit.directives.world.impactText(plot.id))
             XCTAssertEqual(world.craters[plot.id], plot.footprint.cityCenter)
-            XCTAssertEqual(world.plots[plot.id]?.craterRadius, min(plot.w, plot.d) * 0.48)
-            XCTAssertEqual(world.building(.init(plotID: plot.id, slot: 0))?.integrity, 0)
+            XCTAssertGreaterThan(world.field.index(plot.middle).map { world.field.gougeDepth($0) } ?? 0, 0)
+            XCTAssertLessThan(world.building(.init(plotID: plot.id, slot: 0))?.integrity ?? 1, 1)
             XCTAssertEqual(world.impactText(plot.id), "job 100 finished · outbreak impact")
             XCTAssertTrue(world.log.events.contains(.impact(plot.footprint.cityCenter, job: "100", plot: plot.id, handoff: false)))
         }
@@ -500,7 +500,7 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertTrue(clean.containments.isEmpty && clean.craters.isEmpty)
             XCTAssertTrue(clean.field.infection.allSatisfy { $0 == 0 })
             XCTAssertEqual(clean.plots[anchor]?.life, .vacant)
-            XCTAssertEqual(clean.plots[anchor]?.craterRadius, 0)
+            XCTAssertNil(clean.craters[anchor])
             for offset in stride(from: 61, through: 1621, by: 60) { _ = observe(Double(offset)) }
             XCTAssertEqual(sim.sites[anchor]?.abandonment, .maintained)
             _ = observe(1681)
@@ -810,7 +810,6 @@ final class WorldEventsTests: XCTestCase {
         XCTAssertEqual(state.plots[id]?.life, .surveyed, "Golem \(golemCrew.phase) at \(golemCrew.position(1)), rest \(golemCrew.lane.end); debris \(debris)")
         XCTAssertTrue(debris.isEmpty)
         XCTAssertNil(state.craters[id])
-        XCTAssertGreaterThan(state.plots[id]?.craterRadius ?? 0, 0)
         XCTAssertNil(state.phase(id))
         XCTAssertTrue(state.log.events.contains(.containment(id, .cleared)))
         XCTAssertTrue(walls.allSatisfy { state.field.flags[$0] & WorldField.barrier == 0 })

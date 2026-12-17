@@ -1028,6 +1028,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         if yieldApproach || pendingCrash?.id == names[i] { limits[i].stop(0) }
         if notice?.contains(p) == true, control.canPause(c) { limits[i].stop(0) }
         if let field, let cell = field.index(p), field.rubble[cell] > 0 { limits[i].speed = min(1.4, limits[i].speed) }
+        if let field { limits[i].speed *= field.drivingSpeed(p) }
         c.advance(toward: limits[i], dt: delta)
         if c.edge != cars[i].edge || c.s != cars[i].s || c.yaw != cars[i].yaw { let q = c.position
           if nearby.contains(near: q, radius: 4, where: { i != $0 && c.conflicts(with: cars[$0], entering: false, at: q, otherAt: nearby.positions[$0]) })

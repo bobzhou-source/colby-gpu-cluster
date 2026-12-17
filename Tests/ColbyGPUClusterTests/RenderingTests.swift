@@ -168,7 +168,7 @@ final class CityBaseLayerTests: XCTestCase {
         let result = try CityRenderBenchmark.tour(directory: dir, limit: 3, frames: 5)
         XCTAssertEqual(result["violations"] as? [String], [])
         XCTAssertEqual((result["frames"] as? [String: Double])?["n"], 15)
-        XCTAssertEqual(result["parcelsDropped"] as? UInt32, 0)
+        XCTAssertEqual(result["parcelsAnalytic"] as? UInt32, 0)
         let counts = try XCTUnwrap(result["combatCounts"] as? [String: Int])
         var observed: [String: Int] = [:]
         for stop in try XCTUnwrap(result["stops"] as? [[String: Any]]) {

@@ -998,7 +998,7 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
         "w32-allocated-underused": ([.init(status: .busy, utilization: 3)], false)] }
 enum TourCheck: String, CaseIterable {
     case boatClear = "A1 boatClear", aerialOverIsland = "A2 aerialOverIsland", partialNoImpact = "A3 partialNoImpact"
-    case craterRazes = "A4 craterRazes", surfaceZ = "A5 surfaceZ", tooltipCoherent = "A6 tooltipCoherent"
+    case blastSiloed = "A4 blastSiloed", destructionCliff = "A4b destructionCliff", surfaceZ = "A5 surfaceZ", tooltipCoherent = "A6 tooltipCoherent"
     case noTeleport = "A7 noTeleport", perf = "A8 perf", crewBudget = "A9 crewBudget"
     case containmentSealed = "A10 containmentSealed", cycleDeterminism = "A11 cycleDeterminism", ballistic = "A12 ballistic"
     case noPop = "A13 noPop", continuity = "A14 continuity + solid parity", locality = "A15 no-action-at-a-distance", skyOrder = "A17 skyOrder"
@@ -1019,8 +1019,7 @@ enum TourCheck: String, CaseIterable {
             for c in w.crews where !home(c, w) { fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
         fileprivate func summary(dropped drops: UInt32) -> [String: Any] {
             if spillCount > 0 { fail(.containmentSealed, "\(spillCount) unexpected spills") }
-            if drops != 0 { fail(.ballistic, "dropped \(drops) parcels") }
-            return ["parcelsDropped": drops, "spillCount": spillCount, "auditedSteps": comparedSteps, "combatCounts": counts, "violations": violations.sorted()] }
+            return ["parcelsAnalytic": drops, "spillCount": spillCount, "auditedSteps": comparedSteps, "combatCounts": counts, "violations": violations.sorted()] }
         private func lifecycle(_ w: WorldSnapshot) { guard before?.step != w.step else { return }
             let old = before
             (before, spillCount) = (w, max(spillCount, w.spillCount))
@@ -1282,10 +1281,8 @@ enum TourCheck: String, CaseIterable {
                      _ size: CGSize, _ render: (CitySceneHitSink) -> CGImage?) -> CGImage? {
             let scape = renderer.scape, paths = renderer.staticPaths, sink = CitySceneHitSink(), d = frame.directives, world = d.world
             func why(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: frame, scape: scape, band: ZoomBand(scale: camera.scale)) }
-            var entities: [CitySceneEntity] = [], courts = Set<String>(), decks = Set<String>()
+            var entities: [CitySceneEntity] = [], decks = Set<String>()
             CityLiveQueue.audit = { entities.append($0) }
-            CityLiveQueue.courtAudit = { id, collapsed, key, lamps in
-                if collapsed && key.hasPrefix("civic.fountain.broken") && lamps == 0 { courts.insert(id) } }
             CityLiveQueue.decalAudit = { [self] id, ordinal in
                 if entities.last?.id != "island.\(id)" || world.field.plotIDs[Int(ordinal) - 1] != id { fail(.surfaceZ, "decal \(id)") }
                 decks.insert(id) }
@@ -1323,10 +1320,6 @@ enum TourCheck: String, CaseIterable {
                         || CityWorldBox.isBehind(boat.box, island.box).map({ $0 != (i < j) }) == true {
                         fail(.boatClear, "\(boat.id) overlap/order against \(island.id)") } }
                 if let k = world.field.plotIDs.firstIndex(of: id), world.field.decals[UInt16(k + 1)] != nil, !decks.contains(id) { fail(.surfaceZ, id) }
-                if let center = world.craters[id], let plot = scape.plots.first(where: { $0.id == id }), let state = world.plots[id] {
-                    if plot.civicArchetype == .courtyard, view.contains(IsoProjection.project(center.x, center.y, deck)), !courts.contains(id) { fail(.craterRazes, id) }
-                    for e in sink.entities where e.id.hasPrefix("island.\(id).tree.") {
-                        if case let .tree(x, y, _, _) = e.hitTarget, hypot(x - center.x, y - center.y) < state.craterRadius { fail(.craterRazes, e.id) } } }
             }
             for entity in sink.entities {
                 guard case let .telemetryProp(.reservationStanchions, id)? = entity.hitTarget,
@@ -1587,7 +1580,7 @@ enum TourCheck: String, CaseIterable {
             elapsed += ceil(Double(subframe) / 15) / 4 }
         if limit == .max { for kind in ["fire", "wreck", "wall", "boat", "crater", "reservation", "foundations", "island"] where !kinds.contains(kind) {
             audit.fail(.tooltipCoherent, "missing \(kind) stop") } }
-        return audit.summary(dropped: director.worldState.parcelsDropped).merging(["scenario": "tour", "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
+        return audit.summary(dropped: director.worldState.parcelsAnalytic).merging(["scenario": "tour", "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
                 "worldStepMaxMs": rows.compactMap { $0["worldStepMaxMs"] as? Double }.max() ?? 0, "stops": rows, "panFrames": pans,
                 "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid]) { $1 } }
     static func digest(_ world: WorldState) -> String { var hash: UInt64 = 0xcbf29ce484222325
@@ -1685,7 +1678,7 @@ enum TourCheck: String, CaseIterable {
                     copy.advance(to: cycle.start + time + 10, paused: true) { _, _ in ticks += 1; return .init() }
                     if ticks != 0 || copy.clock.step != clock.step || copy.clock.beat(at: cycle.start + time + 10) != clock.beat(at: cycle.start + time)
                         || digest(copy) != before { audit.fail(.cycleDeterminism, "world changed during 10s pause at \(time)s") } } }
-            drops = max(drops, cycle.director.worldState.parcelsDropped)
+            drops = max(drops, cycle.director.worldState.parcelsAnalytic)
             for id in outbreaks.keys.sorted() { recordOutbreak(id, nil) }
             for id in craters.keys.sorted() { recordCrater(id, nil) } }
         for key in lives.map({ "\($0)" }) + phases.map({ "\($0)" })
@@ -1843,8 +1836,7 @@ enum TourCheck: String, CaseIterable {
                     stepped.append(ms); worldSteps.append(worldMs); lastStep = w.step }
                 peak = max(peak, w.motion.bodies.count) }
             director.benchmarkInputs = nil
-            let spills = director.worldState.spillCount, drops = director.worldState.parcelsDropped
-            if !outbreak && drops > 0 { violations.append("\(name) dropped \(drops) parcels") }
+            let spills = director.worldState.spillCount, drops = director.worldState.parcelsAnalytic
             if outbreak && spills > 0 { violations.append("\(name) single outbreak produced \(spills) spills") }
             let sampleStats = stats(samples), stepStats = stats(stepped), worldP95 = p95(worldSteps.sorted())
             let resume = crowd ? 0 : captureTime { _ = tick(1_800) }.ms
@@ -1865,7 +1857,7 @@ enum TourCheck: String, CaseIterable {
                 "worldGrid": cold.value, "worldStepP95Ms": worldP95, "warmupSeconds": warm,
                 "phasesMs": phases.mapValues(stats), "fixedStepFrames": stepStats, "fixedStepFramesMs": stepped,
                 "parcelArrivalUs": arrivalStats, "parcelLoadPerStep": loads, "parcelScansPerStep": scans, "syntheticLandingsPerStep": landed,
-                "openingShots": shots, "peakCombatBodies": peak, "parcelsDropped": drops, "spillCount": spills] }
+                "openingShots": shots, "peakCombatBodies": peak, "parcelsAnalytic": drops, "spillCount": spills] }
         report["violations"] = violations
         return report } } }
 @MainActor enum CityFrameProfiler {
