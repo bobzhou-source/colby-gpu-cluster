@@ -2036,7 +2036,8 @@ extension CitySoundscape {
     }
 
     /// Calls the world source in chronological order, once per 4,000 samples (12 Hz).
-    /// Negative times are preroll. DSP and its smoothing state continue uninterrupted across t=0.
+    /// Negative times are minimum preroll. The hospital take starts on dispatch:
+    /// the crew must walk to the bay before there is a siren to record.
     static func renderOffline(regime: Regime, duration: Double? = nil, preroll: Double = 4,
                               sceneAt: (Double) throws -> Slot) rethrows -> Rendered {
         let requested = duration ?? regime.duration
@@ -2047,10 +2048,17 @@ extension CitySoundscape {
         var renderTime = Duration.zero, stats = Metrics.SceneStats()
         var pcm = [Int16](); pcm.reserveCapacity(frames * 2)
         var dither = Noise(seed: 0x4347_4357_4156)
-        var i = -preFrames
+        var i = -preFrames, source = i
         while i < frames {
-            var slot = try sceneAt(Double(i) / 48_000)
+            var slot = try sceneAt(Double(source) / 48_000)
             slot.scene.fadeID = 0
+            // Slot.add sorts responders first. Continue the same simulation and
+            // DSP through turnout, bounded by one take so a missing response
+            // still reaches the ordinary QA gates rather than waiting forever.
+            if i == 0, regime == .outbreakHospital, source < frames,
+               slot.scene.emitters == 0 || slot.emitters.0.kind != .ambulance {
+                i -= 4000
+            }
             let count = i < 0 ? min(4000, -i) : min(4000, frames - i)
             if i == 0 { offline.resetMeters() }
             if i >= 0 {
@@ -2079,6 +2087,7 @@ extension CitySoundscape {
                 }
             }
             if i >= 0 { renderTime += start.duration(to: clock.now) - copyTime }
+            source += count
             i += count
         }
         let wav = WAVWriter.encode(pcm)

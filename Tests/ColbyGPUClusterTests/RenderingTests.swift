@@ -935,6 +935,22 @@ final class CitySoundscapeTests: XCTestCase {
         XCTAssertNotEqual(a.wav, Sound.renderOffline(regime: .province, duration: 0.6, preroll: 0) { calm(0.05, time: $0) }.wav)
     }
 
+    func testHospitalRecordsFullResponseAfterTurnoutAndStillRejectsMissingDispatch() {
+        func record(turnout: Double) -> Sound.Rendered {
+            Sound.renderOffline(regime: .outbreakHospital) { t in
+                var slot = calm(0.78, time: t)
+                if t >= turnout { slot.add(.init(kind: .ambulance, dist: 12, level: 1)) }
+                return slot
+            }
+        }
+        let late = record(turnout: 2)
+        XCTAssertEqual(late.wav.count, 44 + 5 * Sound.sampleRate * 4)
+        XCTAssertTrue((0.20...0.30).contains(late.metrics.wailModulationHz))
+        XCTAssertGreaterThanOrEqual(late.metrics.wailModulationDepthHz, 35)
+        let missing = record(turnout: .infinity)
+        XCTAssertEqual(missing.metrics.scene.ambulanceResponding, 0)
+    }
+
     func testS2RandomMaximalScenesStayBelowMinusOneDBFS() {
         let offline = Sound.Offline()
         let types: [Sound.EmitterKind] = [.ambulance, .fire, .vehicle, .rotor, .hum, .walker]
