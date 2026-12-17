@@ -1325,6 +1325,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 mark(ids, job, Cue.gentleExit)
                 if confirmed { finish(job, ids, own: own, violent: false) }
             case let .jobFailedOrCancelled(job, ids, state):
+                crewLedger.noteFailure(date)
                 let violent = CityBlockPower.isIncident(state)
                 mark(ids, job, violent ? Cue.hazardExit : Cue.gentleExit)
                 if violent { finish(job, ids, own: false, violent: true) }
@@ -1491,7 +1492,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     if plot?.renovating == true { if working { masons.append(worker) } } else { result.append(worker) } }
             } }
         return result }
-    func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, reduceMotion still: Bool,
+    func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, lod: CrowdLOD? = nil, reduceMotion still: Bool,
         moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil,
         sample: CityPalette.Sample? = nil, fantasyShowcase show: CityFantasyShowcase? = nil, sky prepared: Director.Sky? = nil) -> CityFrameState {
         prune(date)
@@ -1612,6 +1613,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             CityFrameProfiler.stop(.population, start)
             stepping = CityFrameProfiler.start()
             citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(ferry: cars.ferry, rowboat: boat, directives: d))
+            agents.lod = lod ?? CrowdLOD(band: band); agents.districts = crewLedger.districts
+            agents.population = crewLedger.census(at: date, night: policy.night)
             agents.advance(to: date, drivers: .init(pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
@@ -1626,7 +1629,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.stop(.agents, stepping)
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
-            activeCrewByPlot: crewLedger.activeCrewByPlot,
+            activeCrewByPlot: crewLedger.activeCrewByPlot, crowdDamped: lod?.damped ?? false,
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,

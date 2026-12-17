@@ -116,13 +116,13 @@ struct CityScenePublication {
     let frame: CityFrameState, densityStages: [String: Int]
     @MainActor
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, lod: CrowdLOD? = nil) {
         self.date = date
         let day = preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
-        frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
+        frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod,
                                reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase) } }
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
@@ -412,6 +412,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var fittedCamera: CityCamera?
     @State private var lastDragTranslation: CGSize?
     @State private var lastMagnification: CGFloat?
+    @State private var crowdLOD = CrowdLOD()
     @State private var viewportSize = CGSize.zero
     @State private var hover = HoverState()
     @State private var tooltipHUD: [CGRect] = []
@@ -647,8 +648,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
+        crowdLOD.update(camera, viewportSize, band, dt: date.timeIntervalSince(publication?.date ?? date))
         publication = CityScenePublication(director: director, scape: layout.scape, paths: layout.paths, date: date,
-                                           band: band, reduceMotion: reduceMotion, preview: preview?.choice)
+                                           band: band, reduceMotion: reduceMotion, preview: preview?.choice, lod: crowdLOD)
         if opening < 8, camera == fittedCamera, publication?.frame.directives.world.step != opening { focusPreview(in: layout.scape) } }
     private func resetInteraction(focused: Bool) {
         (lastDragTranslation, lastMagnification, scrollZoomHoldUntil) = (nil, nil, nil)
