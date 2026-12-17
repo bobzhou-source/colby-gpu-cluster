@@ -3570,6 +3570,46 @@ extension CityRenderer {
         drawRoofEvent(ctx, at: roofBase, failure: failure)
         if dome { Weather.drawDomeArcs(context: &ctx, center: roofBase.projected.shifted(0, -4), radius: 14 + 8 * pass.opacity, time: time) } }
     } }
+  // A tile's depth geometry never depends on its occupants. Keep one sparse grid
+  // per current layout; only newly visited cells change the stable tie order.
+  @MainActor private struct CrowdGrid {
+    let layout: UUID
+    var byTile: [WorldSpace.Tile: CitySceneEntity] = [:], order: [WorldSpace.Tile] = []
+    mutating func include(_ tiles: Dictionary<WorldSpace.Tile, CrowdDots.Chain>.Keys) {
+      let count = order.count
+      for tile in tiles where byTile[tile] == nil {
+        let center = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8)
+        byTile[tile] = CitySceneEntity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: CityWorldBox(center.citySquare(8), height: 2))
+        order.append(tile)
+      }
+      if order.count > count {
+        order.sort { ($0.x, $0.y) < ($1.x, $1.y) }
+        if CityFrameProfiler.isEnabled { CityFrameProfiler.work.tileBuilds += order.count - count }
+      }
+    }
+  }
+  private static var crowdGrid: CrowdGrid?
+  // A queue draws serially. Each tile flushes all active inks before the next
+  // starts, so the whole frame can share one lazily allocated palette.
+  @MainActor private final class CrowdBrush {
+    private var paths: [Path] = [], active = 0
+    func mark(_ j: Int, _ rect: CGRect) {
+      if paths.isEmpty {
+        paths = Array(repeating: Path(), count: CrowdDots.palette.count)
+        if CityFrameProfiler.isEnabled { CityFrameProfiler.work.paletteBuffers += 1 }
+      }
+      let bit = 1 << j
+      if active & bit == 0 { paths[j] = Path(rect); active |= bit }
+      else { paths[j].addRect(rect) }
+    }
+    func flush(_ ctx: CanvasInk, alpha: Double) {
+      while active != 0 {
+        let j = active.trailingZeroBitCount, color = CrowdDots.palette[j]
+        ctx.paint(paths[j], alpha == 1 ? color : color.opacity(alpha))
+        active &= active - 1
+      }
+    }
+  }
   private func enqueueAgents(_ pass: Pass, into queue: inout CityLiveQueue) {
     let bodies = pass.bodies, voxelFrame = pass.field, plan = pass.plan, hitSink = bodies.sink, beat = pass.time, scenicOpacity = pass.opacity, visible = bodies.viewport(18, 30)
     let crowd = pass.frame.crowd ?? CrowdLOD(band: plan.band), tier = crowd.tier, prior = crowd.previous, mix = crowd.mix, world = pass.frame.directives.world
@@ -3652,35 +3692,28 @@ extension CityRenderer {
       CityFrameProfiler.work.crowdSamples += dots.points.count
       CityFrameProfiler.work.crowdBatches += dots.tiles.count
     }
-    for (tile, chain) in dots.tiles.sorted(by: { ($0.key.x, $0.key.y) < ($1.key.x, $1.key.y) }) {
-      let center = CGPoint(x: tile.x * 16 + 8, y: tile.y * 16 + 8), box = CityWorldBox(center.citySquare(8), height: 2)
-      let entity = Entity("crowd-\(tile.x)-\(tile.y)", Anchor3D(center, 0), box: box)
+    guard !dots.tiles.isEmpty else { return }
+    let layout = staticPaths.agentLayoutID
+    if Self.crowdGrid?.layout != layout { Self.crowdGrid = CrowdGrid(layout: layout) }
+    Self.crowdGrid!.include(dots.tiles.keys)
+    let grid = Self.crowdGrid!, scale = 1 / pass.camera.scale, brush = CrowdBrush()
+    for tile in grid.order {
+      guard let chain = dots.tiles[tile], let entity = grid.byTile[tile] else { continue }
       queue.enqueue(entity) { [points = dots.points, first = chain.first] ctx in
-        let scale = 1 / pass.camera.scale, palette = CrowdDots.palette
-        var paths: [Path] = [], alpha = 0.0, active = 0, i = first
-        func flush() {
-          while active != 0 {
-            let j = active.trailingZeroBitCount
-            ctx.paint(paths[j], alpha == 1 ? palette[j] : palette[j].opacity(alpha))
-            paths[j] = Path()
-            active &= active - 1
-          }
-        }
+        var alpha = 0.0, i = first
         while i >= 0 {
           let dot = points[i], foot = dot.foot
           i = dot.next
           guard let index = dot.actor else {
-            if alpha != dot.opacity { flush(); alpha = dot.opacity }
-            if paths.isEmpty { paths = Array(repeating: Path(), count: palette.count) }
-            active |= (1 << dot.coat) | (1 << dot.skin)
-            paths[dot.coat].addRect(region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale))
-            paths[dot.skin].addRect(region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale)); continue }
-          flush()
+            if alpha != dot.opacity { brush.flush(ctx, alpha: alpha); alpha = dot.opacity }
+            brush.mark(dot.coat, region(foot.x - scale, foot.y - 3 * scale, 2 * scale, 3 * scale))
+            brush.mark(dot.skin, region(foot.x - 0.5 * scale, foot.y - 4 * scale, scale, scale)); continue }
+          brush.flush(ctx, alpha: alpha)
           let frame = pass.frame.agents[index], actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: pass.painter.reduceMotion)
           var ink = ctx; ink.opacity *= dot.opacity
           pass.painter.drawVoxelActor(actor, context: &ink, at: foot, beat: beat, surfaceZ: frame.z,
             emote: frame.state == .sprintPanic || frame.emote == "emote.alarm" ? "emote.alarm" : nil, phase: frame.animationPhase) }
-        flush() } } }
+        brush.flush(ctx, alpha: alpha) } } }
   private static func combatAge(_ event: Locomotion.Event, _ world: WorldSnapshot) -> Double {
     (Double(world.step - event.step) + world.alpha) * WorldClock.dt }
   private static func isShot(_ kind: Locomotion.Event.Kind) -> Bool { kind == .rifle || kind == .blast || kind == .miss }

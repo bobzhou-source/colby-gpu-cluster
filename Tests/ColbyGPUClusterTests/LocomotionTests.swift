@@ -578,6 +578,25 @@ import simd
         }
     }
 
+    func testPartlyExploredFlowKeepsItsOriginalRoadsUntilRebuilt() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
+        let graph = CitySceneStaticPaths(scape: city).pathGraph
+        let door = try XCTUnwrap(graph.nodes.first { $0.kind == .doorway && !graph.neighbors[$0.id].isEmpty }).id
+        let start = try XCTUnwrap(graph.neighbors[door].first)
+        var cache = FlowCache()
+        let original = try XCTUnwrap(cache.field(.door(door), graph: graph, sources: { [door] }, allowing: { _, _ in true }))
+        XCTAssertEqual(original.destination(door), door)
+        cache.invalidate()
+        _ = cache.field(.camp, graph: graph, sources: { [start] }, allowing: { _, _ in false })
+        // The build budget is spent. The stale field must finish walking its old
+        // frontier, not mix a closed edge into a partially explored open graph.
+        let stale = try XCTUnwrap(cache.field(.door(door), graph: graph, sources: { [door] }, allowing: { _, _ in false }))
+        XCTAssertEqual(stale.destination(start), door)
+        cache.begin()
+        let closed = try XCTUnwrap(cache.field(.door(door), graph: graph, sources: { [door] }, allowing: { _, _ in false }))
+        XCTAssertNil(closed.destination(start))
+        XCTAssertEqual(original.destination(start), door)
+    }
     func testCensusProfiles() {
         typealias District = Census.District
         func group(_ n: Int, _ gpu: Int, _ memory: Double, _ busy: Double) -> [District] {

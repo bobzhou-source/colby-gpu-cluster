@@ -458,6 +458,14 @@ enum CityPixelLighting {
         let scale = lights.isEmpty ? crease : modelScale
         let key = ImageKey(geometry: model, time: time, lights: lights, scale: scale, grade: grade, peak: peak, flash: flash, snow: snow,
                            emission: emission, fogDatum: fogDatum, fogScale: fogDatum == nil ? 0 : modelScale, smoke: smoke)
+        // A moving actor often presents the very same lit pose at a new origin.
+        // Probe the compact model index first, but never reuse a stale LRU slot
+        // or skip a change in receiver lights, rooms, smoke or weather.
+        let last = relightsAsync ? lit[model] : nil
+        if let last, last.key == key, let stamp = last.stamp, keepAlive(stamp) {
+            if CityFrameProfiler.isEnabled { CityFrameProfiler.work.directStampHits += 1 }
+            return stamp
+        }
         if let hit = shaded.value(for: key) { return hit }
         let buffer: CityVoxelBuffer
         if let hit = geometry.value(for: model) { buffer = hit } else { let start = CityFrameProfiler.start()
@@ -472,7 +480,7 @@ enum CityPixelLighting {
             let tint = CityWeatherFX.shroudPigment(night: sky.palette.night)
             return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
                     SIMD3(Float(tint.r), Float(tint.g), Float(tint.b))) }
-        if relightsAsync, let last = lit[model], last.key.flash >= flash,
+        if let last, last.key.flash >= flash,
            let stamp = last.stamp, keepAlive(stamp) {
             if relighting[model] == nil {
                 let done = OSAllocatedUnfairLock(initialState: Relit?.none)
@@ -491,6 +499,7 @@ enum CityPixelLighting {
         remember(stamp, key)
         return stamp }
     private static func snapped(_ lights: [CityPixelLight], _ local: [CityPixelLight], _ scale: Float) -> [CityPixelLight] {
+        guard !lights.isEmpty || !local.isEmpty else { return [] }
         var result: [CityPixelLight] = []
         result.reserveCapacity(lights.count + local.count)
         func add(_ light: CityPixelLight, _ factor: Float) { let r = light.radius * factor, rate = (light.intensity * 16).rounded() / 16
@@ -510,7 +519,11 @@ enum CityPixelLighting {
         return result }
     /// Epochs increase along the LRU, so two pinned frames are always a suffix.
     struct CostCache<Key: Hashable, Value> {
-        private typealias Entry = (key: Key, value: Value, cost: Int, epoch: UInt64, prev: Int, next: Int)
+        // Relinking a hit must not copy optional entries (including light arrays
+        // and room masks) just to update their neighbours' slot numbers.
+        private typealias Entry = (key: Key, value: Value, cost: Int)
+        private struct Link { var prev = -1, next = -1, epoch: UInt64 = 0 }
+        private var links: [Link] = []
         private let soft, hard, limit: Int
         private var epoch: UInt64 = 2
         private var slots: [Entry?] = [], free: [Int] = [], indices: [Key: Int] = [:]
@@ -532,28 +545,28 @@ enum CityPixelLighting {
             guard cost <= hard else { return nil }
             trim(soft - cost)
             while bytes > hard - cost || indices.count >= limit { remove(oldest) }
-            let i = free.popLast() ?? slots.count, entry: Entry = (key, value, cost, 0, -1, -1)
-            if i == slots.count { slots.append(entry) } else { slots[i] = entry }
+            let i = free.popLast() ?? slots.count, entry: Entry = (key, value, cost)
+            if i == slots.count { slots.append(entry); links.append(Link()) } else { slots[i] = entry }
             (indices[key], bytes) = (i, bytes + cost)
             append(i)
             return i }
         private mutating func trim(_ target: Int) {
-            while bytes > target, oldest >= 0, slots[oldest]!.epoch < epoch &- 1 { remove(oldest) } }
+            while bytes > target, oldest >= 0, links[oldest].epoch < epoch &- 1 { remove(oldest) } }
         private mutating func touch(_ i: Int) {
             if i != newest { unlink(i); append(i) }
-            else if hard > soft { slots[i]!.epoch = epoch } }
+            else if hard > soft { links[i].epoch = epoch } }
         private mutating func remove(_ i: Int) {
             unlink(i)
             indices.removeValue(forKey: slots[i]!.key)
             bytes -= slots[i]!.cost
             slots[i] = nil
             free.append(i) }
-        private mutating func unlink(_ i: Int) { let p = slots[i]!.prev, n = slots[i]!.next
-            if p >= 0 { slots[p]!.next = n } else { oldest = n }
-            if n >= 0 { slots[n]!.prev = p } else { newest = p } }
+        private mutating func unlink(_ i: Int) { let p = links[i].prev, n = links[i].next
+            if p >= 0 { links[p].next = n } else { oldest = n }
+            if n >= 0 { links[n].prev = p } else { newest = p } }
         private mutating func append(_ i: Int) {
-            (slots[i]!.prev, slots[i]!.next, slots[i]!.epoch) = (newest, -1, hard > soft ? epoch : 0)
-            if newest >= 0 { slots[newest]!.next = i } else { oldest = i }
+            links[i] = Link(prev: newest, epoch: hard > soft ? epoch : 0)
+            if newest >= 0 { links[newest].next = i } else { oldest = i }
             newest = i } } }
 
 struct LightReceiver: Sendable {

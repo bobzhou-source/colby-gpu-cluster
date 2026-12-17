@@ -2461,17 +2461,27 @@ enum TourCheck: String, CaseIterable {
             case .skyFX: "overlay.weatherSkyFX"
             case .labels: "overlay.labels+ui"; case .voxelBuild: "voxel.build (miss)"
             case .voxelShade: "voxel.shade (miss)" } } }
-    private static let prefixes: [(String, Phase)] = [("fireHeli.", .hose), ("parcel.", .parcel), ("field.fire.", .plume), ("smoke-", .smoke), ("combat-", .combat), ("agent-combat-", .combat)]
     static func kind(_ id: String) -> Phase? {
-        id == "kaiju.plasma" ? .plume : prefixes.first { id.hasPrefix($0.0) }?.1 }
+        switch id.utf8.first {
+        case UInt8(ascii: "f"): return id.hasPrefix("fireHeli.") ? .hose : id.hasPrefix("field.fire.") ? .plume : nil
+        case UInt8(ascii: "p"): return id.hasPrefix("parcel.") ? .parcel : nil
+        case UInt8(ascii: "k"): return id == "kaiju.plasma" ? .plume : nil
+        case UInt8(ascii: "s"): return id.hasPrefix("smoke-") ? .smoke : nil
+        case UInt8(ascii: "c"): return id.hasPrefix("combat-") ? .combat : nil
+        case UInt8(ascii: "a"): return id.hasPrefix("agent-combat-") ? .combat : nil
+        default: return nil
+        } }
     // Measured frames only. Report counts alongside durations so host contention
     // cannot disguise a change in population, drawing work or cache effectiveness.
     struct RenderWork {
         var drawItems = 0, crowdSamples = 0, crowdBatches = 0, roadBodies = 0
         var lightSpans = 0, lightCellCoverage = 0, stencilQueries = 0, stencilHits = 0
+        var paletteBuffers = 0, tileBuilds = 0, plateBuilds = 0, depthReuses = 0, directStampHits = 0
         var totals: [String: Int] {
             ["drawItems": drawItems, "crowdSamples": crowdSamples, "crowdBatches": crowdBatches, "roadBodies": roadBodies,
-             "lightSpans": lightSpans, "lightCellCoverage": lightCellCoverage, "stencilQueries": stencilQueries, "stencilHits": stencilHits]
+             "lightSpans": lightSpans, "lightCellCoverage": lightCellCoverage, "stencilQueries": stencilQueries, "stencilHits": stencilHits,
+             "paletteBuffers": paletteBuffers, "tileBuilds": tileBuilds, "plateBuilds": plateBuilds, "depthReuses": depthReuses,
+             "directStampHits": directStampHits]
         }
     }
     static var work = RenderWork()

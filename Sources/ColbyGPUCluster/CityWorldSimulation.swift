@@ -151,6 +151,7 @@ struct SplitMix64: RandomNumberGenerator, Sendable { var state: UInt64
 enum Motion {
     static func cycle(_ beat: Double, period: Double) -> Double { beat - floor(beat / period) * period }
     static func wave(_ beat: Double, hz: Double, phase: Double = 0) -> Double { sin(beat * (2 * .pi * hz) + phase) }
+    static func seconds(_ date: Date) -> Double { date.timeIntervalSinceReferenceDate }
     static func date(_ beat: Double) -> Date { Date(timeIntervalSinceReferenceDate: beat) } }
 struct Impact: Sendable { let job: String, grand, handoff: Bool
     var siblings: [String] = [], violent = false }
@@ -766,6 +767,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let d = aim - o, side = SIMD3(-d.y, d.x, 0) * (0.07 / max(0.01, simd_length(SIMD2(d.x, d.y))))
                 for offset in [-side, side] { launchParcel(from: o + offset, to: aim + offset, kind: .water, mass: 96, src: src, zone: field.plot[i], target: .surface) } } } }
     private var stalled = Set<String>(), utilityCalls: [String] = [], incidents = Set<String>(), notices = Set<String>()
+    // Rebuilt in commitFleet; valid only for the pruning pass before crews move.
+    private var dispatchHauls = Set<UInt16>()
     init(field: WorldField, seed: UInt64 = 0, wardCenter: CGPoint? = nil, kaijuHome corridor: CityWorldDirector.RouteMetrics? = nil,
          census: LaborLedger? = nil) {
         (self.field, self.seed, motion) = (field, seed, Locomotion(plotRects: field.perimeterRects))
@@ -1296,9 +1299,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             for b in motion.remains where b.target < 0 && b.plot > 0 {
                 let age = now - b.since, isolated = field.islandOrd[Int(b.plot)]
                 // A mainland ambulance needs a full tour to approach and load.
-                let ground = field.plotIDs[Int(b.plot) - 1]
-                let responding = crews.contains { $0.air == nil && $0.plot == ground && ($0.role == .military || $0.role == .utility) && ($0.phase == .rolling || $0.deployed) }
-                if isolated || age > Crew.loadWindow * (responding ? 3 : 2) { consider(b.plot, CGPoint(city: b.p), log1p(age / 12)) } }
+                if !isolated {
+                    guard age > Crew.loadWindow * 2 else { continue }
+                    if age <= Crew.loadWindow * 3 {
+                        let ground = field.plotIDs[Int(b.plot) - 1]
+                        if crews.contains(where: { $0.air == nil && $0.plot == ground && ($0.role == .military || $0.role == .utility) && ($0.phase == .rolling || $0.deployed) }) { continue }
+                    }
+                }
+                consider(b.plot, CGPoint(city: b.p), log1p(age / 12)) }
             if let (o, site, _) = rescue {
                 let id = field.plotIDs[Int(o) - 1]
                 taken.insert(-Int(o)); isles.salvageTrips &+= 1
@@ -1475,8 +1483,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let p = activities[id]?.footprint.cityCenter ?? field.plotRects[Int(n)].cityCenter
             motion.residents(n, at: p, count: 2 + (plots[id]?.pressure.allocated == true ? 1 : 0), field: field, step: clock.step) }
         motion.pendingSpills.removeAll(keepingCapacity: true) }
-    private func wantsUtility(_ id: String) -> Bool { guard let p = plots[id], let ord = field.ordinal[id] else { return false }
-        return (!field.islandOrd[Int(ord)] && motion.needsHaul(ord)) || containments[id]?.strength == 0 && wallWork(id) || p.life != .swept && (incidents.contains(id) || stalled.contains(id) || p.pressure.handoffPending && craters[id] != nil ||
+    private func wantsUtility(_ id: String, hauls: Set<UInt16>? = nil) -> Bool { guard let p = plots[id], let ord = field.ordinal[id] else { return false }
+        return (!field.islandOrd[Int(ord)] && (hauls?.contains(ord) ?? motion.needsHaul(ord))) || containments[id]?.strength == 0 && wallWork(id) || p.life != .swept && (incidents.contains(id) || stalled.contains(id) || p.pressure.handoffPending && craters[id] != nil ||
             p.life == .occupied && !p.pressure.locked && p.buildings.contains { $0.integrity < 1 }) }
     private mutating func updateUtility(_ id: String) { if !wantsUtility(id) { utilityCalls.removeAll { $0 == id } }
         else if containments[id]?.recovered == true && utilityCalls.first != id { utilityCalls.removeAll { $0 == id }; utilityCalls.insert(id, at: 0) }
@@ -1718,9 +1726,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func commitFleet() {
         let fire = fireMass
         var bio = 2.0 * cthulhuRise + (thermal == nil ? 0 : 2)
-        bio += Double(motion.bodies.count(where: { $0.kind == .zombie && $0.hp > 0 }))
+        var zombies = 0, remains = 0
+        dispatchHauls.removeAll(keepingCapacity: true)
+        for i in motion.bodies.indices {
+            if motion.bodies[i].kind == .zombie && motion.bodies[i].hp > 0 { zombies += 1 }
+            if motion.bodies[i].prone {
+                remains += 1
+                if !utilityCalls.isEmpty && motion.bodies[i].load == 0 { dispatchHauls.insert(motion.bodies[i].plot) }
+            }
+        }
+        bio += Double(zombies)
         for zone in containments.values { bio += 8 * zone.strength }
-        let tow = Double(wrecks.count), utility = Double(utilityCalls.count) + 0.3 * Double(motion.remains.count)
+        let tow = Double(wrecks.count), utility = Double(utilityCalls.count) + 0.3 * Double(remains)
         var fireRank = 0.0, bioRank = 0.0
         let isolatedFire = fires.contains { field.islands.contains($0.plotID) }
         let isolatedBio = containments.contains { $0.value.strength > 0 && field.islands.contains($0.key) }
@@ -1859,7 +1876,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func respond() { guard let routes = field.routes else { return }
         commitFleet()
         let now = clock.simTime
-        for i in utilityCalls.indices.reversed() where !wantsUtility(utilityCalls[i]) { utilityCalls.remove(at: i) }
+        for i in utilityCalls.indices.reversed() where !wantsUtility(utilityCalls[i], hauls: dispatchHauls) { utilityCalls.remove(at: i) }
         var taken = Set<Int>()
         for c in crews where c.role == .shuttle && c.phase != .idle && c.phase != .returning {
             if c.job == 2, let o = field.ordinal[c.plot] { taken.insert(-Int(o)) }
@@ -2309,7 +2326,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         // Empty groups stay empty until a release. Packing groups still need their
         // normal date updates even after the last active member has left.
         let labor = crewLedger.labor
-        if emptyCampCount == campCenters.count && !labor.people.values.contains(where: { $0.releasedFrom != nil }) { return }
+        if emptyCampCount == campCenters.count && !labor.hadReleases { return }
         roster.reconcile(plots, sites: sites, camps: campCenters, date: date, labor: labor)
         emptyCampCount = campCenters.indices.allSatisfy { roster.tents($0).isEmpty } ? campCenters.count : nil
     }
@@ -2356,7 +2373,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     let siteLedger: SiteLifecycleLedger
     @ObservationIgnored private var ingress: Ingress?
     @ObservationIgnored private var clusterID: String?
-    @ObservationIgnored private var telemetryCache: (GPUTelemetryFreshness, CityTelemetryDirectives)?
+    @ObservationIgnored private var telemetryCache: (GPUTelemetryFreshness, CityTelemetryDirectives)? {
+        didSet { activityIndices = nil }
+    }
     var previousObservation: WorldObservation? { ingress?.observation }
     private var identity: ClusterIdentity { ingress?.identity ?? ClusterIdentity() }
     @ObservationIgnored private var roadWear: ByPlot<Wear> = [:]
@@ -2380,7 +2399,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private var poseRuins: ByPlot<RuinTier> = [:]
     @ObservationIgnored private var civicIDs: [String] = []
     @ObservationIgnored private var ownIDs: [String] = []
-    @ObservationIgnored private var activityPlots: [ActivitySite] = []
+    @ObservationIgnored private var activityPlots: [ActivitySite] = [] {
+        didSet { activityIndices = nil }
+    }
+    @ObservationIgnored private var activityIndices: [Int]?
+    @ObservationIgnored private var ambulanceReasons = [CityMedicine.Ambulance.Phase: String]()
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
         let state: CityVoxelBuildings.State, worksite: Bool, stage: Int, era: CityRuntimeEra, condition: BuildingPlan.Condition, cleared: Bool }
@@ -2544,6 +2567,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             for plan in old { buildingPlans[plan.id] = nil }
             for plan in next { buildingPlans[plan.id] = plan }
             plans[id] = next
+            activityIndices = nil
             if let ordinal, cold || !old.elementsEqual(next, by: { $0.id == $1.id && $0.solids == $1.solids }) { changed.insert(ordinal) }
             roomsDirty = true; strikeCache = nil; leaseRoof = nil }
         func apply(_ id: String, _ next: [BuildingPlan], _ ordinal: UInt16?) {
@@ -2838,7 +2862,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let shift = min(2.2, CGFloat((slot + 1) / 2) * 0.63) * (slot.isMultiple(of: 2) ? 1 : -1)
             let foot = CityWorldAnchor(x: anchor.x + shift * v.dx, y: anchor.y + shift * v.dy, z: anchor.z)
             result.append(CityAgentSystem.stagedCitizen(entry, at: foot, tangent: v, afloat: false, own: identity.isOwn(entry.job.user), date: date)) }
-        for (p, courier, _) in activityPlots where !reclaimed.contains(p.id) && !vacancies.contains(p.id) {
+        // Rebuild in scape order when the sites, telemetry or installed plans change.
+        // Reclamation, vacancies, life and power still vary within that interval.
+        if activityIndices == nil {
+            activityIndices = activityPlots.indices.filter { i in
+                let (p, courier, _) = activityPlots[i]
+                return courier || d.telemetry[p.id]?.isStalled == true ||
+                    !p.isCivic && plans[p.id]?.contains(where: { $0.scaffold != nil }) == true
+            }
+        }
+        for i in activityIndices! {
+            let (p, courier, _) = activityPlots[i]
+            guard !reclaimed.contains(p.id), !vacancies.contains(p.id) else { continue }
             let id = p.id, plot = d.world.plots[id]
             guard plot?.life == .occupied || plot?.life == .foundations else { continue }
             let stalled = d.telemetry[id]?.isStalled == true, progress = plot?.life == .foundations ? plot?.progress : nil
@@ -2994,18 +3029,24 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
             ferry: ferry, telemetry: d.telemetry, layoutID: layout, roadClosures: roads?.closures ?? .empty, directives: d, authority: worldState.clock,
             waitingCrosswalks: agents.waitingCrosswalks)
-        if let fleet = d.world.fleet {
-            cars.ambient.append(contentsOf: fleet.roadVehicles(alpha: d.world.alpha))
-            cars.queue.append(contentsOf: fleet.queueVehicles())
-        }
-        for h in d.world.medicine.hospitals {
-            for a in h.ambulances {
-                let heading = a.heading, lights = CityVoxelVehicles.ambulanceBar(seconds: d.world.beat, responding: a.responding,
-                    standby: a.phase == .idle && d.world.medicine.demand > 0, reduceMotion: still, night: sample?.night ?? 0)
-                cars.ambient.append(.init(id: a.id, x: a.p.x, y: a.p.y, alongX: abs(heading.dx) >= abs(heading.dy),
-                    kind: .ambient(direction: heading, forward: true, brightness: 1), parked: a.phase == .idle,
-                    reasonText: "Ambulance · \(a.phase)", response: .ambulance, paintRow: .ambulance,
-                    loaded: a.phase == .returning && a.patient != nil, lightBar: lights))
+        // Catch-up consumes assets, dropoffs and the ferry, not the vehicle poses.
+        if presenting {
+            if let fleet = d.world.fleet {
+                fleet.appendRoadVehicles(alpha: d.world.alpha, to: &cars.ambient)
+                fleet.appendQueueVehicles(to: &cars.queue)
+            }
+            for h in d.world.medicine.hospitals {
+                for a in h.ambulances {
+                    let heading = a.heading, lights = CityVoxelVehicles.ambulanceBar(seconds: d.world.beat, responding: a.responding,
+                        standby: a.phase == .idle && d.world.medicine.demand > 0, reduceMotion: still, night: sample?.night ?? 0)
+                    let reason: String
+                    if let known = ambulanceReasons[a.phase] { reason = known }
+                    else { reason = "Ambulance · \(a.phase)"; ambulanceReasons[a.phase] = reason }
+                    cars.ambient.append(.init(id: a.id, x: a.p.x, y: a.p.y, alongX: abs(heading.dx) >= abs(heading.dy),
+                        kind: .ambient(direction: heading, forward: true, brightness: 1), parked: a.phase == .idle,
+                        reasonText: reason, response: .ambulance, paintRow: .ambulance,
+                        loaded: a.phase == .returning && a.patient != nil, lightBar: lights))
+                }
             }
         }
         CityFrameProfiler.stop(.traffic, traffic)

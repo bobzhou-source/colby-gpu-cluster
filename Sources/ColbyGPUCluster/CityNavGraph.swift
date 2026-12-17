@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 
 struct PlanQueue: Sendable {
     private var pending: [UInt32] = [], head = 0, waiting = Set<UInt32>(), admitted = Set<UInt32>()
@@ -17,10 +18,58 @@ struct PlanQueue: Sendable {
         if waiting.insert(id).inserted { pending.append(id) }; return false } }
 
 struct FlowCache: Sendable {
-    struct Field: Sendable { let next: [Int32], dist: [Float]
-        func hop(_ i: Int) -> Int? { next[i] < 0 ? nil : Int(next[i]) }
-        func destination(_ start: Int) -> Int? { var i = start
-            while let j = hop(i) { if i == j { return i }; i = j }; return nil } }
+    // Each LRU entry owns one resumable reverse Dijkstra. A stale entry served while
+    // the build budget is spent must continue using the graph and hazards it was born with.
+    struct Field: Sendable {
+        private struct State: Sendable {
+            var work = CityPathGraph.SearchScratch()
+            var expand: (@Sendable (inout CityPathGraph.SearchScratch, Int?) -> Void)?
+            var next: [Int32] = [], dist: [Float] = []
+            mutating func resolve(_ node: Int?) {
+                guard let expand else { return }
+                if let node, let head = work.heap.first, work.distances[node] <= head.g { return }
+                expand(&work, node)
+                guard work.heap.isEmpty else { return }
+                // Compact a finished field and release the captured snapshot and heap.
+                let root = work.parents.count - 1
+                next = (0..<root).map { i in work.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
+                dist = work.distances.dropLast().map(Float.init)
+                self.expand = nil
+                work = .init()
+            }
+            func hop(_ i: Int) -> Int? {
+                if expand == nil { return next[i] < 0 ? nil : Int(next[i]) }
+                guard let parent = work.parents[i] else { return nil }
+                return parent == work.parents.count - 1 ? i : parent
+            }
+        }
+        private let state: OSAllocatedUnfairLock<State>
+        fileprivate init(_ graph: CityPathGraph, seeds: [Int], allowing: @escaping @Sendable (CGPoint, CGPoint) -> Bool) {
+            let points = graph.nodes, edges = graph.neighbors, root = points.count
+            state = OSAllocatedUnfairLock(initialState: State(expand: { work, node in
+                let start = work.distances.isEmpty ? root : nil
+                _ = CityPathGraph.search(count: root + 1, from: start, scratch: &work, reuse: false,
+                    neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
+                        (b, a == root ? 0 : points[b].point.cityDistance(points[a].point))
+                    }, estimate: { _ in 0 }, goal: { _ in false }, allowed: { a, b in
+                        if a == root { return true }
+                        let p = points[b].point, q = points[a].point
+                        return points[a].airLink(to: points[b]) ? allowing(p, p) && allowing(q, q) : allowing(p, q)
+                    }, through: node, nonnegativeTarget: { $0 })
+            }))
+        }
+        var next: [Int32] { state.withLock { $0.resolve(nil); return $0.next } }
+        var dist: [Float] { state.withLock { $0.resolve(nil); return $0.dist } }
+        func hop(_ i: Int) -> Int? { state.withLock { $0.resolve(i); return $0.hop(i) } }
+        func destination(_ start: Int) -> Int? {
+            state.withLock { field in
+                field.resolve(start)
+                var i = start
+                while let j = field.hop(i) { if i == j { return i }; i = j }
+                return nil
+            }
+        }
+    }
     private var fields: [FlowClass: Field] = [:], order: [FlowClass] = [], stale = Set<FlowClass>()
     private(set) var builds = 0
     mutating func begin() { builds = 0 }
@@ -31,17 +80,10 @@ struct FlowCache: Sendable {
         if order.last != key, let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
         let field = fields[key]
         return builds == 2 || field != nil && (stale.isEmpty || !stale.contains(key)) ? .some(field) : nil }
-    mutating func field(_ key: FlowClass, graph g: CityPathGraph, sources: () -> [Int], allowing: (CGPoint, CGPoint) -> Bool) -> Field? {
+    mutating func field(_ key: FlowClass, graph g: CityPathGraph, sources: () -> [Int],
+                        allowing: @escaping @Sendable (CGPoint, CGPoint) -> Bool) -> Field? {
         if let hit = cached(key) { return hit }
-        let root = g.nodes.count, seeds = sources(), edges = g.neighbors
-        let tree = CityPathGraph.search(count: root + 1, from: root, neighbors: { $0 == root ? seeds : edges[$0] }, cost: { a, b in
-            (b, a == root ? 0 : g.nodes[b].point.cityDistance(g.nodes[a].point))
-        }, allowed: { a, b in
-            if a == root { return true }
-            let p = g.nodes[b].point, q = g.nodes[a].point
-            return g.isAir(a, b) ? allowing(p, p) && allowing(q, q) : allowing(p, q) })
-        let next = g.nodes.indices.map { i in tree.parents[i].map { Int32($0 == root ? i : $0) } ?? -1 }
-        let result = Field(next: next, dist: tree.distances.dropLast().map(Float.init))
+        let result = Field(g, seeds: sources(), allowing: allowing)
         if fields[key] == nil {
             if order.count == 64 { let evicted = order.removeFirst(); fields[evicted] = nil; stale.remove(evicted) }
             order.append(key) }
@@ -49,7 +91,7 @@ struct FlowCache: Sendable {
 extension CityPathGraph {
     struct SearchResult { let distances: [CGFloat], parents: [Int?], destination: Int?
         func ancestors(from node: Int) -> some Sequence<Int> { sequence(first: node) { parents[$0] } } }
-    struct SearchScratch {
+    struct SearchScratch: Sendable {
         fileprivate var distances: [CGFloat] = [], parents: [Int?] = [], touched: [Int] = []
         fileprivate var heap: [(f: CGFloat, id: Int, g: CGFloat)] = []
     }
@@ -60,21 +102,28 @@ extension CityPathGraph {
         let end = search(count: count, from: start, scratch: &work, reuse: false, neighbors: neighbors, cost: cost,
                          estimate: estimate, goal: goal, allowed: allowed)
         return .init(distances: work.distances, parents: work.parents, destination: end) }
-    private static func search<Edges: Sequence>(count: Int, from start: Int, scratch: inout SearchScratch, reuse: Bool,
-                                                neighbors: (Int) -> Edges, cost: (Int, Edges.Element) -> (Int, CGFloat)?,
-                                                estimate: (Int) -> CGFloat, goal: (Int) -> Bool,
-                                                allowed: (Int, Edges.Element) -> Bool = { _, _ in true }) -> Int? {
-        if scratch.distances.count != count {
-            scratch.distances = Array(repeating: .infinity, count: count)
-            scratch.parents = Array(repeating: nil, count: count)
-        } else {
-            for id in scratch.touched { scratch.distances[id] = .infinity; scratch.parents[id] = nil } }
-        scratch.touched.removeAll(keepingCapacity: true)
-        scratch.heap.removeAll(keepingCapacity: true)
-        scratch.heap.append((estimate(start), start, 0))
-        if reuse { scratch.touched.append(start) }
-        scratch.distances[start] = 0
-        while let item = scratch.heap.first, let tail = scratch.heap.popLast() {
+    fileprivate static func search<Edges: Sequence>(count: Int, from start: Int?, scratch: inout SearchScratch, reuse: Bool,
+                                                    neighbors: (Int) -> Edges, cost: (Int, Edges.Element) -> (Int, CGFloat)?,
+                                                    estimate: (Int) -> CGFloat, goal: (Int) -> Bool,
+                                                    allowed: (Int, Edges.Element) -> Bool = { _, _ in true },
+                                                    through: Int? = nil, nonnegativeTarget: (Edges.Element) -> Int? = { _ in nil }) -> Int? {
+        if let start {
+            if scratch.distances.count != count {
+                scratch.distances = Array(repeating: .infinity, count: count)
+                scratch.parents = Array(repeating: nil, count: count)
+            } else {
+                for id in scratch.touched { scratch.distances[id] = .infinity; scratch.parents[id] = nil } }
+            scratch.touched.removeAll(keepingCapacity: true)
+            scratch.heap.removeAll(keepingCapacity: true)
+            scratch.heap.append((estimate(start), start, 0))
+            if reuse { scratch.touched.append(start) }
+            scratch.distances[start] = 0
+        }
+        while let item = scratch.heap.first {
+            // For Dijkstra only: no remaining nonnegative edge can strictly improve the
+            // requested distance. Leave even the first equal-cost item in place for resume.
+            if let through, item.g >= scratch.distances[through] { return through }
+            let tail = scratch.heap.removeLast()
             if !scratch.heap.isEmpty {
                 var i = 0
                 while i * 2 + 1 < scratch.heap.count {
@@ -87,6 +136,7 @@ extension CityPathGraph {
             guard item.g == scratch.distances[item.id] else { continue }
             if goal(item.id) { return item.id }
             for edge in neighbors(item.id) {
+                if let to = nonnegativeTarget(edge), item.g >= scratch.distances[to] { continue }
                 guard let (next, weight) = cost(item.id, edge) else { continue }
                 let distance = item.g + weight
                 // A rejected relaxation cannot change parents, even if the link is open.
@@ -391,35 +441,56 @@ struct CityPathGraph: Sendable {
     // Lengths last until a frontage or closure changes; access is directed and lasts only
     // for one installed hazard snapshot. Walker-specific exclusions never enter this cache.
     struct WalkLinks {
-        fileprivate var offsets: [Int] = [], links: [(to: Int, length: CGFloat, access: Int)] = []
-        fileprivate var epoch = 1
+        fileprivate struct Row {
+            var first = -1, goal = -1, estimate: CGFloat = 0, reached = 0
+        }
+        fileprivate var rows: [Row] = [], links: [(to: Int, length: CGFloat, access: Int)] = []
+        fileprivate var epoch = 1, reach = 1
         mutating func invalidateGraph() {
-            offsets.removeAll(keepingCapacity: true)
+            rows.removeAll(keepingCapacity: true)
             links.removeAll(keepingCapacity: true)
-            epoch = 1 }
+            epoch = 1; reach = 1 }
+        // An exhausted search proves none of its reached nodes can lead outside the
+        // set, even with directional hazards. Never retain the mutable distance buffer.
+        mutating func invalidateReach() {
+            if reach == Int.max {
+                for i in rows.indices { rows[i].reached = 0 }
+                reach = 1
+            } else { reach += 1 }
+        }
+        func unreachable(from start: Int, to goal: Int) -> Bool {
+            !rows.isEmpty && rows[start].reached == reach && rows[goal].reached != reach
+        }
         mutating func invalidateHazards() {
             if epoch == Int.max { invalidateGraph() } else { epoch += 1 } }
         fileprivate mutating func row(_ i: Int, _ edges: [[Int]], _ points: [Node]) -> Range<Int> {
-            if offsets[i] < 0 {
-                offsets[i] = links.count
+            if rows[i].first < 0 {
+                rows[i].first = links.count
                 let origin = points[i].point
                 for j in edges[i] { links.append((j, origin.cityDistance(points[j].point), 0)) }
             }
-            let first = offsets[i]
+            let first = rows[i].first
             return first..<(first + edges[i].count) }
     }
     /// Returns the walk stack in reverse order without the starting node.
     func waypoints(from start: Int, to goal: Int, scratch: inout SearchScratch, cache: inout WalkLinks,
-                   hazards: WorldSpace.Hazards, onExhaustion: ([CGFloat]) -> Void, allowingLink: (Int, Int) -> Bool = { _, _ in true }) -> [Int]? {
+                   hazards: WorldSpace.Hazards, rememberExhaustion: Bool, allowingLink: (Int, Int) -> Bool = { _, _ in true }) -> [Int]? {
         guard nodes.indices.contains(goal), nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
         let target = nodes[goal].point, edges = neighbors, points = nodes, calm = hazards.isEmpty
-        if cache.offsets.isEmpty { cache.offsets.append(contentsOf: repeatElement(-1, count: points.count)) }
+        if cache.rows.isEmpty { cache.rows.append(contentsOf: repeatElement(WalkLinks.Row(), count: points.count)) }
         let epoch = cache.epoch
         let end = Self.search(count: points.count, from: start, scratch: &scratch, reuse: true,
                               neighbors: { cache.row($0, edges, points) }, cost: { _, index in
             let link = cache.links[index]
             return (link.to, link.length)
-        }, estimate: { points[$0].point.cityDistance(target) }, goal: { $0 == goal }, allowed: { i, index in
+        }, estimate: { i in
+            // One last goal per node, independent of hazards. Keep the original hypot and precision.
+            if cache.rows[i].goal != goal {
+                cache.rows[i].goal = goal
+                cache.rows[i].estimate = points[i].point.cityDistance(target)
+            }
+            return cache.rows[i].estimate
+        }, goal: { $0 == goal }, allowed: { i, index in
             let link = cache.links[index]
             guard allowingLink(i, link.to) else { return false }
             if calm || link.access == epoch { return true }
@@ -428,7 +499,14 @@ struct CityPathGraph: Sendable {
             cache.links[index].access = open ? epoch : -epoch
             return open
         })
-        guard var node = end else { onExhaustion(scratch.distances); return nil }
+        guard var node = end else {
+            if rememberExhaustion {
+                cache.invalidateReach()
+                let mark = cache.reach
+                for i in scratch.touched { cache.rows[i].reached = mark }
+            }
+            return nil
+        }
         var route: [Int] = []
         while node != start { route.append(node); node = scratch.parents[node]! }
         return route }

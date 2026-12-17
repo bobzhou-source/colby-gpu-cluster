@@ -995,6 +995,7 @@ final class CityProvincePlate {
                        shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? { if let last, last.key == key { return last }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
+        if CityFrameProfiler.isEnabled { CityFrameProfiler.work.plateBuilds += 1 }
         let depth = CityProvinceDepth()
         var queue = CityLiveQueue()
         enqueue(&queue, sink)
@@ -1010,7 +1011,14 @@ final class CityProvincePlate {
         // Separate shadow alpha allows moving lights to clear it without rerasterizing solids.
         guard let casts = raster({ shadows(&$0, solids.shadows) }), let image = raster({ solids.draw(context: &$0, hitSink: sink, recording: depth, drawGroundShadows: false) })
         else { return nil }
-        let plate = CityProvincePlate(key: key, image: image, casts: casts, hits: sink?.entities ?? [], occlusion: depth)
+        // Decals can invalidate the artwork without moving a single hull.
+        // Retain the exact stencil cache only for an identical draw-order sequence.
+        let occlusion: CityProvinceDepth
+        if let prior = last?.occlusion, prior.matches(depth) {
+            occlusion = prior
+            if CityFrameProfiler.isEnabled { CityFrameProfiler.work.depthReuses += 1 }
+        } else { occlusion = depth }
+        let plate = CityProvincePlate(key: key, image: image, casts: casts, hits: sink?.entities ?? [], occlusion: occlusion)
         last = plate
         return plate }
     func drawCasts(in context: inout GraphicsContext) { draw(casts, in: &context) }
@@ -1057,6 +1065,9 @@ final class CityProvinceDepth {
     private func visitCells(in bounds: CGRect, _ visit: (SIMD2<Int>) -> Void) {
         func cell(_ value: CGFloat) -> Int { Int(floor(value / Self.pitch)) }
         for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } } }
+    fileprivate func matches(_ other: CityProvinceDepth) -> Bool {
+        solids.elementsEqual(other.solids) { $0.box == $1.box }
+    }
     func record(_ box: CityWorldBox) { let bounds = box.projectedBounds
         guard !bounds.isEmpty, box.maxZ > box.minZ else { return }
         let index = solids.count
