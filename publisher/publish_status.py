@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Collection, Dict, Iterable, Optional, Tuple
 
 
 SCHEMA = "colby-gpu-status/1"
@@ -812,12 +812,14 @@ def _telemetry_samples(raw: object, cutoff: dt.datetime) -> list[tuple[dt.dateti
 
 
 _BOARD_WATTS = {"h200": 600, "rtxpro6000": 600, "a100": 400, "l40s": 350, "l4": 72}
+_BOARD_MODEL = re.compile(r"\b(h200|a100|l40s|l4|rtx[\s_-]*pro[\s_-]*6000)\b", re.IGNORECASE)
 
 
-def _telemetry_metrics(
-    sample: dict, gpu_nodes: dict[str, int], board: dict[str, int | None],
-) -> tuple[dict[str, dict[str, float]], bool]:
-    devices: dict[str, list[tuple[float | None, float | None, float | None]]] = {}
+def _board_watts(model: str | None) -> int | None:
+    return _BOARD_WATTS.get(re.sub(r"[^a-z0-9]", "", (model or "").casefold()))
+
+
+def _telemetry_devices(sample: dict, gpu_nodes: Collection[str]) -> Iterable[tuple[str, dict]]:
     seen: dict[str, set[int]] = {}
     rows = sample.get("nodes")
     for row in rows if isinstance(rows, list) else ():
@@ -836,14 +838,45 @@ def _telemetry_metrics(
                 if int(index) in indices:
                     continue
                 indices.add(int(index))
-            util = _number(device.get("utilization_percent"))
-            temp = _number(device.get("temperature_celsius"))
-            watts = _number(device.get("power_draw_watts"))
-            devices.setdefault(name, []).append((
-                util if util is not None and 0 <= util <= 100 else None,
-                temp if temp is not None and temp > -273.15 else None,
-                watts if watts is not None and watts >= 0 else None,
-            ))
+            yield name, device
+
+
+def _last_active_at(
+    samples: list[tuple[dt.datetime, dict]], board: dict[str, int | None],
+) -> dict[str, str]:
+    last_active = {}
+    for stamp, sample in reversed(samples):
+        for name, device in _telemetry_devices(sample, board):
+            if name in last_active:
+                continue
+            raw_util = device.get("utilization_percent")
+            util = _number(raw_util)
+            if raw_util is None and (watts := _number(device.get("power_draw_watts"))) is not None:
+                model = device.get("name")
+                match = _BOARD_MODEL.search(model) if isinstance(model, str) else None
+                rating = _board_watts(match[0]) if match else board[name]
+                if rating is not None and watts >= 0.25 * rating:
+                    last_active[name] = stamp.isoformat()
+            elif util is not None and 5 <= util <= 100:
+                last_active[name] = stamp.isoformat()
+        if len(last_active) == len(board):
+            break
+    return last_active
+
+
+def _telemetry_metrics(
+    sample: dict, gpu_nodes: dict[str, int], board: dict[str, int | None],
+) -> tuple[dict[str, dict[str, float]], bool]:
+    devices: dict[str, list[tuple[float | None, float | None, float | None]]] = {}
+    for name, device in _telemetry_devices(sample, gpu_nodes):
+        util = _number(device.get("utilization_percent"))
+        temp = _number(device.get("temperature_celsius"))
+        watts = _number(device.get("power_draw_watts"))
+        devices.setdefault(name, []).append((
+            util if util is not None and 0 <= util <= 100 else None,
+            temp if temp is not None and temp > -273.15 else None,
+            watts if watts is not None and watts >= 0 else None,
+        ))
     metrics = {}
     complete = bool(gpu_nodes)
     for name, expected in gpu_nodes.items():
@@ -940,9 +973,9 @@ def _is_down(state: str) -> bool:
 def _apply_telemetry(
     raw: object, status: dict, old_cache: dict, accumulators: dict[str, dict[str, Ema]],
     previous_nodes: dict, previous_at: dt.datetime | None, now: dt.datetime,
-) -> dict:
+) -> tuple[dict, dict[str, str]]:
     gpu_nodes = {node["name"]: node["gpus_total"] for node in status["nodes"] if node["gpus_total"]}
-    board = {node["name"]: _BOARD_WATTS.get(re.sub(r"[^a-z0-9]", "", (node["gpu_type"] or "").casefold()))
+    board = {node["name"]: _board_watts(node["gpu_type"])
              for node in status["nodes"] if node["gpus_total"]}
     samples = _telemetry_samples(raw, now)
     sample_at = _date(old_cache.get("at"))
@@ -981,7 +1014,16 @@ def _apply_telemetry(
     status["coverage"]["telemetry"] = {
         "status": coverage, "observed_at": newest_at.isoformat() if newest_at is not None else None,
     }
-    return {"at": sample_at.isoformat(), "nodes": held} if sample_at is not None else {}
+    cache = {"at": sample_at.isoformat(), "nodes": held} if sample_at is not None else {}
+    # Unlike EMA intervals, the seed needs readings already seen by the sidecar.
+    # A device without a recognizable model may use the node's rating only
+    # if the configured GPUs don't disagree on board power.
+    fallback = {}
+    for node in status["nodes"]:
+        if node["name"] in board:
+            ratings = {_board_watts(gpu["type"]) for gpu in node["gpus"]}
+            fallback[node["name"]] = next(iter(ratings)) if len(ratings) == 1 else None
+    return cache, _last_active_at(samples, fallback)
 
 
 def apply_trends(
@@ -1038,7 +1080,7 @@ def apply_trends(
             seed = seeded_down.get(name) or parse_reason_stamp(node["reason"])
             down[name] = previous_down.get(name) or min(seed or census_at, census_at).isoformat(timespec="seconds")
 
-    telemetry_cache = _apply_telemetry(
+    telemetry_cache, last_active = _apply_telemetry(
         telemetry, status, state.get("telemetry", {}), accumulators, previous_nodes, previous_at, now,
     )
     for node in nodes:
@@ -1046,6 +1088,8 @@ def apply_trends(
         trend = {key: round(x, 3) for key, ema in accumulators[name].items() if (x := ema.value()) is not None}
         if name in down:
             trend["down_since"] = down[name]
+        if name in last_active:
+            trend["last_active_at"] = last_active[name]
         if trend:
             node["trend"] = trend
 

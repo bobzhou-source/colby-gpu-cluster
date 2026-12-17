@@ -89,6 +89,7 @@ reads the GPU cache in sample order; it is optional. The status schema stays
 | `nodes[].trend.duty_3d` | 3 days | Same, seeded from nine days of Slurm accounting |
 | `nodes[].trend.wear_24h` | 24 h | Measured GPU utilization fraction |
 | `nodes[].trend.thermal_30m` | 30 min | Higher of hottest device (35–85 °C scaled to 0–1) and 95% of peak device watts divided by rated board watts, capped at 1. Unknown boards use temperature alone. |
+| `nodes[].trend.last_active_at` | — | ISO8601 timestamp of the latest cached sample with any GPU at 5% utilization or more, or drawing at least 25% of its rated board power when utilization is missing. Omitted if no sample shows activity. Slurm allocations and reservations are not activity. |
 | `nodes[].trend.down_since` | — | Start of the current outage, seeded from the Slurm reason timestamp when available |
 | `cluster_trend.queue_10m` | 10 min | Pending GPUs / total GPUs, capped at 2 |
 

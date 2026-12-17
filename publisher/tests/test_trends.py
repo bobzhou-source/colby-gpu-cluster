@@ -37,6 +37,13 @@ def trend(status, name):
     return next(node for node in status["nodes"] if node["name"] == name).get("trend", {})
 
 
+def telemetry_sample(name, stamp, *devices):
+    return {
+        "timestamp": stamp.isoformat(),
+        "nodes": [{"node": name, "gpus": [{"index": i, **device} for i, device in enumerate(devices)]}],
+    }
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -280,7 +287,56 @@ class TestPublisherTrends(unittest.TestCase):
             self.assertEqual(status["coverage"]["telemetry"]["status"], "unavailable")
             self.assertEqual(trend(status, "n15")["duty_3d"], 0.045)
             for node in status["nodes"]:
-                self.assertTrue({"wear_24h", "thermal_30m"}.isdisjoint(node.get("trend", {})))
+                self.assertTrue({"wear_24h", "thermal_30m", "last_active_at"}.isdisjoint(node.get("trend", {})))
+
+    def test_last_active_at_is_latest_observed_sample_where_any_gpu_is_active(self):
+        telemetry = {"samples": [
+            telemetry_sample("n16", CUTOFF, {"utilization_percent": 0}, {"utilization_percent": 5}),
+            telemetry_sample("n16", CUTOFF + dt.timedelta(minutes=1), {"utilization_percent": 100}),
+            telemetry_sample("n16", CUTOFF - dt.timedelta(minutes=20), {"utilization_percent": 80}),
+        ]}
+        status = census({}, telemetry=telemetry)
+        self.assertEqual(trend(status, "n16")["last_active_at"], CUTOFF.isoformat())
+
+    def test_last_active_at_ignores_reserved_idle_gpus_even_with_reported_power(self):
+        nodes = "n15|reserved|gpu:h200:4|gpu:h200:4|0/64/0/64|515000|(null)|gpu"
+        active_at = CUTOFF - dt.timedelta(hours=18)
+        telemetry = {"samples": [
+            telemetry_sample("n15", active_at, {"utilization_percent": 90}),
+            telemetry_sample("n15", CUTOFF, *[{"utilization_percent": 0, "power_draw_watts": 160}] * 4),
+        ]}
+        state = {}
+        for now in (CUTOFF, CUTOFF + dt.timedelta(minutes=1)):
+            status = census(state, now, nodes=nodes, telemetry=telemetry)
+            self.assertEqual(status["nodes"][0]["gpus_used"], 4)
+            self.assertEqual(trend(status, "n15")["last_active_at"], active_at.isoformat())
+
+    def test_last_active_at_is_omitted_when_history_never_shows_activity(self):
+        telemetry = {"samples": [
+            telemetry_sample("n15", CUTOFF, {"utilization_percent": 4.99, "power_draw_watts": 300}),
+            telemetry_sample("n15", CUTOFF - dt.timedelta(minutes=10), {"power_draw_watts": 149.99}),
+        ]}
+        status = census({}, telemetry=telemetry)
+        self.assertNotIn("last_active_at", trend(status, "n15"))
+
+    def test_last_active_at_uses_board_power_when_utilization_is_missing(self):
+        active_at = CUTOFF - dt.timedelta(minutes=10)
+        telemetry = {"samples": [
+            telemetry_sample("n15", active_at, {"utilization_percent": None, "power_draw_watts": 150}),
+            telemetry_sample("n15", CUTOFF, {"power_draw_watts": 149.99}),
+        ]}
+        status = census({}, telemetry=telemetry)
+        self.assertEqual(trend(status, "n15")["last_active_at"], active_at.isoformat())
+
+    def test_last_active_at_uses_each_devices_model_on_mixed_nodes(self):
+        nodes = "n1|mixed|gpu:a100:1,gpu:l4:1|gpu:l4:1|0/64/0/64|515000|(null)|gpu"
+        active_at = CUTOFF - dt.timedelta(minutes=10)
+        telemetry = {"samples": [
+            telemetry_sample("n1", active_at, {"name": "NVIDIA L4", "power_draw_watts": 18}),
+            telemetry_sample("n1", CUTOFF, {"power_draw_watts": 24}),
+        ]}
+        status = census({}, nodes=nodes, telemetry=telemetry)
+        self.assertEqual(trend(status, "n1")["last_active_at"], active_at.isoformat())
 
     def test_power_uses_normalized_board_rating_or_temperature_alone(self):
         telemetry = {"samples": [
