@@ -406,7 +406,9 @@ struct CrowdDots {
     (.scorch(false), 0x473532, 0.35), (.scorch(true), 0x382A2B, 0.46), (.rubble(false), 0x7B6E60, 0.35), (.rubble(true), 0x6F6255, 0.46),
     (.blight(false), 0x69563A, 0.34), (.blight(true), 0x75643B, 0.44), (.moss(false), 0x657745, 0.28), (.moss(true), 0x667D49, 0.40),
     (.infection(false), 0x83CD25, 0.70), (.infection(true), 0x245D26, 0.84), (.flood(false), 0x436F6B, 0.35), (.flood(true), 0x385F63, 0.45),
-    (.wet(false), 0x435454, 0.31), (.wet(true), 0x3B494B, 0.40)]
+    (.wet(false), 0x435454, 0.31), (.wet(true), 0x3B494B, 0.40)] +
+    [UInt32(0x7A1420), 0x1F3A1C, 0xC98A2E, 0x1FB5A8].flatMap { ink in
+      [(WorldField.DecalLevel.blood(ink, false), ink, 0.8), (.blood(ink, true), ink, 0.96)] }
   private func drawWorldDecals(_ ink: CanvasInk, field: WorldField, visible: CGRect, ordinal: UInt16, z: CGFloat = 0) {
     guard let bucket = field.decals[ordinal] else { return }
     let shift = z * Iso.fz, view = visible.offsetBy(dx: 0, dy: shift), surface = shift == 0 ? ink : ink.translated(xy(0, -shift))
@@ -2855,7 +2857,8 @@ extension CityRenderer {
         case .water: (0x86DFF1, 0xE9FFFC, p.src < 0 ? 3 : 2)
         case .decon: (0x21DDEB, 0xBFFFFF, p.src < 0 ? 3 : 2)
         case .ember: (0xFF681B, 0xFFB037, 2)
-        case .debris: (0x62656A, 0xADB0B4, 3) }
+        case .debris: (0x62656A, 0xADB0B4, 3)
+        case .blood: (p.ink, p.ink, 2) }
         slots[key] = index; spans.append(.init(key: key, ink: ink, box: box))
       } else { spans[index].box = spans[index].box.union(box) }
       let cells = spans[index].ink.cells, head = a.projected

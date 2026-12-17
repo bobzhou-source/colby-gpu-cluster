@@ -393,7 +393,7 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
         for tick in 2...12 { state.motion.step(&state.field, step: tick) }
         XCTAssertFalse(state.motion.bodies.contains { $0.id == victim })
-        let corpse = try XCTUnwrap(state.motion.corpses.first { $0.id == victim })
+        let corpse = try XCTUnwrap(state.motion.remains.first { $0.id == victim })
         state.clock.simTime = 12 * WorldClock.dt
         let fallen = try XCTUnwrap(CityAgentSystem.figures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
         XCTAssertNil(fallen.tilt)

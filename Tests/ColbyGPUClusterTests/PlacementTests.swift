@@ -357,12 +357,12 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(fallen[0].x, p.x)
         for step in 7...12 { combat.step(&field, step: step) }
         XCTAssertTrue(combat.bodies.isEmpty)
-        XCTAssertEqual(combat.corpses.map(\.kind), [.zombie, .rifle, .fireman])
-        XCTAssertTrue(combat.corpses.allSatisfy { $0.surface == .dead && $0.hp == 0 })
+        XCTAssertEqual(combat.remains.map(\.kind), [.zombie, .rifle, .fireman])
+        XCTAssertTrue(combat.remains.allSatisfy { $0.surface == .dead && $0.hp == 0 })
         for step in 13...22 { combat.step(&field, step: step) }
         XCTAssertTrue(combat.bodies.isEmpty)
-        XCTAssertEqual(combat.corpses.map(\.id), [0, 1, 2])
-        XCTAssertEqual(combat.corpses.suffix(2).map(\.p), fallen)
+        XCTAssertEqual(combat.remains.map(\.id), [0, 1, 2])
+        XCTAssertEqual(combat.remains.suffix(2).map(\.p), fallen)
     }
 
     func testCorpseLifecycle() throws {
@@ -380,11 +380,11 @@ final class CombatPhysicsTests: XCTestCase {
             combat.step(&field, step: step)
             if step == 10 {
                 XCTAssertTrue(combat.bodies.isEmpty)
-                XCTAssertEqual(combat.corpses.map(\.kind), [.zombie, .runner])
+                XCTAssertEqual(combat.remains.map(\.kind), [.zombie, .runner])
                 combat.absorb(at: near, field: &field, step: step)
-                XCTAssertEqual(combat.corpses.count, 2)
+                XCTAssertEqual(combat.remains.count, 2)
             }
-            for corpse in combat.corpses where settled[corpse.id] == nil {
+            for corpse in combat.remains where settled[corpse.id] == nil {
                 XCTAssertEqual(corpse.surface, .dead)
                 XCTAssertEqual(corpse.slot, -1)
                 let event = try XCTUnwrap(combat.retirements[corpse.id])
@@ -399,13 +399,13 @@ final class CombatPhysicsTests: XCTestCase {
                     XCTAssertEqual(field.moss[absorbed], 0)
                 } else if step == ripe {
                     combat.absorb(at: CGPoint(x: 4.7, y: 3), field: &field, step: step)
-                    XCTAssertEqual(combat.corpses.map(\.id), [0, 1])
+                    XCTAssertEqual(combat.remains.map(\.id), [0, 1])
                     combat.absorb(at: CGPoint(x: 4.5, y: 3), field: &field, step: step)
-                    XCTAssertEqual(combat.corpses.map(\.id), [1])
+                    XCTAssertEqual(combat.remains.map(\.id), [1])
                     XCTAssertEqual(field.moss[absorbed], 200)
                 }
             }
-            for id in tracked where !combat.bodies.contains(where: { $0.id == id }) && !combat.corpses.contains(where: { $0.id == id }) {
+            for id in tracked where !combat.bodies.contains(where: { $0.id == id }) && !combat.remains.contains(where: { $0.id == id }) {
                 let event = try XCTUnwrap(combat.retirements[id]), start = try XCTUnwrap(settled[id])
                 XCTAssertEqual(event.step, step)
                 XCTAssertTrue([Locomotion.Event.Kind.board, .evacuate, .haul, .absorb, .decay].contains(event.kind))
@@ -417,7 +417,7 @@ final class CombatPhysicsTests: XCTestCase {
             }
         }
         XCTAssertEqual(removed, [0: .absorb, 1: .decay])
-        XCTAssertTrue(combat.bodies.isEmpty && combat.corpses.isEmpty, "clearAt350")
+        XCTAssertTrue(combat.bodies.isEmpty && combat.remains.isEmpty, "clearAt350")
         XCTAssertEqual(field.moss[decayed], 106)
         XCTAssertEqual(field.blight[decayed], 52)
     }
@@ -427,11 +427,11 @@ final class CombatPhysicsTests: XCTestCase {
         combat.spawn(.zombie, 0, .init(3, 3, 0))
         combat.standDown(0)
         for step in 1...128 { combat.step(&field, step: step) }
-        XCTAssertEqual(combat.corpses.map(\.id), [0])
+        XCTAssertEqual(combat.remains.map(\.id), [0])
         for _ in 0..<40 { combat.spawn(.zombie, 0, .init(11, 3, 0)) }
         combat.standDown(0)
         for step in 129...136 { combat.step(&field, step: step) }
-        XCTAssertEqual(Set(combat.corpses.map(\.id)), Set((1...40).map(UInt32.init)))
+        XCTAssertEqual(Set(combat.remains.map(\.id)), Set((1...40).map(UInt32.init)))
         XCTAssertEqual(combat.retirements[0]?.kind, .decay)
         XCTAssertEqual(field.moss[field.w + 1], 96)
         XCTAssertEqual(field.blight[field.w + 1], 32)
@@ -446,7 +446,7 @@ final class CombatPhysicsTests: XCTestCase {
         combat.spawn(.zombie, 0, .init(13, 7, 0))
         combat.standDown(0)
         for step in 1...8 { combat.step(&field, step: step) }
-        let id = try XCTUnwrap(combat.corpses.first?.id), first = 9 + Int(60 / WorldClock.dt)
+        let id = try XCTUnwrap(combat.remains.first?.id), first = 9 + Int(60 / WorldClock.dt)
         for step in first...(first + 91) {
             if carrierID != nil && !combat.hasCargo(crew.slot) { crews[0].phase = .returning }
             for b in combat.bodies where carrierID == nil {
@@ -455,7 +455,7 @@ final class CombatPhysicsTests: XCTestCase {
             }
             combat.orders(&field, crews: &crews, zones: [:], step: step, seed: 0)
             combat.step(&field, step: step)
-            if combat.corpses.isEmpty {
+            if combat.remains.isEmpty {
                 let carrier = try XCTUnwrap(carrierID), haul = try XCTUnwrap(combat.retirements[id])
                 XCTAssertEqual(haul.kind, .haul)
                 XCTAssertEqual(haul.step, step)
@@ -464,9 +464,9 @@ final class CombatPhysicsTests: XCTestCase {
                 XCTAssertLessThan(CGPoint(city: haul.from).cityDistance(gate), 0.72)
                 return
             }
-            let corpse = try XCTUnwrap(combat.corpses.first)
+            let corpse = try XCTUnwrap(combat.remains.first)
             combat.absorb(at: CGPoint(city: corpse.p), field: &field, step: step)
-            XCTAssertEqual(combat.corpses.first?.id, id, "Even before bagging has finished, the crew's claim prevents absorption")
+            XCTAssertEqual(combat.remains.first?.id, id, "Even before bagging has finished, the crew's claim prevents absorption")
             let carriers = combat.bodies.filter { $0.load == 2 }
             if let carrier = carriers.first {
                 XCTAssertEqual(carriers.count, 1)
@@ -495,20 +495,20 @@ final class CombatPhysicsTests: XCTestCase {
         combat.spawn(.zombie, 0, .init(3, 3, 0))
         combat.standDown(0)
         for step in 1...8 { combat.step(&field, step: step) }
-        let id = try XCTUnwrap(combat.corpses.first?.id), ripe = 9 + Int(60 / WorldClock.dt)
+        let id = try XCTUnwrap(combat.remains.first?.id), ripe = 9 + Int(60 / WorldClock.dt)
         combat.orders(&field, crews: &crews, zones: [:], step: ripe, seed: 0)
         combat.step(&field, step: ripe)
-        let claimed = try XCTUnwrap(combat.corpses.first)
+        let claimed = try XCTUnwrap(combat.remains.first)
         XCTAssertGreaterThanOrEqual(claimed.target, 0)
         XCTAssertEqual(claimed.load, 0)
         combat.absorb(at: site, field: &field, step: ripe)
-        XCTAssertEqual(combat.corpses.first?.id, id)
+        XCTAssertEqual(combat.remains.first?.id, id)
 
         crews[0].phase = .returning
         combat.orders(&field, crews: &crews, zones: [:], step: ripe + 1, seed: 0)
         combat.step(&field, step: ripe + 1)
         combat.absorb(at: site, field: &field, step: ripe + 1)
-        XCTAssertTrue(combat.corpses.isEmpty)
+        XCTAssertTrue(combat.remains.isEmpty)
         XCTAssertEqual(combat.retirements[id]?.kind, .absorb)
     }
 
@@ -567,7 +567,7 @@ final class CombatPhysicsTests: XCTestCase {
                 let replacement = try XCTUnwrap(combat.bodies.first { $0.member == member })
                 XCTAssertNotEqual(previous.id, replacement.id)
                 XCTAssertEqual(replacement.kind, previous.kind)
-                XCTAssertTrue(combat.corpses.contains { $0.id == previous.id && $0.slot == -1 })
+                XCTAssertTrue(combat.remains.contains { $0.id == previous.id && $0.slot == -1 })
             }
             XCTAssertEqual(crews[0].reserve, 1)
             try lose([0, 3])

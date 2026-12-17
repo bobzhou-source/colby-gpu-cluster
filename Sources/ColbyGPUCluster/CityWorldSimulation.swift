@@ -219,10 +219,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     fileprivate var camps: [CGPoint] = [], activities: [String: CityWorldDirector.ActivityScene] = [:]
     var motion: Locomotion, combatTiming: CityFrameProfiler.CombatTiming?
     struct Parcel: Equatable, Sendable {
-        enum Kind: UInt8, Sendable { case water, decon, ember, debris }
+        enum Kind: UInt8, Sendable { case water, decon, ember, debris, blood }
         var o, v: SIMD3<Float>
         let t0, land, cell: Int32, mass: UInt8, kind: Kind, src: Int16
         var flight: Float? = nil, zone: UInt16 = 0, aim: SIMD3<Float>?, hot = false
+        var ink: UInt32 = 0x7A1420
         func position(_ step: Double) -> SIMD3<Float> {
             let t = Float(WorldClock.dt) * Float(max(0, min(step, Double(land)) - Double(t0)))
             return cityBallistic(o, v, min(t, flight ?? t)) } }
@@ -283,6 +284,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let infectionChanged = field.infectionChanged
         func impactArea(_ i: Int, _ visit: (Int) -> Void) { visit(i); field.neighbors(i, visit) }
         for k in tail..<landed.count { let p = landed[k], i = Int(p.cell), mass = Int(p.mass)
+            if p.kind == .blood { field.depositBlood(i, Float(mass) / 64, ink: p.ink); continue }
             if p.kind == .water {
                 if field.heat[i] > 0 { field.heat[i] = UInt8(clamping: Int(field.heat[i]) - mass / 2) }
                 impactArea(i) { j in
@@ -658,7 +660,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     if plots[id] == nil { plots[id] = .init() }
                     seedZone(id, strength: 1) } }
             field.infectionChanged = false }
-        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !motion.corpses.isEmpty || !fires.isEmpty || !wrecks.isEmpty || !field.active.isEmpty || crews.contains(where: { $0.phase != .idle && $0.role != .kaiju && $0.role != .ufo }) { respond() }; combatTiming?.mark(.routes)
+        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !motion.remains.isEmpty || !fires.isEmpty || !wrecks.isEmpty || !field.active.isEmpty || crews.contains(where: { $0.phase != .idle && $0.role != .kaiju && $0.role != .ufo }) { respond() }; combatTiming?.mark(.routes)
         for id in changing.sorted() { evolve(id) }
         sync(&self); combatTiming?.mark(.configure); let revision = structureRevision
         if let edge = abyss, clock.step.isMultiple(of: 8) {
@@ -673,7 +675,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             refreshWalls(); wash() }
         combatTiming?.decided()
         motion.step(&field, step: clock.step, crews: crews)
-        if !motion.retirements.isEmpty { for body in motion.corpses where motion.retirements[body.id]?.kind == .settle && body.plot > 0 &&
+        if !motion.bloodDrops.isEmpty {
+            var room = max(0, 48 - parcels.count { $0.kind == .blood })
+            for p in motion.bloodDrops where room > 0 && parcels.count < 256 { insert(p); room -= 1 }
+            motion.bloodDrops.removeAll(keepingCapacity: true)
+        }
+        if !motion.retirements.isEmpty { for body in motion.remains where motion.retirements[body.id]?.kind == .settle && body.plot > 0 &&
             !field.islandOrd[Int(body.plot)] { updateUtility(field.plotIDs[Int(body.plot) - 1]) } }
         combatTiming?.resolved()
         if !motion.pendingSpills.isEmpty { spread() }; if !zones.isEmpty { spores(zones) }
@@ -743,7 +750,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if pressure > 0 { consider(field.center(i), i, ord, pressure / 255) } }
         for id in changing.sorted() where plots[id]?.life == .swept {
             if let i = task(id, from: origin), let ord = field.ordinal[id] { consider(field.center(i), i, ord, 1) } }
-        for b in motion.corpses where b.target < 0 {
+        for b in motion.remains where b.target < 0 {
             let p = CGPoint(city: b.p)
             if let i = field.index(p) { consider(p, i, b.plot, 0.35 + CGFloat(Curve.psi(Float(clock.simTime - b.since) / 45))) } }
         return best
@@ -883,7 +890,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 case .utility:
                     call = utilityCalls.cityFirst { id in
                         guard safeToRepair(id), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
-                        if let ord = field.ordinal[id], let b = motion.corpses.first(where: { $0.plot == ord && $0.target < 0 }),
+                        if let ord = field.ordinal[id], let b = motion.remains.first(where: { $0.plot == ord && $0.target < 0 }),
                            let pickup = field.index(CGPoint(city: b.p)) { return (pickup, id) }
                         return (task(id, from: c.position(1)) ?? i, id) }
                 case .military:
@@ -994,6 +1001,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let water = max(0, Int(field.water[i]) + (wet && (old > 0 || burning) ? 9 : 0) - evaporation)
             if (field.water[i] == 0) != (water == 0) || (field.water[i] >= 128) != (water >= 128) { field.markDecals() }
             field.water[i] = UInt8(clamping: water)
+            if field.blood[i] > 0, (damp > 0 || wet), clock.step.isMultiple(of: 6) {
+                field.blood[i] -= min(field.blood[i], UInt8(damp > 0 ? 3 : 1)); field.markDecals() }
+            if old > 0 { field.burnt[i] = LogByte.encode(LogByte.decode(field.burnt[i]) + Float(old) / 255 * 0.05) }
             var fire = 0
             if old > 0 { let fuel = max(0, Int(field.fuel[i]) - max(1, (old + 25) / 50))
                 if field.moss[i] > 0 { field.moss[i] = UInt8(clamping: Int(field.moss[i]) - old / 8); field.markDecals() }
@@ -1015,7 +1025,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
             if before != after { field.scorch[i] = after
                 if WorldField.decalLevel(before) != WorldField.decalLevel(after) { field.markDecals() } }
-            if fire > 0 || water > 0 || after > 0 || next != ambient || burning {
+            if fire > 0 || water > 0 || after > 0 || next != ambient || burning || field.blood[i] > 0 {
                 field.active[keep] = Int32(i); keep += 1
             } else { field.activeBits[i >> 6] &= ~(1 << (i & 63)) } }
         field.active.removeLast(field.active.count - keep)

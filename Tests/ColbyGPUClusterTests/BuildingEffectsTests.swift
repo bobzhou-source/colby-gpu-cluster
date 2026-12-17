@@ -264,7 +264,7 @@ final class BuildingEffectsTests: XCTestCase {
         let exit = try XCTUnwrap(combat.retirements[0])
         XCTAssertEqual(exit.kind, .evacuate)
         XCTAssertGreaterThan(exit.from.y, p.y + 0.4)
-        XCTAssertEqual(combat.corpses.map(\.id), [1])
+        XCTAssertEqual(combat.remains.map(\.id), [1])
         XCTAssertEqual(combat.retirements[1]?.kind, .settle)
         XCTAssertEqual(combat.retirements[1]?.step, 6)
         XCTAssertEqual(combat.retirements[2]?.kind, .decay)

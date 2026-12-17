@@ -996,8 +996,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     appendResponders(&result, world, alpha); return result }
   private static func appendResponders(_ figures: inout [CityAgentFrame], _ world: WorldSnapshot, _ alpha: Double) {
   let beat = world.simTime + alpha * WorldClock.dt, step = Double(world.step) + alpha
-  figures.reserveCapacity(world.motion.bodies.count + world.motion.corpses.count)
-  for b in [world.motion.bodies, world.motion.corpses].joined() {
+  figures.reserveCapacity(world.motion.bodies.count)
+  for b in world.motion.bodies {
     let zombie = b.kind == .zombie, runner = b.kind == .runner, hazmat = b.kind == .hazmat, worker = b.kind == .worker
     let crew = b.slot >= 0 ? world.crews[b.slot] : nil
     let p = if b.winching, let crew, let air = crew.air { air.point(b.member, crew, world.field.plotZ[Int(b.plot)], beat) } else { b.position(alpha) }
