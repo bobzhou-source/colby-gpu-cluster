@@ -1575,6 +1575,7 @@ extension CityRenderer {
         ctx.pixels(rgb(0x2B2620, soot)) { $0.addEllipse(in: CGRect(x: q.x - 4, y: q.y - 2, width: 8, height: 4)) } } }
       if i < gulls { put("gull\(i)", x - hall.w * 0.2, y, zz + 0.2, 8, 6) { ctx in let q = project(x - hall.w * 0.2, y, zz + 0.2)
         ctx.pixels(rgb(0xF4F6F8, 1)) { path in Grid.detail.addLine(&path, from: CGPoint(x: q.x - 2, y: q.y - 1), to: q); Grid.detail.addLine(&path, from: q, to: CGPoint(x: q.x + 2, y: q.y - 1)) } } } }
+    let sx = plot.x + archetype.silo.x + archetype.silo.w / 2, sy = plot.y + archetype.silo.y + archetype.silo.d / 2, sz = z(sx, sy) + archetype.silo.roofH + 0.3
     // Unbounded duration splits (log1p(age/τ) keeps compounding): vines and meadow on deep-idle decks, standby tarps on parked RAM,
     // slag embers and coil arcs on deep-burn decks, snapped fans and a downriver rust slick on long-drowned wrecks.
     let calm = Double(pose.calm), burn = Double(pose.burn), drown = Double(pose.drown), r = plot.footprint
@@ -1623,7 +1624,6 @@ extension CityRenderer {
         ctx.pixels(rgb(0xFFB547, min(1, 0.4 + lamp))) { $0.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)) }
         ctx.pixels(rgb(0x454D61, 1)) { $0.addRect(CGRect(x: q.x, y: q.y + 1, width: 1, height: 6)) } } } }
     // Island beacon on the silo: teal when healthy, sliding to red as lift fails; blink 0.4 + 0.6(1 − h) Hz, duty 0.25.
-    let sx = plot.x + archetype.silo.x + archetype.silo.w / 2, sy = plot.y + archetype.silo.y + archetype.silo.d / 2, sz = z(sx, sy) + archetype.silo.roofH + 0.3
     let blink = reduceMotion ? 1.0 : ((t * (0.4 + 0.6 * (1 - h))).truncatingRemainder(dividingBy: 1) < 0.25 ? 1 : 0.25)
     let mixed = SIMD3<Double>(1, 0.231, 0.188) * (1 - h) + SIMD3<Double>(0.212, 0.878, 0.784) * h
     put("beacon", sx, sy, sz, 8, 8) { ctx in let q = project(sx, sy, sz)
