@@ -752,6 +752,13 @@ final class AppPreferences {
     var mode: PanelViewMode { didSet { save(mode.rawValue, oldValue.rawValue, "panelViewMode") } }
     var queueScope: NodeComputeKind { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
     var dioramaShowsRoute: Bool { didSet { save(dioramaShowsRoute, oldValue, "dioramaShowsRoute") } }
+    var citySoundEnabled: Bool { didSet { save(citySoundEnabled, oldValue, "citySoundEnabled") } }
+    private var savedCitySoundVolume: Double { didSet { save(savedCitySoundVolume, oldValue, "citySoundVolume") } }
+    var citySoundVolume: Double {
+        get { savedCitySoundVolume }
+        set { savedCitySoundVolume = Self.soundVolume(newValue) }
+    }
+    private static func soundVolume(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0.70 }
     var gpuTelemetryPath: String { didSet { save(gpuTelemetryPath, oldValue, GPUTelemetrySettings.pathKey) } }
     var gpuTelemetryHost: String { didSet { save(gpuTelemetryHost, oldValue, GPUTelemetrySettings.hostKey) } }
     var routerMinVRAMGB: Int { didSet { save(routerMinVRAMGB, oldValue, "routerMinVRAMGB") } }
@@ -782,6 +789,8 @@ final class AppPreferences {
         mode = choice("panelViewMode", .diorama)
         queueScope = choice("queueLaneScope", .gpu)
         dioramaShowsRoute = value("dioramaShowsRoute", true)
+        citySoundEnabled = value("citySoundEnabled", true)
+        savedCitySoundVolume = Self.soundVolume(value("citySoundVolume", 0.70))
         gpuTelemetryPath = value(GPUTelemetrySettings.pathKey, "")
         gpuTelemetryHost = value(GPUTelemetrySettings.hostKey, GPUTelemetrySettings.defaultHost)
         routerMinVRAMGB = value("routerMinVRAMGB", 40)
@@ -932,10 +941,20 @@ struct AppSettingsView: View {
             note("Highlights your jobs. Leave blank to detect your SSH username automatically.")
         }
     }
-    private var appearance: some View {
+    @ViewBuilder private var appearance: some View {
         Section("Display") {
             Picker("Theme", selection: $preferences.appTheme) { ForEach(AppTheme.allCases) { Text($0.title).tag($0) } }
             .pickerStyle(.menu)
+        }
+        Section("City sound") {
+            Toggle("Play city sound", isOn: $preferences.citySoundEnabled)
+            HStack {
+                Slider(value: $preferences.citySoundVolume, in: 0...1, step: 0.01) { Text("Volume") }
+                Text(CitySoundscape.volumeLabel(preferences.citySoundVolume))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .disabled(!preferences.citySoundEnabled)
+            note("Quieter when zoomed out. Louder at street level.")
         }
     }
     private var telemetry: some View {

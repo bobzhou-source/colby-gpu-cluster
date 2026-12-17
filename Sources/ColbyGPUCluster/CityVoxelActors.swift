@@ -103,25 +103,28 @@ struct CityVoxelHelicopter {
 
 // Local +X is forward, +Y across the shoulders. The stack turns in 16 steps only when drawn.
 struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, variant, beat: Int, lantern: Bool
+  /// W44 uniform and pose; `nil` keeps the archetype figure driven by `state`.
+  let dress: CityActorDress?
   private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold, hazmat, elevatedAim: Bool
   private let remains: CityAgentFrame.Remains?
   private let laborTeam, laborCarry: UInt8, seniority: Int
   private static let laborColors: [UInt32] = [0xE85D5D, 0xF2994A, 0xF2C94C, 0xA3D65C, 0x4CBF73, 0x3CC8C8,
     0x4FA3F7, 0x6C7CF5, 0xA368F0, 0xE06BD0, 0xD9D9D9, 0xC08A5B]
   private static func angle(_ heading: AgentHeading) -> Int { heading == .se ? 0 : heading == .sw ? 4 : heading == .nw ? 8 : 12 }
-  @MainActor init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil) {
+  @MainActor init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil, dress: CityActorDress? = nil) {
     let mutation: (Double?, CityMutationStrain?) = if case let .mutation(progress, strain)? = agent.effect { (progress, strain) } else { (nil, agent.strain) }
     self.init(role: agent.archetype, state: agent.state, angle: agent.angle ?? Self.angle(agent.heading), seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
           reduceMotion: reduceMotion, speed: agent.workPace, nightWalk: agent.carriesLantern && field.sample.night >= 0.28, chair: agent.activity != .picnic, oarGripX: oarGripX,
           mutationProgress: mutation.0, strain: mutation.1, duty: agent.duty, aiming: agent.aim != nil, scaffold: agent.activity == .scaffold,
           travelled: agent.travelled, moving: agent.speed > 0, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains,
-          laborTeam: agent.laborTeam, laborCarry: agent.laborCarry, lifeAge: agent.lifeAge) }
+          laborTeam: agent.laborTeam, laborCarry: agent.laborCarry, lifeAge: agent.lifeAge, dress: dress ?? CityActorPlacement.streetDress(agent)) }
   @MainActor init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil,
      duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true,
      hazmat: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil,
-     laborTeam: UInt8 = 0, laborCarry: UInt8 = 0, lifeAge: Double = -1) { let dog = role == .corgi, seated = !dog && state == .sit
+     laborTeam: UInt8 = 0, laborCarry: UInt8 = 0, lifeAge: Double = -1, dress: CityActorDress? = nil) { let dog = role == .corgi, seated = !dog && state == .sit
     self.remains = remains
+    self.dress = dog ? nil : dress ?? (laborCarry == 15 ? .init(role: .wanderer, pose: .pushCart) : nil)
     self.laborTeam = laborTeam
     self.laborCarry = laborCarry
     seniority = lifeAge < 0 ? -1 : Int((LaborLedger.seniority(lifeAge) * 6).rounded())
@@ -135,9 +138,19 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     let chance = Double((seed &* 5917 &+ 41) & 1023) / 1024
     let rain = state == .walk && chance < Curve.ss(0.02, 0.65, field.atmosphere.liquid) && role != .worker && role != .courier
     if dog { self.state = walking || state == .sprintPanic ? .walk : state == .barkCorgi || state == .cheer ? state : .sit }
+    else if self.dress != nil { self.state = state }
     else { self.state = duty == nil && walking && chance < field.atmosphere.huddle ? .huddleWalk : rain ? .umbrellaWalk : state == .repair ? .workRepair : state }
-    lantern = nightWalk && walking && (role == .own || (role == .courier && seed & 1 == 0))
-    if remains != nil { beat = 0 } else if reduceMotion { beat = travelled != nil && Self.isGait(self.state) ? 4 : self.state == .barkCorgi ? 1 : self.state == .mutateBurst ? 2 : 0 }
+    lantern = self.dress == nil && nightWalk && walking && (role == .own || (role == .courier && seed & 1 == 0))
+    if let dress = self.dress, remains == nil {
+      if reduceMotion { beat = dress.pose.gait ? 4 : 0 }
+      else if dress.pose.gait {
+        let stride: CGFloat = dress.pose == .rush ? 0.42 * 1.35 : 0.42
+        if let travelled { beat = moving ? Int(2 * travelled / stride) & 3 : 4 }
+        else { beat = Int(floor((field.time + phase) * 5.5 * speed)) & 3 }
+      } else if dress.pose == .stretcherLie || dress.pose == .cotLie {
+        beat = Motion.wave(field.time + phase, hz: 0.25) > 0 ? 1 : 0
+      } else { beat = 0 }
+    } else if remains != nil { beat = 0 } else if reduceMotion { beat = travelled != nil && Self.isGait(self.state) ? 4 : self.state == .barkCorgi ? 1 : self.state == .mutateBurst ? 2 : 0 }
     else if Self.isGait(self.state), let travelled { beat = moving ? Self.gaitBeat(travelled: travelled, state: state) : 4 }
     else if self.state == .mutateBurst, let mutationProgress { beat = min(3, max(0, Int(4 * mutationProgress))) } else {
       let (fps, mask): (Double, Int) = switch self.state {
@@ -153,8 +166,16 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       case .sit, .wait, .idle: dog ? (4, 3) : (0.85, 1) }
       let pace = walking && !dog ? field.policy.pedestrianHurryFactor : 1, clock = duty == nil ? field.time + phase : phase
       beat = Int(floor(clock * fps * speed * pace)) & mask } }
+  /// Clock-free W44 figure for harness stills and tests: gait poses walk on `beat`, rest poses breathe on its parity.
+  init(dress: CityActorDress, role: AgentArchetype = .visitor, angle: Int, seed: Int, beat: Int = 0) {
+    (self.role, self.angle, variant, self.beat, lantern, self.dress) = (role == .corgi ? .visitor : role, angle, seed & 15, beat == 4 ? 4 : beat & 3, false, dress)
+    state = dress.pose.gait ? .walk : .idle
+    (seatTop, oarGripX, strain, duty, remains) = (nil, nil, nil, nil, nil)
+    (aiming, scaffold, hazmat, elevatedAim) = (false, false, false, false)
+    (laborTeam, laborCarry, seniority) = (0, 0, -1) }
   var key: String { if let remains { return "fallen:\(remains.rawValue):\(variant):\(strain != nil ? "infected" : hazmat ? "suit" : duty?.rawValue ?? "civilian")" }
     let pose = "actor:\(role.rawValue):\(variant):\(state.rawValue):\(beat):\(lantern ? 1 : 0)"
+    if let dress { return "care:\(role.rawValue):\(variant):\(beat):\(dress.key)" }
     if let oarGripX { return "\(pose):row:\(oarGripX)" }
     if infected { return "\(pose):\(strain ?? .outbreak)" }
     if duty == .military { return "\(pose):military:\(hazmat ? "spray" : elevatedAim ? "sky" : "level")" }
@@ -198,7 +219,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var headZ: Int { waist + joints.neck - (state == .huddleWalk ? 2 : 0) }
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
-  fileprivate var bodyScale: CGFloat { duty == .military ? 1.06 : outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
+  fileprivate var bodyScale: CGFloat { dress != nil && remains == nil ? 1 : duty == .military ? 1.06 : outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
   var model: ActorModel { Self.library.posed(key, angle: angle, scale: bodyScale, sculpt) }
   var height: CGFloat { Scale.world(Int(model.stack.heightRange.upperBound)) * bodyScale }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { model.worldBox(at: center, z: surfaceZ) }
@@ -222,7 +243,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       emit(pose.socket(pose.nozzle, at: at), 0xA1F4FF, 1.1, 0.42 * strength)
       emit(.init(Float(aim.x), Float(aim.y), Float(aim.z)), 0xBEF7FF, 1.85, 0.56 * strength) } }
   func build() -> Voxels { model.stack }
-  private func sculpt() -> Voxels { .sculpt(.init(), remains != nil ? fallen : role == .corgi ? dog : human) }
+  private func sculpt() -> Voxels { .sculpt(.init(), remains != nil ? fallen : role == .corgi ? dog : dress != nil ? care : human) }
   private static let ink: UInt32 = 0x211E30, cream: UInt32 = 0xFFF0D1, leather: UInt32 = 0x79432E, gold: UInt32 = 0xFFBA35, hiVis: UInt32 = 0xFF8F2B, reflective: UInt32 = 0xE9EEF0
   private static let hairColors: [UInt32] = [0x332939, 0x773F30, 0x42303B, 0xBA683F, 0x283149, 0x603831, 0xAFA5AB, 0x392333]
   private static let skinColors: [UInt32] = [0xFFCE9B, 0xCB825A, 0xF6B682, 0x96553D], coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9]
@@ -241,11 +262,13 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   }
   private var coat: UInt32 {
     if let duty { return switch duty {
-    case .fire: 0x373345; case .utility, .golem, .kaiju, .ufo, .shuttle: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745 } }
+    case .fire: 0x373345; case .utility, .golem, .kaiju, .ufo, .shuttle: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745
+    case .ambulance: CareInk.medic } }
     if pallid { return variant & 1 == 0 ? 0xAC782F : 0x9F672C }
     if abyssal { return 0x254C4B }
     if outbreak { return variant & 1 == 0 ? 0x485543 : 0x474255 }
-    return switch role {
+    return civilianCoat }
+  private var civilianCoat: UInt32 { switch role {
     case .own: 0x3F6092; case .worker: variant & 1 == 0 ? 0x426F9F : 0x3F818F
     case .courier: variant & 1 == 0 ? 0x367860 : 0x376877
     case .scholar: variant & 1 == 0 ? 0x34406A : 0x63355A
@@ -337,6 +360,13 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case 7: s.box(x + 2, 3, z + 1, 1, 1, 2, 0xF4EFE6)
     case 8, 9, 10: s.box(x + 1, 4, z - 3, 3, 1, 3, laborCarry == 8 ? 0xC9A66B : laborCarry == 9 ? 0x5E8F4A : 0x2B2B2B)
     case 11, 12: s.box(x - 2, -3, headZ + 5, 5, 6, 2, laborCarry == 11 ? 0x2E3A5C : 0xF28C28)
+    case 13:
+      let blue = beat & 1 == 0
+      s.box(x + 2, 3, z + 1, 3, 2, 2, Self.ink, material: .metal)
+      s.box(x + 2, 3, z + 3, 3, 2, 1, blue ? 0x3A7BFF : 0xFF3B30, material: .glass, emission: 185)
+    case 14:
+      s.box(x - 5, -2, z + 2, 3, 4, 5, 0x4C365B)
+      s.box(x - 5, -1, z + 5, 1, 2, 2, 0xB478E5, material: .glass, emission: 90)
     default: break
     }
     if duty == .fire { s.joint(.init(x / 2 - 2, -4, z - 2, 5, 8, 3, body),
@@ -494,6 +524,265 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     s.joint(.init(7, -2, z + (bark ? 1 : 0), 2, 4, 2, white), .init(9, -1, z + 1, 1, 2, 1, Self.ink))
     if bark { s.stamp(Self.dogMouth, z: z) }
     s.stamp(Self.dogEars, z: z) } }
+
+enum CityActorRole: String, Sendable { case medic, doctor, patient, exhausted, wanderer }
+enum CityActorPose: String, CaseIterable, Sendable {
+  case stand, stretcherCarry, kneelTend, rush, tendCot, clipboard, stretcherLie, cotLie, sitWrapped, slump, stumble, sitDown, lieRest, pushCart
+  var gait: Bool { self == .stretcherCarry || self == .rush || self == .stumble || self == .pushCart }
+  var collapse: Bool { self == .sitDown || self == .lieRest }
+}
+
+struct CityActorDress: Equatable, Sendable {
+  var role: CityActorRole, pose: CityActorPose
+  /// Both stretcher bearers travel in the same direction: the leading medic reaches back.
+  var leading = false, onBench = false
+  fileprivate var key: String { "\(role.rawValue):\(pose.rawValue):\(leading):\(onBench)" }
+}
+
+enum CityStretcherCarry {
+  static let deckHeight: Float = 0.62
+  static let cotDeckHeight = Scale.world(16)
+  static let patientSeat = 2
+  fileprivate static let handReachTexels = 8
+  // Two grips 36 texels either side of the midpoint, plus each bearer's hand reach.
+  static let bearerSpan = Float(Scale.world(2 * (36 + handReachTexels)))
+  /// Patient and stretcher share this midpoint in world space. +X on the model is the head end.
+  static func patientAnchor(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+    (a + b) * 0.5 + SIMD3(0, 0, deckHeight)
+  }
+}
+
+
+enum CityActorPlacement {
+  static let parapetClearance: CGFloat = 1.5
+  static func streetDress(_ agent: CityAgentFrame) -> CityActorDress? {
+    guard agent.z >= -0.01, agent.z <= Scale.plotSlabHeight + 0.01, !agent.afloat,
+          !agent.shelteredIndoors, agent.scaffoldLift == nil, agent.remains == nil, agent.duty == nil else { return nil }
+    if agent.standby { return .init(role: .medic, pose: agent.speed > 0 ? .rush : .stand) }
+    let fatigue = Double(agent.fatigue)
+    guard fatigue > 0, agent.archetype != .corgi else { return nil }
+    let patience = Double(cityStableByteHash(agent.id) & 0xffff) / 65_536
+    let pose: CityActorPose
+    if agent.speed > 0 {
+      guard patience < Curve.ss(1.8, 3.8, fatigue) else { return nil }
+      pose = .stumble
+    } else if agent.state == .sit {
+      if patience < 0.30 * Curve.ss(2.8, 4.5, fatigue) { pose = .lieRest }
+      else if patience < Curve.ss(2, 3.5, fatigue) { pose = .sitDown }
+      else { return nil }
+    } else if patience < Curve.ss(1.25, 3.5, fatigue) { pose = .slump }
+    else { return nil }
+    guard permits(pose, storey: 0, outdoors: true, z: agent.z, floor: agent.z) else { return nil }
+    return .init(role: .exhausted, pose: pose)
+  }
+  /// Centre of the cart basket in front of a `.pushCart` figure. The cart already belongs to the figure's stack.
+  static let cartOffset: CGFloat = 0.5
+
+  /// `storey` is relative to the building/terrain, not absolute world Z.
+  /// An elevated outdoor placement needs a known enclosing barrier ring and a centre facing inward.
+  static func permits(_ pose: CityActorPose?, storey: Int, outdoors: Bool, z: CGFloat, floor: CGFloat,
+                      parapetDistance: CGFloat? = nil, facingInward: Bool = false) -> Bool {
+    let onFloor = abs(z - floor) <= Scale.world(1) / 2
+    if pose == .lieRest, storey != 0 || !onFloor { return false }
+    if pose == .sitDown, !onFloor || outdoors && storey > 0 { return false }
+    guard outdoors, storey > 0 else { return true }
+    guard let parapetDistance, parapetDistance >= parapetClearance, facingInward else { return false }
+    // Roofs host standing or seated people only; no stretching out, kneeling, or animated gait.
+    return pose == nil || pose == .stand || pose == .slump || pose == .sitWrapped
+  }
+
+  /// Returns an inward-facing safe centre for a roof **with** a closed barrier ring. A narrow roof cannot host people.
+  static func rooftop(_ foot: CGPoint, within barrier: CGRect) -> (foot: CGPoint, angle: Int)? {
+    guard barrier.width >= 2 * parapetClearance, barrier.height >= 2 * parapetClearance else { return nil }
+    let interior = barrier.insetBy(dx: parapetClearance, dy: parapetClearance)
+    let p = CGPoint(x: min(max(foot.x, interior.minX), interior.maxX), y: min(max(foot.y, interior.minY), interior.maxY))
+    let inward = CGVector(dx: barrier.midX - p.x, dy: barrier.midY - p.y)
+    return (p, CityVehicleHeading(direction: inward).angle)
+  }
+}
+
+private extension CityVoxelActors {
+  enum CareInk {
+    static let medic: UInt32 = 0x2E8B57, medicBand: UInt32 = 0xD7F25C, medicPants: UInt32 = 0x5A6068
+    static let coat: UInt32 = 0xF2F2EE, scrubs: UInt32 = 0x2A9D8F
+    static let blanket: UInt32 = 0x6C8EBF, pillow: UInt32 = 0xF7F5EF
+    static let bedroll: UInt32 = 0x5E6B4E, cart: UInt32 = 0xA9B0B7
+  }
+  struct CarePalette {
+    let top, pants, shoe: UInt32
+  }
+  func carePalette(_ dress: CityActorDress) -> CarePalette {
+    let pants: UInt32 = variant & 2 == 0 ? 0x343951 : 0x47506C
+    let top = civilianCoat
+    switch dress.role {
+    case .medic: return .init(top: CareInk.medic, pants: CareInk.medicPants, shoe: Self.ink)
+    case .doctor: return .init(top: CareInk.coat, pants: CareInk.scrubs, shoe: Self.ink)
+    case .wanderer: return .init(top: Self.dye(top, 0x7A6248, 1, 2), pants: pants, shoe: Self.leather)
+    case .patient, .exhausted: return .init(top: top, pants: pants, shoe: role == .worker ? Self.leather : Self.ink)
+    }
+  }
+
+  func care(_ s: inout Voxels) {
+    guard let dress else { return }
+    let palette = carePalette(dress)
+    switch dress.pose {
+    case .stretcherLie, .cotLie, .lieRest: careLying(&s, dress, palette)
+    case .sitDown, .sitWrapped: careSitting(&s, dress, palette)
+    default: careUpright(&s, dress, palette)
+    }
+  }
+
+  var careSkin: UInt32 { Self.skinColors[(variant >> 1) & 3] }
+  var careHair: UInt32 { Self.hairColors[(variant * 5 + variant / 8) & 7] }
+
+  func careHead(_ s: inout Voxels, _ role: CityActorRole, x: Int, y: Int, z: Int) {
+    s.joint(.init(x - 2, y - 3, z, 5, 6, 6, careSkin),
+            .init(x - 3, y - 3, z + 5, 6, 6, 2, role == .doctor ? CareInk.scrubs : careHair),
+            .init(x - 3, y - 3, z + 1, 2, 6, 5, careHair))
+    for eye in [-2, 1] { s.box(x + 2, y + eye, z + 2, 1, 1, 1, Self.ink) }
+  }
+
+  func careTorso(_ s: inout Voxels, _ role: CityActorRole, _ palette: CarePalette, x: Int, y: Int, z: Int, tall: Int) {
+    s.joint(.init(-2 + x / 2, -3, z, 4, 6, 3, palette.top),
+            .init(x - 2, y - 3, z + 2, 4, 6, tall - 2, palette.top),
+            .init(x - 2, y - 3, z + tall - 1, 4, 6, 1, Self.tint(palette.top)))
+    switch role {
+    case .medic:
+      s.box(x - 2, y - 3, z + 4, 4, 6, 1, CareInk.medicBand)
+    case .doctor:
+      s.box(x + 1, y - 1, z + 2, 1, 2, tall - 2, CareInk.scrubs)
+      s.box(-2 + x / 2, -3, z - 3, 4, 6, 3, CareInk.coat)
+    case .wanderer:
+      s.joint(.init(x - 5, y - 4, z + 4, 3, 8, 3, CareInk.bedroll),
+              .init(x - 5, y - 3, z + 6, 3, 1, 1, Self.leather),
+              .init(x - 5, y + 2, z + 6, 3, 1, 1, Self.leather))
+    case .patient:
+      s.box(x - 3, y - 4, z + 1, 3, 8, tall - 1, CareInk.blanket)
+    case .exhausted: break
+    }
+  }
+
+  func careUpright(_ s: inout Voxels, _ dress: CityActorDress, _ p: CarePalette) {
+    let pose = dress.pose, kneel = pose == .kneelTend, rush = pose == .rush, stumble = pose == .stumble
+    let step = rush ? 5 : pose == .stretcherCarry ? 3 : 4
+    let gait = pose.gait && beat != 4, bob = gait ? beat & 1 : 0
+    let z = kneel ? 5 : Scale.humanHeightTexels - 15 + bob
+    let x = kneel ? 4 : pose == .tendCot ? 3 : stumble || pose == .slump || rush ? 2 : 0
+    let sway = stumble ? stride : 0
+    for side in [-1, 1] {
+      let y = side * 2 - 1
+      if kneel {
+        let front = side == 1
+        s.joint(.init(front ? 4 : -7, y, 0, front ? 4 : 6, 2, 1, p.shoe),
+                .init(front ? 3 : -4, y, 1, front ? 3 : 5, 2, front ? 4 : 2, p.pants),
+                .init(front ? -1 : -3, y, front ? 4 : 2, front ? 6 : 4, 2, front ? 2 : 4, p.pants))
+      } else {
+        let swing = gait ? stride * side * step + (stumble ? side * (beat & 1) : 0) : 0
+        let lift = gait && beat == (side < 0 ? 1 : 3) ? 1 + (rush ? 1 : 0) : 0
+        let knee = (z + lift) / 2, mid = swing / 2
+        s.joint(.init(-1 + min(0, mid), y, knee, 2 + abs(mid), 2, z - knee + 1, p.pants),
+                .init(-1 + min(mid, swing), y, lift + 1, 2 + abs(swing - mid), 2, knee - lift, p.pants),
+                .init(swing - 1, y, lift, 3, 2, 1, p.shoe))
+      }
+    }
+    let tall = kneel || pose == .slump ? 7 : 8
+    careTorso(&s, dress.role, p, x: x, y: sway, z: z, tall: tall)
+    careHead(&s, dress.role, x: x + (kneel ? 2 : 0), y: sway, z: z + tall)
+    for side in [-1, 1] {
+      let y = side * 4 - 1 + sway, reach = CityStretcherCarry.handReachTexels
+      let hand: (x: Int, z: Int) = switch pose {
+        case .stretcherCarry: (dress.leading ? -reach - 1 : reach - 1, Scale.texels(CGFloat(CityStretcherCarry.deckHeight)))
+        case .kneelTend: (x + 6, z + 1)
+        case .tendCot: (x + 6, z + 4)
+        case .pushCart: (8, 13)
+        case .clipboard: (x + 4, z + 4)
+        default: (x - 1 - (gait ? side * stride * (rush ? 5 : 3) : 0), z + (rush ? 2 : 0))
+      }
+      let handY = pose == .stretcherCarry ? side * 9 - 1 : y
+      let shoulderX = x - 1, shoulderZ = z + tall - 3
+      let elbowX = (shoulderX + hand.x) / 2, elbowZ = (shoulderZ + hand.z) / 2, elbowY = (y + handY) / 2
+      s.joint(.init(min(shoulderX, elbowX), min(y, elbowY), min(shoulderZ, elbowZ),
+                    2 + abs(shoulderX - elbowX), 2 + abs(y - elbowY), 2 + abs(shoulderZ - elbowZ), p.top),
+              .init(min(elbowX, hand.x), min(elbowY, handY), min(elbowZ, hand.z),
+                    2 + abs(hand.x - elbowX), 2 + abs(handY - elbowY), 1 + abs(hand.z - elbowZ), p.top),
+              .init(hand.x, handY, hand.z, 2, 2, 2, careSkin))
+    }
+    if pose == .clipboard {
+      s.joint(.init(x + 4, -3, z + 5, 3, 6, 1, Self.leather, .wood), .init(x + 5, -2, z + 6, 2, 4, 1, CareInk.pillow))
+    } else if pose == .pushCart { careCart(&s) }
+  }
+
+  func careSitting(_ s: inout Voxels, _ dress: CityActorDress, _ p: CarePalette) {
+    let bench = dress.onBench && dress.pose == .sitWrapped
+    let z = bench ? Scale.benchSeatHeightTexels + 1 : 3
+    let wrapped = dress.role == .patient
+    for y in [-3, 1] {
+      s.joint(.init(-2, y, z - 2, 8, 2, 3, p.pants),
+              .init(4, y, 1, 2, 2, max(1, z - 1), p.pants),
+              .init(4, y, 0, 4, 2, 1, p.shoe))
+    }
+    careTorso(&s, dress.role, p, x: -1, y: 0, z: z, tall: 7)
+    if wrapped {
+      s.box(-3, -5, z + 1, 6, 10, 5, CareInk.blanket)
+      s.box(1, -4, z - 1, 5, 8, 3, CareInk.blanket)
+      s.box(2, -5, z + 5, 1, 10, 1, Self.tint(CareInk.blanket))
+      s.box(-5, -3, z + 4, 2, 6, 3, CareInk.pillow)
+    } else {
+      for y in [-5, 3] {
+        s.joint(.init(-3, y, z + 1, 2, 2, 5, p.top), .init(-1, y, z + 1, 4, 2, 2, p.top),
+                .init(3, y, z + 1, 2, 2, 2, careSkin))
+      }
+    }
+    careHead(&s, dress.role, x: wrapped ? -1 : 0, y: 0, z: z + 7)
+  }
+
+  func careLying(_ s: inout Voxels, _ dress: CityActorDress, _ p: CarePalette) {
+    let wrapped = dress.pose != .lieRest || dress.role == .patient
+    let bob = wrapped ? beat & 1 : 0
+    // On the real cot/stretcher, fill the deck length and keep the face toward the pillow end.
+    let pitch = dress.pose == .lieRest ? 1 : 2
+    s.box(-4 * pitch, -3, 0, 10 * pitch, 6, 4, p.top)
+    for y in [-3, 1] {
+      s.joint(.init(-11 * pitch, y, 0, 9 * pitch, 2, 3, p.pants), .init(-13 * pitch, y, 0, 2 * pitch, 2, 3, p.shoe))
+      let arm = y == -3 ? -5 : 3
+      s.joint(.init(-2 * pitch, arm, 0, 7 * pitch, 2, 2, p.top), .init(-4 * pitch, arm, 0, 2 * pitch, 2, 2, careSkin))
+    }
+    let neck = 6 * pitch
+    let head = pitch == 2 ? 20 : neck
+    if wrapped {
+      s.joint(.init(-13 * pitch, -5, 1, 19 * pitch + head - neck, 10, 3, CareInk.blanket),
+              .init(-4 * pitch, -4, 4, head + 4 * pitch, 8, 1 + bob, CareInk.blanket),
+              .init(head - 1, -5, 4, 1, 10, 1 + bob, Self.tint(CareInk.blanket)))
+      s.box(head, -4, 0, 7 * pitch, 8, 2, CareInk.pillow)
+    }
+    let z = wrapped ? 2 : 0
+    s.joint(.init(head, -3, z, 6 * pitch, 6, 4, careSkin),
+            .init(head + 4 * pitch, -3, z + 1, 2 * pitch, 6, 4, careHair))
+    for y in [-2, 1] { s.box(head + 2 * pitch, y, z + 4, 1, 1, 1, Self.ink) }
+  }
+
+  func careCart(_ s: inout Voxels) {
+    let x = Scale.texels(CityActorPlacement.cartOffset), r = 7
+    s.box(8, -6, 13, 2, 12, 2, CareInk.cart, material: .metal)
+    s.box(x - r, -6, 7, 2 * r, 12, 2, CareInk.cart, material: .metal)
+    for y in [-6, 5] {
+      s.box(9, y, 8, 2, 1, 6, CareInk.cart, material: .metal)
+      s.box(x - r, y, 15, 2 * r, 1, 1, CareInk.cart, material: .metal)
+      for dx in Swift.stride(from: -r, to: r, by: 3) {
+        s.box(x + dx, y, 8, 1, 1, 7, CareInk.cart, material: .metal)
+      }
+      for wheel in [x - 5, x + 4] {
+        s.box(wheel, y, 2, 1, 1, 6, CareInk.cart, material: .metal)
+        s.box(wheel - 1, y - 1, 0, 3, 2, 3, Self.ink)
+      }
+    }
+    for end in [x - r, x + r - 1] {
+      s.box(end, -5, 15, 1, 10, 1, CareInk.cart, material: .metal)
+      s.box(end, -1, 9, 1, 2, 6, CareInk.cart, material: .metal)
+    }
+    s.joint(.init(x - 4, -4, 9, 6, 8, 4, CareInk.bedroll), .init(x + 2, -3, 9, 4, 6, 5, 0xA8835A, .wood))
+  }
+}
 extension CityRenderer {
   func drawVoxelActor(_ actor: CityVoxelActors, context: inout GraphicsContext, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
             emote: String? = nil, phase: Double = 0, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {

@@ -27,7 +27,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         case auto, clear, active, rain, storm, lightning
         static let effects: [Weather: (tier: WeatherTier, flash: Double)] = [.clear: (.calm, 0), .active: (.active, 0), .rain: (.surge, 0), .storm: (.storm, 0), .lightning: (.storm, 1)] }
     private struct Options { let flags: Set<String>, values: [String: String], outputPath: String
-        let dayFraction, dayOfYear, duration, preRoll, speed: Double, endFraction: Double?
+        let dayFraction, dayOfYear, duration, preRoll, speed: Double, endFraction, airCelsius: Double?
         let date: Date, weather: Weather, nightWeather: Weather?, theme: AppTheme
         let size: CGSize, zoom, renderScale: CGFloat, cameraScale: CGFloat?, cameraCenter, hover: CGPoint?
         let fantasy: CityFantasyShowcase?, hoverFantasy: CityFantasyKind?, fps: Int32, jobElapsedSeconds: Int?, benchFrames: Int
@@ -60,6 +60,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             outputPath = path
             (dayFraction, endFraction) = try (number("--city-t") ?? 0.55, number("--city-t-end"))
             dayOfYear = try number("--city-day-of-year") ?? CityPalette.midsummer
+            airCelsius = try number("--city-air-celsius")
             guard (1...366).contains(dayOfYear) else { throw ArgumentError("Day of year must be between 1 and 366") }
             (duration, speed) = try (number("--duration", positive: true) ?? 4, number("--city-speed", positive: true) ?? 1)
             guard speed <= 12 else { throw ArgumentError("Simulation speed is limited to 12×") }
@@ -82,8 +83,10 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city", "--replay-corpus"].first(where: args.contains) else { return nil }
-        do { let options = try Options(args, command: command)
+        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio"].first(where: args.contains) else { return nil }
+        do {
+            if command == "--render-audio" { return try audio(args.filter { $0 != command }) }
+            let options = try Options(args, command: command)
             if command == "--replay-corpus" { return try auditCorpus(options) ? 0 : 1 }
             try pinned(options.dayFraction, dayOfYear: options.dayOfYear) { try render(options: options, video: command == "--record-video") }
             print("\(command.dropFirst(2)): wrote \(options.outputPath)")
@@ -91,6 +94,80 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         } catch {
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
+    private static func audio(_ args: [String]) throws -> Int32 {
+        typealias Sound = CitySoundscape
+        let defaults = ["--audio-out", "/tmp/cgc-sound-qa"]
+        let request = try Options(defaults + args, command: "--audio-out")
+        let name = request.values["--audio-regime"] ?? "all"
+        let regimes = Sound.Regime.allCases.filter { name == "all" || name == $0.rawValue }
+        guard !regimes.isEmpty else { throw ArgumentError("Unknown audio regime: \(name)") }
+        let directory = URL(fileURLWithPath: request.outputPath, isDirectory: true)
+        var runs = [(Sound.Regime, Sound.Rendered)]()
+        for regime in regimes {
+            let options = try Options(defaults + regime.arguments + args, command: "--audio-out")
+            let duration = request.values["--duration"] == nil ? regime.duration : options.duration
+            let rendered = try pinned(options.dayFraction, dayOfYear: options.dayOfYear) {
+                let director = CityWorldSimulation(), warm = max(4, options.preRoll), start = options.date - warm
+                director.airOverride = options.airCelsius
+                var prior: ClusterSnapshot?
+                var snapshot = try replay(options.scenario, at: start, prior: &prior, ledger: director.siteLedger, observedAt: start)
+                snapshot.stamp(at: start)
+                let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+                director.reconcile(scape: scape, date: start, reduceMotion: false, identity: options.identity,
+                    observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+                if regime == .outbreakHospital { seedMedical(director, scape: scape, paths: paths, overload: 0, age: 0) }
+                let fitted = fittedCamera(scape, paths, in: options.size), center = fitted.invert(CGRect(origin: .zero, size: options.size).cityCenter)
+                var tracker = Sound.Tracker(), follow: ((CityFrameState) -> CGPoint?)?
+                return try Sound.renderOffline(regime: regime, duration: duration, preroll: warm) { t in
+                    let fraction = options.endFraction.map { options.dayFraction + ($0 - options.dayFraction) * (t / duration).clamped(to: 0...1) } ?? options.dayFraction
+                    return try pinned(fraction, dayOfYear: options.dayOfYear) {
+                        let date = options.date + t * options.speed, sample = CityPalette.frame(date: date, demo: false).sample
+                        let weather = Weather.effects[sample.night >= 0.3 ? options.nightWeather ?? options.weather : options.weather]
+                        let scale = (options.cameraScale ?? regime.scale(at: t, duration: duration)) * options.zoom
+                        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: ZoomBand(scale: scale), reduceMotion: false,
+                            moodOverride: weather.map { director.mood.withWeatherTier($0.tier) }, lightningFlashOverride: weather?.flash,
+                            sample: sample, fantasyShowcase: options.fantasy)
+                        if follow == nil, let query = options.values["--city-focus-live"], query != "overview" { follow = try liveFocus(query, frame, scape, paths) }
+                        let focus = options.cameraCenter ?? follow?(frame) ?? (regime == .kaijuStorm ? frame.kaiju.strikeFocus : nil) ?? center
+                        let camera = CityCamera.centered(on: focus, scale: scale, in: options.size)
+                        return Sound.Scene.make(frame: frame, scape: scape, camera: camera, viewport: options.size, night: sample.night,
+                                                prefs: .init(enabled: true, volume: 1), tracker: &tracker)
+                    }
+                }
+            }
+            runs.append((regime, rendered))
+        }
+        let index = try Sound.writeQA(runs, to: directory)
+        for entry in index { print("\(entry.wav): \(entry.failures.isEmpty ? "pass" : entry.failures.joined(separator: ", "))") }
+        return index.allSatisfy { $0.failures.isEmpty } ? 0 : 1
+    }
+
+    /// A snapshot may open mid-incident. Debit the same ledger used for live street
+    /// transfers; the ordinary hiring, dispatch, pathfinding and recovery loops run on it.
+    private static func seedMedical(_ director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths, overload: Int, age: Double) {
+        let labor = director.crewLedger.labor, agents = director.agentSystem(scape: scape, staticPaths: paths)
+        var seeded = false
+        director.benchmarkInputs = { world, _ in
+            guard !seeded, let site = paths.hospitalSites.first, !labor.ids.isEmpty else { return }
+            seeded = true
+            let residents = labor.ids.prefix(overload + 20).compactMap { labor.people[$0]?.body }
+            labor.transferStreet(residents.map(\.id), agents: agents)
+            let admitted = residents.prefix(overload).map { body in
+                var b = body; b.fatigue = 3.8; b.trauma = 0.75; return b
+            }
+            world.medicine.intake(admitted, duration: age)
+            for (i, body) in residents.dropFirst(overload).enumerated() {
+                var b = body
+                let point: CGPoint
+                if i < 8 { point = site.door.cityShift(site.along, CGFloat(i % 4) * -1.3).cityShift(site.street, CGFloat(i / 4 + 1)) }
+                else {
+                    point = site.curb.cityShift(site.along, 14 + CGFloat(i - 8) * 1.4)
+                    b.fatigue = 4.2; b.trauma = 0.8
+                }
+                CityMedicine.place(&b, point); world.motion.bodies.append(b)
+            }
+        }
+    }
     // Archived polls use 'node' in telemetry and omit redundant host/reason
     // fields on running, node-local jobs. Normalize only at the replay boundary.
     private static func readSnapshot(_ url: URL) throws -> ClusterSnapshot {
@@ -403,6 +480,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         let fireDrill = scenario == "w29-fire" && drill == nil
         let cycle = options.isCycle ? CityRenderBenchmark.Cycle(start: options.date - options.preRoll) : nil
         let director = cycle?.director ?? CityWorldSimulation()
+        director.airOverride = options.airCelsius
         let leadTime = options.preRoll > 0 || drill != nil ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
         let observedAt = options.date - (scenario == "shroud" ? 190 : leadTime)
         var prior: ClusterSnapshot?
@@ -435,6 +513,16 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     islandDrill: ["outbreak", "w29-fire"].contains(scenario) && input.generatedAt >= observedAt)) }
         // Seed the incident, not the response. All movement, damage, wall work and arrivals use live ticks.
         switch shot {
+        case _ where shot.hasPrefix("w44-") && ["hospital", "triage", "ambulance", "overflow"].contains(where: shot.contains):
+            let count = shot.contains("triage") || shot.contains("overflow") ? 84 : 0
+            seedMedical(director, scape: scape, paths: staticPaths, overload: count, age: count == 0 ? 0 : 3600)
+        case _ where shot.hasPrefix("w43-parking") || shot.hasPrefix("w43-freight"):
+            let labor = director.crewLedger.labor
+            var imported = false
+            director.benchmarkInputs = { world, _ in
+                guard !imported, world.fleet != nil else { return }; imported = true
+                world.fleet?.replayParking(elapsed: 3 * 3600, population: labor.cap)
+            }
         case "w36-kaiju-crush":
             guard let junction = scape.trafficControl.controls.first(where: { $0.kind == .signal })?.intersection.point else { throw ArgumentError("No crossing in scene") }
             let pose = CityWorldDirector.KaijuPose(x: junction.x, y: junction.y, heading: -1, bob: 0, step: 0, stride: 0)
@@ -553,6 +641,10 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 for p in scape.plots where p.mode == .vacant {
                     director.siteLedger.inject(p.id, idle: idleHours[scenario == "canyon" ? 4 : (p.gpuIndex - 2).clamped(to: 0...4)] * 3600) } }
             observe(snapshot, in: scape, settled: false)
+            if shot.contains("shanty") {
+                let age = shot.hasSuffix("-15m") ? 900.0 : shot.hasSuffix("-4h") ? 14400 : shot.hasSuffix("-2d") ? 172800 : shot.hasSuffix("-1w") ? 604800 : 2592000
+                for person in director.crewLedger.labor.people.values where person.releasedFrom != nil { person.jobless.seed(age) }
+            }
             if options.fantasy == .eldritch { director.triggerUFOInvestigate(at: options.date - 6) }
             if options.preRoll > 0 || options.arrivals != nil {
                 for i in 0..<Int(ceil(leadTime * 12)) { _ = fixtureFrame(observedAt + Double(i) / 12, .city, paletteFrame) }
@@ -784,6 +876,18 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         case "fire":
             if let id = world.fires.first(where: { match($0.plotID) || scope == String($0.id) })?.id {
                 return { $0.directives.world.fires.first { $0.id == id }.map { IsoProjection.project($0.point.x, $0.point.y, $0.z) } } }
+        case "hospital":
+            if let site = paths.hospitalSites.first { return fixed(site.door.cityProjection) }
+        case "ambulance":
+            if let id = world.medicine.ambulances.filter({ scope == nil || scope == $0.id }).max(by: { $0.responding < $1.responding })?.id {
+                return { $0.directives.world.medicine.ambulances.first { $0.id == id }?.p.cityProjection }
+            }
+        case "garage":
+            if let lot = world.fleet?.lotModels().max(by: { $0.garage.levels < $1.garage.levels }) { return fixed(lot.anchor.cityProjection) }
+            if let lot = scape.parkingLots.first { return fixed(lot.rect.cityCenter.cityProjection) }
+        case "district":
+            if let d = world.field.districts.filter({ match($0.id) }).max(by: { $0.stamps.count < $1.stamps.count }),
+               let stamp = d.stamps.first { return fixed(stamp.center.cityProjection) }
         case "crew", "utility", "military", "tow":
             if let role = CityResponse(rawValue: (shot == "crew" ? scope : shot) ?? ""),
                let id = frame.vehicles.ambient.first(where: { $0.response == role && (shot == "crew" || match($0.incidentPlot)) })?.id {
@@ -796,6 +900,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if let a = frame.agents.first(where: { $0.opacity > 0.5 && match($0.plotID)
                 && (shot == "cafe" ? $0.activity == .cafe : $0.archetype == .corgi && $0.activity == .dogWalk) }) {
                 return fixed(IsoProjection.project(a.x, a.y, a.z + 0.7)) }
+            if shot == "cafe" {
+                for plot in scape.plots where match(plot.id) {
+                    if let cafe = plot.shops.first(where: { $0.kind == .cafe }) {
+                        return fixed(CityPlacementResolver.cafeSeating(for: cafe).0.cityProjection)
+                    }
+                }
+            }
         default: break }
         throw ArgumentError("No live focus target: \(query)") }
     fileprivate static func shaken(_ renderer: CityRenderer, _ camera: CityCamera, _ size: CGSize, _ band: ZoomBand, _ fantasy: CityFantasyFrame) -> CityCamera {
@@ -1388,7 +1499,14 @@ enum TourCheck: String, CaseIterable {
             // A first impact can kill on the handoff tick. Match the previous
             // street sample before auditing either living bodies or remains.
             if let previous {
-                for body in c.bodies where old[body.id] == nil && dead[body.id] == nil && body.owner == .citizen(body.id) {
+                for body in c.bodies where old[body.id] == nil && dead[body.id] == nil {
+                    if let patient = previous.medicine.patientOrStaff(body.id) {
+                        guard patient.owner == body.owner, body.kind == .civilian, body.slot < 0,
+                              w.medicine.patientOrStaff(body.id) == nil, !c.citizens.contains(where: { $0.id == body.id }) else {
+                            invalid(body.id, "invalid medical discharge"); continue }
+                        old[body.id] = patient; changes.append("discharge"); continue
+                    }
+                    guard body.owner == .citizen(body.id) else { continue }
                     guard var source = previous.motion.citizens.first(where: { $0.id == body.id }), source.kind == .civilian,
                           source.owner == body.owner, body.kind == .runner else { invalid(body.id, "no street origin"); continue }
                     if source.lastStep > 0 { source.p = source.position((Double(w.step - source.lastStep) / Double(source.stride)).clamped(to: 0...1)) }
@@ -1445,6 +1563,12 @@ enum TourCheck: String, CaseIterable {
                     || prior == nil && event(b)?.kind != .settle { invalid(b.id, "unexplained corpse") } }
             for b in previous.motion.bodies where dead[b.id] != nil || old[b.id] != nil {
                 let exit = event(b), age = w.simTime - b.since, corpse = dead[b.id] != nil
+                if let held = w.medicine.patientOrStaff(b.id) {
+                    guard held.owner == b.owner, previous.medicine.patientOrStaff(b.id) == nil,
+                          !c.citizens.contains(where: { $0.id == b.id }), b.slot < 0, b.surface != .air else {
+                        invalid(b.id, "invalid medical handoff"); continue }
+                    changes.append("admission"); continue
+                }
                 switch exit?.kind {
                 case .board where b.kind.crew && b.hp > 0 && b.surface != .air:
                     if b.load == 2, let cargo = previous.motion.remains.first(where: { $0.id == b.target }), event(cargo)?.kind != .haul { invalid(b.id, "boarded without cargo") }

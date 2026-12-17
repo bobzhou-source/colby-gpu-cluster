@@ -53,7 +53,7 @@ status page, which needs no SSH login. See [Data sources](#data-sources).
 
 ### From source
 
-Requires macOS 14 or newer and a Swift 6 toolchain (Xcode 16 or the matching
+Requires macOS 15 or newer and a Swift 6 toolchain (Xcode 16 or the matching
 command-line tools).
 
 ```bash
@@ -321,6 +321,16 @@ Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
 unknown rather than becoming zero.
 
+The city soundscape follows the camera. Zoom in to hear traffic, machinery and
+local responders, or zoom out to hear the weather over the whole city. Mute
+the scene with its speaker button or adjust the volume in Settings.
+
+Where the publisher supplies device-level evidence, the inspector also shows
+GPU applications, interconnects, throttle causes and hardware faults. Long
+runs change the buildings, freight traffic and surrounding infrastructure.
+An overloaded shift can send workers to the hospital; a long stretch without
+work changes the campgrounds instead.
+
 Settings also manages theme, day/night preview, start-at-login, and refresh
 cadence. Set **Cluster username**
 in Advanced to highlight your running and pending jobs. Leave it blank to use
@@ -366,6 +376,17 @@ on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
 Use `--city-day-of-year 351` for December or `--city-day-of-year 196` for July.
 A local ClusterSnapshot JSON path also works as the `--city-scenario` value.
+
+Use `--city-focus-live hospital` or `--city-focus-live ambulance` to follow
+medical activity. To hear the eight camera and weather presets without
+opening the app or selecting an output device, run:
+
+```bash
+.build/debug/ColbyGPUCluster --render-audio --audio-out /tmp/cgc-sound-qa
+```
+
+Each stereo WAV has a JSON report; `index.json` lists any failed checks.
+Use `--audio-regime street-busy-day --duration 8` to render a single clip.
 
 Run `--replay-corpus DIR --replay-out /tmp/city-replay --city-scale 1` to
 check movement, collisions, island power and night exposure while rendering

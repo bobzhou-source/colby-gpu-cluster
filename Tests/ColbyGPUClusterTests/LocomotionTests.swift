@@ -7,6 +7,124 @@ import simd
         .init(id: UInt32(id), kind: .civilian, plot: 0, p: .init(x, y, 0), hp: 1)
     }
 
+    func testD2CollapseStaysOnTheFloorAndRoofsStayClearOfParapets() throws {
+        let roof = CGRect(x: 8, y: 12, width: 7, height: 5)
+        XCTAssertNil(CityActorPlacement.rooftop(.zero, within: CGRect(x: 0, y: 0, width: 2.99, height: 8)))
+        for foot in [CGPoint(x: 8.1, y: 12.3), CGPoint(x: 14.8, y: 12.4),
+                     CGPoint(x: 8.3, y: 16.9), CGPoint(x: 14.95, y: 16.98)] {
+            let safe = try XCTUnwrap(CityActorPlacement.rooftop(foot, within: roof))
+            let gap = min(safe.foot.x - roof.minX, roof.maxX - safe.foot.x,
+                          safe.foot.y - roof.minY, roof.maxY - safe.foot.y)
+            let heading = Voxels.directions[safe.angle]
+            let inward = SIMD2(Float(roof.midX - safe.foot.x), Float(roof.midY - safe.foot.y))
+            XCTAssertGreaterThanOrEqual(gap, 1.5)
+            XCTAssertGreaterThan(simd_dot(heading, inward), 0)
+            for pose in CityActorPose.allCases {
+                XCTAssertFalse(CityActorPlacement.permits(pose, storey: 2, outdoors: true,
+                                                          z: 4.8, floor: 4.8, parapetDistance: 1.49, facingInward: true))
+                XCTAssertFalse(CityActorPlacement.permits(pose, storey: 2, outdoors: true,
+                                                          z: 4.8, floor: 4.8, parapetDistance: gap, facingInward: false))
+            }
+            XCTAssertTrue(CityActorPlacement.permits(.slump, storey: 2, outdoors: true,
+                                                    z: 4.8, floor: 4.8, parapetDistance: gap, facingInward: true))
+            for pose in [CityActorPose.sitDown, .lieRest] {
+                XCTAssertFalse(CityActorPlacement.permits(pose, storey: 2, outdoors: true,
+                                                          z: 4.8, floor: 4.8, parapetDistance: gap, facingInward: true))
+            }
+        }
+        XCTAssertFalse(CityActorPlacement.permits(.lieRest, storey: 1, outdoors: false, z: 2.4, floor: 2.4))
+        XCTAssertFalse(CityActorPlacement.permits(.lieRest, storey: 0, outdoors: false, z: 0.62, floor: 0))
+        for pose in [CityActorPose.sitDown, .lieRest] {
+            XCTAssertTrue(CityActorPlacement.permits(pose, storey: 0, outdoors: true, z: 0.1, floor: 0.1))
+            let model = CityVoxelActors(dress: .init(role: .exhausted, pose: pose), role: .worker, angle: 4, seed: 3)
+            let box = model.worldBox(at: .zero, surfaceZ: 0.1)
+            XCTAssertEqual(box.minZ, 0.1, accuracy: 0.001)
+            XCTAssertLessThan(box.maxZ - box.minZ, pose == .lieRest ? 0.2 : CityScale.humanHeight,
+                              "Ground exhaustion must not use the standing hull")
+        }
+    }
+
+    func testH4StretcherRidesBetweenFourGripsAndBoardsPatientSeat() throws {
+        let scale = Float(CityScale.groundTexelsPerWorldUnit)
+        let stretcher = CityVoxelProps.stretcher()
+        let patientDress = CityActorDress(role: .patient, pose: .stretcherLie)
+        var patient = walker(21, 8, 8)
+        for angle in [0, 3, 8, 13] {
+            let direction = Voxels.directions[angle], forward = SIMD3(direction.x, direction.y, 0)
+            let trail = SIMD3<Float>(8, 3, 0.2) + forward * Float(angle)
+            let lead = trail + forward * CityStretcherCarry.bearerSpan
+            let anchor = CityStretcherCarry.patientAnchor(lead, trail)
+            let centre = (lead + trail) * 0.5
+            XCTAssertLessThan(simd_distance(anchor, centre + SIMD3(0, 0, 0.62)), 0.05)
+            let model = CityVoxelActors(dress: patientDress, angle: angle, seed: 3, beat: 1)
+            let deckXY = CGPoint(x: CGFloat(anchor.x), y: CGFloat(anchor.y))
+            let box = model.worldBox(at: deckXY, surfaceZ: CGFloat(anchor.z))
+            XCTAssertEqual(box.minZ, CGFloat(anchor.z), accuracy: 0.001)
+            let deck = stretcher.worldBox(at: deckXY, z: CGFloat(anchor.z), angle: (angle + 4) & 15)
+            XCTAssertTrue(deck.footprint.contains(box.footprint))
+            XCTAssertTrue(model.build().rasterize(angle: angle).pixels.contains { $0.alpha != 0 && $0.color == 0x6C8EBF })
+            for leading in [false, true] {
+                let bearer = CityVoxelActors(dress: .init(role: .medic, pose: .stretcherCarry, leading: leading),
+                                            angle: angle, seed: 2, beat: angle & 3)
+                let feet = leading ? lead : trail
+                for side: Float in [-1, 1] {
+                    let grip = anchor + Voxels.rotated(.init(leading ? 36 : -36, side * 9, 1), angle: angle) / scale
+                    let hand = bearer.build().section(fromY: side * 9 - 0.5, toY: side * 9 + 0.5)
+                        .worldBox(at: CGPoint(x: CGFloat(feet.x), y: CGFloat(feet.y)), z: CGFloat(feet.z), angle: angle)
+                    XCTAssertTrue(hand.footprint.contains(CGPoint(x: CGFloat(grip.x), y: CGFloat(grip.y))))
+                    XCTAssertGreaterThanOrEqual(CGFloat(grip.z), hand.minZ)
+                    XCTAssertLessThanOrEqual(CGFloat(grip.z), hand.maxZ)
+                }
+            }
+            patient.board(host: "ambulance", seat: CityStretcherCarry.patientSeat, at: anchor)
+            guard case let .ride(host, seat) = patient.ctl else { return XCTFail("Patient did not board") }
+            XCTAssertEqual(host, "ambulance")
+            XCTAssertEqual(seat, 2)
+            XCTAssertEqual(patient.position(0.5), anchor)
+            patient.alight(at: centre)
+        }
+    }
+
+    func testC6CommuterRidesPreserveHumanIDsAndHealth() {
+        var motion = Locomotion()
+        motion.citizens = (0..<4).map { index in
+            var body = walker(100 + index, Float(index), 6)
+            body.owner = .citizen(body.id)
+            body.vitality = 0.6 + Float(index) * 0.1
+            body.trauma = Float(index) * 0.15
+            body.v = SIMD3(0.8, 0.1, 0)
+            return body
+        }
+        let original = motion.citizens
+        for ride in 0..<4 {
+            for i in motion.citizens.indices {
+                let seat = i % 2, car = "commute-\(ride)-\(i / 2)"
+                let pickUp = SIMD3(Float(i / 2), Float(ride * 3), Float(seat) * 0.12)
+                motion.citizens[i].board(host: car, seat: seat, at: pickUp)
+                let body = motion.citizens[i]
+                guard case let .ride(host, seated) = body.ctl else { return XCTFail("Commuter did not board") }
+                XCTAssertEqual(host, car)
+                XCTAssertEqual(seated, seat)
+                XCTAssertTrue(body.riding)
+                XCTAssertEqual(body.position(0.5), pickUp)
+                XCTAssertEqual(body.v, .zero, "Walking velocity must not leak into a ride")
+            }
+            XCTAssertEqual(motion.citizens.map(\.id), original.map(\.id))
+            for i in motion.citizens.indices {
+                let dropOff = SIMD3<Float>(Float(i), Float((ride + 1) * 3), 0)
+                motion.citizens[i].alight(at: dropOff)
+                let body = motion.citizens[i], was = original[i]
+                guard case .hold = body.ctl else { return XCTFail("Alighted commuter is not on foot") }
+                XCTAssertFalse(body.riding)
+                XCTAssertEqual(body.position(0.5), dropOff)
+                XCTAssertEqual(body.owner, was.owner)
+                XCTAssertEqual(body.vitality, was.vitality)
+                XCTAssertEqual(body.trauma, was.trauma)
+            }
+            XCTAssertEqual(motion.citizens.map(\.id), original.map(\.id))
+        }
+    }
+
     func testSecondDispatchPreservesBoardedWorkersAndTheirInjuries() throws {
         var field = WorldField(w: 24, h: 24), motion = Locomotion()
         let lane = CityPathGraph.Edge(.init(x: 20, y: 20), .init(x: 28, y: 20), reversing: false)

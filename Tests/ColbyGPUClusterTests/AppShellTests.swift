@@ -17,7 +17,7 @@ final class AppShellTests: XCTestCase {
             let source = try String(contentsOf: file, encoding: .utf8)
             return count + clock.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
         }
-        XCTAssertLessThanOrEqual(uses, 83)
+        XCTAssertLessThanOrEqual(uses, 66)
     }
     func testSendableFetchClosureRecordsTrimmedHostThroughActor() async throws {
         let recorder = FetchHostRecorder()

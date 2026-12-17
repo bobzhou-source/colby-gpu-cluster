@@ -166,7 +166,75 @@ struct CitySnowSnapshot: Sendable {
 }
 struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, staticPaths: CitySceneStaticPaths, sample: CityPalette.Sample, key: CityBaseRenderKey, cameraScale: CGFloat
     var roadCondition: CityRoadCondition?
-    var snow: CitySnowSnapshot? }
+    var snow: CitySnowSnapshot?
+    var hospitalSites: [CityHospitalSite] { staticPaths.hospitalSites } }
+
+enum CityHospitalGround {
+    fileprivate static func path(_ rect: CGRect) -> Path { cityClosedPath(CitySceneStaticPaths.projectedCorners(rect)) }
+
+    fileprivate static func bay(_ rect: CGRect) -> (hatch: Path, border: Path) {
+        let edge: CGFloat = 0.1, inner = rect.insetBy(dx: edge, dy: edge)
+        let lo = inner.minX - inner.minY, width: CGFloat = 0.25 * sqrt(2), pitch: CGFloat = 0.6 * sqrt(2)
+        // Clip each slanted strip in ground space so line width and pitch hold under projection.
+        var hatch = Path(), border = Path()
+        for stripe in stride(from: lo, to: inner.maxX - inner.minY, by: pitch) {
+            let a = max(inner.minY, inner.minX - stripe - width), b = min(inner.maxY, inner.maxX - stripe)
+            guard b > a else { continue }
+            let middle0 = max(a, min(b, inner.minX - stripe)), middle1 = max(a, min(b, inner.maxX - stripe - width))
+            func strip(_ y: CGFloat, _ top: CGFloat) {
+                guard top > y else { return }
+                hatch.cityQuad(IsoProjection.project(max(inner.minX, y + stripe), y),
+                               IsoProjection.project(min(inner.maxX, y + stripe + width), y),
+                               IsoProjection.project(min(inner.maxX, top + stripe + width), top),
+                               IsoProjection.project(max(inner.minX, top + stripe), top))
+            }
+            strip(a, middle0)
+            strip(middle0, middle1)
+            strip(middle1, b)
+        }
+        for strip in [
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: edge),
+            CGRect(x: rect.minX, y: inner.maxY, width: rect.width, height: edge),
+            CGRect(x: rect.minX, y: inner.minY, width: edge, height: inner.height),
+            CGRect(x: inner.maxX, y: inner.minY, width: edge, height: inner.height)
+        ] { border.addPath(path(strip)) }
+        return (hatch, border)
+    }
+
+    /// Live overlays do not invalidate the cached base plate. `opacity` is the kept scar's release envelope.
+    static func drawTriageTint(in context: inout GraphicsContext, site: CityHospitalSite, density: Double,
+                               depth: Double, opacity: Double = 1, night: Double, visible: CGRect) {
+        let strength = 0.35 * Curve.ss(0, 1, depth) * opacity
+        guard strength > 0, density > 0 else { return }
+        let ink = CityPalette.nightify(cityRGB(0xC9C2A8), night: night).color
+        let whole = Int(density.rounded(.down))
+        var admitted = Path()
+        for i in 0..<whole {
+            let cell = path(site.spill.cell(i).rect)
+            if visible.intersects(cell.boundingRect) { admitted.addPath(cell) }
+        }
+        if !admitted.isEmpty { context.fill(admitted, with: .color(ink.opacity(strength))) }
+        let fringe = Curve.ss(0, 1, density - Double(whole))
+        if fringe > 0 {
+            let cell = path(site.spill.cell(whole).rect)
+            if visible.intersects(cell.boundingRect) { context.fill(cell, with: .color(ink.opacity(strength * fringe))) }
+        }
+    }
+
+    static func drawOverflowBays(in context: inout GraphicsContext, site: CityHospitalSite, additional: Double,
+                                 night: Double, visible: CGRect) {
+        guard additional > 0 else { return }
+        let hatch = CityPalette.nightify(cityRGB(0xF2C94C), night: 0.75 * night).color
+        let border = CityPalette.nightify(cityRGB(0xF7F5EF), night: 0.75 * night).color
+        for i in 0..<Int(additional.rounded(.up)) {
+            let rect = site.stall(CityHospitalSite.baseBays + i)
+            guard visible.intersects(path(rect).boundingRect) else { continue }
+            let paint = bay(rect), opacity = Curve.ss(0, 1, additional - Double(i))
+            context.fill(paint.hatch, with: .color(hatch.opacity(opacity)))
+            context.fill(paint.border, with: .color(border.opacity(opacity)))
+        }
+    }
+}
 enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
     private struct UncheckedPixels: @unchecked Sendable { let base: UnsafeMutableRawPointer }
     static func render(_ request: CityGroundPlateRequest, inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? { let tile = request.key.tile
@@ -405,6 +473,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
         drawCityDetail()
+        drawHospitalAprons()
         if let snow, let field = request.snow {
             context.saveGState()
             context.clip(to: paths.ground)
@@ -419,6 +488,18 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         }
         if grade.overcast > 0 { fill(paths.ground, CityRenderer.stormWash(night: sample.night).opacity(grade.overcast)) }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
+    private func drawHospitalAprons() {
+        let slab = surface(0xA9A396, 0x67677A), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
+        for site in request.hospitalSites {
+            let apron = CityHospitalGround.path(site.apron)
+            guard visible.intersects(apron.boundingRect) else { continue }
+            fill(apron, slab)
+            for i in site.bays.indices {
+                let paint = CityHospitalGround.bay(site.stall(i))
+                fill((paint.hatch, yellow), (paint.border, white))
+            }
+        }
+    }
     private func drawRoadNetwork() { let asphalt = surface(0x54585E, 0x1E243A), sidewalk = surface(0xB6B1A5, 0x858593), curb = surface(0xC8C2B5, 0x9695A3), curbLip = surface(0x98948B, 0x67677A)
         let chippedConcrete = surface(0xA9A18C, 0x717079), chalkStone = surface(0xB8AB98, 0x847E8C), gold = surface(0xE0B652, 0xBA9650), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm

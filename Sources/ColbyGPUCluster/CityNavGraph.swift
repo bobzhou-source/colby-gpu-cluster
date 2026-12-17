@@ -100,6 +100,7 @@ struct CityPathGraph: Sendable {
         var y: CGFloat { point.y } }
     static let blockers: [WorldSpace.Statics.Tag: CGFloat] = [
         .road: 0.05, .avenue: 0.05, .intersection: 0, .river: 0, .building: 0.08, .shop: 0.16,
+        .hospital: 0.08, .accretion: 0.1,
         .tree: 0.10, .lamp: 0.10, .prop: 0.16, .fixture: 0.16, .parkedCar: 0.05, .campground: 0.28, .terrain: 0.08, .activity: 0.25, ]
     static let hardTags = Set(blockers.keys).subtracting([.road, .avenue, .intersection, .river])
     static func buildingYard(_ r: CGRect) -> CGRect {
@@ -113,16 +114,72 @@ struct CityPathGraph: Sendable {
     private var doors: [String: Int] = [:], landings: [String: Int] = [:], pads: [String: Int] = [:], grid = WorldSpace.Grid(4), stripeGrid = WorldSpace.Grid(6)
     private var stripes: [(CGPoint, CGPoint, CGFloat)] = []
     private(set) var closures = WorldSpace.Closures.empty
-    private var edgeGrid = WorldSpace.Grid(6)
+    private var edgeGrid = WorldSpace.Grid(6), vehicleGrid = WorldSpace.Grid(6)
+    private var vehicleEdges: [(a: CGPoint, b: CGPoint, half: CGFloat)] = []
     private let surface: WorldSpace.Statics, bounds: CGRect
     init(network: CityRoadNetwork, closures: WorldSpace.Closures = .empty) {
         (self.network, self.closures, surface, bounds, depotRoutes) = (network, closures, .init(), .null, nil) }
-    init(scape: CityScape, occupancy: WorldSpace.Statics, groundBounds: CGRect, campgrounds: [CitySceneStaticPaths.Campground] = [], depotRoutes: Depot? = nil) {
+    init(scape: CityScape, occupancy: WorldSpace.Statics, groundBounds: CGRect, campgrounds: [CitySceneStaticPaths.Campground] = [],
+         depotRoutes: Depot? = nil, hospitals: [CityHospitalSite] = []) {
         (network, self.depotRoutes) = (scape.roadNetwork, depotRoutes)
         (surface, bounds) = (occupancy, groundBounds.cityInset(-1))
-        build(scape, campgrounds: campgrounds)
+        build(scape, campgrounds: campgrounds, hospitals: hospitals)
+        reindexFootEdges()
+        // Vehicle routes are generated on demand. Index their swept street/parking envelopes
+        // rather than enumerating every possible turn and parking route.
+        for road in network.segments { indexVehicleEdge(road.a, road.b, half: road.half) }
+        for junction in network.intersections {
+            indexVehicleEdge(junction.point, junction.point, half: hypot(junction.horizontalHalf, junction.verticalHalf)) }
+        for lot in scape.parkingLots {
+            indexVehicleEdge(lot.roadAccess, lot.aisleEntrance, half: 0.5 * min(lot.drivewayRect.width, lot.drivewayRect.height))
+            indexVehicleEdge(lot.aisleEntrance, CGPoint(x: lot.aisleRect.maxX, y: lot.aisleRect.midY), half: 0.5 * lot.aisleRect.height)
+            for stall in lot.stalls {
+                indexVehicleEdge(CGPoint(x: stall.center.x, y: lot.aisleRect.midY), stall.center,
+                                 half: 0.5 * min(stall.rect.width, stall.rect.height)) } } }
+
+    /// Rebuild after adding or compacting the foot graph; closures do not change the index.
+    mutating func reindexFootEdges() {
+        edgeGrid = WorldSpace.Grid(6)
         for i in links.indices { for j in links[i] where i < j {
             edgeGrid.insert(i, .citySpan(nodes[i].point, nodes[j].point)) } } }
+
+    private mutating func indexVehicleEdge(_ a: CGPoint, _ b: CGPoint, half: CGFloat) {
+        vehicleGrid.insert(vehicleEdges.count, CGRect.citySpan(a, b).cityInset(-half))
+        vehicleEdges.append((a, b, half)) }
+
+    /// Distance to open foot edges, conservatively reduced by any nearby vehicle envelope.
+    /// A finite `limit` asks only whether the required local clearance has been reached.
+    func clearance(at p: CGPoint, upTo limit: CGFloat = .infinity) -> CGFloat {
+        let edges = neighbors
+        var best = limit
+        func foot(_ i: Int) -> Bool {
+            let a = nodes[i].point
+            for j in edges[i] where i < j {
+                switch traversal(i, j) {
+                case .sidewalk, .crosswalk, .lane, .turn, .parking, .curb, .doorway, .park:
+                    best = min(best, cityPointSegmentDistance(p, a, nodes[j].point))
+                case .deck, .water, .air: break }
+                if best == 0 { return true } }
+            return false }
+        func vehicle(_ i: Int) -> Bool {
+            let edge = vehicleEdges[i]
+            best = min(best, max(0, cityPointSegmentDistance(p, edge.a, edge.b) - edge.half))
+            return best == 0 }
+        // The lightweight network-only initializer does not pay the indexing cost.
+        if vehicleEdges.isEmpty {
+            for road in network.segments {
+                best = min(best, max(0, cityPointSegmentDistance(p, road.a, road.b) - road.half)) }
+            for junction in network.intersections {
+                best = min(best, max(0, p.cityDistance(junction.point) - hypot(junction.horizontalHalf, junction.verticalHalf))) }
+            if best == 0 { return 0 } }
+        let reach = min(limit, edgeGrid.pitch)
+        if edgeGrid.visit(p, p, margin: reach, until: foot) ||
+            vehicleGrid.visit(p, p, margin: reach, until: vehicle) { return 0 }
+        // Far-away exact queries are uncommon; placement always supplies a local radius.
+        if best > reach {
+            for i in nodes.indices where foot(i) { return 0 }
+            for i in vehicleEdges.indices where vehicle(i) { return 0 } }
+        return best }
 
     @discardableResult mutating func setDynamicClosures(_ next: WorldSpace.Closures) -> Bool { guard next != closures else { return false }
         (closures, openLinks) = (next, nil)
@@ -195,6 +252,39 @@ struct CityPathGraph: Sendable {
             allowingEdge?(nodes[a], nodes[b]) == false ? nil : (b, nodes[a].point.cityDistance(nodes[b].point))
         }, estimate: { nodes[$0].point.cityDistance(target) }, goal: { $0 == goal })
         return tree.destination.map { Array(tree.ancestors(from: $0).reversed()) } }
+
+    enum ConduitRoute: Sendable, Equatable {
+        case span(from: CGPoint, to: CGPoint)
+        case trench(points: [CGPoint], manholes: [CGPoint])
+        case unrouted
+    }
+
+    /// Route once per fabric-link change, sharing the same per-tick search budget as walkers.
+    /// `nil` means the request is queued; `.unrouted` means it ran but no mainland foot path exists.
+    func conduit(from a: CGPoint, to b: CGPoint, request: UInt32, queue: inout PlanQueue) -> ConduitRoute? {
+        if a.cityDistance(b) <= 40 { return .span(from: a, to: b) }
+        guard queue.admit(request) else { return nil }
+        guard let start = trenchAnchor(near: a), let goal = trenchAnchor(near: b),
+              let route = path(from: start, to: goal, allowingEdge: { $0.deckOrd == 0 && $1.deckOrd == 0 })
+        else { return .unrouted }
+        let points = polyline(route)
+        var manholes = [nodes[start].point], remaining: CGFloat = 6
+        for (p, q) in points.cityEdges {
+            let length = p.cityDistance(q)
+            while remaining <= length {
+                manholes.append(blend(p, q, remaining / length))
+                remaining += 6 }
+            remaining -= length }
+        return .trench(points: points, manholes: manholes) }
+
+    private func trenchAnchor(near p: CGPoint) -> Int? {
+        if let local = nearestNode(to: p, within: 16, where: { $0.deckOrd == 0 }) { return local }
+        var best = (CGFloat.infinity, Int.max)
+        for node in nodes where node.deckOrd == 0 && permits(node.point, node.point) {
+            let candidate = (p.cityDistance(node.point), node.id)
+            if candidate < best { best = candidate } }
+        return best.1 == Int.max ? nil : best.1 }
+
     func isClear(point p: CGPoint) -> Bool { permits(p, p) && walkable(p) }
     private func walkable(_ p: CGPoint) -> Bool { let hit = surface.hit(p, p)
         guard !hit.contains(.solid) else { return false }
@@ -247,7 +337,29 @@ struct CityPathGraph: Sendable {
         candidates.sort(by: <)
         for (_, other) in candidates { guard links[id].count < target else { break }
             link(id, other) } }
-    private mutating func build(_ scape: CityScape, campgrounds: [CitySceneStaticPaths.Campground]) {
+    var medicalPortal: CGPoint { CityRoadNetwork.commuteEntry }
+    func medicalRoute(from a: CGPoint, to b: CGPoint, ambulance: Bool) -> [CGPoint]? {
+        if !ambulance {
+            if isClear(segmentFrom: a, to: b) { return [b] }
+            guard let start = trenchAnchor(near: a), let end = trenchAnchor(near: b),
+                  let ids = path(from: start, to: end, allowingEdge: { $0.deckOrd == 0 && $1.deckOrd == 0 }) else { return nil }
+            return polyline(ids)
+        }
+        func shoulder(_ p: CGPoint) -> CGPoint? {
+            var distance = CGFloat.infinity, chosen: CGPoint?
+            for road in network.segments where road.isGrid {
+                let q = road.point(along: road.station(p).clamped(to: road.range))
+                let d = q.cityDistance(p)
+                if d < distance, !closures.blocks(q, q) { distance = d; chosen = q }
+            }
+            return chosen
+        }
+        guard let start = shoulder(a), let stop = shoulder(b) else { return nil }
+        if start.cityDistance(stop) < 0.1 { return [stop] }
+        guard let line = RoadTree(network: network, origin: start, closures: closures).path(to: stop) else { return nil }
+        return line
+    }
+    private mutating func build(_ scape: CityScape, campgrounds: [CitySceneStaticPaths.Campground], hospitals: [CityHospitalSite]) {
         let roads = scape.roadNetwork
         for road in roads.segments where road.hasSidewalks || road.layer == .country || road.layer == .civic {
             let a = road.a, b = road.b, d = a.cityDistance(b)
@@ -323,6 +435,20 @@ struct CityPathGraph: Sendable {
             let mainland = largest.filter { nodes[$0].deckOrd == 0 }
             for camp in campgrounds { layCamp(camp.center, roots: mainland) } }
         layWaterfront()
+        if let hub = transitHub, !hospitals.isEmpty {
+            let roots = component(hub).filter { nodes[$0].deckOrd == 0 }
+            for (i, site) in hospitals.enumerated() {
+                let id = "hospital-\(i)"
+                guard let door = add(site.door, .doorway, z: 0, plot: id, authored: true) else { continue }
+                doors[id] = door
+                connect(door, radius: 16, to: roots)
+                if links[door].isEmpty { footpath([door], to: roots, around: site.door) }
+                for p in site.bays + [site.curb] {
+                    guard let node = add(p, .apron, z: 0, authored: true) else { continue }
+                    link(door, node); connect(node, radius: 7, limit: 2, to: roots)
+                }
+            }
+        }
         compact(scape) }
     /// W41 §4.2: the walkable island deck — lookout rail loop, hall doors, silo yard and the shuttle pad — validated against
     /// the inflated hall/silo masses (mainland occupancy marks the whole civic rect solid), joined to the Skyport only by air.
@@ -499,6 +625,78 @@ struct CityPathGraph: Sendable {
                 seen.insert(next)
                 queue.append((next, cursor, visit.origin)) } }
         return false }
+}
+
+/// A hospital owns one spill sequence. The finite interior tiers are precomputed;
+/// the curb tail uses arithmetic addressing so adding cots never reallocates the chain.
+struct CityTriageSpill: Equatable, Sendable {
+    enum Stage: Int, Sendable, Comparable {
+        case lawn, parking, plaza, curb
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    struct Cell: Equatable, Sendable {
+        let index: Int, center: CGPoint, stage: Stage, closure: String?
+        var rect: CGRect { center.citySquare(CityTriageSpill.pitch / 2) }
+    }
+
+    static let pitch: CGFloat = 2
+    static let seatsPerCell = 3
+    private let hospital: Int, interior: [Cell], curb: CGPoint, axis: CGVector
+    var firstCurbCell: Int { interior.count }
+
+    init(hospital: Int, door: CGPoint, lawn: CGRect, lots: [CGRect], plaza: CGPoint?,
+         curb: (from: CGPoint, to: CGPoint), isClear: (CGRect) -> Bool = { _ in true }) {
+        self.hospital = hospital
+        self.curb = curb.from
+        axis = curb.from == curb.to ? .init(dx: 1, dy: 0) : curb.from.cityUnit(to: curb.to)
+        let half = Self.pitch / 2
+        var cells: [Cell] = []
+        func add(_ points: [CGPoint], as stage: Stage) {
+            for p in points.sorted(by: { ($0.cityDistance(door), $0.y, $0.x) < ($1.cityDistance(door), $1.y, $1.x) }) {
+                let rect = p.citySquare(half)
+                if isClear(rect), !cells.contains(where: { $0.rect.intersects(rect) &&
+                    $0.center.cityDistance(p) < Self.pitch - 0.001 }) {
+                    cells.append(.init(index: cells.count, center: p, stage: stage, closure: nil)) } } }
+        func grid(_ rect: CGRect) -> [CGPoint] {
+            guard rect.width >= Self.pitch, rect.height >= Self.pitch else { return [] }
+            var points: [CGPoint] = []
+            for y in stride(from: rect.minY + half, through: rect.maxY - half, by: Self.pitch) {
+                for x in stride(from: rect.minX + half, through: rect.maxX - half, by: Self.pitch) {
+                    points.append(CGPoint(x: x, y: y)) } }
+            return points }
+        add(grid(lawn), as: .lawn)
+        if let lot = lots.min(by: {
+            ($0.cityDistance(to: door), $0.minY, $0.minX) < ($1.cityDistance(to: door), $1.minY, $1.minX)
+        }) { add(grid(lot), as: .parking) }
+        if let plaza { add(ring(plaza, 4, 12), as: .plaza) }
+        interior = cells
+    }
+
+    func cell(_ index: Int) -> Cell {
+        if index < interior.count { return interior[index] }
+        let center = curb.cityShift(axis, (CGFloat(index - interior.count) + 0.5) * Self.pitch)
+        return .init(index: index, center: center, stage: .curb, closure: closureKey(index))
+    }
+
+    func seat(_ index: Int) -> CGPoint {
+        let cell = cell(index / Self.seatsPerCell)
+        return cell.center.cityShift(axis.cityNormal, CGFloat(index % Self.seatsPerCell - 1) * 0.64)
+    }
+
+    static func density(pLawn: Double, delta: Double) -> Double { 0.17 * pLawn + 1.5 * delta }
+
+    func admits(_ index: Int, density: Double) -> Bool {
+        let sample = SplitMix64.mix(UInt64(index) ^ SplitMix64.mix(UInt64(hospital)))
+        return Double(index) + Double(sample >> 11) * 0x1p-53 < density
+    }
+
+    func closures(throughCell index: Int) -> [(key: String, rect: CGRect)] {
+        guard index >= firstCurbCell else { return [] }
+        return (firstCurbCell...index).map { (key: closureKey($0), rect: cell($0).rect) }
+    }
+
+    private func closureKey(_ index: Int) -> String { "triage:\(hospital):\(index)" }
 }
 
 private func blend(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint { .init(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }

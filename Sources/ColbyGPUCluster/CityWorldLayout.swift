@@ -551,6 +551,20 @@ struct Locomotion: Sendable {
     _modify { yield &table.street } }
   var plans = PlanQueue(), occupancy = WorldSpace(), planted: [CGPoint] = []
   private var streetTransfers: [UInt32] = []
+  mutating func attend(_ medicine: inout CityMedicine, graph: CityPathGraph, step: Int) {
+    var serial: UInt32 = 0
+    plans.begin(step)
+    medicine.step(dt: WorldClock.dt, street: &table.street, field: &table.active) { a, b, travel in
+      defer { serial &+= 1 }
+      guard plans.admit(0xD000_0000 | serial) else { return nil }
+      return graph.medicalRoute(from: a, to: b, ambulance: travel == .ambulance)
+    }
+    streetTransfers.append(contentsOf: medicine.drainTransfers())
+    for body in medicine.drainDeaths() {
+      table.fatalities += 1
+      retire(body, .decay, at: body.p, step: step)
+    }
+  }
   mutating func takeStreetTransfers() -> [UInt32] {
     let ids = streetTransfers; streetTransfers = []; return ids }
   struct VehicleHull: Sendable {
@@ -627,6 +641,19 @@ struct Locomotion: Sendable {
     fileprivate(set) var evacuating = false
     fileprivate var bend: SIMD3<Float>?
     fileprivate var route: [SIMD3<Float>] = [], destination: SIMD3<Float>?, reroute = 0
+    var riding: Bool { if case .ride = ctl { return true }; return false }
+    mutating func board(host: String, seat: Int, at position: SIMD3<Float>) {
+      settleTransfer(at: position)
+      ctl = .ride(host: host, seat: seat)
+    }
+    mutating func alight(at position: SIMD3<Float>) {
+      settleTransfer(at: position)
+      ctl = .hold
+    }
+    private mutating func settleTransfer(at position: SIMD3<Float>) {
+      (p, prev, floor, v, desired, jump, impactTime, flight) = (position, position, position.z, .zero, .zero, nil, 0, 0)
+      route.removeAll(keepingCapacity: true); bend = nil; destination = nil; reroute = 0
+    }
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
       (self.id, self.kind, self.plot, self.p, prev, vitality, self.slot, self.member, floor) =
         (id, kind, plot, p, p, Float(hp) / Float(max(1, kind.health)), slot, member, p.z)
@@ -707,7 +734,9 @@ struct Locomotion: Sendable {
   var hasPedestrians: Bool { !bodies.isEmpty || !citizens.isEmpty }
   private func occupied(_ box: CityWorldBox, swept: Bool = false) -> Bool { let r = box.footprint.cityInset(-0.3)
     func intersects(_ b: Body) -> Bool {
-      if !swept { return b.surface != .water && Self.blocksFeet(b.p, box) && r.contains(CGPoint(city: b.p)) }
+      // Street walkers interpolate a multi-tick stride. The endpoint alone can be
+      // clear while a new barrier would enclose their current foot or next step.
+      if !swept && b.stride <= 1 { return b.surface != .water && Self.blocksFeet(b.p, box) && r.contains(CGPoint(city: b.p)) }
       guard b.surface != .water, Self.blocksFeet(b.p, box) || Self.blocksFeet(b.prev, box) else { return false }
       let start = CGPoint(city: b.prev), end = CGPoint(city: b.p)
       if let bend = b.bend.map(CGPoint.init(city:)) { return citySegmentIntersects(start, bend, r) || citySegmentIntersects(bend, end, r) }
@@ -911,9 +940,13 @@ struct Locomotion: Sendable {
   private static func blocksFeet(_ p: SIMD3<Float>, _ box: CityWorldBox) -> Bool {
     p.z < Float(box.maxZ) - 0.001 && p.z + 0.55 >= Float(box.minZ) }
   private static func leaves(_ a: CGPoint, _ b: CGPoint, _ r: CGRect) -> Bool {
-    a.x <= r.minX && b.x < a.x || a.x >= r.maxX && b.x > a.x || a.y <= r.minY && b.y < a.y || a.y >= r.maxY && b.y > a.y }
+    // A diagonal step can retreat from one face while cutting into the other
+    // face's clearance. Only the separating axis may authorize a t=0 escape.
+    let x = max(r.minX - a.x, a.x - r.maxX), y = max(r.minY - a.y, a.y - r.maxY)
+    return x >= y && (a.x <= r.minX && b.x < a.x || a.x >= r.maxX && b.x > a.x) ||
+      y >= x && (a.y <= r.minY && b.y < a.y || a.y >= r.maxY && b.y > a.y) }
   private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = 0.3) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
-    guard !barriers.isEmpty || walls && !boxes.isEmpty else { return nil }
+    guard !barriers.isEmpty || walls && (!boxes.isEmpty || !f.districtSolids.footprints.isEmpty) else { return nil }
     let a = CGPoint(city: p), b = CGPoint(city: q), span = CGRect.citySpan(a, b).cityInset(-inset)
     var hit: (Float, Int, CityWorldBox, Int)?
     func test(_ box: CityWorldBox, _ cell: Int) {
@@ -924,6 +957,12 @@ struct Locomotion: Sendable {
       let x = a.x + (b.x - a.x) * t, axis = b.x != a.x && abs(x - (b.x > a.x ? r.minX : r.maxX)) < 0.00001 ? 0 : 1
       hit = (Float(t), axis, box, cell) }
     if walls, !boxes.isEmpty { nearby(span) { _, box in test(box, -1) } }
+    if walls, !f.districtSolids.footprints.isEmpty {
+      _ = f.districtSolids.visit(span) { footprint in
+        test(footprint.rect.cityBox(0, footprint.tag == .hospital ? 8.4 : 1.5), -1)
+        return false
+      }
+    }
     nearbyBarrier(span, f) { i, box in test(box, barrierCell[i]) }
     return hit }
   func walkable(from p: SIMD3<Float>, to q: SIMD3<Float>, field: WorldField) -> Bool {
@@ -1331,6 +1370,24 @@ struct WorldField: Sendable {
     }
   }
   var conduits = [Conduit](), hardware = [Int: Hardware](), circuitGain = [String: Double]()
+  var hospitalSites = [CityHospitalSite](), repairStaff = [String: Int]()
+  var districtSolids = WorldSpace.Statics(), districts = [CityDistrictClusters.Placement]()
+  private var districtWords = [UInt64]()
+  mutating func growDistricts(_ plots: [CityPlot], sites: [String: SiteLifecycle], paths: CitySceneStaticPaths) {
+    let graph = paths.pathGraph
+    let inputs = plots.compactMap { p -> CityDistrictClusters.Plot? in
+      guard !p.isCivic, let site = sites[p.id] else { return nil }
+      let door = graph.doorway(forPlot: p.id).map { graph.nodes[$0].point } ?? p.footprint.cityCenter
+      return .init(id: p.id, doorway: door, axes: site.axes)
+    }
+    let words = inputs.map(\.word)
+    guard districtWords != words else { return }
+    districtWords = words
+    districts = CityDistrictClusters.place(inputs, in: paths.groundWorldBounds, occupancy: paths.occupancy, graph: graph)
+    districtSolids = .init()
+    for site in hospitalSites { districtSolids.register(rect: site.building, tag: .hospital) }
+    for district in districts { district.registerSolids(in: &districtSolids) }
+  }
   static func exchangeHeat(_ heat: inout [Double], edges: [Conduit], dt: Double) {
     for edge in edges {
       let q = 0.08 * edge.conductance * (heat[edge.a] - heat[edge.b]) * dt
@@ -1364,7 +1421,7 @@ struct WorldField: Sendable {
   mutating func stepInfrastructure(dt: Double, motion: inout Locomotion) {
     func workers(_ k: Int) -> Int {
       let area = plotRects[k + 1].cityInset(-1)
-      return motion.bodies.count { $0.kind == .worker && $0.hp > 0 && area.contains(CGPoint(city: $0.p)) }
+      return (repairStaff[plotIDs[k]] ?? 0) + motion.bodies.count { $0.kind == .worker && $0.hp > 0 && area.contains(CGPoint(city: $0.p)) }
     }
     for k in hardware.keys {
       let thermal = index(plotRects[k + 1].cityCenter).map { Float(fire[$0]) / 255 } ?? 0
@@ -1378,9 +1435,8 @@ struct WorldField: Sendable {
       edge.integrity.step(.span, fire: 0, techs: count, dt: dt)
       let a = plotRects[edge.a + 1].cityCenter, b = plotRects[edge.b + 1].cityCenter
       if edge.trench == nil, a.cityDistance(b) > 40, let graph = pathGraph,
-         let start = graph.doorway(forPlot: plotIDs[edge.a]), let end = graph.doorway(forPlot: plotIDs[edge.b]),
-         motion.plans.admit(0xE000_0000 | UInt32(i)) {
-        edge.trench = graph.path(from: start, to: end).map(graph.polyline) ?? []
+         let route = graph.conduit(from: a, to: b, request: 0xE000_0000 | UInt32(i), queue: &motion.plans) {
+        if case .trench(let path, _) = route { edge.trench = path } else { edge.trench = [] }
       }
       conduits[i] = edge
     }
@@ -1520,6 +1576,7 @@ struct WorldField: Sendable {
   private init(w: Int, h: Int, origin: CGPoint, cell: CGFloat, layout: (CityScape, CitySceneStaticPaths)?) { precondition((1...Self.maxCells).contains(w) && (1...Self.maxCells).contains(h))
     (self.w, self.h, self.origin, self.cell) = (w, h, origin, cell)
     pathGraph = layout?.1.pathGraph
+    hospitalSites = layout?.1.hospitalSites ?? []
     kaijuCorridor = layout?.1.kaijuHabitat.corridor
     valley = layout?.1.worldLayout.valley
     depot = pathGraph?.depotRoutes.flatMap { $0.depot.isNull ? nil : $0.depot } ?? origin.citySquare(cell)
@@ -2129,7 +2186,7 @@ struct Statics: Sendable, Equatable {
   private static let pitch: CGFloat = 4
   private mutating func index(_ i: Int) {
     _ = Tile.contains(in: footprints[i].rect, pitch: Self.pitch) { tiles[$0, default: []].append(i); return false } }
-  private func visit(_ area: CGRect, _ include: (Footprint) -> Bool) -> Bool {
+  fileprivate func visit(_ area: CGRect, _ include: (Footprint) -> Bool) -> Bool {
     Tile.contains(in: area, pitch: Self.pitch) { key in
       guard let candidates = tiles[key] else { return false }
       return candidates.contains { include(footprints[$0]) } } }
@@ -2421,6 +2478,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     let reach = distance - campFrontClearance * frontness
     return reach < campClearingRadius || reach - treeCanopyRadius(tree) < campRingRadius + 0.3 }
   let agentLayoutID = UUID(), pathGraph: CityPathGraph
+  let hospitalSites: [CityHospitalSite]
   struct RoadPaint { var sidewalk = Path(), sidewalkJoints = Path(), curb = Path(), curbLip = Path(), asphalt = Path()
     var goldDashes = Path(), goldSolid = Path(), streetDashes = Path(), zebra = Path(), stopBars = Path(), cracks = Path(), weeds = Path(), rubble = Path(), tracks = Path() }
   struct RoadPaintBatch { let layer: CityRoadNetwork.Layer, wear: Wear, paint: RoadPaint
@@ -2497,7 +2555,15 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     let town = scape.plots.lazy.filter { !$0.isCivic }.reduce(CGRect.null) { $0.union($1.footprint) }
     let habitat = CityWorldDirector.KaijuHabitat(bounds: land, occupancy: occupancy,
       around: town.isNull ? land.cityCenter : town.cityCenter, excluding: [titanZone, meadow, deck])
-    let reserved = [deck] + [chasm, habitat.reserve].compactMap { $0 } + scape.parkingLots.flatMap { [$0.rect, $0.drivewayRect] }
+    var reserved = [deck] + [chasm, habitat.reserve].compactMap { $0 } + scape.parkingLots.flatMap { [$0.rect, $0.drivewayRect] }
+    let selected = CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: reserved + [meadow, titanZone])
+    hospitalSites = selected.map { [$0] } ?? []
+    for site in hospitalSites {
+      reserved.append(site.bounds)
+      occupancy.register(rect: site.building, tag: .hospital)
+      occupancy.register(rect: site.apron, tag: .triageLawn)
+      occupancy.register(rect: site.lawn, tag: .triageLawn)
+    }
     func unreserved(_ r: CGRect) -> Bool { !reserved.contains(where: r.intersects) }
     let riverKeepout = cityClosedPath(scape.river.map(CGPoint.init(city:))), streets = [scape.avenue] + scape.localStreets
     func distance(_ p: CGPoint, _ line: CityLine) -> CGFloat { guard let start = line.first else { return .infinity }
@@ -2620,7 +2686,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     (puddleInk, puddleIndex) = (puddleAnchors.map(CityWeatherFX.puddleInk), .init(bounds: puddleAnchors.map(\.projectedBounds)))
     // Reserve every prop site even while overgrown: restoring one must not renumber live routes.
     let graph = CityPathGraph(scape: scape, occupancy: occupancy, groundBounds: land, campgrounds: campgrounds,
-      depotRoutes: .init(scape: scape, placement: placement, occupancy: occupancy, bounds: land, valley: chasm, keepouts: golemKeepouts))
+      depotRoutes: .init(scape: scape, placement: placement, occupancy: occupancy, bounds: land, valley: chasm, keepouts: golemKeepouts),
+      hospitals: hospitalSites)
     pathGraph = graph
     // Graph compaction retains loops in candidate order. Never allocate a crew
     // to a clearing cut off from the mainland by the river or an impassable ridge.

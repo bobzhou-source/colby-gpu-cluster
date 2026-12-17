@@ -12,6 +12,8 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
     var compute: Float = 0, vram: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
     var busy: Float { get { compute } set { compute = newValue } }
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
+    static func hardwareFault(_ node: ClusterNode) -> Double? { node.trend?.hwFault }
+    static func incidentHistory(_ node: ClusterNode) -> Double? { node.trend?.faults2d }
     static func heat(_ node: ClusterNode, _ celsius: Double?, watts: Double? = nil) -> Float {
         let burn = watts.flatMap { w in w.isFinite ? node.boardWatts.map { 0.95 * w / $0 } : nil }
         // θ is unbounded (W37 §13A.7): unchanged up to the old ceiling, then still rising toward 3×.
@@ -182,7 +184,7 @@ struct WorldSky: Sendable {
     private var queueStorm = 0.0
     var tier: WeatherTier { WeatherTier(storm: queueStorm) }
     mutating func advance(queue: Double, at date: Date, demo: Bool = false, dayFraction: Double? = nil,
-                          stormOverride: Double? = nil, dread: Double = 0, fire: Double = 0, wind: Double = 0) {
+                          stormOverride: Double? = nil, airOverride: Double? = nil, dread: Double = 0, fire: Double = 0, wind: Double = 0) {
         queueTarget = queue
         let dt = sampledAt.map { max(0, date.timeIntervalSince($0)) } ?? WorldClock.dt
         let initial = sampledAt == nil
@@ -198,7 +200,7 @@ struct WorldSky: Sendable {
         a.cloud = CityAtmosphere.cloud(storm: a.storm)
         let overcast = Curve.ss(0.25, 0.9, a.cloud)
         a.overcast = initial || stormOverride != nil ? overcast : smooth(a.overcast, overcast, rise: 30, fall: 90)
-        let temp = CityPalette.climate(dayOfYear: a.dayOfYear, t: pin ?? dayFraction ?? solar.t, overcast: a.overcast)
+        let temp = airOverride ?? CityPalette.climate(dayOfYear: a.dayOfYear, t: pin ?? dayFraction ?? solar.t, overcast: a.overcast)
         a.tempC = initial ? temp : smooth(a.tempC, temp, rise: 120, fall: 120)
         a.coldness = CityAtmosphere.coldness(tempC: a.tempC)
         a.precip = CityAtmosphere.precipitation(storm: a.storm)
@@ -334,6 +336,8 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     let fixtures: Fixtures, blasts: [Blast]
     var beat: Double { simTime + alpha * WorldClock.dt }
     let motion: Locomotion, abyssSince, wardSince: Double?, damagePlots: Set<String>
+    let medicine: CityMedicine
+    let fleet: CityFleet?
     let changing: Set<String>, sky: WorldSky, kaijuHome: CityWorldDirector.RouteMetrics
     let ufoLease: WorldState.UFOLease?, carcosa: WorldState.CarcosaOmen?
     let isles: Isles
@@ -346,6 +350,8 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         (craters, structureRevision, anchors) = (state.craters, state.structureRevision, state.anchors)
         (containments, wrecks) = (state.containments, state.wrecks)
         (crews, stimuli, motion) = (state.crews, state.stimuli, state.motion)
+        medicine = state.medicine
+        fleet = state.fleet
         isles = state.isles
         (parcels, landed) = (state.parcels, state.landed)
         (fixtures, blasts) = (state.fixtures, state.blasts)
@@ -473,6 +479,77 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private(set) var crews: [Crew], stimuli: [Stimulus] = [], spillCount = 0, campers: [Int] = []
     fileprivate var camps: [CGPoint] = [], activities: [String: CityWorldDirector.ActivityScene] = [:]
     var motion: Locomotion, combatTiming: CityFrameProfiler.CombatTiming?
+    var medicine = CityMedicine()
+    var fleet: CityFleet?
+    private var drivers = [Int: String](), workLots = [Int](), freight = [CityFleet.Freight](), ioRate = 0.0
+    private var workplaces = [String: Int]()
+    mutating func prepareFleet(_ scape: CityScape, sites: [String: SiteLifecycle]) {
+        if fleet == nil {
+            let network = CityFleet.Network(scape: scape)
+            for plot in scape.plots { workplaces[plot.id] = network.lot(nearest: plot.footprint.cityCenter) }
+            fleet = .init(network: network)
+        }
+        workLots.removeAll(keepingCapacity: true); freight.removeAll(keepingCapacity: true); ioRate = 0
+        for p in scape.plots {
+            guard let site = sites[p.id] else { continue }
+            if site.occupancy == .allocated, let i = workplaces[p.id] { workLots.append(i) }
+            if let band = site.deep.freight, band > 0 {
+                freight.append(.init(plotID: p.id, depth: site.depth(.freight), band: band, pulse: site.deep.pulse))
+            }
+            ioRate += site.deep.ioRate ?? 0
+        }
+    }
+    mutating func advanceFleet(_ ledger: CrewLedger, agents: CityAgentSystem?, closures: WorldSpace.Closures) {
+        guard fleet != nil else { return }
+        let labor = ledger.labor
+        // Before the first street frame, reserve the same pool the clinic and
+        // district seats will draw from. Only unstaffed posts need a reservation:
+        // hired workers have already transferred out of the labor ledger.
+        let local = ledger.districts.values.reduce(0) { $0 + $1.leisure(1) }
+        let hiring = medicine.hospitals.reduce(0) { $0 + $1.vacancies }
+        var next = ledger.leisureIDs.dropFirst(local + hiring).reversed().makeIterator()
+        var emergency = Set<Int>()
+        let links = fleet!.network.links, points = fleet!.network.points
+        for h in medicine.hospitals {
+            for a in h.ambulances where a.responding > 0 && (a.phase == .outbound || a.phase == .returning) {
+                for i in links.indices where points[links[i].from].cityDistance(a.p) < 4 { emergency.insert(i) }
+            }
+        }
+        fleet!.step(dt: WorldClock.dt, population: labor.cap, ioBytesPerSecond: ioRate, workplaces: workLots, freight: freight,
+                    closures: closures, emergencyEdges: emergency) { v in
+            if let id = drivers[v.id] { return labor.people[id] != nil }
+            // Planning does not claim a person. Only a departure can debit the unplaced pool.
+            if v.target == nil { return true }
+            while let id = next.next() {
+                guard !ledger.drivers.contains(id), let person = labor.people[id], !person.working, !person.body.riding,
+                      person.releasedFrom == nil, !ledger.errandIDs.contains(id), agents?.unplaced(id) != false else { continue }
+                ledger.drivers.insert(id); drivers[v.id] = id; return true
+            }
+            return false
+        }
+        for event in fleet!.events {
+            switch event {
+            case .added: continue
+            case let .removed(id):
+                if let key = drivers.removeValue(forKey: id) { ledger.drivers.remove(key) }
+            case let .entered(id), let .departed(id, _):
+                guard let key = drivers[id], let v = fleet!.vehicles[id], let pose = fleet!.pose(v) else { continue }
+                labor.people[key]?.body.board(host: v.host, seat: 0, at: CityMedicine.anchor(pose.point))
+            case let .arrived(id, _), let .exited(id):
+                guard let key = drivers[id], let person = labor.people[key] else { continue }
+                let point: CGPoint
+                if case .arrived(_, let spot) = event { point = fleet!.network.position(for: spot).0 }
+                else { point = CGPoint(city: person.body.p) }
+                person.body.alight(at: CityMedicine.anchor(point))
+                if case .exited = event { drivers[id] = nil; ledger.drivers.remove(key) }
+            }
+        }
+        for (id, key) in drivers {
+            guard let person = labor.people[key], person.body.riding, let v = fleet!.vehicles[id], let pose = fleet!.pose(v) else { continue }
+            person.body.prev = person.body.p
+            person.body.p = CityMedicine.anchor(pose.point)
+        }
+    }
     private(set) var isles = Isles()
     struct Parcel: Equatable, Sendable {
         enum Kind: UInt8, Sendable { case water, decon, ember, debris, blood }
@@ -686,6 +763,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         crews.append(.init(slot: crews.count, role: .kaiju, reserve: 0, lane: .init(perch, perch, reversing: false)))
         crews.append(.init(slot: crews.count, role: .ufo, reserve: 0, lane: .init(edge, edge, reversing: false), air: .init(home: edge)))
         motion.staff(crews, capacity: census?.seats ?? Crew.stationCapacity); motion.seedHomes(census?.households, field: field)
+        let portal = field.pathGraph?.medicalPortal ?? center
+        medicine = CityMedicine(sites: field.hospitalSites.map { site in
+            .init(door: site.door, curb: site.curb, bays: site.bays, portal: portal, beds: 24, cell: { site.cell($0) })
+        }, seed: seed)
         blasts.reserveCapacity(16); parcels.reserveCapacity(256); landed.reserveCapacity(256)
         burnSparks.reserveCapacity(field.fire.count); burnEmbers.reserveCapacity(field.fire.count); burnHeat.reserveCapacity(field.fire.count) }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
@@ -1312,6 +1393,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             refreshWalls(); wash() }
         combatTiming?.decided()
         motion.step(&field, step: clock.step, crews: crews)
+        if let graph = field.pathGraph, !medicine.hospitals.isEmpty {
+            motion.attend(&medicine, graph: graph, step: clock.step)
+        }
         if !field.conduits.isEmpty || !field.hardware.isEmpty {
             field.stepInfrastructure(dt: WorldClock.dt, motion: &motion)
         }
@@ -1607,6 +1691,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if !air { bioRank += 1 }
             case .tow: pull = tow
             case .utility: pull = utility
+            case .ambulance: pull = medicine.demand
             default: continue }
             let target = Curve.ss(0.02, 0.9, pull)
             // Staffed ground engines answer a confirmed fire promptly. Keep
@@ -1762,7 +1847,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if c.role.isVehicle, c.commit < 0.55 { continue }
                 var firePath: [CityPathGraph.Edge]?, fireTarget: Int?, engaging = false
                 switch c.role {
-                case .kaiju, .ufo, .shuttle: continue
+                case .kaiju, .ufo, .shuttle, .ambulance: continue
                 case .fire:
                     let home = !routes.depot.isNull && !crews.contains { $0.air == nil && $0.role == .fire && $0.deployed && $0.route.isEmpty }
                     func plan(_ fire: FireCluster) -> (FireCluster, [CityPathGraph.Edge])? { guard !field.islands.contains(fire.plotID) else { return nil }
@@ -1842,7 +1927,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 c.phase = .working
                 let i = c.goal, age = now - c.since
                 switch c.role {
-                case .kaiju, .ufo, .shuttle: continue
+                case .kaiju, .ufo, .shuttle, .ambulance: continue
                 case .fire:
                     let station = c.position(1)
                     func reachable(_ fire: FireCluster) -> Bool { !field.islands.contains(fire.plotID) && field.inHoseRange(station, fire.point) }
@@ -2114,11 +2199,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private(set) var eventSerial = 0
     @ObservationIgnored private(set) var sites: ByPlot<SiteLifecycle> = [:]
     @ObservationIgnored private var syncLinks: [WorldField.Conduit] = []
+    @ObservationIgnored private var relayOrders = [String: ErrandMarket.RelayOrder]()
     @ObservationIgnored private(set) var crewLedger = CrewLedger()
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
     @ObservationIgnored var worldState: WorldState!
     @ObservationIgnored private var fieldLayout: UUID?
     @ObservationIgnored var benchmarkInputs: ((inout WorldState, inout WorldInputs) -> Void)?
+    @ObservationIgnored var airOverride: Double?
     private func syncPlans(_ state: inout WorldState, _ scape: CityScape, reconciled: Bool = false) {
         let changed = refreshPlans(scape, state, reconciled: reconciled)
         state.revisedSites.removeAll(keepingCapacity: true)
@@ -2186,7 +2273,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private var fantasyCache: (key: WalkKey, layout: CityFantasyLayout)?
     func roadCondition(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityRoadCondition? {
         let layout = p.agentLayoutID, old = roadCache.flatMap { $0.layout == layout ? $0 : nil }
-        let rubble = worldState?.field.closures ?? .empty, base: CityRoadCondition?
+        var rubble = worldState?.field.closures ?? .empty
+        let base: CityRoadCondition?
+        for (index, hospital) in (worldState?.medicine.hospitals ?? []).enumerated() where p.hospitalSites.indices.contains(index) {
+            guard hospital.spillCount > 0 || hospital.ambulances.count > hospital.site.bays.count else { continue }
+            var closures = p.hospitalSites[index].spill.closures(throughCell: hospital.spillCount - 1).map(\.rect)
+            for a in hospital.ambulances where a.bay >= hospital.site.bays.count { closures.append(hospital.site.bay(a.bay).citySquare(1.6)) }
+            if !closures.isEmpty { rubble = .init(footprints: rubble.footprints + closures) }
+        }
         if let old, old.revision == roadRevision {
             if old.rubble == rubble { return old.condition }; base = old.base
         } else { base = CitySceneStaticPaths.roadCondition(scape, p.roadFrontages, p.puddleAnchors, p.puddleInk, roadWear, reclaimed, old?.base?.closures) }
@@ -2265,6 +2359,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             leases: leases, queue: queue, world: worldState?.plots ?? [:], fresh: fresh, layoutChanged: nodes)
         let live = state.sites, removed = state.reclaimed, empty = state.vacancies
         syncLinks = state.links
+        relayOrders.removeAll(keepingCapacity: true)
+        func order(_ before: String, _ after: String) {
+            guard let from = scape.allocations.primaryPlotID(for: before) else { return }
+            relayOrders[from] = .init(predecessor: before, successor: after, destinationPlot: scape.allocations.primaryPlotID(for: after))
+        }
+        for job in [snap.pending, snap.cpuPending].joined() {
+            for edge in DependencyEdge.parse(job.dependency) where edge.kind != .singleton { order(edge.jobID, job.id) }
+        }
+        for lease in snap.leases ?? [] { if let before = lease.jobID, let after = lease.successorJobID { order(before, after) } }
         let health = observedSignals.ruinTiers != state.signals.ruinTiers
         let inventory = state.roads != roadWear || removed != reclaimed || empty != vacancies, rebuild = nodes || inventory || health
         if state.roads != roadWear || removed != reclaimed { roadRevision &+= 1 }
@@ -2684,7 +2787,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let previous = state.sky.tier
             let dread = 0.6 * state.cthulhuRise + 0.4 * state.dread
             state.sky.advance(queue: state.sky.queueTarget, at: tick, demo: demo, dayFraction: demo ? sample?.t : nil,
-                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, dread: dread,
+                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: airOverride, dread: dread,
                 fire: state.fires.reduce(0) { $0 + $1.mass }, wind: m.wind)
             if state.sky.tier != previous {
                 drift = (tick, cloudTravel(at: tick))
@@ -2695,10 +2798,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 _ = apply(CollectionOfOne(ClusterWorldEvent.weatherTierChanged(from: previous, to: state.sky.tier)), scape, tick) }
             if pressureChanged, tick >= stamp || state.plots.isEmpty { for (id, payload) in incoming { state.schedule(id, payload) }
                 incoming.removeAll(keepingCapacity: true)
+                state.prepareFleet(scape, sites: sites)
                 state.field.configureConduits(syncLinks, sites: sites)
+                state.field.growDistricts(scape.plots, sites: sites, paths: p)
                 state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
+            state.advanceFleet(crewLedger, agents: agentCache?.system, closures: roadCache?.condition?.closures ?? state.field.closures)
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil
@@ -2758,9 +2864,23 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.stop(.director, directing)
         let traffic = CityFrameProfiler.start()
         vehicles.reconcileCommutes(crewLedger.commuteOrders)
-        let cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
+        var cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
             ferry: ferry, telemetry: d.telemetry, layoutID: layout, roadClosures: roads?.closures ?? .empty, directives: d, authority: worldState.clock,
             waitingCrosswalks: agents.waitingCrosswalks)
+        if let fleet = d.world.fleet {
+            cars.ambient.append(contentsOf: fleet.roadVehicles(alpha: d.world.alpha))
+            cars.queue.append(contentsOf: fleet.queueVehicles())
+        }
+        for h in d.world.medicine.hospitals {
+            for a in h.ambulances {
+                let heading = a.heading, lights = CityVoxelVehicles.ambulanceBar(seconds: d.world.beat, responding: a.responding,
+                    standby: a.phase == .idle && d.world.medicine.demand > 0, reduceMotion: still, night: sample?.night ?? 0)
+                cars.ambient.append(.init(id: a.id, x: a.p.x, y: a.p.y, alongX: abs(heading.dx) >= abs(heading.dy),
+                    kind: .ambient(direction: heading, forward: true, brightness: 1), parked: a.phase == .idle,
+                    reasonText: "Ambulance · \(a.phase)", response: .ambulance, paintRow: .ambulance,
+                    loaded: a.phase == .returning && a.patient != nil, lightBar: lights))
+            }
+        }
         CityFrameProfiler.stop(.traffic, traffic)
         let boat = CityPathGraph.Watercraft.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.hazards.current); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
@@ -2772,7 +2892,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             var masons: [CityActivityCitizen] = []
             let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
-                reduceMotion: still, scape: scape, sites: sites, campers: campground.memberIDs)
+                reduceMotion: still, scape: scape, sites: sites, campers: campground.memberIDs,
+                campSites: p.campgrounds.map(\.center), relayOrders: relayOrders,
+                moduleIntegrity: Dictionary(uniqueKeysWithValues: d.world.field.hardware.map { (d.world.field.plotIDs[$0.key], Double($0.value.x)) }))
+            worldState.field.repairStaff = crewLedger.repairStaff
             citizens.append(contentsOf: masons)
             CityFrameProfiler.stop(.population, start)
             stepping = CityFrameProfiler.start()
@@ -2784,7 +2907,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
                 ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground,
-                leisureIDs: crewLedger.leisureIDs.filter { !campground.memberIDs.contains($0) && !crewLedger.errandIDs.contains($0) }),
+                leisureIDs: crewLedger.leisureIDs.filter { !campground.memberIDs.contains($0) && !crewLedger.errandIDs.contains($0) && !crewLedger.drivers.contains($0) }),
                 stimuli: d.hazards, ferry: cars.ferry.portCall,
                 world: d.world, authority: worldState.clock, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens,
                 vehiclesInCrosswalks: vehicles.occupiedCrosswalks(using: scape.trafficControl))
@@ -3000,7 +3123,7 @@ extension Wear {
 /// One reduction per observed slot. Nil means no evidence, including between deep polls.
 struct SlotEvidence: Equatable, Sendable {
     var nv, fabric, pci, throttle, fault, scar, vault, freight, relay, serve, train, eval: Double?
-    var writes, fan: Double?
+    var writes, fan, ioRate: Double?
     var mixVault = 0.0, elapsed = 0.0, pulse = 0.0, pips = 0, verdict = 0
     var stale = false, distributed = false
     static func strongest(_ x: Double?, _ y: Double?) -> Double? {
@@ -3029,7 +3152,7 @@ struct SlotEvidence: Equatable, Sendable {
                                mask & 0x60 == 0 ? 0 : Curve.ss(0.1, 0.4, u))
             }
         }
-        fault = Self.strongest(node.trend?.hwFault, d?.eccUncorrected.map { Curve.ss(0, 3, $0) })
+        fault = Self.strongest(ClusterPressure.hardwareFault(node), d?.eccUncorrected.map { Curve.ss(0, 3, $0) })
         fault = Self.strongest(fault, d?.throttleMask.map { $0 & 0x88 != 0 ? 0.7 : 0 })
         let e = job?.efficiency
         var memory, cpu: Double?
@@ -3041,9 +3164,10 @@ struct SlotEvidence: Equatable, Sendable {
         }
         vault = Self.strongest(memory, cpu)
         mixVault = (memory ?? 0) / max(1e-6, (memory ?? 0) + (cpu ?? 0))
-        scar = Self.strongest(node.trend?.faults2d.map { Curve.ss(0, 4, $0) }, e?.restarts.map { Curve.ss(0, 3, Double($0)) })
+        scar = Self.strongest(ClusterPressure.incidentHistory(node).map { Curve.ss(0, 4, $0) }, e?.restarts.map { Curve.ss(0, 3, Double($0)) })
         let count = Double(max(1, slots))
         writes = e?.diskWriteBps.map { $0 / count }
+        ioRate = e?.diskBps.map { $0 / count }
         freight = Self.strongest(e?.diskBps.map { Curve.ss(5e6, 5e8, $0 / count) }, pci.map { 0.5 * $0 })
         if let lease {
             let failed = (lease.lastExitCode ?? 0) != 0 || ["failed", "timed_out", "timeout", "cancelled", "rejected"].contains(lease.stage ?? "")
@@ -3084,9 +3208,9 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
         }
         let elapsed = evidence.elapsed
         advance(.sync, evidence.sync, wake: 120, seed: evidence.distributed ? elapsed : 0)
-        advance(.throttle, evidence.throttle, wake: 300, seed: 1800 * Curve.ss(0.6, 0.9, node.trend?.thermal30m ?? 0), gated: false)
-        advance(.fault, evidence.fault, wake: 3600, seed: (node.trend?.hwFault ?? 0) > 0 ? downFor : 0, gated: false)
-        advance(.scar, evidence.scar, wake: 7200, seed: 86400 * Curve.ss(0, 4, node.trend?.faults2d ?? 0), gated: false)
+        advance(.throttle, evidence.throttle, wake: 300, seed: 1800 * Curve.ss(0.6, 0.9, ClusterPressure.thermalHistory(node) ?? 0), gated: false)
+        advance(.fault, evidence.fault, wake: 3600, seed: (ClusterPressure.hardwareFault(node) ?? 0) > 0 ? downFor : 0, gated: false)
+        advance(.scar, evidence.scar, wake: 7200, seed: 86400 * Curve.ss(0, 4, ClusterPressure.incidentHistory(node) ?? 0), gated: false)
         advance(.vault, evidence.vault, wake: 600, seed: elapsed)
         advance(.freight, evidence.freight, wake: 120)
         advance(.relay, evidence.relay, wake: 900, seed: elapsed)
@@ -3257,7 +3381,8 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                 lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified, uncertain: uncertain, fortified: fortified)
             let prior = durations[id]
             site.axes = prior ?? .zero
-            site.axes[.jobless].seed(row.idle)
+            if row.occupancy == .free { site.axes[.jobless].seed(row.idle) }
+            else if !uncertain { site.axes[.jobless].step(x: 0, dt: dt, wake: 1800) }
             if let down = row.down { site.axes[.down].seed(down) }
             else if !uncertain { site.axes[.down].step(x: 0, dt: dt, wake: 3600) }
             site.axes[.hazard] = world[p.id]?.hazard ?? .init()

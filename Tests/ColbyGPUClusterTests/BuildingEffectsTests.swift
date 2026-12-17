@@ -2,6 +2,168 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class BuildingEffectsTests: XCTestCase {
+    private func accretionHost(_ seed: Int) -> (Pavilion.Design, BuildingSpec, Pavilion.RoofLayout) {
+        let node = ClusterNode(name: "accretion-\(seed)", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
+        let building = BuildingSpec(ox: 1, oy: 2, bw: 7, bd: 6, h: 8, crackSeed: false, facade: RGB(r: 198, g: 175, b: 147))
+        let plot = CityPlot(node: node, gpuIndex: 0, gpuCount: 1, x: 9, y: 12, w: 12, d: 12, mode: .lit, buildings: [building], hasCrane: false)
+        let design = Pavilion.Design(plot: plot, building: building, slot: 0)
+        let layout = Pavilion.roofLayout(design: design, building: building, activity: .init(state: .allocated, heat: 4, owner: false),
+                                         era: .thriving, telemetry: true)
+        return (design, building, layout)
+    }
+
+    private func containsAccretion(_ a: Voxels.Block, in b: Voxels.Block, paint: Bool = true) -> Bool {
+        a.x >= b.x && a.y >= b.y && a.z >= b.z &&
+        a.x + a.w <= b.x + b.w && a.y + a.d <= b.y + b.d && a.z + a.h <= b.z + b.h &&
+        (!paint || (a.color == b.color && a.material == b.material && a.glow == b.glow && a.group == b.group))
+    }
+
+    func testAccretionNestsAcrossTwoHundredSeededWordPairs() {
+        for seed in 0..<200 {
+            let (design, building, layout) = accretionHost(seed % 16)
+            let sockets = AccretionSockets.make(design: design, building: building, base: layout)
+            var random = SplitMix64(state: UInt64(seed))
+            let metadata = ((random.next() % 3) << 52) | ((random.next() % 4) << 54)
+            let aPips = random.next() % 9, bPips = aPips + random.next() % (9 - aPips)
+            var a = metadata | (aPips << 48), b = metadata | (bPips << 48)
+            for i in AccretionWord.order.indices {
+                let g = random.next() % 16, up = g + random.next() % (16 - g)
+                a |= g << (4 * i)
+                b |= up << (4 * i)
+            }
+            let lo = AccretionWord(rawValue: a), hi = AccretionWord(rawValue: b)
+            XCTAssertTrue(lo.isNested(in: hi))
+            let salt = UInt64(design.seed) ^ UInt64(seed)
+            var lower: VoxelKit = [], upper: VoxelKit = []
+            Accretion.visit(sockets, word: lo, seed: salt) { lower.append($0) }
+            Accretion.visit(sockets, word: hi, seed: salt) { upper.append($0) }
+            guard lower.allSatisfy({ block in upper.contains { containsAccretion(block, in: $0) } }) else {
+                return XCTFail("Existing geometry moved or changed paint at seed \(seed), words \(a) → \(b)")
+            }
+        }
+    }
+
+    func testAccretionReservesRoofPadsWithoutMovingBaseHardware() {
+        let activity = Pavilion.Activity(state: .allocated, heat: 4, owner: false)
+        var padCount = 0
+        for seed in 0..<16 {
+            let (design, building, base) = accretionHost(seed)
+            let sockets = AccretionSockets.make(design: design, building: building, base: base)
+            let word = AccretionWord(rawValue: 0xFFFF_FFFF_FFFF)
+            _ = Pavilion.stack(design: design, building: building, activity: activity, height: design.height, complete: true,
+                               era: .thriving, layout: base, layer: .fittings, accretion: word, accretionSockets: sockets)
+            let replay = Pavilion.roofLayout(design: design, building: building, activity: activity, era: .thriving, telemetry: true)
+            XCTAssertEqual(base.mounts.map(\.kind), replay.mounts.map(\.kind))
+            XCTAssertEqual(base.mounts.map(\.point), replay.mounts.map(\.point))
+            XCTAssertEqual(base.mounts.map(\.footprint), replay.mounts.map(\.footprint))
+            var occupied = base.mounts.map(\.footprint)
+            for socket in sockets.byAxis.joined() where socket.layer == .roof {
+                padCount += 1
+                let pad = CGRect(x: socket.point.x - 13, y: socket.point.y - 13, width: 26, height: 26)
+                XCTAssertFalse(occupied.contains { $0.intersects(pad) })
+                occupied.append(pad)
+            }
+        }
+        XCTAssertGreaterThan(padCount, 16, "Exercise reserved as well as rejected roof sites")
+    }
+
+    func testAccretionFittingsDigestIsRepeatableAndShellIsUnaffected() {
+        let (design, building, layout) = accretionHost(3)
+        let word = AccretionWord(rawValue: 0x68_FFFF_FFFF_FFFF)
+        func digest(_ word: AccretionWord) -> UInt64 {
+            let sockets = AccretionSockets.make(design: design, building: building, base: layout)
+            var result: UInt64 = 0
+            Accretion.visit(sockets, word: word, seed: UInt64(design.seed)) { p in
+                for part in [p.x, p.y, p.z, p.w, p.d, p.h, Int(p.color), Int(p.material.rawValue), Int(p.glow), Int(p.group)] {
+                    result = SplitMix64.mix(result ^ UInt64(truncatingIfNeeded: part))
+                }
+            }
+            return result
+        }
+        XCTAssertNotEqual(digest(word), digest(.zero))
+        XCTAssertEqual(digest(word), digest(word))
+        let activity = Pavilion.Activity(state: .allocated, heat: 4, owner: false)
+        func shell(_ word: AccretionWord) -> CityVoxelBuffer {
+            Pavilion.stack(design: design, building: building, activity: activity, height: design.height, complete: true,
+                           era: .thriving, layout: layout, layer: .shell, accretion: word).rasterize(stride: 4)
+        }
+        let clean = shell(.zero), busy = shell(word)
+        XCTAssertEqual(clean.width, busy.width)
+        XCTAssertEqual(clean.height, busy.height)
+        XCTAssertEqual(clean.pixels.map(\.color), busy.pixels.map(\.color))
+        XCTAssertEqual(clean.pixels.map(\.z), busy.pixels.map(\.z))
+    }
+
+    func testAccretionWallFittingsAreProudAndApproachRemainsFlat() {
+        let word = AccretionWord(rawValue: 0x68_FFFF_FFFF_FFFF)
+        var walls = 0, flat = 0
+        for seed in 0..<16 {
+            let (design, building, layout) = accretionHost(seed)
+            let sockets = AccretionSockets.make(design: design, building: building, base: layout)
+            for axis in AccretionWord.order {
+                for socket in sockets.byAxis[axis.rawValue] where socket.layer == .facade || socket.layer == .parapet || socket.flat {
+                    let side = socket.face == 1
+                    Accretion.kit(axis, socket, stage: 14, word: word, seed: UInt64(design.seed)) { b in
+                        if socket.flat {
+                            flat += 1
+                            XCTAssertEqual(b.z, socket.point.z)
+                            XCTAssertEqual(b.h, 1)
+                        } else {
+                            walls += 1
+                            XCTAssertGreaterThanOrEqual(side ? b.x - socket.point.x : b.y - socket.point.y, 2)
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(walls, 0)
+        XCTAssertGreaterThan(flat, 0)
+    }
+
+    func testAccretionPacksTelemetryAndSelectsOneNextAxisWithoutCappingSpill() {
+        var axes = DurationBank.zero
+        axes[.burn].seed(LadderKit(.burn).tau * expm1(1.625))
+        axes[.eval].seed(LadderKit(.eval).tau * expm1(0.875))
+        let word = AccretionWord(axes: axes, pips: 8, verdict: 2, mixVault: 0.75)
+        let (next, fade) = word.next(axes: axes)
+        XCTAssertEqual(word.rawValue, 0xA8_1000_0000_0030)
+        XCTAssertEqual(next.rawValue, word.rawValue + (1 << 44))
+        XCTAssertEqual(fade, 0.75, accuracy: 1e-12)
+        XCTAssertTrue(word.isNested(in: next))
+        let ladder = LadderKit(.burn)
+        axes[.burn].seed(ladder.tau * expm1(8.1))
+        let packed = AccretionWord(axes: axes), before = ladder.radius(axes[.burn])
+        axes[.burn].seed(ladder.tau * expm1(20.1))
+        XCTAssertEqual(packed.bucket(.burn), 15)
+        XCTAssertEqual(AccretionWord(axes: axes), packed)
+        XCTAssertGreaterThan(ladder.radius(axes[.burn]), before)
+        XCTAssertEqual(packed.next(axes: axes).0.bucket(.burn), 15)
+    }
+
+    func testBurnoutFittingsGrowFromBeaconThroughClosedPerimeterAndNet() {
+        let (design, building, _) = accretionHost(3)
+        let roof = design.top(building: building)
+        func blocks(_ bucket: Int) -> VoxelKit {
+            var result: VoxelKit = []
+            BurnoutFittings.visit(design, building: building, bucket: bucket) { result.append($0) }
+            return result
+        }
+        XCTAssertTrue(blocks(0).isEmpty)
+        let beacon = blocks(1)
+        XCTAssertEqual(beacon.filter { $0.glow > 0 }.map(\.color), [0xFFB020])
+        XCTAssertEqual(blocks(7).filter { $0.glow > 0 }.map(\.color), [0xFF3B30])
+        let ring = blocks(6), sooty = blocks(8)
+        for b in beacon { XCTAssertTrue(ring.contains { containsAccretion(b, in: $0, paint: false) }) }
+        for b in ring { XCTAssertTrue(sooty.contains { containsAccretion(b, in: $0, paint: false) }) }
+        let fence = ring.filter { $0.color == 0xF2F2EE || $0.color == 0xF2C94C || ($0.color == 0x5A6068 && $0.h == 32) }
+        func covers(_ x: Int, _ y: Int) -> Bool { fence.contains { x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
+        for x in (roof.x + 4)...(roof.maxX - 4) { XCTAssertTrue(covers(x, roof.y + 4)) }
+        for y in (roof.y + 4)...(roof.maxY - 4) { XCTAssertTrue(covers(roof.x + 4, y)) }
+        XCTAssertTrue(ring.contains { $0.color == 0x3F4A52 && $0.x + $0.w > roof.maxX })
+        XCTAssertFalse(ring.contains { $0.material == .stone })
+        XCTAssertTrue(sooty.contains { $0.material == .stone })
+    }
+
     @MainActor func testCollapsedPavilionMasonryLeavesWalkInEntranceAndInterior() throws {
         let city = CityDioramaFixture.scape
         let plot = try XCTUnwrap(city.plots.first { !$0.isCivic && ($0.buildings.first?.bw ?? 0) > 2 })

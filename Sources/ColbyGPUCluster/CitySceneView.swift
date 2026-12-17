@@ -406,6 +406,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var worldBuildTask: Task<Void, Never>?
     @State private var pendingWorld: PendingWorld?
     @State private var baseCoordinator = CityBaseRenderCoordinator()
+    @State private var soundOwner = UUID()
+    @State private var soundEngine: CitySoundscape.Engine?
+    @State private var lastSoundPublish: ContinuousClock.Instant?
+    @State private var lastSoundSimulation: ContinuousClock.Instant?
+    @State private var lastSoundCamera: CityCamera?
+    @State private var soundHovered = false
 
     private var worldBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
     private enum SceneInput: Equatable { case live(ClusterSource), preview }
@@ -426,7 +432,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private var isSceneInteracting: Bool {
         lastDragTranslation != nil || lastMagnification != nil || cameraFlight != nil || (scrollZoomHoldUntil.map { $0 > .now } ?? false) }
     private var cadence: TimeInterval { reduceMotion ? 1 : 1 / 12 }
-    var body: some View { let live = isSceneLive, source = requestedSource
+    private struct SoundKey: Equatable {
+        let live: Bool
+        let prefs: CitySoundscape.Preferences
+    }
+    private var soundKey: SoundKey {
+        SoundKey(live: isSceneLive && publication != nil && publicationSource == requestedSource && source == requestedSource,
+                 prefs: .init(enabled: store.preferences.citySoundEnabled, volume: store.preferences.citySoundVolume))
+    }
+    var body: some View { let live = isSceneLive, source = requestedSource, sound = soundKey
         GeometryReader { proxy in
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
@@ -467,6 +481,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 do { try await Task.sleep(for: .seconds(preview.pollingInterval)) } catch { break }
                 let date = Date.now
                 ingestSnapshot(preview.observation(at: date, world: publication?.frame.directives.world).snapshot, at: date) } }
+        .task(id: sound) {
+            guard !Task.isCancelled else { return }
+            if sound.live, sound.prefs.enabled, sound.prefs.volume > 0, soundEngine == nil {
+                soundEngine = CitySoundscape.Engine.shared
+            }
+            soundEngine?.update(owner: soundOwner, live: sound.live, prefs: sound.prefs)
+            if sound.live, sound.prefs.enabled { publishSound(cameraOnly: false, force: true) }
+        }
+        .onChange(of: camera) { if !reduceMotion { publishSound(cameraOnly: true) } }
         .task(id: live && layout != nil ? cadence : nil) { guard live, layout != nil else { return }
             let step = Duration.seconds(cadence), clock = ContinuousClock()
             var next = clock.now + step
@@ -511,6 +534,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onChange(of: identity) { if live { reconcileSimulation(at: .now) } }
         .onChange(of: live ? focusPlotID : nil) { consumeFocusCommand() }
         .onDisappear {
+            soundEngine?.update(owner: soundOwner, live: false, prefs: sound.prefs)
             resetInteraction(focused: false)
             suspendScene() }
         .allowsHitTesting(live).accessibilityHidden(!live).clipped() }
@@ -546,7 +570,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                                      reduceMotion: reduceMotion, interacting: interacting)
                 CityCachedBaseCanvas(frame: plate, camera: view, displayScale: displayScale).equatable() }
             TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !interacting)) { tick in
-                overlay(world, layout: layout, at: interacting ? tick.date : date, interacting: interacting, refreshState: refreshState) }
+                overlay(world, layout: layout, at: interacting ? tick.date : date, interacting: interacting, refreshState: refreshState)
+                    .onChange(of: tick.date) {
+                        if interacting && !reduceMotion { publishSound(cameraOnly: true) }
+                    } }
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -620,7 +647,25 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         crowdLOD.update(camera, viewportSize, band, dt: date.timeIntervalSince(publication?.date ?? date))
         publication = CityScenePublication(director: director, scape: layout.scape, paths: layout.paths, date: date,
                                            band: band, reduceMotion: reduceMotion, preview: preview?.choice, lod: crowdLOD)
-        if opening < 8, camera == fittedCamera, publication?.frame.directives.world.step != opening { focusPreview(in: layout.scape) } }
+        if opening < 8, camera == fittedCamera, publication?.frame.directives.world.step != opening { focusPreview(in: layout.scape) }
+        publishSound(cameraOnly: false) }
+    private func publishSound(cameraOnly: Bool, force: Bool = false) {
+        guard let soundEngine, soundKey.live, soundKey.prefs.enabled, soundKey.prefs.volume > 0,
+              let publication, let layout, viewportSize.width > 0, viewportSize.height > 0 else { return }
+        let now = ContinuousClock.now
+        if !force {
+            if let lastSoundPublish, lastSoundPublish.duration(to: now) < .seconds(1.0 / 30) { return }
+            if cameraOnly {
+                guard lastSoundCamera != camera else { return }
+            } else if let lastSoundSimulation,
+                      lastSoundSimulation.duration(to: now) < .seconds(cadence * 0.97) { return }
+        }
+        soundEngine.publish(owner: soundOwner, frame: publication.frame, scape: layout.scape, camera: camera,
+                            viewport: viewportSize, night: publication.palette.sample.night)
+        lastSoundPublish = now
+        lastSoundCamera = camera
+        if !cameraOnly { lastSoundSimulation = now }
+    }
     private func resetInteraction(focused: Bool) {
         (lastDragTranslation, lastMagnification, scrollZoomHoldUntil) = (nil, nil, nil)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
@@ -708,12 +753,24 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func tabRule(width: CGFloat, height: CGFloat) -> some View {
         Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: width, height: height) }
     private var zoomControls: some View {
-        VStack(spacing: 0) {
+        let enabled = store.preferences.citySoundEnabled
+        return VStack(spacing: 0) {
             tabButton("plus", help: "Zoom in") { zoomFromControl(by: 1.4) }
             tabRule(width: 14, height: 0.5)
             tabButton("minus", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
             tabRule(width: 14, height: 0.5)
-            tabButton("viewfinder", help: "Fit city", action: resetFromControl) }
+            tabButton("viewfinder", help: "Fit city", action: resetFromControl)
+            if isSceneLive {
+                tabRule(width: 14, height: 0.5)
+                tabButton(enabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                          help: enabled ? "Mute city sound" : "Play city sound", label: "City sound",
+                          tint: palette.sceneForeground.opacity(soundHovered ? 1 : enabled ? 0.86 : 0.5)) {
+                    store.preferences.citySoundEnabled.toggle()
+                }
+                .onHover { soundHovered = $0 }
+                .accessibilityValue(enabled ? "On" : "Off")
+            }
+        }
         .cityTab(palette) }
     private func tabButton(_ icon: String, help: String, label: String? = nil,
                            size: CGFloat = 10, tint: Color? = nil, action: @escaping () -> Void) -> some View {

@@ -152,6 +152,7 @@ struct CrowdDots {
     (renderer.ruinTiers, renderer.ruinAprons, renderer.ruinTime) = (directives.ruinTiers, frame.ruinAprons, time)
     let flash = frame.lightningFlash(reduceMotion: reduceMotion)
     CityVoxelCache.shared.beginFrame()
+    Self.accretion.begin(layout: staticPaths.agentLayoutID, reduced: reduceMotion)
     let field = Frame(sample: sample, frame: frame, time: time, flash: flash, cameraScale: camera.scale, interacting: isInteracting, displayScale: context.environment.displayScale)
     renderer.voxelFrame = field
     let profile = CityFrameProfiler.start()
@@ -230,7 +231,15 @@ struct CrowdDots {
     var queue = DrawQueue()
     let boatCrew = CityPathGraph.Watercraft(agents: frame.agents), bounds = staticPaths.groundWorldBounds
     drawCampgroundClearings(&context, pass)
-    drawDurationDistricts(&context, pass, aerial: false)
+    enqueueDistricts(pass, into: &queue)
+    enqueueMedical(pass, pavement: &context, into: &queue)
+    if let fleet = frame.directives.world.fleet {
+      for model in fleet.lotModels() {
+        let box = model.lot.rect.cityBox(0, CGFloat(model.garage.levels) * 3)
+        guard pass.visible.intersects(box.projectedBounds) else { continue }
+        pass.sprites.put(&queue, .init(model.lot.id, Anchor3D(model.anchor), box: box), .init(model.cacheKey, model.build))
+      }
+    }
     drawConduits(&context, pass, trench: true)
     let canyon = staticPaths.canyon.flatMap { visible.intersects($0.opening.boundingRect) ? $0 : nil }
     var pavement = groundReceiver(context, chasm: canyon?.rim)
@@ -411,7 +420,6 @@ struct CrowdDots {
     retained?.composite(in: &context, queue: &queue, sink: hitSink)
     if !frame.directives.shroud, let canyon { drawChasmMist(context: &context, canyon: canyon, visibleRect: visible, sample: sample, travel: frame.cloudTravel) }
     queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
-    drawDurationDistricts(&context, pass, aerial: true)
     drawConduits(&context, pass, trench: false)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
@@ -797,6 +805,7 @@ extension CityRenderer {
     let slabZ = pose.deckZ, offset = xy((plot.x - plot.y) * Iso.s, (plot.x + plot.y) * Iso.fy), islandID = "island.\(plot.id)"
     let decay = power.wear(for: plot.id), interactive = hitSink != nil, target: CityHitTarget? = interactive ? .civicIsland(plot.id) : nil
     let hallCount = type.halls.count, failure = power.failure(plot.id)
+    let civicWord = AccretionWord(axes: voxelFrame?.directives.sites[plot.id]?.axes ?? .zero)
     let detail = voxelFrame.map { Self.streetDetail($0.cameraScale) } ?? (band == .province ? 0 : 1)
     let ownPennant = working && detail > 0 && telemetry?[plot.id]?.isOwn == true && decay < 0.10
     let (trees, fountain) = Self.civicCourt(plot: plot, snapshot: worldSnapshot, crashed: crashed, wear: decay) {
@@ -837,7 +846,7 @@ extension CityRenderer {
             case .shell, .rubble:
               for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed) }
             case .intact, .scaffold:
-              caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look) } }
+              caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look, accretion: civicWord) } }
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
           paintFixture(&receiver, cast: true) }
       } }
@@ -865,7 +874,7 @@ extension CityRenderer {
             let roof = Anchor3D(plot.x + peak.footprint.midX, plot.y + peak.footprint.midY, slabZ + peak.roofH)
             drawRoofEvent(ctx, at: roof, failure: failure) }
         }) { body in
-          drawVoxelCivicMass(&body, plot, sample, shadow: false, index: index, mass: mass, look: civic.look)
+          drawVoxelCivicMass(&body, plot, sample, shadow: false, index: index, mass: mass, look: civic.look, accretion: civicWord)
           if silo && ownPennant { let pivot = Civic.siloPivot(type), roof = Anchor3D(pivot.x, pivot.y, type.silo.roofH - 0.12)
             var pennant = body.shaded(detail); drawOwnPennant(&pennant, plot, roof: roof, stalled: false)
             hitSink?.recordRoofProp(.ownPennant, plotID: plot.id, at: .init(x: plot.x + roof.x, y: plot.y + roof.y, z: slabZ + roof.z)) } } } }
@@ -960,6 +969,57 @@ extension CityRenderer {
     if let site = pavilion.plan.scaffold {
       drawVoxelScaffold(&context, plot, building, site: site)
       if worldSnapshot?.plots[plot.id]?.life == .foundations, building == plot.buildings.first { drawConstructionProps(&context, plot, building) } } }
+  /// Share the admission budget between districts and fittings. Only visible callers request a turn;
+  /// the previous frame's nearest waiting caller of each kind competes for the next frame.
+  private static let accretion = AccretionQueue()
+  @MainActor private final class AccretionQueue {
+    enum Key: Hashable { case fittings(BuildingID), district(String) }
+    enum Model: Equatable {
+      case bare, fittings(AccretionWord), district(CityDistrictClusters.Placement)
+      static func == (a: Self, b: Self) -> Bool {
+        switch (a, b) {
+        case (.bare, .bare): true
+        case let (.fittings(x), .fittings(y)): x.rawValue == y.rawValue
+        case let (.district(x), .district(y)): x.word == y.word && x.stamps == y.stamps
+        default: false
+        }
+      }
+    }
+    struct Blend { var base: Model, overlay: Model = .bare, alpha = 0.0 }
+    var layers = [Key: Blend]()
+    private var layout: UUID?, chosen: Key?, next: [(key: Key, distance: CGFloat)?] = [nil, nil]
+    private var turn = 0, fades = 0, increment = 1.0 / 17
+    func begin(layout: UUID, reduced: Bool) {
+      if self.layout != layout { layers.removeAll(keepingCapacity: true); self.layout = layout; next = [nil, nil] }
+      chosen = next[turn]?.key ?? next[1 - turn]?.key
+      next[0] = nil; next[1] = nil; turn = 1 - turn
+      fades = 0; increment = reduced ? 1.0 / 6 : 1.0 / 17
+    }
+    func present(_ key: Key, _ target: Model, next fractional: Model = .bare, fraction: Double = 0, distance: CGFloat) -> Blend {
+      // A cold, already populated scene has no previous model to rebuild or fade out.
+      var layer = layers[key] ?? Blend(base: target)
+      if layer.alpha >= 1 { layer = Blend(base: layer.overlay) }
+      let changing = layer.base != target
+      let wanted = changing ? target : fractional
+      if wanted != layer.overlay && wanted != .bare && layer.alpha == 0 {
+        if chosen == key { chosen = nil; layer.overlay = wanted }
+        else {
+          let kind: Int = if case .district = key { 1 } else { 0 }
+          if distance < next[kind]?.distance ?? .infinity { next[kind] = (key, distance) }
+        }
+      }
+      if layer.overlay != .bare && fades < 40 {
+        let goal = layer.overlay == wanted ? (changing ? 1 : fraction) : 0
+        if goal != layer.alpha {
+          layer.alpha += (goal - layer.alpha).clamped(to: -increment...increment)
+          fades += 1
+        }
+        if layer.alpha == 0 { layer.overlay = .bare }
+      }
+      layers[key] = layer
+      return layer
+    }
+  }
   struct PavilionSlot: Hashable { let building: BuildingID, stage: Int, course: UInt8, remodel: Bool }
   struct VoxelPavilion { let design: CityVoxelBuildings.Design, activity: CityVoxelBuildings.Activity, height: Int, complete: Bool, plan: BuildingPlan
     var era: CityRuntimeEra { plan.era }
@@ -970,9 +1030,12 @@ extension CityRenderer {
       let envelope = design.course == 0 && !activity.remodel ? "" : ":course\(design.course):remodel\(activity.remodel)"
       return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.wearByte):\(plan.pavilion?.tierKey ?? "")" + envelope + ":cut\(activity.integrity):e\(activity.embers)" + StructuralDamage.breachKey(activity.breaches) }
     func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade):soot\(activity.soot / 32)" }
-    func fittingsKey(plotID: String) -> String { "\(key(plotID: plotID)):kit:\(era.rawValue):\(telemetryRoof):\(activity.state == .building)" }
-    func stack(building: BuildingSpec, layout: CityVoxelBuildings.RoofLayout? = nil, layer: CityVoxelBuildings.Layer = .combined) -> CityVoxelStack {
-      Buildings.stack(design: design, building: building, activity: activity, height: height, complete: complete, era: era, layout: layout ?? plan.roof, masonry: plan.pavilion, layer: layer) } }
+    func fittingsKey(plotID: String, word: AccretionWord = .zero) -> String {
+      "\(key(plotID: plotID)):kit:\(era.rawValue):\(telemetryRoof):\(activity.state == .building):acc\(String(word.rawValue, radix: 16))" }
+    func stack(building: BuildingSpec, layout: CityVoxelBuildings.RoofLayout? = nil, layer: CityVoxelBuildings.Layer = .combined,
+               accretion: AccretionWord = .zero) -> CityVoxelStack {
+      Buildings.stack(design: design, building: building, activity: activity, height: height, complete: complete, era: era,
+                      layout: layout ?? plan.roof, masonry: plan.pavilion, layer: layer, accretion: accretion) } }
   func runtimeEra(for plot: CityPlot) -> CityRuntimeEra { voxelFrame?.runtimeEras[plot.id] ?? .idle }
   private func voxelRoofLayout(_ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion) -> Buildings.RoofLayout {
     if let layout = pavilion.plan.roof { return layout }
@@ -1058,7 +1121,23 @@ extension CityRenderer {
         drawVoxel(context: &context, key: key, at: point, lightCenter: center, emission: mask, snow: plotSnow(plot.id), hitSink: hitSink, hit: hit, build: build) }
       layer(key, pavilion.separateFittings ? emission.glazingOnly : emission, shell)
       if pavilion.separateFittings {
-        layer(pavilion.fittingsKey(plotID: plot.id), emission.hardwareOnly) { pavilion.stack(building: building, layout: voxelRoofLayout(plot, building, pavilion), layer: .fittings) } }
+        let site = voxelFrame?.directives.sites[plot.id], axes = site?.axes ?? .zero
+        let word = AccretionWord(axes: axes, pips: site?.deep.pips ?? 0, verdict: site?.deep.verdict ?? 0, mixVault: site?.deep.mixVault ?? 0)
+        let (next, fraction) = word.next(axes: axes)
+        let distance = point.cityDistance(voxelFrame?.viewport?.cityCenter ?? point)
+        let state = Self.accretion.present(.fittings(pavilion.plan.id), .fittings(word),
+          next: fraction > 0 ? .fittings(next) : .bare, fraction: fraction, distance: distance)
+        let original = context.opacity
+        func kit(_ model: AccretionQueue.Model, _ opacity: Double) {
+          guard opacity > 0, case let .fittings(variant) = model else { return }
+          context.opacity = original * opacity
+          layer(pavilion.fittingsKey(plotID: plot.id, word: variant), emission.hardwareOnly) {
+            pavilion.stack(building: building, layout: voxelRoofLayout(plot, building, pavilion), layer: .fittings, accretion: variant)
+          }
+        }
+        kit(state.base, 1 - state.alpha); kit(state.overlay, state.alpha)
+        context.opacity = original
+      }
     }
     guard let field = voxelFrame, pavilion.separateFittings, building.fixtures.contains(where: { if case .radarDish = $0 { true } else { false } }) else { return }
     let layout = voxelRoofLayout(plot, building, pavilion)
@@ -1317,118 +1396,127 @@ extension CityRenderer {
     }
     if trench { context.paint(holes, FX.color(0x334655)) }
   }
-  private func drawDurationDistricts(_ context: inout CanvasInk, _ pass: Pass, aerial: Bool) {
-    let time = reduceMotion ? 0 : pass.time
-    for plot in scape.plots {
-      // Canyon plots carry load, age and failure on their actual moving decks.
-      // Mainland ground decals would otherwise float in front of the canyon wall.
-      guard !plot.isCivic, let site = pass.frame.directives.sites[plot.id] else { continue }
-      let center = plot.footprint.cityCenter
-      for axis in LadderKit.Axis.allCases {
-        let kit = LadderKit(axis), age = site.duration(axis), rise = kit.weight(0, age)
-        guard rise > 0 else { continue }
-        let radius = CGFloat(kit.radius(age)), core = center.cityProjection
-        guard pass.visible.intersects(core.citySquare(radius * Iso.s + 30)) else { continue }
-        let hour = kit.weight(1, age), day = kit.weight(3, age), old = kit.weight(4, age)
-        let colors: (UInt32, UInt32) = switch axis {
-        case .parked: (0x2F6FB5, 0xC9A227)
-        case .burn: (0x3A3632, 0xFF9A3C)
-        case .calm: (0x4E813C, 0xE0479E)
-        case .queue: (0x483069, 0xFF3B30)
-        case .down: (0x2A2826, 0xE8C547)
-        case .jobless: (0x7A5B35, 0xFF9A3C)
-        case .hazard: (0x8A8580, 0xF2C94C)
-        case .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval: (0x2B3A4A, 0x4FC3F7)
+  private func enqueueMedical(_ pass: Pass, pavement: inout CanvasInk, into queue: inout DrawQueue) {
+    let world = pass.frame.directives.world, still = reduceMotion, visible = pass.visible.padded(36, 36)
+    for (index, pair) in zip(staticPaths.hospitalSites, world.medicine.hospitals).enumerated() {
+      let (site, h) = pair, prefix = "hospital-\(index)"
+      let box = site.building.cityBox(0, 9), c = Anchor3D(site.buildingCenter)
+      if visible.intersects(box.projectedBounds) {
+        let load = Double(h.ward.count) / Double(h.site.beds), door = 1 - Curve.ss(0.15, 0.65, world.beat - h.lastTransfer)
+        pass.paint(&queue, .init(prefix, c, box: box)) { painter, ink in
+          painter.drawHospital(&ink, site: site, look: .init(occupancy: load, doorOpen: door), sample: pass.sample,
+            powered: !pass.painter.power.lampOut(site.center), load: h.omega, shadow: painter.shadowLighting != nil)
         }
-        if !aerial {
-          Grid.wash(&context, at: core, rx: radius * Iso.s, ry: radius * Iso.fy,
-            color: FX.color(colors.0).opacity(rise * (0.12 + 0.35 * day)))
+      }
+      CityHospitalGround.drawOverflowBays(in: &pavement, site: site, additional: Double(h.ambulances.count - site.bays.count), night: pass.sample.night, visible: visible)
+      guard h.spillCount > 0 else { continue }
+      CityHospitalGround.drawTriageTint(in: &pavement, site: site, density: h.tents, depth: h.triageDepth, night: pass.sample.night, visible: visible)
+      func prop(_ id: String, _ point: CGPoint, _ key: String, _ opacity: Double, _ build: @escaping () -> Stack) {
+        guard visible.contains(point.cityProjection) else { return }
+        let entity = Entity(prefix + id, Anchor3D(point), box: point.citySquare(0.9).cityBox(0, 2.2))
+        pass.sprites.put(&queue, entity, Model(key, build), angle: site.angle, opacity: opacity)
+      }
+      for i in h.cots.keys.sorted() { prop("-cot-\(i)", site.cell(i), "triage.cot", 1) { Props.triageCot() } }
+      for i in 0..<Int(ceil(h.tents)) {
+        let level = min(1, h.tents - Double(i))
+        prop("-tent-\(i)", site.cell(i), "triage.tent", level) { Props.triageTent() }
+      }
+      let strobes = h.tents * 0.25 * Curve.ss(1, 2, h.omega)
+      for i in 0..<Int(ceil(strobes)) {
+        let blue = still || Motion.cycle(pass.time + Double(i) * 0.5, period: 1) < 0.5
+        let p = site.cell(i * 4).cityShift(site.street, 0.88)
+        prop("-strobe-\(i)", p, "triage.strobe.\(blue)", min(1, strobes - Double(i))) {
+          Props.strobe(blue ? 0x428AFF : 0xF4F8FF)
         }
-        func mark(_ path: Path, _ color: UInt32, _ strength: Double) {
-          context.paint(path, FX.color(color).opacity(strength))
+      }
+      for i in 0..<Int(ceil(h.floodlights)) {
+        prop("-light-\(i)", site.mast(i), "triage.light", min(1, h.floodlights - Double(i))) { Props.triageFloodlight() }
+      }
+    }
+    let leaders = Set(world.medicine.ambulances.compactMap { $0.crew.first?.id })
+    for figure in world.medicine.visible {
+      let body = figure.body, p = CGPoint(city: body.p)
+      guard visible.contains(p.cityProjection) else { continue }
+      let heading = Stack.angleStep(heading: atan2(figure.heading.dy, figure.heading.dx))
+      let dress: CityActorDress
+      switch figure.pose {
+      case .medic: dress = .init(role: .medic, pose: .rush)
+      case .tend: dress = .init(role: .medic, pose: .kneelTend)
+      case .carry: dress = .init(role: .medic, pose: .stretcherCarry, leading: leaders.contains(body.id))
+      case .stretcher: dress = .init(role: .patient, pose: body.load == 2 ? .stretcherLie : .lieRest)
+      case .cot: dress = .init(role: .patient, pose: .cotLie)
+      case .wrapped: dress = .init(role: .patient, pose: .sitWrapped)
+      case .doctor: dress = .init(role: .doctor, pose: .tendCot)
+      case .discharge: dress = .init(role: .patient, pose: .stand)
+      case .walk: dress = .init(role: .patient, pose: .stumble)
+      }
+      let angle = figure.pose == .cot ? ((staticPaths.hospitalSites.first?.angle ?? 0) + 4) & 15 : heading
+      let actor = CityVoxelActors(role: .worker, state: dress.pose.gait ? .walk : .wait, angle: angle,
+        seed: Int(body.id), phase: pass.time * 1.8, field: pass.field, reduceMotion: still, dress: dress)
+      let z = CGFloat(body.p.z), anchor = Anchor3D(p, z), box = p.citySquare(0.75).cityBox(z, z + 1.8)
+      pass.paint(&queue, .init("care-\(body.id)", anchor, box: box)) { painter, ink in
+        if dress.pose == .stretcherLie {
+          painter.drawVoxel(context: &ink, key: "triage.stretcher", at: anchor.projected, angle: (angle + 4) & 15, surfaceZ: z) { Props.stretcher() }
         }
-        func panel(_ p: CGPoint, _ w: CGFloat, _ h: CGFloat, _ ink: UInt32, _ alpha: Double) {
-          mark(Path(CGRect(x: p.x - w / 2, y: p.y - h, width: w, height: h)), ink, alpha)
-        }
-        func flag(_ p: CGPoint, _ w: CGFloat, _ h: CGFloat, _ ink: UInt32, _ alpha: Double) {
-          var path = Path()
-          path.move(to: p); path.addLine(to: p.shifted(w, 0)); path.addLine(to: p.shifted(w / 2, -h)); path.closeSubpath()
-          mark(path, ink, alpha)
-        }
-        if aerial {
-          guard let roof = plot.buildings.max(by: { $0.h < $1.h }) else { continue }
-          let p = project(plot.x + roof.ox + roof.bw / 2, plot.y + roof.oy + roof.bd / 2, roof.h)
-          switch axis {
-          case .parked:
-            panel(p, 12, 4, 0x2F6FB5, day * 0.92)
-            panel(p.shifted(0, -3), 1.6, 8, 0xF4F1EA, day)
-            panel(p.shifted(0, -11), 4, 2, 0xFFB020, day * (0.65 + 0.35 * sin(time * .pi)))
-          case .burn:
-            panel(p, 8, 3, 0xFFE8B0, kit.weight(2, age))
-            for stack in 0..<5 {
-              let t = Motion.cycle(time * 0.8 + Double(stack), period: 5)
-              let puff = p.shifted(2 + t * 2.2, -2 - t * (3 + old * 6))
-              let width = 5 + CGFloat(t) * 1.7
-              panel(puff, width, width * 0.6, 0x4A4440, rise * (1 - t / 5) * 0.67)
-            }
-            for jet in 0..<3 {
-              let pulse = 0.65 + 0.35 * sin(time * 8 * .pi + Double(jet))
-              panel(p.shifted(CGFloat(jet - 1) * 4, -3), 1.6, 10 * pulse, 0xF5EFDC, day * pulse)
-            }
-          case .calm:
-            for i in 0..<8 {
-              let x = CGFloat(i - 4) * 5, y = abs(x) * 0.22
-              flag(core.shifted(x, -13 + y + 1.2 * sin(time * 3 * .pi + Double(i))), 4, 3,
-                i.isMultiple(of: 2) ? 0x2BB3A3 : 0xE0479E, old)
-              panel(core.shifted(x + 2, -7 + y), 2.8, 3, 0xFFD27A, day * (0.55 + 0.45 * pass.sample.night))
-            }
-          case .queue:
-            for i in 0..<8 {
-              let drift = sin(time * 1.2 + Double(i) * 0.5) * 0.8
-              panel(core.shifted(CGFloat(i) * 3 - 10 + drift, 10 + CGFloat(i) * 0.8), 2, 4, colors.1, hour)
-            }
-          case .down:
-            for i in 0..<3 { flag(p.shifted(CGFloat(i - 1) * 5, 2), 4, 7 + 8 * old, colors.1, old * 0.72) }
-          case .jobless:
-            for i in 0..<5 {
-              let q = core.shifted(CGFloat(i - 2) * 5, 9 + CGFloat(i & 1) * 5)
-              flag(q, 7, 6, 0xB89B6E, hour); panel(q.shifted(3, 2), 2, 2, colors.1, day)
-            }
-          case .hazard:
-            panel(core, 6, 5, sin(time * 4 * .pi) > 0 ? 0x3A7BFF : 0xFF3B30, day)
-          case .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval:
-            panel(p, 4, 2 + 2 * site.depth(axis), colors.1, rise)
-          }
-          continue
-        }
-        let sampleCount = Int(ceil(Double(radius) * 3))
-        for i in 0..<sampleCount {
-          let angle = Double(i) * 2.399963229728653, distance = sqrt((Double(i) + 0.5) / Double(sampleCount)) * Double(radius)
-          let p = CGPoint(x: center.x + cos(angle) * distance, y: center.y + sin(angle) * distance).cityProjection
-          let weight = kit.density(1, age, distance: distance)
-          guard kit.admits(UInt64(i), density: weight) else { continue }
-          switch axis {
-          case .parked:
-            panel(p, 2, 8, colors.1, hour)
-            panel(p.shifted(3, -3), 7, 2, 0xD8343C, day)
-            if i.isMultiple(of: 3) { panel(p, 8, 4, 0x2F6FB5, old) }
-          case .burn:
-            panel(p, 9, 2.3, 0x685651, day)
-            panel(p.shifted(-2.5, -1), 4, 2.4, 0xD9C59A, old)
-            let flight = Motion.cycle(time * 3 + Double(i), period: 5)
-            panel(p.shifted(flight * 3, -2 - flight), 2.3, 1.5, 0xF4EFE6, old * (1 - flight / 5))
-          case .calm:
-            panel(p, 1.25, 4, 0x4E813C, hour)
-            panel(p.shifted(0, -3), 3.5, 2.5, i.isMultiple(of: 2) ? colors.1 : 0xF2D13A, day)
-            if i.isMultiple(of: 7) { panel(p, 7, 2, 0xE8B989, old) }
-          case .jobless:
-            flag(p, 7, 5, i.isMultiple(of: 4) ? 0x2F6FB5 : 0xB89B6E, old)
-            if i.isMultiple(of: 4) { panel(p.shifted(1, 2), 2.8, 3, colors.1, day) }
-          case .queue, .down, .hazard, .sync, .throttle, .fault, .scar, .vault, .freight, .relay, .serve, .train, .eval:
-            panel(p, axis == .hazard ? 6 : 2.5, 2, colors.1, day * 0.7)
+        painter.drawVoxelActor(actor, context: &ink, at: anchor.projected, beat: pass.time, surfaceZ: z)
+      }
+    }
+  }
+  func gatherDistrictLights(into field: CityVoxelFrame, plan: CityRenderPlan, visible: CGRect) {
+    for plot in plan.visiblePlots where !plot.isCivic {
+      guard let site = field.directives.sites[plot.id], site.duration(.burn).age > 0,
+            let roof = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
+      let anchor = pavilionRoof(plot, roof), beta = site.depth(.burn)
+      field.add(CityMedicalLights.burnoutBeacon(at: SIMD3<Float>(anchor.xyz), beta: beta, scale: log1p(beta),
+          time: field.time, night: field.sample.night, reduceMotion: reduceMotion))
+    }
+    for district in field.directives.world.field.districts {
+      for stamp in district.stamps where stamp.kit == .vending || stamp.kit == .barrel {
+        guard visible.contains(stamp.center.cityProjection) else { continue }
+        let p = SIMD3(Float(stamp.center.x), Float(stamp.center.y), Float(staticPaths.terrain.elevation(stamp.center.x, stamp.center.y) + 0.6))
+        if stamp.kit == .vending { field.add(CityMedicalLights.vending(at: p, level: 1, night: field.sample.night)) }
+        else { field.add(CityMedicalLights.hearth(at: p, flame: 1, time: field.time, night: field.sample.night, reduceMotion: reduceMotion)) }
+      }
+    }
+  }
+  private func enqueueDistricts(_ pass: Pass, into queue: inout DrawQueue) {
+    let world = pass.frame.directives.world
+    for plot in pass.plan.visiblePlots where !plot.shops.isEmpty {
+      guard let site = pass.frame.directives.sites[plot.id], site.duration(.jobless).age > 0,
+            vacantLot(for: plot) == nil, ruinTier(for: plot)?.dark != true else { continue }
+      let idle = site.duration(.jobless), amount = LadderKit(.jobless).weight(4, idle)
+      guard amount > 0 else { continue }
+      for (i, shop) in plot.shops.enumerated() {
+        let p = CGPoint(x: shop.x + (shop.facingX ? 0.14 : 0), y: shop.y + (shop.facingX ? 0 : 0.14))
+        let key = "boarded-\(plot.id)-\(i)"
+        guard CityDistrictRungs.boarded(shopHash: UInt64(truncatingIfNeeded: cityStableByteHash(key)),
+                 distance: p.cityDistance(plot.footprint.cityCenter), footfall: site.utilization, age: idle) else { continue }
+        let z = Units.plotSlabHeight + 0.3, anchor = Anchor3D(p, z)
+        let entity = Entity(key, anchor, box: p.citySquare(0.56).cityBox(z, z + 1), target: .plot(plot.id))
+        pass.sprites.put(&queue, entity, Model("shop.planks", { Props.planks() }), angle: shop.facingX ? 4 : 8, opacity: amount)
+      }
+    }
+    for d in world.field.districts {
+      guard let area = world.field.bounds[d.id] else { continue }
+      let foot = area.cityCenter, anchor = Anchor3D(foot)
+      let key = AccretionQueue.Key.district(d.id)
+      let distance = anchor.projected.cityDistance(pass.visible.cityCenter)
+      guard !d.stamps.isEmpty || Self.accretion.layers[key] != nil else { continue }
+      let state = Self.accretion.present(key, .district(d), distance: distance)
+      func enqueue(_ model: AccretionQueue.Model, _ opacity: Double) {
+        guard opacity > 0, case let .district(district) = model, !district.stamps.isEmpty else { return }
+        let bounds = district.stamps.reduce(CGRect.null) { $0.union($1.rect) }
+        let box = bounds.cityBox(0, 2.5)
+        guard pass.visible.intersects(box.projectedBounds) else { return }
+        let name = district.key
+        let entity = Entity(name, anchor, box: box, order: bounds.minX + bounds.minY, target: .plot(d.id))
+        pass.paint(&queue, entity, casts: false, opacity: opacity) { painter, ink in
+          painter.drawVoxel(context: &ink, key: name, at: anchor.projected, nearbyLights: false) {
+            district.model(at: foot) { max(0, staticPaths.terrain.elevation($0.x, $0.y)) }
           }
         }
       }
+      enqueue(state.base, 1 - state.alpha); enqueue(state.overlay, state.alpha)
     }
   }
   nonisolated private static let logCamps = ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1"
@@ -1451,6 +1539,29 @@ extension CityRenderer {
           box: box, order: box.centroidKey, visual: box.projectedBounds.cityInset(-2), target: .campground(index))
         let damaged = damagedFixture(model, at: base.cityCenter)
         pass.sprites.put(&queue, entity, damaged, at: base.cityCenter.cityProjection, angle: angle, scale: Units.campgroundScale, silhouette: damaged.key == model.key ? shadow : nil) }
+      // Residents own the clearing. Resolve the surrounding belt from their actual ages,
+      // not from the number of plots or a snapshot-wide idle flag.
+      let members = state.entries.reduce(0.0) { $0 + Double($1.people.count) * ($1.pack.map { 1 - Curve.ss(0, 3, $0.distance(to: pass.date)) } ?? 1) }
+      if members > 0, let age = state.entries.map(\.age).max(), age > 0 {
+        let amounts = CityDistrictRungs.shantytown(.init(age: age), members: members)
+        var cell = 8
+        let seed = UInt64(truncatingIfNeeded: camp.seed)
+        for amount in amounts where amount.kit != .bedroll && amount.kit != .mat && amount.kit != .planks {
+          let recipe = amount.kit.recipe, radius = recipe.radius
+          for i in amount.slots {
+            let p = CityDistrictRungs.shackSite(cell, around: camp.center, seed: seed)
+            cell += 1
+            guard pass.visible.padded(12, 18).contains(p.cityProjection), staticPaths.groundWorldBounds.contains(p),
+                  staticPaths.pathGraph.clearance(at: p, upTo: radius + 0.34) >= radius + 0.34,
+                  staticPaths.occupancy.isClear(rect: p.citySquare(radius), clearances: Self.hammererBlockers) else { continue }
+            let z = staticPaths.terrain.elevation(p.x, p.y), anchor = Anchor3D(p, z)
+            let box = p.citySquare(radius).cityBox(z, z + 2.2), name = "belt-\(amount.kit.rawValue)"
+            let entity = Entity(prefix + name + "-\(i)", anchor, box: box, target: .campground(index))
+            let fraction = amount.fraction(i)
+            pass.sprites.put(&queue, entity, .init(name) { recipe.model }, angle: angle, opacity: fraction)
+          }
+        }
+      }
       let hearth = Model("camp-hearth", Props.campHearth)
       part("fire", Layout.hearth, state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth, shadow: hearth)
       for entry in state.entries {
@@ -3189,6 +3300,8 @@ extension CityRenderer {
       let moving = !reduceMotion && !stalled, speed = 1.25 + 1.05 * utilization, workerCount = detail == 0 || stalled ? 0
         : min(bridge.length > 7 ? 2 : 1, crew[link.sourcePlotID, default: 0] + crew[link.destinationPlotID, default: 0])
       let heading = bearing(atan2(bridge.end.y - bridge.start.y, bridge.end.x - bridge.start.x)), chunks = max(1, Int(ceil(bridge.length / 18)))
+      let sync = max(AccretionWord(axes: field.directives.sites[link.sourcePlotID]?.axes ?? .zero).bucket(.sync),
+                     AccretionWord(axes: field.directives.sites[link.destinationPlotID]?.axes ?? .zero).bucket(.sync))
       let id = "telemetry-link-\(link.jobID)-\(link.sourcePlotID)-\(link.destinationPlotID)"
       for index in 0..<chunks {
         let from = CGFloat(index) / CGFloat(chunks), to = CGFloat(index + 1) / CGFloat(chunks)
@@ -3210,6 +3323,7 @@ extension CityRenderer {
                                         phase: phase + Double(worker), field: field, reduceMotion: !moving, travelled: time * speed + (phase + Double(worker) * 0.5) * (2 * bridge.length))
             var ink = ctx.shaded(detail)
             drawVoxel(context: &ink, key: actor.key, at: foot.projected, angle: actor.angle, surfaceZ: foot.z, build: actor.build) }
+          if sync > 0 { decal(ctx, "\(key).tray.\(sync)", part.start.projected, z: part.start.z) { part.conduitTray(syncBucket: sync) } }
           decal(ctx, "\(key).vault", part.start.projected, z: part.start.z) { part.stack(front: true, light: light) } } } } }
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time
     for plot in pass.plan.visiblePlots where !plot.isCivic {

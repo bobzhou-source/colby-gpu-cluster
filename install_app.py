@@ -125,7 +125,7 @@ def install_app(
             "CFBundleVersion": version,
             "LSApplicationCategoryType": "public.app-category.developer-tools",
             "LSUIElement": True,
-            "LSMinimumSystemVersion": "14.0",
+            "LSMinimumSystemVersion": "15.0",
             "NSHighResolutionCapable": True,
             "NSPrincipalClass": "NSApplication",
             "NSSupportsAutomaticGraphicsSwitching": True,

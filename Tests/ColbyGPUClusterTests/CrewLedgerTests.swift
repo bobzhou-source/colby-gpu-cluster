@@ -11,6 +11,172 @@ final class CrewLedgerTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
 
+    private func medicineSite(beds: Int = 24) -> CityMedicine.Site {
+        .init(door: .init(x: 8, y: 4), curb: .init(x: 8, y: 2),
+              bays: [.init(x: 5, y: 2), .init(x: 8, y: 2), .init(x: 11, y: 2)],
+              portal: .init(x: 0, y: 2), beds: beds,
+              cell: { .init(x: 8 + 2 * ($0 % 8), y: 8 + 2 * ($0 / 8)) })
+    }
+
+    private func resident(_ id: UInt32, injured: Bool = false) -> Locomotion.Body {
+        var b = Locomotion.Body(id: Locomotion.laborBodyBase + id, kind: .civilian, plot: 0,
+                                p: .init(Float(id % 16), 3, 0), hp: 1)
+        b.owner = .citizen(b.id)
+        if injured { b.surface = .dead; b.vitality = 0; b.trauma = 0.6 }
+        return b
+    }
+
+    func testMedicineConservesResidentsAcrossTenThousandTicks() {
+        var medicine = CityMedicine(sites: [medicineSite(beds: 4)], seed: 56)
+        var street = (1...32).map { resident(UInt32($0)) }
+        var field = (33...64).map { resident(UInt32($0), injured: $0.isMultiple(of: 2)) }
+        let initial = Set((street + field).map(\.id))
+        var dead = Set<UInt32>(), migrated = Set<UInt32>()
+        var sawWard = false, sawStaff = false, sawDischarge = false, sawCot = false
+        for tick in 0..<10_000 {
+            medicine.step(dt: 0.25, street: &street, field: &field) { a, b, _ in [a, b] }
+            for id in medicine.drainTransfers() {
+                XCTAssertTrue(migrated.insert(id).inserted)
+            }
+            for b in medicine.drainDeaths() { XCTAssertTrue(dead.insert(b.id).inserted) }
+            guard street.count + field.count + medicine.held + dead.count == initial.count else {
+                return XCTFail("Census changed on tick \(tick)")
+            }
+            let h = medicine.hospitals[0]
+            sawWard = sawWard || !h.ward.isEmpty
+            sawStaff = sawStaff || !h.staff.isEmpty
+            sawCot = sawCot || !h.cots.isEmpty
+            sawDischarge = sawDischarge || field.contains { $0.morale > 0.5 && $0.id > Locomotion.laborBodyBase + 32 }
+            if tick.isMultiple(of: 64) {
+                var ids = (street + field + h.staff + h.walkQueue).map(\.id)
+                ids += h.ward.map(\.body.id)
+                ids += h.cots.values.map(\.body.id)
+                ids += h.waiting.map(\.body.id)
+                for a in h.ambulances {
+                    ids += a.crew.map(\.id)
+                    if let patient = a.patient { ids.append(patient.id) }
+                }
+                ids += dead
+                XCTAssertEqual(Set(ids), initial, "Citizen identity changed on tick \(tick)")
+            }
+        }
+        XCTAssertTrue(sawWard && sawStaff && sawCot && sawDischarge)
+    }
+
+    func testAmbulanceDispatchIgnoresBurnAndBoardsTheSamePatientAfterCarry() {
+        var calm = CityMedicine(sites: [medicineSite()], seed: 42), burned = calm
+        var street = (1...12).map { resident(UInt32($0)) }, otherStreet = street
+        let patient = resident(64, injured: true)
+        var field = [patient], otherField = field
+        otherField[0].burn = .max
+        var claimed = false, carried = false, boarded = false
+        for _ in 0..<640 {
+            calm.step(dt: 0.25, street: &street, field: &field) { a, b, _ in [a, b] }
+            burned.step(dt: 0.25, street: &otherStreet, field: &otherField) { a, b, _ in [a, b] }
+            XCTAssertEqual(calm.demand.bitPattern, burned.demand.bitPattern)
+            XCTAssertEqual(calm.ambulances.map(\.phase), burned.ambulances.map(\.phase))
+            for a in calm.ambulances {
+                guard let b = a.patient else {
+                    if a.claim == patient.id {
+                        claimed = true
+                        XCTAssertNil(calm.patientOrStaff(patient.id), "Dispatch claims do not transfer custody")
+                        XCTAssertTrue(field.contains { $0.id == patient.id })
+                    }
+                    continue
+                }
+                XCTAssertEqual(b.id, patient.id)
+                XCTAssertEqual(calm.patientOrStaff(patient.id)?.owner, patient.owner)
+                XCTAssertFalse(field.contains { $0.id == patient.id }, "Physical pickup transfers the existing body")
+                if a.phase == .carry, let first = a.crew.first, let last = a.crew.last {
+                    let midpoint = (first.p + last.p) * 0.5 + SIMD3<Float>(0, 0, 0.62)
+                    XCTAssertEqual(b.p.x, midpoint.x, accuracy: 0.05)
+                    XCTAssertEqual(b.p.y, midpoint.y, accuracy: 0.05)
+                    XCTAssertEqual(b.p.z, midpoint.z, accuracy: 0.05)
+                    carried = true
+                }
+                if case let .ride(host, seat) = b.ctl {
+                    XCTAssertEqual(host, a.id)
+                    XCTAssertEqual(seat, 2)
+                    boarded = true
+                }
+            }
+            if carried && boarded { break }
+        }
+        XCTAssertTrue(claimed && carried && boarded)
+    }
+
+    func testStaffingRecoversAndDischargesPatientWithoutChangingID() throws {
+        let site = medicineSite()
+        var hospital = CityMedicine.Hospital(site: site, index: 0), field = [Locomotion.Body](), deaths = field
+        var body = resident(13)
+        body.vitality = 0.62; body.fatigue = 2; body.viralLoad = 0.23; body.trauma = 0.34
+        hospital.admit(body, now: 0)
+        let before = hospital.ward[0].body.vitality
+        hospital.treat(dt: 0.25, now: 0.25, seed: 17, field: &field, deaths: &deaths)
+        XCTAssertEqual(hospital.ward[0].body.vitality, before)
+        hospital.staff = [resident(1)]
+        var previous = hospital.ward[0].need()
+        for tick in 0..<20_000 {
+            hospital.treat(dt: 0.25, now: Double(tick) / 4, seed: 17, field: &field, deaths: &deaths)
+            guard let patient = hospital.ward.first else { break }
+            XCTAssertLessThanOrEqual(patient.need(), previous)
+            previous = patient.need()
+        }
+        XCTAssertTrue(deaths.isEmpty)
+        XCTAssertEqual(field.map(\.id), [body.id])
+        let discharged = try XCTUnwrap(field.first)
+        XCTAssertGreaterThan(discharged.vitality, before)
+        XCTAssertGreaterThan(discharged.morale, body.morale)
+        XCTAssertEqual(CGPoint(city: discharged.p), site.door)
+    }
+
+    func testTriageSpillHasNoCellCapAndRampsVisualLoad() {
+        let site = medicineSite(beds: 1)
+        var hospital = CityMedicine.Hospital(site: site, index: 0)
+        for i in 0...400 { hospital.admit(resident(UInt32(i)), now: 0) }
+        XCTAssertEqual(hospital.ward.count, 1)
+        XCTAssertEqual(hospital.cots.count, 400)
+        XCTAssertEqual(hospital.spillCount, 400)
+        XCTAssertEqual(hospital.cots[399].map { CGPoint(city: $0.body.p) }, site.cell(399))
+        var previousTents = 0.0, previousLights = 0.0
+        for _ in 0..<64 {
+            hospital.updateTriage(dt: 0.25)
+            XCTAssertGreaterThan(hospital.tents, previousTents)
+            XCTAssertLessThanOrEqual(hospital.tents - previousTents, 0.060001)
+            XCTAssertLessThanOrEqual(hospital.floodlights - previousLights, 0.060001)
+            previousTents = hospital.tents; previousLights = hospital.floodlights
+        }
+        XCTAssertEqual(hospital.omega, log1p(401), accuracy: 1e-10)
+        XCTAssertGreaterThan(hospital.triageTint, 0)
+        hospital.cots.removeAll()
+        hospital.ward.removeAll()
+        for _ in 0..<64 { hospital.updateTriage(dt: 0.25) }
+        XCTAssertLessThan(hospital.tents, previousTents)
+    }
+
+    func testVenueBookStaffsWithoutCloningAndRelayPassesAfterHalfSecond() {
+        var market = ErrandMarket.Book<Int>()
+        let pool = Array(1...6), want = ErrandMarket.repairWant(fault: 0.5, integrity: 0.8)
+        let repair = market.clear(.repair("gpu"), want: want, pool: pool) { Double($0) }
+        XCTAssertEqual(repair.hired, [6, 5])
+        let standby = market.clear(.standby("gpu"), want: 2, pool: pool) { Double($0) }
+        XCTAssertEqual(standby.hired, [4, 3])
+        XCTAssertEqual(market.clear(.repair("gpu"), want: 0, pool: pool) { Double($0) }.released, [6, 5])
+        XCTAssertEqual(market.assigned.count, 2)
+        var relay = ErrandMarket.Relay(predecessor: "old", successor: "next", holder: "p-3",
+                                      source: .zero, destination: .init(x: 2, y: 0))
+        relay.step(dt: 0.25, predecessorPresent: true, successorCurrent: false, arrived: true)
+        XCTAssertEqual(relay.phase, .waiting)
+        relay.step(dt: 0.25, predecessorPresent: false, successorCurrent: false, arrived: false)
+        XCTAssertEqual(relay.phase, .passing)
+        XCTAssertEqual(relay.blend, 0.5, accuracy: 0.0001)
+        relay.step(dt: 0.25, predecessorPresent: false, successorCurrent: true, arrived: false)
+        XCTAssertEqual(relay.phase, .walking)
+        relay.step(dt: 0.25, predecessorPresent: false, successorCurrent: true, arrived: true)
+        XCTAssertEqual(relay.phase, .handedOff)
+        XCTAssertEqual(relay.holder, "p-3")
+    }
+
     func testAdmissionRequiresAVacancyAndAClearGangway() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))

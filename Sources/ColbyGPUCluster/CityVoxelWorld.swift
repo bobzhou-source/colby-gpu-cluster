@@ -570,7 +570,7 @@ struct CityTerrainField {
       if r.isHorizontal || r.isVertical { grid.flatten(roads.asphaltRect(for: r).cityInset(-pad), skirt: r.layer == .country ? 2.1 : 1.5) }
       else { grid.flatten(from: r.a, to: r.b, reach: r.half + pad, skirt: 2.1) } }
     for f in occupancy.footprints { switch f.tag {
-      case .plot, .parkingLot, .parkingDriveway, .campClearing, .bridge: grid.flatten(f.rect, skirt: 2.2)
+      case .plot, .hospital, .triageLawn, .parkingLot, .parkingDriveway, .campClearing, .bridge: grid.flatten(f.rect, skirt: 2.2)
       case .activity, .fixture, .prop, .lamp, .intersection, .parkedCar: grid.flatten(f.rect, skirt: 1.5)
       default: break } }
     for r in reserves { grid.flatten(r, skirt: 2.5) }
@@ -1404,3 +1404,526 @@ extension CityRenderer {
           grid.addLine(&wake, from: CGPoint(x: center.x - rx * 0.6, y: y), to: CGPoint(x: center.x + rx * 0.6, y: y))
           grid.addCell(&wake, at: CGPoint(x: center.x + side * rx, y: center.y)) }
         context.fill(wake, with: .color(ink.opacity(0.16 * Double(1 - progress * 0.8)))) } } } }
+
+// MARK: - W43 §5.7 district clusters, W44 §5.8 triage overflow and §6 burnout/shantytown kits
+private typealias Tone = CityVoxelProps.DistrictInk
+extension CityVoxelProps {
+  /// W43 §3.1 and W44 §3.1 colour tokens used by the cluster kits.
+  enum DistrictInk {
+    static let burnPlume: UInt32 = 0x4A4440, burnGlow: UInt32 = 0xFF7A1A, soot: UInt32 = 0x3A3632, hazardTape: UInt32 = 0xF2C94C, stripeDark: UInt32 = 0x1C1C1C
+    static let strobeBlue: UInt32 = 0x3A7BFF, strobeRed: UInt32 = 0xFF3B30, cargoCrate: UInt32 = 0xB8864B, crateBand: UInt32 = 0x5A4632, housing: UInt32 = 0x63808A
+    static let finMetal: UInt32 = 0x75969B, rotorBlade: UInt32 = 0xB4D5D6, mastSteel: UInt32 = 0x8B9BA3, conduitJacket: UInt32 = 0x2B3A4A, nvlinkPulse: UInt32 = 0x8BE04E
+    static let fabricPulse: UInt32 = 0x4FC3F7, mist: UInt32 = 0xDCEEFF, rust: UInt32 = 0x7A4A2E, patchBoard: UInt32 = 0x9C7A4F, vaultSteel: UInt32 = 0x5B6670
+    static let vaultBrass: UInt32 = 0xC9B37E, vaultLamp: UInt32 = 0xFF9F1C, servePave: UInt32 = 0xC8BFAD, serveSignal: UInt32 = 0x00C2D1, boardDark: UInt32 = 0x1E2329
+    static let evalPass: UInt32 = 0x3FB950, relaySignal: UInt32 = 0xA77DFF, downChar: UInt32 = 0x2A2826, kioskTimber: UInt32 = 0x6A5140, indicatorGreen: UInt32 = 0x75827B
+    static let crossRed: UInt32 = 0xE5383B, crossWhite: UInt32 = 0xF7F5EF, canopyWhite: UInt32 = 0xECEBE4, floodWhite: UInt32 = 0xF5F1E6, floodMast: UInt32 = 0x5A6068
+    static let stretcherFrame: UInt32 = 0xB8BEC4, blanketBlue: UInt32 = 0x6C8EBF, triageMat: UInt32 = 0xC9C2A8, barrierWhite: UInt32 = 0xF2F2EE, stressAmber: UInt32 = 0xFFB020
+    static let netMesh: UInt32 = 0x3F4A52, vendingBody: UInt32 = 0x2B5A8C, vendingGlow: UInt32 = 0x9FD6FF, coffeeKiosk: UInt32 = 0x6B4A33, cupLitter: UInt32 = 0xE9E1D0
+    static let tarpBlue: UInt32 = 0x2F6FB5, tarpTan: UInt32 = 0xB89B6E, cardboard: UInt32 = 0xA8835A, bedroll: UInt32 = 0x5E6B4E, barrelRust: UInt32 = 0x6E3B23
+    static let hearth: UInt32 = 0xFF9A3C, plank: UInt32 = 0x7A6248, cartChrome: UInt32 = 0xA9B0B7 }
+
+  /// One-texel ground decal (flat class: exempt from the T9 graph clearance, still statics-checked).
+  static func decal(_ color: UInt32, width w: Int = 30, depth d: Int = 30, ring: Bool = false) -> Voxels { .sculpt { s in let ink = Ink(color)
+    guard ring else { s.paint(-w / 2, -d / 2, 0, w, d, 1, ink); return }
+    s.lay(ink, (-w / 2, -d / 2, 0, w, 3, 1), (-w / 2, d / 2 - 3, 0, w, 3, 1), (-w / 2, -d / 2 + 3, 0, 3, d - 6, 1), (w / 2 - 3, -d / 2 + 3, 0, 3, d - 6, 1)) } }
+
+  // W43 §5.7 NEW kits (texel extents from the rung table).
+  static func chillerSkid() -> Voxels { .sculpt { s in let housing = Ink.metal(Tone.housing), fin = Ink.metal(Tone.finMetal)
+    s.place((-10, -7, 0, 20, 14, 2, .metal(Tone.mastSteel)), (-9, -6, 2, 18, 12, 8, housing), (-9, -6, 10, 18, 12, 1, fin))
+    for x in pitches(-8, 9, 3) { s.paint(x, -7, 3, 1, 1, 6, fin) }
+    for cx in [-5, 4] { s.place((-3, -3, 11, 6, 6, 1, .metal(Tone.rotorBlade)), (-1, -1, 11, 2, 2, 1, .metal(Tone.soot)), x: cx) }
+    s.paint(8, -7, 7, 1, 1, 2, Ink(Tone.indicatorGreen, .glass, 70)) } }
+  static let coolingTowerRadius = 14, coolingTowerHeight = 60
+  /// Hyperboloid stack (r 14 at the foot, waist at 0.7 h) with a glowing mouth.
+  static func coolingTower(glow: UInt8 = 150) -> Voxels { .sculpt { s in let h = coolingTowerHeight, shell = Ink.stone(Tone.burnPlume), band = Ink.stone(Tone.soot)
+    func radius(_ z: Int) -> Int { let t = (Double(z) + 2) / Double(h), waist = (t - 0.7) / 0.7
+      return min(coolingTowerRadius, Int((9 + 5 * waist * waist).rounded())) }
+    for z in pitches(0, h, 4) { let r = radius(z)
+      Voxels.roundRows(r, step: 2) { y, half in s.paint(-half, y, z, 2 * half, min(2, r - y), min(4, h - z), z % 16 == 0 ? band : shell) } }
+    let mouth = radius(h - 4) - 2
+    Voxels.roundRows(mouth, step: 2) { y, half in s.paint(-half, y, h, 2 * half, min(2, mouth - y), 1, .glass(Tone.burnGlow, glow)) } } }
+  static func cableSpool() -> Voxels { .sculpt { s in let r = 5, cable = Ink.metal(Tone.conduitJacket), flange = Ink.timber(woodEdge)
+    Voxels.roundRows(r, step: 2) { u, half in for y in [-6, 4] { s.paint(-half, y, r + u, 2 * half, 2, min(2, r - u), flange) } }
+    s.place((-4, -4, 1, 8, 8, 8, cable), (-2, -4, 9, 4, 8, 1, .metal(Tone.mastSteel)), (4, -1, 0, 6, 2, 1, cable)) } }
+  static func junctionCabinet() -> Voxels {
+    .kit((-4, -3, 0, 8, 6, 12, .metal(Tone.conduitJacket)), (-4, -3, 12, 8, 6, 2, .metal(Tone.mastSteel)), (-3, -4, 3, 6, 1, 8, .metal(Tone.housing)), (2, -5, 9, 1, 1, 1, .glass(Tone.nvlinkPulse, 150))) }
+  static func pylon() -> Voxels { .sculpt { s in let mast = Ink.metal(Tone.mastSteel)
+    s.paint(-3, -3, 0, 6, 6, 2, steel)
+    s.posts(z: 2, rx: 3, ry: 3, size: 1, height: 44, Tone.mastSteel)
+    for z in pitches(6, 46, 8) { s.paint(-3, -3, z, 6, 6, 1, mast) }
+    s.place((-8, -1, 46, 16, 2, 2, .metal(Tone.conduitJacket)), (-8, -1, 44, 2, 2, 2, .glass(Tone.fabricPulse, 120)), (6, -1, 44, 2, 2, 2, .glass(Tone.fabricPulse, 120))) } }
+  static func mistSkid() -> Voxels { .sculpt { s in
+    s.place((-8, -5, 0, 16, 10, 1, .metal(Tone.mastSteel)), (-7, -4, 1, 9, 8, 5, .metal(Tone.housing)), (3, -3, 1, 4, 6, 4, .metal(Tone.finMetal)), (-8, -1, 6, 16, 2, 1, .metal(Tone.rotorBlade)))
+    for x in pitches(-7, 8, 3) { s.paint(x, -1, 7, 1, 2, 1, .glass(Tone.mist, 40)) } } }
+  static func fanWall() -> Voxels { .sculpt { s in let frame = Ink.metal(Tone.housing)
+    s.place((-12, -2, 0, 24, 4, 2, frame), (-12, -2, 14, 24, 4, 2, frame), (-12, -2, 2, 2, 4, 12, frame), (10, -2, 2, 2, 4, 12, frame), (-1, -2, 2, 2, 4, 12, frame))
+    for cx in [-6, 5] { Voxels.roundRows(5, step: 2) { u, half in s.paint(cx - half, -1, 8 + u, 2 * half, 2, min(2, 5 - u), .metal(Tone.rotorBlade)) }
+      s.paint(cx - 1, -3, 7, 2, 1, 2, .metal(Tone.soot)) } } }
+  static func cage(lamp: UInt8 = 120) -> Voxels { .sculpt { s in let bar = Ink.metal(Tone.vaultSteel)
+    s.paint(-8, -8, 0, 16, 16, 1, bar)
+    for v in pitches(-8, 8, 3) { s.lay(bar, (v, -8, 1, 1, 1, 12), (v, 7, 1, 1, 1, 12), (-8, v, 1, 1, 1, 12), (7, v, 1, 1, 1, 12)) }
+    s.lay(bar, (-8, -8, 13, 16, 1, 1), (-8, 7, 13, 16, 1, 1), (-8, -7, 13, 1, 14, 1), (7, -7, 13, 1, 14, 1))
+    s.place((-5, -5, 1, 10, 10, 6, .metal(Tone.housing)), (-1, -9, 6, 3, 1, 3, .metal(Tone.vaultBrass)), (6, -9, 11, 2, 1, 2, .glass(Tone.vaultLamp, lamp))) } }
+  static func container(tint: UInt32 = Tone.cargoCrate) -> Voxels { .sculpt { s in let band = Ink.metal(Tone.crateBand)
+    s.place((-18, -7, 0, 36, 14, 13, .metal(tint)), (-18, -7, 13, 36, 14, 1, band))
+    for x in pitches(-16, 17, 4) { s.lay(band, (x, -8, 1, 1, 1, 12), (x, 7, 1, 1, 1, 12)) }
+    s.lay(band, (18, -6, 1, 1, 1, 12), (18, -1, 1, 1, 1, 12), (18, 4, 1, 1, 1, 12)) } }
+  static func patchBarrel() -> Voxels {
+    .kit((-3, -3, 0, 6, 6, 9, .metal(Tone.rust)), (-3, -4, 2, 6, 1, 1, .metal(Tone.crateBand)), (-3, -4, 6, 6, 1, 1, .metal(Tone.crateBand)), (-2, -4, 3, 3, 1, 3, .timber(Tone.patchBoard)), (-2, -2, 9, 4, 4, 1, .metal(Tone.soot))) }
+  /// §5.4 dispatch kiosk 10×8×12; the queue rung tints the roof `strobeRed`.
+  static func kiosk(roof: UInt32 = Tone.serveSignal, glow: UInt8 = 90) -> Voxels {
+    .kit((-5, -4, 0, 10, 8, 7, .timber(Tone.kioskTimber)), (-4, -5, 4, 8, 1, 2, .timber(woodEdge)), (-5, -4, 7, 1, 1, 3, steel), (4, -4, 7, 1, 1, 3, steel), (-5, 3, 7, 10, 1, 3, .glass(Tone.boardDark)),
+         (-6, -5, 10, 12, 10, 2, Ink(roof, .matte, glow / 3)), (-2, -6, 8, 4, 1, 1, .glass(roof, glow))) }
+  static func relayPost(lit: UInt8 = 140) -> Voxels { .sculpt { s in let mast = Ink.metal(Tone.mastSteel), baton = Ink(Tone.relaySignal, .matte, lit / 4)
+    s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 3, 3, 18, mast), (-2, -2, 19, 4, 4, 1, .glass(Tone.relaySignal, lit)))
+    s.place((3, -3, 0, 6, 6, 1, .timber(Tone.kioskTimber)), (3, -3, 1, 1, 1, 8, mast), (8, -3, 1, 1, 1, 8, mast), (3, 2, 1, 1, 1, 8, mast), (8, 2, 1, 1, 1, 8, mast))
+    for y in [-2, 0, 2] { s.paint(4, y, 5 + abs(y), 4, 1, 1, baton) } } }
+  static func stageBoard(pips: Int = 3, lit: UInt8 = 140) -> Voxels { .sculpt { s in
+    s.place((-7, 0, 0, 1, 2, 4, steel), (6, 0, 0, 1, 2, 4, steel), (-8, 0, 4, 16, 2, 8, .metal(Tone.boardDark)))
+    for i in 0..<min(5, max(0, pips)) { s.paint(-6 + 3 * i, -1, 9, 2, 1, 2, .glass(Tone.relaySignal, lit)) } } }
+  static func scoreboardPost() -> Voxels {
+    .kit((-2, -1, 0, 4, 2, 2, steel), (-1, 0, 2, 2, 1, 14, .metal(Tone.mastSteel)), (-6, -1, 16, 12, 2, 8, .metal(Tone.boardDark)), (-4, -2, 19, 3, 1, 3, .glass(Tone.evalPass, 160)), (1, -2, 19, 3, 1, 3, .glass(Tone.evalPass, 60))) }
+  static func antennaMast() -> Voxels { .sculpt { s in let mast = Ink.metal(Tone.mastSteel)
+    s.place((-3, -3, 0, 6, 6, 2, steel), (-1, -1, 2, 2, 2, 44, mast), (-1, -1, 46, 2, 2, 2, .glass(Tone.serveSignal, 200)))
+    for z in pitches(12, 44, 10) { s.paint(-4, 0, z, 8, 1, 1, mast) } } }
+  static func plumeVent() -> Voxels { .kit((-4, -4, 0, 8, 8, 2, steel), (-3, -3, 2, 6, 6, 16, .metal(Tone.housing)), (-4, -4, 18, 8, 8, 1, .metal(Tone.soot)), (-2, -2, 19, 4, 4, 1, .glass(Tone.burnGlow, 90))) }
+  static func bollardRing() -> Voxels { .sculpt { s in
+    for i in 0..<6 { let a = Double(i) * .pi / 3
+      s.place((-1, -1, 0, 3, 3, 9, .metal(Tone.mastSteel)), (-1, -1, 9, 3, 3, 1, Ink(Tone.hazardTape)), x: Int((12 * cos(a)).rounded()), y: Int((12 * sin(a)).rounded())) } } }
+  static func cones() -> Voxels { .sculpt { s in for i in 0..<3 { s.place((-3, -3, 0, 6, 6, 1, steel), (-2, -2, 1, 4, 4, 3, 0xE97831), (-1, -1, 4, 2, 2, 3, 0xEEE2C4), x: -9 + 9 * i) } } }
+  static func crateStack(height: Int) -> Voxels { .sculpt { s in for k in 0..<max(1, height) { packedCrate(&s, x: -7 + k % 2, y: -7, z: 14 * k, size: 14) } } }
+  static func forklift() -> Voxels {
+    .kit((-8, -5, 0, 14, 10, 6, .metal(Tone.hazardTape)), (-6, -4, 6, 8, 8, 8, .glass(0x54747D)), (-7, -5, 14, 10, 10, 1, steel), (6, -4, 0, 2, 2, 18, steel), (6, 2, 0, 2, 2, 18, steel),
+         (8, -4, 0, 8, 2, 1, steel), (8, 2, 0, 8, 2, 1, steel)) }
+  static func lineRails() -> Voxels { .kit((-12, -1, 0, 2, 2, 10, steel), (10, -1, 0, 2, 2, 10, steel), (-12, -1, 10, 24, 2, 1, .metal(Tone.mastSteel)), (-12, 0, 5, 24, 1, 1, .metal(Tone.mastSteel))) }
+  static func rubble() -> Voxels { .kit((-8, -5, 0, 7, 6, 3, .stone(0x6E6467)), (0, -6, 0, 6, 5, 4, .stone(0x847E79)), (-4, 1, 0, 9, 5, 2, .stone(0x5C5455)), (-2, -2, 3, 5, 4, 2, .stone(0x928A80))) }
+  static func collapsedFence() -> Voxels { .kit((-14, -1, 0, 28, 2, 2, .timber(0x6B5141)), (-12, -2, 2, 10, 2, 1, .timber(0x58483E)), (2, 0, 2, 9, 2, 1, .timber(0x58483E)), (-14, -1, 2, 2, 2, 8, .timber(0x6B5141))) }
+  static func carcosaSign() -> Voxels { .kit((-1, -1, 0, 2, 2, 20, steel), (-8, -1, 20, 16, 2, 10, Ink(0xE8C547, .matte, 60)), (-6, -2, 23, 12, 1, 4, Ink(Tone.boardDark))) }
+  static func overgrowth() -> Voxels { .kit((-2, -2, 0, 4, 4, 14, .timber(0x5C4A36)), (-9, -9, 12, 18, 18, 10, .leaf(0x3F7A3A)), (-6, -6, 22, 12, 12, 6, .leaf(0x577847))) }
+  static func stringLights() -> Voxels { .sculpt { s in s.place((-12, -1, 0, 2, 2, 26, .timber(0x6B5141)), (10, -1, 0, 2, 2, 26, .timber(0x6B5141)))
+    for x in pitches(-10, 10, 3) { s.paint(x, 0, 24 - (10 - abs(x)) / 3, 1, 1, 1, .glass(0xFFD27A, 160)) } } }
+  static func festivalStage() -> Voxels {
+    .kit((-16, -10, 0, 32, 20, 4, .timber(woodEdge)), (-16, 9, 4, 32, 2, 14, .metal(Tone.boardDark)), (-16, -10, 4, 2, 2, 16, steel), (14, -10, 4, 2, 2, 16, steel), (-16, -10, 20, 32, 2, 2, Ink(0xFFD27A, .matte, 80))) }
+  static func umbrella() -> Voxels { .kit((-1, -1, 0, 2, 2, 22, steel), (-10, -10, 22, 20, 20, 2, .timber(Tone.boardDark)), (-6, -6, 24, 12, 12, 1, .timber(Tone.boardDark))) }
+  static func patchFence() -> Voxels { .sculpt { s in for x in pitches(-12, 13, 6) { s.paint(x, -1, 0, 2, 2, 14, .metal(Tone.rust)) }
+    s.place((-12, 1, 4, 26, 1, 8, .timber(Tone.patchBoard)), (-4, 2, 6, 6, 1, 4, .metal(Tone.rust))) } }
+  static func tapeStanchions() -> Voxels { .sculpt { s in for x in [-12, 12] { s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 2, 2, 16, .metal(Tone.mastSteel)), x: x) }
+    for (i, x) in pitches(-11, 11, 2).enumerated() { s.paint(x, -1, 14, 2, 1, 1, Ink(i % 2 == 0 ? Tone.hazardTape : Tone.stripeDark)) } } }
+
+  // W44 §6.1 burnout kits.
+  static func strobe(_ color: UInt32 = Tone.stressAmber, glow: UInt8 = 220) -> Voxels { .kit((-2, -2, 0, 4, 4, 2, steel), (-1, -1, 2, 2, 2, 3, .glass(color, glow)), (-2, -2, 5, 4, 4, 1, steel)) }
+  /// Parapet barrier panel 1.0 × 0.9 u, `barrierWhite`/`hazardTape` stripes; attached to roofs or stanchions only (G4).
+  static func barrier() -> Voxels { .sculpt { s in let w = Scale.texels(1.0), h = Scale.texels(0.9), post = Ink.metal(Tone.floodMast)
+    s.place((-w / 2, -2, 0, 3, 4, h, post), (w / 2 - 3, -2, 0, 3, 4, h, post))
+    for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : Tone.hazardTape)) } } }
+  /// Facade outrigger net (1.2 u out, 0.3 u sag) hanging below its sill attachment at z = 0.
+  static func net(width w: Int = 43) -> Voxels { .sculpt { s in let mesh = Ink.metal(Tone.netMesh), out = Scale.texels(1.2), sag = Scale.texels(0.3)
+    for y in [-w / 2, w / 2 - 1] { s.paint(0, y, 0, out, 1, 1, .metal(Tone.floodMast)) }
+    for x in pitches(0, out, 4) { s.paint(x, -w / 2, -sag * x * (out - x) * 4 / (out * out), 1, w, 1, mesh) }
+    for y in pitches(-w / 2 + 4, w / 2, 4) { s.paint(0, y, -sag / 2, out, 1, 1, mesh) } } }
+  static func vending() -> Voxels {
+    .kit((-5, -4, 0, 10, 8, 20, .metal(Tone.vendingBody)), (-4, -5, 5, 6, 1, 13, .glass(Tone.vendingGlow, 150)), (3, -5, 8, 1, 1, 4, .metal(Tone.mastSteel)), (-4, -5, 1, 8, 1, 3, .metal(Tone.boardDark))) }
+  static func coffeeKiosk() -> Voxels {
+    .kit((-9, -6, 0, 18, 12, 14, .timber(Tone.coffeeKiosk)), (-10, -8, 14, 20, 2, 2, Ink(Tone.crossWhite)), (-10, -6, 16, 20, 12, 2, .timber(Tone.coffeeKiosk)), (-6, -7, 6, 12, 1, 6, .glass(0xFFD9A0, 90))) }
+  /// `cupLitter` scatter inside the 2 u doorway radius.
+  static func cups(count: Int, seed: UInt64, reach: CGFloat = 1.7) -> Voxels { .sculpt { s in var rng = SplitMix64(state: seed)
+    let texelReach = Double(Scale.texels(reach))
+    for _ in 0..<max(0, count) { let a = Double(rng.next() >> 11) * 0x1p-53 * 2 * .pi, r = texelReach * (Double(rng.next() >> 11) * 0x1p-53).squareRoot(), tall = rng.next() & 1 == 0
+      s.paint(Int((r * cos(a)).rounded()), Int((r * sin(a)).rounded()), 0, tall ? 1 : 2, tall ? 1 : 2, tall ? 2 : 1, Ink(Tone.cupLitter)) } } }
+
+  // W44 §6.2 shantytown kits.
+  static func bedroll() -> Voxels { .kit((-12, -5, 0, 24, 10, 2, Ink(Tone.bedroll)), (8, -5, 2, 5, 10, 3, Ink(0x4D583F))) }
+  static func leanTo() -> Voxels { .sculpt { s in let board = Ink(Tone.cardboard)
+    for k in 0..<8 { s.paint(-12 + 3 * k, -10, 0, 3, 20, 22 - 3 * k, board) }
+    s.paint(-13, -10, 0, 1, 20, 22, Ink(0x8C6B45)) } }
+  static func cart() -> Voxels { .sculpt { s in let chrome = Ink.metal(Tone.cartChrome)
+    for (x, y) in [(-8, -5), (6, -5), (-8, 4), (6, 4)] { s.paint(x, y, 0, 2, 2, 2, .metal(Tone.soot)) }
+    s.paint(-9, -6, 2, 18, 12, 1, chrome)
+    for x in pitches(-9, 10, 3) { s.lay(chrome, (x, -6, 3, 1, 1, 11), (x, 5, 3, 1, 1, 11)) }
+    s.lay(chrome, (-9, -5, 3, 1, 10, 11), (8, -5, 3, 1, 10, 11), (-9, -6, 13, 18, 12, 1), (-12, -6, 14, 3, 12, 1)) } }
+  static func tarp(blue: Bool = true) -> Voxels { .sculpt { s in let cloth = Ink(blue ? Tone.tarpBlue : Tone.tarpTan)
+    s.place((-16, -1, 0, 2, 2, 30, .timber(0x6B5141)), (14, -1, 0, 2, 2, 30, .timber(0x6B5141)))
+    for y in pitches(-14, 14, 4) { s.paint(-16, y, 28 - abs(y) * 3 / 4, 32, 4, 2, cloth) } } }
+  /// Burn barrel r 0.28 u, h 0.62 u; `flame` ∈ [0, 1] is the fractional barrel's flame size.
+  static func barrel(flame: Double = 1) -> Voxels { .sculpt { s in let r = Scale.texels(0.28), h = Scale.texels(0.62), tongue = Int((10 * max(0, min(1, flame))).rounded())
+    Voxels.roundRows(r, step: 2) { y, half in s.paint(-half, y, 0, 2 * half, min(2, r - y), h, .metal(Tone.barrelRust)) }
+    for z in [h / 4, h * 2 / 3] { s.paint(-r, -r - 1, z, 2 * r, 1, 1, .metal(Tone.soot)) }
+    if tongue > 0 { s.place((-3, -3, h, 6, 6, max(1, tongue / 2), Ink(Tone.hearth, .matte, 220)), (-1, -1, h, 2, 2, tongue, Ink(0xFFD27A, .matte, 255))) } } }
+  static func soupTable(steam: UInt8 = 60) -> Voxels { .sculpt { s in
+    s.place((-18, -6, 0, 2, 2, 26, steel), (16, -6, 0, 2, 2, 26, steel), (-18, 4, 0, 2, 2, 26, steel), (16, 4, 0, 2, 2, 26, steel), (-20, -8, 26, 40, 16, 2, .timber(0xD8D2C0)))
+    s.place((-6, -5, 28, 10, 10, 9, .metal(Tone.mastSteel)), (-6, -5, 37, 10, 10, 1, .metal(Tone.cartChrome)), (-3, -2, 38, 4, 4, 3, .glass(Tone.mist, steam)))
+    for x in [8, 12] { s.paint(x, -2, 28, 3, 3, 3, Ink(Tone.cupLitter)) } } }
+  /// Boarded shopfront: `boardDark` backing sheet plus 3 `plank` boards (sheets ≥ 2 texels thick).
+  static func planks(width w: Int = 40, height h: Int = 36) -> Voxels { .sculpt { s in
+    s.paint(-w / 2, 0, 0, w, 2, h, .metal(Tone.boardDark))
+    for (i, z) in [h / 6, h / 2 - 3, h - h / 4].enumerated() { s.paint(-w / 2 - 2, -2, z + (i == 1 ? 1 : 0), w + 4, 2, 5, .timber(Tone.plank)) } } }
+  static func shack(variant: Int = 0) -> Voxels { .sculpt { s in let board = Ink.timber(Tone.plank), box = Ink(Tone.cardboard), cloth = Ink(variant % 2 == 0 ? Tone.tarpBlue : Tone.tarpTan)
+    s.place((-18, -14, 0, 36, 28, 2, .timber(0x5C4A36)), (-18, -14, 2, 2, 28, 30, board), (16, -14, 2, 2, 28, 30, board), (-16, 12, 2, 32, 2, 30, box), (-16, -14, 2, 10, 2, 30, box), (6, -14, 2, 10, 2, 30, board))
+    for (i, y) in pitches(-16, 16, 4).enumerated() { s.paint(-20, y, 32 + min(i, 7 - i), 40, 4, 2, cloth) } } }
+
+  // W44 §3.2 / §5.8 medical overflow props (contract API).
+  static let triageTentLength = Scale.texels(1.8), triageTentWidth = Scale.texels(1.6), triageTentHeight = Scale.texels(1.3)
+  /// Ridge tent 1.8 × 1.6 × 1.3 u (ridge along x), `canopyWhite`, a 0.4 u `crossRed` cross on both gables. `unfold` ∈ [0, 1] scales the rise.
+  static func triageTent(unfold: Double = 1) -> Voxels { .sculpt { s in
+    let u = max(0, min(1, unfold)), w = triageTentLength, half = triageTentWidth / 2
+    guard u > 0 else { return }
+    let h = max(2, Int((Double(triageTentHeight) * u).rounded())), eave = h / 2
+    let canvas = Ink(Tone.canopyWhite), post = Ink.metal(Tone.floodMast)
+    s.paint(-w / 2, -half, 0, w, 2 * half, 1, Ink(Tone.triageMat))
+    for x in [-w / 2, w / 2 - 2] {
+      s.lay(post, (x, -half, 1, 2, 2, eave), (x, half - 2, 1, 2, 2, eave)) }
+    for y in pitches(0, half, 2) {
+      let d = min(2, half - y), z = h - 2 - (h - eave - 1) * (y + d) / half
+      s.lay(canvas, (-w / 2, y, z, w, d, 3), (-w / 2, -y - d, z, w, d, 3))
+      for x in [-w / 2, w / 2 - 2] {
+        s.lay(canvas, (x, y, eave, 2, d, z - eave), (x, -y - d, eave, 2, d, z - eave)) } }
+    let arm = Int((Double(Scale.texels(0.4)) * u).rounded()), bar = arm / 3, cz = eave + arm / 2
+    let cross = Ink(Tone.crossRed, .matte, 40)
+    for x in [-w / 2 - 1, -w / 2 + w] { s.lay(cross, (x, -arm / 2, cz - bar / 2, 1, arm, bar), (x, -bar / 2, cz - arm / 2, 1, bar, arm)) } } }
+  /// Cot 0.6 × 1.8 u (long axis y), deck z 0.45 u. Patients are Bodies; `blanket` is only for still frames.
+  static func triageCot(blanket: Bool = false) -> Voxels { .sculpt { s in
+    let w = Scale.texels(0.6), l = Scale.texels(1.8), deck = Scale.texels(0.45) - 2, frame = Ink.metal(Tone.stretcherFrame)
+    for (x, y) in [(-w / 2, -l / 2), (w / 2 - 2, -l / 2), (-w / 2, l / 2 - 2), (w / 2 - 2, l / 2 - 2)] { s.paint(x, y, 0, 2, 2, deck, .metal(Tone.floodMast)) }
+    s.place((-w / 2, -l / 2, deck, w, l, 1, frame), (-w / 2 + 2, -l / 2 + 2, deck + 1, w - 4, l - 4, 1, Ink(0xE6E2D6)))
+    if blanket { s.paint(-w / 2 + 2, -l / 2 + 12, deck + 2, w - 4, l - 16, 3, Ink(Tone.blanketBlue)) } } }
+  /// Floodlight mast: 0.15 u post, 3.6 u tall, 0.5 × 0.3 u head facing −y; `intensity` ∈ [0, 1] is the lens glow (beam cone 38° is drawn by lighting).
+  static func triageFloodlight(intensity: Double = 1) -> Voxels { .sculpt { s in
+    let post = Scale.texels(0.15), top = Scale.texels(3.6), head = Scale.texels(0.5), deep = Scale.texels(0.3), mast = Ink.metal(Tone.floodMast)
+    let glow = UInt8(max(0, min(255, (255 * intensity).rounded())))
+    s.place((-6, -6, 0, 12, 12, 2, mast), (-post / 2, -post / 2, 2, post, post, top - 2, mast), (-head / 2, -deep / 2 - 2, top, head, deep, 6, mast), (-head / 2 + 1, -deep / 2 - 3, top + 1, head - 2, 1, 4, .glass(Tone.floodWhite, glow))) } }
+  static let floodlightHeadZ = Float(Scale.world(Scale.texels(3.6) + 3)), stretcherCarryZ = Scale.texels(0.62)
+  /// Stretcher 0.55 × 1.9 u (long axis y). Carried: deck at local z 0 (the renderer lifts it to 0.62 u); `legs`: standing deck at 0.62 u.
+  static func stretcher(legs: Bool = false) -> Voxels { .sculpt { s in
+    let w = Scale.texels(0.55), l = Scale.texels(1.9), z = legs ? stretcherCarryZ : 0, frame = Ink.metal(Tone.stretcherFrame)
+    if legs { for (x, y) in [(-w / 2 + 1, -l / 2 + 6), (w / 2 - 3, -l / 2 + 6), (-w / 2 + 1, l / 2 - 8), (w / 2 - 3, l / 2 - 8)] { s.place((0, 0, 0, 3, 3, 1, .metal(Tone.soot)), (0, 0, 1, 2, 2, z - 1, frame), x: x, y: y) } }
+    s.place((-w / 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (w / 2 - 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (-w / 2 + 2, -l / 2, z, w - 4, l, 1, Ink(0x3E6E8C)), (-w / 2 + 2, -l / 2 + 2, z + 1, w - 4, 10, 2, Ink(0xF2F2EE))) } }
+}
+
+/// Cached native geometry; the same authored box extents drive the physical clearance
+/// and the cluster stamps, including rail and sheet overhangs.
+enum CityDistrictKit: Int, CaseIterable, Sendable {
+  case lantern, stanchions, bench, leaves, crate, beacon
+  case chiller, trench, soot, tower, strobe, coffee, vending, cup, barrier, net, tent
+  case blanket, table, planter, garden, lights, stage
+  case dispatch, ticket, rails, abyss, rubble, vines, char, fence, sign, overgrowth
+  case bedroll, mat, leanTo, cart, tarp, tanTarp, barrel, soupTable, planks, shack, tanShack
+  case barricade, tape, ash, scorch, manhole, spool, junction, pylon
+  case puddle, mistSkid, fan, repair, cones, patchBarrel, rust, patchFence, cage
+  case pallet, crates, stack, container, forklift, paving, kiosk, bollards, antenna
+  case vent, umbrella, scoreboard, relay, stageBoard, cot, floodlight, triageStrobe
+
+  struct Recipe: Sendable {
+    let model: Voxels, halfX: CGFloat, halfY: CGFloat, radius: CGFloat, flat: Bool
+    init(_ model: Voxels) {
+      let box = model.worldBox(at: .zero)
+      let x = max(-box.minX, box.maxX), y = max(-box.minY, box.maxY)
+      (halfX, halfY, radius, flat) = (x, y, hypot(x, y), model.heightRange.upperBound <= 1)
+      self.model = model
+    }
+  }
+
+  var recipe: Recipe { Self.recipes[rawValue] }
+  private static let recipes = allCases.map { Recipe($0.make()) }
+
+  private func make() -> Voxels {
+    switch self {
+    case .lantern: Props.lantern(emission: 145)
+    case .stanchions: Props.reservationStanchions()
+    case .bench: Props.bench()
+    case .leaves: Props.decal(0xAE9867, width: 24, depth: 22, ring: true)
+    case .crate: .sculpt { s in
+      Props.packedCrate(&s, x: -8, y: -8, z: 0, size: 16)
+      s.paint(-9, -9, 17, 18, 18, 2, Ink(Tone.tarpBlue)) }
+    case .beacon: Props.releaseBeacon(emission: 175)
+    case .chiller: Props.chillerSkid()
+    case .trench: Props.decal(Tone.conduitJacket, width: 36, depth: 4)
+    case .soot: Props.decal(Tone.soot, ring: true)
+    case .tower: Props.coolingTower()
+    case .strobe: Props.strobe()
+    case .coffee: Props.coffeeKiosk()
+    case .vending: Props.vending()
+    case .cup: Props.cups(count: 1, seed: 0, reach: 0)
+    case .barrier: Props.barrier()
+    case .net: Props.net()
+    case .tent: Props.triageTent()
+    case .blanket: Props.picnicBlanket()
+    case .table: Props.bistroTable()
+    case .planter: Props.planter(variant: 1)
+    case .garden: Props.gardenBed()
+    case .lights: Props.stringLights()
+    case .stage: Props.festivalStage()
+    case .dispatch: Props.dispatchCrates()
+    case .ticket: Props.kiosk(roof: Tone.strobeRed)
+    case .rails: Props.lineRails()
+    case .abyss: Props.decal(Tone.boardDark, ring: true)
+    case .rubble: Props.rubble()
+    case .vines: Props.decal(0x3F7A3A, ring: true)
+    case .char: Props.decal(Tone.downChar)
+    case .fence: Props.collapsedFence()
+    case .sign: Props.carcosaSign()
+    case .overgrowth: Props.overgrowth()
+    case .bedroll: Props.bedroll()
+    case .mat: Props.decal(Tone.cardboard, width: 22, depth: 20)
+    case .leanTo: Props.leanTo()
+    case .cart: Props.cart()
+    case .tarp: Props.tarp()
+    case .tanTarp: Props.tarp(blue: false)
+    case .barrel: Props.barrel()
+    case .soupTable: Props.soupTable()
+    case .planks: Props.planks()
+    case .shack: Props.shack()
+    case .tanShack: Props.shack(variant: 1)
+    case .barricade: Props.hazardBarricade(beaconOn: true)
+    case .tape: Props.tapeStanchions()
+    case .ash: Props.decal(0x77746E, width: 25, depth: 24)
+    case .scorch: Props.decal(Tone.downChar, ring: true)
+    case .manhole: Props.decal(Tone.conduitJacket, width: 12, depth: 12, ring: true)
+    case .spool: Props.cableSpool()
+    case .junction: Props.junctionCabinet()
+    case .pylon: Props.pylon()
+    case .puddle: Props.decal(Tone.mist, width: 16, depth: 10)
+    case .mistSkid: Props.mistSkid()
+    case .fan: Props.fanWall()
+    case .repair: Props.scaffoldCradle(width: 20, depth: 12)
+    case .cones: Props.cones()
+    case .patchBarrel: Props.patchBarrel()
+    case .rust: Props.decal(Tone.rust, width: 22, depth: 20)
+    case .patchFence: Props.patchFence()
+    case .cage: Props.cage()
+    case .pallet: Props.loadingPallet()
+    case .crates: Props.crateStack(height: 2)
+    case .stack: Props.crateStack(height: 3)
+    case .container: Props.container()
+    case .forklift: Props.forklift()
+    case .paving: Props.decal(Tone.servePave)
+    case .kiosk: Props.kiosk()
+    case .bollards: Props.bollardRing()
+    case .antenna: Props.antennaMast()
+    case .vent: Props.plumeVent()
+    case .umbrella: Props.umbrella()
+    case .scoreboard: Props.scoreboardPost()
+    case .relay: Props.relayPost()
+    case .stageBoard: Props.stageBoard()
+    case .cot: Props.triageCot()
+    case .floodlight: Props.triageFloodlight()
+    case .triageStrobe: Props.strobe(Tone.strobeBlue)
+    }
+  }
+
+  private static let rows: [[[CityDistrictKit]]] = DurationBank.Axis.allCases.map { axis in
+    switch axis {
+    case .parked: [[.lantern], [.stanchions], [.bench], [.leaves], [.crate], [.beacon]]
+    case .burn: [[], [.chiller, .strobe], [.trench, .coffee, .vending, .cup], [.soot, .barrier], [.chiller, .tape], [.tower, .tent]]
+    case .calm: [[.blanket], [.table], [.planter], [.garden], [.lights], [.stage]]
+    case .queue: [[.stanchions], [.dispatch], [.ticket], [.rails], [.rails], [.abyss]]
+    case .down: [[.rubble], [.vines], [.char], [.fence], [.sign], [.overgrowth]]
+    case .jobless: [[.bedroll, .mat], [.leanTo, .cart], [.tarp, .tanTarp, .barrel], [.soupTable], [.planks], [.shack, .tanShack]]
+    case .hazard: [[.barricade], [.tape], [.ash], [.barricade], [.scorch], [.scorch]]
+    case .sync: [[.manhole], [.spool], [.spool], [.junction], [.trench], [.pylon]]
+    case .throttle: [[.puddle], [.mistSkid], [.mistSkid], [.fan], [.fan], [.fan]]
+    case .fault: [[.barricade], [.repair], [.cones], [.crate], [.scorch], [.repair]]
+    case .scar: [[.patchBarrel], [.rust], [.patchBarrel], [.patchFence], [.patchFence], [.patchFence]]
+    case .vault: [[.cage], [.cage], [.pallet], [.pallet], [.pallet], [.pallet]]
+    case .freight: [[.pallet], [.crates], [.stack], [.container], [.container], [.forklift]]
+    case .relay: [[.relay], [.stageBoard], [.stageBoard], [.stageBoard], [.stageBoard], [.stageBoard]]
+    case .serve: [[.paving], [.dispatch], [.kiosk], [.bollards], [.kiosk], [.antenna]]
+    case .train: [[.container], [.container], [.vent], [.vent], [.vent], [.vent]]
+    case .eval: [[.table], [.umbrella], [.scoreboard], [.scoreboard], [.scoreboard], [.scoreboard]]
+    }
+  }
+
+  static func row(_ axis: DurationBank.Axis, _ rung: Int) -> [Self] { rows[axis.rawValue][rung] }
+}
+
+/// A fractional final item scales continuously instead of adding a full prop at an integer boundary.
+enum CityDistrictRungs {
+  struct Amount: Sendable, Equatable {
+    let kit: CityDistrictKit, count: Double
+    var slots: Range<Int> { 0..<Int(count.rounded(.up)) }
+    func fraction(_ slot: Int) -> Double { min(1, max(0, count - Double(slot))) }
+    func model(at slot: Int) -> Voxels? {
+      let scale = fraction(slot)
+      guard scale > 0 else { return nil }
+      var model = kit == .barrel ? Props.barrel(flame: scale) : kit.recipe.model
+      if scale < 1, kit != .barrel { model.magnify(by: Float(scale)) }
+      return model
+    }
+  }
+
+  static func burnout(_ age: DurationIntegrator) -> [Amount] {
+    let k = LadderKit(.burn), beta = age.depth(tau: k.tau)
+    func w(_ i: Int) -> Double { k.weight(i, age) }
+    let tents = w(5) * (1 + max(0, beta - log1p(LadderKit.ages[5] / k.tau)))
+    return amounts([(.strobe, w(1)), (.coffee, w(2)), (.vending, 2 * w(2)), (.cup, 4 * beta * w(2)),
+                    (.barrier, w(3)), (.net, w(3)), (.tape, w(4)), (.tent, tents)])
+  }
+
+  static func shantytown(_ age: DurationIntegrator, members: Double) -> [Amount] {
+    let k = LadderKit(.jobless), gamma = age.depth(tau: k.tau), m = max(0, members)
+    func w(_ i: Int) -> Double { k.weight(i, age) }
+    let week = log1p(LadderKit.ages[5] / k.tau), phase = gamma / week
+    let openEnded = Curve.extend(phase, headroom: 0.5) + max(0, phase - 1)
+    return amounts([(.bedroll, m * w(0)), (.mat, m * w(0)), (.leanTo, m / 2 * w(1)), (.cart, m / 3 * w(1)),
+                    (.tarp, m / 4 * w(2)), (.barrel, m / 8 * w(2)), (.soupTable, min(1, m) * w(3)),
+                    (.planks, m * w(4)), (.shack, m * w(5) * openEnded)])
+  }
+
+  /// 8 sites on the first ring, six more per outer ring (approximately π u apart).
+  /// Direct indexing keeps the shantytown expansion independent of the amount already built.
+  static func shackSite(_ index: Int, around center: CGPoint, seed: UInt64) -> CGPoint {
+    let i = Double(index), ring = floor((sqrt(25 + 12 * i) - 5) / 6)
+    let offset = i - ring * (3 * ring + 5), radius = 4 + 3 * ring
+    let phase = Double(SplitMix64.mix(seed) >> 11) * 0x1p-53
+    let angle = 2 * Double.pi * (phase + offset / (8 + 6 * ring))
+    return .init(x: center.x + CGFloat(radius * cos(angle)), y: center.y + CGFloat(radius * sin(angle)))
+  }
+
+  static func boarded(shopHash: UInt64, distance: CGFloat, footfall: Double, age: DurationIntegrator) -> Bool {
+    let gamma = age.depth(tau: LadderKit(.jobless).tau)
+    return Double(distance) <= 6 + 5 * gamma &&
+        Double(SplitMix64.mix(shopHash) >> 11) * 0x1p-53 <
+        Curve.ss(1, 3, gamma) * (1 - min(1, max(0, footfall))) * LadderKit(.jobless).weight(4, age)
+  }
+
+  static func triage(pLawn: Double, delta: Double, omega: Double) -> [Amount] {
+    let tents = CityTriageSpill.density(pLawn: pLawn, delta: delta)
+    return amounts([(.cot, pLawn), (.tent, tents), (.floodlight, (1 + 2 * delta) * min(1, tents)),
+                    (.triageStrobe, tents * 0.25 * Curve.ss(1, 2, omega))])
+  }
+
+  private static func amounts(_ rows: [(CityDistrictKit, Double)]) -> [Amount] {
+    rows.compactMap { kit, count in count > 0 ? Amount(kit: kit, count: count) : nil }
+  }
+}
+
+enum CityDistrictClusters {
+  struct Cell: Hashable, Sendable, Comparable {
+    let x: Int, y: Int
+    static func < (a: Self, b: Self) -> Bool { (a.y, a.x) < (b.y, b.x) }
+    var center: CGPoint { .init(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5) }
+    var seed: UInt64 { SplitMix64.mix(UInt64(truncatingIfNeeded: x)) ^ (UInt64(truncatingIfNeeded: y) &* 0x9E37_79B9_7F4A_7C15) }
+  }
+
+  struct Plot: Sendable {
+    let id: String, doorway: CGPoint, seed: UInt64, axes: DurationBank
+    init(id: String, doorway: CGPoint, axes: DurationBank, seed: UInt64? = nil) {
+      (self.id, self.doorway, self.axes) = (id, doorway, axes)
+      self.seed = seed ?? UInt64(truncatingIfNeeded: cityStableByteHash(id))
+    }
+
+    var word: UInt64 {
+      var rungs: UInt64 = 0, radii: UInt64 = 0
+      for axis in DurationBank.Axis.allCases {
+        let kit = LadderKit(axis), age = axes[axis]
+        rungs |= UInt64(min(7, floor(age.depth(tau: kit.tau)))) << (3 * axis.rawValue)
+        radii = SplitMix64.mix(radii ^ UInt64((2 * kit.radius(age)).rounded(.down)))
+      }
+      return SplitMix64.mix(rungs ^ radii)
+    }
+  }
+
+  struct Stamp: Sendable, Equatable {
+    let cell: Cell, axis: DurationBank.Axis, rung: Int, kit: CityDistrictKit
+    var center: CGPoint { cell.center }
+    var radius: CGFloat { kit.recipe.radius }
+    var flat: Bool { kit.recipe.flat }
+    var rect: CGRect {
+      let p = center, k = kit.recipe
+      return .init(x: p.x - k.halfX, y: p.y - k.halfY, width: 2 * k.halfX, height: 2 * k.halfY)
+    }
+  }
+
+  struct Placement: Sendable, Equatable {
+    let id: String, word: UInt64, stamps: [Stamp], key: String
+
+    init(id: String, word: UInt64, stamps: [Stamp]) {
+      (self.id, self.word, self.stamps) = (id, word, stamps)
+      let geometry = stamps.reduce(UInt64(0)) { hash, stamp in
+        SplitMix64.mix(hash ^ stamp.cell.seed ^ (UInt64(stamp.kit.rawValue) << 48))
+      }
+      key = "cluster:\(id):\(String(word, radix: 16)):\(String(geometry, radix: 16))"
+    }
+
+    func model(at anchor: CGPoint, heightAt: (CGPoint) -> CGFloat = { _ in 0 }) -> Voxels {
+      let unit = Float(Voxels.groundTexelsPerWorldUnit)
+      return .sculpt { s in
+        for stamp in stamps {
+          let p = stamp.center
+          let offset = SIMD3(Float(p.x - anchor.x) * unit, Float(p.y - anchor.y) * unit, Float(heightAt(p)) * unit)
+          s.add(stamp.kit.recipe.model, at: offset, reversed: stamp.cell.seed & 1 == 1)
+        }
+      }
+    }
+
+    func registerSolids(in occupancy: inout WorldSpace.Statics) {
+      for stamp in stamps where !stamp.flat { occupancy.register(rect: stamp.rect, tag: .accretion) }
+    }
+  }
+
+  private static let blockers = WorldSpace.Statics.TagTable(Set<WorldSpace.Statics.Tag>([
+    .road, .avenue, .intersection, .bridge, .river, .building, .parkingLot, .parkingDriveway,
+    .parkingStall, .lamp, .fixture, .activity, .tree, .hospital, .triageLawn,
+  ]))
+
+  static func place(_ plots: [Plot], in bounds: CGRect, occupancy: WorldSpace.Statics, graph: CityPathGraph) -> [Placement] {
+    place(plots, in: bounds, isClear: { occupancy.isClear($0, against: blockers) },
+          clearance: { graph.clearance(at: $0, upTo: $1) })
+  }
+
+  static func place(_ plots: [Plot], in bounds: CGRect, isClear: (CGRect) -> Bool,
+                    clearance: (CGPoint, CGFloat) -> CGFloat) -> [Placement] {
+    let plots = plots.sorted { $0.id < $1.id }
+    var winning: [Cell: (plot: Int, stamp: Stamp, priority: UInt64)] = [:]
+    for (i, plot) in plots.enumerated() {
+      visit(plot, in: bounds, isClear: isClear, clearance: clearance) { stamp in
+        let priority = SplitMix64.mix(stamp.cell.seed ^ plot.seed)
+        if let incumbent = winning[stamp.cell], incumbent.priority >= priority { return }
+        winning[stamp.cell] = (i, stamp, priority)
+      }
+    }
+    var stamps = Array(repeating: [Stamp](), count: plots.count)
+    for winner in winning.values { stamps[winner.plot].append(winner.stamp) }
+    return plots.indices.map { i in
+      .init(id: plots[i].id, word: plots[i].word, stamps: stamps[i].sorted { $0.cell < $1.cell })
+    }
+  }
+
+  private static func visit(_ plot: Plot, in bounds: CGRect, isClear: (CGRect) -> Bool,
+                            clearance: (CGPoint, CGFloat) -> CGFloat, emit: (Stamp) -> Void) {
+    let axes = DurationBank.Axis.allCases, kits = axes.map(LadderKit.init)
+    let ages = axes.map { plot.axes[$0] }
+    let radii = kits.indices.map { i in
+      kits[i].weight(axes[i] == .burn ? 1 : 0, ages[i]) > 0 ? kits[i].radius(ages[i]) : 0
+    }
+    guard let reach = radii.max(), reach > 0 else { return }
+    let rotation = Double(SplitMix64.mix(plot.seed ^ 0xC1) >> 11) * 0x1p-53
+    let window = plot.doorway.citySquare(reach).intersection(bounds)
+    guard !window.isEmpty else { return }
+    for y in Int(floor(window.minY))..<Int(ceil(window.maxY)) {
+      for x in Int(floor(window.minX))..<Int(ceil(window.maxX)) {
+        let cell = Cell(x: x, y: y), p = cell.center
+        guard bounds.contains(p) else { continue }
+        let dx = Double(p.x - plot.doorway.x), dy = Double(p.y - plot.doorway.y)
+        let turn = atan2(dy, dx) / (2 * .pi) - rotation
+        let i = min(axes.count - 1, Int((turn - floor(turn)) * Double(axes.count)))
+        let distance = hypot(dx, dy), kit = kits[i], axis = axes[i], age = ages[i]
+        guard distance > 0, distance < radii[i] else { continue }
+        let radial = 1 - Curve.ss(radii[i] - 2, radii[i], distance)
+        let seed = cell.seed
+        // Keep every achieved inner rung; the outer annuli acquire higher rungs as the petal expands.
+        let rungOffset = Int(SplitMix64.mix(seed ^ plot.seed) % UInt64(LadderKit.ages.count))
+        for j in LadderKit.ages.indices.reversed() {
+          let rung = (j + rungOffset) % LadderKit.ages.count
+          let row = CityDistrictKit.row(axis, rung)
+          guard !row.isEmpty, kit.admits(seed ^ (UInt64(rung) << 56), density: radial * kit.weight(rung, age)) else { continue }
+          let variant = Int(SplitMix64.mix(seed ^ (UInt64(rung) << 32)) % UInt64(row.count))
+          let stamp = Stamp(cell: cell, axis: axis, rung: rung, kit: row[variant]), distanceNeeded = 0.6 + stamp.radius
+          guard isClear(stamp.rect.cityInset(-0.15)),
+                stamp.flat || clearance(p, distanceNeeded) >= distanceNeeded else { continue }
+          emit(stamp)
+          break
+        }
+      }
+    }
+  }
+}

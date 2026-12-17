@@ -3,6 +3,7 @@ import XCTest
 @testable import ColbyGPUCluster
 import Foundation
 import SwiftUI
+import Synchronization
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
@@ -895,5 +896,163 @@ private extension CityBaseRenderKey {
         make(geometrySignature: geometrySignature, viewport: viewport, displayScale: displayScale,
              paletteBucket: paletteBucket, camera: camera, band: band, grade: .legacy(storm: storm, rain: false),
              content: content, roadConditionID: roadConditionID)
+    }
+}
+
+final class CitySoundscapeTests: XCTestCase {
+    private typealias Sound = CitySoundscape
+
+    private func calm(_ zoom: Float, time: Double) -> Sound.Slot {
+        var slot = Sound.Slot()
+        slot.scene.simTime = time
+        slot.scene.volume = 1
+        slot.scene.halfW = 90
+        slot.scene.zoom = zoom
+        slot.scene.density = 12
+        slot.scene.stepRate = 12
+        slot.scene.wind = 0.36
+        slot.scene.river = 0.45
+        slot.scene.riverPan = -0.42
+        slot.scene.cafes = 1.8
+        slot.scene.trafficFar = 4
+        for i in 0..<18 {
+            let pan = Float(i % 9 - 4) * 0.2, dist = Float(9 + i * 3)
+            let kind: Sound.EmitterKind = i < 4 ? .vehicle : i < 8 ? .hum : .walker
+            slot.add(.init(kind: kind, pan: pan, dist: dist, speed: 1.4,
+                           level: 0.7, seed: UInt32(i + 1), thermal: 0.6, power: 0.55))
+        }
+        return slot
+    }
+
+    func testS1OfflineAudioIsByteDeterministic() {
+        let a = Sound.renderOffline(regime: .streetBusyDay, duration: 0.6, preroll: 0) { calm(0.83, time: $0) }
+        let b = Sound.renderOffline(regime: .streetBusyDay, duration: 0.6, preroll: 0) { calm(0.83, time: $0) }
+        XCTAssertEqual(a.wav, b.wav)
+        XCTAssertEqual(a.metrics.sha256, b.metrics.sha256)
+        XCTAssertEqual(a.wav.count, 44 + 28_800 * 4)
+        XCTAssertGreaterThan(a.metrics.rmsDBFS, -40)
+        XCTAssertLessThanOrEqual(a.metrics.peakDBFS, -1)
+        XCTAssertNotEqual(a.wav, Sound.renderOffline(regime: .province, duration: 0.6, preroll: 0) { calm(0.05, time: $0) }.wav)
+    }
+
+    func testS2RandomMaximalScenesStayBelowMinusOneDBFS() {
+        let offline = Sound.Offline()
+        let types: [Sound.EmitterKind] = [.ambulance, .fire, .vehicle, .rotor, .hum, .walker]
+        let events = Sound.EventKind.allCases.dropFirst()
+        var seed: UInt64 = 0xd1b5_4a32_d192_ed03
+        func random() -> Float {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
+            return Float(seed >> 40) * (1 / 16_777_216)
+        }
+        var peak: Float = 0
+        var invalid = false
+        for i in 0..<200 {
+            var slot = Sound.Slot()
+            let time = Double(i) * 0.5, halfW = 20 + random() * 200
+            slot.scene.simTime = time
+            slot.scene.volume = 1
+            slot.scene.zoom = i.isMultiple(of: 4) ? 1 : random()
+            slot.scene.halfW = halfW
+            slot.scene.rain = random(); slot.scene.snow = random(); slot.scene.wetness = random()
+            slot.scene.wind = random(); slot.scene.storm = random(); slot.scene.tide = random()
+            slot.scene.dread = random(); slot.scene.throttle = random(); slot.scene.fault = random()
+            slot.scene.density = 4 + random() * 160
+            slot.scene.stepRate = 400; slot.scene.barrels = 40; slot.scene.cafes = 35
+            slot.scene.sync = 1; slot.scene.pulseRate = 68
+            for e in 0..<24 {
+                slot.add(.init(kind: types[e % types.count], pan: 2 * random() - 1,
+                               dist: halfW * 0.2 * random(), speed: 12 * random(), radial: 8 * random() - 4,
+                               level: 1, seed: UInt32(e), thermal: random(), power: random()))
+            }
+            for e in 0..<16 {
+                slot.add(.init(id: UInt32(i * 16 + e + 1), kind: events[events.startIndex + (e + i) % events.count],
+                               pan: 2 * random() - 1, dist: halfW * 0.2 * random(), level: 2,
+                               parameter: 880, simTime: time))
+            }
+            offline.publish(slot)
+            offline.render(frames: 24_000) { l, r, n in
+                for j in 0..<n {
+                    let x = l.advanced(by: j).pointee, y = r.advanced(by: j).pointee
+                    invalid = invalid || !x.isFinite || !y.isFinite
+                    peak = max(peak, abs(x), abs(y))
+                }
+            }
+        }
+        XCTAssertFalse(invalid)
+        XCTAssertGreaterThan(peak, 0.1)
+        XCTAssertLessThanOrEqual(peak + 1.5 / 32_768, powf(10, -1.0 / 20))
+    }
+
+    func testS3ZoomBusRMSDoesNotFallByMoreThanOnePointFiveDB() throws {
+        var rms = [Double]()
+        for i in 0...10 {
+            let offline = Sound.Offline()
+            offline.publish(calm(Float(i) / 10, time: 0))
+            offline.render(frames: 144_000) { _, _, _ in }
+            offline.resetMeters()
+            offline.render(frames: 48_000) { _, _, _ in }
+            let energy = offline.busRMS(frames: 48_000)
+            rms.append(20 * log10(energy.x + energy.y + energy.z))
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(rms.last) - XCTUnwrap(rms.first), 14)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(Sound.sweepDip(rms)), 1.5, "\(rms)")
+    }
+
+    func testS4AudioThreadSourceHasNoAllocationOrSynchronizationTokens() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/ColbyGPUCluster/CityWeatherFX.swift"), encoding: .utf8)
+        let open = try XCTUnwrap(source.range(of: "// MARK: audio-thread"))
+        let close = try XCTUnwrap(source.range(of: "// MARK: end audio-thread", range: open.upperBound..<source.endIndex))
+        let audio = String(source[open.upperBound..<close.lowerBound])
+        XCTAssertTrue(audio.contains("static func render("))
+        XCTAssertTrue(audio.contains("mutating func mix("))
+        let forbidden = try NSRegularExpression(pattern: #"\[|Array|String|Dictionary|DispatchQueue|Lock|Task|print|NSLog|os_log|Date|\.append|class |\.allocate|withUnsafe|Unmanaged"#)
+        XCTAssertNil(forbidden.firstMatch(in: audio, range: NSRange(audio.startIndex..., in: audio)))
+    }
+
+    func testS5TripleBufferNeverExposesTornOrRegressingSlots() {
+        final class Observations: @unchecked Sendable {
+            let acknowledged = Atomic<UInt32>(0)
+            var read = 0, torn = 0, regressed = 0
+        }
+        let bridge = Sound.Bridge(), observations = Observations(), ticks: UInt32 = 1_000_000
+        DispatchQueue.concurrentPerform(iterations: 2) { lane in
+            if lane == 0 {
+                var slot = Sound.Slot()
+                for i in 1...ticks {
+                    slot.scene.simTime = Double(i)
+                    slot.scene.seed = UInt64(i) &* 0xe703_7ed1_a0b4_28db
+                    slot.events.0.id = i
+                    slot.events.15.id = ~i
+                    slot.emitters.23.seed = i ^ 0x1020_3040
+                    bridge.publish(slot)
+                    // Run free within a burst (including overwritten middle slots), but make
+                    // overlap and real observations mandatory even on a heavily loaded machine.
+                    if i.isMultiple(of: 64) {
+                        while observations.acknowledged.load(ordering: .acquiring) < i { }
+                    }
+                }
+            } else {
+                var reader = Sound.Bridge.Reader(), last: UInt32 = 0
+                while last < ticks {
+                    _ = bridge.consume(&reader) { ptr in
+                        let i = ptr.pointee.events.0.id
+                        observations.read += 1
+                        if !Sound.Bridge.verifies(ptr) || ptr.pointee.events.15.id != ~i ||
+                            ptr.pointee.emitters.23.seed != i ^ 0x1020_3040 ||
+                            ptr.pointee.scene.simTime != Double(i) {
+                            observations.torn += 1
+                        }
+                        if i <= last { observations.regressed += 1 }
+                        last = i
+                        observations.acknowledged.store(i, ordering: .releasing)
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(observations.read, 15_625)
+        XCTAssertEqual(observations.torn, 0)
+        XCTAssertEqual(observations.regressed, 0)
     }
 }

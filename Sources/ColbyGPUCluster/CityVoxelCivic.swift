@@ -112,7 +112,8 @@ enum CityVoxelCivic {
                      roofSockets: model.parts.map { .init(anchor: datum.offset(texels: SIMD3($0.s.x + $0.s.w / 2, $0.s.y + $0.s.d / 2, $0.top))) },
                      physicalBounds: bounds ?? model.footprint.offsetBy(dx: plot.x, dy: plot.y).cityBox(z, z), form: form, solids: solids, masses: masses,
                      look: .init(state: state, ruin: ruin, decay: condition.decay)) }
-    static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil) -> CityVoxelStack {
+    /// W43 C4: `accretion` grows vault/scar/fault/freight/relay modules on the drawn hall spans; `.zero` draws the plain hall.
+    static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil, accretion: AccretionWord = .zero) -> CityVoxelStack {
         let model = layout(type), parts = model.parts, decay = look.decay, gone = look.crashed || decay.shellLost || look.ruin == .collapsed
         let seed = seed(type)
         var mason = Mason(look: look, seed: seed)
@@ -124,6 +125,9 @@ enum CityVoxelCivic {
         let chimneyHall = type == .assembly ? 0 : 1
         if let chimney = type.chimney, wing == nil || wing == chimneyHall { mason.chimney(part(chimney, pivot: model.pivot), from: parts[chimneyHall].s.z) }
         for o in model.inventory.openings where wing == nil || wing == o.mass { mason.window(parts[o.mass].s, o, arched: type == .assembly && o.mass == 0, shutters: type == .courtyard) }
+        if accretion.rawValue != 0 {
+            let spans = parts.indices.filter { wing == nil || wing == $0 }.map { parts[$0].s }, salt = seed &+ (wing ?? parts.count) &* 101
+            mason.accrete(AccretionSockets.civic(spans: spans, bottom: 6, seed: UInt32(salt)), word: accretion, seed: UInt64(salt)) }
         for i in parts.indices where (wing == nil || wing == i) && decay >= 0.10 { damage(i).breach(&mason.stack, wear: decay) }
         return mason.stack }
     static func silo(_ type: CivicArchetype, look: Look) -> CityVoxelStack {
@@ -156,6 +160,202 @@ enum CityVoxelCivic {
         return channel(16) | channel(8) | channel(0) }
     static func hex(_ color: RGB) -> UInt32 {
         UInt32(clamping: Int(color.r.rounded())) << 16 | UInt32(clamping: Int(color.g.rounded())) << 8 | UInt32(clamping: Int(color.b.rounded())) }
+    static func accretionSuffix(_ word: AccretionWord) -> String { word.rawValue == 0 ? "" : ".acc\(String(word.rawValue, radix: 16))" }
+}
+/// W44 M1 hospital lot in world units. Local frame: `u` runs along the street, `v` inward from the street edge.
+/// The 12 × 8 u building and the 10 × 8 u triage lawn sit side by side behind a 5.6 u frontage strip
+/// (ambulance apron in front of the building, walkway in front of the lawn), so the lot is 22 × 13.6 u.
+/// The voxel model is authored with its front at +y and drawn at `angle` (quarter turns of 16).
+struct CityHospitalSite: Equatable, Sendable {
+    static let length: CGFloat = 22, depth: CGFloat = 13.6, frontage: CGFloat = 5.6
+    private static let laneCenter: CGFloat = -1.3
+    static let baseBays = 3
+    let center: CGPoint, angle: Int, along: CGVector, street: CGVector
+    let building: CGRect, lawn: CGRect, apron: CGRect, canopy: CGRect, bounds: CGRect
+    /// Doorway, walk-in drop-off, and the stretcher-end transfer point of each permanent bay.
+    let door: CGPoint, curb: CGPoint, bays: [CGPoint]
+    let spill: CityTriageSpill
+    private let curbDepth: CGFloat
+
+    /// `center` is the lot midpoint. `street` points toward the road (+y for a road south of the lot).
+    static func make(center: CGPoint, street: CGVector, hospital: Int = 0, lots: [CGRect] = [],
+                     plaza: CGPoint? = nil, frontageCurb: (from: CGPoint, to: CGPoint)? = nil,
+                     isClear: (CGRect) -> Bool = { _ in true }) -> Self {
+        let angle = abs(street.dx) > abs(street.dy) ? (street.dx > 0 ? 12 : 4) : (street.dy < 0 ? 8 : 0)
+        return Self(center: center, angle: angle, hospital: hospital, lots: lots, plaza: plaza, frontageCurb: frontageCurb, isClear: isClear)
+    }
+
+    private init(center: CGPoint, angle: Int, hospital: Int, lots: [CGRect], plaza: CGPoint?,
+                 frontageCurb: (from: CGPoint, to: CGPoint)?, isClear: (CGRect) -> Bool) {
+        let heading = CityVoxelStack.directions[angle]
+        let along = CGVector(dx: CGFloat(heading.x), dy: CGFloat(heading.y)), street = CGVector(dx: -along.dy, dy: along.dx)
+        func p(_ u: CGFloat, _ v: CGFloat) -> CGPoint { Self.local(center, along, street, u, v) }
+        func r(_ u0: CGFloat, _ u1: CGFloat, _ v0: CGFloat, _ v1: CGFloat) -> CGRect { Self.rect(p(u0, v0), p(u1, v1)) }
+        let door = p(-1, 5.2), lawn = r(1, 11, Self.frontage, Self.depth)
+        let lane = frontageCurb ?? (from: p(12, Self.laneCenter), to: p(14, Self.laneCenter))
+        let curbDepth = Self.depth / 2 - ((lane.from.x - center.x) * street.dx + (lane.from.y - center.y) * street.dy)
+        (self.center, self.angle, self.along, self.street) = (center, angle, along, street)
+        (building, self.lawn, apron, canopy, bounds) = (r(-11, 1, Self.frontage, Self.depth), lawn, r(-11, 1, 0, Self.frontage), r(-3, 1, 3, Self.frontage), r(-11, 11, 0, Self.depth))
+        (self.door, curb, self.curbDepth) = (door, p(2.4, curbDepth), curbDepth)
+        bays = (0..<Self.baseBays).map { let b = Self.bayLocal($0, curbDepth: curbDepth); return p(b.u, b.v) }
+        spill = CityTriageSpill(hospital: hospital, door: door, lawn: lawn, lots: lots, plaza: plaza, curb: lane, isClear: isClear)
+    }
+    private static func local(_ c: CGPoint, _ a: CGVector, _ f: CGVector, _ u: CGFloat, _ v: CGFloat) -> CGPoint {
+        let back = depth / 2 - v
+        return CGPoint(x: c.x + a.dx * u + f.dx * back, y: c.y + a.dy * u + f.dy * back) }
+    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect { CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)) }
+    /// Apron stalls back in toward the building; bays beyond the apron park along the frontage curb lane, away from the triage side.
+    private static func bayLocal(_ k: Int, curbDepth: CGFloat) -> (u: CGFloat, v: CGFloat, stall: (CGFloat, CGFloat, CGFloat, CGFloat)) {
+        if k < baseBays { let u = -9.6 + 2.6 * CGFloat(k); return (u, 4.9, (u - 1.3, u + 1.3, 0.2, 5.4)) }
+        let u = -13.9 - 5.4 * CGFloat(k - baseBays)
+        return (u + 2.3, curbDepth, (u - 2.6, u + 2.6, curbDepth - 1.3, curbDepth + 1.3)) }
+    func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint { Self.local(center, along, street, u, v) }
+    var buildingCenter: CGPoint { building.cityCenter }
+    /// Red-cross lantern centre (world units, z above the lot's ground) on the canopy-side roof corner.
+    var lantern: SIMD3<Float> { let q = point(0, 6.6); return SIMD3(Float(q.x), Float(q.y), 5.4) }
+    var canopyLight: SIMD3<Float> { let q = point(-1, 4.3); return SIMD3(Float(q.x), Float(q.y), 2.1) }
+    /// Bay `k` for any `k ≥ 0`, so mutual-aid bays keep extending along the curb lane.
+    func bay(_ k: Int) -> CGPoint { let b = Self.bayLocal(max(0, k), curbDepth: curbDepth); return point(b.u, b.v) }
+    func stall(_ k: Int) -> CGRect {
+        let s = Self.bayLocal(max(0, k), curbDepth: curbDepth).stall
+        return Self.rect(point(s.0, s.2), point(s.1, s.3))
+    }
+    func cell(_ index: Int) -> CGPoint { spill.cell(index).center }
+    /// Masts use grid vertices between tents; later masts extend down the curb between spill cells.
+    func mast(_ k: Int) -> CGPoint {
+        switch k {
+        case 0: return point(3, 7.6)
+        case 1: return point(3, 11.6)
+        case 2: return point(9, 7.6)
+        case 3: return point(9, 11.6)
+        default: return point(13 + 2 * CGFloat(k - 4), 0.15)
+        }
+    }
+
+    static func choose(scape: CityScape, land: CGRect, occupancy: WorldSpace.Statics, excluding: [CGRect],
+                       hospital: Int = 0, depot: CGRect? = nil) -> Self? {
+        let valley = scape.worldLayout.valley
+        let roads = scape.roadNetwork.segments.filter { $0.isGrid && $0.layer != .country && $0.visible(above: valley) }
+        let solids: [WorldSpace.Statics.Tag: CGFloat] = [.plot: 4, .building: 0, .road: 0, .avenue: 0, .river: 0, .bridge: 0,
+            .terrain: 0, .fixture: 0, .tree: 0, .shop: 0, .prop: 0, .lamp: 0, .woodland: 0, .campClearing: 0]
+        let fixed = WorldSpace.Statics.TagTable(solids)
+        let regular = WorldSpace.Statics.TagTable(solids.merging([.parkingLot: 0, .parkingDriveway: 0]) { _, new in new })
+        var protected = excluding
+        protected += [CityBridge.natureClearance, CityVoxelWaterfront.quayBox.footprint,
+                      CityVoxelWaterfront.boothBox.footprint, CityVoxelWaterfront.lanternBox.footprint]
+        protected += scape.plazas.map { CGPoint(x: $0.x, y: $0.y).citySquare(4) }
+        if let depot { protected.append(depot.cityInset(-10)) }
+        let forbidden = CitySceneStaticPaths.ProjectedCullIndex(bounds: protected, cellSize: 16)
+        let focus = land.cityCenter, depotCenter = depot?.cityCenter ?? focus
+        typealias Candidate = (center: CGPoint, road: CityRoadNetwork.Segment, side: CGFloat, score: CGFloat, tie: Int)
+        var best: Candidate?
+        func bounds(_ center: CGPoint, horizontal: Bool) -> CGRect {
+            let halfX = (horizontal ? Self.length : Self.depth) / 2, halfY = (horizontal ? Self.depth : Self.length) / 2
+            return CGRect(x: center.x - halfX, y: center.y - halfY, width: 2 * halfX, height: 2 * halfY)
+        }
+        func consider(_ center: CGPoint, road: CityRoadNetwork.Segment, side: CGFloat, inside: CGRect, table: WorldSpace.Statics.TagTable) {
+            let rect = bounds(center, horizontal: road.isHorizontal)
+            let score = 0.6 * center.cityDistance(focus) + 0.4 * center.cityDistance(depotCenter)
+            if let best, score > best.score { return }
+            guard inside.contains(rect), !forbidden.intersectsAny(rect), occupancy.isClear(rect, against: table) else { return }
+            let tie = cityStableByteHash("hospital-\(center.x)-\(center.y)")
+            if let best, (score, tie) >= (best.score, best.tie) { return }
+            best = (center, road, side, score, tie)
+        }
+        // Enumerate only grid points in a legal frontage band instead of scanning the whole map.
+        let inner = land.cityInset(8)
+        for road in roads {
+            let a = max(road.range.lowerBound + Self.length / 2, road.station(inner.origin))
+            let b = min(road.range.upperBound - Self.length / 2, road.station(inner.cityEnd))
+            let axis = road.cross(road.a)
+            guard a <= b else { continue }
+            for side: CGFloat in [-1, 1] {
+                let v0 = axis + side * (road.half + Self.depth / 2 + 0.5)
+                let v1 = axis + side * (road.half + Self.depth / 2 + 2)
+                for v in stride(from: ceil(min(v0, v1) / 2) * 2, through: max(v0, v1), by: 2) {
+                    for u in stride(from: ceil(a / 2) * 2, through: b, by: 2) {
+                        let center = road.point(along: u, offset: v - axis)
+                        if inner.contains(center) { consider(center, road: road, side: side, inside: land, table: regular) }
+                    }
+                }
+            }
+        }
+        // A narrow frontage strip can fall between two 2-u grid lines. Try its actual midline
+        // without weakening clearance, land containment or the required road gap.
+        if best == nil {
+            for road in roads {
+                let a = max(road.range.lowerBound + 2, road.station(land.origin))
+                let b = min(road.range.upperBound - 2, road.station(land.cityEnd))
+                guard a <= b else { continue }
+                for side: CGFloat in [-1, 1] {
+                    let offset = side * (road.half + Self.depth / 2 + 1.25)
+                    for u in stride(from: ceil(a / 2) * 2, through: b, by: 2) {
+                        consider(road.point(along: u, offset: offset), road: road, side: side, inside: land, table: regular)
+                    }
+                }
+            }
+        }
+        // A parking fallback may replace parking paint, but must still fit on dry, unreserved land.
+        var replacedLot: String?
+        if best == nil {
+            for lot in scape.parkingLots.sorted(by: { a, b in
+                let areaA = a.rect.width * a.rect.height, areaB = b.rect.width * b.rect.height
+                return areaA == areaB ? a.id < b.id : areaA > areaB
+            }) {
+                for road in roads where road.contains(lot.roadAccess) {
+                    let center = lot.rect.cityCenter, side: CGFloat = road.cross(center) < road.cross(road.a) ? -1 : 1
+                    consider(center, road: road, side: side, inside: land.intersection(lot.rect), table: fixed)
+                }
+                if best != nil { replacedLot = lot.id; break }
+            }
+        }
+        guard let pick = best else { return nil }
+        let road = pick.road, side = pick.side
+        let street = road.isHorizontal ? CGVector(dx: 0, dy: -side) : CGVector(dx: -side, dy: 0)
+        let along = CGVector(dx: street.dy, dy: -street.dx), direction: CGFloat = road.isHorizontal ? along.dx : along.dy
+        let lane = road.point(along: road.station(pick.center) + 12 * direction, offset: side * road.half / 2)
+        let lots = scape.parkingLots.compactMap { $0.id == replacedLot ? nil : $0.rect }
+        let plaza = scape.plazas.lazy.map { CGPoint(x: $0.x, y: $0.y) }
+            .min { $0.cityDistance(pick.center) < $1.cityDistance(pick.center) }
+        return make(center: pick.center, street: street, hospital: hospital, lots: lots,
+                    plaza: plaza, frontageCurb: (lane, lane.cityShift(along, 2))) {
+            occupancy.isClear($0, against: fixed) && !excluding.contains(where: $0.intersects)
+        }
+    }
+}
+extension CityVoxelCivic {
+    /// Hospital palette and texel measures (W44 §3); storey 2.4 u, plinth 0.4 u, 12 × 8 u footprint centred on the pivot.
+    enum Hospital {
+        static let stone: UInt32 = 0xD9D4C7, shade: UInt32 = 0xA9A396, roof: UInt32 = 0x8C9AA3, glass: UInt32 = 0x6FB7C2, crossRed: UInt32 = 0xE5383B
+        static let crossWhite: UInt32 = 0xF7F5EF, canopy: UInt32 = 0xECEBE4, mast: UInt32 = 0x5A6068, interior: UInt32 = 0x2B3A4A, hoop: UInt32 = 0x3F4A52
+        static let halfLength = Units.texels(6), halfDepth = Units.texels(4), storey = Units.texels(2.4), plinth = Units.texels(0.4), doorX = Units.texels(4)
+        static let windowPitch = Units.texels(1.6), windowWidth = Units.texels(0.8), windowHeight = Units.texels(1.0), lanternSide = Units.texels(1.2)
+        static let plantX = [-Units.texels(4.2), -Units.texels(2.2)], plantY = -Units.texels(1.6)
+        static let plantZ = 2 * storey + 3, plantHeight = Units.texels(0.6)
+        static func fan() -> CityVoxelStack {
+            var fan = CityVoxelStack()
+            fan.box(-1, -9, 0, 2, 18, 1, roof, material: .metal)
+            fan.box(-9, -1, 0, 18, 2, 1, roof, material: .metal)
+            fan.box(-2, -2, 1, 4, 4, 1, shade, material: .metal)
+            return fan
+        }
+    }
+    /// Rebuild buckets: 8 lit-window steps (ward occupancy) × 4 door-slide steps.
+    struct HospitalLook: Hashable, Sendable {
+        let lit: Int, door: Int
+        init(occupancy: Double = 0, doorOpen: Double = 0) {
+            lit = Int((7 * Curve.ss(0, 1, occupancy)).rounded())
+            door = Int((3 * min(1, max(0, doorOpen))).rounded()) }
+        /// `0.35 + 0.65·ss(0, 1, P_in/C)` at bucket resolution; higher buckets only add lit windows.
+        var litFraction: Double { 0.35 + 0.65 * Double(lit) / 7 }
+        var key: String { "hospital.l\(lit).d\(door)" } }
+    static func hospital(_ look: HospitalLook) -> CityVoxelStack {
+        var mason = Mason(look: Look(state: .free), seed: 53)
+        mason.hospital(look)
+        return mason.stack }
+    /// Lit wards glow warm at night through the transom group; brownout darkens them. The lantern (group 0) never goes off.
+    static func hospitalEmission(night: Double, powered: Bool = true) -> Mask {
+        .init(plan: nil, powered: powered, light: .init(darkness: night), material: .init(running: true)) }
 }
 private enum Palette {
     static let ink: UInt32 = 0x2B2E3F, paper: UInt32 = 0xF4ECDB, trim: UInt32 = 0xE9DEC8, trimLight: UInt32 = 0xF4EBD8, cornice: UInt32 = 0xD3C5AB, plinth: UInt32 = 0x7A726B
@@ -165,6 +365,63 @@ private enum Palette {
     static let soot: UInt32 = 0x1F2028, hoop: UInt32 = 0x5C5F69 }
 private typealias Span = Pavilion.RoofSpan
 private typealias Part = (s: Span, top: Int, facade: UInt32)
+private extension Mason {
+    /// Wall patch on hospital face 0 (+y), 1 (+x), 2 (−y) or 3 (−x); `a` runs from the face's low corner, `proud` texels beyond the wall plane.
+    mutating func ward(_ face: Int, _ a: Int, _ z: Int, _ w: Int, _ h: Int, proud p: Int, _ color: UInt32, _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0, group: UInt16 = 0) {
+        let hx = Civic.Hospital.halfLength, hy = Civic.Hospital.halfDepth
+        switch face {
+        case 0: box(-hx + a, hy - inset, z, w, p, h, color, material, emission: emission, group: group)
+        case 1: box(hx - inset, -hy + a, z, p, w, h, color, material, emission: emission, group: group)
+        case 2: box(-hx + a, -hy + inset - p, z, w, p, h, color, material, emission: emission, group: group)
+        default: box(-hx + inset - p, -hy + a, z, p, w, h, color, material, emission: emission, group: group) } }
+    /// Masonry hospital: plinth, limestone wards with white string courses, windows on every face, emergency canopy, roof plant and the lantern.
+    mutating func hospital(_ look: Civic.HospitalLook) {
+        typealias H = Civic.Hospital
+        let hx = H.halfLength, hy = H.halfDepth, storey = H.storey, eave = 2 * storey, plinth = H.plinth, w = H.windowWidth, h = H.windowHeight
+        box(-hx, -hy, 0, 2 * hx, 2 * hy, plinth, H.shade, ao: 70)
+        box(-hx + inset, -hy + inset, plinth, 2 * hx - 2 * inset, 2 * hy - 2 * inset, eave - plinth, H.stone)
+        for z in [storey, eave - 1] { box(-hx + inset - 1, -hy + inset - 1, z, 2 * hx - 2 * inset + 2, 2 * hy - 2 * inset + 2, 1, H.crossWhite) }
+        // Golden-ratio ranks spread lit wards evenly and nest: a higher occupancy bucket only lights more rooms.
+        var rank = 0
+        for face in 0..<4 {
+            let length = face % 2 == 0 ? 2 * hx : 2 * hy, count = (length - 40) / H.windowPitch, start = (length - count * H.windowPitch) / 2
+            for k in 0..<count { let a = start + k * H.windowPitch + (H.windowPitch - w) / 2
+                for floor in 0..<2 {
+                    if face == 0, floor == 0, abs(a + w / 2 - (H.doorX + hx)) < H.windowPitch { continue }
+                    let z = floor * storey + plinth + 16, lit = (Double(rank) * 0.618_033_988_75).truncatingRemainder(dividingBy: 1) < look.litFraction
+                    rank += 1
+                    ward(face, a - 2, z - 2, w + 4, h + 4, proud: 1, H.shade)
+                    ward(face, a, z, w, h, proud: 2, H.glass, .glass, emission: lit ? 165 : 0, group: lit ? Mask.transom : 0) } } }
+        // Double door: leaves slide 0.6 u apart in 3 steps over a dark lobby.
+        let door = H.doorX + hx, leaf = Units.texels(0.8), tall = Units.texels(2.1), slide = Units.texels(0.6) * look.door / 3
+        ward(0, door - leaf - 4, plinth, 2 * leaf + 8, tall + 4, proud: 1, H.mast, .metal)
+        ward(0, door - leaf, plinth, 2 * leaf, tall, proud: 2, H.interior, .matte)
+        for (x, sign) in [(door - leaf, -1), (door, 1)] { ward(0, x + sign * slide, plinth, leaf, tall, proud: 3, H.glass, .glass) }
+        // Emergency canopy 4 × 2.6 u over the door: deck at 2.2 u, crossRed fascia, four mast posts.
+        let c0 = Units.texels(2), c1 = hx, deck = Units.texels(2.2), front = hy + Units.texels(2.6) - inset, post = Units.texels(0.2)
+        box(c0, hy - inset, deck, c1 - c0, front - hy + inset, post, H.canopy)
+        box(c0 - 1, front, deck + 1, c1 - c0 + 2, 1, Units.texels(0.15), H.crossRed)
+        for x in [c0 - 1, c1] { box(x, hy - inset, deck + 1, 1, front - hy + inset, Units.texels(0.15), H.crossRed) }
+        Voxels.corners(x: (c0 + 2, c1 - post - 2), y: (hy - inset + 2, front - post - 1)) { x, y in box(x, y, 0, post, post, deck, H.mast, .metal) }
+        // Flat membrane roof inside a 0.3 u parapet with white coping, plus two HVAC housings (fans spin as overlays).
+        let ix = hx - inset, iy = hy - inset, wall = 4, parapet = Units.texels(0.3)
+        box(-ix, -iy, eave, 2 * ix, 2 * iy, 3, H.roof, .slate)
+        for (x, y, dx, dy) in [(-ix, iy - wall, 2 * ix, wall), (-ix, -iy, 2 * ix, wall), (-ix, -iy + wall, wall, 2 * iy - 2 * wall), (ix - wall, -iy + wall, wall, 2 * iy - 2 * wall)] {
+            box(x, y, eave, dx, dy, parapet - 2, H.shade)
+            box(x, y, eave + parapet - 2, dx, dy, 2, H.crossWhite) }
+        for x in H.plantX {
+            box(x, H.plantY, H.plantZ, Units.texels(1.2), Units.texels(0.8), H.plantHeight, H.roof, .metal)
+            box(x + 11, H.plantY + 4, H.plantZ + H.plantHeight, 20, 20, 1, H.hoop, .metal) }
+        // Lantern: a 1.2 u cube centred at z 5.4 u with a lit red cross on all four faces and the top, so every quarter-turn view sees one.
+        let side = H.lanternSide, lx = Units.texels(5) - side / 2, ly = Units.texels(3) - side / 2, lz = Units.texels(5.4) - side / 2
+        let arm = Units.texels(0.9), bar = Units.texels(0.3), a0 = (side - arm) / 2, b0 = (side - bar) / 2
+        box(lx, ly, lz, side, side, side, H.crossWhite, .glass, emission: 150)
+        func cross(_ place: (_ a: Int, _ b: Int, _ w: Int, _ h: Int) -> Void) { place(a0, b0, arm, bar); place(b0, a0, bar, b0 - a0); place(b0, b0 + bar, bar, a0 + arm - b0 - bar) }
+        cross { a, b, w, h in box(lx + a, ly + side, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
+        cross { a, b, w, h in box(lx + a, ly - 1, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
+        cross { a, b, w, h in box(lx + side, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
+        cross { a, b, w, h in box(lx - 1, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
+        cross { a, b, w, h in box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
 private struct Mason: CityVoxelMason {
     typealias Doorway = (door: Civic.Door, along: Int)
     var stack = Voxels()
@@ -360,20 +617,44 @@ private struct Mason: CityVoxelMason {
 extension CityRenderer {
     func civicLampCount(_ plot: CityPlot, _ sample: CityPalette.Sample, powered: Bool) -> Int {
         civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
-    func drawVoxelCivicMass(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look) {
+    func drawVoxelCivicMass(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
+                            accretion: AccretionWord = .zero) {
         let type = plot.civicArchetype, silo = index == type.halls.count, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
         let at = IsoProjection.project(pivot.x, pivot.y), state = CalmCityStyle.buildingState(for: plot)
         let look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         let top: Int?
         if case let .scaffold(height) = mass.form { top = height } else { top = nil }
-        let suffix = ".part.\(index)" + (top.map { ".cut.\($0)" } ?? ""), key = look.key(type, silo: silo) + suffix
-        func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: index)) { stack in
+        let word = silo ? .zero : accretion, suffix = ".part.\(index)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word), key = look.key(type, silo: silo) + suffix
+        func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: index, accretion: word)) { stack in
             if let top { let span = Units.texels(max(plot.w, plot.d))
                 stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) } } }
         if shadow { return drawVoxelShadow(context: &context, key: look.silhouetteKey(type, silo: silo) + suffix, at: at, modelKey: key, build: build) }
         let lighting = civicLighting(plot, .init(darkness: sample.night), powered: powered, silo: silo, look: look)
         let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
         drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
+    /// Draws the cached hospital model at the site's building centre, turned to face its street. Lantern and canopy lights come from `gatherHospitalLights`.
+    func drawHospital(_ context: inout GraphicsContext, site: CityHospitalSite, look: CityVoxelCivic.HospitalLook, sample: CityPalette.Sample,
+                      groundZ: CGFloat = 0, powered: Bool = true, load: Double = 0, shadow: Bool) {
+        let c = site.buildingCenter, at = IsoProjection.project(c.x, c.y, groundZ)
+        func build() -> CityVoxelStack { Civic.hospital(look) }
+        if shadow {
+            return drawVoxelShadow(context: &context, key: "hospital.shell.d\(look.door)", at: at, angle: site.angle,
+                                   elevation: Units.texels(groundZ), modelKey: look.key, build: build)
+        }
+        drawVoxel(context: &context, key: look.key, at: at, angle: site.angle, surfaceZ: groundZ,
+                  emission: Civic.hospitalEmission(night: sample.night, powered: powered), build: build)
+        typealias H = Civic.Hospital
+        let turns = (voxelFrame?.time ?? 0) * (0.5 + 1.5 * Curve.ss(0, 2, load))
+        let spin = reduceMotion || !powered ? 0 : Int((turns.truncatingRemainder(dividingBy: 0.25) * 16).rounded(.down))
+        let z = groundZ + Units.world(H.plantZ + H.plantHeight + 1)
+        for x in H.plantX {
+            let hub = CityVoxelStack.rotated(SIMD3(Float(x + 21), Float(H.plantY + 14), 0), angle: site.angle)
+            let p = IsoProjection.project(c.x + CGFloat(hub.x) / Units.groundTexelsPerWorldUnit,
+                                          c.y + CGFloat(hub.y) / Units.groundTexelsPerWorldUnit, z)
+            drawVoxel(context: &context, key: "hospital.fan", at: p, angle: (site.angle + spin) & 15,
+                      surfaceZ: z, nearbyLights: false, build: H.fan)
+        }
+    }
     private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, silo: Bool = false, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
         guard powered, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)

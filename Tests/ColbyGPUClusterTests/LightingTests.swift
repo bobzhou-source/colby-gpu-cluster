@@ -688,6 +688,93 @@ final class CityVoxelLightingTests: XCTestCase {
 }
 
 @MainActor
+final class HospitalLightingTests: XCTestCase {
+    func testHospitalFitsBundledDistrictsWithoutTouchingReservedGround() throws {
+        let epoch = CityDioramaFixture.snapshot.generatedAt
+        for fixture: CityRenderHarness.Fixture in [.colby, .demo, .civic] {
+            let scape = CityScape.build(snapshot: CityRenderHarness.fixture(fixture, date: epoch))
+            let land = scape.groundBounds, occupancy = WorldSpace.Statics(scape: scape)
+            let titan = CityVoxelTitan.center(in: land, civicPlots: scape.plots.filter(\.isCivic))
+            let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-6)
+            let blocked = [titanZone, CityVoxelGolemMeadow.footprint(center: titanZone.cityCenter)]
+            let site = try XCTUnwrap(CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: blocked), fixture.rawValue)
+            XCTAssertTrue(land.contains(site.bounds))
+            XCTAssertFalse(blocked.contains(where: site.bounds.intersects))
+            XCTAssertTrue(occupancy.isClear(rect: site.bounds, blockedBy: [.road, .avenue, .river, .bridge, .building, .terrain]))
+        }
+    }
+
+    func testFrontageFollowsStreetAndTriageSpillsWithoutRepeatingSeats() {
+        for street in [CGVector(dx: 0, dy: 1), CGVector(dx: -1, dy: 0), CGVector(dx: 0, dy: -1), CGVector(dx: 1, dy: 0)] {
+            let site = CityHospitalSite.make(center: CGPoint(x: 51, y: -37), street: street, hospital: 7)
+            let apron = site.apron.cityCenter, building = site.buildingCenter
+            XCTAssertGreaterThan((apron.x - building.x) * street.dx + (apron.y - building.y) * street.dy, 0)
+            XCTAssertTrue(site.bounds.contains(site.building))
+            XCTAssertTrue(site.bounds.contains(site.lawn))
+            XCTAssertTrue(site.bounds.contains(site.apron))
+            XCTAssertEqual(site.bays.count, 3)
+            for i in site.bays.indices { XCTAssertTrue(site.apron.contains(site.stall(i))) }
+            let centers = (0...400).map(site.cell)
+            XCTAssertEqual(Set(centers.map { SIMD2(Double($0.x), Double($0.y)) }).count, centers.count)
+            XCTAssertTrue(site.lawn.contains(centers[0]))
+            XCTAssertFalse(site.bounds.contains(centers[400]))
+            XCTAssertEqual(site.spill.cell(400).closure, "triage:7:400")
+        }
+    }
+
+    func testHospitalHasAnEmissiveSideCrossFromEveryQuarterTurn() {
+        let hospital = CityVoxelCivic.hospital(.init(occupancy: 0.6))
+        for angle in [0, 4, 8, 12] {
+            let sprite = hospital.rasterize(angle: angle, stride: 3)
+            XCTAssertTrue(sprite.pixels.contains {
+                $0.color == CityVoxelCivic.Hospital.crossRed && $0.emission > 0 && $0.normal.z == 0
+            }, "quarter turn \(angle) must show an emissive cross on a side, not just on the top")
+        }
+    }
+
+    func testLanternNeverBlacksOutAndStopsPulsingUnderReduceMotion() {
+        func intensity(_ night: Double, _ overload: Double, _ time: Double, still: Bool = false) -> Float {
+            CityMedicalLights.lantern(at: .zero, night: night, overload: overload, time: time, reduceMotion: still).intensity
+        }
+        XCTAssertEqual(intensity(0, 1, 0.75), 0.25 * 0.85, accuracy: 0.0001)
+        XCTAssertEqual(intensity(1, 0, 0.4), 1.08, accuracy: 0.0001)
+        XCTAssertEqual(intensity(1, 1, 0.25), 1.15, accuracy: 0.0001)
+        XCTAssertEqual(intensity(0.5, 1, 0.75, still: true), intensity(0.5, 1, 0.25, still: true))
+        XCTAssertEqual(intensity(0.5 - 0.00001, 1, 0.75), intensity(0.5 + 0.00001, 1, 0.75), accuracy: 0.0001)
+    }
+
+    func testFloodlightAimsAtLawnAndUsesNarrowerConeThanHeadlights() throws {
+        let target = CGPoint(x: 10, y: 0)
+        let light = CityMedicalLights.floodlight(at: .zero, toward: target, level: 0.5, night: 1)
+        let beam = CityPixelLight.direction(beam: try XCTUnwrap(light.beamHeading))
+        let offAxis = SIMD3<Float>(-2, -0.8, 0) // 22°: inside the default 28° half-angle, outside the 19° floodlight.
+        XCTAssertEqual(CityPixelLighting.aperture(beam, offAxis, 4, slope: light.coneSlope), 0)
+        XCTAssertGreaterThan(CityPixelLighting.aperture(beam, offAxis, 4), 0)
+        XCTAssertGreaterThan(CityPixelLighting.aperture(beam, SIMD3(-2, 0, 0), 4, slope: light.coneSlope), 0)
+        XCTAssertEqual(light.intensity, 0.5)
+        XCTAssertEqual(CityMedicalLights.floodlight(at: .zero, toward: target, level: 0.5, night: 0.2).intensity, 0)
+    }
+
+    func testBurnoutDeepensBeaconWithoutResettingPulseAndHearthCanHoldStill() {
+        func beacon(_ depth: Double) -> CityPixelLight {
+            CityMedicalLights.burnoutBeacon(at: .zero, beta: depth, scale: depth, time: 137.13, night: 1, reduceMotion: false)
+        }
+        XCTAssertEqual(beacon(1).color, 0xFFB020)
+        XCTAssertEqual(beacon(4).color, 0xFF3B30)
+        XCTAssertLessThan(beacon(2.5).color, beacon(1).color)
+        XCTAssertGreaterThan(beacon(2.5).color, beacon(4).color)
+        XCTAssertEqual(beacon(2 - 0.00001).intensity, beacon(2 + 0.00001).intensity, accuracy: 0.0001)
+
+        func hearth(_ time: Double, still: Bool = false) -> CityPixelLight {
+            CityMedicalLights.hearth(at: .zero, flame: 0.7, time: time, night: 1, reduceMotion: still)
+        }
+        XCTAssertGreaterThan(hearth(1.0 / 24).intensity, hearth(3.0 / 24).intensity)
+        XCTAssertEqual(hearth(1.0 / 24).intensity, hearth(5.0 / 24).intensity, accuracy: 0.0001)
+        XCTAssertEqual(hearth(1.0 / 24, still: true), hearth(3.0 / 24, still: true))
+    }
+}
+
+@MainActor
 final class BrakeLightTests: XCTestCase {
     func testRoadLampsProjectOppositeBeamsAndBrakingIntensifiesOnlyTheRear() throws {
         var car = CityVehicle(id: "car", x: 0, y: 0, kind: .commute(RGB(r: 120, g: 150, b: 160)),

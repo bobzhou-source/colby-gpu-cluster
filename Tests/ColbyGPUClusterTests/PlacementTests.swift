@@ -695,6 +695,135 @@ final class CityUnifiedPlacementTests: XCTestCase {
         ]
     }
 
+    func testClusterStampsClearOfGraph() throws {
+        let fixture = CityDioramaFixture.self, graph = fixture.graph
+        let plot = try XCTUnwrap(fixture.scape.plots.first(where: { !($0.isCivic) && graph.doorway(forPlot: $0.id) != nil }))
+        let doorway = graph.nodes[try XCTUnwrap(graph.doorway(forPlot: plot.id))].point
+        var axes = DurationBank()
+        for axis in DurationBank.Axis.allCases { axes[axis].seed(14 * 86_400) }
+        let input = CityDistrictClusters.Plot(id: plot.id, doorway: doorway, axes: axes)
+        let occupancy = fixture.paths.occupancy, before = graph.neighbors
+        let placement = try XCTUnwrap(CityDistrictClusters.place([input], in: fixture.paths.groundWorldBounds,
+                                                   occupancy: occupancy, graph: graph).first)
+        let solids = placement.stamps.filter { !$0.flat }
+        XCTAssertFalse(solids.isEmpty)
+        var openLegs: [(CGPoint, CGPoint)] = []
+        for i in graph.nodes.indices {
+            for j in before[i] where j > i && graph.nodes[j].deckOrd == 0 && graph.nodes[i].deckOrd == 0 {
+                openLegs.append((graph.nodes[i].point, graph.nodes[j].point))
+            }
+        }
+        for stamp in solids {
+            let target = 0.6 + stamp.radius
+            XCTAssertGreaterThanOrEqual(graph.clearance(at: stamp.center, upTo: target), target)
+            XCTAssertFalse(openLegs.contains { cityPointSegmentDistance(stamp.center, $0.0, $0.1) < target - 1e-8 })
+        }
+        var occupied = occupancy
+        placement.registerSolids(in: &occupied)
+        XCTAssertEqual(occupied.footprints.dropFirst(occupancy.footprints.count).map(\.rect), solids.map(\.rect))
+        XCTAssertEqual(graph.neighbors, before)
+        XCTAssertGreaterThan(placement.model(at: doorway).heightRange.upperBound, 1)
+    }
+
+    func testSpillContinuesPastBucketAndPlotPriorityIsOrderIndependent() throws {
+        let open = CGRect(x: -60, y: -60, width: 120, height: 120)
+        func plot(_ id: String, _ door: CGPoint, _ seed: UInt64, _ depth: Double) -> CityDistrictClusters.Plot {
+            var bank = DurationBank()
+            for axis in DurationBank.Axis.allCases { bank[axis].seed(LadderKit(axis).tau * expm1(depth)) }
+            return .init(id: id, doorway: door, axes: bank, seed: seed)
+        }
+        func place(_ plots: [CityDistrictClusters.Plot]) -> [CityDistrictClusters.Placement] {
+            CityDistrictClusters.place(plots, in: open, isClear: { _ in true }, clearance: { _, target in target })
+        }
+        let shallow = try XCTUnwrap(place([plot("a", .zero, 71, 8)]).first)
+        let deepInput = plot("a", .zero, 71, 12)
+        let deep = try XCTUnwrap(place([deepInput]).first)
+        XCTAssertGreaterThan(deep.stamps.count, shallow.stamps.count)
+        XCTAssertTrue(Set(shallow.stamps.map(\.cell)).isSubset(of: Set(deep.stamps.map(\.cell))))
+        XCTAssertNotEqual(shallow.key, deep.key)
+        let other = plot("b", CGPoint(x: 3, y: -1), 91, 12)
+        let standalone = try XCTUnwrap(place([other]).first)
+        let both = place([deepInput, other])
+        XCTAssertEqual(both, place([other, deepInput]))
+        let a = Set(both[0].stamps.map(\.cell)), b = Set(both[1].stamps.map(\.cell))
+        let ac = Set(deep.stamps.map(\.cell)), bc = Set(standalone.stamps.map(\.cell)), shared = ac.intersection(bc)
+        XCTAssertFalse(shared.isEmpty)
+        XCTAssertTrue(a.isDisjoint(with: b))
+        XCTAssertEqual(a.union(b), ac.union(bc))
+        for c in shared {
+            let aWins = SplitMix64.mix(c.seed ^ deepInput.seed) >= SplitMix64.mix(c.seed ^ other.seed)
+            XCTAssertEqual(a.contains(c), aWins)
+        }
+    }
+
+    func testBurnoutAndShantytownKeepGrowingAndUnwindToZero() {
+        let area = CGRect(x: -64, y: -64, width: 128, height: 128)
+        for axis in [DurationBank.Axis.burn, .jobless] {
+            let ladder = LadderKit(axis)
+            var age = DurationIntegrator(), lastCount = 0.0
+            var previous = Set<CityDistrictClusters.Cell>()
+            let seconds = [0, 600, 3_600, 21_600, 86_400, 259_200, 604_800].map(Double.init)
+                          + [ladder.tau * expm1(10), ladder.tau * expm1(13)]
+            for time in seconds + seconds.reversed().dropFirst() {
+                let rising = time >= age.age
+                age.seed(time)
+                let amounts = axis == .burn ? CityDistrictRungs.burnout(age) : CityDistrictRungs.shantytown(age, members: 16)
+                let count = amounts.reduce(0.0) { $0 + $1.count }
+                var axes = DurationBank()
+                axes[axis] = age
+                let plan = CityDistrictClusters.place([.init(id: "test", doorway: .zero, axes: axes)], in: area,
+                                                      isClear: { _ in true }, clearance: { _, target in target })[0]
+                let cells = Set(plan.stamps.map(\.cell))
+                if rising {
+                    XCTAssertGreaterThanOrEqual(count, lastCount)
+                    XCTAssertTrue(previous.isSubset(of: cells))
+                } else {
+                    XCTAssertLessThanOrEqual(count, lastCount)
+                    XCTAssertTrue(cells.isSubset(of: previous))
+                }
+                if time == seconds.last {
+                    XCTAssertGreaterThan(count, lastCount)
+                    XCTAssertGreaterThan(cells.count, previous.count)
+                }
+                if time == 0 { XCTAssertTrue(amounts.isEmpty && cells.isEmpty) }
+                (lastCount, previous) = (count, cells)
+            }
+        }
+    }
+
+    func testTriageFourHundredSeatsContinuePastLawnAndCloseCurb() throws {
+        let site = CityHospitalSite.make(center: .zero, street: .init(dx: 0, dy: 1), hospital: 4,
+            lots: [.init(x: 20, y: -4, width: 10, height: 8)], plaza: .init(x: 38, y: -4),
+            frontageCurb: (from: .init(x: 5, y: 10), to: .init(x: 35, y: 10)))
+        let chain = site.spill, end = (400 - 1) / CityTriageSpill.seatsPerCell
+        let cells = (0...end).map(chain.cell)
+        XCTAssertEqual(Set(cells.map(\.stage)), [.lawn, .parking, .plaza, .curb])
+        XCTAssertEqual(cells.map(\.stage), cells.map(\.stage).sorted())
+        XCTAssertEqual(cells.last?.stage, .curb)
+        XCTAssertEqual(site.cell(end), chain.cell(end).center)
+        XCTAssertEqual(chain.seat(399).cityDistance(chain.cell(end).center), 0.64, accuracy: 1e-8)
+        let curb = chain.closures(throughCell: end)
+        XCTAssertEqual(curb.count, end - chain.firstCurbCell + 1)
+        XCTAssertEqual(curb.first?.key, "triage:4:\(chain.firstCurbCell)")
+        XCTAssertEqual(curb.last?.key, "triage:4:\(end)")
+        XCTAssertTrue(chain.closures(throughCell: chain.firstCurbCell - 1).isEmpty)
+        for (a, b) in zip(curb, curb.dropFirst()) {
+            XCTAssertEqual(a.rect.cityCenter.cityDistance(b.rect.cityCenter), 2, accuracy: 1e-8)
+        }
+        let last = try XCTUnwrap(curb.last?.rect)
+        let revisions = WorldSpace.Closures(footprints: curb.map(\.rect))
+        XCTAssertTrue(revisions.blocks(last.cityCenter, last.cityCenter))
+        XCTAssertFalse(WorldSpace.Closures.empty.blocks(last.cityCenter, last.cityCenter))
+        var graph = CityDioramaFixture.graph
+        XCTAssertTrue(graph.setDynamicClosures(revisions))
+        XCTAssertFalse(graph.setDynamicClosures(revisions))
+        XCTAssertFalse(graph.permits(last.cityCenter, last.cityCenter))
+        XCTAssertTrue(graph.setDynamicClosures(.empty))
+        XCTAssertTrue(graph.permits(last.cityCenter, last.cityCenter))
+        XCTAssertEqual(chain.cell(100_000).center.y, last.midY)
+        XCTAssertGreaterThan(chain.cell(100_000).center.x, last.midX)
+    }
+
     func testPlacementAuditWhenEnabled() {
         guard ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] == "1" else { return }
         for world in worlds {

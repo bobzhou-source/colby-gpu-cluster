@@ -5,7 +5,7 @@ description: Use when an agent needs to check which GPUs are free on the Colby C
 
 # Colby GPU Cluster
 
-Native macOS menu-bar app (Swift 6, SwiftUI, macOS 14+, no third-party dependencies) that shows the Colby HPC Slurm GPU partition as an isometric city of nodes, running jobs and the pending queue. Source: https://github.com/bobzhou-source/colby-gpu-cluster
+Native macOS menu-bar app (Swift 6, SwiftUI, macOS 15+, no third-party dependencies) that shows the Colby HPC Slurm GPU partition as an isometric city of nodes, running jobs and the pending queue. Source: https://github.com/bobzhou-source/colby-gpu-cluster
 
 ## Agent instructions
 

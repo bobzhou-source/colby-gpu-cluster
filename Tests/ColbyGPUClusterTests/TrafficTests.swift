@@ -2,6 +2,134 @@ import CoreGraphics
 import XCTest
 @testable import ColbyGPUCluster
 
+@MainActor
+final class TrafficTests: XCTestCase {
+    func testW43FleetFormulas() {
+        XCTAssertEqual([0, 1, 16, 160, 640, 3_200].map(CityFleet.carCount(population:)), [0, 1, 3, 30, 120, 600])
+        XCTAssertEqual([0, 200_000_000, 2_000_000_000, 20_000_000_000].map(CityFleet.truckCount(ioBytesPerSecond:)), [2, 5, 12, 21])
+        XCTAssertEqual(CityFleet.dispatchRate(band: 1, pulse: 1), 1 / 30, accuracy: 1e-12)
+        XCTAssertEqual(CityFleet.berthCount(depth: 3.8), 4)
+    }
+
+    func testW43GarageRisesAndDrainsBeforeUnwinding() {
+        var garage = CityGarage()
+        for _ in 0..<8_825 { garage.step(demand: 33, stalls: 30, topInUse: false, dt: 1) }
+        XCTAssertEqual(garage.levels, 2)
+        XCTAssertEqual(garage.openLevels, 1, "An unfinished deck cannot accept reservations")
+        XCTAssertEqual(garage.phase, .raising)
+        let low = garage.deckTexels(level: 1)
+        for _ in 0..<30 { garage.step(demand: 33, stalls: 30, topInUse: false, dt: 1) }
+        XCTAssertEqual(garage.openLevels, 2)
+        XCTAssertEqual(garage.deckTexels(level: 1), 32)
+        XCTAssertLessThan(low, garage.deckTexels(level: 1))
+        for _ in 0..<1_200 { garage.step(demand: 33, stalls: 30, topInUse: true, dt: 1) }
+        XCTAssertEqual(garage.phase, .open, "A successful new deck must not make itself surplus")
+        for _ in 0..<60 { garage.step(demand: 14, stalls: 30, topInUse: true, dt: 1) }
+        XCTAssertEqual(garage.phase, .draining)
+        XCTAssertEqual(garage.openLevels, 1, "The barricade stops new reservations, not the existing occupants")
+        XCTAssertEqual(garage.deckTexels(level: 1), 32)
+        for _ in 0..<16 { garage.step(demand: 14, stalls: 30, topInUse: false, dt: 1) }
+        XCTAssertEqual(garage.phase, .lowering)
+        XCTAssertLessThan(garage.deckTexels(level: 1), 32)
+        for _ in 0..<16 { garage.step(demand: 14, stalls: 30, topInUse: false, dt: 1) }
+        XCTAssertEqual(garage.levels, 1)
+        XCTAssertEqual(garage.openLevels, 1)
+    }
+
+    func testW43AdmissionLeavesOneSlotEvenForTrucks() {
+        let length: CGFloat = 9.6 // five 1.9 u slots
+        XCTAssertTrue(CityFleet.admits(length: length, occupancy: 2, weight: 2))
+        XCTAssertFalse(CityFleet.admits(length: length, occupancy: 3, weight: 2))
+        XCTAssertTrue(CityFleet.admits(length: length, occupancy: 3, weight: 1))
+        XCTAssertFalse(CityFleet.admits(length: length, occupancy: 4, weight: 1))
+    }
+
+    func testW43NoGridlockUnderFreight() {
+        let graph = Self.grid()
+        var fleet = CityFleet(network: graph)
+        let docks = graph.docks.keys.sorted()
+        var speed = 0.0, samples = 0, worstStop = 0.0, deliveries = 0, commuterArrivals = 0
+        for tick in 0..<2_400 {
+            let elapsed = Double(tick) * 0.25
+            let pulse = max(0, 1 - elapsed.truncatingRemainder(dividingBy: 300) / 20)
+            let freight = docks.map { CityFleet.Freight(plotID: $0, depth: 4, band: 1, pulse: pulse) }
+            fleet.step(dt: 0.25, population: 640, ioBytesPerSecond: 2_000_000_000, workplaces: [0, 1, 2, 3], freight: freight)
+            guard fleet.isConserved, fleet.census.total == 132 else { return XCTFail("Vehicle ledger diverged at \(elapsed)s") }
+            for v in fleet.vehicles.values where { if case .lane = v.place { return true }; return false }() {
+                speed += Double(v.speed / v.kind.cruise); samples += 1
+                worstStop = max(worstStop, v.stationary)
+            }
+            for event in fleet.events {
+                if case let .arrived(id, sink) = event, let v = fleet.vehicles[id] {
+                    if case .curb = sink, v.kind == .truck, v.returning { deliveries += 1 }
+                    if case .stall = sink, v.kind == .car { commuterArrivals += 1 }
+                }
+            }
+        }
+        XCTAssertGreaterThan(deliveries, 10)
+        XCTAssertGreaterThan(commuterArrivals, 30)
+        XCTAssertGreaterThan(samples, 0)
+        XCTAssertLessThanOrEqual(worstStop, 120)
+        XCTAssertGreaterThanOrEqual(speed / Double(max(1, samples)), 0.3)
+
+        // A changed demand target is not permission to delete a truck still on the road.
+        var exits = Set<Int>(), retired = Set<Int>()
+        for _ in 0..<1_800 {
+            fleet.step(dt: 0.25, population: 0, ioBytesPerSecond: 0, workplaces: [], freight: [])
+            guard fleet.isConserved else { return XCTFail("Retirement broke fleet conservation") }
+            for event in fleet.events {
+                if case let .exited(id) = event { exits.insert(id) }
+                if case let .removed(id) = event { retired.insert(id) }
+            }
+            if fleet.census.total == 2 { break }
+        }
+        XCTAssertEqual(fleet.census.total, 2)
+        XCTAssertGreaterThan(exits.intersection(retired).count, 20)
+    }
+
+    func testW44AmbulanceBarPhaseAndReducedMotion() {
+        let bar = CityVoxelVehicles.ambulanceBar(seconds: 0.01, responding: 0.8, reduceMotion: false)
+        XCTAssertTrue(bar.red)
+        XCTAssertFalse(bar.blue)
+        XCTAssertTrue(bar.white)
+        let other = CityVoxelVehicles.ambulanceBar(seconds: 0.30, responding: 0.8, reduceMotion: false)
+        XCTAssertFalse(other.red)
+        XCTAssertTrue(other.blue)
+        XCTAssertFalse(other.white)
+        let steady = CityVoxelVehicles.ambulanceBar(seconds: 0.01, responding: 0.8, reduceMotion: true)
+        XCTAssertTrue(steady.red && steady.blue)
+        XCTAssertFalse(steady.white)
+        XCTAssertFalse(CityVoxelVehicles.ambulanceBar(seconds: 0.01, responding: 0, reduceMotion: false).lit)
+    }
+
+    private static func grid() -> CityFleet.Network {
+        typealias Network = CityFleet.Network
+        let side = 5
+        let points = (0..<(side * side)).map { i in CGPoint(x: (i % side) * 12, y: (i / side) * 12) }
+        var edges: [Network.Link] = []
+        for i in points.indices {
+            for j in [i % side + 1 < side ? i + 1 : nil, i + side < points.count ? i + side : nil].compactMap({ $0 }) {
+                edges.append(.init(from: i, to: j, length: 12, offset: 0.7))
+                edges.append(.init(from: j, to: i, length: 12, offset: 0.7))
+            }
+        }
+        let lots = [5, 10, 14, 22, 12].enumerated().map { lot, node in
+            let p = points[node]
+            let stalls = (0..<30).map { i in
+                let x = p.x + CGFloat(i % 15) * 2.5, y = p.y + CGFloat(i / 15) * 4
+                return CityParkingLot.Stall(center: .init(x: x, y: y), heading: .init(dx: 0, dy: 1),
+                                            rect: .init(x: x - 1.25, y: y - 1.5, width: 2.5, height: 3))
+            }
+            return Network.Lot(id: "lot-\(lot)", node: node, stalls: stalls, rect: .init(x: p.x, y: p.y, width: 40, height: 7), aisle: p)
+        }
+        let curbs = [2, 6, 8, 16, 18, 23].flatMap { node in (0..<5).map { i in
+            Network.Curb(node: node, point: .init(x: points[node].x + CGFloat(i) * 2.6, y: points[node].y + 2), heading: .init(dx: 1, dy: 0))
+        } }
+        let docks = Dictionary(uniqueKeysWithValues: (0..<6).map { ("dock-\($0)", Array(($0 * 5)..<(($0 + 1) * 5))) })
+        return .init(points: points, links: edges, portals: [0, 4, 20, 24], lots: lots, curbs: curbs, docks: docks, depot: 4, gate: 17)
+    }
+}
+
 /// Signals, STOP signs, stop bars and the right-of-way rules shared by every
 /// road vehicle and walker, read from the real Colby and demo road networks.
 @MainActor
