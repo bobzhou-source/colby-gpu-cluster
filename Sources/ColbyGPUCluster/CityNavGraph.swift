@@ -397,10 +397,24 @@ struct CityPathGraph: Sendable {
     // the obstructed leg around its actual swept corners, not through a smaller collider.
     // Return intermediate points as a stack; the original controller owns the destination.
     func footDetour(from p: SIMD3<Float>, to q: SIMD3<Float>, world: WorldSnapshot,
-                    hazards: WorldSpace.Hazards, onDeck: Bool) -> [SIMD3<Float>]? {
+                    hazards: WorldSpace.Hazards, onDeck: Bool, vehicle: Locomotion.VehicleHull? = nil) -> [SIMD3<Float>]? {
         let a = CGPoint(city: p), b = CGPoint(city: q), radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
         let clearance = 0.3 + radius / 2, bounds = CGRect.citySpan(a, b).cityInset(-clearance)
         var points = [p, q]
+        // A car can cover a sidewalk link without closing the entire street.
+        // Use its oriented corners, not another approach to the same bumper.
+        if let vehicle {
+            for sign: CGFloat in [-1, 1] {
+                let end = vehicle.center.cityShift(vehicle.heading, sign * (vehicle.style.length / 2 + clearance))
+                for side: CGFloat in [-1, 1] {
+                    let c = end.cityShift(vehicle.heading.cityNormal, side * (vehicle.style.width / 2 + clearance))
+                    let s = SIMD3(Float(c.x), Float(c.y), p.z)
+                    if world.motion.walkable(from: s, to: s, field: world.field), world.motion.standable(s, world.field) {
+                        points.append(s)
+                    }
+                }
+            }
+        }
         func corners(_ box: CityWorldBox) {
             guard box.minZ <= CGFloat(max(p.z, q.z)) + 0.55, box.maxZ > CGFloat(min(p.z, q.z)) + 0.001 else { return }
             for c in box.footprint.cityInset(-clearance).cityCorners where bounds.contains(c) || c.cityDistance(a) + c.cityDistance(b) <= bounds.width + bounds.height + clearance * 2 {
@@ -428,7 +442,8 @@ struct CityPathGraph: Sendable {
             return (j, CGPoint(city: points[i]).cityDistance(CGPoint(city: points[j])))
         }, estimate: { CGPoint(city: points[$0]).cityDistance(b) }, goal: { $0 == 1 }, allowed: { i, j in
             let u = CGPoint(city: points[i]), v = CGPoint(city: points[j])
-            return permits(u, v, exiting: i == 0) && hazards.canTraverse(from: u, to: v)
+            return vehicle?.crosses(points[i], points[j], radius: Float(radius) + 0.01) != true
+                && permits(u, v, exiting: i == 0) && hazards.canTraverse(from: u, to: v)
                 && world.motion.walkable(from: points[i], to: points[j], field: world.field)
                 && (onDeck || !surface.blocks(u, v, by: [.road, .river]) || walkable(u, v))
         })
