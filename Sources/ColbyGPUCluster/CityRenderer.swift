@@ -1479,6 +1479,11 @@ extension CityRenderer {
     clipCanyonDepth(&context)
     context.concatenate(tiltShear(pose, plot.footprint.cityCenter))
     if pose.wreck > 0.5 { let foot = pose.site.contactPoint
+      let eddy = 1 + Double(pose.drown), foam = project(foot.x, foot.y, CanyonTerrain.waterZ)
+      context.stroke(Path(ellipseIn: CGRect(x: foam.x - 24 * eddy, y: foam.y - 9 * eddy, width: 48 * eddy, height: 18 * eddy)),
+                     with: .color(Color(red: 0.867, green: 0.965, blue: 0.961).opacity(0.55 / eddy)), lineWidth: 1)
+      context.fill(Path(ellipseIn: CGRect(x: foam.x - 18, y: foam.y - 22, width: 36, height: 14)),
+                   with: .color(Color(red: 0.36, green: 0.47, blue: 0.29).opacity(min(0.45, 0.2 * Double(pose.drown)))))
       Grid.wash(&context, at: project(foot.x, foot.y, pose.undersideZ), rx: 21, ry: 10, color: Self.shadowInk.opacity(0.50)) }
     let fall = pose.waterfall, waterfall = (fall?.dropTexels ?? 0) > 0
     let (model, width, depth, variant, era, rock) = islandRecipe(plot, pose, waterfall: waterfall), surfaceZ = pose.deckZ, center = plot.middle
@@ -1523,11 +1528,12 @@ extension CityRenderer {
     let cpu = min(1, plot.cpuFraction ?? 0), theta = Double(pose.theta), h = Double(pose.h), archetype = plot.civicArchetype, deck = pose.deckZ
     let islandSortKey = Iso.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01, t = reduceMotion ? 0 : phase
     let brown = power.brownout(plot.id) ? 0.0 : 1.0, drive = h * brown, ink = outlineInk(sample)
-    func z(_ x: CGFloat, _ y: CGFloat) -> CGFloat { deck + CGFloat(pose.tilt.x) * (x - plot.footprint.midX) + CGFloat(pose.tilt.y) * (y - plot.footprint.midY) }
-    func rgb(_ hex: UInt32, _ a: Double) -> Color { Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255).opacity(a) }
-    func put(_ name: String, _ x: CGFloat, _ y: CGFloat, _ zz: CGFloat, _ w: CGFloat, _ hh: CGFloat, _ draw: @escaping (inout GraphicsContext) -> Void) {
+    let tilt = pose.tilt, mid = plot.footprint.cityCenter
+    @Sendable func z(_ x: CGFloat, _ y: CGFloat) -> CGFloat { deck + CGFloat(tilt.x) * (x - mid.x) + CGFloat(tilt.y) * (y - mid.y) }
+    @Sendable func rgb(_ hex: UInt32, _ a: Double) -> Color { Color(red: Double(hex >> 16 & 255) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255).opacity(a) }
+    func put(_ name: String, _ x: CGFloat, _ y: CGFloat, _ zz: CGFloat, _ w: CGFloat, _ hh: CGFloat, _ draw: @escaping CityLiveDraw) {
       let at = Anchor3D(x, y, zz), bounds = project(x, y, zz).centered(w, hh); guard visible.intersects(bounds) else { return }
-      queue.enqueue(.init("\(name)-\(plot.id)", at, box: at.footprint(0.35, 0.2), order: islandSortKey, bounds: bounds), draw) }
+      queue.enqueue(.init("\(name)-\(plot.id)", at, box: at.footprint(0.35, 0.2), order: islandSortKey, bounds: bounds), draw: draw) }
     // Vent steam: plume count rises continuously with θ (1 → 5); smoke period 3.6 − 2.1θ s (W41 §7.2).
     let stacks = ([archetype.chimney].compactMap { $0 } + [archetype.silo] + archetype.halls.prefix(3).map { $0 })
     let plumes = drive > 0.02 ? Int((Double(stacks.count + 2) * Double(Curve.ss(0.04, 0.95, Float(theta)))).rounded()) : 0
@@ -1554,7 +1560,7 @@ extension CityRenderer {
           while s < len { let u = s / len, x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u, q = project(x, y, z(x, y) + 0.45)
             path.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)); s += 1.2 } } } }
     // Yard crate stacks: P5 count of crates from heat (stacked levels unbounded), cargoCrate with crateBand straps.
-    let crates = Int((6 * theta * h + 0.5 * cpu).rounded())
+    let crates = Int((6 * theta * h + 0.5 * cpu + 4 * Double(pose.burn) * h).rounded())
     if crates > 0 { let ox = plot.x + archetype.silo.x - 2.6, oy = plot.y + archetype.silo.y + archetype.silo.d + 0.6
       put("crates", ox + 1.2, oy, z(ox, oy) + 0.7, 30, 30) { ctx in
         for n in 0..<crates { let gx = CGFloat(n % 3) * 0.8, gy = CGFloat((n / 3) % 4) * 0.8, lvl = CGFloat(n / 12) * 0.7
@@ -1562,6 +1568,44 @@ extension CityRenderer {
           let r = CGRect(x: base.x - 3, y: top.y, width: 6, height: max(3, base.y - top.y))
           ctx.pixels(rgb(0xB8864B, 1)) { $0.addRect(r) }
           ctx.pixels(rgb(0x5A4632, 1)) { $0.addRect(CGRect(x: r.minX, y: r.maxY - r.height * 0.52, width: r.width, height: 1)) } } } }
+    // Long-burn soot rings darken every vent lip; long-calm decks host perched gulls on the still fans.
+    let soot = min(0.8, 0.5 * Double(pose.burn)), gulls = Int((3 * Double(pose.calm) * h * (1 - theta)).rounded())
+    for (i, hall) in archetype.halls.enumerated() { let x = plot.x + hall.x + hall.w * 0.5, y = plot.y + hall.y + hall.d * 0.5, zz = z(x, y) + hall.roofH + 0.1
+      if soot > 0.02 { put("soot\(i)", x, y, zz, 12, 8) { ctx in let q = project(x, y, zz)
+        ctx.pixels(rgb(0x2B2620, soot)) { $0.addEllipse(in: CGRect(x: q.x - 4, y: q.y - 2, width: 8, height: 4)) } } }
+      if i < gulls { put("gull\(i)", x - hall.w * 0.2, y, zz + 0.2, 8, 6) { ctx in let q = project(x - hall.w * 0.2, y, zz + 0.2)
+        ctx.pixels(rgb(0xF4F6F8, 1)) { path in Grid.detail.addLine(&path, from: CGPoint(x: q.x - 2, y: q.y - 1), to: q); Grid.detail.addLine(&path, from: q, to: CGPoint(x: q.x + 2, y: q.y - 1)) } } } }
+    // Unbounded duration splits (log1p(age/τ) keeps compounding): vines and meadow on deep-idle decks, standby tarps on parked RAM,
+    // slag embers and coil arcs on deep-burn decks, snapped fans and a downriver rust slick on long-drowned wrecks.
+    let calm = Double(pose.calm), burn = Double(pose.burn), drown = Double(pose.drown), r = plot.footprint
+    let parked = Double(Curve.ss(0.3, 0.8, Float(pose.load))) * Double(Curve.ss(0.15, 0.02, Float(cpu))) * h
+    let vines = Int((5 * calm).rounded()), meadow = Int((8 * max(0, calm - 1)).rounded()), embers = Int((4 * max(0, burn - 0.7)).rounded())
+    let arcs = Int((2 * max(0, burn - 1.4)).rounded()), slick = 30 * drown
+    if vines + meadow + embers + arcs > 0 || parked > 0.05 || slick > 1 {
+      put("season", r.midX, r.midY, deck, r.width * 14, r.height * 14 + 60) { ctx in
+        for k in 0..<vines { let x = r.minX + r.width * CGFloat((k * 37 % 97)) / 97, top = project(x, r.maxY, z(x, r.maxY) - 0.3)
+          let len = 4 + 3 * calm + Double(k % 3) * 2
+          ctx.pixels(rgb(0x5E7F3A, 0.85)) { $0.addRect(CGRect(x: top.x, y: top.y, width: 1, height: len)) } }
+        for k in 0..<meadow { let x = r.minX + 1 + (r.width - 2) * CGFloat(k * 53 % 89) / 89, y = r.minY + 1 + (r.height - 2) * CGFloat(k * 29 % 61) / 61
+          let q = project(x, y, z(x, y) + 0.05)
+          ctx.pixels(rgb(k % 3 == 0 ? 0xF2C94C : k % 3 == 1 ? 0xE58FB4 : 0x7FB24A, 0.9)) { $0.addRect(CGRect(x: q.x, y: q.y, width: 1.5, height: 1.5)) } }
+        if calm > 1.5 && sample.night > 0.1 { let q = project(r.midX, r.maxY - 0.9, z(r.midX, r.maxY) + 1)
+          ctx.pixels(rgb(0xFFD08A, 0.7 * sample.night)) { $0.addEllipse(in: CGRect(x: q.x - 2, y: q.y - 2, width: 4, height: 4)) } }
+        if parked > 0.05 { let q = project(sx, sy, sz + 0.3), slow = reduceMotion ? 1.0 : 0.5 + 0.5 * sin(t * 2 * .pi * 0.2)
+          ctx.pixels(rgb(0xFFB547, parked * slow)) { $0.addRect(CGRect(x: q.x - 1.5, y: q.y - 1.5, width: 3, height: 3)) }
+          let c0 = project(r.minX + 0.6, r.maxY - 0.6, z(r.minX, r.maxY) + 0.5), c1 = project(r.maxX - 0.6, r.maxY - 0.6, z(r.maxX, r.maxY) + 0.5)
+          ctx.pixels(rgb(0xF3D36B, parked)) { Grid.detail.addLine(&$0, from: c0, to: c1, dash: 2, gap: 2) } }
+        for k in 0..<embers { let x = r.minX + r.width * CGFloat(k * 41 % 83) / 83, fall = (t * (1.5 + Double(k % 4) * 0.4) + Double(k) * 0.37).truncatingRemainder(dividingBy: 1)
+          let q = project(x, r.midY, pose.undersideZ - CGFloat(fall) * 3)
+          ctx.pixels(rgb(k % 2 == 0 ? 0xFF6A2B : 0xFFB547, 0.9 * (1 - fall))) { $0.addRect(CGRect(x: q.x, y: q.y, width: 1.5, height: 1.5)) } }
+        for k in 0..<arcs where reduceMotion || (Int(t * 9) + k) % 3 == 0 { let hall = archetype.halls[k % max(1, archetype.halls.count)]
+          let x = plot.x + hall.x + hall.w / 2, y = plot.y + hall.y, q = project(x, y, z(x, y) + hall.roofH + 0.4)
+          ctx.pixels(rgb(0x9FE8FF, 0.95)) { path in Grid.detail.addLine(&path, from: q, to: CGPoint(x: q.x + 3, y: q.y - 3)); Grid.detail.addLine(&path, from: CGPoint(x: q.x + 3, y: q.y - 3), to: CGPoint(x: q.x + 1, y: q.y - 6)) } }
+        if slick > 1 { let foot = pose.site.contactPoint, o = project(foot.x, foot.y, CanyonTerrain.waterZ)
+          ctx.pixels(rgb(0x8A5A3B, min(0.5, 0.15 * drown))) { $0.addEllipse(in: CGRect(x: o.x - 6, y: o.y - 3, width: 12 + slick, height: 6)) } } } }
+    // Long-drowned decks show snapped fans: a fixed crooked blade instead of a spinning rotor.
+    if pose.wreck > 0.5 { for (i, hall) in archetype.halls.enumerated() { let x = plot.x + hall.x + hall.w * 0.3, y = plot.y + hall.y + hall.d * 0.5, zz = z(x, y) + hall.roofH
+      put("snapped\(i)", x, y, zz, 8, 8) { ctx in ctx.pixels(ink) { Grid.detail.addLine(&$0, from: project(x, y, zz), to: project(x + 0.3, y - 0.1, zz + 0.35)) } } } }
     // Safety rail around the lookout (posts every 1.6 u).
     let rail = plot.footprint.cityInset(0.9)
     put("rail", rail.midX, rail.maxY, z(rail.midX, rail.maxY) + 0.9, rail.width * 12, 16) { ctx in

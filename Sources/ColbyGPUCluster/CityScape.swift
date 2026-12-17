@@ -651,6 +651,8 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         return equilibrium(zf: t.zf, h: t.h, theta: t.u * t.h) }
     func pose(powered: Bool) -> SitePose { equilibrium(zf: activeDeckZ, h: powered ? 1 : 0, theta: powered ? 1 : 0) } }
 struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h: CGFloat, theta: CGFloat, wreck: CGFloat, tilt: SIMD2<Float>
+    /// Open-ended duration reads `log1p(age/τ)` (τ = 10 min): long-idle calm, long-slammed burn, long-drowned wreck.
+    var calm: CGFloat = 0, burn: CGFloat = 0, drown: CGFloat = 0
     /// Lift health above the spring floor; the binary `load > 0` read idle nodes as wrecks.
     var powered: Bool { h > 0.02 }
     /// Lift fraction between the canyon rest and the slammed deck height.

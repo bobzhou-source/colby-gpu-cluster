@@ -189,7 +189,8 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
         var out = targets
         for (k, o) in isles.ord.enumerated() { let id = field.plotIDs[Int(o) - 1]; guard let t = targets[id] else { continue }
             out[id] = SitePose(site: t.site, deckZ: CGFloat(isles.z[k]), h: CGFloat(isles.h[k]), theta: CGFloat(isles.theta[k]),
-                               wreck: CGFloat(isles.wreck[k]), tilt: isles.tilt[k]) }
+                               wreck: CGFloat(isles.wreck[k]), tilt: isles.tilt[k], calm: isles.season(isles.idleAge[k]),
+                               burn: isles.season(isles.burnAge[k]), drown: isles.season(isles.wreckAge[k])) }
         return out }
     func surfaceZ(ordinal: UInt16) -> CGFloat { field.plotZ[Int(ordinal)] }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
@@ -205,6 +206,9 @@ struct Isles: Equatable, Sendable {
     var rest: [Float] = [], depth: [Float] = [], area: [Float] = [], axis: [SIMD2<Float>] = []
     var theta: [Float] = [], u: [Float] = [], gamma: [Float] = [], dest: [UInt16] = [], stock: [Float] = [], wreck: [Float] = []
     var rig: [Float] = [], splash: [Float] = [], blast: [Float] = [], dust: [Float] = [], tilt: [SIMD2<Float>] = []
+    /// Duration ages (s): each grows while its state weight holds and bleeds off at 1/30 s⁻¹ otherwise (no tiers).
+    var idleAge: [Float] = [], burnAge: [Float] = [], wreckAge: [Float] = []
+    func season(_ age: Float) -> CGFloat { CGFloat(Curve.lg(age / 600)) }
     /// Lifetime counters for QA probes (monotone, part of the A11 digest).
     var splashes: UInt32 = 0, blasts: UInt32 = 0, dustChips: UInt32 = 0
     func slot(_ ordinal: UInt16) -> Int? { ord.firstIndex(of: ordinal) }
@@ -214,7 +218,9 @@ struct Isles: Equatable, Sendable {
         zf.append(Float(pose.deckZ)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth))
         area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
         gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
-        splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt) }
+        splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt)
+        let th = Float(pose.theta), w = Float(pose.wreck)
+        idleAge.append(1800 * Curve.ss(0.25, 0.05, th) * (1 - w)); burnAge.append(1800 * Curve.ss(0.6, 0.9, th)); wreckAge.append(1800 * Curve.ss(0.5, 0.9, w)) }
     /// Buoyancy spring (ω 0.45, ζ 0.6), water drag, bedrock contact; thermal inertia; wreck lag; P5 carries (W41 §7.1–§7.3).
     mutating func step(_ k: Int, dt: Float) -> (splash: Int, blast: Float, dust: Int) {
         let target = hT[k], h0 = h[k]
@@ -233,6 +239,8 @@ struct Isles: Equatable, Sendable {
         blast[k] += 0.02 * area[k] * vz[k] * vz[k] * dt * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k])) * (vz[k] < 0 ? 1 : 0)
         dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + (1 - h[k]) * 0.1)
         let w = wreck[k], wT = Curve.ss(0.4, 0.05, h[k]); wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
+        func age(_ a: inout Float, _ weight: Float) { a += dt * weight - a * (1 - weight) * dt / 30 }
+        age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * h[k]); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
         let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
         var e: Float = 0; if blast[k] >= 1 { e = blast[k]; blast[k] = 0 }
         splashes &+= UInt32(n); dustChips &+= UInt32(d); if e > 0 { blasts &+= 1 }
