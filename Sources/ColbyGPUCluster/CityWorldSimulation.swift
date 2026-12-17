@@ -379,10 +379,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     fileprivate var camps: [CGPoint] = [], activities: [String: CityWorldDirector.ActivityScene] = [:]
     var motion: Locomotion, combatTiming: CityFrameProfiler.CombatTiming?
     struct Parcel: Equatable, Sendable {
-        enum Kind: UInt8, Sendable { case water, decon, ember, debris }
+        enum Kind: UInt8, Sendable { case water, decon, ember, debris, blood }
         var o, v: SIMD3<Float>
         let t0, land, cell: Int32, mass: UInt8, kind: Kind, src: Int16
         var flight: Float? = nil, zone: UInt16 = 0, aim: SIMD3<Float>?, hot = false
+        var ink: UInt32 = 0x7A1420
         func position(_ step: Double) -> SIMD3<Float> {
             let t = Float(WorldClock.dt) * Float(max(0, min(step, Double(land)) - Double(t0)))
             return cityBallistic(o, v, min(t, flight ?? t)) } }
@@ -464,6 +465,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let infectionChanged = field.infectionChanged
         func impactArea(_ i: Int, _ visit: (Int) -> Void) { visit(i); field.neighbors(i, visit) }
         for k in tail..<landed.count { let p = landed[k], i = Int(p.cell), mass = Int(p.mass)
+            if p.kind == .blood { field.depositBlood(i, Float(mass) / 64, ink: p.ink); continue }
             if p.kind == .water {
                 if field.heat[i] > 0 { field.heat[i] = UInt8(clamping: Int(field.heat[i]) - mass / 2) }
                 impactArea(i) { j in
@@ -515,10 +517,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let depot = field.depot, center = depot.cityCenter
         let end = depot.width >= depot.height ? CGPoint(x: depot.maxX, y: center.y) : CGPoint(x: center.x, y: depot.maxY)
         let home = LaneEdge(center, end, reversing: false), grove = field.routes?.homeLane(near: wardCenter ?? center) ?? home
-        wardHome = grove.start
+        // The Golem rests inside its meadow ward, never at the curb-snapped lane start.
+        wardHome = wardCenter ?? grove.start
         let fleet: [CityResponse] = [.fire, .fire, .fire, .military, .military, .military, .tow, .utility]
         crews = fleet.enumerated().map { i, role in Crew(slot: i, role: role, lane: field.routes?.berths[i] ?? home) }
-        crews.append(.init(slot: crews.count, role: .golem, lane: grove))
+        crews.append(.init(slot: crews.count, role: .golem, lane: LaneEdge(wardHome, grove.end, reversing: false)))
         for (i, role) in [CityResponse.fire, .military].enumerated() {
             let pad = field.routes?.pads[i] ?? center.cityShift(home.heading, home.length * (role == .fire ? 0.65 : -0.65))
             crews.append(Crew(slot: crews.count, role: role, reserve: 2, lane: LaneEdge(pad, pad.cityShift(.init(dx: 1, dy: 0), 1), reversing: false), air: .init(home: pad))) }
@@ -904,7 +907,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     seedZone(id, strength: 1) } }
             field.infectionChanged = false }
         stepAbyss()
-        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !motion.corpses.isEmpty || !fires.isEmpty || !wrecks.isEmpty || crews.contains(where: { ($0.phase != .idle || $0.commit > 0.001) && $0.role != .kaiju && $0.role != .ufo }) { respond() }
+        if thermal != nil || abyss != nil || !changing.isEmpty || !containments.isEmpty || !utilityCalls.isEmpty || !motion.remains.isEmpty || !fires.isEmpty || !wrecks.isEmpty || !field.active.isEmpty || crews.contains(where: { ($0.phase != .idle || $0.commit > 0.001) && $0.role != .kaiju && $0.role != .ufo }) { respond() }
         resolveGiants(); combatTiming?.mark(.routes)
         for id in changing.sorted() { evolve(id) }
         sync(&self); combatTiming?.mark(.configure); let revision = structureRevision
@@ -918,7 +921,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             refreshWalls(); wash() }
         combatTiming?.decided()
         motion.step(&field, step: clock.step, crews: crews)
-        if !motion.retirements.isEmpty { for body in motion.corpses where motion.retirements[body.id]?.kind == .settle && body.plot > 0 &&
+        if !motion.bloodDrops.isEmpty {
+            var room = max(0, 48 - parcels.count { $0.kind == .blood })
+            for p in motion.bloodDrops where room > 0 && parcels.count < 256 { insert(p); room -= 1 }
+            motion.bloodDrops.removeAll(keepingCapacity: true)
+        }
+        if !motion.retirements.isEmpty { for body in motion.remains where motion.retirements[body.id]?.kind == .settle && body.plot > 0 &&
             !field.islandOrd[Int(body.plot)] { updateUtility(field.plotIDs[Int(body.plot) - 1]) } }
         combatTiming?.resolved()
         if !motion.pendingSpills.isEmpty { spread() }; if !zones.isEmpty { spores(zones) }
@@ -974,9 +982,32 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         for i in field.cells(in: p.citySquare(radius)) where wrecks[i] == nil && p.cityDistance(field.center(i)) <= radius && (other?.cityDistance(field.center(i)) ?? .infinity) > radius {
             guard field.rubble[i] > 0 || field.blight[i] > 0 || field.infection[i] > 0 || field.moss[i] > 0 else { continue }
             field.clearRubble(i, by: radius == 3 ? 255 : 64); field.blight[i] = 0; field.moss[i] = 0; field.infection[i] = 0; field.markDecals() } }
+    private func golemTarget(from origin: CGPoint) -> (point: CGPoint, cell: Int, plot: String)? {
+        var best: (point: CGPoint, cell: Int, plot: String)?, score = CGFloat.zero
+        func consider(_ p: CGPoint, _ i: Int, _ ord: UInt16, _ pressure: CGFloat) {
+            guard ord > 0, !field.islandOrd[Int(ord)] else { return }
+            let id = field.plotIDs[Int(ord) - 1]
+            guard containments[id] == nil else { return }
+            let gain = pressure / (1 + origin.cityDistance(p) / 16)
+            if gain > score || gain == score && gain > 0 && i < best!.cell { (best, score) = ((p, i, id), gain) }
+        }
+        for cell in field.active { let i = Int(cell), ord = field.plot[i]
+            guard wrecks[i] == nil, field.fire[i] == 0 else { continue }
+            let pressure = CGFloat(field.rubble[i]) + CGFloat(field.scorch[i]) * 0.6 + CGFloat(field.blight[i]) * 0.5
+            if pressure > 0 { consider(field.center(i), i, ord, pressure / 255) } }
+        for id in changing.sorted() where plots[id]?.life == .swept {
+            if let i = task(id, from: origin), let ord = field.ordinal[id] { consider(field.center(i), i, ord, 1) } }
+        for b in motion.remains where b.target < 0 {
+            let p = CGPoint(city: b.p)
+            if let i = field.index(p) { consider(p, i, b.plot, 0.35 + CGFloat(Curve.psi(Float(clock.simTime - b.since) / 45))) } }
+        return best
+    }
     private mutating func restore() {
         for c in crews where c.deployed { let id = c.plot
-            if c.role == .golem { clear(c.position(1), radius: 3); motion.absorb(at: c.position(1), field: &field, step: clock.step) }
+            if c.role == .golem {
+                let p = c.position(1); clear(p, radius: 3); motion.absorb(at: p, field: &field, step: clock.step)
+                for i in field.cells(in: p.citySquare(3)) where field.scorch[i] > 0 && p.cityDistance(field.center(i)) <= 3 {
+                    field.scorch[i] -= min(field.scorch[i], 4); field.markDecals() } }
             guard c.role == .utility, containments[id] == nil, safeToRepair(id), var plot = plots[id] else { continue }
             var present = false, previous: CGPoint?
             for b in motion.bodies where b.slot == c.slot && b.kind == .worker && b.surface == .ground && b.hp > 0 { let p = CGPoint(city: b.p)
@@ -1123,7 +1154,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var bio = 2.0 * cthulhuRise + (thermal == nil ? 0 : 2)
         bio += Double(motion.bodies.count(where: { $0.kind == .zombie && $0.hp > 0 }))
         for zone in containments.values { bio += 8 * zone.strength }
-        let tow = Double(wrecks.count), utility = Double(utilityCalls.count) + 0.3 * Double(motion.corpses.count)
+        let tow = Double(wrecks.count), utility = Double(utilityCalls.count) + 0.3 * Double(motion.remains.count)
         var fireRank = 0.0, bioRank = 0.0
         let isolatedFire = fires.contains { field.islands.contains($0.plotID) }
         let isolatedBio = containments.contains { $0.value.strength > 0 && field.islands.contains($0.key) }
@@ -1287,15 +1318,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         ?? fires.cityFirst({ free($0.id) ? nil : plan($0) }) else { continue }
                     call = (fire.id, fire.plotID); firePath = path; fireTarget = fire.cell
                 case .tow: call = wrecks.keys.filter { wrecks[$0]!.tow < 0 }.min().map { ($0, wrecks[$0]!.id) }
-                case .utility, .golem:
-                    let golem = c.role == .golem
-                    call = (golem ? changing.filter { plots[$0]?.life == .swept }.sorted() : utilityCalls).cityFirst { id in
-                        guard (golem || safeToRepair(id)), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
-                        if !golem, let ord = field.ordinal[id], let b = motion.corpses.first(where: { $0.plot == ord && $0.target < 0 }),
+                case .golem:
+                    call = golemTarget(from: c.position(1)).map { ($0.cell, $0.plot) }
+                case .utility:
+                    call = utilityCalls.cityFirst { id in
+                        guard safeToRepair(id), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
+                        if let ord = field.ordinal[id], let b = motion.remains.first(where: { $0.plot == ord && $0.target < 0 }),
                            let pickup = field.index(CGPoint(city: b.p)) { return (pickup, id) }
-                        return (task(id, from: c.position(1)) ?? i, id) } ?? (golem ? motion.corpses.cityFirst { b in
-                        guard b.plot > 0, !field.islandOrd[Int(b.plot)], b.target < 0, now - b.since >= 45, let i = field.index(CGPoint(city: b.p)) else { return nil }
-                        let id = field.plotIDs[Int(b.plot) - 1]; return containments[id] == nil ? (i, id) : nil } : nil)
+                        return (task(id, from: c.position(1)) ?? i, id) }
                 case .military:
                     // A returning convoy must reload before taking another call; initial patrols start supplied.
                     if !c.route.isEmpty && now - c.since < 20 { continue }
@@ -1344,16 +1374,14 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 case .golem:
                     c.prevS = c.s
                     if c.s < c.lane.length { Locomotion.step(&c, at: now, motion: motion, field: field) }
-                    else { let end = c.lane.end, swept = plots[c.plot]?.life == .swept, ord = field.ordinal[c.plot]!
-                        let bodies = motion.corpses.lazy.filter { $0.plot == ord && $0.target < 0 }
-                        let closest = bodies.filter { $0.absorbable(at: now) }.min { end.cityDistance(CGPoint(city: $0.p)) < end.cityDistance(CGPoint(city: $1.p)) }
-                        let next = swept ? task(c.plot, from: end).map(field.center) : (closest ?? bodies.first).map { CGPoint(city: $0.p) }
-                        if let p = next, end.cityDistance(p) > (swept ? 0.01 : 1.6) {
-                            let lanes = CrewRoutes.walkerRoute(from: c.position(1), to: p, role: .golem, field: field)
-                            if !lanes.isEmpty { c.approach(c.route + lanes, nearby: false, from: c.route.count) }
-                        }
-                        else if !swept && next == nil {
-                            if let road = c.route.last?.end, road != end { c.lane = .init(road, end, reversing: false); c.route.append(c.lane) }
+                    else { let end = c.lane.end
+                        if let next = golemTarget(from: end) {
+                            (c.plot, c.target) = (next.plot, next.cell)
+                            if end.cityDistance(next.point) > (plots[next.plot]?.life == .swept ? 0.01 : 0.85) {
+                                let lanes = CrewRoutes.walkerRoute(from: c.position(1), to: next.point, role: .golem, field: field)
+                                if !lanes.isEmpty { c.approach(c.route + lanes, nearby: false, from: c.route.count) } }
+                        } else {
+                            if let road = c.route.last?.end, road != end { c.route.append(.init(road, end, reversing: false)) }
                             updateUtility(c.plot); c.depart(now) } }
                 case .utility:
                     let id = c.plot
@@ -1453,9 +1481,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     field.waterLevel[i] = WorldField.dither(max(0, Float(field.waterLevel[i]) + 2 * Curve.phi(flood) - 0.5),
                                                            column: col, row: row, epoch: epoch) }
             }
-            if field.blood[i] > 0 {
-                let burial = 4 * (LogByte.encoded(s + precip) - Float(old))
-                field.blood[i] = WorldField.dither(max(0, Float(field.blood[i]) - 3 * liquid - burial), column: col, row: row, epoch: epoch) }
+            let blood = field.blood[i]
+            if blood > 0 {
+                let burial = 4 * max(0, LogByte.encoded(s + precip) - Float(old))
+                let remaining = WorldField.dither(max(0, Float(blood) - 3 * liquid - burial), column: col, row: row, epoch: epoch)
+                if remaining != blood {
+                    field.blood[i] = remaining
+                    if (remaining >= 4) != (blood >= 4) || (remaining >= 21) != (blood >= 21) { field.markDecals() } } }
             if field.spores[i] > 0 {
                 field.spores[i] = WorldField.dither(max(0, Float(field.spores[i]) - 2 * liquid - 1.2 * frozen), column: col, row: row, epoch: epoch) }
             let cover = field.snowCover(i), ord = Int(field.plot[i])
@@ -1493,6 +1525,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let water = max(0, Int(field.water[i]) + (old > 0 || burning ? Int((9 * liquid).rounded()) : 0) - evaporation)
             if (field.water[i] == 0) != (water == 0) || (field.water[i] >= 128) != (water >= 128) { field.markDecals() }
             field.water[i] = UInt8(clamping: water)
+            if field.blood[i] > 0, damp > 0, clock.step.isMultiple(of: 6) {
+                field.blood[i] -= min(field.blood[i], 3); field.markDecals() }
             var fire = 0
             if old > 0 { let fuel = max(0, Int(field.fuel[i]) - max(1, (old + 25) / 50))
                 if field.moss[i] > 0 { field.moss[i] = UInt8(clamping: Int(field.moss[i]) - old / 8); field.markDecals() }
@@ -1525,7 +1559,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
             if before != after { field.scorch[i] = after
                 if WorldField.decalLevel(before) != WorldField.decalLevel(after) { field.markDecals() } }
-            if fire > 0 || water > 0 || after > 0 || next != ambient || burning || field.burnt[i] > 0 || field.gouge[i] > 0 && field.flags[i] & WorldField.road == 0 {
+            if fire > 0 || water > 0 || after > 0 || next != ambient || burning || field.blood[i] > 0 ||
+                field.burnt[i] > 0 || field.gouge[i] > 0 && field.flags[i] & WorldField.road == 0 {
                 field.active[keep] = Int32(i); keep += 1
             } else { field.activeBits[i >> 6] &= ~(1 << (i & 63)) } }
         field.active.removeLast(field.active.count - keep)
@@ -2091,6 +2126,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             state.omens(sky, sitesLayout, show, applySignals: accept, cold: step == 0 && state.clock.step == 1 && show == nil)
             let lease = accept ? leaseDestination(ingress?.leases, scape.plots, tick, ufoVisit, layout: layout, revision: state.structureRevision) : nil
             state.stepUFO(lease, applySignals: accept)
+            vehicles.indexHulls(into: &state.motion)
             var inputs = WorldInputs(crashes: vehicles.takeCrushed(state.motion.planted, field: state.field))
             if let crash = vehicles.takeCrash() { inputs.crashes.append(crash) }
             if tick >= stamp, !pendingCrashes.isEmpty { inputs.crashes += pendingCrashes; pendingCrashes.removeAll(keepingCapacity: true) }
@@ -2210,13 +2246,15 @@ struct CitySceneEntity: Equatable {
     let id: String, layer: CityLiveLayer, anchor: CityWorldAnchor, sortKey: CGFloat, box: CityWorldBox, depthBounds, projectedVisualBounds: CGRect
     let hitTarget: CityHitTarget?, hitsProjectedBox: Bool, minimumHitRadius: CGFloat
     private(set) var visualBounds: CGRect = .null, hitBounds: CGRect = .null
-    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat, box: CityWorldBox? = nil,
+    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat? = nil, box: CityWorldBox,
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
-        (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, sortKey, target, hits, radius)
-        self.box = box ?? .around(x: a.x, y: a.y, radius: 0.22, z0: a.z, z1: a.z + 1.3)
-        let bounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
+        let center = box.centroidKey, key = sortKey.map { center + ($0 - center).clamped(to: -0.01...0.01) } ?? center
+        (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, key, target, hits, radius)
+        self.box = box
+        let limit = box.projectedBounds.insetBy(dx: -8, dy: -8)
+        let bounds = screenBounds.flatMap { $0.isNull ? nil : $0.intersection(limit) } ?? box.projectedBounds
         projectedVisualBounds = visual ?? bounds
-        depthBounds = layer == .aerial ? bounds.union(projectedVisualBounds) : bounds }
+        depthBounds = layer == .aerial ? bounds.union(projectedVisualBounds).intersection(limit) : bounds }
     func onScreen(camera: CityCamera) -> Self { var next = self
         let r = camera.placing(projectedVisualBounds)
         (next.visualBounds, next.hitBounds) = (r, r.insetBy(dx: -max(0, minimumHitRadius - r.width / 2), dy: -max(0, minimumHitRadius - r.height / 2)))
@@ -2242,8 +2280,6 @@ struct CityLiveQueue {
     mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
         if !isKnownUniquelyReferenced(&box) { box = Box(box.scene) }
         box.scene.add(entity, payload: draw) }
-    mutating func add(box: CityWorldBox, screenBounds: CGRect?, priority: CGFloat, draw: @escaping CityLiveDraw) {
-        enqueue(.init(sortKey: priority, box: box, screenBounds: screenBounds), draw: draw) }
     @MainActor func draw(context c: inout GraphicsContext, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true) {
         if drawGroundShadows { let start = CityFrameProfiler.start()
             shadows.drawGround(in: &c)

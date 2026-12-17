@@ -892,8 +892,8 @@ final class WorldEventsTests: XCTestCase {
         }
         for n in 7...168 { fine.advance(to: now + Double(n) / 24, inputs: step) }
         caughtUp.advance(to: now + 7, inputs: step)
-        XCTAssertEqual(fine.motion.corpses.map(\.id), caughtUp.motion.corpses.map(\.id))
-        XCTAssertEqual(fine.motion.corpses.map(\.p), caughtUp.motion.corpses.map(\.p))
+        XCTAssertEqual(fine.motion.remains.map(\.id), caughtUp.motion.remains.map(\.id))
+        XCTAssertEqual(fine.motion.remains.map(\.p), caughtUp.motion.remains.map(\.p))
         XCTAssertEqual(fine.motion.bodies.map(\.id), caughtUp.motion.bodies.map(\.id))
         XCTAssertEqual(fine.motion.bodies.map(\.p), caughtUp.motion.bodies.map(\.p))
         XCTAssertEqual(fine.motion.bodies.map(\.hp), caughtUp.motion.bodies.map(\.hp))

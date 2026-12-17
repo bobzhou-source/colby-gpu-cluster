@@ -95,7 +95,7 @@ struct CityNavGraph: Sendable {
     static let blockers: [CityOccupancy.Tag: CGFloat] = [
         .road: 0.05, .avenue: 0.05, .intersection: 0, .river: 0, .building: 0.08, .shop: 0.16,
         .tree: 0.10, .lamp: 0.10, .prop: 0.16, .fixture: 0.16, .parkedCar: 0.05, .campground: 0.28, .terrain: 0.08, .activity: 0.25, ]
-    static let hardTags = Set(blockers.keys).subtracting([.road, .avenue, .intersection, .river]), buildingFrontDepth: CGFloat = 0.3
+    static let hardTags = Set(blockers.keys).subtracting([.road, .avenue, .intersection, .river])
     static func buildingYard(_ r: CGRect) -> CGRect {
         CGRect(x: r.minX + r.width * 0.76, y: r.minY + r.height * 0.4, width: r.width * 0.24 + 0.5, height: r.height * 0.6 + 0.75) }
 
@@ -422,11 +422,9 @@ private struct Ground: Sendable {
         func mask(_ tag: CityOccupancy.Tag) -> Hit { tag == .river ? .river : CityNavGraph.hardTags.contains(tag) ? .solid : .road }
         polygons = occupancy.polygons.compactMap { p in clearances[p.slot].map { (p, $0, mask(p.tag)) } }
         for f in occupancy.footprints { guard let gap = clearances[f.slot] else { continue }
-            var r = f.rect
+            let r = f.rect
             if f.tag == .activity { activities.append(r) }
-            if f.tag == .building {
-                r.size.height += CityNavGraph.buildingFrontDepth
-                insert(CityNavGraph.buildingYard(f.rect).cityInset(-gap), .solid) }
+            if f.tag == .building { insert(CityNavGraph.buildingYard(r).cityInset(-gap), .solid) }
             insert(r.cityInset(-gap), mask(f.tag)) }
         for plot in scape.plots { let r = plot.footprint
             if plot.isCivic { insert(r.cityInset(-4.75), .solid) }

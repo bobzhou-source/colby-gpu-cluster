@@ -1029,8 +1029,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     appendResponders(&result, world, alpha); return result }
   private static func appendResponders(_ figures: inout [CityAgentFrame], _ world: WorldSnapshot, _ alpha: Double) {
   let beat = world.simTime + alpha * WorldClock.dt, step = Double(world.step) + alpha
-  figures.reserveCapacity(world.motion.bodies.count + world.motion.corpses.count)
-  for b in [world.motion.bodies, world.motion.corpses].joined() {
+  figures.reserveCapacity(world.motion.bodies.count)
+  for b in world.motion.bodies {
     let zombie = b.kind == .zombie, runner = b.kind == .runner, hazmat = b.kind == .hazmat, worker = b.kind == .worker
     let crew = b.slot >= 0 ? world.crews[b.slot] : nil
     let p = if b.winching, let crew, let air = crew.air { air.point(b.member, crew, world.field.plotZ[Int(b.plot)], beat) } else { b.position(alpha) }
@@ -1561,7 +1561,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         let room = shop.map { CGPoint(x: $0.x, y: $0.y + 1) } ?? gate.cityShift(.init(dx: 1, dy: 0), 16)
         var position = gate.cityShift(gate.cityUnit(to: room), gate.cityDistance(room) * waiting)
         let age = DurationIntegrator(age: max(0, job.submittedAt.map { date.timeIntervalSince($0) } ?? 0))
-        let pace = (1.2 + 0.4 * age.r(600)) * (1 - waiting)
+        let pace = (1.2 + 0.4 * age.depth(tau: 600)) * (1 - waiting)
         position.x += cos(time * 0.8) * pace; position.y += sin(time * 0.8) * pace
         visit(id, target, position, waiting > 0.6 ? .wait : .walk, "Waiting · \(job.user) · \(job.reason)", carry: 0, job: job.id)
       }

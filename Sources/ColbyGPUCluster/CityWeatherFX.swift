@@ -543,7 +543,7 @@ extension CityRenderer {
         queue.shadows.add(on: receiver) { [self] ctx in
             shadowPainter(light).drawVoxelShadow(context: &ctx, key: "prop.barricade", at: point) { CityVoxelProps.hazardBarricade(beaconOn: false) }
         }
-        queue.add(box: bounds, screenBounds: bounds.projectedBounds, priority: x + y) { [self] ctx in
+        queue.enqueue(.init(id: "hazard-barricade-\(x)-\(y)", box: bounds)) { [self] ctx in
             drawVoxel(context: &ctx, key: lit ? "prop.barricade:lit" : "prop.barricade:dim", at: point, surfaceZ: z) {
                 CityVoxelProps.hazardBarricade(beaconOn: lit) } } } }
 

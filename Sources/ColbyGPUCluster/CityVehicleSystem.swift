@@ -57,7 +57,7 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
   var voxelHeading: CityVehicleHeading { if let voxelDirection { return .init(direction: voxelDirection) }
     if case let .ambient(direction, _, _) = kind { return .init(direction: direction) }
     return .init(direction: .init(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)) }
-  var surfaceZ: CGFloat { if case .ferry = kind { 0 } else { CityBridge.shared.surfaceZ(at: worldPosition) } }
+  var surfaceZ: CGFloat { if case .ferry = kind { 0 } else { CGFloat(Locomotion.bridgeSupport(worldPosition)) } }
   var canRunLights: Bool {
     switch kind {
     case .ferry: false
@@ -71,7 +71,7 @@ struct CityParkingLot: Equatable, Sendable { struct Stall: Equatable, Sendable {
   let id: String, rect, drivewayRect: CGRect, stalls: [Stall], aisleRect: CGRect, lampPositions, treePositions: [CGPoint], roadAccess, sidewalkAccess, aisleEntrance: CGPoint }
 struct CityParkingSpot: Equatable, Sendable { enum Target: Equatable, Sendable { case lot(id: String, stall: Int), bay }
   let center: CGPoint, heading: CGVector, target: Target, roadAccess, walkAccess: CGPoint, route: CityRoadNetwork.DrivingPath
-  var surfaceZ: CGFloat { CityBridge.shared.surfaceZ(at: center) }
+  var surfaceZ: CGFloat { CGFloat(Locomotion.bridgeSupport(center)) }
   var footprint: CGRect { CityVoxelVehicles.footprint(center: center, heading: heading, style: .serviceTruck) } }
 enum CityParkingGeometry { private typealias Road = CityRoadNetwork
   private static let truck = CityScale.Vehicle.serviceTruck
@@ -1124,6 +1124,13 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
             (c.speed, c.brake, c.yielding) = (0, 0.25, gap.yield)
           } else { nearby.positions[i] = q } }
         (cars[i], drivers[names[i]]) = (c, c) } } }
+  func indexHulls(into motion: inout Locomotion) {
+    motion.civilianHulls.reset()
+    for driver in drivers.values where driver.admitted {
+      motion.civilianHulls.insert(driver.position, .init(id: 0, kind: .car, radius: Float(hypot(driver.style.length, driver.style.width) / 2),
+                                                        heading: driver.heading, style: driver.style, speed: Float(driver.speed)))
+    }
+  }
   mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
             ferry: CityVehicle? = nil, telemetry: CityTelemetryDirectives = .empty, layoutID: UUID? = nil, roadClosures: CityRoadClosures? = nil,
             directives: CityWorldDirectives? = nil, authority: WorldClock? = nil) -> CityVehicleFrame {
@@ -1182,7 +1189,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         for i in 0..<ambientCount { let id = streets.id(i)
           guard let c = drivers[id], c.admitted, c.speed > 0, let cell = field.index(c.position),
             field.flags[cell] & WorldField.road != 0, !field.blocksDriving(cell) else { continue }
-          if obstacles.gap(c, at: c.position, heading: c.heading).crash || c.speed > 1 && world.motion.sites.contains(where: { c.position.cityDistance($0) < 6 }) {
+          if c.speed > 1 && world.motion.sites.contains(where: { c.position.cityDistance($0) < 6 }) {
             pendingCrash = .init(cell: cell, id: id); break } } } }
     var timer = clock; lastTrafficSteps = 0
     timer.follow(authority, at: date, paused: reduceMotion) { _, tick in
@@ -1373,7 +1380,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     let front = Float(s.lengthTexels / 2 - 2) + 0.5, z: Float = s == .serviceTruck ? 13.5 : 12.5, b = car.braking
     // Two headlamps at the front lens faces (sculpt: x = e…e+1, y = ±(w−4), z = r+6…r+9).
     if headlightsOn { let lens = Float(s.widthTexels / 2 - 6)
-      for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 0.92 * lamp, ahead, side: side) } }
+      for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 1.22 * lamp, ahead, side: side) } }
     if headlightsOn || b { light(-front - 1, z, b ? brake : tail, b ? 1.05 : 0.75, b ? 0.58 : 0.34, behind) }
     if car.yieldingToResponse && b { light(-front - 3, z, brake, 1.88, 1.6) }
     if headlightsOn && s == .serviceTruck && car.response == nil { light(Float(axle(s) - 11), Float(s.heightTexels - 1), amber, 0.52, 0.38) }
