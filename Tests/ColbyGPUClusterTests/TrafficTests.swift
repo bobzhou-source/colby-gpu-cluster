@@ -175,6 +175,22 @@ final class CityTrafficControlTests: XCTestCase {
     private static let colby: CityScape = CityScape.build(snapshot: colbySnapshot)
     private static let colbyPaths = CitySceneStaticPaths(scape: colby)
 
+    func testOverheadGarageLeavesPlantedVergesAndCoversParkedCommuters() throws {
+        let lot = try XCTUnwrap(Self.colby.parkingLots.first)
+        let plan = CityFleet.Network.Lot(id: lot.id, node: 0, stalls: lot.stalls, rect: lot.rect, aisle: lot.aisleEntrance)
+        var garage = CityGarage()
+        garage.observePressure(demand: 3 * Double(lot.stalls.count), stalls: lot.stalls.count, seconds: 86_400)
+        let rows = Array(repeating: Array(repeating: UInt8.zero, count: lot.stalls.count), count: garage.levels)
+        let deck = CityFleet.LotModel(lot: plan, garage: garage, rows: rows).deckBounds
+        for point in lot.treePositions + lot.lampPositions {
+            XCTAssertFalse(deck.footprint.contains(point), "The slab must not grow through a lamp or tree")
+        }
+        for stall in lot.stalls {
+            let car = CityVoxelVehicles.footprint(center: stall.center, heading: stall.heading, style: .serviceTruck)
+            XCTAssertTrue(deck.footprint.contains(car))
+            XCTAssertEqual(CityWorldBox.isBehind(car.cityBox(0, CityScale.Vehicle.serviceTruck.height), deck), true)
+        }
+    }
     func testCollapseDropsRubbleThatClosesRoute() throws {
         let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
         let simulation = CityWorldSimulation()

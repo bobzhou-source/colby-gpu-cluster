@@ -909,6 +909,16 @@ extension CityFleet {
   struct LotModel: Sendable {
     let lot: Network.Lot, garage: CityGarage, rows: [[UInt8]]
     var anchor: CGPoint { lot.rect.cityCenter }
+    // Lamps and trees occupy the two planted verges, not the parking bays.
+    // Use the same inset for the mesh and its depth tests. Commuter vehicles
+    // park on the ground under the first suspended deck, never on its roof.
+    var deckBounds: CityWorldBox {
+      let top = garage.deckTexels(level: garage.levels - 1)
+      let base = garage.levels > 1 ? garage.deckTexels(level: 1) : 0
+      let margin = lot.stalls.first.map { max(0, $0.rect.minY - lot.rect.minY) } ?? 0
+      let slab = lot.rect.insetBy(dx: 0, dy: margin)
+      return slab.cityBox(CityScale.world(base), CityScale.world(top + (garage.phase == .open ? 25 : 50)))
+    }
     var cacheKey: String {
       var key = "fleet-lot.\(lot.id).\(garage.phase.rawValue).\(garage.deckTexels(level: garage.levels - 1))"
       key.reserveCapacity(key.utf8.count + rows.count * (lot.stalls.count + 1))
@@ -922,8 +932,9 @@ extension CityFleet {
       var stack = CityVoxelStack()
       let u = CityScale.groundTexelsPerWorldUnit, p = anchor
       func texels(_ x: CGFloat) -> Int { Int((x * u).rounded()) }
-      let x0 = texels(lot.rect.minX - p.x), y0 = texels(lot.rect.minY - p.y)
-      let width = texels(lot.rect.width), depth = texels(lot.rect.height)
+      let slab = deckBounds.footprint
+      let x0 = texels(slab.minX - p.x), y0 = texels(slab.minY - p.y)
+      let width = texels(slab.width), depth = texels(slab.height)
       let deck: UInt32 = 0x9A9C9E, paint: UInt32 = 0xE8E3D0, stripe: UInt32 = 0xF2C94C
       for level in rows.indices {
         let z = garage.deckTexels(level: level)
@@ -931,7 +942,9 @@ extension CityFleet {
         if level > 0 && z > below {
           // The ramp leads the slab; stall lines are the last pieces installed.
           let rampLength = Int(Double(z - below) / CityGarage.rampGrade)
-          let rampY = level.isMultiple(of: 2) ? y0 + 2 : y0 + depth - 40
+          // Opposite halves of the drive aisle carry successive ramp flights.
+          // Keep both stall rows supported all the way to the end wall.
+          let rampY = y0 + depth / 2 + (level.isMultiple(of: 2) ? -40 : 2)
           let start = x0 + width - rampLength
           for x in stride(from: 0, to: rampLength, by: 12) {
             let h = Int(Double(x) * CityGarage.rampGrade)
@@ -945,9 +958,16 @@ extension CityFleet {
             stack.box(x0, rampY + 38, z - 2, width, y0 + depth - rampY - 38, 2, deck)
             stack.box(cut, rampY - 2, z, x0 + width - cut, 2, 2, stripe)
             stack.box(cut, rampY + 38, z, x0 + width - cut, 2, 2, stripe)
-            for x in [x0 + 4, x0 + width - 8] { for y in [y0 + 4, y0 + depth - 8] {
-              stack.box(x, y, below, 4, 4, z - below - 2, 0x727577)
-            } }
+            for y in [y0, y0 + depth - 5] {
+              func pier(_ x: Int) {
+                stack.box(x, y, below, 5, 5, z - below - 2, 0x656973)
+                stack.box(x, y, z - 7, 5, 5, 5, 0xD1CCBB)
+              }
+              pier(x0 + 4); pier(x0 + width - 9)
+              for (i, stall) in lot.stalls.enumerated() where stall.center.y < p.y && i.isMultiple(of: 2) {
+                pier(texels(stall.rect.minX - p.x) - 2)
+              }
+            }
           }
           if level < garage.openLevels || garage.phase == .draining {
             // The return rail ends at the ramp mouth. A high-contrast bullnose
@@ -958,8 +978,14 @@ extension CityFleet {
               for x in stride(from: x0, to: x0 + width - 3, by: 52) { stack.box(x, y, z, 3, 3, 12, 0x727577) }
             }
             stack.box(x0, y0, z, 3, depth, 12, 0x858B91)
-            stack.box(x0 + width - 3, level.isMultiple(of: 2) ? y0 + 40 : y0, z, 3, depth - 40, 12, 0x858B91)
-            stack.box(x0 + width - 4, rampY, z, 4, 4, 14, stripe)
+            for (end, span) in [(y0, rampY - y0), (rampY + 38, y0 + depth - rampY - 38)] {
+              stack.box(x0 + width - 3, end, z, 3, span, 12, 0x858B91)
+              stack.box(x0 + width - 3, end, z + 12, 3, span, 2, paint)
+            }
+            for y in [rampY - 4, rampY + 38] {
+              stack.box(x0 + width - 4, y, z, 4, 4, 14, stripe)
+              stack.box(x0 + width - 4, y, z + 14, 4, 4, 3, 0xFFAC52, material: .glass, emission: 165)
+            }
             for stall in lot.stalls {
               stack.box(texels(stall.rect.minX - p.x), texels(stall.rect.minY - p.y), z,
                         2, texels(stall.rect.height), 1, paint)

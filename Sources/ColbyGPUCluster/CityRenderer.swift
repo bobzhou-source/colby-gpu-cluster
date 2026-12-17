@@ -239,9 +239,9 @@ struct CrowdDots {
     enqueueMedical(pass, pavement: &context, into: &queue)
     if let fleet = frame.directives.world.fleet {
       for model in fleet.lotModels() {
-        let box = model.lot.rect.cityBox(0, CGFloat(model.garage.levels) * 3)
-        guard pass.visible.intersects(box.projectedBounds) else { continue }
-        pass.sprites.put(&queue, .init(model.lot.id, Anchor3D(model.anchor), box: box), .init(model.cacheKey, model.build))
+        let box = model.deckBounds, visual = model.lot.rect.cityBox(0, box.maxZ).projectedBounds
+        guard pass.visible.intersects(visual) else { continue }
+        pass.sprites.put(&queue, .init(model.lot.id, Anchor3D(model.anchor), box: box, bounds: visual), .init(model.cacheKey, model.build))
       }
     }
     drawConduits(&context, pass, trench: true)
@@ -2406,6 +2406,10 @@ struct VolumetricPlume {
       smoke.add(base + (p + P(cos(a), sin(a * 1.4), 0.32) * r) * size, r * size * 0.69, density - 0.8) }
     return smoke } }
 private extension VolumetricPlume {
+  func exhaust(_ ctx: CanvasInk, _ mouth: Anchor3D, _ size: Double, _ strength: Double, _ viewport: CGRect) {
+    var plume = billows(mouth.xyz, size, sampleStride: 1)
+    plume.draw(ctx, Self.soot, max(0.22, 0.24 * size), strength, visible: viewport, diffuse: true)
+  }
   func fire(_ ctx: CanvasInk, _ anchor: Anchor3D, size: Double, strength: Double, visible: CGRect? = nil, coarse: Bool = false) {
     let base = anchor.xyz, pitch = max(0.12, (coarse ? 0.28 : 0.18) * size), sampleStride = coarse ? 2 : 1
     var smoke = billows(base, size, sampleStride: sampleStride), fire = tongues(base, size, sampleStride: sampleStride), sparks = Path(), gold = Path(), bed = Path(), coals = Path()
@@ -3477,35 +3481,46 @@ extension CityRenderer {
         if burn + train + mist + arc > 0 {
           let base = pavilionRoof(plot, tower), seed = Parcels.seed(plot.id), t = reduceMotion ? 0 : time
           let haze = Curve.ss(0, 0.7, burn), stress = BurnoutFittings.exhaust(depth: burn)
-          var outlets: [Anchor3D] = []
+          // Emit at each installed flue, not just the site's tallest building
+          // (often off camera at street zoom). Split each roof's flow between
+          // its mouths so adding a fitting doesn't double the district's smoke.
+          let viewport = pass.visible, growth = 0.48 * burn
+          var hostVented = false
           if burn >= 0.5 {
-            let pavilion = voxelPavilion(plot, tower, sample, densityStage(for: plot))
-            if pavilion.separateFittings {
-              let sockets = Self.accretion.sockets(pavilion, tower, layout: voxelRoofLayout(plot, tower, pavilion))
-              let origin = Anchor3D(Buildings.origin(plot: plot, building: tower))
-              Accretion.visitBurnStacks(sockets, word: AccretionWord(axes: site.axes), burnOverflow: BurnoutFittings.overflow(depth: burn)) {
+            let stage = densityStage(for: plot), word = AccretionWord(axes: site.axes)
+            var outlets: [Anchor3D] = []
+            for building in visiblePavilions(for: plot) {
+              let pavilion = voxelPavilion(plot, building, sample, stage)
+              guard pavilion.separateFittings, pavilion.activity.state != .drained else { continue }
+              let sockets = Self.accretion.sockets(pavilion, building, layout: voxelRoofLayout(plot, building, pavilion))
+              let origin = Anchor3D(Buildings.origin(plot: plot, building: building))
+              outlets.removeAll(keepingCapacity: true)
+              Accretion.visitBurnStacks(sockets, word: word, burnOverflow: BurnoutFittings.overflow(depth: burn)) {
                 outlets.append(origin.offset(texels: $0))
+              }
+              guard !outlets.isEmpty else { continue }
+              let host = building == tower
+              hostVented = hostVented || host
+              let column = (host ? 0.32 : 0.19) * burn / sqrt(Double(outlets.count))
+              let phase = t + 12 * Parcels.unit(UInt64(pavilion.design.seed))
+              for (i, mouth) in outlets.enumerated() {
+                let box = mouth.footprint(column, column * 6)
+                let bounds = box.projectedBounds.padded(22 * column, 10 * column)
+                guard viewport.intersects(bounds) else { continue }
+                let id = "flue-\(plot.id)-\(pavilion.design.slot)-\(i)"
+                queue.enqueue(.init(id, mouth, box: box, order: pavilion.plan.physicalBounds.centroidKey + 0.01, bounds: bounds)) { ctx in
+                  VolumetricPlume(phase + Double(i), mood.wind).exhaust(ctx, mouth, column, haze * stress, viewport)
+                }
               }
             }
           }
-          // Burn is already log1p(hours). Keep the column growing after the
-          // fittings run out of roof; only its optical depth tends to saturation.
-          let growth = 0.48 * burn, column = 0.32 * burn
-          let box = base.footprint(1.6 + column, max(5 + growth * 3, column * 6))
-          var bounds = box.projectedBounds
-          for outlet in outlets { bounds = bounds.union(outlet.footprint(1.6 + column, column * 6).projectedBounds) }
-          let viewport = pass.visible
-          queue.enqueue(.init("hardware-\(plot.id)", base, box: box, bounds: bounds)) { [outlets] ctx in
+          let box = base.footprint(1.6 + 0.32 * burn, max(5 + growth * 3, 1.92 * burn))
+          queue.enqueue(.init("hardware-\(plot.id)", base, box: box)) { [hostVented] ctx in
             let phase = t + Parcels.unit(seed) * 12
             let puff = 0.55 + 0.45 * sin(.pi * phase / 6)
             let pressure = max(haze, train * (0.3 + 0.7 * site.utilization) * puff * (1 + 1.5 * site.deep.pulse))
-            if column > 0 {
-              func exhaust(_ mouth: Anchor3D, _ phase: Double) {
-                var plume = VolumetricPlume(phase, mood.wind).billows(mouth.xyz, column, sampleStride: 1)
-                plume.draw(ctx, VolumetricPlume.soot, max(0.22, 0.24 * column), haze * stress, visible: viewport, diffuse: true)
-              }
-              if outlets.isEmpty { exhaust(base, phase) }
-              for (i, mouth) in outlets.enumerated() { exhaust(mouth, phase + Double(i)) }
+            if !hostVented && burn > 0 {
+              VolumetricPlume(phase, mood.wind).exhaust(ctx, base, 0.32 * burn, haze * stress, viewport)
             }
             Parcels.trainPulse.draw(ctx, at: base.xyz, t: phase, wind: mood.wind, strength: 0.55 * pressure,
                                     seed: seed, rise: 1 + growth, visible: viewport)
