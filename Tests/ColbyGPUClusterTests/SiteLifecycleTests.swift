@@ -1,6 +1,7 @@
 import XCTest
 @testable import ColbyGPUCluster
 import SwiftUI
+import simd
 
 @MainActor
 final class SiteLifecycleTests: XCTestCase {
@@ -813,4 +814,81 @@ final class CityVoxelRuinsTests: XCTestCase {
         }
     }
 
+}
+
+// W41 §7.1–§7.3 floating-island dynamics on the `Isles` integrator alone (no world, no renderer).
+extension SiteLifecycleTests {
+    private func island(cores: Int, memory: Int) throws -> (plot: CityPlot, site: LandingSite) {
+        let node = ClusterNode(name: "c1", gres: [], state: cores > 0 ? "MIXED" : "IDLE", status: cores > 0 ? .partial : .idle, stateLabel: "CPU",
+                               jobs: [], cpu: .init(total: 128, allocated: cores), memoryMB: .init(total: 1_468_006, allocated: memory), kind: .cpu)
+        let scape = CityScape.build(snapshot: .init(generatedAt: origin, nodes: [], pending: [], cpuNodes: [node]))
+        let plot = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        return (plot, LandingSite(plot: plot))
+    }
+
+    func testIdleIslandFloatsAtStreetLevel() throws {
+        let idle = try island(cores: 0, memory: 0), pose = idle.site.pose(for: idle.plot, ruin: nil)
+        XCTAssertEqual(pose.deckZ, LandingSite.deckIdleZ, accuracy: 0.0001)
+        XCTAssertTrue(pose.powered)
+        XCTAssertLessThan(pose.wreck, 0.5, "an idle online island is not a wreck")
+        let hot = try island(cores: 112, memory: 1_300_000)
+        XCTAssertEqual(hot.site.pose(for: hot.plot, ruin: nil).deckZ, hot.site.activeDeckZ, accuracy: 0.05)
+        let drained = hot.site.pose(for: hot.plot, ruin: .quarantined)
+        XCTAssertFalse(drained.powered)
+        XCTAssertGreaterThan(drained.wreck, 0.9)
+    }
+
+    func testDrainSinkIsContinuous() throws {
+        let hot = try island(cores: 112, memory: 1_300_000)
+        var isles = Isles()
+        isles.admit(1, hot.site.pose(for: hot.plot, ruin: nil), footprint: hot.plot.footprint)
+        isles.hT[0] = 0
+        var z = isles.z[0], jump: Float = 0, low = z, splashes = 0, tilt: Float = 0
+        for _ in 0..<480 {
+            let e = isles.step(0, dt: 0.25)
+            jump = max(jump, abs(isles.z[0] - z)); z = isles.z[0]; low = min(low, z)
+            splashes += e.splash; tilt = max(tilt, simd_length(isles.tilt[0]))
+        }
+        let rest = Float(hot.site.restingDeckZ)
+        // The spring tops out near the spec's −2.2…−2.8 u/s water entry: ≤ 0.75 u per 0.25 s tick, never a teleport.
+        XCTAssertLessThanOrEqual(jump, 0.75)
+        XCTAssertGreaterThanOrEqual(low, rest - 0.05 - 1e-4, "bedrock is never penetrated")
+        XCTAssertEqual(isles.z[0], rest, accuracy: 0.5)
+        XCTAssertGreaterThan(isles.wreck[0], 0.9)
+        XCTAssertGreaterThan(splashes, 0)
+        XCTAssertGreaterThan(tilt, 0.03)
+    }
+
+    func testTetherRigSpeedsRelift() throws {
+        let idle = try island(cores: 0, memory: 0)
+        func relift(rig: Bool) -> Float {
+            var isles = Isles()
+            isles.admit(1, idle.site.pose(powered: false), footprint: idle.plot.footprint)
+            isles.hT[0] = 1; isles.zf[0] = Float(LandingSite.deckIdleZ)
+            let goal = isles.z[0] + 0.9 * (isles.zf[0] - isles.z[0])
+            for tick in 1...1200 {
+                if rig { isles.pull[0] = 1 }
+                _ = isles.step(0, dt: 0.25)
+                if isles.z[0] >= goal { return Float(tick) * 0.25 }
+            }
+            return .infinity
+        }
+        XCTAssertLessThanOrEqual(relift(rig: true), 25)
+        XCTAssertGreaterThanOrEqual(relift(rig: false), 50)
+    }
+
+    func testCargoRateIsMinOfCPUAndGPU() throws {
+        let hot = try island(cores: 112, memory: 1_300_000)
+        func produced(gamma: Float, heat: Float) -> Float {
+            var isles = Isles()
+            isles.admit(1, hot.site.pose(for: hot.plot, ruin: nil), footprint: hot.plot.footprint)
+            (isles.u[0], isles.theta[0], isles.h[0], isles.gamma[0], isles.dest[0]) = (heat, heat, 1, gamma, gamma > 0 ? 2 : 0)
+            for _ in 0..<2400 { _ = isles.step(0, dt: 0.25) }
+            return isles.stock[0]
+        }
+        XCTAssertEqual(produced(gamma: 1, heat: 1), 24, accuracy: 0.01)
+        XCTAssertEqual(produced(gamma: 0, heat: 1), 0)
+        XCTAssertEqual(produced(gamma: 1, heat: 0), 0)
+        XCTAssertEqual(produced(gamma: 0.5, heat: 1), 12, accuracy: 0.01)
+    }
 }
