@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -760,6 +761,8 @@ class TestMainInProcess(unittest.TestCase):
             ("squeue",): "squeue.txt",
             ("scontrol", "show", "res"): "scontrol-res.txt",
             ("scontrol", "--oneliner", "show", "nodes"): "scontrol-nodes.txt",
+            ("scontrol", "--oneliner", "show", "job"): "scontrol-jobs.txt",
+            ("sstat",): "sstat.txt",
             ("sacct",): "sacct.txt",
         }
 
@@ -870,6 +873,212 @@ class TestMainInProcess(unittest.TestCase):
             self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {None})
             self.assertTrue(payload["reservations"])
             self.assertEqual(payload["coverage"]["node_details"], {"status": "unavailable", "observed_at": None})
+
+
+class TestW43Telemetry(unittest.TestCase):
+    now = dt.datetime.fromisoformat(CENSUS_TIME)
+
+    def test_widened_accounting_keeps_last_job_end_bytes_and_decays_faults(self):
+        wide = read_fixture("sacct.txt")
+        state = {}
+
+        def last_ends(status):
+            return json.dumps({
+                node["name"]: node["last_job_end"] for node in status["nodes"] if "last_job_end" in node
+            }).encode()
+
+        baseline = fixture_status(now=self.now, sacct_raw=SACCT_CAPTURE)
+        initial = fixture_status(now=self.now, sacct_raw=wide, state=state)
+        self.assertEqual(last_ends(baseline), b'{"n15": "2026-10-05T12:40:00+00:00"}')
+        self.assertEqual(last_ends(initial), last_ends(baseline))
+        by_node = {node["name"]: node["trend"] for node in initial["nodes"]}
+        self.assertAlmostEqual(by_node["n15"]["faults_2d"], 1 + math.exp(-1) + math.exp(-2))
+        self.assertAlmostEqual(by_node["n16"]["faults_2d"], 1 + math.exp(-1 / 24))
+        self.assertEqual(dt.datetime.fromisoformat(by_node["n15"]["fault_last_at"]), self.now)
+        self.assertEqual(by_node["n21"]["faults_2d"], 0.0)
+        self.assertNotIn("fault_last_at", by_node["n21"])
+
+        later = fixture_status(
+            now=self.now + dt.timedelta(seconds=300), state=state,
+            sacct_raw=wide.replace("n15|2026-10-05T13:00:01+00:00|FAILED\n", ""),
+        )
+        n15 = next(node["trend"] for node in later["nodes"] if node["name"] == "n15")
+        self.assertAlmostEqual(n15["faults_2d"], by_node["n15"]["faults_2d"] * math.exp(-300 / 86400))
+        unavailable = fixture_status(now=self.now, state={})
+        self.assertNotIn("faults_2d", unavailable["nodes"][0]["trend"])
+
+    def test_efficiency_fixture_census_reports_only_observed_values(self):
+        status = fixture_status(now=self.now, state={}, efficiency=(
+            read_fixture("sstat.txt"), read_fixture("scontrol-jobs.txt"),
+        ))
+        jobs = {job["id"]: job for job in status["jobs"]}
+        by_job = {job_id: job["efficiency"] for job_id, job in jobs.items() if "efficiency" in job}
+        self.assertEqual(set(by_job), {"1001", "1002", "1003", "1006"})
+        self.assertEqual(by_job["1001"], {
+            "rss_mb": 1536.0, "req_mem_mb": 131072.0, "restarts": 2,
+            "cpu_efficiency": (150.5 + 3600 * 2) / (93_784 * 32),
+            "disk_write_bps": (2 * 2 ** 30) / 93_784, "disk_read_bps": (4 * 2 ** 30) / 93_784,
+            "observed_at": ps._timestamp(self.now),
+        })
+        self.assertEqual(by_job["1002"]["req_mem_mb"], 49_152)
+        self.assertAlmostEqual(by_job["1002"]["cpu_efficiency"], (3 * 86400 + 3600) * 4 / (12_005 * 24))
+        self.assertEqual(by_job["1002"]["disk_write_bps"], 0)
+        self.assertEqual(by_job["1003"], {
+            "rss_mb": 32_000_000 / 2 ** 20, "disk_read_bps": 12_000 / 2700,
+            "observed_at": ps._timestamp(self.now),
+        })
+        self.assertEqual(by_job["1006"]["req_mem_mb"], 1.25 * 1024 * 1024)
+        self.assertEqual(ps.parse_scontrol_jobs(read_fixture("scontrol-jobs.txt"))["1009_6"], {
+            "req_mem_mb": 1024,
+        })
+
+    def test_sidecar_io_deltas_omit_reset_directions_and_prune_finished_jobs(self):
+        state = {}
+        usage = ("1001.0|00:00:01|1|1G|{}|{}\n").format
+        sinfo = read_fixture("sinfo.txt")
+        queue = read_fixture("squeue.txt")
+
+        def observe(second, write, read, squeue=queue):
+            result = ps.build_status(
+                sinfo, squeue, "", state=state, now=self.now + dt.timedelta(seconds=second),
+                efficiency=(usage(write, read), None),
+            )
+            return next((job.get("efficiency") for job in result["jobs"] if job["id"] == "1001"), None)
+
+        first = observe(0, 12000, 18000)
+        self.assertAlmostEqual(first["disk_write_bps"], 12000 / 93_784)
+        second = observe(300, 100, 21000)
+        self.assertNotIn("disk_write_bps", second)
+        self.assertEqual(second["disk_read_bps"], 10)
+        third = observe(600, 1600, 110)
+        self.assertEqual(third["disk_write_bps"], 5)
+        self.assertNotIn("disk_read_bps", third)
+        self.assertEqual(state["io"]["1001"], [self.now.timestamp() + 600, 1600, 110])
+        finished = queue.replace("1001|alice|train-h200|RUNNING", "1001|alice|train-h200|COMPLETING")
+        self.assertIsNone(observe(900, 1600, 110, finished))
+        self.assertNotIn("1001", state.get("io", {}))
+        self.assertNotIn("1001", state.get("efficiency", {}))
+
+    def test_w43_rpc_budget_gate_and_cached_observed_at(self):
+        jobs = [str(i) for i in range(1001, 1606)]
+        queue = "".join(
+            f"{job}|alice|train|RUNNING|10:00|1:00:00|1|n16|n16|N/A|gpu|gpu:h200:1|(null)|(null)|4\n"
+            for job in jobs
+        )
+        queue += "2000|alice|next|PENDING|0:00|1:00:00|1||Dependency|N/A|gpu|gpu:h200:1|afterok:1001\n"
+
+        def response(command, **kwargs):
+            if command[0] == "squeue":
+                return queue
+            if command[0] == "sinfo":
+                return read_fixture("sinfo.txt")
+            if command[-1] == "nodes":
+                return read_fixture("scontrol-nodes.txt")
+            if command[-1] == "res":
+                return read_fixture("scontrol-res.txt")
+            if command[0] == "sacct":
+                return read_fixture("sacct.txt")
+            if command[-1] == "job":
+                return read_fixture("scontrol-jobs.txt")
+            if command[0] == "sstat":
+                return {
+                    "1001": "1001.0|00:01:00|1|1G|1000|2000",
+                    "1201": "1201.0|00:01:00|1|2G|3000|4000",
+                }.get(command[-1].split(",")[0])
+            raise AssertionError(command)
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory, "status.json")
+            with mock.patch.object(ps.shutil, "which", return_value=None):
+                first = None
+                for second, due in ((0, True), (299, False), (300, True)):
+                    with self.subTest(second=second):
+                        stamp = self.now + dt.timedelta(seconds=second)
+                        with (
+                            mock.patch.object(ps, "_timestamp", return_value=stamp.isoformat()),
+                            mock.patch.object(ps, "_run_slurm", side_effect=response) as run,
+                        ):
+                            self.assertEqual(ps.main(["--out", str(out)]), 0)
+                        accounting = [call for call in run.call_args_list if call.args[0][0] == "sacct"]
+                        self.assertEqual(len(accounting), 1)
+                        self.assertIn("--state=COMPLETED,FAILED,OUT_OF_MEMORY,NODE_FAIL,TIMEOUT", accounting[0].args[0])
+                        usage = [call for call in run.call_args_list if call.args[0][0] == "sstat"]
+                        details = [call for call in run.call_args_list if call.args[0][-2:] == ["show", "job"]]
+                        self.assertEqual(len(usage), 3 if due else 0)
+                        self.assertEqual(len(details), 1 if due else 0)
+                        self.assertCountEqual(
+                            [call.args[0][-1].split(",") for call in usage],
+                            [jobs[i:i + 200] for i in range(0, 600, 200)] if due else [],
+                        )
+                        for call in accounting + usage + details:
+                            self.assertIs(call.kwargs["required"], False)
+                            self.assertLessEqual(call.kwargs["timeout"], 8)
+                        by_job = {job["id"]: job for job in json.loads(out.read_text())["jobs"]}
+                        self.assertEqual(by_job["1201"]["efficiency"]["rss_mb"], 2048)
+                        self.assertEqual(by_job["2000"]["dependency"], "afterok:1001")
+                        self.assertNotIn("efficiency", by_job["2000"])
+                        block = by_job["1001"]["efficiency"]
+                        if second == 0:
+                            first = block
+                        elif second == 299:
+                            self.assertEqual(block, first)
+                        else:
+                            self.assertEqual(dt.datetime.fromisoformat(block["observed_at"]), stamp)
+                            self.assertEqual(block["disk_write_bps"], 0)
+
+    def test_optional_efficiency_failures_still_publish_and_gate_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory, "status.json")
+            code, stderr = TestMainInProcess().run_live(target, "sstat.txt", "timeout")
+            self.assertEqual(code, 0, stderr)
+            self.assertIn("sstat", stderr)
+            self.assertIn("timed out after 8s", stderr)
+            block = json.loads(target.read_text())["jobs"][0]["efficiency"]
+            self.assertEqual(block["req_mem_mb"], 131_072)
+            self.assertNotIn("disk_write_bps", block)
+            state = ps.load_state(Path(f"{target}.ema.json"))
+            self.assertFalse(ps._efficiency_due(state, self.now + dt.timedelta(seconds=299)))
+            target = Path(directory, "status2.json")
+            code, stderr = TestMainInProcess().run_live(target, "scontrol-jobs.txt", "exit")
+            self.assertEqual(code, 0, stderr)
+            self.assertIn("scontrol --oneliner show job", stderr)
+            block = json.loads(target.read_text())["jobs"][0]["efficiency"]
+            self.assertEqual(block["rss_mb"], 1536)
+            self.assertNotIn("req_mem_mb", block)
+
+    def test_fixture_mode_loads_optional_efficiency_and_redacts_private_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("sinfo.txt", "squeue.txt", "scontrol-res.txt", "sacct.txt", "scontrol-jobs.txt", "sstat.txt"):
+                (root / name).write_text(read_fixture(name))
+            (root / "sinfo.txt").write_text(
+                read_fixture("sinfo.txt").replace(
+                    "Not responding", "GPU lost SECRET_SINFO [SECRET_OWNER@2026-10-05T10:00:00+00:00]",
+                )
+            )
+            details = read_fixture("scontrol-nodes.txt").replace(
+                "Reason=KernelPanic logged AllocMem=9000 during reboot",
+                "Reason=GPU FELL OFF SECRET_NODE cmdline=SECRET_REASON AllocMem=9000 during reboot",
+            ).replace("NodeName=n22 ", "NodeName=n22 Reason=maintenance SECRET_MAINT ")
+            (root / "scontrol-nodes.txt").write_text(details)
+            out = root / "status.json"
+            argv = ["--from-fixture-dir", directory, "--out", str(out)]
+            with (
+                mock.patch.object(ps, "_timestamp", return_value=CENSUS_TIME),
+                mock.patch.object(ps.subprocess, "run", side_effect=AssertionError("fixture contacted Slurm")),
+            ):
+                self.assertEqual(ps.main(argv), 0)
+                self.assertEqual(json.loads(out.read_text())["jobs"][0]["efficiency"]["rss_mb"], 1536)
+                self.assertEqual(ps.main([*argv, "--state", str(root / "sidecar.json")]), 0)
+            published = out.read_text()
+            self.assertNotRegex(published, r'"(?:args|process_name|cmdline|run_id)"|SECRET_|/private/')
+            nodes = {node["name"]: node for node in json.loads(published)["nodes"]}
+            self.assertEqual(nodes["n21"]["trend"]["hw_fault"], 1.0)
+            self.assertEqual(nodes["n22"]["trend"]["hw_fault"], 0.0)
+            self.assertEqual(nodes["n15"]["trend"]["hw_fault"], 0.0)
+            self.assertIsNone(nodes["n21"]["mem_alloc_mb"])
+            self.assertEqual(nodes["n31"]["reason"], "Hardware fault")
+            self.assertEqual(nodes["n31"]["trend"]["down_since"], "2026-10-05T10:00:00+00:00")
 
 
 class TestHelpers(unittest.TestCase):

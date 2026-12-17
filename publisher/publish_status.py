@@ -8,6 +8,7 @@ The script collects a bounded set of Slurm reads and writes the
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import datetime as dt
 import getpass
@@ -78,12 +79,33 @@ SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%r|%S|%P|%b|%E|%v|%C|%n|%Y|%V"
 COMMAND_TIMEOUT_SECONDS = 10
 SACCT_TIMEOUT_SECONDS = 3
 SACCT_FORMAT = "NodeList,End,State"
+SACCT_STATES = "COMPLETED,FAILED,OUT_OF_MEMORY,NODE_FAIL,TIMEOUT"
+FAULT_STATES = frozenset(SACCT_STATES.split(",")) - {"COMPLETED"}
+FAULT_TAU = 86400
+HW_REASON_RE = re.compile(
+    r"xid|ecc|nvlink|fell off|gpu.*(lost|missing|error)|hardware|\bhw\b|thermal|fan|psu|dimm|nhc|bad gpu",
+    re.IGNORECASE,
+)
+REASON_SCAN_CHARS = 160
+NODE_REASON_LABELS = {label.casefold(): label for label in ("KernelPanic", "Not responding", "Maintenance")}
+EFFICIENCY_INTERVAL = 300
+EFFICIENCY_TIMEOUT_SECONDS = 8
+SSTAT_FORMAT = "JobID,AveCPU,NTasks,MaxRSS,MaxDiskWrite,AveDiskRead"
+SSTAT_BATCH = 200
+SSTAT_MAX_BATCHES = 3
+EFFICIENCY_KEYS = ("rss_mb", "req_mem_mb", "cpu_efficiency", "disk_write_bps", "disk_read_bps", "restarts")
+DISK_COUNTERS = (("disk_write_bps", "write_b"), ("disk_read_bps", "read_b"))
+CPU_TIME_RE = re.compile(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)")
+SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)([KMGTP]?)", re.IGNORECASE)
+KEY_VALUE_RE = re.compile(r"(?:^|\s)([^\s=]+)=(\S*)")
 SACCT_BACKFILL_TIMEOUT_SECONDS = 25
 SACCT_BACKFILL_FORMAT = "NodeList,Start,End,AllocTRES"
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
 SACCT_FIXTURE = "sacct.txt"
 SACCT_BACKFILL_FIXTURE = "sacct-9d.txt"
+SSTAT_FIXTURE = "sstat.txt"
+SCONTROL_JOBS_FIXTURE = "scontrol-jobs.txt"
 
 HOUR = 3600
 HISTORY_WINDOW = 9 * 24 * HOUR
@@ -327,7 +349,15 @@ def to_iso8601(value: Optional[str]) -> Optional[str]:
     return parsed.isoformat(timespec="seconds") if parsed is not None else None
 
 
-def parse_sinfo(raw: str) -> list[dict]:
+def _node_reason_label(reason: str) -> str | None:
+    if is_null(reason):
+        return None
+    if label := NODE_REASON_LABELS.get(reason.strip().casefold()):
+        return label
+    return "Hardware fault" if HW_REASON_RE.search(reason[:REASON_SCAN_CHARS]) else "Other"
+
+
+def parse_sinfo(raw: str, *, reason_stamps: dict[str, dt.datetime] | None = None) -> list[dict]:
     """Parse ``sinfo -N -h`` lines into node records.
 
     Two shapes are accepted: the plain ``%N|%t|%G|%C|%m|%E|%P`` capture, and an
@@ -369,6 +399,8 @@ def parse_sinfo(raw: str) -> list[dict]:
                 # A node listed in multiple partitions repeats the same inventory.
                 merged[key] = existing_spelling, max(existing_count, count)
         cpus_alloc, cpus_idle, cpus_total = parse_cpu_counts(cpu)
+        if reason_stamps is not None and (stamp := parse_reason_stamp(reason)):
+            reason_stamps.setdefault(name, stamp)
         record = {
             "name": name,
             "state": normalize_state(state),
@@ -381,7 +413,7 @@ def parse_sinfo(raw: str) -> list[dict]:
             "cpus_idle": cpus_idle,
             "mem_total_mb": parse_memory_mb(memory),
             "mem_alloc_mb": None,
-            "reason": None if is_null(reason) else reason.strip(),
+            "reason": _node_reason_label(reason),
         }
 
         existing = nodes.get(name)
@@ -534,6 +566,102 @@ def parse_sacct(raw: str, idle_nodes: set[str], cutoff: dt.datetime) -> dict[str
     return {name: end.isoformat(timespec="seconds") for name, end in last_ends.items()}
 
 
+def parse_sacct_faults(raw: str, cutoff: dt.datetime) -> dict[str, dict]:
+    """Sum recency-weighted failure endings from the two-day accounting capture."""
+    totals: dict[str, tuple[float, dt.datetime]] = {}
+    for line in raw.splitlines():
+        fields = line.strip().removesuffix("|").split("|")
+        if len(fields) != 3 or fields[2].strip().upper() not in FAULT_STATES:
+            continue
+        end = _slurm_datetime(fields[1])
+        if end is None or end > cutoff:
+            continue
+        weight = math.exp(-(cutoff - end).total_seconds() / FAULT_TAU)
+        for name in dict.fromkeys(expand_nodelist(fields[0])):
+            total, last = totals.get(name, (0.0, end))
+            totals[name] = (total + weight, max(last, end))
+    return {
+        name: {"faults_2d": total, "fault_last_at": last.isoformat(timespec="seconds")}
+        for name, (total, last) in totals.items()
+    }
+
+
+def _cpu_seconds(value: str) -> float | None:
+    match = CPU_TIME_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    days, hours, minutes, seconds = match.groups()
+    return int(days or 0) * 86400 + int(hours or 0) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _size(value: str, unit: float, scale: dict[str, float]) -> float | None:
+    """Slurm sizes with an optional K/M/G/T/P suffix; a bare number is in ``unit``."""
+    match = SIZE_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    return _number(float(match[1]) * (scale[match[2].upper()] if match[2] else unit))
+
+
+_BYTES = {suffix: 1024.0 ** power for power, suffix in enumerate("KMGTP", start=1)}
+_MEGABYTES = {suffix: 1024.0 ** power for power, suffix in enumerate("KMGTP", start=-1)}
+
+
+def parse_sstat(raw: str) -> dict[str, dict[str, float]]:
+    """Fold ``sstat -a -P`` step rows into per-job peak RSS bytes and task-summed counters."""
+    usage: dict[str, dict[str, float]] = {}
+    for line in raw.splitlines():
+        fields = line.strip().split("|")
+        if len(fields) < 6:
+            continue
+        job_id, dot, step = fields[0].strip().partition(".")
+        if not (job_id and dot and step):
+            continue
+        entry = usage.setdefault(job_id, {})
+        if (rss := _size(fields[3], 1.0, _BYTES)) is not None:
+            entry["rss_b"] = max(entry.get("rss_b", 0.0), rss)
+        tasks_text = fields[2].strip()
+        if not tasks_text.isdecimal() or not (tasks := int(tasks_text)):
+            continue
+        # Max/Ave are per task, so task-scaled disk sums are an upper bound.
+        for key, value in (
+            ("cpu_s", _cpu_seconds(fields[1])),
+            ("write_b", _size(fields[4], 1.0, _BYTES)),
+            ("read_b", _size(fields[5], 1.0, _BYTES)),
+        ):
+            if value is not None:
+                entry[key] = entry.get(key, 0.0) + value * tasks
+    return usage
+
+
+def parse_scontrol_jobs(raw: str) -> dict[str, dict]:
+    """Read only restart counts and memory requests from ``scontrol --oneliner show job``."""
+    requests: dict[str, dict] = {}
+    for line in raw.splitlines():
+        if not line.startswith("JobId="):
+            continue
+        fields: dict[str, str] = {}
+        for match in KEY_VALUE_RE.finditer(line):
+            if match[1] == "Command":  # The rest includes paths and may contain field-like text.
+                break
+            fields.setdefault(match[1], match[2])
+        if not (job_id := fields.get("JobId", "")):
+            continue
+        row: dict = {}
+        if (restarts := fields.get("Restarts", "")).isdecimal():
+            row["restarts"] = int(restarts)
+        for memory_key, count_key in (("MinMemoryNode", "NumNodes"), ("MinMemoryCPU", "NumCPUs")):
+            per = _size(fields.get(memory_key, ""), 1.0, _MEGABYTES)
+            count = fields.get(count_key, "")
+            if per and count.isdecimal() and int(count) > 0:
+                row["req_mem_mb"] = per * int(count)
+                break
+        requests[job_id] = row
+        array_job, array_task = fields.get("ArrayJobId", ""), fields.get("ArrayTaskId", "")
+        if array_job.isdecimal() and array_task.isdecimal():
+            requests[f"{array_job}_{array_task}"] = row
+    return requests
+
+
 def parse_backfill(
     raw: str, cutoff: dt.datetime, *, cpu_nodes: set[str] | None = None,
 ) -> dict[str, list[tuple[float, float, float]]]:
@@ -568,15 +696,17 @@ def parse_reason_stamp(reason: str | None) -> dt.datetime | None:
     return _slurm_datetime(match[1]) if match else None
 
 
-def _reason_stamps(raw: str) -> dict[str, dt.datetime]:
-    stamps = {}
+def _node_reason_evidence(raw: str) -> tuple[dict[str, dt.datetime], dict[str, float]]:
+    stamps, faults = {}, {}
     for line in raw.splitlines():
-        fields = line.split(maxsplit=1)
-        if len(fields) == 2 and fields[0].startswith("NodeName="):
-            reason = re.split(r"(?:^|\s)Reason=", fields[1], maxsplit=1)
-            if len(reason) == 2 and (stamp := parse_reason_stamp(reason[1])):
-                stamps[fields[0].removeprefix("NodeName=")] = stamp
-    return stamps
+        node, _, _ = line.lstrip().partition(" ")
+        if not node.startswith("NodeName=") or not (name := node.removeprefix("NodeName=")):
+            continue
+        reason = line.partition(" Reason=")[2]
+        if stamp := parse_reason_stamp(reason):
+            stamps[name] = stamp
+        faults[name] = float(bool(HW_REASON_RE.search(reason[:REASON_SCAN_CHARS])))
+    return stamps, faults
 
 
 def parse_reservations(raw: str) -> list[dict]:
@@ -671,8 +801,12 @@ def build_status(
     state: dict | None = None,
     backfill_raw: str | None = None,
     telemetry: object = None,
+    efficiency: tuple[str | None, str | None] | None = None,
+    reason_stamps: dict[str, dt.datetime] | None = None,
 ) -> dict:
-    nodes = parse_sinfo(sinfo_raw)
+    if state is not None and reason_stamps is None:
+        reason_stamps = {}
+    nodes = parse_sinfo(sinfo_raw, reason_stamps=reason_stamps)
     jobs = parse_squeue(squeue_raw)
     if node_details_raw is not None:
         details = parse_node_details(node_details_raw)
@@ -716,7 +850,10 @@ def build_status(
     }
     if state is not None:
         apply_trends(status, state, now or dt.datetime.fromisoformat(timestamp), telemetry,
-                     backfill_raw=backfill_raw, node_details_raw=node_details_raw)
+                     backfill_raw=backfill_raw, node_details_raw=node_details_raw, sacct_raw=sacct_raw,
+                     efficiency=efficiency, reason_stamps=reason_stamps)
+    elif efficiency is not None:
+        _apply_efficiency(jobs, {}, efficiency, dt.datetime.fromisoformat(timestamp))
     if anonymize_users:
         anonymize_status_users(status)
     return status
@@ -956,6 +1093,78 @@ def save_state(path: Path, state: dict) -> None:
     atomic_write_json(path, state)
 
 
+def _efficiency_due(state: dict, now: dt.datetime) -> bool:
+    previous_at = _date(state.get("eff_t"))
+    return previous_at is None or not 0 <= now.timestamp() - previous_at.timestamp() < EFFICIENCY_INTERVAL
+
+
+def _io_rates(previous: object, current: list, elapsed_s: int | None) -> dict[str, float]:
+    """Use consecutive counters, or use lifetime average on the first observation."""
+    has_previous = isinstance(previous, list) and len(previous) == 3 and _number(previous[0]) is not None
+    span = current[0] - previous[0] if has_previous else elapsed_s
+    rates = {}
+    if span and span > 0:
+        for index, (rate, _) in enumerate(DISK_COUNTERS, start=1):
+            old = _number(previous[index]) if has_previous else 0
+            count = current[index]
+            if count is not None and old is not None and count >= old:
+                rates[rate] = (count - old) / span
+    return rates
+
+
+def _apply_efficiency(
+    jobs: list[dict], previous: dict, polled: tuple[str | None, str | None] | None, now: dt.datetime,
+) -> dict:
+    """Attach ``efficiency`` to RUNNING jobs and return the sidecar entries that follow ``previous``.
+
+    Between polls, or if neither query provides new data for a job, re-emit its
+    previous observation without giving the cached block a fresh timestamp.
+    """
+    blocks = previous.get("efficiency") if isinstance(previous.get("efficiency"), dict) else {}
+    counters = previous.get("io") if isinstance(previous.get("io"), dict) else {}
+    usage = parse_sstat(polled[0] or "") if polled else {}
+    requests = parse_scontrol_jobs(polled[1] or "") if polled else {}
+    stamp = now.isoformat(timespec="seconds")
+    next_blocks, next_counters = {}, {}
+    for job in jobs:
+        if job["state"] != "RUNNING":
+            continue
+        job_id = job["id"]
+        used, requested = usage.get(job_id, {}), requests.get(job_id, {})
+        block = dict(requested)
+        if job_id in counters:
+            next_counters[job_id] = counters[job_id]
+        if used:
+            elapsed, cpus = job.get("elapsed_s"), job.get("cpus")
+            if "rss_b" in used:
+                block["rss_mb"] = used["rss_b"] / 2 ** 20
+            if "cpu_s" in used and elapsed and cpus:
+                block["cpu_efficiency"] = used["cpu_s"] / (elapsed * cpus)
+            samples = [used.get(key) for _, key in DISK_COUNTERS]
+            if any(value is not None for value in samples):
+                sample = [now.timestamp(), *samples]
+                block.update(_io_rates(counters.get(job_id), sample, elapsed))
+                next_counters[job_id] = sample
+        if block:
+            block["observed_at"] = stamp
+        elif not used and (old := blocks.get(job_id)) and isinstance(old, dict):
+            if observed_at := _date(old.get("observed_at")):
+                block = {key: old[key] for key in EFFICIENCY_KEYS if _number(old.get(key)) is not None}
+                if block:
+                    block["observed_at"] = observed_at.isoformat(timespec="seconds")
+        if block:
+            job["efficiency"] = block
+            next_blocks[job_id] = block
+    section: dict = {}
+    if eff_t := (stamp if polled is not None else previous.get("eff_t")):
+        section["eff_t"] = eff_t
+    if next_blocks:
+        section["efficiency"] = next_blocks
+    if next_counters:
+        section["io"] = next_counters
+    return section
+
+
 def _backfill_due(nodes: list[dict], state: dict, now: dt.datetime) -> bool:
     previous_at = _date(state.get("t"))
     if previous_at is None or not 0 <= now.timestamp() - previous_at.timestamp() <= 6 * HOUR:
@@ -1028,9 +1237,15 @@ def _apply_telemetry(
 
 def apply_trends(
     status: dict, state: dict, now: dt.datetime, telemetry: object = None, *,
-    backfill_raw: str | None = None, node_details_raw: str | None = None,
+    backfill_raw: str | None = None, node_details_raw: str | None = None, sacct_raw: str | None = None,
+    efficiency: tuple[str | None, str | None] | None = None,
+    reason_stamps: dict[str, dt.datetime] | None = None,
 ) -> None:
-    """Add slow signals to the census and replace the caller's sidecar with its successor."""
+    """Add slow signals to the census and replace the caller's sidecar with its successor.
+
+    ``efficiency`` is the (sstat, scontrol show job) pair from a gated poll, or None
+    between polls; either member may be None when its command was unavailable.
+    """
     now = now.astimezone()
     previous_at = _date(state.get("t")) if _valid_state(state) else None
     if previous_at is None or previous_at > now:
@@ -1055,7 +1270,7 @@ def apply_trends(
     status["coverage"]["history"] = history
 
     accumulators, down, held = {}, {}, {}
-    seeded_down = _reason_stamps(node_details_raw or "")
+    seeded_down, hw_faults = _node_reason_evidence(node_details_raw or "")
     for node in nodes:
         name = node["name"]
         used, capacity = _allocation(node)
@@ -1077,12 +1292,13 @@ def apply_trends(
             emas[key] = ema
         accumulators[name] = emas
         if _is_down(node["state"]):
-            seed = seeded_down.get(name) or parse_reason_stamp(node["reason"])
+            seed = seeded_down.get(name) or (reason_stamps or {}).get(name)
             down[name] = previous_down.get(name) or min(seed or census_at, census_at).isoformat(timespec="seconds")
 
     telemetry_cache, last_active = _apply_telemetry(
         telemetry, status, state.get("telemetry", {}), accumulators, previous_nodes, previous_at, now,
     )
+    faults = parse_sacct_faults(sacct_raw, census_at) if sacct_raw is not None else {}
     for node in nodes:
         name = node["name"]
         trend = {key: round(x, 3) for key, ema in accumulators[name].items() if (x := ema.value()) is not None}
@@ -1090,6 +1306,11 @@ def apply_trends(
             trend["down_since"] = down[name]
         if name in last_active:
             trend["last_active_at"] = last_active[name]
+        if sacct_raw is not None:
+            trend["faults_2d"] = 0.0
+            trend.update(faults.get(name, {}))
+        if name in hw_faults:
+            trend["hw_fault"] = hw_faults[name]
         if trend:
             node["trend"] = trend
 
@@ -1099,6 +1320,7 @@ def apply_trends(
     pressure.update(old_queue, delta, TREND_TAU[QUEUE])
     if (x := pressure.value()) is not None:
         status["cluster_trend"] = {QUEUE: round(x, 3)}
+    efficiency_state = _apply_efficiency(status["jobs"], state, efficiency, now)
     state.clear()
     state.update({
         "v": 1, "t": now.isoformat(),
@@ -1107,6 +1329,7 @@ def apply_trends(
         "cluster": {QUEUE: [pressure.num, pressure.wt]} if pressure.wt else {},
         "down": down, "held": {"nodes": held, "cluster": {QUEUE: queue} if queue is not None else {}},
         "telemetry": telemetry_cache, "history": history,
+        **efficiency_state,
     })
 
 
@@ -1162,14 +1385,31 @@ def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | No
     node_details = capture("node_details", ["scontrol", "--oneliner", "show", "nodes"], required=False)
     sacct = _run_slurm(
         ["sacct", "--local", "--allusers", "--allocations", "--noheader", "--parsable2",
-         "--starttime=now-2days", "--state=COMPLETED", f"--format={SACCT_FORMAT}"],
+         "--starttime=now-2days", f"--state={SACCT_STATES}", f"--format={SACCT_FORMAT}"],
         required=False, timeout=SACCT_TIMEOUT_SECONDS,
     )
     return sinfo or "", squeue or "", reservations, node_details, sacct, observed_at
 
 
-def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None, str | None]:
-    """Read captured output; node details and accounting fixtures are optional."""
+def collect_efficiency(job_ids: list[str]) -> tuple[str | None, str | None]:
+    """Overlap the optional reads so three full batches share one timeout window."""
+    commands = [
+        ["sstat", "-a", "-n", "-P", f"--format={SSTAT_FORMAT}", "-j", ",".join(job_ids[i:i + SSTAT_BATCH])]
+        for i in range(0, min(len(job_ids), SSTAT_BATCH * SSTAT_MAX_BATCHES), SSTAT_BATCH)
+    ]
+    with ThreadPoolExecutor(max_workers=len(commands) + 1) as pool:
+        def submit(command: list[str]):
+            return pool.submit(_run_slurm, command, required=False, timeout=EFFICIENCY_TIMEOUT_SECONDS)
+
+        usage = [submit(command) for command in commands]
+        requests = submit(["scontrol", "--oneliner", "show", "job"])
+        return "\n".join(output for batch in usage if (output := batch.result()) is not None), requests.result()
+
+
+def collect_fixtures(
+    directory: Path,
+) -> tuple[str, str, str, str | None, str | None, tuple[str | None, str | None]]:
+    """Read captured output; node details, accounting and efficiency fixtures are optional."""
     def read(filename: str, *, optional: bool = False) -> str | None:
         path = directory / filename
         try:
@@ -1182,7 +1422,9 @@ def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None, str | 
             raise PublisherError(f"could not read fixture file {path}: {error}") from error
 
     nodes, jobs, reservations = (read(filename) or "" for filename in FIXTURE_FILENAMES)
-    return nodes, jobs, reservations, read(NODE_DETAILS_FIXTURE, optional=True), read(SACCT_FIXTURE, optional=True)
+    efficiency = (read(SSTAT_FIXTURE, optional=True), read(SCONTROL_JOBS_FIXTURE, optional=True))
+    return (nodes, jobs, reservations, read(NODE_DETAILS_FIXTURE, optional=True),
+            read(SACCT_FIXTURE, optional=True), efficiency)
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:
@@ -1264,11 +1506,14 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     try:
-        observed_at = None
+        observed_at = fixture_efficiency = None
         if args.from_fixture_dir is None:
             sinfo_raw, squeue_raw, reservations_raw, node_details_raw, sacct_raw, observed_at = collect_live(args.partition)
         else:
-            sinfo_raw, squeue_raw, reservations_raw, node_details_raw, sacct_raw = collect_fixtures(args.from_fixture_dir)
+            (sinfo_raw, squeue_raw, reservations_raw, node_details_raw, sacct_raw,
+             fixture_efficiency) = collect_fixtures(args.from_fixture_dir)
+        reason_stamps: dict[str, dt.datetime] = {}
+        stateless = args.from_fixture_dir is not None and args.state is None and args.telemetry is None
         status = build_status(
             sinfo_raw,
             squeue_raw,
@@ -1279,13 +1524,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             partitions=args.partition,
             anonymize_users=args.anonymize_users,
             observed_at=observed_at,
+            reason_stamps=reason_stamps if not stateless else None,
+            efficiency=fixture_efficiency if stateless and any(fixture_efficiency) else None,
         )
-        if args.from_fixture_dir is not None and args.state is None and args.telemetry is None:
+        if stateless:
             atomic_write_json(args.out, status)
         else:
             state_path = args.state or Path(f"{args.out}.ema.json")
             state = load_state(state_path)
             now = dt.datetime.fromisoformat(status["generated_at"])
+            efficiency = None
+            if _efficiency_due(state, now):
+                running = [job["id"] for job in status["jobs"] if job["state"] == "RUNNING"]
+                if running:
+                    efficiency = collect_efficiency(running) if args.from_fixture_dir is None else fixture_efficiency
             backfill_raw = None
             if _backfill_due(status["nodes"], state, now):
                 if args.from_fixture_dir is None:
@@ -1296,7 +1548,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                     except (OSError, ValueError):
                         pass  # Optional accounting is unavailable for this fixture.
             telemetry = _read_json(args.telemetry) if args.telemetry is not None else None
-            apply_trends(status, state, now, telemetry, backfill_raw=backfill_raw, node_details_raw=node_details_raw)
+            apply_trends(status, state, now, telemetry, backfill_raw=backfill_raw,
+                         node_details_raw=node_details_raw, sacct_raw=sacct_raw, efficiency=efficiency,
+                         reason_stamps=reason_stamps)
             _publish_pair(args.out, status, state_path, state)
     except (PublisherError, OSError, ValueError) as error:
         print(f"publish_status.py: {error}", file=sys.stderr)

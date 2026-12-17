@@ -1,0 +1,5 @@
+JobId=1001 JobName=train-h200 JobState=RUNNING Dependency=(null) Requeue=1 Restarts=2 NumNodes=2 NumCPUs=32 MinMemoryNode=64G Command=/private/SECRET_COMMAND.py WorkDir=/private/SECRET_WORKDIR args=SECRET_ARGS process_name=SECRET_PROCESS cmdline=SECRET_CMDLINE run_id=SECRET_RUN_ID
+JobId=1002 JobName=eval-a100 JobState=RUNNING Restarts=0 NumNodes=1 NumCPUs=24 MinMemoryCPU=2048M Command=/private/eval.sh
+JobId=1004 JobName=finetune-h200 JobState=PENDING Dependency=afterok:1001(unfulfilled) Restarts=0 NumNodes=2 NumCPUs=32 MinMemoryNode=128G Command=/private/next.sh
+JobId=1006 JobName=debug-h200 JobState=RUNNING Restarts=0 NumNodes=1 NumCPUs=8 MinMemoryNode=1.25T Command=/private/inspect.sh
+JobId=1010 ArrayJobId=1009 ArrayTaskId=6 JobState=RUNNING NumNodes=1 NumCPUs=1 MinMemoryNode=1024 Command=/private/array.sh Restarts=99
