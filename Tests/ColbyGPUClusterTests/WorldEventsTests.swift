@@ -248,6 +248,33 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(actor.rest(seed: 71), replay.rest(seed: 71), "Traffic elsewhere cannot re-roll this actor's break")
     }
 
+    func testBlockedCorridorCannotSpinAnActorBetweenTheSameTwoCorners() {
+        var course = CityCourse()
+        let east = SIMD3<Float>(1, 0, 0), b = east * 5
+        func step(_ v: SIMD3<Float>, from p: SIMD3<Float>, at time: Double) -> Bool {
+            course.plant(v, at: time, yielding: true, from: p, radius: 0.3)
+        }
+        XCTAssertTrue(step(east, from: .zero, at: 0))
+        XCTAssertTrue(step(-east, from: b, at: 10))
+        XCTAssertTrue(step(east, from: .zero, at: 20))
+        XCTAssertFalse(step(-east, from: b, at: 30))
+        XCTAssertFalse(step(-east, from: b, at: 60), "Time alone cannot make a failed detour viable")
+        XCTAssertTrue(step(.init(0, 1, 0), from: b, at: 61))
+        course.newAssignment()
+        XCTAssertTrue(step(-east, from: b, at: 70))
+    }
+
+    func testStoppedOutingRemembersTheShoulderInsteadOfTheUnreachedBench() {
+        var walk = CityIntent<Int>()
+        XCTAssertTrue(walk.request(1, .outing))
+        walk.finish()
+        XCTAssertTrue(walk.request(9, .outing))
+        walk.finish(reached: 2)
+        XCTAssertFalse(walk.request(1, .outing))
+        XCTAssertFalse(walk.request(2, .outing))
+        XCTAssertTrue(walk.request(9, .outing), "The unvisited bench is still an option once the route clears")
+    }
+
     func testKaijuKeepsItsRoamLegThroughRepeatedLightningAndRestsAfterArrival() throws {
         let bank = CityWorldDirector.RouteMetrics([(5, 8), (5, 13)])
         var state = WorldState(field: .init(w: 24, h: 16), seed: 31, kaijuHome: bank)
