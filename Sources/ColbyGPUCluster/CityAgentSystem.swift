@@ -157,6 +157,10 @@ struct CityCourse: Sendable {
   private var retracing: SIMD2<Float>?
   mutating func newAssignment() { bend = nil; previousBend = nil; retracing = nil }
   var turning: Bool { pivot != .zero }
+  func backsUp(_ v: SIMD3<Float>) -> Bool {
+    let d = SIMD2(v.x, v.y)
+    return min(simd_dot(axis, d), simd_dot(last, d)) < -0.25 * simd_length(d)
+  }
   mutating func turn(at time: Double) -> Bool {
     guard turning else { return false }
     let sweep = Float(time - planted) * Self.yawRate
@@ -368,6 +372,31 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     case social(String, Int), dispatched(String, String), crewBreak(String), crewExit(String, Int, CGPoint), activity, courtier(Int)
     case relay(Int, Int, String, String)
     case market(ErrandMarket.Venue, Int, String?, AgentState, String), wandering(Int) }
+  private struct Stop {
+    enum Use: String { case home = "Back at home", work = "Visiting the works", shop = "Browsing the shops", plaza = "Visiting the neighbourhood square",
+      park = "Resting in the park", transit = "Checking departures", quay = "Watching the boats" }
+    let node: Int, use: Use, capacity: Double
+  }
+  private final class PublicAccess {
+    let stops: [Stop]
+    var load: [Float], tick = -1
+    init(_ stops: [Stop], count: Int) {
+      self.stops = stops; load = Array(repeating: 0, count: count)
+    }
+    func claim(_ a: Agent) {
+      if let i = a.node, i < load.count { load[i] += a.moving ? 1 : 4 }
+      if let j = a.walk.next, j < load.count { load[j] += 1 }
+      for v in a.walk.nodes where v < load.count { load[v] += 0.25 }
+    }
+    func update(_ step: Int, _ people: [Agent], count: Int) {
+      guard step != tick || load.count != count else { return }
+      tick = step
+      if load.count == count { load.withUnsafeMutableBufferPointer { $0.update(repeating: 0) } }
+      else { load = Array(repeating: 0, count: count) }
+      for a in people where a.onStreet { claim(a) }
+    }
+  }
+  private let publicStops: PublicAccess
   private enum Circuit: String { case plaza = "Strolling through the plaza", street = "Strolling the sidewalks"
     case park = "Patrolling parks and campfires", district = "Taking a walk between jobs" }
   private struct Arrival { var reason = "", state: AgentState = .idle, dwell: TimeInterval = .infinity, emote, partner: String? }
@@ -405,7 +434,10 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var needsPath = false
     var progress = LegProgress()
     var outing = LegProgress()
+    var outingHop: Int?
+    var failedHop: Int?, lastVisit: Int?, previousVisit: Int?
     var lastDeparture: CGPoint?
+    var intendedStride: SIMD3<Float> = .zero
     var course = CityCourse()
     var progressOrigin = SIMD3<Float>.zero, unspent: Float = 0
     var needsLanding = true
@@ -610,6 +642,33 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       guard prop.kind == .bench, let i = near(p, 2.5), seats[i] == nil else { return nil }
       seats[i] = p; return i }
     benchSites = seats; benches = seats
+    // Address the entire walkable city, not just the active job manifest.
+    // One berth per usable park / quay frontage; multiple seats at stations
+    // and buildings. Access nodes are on the public side of the footprint.
+    var stops: [Stop] = []
+    for plot in scape.plots where !plot.isCivic {
+      if let door = graph.doorway(forPlot: plot.id), nodes[door].deckOrd == 0 {
+        let units = Double(max(1, plot.buildings.count))
+        stops.append(.init(node: door, use: .home, capacity: units))
+        stops.append(.init(node: door, use: .work, capacity: units))
+      }
+      for shop in plot.shops {
+        if let id = graph.nearestNode(to: CGPoint(x: shop.x, y: shop.y), kinds: [.sidewalk, .apron]) {
+          stops.append(.init(node: id, use: .shop, capacity: Double(graph.neighbors[id].count)))
+        }
+      }
+    }
+    for n in nodes where n.deckOrd == 0 && !graph.neighbors[n.id].isEmpty && !camps.contains(n.id) {
+      let capacity = Double(graph.neighbors[n.id].count)
+      if n.kind == .transit || n.kind == .waterfront {
+        stops.append(.init(node: n.id, use: n.kind == .transit ? .transit : .quay, capacity: capacity))
+      } else if seats[n.id] != nil || n.kind == .park {
+        stops.append(.init(node: n.id, use: .park, capacity: seats[n.id] == nil ? 1 : 2))
+      } else if n.kind == .sidewalk && graph.neighbors[n.id].count > 2 {
+        stops.append(.init(node: n.id, use: .plaza, capacity: capacity - 2))
+      }
+    }
+    publicStops = PublicAccess(stops, count: nodes.count)
     var pets = placement.activities.sorted { $0.key < $1.key }.compactMap { _, scene -> Int? in
       scene.kind.includesPet ? near(.init(x: scene.x, y: scene.y), 10).flatMap { seen.insert($0).inserted ? $0 : nil } : nil }
     if pets.isEmpty, let first = parks.first ?? ground.first { pets = [first] }
@@ -1196,7 +1255,9 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         guard let world else { return true }
         let q = SIMD3(Float(p.x), Float(p.y), Float(graph.nodes[i].z))
         return world.motion.walkable(from: q, to: q, field: world.field) }
-      let pool = districtNodes.isEmpty || slot.isMultiple(of: 4) ? streetIDs : districtNodes
+      let pool: [Int]
+      if case .promenade = job { pool = streetIDs }
+      else { pool = districtNodes.isEmpty || slot.isMultiple(of: 4) ? streetIDs : districtNodes }
       let rotated = (0..<pool.count).lazy.map { pool[(slot * 17 + $0) % pool.count] }
       let preferred = lastDate != nil ? stopOn(districtNodes, slot) ?? graph.transitHub : node
       let start = preferred.flatMap { !seeded.contains($0) && safe($0) ? $0 : nil }
@@ -1582,6 +1643,10 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private func reroute(_ a: Agent, world: WorldSnapshot?) {
     guard !a.walk.airborne else { return }
     if !a.free { a.review = true; reviewCrossings = true; return }
+    if let goal = a.goal, a.outing.next == goal, !traffic.isOnCrosswalk(a.point) {
+      stopAtShoulder(a)
+      return
+    }
     let nav = graph, hazard = stimuli, foot = a.body.p, p = CGPoint(city: foot)
     let deck = a.node.map { nav.nodes[$0].deckOrd } ?? 0, edges = nav.neighbors
     // A closure can cover the old node. Re-enter the graph on this side of the
@@ -1631,14 +1696,15 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     // Walk nodes mark the route, not a single-file turnstile. A waiting
     // neighbour can own the exact point. Round that corner from the near
     // shoulder only if the continuation really is visible and walkable.
-    if occupiedStripe == nil, distance <= 4 * radius {
+    if occupiedStripe == nil, distance <= 4 * radius || a.outing.next == goal {
       let point = CGPoint(city: p)
       var following = a.walk.nodes.last
       if following == nil, case .flow(let key) = a.body.ctl { following = field(key)?.hop(next) }
       if let following, following != next {
         let n = graph.nodes[following]
         let end = SIMD3(Float(n.x), Float(n.y), Float(n.z))
-        if n.deckOrd == 0, graph.isStaticallyClear(segmentFrom: point, to: n.point),
+        if n.deckOrd == 0, distance <= 4 * radius || (q.kind != .crosswalk && n.kind != .crosswalk),
+           graph.isStaticallyClear(segmentFrom: point, to: n.point),
            graph.permits(point, n.point), stimuli.canTraverse(from: point, to: n.point),
            world.motion.walkable(from: p, to: end, field: world.field) {
           a.node = next; a.walk.next = nil
@@ -1659,20 +1725,25 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       a.progress = .init()
     }
     guard start != next, start != goal else { return }
+    // An occupied exit on the far side is a queue, not a new order to
+    // recross the street. Replan only from a physically reachable junction.
+    let point = CGPoint(city: p)
+    if traffic.isOnCrosswalk(point) || a.outing.next == goal && occupiedStripe != nil { return }
     let points = graph.nodes, band = occupiedStripe.map { traffic.crosswalks[$0].band }
+    let leftOrigin = points[start].point.cityDistance(point) > CGFloat(2 * radius)
     guard let path = graph.waypoints(from: start, to: goal, scratch: &pathScratch, cache: &walkLinks,
                                      hazards: stimuli, rememberExhaustion: false, allowingLink: { i, j in
       if i == start && j == next { return false }
       let u = points[i], v = points[j]
-      if crowd && i == start {
+      if (crowd || leftOrigin) && i == start {
         // Re-enter a detour from the actual foot, never via the node behind
         // us. Exclude alternate links through the same occupied shoulder.
-        let point = CGPoint(city: p)
         let delta = point.cityUnit(to: v.point)
-        return point.cityDistance(v.point) > CGFloat(2 * radius) &&
-          delta.dot(point.cityUnit(to: q.point)) < 0.85 &&
+        guard point.cityDistance(v.point) > CGFloat(2 * radius),
+          !leftOrigin || delta.dot(point.cityUnit(to: u.point)) < 0.5,
+          delta.dot(point.cityUnit(to: q.point)) < 0.85,
           graph.isClear(segmentFrom: point, to: v.point) && graph.permits(point, v.point) &&
-          world.motion.walkable(from: p, to: .init(Float(v.x), Float(v.y), Float(v.z)), field: world.field)
+          world.motion.walkable(from: p, to: .init(Float(v.x), Float(v.y), Float(v.z)), field: world.field) else { return false }
       }
       if u.deckOrd == 0 && v.deckOrd == 0 {
         if let band, citySegmentIntersects(u.point, v.point, band) { return false }
@@ -1701,6 +1772,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       a.body.p.z = Float(world.field.deckSurface(ord, a.point))
     }
     let before = a.body.p; a.body.prev = before; a.body.panic = max(0, a.body.panic - Float(dt))
+    a.intendedStride = .zero
     var blocked = false
     if a.free && a.body.panic == 0 && a.course.turn(at: stepSeconds) {
       // Hold the route cursor and stall detector while the feet are planted.
@@ -1740,6 +1812,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         || world.tentacles.contains(where: { a.point.cityDistance($0) < 7 })
         || walkerDiscs.contains(where: { a.point.cityDistance($0.point) < $0.radius })
       let intended = a.body.p
+      a.intendedStride = intended - before
       let leg = a.node.flatMap { nav.nodes[$0].kind == .crosswalk ? zebraLegs[$0] : nil }
       let stripe = leg?.to == a.walk.next ? leg?.stripe : nil
       if !Self.resolveFooting(&a.body, active: active, motion: world.motion, field: world.field, dt: Float(dt),
@@ -1849,8 +1922,10 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           yieldSpace(a, world: world)
         } else if !a.moving { a.unspent = 0; a.progress = .init() }
       }
-      guard a.body.p != a.body.prev else { continue }
       let start = a.body.prev, proposed = a.body.p, stride = proposed - start
+      let retry = a.moving && a.free && a.body.panic == 0 && !a.waiting && !a.walk.airborne &&
+        a.progress.unmet > 2 * a.body.kind.trait.radius && !a.course.turning && !paused(a)
+      guard proposed != start || retry else { continue }
       let radius = a.body.kind.trait.radius, origin = CGPoint(city: start)
       // Compare relative segments at the same interpolation time. Later
       // walkers still own their starting spot until they take their turn.
@@ -1872,19 +1947,35 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           hull.crosses(start, end, radius: radius + 0.009) && hull.push(start, radius: radius - 0.002) == start
         }
       }
-      if conflicts(stride) || entersHull(stride) {
+      let ordinary = a.free && a.body.panic == 0 && !a.walk.airborne && !a.needsLanding
+      // Collision separation must not become a heading order. Sweep an
+      // alternate chord toward the same exit before considering a pivot.
+      // A body already in a crosswalk owns the passage to its exit, even on
+      // an oblique approach link. The sidewalk mask excludes the roadbed.
+      let inStripe = traffic.isOnCrosswalk(origin)
+      let correcting = ordinary && a.moving && a.course.backsUp(stride) && !a.course.backsUp(a.intendedStride)
+      if correcting || retry && proposed == start || conflicts(stride) || entersHull(stride) {
         let leg = a.node.flatMap { zebraLegs[$0] }, stripe = leg?.to == a.walk.next ? leg?.stripe : nil
         let recover = stripe == nil && !a.waiting && a.unspent >= 2 * radius
-        let side = SIMD3(-stride.y, stride.x, 0)
-        a.body.p = start
         let waypoint = a.bypass.last.map(CGPoint.init(city:)) ?? a.walk.next.map(nodePoint)
-        for d in [(stride + side) * 0.70710677, (stride - side) * 0.70710677, stride * 0.5, stride * 0.25, side, -side] {
+        // At contact the separation solver may have consumed the entire
+        // proposed stride. A zero vector has no tangent. Derive it from the
+        // active leg, then sweep each trial against the real neighbours.
+        var forward = correcting ? a.intendedStride : stride
+        if retry, let waypoint, waypoint != origin {
+          let dir = origin.cityUnit(to: waypoint)
+          forward = SIMD3(Float(dir.dx), Float(dir.dy), 0) * min(Float(speed(a)) * dt, Float(origin.cityDistance(waypoint)))
+        }
+        let side = SIMD3(-forward.y, forward.x, 0)
+        a.body.p = start
+        for d in [forward, (forward + side) * 0.70710677, (forward - side) * 0.70710677, forward * 0.5, forward * 0.25, side, -side] {
+          if ordinary && !inStripe && a.course.backsUp(d) && (d != forward || !a.course.backsUp(a.intendedStride)) { continue }
           var end = start + d
           let point = CGPoint(city: end)
           if let waypoint, a.free, a.body.panic == 0,
-             point.cityDistance(waypoint) >= origin.cityDistance(waypoint) { continue }
+             point.cityDistance(waypoint) >= origin.cityDistance(waypoint), !inStripe && !retry { continue }
           guard !conflicts(d), graph.permits(origin, point, exiting: true),
-                graph.isStaticallyClear(segmentFrom: origin, to: point) || recover && graph.returnsToPavement(from: origin, to: point),
+                inStripe || graph.isStaticallyClear(segmentFrom: origin, to: point) || recover && graph.returnsToPavement(from: origin, to: point),
                 Self.onStripe(point, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
                 stimuli.canTraverse(from: origin, to: point), !entersHull(d) else { continue }
           // A rotated stride is no longer climbing the original step.
@@ -1896,8 +1987,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           a.body.p = end; break
         }
       }
-      let ordinary = a.free && a.body.panic == 0 && !a.walk.airborne && !a.needsLanding
-      if !a.course.plant(a.body.p - start, at: stepSeconds, yielding: ordinary && a.moving && !crossing(a),
+      if !a.course.plant(a.body.p - start, at: stepSeconds, yielding: ordinary && a.moving,
                          from: start, radius: radius),
          !world.motion.occupancy.visitHulls(near: start, radius: radius, { hull, _ in hull.push(start, radius: radius) != start }) {
         let h = a.course.facing
@@ -1953,7 +2043,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     } else { body.p = before }
     return false }
   private func arrive(_ a: Agent) {
+    if let goal = a.goal, a.outing.next == goal, a.lastVisit != goal {
+      (a.previousVisit, a.lastVisit) = (a.lastVisit, goal)
+    }
     a.node = a.goal; a.walk.intent.finish(); a.walk.stop(); a.outing = .init(); a.pose = a.arrival; a.body.ctl = .hold
+    // A completed visit releases its approach. Neither a signal change nor
+    // a failed short detour counts as a visit to the destination.
+    a.course.newAssignment()
     guard a.pose.state == .sit, let i = a.node else { return }
     let axis = CityVoxelWaterfront.axisY
     if let c = a.camp { a.heading = a.activity?.heading ?? a.facing(campgrounds[c]) }
@@ -1979,9 +2075,6 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private func stream(_ a: Agent) -> UInt64 { worldSeed ^ UInt64(truncatingIfNeeded: a.seed) }
   private func rest(_ a: Agent) -> Double { a.walk.intent.rest(seed: stream(a)) }
 
-  // Grow a connected itinerary once, not random new goals at every corner.
-  // Keep the actual walk links: no all-pairs searches at crowd spawn, and a
-  // blocked link reroutes to the same destination instead of rolling again.
   // A voluntary walk can finish at a clear shoulder. Judge the *trip*, not
   // the current graph edge: swapping edges or following a bypass is not
   // progress if it sends us back towards the same crowd. Mandatory trips,
@@ -1990,105 +2083,124 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     guard a.outing.next == a.goal, a.free, a.deferred == nil,
           let goal = a.goal, !a.walk.airborne, !crossing(a), !a.waiting else { return false }
     let radius = a.body.kind.trait.radius
-    let distance = Float(a.point.cityDistance(nodePoint(goal)))
-    let stalled = a.outing.observe(goal, distance: distance, request: Float(speed(a)) * dt, radius: radius)
-    guard stalled && (a.course.turning || a.outing.unmet >= max(8 * radius, Float(speed(a)) * 2)) else { return false }
+    // A legal trip around a block or over a bridge can take us *away*
+    // from the destination for most of a block. Measure the current leg.
+    guard !a.course.turning, let hop = a.walk.next else { return false }
+    let distance = Float(a.point.cityDistance(nodePoint(hop)))
+    if a.outingHop != hop { a.outingHop = hop; a.outing = .init(next: goal) }
+    guard a.outing.observe(goal, distance: distance, request: Float(speed(a)) * dt, radius: radius),
+          a.outing.unmet >= max(20 * radius, Float(speed(a)) * 2) else { return false }
+    stopAtShoulder(a)
+    return true
+  }
+
+  private func stopAtShoulder(_ a: Agent) {
+    a.failedHop = a.walk.next
     // The planner's endpoint can be half a district from where the person
     // actually stopped. Remember the actual corner, not the unvisited bench,
     // and leave from here instead of walking back to the stale edge tail.
     let foot = a.point, old = a.node
     if let here = graph.nearestNode(to: foot, within: Self.approachRadius, nearFirst: false, where: { n in
-      n.deckOrd == 0 && n.kind != .crosswalk && !self.graph.neighbors[n.id].isEmpty &&
+      n.deckOrd == 0 && !self.graph.neighbors[n.id].isEmpty &&
+        (n.kind != .crosswalk || n.id == a.walk.next || n.id == old) &&
         self.graph.isClear(segmentFrom: foot, to: n.point) && self.graph.permits(foot, n.point)
     }) { a.node = here }
     a.walk.previous = old == a.node ? a.walk.next : old
     a.walk.intent.finish(reached: a.node)
-    hold(a, rest(a)); a.pose.reason = "Taking a break outside"
-    return true
+    a.outingHop = nil
+    hold(a, Double(2 * a.body.kind.trait.radius) / speed(a)); a.pose.reason = "Waiting for a clear sidewalk"
   }
 
   private func promenade(_ a: Agent, _ circuit: Circuit) {
     guard let start = a.node, a.free else { return hold(a) }
     a.walk.stop(); a.deferred = nil; a.plotID = nil
-    let seed = stream(a), dwell = rest(a), origin = nodePoint(start)
-    a.outing = .init()
-    let reach = speed(a) * (15 + 15 * a.walk.intent.draw(seed: seed))
-    let safe = stimuli.isEmpty, foot = a.point
-    let departure = a.walk.previous.map { nodePoint($0).cityUnit(to: origin) }
-    let clearance = max(2 * CGFloat(a.body.kind.trait.radius), reach / 8)
-    // A greedy straight-ahead choice can lead into a cul-de-sac. Try other
-    // exits of this very corner before declaring there is nowhere to go.
-    var excluded = Set<Int>()
-    var best = 0
-    repeat {
-      var node = start, prior = a.walk.previous, length: CGFloat = 0
-      best = 0
-      a.walk.nodes.removeAll(keepingCapacity: true)
-      while length < reach {
-        let p = nodePoint(node), direction = prior.map { nodePoint($0).cityUnit(to: p) }
-        var choice: Int?, score = -CGFloat.infinity
-        for j in graph.neighbors[node] {
-          let n = graph.nodes[j]
-          guard j != start, (node == start ? !excluded.contains(j) : j != prior), n.deckOrd == 0, n.kind != .islandLanding,
-                !a.walk.nodes.contains(j), safe || (stimuli.allowsLink(graph.nodes[node], n) && stimuli.threat(at: n.point) == nil) else { continue }
-          let forward = direction?.dot(p.cityUnit(to: n.point)) ?? 0
-          guard node == start || forward > -0.55 else { continue }
-          if length > 0 {
-            let direct = origin.cityDistance(n.point)
-            guard direct >= 0.5 * (length + p.cityDistance(n.point)) else { continue }
-          }
-          let straight = departure?.dot(origin.cityUnit(to: n.point)) ?? 0
-          let crowded = streetStarts.contains(near: n.point, radius: 1) { i in
-            walkers[i] !== a && streetStarts.positions[i].cityDistance(n.point) < 1
-          }
-          let value = forward + 0.75 * a.walk.intent.draw(seed: seed) + (n.point.cityDistance(origin) - p.cityDistance(origin)) / reach + 0.25 * straight - (crowded ? 2 : 0)
-          if value > score { choice = j; score = value }
-        }
-        guard let j = choice else { break }
-        length += p.cityDistance(nodePoint(j))
-        a.walk.nodes.append(j); (prior, node) = (node, j)
-        let n = graph.nodes[j]
-        if n.kind != .crosswalk && n.kind != .bridge &&
-           !a.walk.intent.nearRecent({ nodePoint($0).cityDistance(n.point) < clearance }) {
-          best = a.walk.nodes.count
-          if length >= reach * 0.5 && (benches[j] != nil || n.kind == .park || n.kind == .apron) { break }
-        }
+    guard plans.admit(a.body.id) else { return hold(a, WorldClock.dt) }
+    let seed = stream(a), foot = a.point, pace = speed(a)
+    let dwell = rest(a)
+    // A through trip spans two neighbourhoods and a signal cycle.
+    let reach = pace * (dwell + rest(a) + CityTrafficControl.cycle), clearance = min(reach / 4, Self.approachRadius)
+    let heading = a.lastDeparture.map { $0.cityUnit(to: foot) }
+    let points = graph.nodes
+    let access = publicStops
+    access.update(clock.step, roster, count: points.count)
+    var reason = "Taking a break outside"
+    // Pay for the wait at a signal as well as the distance. A full stripe
+    // is not an invitation to pile into the back of another district's queue.
+    let route = graph.reachable(from: start, within: reach, scratch: &pathScratch, hazards: stimuli, delay: { i, j in
+      if j == a.failedHop { return .infinity }
+      if i == start, let last = a.lastDeparture, foot.cityDistance(last) > clearance,
+         foot.cityUnit(to: last).dot(foot.cityUnit(to: points[j].point)) > 0.85 {
+        return reach / 2
       }
-      if best > 0, foot.cityDistance(nodePoint(a.walk.nodes[best - 1])) >= reach / 4 { break }
-      guard let first = a.walk.nodes.first else {
-        a.walk.previous = nil
-        hold(a, dwell); a.pose.reason = "Taking a break outside"
-        return
+      let demand = CGFloat(access.load[j])
+      let delay = CGFloat(a.body.kind.trait.radius) * demand * demand
+      // A run of crosswalk anchors through a junction is not a shortcut
+      // around a signal. Charge each arm its own queue and walk phase.
+      if points[i].kind == .crosswalk && points[j].kind == .crosswalk {
+        return delay + pace * CityTrafficControl.cycle * (0.5 + demand)
       }
-      excluded.insert(first)
-    } while true
-    a.walk.nodes.removeLast(a.walk.nodes.count - best)
-    let goal = a.walk.nodes[best - 1], sit = !a.dog && benches[goal] != nil
-    guard a.walk.intent.request(goal, .outing) else { return hold(a, dwell) }
-    // A stop may be beside a waypoint. Join the visible sidewalk ahead,
-    // not the stale node behind. Never shortcut marked crossings or decks.
-    var head = 0
-    for (index, j) in a.walk.nodes.enumerated() {
-      if graph.traversal(index == 0 ? start : a.walk.nodes[index - 1], j) != .sidewalk { break }
-      let end = nodePoint(j)
-      if !graph.isClear(segmentFrom: foot, to: end) || !stimuli.canTraverse(from: foot, to: end) { break }
-      head = index
+      return delay
+    }) { cost in
+      var chosen: Int?, mass = 0.0
+      for stop in access.stops {
+        let distance = cost(stop.node)
+        guard distance.isFinite, distance > clearance else { continue }
+        let n = points[stop.node], point = n.point, direct = point.cityDistance(foot)
+        // A pair of blocked shoulders must not evict the two actual visits.
+        func nearby(_ id: Int) -> Bool { points[id].point.cityDistance(point) < clearance }
+        guard direct > clearance, !a.walk.intent.nearRecent(nearby),
+              a.lastVisit.map(nearby) != true, a.previousVisit.map(nearby) != true,
+              self.stimuli.isEmpty || self.stimuli.threat(at: point) == nil else { continue }
+        var capacity = stop.capacity
+        if stop.use == .home || stop.use == .work, let plot = n.plotID {
+          guard !self.vacancies.contains(plot), !self.shellLost(plot) else { continue }
+          if let d = self.districts[plot] { capacity = Double(stop.use == .work ? d.workers : d.residents - d.workers) }
+        }
+        let away = 1 + 0.9 * (heading?.dot(foot.cityUnit(to: point)) ?? 0)
+        // Don't send a new visitor to idle in somebody else's approach.
+        // The same forecast accounts for the feet already on their way.
+        let efficient = direct / distance, crowd = 1 + Double(access.load[stop.node])
+        let weight = capacity * away * away * direct * direct * direct * efficient * efficient / (crowd * crowd)
+          * (stop.use == .park && circuit == .park ? 2 : 1)
+        mass += weight
+        if a.walk.intent.draw(seed: seed) * mass < weight { chosen = stop.node; reason = stop.use.rawValue }
+      }
+      return chosen
     }
-    if head > 0 { a.walk.nodes.removeFirst(head) }
-    if let old = a.lastDeparture, old.cityDistance(foot) > CGFloat(a.body.kind.trait.radius),
-       let first = a.walk.nodes.first, cityPointSegmentDistance(old, foot, nodePoint(first)) < min(clearance / 3, old.cityDistance(foot) * 0.5) {
-      a.walk.previous = first
-      hold(a, dwell); a.pose.reason = "Taking a break outside"
+    guard let goal = route.first, a.walk.intent.request(goal, .outing) else {
+      // Failed exits are temporary, not permanent closures of cul-de-sacs.
+      a.failedHop = nil
+      hold(a, Double(clearance / pace)); a.pose.reason = "Waiting for a clear sidewalk"
       return
     }
-    a.lastDeparture = foot
-    a.outing.next = goal
-    a.walk.nodes.reverse(); a.body.ctl = .script
-    let reason = sit ? "Taking a break on a bench" : circuit == .park ? "Resting in the park" : "Taking a break outside"
-    a.arrival = .init(reason: reason, state: sit ? .sit : .idle, dwell: dwell)
+    let sit = !a.dog && benches[goal] != nil
+    a.failedHop = nil
+    var join = route.count - 1, previous = start
+    for index in route.indices.reversed() {
+      let next = route[index], end = nodePoint(next)
+      guard graph.traversal(previous, next) == .sidewalk,
+            graph.isClear(segmentFrom: foot, to: end), stimuli.canTraverse(from: foot, to: end) else { break }
+      join = index; previous = next
+    }
+    a.walk.nodes = route
+    a.walk.nodes.removeLast(route.count - join - 1)
+    a.body.ctl = .script
+    // An obstacle at the first corner doesn't erase how we got here.
+    if a.lastDeparture.map({ foot.cityDistance($0) >= clearance }) ?? true { a.lastDeparture = foot }
+    a.outing = .init(next: goal); a.outingHop = nil
+    access.claim(a)
+    // A through traveller checks a square on the way to the next district;
+    // a visit to a building, bench or park is a full stationary activity.
+    let pause = graph.nodes[goal].kind == .sidewalk && !sit ? 15 + (dwell - 15) / 3 : dwell
+    a.arrival = .init(reason: sit ? "Taking a break on a bench" : reason, state: sit ? .sit : .idle, dwell: pause)
     a.pose = .init(reason: circuit.rawValue)
-    walkFrom(a, start)
+    if let next = a.walk.nodes.last, graph.nodes[next].kind == .crosswalk,
+       graph.isClear(segmentFrom: foot, to: nodePoint(next)), stimuli.canTraverse(from: foot, to: nodePoint(next)) {
+      a.bypass.removeAll(keepingCapacity: true)
+      a.walk.next = a.walk.nodes.popLast()
+    } else { walkFrom(a, start) }
   }
+
   private func begin(_ a: Agent) { let leg = a.tripIndex, first = leg == 0, even = leg.isMultiple(of: 2)
     (a.studying, a.spill, a.tripIndex) = (false, nil, leg + 1)
     switch a.job {

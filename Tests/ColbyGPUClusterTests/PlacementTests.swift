@@ -838,6 +838,22 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
+    func testMainlandFootLinksStayOpenThroughTheRenderedBanks() {
+        for world in worlds {
+            let graph = world.paths.pathGraph, edges = graph.neighbors
+            var banks = WorldSpace.Statics()
+            world.paths.terrain.registerBanks(in: &banks)
+            let radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
+            for node in graph.nodes where node.deckOrd == 0 {
+                for j in edges[node.id] where j > node.id && graph.nodes[j].deckOrd == 0 {
+                    let end = graph.nodes[j].point
+                    XCTAssertTrue(banks.isClear(segmentFrom: node.point, to: end, clearances: [.terrain: radius]),
+                                  "\(world.name) bank cuts foot link \(node.id) → \(j)")
+                }
+            }
+        }
+    }
+
     func testCampSeatsAndLoopFitSixTents() throws {
         let paths = Self.colby.paths, city = Self.colby.scape, graph = paths.pathGraph
         let hub = try XCTUnwrap(graph.transitHub)

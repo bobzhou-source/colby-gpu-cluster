@@ -16,6 +16,7 @@ extension CGVector { var cityNormal: Self { Self(dx: -dy, dy: dx) }
   func cityScaled(_ s: CGFloat) -> Self { Self(dx: dx * s, dy: dy * s) } }
 extension CGPoint { func cityMid(_ b: Self) -> Self { Self(x: (x + b.x) / 2, y: (y + b.y) / 2) }
   func cityUnit(to b: Self) -> CGVector { let d = cityDistance(b)
+    guard d > 0 else { return .zero }
     return .init(dx: (b.x - x) / d, dy: (b.y - y) / d) }
   init(city pair: CityPair) { self.init(x: pair.0, y: pair.1) }
   init(city p: SIMD3<Float>) { self.init(x: CGFloat(p.x), y: CGFloat(p.y)) }
@@ -522,7 +523,37 @@ extension Locomotion {
         let target: CityWorldAnchor
         let leg = next.flatMap { n in node.map { graph.traversal($0, n) } } ?? .sidewalk
         let air = leg == .air, deck = leg == .deck
-        if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.deckOrd == 0 ? n.z : lift(n.deckOrd, n.point)) }
+        if let next {
+          let n = graph.nodes[next]
+          var foot = n.point
+          // Arrive at the near curb already on our side of the painted
+          // crossing. Opposite queues otherwise aim for the same point and
+          // deadlock nose-to-nose where neither may leave the stripe.
+          if leg == .sidewalk, let node, n.kind == .sidewalk, let following = nodes.last {
+            let tail = graph.nodes[node].point, ahead = graph.nodes[following].point
+            let lane = CGFloat(b.kind.trait.radius) * 1.25
+            if tail.cityDistance(ahead) > 2 * lane {
+              let heading = tail.cityUnit(to: ahead)
+              let shifted = CGPoint(x: foot.x - heading.dy * lane, y: foot.y + heading.dx * lane)
+              if graph.isClear(segmentFrom: p, to: shifted), graph.isClear(segmentFrom: shifted, to: ahead) {
+                foot = shifted
+              }
+            }
+          }
+          if n.kind == .crosswalk {
+            let from = node.flatMap { graph.nodes[$0].kind == .crosswalk ? $0 : nil }
+            let toward = nodes.last.flatMap { graph.nodes[$0].kind == .crosswalk ? $0 : nil }
+            if let across = from ?? toward {
+              let other = graph.nodes[across].point
+              if n.point.cityDistance(other) > 2 * CityRoadNetwork.crosswalkMinimumHalfWidth {
+                let heading = from == nil ? n.point.cityUnit(to: other) : other.cityUnit(to: n.point)
+                let lane = (CityRoadNetwork.crosswalkDepth / 2 + CGFloat(b.kind.trait.radius)) / 2
+                foot = .init(x: n.x - heading.dy * lane, y: n.y + heading.dx * lane)
+              }
+            }
+          }
+          target = .init(x: foot.x, y: foot.y, z: n.deckOrd == 0 ? n.z : lift(n.deckOrd, n.point))
+        }
         else if let stop = stops.last, let node, graph.nodes[node].deckOrd != 0 {
           target = .init(x: stop.x, y: stop.y, z: lift(graph.nodes[node].deckOrd, stop.cityFoot))
         } else if let stop = stops.last { target = stop }
@@ -3120,7 +3151,9 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     // Grading the three rectangles separately left spurs between their skirts.
     let reserves = [titanZone, meadow, deck, CityVoxelWaterfront.quayBox.footprint.union(CityVoxelWaterfront.boothBox.footprint)]
       + [habitat.reserve].compactMap { $0 } + hospitalSites.map { $0.bounds.cityInset(-CityScale.sidewalkWidth) }
-    let terrain = CityTerrainField(bounds: land, roads: scape.roadNetwork, occupancy: occupancy,
+    var graph = CityPathGraph(scape: scape, occupancy: occupancy, groundBounds: land,
+                              campgrounds: campgrounds, hospitals: hospitalSites)
+    let terrain = CityTerrainField(bounds: land, roads: scape.roadNetwork, walks: graph, occupancy: occupancy,
                      reserves: reserves, hills: keptHills, island: CityScape.riverIslandPolygon(), canyon: canyon)
     let ward = selected?.building.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
     for tree in terrain.foothillPines(avoiding: forest, occupancy: occupancy) {
@@ -3141,11 +3174,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     (self.occupancy, groundCover) = (occupancy, .init(occupancy))
     (puddleAnchors, layoutID) = (scape.roadNetwork.puddles(avoiding: chasm), scape.layoutID)
     (puddleInk, puddleIndex) = (puddleAnchors.map(CityWeatherFX.puddleInk), .init(bounds: puddleAnchors.map(\.projectedBounds)))
-    // Reserve every prop site even while overgrown: restoring one must not renumber live routes.
-    let graph = CityPathGraph(scape: scape, occupancy: occupancy, groundBounds: land, campgrounds: campgrounds,
-      depotRoutes: .init(scape: scape, placement: placement, occupancy: occupancy, bounds: land, valley: chasm,
-                         keepouts: golemKeepouts, terrain: terrain, forestIndex: forestIndex),
-      hospitals: hospitalSites)
+    graph.installGround(occupancy, depot: .init(scape: scape, placement: placement, occupancy: occupancy,
+      bounds: land, valley: chasm, keepouts: golemKeepouts, terrain: terrain, forestIndex: forestIndex))
     pathGraph = graph
     airfield = AirfieldPaint(graph.depotRoutes, streets: scape.roadNetwork, terrain: terrain, occupancy: occupancy)
     // Graph compaction retains loops in candidate order. Never allocate a crew

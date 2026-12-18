@@ -106,7 +106,8 @@ extension CityPathGraph {
                                                     neighbors: (Int) -> Edges, cost: (Int, Edges.Element) -> (Int, CGFloat)?,
                                                     estimate: (Int) -> CGFloat, goal: (Int) -> Bool,
                                                     allowed: (Int, Edges.Element) -> Bool = { _, _ in true },
-                                                    through: Int? = nil, nonnegativeTarget: (Edges.Element) -> Int? = { _ in nil }) -> Int? {
+                                                    through: Int? = nil, limit: CGFloat = .infinity,
+                                                    nonnegativeTarget: (Edges.Element) -> Int? = { _ in nil }) -> Int? {
         if let start {
             if scratch.distances.count != count {
                 scratch.distances = Array(repeating: .infinity, count: count)
@@ -140,7 +141,7 @@ extension CityPathGraph {
                 guard let (next, weight) = cost(item.id, edge) else { continue }
                 let distance = item.g + weight
                 // A rejected relaxation cannot change parents, even if the link is open.
-                guard distance < scratch.distances[next], allowed(item.id, edge) else { continue }
+                guard distance <= limit, distance < scratch.distances[next], allowed(item.id, edge) else { continue }
                 if reuse, scratch.distances[next] == .infinity { scratch.touched.append(next) }
                 let f = distance + estimate(next)
                 scratch.distances[next] = distance
@@ -183,7 +184,8 @@ struct Grid: Sendable {
 }
 
 struct CityPathGraph: Sendable {
-    let network: CityRoadNetwork, depotRoutes: Depot?
+    let network: CityRoadNetwork
+    private(set) var depotRoutes: Depot?
     enum Kind: String, Sendable, Hashable { case sidewalk, crosswalk, apron, doorway, park, bridge, transit, islandLanding, waterfront, deck, deckPad }
     struct Node: Sendable, Equatable { let id: Int, point: CGPoint, z: CGFloat
         var kind: Kind, plotID: String?
@@ -211,12 +213,13 @@ struct CityPathGraph: Sendable {
     private(set) var closures = WorldSpace.Closures.empty
     private var edgeGrid = WorldSpace.Grid(6), vehicleGrid = WorldSpace.Grid(6)
     private var vehicleEdges: [(a: CGPoint, b: CGPoint, half: CGFloat)] = []
-    private let surface: WorldSpace.Statics, bounds: CGRect
+    private var surface: WorldSpace.Statics
+    private let bounds: CGRect
     init(network: CityRoadNetwork, closures: WorldSpace.Closures = .empty) {
         (self.network, self.closures, surface, bounds, depotRoutes) = (network, closures, .init(), .null, nil) }
     init(scape: CityScape, occupancy: WorldSpace.Statics, groundBounds: CGRect, campgrounds: [CitySceneStaticPaths.Campground] = [],
-         depotRoutes: Depot? = nil, hospitals: [CityHospitalSite] = []) {
-        (network, self.depotRoutes) = (scape.roadNetwork, depotRoutes)
+         hospitals: [CityHospitalSite] = []) {
+        network = scape.roadNetwork
         (surface, bounds) = (occupancy, groundBounds.cityInset(-1))
         build(scape, campgrounds: campgrounds, hospitals: hospitals)
         reindexFootEdges()
@@ -229,6 +232,13 @@ struct CityPathGraph: Sendable {
             for stall in lot.stalls {
                 indexVehicleEdge(CGPoint(x: stall.center.x, y: lot.aisleRect.midY), stall.center,
                                  half: 0.5 * min(stall.rect.width, stall.rect.height)) } } }
+
+    // Foot routes determine the grade. The final forest and apron depend on
+    // that grade; install them without regenerating or renumbering the routes.
+    mutating func installGround(_ occupancy: WorldSpace.Statics, depot: Depot) {
+        surface = occupancy
+        depotRoutes = depot
+    }
 
     // The atlas knows lot outlines, but only the installed building plan includes
     // stoops and façade details. Fit the *anchors*, not just the links: no corner
@@ -544,6 +554,25 @@ struct CityPathGraph: Sendable {
             let first = rows[i].first
             return first..<(first + edges[i].count) }
     }
+    /// One bounded Dijkstra supplies both reachable places and the route to
+    /// the selected one. This is the same work queue used by mandatory trips.
+    func reachable(from start: Int, within budget: CGFloat, scratch: inout SearchScratch,
+                   hazards: WorldSpace.Hazards, delay: (Int, Int) -> CGFloat,
+                   select: (_ cost: (Int) -> CGFloat) -> Int?) -> [Int] {
+        let edges = neighbors, calm = hazards.isEmpty
+        _ = Self.search(count: nodes.count, from: start, scratch: &scratch, reuse: true,
+                        neighbors: { edges[$0] }, cost: { i, j in
+            guard nodes[j].deckOrd == 0 else { return nil }
+            return (j, nodes[i].point.cityDistance(nodes[j].point) + delay(i, j))
+        }, estimate: { _ in 0 }, goal: { _ in false }, allowed: { i, j in
+            calm || hazards.allowsLink(nodes[i], nodes[j])
+        }, limit: budget, nonnegativeTarget: { $0 })
+        guard var i = select({ scratch.distances[$0] }), scratch.distances[i].isFinite else { return [] }
+        var path: [Int] = []
+        while let prev = scratch.parents[i] { path.append(i); i = prev }
+        return path
+    }
+
     /// Returns the walk stack in reverse order without the starting node.
     func waypoints(from start: Int, to goal: Int, scratch: inout SearchScratch, cache: inout WalkLinks,
                    hazards: WorldSpace.Hazards, rememberExhaustion: Bool, allowingLink: (Int, Int) -> Bool = { _, _ in true }) -> [Int]? {

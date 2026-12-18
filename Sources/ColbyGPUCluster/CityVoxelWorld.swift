@@ -652,7 +652,7 @@ struct CityTerrainField {
   var bounds: CGRect { grid.bounds }
   let chunks: [Chunk], projectedBounds: CGRect, canyon: CanyonTerrain?
   private let index: CitySceneStaticPaths.ProjectedCullIndex, grid: Grid, river, island: WorldSpace.Statics.Polygon?
-  init(bounds: CGRect, roads: CityRoadNetwork, occupancy: WorldSpace.Statics, reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
+  init(bounds: CGRect, roads: CityRoadNetwork, walks: CityPathGraph, occupancy: WorldSpace.Statics, reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
     var grid = Grid(bounds: bounds), urban = CGRect.null
     for r in roads.segments { let pad = r.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: r.half) : 0
       if r.layer == .city { urban = urban.union(CGRect.citySpan(r.a, r.b).cityInset(-r.half - pad)) }
@@ -665,6 +665,14 @@ struct CityTerrainField {
       case .campClearing, .bridge: grid.flatten(f.rect, skirt: 2.2)
       case .activity, .fixture, .prop, .lamp, .intersection, .parkedCar: grid.flatten(f.rect, skirt: 1.5)
       default: break } }
+    // A clearing alone can leave its entrance sealed by a full-height bank.
+    // Grade every mainland foot link before generating either voxels or solids.
+    let edges = walks.neighbors, width = max(CityScale.sidewalkWidth / 2, 2 * CGFloat(Locomotion.Kind.civilian.trait.radius))
+    for a in walks.nodes where a.deckOrd == 0 {
+      for j in edges[a.id] where j > a.id && walks.nodes[j].deckOrd == 0 {
+        grid.flatten(from: a.point, to: walks.nodes[j].point, reach: width, skirt: CityScale.sidewalkWidth)
+      }
+    }
     for r in reserves { grid.flatten(r, skirt: 2.5) }
     if let canyon { grid.flatten(canyon.rim, skirt: 2.5) }
     (self.canyon, river, self.island) = (canyon, occupancy.polygons.first { $0.tag == .river }, island.isEmpty ? nil : .init(points: island.map(CGPoint.init(city:)), tag: .terrain))

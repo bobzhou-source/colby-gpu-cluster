@@ -264,6 +264,16 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertTrue(step(-east, from: b, at: 70))
     }
 
+    func testBlockedDepartureDoesNotPoisonTheNextDistrictChoice() {
+        let landing = CGPoint(x: 245.45199584960938, y: 133.13200378417969)
+        let stalled = landing.cityUnit(to: landing)
+        let exit = landing.cityUnit(to: CGPoint(x: landing.x + 4, y: landing.y - 3))
+        XCTAssertEqual(stalled, .zero, "A stopped actor has no heading preference")
+        XCTAssertEqual(stalled.dot(exit), 0)
+        XCTAssertEqual(exit.dx, 0.8, accuracy: 1e-8)
+        XCTAssertEqual(exit.dy, -0.6, accuracy: 1e-8)
+    }
+
     func testStoppedOutingRemembersTheShoulderInsteadOfTheUnreachedBench() {
         var walk = CityIntent<Int>()
         XCTAssertTrue(walk.request(1, .outing))
