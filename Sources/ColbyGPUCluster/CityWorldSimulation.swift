@@ -3291,19 +3291,36 @@ struct CityLiveQueue {
     mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
         if !isKnownUniquelyReferenced(&box) { box = Box(box.scene) }
         box.scene.add(entity, payload: draw) }
-    @MainActor func draw(context c: inout GraphicsContext, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true) {
+    struct Composite: Sendable {
+        let order: [Int], clips: [CityProvinceDepth.Clip]?
+    }
+    // A frozen value snapshot is safe to order and clip on a worker. The
+    // payloads themselves remain main-actor functions; only Canvas calls them.
+    @MainActor func compose(interactive: Bool) async -> Composite {
+        let scene = box.scene, index = provinceDepth?.index
+        return await Task.detached(priority: .userInitiated) {
+            let order = scene.paintOrder()
+            let clips = index.map { index in
+                var scratch = index.scratch()
+                return order.map { index.clip(scene.items[$0].entity, interactive: interactive, scratch: &scratch) }
+            }
+            return Composite(order: order, clips: clips)
+        }.value
+    }
+    @MainActor func draw(context c: inout GraphicsContext, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true, prepared: Composite? = nil) {
         if drawGroundShadows { let start = CityFrameProfiler.start()
             shadows.drawGround(in: &c)
             CityFrameProfiler.stop(.groundShadows, start) }
-        let scene = box.scene, sort = CityFrameProfiler.start(), order = scene.paintOrder()
+        let scene = box.scene, sort = CityFrameProfiler.start(), order = prepared?.order ?? scene.paintOrder()
         CityFrameProfiler.stop(.depthSort, sort)
         let start = CityFrameProfiler.start()
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.drawItems += order.count }
-        for index in order { let item = scene.items[index]
+        for (position, index) in order.enumerated() { let item = scene.items[index]
             Self.audit?(item.entity)
             let phase = CityFrameProfiler.isEnabled ? CityFrameProfiler.kind(item.entity.id) : nil
             let drawStart = phase == nil ? 0 : CityFrameProfiler.start()
-            if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
+            if let clips = prepared?.clips { clips[position].draw(item.entity, in: c, sink: sink, paint: item.payload) }
+            else if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
                 recording?.record(item.entity.box)
                 sink?.record(item.entity)
                 item.payload(&c) }

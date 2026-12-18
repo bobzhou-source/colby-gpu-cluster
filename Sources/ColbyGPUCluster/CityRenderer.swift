@@ -163,12 +163,28 @@ struct CrowdDots {
     return result }
   func drawLiveOverlay(context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera, band: ZoomBand, frame: CityFrameState,
     refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?, bubble: CityWhyBubble?, route: CityRoute? = nil, hitSink: CitySceneHitSink? = nil, tooltipHUD: [CGRect] = []) {
+    let overlay = prepareOverlay(size: size, displayScale: context.environment.displayScale, date: date, sample: sample,
+      palette: palette, camera: inputCamera, band: band, frame: frame, refreshState: refreshState, hoverPoint: hoverPoint,
+      selectedPlotID: selectedPlotID, bubble: bubble, route: route, hitSink: hitSink, tooltipHUD: tooltipHUD)
+    overlay.paint(&context, nil)
+  }
+  struct Overlay {
+    let queue: CityLiveQueue
+    let paint: @MainActor (inout GraphicsContext, CityLiveQueue.Composite?) -> Void
+    @MainActor func ordered() async -> CityLiveDraw {
+      let plan = await queue.compose(interactive: true)
+      return { [paint] in paint(&$0, plan) }
+    }
+  }
+  func prepareOverlay(size: CGSize, displayScale: CGFloat, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera,
+    band: ZoomBand, frame: CityFrameState, refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?,
+    bubble: CityWhyBubble?, route: CityRoute?, hitSink: CitySceneHitSink?, tooltipHUD: [CGRect]) -> Overlay {
     let time = reduceMotion ? 0 : frame.beat
     let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: frame.directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
     let flash = frame.lightningFlash(reduceMotion: reduceMotion)
     CityVoxelCache.shared.beginFrame()
     Self.accretion.begin(layout: staticPaths.agentLayoutID, reduced: reduceMotion)
-    let field = Frame(sample: sample, frame: frame, time: time, flash: flash, cameraScale: camera.scale, interacting: isInteracting, displayScale: context.environment.displayScale)
+    let field = Frame(sample: sample, frame: frame, time: time, flash: flash, cameraScale: camera.scale, interacting: isInteracting, displayScale: displayScale)
     let renderer = configured(frame, field)
     let profile = CityFrameProfiler.start()
     defer { CityFrameProfiler.stop(.overlay, profile) }
@@ -176,8 +192,22 @@ struct CrowdDots {
     let pass = Pass(frame: frame, field: field, plan: plan, camera: camera, size: size, flash: flash, hover: hoverPoint.map(camera.invert), date: date,
             wind: .init(beat: time, speed: speed, gust: frame.mood.wind), painter: renderer, sink: hitSink,
             opacity: Self.streetDetail(camera.scale))
-    var overlay = context
-    let titanBounds = renderer.compose(pass, world: &context, screen: &overlay), labelsStart = CityFrameProfiler.start()
+    let (queue, titanBounds, draw) = renderer.compose(pass, displayScale: displayScale)
+    return Overlay(queue: queue) { context, prepared in
+      let paintStart = CityFrameProfiler.start()
+      defer { CityFrameProfiler.stop(.overlay, paintStart) }
+      var overlay = context
+      draw(&context, &overlay, prepared)
+      renderer.finishOverlay(context: &context, overlay: &overlay, pass: pass, titanBounds: titanBounds, palette: palette,
+                             refreshState: refreshState, hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
+                             bubble: bubble, route: route, tooltipHUD: tooltipHUD)
+    }
+  }
+  private func finishOverlay(context: inout CanvasInk, overlay: inout CanvasInk, pass: Pass, titanBounds: CGRect, palette: AppPalette,
+                             refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?,
+                             bubble: CityWhyBubble?, route: CityRoute?, tooltipHUD: [CGRect]) {
+    let renderer = self, camera = pass.camera, size = pass.size, band = pass.plan.band
+    let frame = pass.frame, hitSink = pass.sink, date = pass.date, labelsStart = CityFrameProfiler.start()
     defer { CityFrameProfiler.stop(.labels, labelsStart) }
     let routeStops = route.map { renderer.routeStops(for: $0, camera: camera) } ?? [], pennants = renderer.routePennants(context: overlay, stops: routeStops)
     renderer.drawRouteStakes(context: &overlay, stops: routeStops)
@@ -257,12 +287,12 @@ struct CrowdDots {
     var visible: CGRect { plan.visibleRect }
     var bodies: CityBodyDepth { .init(visible: visible, sink: sink) }
     var chasm: CGRect? { painter.staticPaths.canyon?.rim } }
-  private func compose(_ pass: Pass, world context: inout CanvasInk, screen: inout CanvasInk) -> CGRect {
+  private typealias CompositeDraw = @MainActor (inout CanvasInk, inout CanvasInk, CityLiveQueue.Composite?) -> Void
+  private func compose(_ pass: Pass, displayScale: CGFloat) -> (DrawQueue, CGRect, CompositeDraw) {
     let plan = pass.plan, visible = pass.visible, frame = pass.frame, camera = pass.camera, size = pass.size, date = pass.date, sample = pass.sample, lighting = pass.lighting, voxelFrame = pass.field
     let band = plan.band, chasm = pass.chasm, hitSink = pass.sink, mood = frame.mood, kaiju = frame.kaiju, ufo = frame.ufo, vitals = frame.vitals, fxTime = pass.time
-    context.concatenate(CGAffineTransform(translationX: camera.translation.width, y: camera.translation.height).scaledBy(x: camera.scale, y: camera.scale))
-    (voxelFrame.viewport, voxelFrame.worldTransform) = (pass.visible.cityInset(-1), context.transform)
-    hitSink?.beginFrame(camera: camera, canyonRim: chasm)
+    let transform = CGAffineTransform(translationX: camera.translation.width, y: camera.translation.height).scaledBy(x: camera.scale, y: camera.scale)
+    (voxelFrame.viewport, voxelFrame.worldTransform) = (pass.visible.cityInset(-1), transform)
     let golem = frame.fantasy.golem, center = golem.location ?? golem.center, focus = golem.recoverySite ?? golem.threat
     let meadowZ = Meadow.elevation(xy(center.x - golem.center.x, center.y - golem.center.y))
     let titanZ = meadowZ < 0 ? meadowZ : scape.groundZ(x: center.x, y: center.y), titanAnchor = project(center.x, center.y, titanZ)
@@ -275,12 +305,10 @@ struct CrowdDots {
     if paintTitan { let stride = voxelFrame.stride(for: Titan.scale), cache = CityVoxelCache.shared
       cache.prepare(titan.body, stride: stride)
       if let legs = titan.legs { cache.prepare(legs.far, stride: stride); cache.prepare(legs.near, stride: stride) } }
-    river(&context, pass)
-    var queue = DrawQueue()
+    var queue = DrawQueue(), ground: [CityLiveDraw] = []
     let boatCrew = CityPathGraph.Watercraft(agents: frame.agents), bounds = staticPaths.groundWorldBounds
-    drawCampgroundClearings(&context, pass)
     enqueueDistricts(pass, into: &queue)
-    enqueueMedical(pass, pavement: &context, into: &queue)
+    enqueueMedical(pass, into: &queue)
     if let fleet = frame.directives.world.fleet {
       for model in fleet.lotModels() {
         let box = model.deckBounds, visual = model.lot.rect.cityBox(0, box.maxZ).projectedBounds
@@ -288,15 +316,8 @@ struct CrowdDots {
         pass.sprites.put(&queue, .init(model.lot.id, Anchor3D(model.anchor), box: box, bounds: visual), .init(model.cacheKey, model.build))
       }
     }
-    drawConduits(&context, pass, trench: true)
     let canyon = staticPaths.canyon.flatMap { visible.intersects($0.opening.boundingRect) ? $0 : nil }
-    var pavement = groundReceiver(context, chasm: canyon?.rim)
-    drawMoodGround(&pavement, pass)
-    drawMeadowWind(&pavement, frame: frame, band: band, visible: visible, sample: sample)
-    drawGolemMeadow(pavement, pass)
     let snapshot = frame.directives.world
-    drawWorldDecals(pavement, field: snapshot.field, visible: visible, ordinal: 0, sample: sample)
-    drawLandingPads(pavement, pass)
     func stationary(queue: inout DrawQueue, sink: HitSink?) { let start = CityFrameProfiler.start()
       enqueueStaticWorld(pass, into: &queue, sink: sink)
       let field = staticPaths.terrain, sprites = pass.sprites
@@ -318,7 +339,6 @@ struct CrowdDots {
       shadows.drawGround(in: &pavement) }
     lights(stationary: true)
     var retained: CityProvincePlate?
-    let displayScale = context.environment.displayScale
     if band == .province, !isInteracting, !snapshot.plots.values.contains(where: { $0.life == .foundations ||
       $0.life == .occupied && $0.pressure.allocated && $0.pressure.health == nil && $0.renovating }),
        max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
@@ -328,7 +348,8 @@ struct CrowdDots {
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
         structureRevision: snapshot.structureRevision, podiumInk: .init(snapshot.field), powerRevision: power.revision,
         lightPressure: snapshot.plots.mapValues { SIMD3($0.pressure.compute, $0.pressure.vram, $0.pressure.thermal) })
-      retained = CityProvincePlate.render(key: key, enqueue: stationary, shadows: staticShadows) }
+      let pin = hitSink != nil && camera == CitySceneView.fitCamera(to: staticPaths.framedWorldBounds, in: size)
+      retained = CityProvincePlate.render(key: key, pin: pin, enqueue: stationary, shadows: staticShadows) }
     lights(stationary: false)
     if retained == nil { stationary(queue: &queue, sink: hitSink) }
     // The province plate may survive many simulation ticks. Islands (like
@@ -452,7 +473,7 @@ struct CrowdDots {
       let entity = bodies.entity("balloon", anchor, .aerial, box: box, hit: .balloon, radius: 6), envelope = Model("balloon-voxel-\(phase)") { Aerial.balloon(frame: phase) }
       aircraft(entity, envelope, pad: 64) { ink in balloonEffects(&ink, balloon: balloon, anchor: anchor, beat: fxTime, sample: sample) } }
     arrivals(pass, &queue)
-    enqueueFantasy(pass, into: &queue, ground: context, titan: (.init(center, titanZ), titanWake, angle, wink != nil, titanVisible))
+    enqueueFantasy(pass, into: &queue, ground: &ground, titan: (.init(center, titanZ), titanWake, angle, wink != nil, titanVisible))
     let birdStartle = reduceMotion ? 0 : Self.panicWave(elapsed: frame.directives.panicElapsed, duration: 4)
     for (birdIndex, bird) in Director.birds(beat: frame.beat, reduceMotion: reduceMotion, active: frame.policy.birdsActive).enumerated() {
       let origin = bird.origin(in: bounds), panic = birdStartle > 0 ? Self.wildlifePanic(at: origin, sources: frame.directives.panicSources, radius: 115) : nil
@@ -461,8 +482,25 @@ struct CrowdDots {
       guard visible.cityInset(-2).contains(point) else { continue }
       let beat = Int((flapPhase * (2 / Double.pi)).rounded(.down)) & 3
       pass.sprites.bird(&queue, "bird-\(birdIndex)", .init(wx, wy, z), point, .swift(beat), heading, Fantasy.dragonSwiftScale) }
+    enqueueBridgeDeck(queue: &queue, visibleRect: visible)
+    queue.provinceDepth = retained?.occlusion
+    return (queue, titanBounds, { [self, queue, ground, plate = retained] context, screen, prepared in
+    context.concatenate(transform)
+    voxelFrame.worldTransform = context.transform
+    hitSink?.beginFrame(camera: camera, canyonRim: chasm)
+    river(&context, pass)
+    drawCampgroundClearings(&context, pass)
+    drawMedicalPavement(&context, pass)
+    drawConduits(&context, pass, trench: true)
+    var pavement = groundReceiver(context, chasm: canyon?.rim)
+    drawMoodGround(&pavement, pass)
+    drawMeadowWind(&pavement, frame: frame, band: band, visible: visible, sample: sample)
+    drawGolemMeadow(pavement, pass)
+    drawWorldDecals(pavement, field: snapshot.field, visible: visible, ordinal: 0, sample: sample)
+    drawLandingPads(pavement, pass)
+    for paint in ground { paint(&context) }
     var surface = context.clipped(staticPaths.ground)
-    let casts = queue.shadows, plate = retained
+    let casts = queue.shadows
     voxelFrame.drawGround(in: &surface, footprint: bounds, canyon: canyon) { ink in
       if lighting.shadowOpacity > 0 { var pavement = groundReceiver(ink, chasm: canyon?.rim)
         Weather.drawCloudShadows(Weather.cloudShadows(time: fxTime, cloud: frame.atmosphere.cloud, wind: mood.wind, worldBounds: bounds), in: &pavement, sample: sample, visible: visible) }
@@ -474,15 +512,15 @@ struct CrowdDots {
       if let canyon { drawCanyonReceivers(context: &ink, canyon: canyon, plan: plan, lighting: lighting) } }
     if frame.directives.shroud { Weather.drawShroud(in: context, ground: staticPaths.ground, visible: visible, sample: sample, time: fxTime) }
     drawBridgeApproaches(context: &context, visibleRect: visible)
-    enqueueBridgeDeck(queue: &queue, visibleRect: visible)
-    retained?.composite(in: &context, queue: &queue, sink: hitSink)
+    plate?.composite(in: &context, sink: hitSink)
     if !frame.directives.shroud, let canyon { drawChasmMist(context: &context, canyon: canyon, visibleRect: visible, sample: sample, travel: frame.cloudTravel) }
-    queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false)
+    queue.draw(context: &context, hitSink: hitSink, drawGroundShadows: false, prepared: prepared)
     drawConduits(&context, pass, trench: false)
     let skyStart = CityFrameProfiler.start()
     drawMoodSky(pass, world: &context, screen: &screen, titan: titanBounds)
     CityFrameProfiler.stop(.skyFX, skyStart)
-    return titanBounds }
+    })
+  }
   private static let decalInks: [(WorldField.DecalLevel, UInt32, Double)] = [
     (.scorch(false), 0x473532, 0.35), (.scorch(true), 0x382A2B, 0.46), (.rubble(false), 0x7B6E60, 0.35), (.rubble(true), 0x6F6255, 0.46),
     (.blight(false), 0x69563A, 0.34), (.blight(true), 0x75643B, 0.44), (.moss(false), 0x657745, 0.28), (.moss(true), 0x667D49, 0.40),
@@ -1490,7 +1528,16 @@ extension CityRenderer {
     }
     if trench { context.paint(holes, FX.color(0x334655)) }
   }
-  private func enqueueMedical(_ pass: Pass, pavement: inout CanvasInk, into queue: inout DrawQueue) {
+  private func drawMedicalPavement(_ pavement: inout CanvasInk, _ pass: Pass) {
+    let visible = pass.visible.padded(36, 36)
+    for (site, h) in zip(staticPaths.hospitalSites, pass.frame.directives.world.medicine.hospitals) {
+      CityHospitalGround.drawOverflowBays(in: &pavement, site: site, additional: Double(h.ambulances.count - site.bays.count), night: pass.sample.night, visible: visible)
+      if h.spillCount > 0 {
+        CityHospitalGround.drawTriageTint(in: &pavement, site: site, density: h.tents, depth: h.triageDepth, night: pass.sample.night, visible: visible)
+      }
+    }
+  }
+  private func enqueueMedical(_ pass: Pass, into queue: inout DrawQueue) {
     let world = pass.frame.directives.world, still = reduceMotion, visible = pass.visible.padded(36, 36)
     for (index, pair) in zip(staticPaths.hospitalSites, world.medicine.hospitals).enumerated() {
       let (site, h) = pair, prefix = "hospital-\(index)"
@@ -1502,9 +1549,7 @@ extension CityRenderer {
             powered: !pass.painter.power.lampOut(site.center), load: h.omega, shadow: painter.shadowLighting != nil)
         }
       }
-      CityHospitalGround.drawOverflowBays(in: &pavement, site: site, additional: Double(h.ambulances.count - site.bays.count), night: pass.sample.night, visible: visible)
       guard h.spillCount > 0 else { continue }
-      CityHospitalGround.drawTriageTint(in: &pavement, site: site, density: h.tents, depth: h.triageDepth, night: pass.sample.night, visible: visible)
       func prop(_ id: String, _ point: CGPoint, _ key: String, _ opacity: Double, _ build: @escaping () -> Stack) {
         guard visible.contains(point.cityProjection) else { return }
         let entity = Entity(prefix + id, Anchor3D(point), box: point.citySquare(0.9).cityBox(0, 2.2))
@@ -2692,15 +2737,15 @@ extension CityRenderer {
       ground.pixels(FX.color(0xFF7A2A).opacity(glow)) { Grid.detail.addPolyline(&$0, vein, cells: 3) }
       ground.pixels(FX.color(0xFFD08A).opacity(glow)) { Grid.detail.addPolyline(&$0, vein) } }
   }
-  private func enqueueMythicWork(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, plume: VolumetricPlume) {
+  private func enqueueMythicWork(_ pass: Pass, into queue: inout DrawQueue, ground: inout [CityLiveDraw], plume: VolumetricPlume) {
     let f = pass.frame.fantasy, strike = f.kaiju
     if let target = strike.target, (-2..<3.5).contains(strike.elapsed) {
       let at = Anchor3D(target, strike.targetZ), rig = KaijuRig(pass.frame.kaiju, still: reduceMotion, night: pass.sample.night)
       if strike.elapsed < 0, !reduceMotion {
         for near in [false, true] { let (x, _, lane, _) = rig.step(near), p = VolumetricPlume.P(rig.world(x + 8, lane, 0))
           if pass.visible.padded(28, 28).contains(project(p.x, p.y, p.z)) {
-            plume.dustWave(ground, p, age: unit((strike.elapsed + (near ? 1.55 : 2)) / 1.65),
-              spread: 3.1, strength: pass.field.policy.wet ? 0.38 : 0.83) } } }
+            ground.append { plume.dustWave($0, p, age: unit((strike.elapsed + (near ? 1.55 : 2)) / 1.65),
+              spread: 3.1, strength: pass.field.policy.wet ? 0.38 : 0.83) } } } }
       if strike.skyBeam > 0.025 { let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
         let visible = pass.visible
         let start = Anchor3D(CGFloat(mouth.x), CGFloat(mouth.y), CGFloat(mouth.z))
@@ -2741,7 +2786,7 @@ extension CityRenderer {
       let patch = point.shifted(radius * cos(angle), radius * sin(angle))
       if plot.footprint.contains(patch) {
         enqueueGolemFern(pass, into: &queue, at: .init(patch, z), index: i + 12, vigor: strength, scale: 1.15, opacity: strength) } } }
-  private func enqueueFantasy(_ pass: Pass, into queue: inout DrawQueue, ground context: CanvasInk, titan: TitanPose) {
+  private func enqueueFantasy(_ pass: Pass, into queue: inout DrawQueue, ground: inout [CityLiveDraw], titan: TitanPose) {
     let state = pass.frame, f = state.fantasy, sample = pass.sample, time = pass.time, visible = pass.visible.cityInset(-24)
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.contains(project(x, y, z)) }
     if let fairy = f.fairy, seen(fairy.center.x, fairy.center.y) {
@@ -2760,11 +2805,12 @@ extension CityRenderer {
           pass.sprites.put(&queue, Entity("fantasy-meteor-\(id)", at, box: at.footprint(size, 2 * size), bounds: bounds, visual: head.citySquare(10), target: .meteor(id), radius: 8),
               .init(Fantasy.meteorKey, Fantasy.meteor), angle: Int(time * 6) & 15, scale: size * 1.35, casts: false,
               bodyVisible: seen(at.x, at.y, at.z), before: { plume.bolide($0, at.xyz, tail, size: size) }) } } }
-    for b in state.directives.world.blasts { enqueueBlast(b, pass: pass, ground: context) }
-    enqueueMythicWork(pass, into: &queue, ground: context, plume: plume)
+    for b in state.directives.world.blasts { ground.append { enqueueBlast(b, pass: pass, ground: $0) } }
+    enqueueMythicWork(pass, into: &queue, ground: &ground, plume: plume)
     enqueueIncidents(pass, into: &queue)
     // The crop imprint outlives the UFO and its scouts.
-    if let crop = f.cropCircle, crop.opacity > 0.02, seen(crop.center.x, crop.center.y) { decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) {
+    if let crop = f.cropCircle, crop.opacity > 0.02, seen(crop.center.x, crop.center.y) {
+      ground.append { context in decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) {
         var s = Stack(baseZ: 1)
         let cell = 3
         for x in stride(from: -54, to: 54, by: cell) { for y in stride(from: -54, to: 54, by: cell) {
@@ -2775,7 +2821,7 @@ extension CityRenderer {
             let grain = ((x / cell * 13) ^ (y / cell * 7)) & 7, straw: UInt32 = grain < 3 ? 0xA69C69 : 0x7E8050
             if abs(cx) > abs(cy) { s.box(x + grain % cell, y, 0, 1, cell, 1, straw, material: .foliage) } else { s.box(x, y + grain % cell, 0, cell, 1, 1, straw, material: .foliage) } }
         }
-        return s } }
+        return s } } }
     if let visit = f.alien {
       for (index, scout) in visit.scouts.enumerated() where scout.opacity > 0.02 && seen(scout.x, scout.y) {
         let beat = Int((scout.phase * 4).rounded(.down)) & 3, scanning = scout.emote != nil, key = Fantasy.scoutKey(beat: beat, walking: scout.walking, scanning: scanning)
@@ -2788,7 +2834,7 @@ extension CityRenderer {
             VolumetricPlume(time, 0).stream(context, anchor.xyz + .init(0, 0, 0.28), Anchor3D(target, 0.2).xyz, strength: 0.75, scale: pass.camera.scale) }
           if scout.emote != nil { drawEmoteBubble(key: "emote.question", context: &context, at: foot, aboveWorldHeight: Units.world(Director.scoutTexels), beat: time, phaseSeed: Double(index)) }
         }) } }
-    enqueueEldritch(pass, into: &queue, ground: context)
+    enqueueEldritch(pass, into: &queue, ground: &ground)
     if let panicElapsed = state.directives.panicElapsed { let range = CityScape.riverLagoonRange, lagoon = CityScape.riverPoint((range.lowerBound + range.upperBound) / 2, lateral: 0)
       enqueueAbyssGulls(pass.sprites, into: &queue, site: f.cthulhu?.water ?? xy(lagoon.x, lagoon.y), sources: state.directives.panicSources, elapsed: panicElapsed, seen: seen) }
     enqueueGolemMeadow(pass, into: &queue, titan: titan)
@@ -2813,7 +2859,7 @@ extension CityRenderer {
             let bird = Model.swift(swift.beat)
             decal(context, bird.key, swift.point, z: swift.altitude, angle: swift.angle, scale: Fantasy.dragonSwiftScale, build: bird.build) } })
       } } }
-  private func enqueueEldritch(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk) {
+  private func enqueueEldritch(_ pass: Pass, into queue: inout DrawQueue, ground: inout [CityLiveDraw]) {
     let f = pass.frame.fantasy, visible = pass.visible.cityInset(-12)
     if let cthulhu = f.cthulhu {
       let site = cthulhu.site, clock = reduceMotion ? 0 : cthulhu.clock
@@ -2858,11 +2904,12 @@ extension CityRenderer {
         if visible.intersects(box.projectedBounds) {
           pass.sprites.masked(&queue, "fantasy-cthulhu", at, box: box, target: .fantasy(.cthulhu),
             model: .init(Eldritch.cthulhuKey(beat, stirring: stirring)) { body.stack }, angle: body.angle, scale: body.scale, nearby: false, opacity: presence, casts: false) } }
-      if let edge = cthulhu.edge { let ground = ground.shaded(presence)
+      if let edge = cthulhu.edge {
         if visible.intersects(WorldBox(x: edge.x - 61, y: edge.y - 25, w: 122, d: 100, z0: -20, z1: 1).projectedBounds) {
+          ground.append { let ground = $0.shaded(presence)
           abyssVeil(ground, at: project(edge.x, edge.y + 23, -8), span: 60, reach: 51, hex: 0x132832, opacity: 0.99)
           abyssVeil(ground, at: project(edge.x, edge.y + 5, -3), span: 48, reach: 28, hex: 0x0A191D, opacity: 0.96)
-          abyssVeil(ground, at: project(edge.x, edge.y - 6, 0), span: 35, reach: 16, hex: 0x143737, opacity: 0.75) }
+          abyssVeil(ground, at: project(edge.x, edge.y - 6, 0), span: 35, reach: 16, hex: 0x143737, opacity: 0.75) } }
         let basalt = CityAbyssBasalt.rimShapes
         for i in -6...6 { let p = xy(edge.x + CGFloat(i) * 4.6, edge.y + CGFloat((i + 6) % 3) * 0.24)
           let rock = basalt[(i + 8) % basalt.count], at = Anchor3D(p, CityAbyssBasalt.rimZ), box = rock.model.worldBox(at: p, z: at.z)
@@ -2879,7 +2926,7 @@ extension CityRenderer {
           let v = i % 3, b = (beat + i) & 3, limb = Eldritch.rimTentacleModel(variant: v, beat: b), box = limb.worldBox(at: root, z: foot.z)
           guard visible.intersects(box.projectedBounds) else { continue }
           let grip = Eldritch.rimTentacleGrip(at: root, variant: v, beat: b)
-          abyssVeil(ground, at: grip.cityProjection, span: 1.8, reach: 2.8, hex: 0x0C2427, opacity: 0.68)
+          ground.append { abyssVeil($0.shaded(presence), at: grip.cityProjection, span: 1.8, reach: 2.8, hex: 0x0C2427, opacity: 0.68) }
           pass.sprites.masked(&queue, "fantasy-tentacle-\(i)", foot, box: box, target: .fantasy(.cthulhu),
             model: .init(Eldritch.cthulhuTentacleKey(variant: v, beat: b)) { limb.stack }, angle: limb.angle, scale: limb.scale, nearby: false, opacity: presence, casts: false)
         } } }
@@ -4948,6 +4995,8 @@ struct CityDepthScene<Payload> {
         if buffers.nodes[s].indegree == 0, !buffers.nodes[s].emitted { buffers.heap.push(s, by: precedes) } } }
     if worldCount < n { order += items.indices.filter { !buffers.nodes[$0].grounded }.sorted(by: precedes) }
     return order } }
+extension CityDepthScene.Item: Sendable where Payload: Sendable {}
+extension CityDepthScene: Sendable where Payload: Sendable {}
 private struct DepthScratch {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var shared = Self()

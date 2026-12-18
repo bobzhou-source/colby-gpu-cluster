@@ -1028,20 +1028,18 @@ final class CityProvincePlate {
             return self == candidate
         }
     }
-    // Keep the previous full extent as well as the current crop. Fit and
-    // centred navigation can differ by the height of the bottom toolbar.
-    private static var last: CityProvincePlate?, alternate: CityProvincePlate?
-    private let key: Key, image, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth
+    // A centered pan and Fit differ by the label inset. Keep Fit pinned
+    // across an arbitrary sequence of crops; still check all material keys.
+    private static var last: CityProvincePlate?, fit: CityProvincePlate?
+    private let key: Key, image, casts: CGImage, hits: [CitySceneEntity]
+    let occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {
         (self.key, self.image, self.casts) = (key, image, casts)
         (self.hits, self.occlusion) = (hits, occlusion) }
-    static func render(key: Key, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
-                       shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? { if let last, last.key.covers(key) { return last }
-        if let cached = alternate, cached.key.covers(key) {
-            alternate = last
-            last = cached
-            return cached
-        }
+    static func render(key: Key, pin: Bool, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
+                       shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? {
+        if let last, last.key.covers(key) { return last }
+        if let fit, fit.key.covers(key) { return fit }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.plateBuilds += 1 }
@@ -1068,21 +1066,16 @@ final class CityProvincePlate {
             if CityFrameProfiler.isEnabled { CityFrameProfiler.work.depthReuses += 1 }
         } else { occlusion = depth }
         let plate = CityProvincePlate(key: key, image: image, casts: casts, hits: sink?.entities ?? [], occlusion: occlusion)
-        if key.interactive, key.overview, let prior = last, prior.key.layout == key.layout,
-           prior.key.observation == key.observation, prior.key.camera != key.camera {
-            alternate = prior
-        } else if alternate?.key.layout != key.layout || alternate?.key.observation != key.observation {
-            alternate = nil
-        }
+        if pin { fit = plate }
+        else if fit?.key.layout != key.layout || fit?.key.observation != key.observation { fit = nil }
         last = plate
         return plate }
     func drawCasts(in context: inout GraphicsContext) { draw(casts, in: &context) }
     private func draw(_ source: CGImage, in context: inout GraphicsContext) { let factor = key.density * key.camera.scale, rect = source.cityRect(at: key.camera.invert(.zero), scale: factor)
         context.draw(Image(decorative: source, scale: 1).interpolation(.none), in: rect) }
-    func composite(in context: inout GraphicsContext, queue: inout CityLiveQueue, sink: CitySceneHitSink?) {
+    func composite(in context: inout GraphicsContext, sink: CitySceneHitSink?) {
         draw(image, in: &context)
-        sink?.appendProjected(hits, from: key.camera)
-        queue.provinceDepth = occlusion } }
+        sink?.appendProjected(hits, from: key.camera) } }
 extension CityWorldBox {
     var projectedHull: Path {
         cityClosedPath([IsoProjection.project(minX, minY, maxZ), IsoProjection.project(maxX, minY, maxZ),
@@ -1092,7 +1085,7 @@ extension CityWorldBox {
 }
 @MainActor
 final class CityProvinceDepth {
-    private struct Hull {
+    fileprivate struct Hull: Sendable {
         static let slope = IsoProjection.fy / IsoProjection.s
         let box: CityWorldBox, bounds: CGRect, path: Path
         let minPlus, maxPlus, minMinus, maxMinus: CGFloat
@@ -1111,58 +1104,79 @@ final class CityProvinceDepth {
                 && rect.maxY - k * rect.minX >= minMinus && rect.minY - k * rect.maxX <= maxMinus
         }
     }
-    private var cells: [SIMD2<Int>: [Int]] = [:], solids: [Hull] = [], seen: [Int] = [], stamp = 0
+    struct Clip: Sendable {
+        var path = Path(), hidden = false
+        @MainActor func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) {
+            var layer = context
+            if !path.isEmpty { layer.clip(to: path, style: FillStyle(antialiased: false), options: .inverse) }
+            if !hidden { sink?.record(entity) }
+            paint(&layer)
+        }
+    }
+    struct Index: Sendable {
+        fileprivate var cells: [SIMD2<Int>: [Int]] = [:], solids: [Hull] = []
+        fileprivate static func visitCells(in bounds: CGRect, _ visit: (SIMD2<Int>) -> Void) {
+            func cell(_ value: CGFloat) -> Int { Int(floor(value / 64)) }
+            for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } }
+        }
+        func clip(_ entity: CitySceneEntity, interactive: Bool, scratch: inout Scratch) -> Clip {
+            let bounds = entity.depthBounds
+            guard entity.layer != .overlayUI, !bounds.isEmpty, bounds.isFiniteRect else { return Clip() }
+            let coverage = bounds.union(entity.projectedVisualBounds)
+            let hitCenter = interactive && entity.hitTarget != nil ? bounds.cityCenter : nil
+            let cacheable = hitCenter == nil && bounds.width >= 64 && coverage == bounds && bounds == entity.box.projectedBounds
+            if cacheable {
+                scratch.queries += 1
+                if let path = scratch.stencils.value(for: entity.box) {
+                    scratch.hits += 1
+                    return Clip(path: path)
+                }
+            }
+            var result = Clip(), cost = MemoryLayout<CityWorldBox>.stride
+            scratch.stamp &+= 1
+            Self.visitCells(in: bounds) { cell in
+                guard let indices = cells[cell] else { return }
+                for i in indices where scratch.seen[i] != scratch.stamp {
+                    scratch.seen[i] = scratch.stamp
+                    let hull = solids[i]
+                    guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true,
+                          hull.overlapsDiagonalAxes(of: coverage) else { continue }
+                    if let hitCenter, !result.hidden, hull.path.contains(hitCenter) { result.hidden = true }
+                    if result.path.isEmpty { result.path = hull.path } else { result.path.addPath(hull.path) }
+                    cost += 6 * MemoryLayout<CGPoint>.stride
+                }
+            }
+            if cacheable { scratch.stencils.insert(result.path, for: entity.box, cost: cost) }
+            return result
+        }
+        func scratch() -> Scratch { Scratch(seen: Array(repeating: 0, count: solids.count)) }
+    }
+    struct Scratch {
+        fileprivate var seen: [Int], stamp = 0, hits = 0, queries = 0
+        fileprivate var stencils = CityVoxelCache.CostCache<CityWorldBox, Path>(byteLimit: 2 << 20, countLimit: 1024)
+    }
+    private(set) var index = Index()
+    private var scratch = Scratch(seen: [])
     // The retained plate is immutable once recorded. Large, fixed batches (e.g. street
     // crowds) change their contents every frame but not their projected stencil.
-    private static let pitch: CGFloat = 64
-    private var stencils = CityVoxelCache.CostCache<CityWorldBox, Path>(byteLimit: 2 << 20, countLimit: 1024)
-    // Use the same cell order for recording and clipping, with one stamp per moving entity.
-    private func visitCells(in bounds: CGRect, _ visit: (SIMD2<Int>) -> Void) {
-        func cell(_ value: CGFloat) -> Int { Int(floor(value / Self.pitch)) }
-        for x in cell(bounds.minX)...cell(bounds.maxX) { for y in cell(bounds.minY)...cell(bounds.maxY) { visit(SIMD2(x, y)) } } }
     fileprivate func matches(_ other: CityProvinceDepth) -> Bool {
-        solids.elementsEqual(other.solids) { $0.box == $1.box }
+        index.solids.elementsEqual(other.index.solids) { $0.box == $1.box }
     }
     func record(_ box: CityWorldBox) { let bounds = box.projectedBounds
         guard !bounds.isEmpty, box.maxZ > box.minZ else { return }
-        let index = solids.count
-        solids.append(.init(box: box, bounds: bounds, top: IsoProjection.project(box.minX, box.minY, box.maxZ),
-                            bottom: IsoProjection.project(box.maxX, box.maxY, box.minZ), path: box.projectedHull))
-        seen.append(0)
-        visitCells(in: bounds) { cells[$0, default: []].append(index) } }
-    func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) { var layer = context
-        let bounds = entity.depthBounds
-        var hidden = false
-        let hitCenter = sink == nil || entity.hitTarget == nil ? nil : bounds.cityCenter
-        if entity.layer != .overlayUI, !bounds.isEmpty, bounds.isFiniteRect {
-            let coverage = bounds.union(entity.projectedVisualBounds)
-            // Hulls are wound identically. A nonzero union gives the same occlusion
-            // as intersecting individual inverse clips, without a deep clip stack.
-            let cacheable = hitCenter == nil && bounds.width >= Self.pitch && coverage == bounds && bounds == entity.box.projectedBounds
-            var occlusion = Path()
-            if cacheable, CityFrameProfiler.isEnabled { CityFrameProfiler.work.stencilQueries += 1 }
-            if cacheable, let existing = stencils.value(for: entity.box) {
-                occlusion = existing
-                if CityFrameProfiler.isEnabled { CityFrameProfiler.work.stencilHits += 1 }
-            }
-            else {
-                var cost = MemoryLayout<CityWorldBox>.stride
-                stamp &+= 1
-                visitCells(in: bounds) { cell in
-                    guard let indices = cells[cell] else { return }
-                    for i in indices where seen[i] != stamp {
-                        seen[i] = stamp
-                        let hull = solids[i]
-                        guard hull.bounds.intersects(bounds), CityWorldBox.isBehind(entity.box, hull.box) == true,
-                              hull.overlapsDiagonalAxes(of: coverage) else { continue }
-                        if let hitCenter, !hidden, hull.path.contains(hitCenter) { hidden = true }
-                        if occlusion.isEmpty { occlusion = hull.path } else { occlusion.addPath(hull.path) }
-                        cost += 6 * MemoryLayout<CGPoint>.stride
-                    }
-                }
-                if cacheable { stencils.insert(occlusion, for: entity.box, cost: cost) }
-            }
-            if !occlusion.isEmpty { layer.clip(to: occlusion, style: FillStyle(antialiased: false), options: .inverse) } }
-        if !hidden { sink?.record(entity) }
-        paint(&layer) } }
+        let i = index.solids.count
+        index.solids.append(.init(box: box, bounds: bounds, top: IsoProjection.project(box.minX, box.minY, box.maxZ),
+                                  bottom: IsoProjection.project(box.maxX, box.maxY, box.minZ), path: box.projectedHull))
+        scratch.seen.append(0)
+        Index.visitCells(in: bounds) { cell in index.cells[cell, default: []].append(i) }
+    }
+    func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) {
+        let clip = index.clip(entity, interactive: sink != nil, scratch: &scratch)
+        if CityFrameProfiler.isEnabled {
+            CityFrameProfiler.work.stencilQueries += scratch.queries; scratch.queries = 0
+            CityFrameProfiler.work.stencilHits += scratch.hits; scratch.hits = 0
+        }
+        clip.draw(entity, in: context, sink: sink, paint: paint)
+    }
+}
 private extension CGRect { var isFiniteRect: Bool { !isInfinite && minX.isFinite && minY.isFinite && maxX.isFinite && maxY.isFinite } }

@@ -510,7 +510,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 do { try await clock.sleep(until: next) } catch { break }
                 guard !Task.isCancelled else { break }
                 if navigation.settling { commitCamera() }
-                else if navigation.target == nil || navigation.canAnimateStreet && band == .street {
+                else if navigation.target == nil || navigation.isTranslating {
                     publishSimulation(at: .now)
                 }
                 next += step
@@ -627,13 +627,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
         var deferredIngress = false, settling = false
         var preparation: Task<Void, Never>?
-        // While translating a fixed street crop, keep the same depth queue,
-        // masks and shadows as normal playback. A zoom or expensive view
-        // falls back to the retained frame until the gesture ends.
-        var paintDuration = Duration.zero
-        var canAnimateStreet: Bool {
+        // Translation does not change the pitch or the world-space crop of
+        // the retained planes, so their normal depth-sorted timeline can run.
+        var isTranslating: Bool {
             drag != nil && magnification == nil && deadline == nil &&
-            target?.scale == detail?.host.rootView.origin.scale && paintDuration < .milliseconds(8)
+            target?.scale == detail?.host.rootView.origin.scale
         }
         func show(_ settled: CityCamera) {
             guard let detail, let survey else { return }
@@ -750,21 +748,62 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let input = OverlayInput(publication: world.date, date: date, layout: layout.paths.agentLayoutID,
             camera: camera, band: band, interacting: interacting, still: reduceMotion, theme: store.preferences.appTheme,
             refresh: refreshState, hover: hover.point, selected: selectedPlotID, bubble: bubble?.shownAt, route: route, hud: tooltipHUD)
-        return OverlayCanvas(input: input) { [palette, bubble, hitSink, navigation] context, size in
-            let start = ContinuousClock.now
-            defer { navigation.paintDuration = start.duration(to: .now) }
-            renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: world.palette.sample,
-                                     palette: palette, camera: input.camera, band: input.band, frame: world.frame,
-                                     refreshState: refreshState, hoverPoint: input.hover, selectedPlotID: input.selected,
-                                     bubble: bubble, route: input.route, hitSink: hitSink, tooltipHUD: input.hud) } }
+        return OverlayCanvas(input: input, size: viewportSize, scale: displayScale) { [palette, bubble, hitSink] size, scale in
+            renderer.prepareOverlay(size: size, displayScale: scale, date: date, sample: world.palette.sample,
+                                    palette: palette, camera: input.camera, band: input.band, frame: world.frame,
+                                    refreshState: refreshState, hoverPoint: input.hover, selectedPlotID: input.selected,
+                                    bubble: bubble, route: input.route, hitSink: hitSink, tooltipHUD: input.hud) } }
     private struct OverlayInput: Equatable {
         let publication, date: Date, layout: UUID, camera: CityCamera, band: ZoomBand, interacting, still: Bool
         let theme: AppTheme, refresh: SnapshotRefreshState, hover: CGPoint?, selected: String?, bubble: Date?, route: CityRoute?, hud: [CGRect]
     }
     private struct OverlayCanvas: View, Equatable {
-        let input: OverlayInput, paint: (inout GraphicsContext, CGSize) -> Void
-        nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.input == rhs.input }
-        var body: some View { Canvas(rendersAsynchronously: true, renderer: paint) }
+        let input: OverlayInput, size: CGSize, scale: CGFloat
+        let prepare: @MainActor (CGSize, CGFloat) -> CityRenderer.Overlay
+        @State private var ready: OrderedCanvas?
+        struct Request: Equatable {
+            let input: OverlayInput, size: CGSize, scale: CGFloat
+        }
+        nonisolated var request: Request { Request(input: input, size: size, scale: scale) }
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.request == rhs.request }
+        struct OrderedCanvas: View, Equatable {
+            let request: Request, draw: CityLiveDraw
+            nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.request == rhs.request }
+            var body: some View {
+                Canvas(rendersAsynchronously: true) { context, _ in draw(&context) }
+            }
+        }
+        var body: some View {
+            // Keep the old display list across zoom tiers as well as pans.
+            // The hit map changes only when the replacement actually paints.
+            ZStack(alignment: .topLeading) {
+                if let ready, ready.request.input.layout == input.layout {
+                    let previous = ready.request.input.camera
+                    let factor = input.camera.scale / previous.scale
+                    let old = previous.translation, next = input.camera.translation
+                    ready.equatable().transformEffect(.init(a: factor, b: 0, c: 0, d: factor,
+                        tx: next.width - factor * old.width, ty: next.height - factor * old.height))
+                } else { Color.clear }
+            }
+            .task(id: request) {
+                guard !Task.isCancelled, size.width > 0, size.height > 0 else { return }
+                // A world tick and a scene build share the main actor. With
+                // a display list already on screen, put the next animation
+                // build on a separate refresh, never in the simulation burst.
+                if let ready, ready.request.input.layout == input.layout,
+                   ready.request.input.publication != input.publication,
+                   input.hover == nil, !input.still {
+                    let refresh = NSScreen.main?.maximumFramesPerSecond ?? 60
+                    do { try await Task.sleep(for: .seconds(1 / Double(max(1, refresh)))) }
+                    catch { return }
+                }
+                let overlay = prepare(size, scale)
+                let draw: CityLiveDraw
+                if input.band == .province { draw = await overlay.ordered() }
+                else { draw = { overlay.paint(&$0, nil) } }
+                if !Task.isCancelled { ready = OrderedCanvas(request: request, draw: draw) }
+            }
+        }
     }
     private func publishSimulation(at date: Date) {
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
