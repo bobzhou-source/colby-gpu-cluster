@@ -505,7 +505,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 do { try await clock.sleep(until: next) } catch { break }
                 guard !Task.isCancelled else { break }
                 if navigation.settling { commitCamera() }
-                else if navigation.target == nil { publishSimulation(at: .now) }
+                else if navigation.target == nil || navigation.canAnimateStreet && band == .street {
+                    publishSimulation(at: .now)
+                }
                 next += step
                 if next <= clock.now { next = clock.now + step } } }
         .task(id: live && preview == nil && layout != nil) {
@@ -619,6 +621,14 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var drag: CGSize?, magnification: CGFloat?, target: CityCamera?
         var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
         var deferredIngress = false, settling = false
+        // While translating a fixed street crop, keep the same depth queue,
+        // masks and shadows as normal playback. A zoom or expensive view
+        // falls back to the retained frame until the gesture ends.
+        var paintDuration = Duration.zero
+        var canAnimateStreet: Bool {
+            drag != nil && magnification == nil && deadline == nil &&
+            target?.scale == detail?.host.rootView.origin.scale && paintDuration < .milliseconds(8)
+        }
         func show(_ settled: CityCamera) {
             guard let detail, let survey else { return }
             let view = target ?? settled
@@ -632,7 +642,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let transform = map(settled), rect = detail.host.frame.applying(transform)
             let atlas = survey.host.rootView.origin
             let magnification = atlas.scale / settled.scale
-            let detailAlpha = magnification > 1 ? 1 - Curve.ss(1, magnification, transform.a) : 1
+            let detailAlpha = magnification == 1 ? 1 : 1 - Curve.ss(1, magnification, transform.a)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             detail.layer?.opacity = Float(detailAlpha)
@@ -734,7 +744,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let input = OverlayInput(publication: world.date, date: date, layout: layout.paths.agentLayoutID,
             camera: camera, band: band, interacting: interacting, still: reduceMotion, theme: store.preferences.appTheme,
             refresh: refreshState, hover: hover.point, selected: selectedPlotID, bubble: bubble?.shownAt, route: route, hud: tooltipHUD)
-        return OverlayCanvas(input: input) { [palette, bubble, hitSink] context, size in
+        return OverlayCanvas(input: input) { [palette, bubble, hitSink, navigation] context, size in
+            let start = ContinuousClock.now
+            defer { navigation.paintDuration = start.duration(to: .now) }
             renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: world.palette.sample,
                                      palette: palette, camera: input.camera, band: input.band, frame: world.frame,
                                      refreshState: refreshState, hoverPoint: input.hover, selectedPlotID: input.selected,

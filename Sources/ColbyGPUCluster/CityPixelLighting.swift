@@ -420,7 +420,10 @@ enum CityPixelLighting {
     var relightsAsync = false
     private struct Lit { let key: ImageKey; weak var stamp: Stamp? }
     private struct Relit: @unchecked Sendable { let image: CGImage, rgba: UnsafeRawPointer, anchor: CGPoint, stride: Int }
-    private var lit: [GeometryKey: Lit] = [:]
+    private var lit = CostCache<GeometryKey, Lit>(byteLimit: 4 << 20, countLimit: 6144)
+    // A few full-resolution buildings can evict an entire province of small
+    // sprites. Retain just the last distant pose per model across that zoom.
+    private var overview = CostCache<GeometryKey, (ImageKey, Stamp)>(byteLimit: 24 << 20, countLimit: 3072)
     private var relighting: [GeometryKey: (key: ImageKey, done: OSAllocatedUnfairLock<Relit?>)] = [:]
     func beginFrame() { shaded.beginFrame()
         for (key, finish) in preparing { store(finish(), key) }
@@ -433,8 +436,9 @@ enum CityPixelLighting {
     private func remember(_ stamp: Stamp, _ key: ImageKey) {
         stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
         guard relightsAsync else { return }
-        if lit.count >= 4096 { lit.removeAll(keepingCapacity: true) }
-        lit[key.geometry] = Lit(key: key, stamp: stamp) }
+        let model = key.geometry, cost = MemoryLayout<ImageKey>.stride + key.lights.count * MemoryLayout<CityPixelLight>.stride
+        lit.insert(Lit(key: key, stamp: stamp), for: model, cost: cost)
+        if model.stride >= 3 { overview.insert((key, stamp), for: model, cost: stamp.byteCost + cost) } }
     // Overlap visible pose misses with scene submission. Only immutable geometry leaves the main actor.
     func prepare(_ part: CityVoxelTitan.Part, stride: Int) {
         let actor = part.model, key = GeometryKey(name: part.key, angle: actor.angle, stride: stride, scale: max(1, Float(actor.scale)))
@@ -462,12 +466,16 @@ enum CityPixelLighting {
         // A moving actor often presents the very same lit pose at a new origin.
         // Probe the compact model index first, but never reuse a stale LRU slot
         // or skip a change in receiver lights, rooms, smoke or weather.
-        let last = relightsAsync ? lit[model] : nil
+        let last = relightsAsync ? lit.value(for: model) : nil
         if let last, last.key == key, let stamp = last.stamp, keepAlive(stamp) {
             if CityFrameProfiler.isEnabled { CityFrameProfiler.work.directStampHits += 1 }
             return stamp
         }
         if let hit = shaded.value(for: key) { return hit }
+        if relightsAsync, stride >= 3, let (old, stamp) = overview.value(for: model), old == key {
+            stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
+            return stamp
+        }
         if lastSky?.time != time || lastSky?.grade != grade || lastSky?.peak != peak {
             lastSky = (time, grade, peak, .init(CityPalette.sample(t: Double(time) / Double(Self.ticks)), grade: grade, sunPeak: Double(peak) / 16)) }
         let sky = lastSky!.value, fog = fogDatum.map { datum in
@@ -525,7 +533,8 @@ enum CityPixelLighting {
     private func residentLOD(_ model: GeometryKey) -> Stamp? {
         for pitch in [1, 2, 3, 6] where pitch != model.stride {
             let alt = GeometryKey(name: model.name, angle: model.angle, stride: pitch, scale: model.scale)
-            if let stamp = lit[alt]?.stamp, keepAlive(stamp) { return stamp }
+            if let stamp = lit.value(for: alt)?.stamp { return stamp }
+            if pitch >= 3, let (_, stamp) = overview.value(for: alt) { return stamp }
         }
         return nil
     }
