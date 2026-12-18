@@ -281,18 +281,37 @@ enum CityGroundPlate { static let maxBands = 4
         render(request, reusing: nil, inspectSnow: inspectSnow)
     }
     static func render(_ request: CityGroundPlateRequest, reusing prior: CityBaseFrame?,
-                       inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? { let tile = request.key.tile
-        guard !tile.isEmpty else { return nil }
-        let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale), bytesPerRow = raster.width * 4
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        @Sendable func bitmap(_ data: UnsafeMutableRawPointer?, width: Int, rows: Int) -> CGContext? {
-            CGContext(data: data, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CityRGBABitmap.format.rawValue) }
-        guard let cg = bitmap(nil, width: raster.width, rows: raster.height), let pixels = cg.data else { return nil }
-        let bounds = CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
+                       live: Bool = false, inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? {
+        let tile = request.key.tile
+        guard !tile.isEmpty, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale)
+        let size = CGSize(width: raster.width, height: raster.height)
+        var snow: CGImage?
+        func draw(_ cg: CGContext) {
+            snow = paint(request, reusing: prior, in: cg, pitch: raster.pixelScale, colorSpace: space)
+            if let snow { inspectSnow?(snow) }
+        }
+        if live, let surface = CityLayerImage(size: size, scale: 1, pool: .init(), paint: draw),
+           let image = surface.snapshot() {
+            return CityBaseFrame(key: request.key, image: image, pixelScale: raster.pixelScale, snow: snow, display: surface)
+        }
+        guard let cg = CGContext(data: nil, width: raster.width, height: raster.height, bitsPerComponent: 8,
+            bytesPerRow: raster.width * 4, space: space, bitmapInfo: CityRGBABitmap.format.rawValue) else { return nil }
+        draw(cg)
+        return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: raster.pixelScale, snow: snow) }
+    }
+    private static func paint(_ request: CityGroundPlateRequest, reusing prior: CityBaseFrame?, in cg: CGContext,
+                              pitch: CGFloat, colorSpace: CGColorSpace) -> CGImage? {
+        let tile = request.key.tile, bytesPerRow = cg.bytesPerRow, format = cg.bitmapInfo.rawValue
+        let width = cg.width, height = cg.height
+        guard let pixels = cg.data else { return nil }
+        @Sendable func bitmap(_ data: UnsafeMutableRawPointer, width: Int, rows: Int) -> CGContext? {
+            CGContext(data: data, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: format) }
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         // CoreGraphics rounds clipped diagonals at the *clip* boundary.
         // Always paint the same world tile, never an arbitrary exposed sliver.
         // Only cells with exactly the same clip on both frames can be copied.
-        let pitch = raster.pixelScale, side = tilePixels
+        let side = tilePixels
         let sky = CityPixelLighting.Sky(request.sample, grade: request.key.grade, peak: request.key.peak)
         func blit() -> CGRect {
             guard request.key.gridAligned, let prior, prior.key.gridAligned,
@@ -313,7 +332,6 @@ enum CityGroundPlate { static let maxBands = 4
                prior.key.roadConditionID == request.key.roadConditionID { return image }
             return field.image(request, colorSpace: colorSpace, sky: sky)
         }
-        if let snow { inspectSnow?(snow) }
         func start(_ x: CGFloat) -> Int {
             let pixel = (x * pitch).rounded()
             return Int(floor(pixel / CGFloat(side))) * side - Int(pixel)
@@ -322,9 +340,9 @@ enum CityGroundPlate { static let maxBands = 4
         // instead of walking all the world's vector paths per cache cell.
         let scroll = request.key.gridAligned, limit = min(maxBands, ProcessInfo.processInfo.activeProcessorCount)
         let x0 = scroll ? start(tile.minX) : 0, y0 = scroll ? start(tile.minY) : 0
-        let w = scroll ? side : raster.width
-        let h = scroll ? side : max(192, (raster.height + limit - 1) / limit)
-        let cols = (raster.width - x0 + w - 1) / w, rows = (raster.height - y0 + h - 1) / h
+        let w = scroll ? side : width
+        let h = scroll ? side : max(192, (height + limit - 1) / limit)
+        let cols = (width - x0 + w - 1) / w, rows = (height - y0 + h - 1) / h
         let workers = min(rows * cols, limit), buffer = UncheckedPixels(base: pixels)
         DispatchQueue.concurrentPerform(iterations: workers) { worker in
             for i in stride(from: worker, to: rows * cols, by: workers) {
@@ -344,7 +362,9 @@ enum CityGroundPlate { static let maxBands = 4
                 CityGroundPlatePainter(request: request, context: ctx, visible: visible.cityInset(-8), pixelScale: pitch, sky: sky).draw(snow: snow)
             }
         }
-        return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: pitch, snow: snow) } } }
+        return snow
+    }
+}
 @MainActor
 @Observable
 final class CityBaseRenderCoordinator {

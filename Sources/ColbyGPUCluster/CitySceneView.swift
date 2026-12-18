@@ -788,8 +788,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             while true {
                 condition.lock()
                 while !stopped && pending == nil && recipes.isEmpty && survey == nil { condition.wait() }
-                let done = stopped, request = pending
-                pending = nil
+                let done = stopped
+                // A 12 Hz foreground stream must not starve the first coarse
+                // fallback. While the camera is stationary, give the matching
+                // survey one slot, leaving the newest detail in the mailbox.
+                let needsMap = survey != nil && survey?.atlas == pending?.atlas && pending?.input.interacting == false
+                let request = needsMap ? nil : pending
+                if !needsMap { pending = nil }
                 condition.unlock()
                 if done { return }
                 autoreleasepool {
@@ -910,7 +915,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     sky.frame = bounds; sky.contents = pixels.sky?.contents; skyBuffer = pixels.sky
                     detail.place(pixels, plate: base, scale: produced.scale)
                     sink?.present(picks)
-                } else if produced == key { survey.place(pixels, plate: overview, scale: produced.scale) }
+                } else if produced == key || (survey.sprites.contents == nil && produced.fit == key.fit) {
+                    survey.place(pixels, plate: overview, scale: produced.scale)
+                }
                 show(rig?.target ?? settled)
                 CATransaction.commit()
             }
@@ -1052,13 +1059,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                              roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field))
         let prior = background ? nil : baseCoordinator.frame
         baseCoordinator.request(key: key, delay: demand.delay, background: background) {
-            guard var plate = CityGroundPlate.render(request, reusing: prior) else { return nil }
-            let image = plate.image, size = CGSize(width: image.width, height: image.height)
-            plate.display = CityLayerImage(size: size, scale: 1, pool: .init()) { raw in
-                raw.setBlendMode(.copy)
-                raw.draw(image, in: CGRect(origin: .zero, size: size))
-            }
-            return plate
+            CityGroundPlate.render(request, reusing: prior, live: true)
         }
     }
     private func updateBand() { let next = ZoomBand.next(from: band, scale: camera.scale)

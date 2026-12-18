@@ -93,12 +93,37 @@ final class CityLayerImage: @unchecked Sendable {
     guard let base = CVPixelBufferGetBaseAddress(buffer),
           let raw = CGContext(data: base, width: w, height: h, bitsPerComponent: 8,
               bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+              bitmapInfo: Self.format) else { return nil }
     self.buffer = buffer
     self.contents = surface
     raw.clear(CGRect(x: 0, y: 0, width: w, height: h))
     paint(raw)
     raw.flush()
+  }
+}
+
+extension CityLayerImage {
+  static let format = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+  // Ground scrolling can read last frame's immutable texels directly. Map them
+  // only for the provider's read, without keeping a second 4K bitmap alive.
+  func snapshot() -> CGImage? {
+    let bytes = CVPixelBufferGetBytesPerRow(buffer), height = CVPixelBufferGetHeight(buffer)
+    var hooks = CGDataProviderDirectCallbacks(version: 0, getBytePointer: { info in
+      let frame = Unmanaged<CityLayerImage>.fromOpaque(info!).takeUnretainedValue()
+      guard CVPixelBufferLockBaseAddress(frame.buffer, .readOnly) == kCVReturnSuccess else { return nil }
+      return UnsafeRawPointer(CVPixelBufferGetBaseAddress(frame.buffer))
+    }, releaseBytePointer: { info, _ in
+      let frame = Unmanaged<CityLayerImage>.fromOpaque(info!).takeUnretainedValue()
+      CVPixelBufferUnlockBaseAddress(frame.buffer, .readOnly)
+    }, getBytesAtPosition: nil, releaseInfo: { Unmanaged<CityLayerImage>.fromOpaque($0!).release() })
+    let owner = Unmanaged.passRetained(self)
+    guard let provider = CGDataProvider(directInfo: owner.toOpaque(), size: off_t(bytes * height), callbacks: &hooks) else {
+      owner.release()
+      return nil
+    }
+    return CGImage(width: CVPixelBufferGetWidth(buffer), height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                   bytesPerRow: bytes, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: Self.format),
+                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
   }
 }
 

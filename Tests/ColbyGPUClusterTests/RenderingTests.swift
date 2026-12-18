@@ -480,6 +480,26 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertTrue(plate.projectedRect.contains(tile))
     }
 
+    func testNativeGroundMatchesCaptureAtFractionalZoomWithPaddedRows() throws {
+        let paths = CityDioramaFixture.paths, origin = paths.projectedGroundBounds.cityCenter
+        let tile = CGRect(x: origin.x - 17, y: origin.y - 14, width: 33.1, height: 27.6)
+        let key = CityBaseRenderKey(geometrySignature: "native", paletteBucket: 48, displayScale: 2,
+                                    scaleBucket: 1.4, tile: tile, content: .infinite, band: .city, storm: false)
+        let job = CityGroundPlateRequest(scape: CityDioramaFixture.scape, staticPaths: paths,
+                                         sample: CityPalette.sample(t: 0.5), key: key, cameraScale: 1.13)
+        let reference = try XCTUnwrap(CityGroundPlate.render(job))
+        let live = try XCTUnwrap(CityGroundPlate.render(job, reusing: nil, live: true))
+        XCTAssertNotNil(live.display)
+        let image = live.image
+        let copy = try XCTUnwrap(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: reference.image.bytesPerRow, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        copy.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let capture = try XCTUnwrap(reference.image.dataProvider?.data) as Data
+        XCTAssertTrue(capture.contains { $0 != 0 })
+        XCTAssertEqual(Data(bytes: try XCTUnwrap(copy.data), count: copy.bytesPerRow * image.height), capture)
+    }
+
     func testStreetTileOpensFirstAndKeepsDetailWhenOverviewLandsWithoutMovement() async throws {
         let coordinator = CityBaseRenderCoordinator()
         let content = CGRect(x: -800, y: -200, width: 1600, height: 600)
