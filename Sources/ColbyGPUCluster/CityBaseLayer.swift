@@ -1075,7 +1075,8 @@ final class CityProvincePlate {
     }
     struct Key: Equatable { let layout, observation: UUID
         var camera: CityCamera
-        let size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
+        var size: CGSize
+        let scale: CGFloat, sample: CityPalette.Sample, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
         let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision: Int, podiumInk: PodiumInk, powerRevision: UInt64
         let lightPressure: [String: SIMD3<Float>]
@@ -1088,15 +1089,16 @@ final class CityProvincePlate {
             let limit = CGFloat(CityBaseLayerPolicy.maxTextureSide) / max(1, size.width, size.height)
             return min(limit, scale * (interactive && overview ? CityBaseLayerPolicy.scaleDivergence : 1))
         }
-        func covers(_ next: Self) -> Bool {
-            if camera == next.camera { return self == next }
+        func covers(_ next: Self, within extent: CGRect = .infinite) -> Bool {
+            if camera == next.camera && size == next.size { return self == next }
             // At overview scales the same voxel pitch and the same static
             // scenery are used over multiple stops. Never stretch a low-res tile.
             guard interactive, overview, next.overview,
                   density * camera.scale >= next.scale * next.camera.scale,
-                  visible.contains(next.visible) else { return false }
+                  visible.contains(next.visible.intersection(extent)) else { return false }
             var candidate = next
             candidate.camera = camera
+            candidate.size = size
             return self == candidate
         }
     }
@@ -1108,10 +1110,14 @@ final class CityProvincePlate {
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {
         (self.key, self.image, self.casts) = (key, image, casts)
         (self.hits, self.occlusion) = (hits, occlusion) }
+    static func cached(_ key: Key, within extent: CGRect) -> CityProvincePlate? {
+        if let last, last.key.covers(key, within: extent) { return last }
+        if let fit, fit.key.covers(key, within: extent) { return fit }
+        return nil
+    }
     static func render(key: Key, pin: Bool, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
                        shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? {
-        if let last, last.key.covers(key) { return last }
-        if let fit, fit.key.covers(key) { return fit }
+        if let plate = cached(key, within: .infinite) { return plate }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.plateBuilds += 1 }

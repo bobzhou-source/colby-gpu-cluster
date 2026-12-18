@@ -475,17 +475,17 @@ enum CityPixelLighting {
         lit.insert(Lit(key: key, stamp: stamp), for: model, cost: cost)
         if model.stride >= 3 { overview.insert((key, stamp), for: model, cost: stamp.byteCost + cost) } }
     struct Bake: Sendable {
-        fileprivate let name: String, stride: Int, snow: UInt8, emission: RoomEmissionMask
+        fileprivate let name: String, stride: Int, scale: Float, snow: UInt8, emission: RoomEmissionMask
         fileprivate let grade: Grade, peak, flash: UInt8, time: Int
         fileprivate let sculpt: @Sendable () -> CityVoxelStack
         fileprivate let raster: CityVoxelBuffer?
     }
     func schedule(_ jobs: inout [Bake], key: String, frame: CityVoxelFrame, snow: UInt8,
-                  emission: RoomEmissionMask, build: @escaping @Sendable () -> CityVoxelStack) {
-        let stride = frame.stride(for: 1), id = GeometryKey(name: key, angle: 0, stride: stride, scale: 1)
+                  emission: RoomEmissionMask, scale: CGFloat = 1, build: @escaping @Sendable () -> CityVoxelStack) {
+        let stride = frame.stride(for: scale), id = GeometryKey(name: key, angle: 0, stride: stride, scale: max(1, Float(scale)))
         if let stamp = lit.value(for: id)?.stamp, keepAlive(stamp) { return }
         if relighting[id] != nil { return }
-        jobs.append(.init(name: key, stride: stride, snow: snow, emission: emission, grade: frame.grade,
+        jobs.append(.init(name: key, stride: stride, scale: id.scale, snow: snow, emission: emission, grade: frame.grade,
                           peak: frame.peak, flash: frame.flash, time: CityPixelLighting.Sky.epoch(frame.sample),
                           sculpt: build, raster: geometry.value(for: id)))
     }
@@ -499,22 +499,22 @@ enum CityPixelLighting {
                 let job = jobs[i]
                 group.addTask {
                     guard !Task.isCancelled else { return nil }
-                    let raster = job.raster ?? job.sculpt().rasterize(angle: 0, stride: job.stride, modelScale: 1)
+                    let raster = job.raster ?? job.sculpt().rasterize(angle: 0, stride: job.stride, modelScale: job.scale)
                     let (image, data) = CityPixelLighting.shade(raster, sky: sky, lights: [], grade: job.grade,
-                        flash: job.flash, snow: job.snow, scale: 1, emission: job.emission, smoke: 0, fog: nil)
+                        flash: job.flash, snow: job.snow, scale: job.scale, emission: job.emission, smoke: 0, fog: nil)
                     return (i, Relit(image: image, rgba: data, anchor: raster.anchor, stride: raster.stride))
                 }
             }
             for _ in 0..<2 { if let i = next.next() { submit(i) } }
             for await result in group {
                 guard !Task.isCancelled, let (i, raster) = result else { group.cancelAll(); return }
-                let job = jobs[i], id = GeometryKey(name: job.name, angle: 0, stride: job.stride, scale: 1)
+                let job = jobs[i], id = GeometryKey(name: job.name, angle: 0, stride: job.stride, scale: job.scale)
                 // The normal receiver pass refines local lighting; never replace
                 // an exact stamp that became available while this was in flight.
                 if lit.value(for: id)?.stamp.map(keepAlive) != true {
-                    let key = ImageKey(geometry: id, time: job.time, lights: [], scale: 1, grade: job.grade,
+                    let key = ImageKey(geometry: id, time: job.time, lights: [], scale: job.scale, grade: job.grade,
                         peak: job.peak, flash: job.flash, snow: job.snow, emission: job.emission,
-                        fogDatum: nil, fogScale: 1, smoke: 0)
+                        fogDatum: nil, fogScale: 0, smoke: 0)
                     remember(Stamp(image: raster.image, anchor: raster.anchor, stride: raster.stride, rgba: raster.rgba), key)
                 }
                 if let i = next.next() { submit(i) }

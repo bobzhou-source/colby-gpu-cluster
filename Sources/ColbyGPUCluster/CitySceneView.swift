@@ -674,12 +674,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                                palette: world.palette.key, grade: world.frame.atmosphere.grade, peak: key.peak,
                                                flash: CityVoxelFrame.flashLevel(world.frame.lightningFlash(reduceMotion: reduceMotion)), snowEpoch: key.snowEpoch,
                                                still: reduceMotion, scale: displayScale, fit: map)) {
-                [palette, reduceMotion] context, size in
+                [palette, reduceMotion] in
                 let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion,
                                             densityStages: world.densityStages, isInteracting: true)
-                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: world.palette.sample,
+                return renderer.prepareOverlay(size: CGSize(width: viewport.width * resolution, height: viewport.height * resolution),
+                    displayScale: displayScale, date: date, sample: world.palette.sample,
                     palette: palette, camera: map, band: ZoomBand(scale: fit.scale), frame: world.frame,
-                    refreshState: refreshState, hoverPoint: nil, selectedPlotID: nil, bubble: nil)
+                    refreshState: refreshState, hoverPoint: nil, selectedPlotID: nil, bubble: nil, route: nil, hitSink: nil, tooltipHUD: [])
             }
             Plane(content: survey, plate: baseCoordinator.overview, origin: map, scale: displayScale,
                   size: CGSize(width: viewport.width * resolution, height: viewport.height * resolution),
@@ -762,9 +763,19 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let still: Bool, scale: CGFloat, fit: CityCamera
     }
     private struct Survey: View, Equatable {
-        let key: AtlasKey, paint: (inout GraphicsContext, CGSize) -> Void
+        let key: AtlasKey, prepare: @MainActor () -> CityRenderer.Overlay
+        @State private var ready: CityLiveDraw?
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
-        var body: some View { Canvas(rendersAsynchronously: true, renderer: paint) }
+        var body: some View {
+            Canvas(rendersAsynchronously: true) { context, _ in ready?(&context) }
+                .task(id: key) {
+                    let scene = prepare()
+                    await scene.prepareDecks()
+                    guard !Task.isCancelled else { return }
+                    let draw = await scene.ordered()
+                    if !Task.isCancelled { ready = draw }
+                }
+        }
     }
     // A SwiftUI transform also changes the Canvas display scale and triggers
     // rasterization. Apply the gesture *outside* the fixed-size paint host.

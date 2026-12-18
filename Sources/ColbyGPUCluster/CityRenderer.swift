@@ -262,6 +262,12 @@ struct CrowdDots {
     let painter = configured(frame, field), cache = CityVoxelCache.shared
     let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport).cityInset(-8)
     var jobs: [CityVoxelCache.Bake] = []
+    let terrain = staticPaths.terrain
+    for i in terrain.visibleChunks(intersecting: visible) {
+      let tile = terrain.chunks[i]
+      cache.schedule(&jobs, key: tile.key, frame: field, snow: 0, emission: .empty,
+                     scale: CityTerrainField.scale) { tile.stack }
+    }
     for plot in scape.plots where !plot.isCivic {
       guard !Task.isCancelled else { return }
       for building in painter.visiblePavilions(for: plot) {
@@ -350,7 +356,7 @@ struct CrowdDots {
       shadows.drawGround(in: &pavement) }
     lights(stationary: true)
     var retained: CityProvincePlate?
-    if band == .province, !isInteracting, !snapshot.plots.values.contains(where: { $0.life == .foundations ||
+    if band == .province, (!isInteracting || hitSink != nil), !snapshot.plots.values.contains(where: { $0.life == .foundations ||
       $0.life == .occupied && $0.pressure.allocated && $0.pressure.health == nil && $0.renovating }),
        max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
       let key = CityProvincePlate.Key(layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
@@ -360,7 +366,12 @@ struct CrowdDots {
         structureRevision: snapshot.structureRevision, podiumInk: .init(snapshot.field), powerRevision: power.revision,
         lightPressure: snapshot.plots.mapValues { SIMD3($0.pressure.compute, $0.pressure.vram, $0.pressure.thermal) })
       let pin = hitSink != nil && camera == CitySceneView.fitCamera(to: staticPaths.framedWorldBounds, in: size)
-      retained = CityProvincePlate.render(key: key, pin: pin, enqueue: stationary, shadows: staticShadows) }
+      if isInteracting {
+        // A gesture can consume a denser, correctly lit plate, never trigger
+        // a blocking build of one. Outside the city only the sky is exposed.
+        retained = CityProvincePlate.cached(key, within: staticPaths.framedWorldBounds)
+      } else { retained = CityProvincePlate.render(key: key, pin: pin, enqueue: stationary, shadows: staticShadows) }
+    }
     lights(stationary: false)
     if retained == nil { stationary(queue: &queue, sink: hitSink) }
     // The province plate may survive many simulation ticks. Islands (like
