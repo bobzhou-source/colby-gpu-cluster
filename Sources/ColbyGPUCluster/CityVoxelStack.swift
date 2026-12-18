@@ -44,7 +44,7 @@ struct CityVoxelBuffer: Sendable { let width, height: Int
 /// Axis-aligned texel boxes in the asset's own axes. Only camera-facing surfaces are sliced
 /// into screen rows; no work or storage is proportional to the enclosed voxel volume.
 struct CityVoxelStack: Sendable {
-    static let groundTexelsPerWorldUnit: CGFloat = 36
+    static let groundTexelsPerWorldUnit = CityScale.groundTexelsPerWorldUnit
     static let directions: [SIMD2<Float>] = (0..<16).map { i in
         let angle = Double(i) * .pi / 8, (x, y) = (cos(angle), sin(angle))
         return SIMD2(abs(x) < 1e-6 ? 0 : Float(x), abs(y) < 1e-6 ? 0 : Float(y)) }
@@ -68,9 +68,9 @@ struct CityVoxelStack: Sendable {
                           + SIMD3(0, 0, box.high.z - box.low.z)) }
         if !lo.z.isFinite { lo = .zero; hi = .zero }
         let unit = scale / Self.groundTexelsPerWorldUnit
-        return CityWorldBox(x: center.x + CGFloat(lo.x) * unit, y: center.y + CGFloat(lo.y) * unit,
-                            w: CGFloat(hi.x - lo.x) * unit, d: CGFloat(hi.y - lo.y) * unit,
-                            z0: z + CGFloat(lo.z) * unit, z1: z + CGFloat(hi.z) * unit) }
+        return CityWorldBox(minX: center.x + CGFloat(lo.x) * unit, maxX: center.x + CGFloat(hi.x) * unit,
+                            minY: center.y + CGFloat(lo.y) * unit, maxY: center.y + CGFloat(hi.y) * unit,
+                            minZ: z + CGFloat(lo.z) * unit, maxZ: z + CGFloat(hi.z) * unit) }
     func projectedBounds(at anchor: CGPoint, angle: Int = 0, scale: CGFloat = 1) -> CGRect {
         guard let rect = bounds(in: Projection(angle: angle), scale: 1) else { return .null }
         let unit = scale * IsoProjection.s / Self.groundTexelsPerWorldUnit

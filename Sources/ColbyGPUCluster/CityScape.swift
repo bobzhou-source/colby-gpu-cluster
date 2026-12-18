@@ -83,6 +83,9 @@ final class CivicLandform: Sendable {
     let outline: WorldSpace.Statics.Polygon, sockets: [Socket], groups: [Group], vents: [CGPoint]
     let deckClip: Path
     var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
+    private static let yard = CGRect(x: 1.2, y: 1.7, width: 21.5, height: 14.8)
+    private static let serviceGap: CGFloat = 0.6, lanternRadius: CGFloat = 0.85
+    static let pierWidth = yard.maxX + serviceGap + 2 * lanternRadius + walkerClearance + walkwayInset + CityScale.world(2)
     init(_ node: ClusterNode, _ w: CGFloat, _ d: CGFloat) {
         let kind = Kind(node.cpuHardware), type = CivicArchetype(node)
         let cores = CGFloat(max(1, node.cpuHardware?.physicalCores ?? node.cpu?.total ?? 4))
@@ -94,16 +97,22 @@ final class CivicLandform: Sendable {
         var clip = Path()
         clip.cityFill(outline.points.map(\.cityProjection))
         deckClip = clip
+        // Reserve the actual offset polyline, not just the outline. A tower
+        // that fits the rock can still turn the promenade into a dead end.
+        let promenade = Self.promenade(outline.points)
         var sites: [Socket] = []
         // Reserve loaded facades as well as the floor plan. A future SKU may
         // put a different-sized hall beneath an otherwise valid class socket.
         let buildings = (type.halls + [type.silo]).map { $0.footprint.cityInset(-CivicArchetype.serviceJoint) }
         func add(_ role: Role, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ z: CGFloat) {
             func fits(_ p: CGPoint) -> Bool {
-                let box = p.citySquare(r)
-                return !buildings.contains(where: { $0.intersects(box) }) &&
+                let box = p.citySquare(r), clearance = box.cityInset(-Self.walkerClearance)
+                return !Self.yard.intersects(box.cityInset(-Self.serviceGap)) &&
+                    !buildings.contains(where: { $0.intersects(box) }) &&
                     !sites.contains(where: { $0.rect.cityInset(-CityScale.world(1)).intersects(box) }) &&
-                    box.cityCorners.allSatisfy { outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 }
+                    box.cityCorners.allSatisfy { outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 } &&
+                    !promenade.indices.contains { i in
+                        citySegmentIntersects(promenade[i], promenade[(i+1) % promenade.count], clearance) }
             }
             var point = CGPoint(x: x, y: y)
             if !fits(point) {
@@ -135,7 +144,8 @@ final class CivicLandform: Sendable {
             for i in 0..<m { add(.units, w - 2 - 2.2 * CGFloat(i), d - 1.1, 0.45, 2.2) }
         case .pier:
             // Split the narrow margin equally between the mass reserve and quay.
-            add(.landmark, (22.7 + w) / 2, d - 3.8, 0.85, 6.2)
+            let quay = w - Self.walkwayInset - Self.walkerClearance
+            add(.landmark, (Self.yard.maxX + Self.serviceGap + quay) / 2, d - 3.8, Self.lanternRadius, 6.2)
             for i in 0..<b { add(.reservoir, w - 1.4, 5.2 + 1.2 * CGFloat(i), 0.45, 0.9) }
         case .mesa:
             add(.landmark, w - 3.6, d - 4.4, 0.8, 6.6)
@@ -208,8 +218,10 @@ final class CivicLandform: Sendable {
         }
         return true
     }
-    func rail(pitch: CGFloat, inset: CGFloat) -> [CGPoint] {
-        let v = outline.points, n = v.count
+    static let walkwayInset: CGFloat = 0.9, walkerClearance: CGFloat = 0.35
+    var promenade: [CGPoint] { Self.promenade(outline.points) }
+    private static func promenade(_ v: [CGPoint]) -> [CGPoint] {
+        let n = v.count, pitch: CGFloat = 1.6, inset = walkwayInset
         let corners = v.indices.map { i -> CGPoint in
             func normal(_ a: CGPoint, _ b: CGPoint) -> CGVector {
                 let r = a.cityDistance(b); return .init(dx: (a.y - b.y) / r, dy: (b.x - a.x) / r) }
@@ -374,7 +386,8 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         // with physical capacity, independent of transient load and crystal count.
         func expansion(_ node: ClusterNode) -> CGFloat {
             let cores = Double(max(4, node.cpu?.total ?? 4)), mb = Double(max(15_360, node.memoryMB?.total ?? 15_360))
-            return CGFloat(1.48 * log2(cores / 4) + 1.08 * log2(mb / 15_360)) }
+            let growth = CGFloat(1.48 * log2(cores / 4) + 1.08 * log2(mb / 15_360))
+            return CivicLandform.Kind(node.cpuHardware) == .pier ? max(growth, CivicLandform.pierWidth - style.width) : growth }
         let sites = nodes.sorted(by: ClusterNode.nameOrder).map { (node: $0, growth: expansion($0)) }
         let span = sites.lazy.map { $0.growth }.max() ?? 0
         func grid(_ cols: Int) -> Grid { Grid(columns: cols, rows: 1, w: style.width + span, d: style.depth + span * 0.8, gap: streetWidth * 2) }
@@ -778,15 +791,30 @@ enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembl
 // The same bank vertices bound the cut, the vertical faces and the foreground depth clip.
 struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
     init(_ r: CGRect, sweep: CGRect) {
-        func side(_ length: CGFloat, _ clearance: CGFloat, _ cap: CGFloat, _ phase: CGFloat, _ point: (CGFloat, CGFloat) -> CGPoint) -> [CGPoint] {
-            let count = max(2, Int((length / 2.3).rounded())), inset = (clearance - 0.25).clamped(to: 0...cap)
-            return (0...count).map { i in
-                let t = CGFloat(i) / CGFloat(count), u = t * length, bank = (0.52 + 0.27 * sin(u * 0.29 + phase) + 0.20 * sin(u * 0.91)) * min(1, 9 * min(t, 1 - t))
-                return point(u, inset * bank) } }
-        north = side(r.width, sweep.minY - r.minY, 2.1, 0.3) { CGPoint(x: r.minX + $0, y: r.minY + $1) }
-        west = side(r.height, sweep.minX - r.minX, 2.8, 1.7) { CGPoint(x: r.minX + $1, y: r.minY + $0) }
-        let south = side(r.width, r.maxY - sweep.maxY, 1.6, 3.3) { CGPoint(x: r.minX + $0, y: r.maxY - $1) }
-        let east = side(r.height, r.maxX - sweep.maxX, 2.8, 2.5) { CGPoint(x: r.maxX - $1, y: r.minY + $0) }, far = Array(north.dropLast()) + east.dropLast()
+        // Clip, depth and bedrock all turn on exactly the same cell edges.
+        // Sample the bank at cell centres; only emit vertices at changes of course.
+        let x = CityCellAxis(0, r.width, maximum: CanyonGrid.pitch), y = CityCellAxis(0, r.height, maximum: CanyonGrid.pitch)
+        func side(_ axis: CityCellAxis, _ cross: CGFloat, _ clearance: CGFloat, _ cap: CGFloat, _ phase: CGFloat,
+                  _ point: (CGFloat, CGFloat) -> CGPoint) -> [CGPoint] {
+            let inset = (clearance - 0.25).clamped(to: 0...cap)
+            var edge = [point(0, 0)], depth: CGFloat = 0
+            for i in 0..<axis.count {
+                let u = axis.position(i, 0.5), t = (CGFloat(i) + 0.5) / CGFloat(axis.count)
+                let bank = (0.52 + 0.27 * sin(u * 0.29 + phase) + 0.20 * sin(u * 0.91)) * min(1, 9 * min(t, 1 - t))
+                let cell = min((inset / cross).rounded(.down), (inset * bank / cross).rounded()) * cross
+                if cell != depth {
+                    edge.append(point(axis.position(i), depth)); depth = cell
+                    edge.append(point(axis.position(i), depth))
+                }
+            }
+            edge.append(point(axis.position(axis.count), depth))
+            if depth != 0 { edge.append(point(axis.position(axis.count), 0)) }
+            return edge
+        }
+        north = side(x, y.pitch, sweep.minY - r.minY, 2.1, 0.3) { CGPoint(x: r.minX + $0, y: r.minY + $1) }
+        west = side(y, x.pitch, sweep.minX - r.minX, 2.8, 1.7) { CGPoint(x: r.minX + $1, y: r.minY + $0) }
+        let south = side(x, y.pitch, r.maxY - sweep.maxY, 1.6, 3.3) { CGPoint(x: r.minX + $0, y: r.maxY - $1) }
+        let east = side(y, x.pitch, r.maxX - sweep.maxX, 2.8, 2.5) { CGPoint(x: r.maxX - $1, y: r.minY + $0) }, far = Array(north.dropLast()) + east.dropLast()
         let near = Array(south.reversed().dropLast()) + west.reversed().dropLast()
         contour = far + near
         opening = cityClosedPath(contour.map(\.cityProjection))
@@ -795,9 +823,10 @@ struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
         depthClip = cityClosedPath(skyline + east.map(\.cityProjection) + south.dropLast().reversed().map(\.cityProjection)) } }
 // Quarter-unit samples shared by water, rock, lighting and terrain queries.
 struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
+    static let pitch: CGFloat = 0.85
     private let levels: [Int8]
     init(_ rim: CGRect, edge: CanyonRim, sites: [LandingSite]) {
-        let east = CityCellAxis(rim.minX, rim.width, maximum: 0.85), south = CityCellAxis(rim.minY, rim.height, maximum: 0.85)
+        let east = CityCellAxis(rim.minX, rim.width, maximum: Self.pitch), south = CityCellAxis(rim.minY, rim.height, maximum: Self.pitch)
         (self.rim, self.east, self.south) = (rim, east, south)
         let columns = east.count, rows = south.count, field = WorldSpace.Statics.Polygon(points: edge.contour, tag: .terrain)
         var levels = [Int8](repeating: 0, count: columns * rows)
@@ -1169,9 +1198,32 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
     static func groundWindow(_ rect: CGRect) -> CGRect { let (lo, hi) = groundLimits(rect)
         return CGRect(x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y) }
     static func sortKey(x: CGFloat, y: CGFloat) -> CGFloat { x + y } }
-enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexelsPerWorldUnit
+enum CityScale {
+    // One authoring lattice for geometry, sockets, collision and projection. A standing
+    // adult is the ruler; camera scale never enters a physical dimension.
+    static let groundTexelsPerWorldUnit: CGFloat = 36
+    static let metresPerTexel = 1.75 / CGFloat(humanHeightTexels)
+    static func voxels(metres: CGFloat) -> Int { Int((metres / metresPerTexel).rounded()) }
+    static let storeyTexels = voxels(metres: 3)
+    static let tapeHeightTexels = voxels(metres: 1)
+    static let tapeStripeTexels = voxels(metres: 0.3)
+    static let gateHalfSpan = voxels(metres: 0.85)
+    static let gateHeight = tapeHeightTexels + 4
+    static let gateRadius = world(gateHalfSpan + 3)
+    static let woodBirdScale: CGFloat = 0.8
+    static let flightDeckFanScale: CGFloat = 2
+    static let tractorCrystalScale: CGFloat = 2.3
+    // Province-only cartographic marks, not substitutes for a street model.
+    static func provinceMarkerPitch(cameraScale: CGFloat) -> CGFloat { 1 / cameraScale }
     static func world(_ texels: Int) -> CGFloat { CGFloat(texels) / groundTexelsPerWorldUnit }
     static func texels(_ world: CGFloat) -> Int { Int((world * groundTexelsPerWorldUnit).rounded()) }
+    static func rigPitch(metres: CGFloat, texels: Int) -> CGFloat { metres / (CGFloat(texels) * metresPerTexel) }
+    enum Medical {
+        static let bedLength = humanHeightTexels + 4, bedWidth = humanShoulderTexels + 2
+        static let rail = bedWidth / 2 - 1, grip = bedLength / 2 + 2
+        static let carry = voxels(metres: 0.8), cot = voxels(metres: 0.55)
+    }
+    static let counterHeight = voxels(metres: 0.95), barrelHeight = voxels(metres: 0.9)
     static let plotSlabHeightTexels = 6
     static var plotSlabHeight: CGFloat { world(plotSlabHeightTexels) }
     struct Extent { let lengthTexels, widthTexels, heightTexels: Int
@@ -1187,7 +1239,8 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
     enum Vehicle: String, CaseIterable { case sedan, taxi, van, serviceTruck
         private var extent: Extent {
             switch self {
-            case .sedan: Extent(76, 32, 24); case .taxi: Extent(76, 32, 28)
+            case .sedan, .taxi:
+                Extent(voxels(metres: 4.5), voxels(metres: 1.9), voxels(metres: 1.6) + (self == .taxi ? 4 : 0))
             case .van: Extent(82, 34, 31); case .serviceTruck: Extent(84, 34, 31) } }
         static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
         var lengthTexels: Int { extent.lengthTexels }
@@ -1209,13 +1262,19 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
         static let bistroTable = Extent(16, 16, 11), bistroChair = Extent(8, 8, 12) }
     static let benchSeatHeightTexels = 7, campLogBenchSeatHeightTexels = benchSeatHeightTexels
     static let bistroChairSeatHeightTexels = benchSeatHeightTexels, sidewalkWidth: CGFloat = 1
-    static let minBuildingDoorHeightTexels = 31, minBuildingDoorWidthTexels = 17
+    static let doorLeafHeightTexels = voxels(metres: 2.1)
+    static let minBuildingDoorHeightTexels = doorLeafHeightTexels + 2, minBuildingDoorWidthTexels = 17
     static let plotTreeHeightTexels = 123...165, woodlandTreeHeightTexels = 166...223
     static let giantTreeHeightTexels = 166, giantTreeTrunkRadiusTexels = 13, giantTreeScale: CGFloat = 4
     static var giantTreeHeight: CGFloat { world(giantTreeHeightTexels) * giantTreeScale }
     static let campgroundScale: CGFloat = 1, islandScale: CGFloat = 3
     // Rig-space envelopes: planted golem boot (±40, ±54), kaiju stride and hip (±36, ±26).
-    static let titanScale = 37 * groundTexelsPerWorldUnit / 156, kaijuScale = 32 * groundTexelsPerWorldUnit / 96
+    // Bind-pose crowns in sculpt texels. The sleeping warden straightens
+    // another 24 texels; breathing and a thermal roar still lift the head.
+    static func stature(_ storeys: Int, crown: Int) -> CGFloat { CGFloat(storeys * storeyTexels) / CGFloat(crown) }
+    static let titanScale = stature(10, crown: 139), kaijuScale = stature(11, crown: 96)
+    static let titanHeight = world(163) * titanScale, kaijuHeight = world(96) * kaijuScale
+    static let footRadius = Float(world(11) * kaijuScale)
     static let titanRadius = hypot(CGFloat(40), 54) * titanScale / groundTexelsPerWorldUnit
     static let kaijuRadius = hypot(CGFloat(36), 26) * kaijuScale / groundTexelsPerWorldUnit
     static let titanReach = hypot(CGFloat(73), 34) * titanScale / groundTexelsPerWorldUnit

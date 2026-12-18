@@ -696,7 +696,7 @@ enum CityVoxelBuildings {
         post(u, 0, scaffold.footingHeight, 3, 2, scaffold.span) } }
       return solids }
     var doorW: Int { min(46, max(Scale.minBuildingDoorWidthTexels + 2 * doorLeafInset, w * 27 / 100)) }
-    var doorH: Int { min(60, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
+    var doorH: Int { min(Scale.storeyTexels, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
     var doorLamp: XYZ { .init(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
     var diodeX: Int { doorX - doorW / 2 - 8 }
     var diodeZ: Int { slab + plinth + doorH - 11 }
@@ -1316,9 +1316,17 @@ enum CityVoxelBuildings {
       if !unknown { fit(Self.doorSwitch, x: design.diodeX, y: d, z: design.diodeZ) }
       box(x - 4, d, z - 1, width + 8, 5, h + 8, timber, .wood)
       let door: UInt32 = unknown ? 0x899798 : activity.state == .building ? 0x78634a : 0x3d5e54
-      box(x + doorLeafInset, d + 5, z + 1, design.doorW - 2 * doorLeafInset, 3, h, door, .wood, group: Mask.door, ao: 44)
-      for u in pitches(6, width - doorLeafInset, 6) { box(x + u, d + 8, z + 3, 1, 1, h - 5, mix(door, ink, 40), .wood) }
-      box(x + width / 2 - 1, d + 8, z + h / 2 - 2, 3, 4, 3, brass, .metal)
+      // The entrance surround can grow with the facade, but the opening and
+      // handle serve a person. Glaze the surplus above the lintel as a fanlight.
+      let leaf = Scale.doorLeafHeightTexels, clear = width - 2 * doorLeafInset
+      box(x + doorLeafInset, d + 5, z + 1, clear, 3, leaf, door, .wood, group: Mask.door, ao: 44)
+      for u in pitches(6, width - doorLeafInset, 6) { box(x + u, d + 8, z + 3, 1, 1, leaf - 5, mix(door, ink, 40), .wood) }
+      box(x + width / 2 - 1, d + 8, z + leaf / 2 - 1, 3, 4, 3, brass, .metal)
+      if h > leaf + 3 {
+        box(x + doorLeafInset, d + 5, z + leaf + 3, clear, 2, h - leaf - 3, 0x668288, .glass)
+        for u in pitches(doorLeafInset + 7, width - doorLeafInset, 8) {
+          box(x + u, d + 7, z + leaf + 3, 1, 1, h - leaf - 3, timber, .wood) }
+      }
       for (step, tint) in zip(Design.entrySteps, [stone, mix(stone, paper, 24), mix(stone, paper, 36)]) {
         box(x - step.margin, d, slab + step.lift, width + 2 * step.margin, step.depth, step.rise, tint) }
       if !unknown { let lamp = Texel(design.doorLamp)
@@ -1549,9 +1557,10 @@ enum CityVoxelBuildings {
       for x in [a, a + 11] { stack.placeBlock(member(x, outer, slab, 2, 3, h + 6, deck, .wood)) }
       for z in pitches(z0 + 6, z0 + h, 8) { stack.placeBlock(member(a, outer, z, 13, 3, 2, deck, .wood)) } }
     mutating func barrier() { let width = min(62, max(18, w / 2)), x = design.doorX - width / 2, y = d + 2
-      for dx in [2, width - 5] { stack.joint(.init(x + dx - 3, y - 3, slab, 9, 10, 3, 0x68616b, .stone), .init(x + dx, y, slab + 3, 3, 5, 24, timber, .wood)) }
-      box(x, y, slab + 13, width, 4, 10, 0xe5ad50, .wood)
-      for row in 0..<5 { for strip in pitches(row + 3, width, 11) { box(x + strip, y + 4, slab + 13 + row * 2, min(4, width - strip), 1, 2, ink, .matte) } } } } }
+      let rail = Scale.tapeHeightTexels
+      for dx in [2, width - 5] { stack.joint(.init(x + dx - 2, y - 2, slab, 6, 6, 2, 0x68616b, .stone), .init(x + dx, y, slab + 2, 2, 2, rail, timber, .wood)) }
+      box(x, y, slab + rail - 4, width, 2, 5, 0xe5ad50, .wood)
+      for row in 0..<5 { for strip in pitches(row + 3, width, 11) { box(x + strip, y + 2, slab + rail - 4 + row, min(4, width - strip), 1, 1, ink, .matte) } } } } }
 struct BuildingID: Hashable, Comparable, Sendable { let plotID: String, slot: Int
   static func < (lhs: Self, rhs: Self) -> Bool { (lhs.plotID, lhs.slot) < (rhs.plotID, rhs.slot) } }
 struct RoomID: Hashable, Comparable, Sendable { let building: BuildingID, index: Int

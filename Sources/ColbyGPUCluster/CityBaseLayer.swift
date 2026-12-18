@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import simd
 import SwiftUI
 func cityRGB(_ hex: Int) -> RGB { RGB(r: Double((hex >> 16) & 255), g: Double((hex >> 8) & 255), b: Double(hex & 255)) }
 struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, paletteBucket: Int, displayScale: CGFloat
@@ -184,9 +185,12 @@ struct CitySnowSnapshot: Sendable {
                     let alpha = cover + (1 - cover) * glaze * 0.58
                     let ice = bright + (shade - bright) * (0.12 + 0.14 * grain + 0.48 * (1 - bank))
                     let color = ice + (slush - ice) * min(1, 0.72 * f.y + 0.68 * lane)
-                    let rgb = color * cover + wet * (alpha - cover)
+                    // Direct sun on snow can exceed white. Clamp at the
+                    // premultiplied byte boundary, not in the lighting model.
+                    let opacity = alpha * 255, lit = color * cover + wet * (alpha - cover)
+                    let rgb = simd_clamp(lit, .zero, SIMD3(repeating: opacity))
                     let j = ((height - 1 - y) * width + x) * 4
-                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), UInt8(alpha * 255))
+                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), UInt8(opacity))
                 }
             }
         }
@@ -516,37 +520,11 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     private static let grassColors = [0x3F7845, 0x81A84F, 0xA5BC5D, 0xDBA5B8, 0xDEBC6A, 0xECE3BC]
     private static func hash(_ seed: String) -> UInt { UInt(bitPattern: cityStableByteHash(seed)) }
     private func material(_ token: RGB) -> Color { sky.surface(token, material: .stone).color }
-    private func drawDioramaBase() {
-        let bounds = paths.groundWorldBounds, corners = [CGPoint(x: bounds.minX, y: bounds.maxY).cityProjection, bounds.cityEnd.cityProjection,
-                       CGPoint(x: bounds.maxX, y: bounds.minY).cityProjection]
-        let fz = Iso.fz, lip = 0.9 * fz, soil = 2.6 * fz, middle = 5.8 * fz, lower = 7.9 * fz, foot = 9.5 * fz, duskShadow = 0.08 * (0.35 + 0.65 * sample.dayAmount)
-        fill(paths.ground.offsetBy(dx: 0, dy: foot + 11), Style.ink.color.opacity(duskShadow))
-        let ink = material(Style.ink), turf = grade.vegetation(RGB.mix(Style.leaf, Style.ground, 0.28))
-        for side in 0..<2 { let a = corners[side], b = corners[side + 1], shade = Double(side) * 0.18
-            func point(_ t: CGFloat, _ drop: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t + drop) }
-            func strip(_ top: CGFloat, _ bottom: CGFloat, from t0: CGFloat = 0, to t1: CGFloat = 1) -> Path {
-                cityClosedPath([point(t0, top), point(t1, top), point(t1, bottom), point(t0, bottom)]) }
-            func rock(_ token: RGB) -> RGB { RGB.mix(token, Style.ink, shade) }
-            let ochre = rock(cityRGB(0xAA7E50)), slate = rock(cityRGB(0x5C6276)), basalt = rock(cityRGB(0x444A5E)), under = rock(cityRGB(0x303648))
-            for (top, bottom, tone) in [(soil, middle, slate), (middle, lower, basalt), (lower, foot, under), (lip, soil, ochre)] { fill(strip(top, bottom), material(tone)) }
-            let facetDark = material(basalt), facetLight = material(RGB.mix(slate, Style.paper, 0.12)), root = material(RGB.mix(ochre, Style.ink, 0.18))
-            let moss = material(rock(grade.vegetation(Style.leafDeep)))
-            let undercut = material(RGB.mix(under, Style.ink, 0.32))
-            for segment in 0..<26 { let seed = Self.hash("diorama-cliff-\(side)-\(segment)"), lo = CGFloat(segment) / 26, hi = CGFloat(segment + 1) / 26
-                if seed % 3 == 0 { let z = soil + CGFloat((seed >> 3) % 4) * 2.2, end = min(foot - 1.5, z + 7.5 + CGFloat((seed >> 6) % 3) * 3)
-                    fill(strip(z, end, from: lo, to: hi), seed % 2 == 0 ? facetDark : facetLight) }
-                if seed % 4 == 1 { fill(strip(lip + 2, soil - 1.5, from: lo, to: hi), root) }
-                if seed % 5 == 2 { let end = soil + 2.5 + CGFloat((seed >> 9) % 3) * 1.8
-                    fill(strip(lip, end, from: lo, to: hi), moss) }
-                if seed % 2 == 0 { fill(strip(foot - 2.2, foot + 1.2, from: lo, to: hi), undercut) } }
-            fill(strip(lip, lip + 1.4), ink.opacity(0.32))
-            let grass = material(RGB.mix(turf, Style.ink, shade * 0.8))
-            var teeth = strip(0, lip)
-            for tooth in 0..<32 where tooth % 3 != 0 { let extra = CGFloat(1 + Self.hash("turf-tooth-\(side)-\(tooth)") % 2) * 1.4
-                teeth.addPath(strip(lip, lip + extra, from: CGFloat(tooth) / 32, to: CGFloat(tooth + 1) / 32)) }
-            fill(teeth, grass)
-            for (drop, alpha, width) in [(foot, 0.68, 1.2), (soil, 0.35, 0.7)] { paintLine(point(0, drop), point(1, drop), color: ink.opacity(alpha), width: width) } }
-        for (index, corner) in corners.enumerated() { paintLine(corner, CGPoint(x: corner.x, y: corner.y + foot), color: ink.opacity(index == 1 ? 0.75 : 0.45), width: index == 1 ? 1.6 : 1) }
+    // Only the shadow belongs to the flat plate. The cut faces are indexed
+    // terrain chunks and share the terrain raster, illumination and depth.
+    private func drawDioramaShadow() {
+        let drop = CityTerrainField.cutDepth * Iso.fz
+        fill(paths.ground.offsetBy(dx: 0, dy: drop + 11), Style.ink.color.opacity(0.08 * (0.35 + 0.65 * sample.dayAmount)))
     }
     // Seed in world space so tiling and zoom cannot cause texture to swim.
     private func drawFieldParcels() {
@@ -609,7 +587,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let x = (CGFloat(column) + 0.08 + CGFloat(seed & 255) * (0.84 / 255)) * step, y = (CGFloat(row) + 0.08 + CGFloat((seed >> 8) & 255) * (0.84 / 255)) * step, p = Iso.project(x, y)
                 if cull.contains(p) { paint(x, y, seed, p) } } } }
     func draw(snow: CGImage?) {
-        drawDioramaBase()
+        drawDioramaShadow()
         fill(paths.ground, sky.surface(grade.vegetation(Self.meadow), material: .meadow).color)
         drawFieldParcels()
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
@@ -899,14 +877,14 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
 struct CanyonArtwork: Sendable {
     enum Tone: Int, CaseIterable, Sendable { case waterDeep, waterJade, waterShallows, foam, whitewater
         case shale, slate, basalt, amber, damp, cleft, gravel, quartz
-        case moss, grass, grassLight, coniferDark, conifer, coniferTip, trunk, wallMoss, coniferCap
+        case moss, grass, grassLight, coniferDark, conifer, coniferTip, trunk, coniferCap
         private static let mossInk = cityRGB(0x6C7F50), coniferInk = cityRGB(0x4C6F47)
         private static let minerals = [
             0x2D7086, 0x3A8291, 0x499396, 0x8FC6C4, 0xCFE6DC, 0x6F6F72, 0x595F69, 0x49505C, 0x8B7C63, 0x4B6765, 0x37404A, 0x8B8D71, 0xB5AC8F
         ].map(cityRGB)
         func pigment(_ grade: Grade) -> RGB {
             switch self {
-            case .moss, .wallMoss: grade.vegetation(Self.mossInk, top: self == .moss)
+            case .moss: grade.vegetation(Self.mossInk, top: true)
             case .grass: grade.vegetation(cityRGB(0x829352), top: true)
             case .grassLight: grade.vegetation(cityRGB(0xA2AC6A), top: true)
             case .coniferDark: grade.vegetation(cityRGB(0x305041))
@@ -927,7 +905,7 @@ struct CanyonArtwork: Sendable {
     init(grid: CanyonGrid, edge rimEdge: CanyonRim, sites: [LandingSite]) {
         let east = grid.east, south = grid.south, columns = east.count, rows = south.count, dx = east.pitch, dy = south.pitch, waterline = CanyonTerrain.waterZ
         var stamps: [Int: Stamp] = [:], surface = Path(), occluders = Path()
-        let paletteStride = Tone.allCases.count, strata: [CGFloat] = [-16, -13, -9, -5, -2, 0]
+        let paletteStride = Tone.allCases.count, strata: [CGFloat] = [-16, -14, -12, -10, -9, -7.5, -6, -4.5, -3, -1.5, 0]
         func add(_ points: [CGPoint], at level: CGFloat, tone: Tone, occludes: Bool = false, wet: Bool = false, receiver: [CityWorldAnchor]? = nil) {
             let key = Int((level * 4).rounded()) * paletteStride + tone.rawValue, shape = cityClosedPath(points)
             stamps[key, default: Stamp(tone: tone)].append(shape, receiver)
@@ -940,35 +918,35 @@ struct CanyonArtwork: Sendable {
         func inundated(_ i: Int, _ j: Int) -> Bool { grid.elevation(i, j) < waterline }
         func ground(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ d: CGFloat, _ z: CGFloat) -> [CityWorldAnchor] {
             [.init(x: x, y: y, z: z), .init(x: x + w, y: y, z: z), .init(x: x + w, y: y + d, z: z), .init(x: x, y: y + d, z: z)] }
-        // Keep adjacent faces wound consistently: their union masks the water below.
-        func face(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, shade: CGFloat, seed: Int) { var bottom = low
-            for seam in strata where seam > bottom { let top = min(high, seam), grain = seed % 9, color: Tone = if seam <= -16 { .damp } else if seam <= -13 { grain <= 2 ? .cleft : .basalt }
-                else if seam <= -9 { grain <= 1 ? .shale : .slate } else if seam <= -5 && grain <= 1 { .amber } else if seam > -5 && (1...3).contains(grain) { .wallMoss }
-                else { shade == 0 ? .shale : .slate }
-                let a = CityWorldAnchor(x: x, y: y, z: top), b = CityWorldAnchor(x: ex, y: ey, z: top), c = CityWorldAnchor(x: ex, y: ey, z: bottom), d = CityWorldAnchor(x: x, y: y, z: bottom)
-                addFace(x - y <= ex - ey ? [a, b, c, d] : [b, a, d, c], at: top, tone: color)
+        // A geological course crosses adjacent cells at one elevation. Each
+        // course is 2–4 half-unit steps thick; neither pigment nor the rim
+        // projection depends on which side of the cell emitted the face.
+        func face(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat) {
+            var bottom = low
+            let east = x == ex
+            for seam in strata where seam > bottom {
+                let top = min(high, seam)
+                let color: Tone = switch seam {
+                case 0, -6, -12: east ? .slate : .basalt
+                case -3, -10: east ? .gravel : .amber
+                case ...(-15): .damp
+                default: east ? .shale : .slate
+                }
+                let rim = top == 0, reach = rim ? CityScale.world(1) : 0
+                let ax = x + (east ? reach : 0), ay = y + (east ? 0 : reach)
+                let bx = ex + (east ? reach : 0), by = ey + (east ? 0 : reach)
+                let a = CityWorldAnchor(x: ax, y: ay, z: top), b = CityWorldAnchor(x: bx, y: by, z: top)
+                let c = CityWorldAnchor(x: bx, y: by, z: bottom), d = CityWorldAnchor(x: ax, y: ay, z: bottom)
+                addFace(east ? [b, a, d, c] : [a, b, c, d], at: top, tone: color)
+                if rim {
+                    // Extend the sod across the full edge, supported by the
+                    // attached course. Only horizontal surfaces grow moss.
+                    addFace(ground(x, y, east ? reach : dx, east ? dy : reach, top), at: top, tone: .moss)
+                }
                 bottom = top
-                if top >= high { break } } }
-        typealias Stratum = (run: CGFloat, z: CGFloat, period: Int, vein: Tone, rock: Tone)
-        // Lateral run, elevation and mineral variation for successive north and west rim steps.
-        let descent: [Stratum] = [
-            (0.21, -1.35, 3, .slate, .wallMoss), (0.74, -1.67, 4, .quartz, .grass), (1.10, -3.75, 5, .amber, .shale), (1.68, -4.06, 3, .grassLight, .gravel),
-            (2.02, -6.35, 4, .slate, .shale), (2.72, -6.73, 4, .quartz, .moss), (3.15, -9.15, 5, .amber, .slate)]
-        for (side, edge) in [rimEdge.north, rimEdge.west].enumerated() {
-            func flight(_ index: Int) -> [CityWorldAnchor] { let p = edge[index], bend = 0.26 * sin(CGFloat(index) * 0.64) + 0.19 * sin(CGFloat(index) * 2.02)
-                var vertices = [CityWorldAnchor(x: p.x, y: p.y, z: 0)]
-                vertices.reserveCapacity(descent.count + 1)
-                for step in descent { let run = step.run * (1 + bend), z = step.z * (1 + 0.53 * bend)
-                    vertices.append(.init(x: p.x + (side == 0 ? bend * run : run), y: p.y + (side == 0 ? run : bend * run), z: z)) }
-                return vertices }
-            var a = flight(0)
-            for i in 1..<edge.count { let b = flight(i), seed = roll(i, side + 9)
-                var level: CGFloat = 0
-                for (k, step) in descent.enumerated() {
-                    let rock: Tone = k == 2 && side == 1 ? .slate : step.rock, color = seed % step.period == 0 ? step.vein : rock, p = a[k], q = b[k], u = a[k + 1], v = b[k + 1]
-                    addFace(p.x - p.y < q.x - q.y ? [p, q, v, u] : [q, p, u, v], at: level + 0.22, tone: color)
-                    level = step.z }
-                a = b } }
+                if top >= high { break }
+            }
+        }
         func category(_ i: Int, _ j: Int, _ h: CGFloat) -> Tone {
             if h < waterline { if h == CanyonTerrain.riverbedZ { return sin(CGFloat(i) * 0.47 - CGFloat(j) * 0.31) > 0.23 ? .waterJade : .waterDeep }
                 return .waterShallows }
@@ -984,11 +962,20 @@ struct CanyonArtwork: Sendable {
                 let tone = category(i, j, h), wet = h < waterline, z = wet ? waterline : h
                 while start < columns, grid.elevation(start, j) == h, category(start, j, h) == tone { start += 1 }
                 addFace(ground(east.position(i), y, CGFloat(start - i) * dx, dy, z), at: z, tone: tone, wet: wet) }
+            // Include the upstream neighbours of the first row and column. A
+            // drop from the street into the canyon exposes the same rock as
+            // any interior ledge; do not drape a second skin over those cells.
+            if j == 0 { for i in 0..<columns {
+                let x = east.position(i), bed = max(waterline, grid.elevation(i, 0))
+                if bed < 0 { face(x, y, x + dx, y, bed, 0) }
+            } }
+            let west = max(waterline, grid.elevation(0, j))
+            if west < 0 { face(east.position(0), y, east.position(0), y + dy, west, 0) }
             for i in 0..<columns { let x = east.position(i), h = grid.elevation(i, j)
-                guard h < 0 else { continue }
                 let seed = roll(i, j), hx = max(waterline, grid.elevation(i + 1, j)), hy = max(waterline, grid.elevation(i, j + 1))
-                if h > hx { face(x + dx, y, x + dx, y + dy, hx, h, shade: 0, seed: seed) }
-                if h > hy { face(x, y + dy, x + dx, y + dy, hy, h, shade: 1, seed: seed) }
+                if h > hx { face(x + dx, y, x + dx, y + dy, hx, h) }
+                if h > hy { face(x, y + dy, x + dx, y + dy, hy, h) }
+                guard h < 0 else { continue }
                 if h < waterline { guard seed % 17 < 3 else { continue }
                     let yFlow = inundated(i, j + 1) && inundated(i, j - 1), edge = hx > waterline || hy > waterline || !inundated(i - 1, j) || !inundated(i, j - 1)
                     guard edge || seed % 7 < 2 else { continue }
@@ -1001,16 +988,18 @@ struct CanyonArtwork: Sendable {
                     let a = x + dx * 0.29, b = y + dy * 0.22, coast = inundated(i + 1, j) || inundated(i, j + 1) || inundated(i - 1, j) || inundated(i, j - 1)
                     if coast || (h > -11 && seed % 5 == 0) {
                         rock(a + 0.14, b + 0.08, at: h, width: 0.23 + CGFloat(seed % 7) * 0.045, height: 0.25 + CGFloat(seed % 5) * 0.16, seed: seed)
-                    } else {
-                        let color: Tone = seed % 3 == 0 ? .grassLight : .moss, p = IsoProjection.project(a, b, h), q = IsoProjection.project(a + dx * 0.65, b + dy * 0.32, h)
-                        add([CGPoint(x: p.x - 1.9, y: p.y + 0.2), CGPoint(x: p.x, y: p.y - 0.83), CGPoint(x: q.x + 1, y: q.y - 0.4), CGPoint(x: q.x - 1.2, y: q.y + 0.65)], at: h, tone: color) }
+                    }
                 } } }
         func block(_ x: CGFloat, _ y: CGFloat, _ half: CGFloat, _ low: CGFloat, _ high: CGFloat, colors: (top: Tone, east: Tone, south: Tone), terrain: Bool = false) {
             let cap = ground(x - half, y - half, half * 2, half * 2, high)
             func foot(_ p: CityWorldAnchor) -> CityWorldAnchor { .init(x: p.x, y: p.y, z: low) }
-            addFace(cap, at: high, tone: colors.top, lit: terrain)
-            addFace([cap[2], cap[1], foot(cap[1]), foot(cap[2])], at: high, tone: colors.east, lit: terrain)
-            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: high, tone: colors.south, lit: terrain) }
+            // Rooted details sit on the surveyed shell. Sort them together
+            // after it, otherwise a taller backing course paints a horizontal
+            // hole through the trunk between two branches of the same tree.
+            let layer = high - CanyonTerrain.riverbedZ
+            addFace(cap, at: layer, tone: colors.top, lit: terrain)
+            addFace([cap[2], cap[1], foot(cap[1]), foot(cap[2])], at: layer, tone: colors.east, lit: terrain)
+            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: layer, tone: colors.south, lit: terrain) }
         func rock(_ x: CGFloat, _ y: CGFloat, at z: CGFloat, width: CGFloat, height: CGFloat, seed: Int) { let moss = seed.isMultiple(of: 4), shoulder = z + height * 0.54
             block(x, y, width * 0.73, z, shoulder, colors: (moss ? .moss : .gravel, .basalt, .slate), terrain: true)
             block(x - width * 0.19, y - width * 0.12, width * 0.44, shoulder, z + height, colors: (moss ? .grassLight : .quartz, .slate, .gravel), terrain: true) }

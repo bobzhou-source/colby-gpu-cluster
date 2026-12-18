@@ -43,7 +43,12 @@ final class CityBaseLayerTests: XCTestCase {
                 for x in stride(from:rect.minX,to:rect.maxX,by:0.1) { for y in stride(from:rect.minY,to:rect.maxY,by:0.1) {
                     if form.relief(.init(x:x,y:y)) != 0 { errors += 1 } } }
                 XCTAssertEqual(errors,0,"\(plot.id) \(rect)") }
+            let walk = form.promenade
             for socket in form.sockets {
+                let hull = socket.rect.cityInset(-CivicLandform.walkerClearance)
+                XCTAssertFalse(walk.indices.contains { i in
+                    citySegmentIntersects(walk[i], walk[(i + 1) % walk.count], hull)
+                }, "\(plot.id) landmark cuts the perimeter into a dead end")
                 XCTAssertLessThanOrEqual(socket.height,7)
                 XCTAssertGreaterThanOrEqual(socket.center.cityDistance(p),socket.radius+3,"\(plot.id)")
                 XCTAssertFalse(mass.intersects(socket.rect.cityInset(-0.6)),"\(plot.id) \(socket)")
@@ -830,6 +835,26 @@ final class CityBaseLayerTests: XCTestCase {
         let chasm = canyon.rim
         let sample = CityPalette.sample(t: 0.5)
 
+        // The exterior wall moved off the flat plate. Sample the actual
+        // lit voxel stamp at the same projected points and weather grades.
+        func cutReds(at points: [CGPoint], storm: Bool) throws -> [UInt8] {
+            try points.map { p in
+                for i in paths.terrain.visibleChunks(intersecting: CGRect(origin: p, size: CGSize(width: 1, height: 1))) {
+                    let chunk = paths.terrain.chunks[i], scale = CityTerrainField.scale
+                    let stamp = CityVoxelCache.shared.sprite(key: chunk.key, angle: 0, sample: sample,
+                        lights: [], grade: .fixture(storm: storm), flash: 0, modelScale: Float(scale)) {
+                            chunk.stack.rasterize(modelScale: Float(scale)) }
+                    let rect = stamp.projectedBounds(at: chunk.origin.cityProjection, scale: scale)
+                    guard stamp.paints(p, in: rect) else { continue }
+                    let image = stamp.image, data = try XCTUnwrap(image.dataProvider?.data) as Data
+                    let x = Int((p.x - rect.minX) * CGFloat(image.width) / rect.width)
+                    let y = Int((p.y - rect.minY) * CGFloat(image.height) / rect.height)
+                    return data[y * image.bytesPerRow + x * 4]
+                }
+                return try XCTUnwrap(nil as UInt8?, "Missing exterior voxel face at \(p)")
+            }
+        }
+
         func reds(at points: [CGPoint], storm: Bool) throws -> [UInt8] {
             let tile = points.reduce(CGRect.null) { $0.union(CGRect(x: $1.x - 1, y: $1.y - 1, width: 2, height: 2)) }
             let key = CityBaseRenderKey(
@@ -858,9 +883,10 @@ final class CityBaseLayerTests: XCTestCase {
             [CGFloat(0), 6, 17, 24].map { CGPoint(x: northCliff.x, y: northCliff.y + $0) },
             [landing],
         ]
-        for points in samples {
-            let dry = try reds(at: points, storm: false)
-            let wet = try reds(at: points, storm: true)
+        for (index, points) in samples.enumerated() {
+            let read = index == 0 ? cutReds : reds
+            let dry = try read(points, false)
+            let wet = try read(points, true)
             for (clear, overcast) in zip(dry, wet) {
                 XCTAssertGreaterThan(Int(clear) - Int(overcast), 10, "Exposed stone should cool in daytime storms")
             }

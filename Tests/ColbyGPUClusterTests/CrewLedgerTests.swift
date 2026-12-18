@@ -88,7 +88,8 @@ final class CrewLedgerTests: XCTestCase {
                 XCTAssertEqual(calm.patientOrStaff(patient.id)?.owner, patient.owner)
                 XCTAssertFalse(field.contains { $0.id == patient.id }, "Physical pickup transfers the existing body")
                 if a.phase == .carry, let first = a.crew.first, let last = a.crew.last {
-                    let midpoint = (first.p + last.p) * 0.5 + SIMD3<Float>(0, 0, 0.62)
+                    let handleHeight = Float(0.8 / 1.75) * Float(CityScale.world(CityScale.humanHeightTexels))
+                    let midpoint = (first.p + last.p) * 0.5 + SIMD3<Float>(0, 0, handleHeight)
                     XCTAssertEqual(b.p.x, midpoint.x, accuracy: 0.05)
                     XCTAssertEqual(b.p.y, midpoint.y, accuracy: 0.05)
                     XCTAssertEqual(b.p.z, midpoint.z, accuracy: 0.05)

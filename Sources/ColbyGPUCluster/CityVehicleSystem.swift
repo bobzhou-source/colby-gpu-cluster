@@ -2772,14 +2772,13 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   }
   mutating func park(_ id: String, at p: CGPoint) {
     setDriver(id, .init(path: .init(edges: [CityPathGraph.Edge(p, .init(x: p.x + 4, y: p.y), reversing: false)]), style: .sedan, cruise: 0, start: .distantPast, admitted: true)) }
-  private static let crushRadius: CGFloat = 2.5
   mutating func takeCrushed(_ feet: [CGPoint], field: WorldField) -> [Crash] { guard !feet.isEmpty else { return [] }
     var crashes: [Crash] = []
     func contact(_ id: String, _ p: CGPoint, _ axis: CGVector, _ style: CityScale.Vehicle) -> Bool {
       guard feet.contains(where: { foot in
         let delta = p.toward(foot)
         return hypot(max(0, abs(delta.dot(axis)) - style.length / 2),
-                     max(0, abs(delta.cross(axis)) - style.width / 2)) <= Self.crushRadius
+                     max(0, abs(delta.cross(axis)) - style.width / 2)) <= CGFloat(CityScale.footRadius)
       }), let cell = field.index(p) else { return false }
       crashes.append(.init(cell: cell, id: id, crushed: true, point: p))
       return true
@@ -2943,7 +2942,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if reset || changed || queueChange != nil || placement.queueAnchors != anchors {
       var reserved = crews.map(\.groundFootprint)
       if let world {
-        for foot in world.motion.planted { reserved.append(foot.citySquare(Self.crushRadius)) }
+        for foot in world.motion.planted { reserved.append(foot.citySquare(CGFloat(CityScale.footRadius))) }
         if !world.field.depot.isNull { reserved.append(world.field.depot) }
         if let routes = world.field.routes {
           reserved.append(contentsOf: routes.pads.lazy.map { $0.citySquare(CityPathGraph.Depot.padWidth / 2) })
@@ -2986,7 +2985,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       for (i, tip) in world.tentacles.enumerated() {
         obstacles.insert(tip, .init(id: 0x7fff_ff00 + UInt32(i), kind: .kaiju, radius: 1.4, z: Float(CityWaterline.surfaceZ)))
       }
-      for foot in world.motion.feet { obstacles.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
+      for foot in world.motion.feet { obstacles.insert(foot, .init(id: .max, kind: .kaiju, radius: CityScale.footRadius)) }
       for b in world.motion.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {
         let p = CGPoint(city: b.p)
         guard let i = field.index(p), field.flags[i] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road else { continue }

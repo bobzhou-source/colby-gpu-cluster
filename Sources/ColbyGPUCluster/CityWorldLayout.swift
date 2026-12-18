@@ -506,7 +506,7 @@ enum LogByte {
 enum FlowClass: Hashable, Sendable { case door(Int), camp, refuge, transit, waterfront }
 extension Locomotion {
   struct Walk {
-    var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
+    var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false
     var intent = CityIntent<Int>()
     var goal: Int? { intent.destination }
     var node: Int?, next: Int?, previous: Int?, length: CGFloat = 0
@@ -568,7 +568,7 @@ extension Locomotion {
                                        checkingSignals: goal != nil && leg.control != .unrestricted,
                                        vehiclesInCrosswalks: air || deck ? [] : vehiclesInCrosswalks,
                                        onVehicleHold: { waitingCrosswalk = $0 })
-        left = walk.leftover; waiting = walk.waiting; travelled += walk.distance
+        left = walk.leftover; waiting = walk.waiting
         let fraction = length > 0.00001 ? min(1, walk.distance / length) : 1, dest = SIMD3(Float(target.x), Float(target.y), Float(target.z))
         let from = node.map { graph.nodes[$0] }
         b.p += (dest - b.p) * Float(fraction)
@@ -695,8 +695,8 @@ struct Locomotion: Sendable {
     case .runner: .init(radius: 0.28, mass: 70, vmax: 3.2, stepH: 0.65)
     case .rifle, .hazmat, .fireman, .worker: .init(radius: 0.3, mass: 90, vmax: 3.2, stepH: 0.65, health: self == .rifle || self == .hazmat ? 2 : 1, crew: true, trooper: self == .rifle || self == .hazmat)
     case .heavy: .init(radius: 0.32, mass: 110, vmax: 3.2, stepH: 0.65, health: 3, crew: true, trooper: true)
-    case .kaiju: .init(radius: Float(CityScale.kaijuRadius), mass: 2e6, vmax: 3.2, stepH: 4, height: Float(CityScale.world(96) * CityScale.kaijuScale), crushes: true)
-    case .golem: .init(radius: Float(CityScale.titanRadius), mass: 40000, vmax: 2.4, stepH: 1.2, height: Float(CityScale.world(156) * CityScale.titanScale))
+    case .kaiju: .init(radius: Float(CityScale.kaijuRadius), mass: 2e6, vmax: 3.2, stepH: 4, height: Float(CityScale.kaijuHeight), crushes: true)
+    case .golem: .init(radius: Float(CityScale.titanRadius), mass: 40000, vmax: 2.4, stepH: 1.2, height: Float(CityScale.titanHeight))
     case .car, .truck: .init(radius: self == .car ? 0.95 : 1.25, mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, height: self == .car ? 1.5 : 3.2, crushable: true)
     case .heli, .ufo, .flyer: .init(radius: self == .ufo ? 4 : self == .heli ? 2 : 3, mass: self == .flyer ? 0 : 5000, vmax: self == .ufo ? 53 / 1.5 : 53, stepH: 0, height: 2.2, flies: true) } }
     var trooper: Bool { trait.trooper }; var crew: Bool { trait.crew }
@@ -795,7 +795,7 @@ struct Locomotion: Sendable {
     return pressure }
   private mutating func indexFleet(_ crews: [Crew]) {
     occupancy.reset()
-    for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: 2.5)) }
+    for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: CityScale.footRadius)) }
     for c in crews where !c.body.kind.trait.flies {
       if let hull = c.groundHull(1) { occupancy.insert(hull, carrier: c.slot) }
       else if !c.role.isVehicle { occupancy.insertCrew(c) } }
@@ -816,6 +816,21 @@ struct Locomotion: Sendable {
     var owner = Owner.combat, ctl = Controller.combat, stride: UInt8 = 1, opacity: Float = 1, panic: Float = 0, lastStep = 0
     var kind: Kind, plot: UInt16, p, prev: SIMD3<Float>, v: SIMD3<Float> = .zero
     var surface: Surface = .ground, since = 0.0, floor: Float, box: Int32 = -1, face: UInt8 = 0
+    // Completed ground travel excludes winches, flights and movement of the support.
+    private(set) var groundTravel: Double = 0
+    var chord: Float {
+      if let bend { return hypot(bend.x - prev.x, bend.y - prev.y) + hypot(p.x - bend.x, p.y - bend.y) }
+      return hypot(p.x - prev.x, p.y - prev.y)
+    }
+    // All controllers integrate only the accepted foot displacement. This
+    // includes avoidance, but not attempted routes, deck lift or a missed hop.
+    mutating func beginStride(standing: Bool = true) {
+      if standing && !winching && impactTime == 0 && (surface == .ground || surface == .roof) {
+        groundTravel += Double(chord)
+      }
+      prev = p; impactTime = 0; bend = nil
+    }
+    func travel(at alpha: Double) -> CGFloat { groundTravel + alpha * Double(chord) }
     var lifeAge = 0.0
     var temperament: Float { Float(id & 255) / 256 }
     var vitality: Float, trauma: Float = 0
@@ -1418,7 +1433,8 @@ struct Locomotion: Sendable {
     for impulse in impulses where impulse.damage >= 2 && !impulse.cone && !impulse.ward { sites.append(CGPoint(city: impulse.o)) }
     if retirements.values.contains(where: { step - $0.step >= 8 }) { retirements = retirements.filter { step - $0.value.step < 8 } }
     var expired = false, carrying = false
-    for i in bodies.indices { var b = bodies[i]; b.prev = b.p; b.impactTime = 0; b.bend = nil
+    for i in bodies.indices { var b = bodies[i]
+      b.beginStride()
       if b.hp > 0 { b.lifeAge += WorldClock.dt }
       defer { if !b.winching, b.surface == .air, fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }
         if b.hp <= 0 && bodies[i].hp > 0 { table.fatalities += 1 }
@@ -3466,9 +3482,10 @@ extension Locomotion {
     let separation = current == .zero ? occupancy.separation(&b, dt: dt) : current * 2
     var displacement = here - previous + separation * dt
     for foot in planted { let d = previous - SIMD2(Float(foot.x), Float(foot.y)), distance = simd_length(d)
-      guard distance < 7 else { continue }
+      let warning = Float(CityScale.kaijuRadius)
+      guard distance < warning else { continue }
       let n = distance > 0.0001 ? d / distance : SIMD2<Float>(1, 0)
-      displacement = n * max(2.5 + mode.radius - distance, 6 * dt * (1 - distance / 7)); b.panic = 2 }
+      displacement = n * max(CityScale.footRadius + mode.radius - distance, 6 * dt * (1 - distance / warning)); b.panic = 2 }
     // Separation consumes the walker's stride, not an extra sprint on top of it.
     // Vehicle escape and panic still get the full physical speed budget.
     let speed = b.panic > 0 ? mode.vmax : min(mode.vmax, pace ?? mode.vmax)

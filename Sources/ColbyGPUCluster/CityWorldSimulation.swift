@@ -628,6 +628,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         var blocked = 0.0, startledAt = -Double.infinity, flashHigh = false
         var yaw, previousYaw: Double?
         var challenger: String?, challengedAt = 0.0
+        var obstructed: CityWorldDirector.KaijuLure?
+        mutating func stalled(from p: CGPoint, to q: CGPoint) -> Bool {
+            blocked = p.cityDistance(q) < 0.001 ? blocked + WorldClock.dt : 0
+            guard blocked >= Self.breath else { return false }
+            blocked = 0
+            return true
+        }
         mutating func startle(_ high: Bool, at now: Double) -> Bool {
             defer { flashHigh = high }
             guard high, !flashHigh, now - startledAt >= 30 else { return false }
@@ -1083,7 +1090,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if isles.drops.count != field.plotRects.count { isles.drops = Array(repeating: 0, count: field.plotRects.count) } }
     mutating func formBerms() {
         if field.barrierCount > 0 { for foot in motion.planted {
-            for i in field.cells(in: foot.citySquare(2.5)) where field.sealed[i] > 0 && field.center(i).cityDistance(foot) <= 2.5 {
+            let radius = CGFloat(CityScale.footRadius)
+            for i in field.cells(in: foot.citySquare(radius)) where field.sealed[i] > 0 && field.center(i).cityDistance(foot) <= radius {
                 field.setWall(i, 255); field.depositRubble(i, 255); field.markDecals() } } } }
     mutating func latch(pose: KaijuPose, plots layout: [CityPlot], showcase: CityFantasyShowcase?, crater: CGPoint?,
                         abyss: CGPoint? = nil, drill: Bool = false, applySignals: Bool = true) {
@@ -3278,6 +3286,99 @@ extension CityPlot { var hasStartingJob: Bool { node.jobs.contains { $0.state ==
 enum CityLiveLayer: Int, Comparable { case world, aerial, overlayUI
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
+/// The compact published transform for a walking, driving, flying or swimming rig.
+/// Role-specific state stays in the typed frame; reading a transform never copies
+/// actor arrays, advances clocks, or allocates a type-erased payload.
+struct WorldActorPose: Sendable {
+    let foot: CityWorldAnchor
+    let angle: Int
+    var phase: Int = 0
+}
+extension CityAgentFrame {
+    var pose: WorldActorPose {
+        let yaw = angle ?? (heading == .se ? 0 : heading == .sw ? 4 : heading == .nw ? 8 : 12)
+        return .init(foot: .init(x: x, y: y, z: z), angle: yaw)
+    }
+}
+extension CityVehicle {
+    var pose: WorldActorPose { .init(foot: .init(x: x, y: y, z: surfaceZ), angle: voxelHeading.angle) }
+}
+extension CityWildlife.Bird {
+    var pose: WorldActorPose { .init(foot: .init(x: x, y: y, z: z), angle: CityVoxelStack.angleStep(heading: heading), phase: beat) }
+}
+extension CityFantasyFrame.Dragon {
+    func pose(still: Bool) -> WorldActorPose {
+        .init(foot: .init(x: x, y: y, z: z), angle: CityVoxelStack.angleStep(heading: heading),
+              phase: still ? 1 : CityVoxelFantasy.dragonWing(phase: wing))
+    }
+}
+extension CityFantasyFrame.Cthulhu {
+    var elevation: CGFloat { CityVoxelEldritch.cthulhuBaseZ - CityScale.world(28) * CityVoxelEldritch.cthulhuScale * CGFloat(1 - CitySkyOmens.phi(abyss / 0.17)) }
+    func pose(still: Bool) -> WorldActorPose {
+        .init(foot: .init(x: site.x, y: site.y, z: elevation), angle: 0, phase: still ? 0 : Int(clock * 1.3) & 3)
+    }
+}
+extension CityFantasyFrame.YellowKing {
+    var pose: WorldActorPose { .init(foot: .init(x: court.throne.x, y: court.throne.y, z: z), angle: 0, phase: Int(clock * 1.7)) }
+    var theaterPhase: Int { Int(clock * 2.8) & 3 }
+}
+extension CityFrameState {
+    struct Warden {
+        let pose: WorldActorPose, wake: Double, wink: Double?, focus: CGPoint?
+    }
+    func warden(in scape: CityScape, at date: Date) -> Warden {
+        let golem = fantasy.golem, center = golem.location ?? golem.center, focus = golem.recoverySite ?? golem.threat
+        let crater = CityVoxelGolemMeadow.elevation(.init(x: center.x - golem.center.x, y: center.y - golem.center.y))
+        let z = crater < 0 ? crater : scape.groundZ(x: center.x, y: center.y)
+        let wink = golem.heading != nil ? nil : titanWinkUntil.flatMap {
+            CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date)
+        }
+        let wake = wink != nil || golem.heading != nil || golem.ward > 0 ? 1 : max(titanWake, golem.runes)
+        let heading = golem.heading ?? focus.map { atan2($0.y - center.y, $0.x - center.x) }
+        let angle = heading.map { CityVoxelStack.angleStep(heading: $0 - .pi / 2) } ?? CityVoxelTitan.angle
+        return .init(pose: .init(foot: .init(x: center.x, y: center.y, z: z), angle: angle, phase: golem.strideStep), wake: wake, wink: wink, focus: focus)
+    }
+}
+struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: CityWorldPolicy, cloudTravel: Double
+  let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
+  let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
+  var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
+  var wildlife = CityWildlife()
+  let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
+  let ferryHorn: Date?, cpuPending: [PendingJob]
+  let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
+  var beat: Double { directives.world.beat }
+  var atmosphere: CityAtmosphere { directives.world.sky.atmosphere }
+  var kaiju: CityWorldDirector.KaijuPose { directives.kaiju }
+  var ufo: CityWorldDirector.UFOEvent { directives.ufo }
+  var balloon: CityWorldDirector.Balloon { directives.balloon }
+  var kaijuReasonText: String { kaiju.reasonText }
+  let titanWinkUntil: Date?, gentlePuffsByPlot, hazardSighsByPlot, arrivalsByPlot: [String: Date]
+  let lightningFlashOverride: Double?, runtimeEras: [String: CityRuntimeEra], festivalLights: [String: Double]
+  var fantasy: CityFantasyFrame { directives.fantasy }
+  var riverAvoidance: WorldSpace.Hazards.Current? { directives.hazards.current }
+  func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
+  func activityText(for id: String, includesQueue: Bool = true) -> String { let rooms = occupiedRooms.count { $0.building.plotID == id }
+    let queue = directives.telemetry.ledger
+    var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
+    if includesQueue { text += " · \(queue.depth(id)) queued here" }
+    if let r = queue.reservations[id] {
+      let phase = r.phase == .upcoming ? "Reservation" : "Fortified reservation"
+      let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
+      text += " · \(phase): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
+    return text }
+  func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false) } }
+struct ClusterVitals: Equatable, Sendable {
+  var riverTempo: Double { 1 + 1.2 * allocationFraction }
+  var pendingJobs = 0, totalGPUs = 0, usedGPUs = 0, allocationFraction = 0.0
+  static func build(scape: CityScape, pendingCount: Int) -> Self { var vitals = Self(pendingJobs: pendingCount)
+    for plot in scape.plots where !plot.isCivic {
+      switch plot.mode {
+      case .vacant: vitals.totalGPUs += 1
+      case .lit, .half: vitals.totalGPUs += 1; vitals.usedGPUs += 1
+      default: break } }
+    if vitals.totalGPUs > 0 { vitals.allocationFraction = Double(vitals.usedGPUs) / Double(vitals.totalGPUs) }
+    return vitals } }
 struct CityHitCurve: Equatable { let start, control, end: CGPoint
     func point(at t: CGFloat) -> CGPoint { let s = 1 - t
         func sample(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat) -> CGFloat { s * s * a + 2 * s * t * b + t * t * c }
@@ -4410,6 +4511,10 @@ extension WorldState {
     // Filter a competing signal before requesting a path. A new hottest
     // device has to lead for two strides; a cold or missing target can retire.
     fileprivate mutating func thermalOrder(_ proposed: CityWorldDirector.KaijuLure?) -> CityWorldDirector.KaijuLure? {
+        // A static strike route can become impassable when a live responder
+        // takes cover. Do not replay that same order until its signal changes.
+        if let blocked = patrol.obstructed, blocked == proposed { return nil }
+        patrol.obstructed = nil
         guard let proposed, let current = kaijuLure, current.plotID != proposed.plotID,
               plots[current.plotID] != nil else { patrol.challenger = nil; return proposed }
         if patrol.challenger != proposed.plotID {
@@ -4434,8 +4539,7 @@ extension WorldState {
         // Turn the hips in place before putting weight on the forward foot.
         if let yaw = patrol.yaw, cos(yaw) * c.lane.heading.dx + sin(yaw) * c.lane.heading.dy < 0.95 { return }
         Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
-        patrol.blocked = c.position(1).cityDistance(p) < 0.001 ? patrol.blocked + WorldClock.dt : 0
-        if c.s == c.lane.length || patrol.blocked >= KaijuPatrol.breath {
+        if c.s == c.lane.length || patrol.stalled(from: p, to: c.position(1)) {
             let pause = c.travel.rest(seed: key)
             c.travel.finish(at: now, dwell: pause)
             patrol.blocked = 0
@@ -4478,7 +4582,16 @@ extension WorldState {
                 if wanted == nil { kaijuLure = lure }
                 else if lure?.plotID == c.plot { kaijuLure = lure } }
             switch c.phase {
-            case .rolling, .returning: Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
+            case .rolling, .returning:
+                let before = c.position(1)
+                Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
+                if (c.phase == .rolling || c.phase == .returning) && patrol.stalled(from: before, to: c.position(1)) {
+                    // Yield in place rather than crush a bystander or teleport
+                    // back to the bank. The next excursion starts at this foot.
+                    patrol.obstructed = kaijuLure
+                    kaijuLure = nil; kaijuStrike = nil; kaijuBeamTick = 0
+                    c.phase = .idle; c.relane(before, before); c.edge = 0
+                }
                 if c.phase == .idle { c.travel.cancel(); c.route.removeAll(); c.plot = "" }
             case .onScene, .working: c.phase = .working; kaijuBeamTick += 1
             case .idle:

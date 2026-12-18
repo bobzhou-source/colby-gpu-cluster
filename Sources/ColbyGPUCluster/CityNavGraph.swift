@@ -862,7 +862,7 @@ struct CityPathGraph: Sendable {
         let a = plot.civicArchetype, slab = plot.footprint, inner = slab.insetBy(dx: 0.6, dy: 0.6), start = nodes.count
         let form = plot.civicLandform
         let masses = ((a.halls + [a.silo]).map(\.footprint) + form.sockets.map(\.rect)).map {
-            $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-0.35) }
+            $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-CivicLandform.walkerClearance) }
         func local(_ p: CGPoint) -> CGPoint { .init(x: p.x - plot.x, y: p.y - plot.y) }
         func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } && form.plateau(local(p), margin: 0.6) }
         func open(_ p: CGPoint, _ q: CGPoint) -> Bool {
@@ -877,7 +877,7 @@ struct CityPathGraph: Sendable {
         }
         func wire(_ i: Int, _ j: Int) { guard i != j, !links[i].contains(j), open(nodes[i].point, nodes[j].point) else { return }
             links[i].append(j); links[j].append(i) }
-        let rail = form.rail(pitch: 1.6, inset: 0.9).compactMap { put(CGPoint(x: plot.x + $0.x, y: plot.y + $0.y), .deck) }
+        let rail = form.promenade.compactMap { put(CGPoint(x: plot.x + $0.x, y: plot.y + $0.y), .deck) }
         for (i, id) in rail.enumerated() where rail.count > 1 { wire(id, rail[(i + 1) % rail.count]) }
         func nearestFirst(_ ids: some Sequence<Int>, to p: CGPoint) -> [Int] {
             ids.map { (nodes[$0].point.cityDistance(p), $0) }.sorted(by: <).map(\.1) }

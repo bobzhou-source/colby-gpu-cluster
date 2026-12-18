@@ -71,10 +71,11 @@ enum CityVoxelProps {
   private static let steel = Ink.metal(iron), edge = Ink.metal(ironEdge), bronze = Ink.metal(brass), plank = Ink.timber(wood), oak = Ink.timber(woodEdge), grain = Ink.timber(endGrain)
   static let iron: UInt32 = 0x34363D, ironEdge: UInt32 = 0x53545C, brass: UInt32 = 0xA47849, wood: UInt32 = 0xB47B4D, woodEdge: UInt32 = 0xC6945D, endGrain: UInt32 = 0x825137
   static let barricadeLength = Scale.humanShoulderTexels * 4, barricadeDepth = Scale.humanShoulderTexels + 4
-  static let barricadeHeight = Scale.humanHeightTexels, barricadeConeX = barricadeLength / 2 + 5, barricadeConeY = 4
+  static let barricadeHeight = Scale.tapeHeightTexels + 6, barricadeConeX = barricadeLength / 2 + 5, barricadeConeY = 4
   static func hazardBarricade(beaconOn: Bool) -> Voxels { .sculpt { s in let r = barricadeLength / 2, top = barricadeHeight - 6
     for x in [-r + 6, r - 9] { for i in 0..<4 { let d = barricadeDepth / 2 - i
-        s.place((x, -d, 4 * i, 3, 3, 5, grain), (x, d - 3, 4 * i, 3, 3, 5, plank)) }
+        let z = top * i / 4, h = top * (i + 1) / 4 - z
+        s.place((x, -d, z, 3, 3, h, grain), (x, d - 3, z, 3, 3, h, plank)) }
       s.paint(x, -4, 8, 3, 8, 2, oak) }
     s.paint(-r, -2, top - 6, barricadeLength, 4, 6, plank)
     for row in 0..<6 { for (i, x) in pitches(-r - 8 + row, r, 4).enumerated() { let a = max(-r, x)
@@ -492,6 +493,19 @@ enum CityVoxelProps {
       s.paint(x1 - run, spillY - channel, 0, run, 2 * channel, 1, .glass(0x5A93AD))
       for dy in pitches(-channel, channel, 3) { let reach = 2 + (dy + channel) % 7, color: UInt32 = reach < 5 ? 0xD0EFF0 : 0x91CBD7
         s.paint(x1 - reach, spillY + dy, -2, reach + 1, 3, 3, .glass(color)) }
+      // A flush catwalk carries the same perimeter route as the nav graph.
+      // Keep the outlet exposed beyond the outer stringer and beneath the slats.
+      let walk = x1 - Int((CivicLandform.walkwayInset * islandTexelsPerUnit).rounded())
+      let half = Int((CGFloat(Scale.humanShoulderTexels) / Scale.islandScale).rounded()) + 1
+      let first = spillY - channel - 4, last = spillY + channel + 4
+      for y in first..<last {
+        let slat: UInt32 = (y - first).isMultiple(of: 3) ? 0x515D64 : 0xADAF9D
+        s.paint(walk - half, y, 0, 2 * half, 1, 1, Ink(slat, .hardscape))
+      }
+      for edge in [walk - half, walk + half - 1] {
+        s.paint(edge, first, 0, 1, last - first, 2, Ink(0x435360, .hardscape))
+        for y in stride(from: first, to: last, by: 4) { s.paint(edge, y, 1, 1, 1, 1, Ink(0xD5AE61, .hardscape)) }
+      }
       for puff in 0..<min(1 + rank * 2, (rockHeight - 7) / 5) {
         let y = spillY - channel + (puff * 7 + variant * 3) % max(1, 2 * channel), fall = 6 + puff * 5, size = 3 + puff % 3 + rank / 2, color: UInt32 = puff % 2 == 0 ? 0xE4F5F6 : 0xC6E6EC
         s.paint(x1 + 1 + puff % 4, y - size / 2, -fall - size, size, size, size, .glass(color, UInt8(min(90, 18 + rank * 12)))) } }
@@ -539,9 +553,23 @@ enum CityVoxelProps {
   static func packedCrate(_ s: inout Voxels, x: Int, y: Int, z: Int, size: Int) { s.paint(x, y, z, size, size, size, .timber(0xAE784A))
     for n in [1, size - 3] { s.lay(.timber(0x714C39), (x, y + size, z + n, size, 1, 2), (x + size, y, z + n, 1, size, 2)) }
     s.place((x + size / 2 - 1, y, z + size, 3, size, 1, .metal(0x3B8279)), (x + size / 2 - 1, y + size, z, 3, 1, size, .metal(0x3B8279)), (x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)) }
-  private static let stanchion: [Voxels.Course] = [.init(0, 8, 8, 3, 0x3D3D45, .metal), .init(3, 4, 4, 17, 0xEB8F35, .matte), .init(10, 4, 4, 4, 0xFFF4D4, .matte), .init(20, 6, 6, 2, 0xEB8F35, .matte)]
-  static func reservationStanchions() -> Voxels { .sculpt { s in for x in [-11, 11] { s.courses(stanchion, x: x) }
-    for x in stride(from: -10, through: 10, by: 2) { s.paint(x, -1, 13 + abs(x) / 3, 3, 2, 2, .timber(0xF4C75D)) } } }
+  /// Same posts for reservations, staging bays and caution tape. The lamp sits
+  /// above the tape socket; a locked lane also has a rigid striped crossbar.
+  static func reservationStanchions(red: Bool? = nil, lit: Bool = false, tape: Bool = false) -> Voxels { .sculpt { s in
+    let r = Scale.gateHalfSpan, rail = Scale.tapeHeightTexels, stripe = Scale.tapeStripeTexels
+    let shaft = Ink.metal(tape ? Tone.mastSteel : 0xDB7830)
+    for x in [-r, r] {
+      s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 2, 2, rail, shaft), (-2, -1, rail - 1, 4, 2, 2, edge), x: x)
+      if !tape { s.paint(x - 1, -1, rail - 6, 2, 2, 2, .metal(0xFFF4D4)) }
+      if let red {
+        let lens = Ink.glass(red ? 0xF84436 : 0xFFBD42, lit || red ? 244 : 0)
+        s.place((-2, -2, rail + 1, 4, 4, 1, steel), (-1, -1, rail + 2, 2, 2, 2, lens), x: x) }
+    }
+    for (i, x) in pitches(-r, r, stripe).enumerated() {
+      let w = min(stripe, r - x)
+      s.paint(x, -1, rail, w, 1, 1, Ink(i.isMultiple(of: 2) ? Tone.hazardTape : Tone.stripeDark))
+      if red == true { s.paint(x, -1, rail - 5, w, 2, 3, .metal(i.isMultiple(of: 2) ? 0xECE0C7 : 0xBA453A)) }
+    } } }
   static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] { let w = Float(width), d = Float(depth), drop = Float(rockDepth(width, depth)), intensity = 0.15 + 0.39 * Float(night)
     return [.init(position: .init(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9, radius: drop * 0.88, intensity: intensity),
         .init(position: .init(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5, radius: drop * 0.84, intensity: intensity * 0.8)] }
@@ -613,20 +641,22 @@ enum CityVoxelProps {
       let drops: [(Double, Int, Ink)] = [(9, min(jetHeight - 1, 24 + (k + f) % 3), .glass(0xF2FBFF, 36)), (19, 12 + (k + f) % 4, .glass(0xE4F5FD, 30)), (30, 6, .glass(0xF6FCFF, 20))]
       for (r, z, tint) in drops { s.paint(Int((c * r).rounded()), Int((sine * r).rounded()), z, 1, 1, 1, tint) } } } }
   static let fountainLightHeight: CGFloat = 0.45, fountainLightColor: UInt32 = 0xFFC27A
-  private static let cartBody: [Voxels.Block] = [.init(-18, -11, 8, 36, 22, 16, 0x4F8C88, .wood), .init(-18, 10, 8, 36, 1, 16, 0x68A6A0, .wood),
-    .init(-18, -11, 8, 36, 22, 2, 0x3E6C69, .wood), .init(-11, 11, 13, 22, 1, 8, 0xEADBC2, .wood), .init(-3, 11, 15, 5, 1, 4, 0x6B4630), .init(2, 11, 16, 1, 1, 2, 0x6B4630),
-    .init(-19, -12, 24, 38, 24, 2, wood, .wood), .init(-19, 11, 24, 38, 1, 2, woodEdge, .wood), .init(8, -6, 26, 5, 5, 6, 0xB9BEC2, .metal), .init(9, -5, 32, 3, 3, 1, brass, .metal)]
-  static func vendorCart(frame: Int, lantern: UInt8 = 0, bounce: Int = 0) -> Voxels { .sculpt { s in let size = Model.cart, half = size.lengthTexels / 2, side = size.widthTexels / 2, h = size.heightTexels, awningZ = 40
+  private static let awningZ = Scale.voxels(metres: 2.25)
+  static func vendorCart(frame: Int, lantern: UInt8 = 0, bounce: Int = 0) -> Voxels { .sculpt { s in
+    let size = Model.cart, half = size.lengthTexels / 2, side = size.widthTexels / 2, h = size.heightTexels
+    let counter = Scale.counterHeight + 2
     for wy in [-13, 11] { let face = wy > 0 ? wy + 1 : wy
       Voxels.roundRows(7, step: 1) { row, reach in let z = row + 7, dz = Double(row) + 0.5, inner = Int(max(0, 25 - dz * dz).squareRoot().rounded())
         s.paint(-6 - reach, wy, z, 2 * reach, 2, 1, .metal(0x3A3230))
         for x in -inner..<inner { let dx = Double(x) + 0.5, spoke = abs(dx) < 1 || abs(dz) < 1 || abs(abs(dx) - abs(dz)) < 0.8
           s.paint(-6 + x, face, z, 1, 1, 1, spoke ? oak : .timber(0x4A3A30)) } }
       s.paint(-7, face, 6, 2, 1, 2, bronze) }
-    s.stamp(cartBody)
-    for cx in [-10, -6, -2] { s.paint(cx, 4, 26, 2, 2, 2, .stone(0xF3EEE4)) }
-    s.place((18, -8, 20, 4, 2, 2, steel), (18, 6, 20, 4, 2, 2, steel), (21, -8, 20, 1, 16, 2, grain))
-    Voxels.corners(x: (-17, 15), y: (-11, 9)) { s.paint($0, $1, 26, 2, 2, awningZ - 26, steel) }
+    s.place((-18, -11, 5, 36, 22, counter - 7, .timber(0x4F8C88)), (-18, -11, 5, 36, 22, 1, .timber(0x3E6C69)),
+            (-11, 11, 7, 22, 1, 5, Ink(0xEADBC2)), (-3, 11, 8, 5, 1, 3, Ink(0x6B4630)), (2, 11, 9, 1, 1, 1, Ink(0x6B4630)))
+    s.place((-19, -12, -2, 38, 24, 2, plank), (-19, 11, -2, 38, 1, 2, oak), (8, -6, 0, 5, 5, 6, .metal(0xB9BEC2)), (9, -5, 6, 3, 3, 1, bronze), z: counter)
+    for cx in [-10, -6, -2] { s.paint(cx, 4, counter, 2, 2, 2, .stone(0xF3EEE4)) }
+    s.place((18, -8, -2, 4, 2, 2, steel), (18, 6, -2, 4, 2, 2, steel), (21, -8, -2, 1, 16, 2, grain), z: counter)
+    Voxels.corners(x: (-17, 15), y: (-11, 9)) { s.paint($0, $1, counter, 2, 2, awningZ - counter, steel) }
     for (stripe, x) in pitches(-half, half, 4).enumerated() { let width = min(4, half - x), red = stripe % 2 == 0, color: UInt32 = red ? 0xD9534A : 0xF6EBDD
       s.lay(Ink(color), (x, -15, awningZ, width, 30, 3), (x, 14, awningZ - (red ? 3 : 2), width, 1, 3)) }
     s.place((-half, -15, awningZ + 3, 2 * half, 30, 1, 0xC2463E), (0, 12, awningZ - 3, 1, 1, 3, steel), (-1, 11, awningZ - 7, 3, 3, 4, .glass(0xFFC779, lantern)))
@@ -636,7 +666,7 @@ enum CityVoxelProps {
       for step in 0..<rise { let t = Double(step) / Double(max(1, rise)), sx = knot.x + Int((Double(bx - knot.x) * t).rounded()), sy = knot.y + Int((Double(by - knot.y) * t).rounded())
         s.paint(sx, sy, knot.z + step, 1, 1, 1, 0xE9E3D8) }
       s.lay(Ink(colour), (bx - 1, by - 1, top - 4, 3, 3, 4), (bx - 2, by - 1, top - 3, 5, 3, 2), (bx - 1, by - 2, top - 3, 3, 5, 2)) } } }
-  static var cartLanternHeight: CGFloat { Scale.world(35) } }
+  static var cartLanternHeight: CGFloat { Scale.world(awningZ - 5) } }
 private func voxelHash(_ x: Int, _ y: Int, _ seed: Int = 0) -> UInt32 { let bits = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663 ^ seed &* 83_492_791)
   return (bits ^ (bits >> 13)) &* 0x5BD1E995 }
 func equalRuns<Value: Equatable>(in range: Range<Int>, maximum: Int = .max, value: (Int) -> Value, emit: (Int, Int, Value) -> Void) { var start = range.lowerBound
@@ -649,6 +679,60 @@ struct CityTerrainField {
   static let scale: CGFloat = 2, pitch: CGFloat = 0.5, chunkSide: CGFloat = 12
   private static let texelsPerUnit = Scale.groundTexelsPerWorldUnit / scale, cellTexels = Int(pitch * texelsPerUnit), chunkCells = Int(chunkSide / pitch)
   struct Chunk { let key: String, origin: CGPoint, box: CityWorldBox, screenBounds: CGRect, stack: Voxels }
+  static let cutDepth: CGFloat = 9.5
+  // Exposed south and east faces meet precisely at the plate corner. Keep a
+  // continuous back wall behind the fractured courses. The protrusions have
+  // real top and return faces, and do not expand the walkable boundary.
+  private static func cutFaces(_ land: CGRect) -> [Chunk] {
+    let density = texelsPerUnit, depth = Int((cutDepth * density).rounded())
+    var result = [Chunk]()
+    for east in [false, true] {
+      let span = east ? land.height : land.width, length = Int((span * density).rounded())
+      for offset in stride(from: 0, to: length, by: chunkCells * cellTexels) {
+        let run = min(chunkCells * cellTexels, length - offset), start = CGFloat(offset) / density
+        let origin = CGPoint(x: east ? land.maxX : land.minX + start, y: east ? land.minY + start : land.maxY)
+        var stack = Voxels(silhouetteInk: false)
+        func block(_ x: Int, _ low: Int, _ high: Int, _ w: Int, _ out: Int, _ paint: Voxels.Paint) {
+          if east { stack.paint(-1, x, -high, out + 1, w, high - low, paint) }
+          else { stack.paint(x, -1, -high, w, out + 1, high - low, paint) }
+        }
+        let seed = east ? 74 : 23
+        var top = 0, row = 0
+        while top < depth {
+          let base = min(depth, top + (row == 0 ? 10 : 19 + hash(row, seed, 8) % 10))
+          var x = 0
+          while x < run {
+            let h = hash(offset + x, row, seed), w = min(run - x, 16 + h % 37)
+            let out = row == 0 ? 2 : 1 + (h >> 4) % (base == depth ? 5 : 10)
+            let tone: Voxels.Paint
+            switch row {
+            case 0: tone = .init(h & 1 == 0 ? 0x629047 : 0x69894B, .meadow)
+            case 1: tone = .stone(h & 1 == 0 ? 0x936440 : 0xB08354)
+            case 2...4: tone = .stone([0x796D64, 0x646474, 0x777680, 0x606379][h & 3])
+            default: tone = .init([0x494B5D, 0x444756, 0x3A4053, 0x363B4F][h & 3], .slate)
+            }
+            block(x, top, base, w, out, tone)
+            if w >= 12 && base - top > 7 {
+              let lip = min(w - 1, 5 + (h >> 5) % 17), u = x + h % (w - lip)
+              if row == 0 { block(u, base - 3, base + 2 + h % 9, lip, 4, .leaf(0x648144)) }
+              else {
+                block(u, top + 2, top + 4 + h % 4, lip, out + 2, .stone(row == 1 ? 0xB88754 : row > 4 ? 0x515468 : 0x89878B))
+                if h % 3 == 0 { block(x, top + 1, base - 1, 2, out + 1, .init(0x383947, .slate)) }
+              }
+            }
+            x += w
+          }
+          top = base; row += 1
+        }
+        let width = CGFloat(run) / density, lip = 12 / density
+        let box = CityWorldBox(x: origin.x - (east ? 1 / density : 0), y: origin.y - (east ? 0 : 1 / density),
+          w: east ? lip : width, d: east ? width : lip, z0: -cutDepth, z1: 0)
+        result.append(.init(key: "terrain.cut.\(seed).\(offset).\(run)", origin: origin, box: box,
+                            screenBounds: box.projectedBounds.cityInset(-2), stack: stack))
+      }
+    }
+    return result
+  }
   var bounds: CGRect { grid.bounds }
   let chunks: [Chunk], projectedBounds: CGRect, canyon: CanyonTerrain?
   private let index: CitySceneStaticPaths.ProjectedCullIndex, grid: Grid, river, island: WorldSpace.Statics.Polygon?
@@ -678,7 +762,7 @@ struct CityTerrainField {
     (self.canyon, river, self.island) = (canyon, occupancy.polygons.first { $0.tag == .river }, island.isEmpty ? nil : .init(points: island.map(CGPoint.init(city:)), tag: .terrain))
     if let river { grid.flatten(river, skirt: 2.5) }
     grid.shape(hills: hills, urban: urban)
-    (self.grid, chunks) = (grid, grid.makeChunks())
+    (self.grid, chunks) = (grid, grid.makeChunks() + Self.cutFaces(bounds))
     let screens = chunks.map(\.screenBounds)
     (projectedBounds, index) = (screens.reduce(CGRect.null) { $0.union($1) }, .init(bounds: screens, cellSize: 85)) }
   func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat { let point = CGPoint(x: x, y: y)
@@ -1686,13 +1770,11 @@ extension CityVoxelProps {
   static func umbrella() -> Voxels { .kit((-1, -1, 0, 2, 2, 22, steel), (-10, -10, 22, 20, 20, 2, .timber(Tone.boardDark)), (-6, -6, 24, 12, 12, 1, .timber(Tone.boardDark))) }
   static func patchFence() -> Voxels { .sculpt { s in for x in pitches(-12, 13, 6) { s.paint(x, -1, 0, 2, 2, 14, .metal(Tone.rust)) }
     s.place((-12, 1, 4, 26, 1, 8, .timber(Tone.patchBoard)), (-4, 2, 6, 6, 1, 4, .metal(Tone.rust))) } }
-  static func tapeStanchions() -> Voxels { .sculpt { s in for x in [-12, 12] { s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 2, 2, 16, .metal(Tone.mastSteel)), x: x) }
-    for (i, x) in pitches(-11, 11, 2).enumerated() { s.paint(x, -1, 14, 2, 1, 1, Ink(i % 2 == 0 ? Tone.hazardTape : Tone.stripeDark)) } } }
 
   // W44 §6.1 burnout kits.
   static func strobe(_ color: UInt32 = Tone.stressAmber, glow: UInt8 = 220) -> Voxels { .kit((-2, -2, 0, 4, 4, 2, steel), (-1, -1, 2, 2, 2, 3, .glass(color, glow)), (-2, -2, 5, 4, 4, 1, steel)) }
-  /// Parapet barrier panel 1.0 × 0.9 u, `barrierWhite`/`hazardTape` stripes; attached to roofs or stanchions only (G4).
-  static func barrier() -> Voxels { .sculpt { s in let w = Scale.texels(1.0), h = Scale.texels(0.9), post = Ink.metal(Tone.floodMast)
+  /// Roof safety rail, with the top edge above the adjacent tape line (G4).
+  static func barrier() -> Voxels { .sculpt { s in let w = Scale.texels(1.0), h = Scale.voxels(metres: 1.15), post = Ink.metal(Tone.floodMast)
     s.place((-w / 2, -2, 0, 3, 4, h, post), (w / 2 - 3, -2, 0, 3, 4, h, post))
     for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : Tone.hazardTape)) } } }
   /// Facade outrigger net (1.2 u out, 0.3 u sag) hanging below its sill attachment at z = 0.
@@ -1723,15 +1805,17 @@ extension CityVoxelProps {
   static func tarp(blue: Bool = true) -> Voxels { .sculpt { s in let cloth = Ink(blue ? Tone.tarpBlue : Tone.tarpTan)
     s.place((-16, -1, 0, 2, 2, 30, .timber(0x6B5141)), (14, -1, 0, 2, 2, 30, .timber(0x6B5141)))
     for y in pitches(-14, 14, 4) { s.paint(-16, y, 28 - abs(y) * 3 / 4, 32, 4, 2, cloth) } } }
-  /// Burn barrel r 0.28 u, h 0.62 u; `flame` ∈ [0, 1] is the fractional barrel's flame size.
-  static func barrel(flame: Double = 1) -> Voxels { .sculpt { s in let r = Scale.texels(0.28), h = Scale.texels(0.62), tongue = Int((10 * max(0, min(1, flame))).rounded())
+  /// Standard oil drum; `flame` ∈ [0, 1] is the fractional barrel's flame size.
+  static func barrel(flame: Double = 1) -> Voxels { .sculpt { s in let r = Scale.voxels(metres: 0.3), h = Scale.barrelHeight, tongue = Int((10 * max(0, min(1, flame))).rounded())
     s.roundCourse(r, z: 0, height: h, .metal(Tone.barrelRust))
     for z in [h / 4, h * 2 / 3] { s.paint(-r, -r - 1, z, 2 * r, 1, 1, .metal(Tone.soot)) }
     if tongue > 0 { s.place((-3, -3, h, 6, 6, max(1, tongue / 2), Ink(Tone.hearth, .matte, 220)), (-1, -1, h, 2, 2, tongue, Ink(0xFFD27A, .matte, 255))) } } }
   static func soupTable(steam: UInt8 = 60) -> Voxels { .sculpt { s in
-    s.place((-18, -6, 0, 2, 2, 26, steel), (16, -6, 0, 2, 2, 26, steel), (-18, 4, 0, 2, 2, 26, steel), (16, 4, 0, 2, 2, 26, steel), (-20, -8, 26, 40, 16, 2, .timber(0xD8D2C0)))
-    s.place((-6, -5, 28, 10, 10, 9, .metal(Tone.mastSteel)), (-6, -5, 37, 10, 10, 1, .metal(Tone.cartChrome)), (-3, -2, 38, 4, 4, 3, .glass(Tone.mist, steam)))
-    for x in [8, 12] { s.paint(x, -2, 28, 3, 3, 3, Ink(Tone.cupLitter)) } } }
+    let z = Scale.counterHeight
+    Voxels.corners(x: (-18, 16), y: (-6, 4)) { s.paint($0, $1, 0, 2, 2, z - 2, steel) }
+    s.paint(-20, -8, z - 2, 40, 16, 2, .timber(0xD8D2C0))
+    s.place((-6, -5, 0, 10, 10, 7, .metal(Tone.mastSteel)), (-6, -5, 7, 10, 10, 1, .metal(Tone.cartChrome)), (-3, -2, 8, 4, 4, 3, .glass(Tone.mist, steam)), z: z)
+    for x in [8, 12] { s.paint(x, -2, z, 3, 3, 3, Ink(Tone.cupLitter)) } } }
   /// Boarded shopfront: `boardDark` backing sheet plus 3 `plank` boards (sheets ≥ 2 texels thick).
   static func planks(width w: Int = 40, height h: Int = 36) -> Voxels { .sculpt { s in
     s.paint(-w / 2, 0, 0, w, 2, h, .metal(Tone.boardDark))
@@ -1758,9 +1842,9 @@ extension CityVoxelProps {
     let arm = Int((Double(Scale.texels(0.4)) * u).rounded()), bar = arm / 3, cz = eave + arm / 2
     let cross = Ink(Tone.crossRed, .matte, 40)
     for x in [-w / 2 - 1, -w / 2 + w] { s.lay(cross, (x, -arm / 2, cz - bar / 2, 1, arm, bar), (x, -bar / 2, cz - arm / 2, 1, bar, arm)) } } }
-  /// Cot 0.6 × 1.8 u (long axis y), deck z 0.45 u. Patients are Bodies; `blanket` is only for still frames.
+  /// Long axis +y. The walking system lifts the patient to this same mattress top.
   static func triageCot(blanket: Bool = false) -> Voxels { .sculpt { s in
-    let w = Scale.texels(0.6), l = Scale.texels(1.8), deck = Scale.texels(0.45) - 2, frame = Ink.metal(Tone.stretcherFrame)
+    let w = Scale.Medical.bedWidth, l = Scale.Medical.bedLength, deck = Scale.Medical.cot - 2, frame = Ink.metal(Tone.stretcherFrame)
     Voxels.corners(x: (-w / 2, w / 2 - 2), y: (-l / 2, l / 2 - 2)) { s.paint($0, $1, 0, 2, 2, deck, .metal(Tone.floodMast)) }
     s.place((-w / 2, -l / 2, deck, w, l, 1, frame), (-w / 2 + 2, -l / 2 + 2, deck + 1, w - 4, l - 4, 1, Ink(0xE6E2D6)))
     if blanket { s.paint(-w / 2 + 2, -l / 2 + 12, deck + 2, w - 4, l - 16, 3, Ink(Tone.blanketBlue)) } } }
@@ -1769,12 +1853,11 @@ extension CityVoxelProps {
     let post = Scale.texels(0.15), top = Scale.texels(3.6), head = Scale.texels(0.5), deep = Scale.texels(0.3), mast = Ink.metal(Tone.floodMast)
     let glow = UInt8(max(0, min(255, (255 * intensity).rounded())))
     s.place((-6, -6, 0, 12, 12, 2, mast), (-post / 2, -post / 2, 2, post, post, top - 2, mast), (-head / 2, -deep / 2 - 2, top, head, deep, 6, mast), (-head / 2 + 1, -deep / 2 - 3, top + 1, head - 2, 1, 4, .glass(Tone.floodWhite, glow))) } }
-  static let stretcherCarryZ = Scale.texels(0.62)
-  /// Stretcher 0.55 × 1.9 u (long axis y). Carried: deck at local z 0 (the renderer lifts it to 0.62 u); `legs`: standing deck at 0.62 u.
+  /// Carried decks are anchored at the bearers' hand height. Standing ones have legs.
   static func stretcher(legs: Bool = false) -> Voxels { .sculpt { s in
-    let w = Scale.texels(0.55), l = Scale.texels(1.9), z = legs ? stretcherCarryZ : 0, frame = Ink.metal(Tone.stretcherFrame)
+    let w = Scale.Medical.bedWidth, l = Scale.Medical.bedLength, z = legs ? Scale.Medical.carry : 0, frame = Ink.metal(Tone.stretcherFrame)
     if legs { Voxels.corners(x: (-w / 2 + 1, w / 2 - 3), y: (-l / 2 + 6, l / 2 - 8)) { s.place((0, 0, 0, 3, 3, 1, .metal(Tone.soot)), (0, 0, 1, 2, 2, z - 1, frame), x: $0, y: $1) } }
-    s.place((-w / 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (w / 2 - 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (-w / 2 + 2, -l / 2, z, w - 4, l, 1, Ink(0x3E6E8C)), (-w / 2 + 2, -l / 2 + 2, z + 1, w - 4, 10, 2, Ink(0xF2F2EE))) } }
+    s.place((-w / 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (w / 2 - 2, -l / 2 - 4, z, 2, l + 8, 2, frame), (-w / 2 + 2, -l / 2, z - 1, w - 4, l, 1, Ink(0x3E6E8C)), (-w / 2 + 2, l / 2 - 2, z, w - 4, 2, 1, Ink(0xF2F2EE))) } }
 }
 
 /// Cached native geometry; the same authored box extents drive the physical clearance
@@ -1852,7 +1935,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .shack: Props.shack()
     case .tanShack: Props.shack(variant: 1)
     case .barricade: Props.hazardBarricade(beaconOn: true)
-    case .tape: Props.tapeStanchions()
+    case .tape: Props.reservationStanchions(tape: true)
     case .ash: Props.decal(0x77746E, width: 25, depth: 24)
     case .scorch: Props.decal(Tone.downChar, ring: true)
     case .manhole: Props.decal(Tone.conduitJacket, width: 12, depth: 12, ring: true)

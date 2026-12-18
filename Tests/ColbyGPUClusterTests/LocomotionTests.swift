@@ -55,7 +55,7 @@ import simd
             let lead = trail + forward * CityStretcherCarry.bearerSpan
             let anchor = CityStretcherCarry.patientAnchor(lead, trail)
             let centre = (lead + trail) * 0.5
-            XCTAssertLessThan(simd_distance(anchor, centre + SIMD3(0, 0, 0.62)), 0.05)
+            XCTAssertLessThan(simd_distance(anchor, centre + SIMD3(0, 0, Float(0.8 / CityScale.metresPerTexel) / scale)), 0.05)
             let model = CityVoxelActors(dress: patientDress, angle: angle, seed: 3, beat: 1)
             let deckXY = CGPoint(x: CGFloat(anchor.x), y: CGFloat(anchor.y))
             let box = model.worldBox(at: deckXY, surfaceZ: CGFloat(anchor.z))
@@ -68,8 +68,8 @@ import simd
                                             angle: angle, seed: 2, beat: angle & 3)
                 let feet = leading ? lead : trail
                 for side: Float in [-1, 1] {
-                    let grip = anchor + Voxels.rotated(.init(leading ? 36 : -36, side * 9, 1), angle: angle) / scale
-                    let hand = bearer.build().section(fromY: side * 9 - 0.5, toY: side * 9 + 0.5)
+                    let grip = anchor + Voxels.rotated(.init(leading ? 16 : -16, side * 5, 1), angle: angle) / scale
+                    let hand = bearer.build().section(fromY: side * 5 - 0.5, toY: side * 5 + 0.5)
                         .worldBox(at: CGPoint(x: CGFloat(feet.x), y: CGFloat(feet.y)), z: CGFloat(feet.z), angle: angle)
                     XCTAssertTrue(hand.footprint.contains(CGPoint(x: CGFloat(grip.x), y: CGFloat(grip.y))))
                     XCTAssertGreaterThanOrEqual(CGFloat(grip.z), hand.minZ)

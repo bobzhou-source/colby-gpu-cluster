@@ -3,6 +3,24 @@ import XCTest
 
 @MainActor
 final class MythicArtTests: XCTestCase {
+    func testGiantStatureMatchesTheBuiltCityAndPhysicalHulls() {
+        let storey = CityScale.world(CityScale.storeyTexels)
+        let pose = KaijuPose(x: 0, y: 0, heading: 1, bob: 0, step: 0, stride: 0, liveliness: 0)
+        let monster = CityVoxelKaiju.worldBox(pose, still: true)
+        let resting = CityVoxelTitan.resting.worldBox(at: .zero)
+        let awake = CityVoxelTitan(wake: 1, load: 1, winking: false, beat: 0, reduceMotion: true)
+        let abyss = CityVoxelEldritch.cthulhuModel(0).worldBox(at: .zero)
+        XCTAssertEqual(monster.maxZ / storey, 11, accuracy: 0.01)
+        XCTAssertEqual(resting.maxZ / storey, 10, accuracy: 0.01)
+        XCTAssertEqual(abyss.maxZ / storey, 12, accuracy: 0.01)
+        XCTAssertEqual(Float(monster.maxZ), Locomotion.Kind.kaiju.trait.height, accuracy: 0.001)
+        XCTAssertEqual(Float(awake.worldBox(at: .zero).maxZ), Locomotion.Kind.golem.trait.height, accuracy: 0.001)
+        for variant in 0..<3 { for beat in 0..<4 {
+            let limb = CityVoxelEldritch.rimTentacleModel(variant: variant, beat: beat)
+            XCTAssertLessThanOrEqual(limb.worldBox(at: .zero).maxZ, 9 * storey + 0.01)
+        } }
+    }
+
     func testThermalChargeRunsFromTailToHeadAndTorrentLandsOnSelectedPlot() {
         var pose = KaijuPose(x: 12, y: 18, heading: 1, bob: 0)
         pose.target = CGPoint(x: 12, y: 78)

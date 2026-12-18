@@ -4,6 +4,25 @@ import XCTest
 @testable import ColbyGPUCluster
 
 @MainActor final class TerrainMotionTests: XCTestCase {
+    func testCanyonCutoutMatchesTheBedrockAcrossWholeBoundaryCells() {
+        let rim = CGRect(x: -8.4, y: 23.5, width: 37.25, height: 26.4)
+        let edge = CanyonRim(rim, sweep: rim.insetBy(dx: 4, dy: 3))
+        let grid = CanyonGrid(rim, edge: edge, sites: [])
+        // A smooth overlay clips a triangular sliver out of the topmost
+        // ledges even when the centre of every rock cell is classified correctly.
+        for i in 0..<grid.east.count {
+            for j in 0..<grid.south.count {
+                let cut = grid.elevation(i, j) < 0
+                for x: CGFloat in [0.02, 0.98] {
+                    for y: CGFloat in [0.02, 0.98] {
+                        let point = CGPoint(x: grid.east.position(i, x), y: grid.south.position(j, y))
+                        XCTAssertEqual(edge.opening.contains(point.cityProjection), cut, "cut mismatch at \(point)")
+                    }
+                }
+            }
+        }
+    }
+
     func testAbyssHoldsFerryHeadingAndPositionUntilTheSurgeClears() {
         var vehicles = CityVehicleSystem()
         func ferry(_ seconds: Double, speed: Double = 1, halted: Bool = false) -> CityVehicle {

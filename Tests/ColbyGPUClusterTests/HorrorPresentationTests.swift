@@ -70,6 +70,30 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertEqual(bystander.trauma, 0)
     }
 
+    func testGroundedShoesHoldThroughEveryStanceAndRunnersHaveFlight() {
+        for pace in CityFootfall.Pace.allCases {
+            var phases = Set<Int>()
+            for seed in 0..<24 {
+                func pose(_ d: Int) -> CityFootfall { .init(pace, seed: seed, distance: CityScale.world(d), strength: 1) }
+                let start = pose(0), cycle = 2 * start.step
+                phases.insert(start.phase)
+                var planted = 0, airborne = 0
+                for d in 1...cycle {
+                    let a = pose(d - 1), b = pose(d)
+                    for side in [-1, 1] where a.leg(side).lift == 0 && b.leg(side).lift == 0 {
+                        XCTAssertEqual(a.leg(side).x + d - 1, b.leg(side).x + d)
+                        planted += 1
+                    }
+                    if b.near.lift > 0 && b.far.lift > 0 { airborne += 1 }
+                }
+                XCTAssertGreaterThan(planted, 12)
+                if pace == .run { XCTAssertGreaterThan(airborne, 0) }
+                XCTAssertEqual(pose(cycle).phase, start.phase)
+            }
+            XCTAssertGreaterThan(phases.count, 8)
+        }
+    }
+
     @MainActor func testWalkingPoseTracksGroundDistanceAcrossFramesAndStops() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400), snapshot = CityRenderHarness.fixture(.colby, date: date)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
@@ -102,10 +126,10 @@ final class HorrorPresentationTests: XCTestCase {
             let distance = hypot(a.x - walker.x, a.y - walker.y)
             XCTAssertEqual(a.travelled - walker.travelled, distance, accuracy: 0.02)
             let pose = beat(a, Double(k) * 7)
-            XCTAssertEqual(pose, Int(a.travelled / 0.21) & 3)
+            XCTAssertEqual(pose, beat(a, 100 + Double(k)))
             poses.insert(pose)
         }
-        XCTAssertEqual(poses.count, 4)
+        XCTAssertGreaterThanOrEqual(poses.count, 8)
         let stopped = CityAgentFrame(id: walker.id, archetype: walker.archetype, state: .walk, heading: walker.heading,
             x: walker.x, y: walker.y, z: 0, appearanceSeed: 0, reasonText: "", carriesLantern: false,
             emote: nil, plotID: nil, animationPhase: 0, speed: 0, partnerID: nil, seatedCamper: false, pendingJobID: nil)

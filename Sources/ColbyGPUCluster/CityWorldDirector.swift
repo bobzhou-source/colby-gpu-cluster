@@ -576,7 +576,7 @@ extension CityWorldDirector {
         var bob: CGFloat, step: CGFloat = 0.31, stride: CGFloat = 0.2, tailPhase: CGFloat = 1.1, roar: CGFloat = 0, liveliness: CGFloat = 1
         var state: KaijuState = .meadowLounge, dorsalCharge = 0.0, roarProgress: Double?, reasonText = "Lounging by the river", skyBeam: CGFloat = 0, glance = 0
         var target: CGPoint?, strike: BuildingID?, targetZ: CGFloat = 0, travelYaw: CGFloat? = nil
-        var strikeFocus: CGPoint { guard let target else { return IsoProjection.project(x, y, 10) }
+        var strikeFocus: CGPoint { guard let target else { return IsoProjection.project(x, y, CityScale.kaijuHeight * 0.5) }
             let hit = IsoProjection.project(target.x, target.y, targetZ), body = CityVoxelKaiju.bounds(self, still: true)
             return body.union(CGRect(origin: hit, size: .zero)).cityCenter
         } }

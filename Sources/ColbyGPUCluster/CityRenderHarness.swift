@@ -445,7 +445,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         switch kind {
         case .cthulhu:
             return fantasy.cthulhu.map {
-                IsoProjection.project($0.site.x, $0.site.y, CityVoxelEldritch.abyssBaseZ
+                IsoProjection.project($0.site.x, $0.site.y, $0.elevation
                     + ($0.stage == .risen ? CityVoxelEldritch.cthulhuHeight * 0.5 : 0.8)) }
         case .yellowKing:
             return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + CityVoxelEldritch.yellowKingHeight * 0.5) }
