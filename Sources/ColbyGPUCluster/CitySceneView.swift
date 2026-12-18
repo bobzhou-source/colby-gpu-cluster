@@ -447,6 +447,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
                     sceneLayers(publication, layout: layout, viewport: proxy.size, live: live)
+                        .task(id: live ? layout.paths.agentLayoutID : nil, priority: .utility) {
+                            guard live else { return }
+                            await Task.yield()
+                            await prepareTiers(publication, layout)
+                        }
                         .onAppear { CityVoxelCache.shared.relightsAsync = true } } else if live, preview != nil {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else { Color.clear } }
@@ -621,6 +626,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var drag: CGSize?, magnification: CGFloat?, target: CityCamera?
         var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
         var deferredIngress = false, settling = false
+        var preparation: Task<Void, Never>?
         // While translating a fixed street crop, keep the same depth queue,
         // masks and shadows as normal playback. A zoom or expensive view
         // falls back to the retained frame until the gesture ends.
@@ -789,6 +795,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func resetInteraction(focused: Bool) {
         if let target = navigation.target { camera = target; updateBand() }
         navigation.timer?.cancel()
+        navigation.preparation?.cancel()
+        navigation.preparation = nil
         (navigation.timer, navigation.deadline, navigation.target) = (nil, nil, nil)
         (navigation.drag, navigation.magnification, navigation.deferredIngress, navigation.settling) = (nil, nil, false, false)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
@@ -1007,6 +1015,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
         track(next) }
     private func track(_ next: CityCamera) {
+        navigation.preparation?.cancel()
+        navigation.preparation = nil
         navigation.settling = false
         navigation.target = next
         navigation.show(camera)
@@ -1023,6 +1033,22 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             navigation.timer = nil
             navigation.deadline = nil
             settleCamera()
+        }
+    }
+    private func prepareTiers(_ world: CityScenePublication, _ layout: RetainedWorld) async {
+        guard let fit = fittedCamera, CityVoxelCache.shared.relightsAsync else { return }
+        let painter = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
+                                   densityStages: world.densityStages)
+        var seen = Set<Int>()
+        let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        let factors: [CGFloat] = [1, 1.4, 1 / 1.4]
+        for factor in factors {
+            guard !Task.isCancelled, navigation.target == nil else { return }
+            var pose = factor == 1 ? fit : camera
+            if factor != 1 { pose.zoom(by: factor, anchor: center, fittedScale: fit.scale) }
+            let stride = CityVoxelFrame.rasterStride(cameraScale: pose.scale, displayScale: displayScale)
+            guard seen.insert(stride).inserted else { continue }
+            await painter.warmPavilions(world, camera: pose, viewport: viewportSize, scale: displayScale)
         }
     }
     private func settleCamera() {
@@ -1043,10 +1069,18 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 requestBase(request, layout: layout, frame: frame)
             }
         }
-        // Restart the live cadence at the last composited frame. The next
-        // publication advances the simulation and the render camera together.
-        navigation.settling = true
-        if reduceMotion { commitCamera() } else { presentationEpoch &+= 1 }
+        navigation.preparation?.cancel()
+        navigation.preparation = Task {
+            if let layout, let world = publication {
+                let painter = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
+                                           densityStages: world.densityStages)
+                await painter.warmPavilions(world, camera: target, viewport: viewportSize, scale: displayScale)
+            }
+            guard !Task.isCancelled, navigation.target == target else { return }
+            navigation.preparation = nil
+            navigation.settling = true
+            if reduceMotion { commitCamera() } else { presentationEpoch &+= 1 }
+        }
     }
     private func commitCamera() {
         guard let target = navigation.target else { return }

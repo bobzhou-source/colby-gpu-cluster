@@ -439,6 +439,54 @@ enum CityPixelLighting {
         let model = key.geometry, cost = MemoryLayout<ImageKey>.stride + key.lights.count * MemoryLayout<CityPixelLight>.stride
         lit.insert(Lit(key: key, stamp: stamp), for: model, cost: cost)
         if model.stride >= 3 { overview.insert((key, stamp), for: model, cost: stamp.byteCost + cost) } }
+    struct Bake: Sendable {
+        fileprivate let name: String, stride: Int, snow: UInt8, emission: RoomEmissionMask
+        fileprivate let grade: Grade, peak, flash: UInt8, time: Int
+        fileprivate let sculpt: @Sendable () -> CityVoxelStack
+        fileprivate let raster: CityVoxelBuffer?
+    }
+    func schedule(_ jobs: inout [Bake], key: String, frame: CityVoxelFrame, snow: UInt8,
+                  emission: RoomEmissionMask, build: @escaping @Sendable () -> CityVoxelStack) {
+        let stride = frame.stride(for: 1), id = GeometryKey(name: key, angle: 0, stride: stride, scale: 1)
+        if let stamp = lit.value(for: id)?.stamp, keepAlive(stamp) { return }
+        if relighting[id] != nil { return }
+        jobs.append(.init(name: key, stride: stride, snow: snow, emission: emission, grade: frame.grade,
+                          peak: frame.peak, flash: frame.flash, time: Self.illuminationEpoch(frame.sample),
+                          sculpt: build, raster: geometry.value(for: id)))
+    }
+    func bake(_ jobs: [Bake]) async {
+        guard let first = jobs.first else { return }
+        let sky = CityPixelLighting.Sky(CityPalette.sample(t: Double(first.time) / Double(Self.ticks)),
+                                       grade: first.grade, sunPeak: Double(first.peak) / 16)
+        // Bound temporary raster memory; demand always wins over speculative tiers.
+        await withTaskGroup(of: (Int, Relit)?.self) { group in
+            var next = jobs.indices.makeIterator()
+            func submit(_ i: Int) {
+                let job = jobs[i]
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    let raster = job.raster ?? job.sculpt().rasterize(angle: 0, stride: job.stride, modelScale: 1)
+                    let (image, data) = CityPixelLighting.shade(raster, sky: sky, lights: [], grade: job.grade,
+                        flash: job.flash, snow: job.snow, scale: 1, emission: job.emission, smoke: 0, fog: nil)
+                    return (i, Relit(image: image, rgba: data, anchor: raster.anchor, stride: raster.stride))
+                }
+            }
+            for _ in 0..<2 { if let i = next.next() { submit(i) } }
+            for await result in group {
+                guard !Task.isCancelled, let (i, raster) = result else { group.cancelAll(); return }
+                let job = jobs[i], id = GeometryKey(name: job.name, angle: 0, stride: job.stride, scale: 1)
+                // The normal receiver pass refines local lighting; never replace
+                // an exact stamp that became available while this was in flight.
+                if lit.value(for: id)?.stamp.map(keepAlive) != true {
+                    let key = ImageKey(geometry: id, time: job.time, lights: [], scale: 1, grade: job.grade,
+                        peak: job.peak, flash: job.flash, snow: job.snow, emission: job.emission,
+                        fogDatum: nil, fogScale: 1, smoke: 0)
+                    remember(Stamp(image: raster.image, anchor: raster.anchor, stride: raster.stride, rgba: raster.rgba), key)
+                }
+                if let i = next.next() { submit(i) }
+            }
+        }
+    }
     // Overlap visible pose misses with scene submission. Only immutable geometry leaves the main actor.
     func prepare(_ part: CityVoxelTitan.Part, stride: Int) {
         let actor = part.model, key = GeometryKey(name: part.key, angle: actor.angle, stride: stride, scale: max(1, Float(actor.scale)))
@@ -639,7 +687,7 @@ struct LightReceiver: Sendable {
     var pavilionRoofs: [CityRenderer.PavilionSlot: CityVoxelBuildings.RoofLayout] = [:]
     var grade: Grade { atmosphere.grade }
     init(sample: CityPalette.Sample, frame: CityFrameState, time: TimeInterval, flash: Double,
-         cameraScale: CGFloat, interacting: Bool, displayScale: CGFloat = 1) {
+         cameraScale: CGFloat, interacting: Bool, displayScale: CGFloat = 1, preparing: Bool = false) {
         (self.cameraScale, self.displayScale, self.interacting) = (cameraScale, displayScale, interacting)
         (self.sample, self.time, self.flash) = (sample, time, UInt8(clamping: Int((2 * flash).rounded())))
         atmosphere = frame.atmosphere
@@ -653,7 +701,7 @@ struct LightReceiver: Sendable {
         localIntensity = Shader.localIntensity(lighting, grade: frame.atmosphere.grade)
         rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
         prior = Self.latest
-        Self.latest = queried }
+        if !preparing { Self.latest = queried } }
     nonisolated static func rasterStride(cameraScale: CGFloat, displayScale: CGFloat) -> Int {
         let pixels = cameraScale * max(1, displayScale)
         return pixels < 0.8 ? 6 : pixels < 1.6 ? 3 : pixels < 3 ? 2 : 1 }

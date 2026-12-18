@@ -982,11 +982,30 @@ enum CityBridgeArtwork {
         return cityClosedPath(samples.cityRibbon({ IsoProjection.project(x, $0, top($0)) }, { IsoProjection.project(x, $0, bottom($0)) })) } }
 @MainActor
 final class CityProvincePlate {
+    // Road and island decals are drawn live, outside this plate. A revision
+    // bump there must not re-stamp the forest and every building on the map.
+    struct PodiumInk: Equatable {
+        let revision: Int
+        private let paths: WorldField.Decals
+        @MainActor init(_ field: WorldField) {
+            revision = field.revision
+            paths = field.decals.filter { $0.key != 0 && !field.islandOrd[Int($0.key)] }
+        }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            if lhs.revision == rhs.revision { return true }
+            guard lhs.paths.count == rhs.paths.count else { return false }
+            for (ordinal, values) in lhs.paths {
+                guard let other = rhs.paths[ordinal], other.count == values.count else { return false }
+                for (ink, value) in values where other[ink]?.0 != value.0 { return false }
+            }
+            return true
+        }
+    }
     struct Key: Equatable { let layout, observation: UUID
         var camera: CityCamera
         let size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
-        let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision, decalRevision: Int, powerRevision: UInt64
+        let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision: Int, podiumInk: PodiumInk, powerRevision: UInt64
         let lightPressure: [String: SIMD3<Float>]
         var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }
         var overview: Bool {
@@ -1009,13 +1028,20 @@ final class CityProvincePlate {
             return self == candidate
         }
     }
-    private static var last: CityProvincePlate?
+    // Keep the previous full extent as well as the current crop. Fit and
+    // centred navigation can differ by the height of the bottom toolbar.
+    private static var last: CityProvincePlate?, alternate: CityProvincePlate?
     private let key: Key, image, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {
         (self.key, self.image, self.casts) = (key, image, casts)
         (self.hits, self.occlusion) = (hits, occlusion) }
     static func render(key: Key, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
                        shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? { if let last, last.key.covers(key) { return last }
+        if let cached = alternate, cached.key.covers(key) {
+            alternate = last
+            last = cached
+            return cached
+        }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.plateBuilds += 1 }
@@ -1042,6 +1068,12 @@ final class CityProvincePlate {
             if CityFrameProfiler.isEnabled { CityFrameProfiler.work.depthReuses += 1 }
         } else { occlusion = depth }
         let plate = CityProvincePlate(key: key, image: image, casts: casts, hits: sink?.entities ?? [], occlusion: occlusion)
+        if key.interactive, key.overview, let prior = last, prior.key.layout == key.layout,
+           prior.key.observation == key.observation, prior.key.camera != key.camera {
+            alternate = prior
+        } else if alternate?.key.layout != key.layout || alternate?.key.observation != key.observation {
+            alternate = nil
+        }
         last = plate
         return plate }
     func drawCasts(in context: inout GraphicsContext) { draw(casts, in: &context) }

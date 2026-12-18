@@ -163,18 +163,13 @@ struct CrowdDots {
     return result }
   func drawLiveOverlay(context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera, band: ZoomBand, frame: CityFrameState,
     refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?, bubble: CityWhyBubble?, route: CityRoute? = nil, hitSink: CitySceneHitSink? = nil, tooltipHUD: [CGRect] = []) {
-    var renderer = self
-    let directives = frame.directives, time = reduceMotion ? 0 : frame.beat
-    let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
-    (renderer.telemetry, renderer.power, renderer.atmosphere) = (directives.telemetry, directives.power, frame.atmosphere)
-    (renderer.buildingPlans, renderer.occupiedRooms) = (frame.buildingPlans, frame.occupiedRooms)
-    (renderer.sitePoses, renderer.roadCondition) = (frame.sitePoses, frame.roadCondition)
-    (renderer.ruinTiers, renderer.ruinAprons, renderer.ruinTime) = (directives.ruinTiers, frame.ruinAprons, time)
+    let time = reduceMotion ? 0 : frame.beat
+    let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: frame.directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
     let flash = frame.lightningFlash(reduceMotion: reduceMotion)
     CityVoxelCache.shared.beginFrame()
     Self.accretion.begin(layout: staticPaths.agentLayoutID, reduced: reduceMotion)
     let field = Frame(sample: sample, frame: frame, time: time, flash: flash, cameraScale: camera.scale, interacting: isInteracting, displayScale: context.environment.displayScale)
-    renderer.voxelFrame = field
+    let renderer = configured(frame, field)
     let profile = CityFrameProfiler.start()
     defer { CityFrameProfiler.stop(.overlay, profile) }
     let plan = CityRenderPlan(scape: scape, staticPaths: staticPaths, camera: camera, size: size, band: band), speed = (0.55 + 2 * frame.vitals.allocationFraction) * frame.mood.windSpeedMultiplier
@@ -206,6 +201,44 @@ struct CrowdDots {
       renderer.drawWhyBubble(context: &overlay, text: title, at: p, size: size, avoiding: tooltipHUD)
     } else if let bubble, opacity > 0, let p = hitSink.bubbleAnchor(for: bubble.target, entityID: bubble.entityID, viewport: .init(origin: .zero, size: size)), let title = why(bubble.target) {
       renderer.drawWhyBubble(context: &overlay, text: title, at: p, size: size, avoiding: tooltipHUD, opacity: opacity, pointer: true) } }
+  private func configured(_ frame: CityFrameState, _ field: Frame) -> Self {
+    var renderer = self
+    let directives = frame.directives
+    (renderer.telemetry, renderer.power, renderer.atmosphere) = (directives.telemetry, directives.power, frame.atmosphere)
+    (renderer.buildingPlans, renderer.occupiedRooms) = (frame.buildingPlans, frame.occupiedRooms)
+    (renderer.sitePoses, renderer.roadCondition) = (frame.sitePoses, frame.roadCondition)
+    (renderer.ruinTiers, renderer.ruinAprons, renderer.ruinTime) = (directives.ruinTiers, frame.ruinAprons, field.time)
+    renderer.voxelFrame = field
+    return renderer
+  }
+  // Plan from the same frame as the retained view. Only immutable recipes leave
+  // the main actor; no SwiftUI drawing context or mutable light grid crosses.
+  func warmPavilions(_ world: CityScenePublication, camera: CityCamera, viewport: CGSize, scale: CGFloat) async {
+    let frame = world.frame, sample = world.palette.sample
+    let field = Frame(sample: sample, frame: frame, time: reduceMotion ? 0 : frame.beat,
+                      flash: frame.lightningFlash(reduceMotion: reduceMotion), cameraScale: camera.scale,
+                      interacting: false, displayScale: scale, preparing: true)
+    let painter = configured(frame, field), cache = CityVoxelCache.shared
+    let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport).cityInset(-8)
+    var jobs: [CityVoxelCache.Bake] = []
+    for plot in scape.plots where !plot.isCivic {
+      guard !Task.isCancelled else { return }
+      for building in painter.visiblePavilions(for: plot) {
+        let p = painter.voxelPavilion(plot, building, sample, painter.densityStage(for: plot))
+        guard p.plan.physicalBounds.projectedBounds.intersects(visible) else { continue }
+        switch p.plan.form {
+        case .shell, .rubble: continue
+        case .intact, .scaffold: break
+        }
+        let mask = p.activity.emission
+        cache.schedule(&jobs, key: p.key(plotID: plot.id), frame: field, snow: painter.plotSnow(plot.id),
+                       emission: p.separateFittings ? mask.glazingOnly : mask) {
+          p.stack(building: building, layer: p.separateFittings ? .shell : .combined)
+        }
+      }
+    }
+    await cache.bake(jobs)
+  }
   /// Passes never own their queues: a retained draw can safely capture a pass.
   @MainActor private final class Pass: CityBodyDepth.Painters {
     let frame: CityFrameState, field: Frame, plan: CityRenderPlan, camera: CityCamera, size: CGSize, flash: Double, hover: CGPoint?, date: Date, wind: TreeWind
@@ -293,7 +326,7 @@ struct CrowdDots {
         size: size, scale: displayScale, sample: sample, grade: voxelFrame.grade, flash: voxelFrame.flash, snowEpoch: snapshot.field.snowEpoch,
         still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
-        structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision,
+        structureRevision: snapshot.structureRevision, podiumInk: .init(snapshot.field), powerRevision: power.revision,
         lightPressure: snapshot.plots.mapValues { SIMD3($0.pressure.compute, $0.pressure.vram, $0.pressure.thermal) })
       retained = CityProvincePlate.render(key: key, enqueue: stationary, shadows: staticShadows) }
     lights(stationary: false)
