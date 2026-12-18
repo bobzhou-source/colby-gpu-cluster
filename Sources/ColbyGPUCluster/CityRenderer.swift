@@ -4344,9 +4344,12 @@ extension CityRenderer {
     let offset = Stack.heroLightOffset, elevation = surfaceZ + offset.worldZ
     let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y, pivot = xy(x, y - offset.worldZ * Iso.fz)
     let fog = shroud ? Int((elevation * 2).rounded()) : nil, smoke = frame.smoke(at: pivot, surfaceZ: elevation)
+    var refining = false
     func shade(_ lights: [CityPixelLight]) -> Stamp {
-      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, grade: frame.grade, flash: frame.flash, snow: snow, peak: frame.peak, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke, extraLights: extraLights) {
-        model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: max(1, modelScale)) } }
+      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, grade: frame.grade,
+        flash: frame.flash, snow: snow, peak: frame.peak, modelScale: modelScale, stride: stride, emission: emission,
+        fogDatum: fog, smoke: smoke, extraLights: extraLights, stack: { model(key, build: build) }, onProxy: { refining = true }) {
+          model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: max(1, modelScale)) } }
     guard nearbyLights, frame.hasSurfaceLights else { return shade([]) }
     let zBucket = Int((elevation * Units.groundTexelsPerWorldUnit).rounded()), id = PlacementKey(asset: key, angle: angle & 15, stride: stride, modelScale: modelScale, groundX: Int(x),
                groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), grade: frame.grade, peak: frame.peak, flash: frame.flash, snow: snow, fogDatum: fog, smoke: smoke)
@@ -4369,6 +4372,8 @@ extension CityRenderer {
         placement.zRange = (height.lowerBound * unit)...(height.upperBound * unit) }
       if let range = placement.zRange { lights = frame.lights(query, extent: extent, zRange: range) } }
     let stamp = shade(lights), extraCountChanged = placement.extraLights.count != extraLights.count
+    // A temporary pitch must not become a permanent receiver-cache hit.
+    if refining { placement.stamp = nil; return stamp }
     (placement.stamp, placement.receiver, placement.emission, placement.extraLights) = (stamp, receiver, emission, extraLights)
     if previous == nil || extraCountChanged { recent.insert(placement, for: id, cost: Self.placementCost + extraLights.count * MemoryLayout<CityPixelLight>.stride) }
     return stamp }

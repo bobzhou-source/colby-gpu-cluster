@@ -452,7 +452,8 @@ enum CityPixelLighting {
     static func illuminationEpoch(_ sample: CityPalette.Sample) -> Int { Int((sample.t * Double(ticks)).rounded()) % ticks }
     func sprite(key: String, angle: Int, sample: CityPalette.Sample, lights: [CityPixelLight], grade: Grade,
                 flash: UInt8, snow: UInt8 = 0, peak: UInt8 = 16, modelScale: Float = 1, stride: Int = 1, emission: RoomEmissionMask = .empty,
-                fogDatum: Int? = nil, smoke: UInt8 = 0, extraLights: [CityPixelLight] = [], build: () -> CityVoxelBuffer) -> Stamp {
+                fogDatum: Int? = nil, smoke: UInt8 = 0, extraLights: [CityPixelLight] = [],
+                stack: () -> CityVoxelStack? = { nil }, onProxy: () -> Void = {}, build: () -> CityVoxelBuffer) -> Stamp {
         let crease = max(1, modelScale), time = Self.illuminationEpoch(sample), lights = Self.snapped(lights, extraLights, modelScale)
         let model = GeometryKey(name: key, angle: angle & 15, stride: stride, scale: crease)
         let scale = lights.isEmpty ? crease : modelScale
@@ -467,19 +468,40 @@ enum CityPixelLighting {
             return stamp
         }
         if let hit = shaded.value(for: key) { return hit }
-        let buffer: CityVoxelBuffer
-        if let hit = geometry.value(for: model) { buffer = hit } else { let start = CityFrameProfiler.start()
-            buffer = preparing.removeValue(forKey: model)?() ?? build()
-            CityFrameProfiler.stop(.voxelBuild, start)
-            if start != 0 { let ms = Double(CityFrameProfiler.start() - start) / 1_000_000
-                if ms > CityFrameProfiler.slowestBuild.1 { CityFrameProfiler.slowestBuild = (model.name, ms) } }
-            store(buffer, model) }
         if lastSky?.time != time || lastSky?.grade != grade || lastSky?.peak != peak {
             lastSky = (time, grade, peak, .init(CityPalette.sample(t: Double(time) / Double(Self.ticks)), grade: grade, sunPeak: Double(peak) / 16)) }
         let sky = lastSky!.value, fog = fogDatum.map { datum in
             let tint = CityWeatherFX.shroudPigment(night: sky.palette.night)
             return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
                     SIMD3(Float(tint.r), Float(tint.g), Float(tint.b))) }
+        let buffer: CityVoxelBuffer
+        if let hit = geometry.value(for: model) { buffer = hit }
+        else {
+            // A zoom changes sampling pitch, not the model or its world bounds.
+            // Reproject a resident pose, then refine from immutable voxels off-main.
+            if relightsAsync, let proxy = last?.stamp ?? residentLOD(model) {
+                if relighting[model] != nil { onProxy(); return proxy }
+                if let source = stack() {
+                    let done = OSAllocatedUnfairLock(initialState: Relit?.none)
+                    relighting[model] = (key, done)
+                    Self.refinements.async {
+                        let raster = source.rasterize(angle: model.angle, stride: stride, modelScale: crease)
+                        let (image, rgba) = CityPixelLighting.shade(raster, sky: sky, lights: lights, grade: grade,
+                            flash: flash, snow: snow, scale: scale, emission: emission, smoke: smoke, fog: fog)
+                        let result = Relit(image: image, rgba: rgba, anchor: raster.anchor, stride: stride)
+                        done.withLock { $0 = result }
+                    }
+                    onProxy()
+                    return proxy
+                }
+            }
+            let start = CityFrameProfiler.start()
+            buffer = preparing.removeValue(forKey: model)?() ?? build()
+            CityFrameProfiler.stop(.voxelBuild, start)
+            if start != 0 { let ms = Double(CityFrameProfiler.start() - start) / 1_000_000
+                if ms > CityFrameProfiler.slowestBuild.1 { CityFrameProfiler.slowestBuild = (model.name, ms) } }
+            store(buffer, model)
+        }
         if let last, last.key.flash >= flash,
            let stamp = last.stamp, keepAlive(stamp) {
             if relighting[model] == nil {
@@ -498,6 +520,15 @@ enum CityPixelLighting {
         let stamp = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride, rgba: bytes)
         remember(stamp, key)
         return stamp }
+    // Limit peak scratch space during a province-to-street transition.
+    private static let refinements = DispatchQueue(label: "city.voxel.refine", qos: .userInitiated)
+    private func residentLOD(_ model: GeometryKey) -> Stamp? {
+        for pitch in [1, 2, 3, 6] where pitch != model.stride {
+            let alt = GeometryKey(name: model.name, angle: model.angle, stride: pitch, scale: model.scale)
+            if let stamp = lit[alt]?.stamp, keepAlive(stamp) { return stamp }
+        }
+        return nil
+    }
     private static func snapped(_ lights: [CityPixelLight], _ local: [CityPixelLight], _ scale: Float) -> [CityPixelLight] {
         guard !lights.isEmpty || !local.isEmpty else { return [] }
         var result: [CityPixelLight] = []
