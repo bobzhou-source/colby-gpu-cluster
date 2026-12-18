@@ -551,21 +551,47 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func waitUntil(_ date: Date) async -> Bool {
         try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
         return !Task.isCancelled }
+    // All retained layers use the same world transform. Insets only move
+    // the origin of their backing store, never the camera or gesture anchor.
+    private struct Crop {
+        let camera: CityCamera, size: CGSize, window: CGRect
+        init(_ view: CityCamera, _ viewport: CGSize, _ inset: CGFloat, scale: CGFloat) {
+            let limit = CGFloat(CityBaseLayerPolicy.maxTextureSide) / max(1, scale)
+            func margin(_ extent: CGFloat) -> CGFloat { min(ceil(extent * inset), max(0, floor((limit - extent) / 2))) }
+            let x = margin(viewport.width), y = margin(viewport.height)
+            window = CGRect(x: x, y: y, width: viewport.width, height: viewport.height)
+            size = CGSize(width: viewport.width + 2*x, height: viewport.height + 2*y)
+            camera = .init(scale: view.scale, translation: CGSize(width: view.translation.width + x, height: view.translation.height + y))
+        }
+        var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }
+    }
+    private func groundWindow(_ pose: CityCamera, viewport: CGSize, band: ZoomBand, world: CityScenePublication,
+                              layout: RetainedWorld) -> (key: CityBaseRenderKey, visible: CGRect, demand: CGRect) {
+        let zooming = navigation.target != nil && !navigation.isTranslating
+        let crop = Crop(pose, viewport, zooming ? 0.04 : 0.20, scale: displayScale)
+        let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: crop.size,
+            displayScale: displayScale, paletteBucket: world.palette.key, camera: crop.camera, band: band,
+            grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
+            content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id)
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: pose, viewport: viewport)
+        if zooming || band == .province { return (key, visible, crop.visible) }
+        // Request the next row before the outer edge of the sprite margin
+        // reaches it. tileRect already adds a quarter span around the crop.
+        let demand = Crop(pose, viewport, 0.35, scale: displayScale).visible
+        return (key.aligned(at: pose.scale), visible, demand)
+    }
     private func sceneLayers(_ world: CityScenePublication, layout: RetainedWorld, viewport: CGSize, live: Bool
     ) -> some View {
         let scape = layout.scape, staticPaths = layout.paths, date = world.date, mood = world.frame.mood
         let refreshState: SnapshotRefreshState = preview.map { $0.choice == .shroud ? .stale : .fresh } ?? store.refreshState(at: date)
-        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), key = CityBaseRenderKey.make(
-            geometrySignature: layout.content.geometry, viewport: viewport, displayScale: displayScale,
-            paletteBucket: world.palette.key, camera: camera, band: band, grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
-            content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths), roadConditionID: world.frame.roadCondition?.id
-        )
+        let (key, visible, wanted) = groundWindow(camera, viewport: viewport, band: band, world: world, layout: layout)
         let plate = baseCoordinator.displayFrame(for: key, visible: visible)
-        let demand = live ? CityBaseDemand(desired: key, visible: visible, scale: camera.scale,
+        let demand = live ? CityBaseDemand(desired: key, visible: wanted, scale: camera.scale,
                                            displayed: plate, interacting: false, fit: fittedCamera?.scale) : nil
         // A street opening paints the incident tile first; the atlas does not depend on another pan.
+        let resolution = max(1, floor(CGFloat(CityBaseLayerPolicy.maxTextureSide) / (max(viewport.width, viewport.height, 1) * displayScale)))
         let atlas = live && baseCoordinator.frame?.key.hasSameLayout(as: key) == true && baseCoordinator.overview?.key.hasSameLayout(as: key) != true
-            ? CityBaseDemand(overview: key, fit: fittedCamera?.scale) : nil
+            ? CityBaseDemand(overview: key, fit: fittedCamera.map { $0.scale * resolution }) : nil
         return ZStack(alignment: .bottomTrailing) {
             if live || !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
                 CityBackdropPaper(sample: world.skySample, dread: world.frame.directives.skyOmens.dread, atmosphere: world.frame.atmosphere).equatable()
@@ -579,8 +605,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let zooming = navigation.target != nil && !navigation.isTranslating
             let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
                                                  reduceMotion: reduceMotion, interacting: zooming)
-            let detail = overlay(world, layout: layout, at: date, interacting: zooming, refreshState: refreshState)
-            let resolution = max(1, floor(CGFloat(CityBaseLayerPolicy.maxTextureSide) / (max(viewport.width, viewport.height, 1) * displayScale)))
+            let raster = Crop(view, viewport, view.scale == fit.scale ? 0 : zooming ? 0.25 : 0.5, scale: displayScale)
+            let detail = overlay(world, layout: layout, at: date, crop: raster, interacting: zooming, refreshState: refreshState)
             let map = CityCamera(scale: fit.scale * resolution, translation: .init(width: fit.translation.width * resolution, height: fit.translation.height * resolution))
             let survey = Survey(key: AtlasKey(layout: staticPaths.agentLayoutID, observation: scape.observationID,
                                                palette: world.palette.key, still: reduceMotion, scale: displayScale, fit: map)) {
@@ -594,7 +620,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             Plane(content: survey, plate: baseCoordinator.overview, origin: map, scale: displayScale,
                   size: CGSize(width: viewport.width * resolution, height: viewport.height * resolution),
                   rig: navigation, current: camera, attach: { $0.survey = $1 })
-            Detail(overlay: detail, plate: plate, origin: view, rig: navigation)
+            Detail(overlay: detail, plate: plate, current: view, rig: navigation)
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -651,9 +677,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let origin = detail.host.rootView.origin, atlas = survey.host.rootView.origin
             let transform = map(origin)
             let rect = detail.host.frame.applying(transform)
+            let covered = rect.contains(detail.bounds)
             // Never dissolve between two independently sampled pixel grids.
-            let useAtlas = view.scale != origin.scale && ((view.scale > origin.scale && atlas.scale > origin.scale)
-                || (view.scale <= atlas.scale && atlas.scale < origin.scale && !rect.contains(detail.host.frame)))
+            let useAtlas = !covered && atlas.scale >= view.scale / CityBaseLayerPolicy.maxMagnification && atlas.scale < origin.scale
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             detail.pixelFilters()
@@ -661,7 +687,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             detail.layer?.opacity = useAtlas ? 0 : 1
             detail.layer?.sublayerTransform = CATransform3DMakeAffineTransform(transform)
             survey.layer?.sublayerTransform = CATransform3DMakeAffineTransform(map(atlas))
-            survey.layer?.opacity = !useAtlas && rect.contains(detail.host.frame) ? 0 : 1
+            survey.layer?.opacity = !useAtlas && covered ? 0 : 1
             CATransaction.commit()
         }
     }
@@ -760,17 +786,19 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 default: zoomFromControl(by: 1.4) }
                 return .handled } }
     private func overlay(_ world: CityScenePublication, layout: RetainedWorld, at date: Date,
-                         interacting: Bool, refreshState: SnapshotRefreshState) -> OverlayCanvas {
+                         crop: Crop, interacting: Bool, refreshState: SnapshotRefreshState) -> OverlayCanvas {
         let renderer = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
                                     densityStages: world.densityStages, isInteracting: interacting)
         let input = OverlayInput(publication: world.date, date: date, layout: layout.paths.agentLayoutID,
-            camera: camera, band: band, interacting: interacting, still: reduceMotion, theme: store.preferences.appTheme,
-            refresh: refreshState, hover: hover.point, selected: selectedPlotID, bubble: bubble?.shownAt, route: route, hud: tooltipHUD)
-        return OverlayCanvas(input: input, size: viewportSize, scale: displayScale) { [palette, bubble, hitSink] size, scale in
+            camera: crop.camera, band: band, interacting: interacting, still: reduceMotion, theme: store.preferences.appTheme,
+            refresh: refreshState, hover: hover.point.map { CGPoint(x: $0.x + crop.window.minX, y: $0.y + crop.window.minY) },
+            selected: selectedPlotID, bubble: bubble?.shownAt, route: route,
+            hud: tooltipHUD.map { $0.offsetBy(dx: crop.window.minX, dy: crop.window.minY) })
+        return OverlayCanvas(input: input, size: crop.size, scale: displayScale) { [palette, bubble, hitSink] size, scale in
             renderer.prepareOverlay(size: size, displayScale: scale, date: date, sample: world.palette.sample,
                                     palette: palette, camera: input.camera, band: input.band, frame: world.frame,
                                     refreshState: refreshState, hoverPoint: input.hover, selectedPlotID: input.selected,
-                                    bubble: bubble, route: input.route, hitSink: hitSink, tooltipHUD: input.hud) } }
+                                    bubble: bubble, route: input.route, hitSink: hitSink, tooltipHUD: input.hud, window: crop.window) } }
     private struct OverlayInput: Equatable {
         let publication, date: Date, layout: UUID, camera: CityCamera, band: ZoomBand, interacting, still: Bool
         let theme: AppTheme, refresh: SnapshotRefreshState, hover: CGPoint?, selected: String?, bubble: Date?, route: CityRoute?, hud: [CGRect]
@@ -783,10 +811,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         }
     }
     private struct Detail: View {
-        let overlay: OverlayCanvas, plate: CityBaseFrame?, origin: CityCamera, rig: Navigation
+        let overlay: OverlayCanvas, plate: CityBaseFrame?, current: CityCamera, rig: Navigation
         @State private var ready: OrderedCanvas?
         struct OrderedCanvas: View, Equatable {
-            let request: OverlayCanvas, origin: CityCamera, ground: CityBaseFrame?, draw: CityLiveDraw
+            let request: OverlayCanvas, origin: CityCamera, draw: CityLiveDraw
             nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.request == rhs.request }
             var body: some View {
                 Canvas(rendersAsynchronously: true) { context, _ in draw(&context) }
@@ -798,9 +826,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             // transforming the old host until all three can switch together.
             ZStack(alignment: .topLeading) {
                 if let ready, ready.request.input.layout == input.layout {
-                    Plane(content: ready, plate: origin == ready.origin ? plate : ready.ground,
+                    // A newly painted plate is in world coordinates. Apply
+                    // the displayed crop, never a stale in-flight ground copy.
+                    Plane(content: ready, plate: plate,
                           origin: ready.origin, scale: ready.request.scale, size: ready.request.size,
-                          rig: rig, current: origin, attach: { $0.detail = $1 })
+                          rig: rig, current: current, attach: { $0.detail = $1 })
                 } else { Color.clear }
             }
             .task(id: overlay) {
@@ -819,7 +849,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 let draw: CityLiveDraw
                 if input.band == .province { draw = await scene.ordered() }
                 else { draw = { scene.paint(&$0, nil) } }
-                if !Task.isCancelled { ready = OrderedCanvas(request: overlay, origin: origin, ground: plate, draw: draw) }
+                if !Task.isCancelled { ready = OrderedCanvas(request: overlay, origin: input.camera, draw: draw) }
             }
         }
     }
@@ -899,7 +929,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let key = demand.key, request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
                                              sample: CityPalette.sample(for: key.paletteBucket), key: key, cameraScale: demand.scale,
                                              roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field))
-        baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request) } }
+        let prior = background ? nil : baseCoordinator.frame
+        baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request, reusing: prior) } }
     private func updateBand() { let next = ZoomBand.next(from: band, scale: camera.scale)
         if next != band { band = next } }
     func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date.now, viewportHeight: CGFloat = 600, frame: CityFrameState) -> CityHUDView {
@@ -1084,10 +1115,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 prepareGround(next)
             }
         }
+        let previous = listener
         navigation.target = next
         navigation.show(camera)
         publishSound(cameraOnly: true)
-        refineZoom()
+        refineCamera(from: previous)
     }
     private func holdZoom() {
         navigation.deadline = .now + .milliseconds(28)
@@ -1118,61 +1150,51 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             await painter.warmPavilions(world, camera: pose, viewport: viewportSize, scale: displayScale)
         }
     }
-    private func refineZoom() {
-        guard navigation.preparation == nil, let target = navigation.target else { return }
-        let atlas = navigation.survey?.host.rootView.origin.scale ?? camera.scale
-        let available = max(atlas, camera.scale)
-        guard target.scale > available * CityBaseLayerPolicy.scaleDivergence else { return }
-        // Coalesce a display interval and warm the next pitch along the
-        // gesture, keeping its stationary point fixed. This prediction only
-        // selects the backing raster; the visible camera is always the input.
-        navigation.preparation = Task {
-            do { try await Task.sleep(for: .seconds(1.0 / 60)) } catch { return }
-            guard let sample = navigation.target else { return }
-            var pose = sample
-            if sample.scale > target.scale {
-                let k = sample.scale / target.scale
-                let anchor = CGPoint(x: (k * target.translation.width - sample.translation.width) / (k - 1),
-                                     y: (k * target.translation.height - sample.translation.height) / (k - 1))
-                pose.zoom(by: min(k * k, 2), anchor: anchor, fittedScale: fittedCamera?.scale)
-                pose.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
+    private func refineCamera(from previous: CityCamera) {
+        guard let target = navigation.target, navigation.preparation == nil else { return }
+        var pose = target
+        let ratio = target.scale / camera.scale
+        if ratio == 1 {
+            let dx = target.translation.width - camera.translation.width
+            let dy = target.translation.height - camera.translation.height
+            guard abs(dx) > viewportSize.width * 0.27 || abs(dy) > viewportSize.height * 0.27 else { return }
+            func lead(_ velocity: CGFloat, _ span: CGFloat) -> CGFloat {
+                (velocity * 5).clamped(to: -0.20 * span ... 0.20 * span)
             }
-            await prepareCamera(pose)
-            guard !Task.isCancelled, let latest = navigation.target else { return }
+            pose.translation.width += lead(target.translation.width - previous.translation.width, viewportSize.width)
+            pose.translation.height += lead(target.translation.height - previous.translation.height, viewportSize.height)
+        } else {
+            let factor = target.scale / previous.scale
+            // A predictive raster is ahead of the lens, not a request to
+            // switch back a tier. Test only the edge we're moving towards.
+            guard factor > 1 ? ratio >= 1.07 : factor < 1 ? ratio <= 0.90 : true else { return }
+            if factor != 1 {
+                let anchor = CGPoint(x: (factor * previous.translation.width - target.translation.width) / (factor - 1),
+                                     y: (factor * previous.translation.height - target.translation.height) / (factor - 1))
+                pose.zoom(by: pow(factor, 6).clamped(to: 0.80...1.32), anchor: anchor, fittedScale: fittedCamera?.scale)
+            }
+        }
+        pose.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
+        // Input only commits the camera transform. Publish a single new
+        // backing window outside AppKit's event and layout transaction.
+        navigation.preparation = Task { @MainActor [pose] in
+            guard !Task.isCancelled else { return }
             navigation.preparation = nil
-            // A fast wheel burst can cross multiple tiers during a single bake.
-            // Never spend a synchronous Canvas draw on an already obsolete tier.
-            if latest.scale > available, latest.scale >= pose.scale,
-               latest.scale <= pose.scale * CityBaseLayerPolicy.scaleDivergence {
-                camera = pose
-                updateBand()
-            }
-            refineZoom()
+            prepareGround(pose)
+            camera = pose
+            updateBand()
         }
     }
     private func prepareGround(_ target: CityCamera) {
         if let layout, let world = publication {
-            let paths = layout.paths, frame = world.frame
-            let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: viewportSize,
-                displayScale: displayScale, paletteBucket: world.palette.key, camera: target,
-                band: ZoomBand.next(from: band, scale: target.scale), grade: frame.atmosphere.grade,
-                snowEpoch: frame.directives.world.field.snowEpoch, content: CityBaseLayerPolicy.contentBounds(staticPaths: paths),
-                roadConditionID: frame.roadCondition?.id)
-            let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: target, viewport: viewportSize)
-            if let request = CityBaseDemand(desired: key, visible: visible, scale: target.scale,
+            let next = ZoomBand.next(from: band, scale: target.scale)
+            let (key, visible, wanted) = groundWindow(target, viewport: viewportSize, band: next, world: world, layout: layout)
+            if let request = CityBaseDemand(desired: key, visible: wanted, scale: target.scale,
                 displayed: baseCoordinator.displayFrame(for: key, visible: visible), interacting: false, fit: fittedCamera?.scale),
                request != navigation.prefetched {
                 navigation.prefetched = request
-                requestBase(request, layout: layout, frame: frame)
+                requestBase(request, layout: layout, frame: world.frame)
             }
-        }
-    }
-    private func prepareCamera(_ target: CityCamera) async {
-        prepareGround(target)
-        if let layout, let world = publication {
-            let painter = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
-                                       densityStages: world.densityStages)
-            await painter.warmPavilions(world, camera: target, viewport: viewportSize, scale: displayScale)
         }
     }
     private func settleCamera() {
@@ -1180,12 +1202,14 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
               cameraFlight == nil, let target = navigation.target else { return }
         navigation.preparation?.cancel()
         navigation.preparation = Task {
-            await prepareCamera(target)
             guard !Task.isCancelled else { return }
+            // Do not serialize gesture release behind a pavilion bake. New
+            // voxel rasters already publish asynchronously into the live view.
             navigation.preparation = nil
             guard navigation.target == target, navigation.drag == nil, navigation.magnification == nil,
-                  navigation.deadline == nil, cameraFlight == nil else { refineZoom(); return }
+                  navigation.deadline == nil, cameraFlight == nil else { return }
             navigation.target = nil
+            prepareGround(target)
             camera = target
             updateBand()
             if navigation.zoomed {

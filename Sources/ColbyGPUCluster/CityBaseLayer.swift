@@ -8,9 +8,25 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
     let content: CGRect, band: ZoomBand, grade: Grade
     var snowEpoch: UInt32 = 0
     var roadConditionID: UUID?
+    private(set) var gridAligned = false
     func hasSamePaint(as other: Self) -> Bool {
         hasSameLayout(as: other) && roadConditionID == other.roadConditionID && paletteBucket == other.paletteBucket && displayScale == other.displayScale && band == other.band && grade == other.grade && snowEpoch == other.snowEpoch }
     func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content }
+    // Keep the outer crop on whole cache-cell boundaries. A shallow
+    // diagonal pan then needs one incoming row, not four partial edges.
+    func aligned(at scale: CGFloat) -> Self {
+        let pitch = max(1, displayScale) * scale
+        guard pitch > 0, !tile.isEmpty, !tile.contains(content) else { return self }
+        let side = CGFloat(CityGroundPlate.tilePixels) / pitch
+        let lo = CGPoint(x: floor(tile.minX / side) * side, y: floor(tile.minY / side) * side)
+        let hi = CGPoint(x: ceil(tile.maxX / side) * side, y: ceil(tile.maxY / side) * side)
+        let extent = CGRect(x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y).intersection(content)
+        guard !extent.isEmpty, max(extent.width, extent.height) * pitch <= CGFloat(CityBaseLayerPolicy.maxTextureSide) else { return self }
+        var key = self
+        key.tile = extent
+        key.gridAligned = true
+        return key
+    }
     static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand, grade: Grade = .clear, snowEpoch: UInt32 = 0, content: CGRect = .infinite,
                      roadConditionID: UUID? = nil) -> Self {
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), tile = CityBaseLayerPolicy.tileRect(visible: visible, content: content,
@@ -18,6 +34,8 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
         return Self(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale, scaleBucket: CityBaseLayerPolicy.scaleBucket(for: camera.scale),
                     tile: tile, content: content, band: band, grade: grade.plate, snowEpoch: snowEpoch, roadConditionID: roadConditionID) } }
 struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: CGFloat
+    // Plowing and snow are in field coordinates, independent of the lens.
+    var snow: CGImage?
     // Use actual pixel dimensions: the ceiled image extends beyond the requested tile.
     var projectedRect: CGRect { image.cityRect(at: key.tile.origin, scale: pixelScale) } }
 enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .milliseconds(100), scaleDivergence: CGFloat = 1.4
@@ -45,8 +63,11 @@ enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .millisecond
             return area.isEmpty ? rect : area }
         guard grid >= 0.001 else { return clipped(visible) }
         let padded = visible.cityInset(-margin)
-        func snap(_ lo: CGFloat, _ hi: CGFloat) -> (CGFloat, CGFloat) { let start = floor(lo / grid) * grid
-            return (start, max(grid, ceil(hi / grid) * grid - start)) }
+        func snap(_ lo: CGFloat, _ hi: CGFloat) -> (CGFloat, CGFloat) {
+            // Share a pixel lattice even at arbitrary pinch magnifications.
+            let step = max(1, floor(grid * pixelScale)) / pixelScale
+            let start = floor(lo / step) * step
+            return (start, max(step, ceil(hi / step) * step - start)) }
         let (x, w) = snap(padded.minX, padded.maxX), (y, h) = snap(padded.minY, padded.maxY)
         return clipped(CGRect(x: x, y: y, width: w, height: h)) }
     static func scaleDiverges(_ rendered: CGFloat, from current: CGFloat) -> Bool { guard rendered.isFinite, current.isFinite, rendered > 0, current > 0 else { return true }
@@ -60,6 +81,7 @@ enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .millisecond
         return !covers(displayed, desired: desired, visible: visible, scale: scale) }
     static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey, visible: CGRect) -> Bool {
         frameKey.hasSameLayout(as: desiredKey) && !visible.isNull && coversContent(frameKey, visible: visible) }
+    static let maxMagnification: CGFloat = 1.5
     private static func coversContent(_ key: CityBaseRenderKey, visible: CGRect) -> Bool { let needed = visible.intersection(key.content)
         return needed.isEmpty || key.tile.cityInset(-0.000_001).contains(needed) }
     // A cache bucket can survive a zoom, but its raster may still need a one-to-one redraw.
@@ -72,7 +94,10 @@ enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .millisecond
     static func samplesOneToOne(pixelScale: CGFloat, cameraScale: CGFloat, displayScale: CGFloat) -> Bool { let device = cameraScale * max(displayScale, 1)
         return device > 0 && pixelScale > 0 && abs(pixelScale / device - 1) < 0.000_1 }
     static func rasterSize(tile: CGRect, scaleBucket: CGFloat, displayScale: CGFloat) -> (width: Int, height: Int, pixelScale: CGFloat) { let scale = max(scaleBucket, 0.05) * max(displayScale, 1)
-        func pixels(_ side: CGFloat, _ density: CGFloat) -> Int { max(1, Int(ceil(side * density))) }
+        func pixels(_ side: CGFloat, _ density: CGFloat) -> Int {
+            let n = side * density
+            return max(1, Int(abs(n - n.rounded()) < 1e-8 ? n.rounded() : ceil(n)))
+        }
         let w = pixels(tile.width, scale), h = pixels(tile.height, scale)
         guard max(w, h) > maxTextureSide else { return (w, h, scale) }
         let capped = scale * (CGFloat(maxTextureSide) / CGFloat(max(w, h)))
@@ -243,39 +268,76 @@ enum CityHospitalGround {
     /// Live pavement overlays land on the same hard pixel edges as the cached plate beneath them.
     private static var crisp: FillStyle { FillStyle(antialiased: false) }
 }
-enum CityGroundPlate { static let maxBands = 4, minBandRows = 192
+enum CityGroundPlate { static let maxBands = 4
     private struct UncheckedPixels: @unchecked Sendable { let base: UnsafeMutableRawPointer }
-    static func render(_ request: CityGroundPlateRequest, inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? { let tile = request.key.tile
+    static let tilePixels = 1024
+    static func render(_ request: CityGroundPlateRequest, inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? {
+        render(request, reusing: nil, inspectSnow: inspectSnow)
+    }
+    static func render(_ request: CityGroundPlateRequest, reusing prior: CityBaseFrame?,
+                       inspectSnow: ((CGImage) -> Void)? = nil) -> CityBaseFrame? { let tile = request.key.tile
         guard !tile.isEmpty else { return nil }
         let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale), bytesPerRow = raster.width * 4
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        @Sendable func bitmap(_ data: UnsafeMutableRawPointer?, rows: Int) -> CGContext? {
-            CGContext(data: data, width: raster.width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CityRGBABitmap.format.rawValue) }
-        guard let cg = bitmap(nil, rows: raster.height), let pixels = cg.data else { return nil }
-        cg.clear(CGRect(x: 0, y: 0, width: raster.width, height: raster.height))
-        // Each context owns disjoint rows and shifts the same world transform by whole pixels.
-        let bands = max(1, min(ProcessInfo.processInfo.activeProcessorCount, maxBands, raster.height / minBandRows))
-        let snow = request.snow?.image(request, colorSpace: colorSpace)
+        @Sendable func bitmap(_ data: UnsafeMutableRawPointer?, width: Int, rows: Int) -> CGContext? {
+            CGContext(data: data, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: CityRGBABitmap.format.rawValue) }
+        guard let cg = bitmap(nil, width: raster.width, rows: raster.height), let pixels = cg.data else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: raster.width, height: raster.height)
+        // CoreGraphics rounds clipped diagonals at the *clip* boundary.
+        // Always paint the same world tile, never an arbitrary exposed sliver.
+        // Only cells with exactly the same clip on both frames can be copied.
+        let pitch = raster.pixelScale, side = tilePixels
+        func blit() -> CGRect {
+            guard request.key.gridAligned, let prior, prior.key.gridAligned,
+                  prior.pixelScale == pitch, request.key.hasSamePaint(as: prior.key) else { return .null }
+            let dx = (prior.key.tile.minX - tile.minX) * pitch, dy = (prior.key.tile.minY - tile.minY) * pitch
+            guard abs(dx - dx.rounded()) < 0.00001, abs(dy - dy.rounded()) < 0.00001 else { return .null }
+            let frame = CGRect(x: dx.rounded(), y: dy.rounded(), width: CGFloat(prior.image.width), height: CGFloat(prior.image.height))
+            guard frame.intersects(bounds) else { return .null }
+            cg.setBlendMode(.copy)
+            cg.interpolationQuality = .none
+            cg.draw(prior.image, in: CGRect(x: frame.minX, y: bounds.height - frame.maxY, width: frame.width, height: frame.height))
+            return frame
+        }
+        let source = blit()
+        let snow = request.snow.flatMap { field -> CGImage? in
+            if let prior, let image = prior.snow, prior.key.hasSameLayout(as: request.key),
+               prior.key.snowEpoch == request.key.snowEpoch, prior.key.paletteBucket == request.key.paletteBucket,
+               prior.key.roadConditionID == request.key.roadConditionID { return image }
+            return field.image(request, colorSpace: colorSpace)
+        }
         if let snow { inspectSnow?(snow) }
-        @Sendable func draw(_ strip: CGContext, top: Int, bottom: Int) {
-            strip.interpolationQuality = .none
-            // Ground art is pixel art: every fill and clip lands on whole device pixels, never blended vector edges.
-            strip.setAllowsAntialiasing(false)
-            strip.setShouldAntialias(false)
-            strip.translateBy(x: 0, y: CGFloat(bottom))
-            strip.scaleBy(x: 1, y: -1)
-            strip.scaleBy(x: raster.pixelScale, y: raster.pixelScale)
-            strip.translateBy(x: -tile.minX, y: -tile.minY)
-            let bandRect = CGRect(x: tile.minX, y: tile.minY + CGFloat(top) / raster.pixelScale, width: tile.width, height: CGFloat(bottom - top) / raster.pixelScale)
-            CityGroundPlatePainter(request: request, context: strip, visible: bandRect.cityInset(-8), pixelScale: raster.pixelScale).draw(snow: snow) }
-        if bands == 1 {
-            draw(cg, top: 0, bottom: raster.height)
-        } else {
-            let buffer = UncheckedPixels(base: pixels)
-            DispatchQueue.concurrentPerform(iterations: bands) { band in
-                let top = band * raster.height / bands, bottom = (band + 1) * raster.height / bands
-                if let strip = bitmap(buffer.base + top * bytesPerRow, rows: bottom - top) { draw(strip, top: top, bottom: bottom) } } }
-        return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: raster.pixelScale) } } }
+        func start(_ x: CGFloat) -> Int {
+            let pixel = (x * pitch).rounded()
+            return Int(floor(pixel / CGFloat(side))) * side - Int(pixel)
+        }
+        // New zoom levels have no shared texels. Split those by scanline
+        // instead of walking all the world's vector paths per cache cell.
+        let scroll = request.key.gridAligned, limit = min(maxBands, ProcessInfo.processInfo.activeProcessorCount)
+        let x0 = scroll ? start(tile.minX) : 0, y0 = scroll ? start(tile.minY) : 0
+        let w = scroll ? side : raster.width
+        let h = scroll ? side : max(192, (raster.height + limit - 1) / limit)
+        let cols = (raster.width - x0 + w - 1) / w, rows = (raster.height - y0 + h - 1) / h
+        let workers = min(rows * cols, limit), buffer = UncheckedPixels(base: pixels)
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            for i in stride(from: worker, to: rows * cols, by: workers) {
+                let cell = CGRect(x: x0 + (i % cols) * w, y: y0 + (i / cols) * h, width: w, height: h)
+                let piece = bounds.intersection(cell)
+                if !source.isNull, source.intersection(cell) == piece { continue }
+                let offset = Int(piece.minY) * bytesPerRow + Int(piece.minX) * 4
+                guard let ctx = bitmap(buffer.base + offset, width: Int(piece.width), rows: Int(piece.height)) else { continue }
+                ctx.clear(CGRect(origin: .zero, size: piece.size))
+                ctx.interpolationQuality = .none
+                ctx.setAllowsAntialiasing(false)
+                ctx.translateBy(x: -piece.minX, y: piece.maxY)
+                ctx.scaleBy(x: pitch, y: -pitch)
+                ctx.translateBy(x: -tile.minX, y: -tile.minY)
+                let visible = CGRect(x: tile.minX + piece.minX / pitch, y: tile.minY + piece.minY / pitch,
+                                     width: piece.width / pitch, height: piece.height / pitch)
+                CityGroundPlatePainter(request: request, context: ctx, visible: visible.cityInset(-8), pixelScale: pitch).draw(snow: snow)
+            }
+        }
+        return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: pitch, snow: snow) } } }
 @MainActor
 @Observable
 final class CityBaseRenderCoordinator {
@@ -291,7 +353,14 @@ final class CityBaseRenderCoordinator {
         guard !visible.isNull else { return nil }
         func covering(_ candidate: CityBaseFrame) -> CityBaseFrame? { CityBaseLayerPolicy.canDisplay(candidate.key, for: key, visible: visible) ? candidate : nil }
         func compatible(_ candidate: CityBaseFrame) -> CityBaseFrame? { candidate.key.hasSameLayout(as: key) ? candidate : nil }
-        return frame.flatMap(covering) ?? overview.flatMap(covering) ?? overview.flatMap(compatible) ?? frame.flatMap(compatible) }
+        if let frame, let current = covering(frame) { return current }
+        // A prefetch may run ahead of the lens. Preserve its high-resolution
+        // predecessor until the next window is ready; never replace an entire
+        // street with a magnified Fit because one edge crossed a boundary.
+        if let frame, let overview, frame.pixelScale * CityBaseLayerPolicy.maxMagnification >= key.displayScale * key.scaleBucket,
+           overview.pixelScale * CityBaseLayerPolicy.maxMagnification < frame.pixelScale, frame.key.tile.intersects(visible),
+           frame.key.hasSamePaint(as: key) { return frame }
+        return overview.flatMap(covering) ?? overview.flatMap(compatible) ?? frame.flatMap(compatible) }
     // Camera crops coalesce without replacing the one atlas build; both use the same worker slot.
     func request(key: CityBaseRenderKey, delay: Duration, background: Bool = false, render: @escaping @Sendable () -> CityBaseFrame?) {
         let request = Request(key: key, render: render)
@@ -329,7 +398,9 @@ final class CityBaseRenderCoordinator {
             let rendered = await Task.detached(priority: .userInitiated, operation: request.render).value
             guard let self, !Task.isCancelled, let rendered, rendered.key == request.key,
                   pending?.key.hasSameLayout(as: request.key) != false else { return }
-            if !background, pending == nil || frame?.key.hasSameLayout(as: request.key) != true { frame = rendered }
+            // A valid intermediate crop is the source of the next scroll
+            // blit. Waiting for the pointer to stop starves long gestures.
+            if !background { frame = rendered }
             if rendered.key.tile.contains(rendered.key.content) {
                 overview = rendered
                 if pendingOverview?.key.hasSameLayout(as: rendered.key) == true { pendingOverview = nil } } } } }

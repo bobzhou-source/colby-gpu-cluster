@@ -179,9 +179,12 @@ struct CrowdDots {
   }
   func prepareOverlay(size: CGSize, displayScale: CGFloat, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera,
     band: ZoomBand, frame: CityFrameState, refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?,
-    bubble: CityWhyBubble?, route: CityRoute?, hitSink: CitySceneHitSink?, tooltipHUD: [CGRect]) -> Overlay {
+    bubble: CityWhyBubble?, route: CityRoute?, hitSink: CitySceneHitSink?, tooltipHUD: [CGRect], window: CGRect? = nil) -> Overlay {
     let time = reduceMotion ? 0 : frame.beat
-    let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: frame.directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
+    // Live hosts resolve shake once, before adding raster margins. Direct
+    // renders have no separate presentation crop and resolve it here.
+    let camera = window == nil ? Self.impactCamera(inputCamera, size: size, band: band, fantasy: frame.directives.fantasy,
+                                                   reduceMotion: reduceMotion, interacting: isInteracting) : inputCamera
     let flash = frame.lightningFlash(reduceMotion: reduceMotion)
     CityVoxelCache.shared.beginFrame()
     Self.accretion.begin(layout: staticPaths.agentLayoutID, reduced: reduceMotion)
@@ -201,12 +204,12 @@ struct CrowdDots {
       draw(&context, &overlay, prepared)
       renderer.finishOverlay(context: &context, overlay: &overlay, pass: pass, titanBounds: titanBounds, palette: palette,
                              refreshState: refreshState, hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
-                             bubble: bubble, route: route, tooltipHUD: tooltipHUD)
+                             bubble: bubble, route: route, tooltipHUD: tooltipHUD, window: window ?? CGRect(origin: .zero, size: size))
     }
   }
   private func finishOverlay(context: inout CanvasInk, overlay: inout CanvasInk, pass: Pass, titanBounds: CGRect, palette: AppPalette,
                              refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?,
-                             bubble: CityWhyBubble?, route: CityRoute?, tooltipHUD: [CGRect]) {
+                             bubble: CityWhyBubble?, route: CityRoute?, tooltipHUD: [CGRect], window: CGRect) {
     let renderer = self, camera = pass.camera, size = pass.size, band = pass.plan.band
     let frame = pass.frame, hitSink = pass.sink, date = pass.date, labelsStart = CityFrameProfiler.start()
     defer { CityFrameProfiler.stop(.labels, labelsStart) }
@@ -227,11 +230,18 @@ struct CrowdDots {
     guard refreshState != .unavailable, let hitSink else { return }
     let opacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) } ?? 0
     func why(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: frame, scape: scape, band: band) }
+    func tip(_ title: String, at p: CGPoint, opacity: Double = 1, pointer: Bool = false) {
+      var local = overlay
+      local.translateBy(x: window.minX, y: window.minY)
+      let anchor = CGPoint(x: p.x - window.minX, y: p.y - window.minY)
+      renderer.drawWhyBubble(context: &local, text: title, at: anchor, size: window.size,
+          avoiding: tooltipHUD.map { $0.offsetBy(dx: -window.minX, dy: -window.minY) }, opacity: opacity, pointer: pointer)
+    }
     if let p = hoverPoint, !tooltipHUD.contains(where: { $0.contains(p) }), let entity = hitSink.entity(at: p), let target = entity.hitTarget,
       opacity == 0 || bubble?.target != target || bubble?.entityID != entity.id, let title = why(target) {
-      renderer.drawWhyBubble(context: &overlay, text: title, at: p, size: size, avoiding: tooltipHUD)
-    } else if let bubble, opacity > 0, let p = hitSink.bubbleAnchor(for: bubble.target, entityID: bubble.entityID, viewport: .init(origin: .zero, size: size)), let title = why(bubble.target) {
-      renderer.drawWhyBubble(context: &overlay, text: title, at: p, size: size, avoiding: tooltipHUD, opacity: opacity, pointer: true) } }
+      tip(title, at: p)
+    } else if let bubble, opacity > 0, let p = hitSink.bubbleAnchor(for: bubble.target, entityID: bubble.entityID, viewport: window), let title = why(bubble.target) {
+      tip(title, at: p, opacity: opacity, pointer: true) } }
   private func configured(_ frame: CityFrameState, _ field: Frame) -> Self {
     var renderer = self
     let directives = frame.directives

@@ -733,6 +733,36 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertFalse(CityBaseLayerPolicy.samplesOneToOne(pixelScale: 2, cameraScale: 0.75, displayScale: 2))
     }
 
+    func testScrolledGroundMatchesColdRasterIncludingDiagonalSeamsAndPaintChanges() throws {
+        let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+        let viewport = CGSize(width: 460, height: 403)
+        var camera = CityCamera.centered(on: content.cityCenter, scale: 2.925, in: viewport)
+        func request(_ palette: Int) -> CityGroundPlateRequest {
+            let key = CityBaseRenderKey.make(geometrySignature: "scroll", viewport: viewport, displayScale: 2,
+                paletteBucket: palette, camera: camera, band: .street, content: content).aligned(at: camera.scale)
+            return CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: CityPalette.sample(for: palette),
+                                          key: key, cameraScale: camera.scale)
+        }
+        func pixels(_ frame: CityBaseFrame) throws -> Data {
+            try XCTUnwrap(frame.image.dataProvider?.data) as Data
+        }
+        let bucket = CityPalette.frame(date: Date(timeIntervalSince1970: 1_765_400_000), demo: false).key
+        let first = try XCTUnwrap(CityGroundPlate.render(request(bucket)))
+        let step = CGFloat(CityGroundPlate.tilePixels) / 2
+        for (dx, dy, paint) in [(step, -step, bucket), (-2 * step, 2 * step, bucket), (0, 0, bucket + 1)] {
+            camera.translation.width += dx
+            camera.translation.height += dy
+            let next = request(paint)
+            let overlap = first.key.tile.intersection(next.key.tile)
+            XCTAssertFalse(overlap.isEmpty)
+            XCTAssertNotEqual(overlap, next.key.tile)
+            let reused = try XCTUnwrap(CityGroundPlate.render(next, reusing: first))
+            let cold = try XCTUnwrap(CityGroundPlate.render(next))
+            XCTAssertEqual(try pixels(reused), try pixels(cold))
+        }
+    }
+
     func testPlatePaintsNothingOutsideContentBounds() throws {
         let scape = CityDioramaFixture.scape
         let paths = CityDioramaFixture.paths
