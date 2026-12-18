@@ -1021,35 +1021,35 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         else { throw ArgumentError("PNG encoding failed: \(url.lastPathComponent)") }
         try data.write(to: url, options: .atomic) }
-    private static func overlay(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
-                                camera: CityCamera, band: ZoomBand, theme: AppTheme, hover: CGPoint? = nil,
-                                hitSink: CitySceneHitSink? = nil) -> some View {
-        Canvas { context, size in
-            renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
-                palette: theme.palette, camera: camera, band: band, frame: frame, refreshState: .fresh, hoverPoint: hover,
-                selectedPlotID: nil, bubble: nil, hitSink: hitSink) } }
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
                           queuePlot: CityPlot? = nil) -> CGImage? {
         let displayCamera = shaken(renderer, camera, size, band, frame.fantasy)
-        let content = ZStack {
-            Canvas { context, size in
-                let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
-                guard !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) else { return }
+        guard let image = CityInk.image(size: size, scale: scale, { context in
+            let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
+            if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) {
                 let start = CityFrameProfiler.start()
                 renderer.drawBackdrop(context: &context, size: size, sample: sample, beat: frame.beat, date: date,
                     atmosphere: frame.atmosphere, wind: frame.mood.wind, cloudTravel: frame.cloudTravel,
                     shootingStars: frame.fantasy.stars, omens: CitySkyOmens(frame: frame.fantasy))
-                CityFrameProfiler.stop(.backdrop, start) }
-            if let plate { CityCachedBaseCanvas(frame: plate, camera: displayCamera, displayScale: scale) }
-            overlay(renderer, date: date, frame: frame, sample: sample, camera: camera, band: band,
-                theme: theme, hover: hover, hitSink: hitSink)
-            if let queuePlot, let blocker = frame.directives.telemetry.ledger.fullNodeBlocker(for: queuePlot) {
-                QueueBlockerReadout(blocker: blocker, palette: theme.palette)
-                    .padding(10).background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) } }
-        .frame(width: size.width, height: size.height).environment(\.displayScale, scale)
+                CityFrameProfiler.stop(.backdrop, start)
+            }
+            if let plate {
+                let rect = CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: displayCamera)
+                context.draw(plate.image, in: rect, interpolation: plate.pixelScale > displayCamera.scale * scale ? .medium : .none)
+            }
+            renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
+                palette: theme.palette, camera: camera, band: band, frame: frame, refreshState: .fresh, hoverPoint: hover,
+                selectedPlotID: nil, bubble: nil, hitSink: hitSink)
+        }) else { return nil }
+        guard let queuePlot, let blocker = frame.directives.telemetry.ledger.fullNodeBlocker(for: queuePlot) else { return image }
+        let content = ZStack {
+            Image(decorative: image, scale: scale).interpolation(.none)
+            QueueBlockerReadout(blocker: blocker, palette: theme.palette)
+                .padding(10).background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.frame(width: size.width, height: size.height).environment(\.displayScale, scale)
         let output = ImageRenderer(content: content); output.scale = scale; return output.cgImage }
     private static func record(_ options: Options, to destination: URL, image: (Int, Int) throws -> CGImage) throws {
         guard let count = Int(exactly: (options.duration * Double(options.fps)).rounded()), count > 0,
@@ -1118,10 +1118,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             panned.translation.width += steps * 3
             panned.translation.height += steps * 1.5
             let elapsed = Double(frame) / 60, date = options.date + elapsed; let (state, surface) = sample(elapsed)
-            let overlayRenderer = ImageRenderer(content: overlay(surface.renderer, date: date, frame: state, sample: paletteFrame.sample,
-                camera: panned, band: band, theme: options.theme).frame(width: options.size.width, height: options.size.height).environment(\.displayScale, options.renderScale))
-            overlayRenderer.scale = options.renderScale
-            live.append(captureTime { _ = overlayRenderer.cgImage }.ms)
+            live.append(captureTime {
+                _ = CityInk.image(size: options.size, scale: options.renderScale) { ink in
+                    surface.renderer.drawLiveOverlay(context: &ink, size: options.size, date: date, sample: paletteFrame.sample,
+                        palette: options.theme.palette, camera: panned, band: band, frame: state, refreshState: .fresh,
+                        hoverPoint: nil, selectedPlotID: nil, bubble: nil)
+                }
+            }.ms)
             let rendered = captureTime { CityGroundPlate.render(surface.request(at: panned, palette: paletteFrame,
                 state: state)) }
             plate = rendered.value
@@ -1959,18 +1962,10 @@ enum TourCheck: String, CaseIterable {
                                                visible:.infinite,clearCourt:false,hitSink:nil)
                 let center = IsoProjection.project(plot.x+plot.w/2,plot.y+plot.d/2,z)
                 let offset = CGPoint(x:size.width/2-center.x*scale,y:size.height/2-center.y*scale)
-                let view = Canvas { ctx,_ in
-                    ctx.translateBy(x:offset.x,y:offset.y); ctx.scaleBy(x:scale,y:scale)
-                    queue.draw(context:&ctx,hitSink:nil) }.frame(width:size.width,height:size.height).environment(\.displayScale,backing)
-                // Fix both the working space and the alpha layout. ImageRenderer's
-                // inferred output can round translucent shadows differently on its first use.
-                let output = ImageRenderer(content:view)
-                guard let canvas = CGContext(data:nil,width:Int(size.width * backing),height:Int(size.height * backing),
-                    bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,
-                    bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ArgumentError("island-classes: bitmap") }
-                canvas.scaleBy(x:backing,y:backing)
-                output.render(rasterizationScale:backing) { _, draw in draw(canvas) }
-                guard let image = canvas.makeImage() else { throw ArgumentError("island-classes: render failed") }
+                guard let image = CityInk.image(size: size, scale: backing, { ctx in
+                    ctx.translateBy(x: offset.x, y: offset.y); ctx.scaleBy(x: scale, y: scale)
+                    queue.draw(context: &ctx, hitSink: nil)
+                }) else { throw ArgumentError("island-classes: render failed") }
                 let raster = try Raster(image)
                 if factor == 0 { factor = 28/raster.bounds.width }
                 let thumb = raster.thumb(factor)
@@ -2577,7 +2572,7 @@ enum TourCheck: String, CaseIterable {
                 "openingShots": shots, "peakCombatBodies": peak, "parcelsAnalytic": drops, "spillCount": spills] }
         report["violations"] = violations
         return report } } }
-@MainActor enum CityFrameProfiler {
+enum CityFrameProfiler {
     enum WorldPhase: Int, CaseIterable { case reconcile, configure, barriers, routes, orders, resolve, burn, parcels, containments }
     struct CombatTiming: Sendable {
         private var stamp: UInt64 = 0, ms = SIMD16<Double>.zero
@@ -2630,31 +2625,27 @@ enum TourCheck: String, CaseIterable {
              "directStampHits": directStampHits]
         }
     }
-    static var work = RenderWork()
-    static var isEnabled = false
-    private static var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
-    private(set) static var lastWorldMs = 0.0
-    static var slowestBuild = ("", 0.0)
-
-    // CLI phase capture belongs to the main-actor benchmark. Live simulation
-    // runs independently and must neither hop to nor mutate its counters.
-    @inline(__always) nonisolated static func start() -> UInt64 {
-        guard Thread.isMainThread else { return 0 }
-        return MainActor.assumeIsolated { isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0 }
+    private final class Counters {
+        var work = RenderWork(), enabled = false
+        var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+        var world = 0.0, slowest = ("", 0.0)
     }
-    @inline(__always) nonisolated static func stop(_ phase: Phase, _ start: UInt64) {
+    private static let lane = CityRasterLocal { Counters() }
+    static var work: RenderWork { get { lane.value.work } _modify { yield &lane.value.work } }
+    static var isEnabled: Bool { get { lane.value.enabled } set { lane.value.enabled = newValue } }
+    static var lastWorldMs: Double { lane.value.world }
+    static var slowestBuild: (String, Double) { get { lane.value.slowest } set { lane.value.slowest = newValue } }
+    @inline(__always) static func start() -> UInt64 { isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0 }
+    @inline(__always) static func stop(_ phase: Phase, _ start: UInt64) {
         guard start != 0 else { return }
-        MainActor.assumeIsolated {
-            let elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start
-            nanos[phase.rawValue] &+= elapsed
-            if phase == .world { lastWorldMs = max(lastWorldMs, Double(elapsed) / 1_000_000) }
-        }
+        let elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start, state = lane.value
+        state.nanos[phase.rawValue] &+= elapsed
+        if phase == .world { state.world = max(state.world, Double(elapsed) / 1_000_000) }
     }
-    nonisolated static func beginSteps() {
-        if Thread.isMainThread { MainActor.assumeIsolated { lastWorldMs = 0 } }
-    }
-    @inline(__always) fileprivate static func take(_ phase: Phase) -> Double { let i = phase.rawValue, elapsed = nanos[i]
-        nanos[i] = 0
+    static func beginSteps() { lane.value.world = 0 }
+    @inline(__always) fileprivate static func take(_ phase: Phase) -> Double {
+        let state = lane.value, i = phase.rawValue, elapsed = state.nanos[i]
+        state.nanos[i] = 0
         return Double(elapsed) / 1_000_000 }
     /// Milliseconds accumulated per phase since the last drain; resets them.
     static func drain() -> [Phase: Double] { Phase.allCases.reduce(into: [:]) { $0[$1] = take($1) } } }

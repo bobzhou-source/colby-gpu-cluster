@@ -1,4 +1,5 @@
 import CoreGraphics
+import os
 import Foundation
 import SwiftUI
 import simd
@@ -1868,11 +1869,17 @@ struct WorldField: Sendable {
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
   private(set) var revision = 0, closures = WorldSpace.Closures.empty
   typealias Decals = [UInt16: [DecalLevel: (Path, CGRect)]]
-  @MainActor private final class DecalFrame { let build: @Sendable () -> Decals
-    nonisolated init(_ build: @escaping @Sendable () -> Decals) { self.build = build }
-    lazy var paths = build() }
+  private final class DecalFrame: Sendable {
+    private let build: @Sendable () -> Decals
+    private let cached = OSAllocatedUnfairLock(initialState: Decals?.none)
+    init(_ build: @escaping @Sendable () -> Decals) { self.build = build }
+    var paths: Decals { cached.withLock { value in
+      if let value { return value }
+      let paths = build(); value = paths; return paths
+    } }
+  }
   private var decalFrame: DecalFrame?
-  @MainActor var decals: Decals { decalFrame?.paths ?? [:] }
+  var decals: Decals { decalFrame?.paths ?? [:] }
   private var lastDecals = -Double.infinity, dirtyDecals = false
   private static func pitch(_ r: CGRect) -> CGFloat { max(2, ceil(max(r.width, r.height) / CGFloat(maxCells) * 4) / 4) }
   func matches(_ scape: CityScape, _ paths: CitySceneStaticPaths) -> Bool { let r = paths.groundWorldBounds

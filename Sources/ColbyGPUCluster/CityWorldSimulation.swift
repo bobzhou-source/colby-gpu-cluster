@@ -3311,12 +3311,16 @@ struct CitySceneEntity: Equatable {
         let r = camera.placing(projectedVisualBounds)
         (next.visualBounds, next.hitBounds) = (r, r.insetBy(dx: -max(0, minimumHitRadius - r.width / 2), dy: -max(0, minimumHitRadius - r.height / 2)))
         return next } }
-typealias CityLiveDraw = @MainActor (inout GraphicsContext) -> Void
+typealias CityLiveDraw = (inout CityInk) -> Void
 struct CityLiveQueue {
-    @MainActor static var audit: ((CitySceneEntity) -> Void)?
-    @MainActor static var courtAudit: ((String, Bool, String, Int) -> Void)?
-    @MainActor static var spotAudit: ((CGFloat) -> Void)?
-    @MainActor static var decalAudit: ((String, UInt16) -> Void)?
+    private static let _audit = CityRasterLocal<((CitySceneEntity) -> Void)?> { nil }
+    static var audit: ((CitySceneEntity) -> Void)? { get { _audit.value } _modify { yield &_audit.value } }
+    private static let _courtAudit = CityRasterLocal<((String, Bool, String, Int) -> Void)?> { nil }
+    static var courtAudit: ((String, Bool, String, Int) -> Void)? { get { _courtAudit.value } _modify { yield &_courtAudit.value } }
+    private static let _spotAudit = CityRasterLocal<((CGFloat) -> Void)?> { nil }
+    static var spotAudit: ((CGFloat) -> Void)? { get { _spotAudit.value } _modify { yield &_spotAudit.value } }
+    private static let _decalAudit = CityRasterLocal<((String, UInt16) -> Void)?> { nil }
+    static var decalAudit: ((String, UInt16) -> Void)? { get { _decalAudit.value } _modify { yield &_decalAudit.value } }
     private final class Box { typealias Scene = CityDepthScene<CityLiveDraw>
         private static let lock = NSLock()
         nonisolated(unsafe) private static var pool: [Scene] = []
@@ -3333,36 +3337,19 @@ struct CityLiveQueue {
     mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
         if !isKnownUniquelyReferenced(&box) { box = Box(box.scene) }
         box.scene.add(entity, payload: draw) }
-    struct Composite: Sendable {
-        let order: [Int], clips: [CityProvinceDepth.Clip]?
-    }
-    // A frozen value snapshot is safe to order and clip on a worker. The
-    // payloads themselves remain main-actor functions; only Canvas calls them.
-    @MainActor func compose(interactive: Bool) async -> Composite {
-        let scene = box.scene, index = provinceDepth?.index
-        return await Task.detached(priority: .userInitiated) {
-            let order = scene.paintOrder()
-            let clips = index.map { index in
-                var scratch = index.scratch()
-                return order.map { index.clip(scene.items[$0].entity, interactive: interactive, scratch: &scratch) }
-            }
-            return Composite(order: order, clips: clips)
-        }.value
-    }
-    @MainActor func draw(context c: inout GraphicsContext, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true, prepared: Composite? = nil) {
+    func draw(context c: inout CityInk, hitSink sink: CitySceneHitSink?, recording: CityProvinceDepth? = nil, drawGroundShadows: Bool = true) {
         if drawGroundShadows { let start = CityFrameProfiler.start()
             shadows.drawGround(in: &c)
             CityFrameProfiler.stop(.groundShadows, start) }
-        let scene = box.scene, sort = CityFrameProfiler.start(), order = prepared?.order ?? scene.paintOrder()
+        let scene = box.scene, sort = CityFrameProfiler.start(), order = scene.paintOrder()
         CityFrameProfiler.stop(.depthSort, sort)
         let start = CityFrameProfiler.start()
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.drawItems += order.count }
-        for (position, index) in order.enumerated() { let item = scene.items[index]
+        for index in order { let item = scene.items[index]
             Self.audit?(item.entity)
             let phase = CityFrameProfiler.isEnabled ? CityFrameProfiler.kind(item.entity.id) : nil
             let drawStart = phase == nil ? 0 : CityFrameProfiler.start()
-            if let clips = prepared?.clips { clips[position].draw(item.entity, in: c, sink: sink, paint: item.payload) }
-            else if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
+            if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
                 recording?.record(item.entity.box)
                 sink?.record(item.entity)
                 item.payload(&c) }
@@ -3454,7 +3441,7 @@ enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight = CGFloat(
             if let r = silo { Ruins.siloFootings(&stack, radius: Int(r.width / 2), x: Int(r.midX), y: Int(r.midY), unit: 1, seed: seed) } }
         return stack } }
 extension CityRenderer {
-    func drawSuccession(context: inout GraphicsContext, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteLifecycle?) {
+    func drawSuccession(context: inout CityInk, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteLifecycle?) {
         guard site?.occupancy == .free, wear > 0 else { return }
         let variant = cityStableByteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale)
         let layout = wear.footingsOnly ? p.civicArchetype : nil, key = "site.ground.\(w).\(d).\(wear.wearByte).true.\(variant).\(layout?.rawValue ?? "")"

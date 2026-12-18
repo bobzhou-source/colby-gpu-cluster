@@ -3504,7 +3504,7 @@ extension CityRenderer {
     } }
   func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
     CityVoxelWatercraft.ferryBox(center: ferry.worldPosition, angle: CityVoxelWatercraft.ferryAngle(ferry)).projectedBounds.cityInset(-1) }
-  func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?, date: Date) {
+  func drawFerryFX(context: inout CityInk, lantern: CGPoint, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?, date: Date) {
     func toot(_ progress: Double, _ intensity: Double, _ offset: CGFloat = 0) {
       let t = reduceMotion ? 0.3 : progress, source = CGPoint(x: lantern.x + offset, y: lantern.y - 4)
       var draw = context

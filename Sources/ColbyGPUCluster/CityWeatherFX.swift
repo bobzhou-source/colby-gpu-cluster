@@ -327,7 +327,7 @@ enum CityWeatherFX {
             let drift = speed * (0.6 + noise(i, 3) * 0.55), radius = 3.4 + noise(i, 4) * 4.2
             return (worldBounds.minX + Motion.cycle(noise(i, 1) * w + drift, period: w), worldBounds.minY + Motion.cycle(noise(i, 2) * h + drift * 0.32, period: h),
                     radius, radius * (0.52 + noise(i, 5) * 0.22), alpha * (0.8 + 0.2 * noise(i, 6)), dark) } }
-    static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout GraphicsContext, sample: CityPalette.Sample, visible: CGRect) {
+    static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout CityInk, sample: CityPalette.Sample, visible: CGRect) {
         let visibility = smooth(unit(1 - sample.night / 0.30))
         for s in shadows where s.alpha * visibility > 0.02 && min(s.radiusX, s.radiusY) > 0.2 {
             let p = IsoProjection.project(s.x, s.y), span = hypot(s.radiusX, s.radiusY)
@@ -359,11 +359,11 @@ enum CityWeatherFX {
         // coverage turned into 21-device-pixel checks at maximum street zoom.
         let level = floor(23 * swell * swell + Double(CityBayer.rank(x, y)) / 16)
         return UInt32(level) * 0x04040404 }
-    private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
+    private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> CGImage {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
-        return Image(decorative: CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB), scale: 1).interpolation(.none) }
-    static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sky: CityPixelLighting.Sky, time: TimeInterval) {
+        return CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB) }
+    static func drawShroud(in context: CityInk, ground: Path, visible: CGRect, sky: CityPixelLighting.Sky, time: TimeInterval) {
         var mist = context
         mist.clip(to: ground, style: FillStyle(antialiased: false))
         let area = Path(visible)
@@ -410,7 +410,7 @@ enum CityWeatherFX {
             }
         }
     }
-    static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, sky: CityPixelLighting.Sky, reduceMotion: Bool) {
+    static func drawPrecipitation(_ batch: PrecipBatch, in context: inout CityInk, atmosphere: CityAtmosphere, sky: CityPixelLighting.Sky, reduceMotion: Bool) {
         let precipitation = Curve.ss(0, 0.3, atmosphere.precip), still = reduceMotion ? 0.6 : 1.0
         for (index, path) in batch.bins.enumerated() where !path.isEmpty {
             let i = index % PrecipBatch.inks.count, band = index / PrecipBatch.inks.count
@@ -446,7 +446,7 @@ enum CityWeatherFX {
             surface.addRect(strip)
             if row == -1 || row == 2 { glints.addRect(grid.rect(strip.minX + reach * 0.35, p.y + dy, reach, fxTexel)) } }
         return PuddleInk(surface: surface, glints: glints) }
-    static func drawPuddles(_ decals: [PuddleInk], visible: [Int], in context: inout GraphicsContext, sample: CityPalette.Sample, intensity: Double) {
+    static func drawPuddles(_ decals: [PuddleInk], visible: [Int], in context: inout CityInk, sample: CityPalette.Sample, intensity: Double) {
         var surface = Path(), glints = Path()
         for i in visible {
             surface.addPath(decals[i].surface)
@@ -455,7 +455,7 @@ enum CityWeatherFX {
         context.fill(surface, with: .color(Color(red: 0.065, green: 0.083, blue: 0.115).opacity(0.63 * intensity)), style: hardEdge)
         let sheen = Color(red: 0.44, green: 0.52, blue: 0.59)
         context.fill(glints, with: .color(sheen.opacity(0.24 * intensity * (1 - 0.55 * sample.night))), style: hardEdge) }
-    static func drawPuddleRipples(_ ripples: [Ripple], in context: inout GraphicsContext, sample: CityPalette.Sample) {
+    static func drawPuddleRipples(_ ripples: [Ripple], in context: inout CityInk, sample: CityPalette.Sample) {
         let pigment = RGB.mix(Ink.water, Ink.paper, 0.25 + sample.night * 0.2)
         for r in ripples {
             let alpha = r.alpha * (0.45 + 0.55 * (1 - sample.night)) * 0.7
@@ -482,7 +482,7 @@ enum CityWeatherFX {
             let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
             return intensity * Curve.ss(0.4, 0.3, d) }
         return max(pulse(slot), pulse(slot - 1)) }
-    static func drawLightningScreen(context: inout GraphicsContext, size: CGSize, flash: Double,
+    static func drawLightningScreen(context: inout CityInk, size: CGSize, flash: Double,
                                     time: TimeInterval = 0, targets: (CGPoint?, CGPoint?) = (nil, nil), eldritch: Double = 0) {
         guard flash > 0.02, flash.isFinite, size.width > 2, size.height > 2 else { return }
         let wash = min(1, flash), screen = CityPixelGrid.screen
@@ -516,7 +516,7 @@ enum CityWeatherFX {
         var result: [AmbientParticle] = []
         Parcels.ambient(time: time, atmosphere: atmosphere, sample: sample, anchors: anchors, every: max(1, anchors.count / 40)) { result.append($0) }
         return result }
-    static func drawDomeArcs(context: inout GraphicsContext, center: CGPoint, radius: CGFloat, time: TimeInterval) {
+    static func drawDomeArcs(context: inout CityInk, center: CGPoint, radius: CGFloat, time: TimeInterval) {
         guard radius > 1, radius.isFinite else { return }
         let core = RGB.mix(Ink.paper, Ink.water, 0.25), reach = min(radius, 80) / 7
         for arc in 0..<3 {
@@ -552,13 +552,13 @@ enum CityWeatherFX {
     static func hazardBeaconOn(at p: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
         reduceMotion || Motion.wave(time, hz: 6.2 / (2 * .pi), phase: noise(hash(Int(p.x * 4), Int(p.y * 4)), 9) * 2 * .pi) > 0
     }
-    static func drawIslandCrystalGlow(context: inout GraphicsContext, at p: CGPoint, load: Double,
+    static func drawIslandCrystalGlow(context: inout CityInk, at p: CGPoint, load: Double,
                                       time: TimeInterval, era: CityRuntimeEra, crystalBlue: Bool) {
         let maturity = Double(era.rawValue) / 5, pulse = 0.85 + 0.15 * Motion.wave(time, hz: 2.2 / (2 * .pi))
         let glow = min(1, (0.16 + 0.62 * unit(load) + 0.24 * maturity) * pulse)
         let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)
         CityPixelGrid.wash(&context, at: p, rx: 5 + 2 * maturity, ry: 7 + 4 * maturity, color: hue.color.opacity(0.42 * glow)) }
-    static func drawArrivalDust(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
+    static func drawArrivalDust(context: inout CityInk, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress)
         guard alpha > 0.02 else { return }
         let path = Path { for i in 0..<22 {
@@ -566,7 +566,7 @@ enum CityWeatherFX {
             let size = i.isMultiple(of: 3) ? block : fxTexel
             $0.addRect(grid.rect(p.x + cos(angle) * radius, p.y + sin(angle) * radius * squash, size, size)) } }
         fill(&context, path, .mix(Ink.road, Ink.paper, 0.4), alpha * 0.65) }
-    static func drawEntranceFlare(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
+    static func drawEntranceFlare(context: inout CityInk, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress), height = max(fxTexel, grid.snap(8 + unit(progress) * 18))
         guard alpha > 0.02 else { return }
         let pigment = RGB.mix(Ink.paper, Ink.marigold, 0.3)
@@ -574,7 +574,7 @@ enum CityWeatherFX {
         rect(&context, p.x - fxTexel, p.y - 4 * fxTexel, 3 * fxTexel, 4 * fxTexel, pigment, alpha)
         if alpha * 0.4 > 0.02 { CityPixelGrid.wash(&context, at: p, rx: 6 + progress * 4, ry: 3, color: Ink.marigold.color.opacity(alpha * 0.4)) }
     }
-    static func drawHeartBurst(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
+    static func drawHeartBurst(context: inout CityInk, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress)
         guard alpha > 0.02 else { return }
         for i in 0..<3 {
@@ -582,7 +582,7 @@ enum CityWeatherFX {
             let path = Path { for (dx, dy, width): (CGFloat, CGFloat, CGFloat) in [(0, 0, 2), (3, 0, 2), (0, 1, 5), (1, 2, 3), (2, 3, 1)] {
                 $0.addRect(grid.rect(x + dx * block, y + dy * block, width * block, block)) } }
             fill(&context, path, Ink.coral, alpha * (1 - Double(i) * 0.15)) } }
-    static func drawHornSpark(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
+    static func drawHornSpark(context: inout CityInk, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress), radius = 2 + unit(progress) * 8
         guard alpha > 0.02 else { return }
         for i in 0..<6 {
@@ -590,9 +590,9 @@ enum CityWeatherFX {
             let x = p.x + dx * radius, y = p.y + dy * radius, tint = i.isMultiple(of: 2) ? Ink.sun : Ink.marigold
             rect(&context, x, y, block, block, tint, alpha)
             rect(&context, x - dx * block, y - dy * block, fxTexel, fxTexel, tint, alpha * 0.75) } }
-    private static func fill(_ context: inout GraphicsContext, _ path: Path, _ color: RGB, _ alpha: Double) {
+    private static func fill(_ context: inout CityInk, _ path: Path, _ color: RGB, _ alpha: Double) {
         context.fill(path, with: .color(color.color.opacity(alpha)), style: FillStyle(antialiased: false)) }
-    private static func rect(_ context: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: RGB, _ alpha: Double) {
+    private static func rect(_ context: inout CityInk, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: RGB, _ alpha: Double) {
         if alpha > 0.02 { fill(&context, Path(grid.rect(x, y, w, h)), color, min(1, alpha)) } } }
 
 extension Parcels {
@@ -634,7 +634,7 @@ extension Parcels {
     // One path per ink/opacity band, in first-use order. Quantizing the twinkle
     // opacity lets the fireflies share draws without making them pulse in sync.
     private struct InkBand: Hashable { let tint: Color, alpha: Int }
-    static func drawAmbient<S: Sequence>(_ context: inout GraphicsContext, time: Double, atmosphere: CityAtmosphere,
+    static func drawAmbient<S: Sequence>(_ context: inout CityInk, time: Double, atmosphere: CityAtmosphere,
                                          sky: CityPixelLighting.Sky, anchors: S) where S.Element == CGPoint {
         var slots: [InkBand: Int] = [:], bins: [(InkBand, Path)] = []
         func add(_ rect: CGRect, _ tint: Color, _ alpha: Double, _ cross: CGRect? = nil) {
@@ -661,7 +661,7 @@ extension Parcels {
         emit(core.insetBy(dx: -block, dy: 0), tint, alpha * 0.22, core.insetBy(dx: 0, dy: -block))
         emit(core, tint, alpha * 0.72, nil)
         emit(grid.rect(at.x - texel, at.y - texel, block, block), Ink.paper.color, alpha, nil) }
-    static func drawFirefly(_ context: inout GraphicsContext, at: CGPoint, tint: Color, alpha: Double) {
+    static func drawFirefly(_ context: inout CityInk, at: CGPoint, tint: Color, alpha: Double) {
         guard alpha > 0.02 else { return }
         firefly(at, tint, alpha) { rect, color, opacity, cross in
             let path = Path { $0.addRect(rect); if let cross { $0.addRect(cross) } }
@@ -809,7 +809,7 @@ struct CityPixelGrid {
                 path.addRect(CGRect(x: holeRight, y: py, width: outer.right - holeRight, height: pitch))
             } else {
                 path.addRect(CGRect(x: outer.left, y: py, width: outer.right - outer.left, height: pitch)) } } }
-    static func wash(_ context: inout GraphicsContext, at p: CGPoint, rx: CGFloat, ry: CGFloat, color: Color) {
+    static func wash(_ context: inout CityInk, at p: CGPoint, rx: CGFloat, ry: CGFloat, color: Color) {
         guard rx > 0, ry > 0 else { return }
         let grid = rx > 55 || ry > 29 ? Self(pitch: 16 * texel) : rx > 8 ? effect : detail
         for (x, y, alpha) in [(1.0, 1.0, 0.18), (0.73, 0.71, 0.31), (0.45, 0.45, 0.43)] {
@@ -817,7 +817,7 @@ struct CityPixelGrid {
                          with: .color(color.opacity(alpha)), style: FillStyle(antialiased: false)) } }
     // All depth slices share the same flat bands. Adjacent inks meet at the same
     // stop (no interpolation) so each nested width still needs only one draw.
-    func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector,
+    func fillShaft(_ context: inout CityInk, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector,
                    color: Color, bands: [Double], slice: ClosedRange<CGFloat> = 0...1) {
         let dx = end.x - start.x, dy = end.y - start.y, length = hypot(dx, dy)
         guard length > 0.001, let first = bands.first else { return }
@@ -829,7 +829,7 @@ struct CityPixelGrid {
             let a = slice.lowerBound, b = slice.upperBound
             ink.clip(to: cityClosedPath([edge(a, -1), edge(a, 1), edge(b, 1), edge(b, -1)]), style: FillStyle(antialiased: false))
         }
-        let light: GraphicsContext.Shading
+        let light: CityInk.Shading
         if bands.count == 1 { light = .color(color.opacity(first * 0.24)) }
         else {
             let steps = 2 * bands.count

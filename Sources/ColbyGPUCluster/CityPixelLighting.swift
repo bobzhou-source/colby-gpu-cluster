@@ -405,15 +405,14 @@ enum CityPixelLighting {
                             result[i] = max(result[i], z + (Float(x) + 0.5 - a.x) * slope.x) } } } }
             return result } } }
 
-@MainActor final class CityVoxelCache {
-    static let shared = CityVoxelCache()
+final class CityVoxelCache {
+    private static let _shared = CityRasterLocal<CityVoxelCache> { CityVoxelCache() }
+    static var shared: CityVoxelCache { _shared.value }
     final class Stamp { let image: CGImage
         var byteCost: Int { image.bytesPerRow * image.height }
         fileprivate var slot: Int?
         private let bounds: CGRect
         private let rgba: UnsafeRawPointer? // Owned by the image's provider.
-        // Decorative CGImages have no environment-dependent asset or template variants.
-        @MainActor private var resolved: GraphicsContext.ResolvedImage?
         init(image: CGImage, anchor: CGPoint, stride: Int, rgba: UnsafeRawPointer? = nil) {
             (self.image, self.rgba) = (image, rgba)
             let pitch = IsoProjection.s * CGFloat(stride) / CityVoxelStack.groundTexelsPerWorldUnit
@@ -422,20 +421,25 @@ enum CityPixelLighting {
         func projectedBounds(at p: CGPoint, scale: CGFloat) -> CGRect {
             CGRect(x: p.x + bounds.minX * scale, y: p.y + bounds.minY * scale, width: bounds.width * scale, height: bounds.height * scale)
         }
-        func paints(_ p: CGPoint, in rect: CGRect) -> Bool {
-            guard rect.contains(p) else { return false }
-            guard let rgba else { return true }
-            let x = min(image.width - 1, Int((p.x - rect.minX) / rect.width * CGFloat(image.width)))
-            let y = min(image.height - 1, Int((p.y - rect.minY) / rect.height * CGFloat(image.height)))
-            return withExtendedLifetime(image) { rgba.load(fromByteOffset: y * image.bytesPerRow + x * 4 + 3, as: UInt8.self) != 0 } }
-        @MainActor func draw(in context: GraphicsContext, at p: CGPoint, scale: CGFloat, frame: CityVoxelFrame?, visibleRect: CGRect? = nil) {
+        // Only immutable image bytes leave the paint lane, not LRU metadata.
+        struct Coverage: @unchecked Sendable {
+            let image: CGImage, rgba: UnsafeRawPointer?
+            func paints(_ p: CGPoint, in rect: CGRect) -> Bool {
+                guard rect.contains(p) else { return false }
+                guard let rgba else { return true }
+                let x = min(image.width - 1, Int((p.x - rect.minX) / rect.width * CGFloat(image.width)))
+                let y = min(image.height - 1, Int((p.y - rect.minY) / rect.height * CGFloat(image.height)))
+                return withExtendedLifetime(image) { rgba.load(fromByteOffset: y * image.bytesPerRow + x * 4 + 3, as: UInt8.self) != 0 } }
+        }
+        var coverage: Coverage { Coverage(image: image, rgba: rgba) }
+        func paints(_ p: CGPoint, in rect: CGRect) -> Bool { coverage.paints(p, in: rect) }
+        func draw(in context: CityInk, at p: CGPoint, scale: CGFloat, frame: CityVoxelFrame?, visibleRect: CGRect? = nil) {
             let rect = projectedBounds(at: p, scale: scale)
             let visible = visibleRect ?? (context.transform == frame?.worldTransform ? frame?.viewport : nil)
             guard visible?.intersects(rect) != false else { return }
             draw(in: context, rect: rect) }
-        @MainActor fileprivate func draw(in context: GraphicsContext, rect: CGRect) {
-            if resolved == nil { resolved = context.resolve(Image(decorative: image, scale: 1).interpolation(.none)) }
-            context.draw(resolved!, in: rect) } }
+        fileprivate func draw(in context: CityInk, rect: CGRect) {
+            context.draw(image, in: rect) } }
     private struct GeometryKey: Hashable { let name: String, angle, stride: Int, scale: Float }
     private struct ImageKey: Hashable {
         let geometry: GeometryKey, time: Int, lights: [CityPixelLight], scale: Float
@@ -489,37 +493,18 @@ enum CityPixelLighting {
                           peak: frame.peak, flash: frame.flash, time: CityPixelLighting.Sky.epoch(frame.sample),
                           sculpt: build, raster: geometry.value(for: id)))
     }
-    func bake(_ jobs: [Bake]) async {
-        guard let first = jobs.first else { return }
-        let sky = sky(time: first.time, grade: first.grade, peak: first.peak)
-        // Bound temporary raster memory; demand always wins over speculative tiers.
-        await withTaskGroup(of: (Int, Relit)?.self) { group in
-            var next = jobs.indices.makeIterator()
-            func submit(_ i: Int) {
-                let job = jobs[i]
-                group.addTask {
-                    guard !Task.isCancelled else { return nil }
-                    let raster = job.raster ?? job.sculpt().rasterize(angle: 0, stride: job.stride, modelScale: job.scale)
-                    let (image, data) = CityPixelLighting.shade(raster, sky: sky, lights: [], grade: job.grade,
-                        flash: job.flash, snow: job.snow, scale: job.scale, emission: job.emission, smoke: 0, fog: nil)
-                    return (i, Relit(image: image, rgba: data, anchor: raster.anchor, stride: raster.stride))
-                }
-            }
-            for _ in 0..<2 { if let i = next.next() { submit(i) } }
-            for await result in group {
-                guard !Task.isCancelled, let (i, raster) = result else { group.cancelAll(); return }
-                let job = jobs[i], id = GeometryKey(name: job.name, angle: 0, stride: job.stride, scale: job.scale)
-                // The normal receiver pass refines local lighting; never replace
-                // an exact stamp that became available while this was in flight.
-                if lit.value(for: id)?.stamp.map(keepAlive) != true {
-                    let key = ImageKey(geometry: id, time: job.time, lights: [], scale: job.scale, grade: job.grade,
-                        peak: job.peak, flash: job.flash, snow: job.snow, emission: job.emission,
-                        fogDatum: nil, fogScale: 0, smoke: 0)
-                    remember(Stamp(image: raster.image, anchor: raster.anchor, stride: raster.stride, rgba: raster.rgba), key)
-                }
-                if let i = next.next() { submit(i) }
-            }
-        }
+    // One immutable recipe per budget check. Pending frames take priority.
+    func bake(_ job: Bake) {
+        let id = GeometryKey(name: job.name, angle: 0, stride: job.stride, scale: job.scale)
+        if let stamp = lit.value(for: id)?.stamp, keepAlive(stamp) { return }
+        let sky = sky(time: job.time, grade: job.grade, peak: job.peak)
+        let raster = job.raster ?? job.sculpt().rasterize(angle: 0, stride: job.stride, modelScale: job.scale)
+        if job.raster == nil { store(raster, id) }
+        let (image, data) = CityPixelLighting.shade(raster, sky: sky, lights: [], grade: job.grade,
+            flash: job.flash, snow: job.snow, scale: job.scale, emission: job.emission, smoke: 0, fog: nil)
+        let key = ImageKey(geometry: id, time: job.time, lights: [], scale: job.scale, grade: job.grade,
+            peak: job.peak, flash: job.flash, snow: job.snow, emission: job.emission, fogDatum: nil, fogScale: 0, smoke: 0)
+        remember(Stamp(image: image, anchor: raster.anchor, stride: raster.stride, rgba: data), key)
     }
     // Overlap visible pose misses with scene submission. Only immutable geometry leaves the main actor.
     func prepare(_ part: CityVoxelTitan.Part, stride: Int) {
@@ -629,13 +614,13 @@ enum CityPixelLighting {
         }
     }
     func prepareDeck(name: String, build: @escaping @Sendable () -> CityVoxelStack, frame: CityVoxelFrame,
-                     at origin: CGPoint, z: CGFloat, spill: [CityPixelLight], cast: Bool) async -> Deck {
+                     at origin: CGPoint, z: CGFloat, spill: [CityPixelLight], cast: Bool) -> Deck {
         let pitch = CityScale.islandScale, stride = frame.stride(for: pitch), scale = Float(pitch)
         let model = GeometryKey(name: name, angle: 0, stride: stride, scale: scale)
         let stack: CityVoxelStack
         if let hit = decks.value(for: name) { stack = hit }
         else {
-            stack = await Task.detached(priority: .userInitiated, operation: build).value
+            stack = build()
             decks.insert(stack, for: name, cost: stack.byteCost)
         }
         let offset = CityVoxelStack.heroLightOffset, elevation = z + offset.worldZ
@@ -652,36 +637,24 @@ enum CityPixelLighting {
                            emission: .empty, fogDatum: fog, fogScale: fog == nil ? 0 : scale, smoke: frame.smoke(at: pivot, surfaceZ: elevation))
         let rise = CityScale.texels((z - CanyonTerrain.waterZ) / pitch)
         let shadowKey = WaterKey(geometry: model, sun: sun.geometryKey, rise: rise)
-        var surface = shaded.value(for: key), shadow = cast ? water.value(for: shadowKey) : nil
-        let needShadow = cast && shadow == nil, needSurface = surface == nil
-        if needShadow || needSurface {
-            let buffer = needSurface ? geometry.value(for: model) : nil
-            let haze = Self.haze(fog, sky, stride, scale)
-            let (built, color, mask) = await Task.detached(priority: .userInitiated) { () -> (CityVoxelBuffer?, Relit?, (CGImage, CGPoint)?) in
-                var built: CityVoxelBuffer?, color: Relit?
-                if needSurface {
-                    if buffer == nil { built = stack.rasterize(angle: 0, stride: stride, modelScale: scale) }
-                    let tile = buffer ?? built!
-                    let (image, rgba) = CityPixelLighting.shade(tile, sky: sky, lights: lights, grade: key.grade,
-                        flash: key.flash, snow: 0, scale: scale, emission: .empty, smoke: key.smoke, fog: haze)
-                    color = Relit(image: image, rgba: rgba, anchor: tile.anchor, stride: stride)
-                }
-                let mask = needShadow ? stack.shadow(lighting: sun, stride: stride, elevation: rise, layer: .waterCast) : nil
-                return (built, color, mask)
-            }.value
-            if let built { store(built, model) }
-            if let color {
-                let tile = Stamp(image: color.image, anchor: color.anchor, stride: stride, rgba: color.rgba)
-                remember(tile, key)
-                surface = tile
-            }
-            if let (image, anchor) = mask {
-                let tile = Stamp(image: image, anchor: anchor, stride: stride)
-                water.insert(tile, for: shadowKey, cost: tile.byteCost)
-                shadow = tile
-            }
+        let surface: Stamp
+        if let tile = shaded.value(for: key) { surface = tile }
+        else {
+            let tile: CityVoxelBuffer
+            if let hit = geometry.value(for: model) { tile = hit }
+            else { tile = stack.rasterize(angle: 0, stride: stride, modelScale: scale); store(tile, model) }
+            let (image, rgba) = CityPixelLighting.shade(tile, sky: sky, lights: lights, grade: key.grade,
+                flash: key.flash, snow: 0, scale: scale, emission: .empty, smoke: key.smoke, fog: Self.haze(fog, sky, stride, scale))
+            surface = Stamp(image: image, anchor: tile.anchor, stride: stride, rgba: rgba)
+            remember(surface, key)
         }
-        return Deck(surface: surface!, cast: shadow)
+        var shadow = cast ? water.value(for: shadowKey) : nil
+        if cast, shadow == nil, let (image, anchor) = stack.shadow(lighting: sun, stride: stride, elevation: rise, layer: .waterCast) {
+            let tile = Stamp(image: image, anchor: anchor, stride: stride)
+            water.insert(tile, for: shadowKey, cost: tile.byteCost)
+            shadow = tile
+        }
+        return Deck(surface: surface, cast: shadow)
     }
     private static func snapped(_ lights: [CityPixelLight], _ local: [CityPixelLight], _ scale: Float) -> [CityPixelLight] {
         guard !lights.isEmpty || !local.isEmpty else { return [] }
@@ -766,7 +739,7 @@ struct LightReceiver: Sendable {
         case .bedrock, .deck, .water: return light.position.z >= slab ? 1 : 0
         default: return 1 } } }
 
-@MainActor final class CityVoxelFrame {
+final class CityVoxelFrame {
     private typealias Shader = CityPixelLighting
     let cameraScale: CGFloat
     private let displayScale: CGFloat
@@ -840,7 +813,10 @@ struct LightReceiver: Sendable {
             return found.isEmpty ? nil : found
         }
     }
-    private static var latest = LightCells(), revision: UInt64 = 0
+    private static let _latest = CityRasterLocal<LightCells> { LightCells() }
+    private static var latest: LightCells { get { _latest.value } _modify { yield &_latest.value } }
+    private static let _revision = CityRasterLocal<UInt64> { 0 }
+    private static var revision: UInt64 { get { _revision.value } _modify { yield &_revision.value } }
     private let prior: LightCells, queried = LightCells()
     var hasSurfaceLights: Bool { !queried.sources.isEmpty }
     private static let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
@@ -910,7 +886,8 @@ struct LightReceiver: Sendable {
     private enum StampKey: Hashable {
         case plane(UInt32, Int?, Float, Int, Int, Int)
         case terrain(UUID, SIMD4<Double>, SIMD3<Float>, Float, UInt32, Int?, Float, Int, Int) }
-    private static var stamps = CityVoxelCache.CostCache<StampKey, CityVoxelCache.Stamp>(byteLimit: 16 << 20, countLimit: 384)
+    private static let _stamps = CityRasterLocal<CityVoxelCache.CostCache<StampKey, CityVoxelCache.Stamp>> { .init(byteLimit: 16 << 20, countLimit: 384) }
+    private static var stamps: CityVoxelCache.CostCache<StampKey, CityVoxelCache.Stamp> { get { _stamps.value } _modify { yield &_stamps.value } }
     private var pools: [Pool] = [], poolRows: [Int: [Int]] = [:]
     private var maxPoolRadius: CGFloat = 0
     private static func row(_ y: CGFloat) -> Int { Int(floor(y / 32)) }
@@ -967,9 +944,9 @@ struct LightReceiver: Sendable {
                 let amount = Shader.falloff(simd_length_squared(d), inverse)
                 return beam.map { amount * Shader.aperture($0, d, light.radius, filter: filter, slope: light.coneSlope) } ?? amount } }
         return (rect, image, pool.opacity) }
-    private func illuminate(_ context: inout GraphicsContext, _ shadows: CityLiveDraw?, plane: [PoolStamp], relief: [PoolStamp] = [], opening: Path? = nil) {
+    private func illuminate(_ context: inout CityInk, _ shadows: CityLiveDraw?, plane: [PoolStamp], relief: [PoolStamp] = [], opening: Path? = nil) {
         guard !plane.isEmpty || !relief.isEmpty else { shadows?(&context); return }
-        func paint(_ canvas: GraphicsContext, mask: Bool) {
+        func paint(_ canvas: CityInk, mask: Bool) {
             func draw(_ stamps: [PoolStamp], inverse: Bool) {
                 guard !stamps.isEmpty else { return }
                 var layer = canvas
@@ -985,11 +962,11 @@ struct LightReceiver: Sendable {
             context.drawLayer { layer in shadows(&layer); paint(layer, mask: true) }
         } else { shadows?(&context) }
         paint(context, mask: false) }
-    func drawGround(in context: inout GraphicsContext, footprint: CGRect, canyon: CanyonTerrain?, shadows: CityLiveDraw? = nil) {
+    func drawGround(in context: inout CityInk, footprint: CGRect, canyon: CanyonTerrain?, shadows: CityLiveDraw? = nil) {
         let receiver = LightReceiver(footprint: footprint, elevation: 0, material: .pavement)
         let relief = canyon.map { canyon in pools.compactMap { terrain($0, canyon.paint.lightTerrain) } } ?? []
         illuminate(&context, shadows, plane: pools.compactMap { planar($0, receiver) }, relief: relief, opening: canyon?.opening) }
-    func drawPools(context: inout GraphicsContext, receiver: LightReceiver, shadows: CityLiveDraw? = nil) {
+    func drawPools(context: inout CityInk, receiver: LightReceiver, shadows: CityLiveDraw? = nil) {
         guard !pools.isEmpty else { shadows?(&context); return }
         let pad = receiver.footprint
         var result: [PoolStamp] = []
@@ -1156,13 +1133,13 @@ extension CityRenderer {
                     for light in lights { field.add(light.offset(base)) } } } }
         gatherFestivalLights(into: field, plan: plan) } }
 
-@MainActor final class CitySurfaceShadows {
+final class CitySurfaceShadows {
     private var ground: [CityLiveDraw] = [], surfaces: [String: [CityLiveDraw]] = [:]
     nonisolated init() {}
     func add(on id: String? = nil, _ draw: @escaping CityLiveDraw) {
         if let id { surfaces[id, default: []].append(draw) } else { ground.append(draw) } }
-    func drawGround(in context: inout GraphicsContext) { for draw in ground { draw(&context) } }
-    func drawSurface(_ id: String, in context: inout GraphicsContext) { for draw in surfaces[id] ?? [] { draw(&context) } } }
+    func drawGround(in context: inout CityInk) { for draw in ground { draw(&context) } }
+    func drawSurface(_ id: String, in context: inout CityInk) { for draw in surfaces[id] ?? [] { draw(&context) } } }
 
 extension CityRenderer {
     func shadowPainter(_ lighting: CityLighting.Sample) -> Self { var renderer = self
@@ -1172,7 +1149,7 @@ extension CityRenderer {
     func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
-    func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext { var canvas = context
+    func groundReceiver(_ context: CityInk, chasm: CGRect?) -> CityInk { var canvas = context
         let hardEdge = FillStyle(antialiased: false)
         canvas.clip(to: staticPaths.ground, style: hardEdge)
         if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, style: hardEdge, options: .inverse) }

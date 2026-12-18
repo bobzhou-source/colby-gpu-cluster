@@ -367,14 +367,14 @@ final class CityReactivityHitTests: XCTestCase {
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         let hits = CitySceneHitSink()
         func render(hover: CGPoint?, avoiding hud: [CGRect] = []) throws -> Data {
-            let picture = Canvas { context, size in
+            let size = viewport
+            let picture = CityInk.image(size: size, scale: 1) { context in
                 renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
                                          palette: AppTheme.graphite.palette, camera: camera, band: .province,
                                          frame: frame, refreshState: .fresh, hoverPoint: hover, selectedPlotID: nil,
                                          bubble: nil, hitSink: hits, tooltipHUD: hud)
             }
-            .frame(width: viewport.width, height: viewport.height)
-            let image = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+            let image = try XCTUnwrap(picture)
             return try XCTUnwrap(image.dataProvider?.data) as Data
         }
         let unhovered = try render(hover: nil)
@@ -758,12 +758,12 @@ final class CityReactivityHitTests: XCTestCase {
         let hits = CitySceneHitSink()
         let stages = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, CityDensity.stageCount) })
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: stages)
-        let picture = Canvas { context, canvasSize in
-            renderer.drawLiveOverlay(context: &context, size: canvasSize, date: date, sample: sample,
+        let picture = CityInk.image(size: size, scale: 1) { context in
+            renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
                                      palette: AppTheme.graphite.palette, camera: camera, band: band, frame: frame,
                                      refreshState: .fresh, hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: hits)
-        }.frame(width: size.width, height: size.height)
-        _ = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+        }
+        _ = try XCTUnwrap(picture)
         return hits
     }
 

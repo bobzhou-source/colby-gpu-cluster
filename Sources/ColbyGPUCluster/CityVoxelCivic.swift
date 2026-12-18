@@ -745,7 +745,7 @@ private extension Mason {
     }
 }
 extension CityRenderer {
-    private func landmark(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample,
+    private func landmark(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample,
                           _ group: CivicLandform.Group, shadow: Bool, cut: Int?) {
         let form = plot.civicLandform, role = group.role, kind = form.kind, at = group.sockets[0].center.cityProjection
         let liveRAM = role == .reservoir || kind == .atoll, liveHeat = kind == .mesa || (kind == .bastion && role == .units)
@@ -757,7 +757,7 @@ extension CityRenderer {
         drawVoxel(context:&context,key:key,at:at,build:build)
         if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
     }
-    func drawCivicSignal(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
+    func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
         let form = plot.civicLandform, kind = form.kind, status = plot.node.status
         let color: UInt32 = switch status { case .busy: 0xD0563E; case .partial: 0xE4AA46; case .idle: 0x548C74; case .drain: 0x9690B0; case .unknown: 0x3A3F4C }
         let active = status == .busy || status == .partial, night = sample.night > 0.5
@@ -1061,7 +1061,7 @@ private struct Mason: CityVoxelMason {
 extension CityRenderer {
     func civicLampCount(_ plot: CityPlot, _ sample: CityPalette.Sample, powered: Bool) -> Int {
         civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
-    func drawVoxelCivicMass(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
+    func drawVoxelCivicMass(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
                             accretion: AccretionWord = .zero) {
         let extra = index - plot.civicArchetype.halls.count - 1
         if extra >= 0 {
@@ -1084,7 +1084,7 @@ extension CityRenderer {
         let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
         drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
     /// Draws the cached hospital model at the site's building centre, turned to face its street. Lantern and canopy lights come from `gatherHospitalLights`.
-    func drawHospital(_ context: inout GraphicsContext, site: CityHospitalSite, look: CityVoxelCivic.HospitalLook, sample: CityPalette.Sample,
+    func drawHospital(_ context: inout CityInk, site: CityHospitalSite, look: CityVoxelCivic.HospitalLook, sample: CityPalette.Sample,
                       groundZ: CGFloat = 0, powered: Bool = true, load: Double = 0, shadow: Bool) {
         let c = site.buildingCenter, at = IsoProjection.project(c.x, c.y, groundZ)
         func build() -> CityVoxelStack { Civic.hospital(look) }

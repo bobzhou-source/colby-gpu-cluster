@@ -1210,15 +1210,13 @@ final class ClusterMoodTests: XCTestCase {
         XCTAssertNotEqual(earlier.map(\.x), later.map(\.x))
 
         func rain(_ time: Double, intensity: Double = 0.8, still: Bool = false) throws -> Data {
-            let canvas = Canvas { context, size in
+            let canvas = try XCTUnwrap(CityInk.image(size: CGSize(width: 160, height: 96), scale: 1) { context in
                 Self.paintRain(&context, time: time, intensity: intensity, still: still)
-            }.frame(width: 160, height: 96)
-            // A preceding opaque Canvas can change the default renderer's rounding by
-            // one color bit. Compare every channel in an explicit, fresh sRGB target.
+            })
             let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
             let target = try XCTUnwrap(CGContext(data: nil, width: 160, height: 96, bitsPerComponent: 8,
                 bytesPerRow: 160 * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            ImageRenderer(content: canvas).render(rasterizationScale: 1) { _, render in render(target) }
+            target.draw(canvas, in: CGRect(x: 0, y: 0, width: 160, height: 96))
             return Data(bytes: try XCTUnwrap(target.data), count: target.bytesPerRow * target.height)
         }
         let wet = try rain(4)
@@ -1326,7 +1324,7 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
-    private static func paintRain(_ context: inout GraphicsContext, time: Double, intensity: Double, still: Bool) {
+    private static func paintRain(_ context: inout CityInk, time: Double, intensity: Double, still: Bool) {
         let climate = CityAtmosphere(precip: intensity)
         var batch = PrecipBatch()
         CityWeatherFX.precipitation(time: time, atmosphere: climate, window: CGRect(x: 0, y: 0, width: 24, height: 24),
@@ -1408,7 +1406,7 @@ final class ClusterMoodTests: XCTestCase {
                   Self.paintRain(&context, time: 9, intensity: 1, still: false)
                   CityWeatherFX.drawLightningScreen(context: &context, size: size, flash: 0)
               }) else {
-            throw XCTSkip("ImageRenderer produced no bitmap.")
+            throw XCTSkip("CityInk produced no bitmap.")
         }
         XCTAssertEqual(blank, dry)
         XCTAssertNotEqual(blank, wet)
@@ -1449,16 +1447,12 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     @MainActor
-    private static func raster(draw: @escaping (inout GraphicsContext, CGSize) -> Void) -> Data? {
-        let view = Canvas { context, size in
+    private static func raster(draw: @escaping (inout CityInk, CGSize) -> Void) -> Data? {
+        let size = CGSize(width: 32, height: 32)
+        guard let image = CityInk.image(size: size, scale: 1, { context in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
             draw(&context, size)
-        }
-        .frame(width: 32, height: 32)
-        .background(Color.black)
-        let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = ProposedViewSize(width: 32, height: 32)
-        renderer.scale = 1
-        guard let image = renderer.cgImage, let data = image.dataProvider?.data else { return nil }
+        }), let data = image.dataProvider?.data else { return nil }
         return data as Data
     }
 }

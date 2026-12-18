@@ -41,6 +41,7 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
 struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: CGFloat
     // Plowing and snow are in field coordinates, independent of the lens.
     var snow: CGImage?
+    var display: CityLayerImage?
     // Use actual pixel dimensions: the ceiled image extends beyond the requested tile.
     var projectedRect: CGRect { image.cityRect(at: key.tile.origin, scale: pixelScale) } }
 enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .milliseconds(100), scaleDivergence: CGFloat = 1.4
@@ -226,7 +227,7 @@ enum CityHospitalGround {
     }
 
     /// Live overlays do not invalidate the cached base plate. `opacity` is the kept scar's release envelope.
-    static func drawTriageTint(in context: inout GraphicsContext, site: CityHospitalSite, density: Double,
+    static func drawTriageTint(in context: inout CityInk, site: CityHospitalSite, density: Double,
                                depth: Double, opacity: Double = 1, sky: CityPixelLighting.Sky, visible: CGRect) {
         let strength = 0.35 * Curve.ss(0, 1, depth) * opacity
         guard strength > 0, density > 0 else { return }
@@ -245,7 +246,7 @@ enum CityHospitalGround {
         }
     }
 
-    static func drawOverflowBays(in context: inout GraphicsContext, site: CityHospitalSite, additional: Double,
+    static func drawOverflowBays(in context: inout CityInk, site: CityHospitalSite, additional: Double,
                                  sky: CityPixelLighting.Sky, visible: CGRect) {
         guard additional > 0 else { return }
         let hatch = sky.surface(cityRGB(0xF2C94C), 0.75).color
@@ -1052,14 +1053,13 @@ enum CityBridgeArtwork {
     private static func wall(atX x: CGFloat, from start: CGFloat, to end: CGFloat, top: (CGFloat) -> CGFloat, bottom: (CGFloat) -> CGFloat) -> Path {
         let samples = Bridge.profileStations(in: start...end, wall: true)
         return cityClosedPath(samples.cityRibbon({ IsoProjection.project(x, $0, top($0)) }, { IsoProjection.project(x, $0, bottom($0)) })) } }
-@MainActor
 final class CityProvincePlate {
     // Road and island decals are drawn live, outside this plate. A revision
     // bump there must not re-stamp the forest and every building on the map.
     struct PodiumInk: Equatable {
         let revision: Int
         private let paths: WorldField.Decals
-        @MainActor init(_ field: WorldField) {
+        init(_ field: WorldField) {
             revision = field.revision
             paths = field.decals.filter { $0.key != 0 && !field.islandOrd[Int($0.key)] }
         }
@@ -1104,7 +1104,10 @@ final class CityProvincePlate {
     }
     // A centered pan and Fit differ by the label inset. Keep Fit pinned
     // across an arbitrary sequence of crops; still check all material keys.
-    private static var last: CityProvincePlate?, fit: CityProvincePlate?
+    private static let _last = CityRasterLocal<CityProvincePlate?> { nil }
+    private static var last: CityProvincePlate? { get { _last.value } _modify { yield &_last.value } }
+    private static let _fit = CityRasterLocal<CityProvincePlate?> { nil }
+    private static var fit: CityProvincePlate? { get { _fit.value } _modify { yield &_fit.value } }
     private let key: Key, image, casts: CGImage, hits: [CitySceneEntity]
     let occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {
@@ -1116,7 +1119,7 @@ final class CityProvincePlate {
         return nil
     }
     static func render(key: Key, pin: Bool, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
-                       shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? {
+                       shadows: @escaping (inout CityInk, CitySurfaceShadows) -> Void) -> CityProvincePlate? {
         if let plate = cached(key, within: .infinite) { return plate }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
@@ -1125,14 +1128,13 @@ final class CityProvincePlate {
         var queue = CityLiveQueue()
         enqueue(&queue, sink)
         let solids = queue
-        func raster(_ paint: @escaping CityLiveDraw) -> CGImage? { let view = Canvas { ctx, _ in
+        func raster(_ paint: CityLiveDraw) -> CGImage? {
+            CityInk.image(size: key.size, scale: key.density, display: key.scale) { ctx in
                 ctx.translateBy(x: key.camera.translation.width, y: key.camera.translation.height)
                 ctx.scaleBy(x: key.camera.scale, y: key.camera.scale)
                 paint(&ctx)
-            }.frame(width: key.size.width, height: key.size.height).environment(\.displayScale, key.scale)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = key.density
-            return renderer.cgImage }
+            }
+        }
         // Separate shadow alpha allows moving lights to clear it without rerasterizing solids.
         guard let casts = raster({ shadows(&$0, solids.shadows) }), let image = raster({ solids.draw(context: &$0, hitSink: sink, recording: depth, drawGroundShadows: false) })
         else { return nil }
@@ -1148,10 +1150,10 @@ final class CityProvincePlate {
         else if fit?.key.layout != key.layout || fit?.key.observation != key.observation { fit = nil }
         last = plate
         return plate }
-    func drawCasts(in context: inout GraphicsContext) { draw(casts, in: &context) }
-    private func draw(_ source: CGImage, in context: inout GraphicsContext) { let factor = key.density * key.camera.scale, rect = source.cityRect(at: key.camera.invert(.zero), scale: factor)
-        context.draw(Image(decorative: source, scale: 1).interpolation(.none), in: rect) }
-    func composite(in context: inout GraphicsContext, sink: CitySceneHitSink?) {
+    func drawCasts(in context: inout CityInk) { draw(casts, in: &context) }
+    private func draw(_ source: CGImage, in context: inout CityInk) { let factor = key.density * key.camera.scale, rect = source.cityRect(at: key.camera.invert(.zero), scale: factor)
+        context.draw(source, in: rect) }
+    func composite(in context: inout CityInk, sink: CitySceneHitSink?) {
         draw(image, in: &context)
         sink?.appendProjected(hits, from: key.camera) } }
 extension CityWorldBox {
@@ -1161,7 +1163,6 @@ extension CityWorldBox {
                         IsoProjection.project(minX, maxY, minZ), IsoProjection.project(minX, maxY, maxZ)])
     }
 }
-@MainActor
 final class CityProvinceDepth {
     fileprivate struct Hull: Sendable {
         static let slope = IsoProjection.fy / IsoProjection.s
@@ -1184,7 +1185,7 @@ final class CityProvinceDepth {
     }
     struct Clip: Sendable {
         var path = Path(), hidden = false
-        @MainActor func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) {
+        func draw(_ entity: CitySceneEntity, in context: CityInk, sink: CitySceneHitSink?, paint: CityLiveDraw) {
             var layer = context
             if !path.isEmpty { layer.clip(to: path, style: FillStyle(antialiased: false), options: .inverse) }
             if !hidden { sink?.record(entity) }
@@ -1248,7 +1249,7 @@ final class CityProvinceDepth {
         scratch.seen.append(0)
         Index.visitCells(in: bounds) { cell in index.cells[cell, default: []].append(i) }
     }
-    func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) {
+    func draw(_ entity: CitySceneEntity, in context: CityInk, sink: CitySceneHitSink?, paint: CityLiveDraw) {
         let clip = index.clip(entity, interactive: sink != nil, scratch: &scratch)
         if CityFrameProfiler.isEnabled {
             CityFrameProfiler.work.stencilQueries += scratch.queries; scratch.queries = 0

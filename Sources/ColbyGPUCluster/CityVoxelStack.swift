@@ -48,9 +48,8 @@ struct CityVoxelStack: Sendable {
     static let directions: [SIMD2<Float>] = (0..<16).map { i in
         let angle = Double(i) * .pi / 8, (x, y) = (cos(angle), sin(angle))
         return SIMD2(abs(x) < 1e-6 ? 0 : Float(x), abs(y) < 1e-6 ? 0 : Float(y)) }
-    @MainActor private(set) static var heroLightOffset: (projected: CGPoint, worldZ: CGFloat) = (.zero, 0)
-
-    @MainActor
+    private static let _heroLightOffset = CityRasterLocal<(projected: CGPoint, worldZ: CGFloat)> { (.zero, 0) }
+    private(set) static var heroLightOffset: (projected: CGPoint, worldZ: CGFloat) { get { _heroLightOffset.value } _modify { yield &_heroLightOffset.value } }
     static func withHeroLightOriginOffset<Result>(_ projected: CGPoint, worldZ: CGFloat,
                                                   _ draw: () throws -> Result) rethrows -> Result {
         let previous = heroLightOffset

@@ -305,13 +305,13 @@ final class CityLightingTests: XCTestCase {
     }
 
     private func renderGrayscale(center: CGPoint, side: Int,
-                                 draw: @escaping (inout GraphicsContext) -> Void) throws -> [UInt8] {
+                                 draw: @escaping (inout CityInk) -> Void) throws -> [UInt8] {
         let size = CGFloat(side)
-        let canvas = Canvas { context, _ in
+        let canvas = CityInk.image(size: CGSize(width: size, height: size), scale: 1) { context in
             context.translateBy(x: size / 2 - center.x, y: size / 2 - center.y)
             draw(&context)
-        }.frame(width: size, height: size)
-        let image = try XCTUnwrap(ImageRenderer(content: canvas).cgImage)
+        }
+        let image = try XCTUnwrap(canvas)
         var bytes = [UInt8](repeating: 0, count: side * side)
         try bytes.withUnsafeMutableBytes { buffer in
             let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: side, height: side,

@@ -897,7 +897,7 @@ struct CityGrassForce { let center: CGPoint, radius, strength, spin: CGFloat
     return .init(dx: (x - spin * y) * a * pulse, dy: (y + spin * x) * a * pulse) }
 }
 extension CityRenderer {
-  func drawCourtWind(_ context: inout GraphicsContext, center: CGPoint, ufo: CityWorldDirector.UFOEvent, time: Double, sample: CityPalette.Sample) {
+  func drawCourtWind(_ context: inout CityInk, center: CGPoint, ufo: CityWorldDirector.UFOEvent, time: Double, sample: CityPalette.Sample) {
     let field = CityGrassForce(center: ufo.worldCenter, radius: 6, strength: ufo.beam * 2.3, spin: 1.9)
     let grid = CityPixelGrid.detail, clock = reduceMotion ? 0 : CGFloat(time)
     var lawn = Path(), grass = Path(), gold = Path()
@@ -917,7 +917,7 @@ extension CityRenderer {
       let tint = atmosphere.grade.vegetation(cityRGB(color), top: true)
       context.fill(path, with: .color(nightified(tint, sample: sample)), style: FillStyle(antialiased: false)) }
   }
-  func drawMeadowWind(_ context: inout GraphicsContext, frame: CityFrameState, band: ZoomBand, visible: CGRect, sample: CityPalette.Sample) {
+  func drawMeadowWind(_ context: inout CityInk, frame: CityFrameState, band: ZoomBand, visible: CGRect, sample: CityPalette.Sample) {
     guard !reduceMotion else { return }
     let storm = frame.mood.tier == .storm, fantasy = frame.fantasy, ufo = frame.ufo, kaiju = frame.kaiju
     guard storm || ufo.beam > 0.023 || fantasy.dragon != nil || fantasy.kaiju.skyBeam > 0 || kaiju.state == .heatPatrol || kaiju.roar > 0.03 else { return }
@@ -996,7 +996,7 @@ extension CityRenderer {
              lights: [CityPixelLight] = [], caster: CityRenderer? = nil, build: @escaping () -> Voxels) { let a = item.anchor, p = Iso.project(a.x, a.y, a.z)
     if let caster { queue.shadows.add { caster.drawVoxel(context: &$0, key: key, at: p, surfaceZ: a.z, build: build) } }
     queue.enqueue(item) { [self] in drawVoxel(context: &$0, key: key, at: p, surfaceZ: a.z, extraLights: lights, build: build) } }
-  func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
+  func drawVoxelTree(context: inout CityInk, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
     let model = CityVoxelTree.model(for: tree, lollipop: lollipop), anchor = Iso.project(tree.x, tree.y, surfaceZ), scale = model.scale(tree)
     var crown = context
     if let world = worldSnapshot, let i = world.fixtures.fixture(at: .init(x: tree.x, y: tree.y)),
@@ -1021,7 +1021,7 @@ extension CityRenderer {
     let snow: UInt8
     if let f = worldSnapshot?.field, let i = f.index(CGPoint(x: tree.x, y: tree.y)) { snow = UInt8(15 * f.snowCover(i)) } else { snow = 0 }
     drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, snow: snow, build: model.build) }
-  func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) { let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
+  func drawVoxelTreeShadow(context: inout CityInk, tree: Tree, lollipop: Bool, z: CGFloat) { let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
     drawVoxelShadow(context: &context, key: model.rawValue, at: Iso.project(tree.x, tree.y, z), scale: model.scale(tree), build: model.build) } }
 enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel.poplar", birch = "tree.voxel.birch"
   case oak = "tree.voxel.oak", cherry = "tree.voxel.cherry", giant = "tree.voxel.giant"
@@ -1220,7 +1220,7 @@ enum CityShoreline {
       let s = islandMid - span + 2 * span * t, roughness = CGFloat(hash(j, left ? 0 : 1, 23) % 7 - 3) * 0.11
       let w = (2.5 + expand + roughness) * sin(.pi * t), p = River.riverPoint(s, lateral: River.riverIslandLateral + (left ? -w : w))
       return snappedProjection(p.x, p.y, z) }) }
-  fileprivate static func clipChannel(_ context: inout GraphicsContext) {
+  fileprivate static func clipChannel(_ context: inout CityInk) {
     // Bank vertices sit on the detail lattice; hard clip edges keep wakes and hull shadows texel-crisp at the shore.
     context.clip(to: rockyOpening, style: FillStyle(antialiased: false))
     context.clip(to: wetSurface, style: FillStyle(eoFill: true, antialiased: false)) }
@@ -1397,7 +1397,7 @@ extension CityRenderer {
     enqueueWatercraft(&queue, ferry.id, pos, key, angle, lighting, depth, ferryBounds: bounds, occluder: occluder, wake: { [self] context in
       drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle, load: load, beat: beat, sample: sample)
     }, effects: (point, effects)) { Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: CGFloat(trim) * .pi / 32) } }
-  private func drawVoxelFerryWater(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, load: CGFloat, beat: Double, sample: CityPalette.Sample) {
+  private func drawVoxelFerryWater(context: inout CityInk, ferry: CityVehicle, angle: Int, load: CGFloat, beat: Double, sample: CityPalette.Sample) {
     let surfaceZ = Water.surfaceZ, texel = Iso.s * Boat.scale / Scale.groundTexelsPerWorldUnit, foam = nightified(RGB.mix(CalmCityStyle.water, CalmCityStyle.paper, 0.82), sample: sample, attenuation: 0.78)
     let grid = CityPixelGrid.detail, crisp = FillStyle(antialiased: false)
     // Foam dashes are one detail row tall and a whole number of lattice cells long.
@@ -1556,7 +1556,7 @@ extension CityRenderer {
     let origin = Iso.project(Port.pivot.x, Port.pivot.y), step = lampStep(voxelFrame), lit = voxelFrame.sample.night > 0.25, caster = shadowPainter(lighting)
     let anchor = CityWorldAnchor(x: Port.pivot.x, y: Port.pivot.y, z: 0)
     queue.shadows.add { caster.drawVoxel(context: &$0, key: "prop.port.booth.0", at: origin, angle: Port.angle, scale: Port.scale) { Port.booth(lit: false) } }
-    func draw(_ context: inout GraphicsContext, _ key: String, _ build: () -> Voxels) {
+    func draw(_ context: inout CityInk, _ key: String, _ build: () -> Voxels) {
       drawVoxel(context: &context, key: key, at: origin, angle: Port.angle, scale: Port.scale, extraLights: Port.lanternLights, nearbyLights: false, build: build) }
     func add(_ id: String, _ box: CityWorldBox, _ hit: CityHitTarget, _ key: String, moored: Bool = false, _ build: @escaping () -> Voxels) {
       queue.enqueue(.init(id: id, anchor: anchor, sortKey: box.centroidKey, box: box, hitTarget: hit, hitsProjectedBox: true)) { ctx in draw(&ctx, key, build)
@@ -1567,7 +1567,7 @@ extension CityRenderer {
   func gatherWaterfrontLights(into field: CityVoxelFrame, visible: CGRect) { let p = Port.lanternPoint
     guard visible.contains(Iso.project(p.x, p.y, p.z)) else { return }
     field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), Port.lanternLightColor, Float(Port.lanternLightRadius), Float(Port.lanternLightPower)) }
-  func drawVoxelPortRipples(context: inout GraphicsContext, time: TimeInterval, visibleRect: CGRect) { let ink = CalmCityStyle.ink.color
+  func drawVoxelPortRipples(context: inout CityInk, time: TimeInterval, visibleRect: CGRect) { let ink = CalmCityStyle.ink.color
     for (index, x) in Port.pileXs.enumerated() { let foot = Port.world(CGFloat(x) + 1, CGFloat(Port.deckEdge(atX: x)) - 1), center = Iso.project(foot.x, foot.y, Water.surfaceZ)
       guard visibleRect.contains(center) else { continue }
       let period = 2.6, phase = reduceMotion ? 0.4 * period : time + Double(index) * 0.37 * period

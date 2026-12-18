@@ -206,14 +206,14 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let laborColors: [UInt32] = [0xE85D5D, 0xF2994A, 0xF2C94C, 0xA3D65C, 0x4CBF73, 0x3CC8C8,
     0x4FA3F7, 0x6C7CF5, 0xA368F0, 0xE06BD0, 0xD9D9D9, 0xC08A5B]
   private static func angle(_ heading: AgentHeading) -> Int { heading == .se ? 0 : heading == .sw ? 4 : heading == .nw ? 8 : 12 }
-  @MainActor init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil, dress: CityActorDress? = nil) {
+  init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil, dress: CityActorDress? = nil) {
     let mutation: (Double?, CityMutationStrain?) = if case let .mutation(progress, strain)? = agent.effect { (progress, strain) } else { (nil, agent.strain) }
     self.init(role: agent.archetype, state: agent.state, angle: agent.angle ?? Self.angle(agent.heading), seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
           reduceMotion: reduceMotion, speed: agent.workPace, nightWalk: agent.carriesLantern && field.sample.night >= 0.28, chair: agent.activity != .picnic, oarGripX: oarGripX,
           mutationProgress: mutation.0, strain: mutation.1, duty: agent.duty, aiming: agent.aim != nil, scaffold: agent.activity == .scaffold,
           travelled: agent.travelled, moving: agent.speed > 0, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains,
           laborTeam: agent.laborTeam, laborCarry: agent.laborCarry, lifeAge: agent.lifeAge, dress: dress ?? CityActorPlacement.streetDress(agent)) }
-  @MainActor init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
+  init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil,
      duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true,
      hazmat: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil,
@@ -328,7 +328,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private func socket(_ p: Texel, at anchor: CityWorldAnchor) -> XYZ {
     ActorModel.socket(XYZ(p), yaw: angle, at: .init(Float(anchor.x), Float(anchor.y), Float(anchor.z)), density: Voxels.groundTexelsPerWorldUnit / bodyScale) }
   func muzzle(at foot: CityWorldAnchor) -> CityWorldAnchor { ActorModel.socket(XYZ(nozzle), yaw: angle, at: foot, scale: bodyScale) }
-  @MainActor static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, _ emit: (XYZ, UInt32, Float, Float) -> Void) {
+  static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, _ emit: (XYZ, UInt32, Float, Float) -> Void) {
     let lantern = field.sample.night >= 0.28 && agent.carriesLantern
     let hose = agent.duty == .fire && !field.directives.shroud ? agent.aim : nil
     guard agent.remains == nil, !agent.shelteredIndoors, agent.opacity > 0, lantern || agent.duty == .utility || hose != nil else { return }
@@ -879,7 +879,7 @@ private extension CityVoxelActors {
   }
 }
 extension CityRenderer {
-  func drawVoxelActor(_ actor: CityVoxelActors, key: String? = nil, context: inout GraphicsContext, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
+  func drawVoxelActor(_ actor: CityVoxelActors, key: String? = nil, context: inout CityInk, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
             emote: String? = nil, phase: Double = 0, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
     let pose = key ?? actor.key
     func build() -> CityVoxelStack { actor.model(for: pose).stack }
@@ -1081,7 +1081,7 @@ extension CityRenderer {
       } } }
     if rig.open, pose.target != nil { field.emit(rig.mouth, cyan, 5, 2.5 * rig.power) }
     if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } }
-  func drawVoxelKaiju(context: inout GraphicsContext, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }
+  func drawVoxelKaiju(context: inout CityInk, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }
     let rig = KaijuRig(pose, still: reduceMotion, night: frame.sample.night)
     if let lighting = shadowLighting {
       let alpha = 1.45 * lighting.contactOpacity
@@ -1148,7 +1148,7 @@ struct CityVoxelTitan {
   static func shoulderCanopy(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> CGPoint { point(.init(46, 2, shoulderZ(pose(wake, winking)) + 17), at: anchor, angle: angle) }
   static func shoulderPerches(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> [CGPoint] { let shoulder = shoulderZ(pose(wake, winking))
     return [point(SIMD3(-42, -14, shoulder + 19), at: anchor, angle: angle), point(SIMD3(36, -9, shoulder + 17), at: anchor, angle: angle)] }
-  func drawPupils(context: inout GraphicsContext, at anchor: CGPoint, target: CGPoint?, wake: Double, reduceMotion: Bool) {
+  func drawPupils(context: inout CityInk, at anchor: CGPoint, target: CGPoint?, wake: Double, reduceMotion: Bool) {
     let normal = turned(.init(0, 1, 0)); guard awake, normal.x + normal.y > 0.1 else { return }
     let grid = CityPixelGrid.detail, crisp = FillStyle(antialiased: false)
     let width = 3 * grid.pitch, height = grid.snap(0.65 + 0.23 * CGFloat(lidStage))

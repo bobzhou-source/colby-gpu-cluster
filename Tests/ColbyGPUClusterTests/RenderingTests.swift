@@ -186,12 +186,13 @@ final class CityBaseLayerTests: XCTestCase {
         func hit(interacting: Bool) throws -> CitySceneEntity {
             let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage], isInteracting: interacting)
             let sink = CitySceneHitSink()
-            let picture = Canvas { context, size in
+            let size = viewport
+            let picture = CityInk.image(size: size, scale: 1) { context in
                 renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample, palette: AppTheme.graphite.palette,
                     camera: camera, band: .province, frame: frame, refreshState: .fresh,
                     hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: sink)
-            }.frame(width: viewport.width, height: viewport.height)
-            _ = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+            }
+            _ = try XCTUnwrap(picture)
             return try XCTUnwrap(sink.entities.first { $0.id == "pavilion.\(plot.id).0" })
         }
         let live = try hit(interacting: true), retained = try hit(interacting: false)
