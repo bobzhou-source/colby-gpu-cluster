@@ -897,10 +897,11 @@ struct Locomotion: Sendable {
   private let index: PlotTileIndex
   init(plotRects: [CGRect] = []) { index = PlotTileIndex(plotRects) }
   private(set) var barriers: [CityWorldBox] = [], barrierCell: [Int] = []
-  private var barrierRuns: [Int: [Int]] = [:]
+  private var barrierRuns: [[Int]] = []
   mutating func rebuildBarriers(_ f: WorldField, changed: [Int]) { var affected = Set(changed), free = Set<Int>()
+    if !changed.isEmpty && barrierRuns.isEmpty { barrierRuns = .init(repeating: [], count: f.w * f.h) }
     for i in changed { f.neighbors(i) { if f.sealed[$0] > 0 { affected.insert($0) } } }
-    for i in affected { var run = barrierRuns.removeValue(forKey: i) ?? []
+    for i in affected { var run = barrierRuns[i]; barrierRuns[i] = []
       free.formUnion(run)
       guard f.sealed[i] > 0 else { continue }
       run.removeAll(keepingCapacity: true)
@@ -911,8 +912,8 @@ struct Locomotion: Sendable {
     // Keep the public arrays dense. Moving a tail box only touches its owner's run (at most three slots).
     while !free.isEmpty { let last = barriers.count - 1, box = barriers.removeLast(), i = barrierCell.removeLast()
       if free.remove(last) != nil { continue }
-      let slot = free.removeFirst(), k = barrierRuns[i]!.firstIndex(of: last)!
-      barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i]![k] = slot } }
+      let slot = free.removeFirst(), k = barrierRuns[i].firstIndex(of: last)!
+      barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i][k] = slot } }
   func canBuild(_ solids: [CityWorldBox]) -> Bool { !solids.contains { occupied($0, swept: true) } }
   // Buildings may appear after resolution, but a cordon goes up before motion, at the start of the new segment.
   var hasPedestrians: Bool { !bodies.isEmpty || !citizens.isEmpty }
@@ -937,7 +938,7 @@ struct Locomotion: Sendable {
     guard !barriers.isEmpty, f.barrierBounds.cityInset(-0.05).intersects(bounds.cityInset(-0.001)) else { return }
     let (columns, rows) = f.cellRanges(in: bounds.cityInset(-0.05))
     for row in rows { for col in columns { let cell = row * f.w + col
-      if f.sealed[cell] > 0, let run = barrierRuns[cell] { for i in run { visit(i, barriers[i]) } } } } }
+      if f.sealed[cell] > 0 { for i in barrierRuns[cell] { visit(i, barriers[i]) } } } } }
   var feet: [CGPoint] = [], sites: [CGPoint] = []
   private static let dt = Float(WorldClock.dt), water = Float(CanyonTerrain.waterZ)
   func nearby(_ bounds: CGRect, _ visit: (Int, CityWorldBox) -> Void) {
@@ -1654,6 +1655,7 @@ struct WorldField: Sendable {
     districtSolids = .init()
     for site in hospitalSites { districtSolids.register(rect: site.building, tag: .hospital) }
     for district in districts { district.registerSolids(in: &districtSolids) }
+    districtSolids.freezeTiles()
   }
   static func exchangeHeat(_ heat: inout [Double], edges: [Conduit], dt: Double) {
     for edge in edges {
@@ -1859,6 +1861,7 @@ struct WorldField: Sendable {
         }
       }
       paths.terrain.registerBanks(in: &streetSolids)
+      streetSolids.freezeTiles()
     }
     hospitalSites = layout?.1.hospitalSites ?? []
     kaijuCorridor = layout?.1.kaijuHabitat.corridor
@@ -2010,6 +2013,19 @@ struct WorldField: Sendable {
     for axis in 0..<2 { if let (lo, hi) = barrierStrip(mask, axis: axis) { visit(barrierBox(i, lo: lo, hi: hi, axis: axis, value: i == proposed ? value : nil)) } }
     if barrierTower(i) { visit(barrierPoleBox(i)) } }
   func neighbors(_ i: Int, _ body: (Int) -> Void) { Self.visitNeighbors(i, width: w, count: w * h, body) }
+  // Also permits testing incoming edges to a clear target. The start can
+  // itself be squeezed by a new obstacle, so only check diagonal corners here.
+  @discardableResult
+  func walkerNeighbors(of i: Int, radius r: CGFloat, where matches: (Int) -> Bool) -> Bool {
+    let x = i % w, y = i / w
+    for dy in -1...1 where (0..<h).contains(y + dy) {
+      for dx in -1...1 where (dx != 0 || dy != 0) && (0..<w).contains(x + dx) {
+        if dx != 0 && dy != 0 && min(clearance(i + dx), clearance(i + dy * w)) < r { continue }
+        if matches(i + dy * w + dx) { return true }
+      }
+    }
+    return false
+  }
   @inline(__always) static func visitNeighbors(_ i: Int, width w: Int, count: Int, _ body: (Int) -> Void) { let x = i % w
     if x > 0 { body(i - 1) }; if x + 1 < w { body(i + 1) }; if i >= w { body(i - w) }; if i + w < count { body(i + w) } }
   fileprivate func cellRanges(in r: CGRect) -> (ClosedRange<Int>, ClosedRange<Int>) {
@@ -2487,16 +2503,46 @@ struct Statics: Sendable, Equatable {
   private(set) var footprints: [Footprint] = [], polygons: [Polygon] = []
   private var tiles: [Tile: [Int]] = [:], mainlandIDs: [String] = [], extent = CGRect.null
   private static let pitch: CGFloat = 4
+  // Registration is sparse. Collision layers become read-only when published;
+  // flatten just their occupied extent so a swept turn does not hash every tile.
+  private struct DenseTiles: Sendable, Equatable {
+    let lo: Tile, hi: Tile, width: Int, cells: [[Int]]
+    init(_ bounds: CGRect, _ tiles: [Tile: [Int]]) {
+      let first = Tile(bounds.origin, pitch: Statics.pitch), last = Tile(bounds.cityEnd, pitch: Statics.pitch)
+      let w = last.x - first.x + 1
+      var bins = [[Int]](repeating: [], count: w * (last.y - first.y + 1))
+      for (tile, entries) in tiles { bins[(tile.y - first.y) * w + tile.x - first.x] = entries }
+      (lo, hi, width, cells) = (first, last, w, bins)
+    }
+    subscript(tile: Tile) -> [Int]? {
+      guard tile.x >= lo.x, tile.x <= hi.x, tile.y >= lo.y, tile.y <= hi.y else { return nil }
+      return cells[(tile.y - lo.y) * width + tile.x - lo.x]
+    }
+  }
+  private var dense: DenseTiles?
+  fileprivate mutating func freezeTiles() {
+    guard !tiles.isEmpty else { return }
+    dense = DenseTiles(extent, tiles)
+    tiles.removeAll()
+  }
+  private func entries(_ tile: Tile) -> [Int]? {
+    if let dense { return dense[tile] }
+    return tiles[tile]
+  }
   private mutating func index(_ i: Int) {
+    if dense != nil {
+      dense = nil
+      for j in 0..<i { index(j) }
+    }
     let rect = footprints[i].rect
     extent = extent.union(rect)
     _ = Tile.contains(in: rect, pitch: Self.pitch) { tiles[$0, default: []].append(i); return false } }
   @discardableResult func visit(_ area: CGRect, _ include: (Footprint) -> Bool) -> Bool {
     guard area.maxX >= extent.minX, area.minX <= extent.maxX, area.maxY >= extent.minY, area.minY <= extent.maxY else { return false }
     let lo = Tile(area.origin, pitch: Self.pitch), hi = Tile(area.cityEnd, pitch: Self.pitch)
-    if lo == hi { return tiles[lo]?.contains { include(footprints[$0]) } == true }
+    if lo == hi { return entries(lo)?.contains { include(footprints[$0]) } == true }
     for y in lo.y...hi.y { for x in lo.x...hi.x {
-      guard let candidates = tiles[Tile(x: x, y: y)] else { continue }
+      guard let candidates = entries(Tile(x: x, y: y)) else { continue }
       for i in candidates {
         let f = footprints[i]
         if x > lo.x && f.rect.minX < CGFloat(x) * Self.pitch || y > lo.y && f.rect.minY < CGFloat(y) * Self.pitch { continue }
@@ -2519,7 +2565,7 @@ struct Statics: Sendable, Equatable {
     if tag == .river { return .river }
     return tag == .plot || CityPathGraph.hardTags.contains(tag) ? .solid : .road }
   func plot(_ p: CGPoint) -> String? {
-    guard let index = tiles[Tile(p, pitch: Self.pitch)]?.first(where: { i in
+    guard let index = entries(Tile(p, pitch: Self.pitch))?.first(where: { i in
       footprints[i].mainland > 0 && footprints[i].rect.contains(p) }) else { return nil }
     return mainlandIDs[Int(footprints[index].mainland) - 1] }
   func blocks(_ a: CGPoint, _ b: CGPoint, by mask: Hit = .all) -> Bool { !hit(a, b, blockedBy: mask).isEmpty }

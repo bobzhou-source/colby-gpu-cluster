@@ -164,12 +164,24 @@ struct WorldClock: Sendable {
     mutating func follow(_ source: Self?, at date: Date, paused: Bool, tick: (Self, Date) -> Void) {
         guard let source else { advance(to: date, paused: paused, tick: tick); return }
         if last != nil, !paused, step < source.step {
-            for n in max(step + 1, isWake(at: date) ? source.step - 7 : source.skipped.upperBound)...source.step {
+            for n in max(step + 1, source.skipped.upperBound, isWake(at: date) ? source.step - 7 : 0)...source.step {
                 var next = source; next.step = n; next.simTime = Double(n) * Self.dt
                 next.acc += Double(source.step - n) * Self.dt
                 tick(next, date - next.acc) } }
         self = source }
     func beat(at date: Date) -> Double { simTime + acc + max(0, date.timeIntervalSince(last ?? date)) }
+    // A hidden display has no frames to present. Preserve wall-time phase and
+    // leave just the newest complete tick for the world and all its followers.
+    mutating func coalesceDisplayGap(to date: Date) {
+        guard let prior = last, date > prior else { return }
+        let skip = Int((date.timeIntervalSince(prior) + acc + 1e-7) / Self.dt) - 1
+        guard skip > 0 else { return }
+        let elapsed = Double(skip) * Self.dt
+        skipped = (step + 1)..<(step + skip + 1)
+        last = prior + elapsed
+        step += skip
+        simTime += elapsed
+    }
     mutating func advance(to date: Date, paused: Bool, coalescingWake: Bool = false, tick: (Self, Date) -> Void) { guard let prior = last else { last = date; return }
         guard date > prior else { return }
         last = date
@@ -2386,8 +2398,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private var lastRipple: Date?
     @ObservationIgnored private var lure: Director.KaijuLure?
     @ObservationIgnored private var titanWatchPoint: CGPoint?
-    @ObservationIgnored private var strikeCache: (layout: UUID, plot: String?, showcase: Bool, origin: Int?, clearance: Int, barriers: Int,
-                                                   selection: (pose: KaijuPose, route: [CityPathGraph.Edge]?)?)?
+    private typealias Strike = (pose: KaijuPose, route: [CityPathGraph.Edge]?)
+    private struct StrikeKey: Equatable, Sendable {
+        let layout: UUID, plot: String?, showcase: Bool, clearance: Int, barriers: Int
+    }
+    @ObservationIgnored private var displaying = false
+    @ObservationIgnored private var strikeJob: (key: StrikeKey, task: Task<Void, Never>)?
+    @ObservationIgnored private var strikeCache: (key: StrikeKey, origin: Int?, selection: Strike?)? {
+        didSet { if strikeCache == nil { cancelStrike() } }
+    }
+    func beginPresentation() { displaying = true }
+    func endPresentation() { displaying = false; cancelStrike() }
+    private func cancelStrike() { strikeJob?.task.cancel(); strikeJob = nil }
     @ObservationIgnored private var leaseRoof: (layout: UUID, revision: Int, court: CGPoint, hover: CGFloat)?
     @ObservationIgnored private var titanLoad = 0.0
     @ObservationIgnored private var titanReason = "Resting over the Works Quarter"
@@ -2708,15 +2730,70 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if target != titanWakeTarget { wakeSignal = .init(from: wakeSignal.sample(at: date, over: Self.titanWakeEase), to: target, start: date) } }
     private func strike(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ showcase: Bool,
                         state: WorldState) -> (pose: KaijuPose, route: [CityPathGraph.Edge]?)? {
-        guard id != nil || showcase else { return nil }
+        guard id != nil || showcase else { cancelStrike(); return nil }
         let field = state.field, start = state.kaijuPosition, origin = showcase ? nil : field.index(start)
-        if let c = strikeCache, c.layout == paths.agentLayoutID, c.plot == id, c.showcase == showcase,
-           c.origin == origin, c.clearance == field.clearanceRevision, c.barriers == field.barrierRevision,
-           showcase || c.selection == nil { return c.selection }
+        let key = StrikeKey(layout: paths.agentLayoutID, plot: id, showcase: showcase,
+                            clearance: field.clearanceRevision, barriers: field.barrierRevision)
+        if let c = strikeCache, c.key == key {
+            if showcase || c.selection == nil && c.origin == origin { return c.selection }
+            if var selection = c.selection, let first = selection.route?.first {
+                if start == first.start { return selection }
+                // The patrol can advance while planning. Join its new foot to
+                // the validated approach only when the swept connector is clear.
+                if displaying, start.cityDistance(first.start) <= field.cell,
+                   state.motion.kaijuWalkable(from: start, to: first.start, field: field) {
+                    selection.route?.insert(.init(start, first.start, reversing: false), at: 0)
+                    return selection
+                }
+            }
+        }
+        if strikeJob?.key == key { return nil }
+        cancelStrike()
+        let scene = StrikeScene(groundWorldBounds: paths.groundWorldBounds, occupancy: paths.occupancy,
+                                plans: plans, buildingPlans: buildingPlans, planBlocked: planBlocked)
+        if displaying {
+            // Only immutable, Sendable simulation inputs leave the main actor.
+            // Never wait for A* when opening or refreshing the popover.
+            let worker = Task.detached(priority: .utility) { scene.select(plots, id, showcase, state) }
+            let task = Task { [weak self] in
+                let answer = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                guard !Task.isCancelled, let self else { return }
+                self.strikeJob = nil
+                self.strikeCache = (key, origin, answer)
+            }
+            strikeJob = (key, task)
+            return nil
+        }
+        // Deterministic offline replays have no presentation run loop.
+        let selection = scene.select(plots, id, showcase, state)
+        strikeCache = (key, origin, selection)
+        return selection
+    }
+    private struct StrikeScene: Sendable {
+        let groundWorldBounds: CGRect, occupancy: WorldSpace.Statics
+        let plans: ByPlot<[BuildingPlan]>, buildingPlans: [BuildingID: BuildingPlan], planBlocked: Set<String>
+        func select(_ plots: [CityPlot], _ id: String?, _ showcase: Bool, _ state: WorldState) -> Strike? {
+        let field = state.field, start = state.kaijuPosition
         let pose: KaijuPose?
         var route: [CityPathGraph.Edge]?
+        var component: [CGFloat]?
         func reaches(_ base: CGPoint) -> Bool {
-            let path = showcase ? state.kaijuStagePath(to: base) : state.kaijuPath(from: start, to: base)
+            // A failed A* exhausts the starting component. Reuse it for the
+            // next aperture, but always sweep the exact off-centre final edge.
+            if let component, let goal = field.index(base), !component[goal].isFinite {
+                guard let source = field.index(start), field.walkerNeighbors(of: goal, radius: CityScale.kaijuRadius, where: { i in
+                    component[i].isFinite && state.motion.kaijuWalkable(from: i == source ? start : field.center(i), to: base, field: field)
+                }) else { return false }
+            }
+            let path = showcase ? state.kaijuStagePath(to: base) : state.kaijuPath(from: start, to: base) { distances, goal in
+                // The failed goal used the proposed foot instead of its cell
+                // centre. Don't cache a partition if the centre opens a path.
+                guard component == nil, let source = field.index(start),
+                      !field.walkerNeighbors(of: goal, radius: CityScale.kaijuRadius, where: { i in
+                    distances[i].isFinite && state.motion.kaijuWalkable(from: i == source ? start : field.center(i), to: field.center(goal), field: field)
+                }) else { return }
+                component = distances
+            }
             guard path.last?.end == base else { return false }
             route = path
             return true
@@ -2731,47 +2808,22 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             }
             var chosen: (pose: KaijuPose, groundResponse: Bool)?
             if let id {
-                chosen = vantage(paths, plots, id, field, dry: true, response: response, reachable: reaches)
+                chosen = vantage(plots, id, field, dry: true, response: response, reachable: reaches)
                 if chosen?.groundResponse != true {
                     let dryRoute = route
-                    if let wet = vantage(paths, plots, id, field, dry: false, response: response, reachable: reaches),
+                    if let wet = vantage(plots, id, field, dry: false, response: response, reachable: reaches),
                        chosen == nil || wet.groundResponse { chosen = wet }
                     else { route = dryRoute }
                 }
                 pose = chosen?.pose
             } else {
-                pose = vantage(paths, plots, nil, field, dry: true, response: response, reachable: reaches)?.pose
+                pose = vantage(plots, nil, field, dry: true, response: response, reachable: reaches)?.pose
             }
         } else {
-            pose = vantage(paths, plots, id, field, dry: false, reachable: reaches)?.pose
+            pose = vantage(plots, id, field, dry: false, reachable: reaches)?.pose
         }
-        let selection = pose.map { (pose: $0, route: route) }
-        strikeCache = (paths.agentLayoutID, id, showcase, origin, field.clearanceRevision, field.barrierRevision, selection)
-        return selection }
-    private func leaseDestination(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ visitor: Date?,
-                                  layout: UUID, revision: Int) -> WorldState.UFOLease? {
-        guard let lease = leases?.entries.values.lazy.filter({ entry in
-            ["acquiring", "active", "expiring"].contains(entry.row.state?.lowercased() ?? "") &&
-                entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
-        }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
-            let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
-        let p = plot.leaseCourt, hover: CGFloat
-        if let cached = leaseRoof, (cached.layout, cached.revision, cached.court) == (layout, revision, p) { hover = cached.hover }
-        else {
-            let hull = p.citySquare(4.1)
-            var roof: CGFloat = 0
-            for q in plots where q.footprint.intersects(hull) {
-                for (slot, b) in q.buildings.enumerated() {
-                    let box = CityVoxelBuildings.worldBounds(plot: q, building: b)
-                    if box.footprint.intersects(hull) { roof = max(roof, box.maxZ) }
-                    if let actual = buildingPlans[.init(plotID: q.id, slot: slot)]?.physicalBounds, actual.footprint.intersects(hull) { roof = max(roof, actual.maxZ) } } }
-            hover = max(15, roof + 3.85); leaseRoof = (layout, revision, p, hover) }
-        let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
-        let boost = Self.eventProgress(since: visitor, duration: 4, at: date) != nil
-        let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
-        return .init(plotID: plot.id, court: p, hover: hover, tint: warning ? .amber : .marigold,
-                     reason: "Tractor beam · \(state) lease · \(plot.node.name)", boost: boost) }
-    private func vantage(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ field: WorldField,
+        return pose.map { (pose: $0, route: route) } }
+        private func vantage(_ plots: [CityPlot], _ id: String?, _ field: WorldField,
                          dry: Bool, response: ((CGPoint, CGPoint) -> Bool)? = nil,
                          reachable: (CGPoint) -> Bool) -> (pose: KaijuPose, groundResponse: Bool)? {
         if let id, plans[id]?.isEmpty != false || planBlocked.contains(id) { return nil }
@@ -2786,6 +2838,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let rears: [(yaw: Int, east: Bool)] = [(2, true), (3, false), (3, true), (1, true), (0, true),
                                                (4, false), (5, false), (6, false), (1, false), (2, false)]
         for rank in 0..<(fronts.count + (id == nil ? 0 : rears.count)) {
+            if Task.isCancelled { return nil }
             let rear = rank >= fronts.count
             let (yaw, east) = rear ? rears[rank - fronts.count] : (fronts[rank], fronts[rank] < 10)
             let cost = CGFloat(rank) * 0.75, heading: CGFloat = east ? -1 : 1
@@ -2836,8 +2889,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                             let grade = cost + abs(hitZ - 11) * 0.65 + abs(gap - 4) * 0.25 + abs(lane - 0.5) * 2
                             if (0, band, 0, grade) >= score { break }
                             let base = target.cityShift(forward, -range), body = extent.offsetBy(dx: base.x, dy: base.y)
-                            guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers),
-                                  !dry || !paths.occupancy.touchesWater(body, margin: 0),
+                            guard groundWorldBounds.contains(body), occupancy.isClear(body, against: blockers),
+                                  !dry || !occupancy.touchesWater(body, margin: 0),
                                   let index = field.index(base), field.clearance(index) >= CityScale.kaijuRadius else { continue }
                             let delta = IsoProjection.project(base.x, base.y), dx = delta.x - IsoProjection.ox, dy = delta.y - IsoProjection.oy
                             let legs = (left.offsetBy(dx: dx, dy: dy), right.offsetBy(dx: dx, dy: dy)), stand = body.cityBox(0, height)
@@ -2857,11 +2910,36 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                             // Unprompted broadside shots must stay close; an explicit thermal
                             // preview can trade some framing for a real ground approach.
                             let rank = (id == nil ? 0 : misses, band, misses, grade)
+                            if Task.isCancelled { return nil }
                             guard rank < score, reachable(base) else { continue }
                             (score, best) = (rank, .init(x: base.x, y: base.y, heading: heading, bob: 0,
                                 stride: 0, liveliness: 0, target: target, strike: plan.id, targetZ: hitZ)) }
                     } } } }
         return best.map { ($0, score.2 == 0) } }
+    }
+    private func leaseDestination(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ visitor: Date?,
+                                  layout: UUID, revision: Int) -> WorldState.UFOLease? {
+        guard let lease = leases?.entries.values.lazy.filter({ entry in
+            ["acquiring", "active", "expiring"].contains(entry.row.state?.lowercased() ?? "") &&
+                entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
+        }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
+            let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
+        let p = plot.leaseCourt, hover: CGFloat
+        if let cached = leaseRoof, (cached.layout, cached.revision, cached.court) == (layout, revision, p) { hover = cached.hover }
+        else {
+            let hull = p.citySquare(4.1)
+            var roof: CGFloat = 0
+            for q in plots where q.footprint.intersects(hull) {
+                for (slot, b) in q.buildings.enumerated() {
+                    let box = CityVoxelBuildings.worldBounds(plot: q, building: b)
+                    if box.footprint.intersects(hull) { roof = max(roof, box.maxZ) }
+                    if let actual = buildingPlans[.init(plotID: q.id, slot: slot)]?.physicalBounds, actual.footprint.intersects(hull) { roof = max(roof, actual.maxZ) } } }
+            hover = max(15, roof + 3.85); leaseRoof = (layout, revision, p, hover) }
+        let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
+        let boost = Self.eventProgress(since: visitor, duration: 4, at: date) != nil
+        let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
+        return .init(plotID: plot.id, court: p, hover: hover, tint: warning ? .amber : .marigold,
+                     reason: "Tractor beam · \(state) lease · \(plot.node.name)", boost: boost) }
     private func ripple(_ k: Director.KaijuPose, _ agents: CityAgentSystem, _ date: Date) {
         guard k.state == .roarSalute, let start = salute?.start, lastRipple != start else { return }
         lastRipple = start
@@ -3139,6 +3217,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
             arrivalsByPlot: arrivals, lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalPlots) }
+        if displaying { worldState.clock.coalesceDisplayGap(to: date) }
         var ticks = worldState.clock
         if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in
             if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp, presenting: false) } } }
@@ -4254,9 +4333,9 @@ extension WorldState {
     private static let kaijuCycle: CGFloat = 2.4
     private var kaijuSlot: Int { crews.count - 2 }
     fileprivate var kaijuPosition: CGPoint { crews[kaijuSlot].position(1) }
-    fileprivate func kaijuPath(from a: CGPoint, to b: CGPoint) -> [CityPathGraph.Edge] {
+    fileprivate func kaijuPath(from a: CGPoint, to b: CGPoint, exhausted: (([CGFloat], Int) -> Void)? = nil) -> [CityPathGraph.Edge] {
         CityPathGraph.walkerRoute(from: a, to: b, role: .kaiju, field: field, integrity: { integrity($0) },
-                                  kaijuSweep: { motion.kaijuWalkable(from: $0, to: $1, field: field) }) }
+                                  kaijuSweep: { motion.kaijuWalkable(from: $0, to: $1, field: field) }, exhausted: exhausted) }
     mutating func stageGiantsClash() {
         guard let g = crews.firstIndex(where: { $0.role == .golem }) else { return }
         let bank = CGPoint(city: CityScape.riverPoint(0.48, lateral: -0.86))

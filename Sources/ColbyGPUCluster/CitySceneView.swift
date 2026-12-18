@@ -467,6 +467,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             resetInteraction(focused: next != nil)
             if last != nil { suspendScene() }
             if next != nil {
+                director.beginPresentation()
                 ingestCurrentSnapshot(at: .now)
                 fitCameraIfNeeded() } }
         .background {
@@ -667,6 +668,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         (lastDragTranslation, lastMagnification, scrollZoomHoldUntil) = (nil, nil, nil)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
     private func suspendScene() {
+        director.endPresentation()
         director.interruptObservations()
         cancelWorldBuild()
         baseCoordinator.cancel() }

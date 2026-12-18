@@ -1664,7 +1664,8 @@ struct Depot: Sendable {
 
   static func walkerRoute(from a: CGPoint, to b: CGPoint, role: CityResponse, field f: WorldField,
                           integrity: (BuildingID) -> Float = { _ in 1 }, radius: CGFloat? = nil,
-                          kaijuSweep: ((CGPoint, CGPoint) -> Bool)? = nil) -> [CityPathGraph.Edge] {
+                          kaijuSweep: ((CGPoint, CGPoint) -> Bool)? = nil,
+                          exhausted: (([CGFloat], Int) -> Void)? = nil) -> [CityPathGraph.Edge] {
     let crush = role == .kaiju, r = radius ?? (crush ? CityScale.kaijuRadius : CityScale.titanRadius), stepH: Float = crush ? 4 : 1.2
     guard let start = f.index(a), let requested = f.index(b), a != b else { return [] }
     let goal: Int
@@ -1686,20 +1687,15 @@ struct Depot: Sendable {
       return 1 + clear + terrain + deck + gate + 3 * CGFloat(f.fire[j]) / 255
     }
     let result = CityPathGraph.search(count: f.w * f.h, from: start, neighbors: { i -> [Int] in
-      let x = i % f.w, y = i / f.w
       var next: [Int] = []; next.reserveCapacity(8)
-      for dy in -1...1 where (0..<f.h).contains(y + dy) {
-        for dx in -1...1 where (dx != 0 || dy != 0) && (0..<f.w).contains(x + dx) {
-          let j = i + dy * f.w + dx
-          if f.clearance(j) < r || dx != 0 && dy != 0 && min(f.clearance(i + dx), f.clearance(i + dy * f.w)) < r { continue }
-          if kaijuSweep?(point(i), point(j)) == false { continue }
-          next.append(j)
-        }
+      f.walkerNeighbors(of: i, radius: r) { j in
+        if f.clearance(j) >= r && kaijuSweep?(point(i), point(j)) != false { next.append(j) }
+        return false
       }
       return next
     }, cost: { i, j in (j, f.center(i).cityDistance(f.center(j)) * weight(j)) },
        estimate: { f.center($0).cityDistance(f.center(goal)) }, goal: { $0 == goal })
-    guard result.destination != nil else { return [] }
+    guard result.destination != nil else { exhausted?(result.distances, goal); return [] }
     let cells = Array(result.ancestors(from: goal).reversed())
     if cells.count == 1 { return kaijuSweep?(a, end) == false ? [] : [.init(a, end, reversing: false)] }
     func p(_ i: Int) -> CGPoint { i == 0 ? a : i == cells.count - 1 ? end : f.center(cells[i]) }

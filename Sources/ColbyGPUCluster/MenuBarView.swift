@@ -265,7 +265,9 @@ struct MenuBarPanel: View {
     private var p: AppPalette { preferences.appTheme.palette }
     private var source: ClusterSource { preferences.source }
     private var city: Bool { CityRenderBenchmark.liveDirectory != nil || preferences.mode == .diorama }
-    private var current: Bool { visible && (store.activeSource == nil || store.activeSource == source) }
+    // The first panel draw precedes AppKit's visibility notification. A
+    // matching snapshot is already valid; only timers and requests need visibility.
+    private var current: Bool { store.activeSource == nil || store.activeSource == source }
     private var socket: String? { preferences.refreshConfiguration.hubSource?.hubSocketPath }
     private func request(_ query: RouterQuery? = nil) -> Request? {
         guard visible, city || preferences.mode == .router, let socket, let revision = cycle.readyRevision else { return nil }
