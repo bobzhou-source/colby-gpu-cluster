@@ -903,7 +903,7 @@ extension CityRenderer {
   static func civicCourt(plot: CityPlot, snapshot: WorldSnapshot?, crashed: Bool = false, wear: Wear = 0,
                          intact: (() -> Model)? = nil) -> (trees: [Tree], fountain: Model?) {
     let damaged = crashed || snapshot?.craters[plot.id] != nil, trees = damaged ? [] : plot.trees
-    guard plot.civicArchetype == .courtyard, snapshot?.plots[plot.id]?.life != .surveyed else { return (trees, nil) }
+    guard plot.civicArchetype.hasCourt, snapshot?.plots[plot.id]?.life != .surveyed else { return (trees, nil) }
     if damaged { return (trees, Model("civic.fountain.broken.\(wear.wearByte)") { Props.brokenIslandFountain(wear: wear) }) }
     return (trees, intact?() ?? fountain(0)) }
   func enqueueVoxelCivicPlot(queue: inout CityLiveQueue, plot: CityPlot, sample: CityPalette.Sample, caster: CityRenderer,
@@ -1973,6 +1973,7 @@ extension CityRenderer {
     drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
     // Recess the cargo lift into the actual tilted receiver, behind passengers and cargo.
     if !civicCollapsed(plot), !rebuilding(plot.id) {
+      drawDeckBelt(context, plot, pose, time: time)
       let pad = CivicArchetype.shuttleLanding(on: plot.footprint)
       decal(context, "deck.freight-lift", pad.raised(surfaceZ), z: surfaceZ) {
         var lift = Stack(silhouetteInk: false)
@@ -2002,9 +2003,14 @@ extension CityRenderer {
       // Keep the rotor animation separate from the island's much larger cached mesh.
       let running = pose.powered && !reduceMotion, speed = max(load, Double(pose.theta))
       let phase = Buildings.fanPhase(time: time, utilization: speed, running: running)
-      let x = plot.x + 22 + (plot.w - 22) * 0.5
-      for i in 0..<Int((plot.d - 8) / 3.5) {
-        let y = plot.y + 4 + CGFloat(i) * 3.5, point = project(x, y, surfaceZ)
+      let count = Int((plot.d - 8) / 3.5), apron = plot.civicArchetype.silo.footprint.maxX
+      // A full-length line occupies the side apron; run its intakes along
+      // the front instead, clear of the hall, waterfall and cargo berth.
+      let front = plot.w - apron < 6
+      for i in 0..<count {
+        let x = plot.x + (front ? plot.w * CGFloat(i + 1) / CGFloat(count + 1) : (apron + plot.w) / 2)
+        let y = plot.y + (front ? plot.d * 0.78 : 4 + CGFloat(i) * 3.5)
+        let point = project(x, y, surfaceZ)
         let rotor = running ? (phase + i) & 3 : 0
         decal(context, "deck.vent", point, z: surfaceZ, scale: 2) {
           var stack = Stack()
@@ -2044,6 +2050,26 @@ extension CityRenderer {
   func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?) -> Bool { Self.isCivicRoadPoint(point, chasm: chasm, gate: scape.worksGate) }
   nonisolated static func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?, gate: CGPoint?) -> Bool { guard let chasm else { return false }
     return chasm.cityInset(-0.5).contains(xy(point.0, point.1)) || gate.map { point.1 >= $0.y - 1.2 && point.0 >= $0.x - 1.5 } == true }
+  /// Run only across open deck. Drawing in the deck pass makes the silo and
+  /// hall occlude the cargo, and applies the same tilt as the landing pad.
+  private func drawDeckBelt(_ context: CanvasInk, _ plot: CityPlot, _ pose: SitePose, time: TimeInterval) {
+    let type = plot.civicArchetype, origin = type.silo.footprint.cityCenter, end = type.halls[0].footprint.cityCenter
+    let axis = origin.cityUnit(to: end), length = origin.cityDistance(end)
+    var limit = length
+    for hall in type.halls {
+      if let hit = citySegmentInterval(origin, end, hall.footprint) { limit = min(limit, length * hit.0) }
+    }
+    let start = type.silo.w / 2, base = origin.shifted(plot.x, plot.y)
+    func at(_ u: CGFloat) -> CGPoint { base.cityShift(axis, u).raised(pose.deckZ + 0.4) }
+    context.pixels(FX.color(0x454D61)) { Grid.detail.addLine(&$0, from: at(start), to: at(limit)) }
+    let cpu = min(1, plot.cpuFraction ?? 0)
+    guard cpu > 0.02 else { return }
+    let drive = power.brownout(plot.id) || reduceMotion ? 0 : Double(pose.h)
+    let offset = (time * 0.6 * cpu * drive).truncatingRemainder(dividingBy: 1.2)
+    context.pixels(FX.color(0xB8864B)) { path in
+      for u in stride(from: start + offset, to: limit, by: 1.2) { path.addRect(at(u).citySquare(1)) }
+    }
+  }
   nonisolated static let annexVents = [xy(4.6, 13.2), xy(7.4, 13.2)]
   /// W41-C4 deck machinery for every archetype. Each element is a continuous function of heat θ, lift health h and CPU:
   /// idle decks read still, white and cold; slammed decks read lit, steaming, spinning and stacked with crates.
@@ -2074,17 +2100,6 @@ extension CityRenderer {
       put("fan\(i).\(side)", x, y, zz, 10, 8) { ctx in
         ctx.pixels(ink) { Grid.detail.addLine(&$0, from: project(x - dx, y - dy, zz), to: project(x + dx, y + dy, zz))
           Grid.detail.addLine(&$0, from: project(x + dy, y - dx, zz), to: project(x - dy, y + dx, zz)) } } } }
-    // Conveyor from silo to the first hall wall: belt plus crate blips scrolling at 0.6·cpu·h u/s.
-    if let hall = archetype.halls.first {
-      let a = CGPoint(x: plot.x + archetype.silo.x + archetype.silo.w / 2, y: plot.y + archetype.silo.y + archetype.silo.d / 2)
-      let b = CGPoint(x: plot.x + hall.x + hall.w / 2, y: plot.y + hall.y + hall.d / 2), len = max(0.1, a.cityDistance(b))
-      let scroll = (t * 0.6 * cpu * drive).truncatingRemainder(dividingBy: 1.2)
-      put("belt", (a.x + b.x) / 2, (a.y + b.y) / 2, z(a.x, a.y) + 0.4, max(12, len * 9), 10) { ctx in
-        ctx.pixels(rgb(0x454D61, 1)) { Grid.detail.addLine(&$0, from: project(a.x, a.y, z(a.x, a.y) + 0.4), to: project(b.x, b.y, z(b.x, b.y) + 0.4)) }
-        guard cpu > 0.02 else { return }
-        ctx.pixels(rgb(0xB8864B, 1)) { path in var s = CGFloat(scroll)
-          while s < len { let u = s / len, x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u, q = project(x, y, z(x, y) + 0.45)
-            path.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)); s += 1.2 } } } }
     // Yard crate stacks: P5 count of crates from heat (stacked levels unbounded), cargoCrate with crateBand straps.
     let crates = Int((6 * theta * h + 0.5 * cpu + 4 * Double(pose.burn) * h).rounded())
     if crates > 0 { let ox = plot.x + archetype.silo.x - 2.6, oy = plot.y + archetype.silo.y + archetype.silo.d + 0.6

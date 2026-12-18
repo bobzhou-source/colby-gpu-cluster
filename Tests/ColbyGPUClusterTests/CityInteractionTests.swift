@@ -645,7 +645,7 @@ final class CityReactivityHitTests: XCTestCase {
         }
         let powered = CityVoxelCivic.Look(state: .allocated, entrance: .open)
         let wreck = CityVoxelCivic.Look(state: .free, crashed: true)
-        for type in [CivicArchetype.courtyard, .workshop, .assembly] {
+        for type in CivicArchetype.allCases {
             let hall = CityVoxelCivic.hall(type, look: wreck)
             XCTAssertLessThan(hall.heightRange.upperBound, CityVoxelCivic.hall(type, look: powered).heightRange.upperBound)
             let exposed = hall.rasterize(stride: 3).pixels

@@ -21,10 +21,10 @@ enum CityVoxelCivic {
                 let era = cpu.microarchitecture
                 patina = era.hasPrefix("Broadwell") ? 3 : era.hasPrefix("Skylake") ? 2 : era.hasPrefix("Cascade") ? 1 : 0
                 (stone, roof, seam, accent) = switch patina {
-                case 3: (0x9E8369, 0x526661, 0x85604C, 0xC59559)
-                case 2: (0xAAACA5, 0x475D71, 0x849294, 0xABC3BF)
-                case 1: (0xA8BBC7, 0x395E81, 0x6691A9, 0x84C0D1)
-                default: (0xD9E2DA, 0x286771, 0x88BEC1, 0xA4ECCA)
+                case 3: (0xA95740, 0x713D32, 0xC67B47, 0xCE9A61)
+                case 2: (0xBBA883, 0x414F64, 0x9DA8A8, 0xFFD590)
+                case 1: (0xA8BBC7, 0x214F84, 0x619CD2, 0x97DBF6)
+                default: (0xD9EDE3, 0x117D7B, 0x7DC9C9, 0xACFFD6)
                 }
             default: return nil
             }
@@ -52,9 +52,10 @@ enum CityVoxelCivic {
         let mass: Int, centerX: CGFloat, width, height: Int, style: Style }
     private static func doorSpecs(_ type: CivicArchetype) -> [Door] {
         let specs: [(CGFloat, Int, Int)] = switch type {
-        case .assembly: [(14, 40, 52), (6, 26, 40)]; case .workshop: [(6.25, 72, 56), (15.75, 72, 56)]
-        case .courtyard: [(11, 30, 46), (4.3, 28, 44), (17.7, 28, 44)] }
-        let style: Door.Style = type == .assembly ? .panel : type == .workshop ? .roller : .arch
+        case .assembly, .longAssembly: [(type.halls[0].footprint.midX + 3, 40, 52), (6, 26, 40)]
+        case .workshop: [(6.25, 72, 56), (15.75, 72, 56)]
+        case .courtyard, .compactCourt: [(11, 30, 46), (type.halls[1].footprint.midX, 28, 44), (type.halls[2].footprint.midX, 28, 44)] }
+        let style: Door.Style = type.isAssembly ? .panel : type == .workshop ? .roller : .arch
         return specs.enumerated().map { Door(mass: $0, centerX: $1.0, width: $1.1, height: $1.2, style: style) } }
     static let siloDoor = (width: 18, height: 34)
     static func siloLanternMounts(_ type: CivicArchetype) -> [(x: Int, y: Int, z: Int)] { layout(type).mounts }
@@ -81,8 +82,8 @@ enum CityVoxelCivic {
             let doors = Civic.doorSpecs(type).map { door in
                 (door: door, along: Units.texels(door.centerX - pivot.x) - parts[door.mass].s.x) }
             (footprint, self.pivot, self.parts, doorways, inventory) = (rect, pivot, parts, doors, Civic.windows(type, parts: parts, doors: doors)) } }
-    private static let assembly = Layout(.assembly), workshop = Layout(.workshop), courtyard = Layout(.courtyard)
-    private static func layout(_ t: CivicArchetype) -> Layout { t == .assembly ? assembly : t == .workshop ? workshop : courtyard }
+    private static let layouts = Dictionary(uniqueKeysWithValues: CivicArchetype.allCases.map { ($0, Layout($0)) })
+    private static func layout(_ t: CivicArchetype) -> Layout { layouts[t]! }
     private static func windows(_ type: CivicArchetype, parts: [Part], doors: [Mason.Doorway]) -> MasonryInventory {
         var inventory = MasonryInventory()
         /// Consecutive entries on a face count down to the corner socket, even across the main door.
@@ -93,9 +94,9 @@ enum CityVoxelCivic {
                 inventory.add(mass: i, floor: 0, side: side, distanceFromCorner: count - 1 - k, position: p, width: w, height: h) } }
         let a = parts[0].s, b = parts[1].s
         switch type {
-        case .assembly:
-            let start = b.maxX - a.x, pitch = (a.w - start) / 5, cross = (a.d - 2 * inset) / 4
-            bays(0, false, 16, 28, 46, 5) { i in
+        case .assembly, .longAssembly:
+            let start = b.maxX - a.x, pitch = (a.w - start) / type.frontBays, cross = (a.d - 2 * inset) / 4
+            bays(0, false, 16, 28, 46, type.frontBays) { i in
                 let x = start + pitch * i + pitch / 2
                 return abs(x - doors[0].along) >= pitch / 2 ? x : nil }
             bays(0, true, 16, 28, 46, 4) { inset + cross * $0 + cross / 2 }
@@ -108,9 +109,11 @@ enum CityVoxelCivic {
                     let s = parts[i].s, x = s.d * (2 * k + 1) / 8
                     return i == 0 && x + 13 > link.y - s.y - inset && x - 13 < link.maxY - s.y + inset ? nil : x } }
             bays(2, false, 16, 20, 26, 1) { _ in link.w / 2 }
-        case .courtyard: bays(2, true, 18, 22, 32, 5) { parts[2].s.d * (2 * $0 + 1) / 10 } }
+        case .courtyard, .compactCourt:
+            let count = type == .compactCourt ? 3 : 5
+            bays(2, true, 18, 22, 32, count) { parts[2].s.d * (2 * $0 + 1) / (2 * count) } }
         return inventory }
-    private static let intactBounds: [CivicArchetype: [CityWorldBox]] = Dictionary(uniqueKeysWithValues: [CivicArchetype.assembly, .workshop, .courtyard].map { type in
+    private static let intactBounds: [CivicArchetype: [CityWorldBox]] = Dictionary(uniqueKeysWithValues: CivicArchetype.allCases.map { type in
         let look = Look(state: .free, entrance: .open)
         return (type, type.halls.indices.map { hall(type, look: look, courtyardWing: $0).worldBox(at: hallPivot(type)) }
                 + [silo(type, look: look).worldBox(at: siloPivot(type))]) })
@@ -158,9 +161,9 @@ enum CityVoxelCivic {
                 if let f = look.foundry { mason.foundry(f, parts[i], type: type, primary: i == 0) }
             } }
         guard !gone else { return mason.stack }
-        let chimneyHall = type == .assembly ? 0 : 1
+        let chimneyHall = type.isAssembly ? 0 : 1
         if let chimney = type.chimney, wing == nil || wing == chimneyHall { mason.chimney(part(chimney, pivot: model.pivot), from: parts[chimneyHall].s.z) }
-        for o in model.inventory.openings where wing == nil || wing == o.mass { mason.window(parts[o.mass].s, o, arched: type == .assembly && o.mass == 0, shutters: type == .courtyard) }
+        for o in model.inventory.openings where wing == nil || wing == o.mass { mason.window(parts[o.mass].s, o, arched: type.isAssembly && o.mass == 0, shutters: type.hasCourt) }
         if accretion.rawValue != 0 {
             let spans = parts.indices.filter { wing == nil || wing == $0 }.map { parts[$0].s }, salt = seed &+ (wing ?? parts.count) &* 101
             mason.accrete(AccretionSockets.civic(spans: spans, bottom: 6, seed: UInt32(salt)), word: accretion, seed: UInt64(salt)) }
@@ -178,7 +181,7 @@ enum CityVoxelCivic {
             let t = Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size), r = CityVoxelTree.model(for: t, lollipop: tree.y >= plot.y + 12).trunkRadius(t) + trunkClearance
             return ("tree@\(t.x),\(t.y)", CGPoint(x: t.x, y: t.y).citySquare(r)) }
         if type == .workshop { obstacles.append(("rack", workshopRackSpot.citySquare(Units.Prop.serverRack.length / 2 + propClearance))) }
-        if type == .courtyard { obstacles.append(("fountain", CityRenderer.civicFountainCenter.citySquare(Units.Prop.fountain.length / 2 + propClearance))) }
+        if type.hasCourt { obstacles.append(("fountain", CityRenderer.civicFountainCenter.citySquare(Units.Prop.fountain.length / 2 + propClearance))) }
         return obstacles.flatMap { name, rect in
             masses.enumerated().compactMap { $1.intersects(rect) ? "\(plot.id) \(type.rawValue) mass \($0) overlaps \(name)" : nil } } }
     @MainActor
@@ -187,7 +190,7 @@ enum CityVoxelCivic {
         for violation in violations { print("placement-audit VIOLATION: civic \(violation)") }
         print("placement-audit: \(civic.count) civic plots, violations=\(violations.count)")
         return violations.count }
-    fileprivate static func seed(_ t: CivicArchetype) -> Int { t == .assembly ? 11 : t == .workshop ? 23 : 37 }
+    fileprivate static func seed(_ t: CivicArchetype) -> Int { t.isAssembly ? 11 : t == .workshop ? 23 : 37 }
     fileprivate static func chord(_ radius: Int, _ x: Int) -> Int { Int(Float(max(0, radius * radius - x * x)).squareRoot().rounded()) }
     static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
         func channel(_ shift: UInt32) -> UInt32 {
@@ -619,7 +622,8 @@ private struct Mason: CityVoxelMason {
         courses(s, (1, eave - 6, 3, Civic.mix(part.facade, Palette.paper, 0.3)), (0, eave - 3, 3, Palette.cornice))
         for side in [false, true] { crackWall(s, side, bottom: 6, seed: UInt32(truncatingIfNeeded: seed + s.x), relief: inset) } }
     private mutating func masonry(_ part: Part, side: Bool) {
-        let s = part.s, margin = inset, length = (side ? s.d : s.w) - 2 * margin, brick = part.facade == Civic.hex(DistrictStyle.Civic.clayBrick)
+        let s = part.s, margin = inset, length = (side ? s.d : s.w) - 2 * margin
+        let brick = part.facade == Civic.hex(DistrictStyle.Civic.clayBrick) || look.foundry?.patina == 3
         let course = Civic.mix(part.facade, brick ? Palette.paper : Palette.ink, brick ? 0.22 : 0.1)
         for z in stride(from: 12, to: s.z - 8, by: brick ? 6 : 9) { face(s, side, margin, z, length, 1, course) }
         let wall = facade(s, side, 0), finish = weathering, stream = seed &+ s.x &* 7 &+ s.y &* 13 &+ (side ? 1 : 0)
@@ -728,11 +732,35 @@ private struct Mason: CityVoxelMason {
                 }
             }
         }
+        if type.hasCourt {
+            if f.patina == 3 {
+                if primary {
+                    // A short sooty flue on the end of the crossbar, below the clerestory cap.
+                    let flue = Span(x: s.maxX - 65, y: s.y + 30, w: 32, d: 32, z: part.top)
+                    chimney((flue, Units.texels(type.maxHeight), f.stone), from: part.top - 3)
+                } else {
+                    // Overlapping sheets and little rivet heads on the old service wings.
+                    for (i, offset) in [108, 160, 249].enumerated() where offset + 42 < s.d {
+                        let x = s.x + (i == 0 ? 14 : 36), y = s.y + offset
+                        box(x, y, part.top - 2, 44, 42, 2, i == 1 ? f.seam : Palette.zincDark, .metal)
+                        for u in [3, 37] { for v in [3, 35] {
+                            box(x + u, y + v, part.top, 4, 4, 1, Palette.trim, .metal)
+                        } }
+                    }
+                }
+            } else if f.lanes == 2 && !primary {
+                for x in [s.x + 10, s.maxX - 19] {
+                    box(x, s.y + inset, part.top - 2, 9, s.d - 2 * inset, 2, f.accent, .metal)
+                }
+            }
+        }
         guard primary, f.banks > 0 else { return }
         // The courtyard has a raised clerestory, not a flat central deck.
-        let clerestory = type == .courtyard
+        let clerestory = type.hasCourt
         let span = clerestory ? Units.texels(8) : s.w, run = clerestory ? Units.texels(1.8) : s.d
-        let n = min(f.banks, (span - 20) / 26), width = n * 26 + 8, depth = min(run - 12, 24 + n * n)
+        let pitch = type.isAssembly ? 36 : 26
+        let n = min(f.banks, (span - 20) / pitch), width = n * pitch + 8
+        let depth = min(run - 12, 24 + n * n * (type.isAssembly ? 2 : 1))
         let x = s.x + (s.w - width) / 2, y = s.y + (s.d - depth) / 2
         let z = (clerestory ? Units.texels(type.maxHeight) : part.top) - 5
         // A ribbed memory vault straddles the roof ridge. Parallel bus rails
@@ -741,17 +769,27 @@ private struct Mason: CityVoxelMason {
         if !clerestory { box(x, y, s.z - 4, width, depth, z - s.z + 3, f.roof, .metal) }
         box(x + 2, y + 2, z - 1, width - 4, depth - 4, 1, Palette.ink, .metal)
         for i in 0..<n {
-            let a = x + 5 + i * 26
-            box(a, y + 4, z, 22, depth - 8, 2, f.seam, .metal)
-            box(a + 3, y + 7, z + 2, 16, depth - 14, 1, f.roof, .metal)
+            let a = x + 5 + i * pitch
+            box(a, y + 4, z, pitch - 4, depth - 8, 2, f.seam, .metal)
+            box(a + 3, y + 7, z + 2, pitch - 10, depth - 14, 1, f.roof, .metal)
             for j in 0..<f.lanes {
-                let b = a + 5 + j * 8
-                box(b, y + 9, z + 3, 4, depth - 18, 1, f.accent, .metal)
+                let b = a + (pitch - 4) * (j + 1) / (f.lanes + 1) - 2
+                box(b, y + 9, z + 3, 5, depth - 18, 1, f.accent, .metal)
                 if f.lanes == 2 {
                     for row in stride(from: y + 10, to: y + depth - 12, by: 8) {
                         box(b - 1, row, z + 4, 6, 5, 1, Palette.skyGlass, .glass)
                     }
                 }
+            }
+        }
+        if type.isAssembly {
+            // Heat-spreader casing with raised transverse straps over the memory banks.
+            for yy in [y + 4, y + depth - 14] {
+                box(x, yy, z, width, 10, 5, f.accent, .metal)
+                box(x + 3, yy + 2, z + 4, width - 6, 2, 1, Palette.trimLight, .metal)
+            }
+            for xx in [x, x + width - 6] {
+                box(xx, y, z - 2, 6, depth, 7, f.seam, .metal)
             }
         }
     }
@@ -762,12 +800,12 @@ private struct Mason: CityVoxelMason {
             box(s.x - inset, s.y + inset, 5, s.w + 2 * inset, s.d - 2 * inset, eave - 5, part.facade)
             masonry(part, side: false)
             return flatLid(part, openEnds: true) }
-        let sawmill = type == .assembly && index == 0
+        let sawmill = type.isAssembly && index == 0
         shell(part, quoins: sawmill || (type == .workshop && index == 1))
         door(s, doors[index])
         if sawmill { let pier = Civic.mix(part.facade, Palette.ink, 0.12), start = parts[1].s.maxX - s.x
             for side in [false, true] {
-                let bays = side ? 4 : 5, a = side ? inset : start, end = side ? s.d - inset : s.w, pitch = (end - a) / bays
+                let bays = side ? 4 : type.frontBays, a = side ? inset : start, end = side ? s.d - inset : s.w, pitch = (end - a) / bays
                 for bay in 1..<bays { face(s, side, a + pitch * bay - 4, 6, 8, eave - 12, depth: 2, pier) } }
             let main = doors[index], z = 19 + main.door.height
             face(s, false, main.along - 18, z, 36, 7, depth: 2, Palette.trimLight)
@@ -776,7 +814,7 @@ private struct Mason: CityVoxelMason {
         } else if type == .workshop {
             pitched(part)
             oculus(s, center: s.w / 2, z: Units.texels(2.7), radius: 16)
-        } else if type == .assembly {
+        } else if type.isAssembly {
             flatLid(part)
             for vent in CityRenderer.annexVents {
                 let x = Units.texels(vent.x - pivot.x), y = Units.texels(vent.y - pivot.y), z = top - 2, cap = Units.texels(2.5)
@@ -790,7 +828,8 @@ private struct Mason: CityVoxelMason {
                 box(x, y, top - 2, 20, 16, 3, Palette.zincDark, .metal)
                 box(x + 2, y + 2, top - 1, 16, 12, 3, Palette.skyGlass, .glass, normal: SIMD3(0, 0.35, 1)) }
             guard index != 2 else { return }
-            let count = side ? 4 : 7, low = side ? parts[0].s.maxY - s.y : parts[1].s.maxX - s.x, high = side ? s.d - inset : parts[2].s.x - s.x, pitch = (high - low) / count
+            let low = side ? parts[0].s.maxY - s.y : parts[1].s.maxX - s.x, high = side ? s.d - inset : parts[2].s.x - s.x
+            let count = max(1, (high - low) / Units.texels(1.5)), pitch = (high - low) / count
             for bay in 0..<count { let center = low + pitch * bay + pitch / 2
                 if side || abs(center - doors[0].along) >= pitch / 2 { archway(s, side, center: center, width: 28, height: 40) } }
             if !side { clerestory(part, pivot: pivot, top: Units.texels(type.maxHeight)) } } }

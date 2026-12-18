@@ -1141,6 +1141,38 @@ final class CanyonTerrainTests: XCTestCase {
         XCTAssertLessThan(site.pose(for: q, ruin: nil).deckZ, site.activeDeckZ)
     }
 
+    func testProbedHallFootprintsShareDeckClearancesAndInvalidateTheNeutralPlan() throws {
+        func site(_ cores: Int, _ memory: Int) -> ClusterNode {
+            var node = ClusterNode(name: "cpu-\(cores)", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle",
+                                   jobs: [], cpu: .init(total: cores, allocated: 0), memoryMB: .init(total: memory, allocated: 0), kind: .cpu)
+            node.cpuHardware = .init(vendor: "GenuineIntel", model: "Xeon", classLabel: "Xeon", microarchitecture: "",
+                                     physicalCores: cores, isa: [])
+            return node
+        }
+        let unreported = ClusterNode(name: "unreported", gres: [], state: "DOWN", status: .drain,
+                                     stateLabel: "Down", jobs: [], kind: .cpu)
+        let nodes = [site(8, 60_000), site(32, 125_000), site(28, 510_000), site(112, 185_000), unreported]
+        var snapshot = ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: [], cpuNodes: nodes)
+        let scape = CityScape.build(snapshot: snapshot), signature = CityScape.geometrySignature(of: snapshot)
+        func width(_ cores: Int) throws -> CGFloat {
+            let plot = try XCTUnwrap(scape.plots.first { $0.node.cpu?.total == cores })
+            let masses = CityVoxelCivic.massFootprints(plot.civicArchetype)
+            XCTAssertTrue(CityVoxelCivic.placementViolations(for: plot).isEmpty)
+            for rect in masses {
+                let footprint = rect.offsetBy(dx: plot.x, dy: plot.y)
+                XCTAssertTrue(plot.footprint.contains(footprint))
+                XCTAssertFalse(footprint.contains(CivicArchetype.shuttleLanding(on: plot.footprint)))
+            }
+            return try XCTUnwrap(masses.first).width
+        }
+        let smallest = try XCTUnwrap(scape.plots.first { $0.node.name == unreported.name })
+        XCTAssertTrue(CityVoxelCivic.placementViolations(for: smallest).isEmpty)
+        XCTAssertLessThan(try width(8), try width(32))
+        XCTAssertGreaterThan(try width(112), try width(28))
+        snapshot.cpuNodes[3].cpuHardware = nil
+        XCTAssertNotEqual(signature, CityScape.geometrySignature(of: snapshot))
+    }
+
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
@@ -1179,7 +1211,7 @@ final class CanyonTerrainTests: XCTestCase {
                 XCTAssertFalse(site.sweptFootprint.intersects(try XCTUnwrap(terrain.landingSites[other.id]).sweptFootprint))
             }
             XCTAssertNil(idle.waterfall)
-            if plot.civicArchetype == .assembly {
+            if plot.civicArchetype.isAssembly {
                 let fall = try XCTUnwrap(active.waterfall)
                 let surface = try XCTUnwrap(terrain.waterSurface(at: CGPoint(x: fall.impact.x, y: fall.impact.y)))
                 XCTAssertEqual(fall.impact.z, surface)

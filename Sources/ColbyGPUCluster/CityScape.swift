@@ -76,7 +76,7 @@ struct CityPlot: Identifiable, Sendable {
     var id: String { plotID }
     var isCivic: Bool { node.kind == .cpu }
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) }
-    var civicArchetype: CivicArchetype { CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total) }
+    var civicArchetype: CivicArchetype { CivicArchetype(node) }
     var civicCrystalCount: Int { Self.civicCrystalCount(node) }
     static func civicCrystalCount(_ node: ClusterNode) -> Int {
         let cores = (node.cpu?.total ?? 0) / 32, ram = (node.memoryMB?.total ?? 0) / 131_072
@@ -207,10 +207,14 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         for (index, siteSpec) in sites.enumerated() {
             let corner = lot.origin(index, in: origin), node = siteSpec.node, growth = siteSpec.growth
             let x = corner.x + (span - growth) / 2, y = corner.y
-            let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total)
+            let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(node)
             let w = style.width + growth, d = style.depth + growth * 0.8
-            var trees = [CGFloat(2), w - 2].map { Tree(x: x + $0, y: y + d - 1.5, size: 0.4) }
-            if archetype == .courtyard { trees.append(.init(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound)) }
+            // On small decks the silo reaches the promenade. Keep the tree in
+            // the opposite corner rather than planting through the silo wall.
+            let right = CGPoint(x: w - 2, y: d - 1.5)
+            let treeY = archetype.silo.footprint.cityInset(-1).contains(right) ? 1.5 : right.y
+            var trees = [Tree(x: x + 2, y: y + right.y, size: 0.4), Tree(x: x + right.x, y: y + treeY, size: 0.4)]
+            if archetype.hasCourt { trees.append(.init(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound)) }
             let buildings = (archetype.halls + [archetype.silo]).map {
                 BuildingSpec(ox: $0.x, oy: $0.y, bw: $0.w, bd: $0.d, h: $0.h + CivicArchetype.slabHeight, crackSeed: false, facade: $0.facade) }
             plots.append(.init(node: site.scoped(node), gpuIndex: 1, gpuCount: 1, plotID: id, x: x, y: y, w: w, d: d,
@@ -461,7 +465,7 @@ struct CityScape: Sendable { let layoutID = UUID()
     // Activity updates reuse all of the atlas geometry.
     static func geometrySignature(of snapshot: ClusterSnapshot) -> String {
         (snapshot.nodes + snapshot.cpuNodes).sorted(by: ClusterNode.nameOrder).map { node in if node.kind == .cpu { let cores = node.cpu?.total
-                return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)" }
+                return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)|\(CivicArchetype(node).rawValue)" }
             let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"
         }.joined(separator: "\n") }
@@ -539,14 +543,25 @@ struct DistrictStyle: Sendable { let accent: RGB, facadeFamilies: [RGB], treeTar
             hasCrane: hasCrane, width: w, depth: d, columns: columns, rows: rows, count: count, low: low, high: high) } }
 struct CivicMass: Sendable { let x, y, w, d: CGFloat, h, roofH: CGFloat, facade: RGB
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) } }
-enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
+enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembly, workshop, courtyard, compactCourt
     static let slabHeight: CGFloat = 0.7
     /// Front-promenade socket shared by the deck, passenger graph and Works flights.
     static func shuttleLanding(on slab: CGRect) -> CGPoint {
         CGPoint(x: slab.midX + 3.5, y: slab.maxY - 1.6)
     }
-    init(cores: Int?, memoryMB: Int? = nil) { let n = max(cores ?? 0, (memoryMB ?? 0) / 4096)
-        self = n >= 96 ? .assembly : n >= 48 ? .workshop : .courtyard }
+    init(_ node: ClusterNode) {
+        let cores = node.cpu?.total ?? 0, demand = max(cores, (node.memoryMB?.total ?? 0) / 4096)
+        // RAM can justify a full foundry but only a second line of compute
+        // racks needs the long hall. Keep unprobed sites on the neutral plan.
+        let physical = node.cpuHardware.map { min(cores, $0.physicalCores) }
+        if demand >= 96 { self = (physical ?? 0) >= 96 ? .longAssembly : .assembly }
+        else if demand >= 48 { self = .workshop }
+        else if let physical, (1...16).contains(physical) { self = .compactCourt }
+        else { self = .courtyard }
+    }
+    var isAssembly: Bool { self == .assembly || self == .longAssembly }
+    var hasCourt: Bool { self == .courtyard || self == .compactCourt }
+    var frontBays: Int { self == .longAssembly ? 9 : 5 }
     var halls: [CivicMass] { geometry.halls }
     var silo: CivicMass { geometry.silo }
     var chimney: CivicMass? { geometry.chimney }
@@ -558,13 +573,20 @@ enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
         let brick = DistrictStyle.Civic.clayBrick, stone = DistrictStyle.Civic.limestone, dusk = DistrictStyle.Civic.duskStone
         func mass(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ d: CGFloat, _ h: CGFloat, _ roof: CGFloat, _ facade: RGB) -> CivicMass {
             .init(x: x, y: y, w: w, d: d, h: h, roofH: roof, facade: facade) }
+        func assembly(width: CGFloat) -> Geometry {
+            ([mass(3, 4, width, 8, 2.4, 3.6, brick), mass(3, 12, 6, 3, 1.8, 2, stone)],
+             mass(width + 3.2, 12.6, 2, 2, 3, 3.5, stone), mass(width + 1.2, 4.6, 0.8, 0.8, 4.2, 4.2, brick), 4, 4.2)
+        }
+        func court(inset: CGFloat) -> Geometry {
+            ([mass(3 + inset, 3, 16 - 2 * inset, 2.6, 2, 2.2, stone), mass(3 + inset, 3, 2.6, 9 - inset, 2, 2.2, stone),
+              mass(16.4 - inset, 3, 2.6, 9 - inset, 2, 2.2, stone)],
+             mass(19.8 - inset, 13.6 - inset, 1.6, 1.6, 2.2, 2.7, stone), nil, 3, 2.9)
+        }
         return [
-            .assembly: ([mass(3, 4, 16, 8, 2.4, 3.6, brick), mass(3, 12, 6, 3, 1.8, 2, stone)],
-                mass(19.2, 12.6, 2, 2, 3, 3.5, stone), mass(17.2, 4.6, 0.8, 0.8, 4.2, 4.2, brick), 4, 4.2),
+            .assembly: assembly(width: 16), .longAssembly: assembly(width: 24),
             .workshop: ([mass(2.5, 3, 7.5, 9.5, 2.2, 3.4, stone), mass(12, 3, 7.5, 9.5, 2.2, 3.4, dusk),
                 mass(10, 6, 2, 4, 1.6, 1.8, brick)], mass(19.6, 13.4, 1.8, 1.8, 2.6, 3.1, stone), mass(17.5, 4.8, 0.7, 0.7, 3.9, 3.9, brick), 6, 3.9),
-            .courtyard: ([mass(3, 3, 16, 2.6, 2, 2.2, stone), mass(3, 3, 2.6, 9, 2, 2.2, stone),
-                mass(16.4, 3, 2.6, 9, 2, 2.2, stone)], mass(19.8, 13.6, 1.6, 1.6, 2.2, 2.7, stone), nil, 3, 2.9)]
+            .courtyard: court(inset: 0), .compactCourt: court(inset: 2.5)]
     }() }
 // The same bank vertices bound the cut, the vertical faces and the foreground depth clip.
 struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
@@ -647,7 +669,7 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
                     || !site.sweptBounds.projectedBounds.contains(pose.islandBox.projectedBounds) { faults += 1 }
                 if let fall = pose.waterfall { let end = fall.impact
                     if !powered || terrain.waterSurface(at: end.cityFoot) != end.z || !site.sweptFootprint.contains(end.cityFoot) || fall.lip.z != pose.deckZ { faults += 1 }
-                } else if powered && plot.civicArchetype == .assembly { faults += 1 } }
+                } else if powered && plot.civicArchetype.isAssembly { faults += 1 } }
             for other in civic.prefix(index) { if let neighbor = terrain.landingSites[other.id], site.sweptFootprint.intersects(neighbor.sweptFootprint) { faults += 1 } }
         }
         return faults } }
@@ -662,7 +684,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         bedrockContactZ = -18.5 + CGFloat(cityStableByteHash(plot.id) & 3) * 0.25
         floatingDepth = CityVoxelProps.floatingIslandDepth(for: plot)
         powerAnchor = CityWorldAnchor(x: plot.x + plot.w * 0.57, y: plot.y + plot.d + 1.15, z: bedrockContactZ)
-        if plot.civicArchetype == .assembly {
+        if plot.civicArchetype.isAssembly {
             let texels = CityVoxelProps.islandTexelsPerUnit, depth = Int((plot.d * texels).rounded())
             spill = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels)
         } else { spill = nil } }
