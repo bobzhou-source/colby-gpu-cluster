@@ -413,7 +413,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     func surfaceZ(ordinal: UInt16, at point: CGPoint? = nil) -> CGFloat {
         guard field.islandOrd[Int(ordinal)], let k = isles.slot(ordinal) else { return field.plotZ[Int(ordinal)] }
         let plane = deck(k)
-        return point.map(plane.height) ?? plane.z
+        return point.map { plane.height($0) + field.deckRelief(Int(ordinal), $0) } ?? plane.z
     }
     func winchPoint(_ b: Locomotion.Body, _ c: Crew, _ air: CrewFlight) -> SIMD3<Float> {
         air.point(b.member, c, surfaceZ(ordinal: b.plot, at: air.stations[b.member]), beat)

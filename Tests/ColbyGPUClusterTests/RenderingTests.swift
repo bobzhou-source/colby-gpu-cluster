@@ -7,6 +7,57 @@ import Synchronization
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testIslandClassesAtProvinceScale() throws {
+        let first = try IslandClasses.measure(), second = try IslandClasses.measure()
+        XCTAssertEqual(first.thumbs, second.thumbs, "fixed clock and hardware must produce identical stamps")
+        let rungs: [(CivicLandform.Kind,Double)] = [(.crag,45),(.mesa,79),(.survey,143),(.pier,169),(.bastion,190),(.cascade,218),(.atoll,240)]
+        for pose in ["rest","half","lift"] {
+            let set = try XCTUnwrap(first.thumbs[pose])
+            for (i,a) in rungs.enumerated() {
+                let thumb = try XCTUnwrap(set[a.0])
+                for b in rungs.prefix(i) {
+                    let d = thumb.distance(try XCTUnwrap(set[b.0]))
+                    XCTAssertGreaterThanOrEqual(d,18,"\(pose) \(a.0)–\(b.0)") } }
+        }
+        var prior = -1.0
+        for (kind,value) in rungs {
+            XCTAssertEqual(try XCTUnwrap(first.noon[kind]), value, accuracy:12, "\(kind)")
+            let night = try XCTUnwrap(first.night[kind]); XCTAssertGreaterThan(night,prior,"\(kind)"); prior = night
+            if kind != .survey { XCTAssertGreaterThanOrEqual(try XCTUnwrap(first.peak[kind]),150,"\(kind)") }
+        }
+    }
+    func testIslandClassesReserveMassPadAndWalkableDeck() throws {
+        let city = CityScape.build(snapshot:IslandClasses.fixture), graph = CitySceneStaticPaths(scape:city).pathGraph
+        let plots = city.plots.filter(\.isCivic)
+        XCTAssertEqual(plots.count,8)
+        XCTAssertEqual(Set(plots.map { $0.civicLandform.kind }), Set(CivicLandform.Kind.allCases))
+        for plot in plots {
+            let form = plot.civicLandform, pad = CivicArchetype.shuttleLanding(on:plot.footprint)
+            let mass = CGRect(x:1.2,y:1.7,width:21.5,height:14.8).intersection(.init(x:0,y:0,width:plot.w,height:plot.d))
+            let p = CGPoint(x:pad.x-plot.x,y:pad.y-plot.y), apron = CGRect(x:p.x-1.9,y:plot.d-3.5,width:3.8,height:3.5)
+            for rect in [mass,apron] {
+                var errors = 0
+                for x in stride(from:rect.minX,to:rect.maxX,by:0.1) { for y in stride(from:rect.minY,to:rect.maxY,by:0.1) {
+                    if form.relief(.init(x:x,y:y)) != 0 { errors += 1 } } }
+                XCTAssertEqual(errors,0,"\(plot.id) \(rect)") }
+            for socket in form.sockets {
+                XCTAssertLessThanOrEqual(socket.height,7)
+                XCTAssertGreaterThanOrEqual(socket.center.cityDistance(p),socket.radius+3,"\(plot.id)")
+                XCTAssertFalse(mass.intersects(socket.rect.cityInset(-0.6)),"\(plot.id) \(socket)")
+                for i in 0..<24 { let a = CGFloat(i)*CGFloat.pi/12
+                    let q = socket.center.cityShift(CGVector(dx:cos(a),dy:sin(a)), socket.radius+0.6)
+                    XCTAssertEqual(form.relief(q),0,"\(plot.id) \(socket) at \(q)") } }
+            let start = try XCTUnwrap(graph.deckPad(forPlot:plot.id)), ord = graph.nodes[start].deckOrd
+            XCTAssertEqual(graph.nodes[start].point,pad,"\(plot.id)")
+            var reached = Set<Int>(), stack = [start]
+            while let id = stack.popLast() {
+                guard reached.insert(id).inserted else { continue }
+                let q = graph.nodes[id].point
+                XCTAssertTrue(form.plateau(.init(x:q.x-plot.x,y:q.y-plot.y), margin:0.5999),"\(plot.id) \(q)")
+                stack += graph.neighbors[id].filter { !graph.isAir(id,$0) } }
+            XCTAssertEqual(reached,Set(graph.nodes.indices.filter { graph.nodes[$0].deckOrd == ord }),"\(plot.id) disconnected rail")
+        }
+    }
     func testLeasedUFOClearsRoofs() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
         let snapshot = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: snapshot)

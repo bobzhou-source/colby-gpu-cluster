@@ -800,15 +800,24 @@ struct CityPathGraph: Sendable {
     /// the inflated hall/silo masses (mainland occupancy marks the whole civic rect solid), joined to the Skyport only by air.
     private mutating func layDeck(_ plot: CityPlot, ord: UInt16) {
         let a = plot.civicArchetype, slab = plot.footprint, inner = slab.insetBy(dx: 0.6, dy: 0.6), start = nodes.count
-        let masses = (a.halls + [a.silo]).map { $0.footprint.offsetBy(dx: plot.x, dy: plot.y).insetBy(dx: -0.35, dy: -0.35) }
-        func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } }
-        func open(_ p: CGPoint, _ q: CGPoint) -> Bool { !masses.contains { citySegmentIntersects(p, q, $0) } }
+        let form = plot.civicLandform
+        let masses = ((a.halls + [a.silo]).map(\.footprint) + form.sockets.map(\.rect)).map {
+            $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-0.35) }
+        func local(_ p: CGPoint) -> CGPoint { .init(x: p.x - plot.x, y: p.y - plot.y) }
+        func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } && form.plateau(local(p), margin: 0.6) }
+        func open(_ p: CGPoint, _ q: CGPoint) -> Bool {
+            guard !masses.contains(where: { citySegmentIntersects(p, q, $0) }) else { return false }
+            if form.kind == .survey { return true }
+            let steps = max(1, Int(ceil(p.cityDistance(q) / 0.4)))
+            for k in 1..<steps { let t = CGFloat(k) / CGFloat(steps)
+                if !form.plateau(.init(x: p.x - plot.x + (q.x - p.x)*t, y: p.y - plot.y + (q.y - p.y)*t), margin: 0.35) { return false } }
+            return true }
         func put(_ p: CGPoint, _ kind: Kind) -> Int? {
             free(p) ? insertNode(p, z: CivicArchetype.slabHeight, kind: kind, plot: plot.id, deckOrd: ord) : nil
         }
         func wire(_ i: Int, _ j: Int) { guard i != j, !links[i].contains(j), open(nodes[i].point, nodes[j].point) else { return }
             links[i].append(j); links[j].append(i) }
-        let rail = perimeter(slab.insetBy(dx: 0.9, dy: 0.9), pitch: 1.6).compactMap { put($0, .deck) }
+        let rail = form.rail(pitch: 1.6, inset: 0.9).compactMap { put(CGPoint(x: plot.x + $0.x, y: plot.y + $0.y), .deck) }
         for (i, id) in rail.enumerated() where rail.count > 1 { wire(id, rail[(i + 1) % rail.count]) }
         func nearestFirst(_ ids: some Sequence<Int>, to p: CGPoint) -> [Int] {
             ids.map { (nodes[$0].point.cityDistance(p), $0) }.sorted(by: <).map(\.1) }
@@ -826,9 +835,13 @@ struct CityPathGraph: Sendable {
         pads[plot.id] = pad; moor(pad, 3)
         // Every deck node must reach its pad on foot; stitch stragglers to the nearest reached node with a clear segment.
         var reached = component(pad)
-        for id in start..<nodes.count where !reached.contains(id) {
-            let p = nodes[id].point
-            if let host = nearestFirst(reached, to: p).first(where: { open(p, nodes[$0].point) }) { wire(id, host); reached = component(pad) } }
+        var prior: Int
+        repeat {
+            prior = reached.count
+            for id in start..<nodes.count where !reached.contains(id) {
+                let p = nodes[id].point
+                if let host = nearestFirst(reached, to: p).first(where: { open(p, nodes[$0].point) }) { wire(id, host); reached = component(pad) } }
+        } while reached.count > prior && reached.count < nodes.count - start
         if let landing = landings[plot.id] { links[pad].append(landing); links[landing].append(pad) } }
     private mutating func layPlot(_ plot: CityPlot, entry: [(CGFloat, CGFloat)]?) {
         let slab = plot.footprint, inset = slab.cityInset(0.7), apron = perimeter(inset, pitch: 6)

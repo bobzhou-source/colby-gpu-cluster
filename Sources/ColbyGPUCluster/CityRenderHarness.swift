@@ -105,9 +105,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio"].first(where: args.contains) else { return nil }
+        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes"].first(where: args.contains) else { return nil }
         do {
             if command == "--render-audio" { return try audio(args.filter { $0 != command }) }
+            if command == "--island-classes" {
+                guard let i = args.firstIndex(of: command), i+1 < args.count else { throw ArgumentError("--island-classes requires an output directory") }
+                _ = try IslandClasses.measure(directory: URL(fileURLWithPath: args[i+1], isDirectory: true))
+                return 0 }
             let options = try Options(args, command: command)
             if command == "--replay-corpus" { return try auditCorpus(options) ? 0 : 1 }
             try pinned(options.dayFraction, dayOfYear: options.dayOfYear) { try render(options: options, video: command == "--record-video") }
@@ -1746,7 +1750,7 @@ enum TourCheck: String, CaseIterable {
                 fail(.crewBudget, "invalid fleet") }
             for c in w.crews { if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
                 if c.air != nil, c.role != .shuttle, c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
-                   c.height(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
+                   c.height(w.alpha) <= site.deckZ + plot.civicLandform.top { fail(.aerialOverIsland, c.id) }
                 if c.air == nil, c.s != c.prevS, c.role.isVehicle { let p = c.position(0), q = c.position(1)
                     if !frame.vehicles.ambient.contains(where: { car in let h = car.voxelHeading.direction
                         return car.id == c.id && h.dx * (q.x - p.x) + h.dy * (q.y - p.y) > 0 }) { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
@@ -1871,6 +1875,138 @@ enum TourCheck: String, CaseIterable {
                       let impact = world.impactText(id), why(target) == "Meteor · " + impact else { fail(.tooltipCoherent, id); continue } }
             return image } } }
 
+/// Province-scale readability probe. Use the live depth queue and shader, never palette swatches.
+@MainActor enum IslandClasses {
+    typealias Kind = CivicLandform.Kind
+    static var fixture: ClusterSnapshot {
+        var snapshot = CityRenderHarness.fixture(.colby, date: captureDate)
+        func host(_ name: String, _ cores: Int, _ ram: Int, _ era: String? = nil, _ chip: String = "") -> ClusterNode {
+            let cpu = era.map { CPUHardware(vendor: $0.hasPrefix("Zen") ? "AuthenticAMD" : "GenuineIntel", model: chip, classLabel: chip,
+                                            microarchitecture: $0, physicalCores: cores, isa: $0.hasPrefix("Emerald") ? ["amx_tile","avx512f"] : $0.hasPrefix("Broadwell") ? ["avx2"] : ["avx512f"]) }
+            return ClusterNode(name:name,gres:[],state:"MIXED",status:.partial,stateLabel:"Mixed",jobs:[],cpu:.init(total:cores,allocated:cores/2),
+                               memoryMB:.init(total:ram,allocated:ram/2),kind:.cpu,cpuHardware:cpu) }
+        snapshot.cpuNodes = [host("n11",64,1_500_000,"Emerald Rapids","Xeon 8562Y+"), host("n26",112,185_000,"Cascade Lake","Xeon 8280"),
+                             host("n3",64,360_000,"Zen 5 (Turin)","EPYC 9335"),host("webmo-2",32,62_000),host("n12",8,60_000,"Emerald Rapids","Xeon 5515+"),
+                             host("n18",32,125_000,"Broadwell-EP","Xeon E5-2683 v4"),host("n9",28,510_000,"Skylake-SP","Xeon 6132"),host("webmo-1",4,15_000)]
+        return snapshot
+    }
+    struct Thumb: Equatable {
+        let luma, mask: [UInt8]
+        func distance(_ b: Self) -> Double {
+            var delta = 0, count = 0
+            for i in luma.indices where mask[i] > 127 || b.mask[i] > 127 { delta += abs(Int(luma[i]) - Int(b.luma[i])); count += 1 }
+            return Double(delta) / Double(count) }
+    }
+    struct Result { var thumbs: [String:[Kind:Thumb]] = [:], noon: [Kind:Double] = [:], night: [Kind:Double] = [:], peak: [Kind:Double] = [:] }
+    private struct Raster {
+        let pixels: [UInt8], width: Int, height: Int, bounds: CGRect
+        init(_ image: CGImage) throws {
+            let w = image.width, h = image.height
+            var bytes = [UInt8](repeating:0,count:w*h*4)
+            try bytes.withUnsafeMutableBytes { ptr in
+                guard let c = CGContext(data:ptr.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                    space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ArgumentError("RGBA context") }
+                c.draw(image,in:CGRect(x:0,y:0,width:w,height:h)) }
+            var loX = w, loY = h, hiX = -1, hiY = -1
+            for y in 0..<h { for x in 0..<w where bytes[(y*w+x)*4+3] > 0 {
+                loX = min(loX,x); hiX = max(hiX,x); loY = min(loY,y); hiY = max(hiY,y) } }
+            guard loX <= hiX else { throw ArgumentError("island-classes: empty stamp") }
+            (pixels,width,height,bounds) = (bytes,w,h,CGRect(x:loX,y:loY,width:hiX-loX+1,height:hiY-loY+1))
+        }
+        func luma(_ offset: Int) -> Double {
+            0.299*Double(pixels[offset]) + 0.587*Double(pixels[offset+1]) + 0.114*Double(pixels[offset+2]) }
+        func thumb(_ factor: CGFloat) -> Thumb {
+            var luma = [UInt8](), mask = [UInt8]()
+            let water = 0.299*58 + 0.587*130 + 0.114*145
+            for y in 0..<32 { for x in 0..<32 {
+                let a = bounds.midX + CGFloat(x-16)/factor, b = bounds.midY + CGFloat(y-16)/factor
+                let c = a + 1/factor, d = b + 1/factor
+                var value = 0.0, alpha = 0.0
+                for j in Int(floor(b))..<Int(ceil(d)) where j >= 0 && j < height {
+                    for i in Int(floor(a))..<Int(ceil(c)) where i >= 0 && i < width {
+                        let dx = min(c,CGFloat(i+1))-max(a,CGFloat(i)), dy = min(d,CGFloat(j+1))-max(b,CGFloat(j))
+                        let area = Double(dx*dy*factor*factor), offset = (j*width+i)*4
+                        value += self.luma(offset) * area; alpha += Double(pixels[offset+3]) * area / 255 } }
+                luma.append(UInt8(clamping:Int((value + (1-alpha)*water).rounded())))
+                mask.append(UInt8(clamping:Int((255*alpha).rounded()))) } }
+            return Thumb(luma:luma,mask:mask)
+        }
+    }
+    static func measure(directory: URL? = nil) throws -> Result {
+        if let directory { try FileManager.default.createDirectory(at: directory,withIntermediateDirectories:true) }
+        let snapshot = fixture, city = CityScape.build(snapshot:snapshot), sim = CityWorldSimulation()
+        let paths = CitySceneStaticPaths(scape:city), plots = city.plots.filter { $0.isCivic && $0.node.name != "webmo-1" }
+        sim.reconcile(scape:city,date:captureDate,reduceMotion:true,observation:snapshot.fixtureObservation())
+        var result = Result(), factor: CGFloat = 0
+        let size = CGSize(width:176,height:144), scale: CGFloat = 0.355, backing: CGFloat = 2
+        for (label,h) in [("lift",CGFloat(1)),("half",0.5),("rest",0),("night",1)] {
+            let night = label == "night", t = night ? 22.0/24 : 0.5
+            let sample = CityPalette.sample(t:t)
+            let frame = pinned(t) { sim.frame(scape:city,staticPaths:paths,date:captureDate,band:.province,reduceMotion:true,moodOverride:.calm,sample:sample) }
+            CityVoxelCache.shared.beginFrame()
+            let field = CityVoxelFrame(sample:sample,frame:frame,time:0,flash:0,cameraScale:scale,interacting:false,displayScale:backing)
+            for kind in Kind.allCases {
+                guard let plot = plots.first(where: { $0.civicLandform.kind == kind }) else { throw ArgumentError("Missing \(kind)") }
+                let site = LandingSite(plot:plot), z = site.restingDeckZ + h * (site.activeDeckZ-site.restingDeckZ)
+                let pose = SitePose(site:site,deckZ:z,h:h,theta:h*0.5,wreck:0,tilt:.zero)
+                let plan = CityVoxelCivic.plan(for:plot,condition:.init(deckZ:z))
+                var painter = CityRenderer(scape:city,staticPaths:paths,reduceMotion:true,voxelFrame:field,sitePoses:[plot.id:pose],buildingPlans:[plan.id:plan])
+                painter.power = frame.directives.power
+                painter.isolateIsland = true
+                var caster = painter; caster.shadowLighting = field.lighting
+                var queue = CityLiveQueue()
+                painter.enqueueVoxelCivicPlot(queue:&queue,plot:plot,sample:sample,caster:caster,band:.province,wind:.init(beat:0,speed:0),cpuLoad:0.5,
+                                               visible:.infinite,clearCourt:false,hitSink:nil)
+                let center = IsoProjection.project(plot.x+plot.w/2,plot.y+plot.d/2,z)
+                let offset = CGPoint(x:size.width/2-center.x*scale,y:size.height/2-center.y*scale)
+                let view = Canvas { ctx,_ in
+                    ctx.translateBy(x:offset.x,y:offset.y); ctx.scaleBy(x:scale,y:scale)
+                    queue.draw(context:&ctx,hitSink:nil) }.frame(width:size.width,height:size.height).environment(\.displayScale,backing)
+                let output = ImageRenderer(content:view); output.scale = backing
+                guard let image = output.cgImage else { throw ArgumentError("island-classes: render failed") }
+                let raster = try Raster(image)
+                if factor == 0 { factor = 28/raster.bounds.width }
+                let thumb = raster.thumb(factor)
+                if !night { result.thumbs[label,default:[:]][kind] = thumb }
+                if let directory {
+                    let stem = directory.appendingPathComponent("\(label)-\(kind.rawValue)")
+                    try CityRenderHarness.save(image,to:stem.appendingPathExtension("png"))
+                    try Data(thumb.luma).write(to:stem.appendingPathExtension("gray")) }
+                if h != 1 { continue }
+                let form = plot.civicLandform, pad = CivicArchetype.shuttleLanding(on:plot.footprint)
+                var readings = [Double]()
+                let obstacles = plan.solids.map { $0.projectedBounds }
+                for y in stride(from:1.1, to:plot.d-1, by:7.0/12) { for x in stride(from:1.1,to:plot.w-1,by:7.0/12) {
+                    let local = CGPoint(x:x,y:y), p = CGPoint(x:plot.x+x,y:plot.y+y)
+                    guard form.plateau(local,margin:1), pad.cityDistance(p) > 2.5,
+                          !plan.solids.contains(where: { $0.footprint.cityDistance(to:p) < 1 }),
+                          !form.vents.contains(where: { $0.cityDistance(local) < 2 }),
+                          !plot.trees.contains(where: { hypot($0.x-p.x,$0.y-p.y) < 2 }) else { continue }
+                    let q = IsoProjection.project(p.x,p.y,z)
+                    guard !obstacles.contains(where: { $0.contains(q) }) else { continue }
+                    let i = Int((offset.x+q.x*scale)*backing), j = Int((offset.y+q.y*scale)*backing), k = (j*raster.width+i)*4
+                    if raster.pixels[k+3] == 255 { readings.append(raster.luma(k)) }
+                    if readings.count == 5 { break } }
+                    if readings.count == 5 { break } }
+                guard readings.count == 5 else { throw ArgumentError("island-classes: insufficient clear deck on \(kind)") }
+                if night {
+                    result.night[kind] = readings.sorted()[2]
+                    if let socket = form.sockets.first {
+                        let hull = socket.rect.offsetBy(dx:plot.x,dy:plot.y).cityBox(z,z+socket.height).projectedBounds
+                        var peak = 0.0
+                        for j in Int((offset.y+hull.minY*scale)*backing)...Int((offset.y+hull.maxY*scale)*backing) {
+                            for i in Int((offset.x+hull.minX*scale)*backing)...Int((offset.x+hull.maxX*scale)*backing) {
+                                peak = max(peak,raster.luma((j*raster.width+i)*4)) } }
+                        result.peak[kind] = peak }
+                } else { result.noon[kind] = readings.sorted()[2] }
+                if directory != nil { print("\(label) \(kind) luma: \(readings.map { Int($0) }) peak: \(Int(result.peak[kind] ?? 0))") }
+            }
+            if let set = result.thumbs[label], directory != nil {
+                for a in Kind.allCases { for b in Kind.allCases where a.rawValue < b.rawValue { print("\(label) \(a)-\(b) D=\(set[a]!.distance(set[b]!))") } } }
+        }
+        return result
+    }
+}
 @MainActor enum CityRenderBenchmark {
     struct Scenario { let name: String, map: CityRenderHarness.Fixture
         var dayFraction: Double = 0.55, dayOfYear = CityPalette.midsummer, weather: WeatherTier = .calm, fantasy: CityFantasyShowcase?

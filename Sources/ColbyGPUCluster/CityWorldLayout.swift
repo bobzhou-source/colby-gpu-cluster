@@ -1083,7 +1083,10 @@ struct Locomotion: Sendable {
     if let z = sag, z < Float(bridge) {
       return z > Self.water ? (z, .ground, -2) : (Self.water, .air, -1) }
     if bridge > 0 { return (Float(bridge), .ground, -2) }
-    if ord != 0 { return (Float(f.islandOrd[ord] ? f.deck(ord).height(xy) : f.plotZ[ord]) - f.gougeDepth(i), .ground, -1) }
+    if ord != 0 {
+      guard let form = f.landforms[ord] else { return (Float(f.plotZ[ord]) - f.gougeDepth(i), .ground, -1) }
+      let dz = f.deckRelief(ord, xy), wet = dz < 0 && form.kind != .mesa
+      return (Float(f.deck(ord).height(xy) + dz) - f.gougeDepth(i), wet ? .water : .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (-f.gougeDepth(i), .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
@@ -1719,6 +1722,7 @@ struct WorldField: Sendable {
   let kaijuCorridor: CityWorldDirector.RouteMetrics?
   var routes: CityPathGraph.Depot? { pathGraph?.depotRoutes }
   let plotRects, perimeterRects: [CGRect], islandOrd: [Bool]
+  let landforms: [CivicLandform?]
   var plotZ: [CGFloat], flags: [UInt8], drop: [Float]
   private(set) var clear: [UInt8] = [], clearanceRevision = 0
   func clearance(_ i: Int) -> CGFloat { clear.isEmpty ? (flags[i] & Self.building == 0 && sealed[i] == 0 ? 63.75 : 0) : CGFloat(clear[i]) * 0.25 }
@@ -1906,6 +1910,7 @@ struct WorldField: Sendable {
       paint(depot) { i, _ in flags[i] |= Self.depotApron }
       for (slot, site) in plots.enumerated() { let r = site.footprint
         paint(r) { i, p in if r.contains(p) {
+          if let form = site.landform, !form.outline.contains(CGPoint(x: p.x - site.x, y: p.y - site.y)) { return }
           plot[i] = UInt16(slot + 1)
           if site.isCivic { deckCells.append(i); flags[i] = Self.walkable } else { flags[i] = (flags[i] | Self.walkable) & ~Self.lowGround } } }
         func mass(_ r: CGRect, _ id: BuildingID?) { paint(r) { i, p in
@@ -1915,7 +1920,8 @@ struct WorldField: Sendable {
         if site.isCivic { let type = site.civicArchetype, id = BuildingID(plotID: site.id, slot: 0)
           for hall in type.halls { mass(hall.footprint.offsetBy(dx: site.x, dy: site.y), id) }
           mass(type.silo.footprint.offsetBy(dx: site.x, dy: site.y), nil)
-          if let chimney = type.chimney { mass(chimney.footprint.offsetBy(dx: site.x, dy: site.y), nil) } }
+          if let chimney = type.chimney { mass(chimney.footprint.offsetBy(dx: site.x, dy: site.y), nil) }
+          for socket in site.civicLandform.sockets { mass(socket.rect.offsetBy(dx: site.x, dy: site.y), nil) } }
         else { for (slot, spec) in site.buildings.enumerated() { mass(spec.footprint(at: r.origin), .init(plotID: site.id, slot: slot)) } } }
       let byID = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, $0) })
       for host in scape.blocks { guard let id = host.plotIDs.first(where: { byID[$0]?.buildings.isEmpty == false && byID[$0]?.isCivic == false }) else { continue }
@@ -1939,6 +1945,7 @@ struct WorldField: Sendable {
     bounds = Dictionary(uniqueKeysWithValues: zip(plotIDs, plotRects.dropFirst()))
     perimeters = Dictionary(uniqueKeysWithValues: zip(plotIDs, perimeterRects.dropFirst()))
     islandOrd = [false] + plots.map(\.isCivic)
+    landforms = [nil] + plots.map(\.landform)
     roads = layout.map { scape, paths in scape.roadNetwork.segments.filter { $0.isGrid && $0.visible(above: paths.worldLayout.valley) } } ?? []
     roadCells = flags.indices.filter { flags[$0] & Self.road != 0 }
     fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 }
@@ -1974,14 +1981,20 @@ struct WorldField: Sendable {
   func unpowered(_ id: String) -> Bool { circuitByPlot[id].flatMap { circuits[$0].cells.first }.map { power[$0] == 0 } ?? false }
   func index(_ p: CGPoint) -> Int? { let x = (p.x - origin.x) / cell, y = (p.y - origin.y) / cell
     return x >= 0 && x < CGFloat(w) && y >= 0 && y < CGFloat(h) ? Int(y) * w + Int(x) : nil }
+  func deckRelief(_ ord: Int, _ p: CGPoint) -> CGFloat {
+    let r = plotRects[ord]
+    return landforms[ord]?.level(CGPoint(x: p.x - r.minX, y: p.y - r.minY)) ?? 0 }
   func exactPlot(_ p: CGPoint, _ i: Int) -> Int { let ord = Int(plot[i])
-    if ord != 0, plotRects[ord].contains(p) { return ord }
+    func inside(_ k: Int) -> Bool {
+      let r = plotRects[k]
+      return r.contains(p) && (landforms[k]?.outline.contains(CGPoint(x: p.x - r.minX, y: p.y - r.minY)) ?? true) }
+    if ord != 0, inside(ord) { return ord }
     let x = i % w, y = i / w
     var missed = 0
     for row in max(0, y - 1)...min(h - 1, y + 1) { for col in max(0, x - 1)...min(w - 1, x + 1) {
       let n = Int(plot[row * w + col])
       if n != 0, n != ord, n != missed {
-        if plotRects[n].contains(p) { return n }
+        if inside(n) { return n }
         missed = n } } }
     return 0 }
   private static func cardinalMask(_ i: Int, _ x: Int, _ y: Int, _ w: Int, _ h: Int, occupied: (Int) -> Bool) -> Int {

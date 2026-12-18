@@ -143,6 +143,7 @@ struct CrowdDots {
 @MainActor struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, reduceMotion: Bool
   var densityStages: [String: Int] = [:], isInteracting = false, voxelFrame: CityVoxelFrame?, sitePoses: [String: SitePose] = [:]
   var shadowLighting: CityLighting.Sample?, telemetry: CityTelemetryDirectives?
+  var isolateIsland = false
   var buildingPlans: [BuildingID: BuildingPlan] = [:], occupiedRooms: Set<RoomID> = [], atmosphere = CityAtmosphere.june
   var ruinTiers: [String: RuinTier]?, ruinAprons: [CGRect] = [], ruinTime: TimeInterval = 0, power = CityBlockPower()
   var roadCondition: CityRoadCondition?
@@ -1940,20 +1941,26 @@ extension CityRenderer {
     var moon = context.translated(xy(((center.x / pixel).rounded() - 8) * pixel, ((center.y / pixel).rounded() - 8) * pixel))
     moon.scaleBy(x: pixel, y: pixel)
     for (path, ink, strength) in Self.moonPlates[waxing ? 1 : 0] { moon.paint(path, ink.opacity(strength * presence)) } }
-  func clipCanyonDepth(_ context: inout GraphicsContext) { if let canyon = staticPaths.canyon { context.clip(to: canyon.depthClip) } }
+  func clipCanyonDepth(_ context: inout GraphicsContext) { if !isolateIsland, let canyon = staticPaths.canyon { context.clip(to: canyon.depthClip) } }
   private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: Model, w: Int, d: Int, variant: Int, era: CityRuntimeEra, rock: Int) {
     func count(_ length: CGFloat) -> Int { max(1, Int((length * Props.islandTexelsPerUnit).rounded())) }
-    let w = count(plot.w), d = count(plot.d), variant = cityStableByteHash(plot.id) & 7, dimensions = "\(w).\(d).\(variant)"
+    let form = plot.civicLandform, kind = form.kind
+    let w = count(plot.w), d = count(plot.d), variant = cityStableByteHash(plot.id) & 7
+    let dimensions = "\(w).\(d).\(variant).k\(kind.rawValue).\(form.banks).\(form.modules)"
     if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, wear = power.wear(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded())
       let wreck = Model("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water)") {
-        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water) }
+        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form) }
       return (wreck, w, d, variant, .idle, 0) }
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
     let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
     let charge = Int((pose.h * 16).rounded())
-    let slate = Model("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge)") {
-      Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge) }
+    let fill = kind == .crag || kind == .cascade ? Int(((plot.ramFraction ?? 0) * 7).rounded()) : 0
+    let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
+    let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded()))
+    let slate = Model("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)") {
+      Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge,
+                           landform: form, fill: fill, heat: heat, water: water) }
     return (slate, w, d, variant, era, rock) }
   func drawCivicIsland(context: inout GraphicsContext, plot: CityPlot, pose: SitePose, sample: CityPalette.Sample, time: TimeInterval, load: Double) {
     clipCanyonDepth(&context)
@@ -1967,12 +1974,14 @@ extension CityRenderer {
     let fall = pose.waterfall, waterfall = (fall?.dropTexels ?? 0) > 0
     let (model, width, depth, variant, era, rock) = islandRecipe(plot, pose, waterfall: waterfall), surfaceZ = pose.deckZ, center = plot.middle
     let spill = pose.powered ? Props.chasmBounce(width: width, depth: depth, night: (sample.night * 16).rounded() / 16) : []
-    if pose.powered, let frame = voxelFrame, !frame.directives.shroud {
+    if !isolateIsland, pose.powered, let frame = voxelFrame, !frame.directives.shroud {
       let tap = pose.site.powerAnchor, power = frame.directives.fantasy.golem.runes
       VolumetricPlume(reduceMotion ? 0 : time, 0).spring(context, project(tap.x, tap.y, CanyonTerrain.waterZ), 0.32 + 0.24 * pose.load + 0.26 * power) }
     drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
     // Recess the cargo lift into the actual tilted receiver, behind passengers and cargo.
     if !civicCollapsed(plot), !rebuilding(plot.id) {
+      if plot.civicLandform.kind == .survey {
+        drawCivicSignal(&context, plot, sample, at: project(plot.x + plot.w - 2.4, plot.y + 2.4, surfaceZ)) }
       drawDeckBelt(context, plot, pose, time: time)
       let pad = CivicArchetype.shuttleLanding(on: plot.footprint)
       decal(context, "deck.freight-lift", pad.raised(surfaceZ), z: surfaceZ) {
@@ -2003,13 +2012,8 @@ extension CityRenderer {
       // Keep the rotor animation separate from the island's much larger cached mesh.
       let running = pose.powered && !reduceMotion, speed = max(load, Double(pose.theta))
       let phase = Buildings.fanPhase(time: time, utilization: speed, running: running)
-      let count = Int((plot.d - 8) / 3.5), apron = plot.civicArchetype.silo.footprint.maxX
-      // A full-length line occupies the side apron; run its intakes along
-      // the front instead, clear of the hall, waterfall and cargo berth.
-      let front = plot.w - apron < 6
-      for i in 0..<count {
-        let x = plot.x + (front ? plot.w * CGFloat(i + 1) / CGFloat(count + 1) : (apron + plot.w) / 2)
-        let y = plot.y + (front ? plot.d * 0.78 : 4 + CGFloat(i) * 3.5)
+      for (i, vent) in plot.civicLandform.vents.enumerated() {
+        let x = plot.x + vent.x, y = plot.y + vent.y
         let point = project(x, y, surfaceZ)
         let rotor = running ? (phase + i) & 3 : 0
         decal(context, "deck.vent", point, z: surfaceZ, scale: 2) {
@@ -2024,7 +2028,7 @@ extension CityRenderer {
     guard pose.powered else { return }
     let texels = Props.islandTexelsPerUnit, x = center.x, y = center.y, rise = Double(pose.load)
     let fill = Double(Curve.psi(Float(3 * pose.h))) * (0.16 + 0.62 * rise + 0.22 * Double(pose.theta))
-    Props.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rock, count: plot.civicCrystalCount) { crystal in
+    Props.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rock, count: plot.civicLandform.kind.crystals ? plot.civicCrystalCount : 0) { crystal in
       let p = crystal.glint, facet = project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels, surfaceZ + CGFloat(p.z) / texels)
       Weather.drawIslandCrystalGlow(context: &context, at: facet, load: fill, time: reduceMotion ? 0 : time * (1 + 4 * Double(pose.theta)), era: era, crystalBlue: crystal.blue) }
     guard let fall, waterfall else { return }
@@ -2089,9 +2093,14 @@ extension CityRenderer {
     let pressure = Double(count + 2) * Curve.ss(0.04, 0.95, theta), lift = Curve.ss(0, 0.04, drive)
     for i in 0..<count where lift > 0 && pressure > Double(i) {
       let j = i - (chimney == nil ? 0 : 1), stack = j < 0 ? chimney! : j == 0 ? archetype.silo : halls[j - 1]
-      enqueueSmoke(queue: &queue, id: i == 0 ? plot.id : "\(plot.id)-vent\(i)", x: plot.x + stack.x + stack.w / 2, y: plot.y + stack.y + stack.d / 2,
-             z: z(plot.x + stack.x, plot.y + stack.y) + stack.roofH, period: 3.6 - 2.1 * theta, phase: phase + Double(i) * 0.7, sample: sample,
-             sortKeyOverride: islandSortKey, visible: visible, opacity: lift * Curve.ss(0, 1, pressure - Double(i))) }
+      let form = plot.civicLandform, cool = form.kind == .cascade, kiln = form.kind == .mesa
+      let vent = (cool || kiln) && i < form.sockets.count && form.sockets[i].role == .landmark ? form.sockets[i] : nil
+      let x = plot.x + (vent?.center.x ?? stack.x + stack.w / 2), y = plot.y + (vent?.center.y ?? stack.y + stack.d / 2)
+      guard plot.node.status == .partial || plot.node.status == .busy else { continue }
+      enqueueSmoke(queue: &queue, id: i == 0 ? plot.id : "\(plot.id)-vent\(i)", x: x, y: y,
+             z: z(x,y) + (vent?.height ?? stack.roofH), period: 3.6 - 2.1 * theta, phase: phase + Double(i) * 0.7, sample: sample,
+             sortKeyOverride: islandSortKey, visible: visible, opacity: lift * Curve.ss(0, 1, pressure - Double(i)),
+             rise: cool && vent != nil ? 1.2 : 3.2, soot: kiln && vent != nil && theta > 0.6) }
     // Fans on every hall roof: f = 0.05 + 1.15θ Hz, spinning down to a crawl when idle and stopped when lift dies.
     let hz = (0.05 + 1.15 * theta) * drive
     for (i, hall) in archetype.halls.enumerated() { for side in 0..<2 {
@@ -2676,9 +2685,9 @@ enum Parcels {
     palette: [0, 0x4A4440, 0x3A3632, 0x554844, 0x895034, 0xBD602C, 0xEB7422, 0xFF8D31, 0xFFC15D], rate: 0.18, pitch: 0.28)
   fileprivate static let exitPuff = Spec(kind: .billow, count: 3, reach: .init(0.42, 0.9, 2.1), radius: .init(0.75, 1.45), palette: [0xC9E0DB, 0xF5F7E0])
   fileprivate static let hazardSigh = Spec(kind: .billow, count: 5, reach: .init(0.42, 0.9, 3.1), radius: .init(0.95, 1.65), palette: [0xFA694D, 0xFFBA4D])
-  fileprivate static func vapor(_ heat: Weather.ExhaustHeat) -> Spec {
+  fileprivate static func vapor(_ heat: Weather.ExhaustHeat, soot: Bool = false) -> Spec {
     Spec(kind: .vapor, count: 5, reach: .init(1.7, 0.8, 1), radius: .init(0.11, 0.29),
-         palette: heat == .cool ? VolumetricPlume.steam : heat == .warm ? VolumetricPlume.warm : VolumetricPlume.flame,
+         palette: soot ? [0,0x302D2A,0x383431,0x403B39,0x4A4440,0x56504C,0x665D58,0x746963,0x847974] : heat == .cool ? VolumetricPlume.steam : heat == .warm ? VolumetricPlume.warm : VolumetricPlume.flame,
          rate: 0.39, heat: .init(heat == .ember ? 8 : 6, heat == .ember ? 4 : 2), pitch: 0.22, diffuse: heat == .cool) }
   fileprivate static let golemDust = Spec(kind: .motes, count: 32, reach: .init(2, 1.1, 5), radius: .init(0.22, 0.22),
                                           palette: VolumetricPlume.jade, rate: 0.29, heat: .init(7.5, 7.5), pitch: 0.31, diffuse: false)
@@ -3977,13 +3986,13 @@ extension CityRenderer {
     if a.whiteout > 0 { screenContext.paint(screen, cityRGB(0xE6ECF2).color.opacity(a.whiteout)) }
     let eldritch = a.strikeRate > 0 ? a.dread * (1 + 3 * a.dread) / (13.7 * a.strikeRate) : 0
     Weather.drawLightningScreen(context: &screenContext, size: size, flash: pass.flash, time: time, targets: targets, eldritch: eldritch) }
-  func enqueueSmoke(queue: inout CityLiveQueue, id: String, x: CGFloat, y: CGFloat, z: CGFloat, period: TimeInterval, phase: TimeInterval, sample: CityPalette.Sample, sortKeyOverride: CGFloat? = nil, visible: CGRect? = nil, opacity: Double = 1) {
+  func enqueueSmoke(queue: inout CityLiveQueue, id: String, x: CGFloat, y: CGFloat, z: CGFloat, period: TimeInterval, phase: TimeInterval, sample: CityPalette.Sample, sortKeyOverride: CGFloat? = nil, visible: CGRect? = nil, opacity: Double = 1, rise: Double = 3.2, soot: Bool = false) {
     let anchor = Anchor3D(x, y, z), tip = anchor.projected, bounds = region(tip.x - 9, tip.y - 32, 15, 37)
     guard visible?.intersects(bounds.cityInset(-6)) != false else { return }
     let seed = Parcels.seed(id), order = (sortKeyOverride ?? Iso.sortKey(x: x, y: y)) + 50
     let time = reduceMotion ? 0 : phase / period + 3 * Parcels.unit(seed), wind = voxelFrame?.mood.wind ?? 0
     queue.enqueue(.init("smoke-\(id)", anchor, box: anchor.footprint(0.3, 3.2), order: order, bounds: bounds)) {
-      Parcels.vapor(.cool).draw($0, at: anchor.xyz, t: time, wind: wind, strength: (0.50 - 0.22 * sample.night) * 0.72 * opacity, seed: seed, rise: 3.2) } }
+      Parcels.vapor(.cool, soot: soot).draw($0, at: anchor.xyz, t: time, wind: wind, strength: (0.50 - 0.22 * sample.night) * 0.72 * opacity, seed: seed, rise: rise) } }
   nonisolated static let dogWalkOrbit = CGSize(width: 0.9, height: 0.6), dogWalkLead = 0.75, dogWalkSpread: CGFloat = 1.1
   nonisolated static let picnicSitters: [(dx: CGFloat, dy: CGFloat, faceX: CGFloat, label: String)] = [(0.44, -0.44, -1, "e"), (-0.44, 0.44, 1, "w")], picnicCorgiOffset = xy(0.25, 0.85)
   static let gardenBedOffset = xy(0.6, 0), wateringCanOffset = xy(0.2, 0.35)

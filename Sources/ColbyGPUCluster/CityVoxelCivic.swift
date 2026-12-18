@@ -29,8 +29,10 @@ enum CityVoxelCivic {
             default: return nil
             }
             lanes = cpu.isa.contains("amx_tile") ? 2 : cpu.isa.contains("avx512f") ? 1 : 0
-            let gib = Double(max(0, node.memoryMB?.total ?? 0)) / 1024
-            banks = Int((2 * log2(1 + gib / 32)).rounded())
+            banks = Self.banks(memoryMB: node.memoryMB?.total ?? 0)
+        }
+        static func banks(memoryMB: Int) -> Int {
+            Int(ceil(2.4 * log2(1 + Double(max(0, memoryMB)) / 65_536)))
         }
     }
     struct Look {
@@ -124,7 +126,7 @@ enum CityVoxelCivic {
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
         let collapsed = condition.crashed || ruin == .collapsed || condition.decay.shellLost
         let all = type.halls + [type.silo]
-        let masses: [BuildingPlan.Mass] = all.indices.map { i in
+        var masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
             if condition.razed(rect) { return .init(form: .rubble, footprint: .null, solids: []) }
             if condition.decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: []) }
@@ -137,6 +139,24 @@ enum CityVoxelCivic {
             let top = min(cut ?? Int.max, Units.texels(box.maxZ - z))
             box.maxZ = z + Units.world(top)
             return .init(form: cut != nil ? .scaffold(top) : .intact(top), footprint: box.footprint, solids: [box]) }
+        for group in plot.civicLandform.groups {
+            var rect = CGRect.null, boxes: [CityWorldBox] = []
+            for socket in group.sockets {
+                let base = socket.rect.offsetBy(dx: plot.x, dy: plot.y)
+                guard !condition.razed(base) else { continue }
+                rect = rect.union(base)
+                guard !condition.decay.footingsOnly else { continue }
+                let height = min(socket.height, cut.map(Units.world) ?? socket.height)
+                if collapsed && group.role == .reservoir {
+                    let top = Ruins.shellTop(bottom: 0, eave: Units.texels(height), wear: condition.decay)
+                    boxes += BuildingPlan.walls(base, z: z, top: top, entrance: base.midX)
+                } else { boxes.append(base.cityBox(z, z + (collapsed ? min(0.8, height) : height))) }
+            }
+            let top = Units.texels((BuildingPlan.envelope(boxes)?.maxZ ?? z) - z)
+            let state: BuildingPlan.Form = boxes.isEmpty ? .rubble : collapsed ? (group.role == .reservoir ? .shell(ruin ?? .collapsed, top) : .rubble)
+                : cut != nil ? .scaffold(top) : .intact(top)
+            masses.append(.init(form: state, footprint: rect, solids: boxes))
+        }
         let solids = masses.flatMap(\.solids), bounds = BuildingPlan.envelope(solids)
         let top = Units.texels((bounds?.maxZ ?? z) - z)
         let form: BuildingPlan.Form = solids.isEmpty ? .rubble : collapsed ? .shell(ruin ?? .collapsed, top) : cut != nil ? .scaffold(top) : .intact(top)
@@ -624,6 +644,138 @@ private extension Mason {
             for y in [ly + side, ly - 1] { box(lx + a, y, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
             for x in [lx + side, lx - 1] { box(x, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
             box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
+/// Stocks and lamps have separate stamps: an allocation change never rebuilds a tower.
+private extension Mason {
+    static func works(_ form: CivicLandform, _ group: CivicLandform.Group, fill: Int, heat: Int, cut: Int?) -> Voxels {
+        let kind = form.kind, origin = group.sockets[0].center
+        var s = Voxels()
+        for (i, site) in group.sockets.enumerated() {
+            let x = Units.texels(site.center.x - origin.x), y = Units.texels(site.center.y - origin.y)
+            let r = Units.texels(site.radius), z = Units.texels(site.height)
+            func drum(_ radius: Int, _ bottom: Int, _ h: Int, _ ink: Voxels.Paint, ring: Int = 0) {
+                Voxels.roundRows(radius, step: 4) { v, a in
+                    let d = min(4, radius-v), b = ring == 0 ? 0 : max(0, (radius-ring)*(radius-ring) - (v+d/2)*(v+d/2))
+                    let hole = Int(sqrt(Double(b)))
+                    if hole == 0 { s.paint(x-a, y+v, bottom, 2*a, d, h, ink) }
+                    else { s.paint(x-a, y+v, bottom, a-hole, d, h, ink); s.paint(x+hole, y+v, bottom, a-hole, d, h, ink) } } }
+            func cap(_ radius: Int, _ base: Int, _ height: Int, _ color: UInt32) {
+                for k in pitches(0, height, 5) { drum(max(2, radius * (height-k) / height), base+k, min(5,height-k), .metal(color)) } }
+            switch (kind, site.role) {
+            case (.atoll, .landmark):
+                drum(r, 0, 15, .stone(0xBCD5C9)); drum(r, 15, 7, .metal(0x2E8C6E))
+                let glow = UInt8(200 * fill / 6)
+                for k in pitches(0, r, 4) {
+                    let a = Int(sqrt(Double(r*r - k*k))), lit = k*6 < r*fill
+                    drum(a, 22+k, 4, k%28 == 0 ? .metal(0xD9F5EC) : .glass(lit ? 0x36E0C8 : 0x2FA383, lit ? glow : 0))
+                    for rib in 0..<16 { let angle = Double(rib) * .pi / 8
+                        let u = Int(Double(a-2)*cos(angle)), v = Int(Double(a-2)*sin(angle))
+                        s.paint(x+u-2, y+v-2, 22+k, 4, 4, 5, .metal(0xD9F5EC)) } }
+                drum(17, r+18, 10, .metal(0x2E8C6E)); drum(9, r+28, z-r-50, .metal(0xD9F5EC))
+                for k in pitches(r+33, z-28, 17) { drum(12, k, 4, .glass(0x36E0C8, glow)) }
+            case (.atoll, .units):
+                drum(r, 0, z-8, .metal(0x2E8C6E)); drum(r,z-8,8,.glass(0xD9F5EC,120))
+            case (.cascade, _):
+                for k in pitches(0, z-14, 6) {
+                    let delta = Double(k) / Double(z) - 0.7, waist = 38 + Int(Double(r-38)*delta*delta/0.49)
+                    drum(waist, k, min(6,z-14-k), .stone(k % 42 == 0 ? 0x9C9789 : 0xB8B3A6)) }
+                drum(43, z-15, 3, .stone(0x5E5A52)); drum(36,z-12,1,.stone(0x413D39))
+            case (.bastion, .landmark):
+                s.paint(x-r, y-r, 0, r*2, r*2, 79, .stone(0xC9754A))
+                for k in [0,58,74] { s.paint(x-r, y-r, k, r*2, r*2, 5, .stone(0xF2DDC2)) }
+                cap(29,79,z-89,0xBE5235); drum(6,z-10,10,.glass(0xF0CA72,245))
+            case (.bastion, .reservoir):
+                drum(r-2,0,58,.metal(0xB5673F)); drum(r,fill*54/7,4,.glass(0xACDFE3,135)); cap(r,58,z-58,0xBE5235)
+            case (.bastion, .units):
+                drum(r,0,58,.stone(0xD98A5E)); cap(r,58,z-58,0xBE5235)
+                s.paint(x-3,y+r-2,31,6,3,17,.glass(0xFFB547,heat > 0 ? 205 : 0))
+            case (.pier, .landmark):
+                drum(23,0,180,.stone(0xF4F6F2))
+                for k in [54,137] { drum(24,k,29,.metal(0x2E8C6E)) }
+                drum(r,180,11,.metal(0x254941)); drum(19,z-4,4,.metal(0x2E8C6E))
+            case (.pier, .reservoir):
+                s.paint(x-r, y-r, 0, 2*r, 2*r, z, .metal(0x2E8C6E))
+                s.paint(x-r+4, y+r, 4, 2*r-8, 2, z-8, .glass(0x36E0C8,i*7 < form.banks*fill ? 200 : 0))
+            case (.mesa, .landmark):
+                for k in pitches(0,z,6) { let a = r - 9*k/z
+                    let color: UInt32 = k >= z-7 ? 0x2A2220 : k >= 216 ? 0xE8DCC8 : k % 30 == 0 ? 0x793827 : 0x8E3B2A
+                    s.paint(x-a,y-a,k,a*2,a*2,min(6,z-k),.stone(color)) }
+                s.paint(x-14,y-14,z-2,28,28,2,.glass(heat == 0 ? 0x2A2220 : 0xFF9A5A,UInt8(heat*85)))
+            case (.mesa, .reservoir):
+                let bell = Int((Double(z)-14) * (0.35 + 0.65*Double(fill)/7))
+                drum(r-6,0,bell,.metal(0x7D8A90)); drum(r-5,bell-4,4,.metal(0xB6C5CB))
+                for k in [0,z-6] { drum(r,k,6,.metal(0x5E6A70),ring:5) }
+                for n in [1,-1] { s.paint(x+n*(r-3)-2,y-2,0,4,4,z,.metal(0x5E6A70)); s.paint(x-2,y+n*(r-3)-2,0,4,4,z,.metal(0x5E6A70)) }
+            case (.mesa, .units):
+                for k in pitches(0,z,4) { drum(r - (r-4)*k*k/(z*z),k,min(4,z-k),.stone(0xA0553A)) }
+                s.paint(x-8,y+r-3,0,16,4,17,.glass(heat == 0 ? 0x412B21 : 0xFF9A5A, UInt8(heat*85)))
+            case (.crag, .landmark):
+                drum(16,0,166,.metal(0xC8CDD2)); drum(25,0,11,.stone(0x4A4A58)); drum(19,154,14,.metal(0x566275))
+            case (.crag, .units):
+                for v in pitches(-r,r,3) { let a = r - abs(v)/2
+                    s.paint(x-a,y+v,0,2*a,3,z-5,.stone(0x2E2E38)); s.paint(x-a,y+v,z-5,2*a,3,5,.stone(0x4A4A58)) }
+            default: break
+            }
+        }
+        if let cut { let span = Units.texels(max(form.w,form.d))
+            s.carve(x: -span, y: -span, z: cut, w: 2*span, d: 2*span, h: Units.texels(form.top)) }
+        return s
+    }
+    static func signal(_ kind: CivicLandform.Kind, _ color: UInt32, _ glow: UInt8, towers: Int) -> Voxels {
+        .sculpt(.init(silhouetteInk: false)) { s in
+            let lamp = Voxels.Paint.glass(color, glow)
+            switch kind {
+            case .survey: s.paint(-4,-4,0,9,9,86,.metal(0xF4ECDB)); s.paint(-11,-11,86,22,22,22,lamp)
+            case .atoll: s.paint(-11,-11,223,22,22,22,lamp)
+            case .bastion: s.paint(-12,-12,194,24,24,15,lamp)
+            case .mesa: s.paint(-23,-23,202,46,46,14,lamp)
+            case .pier: Voxels.roundRows(18,step:3) { v,a in s.paint(-a,v,191,2*a,3,28,.glass(glow == 0 ? color : Civic.mix(color,0xFFE9A8,0.5),glow)) }
+            case .cascade:
+                for i in 0..<towers { let y = Units.texels(4.6*CGFloat(i))
+                    Voxels.roundRows(43,step:3) { v,a in
+                        let edge = abs(v) > 35 ? a : min(7,a)
+                        s.paint(-a,y+v,187,edge,3,15,lamp); s.paint(a-edge,y+v,187,edge,3,15,lamp) } }
+            case .crag:
+                // A tilted parabolic reflector. Rotating the stamp changes both rim and cup together.
+                Voxels.roundRows(61,step:4) { v,a in
+                    for x in pitches(-a,a,4) { let r2 = x*x + v*v, z = 178 + r2/146 + v*57/100
+                        s.paint(x,v*82/100,z,4,4,5,r2 > 52*52 ? lamp : .metal(0xE9ECEF)) } }
+                s.paint(-3,-3,178,6,6,41,.metal(0x475362)); s.paint(-6,-6,218,12,12,9,.glass(0xFFEDB2,glow))
+            }
+        }
+    }
+}
+extension CityRenderer {
+    private func landmark(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample,
+                          _ group: CivicLandform.Group, shadow: Bool, cut: Int?) {
+        let form = plot.civicLandform, role = group.role, kind = form.kind, at = group.sockets[0].center.cityProjection
+        let liveRAM = role == .reservoir || kind == .atoll, liveHeat = kind == .mesa || (kind == .bastion && role == .units)
+        let fill = liveRAM ? Int(((plot.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
+        let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()) : 0
+        let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
+        func build() -> Voxels { Mason.works(form,group,fill:fill,heat:heat,cut:cut) }
+        if shadow { return drawVoxelShadow(context: &context,key:key,at:at,modelKey:key,build:build) }
+        drawVoxel(context:&context,key:key,at:at,build:build)
+        if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
+    }
+    func drawCivicSignal(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
+        let form = plot.civicLandform, kind = form.kind, status = plot.node.status
+        let color: UInt32 = switch status { case .busy: 0xD0563E; case .partial: 0xE4AA46; case .idle: 0x548C74; case .drain: 0x9690B0; case .unknown: 0x3A3F4C }
+        let active = status == .busy || status == .partial, night = sample.night > 0.5
+        let glow: UInt8 = status == .unknown ? 0 : (active ? 160 : 120) + (night ? 60 : 0)
+        let time = voxelFrame?.time ?? 0, turning = !reduceMotion && (active || status == .idle)
+        let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.cpuFraction ?? 0))) & 7 : 1
+        let key = "landmark.\(kind.rawValue).\(color).\(glow).\(form.sockets.count)"
+        drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
+            Mason.signal(kind,color,glow,towers:form.sockets.count) }
+        if kind == .pier && active && !reduceMotion {
+            var beam = context; beam.opacity *= 0.35
+            drawVoxel(context:&beam,key:"landmark.pier.beam",at:at,angle:(Int(time) & 7) * 2,nearbyLights:false) {
+                .sculpt(.init(silhouetteInk:false)) { s in
+                    for i in 0..<12 { let r = i + 3
+                        s.paint(18+i*9,-r,202-r/2,9,2*r,r,.glass(0xFFE9A8,UInt8(240-i*15))) } } }
+        }
+    }
+}
 private struct Mason: CityVoxelMason {
     typealias Doorway = (door: Civic.Door, along: Int)
     var stack = Voxels()
@@ -911,6 +1063,11 @@ extension CityRenderer {
         civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
     func drawVoxelCivicMass(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
                             accretion: AccretionWord = .zero) {
+        let extra = index - plot.civicArchetype.halls.count - 1
+        if extra >= 0 {
+            var cut: Int?
+            if case let .scaffold(h) = mass.form { cut = h }
+            return landmark(&context, plot, sample, plot.civicLandform.groups[extra], shadow: shadow, cut: cut) }
         let type = plot.civicArchetype, silo = index == type.halls.count, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
         let at = IsoProjection.project(pivot.x, pivot.y), state = CalmCityStyle.buildingState(for: plot)
         var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)

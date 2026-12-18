@@ -238,9 +238,12 @@ final class BuildingEffectsTests: XCTestCase {
     func testLowLiftIslandCrystalsDoNotExtendBelowBedrock() {
         let thickness = CityVoxelProps.settledIslandDepth + 0.04
         let rock = CityVoxelProps.islandRockHeight(thickness)
+        let node = ClusterNode(name: "unprobed", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [], kind: .cpu)
+        let form = CivicLandform(node, 22, 18)
         for waterfall in [false, true] {
             let model = CityVoxelProps.floatingIsland(width: 264, depth: 216, variant: 3, waterfall: waterfall,
-                                                      era: .campus, crystalCount: 7, rockHeight: rock)
+                                                      era: .campus, crystalCount: 7, rockHeight: rock,
+                                                      landform: form, fill: 0, heat: 0, water: -9)
             let box = model.worldBox(at: .zero, scale: CityScale.islandScale)
             XCTAssertGreaterThanOrEqual(box.minZ, -thickness)
         }

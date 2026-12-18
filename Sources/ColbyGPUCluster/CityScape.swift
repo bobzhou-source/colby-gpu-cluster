@@ -54,9 +54,153 @@ struct CityPlaza: Sendable, Equatable { let blockID: String, x, y: CGFloat
     static var fountainRadius: CGFloat { CityScale.Prop.fountain.width / 2 }
     static var cartRadius: CGFloat { CityScale.Prop.cart.width / 2 }
     let cart: CGPoint }
+/// One immutable local-space plate shared by terrain, navigation and the voxel baker.
+/// The decorative skirt isn't part of the polygon and can never support a walker.
+final class CivicLandform: Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case atoll, cascade, bastion, survey, pier, mesa, crag
+        init(_ cpu: CPUHardware?) {
+            guard let cpu else { self = .survey; return }
+            if cpu.vendor == "AuthenticAMD" { self = .bastion; return }
+            guard cpu.vendor == "GenuineIntel" else { self = .survey; return }
+            let era = cpu.microarchitecture
+            if era.hasPrefix("Emerald") { self = cpu.physicalCores >= 32 ? .atoll : .pier }
+            else if era.hasPrefix("Cascade") { self = .cascade }
+            else if era.hasPrefix("Skylake") { self = .crag }
+            else if era.hasPrefix("Broadwell") { self = .mesa }
+            else { self = .survey }
+        }
+        var skirt: CGFloat { switch self { case .atoll, .mesa: 1.2; case .cascade: 0.8; case .pier: 0.4; default: 0 } }
+        var crystals: Bool { self != .atoll && self != .pier }
+    }
+    enum Role: String, CaseIterable, Sendable { case landmark, reservoir, units }
+    struct Socket: Sendable {
+        let role: Role, center: CGPoint, radius, height: CGFloat
+        var rect: CGRect { center.citySquare(radius) }
+    }
+    struct Group: Sendable { let role: Role, sockets: [Socket] }
+    let kind: Kind, w, d, top: CGFloat, banks, modules: Int
+    let outline: WorldSpace.Statics.Polygon, sockets: [Socket], groups: [Group], vents: [CGPoint]
+    var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
+    init(_ node: ClusterNode, _ w: CGFloat, _ d: CGFloat) {
+        let kind = Kind(node.cpuHardware), type = CivicArchetype(node)
+        let cores = CGFloat(max(1, node.cpuHardware?.physicalCores ?? node.cpu?.total ?? 4))
+        let m = Int(log2(cores / 4).rounded()).clamped(to: 1...5)
+        let b = CityVoxelCivic.Foundry.banks(memoryMB: node.memoryMB?.total ?? 0)
+        (self.kind, self.w, self.d, banks, modules) = (kind, w, d, b, m)
+        let outline = WorldSpace.Statics.Polygon(points: Self.perimeter(kind, w, d), tag: .plot)
+        self.outline = outline
+        var sites: [Socket] = []
+        func add(_ role: Role, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ z: CGFloat) {
+            sites.append(.init(role: role, center: .init(x: x, y: y), radius: r, height: z)) }
+        let n = CGFloat(b)
+        switch kind {
+        case .atoll:
+            let r = 0.6 + 0.2 * n
+            add(.landmark, w - 7.5, 12.6, r, 6.8)
+            for i in 0..<m { let a = CGFloat.pi / 4 + CGFloat(i) * 2 * .pi / CGFloat(m)
+                add(.units, w - 7.5 + (r + 1.2) * cos(a), 12.6 + (r + 1.2) * sin(a), 0.35, 3) }
+        case .cascade:
+            for i in 0..<Int((cores / 48).rounded()).clamped(to: 1...3) { add(.landmark, w - 4.6, 4.4 + 4.6 * CGFloat(i), 1.2 + 0.08 * n, 5.6) }
+        case .bastion:
+            add(.landmark, w - 4, d - 4, 1.1, 7)
+            add(.reservoir, w - 2.4, 5, 0.6 + 0.09 * n, 2.4)
+            for i in 0..<m { add(.units, w - 2 - 2.2 * CGFloat(i), d - 1.1, 0.45, 2.2) }
+        case .pier:
+            add(.landmark, w - 1.6, d - 3.8, 0.85, 6.2)
+            for i in 0..<b { add(.reservoir, w - 1.4, 5.2 + 1.2 * CGFloat(i), 0.45, 0.9) }
+        case .mesa:
+            add(.landmark, w - 3.6, d - 4.4, 0.8, 6.6)
+            add(.reservoir, w - 3.6, 4.2, 1.3, 1.2 + 0.3 * n)
+            for i in 0..<m { add(.units, 10 + 2.2 * CGFloat(i), d - 1.9, 0.7, 1.2) }
+        case .crag:
+            add(.landmark, w - 3.4, 3.6, 1.7, 6.7)
+            for i in 0..<m { add(.units, 4 + 1.6 * CGFloat(i), d - 2.6, 0.45, 1.6 + 0.8 * CGFloat(i)) }
+        case .survey: break
+        }
+        sockets = sites
+        groups = Role.allCases.compactMap { role in
+            let members = sites.filter { (kind == .atoll ? .landmark : $0.role) == role }
+            return members.isEmpty ? nil : Group(role: role, sockets: members) }
+        top = max(type.maxHeight, sites.map(\.height).max() ?? 0)
+        let count = w < 26 ? 0 : Int((d - 8) / 3.5), apron = type.silo.footprint.maxX, front = w - apron < 6
+        var intakes: [CGPoint] = []
+        for i in 0..<count {
+            let p = CGPoint(x: front ? w * CGFloat(i + 1) / CGFloat(count + 1) : (apron + w) / 2,
+                            y: front ? d * 0.78 : 4 + CGFloat(i) * 3.5)
+            let rect = CGRect(x: p.x - 5.0 / 6, y: p.y - 0.5, width: 5.0 / 3, height: 1)
+            if rect.cityInset(-0.3).cityCorners.allSatisfy({ outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 }),
+               !sites.contains(where: { rect.cityInset(-0.5).intersects($0.rect) }) { intakes.append(p) }
+        }
+        vents = intakes
+    }
+    private static func perimeter(_ kind: Kind, _ w: CGFloat, _ d: CGFloat) -> [CGPoint] {
+        var points: [CGPoint] = []
+        func p(_ x: CGFloat, _ y: CGFloat) { points.append(.init(x: x, y: y)) }
+        switch kind {
+        case .atoll, .cascade:
+            let steps = kind == .atoll ? 6 : 4
+            for (i, r) in (kind == .atoll ? [CGFloat(3.6), 10, 11, 8] : [1, 1, 1, 1]).enumerated() {
+                let x = (i == 0 || i == 3) ? r : w - r, y = i < 2 ? r : d - r
+                for k in 0...steps { let a = CGFloat.pi * (2 + CGFloat(i) + CGFloat(k) / CGFloat(steps)) / 2
+                    p(x + r * cos(a), y + r * sin(a)) } }
+        case .pier: p(0,0); p(w-4.4,0); p(w,4.4); p(w,d); p(3.4,d); p(0,d-3.4)
+        case .bastion:
+            p(0,0); p(23.2,0); p(26,3); p(28.8,0); p(w,0); p(w,d/2-4); p(w-4,d/2); p(w,d/2+4)
+            p(w,d); p(13,d); p(9,d-4); p(5,d); p(0,d)
+        case .crag:
+            for (i,v) in [CGFloat(0),0.8,0.3,1,0.2,0.9,0.4,1.1,0.3].enumerated() { p(w * CGFloat(i) / 9, v) }
+            for (i,v) in [CGFloat(0),1.2,0.3,1.4,0.5,1.2,0.2,1,0,0.6].enumerated() { p(w-v, d * CGFloat(i) / 10) }
+            p(w-3.2,d)
+            for (i,v) in [CGFloat(1.4),0.4,0,0,0,0,0,0.8,0.3].enumerated() { p(w - w * CGFloat(i+1)/10, d-v) }
+            for (i,v) in [CGFloat(0),0.5,0.2,0.6,0.1,0.4].enumerated() { p(v, d - d * CGFloat(i)/6) }
+        default: p(0,0); p(w,0); p(w,d); p(0,d)
+        }
+        return points
+    }
+    private static func level(_ kind: Kind, _ w: CGFloat, _ d: CGFloat, _ banks: Int, _ p: CGPoint) -> CGFloat {
+        let a = w - p.x, b = d - p.y
+        switch kind {
+        case .cascade where a < 9.6 && b < 7.5: return min(floor(a / 3.2), floor(b / 2.5)) - 3
+        case .mesa: if (a < 4.4 && abs(p.y - d / 2) < 1.6) || (b < 3.4 && p.x > 4.2 && p.x < 7.6) { return -1.4 }
+        case .crag: if hypot(a - 5.6, (b - 5) / 0.78) < 1.5 + 0.25 * CGFloat(banks) { return -0.8 }
+        default: break
+        }
+        return 0
+    }
+    func level(_ p: CGPoint) -> CGFloat { Self.level(kind, w, d, banks, p) }
+    func relief(_ p: CGPoint) -> CGFloat? { outline.contains(p) ? level(p) : nil }
+    func plateau(_ p: CGPoint, margin: CGFloat) -> Bool {
+        guard relief(p) == 0 else { return false }
+        for i in outline.points.indices where cityPointSegmentDistance(p, outline.points[i], outline.points[(i + 1) % outline.points.count]) < margin { return false }
+        switch kind {
+        case .mesa, .crag, .cascade:
+            for v in CityVoxelStack.directions where level(CGPoint(x: p.x + margin * CGFloat(v.x), y: p.y + margin * CGFloat(v.y))) != 0 { return false }
+        default: break
+        }
+        return true
+    }
+    func rail(pitch: CGFloat, inset: CGFloat) -> [CGPoint] {
+        let v = outline.points, n = v.count
+        let corners = v.indices.map { i -> CGPoint in
+            func normal(_ a: CGPoint, _ b: CGPoint) -> CGVector {
+                let r = a.cityDistance(b); return .init(dx: (a.y - b.y) / r, dy: (b.x - a.x) / r) }
+            let a = normal(v[(i + n - 1) % n], v[i]), b = normal(v[i], v[(i + 1) % n])
+            let t = inset / (1 + a.dx * b.dx + a.dy * b.dy)
+            return v[i].cityShift(a, t).cityShift(b, t) }
+        var rail: [CGPoint] = []
+        for i in corners.indices { let a = corners[i], b = corners[(i + 1) % n]
+            let steps = max(1, Int(ceil(a.cityDistance(b) / pitch)))
+            for k in 0..<steps { let t = CGFloat(k) / CGFloat(steps)
+                rail.append(.init(x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t)) } }
+        return rail
+    }
+}
 struct CityPlot: Identifiable, Sendable {
     fileprivate(set) var node: ClusterNode, bindingConfidence: BindingConfidence, gres: GPUResource?
     let gpuIndex, gpuCount: Int, plotID: String, x, y, w, d: CGFloat
+    let landform: CivicLandform?
+    var civicLandform: CivicLandform { landform! }
     fileprivate(set) var mode: CityMode, buildings: [BuildingSpec]
     let hasCrane: Bool, trees: [Tree], shops: [ShopSpec], isOODCivic, isDebugCivic: Bool
     init(node: ClusterNode, bindingConfidence: BindingConfidence = .hostOnly, gres: GPUResource? = nil,
@@ -68,7 +212,13 @@ struct CityPlot: Identifiable, Sendable {
         self.plotID = plotID ?? (civic ? CityAtlasLayout.civicPlotID(for: node)
             : gpuCount == 1 ? node.id : "\(node.id)-gpu\(gpuIndex)")
         (self.x, self.y, self.w, self.d) = (x, y, w, d)
-        (self.mode, self.buildings, self.hasCrane, self.trees, self.shops) = (mode, buildings, hasCrane, trees, shops)
+        let form = civic ? CivicLandform(node, w, d) : nil
+        landform = form
+        (self.mode, self.buildings, self.hasCrane, self.shops) = (mode, buildings, hasCrane, shops)
+        if let form { self.trees = trees.filter { tree in
+            let p = CGPoint(x: tree.x - x, y: tree.y - y)
+            return form.plateau(p, margin: 1) && !form.sockets.contains { $0.center.cityDistance(p) < $0.radius + 1.2 } }
+        } else { self.trees = trees }
         isOODCivic = civic && Self.nodeMentions("ood", node)
         isDebugCivic = civic && Self.nodeMentions("debug", node) }
     private static func nodeMentions(_ word: String, _ node: ClusterNode) -> Bool {
@@ -465,7 +615,8 @@ struct CityScape: Sendable { let layoutID = UUID()
     // Activity updates reuse all of the atlas geometry.
     static func geometrySignature(of snapshot: ClusterSnapshot) -> String {
         (snapshot.nodes + snapshot.cpuNodes).sorted(by: ClusterNode.nameOrder).map { node in if node.kind == .cpu { let cores = node.cpu?.total
-                return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)|\(CivicArchetype(node).rawValue)" }
+                let chip = node.cpuHardware.map { "\($0.vendor)|\($0.microarchitecture)|\($0.physicalCores)|\($0.isa.joined(separator: ","))" } ?? ""
+                return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)|\(CivicArchetype(node).rawValue)|\(chip)" }
             let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"
         }.joined(separator: "\n") }
