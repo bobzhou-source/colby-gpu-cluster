@@ -3528,7 +3528,14 @@ extension Locomotion {
       if sweep(a, z, f, street: b.followsStreet) != nil { return true }
       return occupancy.visitHulls(near: (a + z) * 0.5, radius: distance(a, z) * 0.5 + radius) { hull, _ in
         hull.crosses(a, z, radius: radius) } }
-    if let last = b.route.last, distance(last, b.p) < 0.1 { b.route.removeLast() }
+    // Two responders sharing a corner can balance their separation against
+    // steering just outside the old point-arrival tolerance. Once the body
+    // reaches the corner and can see the next leg, walk through it.
+    while let last = b.route.last, distance(last, b.p) <= radius {
+      let next = b.route.dropLast().last ?? p
+      guard !blocked(b.p, next) else { break }
+      b.route.removeLast()
+    }
     if let last = b.route.last, blocked(b.p, last) { b.route.removeAll(keepingCapacity: true); b.reroute = step }
     if b.route.isEmpty, step >= b.reroute, blocked(b.p, p) { guard plans.admit(b.id) else { return .zero }
       let start = b.p, bounds = b.kind.crew && !barriers.isEmpty ? f.perimeterRects[Int(b.plot)] : .null
