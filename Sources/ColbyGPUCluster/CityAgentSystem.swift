@@ -1438,7 +1438,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     // Rebase before measuring a stride. Lift is motion of the floor, not
     // distance the passenger must walk to catch up with the floor.
     if !a.walk.airborne, let world, let ord = world.field.island(at: a.point), !a.courtier, !a.aboard {
-      a.body.p.z = Float(world.field.deck(ord).height(a.point))
+      a.body.p.z = Float(world.field.deckSurface(ord, a.point))
     }
     let before = a.body.p; a.body.prev = before; a.body.panic = max(0, a.body.panic - Float(dt))
     var blocked = false
@@ -1464,7 +1464,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         blocked = !nav.permits($0, $1, exiting: true) || !calm && !hazard.canTraverse(from: $0, to: $1)
         return !blocked }, lift: { o, p in
         guard let f = world?.field, f.plotZ.indices.contains(Int(o)) else { return CivicArchetype.slabHeight }
-        return f.deck(Int(o)).height(p) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
+        return f.deckSurface(Int(o), p) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
       else if a.waiting && !stimuli.isEmpty { a.review = true; reviewCrossings = true } } else if a.pose.dwell > dt { a.pose.dwell -= dt }
     else { a.pose.dwell = 0; begin(a) }
     if let world, !a.courtier, !a.aboard, !a.indoors, !a.walk.airborne, a.body.opacity > 0 {

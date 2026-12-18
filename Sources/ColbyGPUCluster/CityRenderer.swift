@@ -945,7 +945,8 @@ extension CityRenderer {
         guard let field = voxelFrame else { return }
         let deck = LightReceiver(footprint: pose.site.footprint, elevation: slabZ, material: .deck), tiles = field.directives.world.field
         if !crashed && !cleared { drawSuccession(context: &ground, plot: plot, z: slabZ, wear: decay, site: power.sites[plot.id]) }
-        var lit = ground.clipped(deck.path)
+        let clip = plot.civicLandform.deckClip.applying(.init(translationX: offset.x, y: offset.y - slabZ * Iso.fz))
+        var lit = ground.clipped(clip)
         if !tiles.decals.isEmpty, let ordinal = tiles.ordinal[plot.id], tiles.decals[ordinal] != nil {
           drawWorldDecals(lit, field: tiles, visible: visible, ordinal: ordinal, sample: sample, z: slabZ)
           DrawQueue.decalAudit?(plot.id, ordinal) }
@@ -960,7 +961,7 @@ extension CityRenderer {
               caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look, accretion: civicWord) } }
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
           paintFixture(&receiver, cast: true) }
-        var contacts = ctx.clipped(deck.path.applying(deckShear))
+        var contacts = ctx.clipped(clip.applying(deckShear))
         clipCanyonDepth(&contacts)
         shadows.drawSurface(plot.id, in: &contacts)
       } }

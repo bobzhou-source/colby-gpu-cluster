@@ -1408,8 +1408,8 @@ struct Locomotion: Sendable {
       let ord = Int(b.plot)
       if f.islandOrd[ord], b.surface != .air, b.surface != .water, b.load != 2 {
         let p = CGPoint(city: b.p)
-        if f.plotRects[ord].contains(p) {
-          let floor = Float(f.deck(ord).height(p))
+        if f.island(at: p) == ord {
+          let floor = Float(f.deckSurface(ord, p))
           if (b.surface == .roof || b.surface == .mantle || b.prone), boxes.indices.contains(Int(b.box)) {
             b.floor = Float(boxes[Int(b.box)].maxZ)
             b.p.z = b.floor
@@ -1981,6 +1981,7 @@ struct WorldField: Sendable {
   func unpowered(_ id: String) -> Bool { circuitByPlot[id].flatMap { circuits[$0].cells.first }.map { power[$0] == 0 } ?? false }
   func index(_ p: CGPoint) -> Int? { let x = (p.x - origin.x) / cell, y = (p.y - origin.y) / cell
     return x >= 0 && x < CGFloat(w) && y >= 0 && y < CGFloat(h) ? Int(y) * w + Int(x) : nil }
+  func deckSurface(_ ord: Int, _ p: CGPoint) -> CGFloat { deck(ord).height(p) + deckRelief(ord, p) }
   func deckRelief(_ ord: Int, _ p: CGPoint) -> CGFloat {
     let r = plotRects[ord]
     return landforms[ord]?.level(CGPoint(x: p.x - r.minX, y: p.y - r.minY)) ?? 0 }

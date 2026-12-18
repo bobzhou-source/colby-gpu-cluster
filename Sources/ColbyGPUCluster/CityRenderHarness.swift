@@ -1962,8 +1962,15 @@ enum TourCheck: String, CaseIterable {
                 let view = Canvas { ctx,_ in
                     ctx.translateBy(x:offset.x,y:offset.y); ctx.scaleBy(x:scale,y:scale)
                     queue.draw(context:&ctx,hitSink:nil) }.frame(width:size.width,height:size.height).environment(\.displayScale,backing)
-                let output = ImageRenderer(content:view); output.scale = backing
-                guard let image = output.cgImage else { throw ArgumentError("island-classes: render failed") }
+                // Fix both the working space and the alpha layout. ImageRenderer's
+                // inferred output can round translucent shadows differently on its first use.
+                let output = ImageRenderer(content:view)
+                guard let canvas = CGContext(data:nil,width:Int(size.width * backing),height:Int(size.height * backing),
+                    bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                    bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ArgumentError("island-classes: bitmap") }
+                canvas.scaleBy(x:backing,y:backing)
+                output.render(rasterizationScale:backing) { _, draw in draw(canvas) }
+                guard let image = canvas.makeImage() else { throw ArgumentError("island-classes: render failed") }
                 let raster = try Raster(image)
                 if factor == 0 { factor = 28/raster.bounds.width }
                 let thumb = raster.thumb(factor)

@@ -208,16 +208,16 @@ enum CityVoxelCivic {
     }
     @MainActor
     static func placementViolations(for plot: CityPlot) -> [String] {
-        let type = plot.civicArchetype, masses = massFootprints(type)
+        let type = plot.civicArchetype
         var obstacles = plot.trees.map { tree in
             let t = Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size), r = CityVoxelTree.model(for: t, lollipop: tree.y >= plot.y + 12).trunkRadius(t) + trunkClearance
             return ("tree@\(t.x),\(t.y)", CGPoint(x: t.x, y: t.y).citySquare(r)) }
         if type == .workshop { obstacles.append(("rack", workshopRackSpot.citySquare(Units.Prop.serverRack.length / 2 + propClearance))) }
         if type.hasCourt { obstacles.append(("fountain", CityRenderer.civicFountainCenter.citySquare(Units.Prop.fountain.length / 2 + propClearance))) }
-        let volumes = intactBounds[type]!.map(\.footprint)
+        let volumes = intactBounds[type]!.map(\.footprint) + plot.civicLandform.sockets.map(\.rect)
         let conflicts = footprintConflicts(volumes).map { "\(plot.id) \(type.rawValue) masses \($0.0) and \($0.1) lack a clear voxel" }
         return conflicts + obstacles.flatMap { name, rect in
-            masses.enumerated().compactMap { $1.intersects(rect) ? "\(plot.id) \(type.rawValue) mass \($0) overlaps \(name)" : nil } } }
+            volumes.enumerated().compactMap { $1.intersects(rect) ? "\(plot.id) \(type.rawValue) mass \($0) overlaps \(name)" : nil } } }
     @MainActor
     static func auditPlacement(scape: CityScape) -> Int {
         let civic = scape.sortedPlots.filter(\.isCivic), violations = civic.flatMap(placementViolations(for:))

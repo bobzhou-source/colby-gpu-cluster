@@ -81,6 +81,7 @@ final class CivicLandform: Sendable {
     struct Group: Sendable { let role: Role, sockets: [Socket] }
     let kind: Kind, w, d, top: CGFloat, banks, modules: Int
     let outline: WorldSpace.Statics.Polygon, sockets: [Socket], groups: [Group], vents: [CGPoint]
+    let deckClip: Path
     var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
     init(_ node: ClusterNode, _ w: CGFloat, _ d: CGFloat) {
         let kind = Kind(node.cpuHardware), type = CivicArchetype(node)
@@ -90,24 +91,51 @@ final class CivicLandform: Sendable {
         (self.kind, self.w, self.d, banks, modules) = (kind, w, d, b, m)
         let outline = WorldSpace.Statics.Polygon(points: Self.perimeter(kind, w, d), tag: .plot)
         self.outline = outline
+        var clip = Path()
+        clip.cityFill(outline.points.map(\.cityProjection))
+        deckClip = clip
         var sites: [Socket] = []
+        // Reserve loaded facades as well as the floor plan. A future SKU may
+        // put a different-sized hall beneath an otherwise valid class socket.
+        let buildings = (type.halls + [type.silo]).map { $0.footprint.cityInset(-CivicArchetype.serviceJoint) }
         func add(_ role: Role, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ z: CGFloat) {
-            sites.append(.init(role: role, center: .init(x: x, y: y), radius: r, height: z)) }
+            func fits(_ p: CGPoint) -> Bool {
+                let box = p.citySquare(r)
+                return !buildings.contains(where: { $0.intersects(box) }) &&
+                    !sites.contains(where: { $0.rect.cityInset(-CityScale.world(1)).intersects(box) }) &&
+                    box.cityCorners.allSatisfy { outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 }
+            }
+            var point = CGPoint(x: x, y: y)
+            if !fits(point) {
+                var best = CGFloat.infinity
+                for a in stride(from: r + 0.6, to: w - r, by: 0.25) {
+                    for b in stride(from: r + 0.6, to: d - r, by: 0.25) {
+                        let candidate = CGPoint(x: a, y: b), distance = hypot(x-a, y-b)
+                        if distance < best && fits(candidate) { best = distance; point = candidate }
+                    }
+                }
+                guard best.isFinite else { return }
+            }
+            sites.append(.init(role: role, center: point, radius: r, height: z)) }
         let n = CGFloat(b)
         switch kind {
         case .atoll:
             let r = 0.6 + 0.2 * n
             add(.landmark, w - 7.5, 12.6, r, 6.8)
+            // Clear the square reservation of the dome, even on diagonal spokes.
+            let orbit = max(r + 1.2, (r + 0.35 + CityScale.world(2)) * sqrt(2))
             for i in 0..<m { let a = CGFloat.pi / 4 + CGFloat(i) * 2 * .pi / CGFloat(m)
-                add(.units, w - 7.5 + (r + 1.2) * cos(a), 12.6 + (r + 1.2) * sin(a), 0.35, 3) }
+                add(.units, w - 7.5 + orbit * cos(a), 12.6 + orbit * sin(a), 0.35, 3) }
         case .cascade:
-            for i in 0..<Int((cores / 48).rounded()).clamped(to: 1...3) { add(.landmark, w - 4.6, 4.4 + 4.6 * CGFloat(i), 1.2 + 0.08 * n, 5.6) }
+            let r = 1.2 + 0.08 * n, x = max(w - 4.6, buildings[0].maxX + r + CityScale.world(1))
+            for i in 0..<Int((cores / 48).rounded()).clamped(to: 1...3) { add(.landmark, x, 4.4 + 4.6 * CGFloat(i), r, 5.6) }
         case .bastion:
             add(.landmark, w - 4, d - 4, 1.1, 7)
             add(.reservoir, w - 2.4, 5, 0.6 + 0.09 * n, 2.4)
             for i in 0..<m { add(.units, w - 2 - 2.2 * CGFloat(i), d - 1.1, 0.45, 2.2) }
         case .pier:
-            add(.landmark, w - 1.6, d - 3.8, 0.85, 6.2)
+            // Split the narrow margin equally between the mass reserve and quay.
+            add(.landmark, (22.7 + w) / 2, d - 3.8, 0.85, 6.2)
             for i in 0..<b { add(.reservoir, w - 1.4, 5.2 + 1.2 * CGFloat(i), 0.45, 0.9) }
         case .mesa:
             add(.landmark, w - 3.6, d - 4.4, 0.8, 6.6)
@@ -720,6 +748,7 @@ enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembl
     var maxHeight: CGFloat { geometry.maxHeight }
     private typealias Geometry = (halls: [CivicMass], silo: CivicMass, chimney: CivicMass?, paneCount: Int, maxHeight: CGFloat)
     private var geometry: Geometry { Self.models[self]! }
+    static let serviceJoint = CityScale.world(6 + 8 + CityVoxelCivic.inset + 1)
     private static let models: [Self: Geometry] = {
         let brick = DistrictStyle.Civic.clayBrick, stone = DistrictStyle.Civic.limestone, dusk = DistrictStyle.Civic.duskStone
         func mass(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ d: CGFloat, _ h: CGFloat, _ roof: CGFloat, _ facade: RGB) -> CivicMass {
@@ -727,7 +756,7 @@ enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembl
         // Leave a service joint beyond the deepest facade kit (six-texel rail
         // plus eight-texel crate), masonry trim and a clear voxel. Keep the
         // front doors fixed; only the ends facing another building recede.
-        let joint = CityScale.world(6 + 8 + CityVoxelCivic.inset + 1)
+        let joint = serviceJoint
         func assembly(width: CGFloat) -> Geometry {
             let main = mass(3, 4, width, 8, 2.4, 3.6, brick), start = main.footprint.maxY + joint
             return ([main, mass(3, start, 6, 15 - start, 1.8, 2, stone)],

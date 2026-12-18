@@ -424,7 +424,7 @@ enum CityVoxelProps {
         if e < 0.3 { ink = .stone(0xF2DDC2) }
         else if x % 36 < 2 || y % 36 < 2 { ink = .stone(0xEFD3B4) }
       case .pier:
-        if e < 0.4 { ink = .timber(0xEEF3EE) } else if y % 6 == 1 { ink = .timber(0x719F8E) }
+        if e < 0.4 { ink = .timber(0xEEF3EE) } else if y % 6 == 1 { ink = .timber(0x78AE98) }
       case .survey: if e < 0.35 && (x + y) / 7 % 2 == 0 { ink = .stone(0xF4ECDB) }
       case .mesa:
         if level < 0 { let off = a < 4.4 ? abs(p.y - d/2) : abs(p.x - 5.9)
@@ -468,7 +468,9 @@ enum CityVoxelProps {
         s.paint(x-3, y-3, -root, 6, 6, root-6, .timber(0x2E3B3A))
         s.paint(x-5, y-5, -root, 10, 10, 9, .glass(0xACDFE3, 90))
         s.paint(x-4, y-4, -11, 8, 8, 4, .metal(0x4E6964))
-        s.paint(x-3, y0 + (side ? grid.depth-2 : 0), -10, 6, 3, 10, .timber(0x5F6755)) } }
+        // An end cap belongs to the pile, not the old rectangular shoreline:
+        // the two chamfers remove that shoreline entirely at the corners.
+        s.paint(x-3, y-6, -10, 6, 12, 3, .timber(0x5F6755)) } }
     } else if kind == .cascade {
       for (i,p) in [(0.0,6.5),(0,4),(0,1.5),(8,0),(4.8,0)].enumerated() where i < form.banks {
         let ink = i*7 < form.banks*fill ? Ink.glass(0xEAF6F4, 45) : .stone(0xBDB7A6)
@@ -494,10 +496,14 @@ enum CityVoxelProps {
         let y = spillY - channel + (puff * 7 + variant * 3) % max(1, 2 * channel), fall = 6 + puff * 5, size = 3 + puff % 3 + rank / 2, color: UInt32 = puff % 2 == 0 ? 0xE4F5F6 : 0xC6E6EC
         s.paint(x1 + 1 + puff % 4, y - size / 2, -fall - size, size, size, size, .glass(color, UInt8(min(90, 18 + rank * 12)))) } }
     if rank > 0, let pad = landform.vents.first { machinery(&s, x0 + Int(pad.x * islandTexelsPerUnit), y0 + Int(pad.y * islandTexelsPerUnit) - 18, rank) }
+    func onDeck(_ x: Int, _ y: Int) -> Bool {
+      landform.relief(CGPoint(x: CGFloat(x-x0)/islandTexelsPerUnit, y: CGFloat(y-y0)/islandTexelsPerUnit)) == 0 }
     for k in 0..<(3 * wreck) { let h = cityStableByteHash("crack\(variant).\(k)"), cx = x0 + 3 + abs(h % max(1, width - 12)), cy = y0 + 3 + abs((h >> 3) % max(1, depth - 8))
-      s.paint(cx, cy, -1, k & 1 == 0 ? 6 + Int(h & 3) : 1, k & 1 == 0 ? 1 : 5 + Int(h & 3), 1, Ink(0x3A2F28, .slate)) }
+      let w = k & 1 == 0 ? 6 + Int(h & 3) : 1, d = k & 1 == 0 ? 1 : 5 + Int(h & 3)
+      if onDeck(cx,cy) && onDeck(cx+w,cy+d) { s.paint(cx, cy, -1, w, d, 1, Ink(0x3A2F28, .slate)) } }
     for k in 0..<(4 * wreck) { let h = cityStableByteHash("chip\(variant).\(k)")
-      s.paint(x0 + 2 + abs(h % max(1, width - 4)), y0 + 2 + abs((h >> 2) % max(1, depth - 4)), 0, 1, 1, 1, Ink(0x8C8274, .slate)) } } }
+      let x = x0 + 2 + abs(h % max(1, width - 4)), y = y0 + 2 + abs((h >> 2) % max(1, depth - 4))
+      if onDeck(x,y) { s.paint(x, y, 0, 1, 1, 1, Ink(0x8C8274, .slate)) } } } }
   private static func machinery(_ s: inout Voxels, _ x: Int, _ y: Int, _ rank: Int) {
     let w = 10 + rank * 2, d = 8 + rank, housing = 4 + rank * 2, x0 = x - w / 2, y0 = y - d / 2, lamp: UInt32 = rank >= 4 ? 0x9FE7FF : 0xFFB45E
     s.place((x0 - 1, y0 - 1, 0, w + 2, d + 2, 1, .stone(0x4A4F5E)), (x0, y0, 1, w, d, housing, .metal(0x5D6272)))

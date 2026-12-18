@@ -9,7 +9,9 @@ import Synchronization
 final class CityBaseLayerTests: XCTestCase {
     func testIslandClassesAtProvinceScale() throws {
         let first = try IslandClasses.measure(), second = try IslandClasses.measure()
-        XCTAssertEqual(first.thumbs, second.thumbs, "fixed clock and hardware must produce identical stamps")
+        for (pose, set) in first.thumbs {
+            for (kind, stamp) in set {
+                XCTAssertTrue(stamp == second.thumbs[pose]?[kind], "\(pose) \(kind): non-identical grayscale or coverage") } }
         let rungs: [(CivicLandform.Kind,Double)] = [(.crag,45),(.mesa,79),(.survey,143),(.pier,169),(.bastion,190),(.cascade,218),(.atoll,240)]
         for pose in ["rest","half","lift"] {
             let set = try XCTUnwrap(first.thumbs[pose])
@@ -33,6 +35,7 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertEqual(Set(plots.map { $0.civicLandform.kind }), Set(CivicLandform.Kind.allCases))
         for plot in plots {
             let form = plot.civicLandform, pad = CivicArchetype.shuttleLanding(on:plot.footprint)
+            XCTAssertEqual(CityVoxelCivic.placementViolations(for:plot), [], plot.id)
             let mass = CGRect(x:1.2,y:1.7,width:21.5,height:14.8).intersection(.init(x:0,y:0,width:plot.w,height:plot.d))
             let p = CGPoint(x:pad.x-plot.x,y:pad.y-plot.y), apron = CGRect(x:p.x-1.9,y:plot.d-3.5,width:3.8,height:3.5)
             for rect in [mass,apron] {
