@@ -1141,6 +1141,21 @@ final class CanyonTerrainTests: XCTestCase {
         XCTAssertLessThan(site.pose(for: q, ruin: nil).deckZ, site.activeDeckZ)
     }
 
+    func testEveryCivicWingHasAClearVoxelEvenWithFacadeKits() {
+        for type in CivicArchetype.allCases {
+            let look = CityVoxelCivic.Look(state: .free, entrance: .open)
+            for word in [AccretionWord.zero, AccretionWord(rawValue: .max)] {
+                var volumes = type.halls.indices.map { wing in
+                    CityVoxelCivic.hall(type, look: look, courtyardWing: wing, accretion: word)
+                        .worldBox(at: CityVoxelCivic.hallPivot(type)).footprint }
+                volumes.append(CityVoxelCivic.silo(type, look: look).worldBox(at: CityVoxelCivic.siloPivot(type)).footprint)
+                for i in volumes.indices { for j in 0..<i {
+                    let a = volumes[i], b = volumes[j]
+                    let gap = max(a.minX-b.maxX, b.minX-a.maxX, a.minY-b.maxY, b.minY-a.maxY)
+                    XCTAssertGreaterThanOrEqual(gap, CityScale.world(1) - 1e-8, "\(type) \(i) / \(j): \(a), \(b)") } }
+            }
+        }
+    }
     func testProbedHallFootprintsShareDeckClearancesAndInvalidateTheNeutralPlan() throws {
         func site(_ cores: Int, _ memory: Int) -> ClusterNode {
             var node = ClusterNode(name: "cpu-\(cores)", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle",

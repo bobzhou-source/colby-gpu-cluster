@@ -573,19 +573,26 @@ enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembl
         let brick = DistrictStyle.Civic.clayBrick, stone = DistrictStyle.Civic.limestone, dusk = DistrictStyle.Civic.duskStone
         func mass(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ d: CGFloat, _ h: CGFloat, _ roof: CGFloat, _ facade: RGB) -> CivicMass {
             .init(x: x, y: y, w: w, d: d, h: h, roofH: roof, facade: facade) }
+        // Leave a service joint beyond the deepest facade kit (six-texel rail
+        // plus eight-texel crate), masonry trim and a clear voxel. Keep the
+        // front doors fixed; only the ends facing another building recede.
+        let joint = CityScale.world(6 + 8 + CityVoxelCivic.inset + 1)
         func assembly(width: CGFloat) -> Geometry {
-            ([mass(3, 4, width, 8, 2.4, 3.6, brick), mass(3, 12, 6, 3, 1.8, 2, stone)],
+            let main = mass(3, 4, width, 8, 2.4, 3.6, brick), start = main.footprint.maxY + joint
+            return ([main, mass(3, start, 6, 15 - start, 1.8, 2, stone)],
              mass(width + 3.2, 12.6, 2, 2, 3, 3.5, stone), mass(width + 1.2, 4.6, 0.8, 0.8, 4.2, 4.2, brick), 4, 4.2)
         }
         func court(inset: CGFloat) -> Geometry {
-            ([mass(3 + inset, 3, 16 - 2 * inset, 2.6, 2, 2.2, stone), mass(3 + inset, 3, 2.6, 9 - inset, 2, 2.2, stone),
-              mass(16.4 - inset, 3, 2.6, 9 - inset, 2, 2.2, stone)],
+            let back = mass(3 + inset, 3, 16 - 2 * inset, 2.6, 2, 2.2, stone)
+            let start = back.footprint.maxY + joint
+            func wing(_ x: CGFloat) -> CivicMass { mass(x, start, 2.6, 12 - inset - start, 2, 2.2, stone) }
+            return ([back, wing(back.x), wing(back.footprint.maxX - 2.6)],
              mass(19.8 - inset, 13.6 - inset, 1.6, 1.6, 2.2, 2.7, stone), nil, 3, 2.9)
         }
         return [
             .assembly: assembly(width: 16), .longAssembly: assembly(width: 24),
             .workshop: ([mass(2.5, 3, 7.5, 9.5, 2.2, 3.4, stone), mass(12, 3, 7.5, 9.5, 2.2, 3.4, dusk),
-                mass(10, 6, 2, 4, 1.6, 1.8, brick)], mass(19.6, 13.4, 1.8, 1.8, 2.6, 3.1, stone), mass(17.5, 4.8, 0.7, 0.7, 3.9, 3.9, brick), 6, 3.9),
+                mass(10 + joint, 6, 2 - 2 * joint, 4, 1.6, 1.8, brick)], mass(19.6, 13.4, 1.8, 1.8, 2.6, 3.1, stone), mass(17.5, 4.8, 0.7, 0.7, 3.9, 3.9, brick), 6, 3.9),
             .courtyard: court(inset: 0), .compactCourt: court(inset: 2.5)]
     }() }
 // The same bank vertices bound the cut, the vertical faces and the foreground depth clip.

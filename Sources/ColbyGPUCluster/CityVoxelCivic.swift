@@ -174,6 +174,18 @@ enum CityVoxelCivic {
         mason.silo(type.silo, radius: siloRadius(type), lanterns: siloLanternMounts(type))
         return mason.stack }
     static let trunkClearance: CGFloat = 0.5, propClearance: CGFloat = 0.25
+    /// Compare the sculpted XY envelopes, including trim and rooftop vaults,
+    /// rather than just the authored wall rectangles. Mounted parts belong to
+    /// their parent hall, never to another independent footprint.
+    static func footprintConflicts(_ volumes: [CGRect]) -> [(Int, Int)] {
+        let gap = Units.world(1) - 1e-8
+        var collisions: [(Int, Int)] = []
+        for i in volumes.indices {
+            let reserved = volumes[i].cityInset(-gap)
+            for j in 0..<i where reserved.intersects(volumes[j]) { collisions.append((j,i)) }
+        }
+        return collisions
+    }
     @MainActor
     static func placementViolations(for plot: CityPlot) -> [String] {
         let type = plot.civicArchetype, masses = massFootprints(type)
@@ -182,7 +194,9 @@ enum CityVoxelCivic {
             return ("tree@\(t.x),\(t.y)", CGPoint(x: t.x, y: t.y).citySquare(r)) }
         if type == .workshop { obstacles.append(("rack", workshopRackSpot.citySquare(Units.Prop.serverRack.length / 2 + propClearance))) }
         if type.hasCourt { obstacles.append(("fountain", CityRenderer.civicFountainCenter.citySquare(Units.Prop.fountain.length / 2 + propClearance))) }
-        return obstacles.flatMap { name, rect in
+        let volumes = intactBounds[type]!.map(\.footprint)
+        let conflicts = footprintConflicts(volumes).map { "\(plot.id) \(type.rawValue) masses \($0.0) and \($0.1) lack a clear voxel" }
+        return conflicts + obstacles.flatMap { name, rect in
             masses.enumerated().compactMap { $1.intersects(rect) ? "\(plot.id) \(type.rawValue) mass \($0) overlaps \(name)" : nil } } }
     @MainActor
     static func auditPlacement(scape: CityScape) -> Int {
@@ -797,7 +811,7 @@ private struct Mason: CityVoxelMason {
         let part = parts[index], s = part.s, eave = s.z, top = part.top
         if type == .workshop && index == 2 {
             box(s.x, s.maxY - inset, 0, s.w, inset, 5, Palette.plinth, ao: 70)
-            box(s.x - inset, s.y + inset, 5, s.w + 2 * inset, s.d - 2 * inset, eave - 5, part.facade)
+            box(s.x, s.y + inset, 5, s.w, s.d - 2 * inset, eave - 5, part.facade)
             masonry(part, side: false)
             return flatLid(part, openEnds: true) }
         let sawmill = type.isAssembly && index == 0
@@ -828,7 +842,7 @@ private struct Mason: CityVoxelMason {
                 box(x, y, top - 2, 20, 16, 3, Palette.zincDark, .metal)
                 box(x + 2, y + 2, top - 1, 16, 12, 3, Palette.skyGlass, .glass, normal: SIMD3(0, 0.35, 1)) }
             guard index != 2 else { return }
-            let low = side ? parts[0].s.maxY - s.y : parts[1].s.maxX - s.x, high = side ? s.d - inset : parts[2].s.x - s.x
+            let low = side ? inset : parts[1].s.maxX - s.x, high = side ? s.d - inset : parts[2].s.x - s.x
             let count = max(1, (high - low) / Units.texels(1.5)), pitch = (high - low) / count
             for bay in 0..<count { let center = low + pitch * bay + pitch / 2
                 if side || abs(center - doors[0].along) >= pitch / 2 { archway(s, side, center: center, width: 28, height: 40) } }
