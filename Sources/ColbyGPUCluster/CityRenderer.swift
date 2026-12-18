@@ -475,14 +475,11 @@ struct CrowdDots {
       aircraft(entity, envelope, pad: 64) { ink in balloonEffects(&ink, balloon: balloon, anchor: anchor, beat: fxTime, sample: sample) } }
     arrivals(pass, &queue)
     enqueueFantasy(pass, into: &queue, ground: &ground, titan: (.init(center, titanZ), titanWake, angle, wink != nil, titanVisible))
-    let birdStartle = reduceMotion ? 0 : Self.panicWave(elapsed: frame.directives.panicElapsed, duration: 4)
-    for (birdIndex, bird) in Director.birds(beat: frame.beat, reduceMotion: reduceMotion, active: frame.policy.birdsActive).enumerated() {
-      let origin = bird.origin(in: bounds), panic = birdStartle > 0 ? Self.wildlifePanic(at: origin, sources: frame.directives.panicSources, radius: 115) : nil
-      let kick = birdStartle * (panic?.strength ?? 0), heading = panic.map { $0.heading + (CGFloat(birdIndex) - 2) * 0.21 } ?? 0, wx = panic == nil ? origin.x : origin.x + cos(heading) * kick * 13
-      let wy = panic == nil ? origin.y : origin.y + sin(heading) * kick * 13, z = bird.z + kick * (4 + CGFloat(birdIndex % 3)), flapPhase = bird.flapPhase + Double(kick) * 2, point = project(wx, wy, z)
+    for (birdIndex, bird) in frame.flock.enumerated() {
+      let point = project(bird.x, bird.y, bird.z)
       guard visible.cityInset(-2).contains(point) else { continue }
-      let beat = Int((flapPhase * (2 / Double.pi)).rounded(.down)) & 3
-      pass.sprites.bird(&queue, "bird-\(birdIndex)", .init(wx, wy, z), point, .swift(beat), heading, Fantasy.dragonSwiftScale) }
+      let beat = Int((bird.flapPhase * (2 / Double.pi)).rounded(.down)) & 3
+      pass.sprites.bird(&queue, "bird-\(birdIndex)", .init(bird.x, bird.y, bird.z), point, .swift(beat), bird.heading, Fantasy.dragonSwiftScale) }
     enqueueBridgeDeck(queue: &queue, visibleRect: visible)
     queue.provinceDepth = retained?.occlusion
     return (queue, titanBounds, { [self, queue, ground, plate = retained] context, screen, prepared in
@@ -628,6 +625,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
   var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
+  var flock: [CityIntent<CGPoint>.Flight] = []
   let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
   let ferryHorn: Date?, cpuPending: [PendingJob]
   let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
@@ -2324,7 +2322,7 @@ extension CityRenderer {
                        strength: !reduceMotion && f.gait == .stride ? 0.33 : f.restoration * 0.57) }
     let perchWorld = titan.foot.cityFoot, perchPivot = titan.foot.projected, directives = pass.field.directives
     guard titan.visible, visible.padded(95, 120).contains(perchPivot) else { return }
-    let startle = reduceMotion ? 0 : Self.panicWave(elapsed: directives.panicElapsed, duration: 5), panic = startle > 0 ? Self.wildlifePanic(at: perchWorld, sources: directives.panicSources, radius: 100) : nil
+    let startle = reduceMotion ? 0 : CityIntent<CGPoint>.panicWave(elapsed: directives.panicElapsed, duration: 5), panic = startle > 0 ? CityIntent<CGPoint>.wildlifePanic(at: perchWorld, sources: directives.panicSources, radius: 100) : nil
     let flight = startle * (panic?.strength ?? 0), birds = defending && pass.field.policy.golemBirds && flight > 0 ? 2 : f.birds
     guard birds > 0 else { return }
     queue.enqueue(.init("fantasy-golem-life", titan.foot, box: titan.foot.footprint(6, 34), order: perchWorld.x + perchWorld.y + 0.5)) { [self] ctx in
@@ -2358,15 +2356,6 @@ private enum CityKaijuVignetteFX {
     for side in [-1, 1] { stack.box(-2, side < 0 ? -4 : 1, 2, 4, 3, 2, 0x787D80)
       stack.box(-3, side < 0 ? -8 : 4, 2 + rise, 4, 4, 2, 0x4C5969) }
     return stack } }
-extension CityRenderer { struct WildlifePanic { let heading: CGFloat, strength: CGFloat }
-  nonisolated static func wildlifePanic(at point: CGPoint, sources: [CGPoint], radius: CGFloat) -> WildlifePanic? { var nearest = radius * radius
-    var heading: CGFloat?
-    for source in sources { let dx = point.x - source.x, dy = point.y - source.y, squared = dx * dx + dy * dy
-      guard squared < nearest else { continue }
-      (nearest, heading) = (squared, atan2(dy, dx)) }
-    return heading.map { .init(heading: $0, strength: 1 - nearest.squareRoot() / radius) } }
-  nonisolated static func panicWave(elapsed: TimeInterval?, duration: TimeInterval) -> CGFloat { guard let elapsed, elapsed >= 0, elapsed < duration else { return 0 }
-    return CGFloat(min(1, elapsed * 5, (duration - elapsed) / (duration * 0.60))) } }
 private extension Path { mutating func spark(_ point: CGPoint, _ size: CGFloat = 1) { guard point.x.isFinite, point.y.isFinite else { return }
     let side = size * FX.texel
     addRect(Grid.native.rect(point.x - side / 2, point.y - side / 2, side, side)) } }
@@ -3193,14 +3182,14 @@ private extension CityRenderer {
     let w = pass.field.directives.world, id = c.id
     if c.phase != .idle { enqueueAirShadow(id, at, air.bearing, pass, into: &queue) }
     if c.deployed, let foot = air.stations.first {
-      let deck = w.surfaceZ(ordinal: w.field.ordinal[c.plot] ?? 0, at: foot), u = c.job == 1 && c.goal == 1 ? air.lift(w.beat) : 1
+      let deck = w.surfaceZ(ordinal: w.field.ordinal[c.plot] ?? 0, at: foot), u = c.job == 1 && c.crates > 0 ? air.lift(w.beat) : 1
       let lower = Anchor3D(foot, deck + (at.z - deck) * u), tether = c.job == 3
-      if c.job == 1 && c.goal == 1 || tether {
+      if c.job == 1 && c.crates > 0 || tether {
         enqueueAirSpan("\(id).sling", at, tether ? Anchor3D(foot, deck - 1) : lower, 0.09, pass, into: &queue) { ink, a, b in
           ink.pixels(FX.color(0x282B36).opacity(0.9)) { Grid.native.addLine(&$0, from: a, to: b, cells: tether ? 2 : 1) }
           if !tether { ink.pixels(FX.color(0xB98A52)) { $0.addRect(CGRect(x: b.x - 3, y: b.y - 4, width: 6, height: 5)) } } } } }
     enqueueAirHull(id, at, yaw, scale: CityVoxelSkiff.scale, reach: (8, 6), pass, into: &queue) {
-      let pose = CityVoxelSkiff(beat: reduceMotion ? 0 : w.beat, still: reduceMotion, crates: c.goal == 1 && c.job == 1 && !c.deployed ? Int(c.crates) : 0)
+      let pose = CityVoxelSkiff(beat: reduceMotion ? 0 : w.beat, still: reduceMotion, crates: c.job == 1 && !c.deployed ? Int(c.crates) : 0)
       return Model(pose.key, pose.sculpt) } }
   private func enqueueAirHull(_ id: String, _ at: Anchor3D, _ yaw: Int, scale: CGFloat, reach: (CGFloat, CGFloat), recoil: CGFloat = 0,
                               _ pass: Pass, into queue: inout DrawQueue, model: () -> Model) {
@@ -3365,7 +3354,7 @@ extension CityRenderer {
     for (i, path) in levels.enumerated() { ink.paint(path, pigment.opacity(opacity * Double(i + 1) / Double(levels.count))) }
   }
   private func enqueueAbyssGulls(_ sprites: Sprites, into queue: inout DrawQueue, site: CGPoint, sources: [CGPoint], elapsed: TimeInterval, seen: (CGFloat, CGFloat, CGFloat) -> Bool) {
-    guard !reduceMotion, elapsed >= 0, elapsed < Gulls.flightTime, let panic = Self.wildlifePanic(at: site, sources: sources, radius: 95) else { return }
+    guard !reduceMotion, elapsed >= 0, elapsed < Gulls.flightTime, let panic = CityIntent<CGPoint>.wildlifePanic(at: site, sources: sources, radius: 95) else { return }
     let origin = CityFantasyLayout.riverCoordinates(site).s
     for index in 0..<Gulls.count { let age = elapsed - Double(index) * 0.115
       guard age > 0 else { continue }
@@ -4164,12 +4153,12 @@ extension CityRenderer {
     return xy(p.x, p.y) }
   private func ducks(_ context: inout CanvasInk, _ pass: Pass, seconds: Double, in visibleRect: CGRect) {
     let frame = pass.frame, riverAvoidance = frame.riverAvoidance, panicSources = frame.directives.panicSources, z = Water.surfaceZ
-    let startle = reduceMotion ? 0 : Self.panicWave(elapsed: frame.directives.panicElapsed, duration: 4.5), unit = CityRiverLife.unit
+    let startle = reduceMotion ? 0 : CityIntent<CGPoint>.panicWave(elapsed: frame.directives.panicElapsed, duration: 4.5), unit = CityRiverLife.unit
     let wakeColor = RGB.mix(Paint.water, Paint.paper, 0.5).color, duckSize = Units.Watercraft.duck, tail = duckSize.length / 2
     for duck in 0..<Self.riverDuckCount {
       let idleStation = Self.duckStation(duck, seconds: seconds, avoidance: riverAvoidance)
       func waterPoint(_ station: CGFloat) -> CGPoint { Self.duckPosition(duck, station: station, avoidance: riverAvoidance) }
-      let idle = waterPoint(idleStation), panic = startle > 0 ? Self.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
+      let idle = waterPoint(idleStation), panic = startle > 0 ? CityIntent<CGPoint>.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
       var run: CGFloat = 0, direction: CGFloat = 1, s = idleStation
       if let panic {
         let next = waterPoint(min(1, idleStation + 0.01)), previous = waterPoint(max(0, idleStation - 0.01)), along = (next.x - previous.x) * cos(panic.heading) + (next.y - previous.y) * sin(panic.heading)

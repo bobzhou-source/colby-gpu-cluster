@@ -499,14 +499,9 @@ extension CityWorldDirector {
                 if leg.prefixLength + leg.length < d { lo = mid + 1 } else { hi = mid } }
             let s = segments[lo], a = CGPoint(x: s.startX, y: s.startY)
             return (a.cityShift(s.tangent, (d - s.prefixLength) / s.length), s.tangent) } }
-    struct Bird: Equatable, Sendable { let x, y, z: CGFloat, flapPhase: Double
-        func origin(in b: CGRect) -> CGPoint { .init(x: b.minX + (x + 20) / 200 * b.width, y: b.minY + (y - 6) / 48 * b.height) } }
     struct Balloon: Equatable, Sendable { let x, y, z, bob: CGFloat, tint: Tint, celebration: Double
         var wind = 0.0, sway: CGFloat = 0, burner = 0.0, burnerProgress: Double? }
     struct Spark: Equatable, Sendable { let x, y, z, radius: CGFloat, opacity: Double, tint: Tint }
-    static func birds(beat t: Double, reduceMotion still: Bool, active: Bool = true) -> [Bird] { guard active else { return [] }
-        let p = still ? 0.35 : Motion.cycle(t, period: 45) / 45, y = 30 + 24 * sin(p * .pi * 2 * 0.5)
-        return [0.0, 1, -1, 2, -2].map { i in .init(x: -20 + 200 * p - 2.2 * abs(i), y: y + 1.6 * i, z: 15 - 0.3 * abs(i), flapPhase: still ? 0 : t * 6 + abs(i)) } }
     static func balloon(date: Date, beat t: Double, reduceMotion still: Bool, celebration: Double = 0, wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
         let gust = min(1, max(0, wind)), base = Motion.cycle(t, period: 70) / 70
         let p = still ? 0.4 : base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi), sway = still ? 0 : Motion.wave(t, hz: 0.1 + gust * 0.064) * gust

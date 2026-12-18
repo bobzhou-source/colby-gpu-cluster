@@ -70,7 +70,9 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         let count = Locomotion.squad(role).count; return count == 0 ? 0 : count + reserve }
     var reserve: UInt8 = 3, deployedMask: UInt8 = 0
     var commit = 0.0, urgency = 0.0
-    var phase = Phase.idle, lane: CityPathGraph.Edge, s: CGFloat = 0, prevS: CGFloat = 0, goal = 0, target = 0, since = 0.0, plot = ""
+    var phase = Phase.idle, lane: CityPathGraph.Edge, s: CGFloat = 0, prevS: CGFloat = 0, target = 0, since = 0.0, plot = ""
+    var mission = CityIntent<Int>.Order(), travel = CityIntent<CGPoint>()
+    var goal: Int { mission.destination ?? 0 }
     var route: [CityPathGraph.Edge] = [], edge = 0, thermal: CityWorldAnchor?, body: Locomotion.Body, onTask: Double?
     /// Shuttle payload: carried crates, job (1 cargo, 2 salvage, 3 tether), island slot, GPU drop ordinal.
     var crates: UInt8 = 0, job: UInt8 = 0, isle = 0, dropOrd: UInt16 = 0
@@ -488,7 +490,7 @@ struct Isles: Equatable, Sendable {
         splashes &+= UInt32(n); dustChips &+= UInt32(d); if e > 0 { blasts &+= 1 }
         return (n, e, d) } }
 struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog(), sky = WorldSky()
-    private let seed: UInt64
+    fileprivate let seed: UInt64
     private var snowSeeded = false, snowChanged = false
     private var snowTotals = SIMD4<Double>.zero
     private var snowRoofSums: [Float] = []
@@ -623,7 +625,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     fileprivate var kaijuStrike: KaijuPose?, kaijuBeamTick = 0
     private struct KaijuPatrol: Sendable {
         static let breath = 5.2
-        var restUntil = 0.0, startledAt = -Double.infinity, flashHigh = false
+        var blocked = 0.0, startledAt = -Double.infinity, flashHigh = false
+        var yaw, previousYaw: Double?
         var challenger: String?, challengedAt = 0.0
         mutating func startle(_ high: Bool, at now: Double) -> Bool {
             defer { flashHigh = high }
@@ -1352,7 +1355,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if let (o, site, _) = rescue {
                 let id = field.plotIDs[Int(o) - 1]
                 taken.insert(-Int(o)); isles.salvageTrips &+= 1
-                (c.job, c.isle, c.commit, c.goal, c.plot, c.onTask) = (2, isles.slot(o) ?? -1, 0, 0, id, nil)
+                (c.job, c.isle, c.commit, c.plot, c.onTask) = (2, isles.slot(o) ?? -1, 0, id, nil)
                 air.stations = [site]; air.fly(&c, to: site, at: now); return }
             var best: (pull: Float, k: Int, job: UInt8) = (0, -1, 0)
             for k in isles.ord.indices { let decay = exp(-Float(air.home.cityDistance(pad(k)) / 14 + 1.5) / 90)
@@ -1363,7 +1366,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             c.commit += (Double(best.pull) - c.commit) * (WorldClock.dt / 8)
             guard best.k >= 0, c.commit >= 0.6 else { return }
             let k = best.k
-            (c.job, c.isle, c.commit, c.goal, c.crates) = (best.job, k, 0, 0, 0)
+            (c.job, c.isle, c.commit, c.crates) = (best.job, k, 0, 0)
             taken.insert(k * 4 + Int(best.job))
             if best.job == 2 { taken.insert(-Int(isles.ord[k])); c.onTask = nil }
             switch best.job { case 1: isles.cargoTrips &+= 1; case 2: isles.salvageTrips &+= 1; default: isles.tetherTrips &+= 1 }
@@ -1375,13 +1378,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         c.phase = .working
         let age = now - c.since
         switch c.job {
-        case 1 where c.goal == 0: // load at the island pad, 1.5 s per crate
+        case 1 where c.crates == 0: // load at the island pad, 1.5 s per crate
             let n = max(1, min(8, Int(isles.stock[k])))
             guard age >= 1.5 * Double(n) else { return }
             let o = isles.dest[k]
             guard o != 0 else { break }
             isles.stock[k] = max(0, isles.stock[k] - Float(n))
-            (c.crates, c.goal, c.dropOrd, c.plot) = (UInt8(n), 1, o, field.plotIDs[Int(o) - 1])
+            (c.crates, c.dropOrd, c.plot) = (UInt8(n), o, field.plotIDs[Int(o) - 1])
             air.stations = [drop(o)]
             air.fly(&c, to: drop(o), at: now)
             return
@@ -2025,7 +2028,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 }
                 // A failed route or occupied apron must not reserve the incident indefinitely.
                 if engaging, let t = thermal { c.thermal = .init(x: t.center.x, y: t.center.y, z: 8) }
-                (c.goal, c.target, c.plot, c.since) = (i, fireTarget ?? i, id, now)
+                c.mission.assign(i)
+                (c.target, c.plot, c.since) = (fireTarget ?? i, id, now)
                 if path.isEmpty { c.route = []; c.phase = .onScene }
                 else { c.approach(path, nearby: false) }
             } else if !c.deployed { if c.phase == .returning && motion.awaitingBoarding(c.slot) { continue }
@@ -2112,7 +2116,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     if age >= (healing ? 18 : 12) || !healing && !incidents.contains(id) && now - (c.onTask ?? now) >= 3 || !safeToRepair(id) {
                         c.depart(now); utilityCalls.removeAll { $0 == id }
                         incidents.remove(id); stalled.remove(id); updateUtility(id)
-                    } else if field.rubble[c.target] == 0 || motion.utilityStance(c.target, from: c.position(1), field: field) == nil {
+                    } else if field.rubble[c.target] == 0 && field.blight[c.target] == 0 && field.infection[c.target] == 0
+                                && (plots[id]?.pressure.allocated != true || field.moss[c.target] == 0)
+                                || motion.utilityStance(c.target, from: c.position(1), field: field) == nil {
                         let origin = motion.bodies.first { $0.slot == k }.map { CGPoint(x: CGFloat($0.p.x), y: CGFloat($0.p.y)) } ?? c.lane.end
                         c.target = task(id, from: origin) ?? field.bounds[id].flatMap { field.index($0.cityCenter) } ?? i }
                     if plots[id]?.repairing != c.deployed { plots[id]?.repairing = c.deployed; revise(id) }
@@ -2122,7 +2128,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     guard thermal?.center != c.thermal?.cityFoot else { break }
                     guard let t = thermal, c.role.thermalStandoff.contains(c.position(1).cityDistance(t.center)),
                           let cell = field.index(t.center) else { c.depart(now); continue }
-                    (c.goal, c.target, c.plot) = (cell, cell, t.plot)
+                    c.mission.assign(cell)
+                    (c.target, c.plot) = (cell, t.plot)
                     c.thermal = .init(x: t.center.x, y: t.center.y, z: 8)
                 case .military:
                     let spent = c.reserve == 0 && !motion.bodies.contains { $0.slot == k && $0.hp > 0 && ($0.kind == .heavy || $0.kind == .hazmat) }
@@ -2996,7 +3003,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             guard plot?.life == .occupied || plot?.life == .foundations else { continue }
             let stalled = d.telemetry[id]?.isStalled == true, progress = plot?.life == .foundations ? plot?.progress : nil
             if stalled || courier, let s = plan.telemetryFrontages[id], d.ruinTiers[id]?.dark != true {
-                let seed = cityStableByteHash(id), v = s.tangent, heading = CityVehicleHeading(direction: v).angle, run = s.workerRun
+                let v = s.tangent, heading = CityVehicleHeading(direction: v).angle, run = s.workerRun
                 func append(_ role: AgentArchetype, _ a: CityWorldAnchor, _ shift: CGFloat, _ state: AgentState, _ turn: Int, _ emote: String, _ why: String) {
                     let xy = a.cityFoot.cityShift(v, shift)
                     let z = p.isCivic ? d.world.surfaceZ(ordinal: d.world.field.ordinal[id]!, at: xy) : a.z
@@ -3004,10 +3011,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     result.append(.init(id: "telemetry-\(id)-\(role.rawValue)", role: role, pose: .init(kind: .telemetry, foot: foot,
                         state: state, heading: .from(dx: v.dx, dy: v.dy), angle: (heading + turn) & 15, plotID: id, emote: "emote." + emote, reason: why, afloat: p.isCivic))) }
                 if stalled { append(.worker, s.worker, courier ? -run : 0, .repair, 4, "question", "Repairing the stalled job") }
-                if courier { let moving = !still && run > 0 && policy.campersOutside && !d.power.brownout(id)
-                    let cycle = moving ? Motion.cycle(time + Double(seed & 31) / 8, period: 3.6) / 3.6 : 0.5, u = CGFloat(1 - abs(2 * cycle - 1))
-                    append(.courier, stalled ? s.stationaryCourier ?? s.worker : s.worker, run * (stalled ? 0.5 + 0.5 * u : 2 * u - 1),
-                           moving ? .walk : .wait, cycle > 0.5 ? 8 : 0, "dependency", "Checking on a job dependency") } }
+                if courier {
+                    append(.courier, stalled ? s.stationaryCourier ?? s.worker : s.worker, stalled ? run : 0,
+                           .wait, stalled ? 8 : 0, "dependency", "Checking on a job dependency") } }
             guard !p.isCivic else { continue }
             let working = plot?.pressure.locked != true && policy.permitsScaffoldWork(brownout: d.power.brownout(id))
             for building in plans[id] ?? [] { guard let s = building.scaffold else { continue }
@@ -3175,6 +3181,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let boat = CityPathGraph.Watercraft.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.hazards.current); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
         if worldState.clock.step != step || crewFreshness != fresh { let start = stepping
+            agents.worldSeed = worldState.seed
             agents.labor = crewLedger.labor
             crewLedger.labor.advance(beat: d.world.beat, ferry: cars.ferry.portCall, agents: agents, fatalities: d.world.motion.table.fatalities)
             reconcileCamps(&campground, scape.plots, date)
@@ -3225,6 +3232,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
+            flock: CityIntent<CGPoint>.flock(in: p.groundWorldBounds, at: d.world.beat, still: still,
+                active: policy.birdsActive, alarm: d.panicElapsed, sources: d.panicSources),
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
@@ -4403,26 +4412,22 @@ extension WorldState {
         let stride = Self.kaijuCycle / CGFloat(crews[kaijuSlot].body.kind.trait.vmax)
         return clock.simTime - patrol.challengedAt < 2 * stride ? current : proposed
     }
-    // Most banks only have room for two strides. At rest breathe and watch
-    // the city, rather than rolling a new sub-stride destination each tick.
-    private mutating func stroll(_ c: inout Crew, startled: Bool) {
-        let now = clock.simTime, length = kaijuHome.length
-        guard length > 0 else { return }
-        var rng = SplitMix64(state: seed ^ 0x4b41_494a_55 ^ UInt64(clock.step))
-        if c.s == c.lane.length {
-            guard startled || now >= patrol.restUntil else { return }
-            let p = c.position(1), s = kaijuHome.projection(of: p)
-            let far = s < length / 2 ? length : 0
-            let distance = abs(far - s), minimum = min(Self.kaijuCycle, distance)
-            let run = startled ? minimum : minimum + (distance - minimum) * CGFloat(rng.unitFloat())
-            let goal = s + (far > s ? run : -run)
-            c.relane(p, kaijuHome.sampleTangent(distance: goal).0)
+    private mutating func stroll(_ c: inout Crew) {
+        let now = clock.simTime, p = c.position(1), key = seed ^ UInt64(c.body.id)
+        guard kaijuHome.length > 0 else { return }
+        if c.travel.destination == nil {
+            let heading = patrol.yaw.map { CGVector(dx: cos($0), dy: sin($0)) }
+            guard let q = c.travel.excursion(from: p, along: heading, at: now, in: field, motion: motion, seed: key) else { return }
+            c.relane(p, q)
         }
-        // Already moving? Ride out the recoil on this leg, including its
-        // original endpoint. Thermal approaches and returns keep their routes.
+        // Turn the hips in place before putting weight on the forward foot.
+        if let yaw = patrol.yaw, cos(yaw) * c.lane.heading.dx + sin(yaw) * c.lane.heading.dy < 0.95 { return }
         Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
-        if c.s == c.lane.length {
-            patrol.restUntil = now + KaijuPatrol.breath * (2 + 2 * Double(rng.unitFloat()))
+        patrol.blocked = c.position(1).cityDistance(p) < 0.001 ? patrol.blocked + WorldClock.dt : 0
+        if c.s == c.lane.length || patrol.blocked >= KaijuPatrol.breath {
+            let pause = c.travel.rest(seed: key)
+            c.travel.finish(at: now, dwell: pause)
+            patrol.blocked = 0
         }
     }
     mutating func stepKaiju(toward staged: KaijuPose? = nil, approach: [CityPathGraph.Edge]? = nil,
@@ -4430,7 +4435,8 @@ extension WorldState {
         applySignals: Bool = true, salute: CityWorldDirector.KaijuSalute? = nil, date: Date, still: Bool = false, flash: Double = 0) -> KaijuPose {
         (prevKaijuWalked, kaijuFootfall) = (kaijuWalked, nil)
         let k = kaijuSlot, now = clock.simTime
-        let startled = patrol.startle(!still && flash > 0.04, at: now)
+        _ = patrol.startle(!still && flash > 0.04, at: now)
+        patrol.previousYaw = patrol.yaw
         if showcase, let staged { stageKaiju(staged, lure: lure, approach: approach) }
         else {
             var c = crews[k]; c.prevS = c.s; c.body.prev = c.body.p
@@ -4447,6 +4453,7 @@ extension WorldState {
                     let first = route.count
                     route += approach ?? kaijuPath(from: p, to: end)
                     if route.indices.contains(first) {
+                        c.travel.request(end, .emergency)
                         c.approach(route, nearby: false, from: first)
                         c.plot = wanted.strike?.plotID ?? ""
                         kaijuStrike = wanted; kaijuBeamTick = 0
@@ -4461,12 +4468,18 @@ extension WorldState {
                 else if lure?.plotID == c.plot { kaijuLure = lure } }
             switch c.phase {
             case .rolling, .returning: Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
-                if c.phase == .idle { c.route.removeAll(); c.plot = "" }
+                if c.phase == .idle { c.travel.cancel(); c.route.removeAll(); c.plot = "" }
             case .onScene, .working: c.phase = .working; kaijuBeamTick += 1
             case .idle:
                 if !still, CityWorldSimulation.eventProgress(since: salute?.start, duration: CityWorldDirector.KaijuSalute.duration, at: date) == nil {
-                    stroll(&c, startled: startled)
+                    stroll(&c)
                 }
+            }
+            if c.lane.length > 0 {
+                let goal = atan2(c.lane.heading.dy, c.lane.heading.dx), yaw = patrol.yaw ?? goal
+                let turn = atan2(sin(goal - yaw), cos(goal - yaw))
+                let arc = WorldClock.dt * CGFloat(c.body.kind.trait.vmax) / Self.kaijuCycle
+                patrol.yaw = yaw + turn.clamped(to: -arc...arc)
             }
             crews[k] = c
             kaijuWalked += c.position(0).cityDistance(c.position(1)) }
@@ -4490,7 +4503,9 @@ extension WorldState {
             bob: c.height(alpha) + (still ? 0 : 0.16 * Motion.wave(step, hz: 1) - 0.62 * recoil), step: step, stride: walking ? Self.kaijuCycle / 4 : 0,
             tailPhase: still ? 1.1 : (clock.simTime + alpha * WorldClock.dt) * .pi * 2 / KaijuPatrol.breath,
             liveliness: walking ? 0.72 : 0, target: staged?.target, strike: staged?.strike, targetZ: staged?.targetZ ?? 0,
-            travelYaw: walking || (c.phase == .idle && c.lane.length > 0) ? atan2(h.dy, h.dx) : nil)
+            travelYaw: walking || (c.phase == .idle && c.lane.length > 0) ? patrol.yaw.map { yaw in
+                yaw + ((patrol.previousYaw ?? yaw) - yaw) * (1 - alpha)
+            } ?? atan2(h.dy, h.dx) : nil)
         let exposure = staged.flatMap(\.strike).flatMap { plots[$0.plotID]?.pressure.thermal } ?? 0
         pose.dorsalCharge = CitySkyOmens.phi(log1p(Double(exposure) * 2 + clash * 16))
         if flinch { (pose.state, pose.reasonText) = (.stormFlinch, "Startled by lightning") }

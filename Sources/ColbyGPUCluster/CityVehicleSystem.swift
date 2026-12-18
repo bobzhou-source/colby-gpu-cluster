@@ -303,7 +303,8 @@ struct CityFleet: Sendable {
   struct Vehicle: Sendable {
     let id: Int, owner: Int, kind: Kind, host: String
     init(id: Int, owner: Int, kind: Kind) { (self.id, self.owner, self.kind, host) = (id, owner, kind, "fleet-\(id)") }
-    var place: Place = .offmap, target: Sink?
+    var place: Place = .offmap, trip = CityIntent<Sink>.Order()
+    var target: Sink? { trip.destination }
     var lot: Int?, via: Int?
     var loaded = false, retiring = false, delivering = false, returning = false
     var dwell = 0.0, stationary = 0.0
@@ -418,7 +419,7 @@ struct CityFleet: Sendable {
         continue
       }
       if v.retiring, v.place == .offmap {
-        if let target = v.target { slots.release(target); v.target = nil; vehicles[id] = v }
+        if let target = v.target { slots.release(target); v.trip.cancel(); vehicles[id] = v }
         continue
       }
       let dwell = v.dwell, needsTarget = v.target == nil
@@ -591,13 +592,13 @@ struct CityFleet: Sendable {
     let via = v.returning ? network.gate : nil
     guard let goal = reachableDestination(network.lots[lot].node, from: node, via: via, weight: v.kind.weight) else { return false }
     guard let sink = slots.claim(lot: lot, stalls: network.lots[lot].stalls.count, levels: garages[lot].openLevels, for: v.id) else { return false }
-    v.target = sink; v.via = goal; v.home = sink; return true
+    v.trip.assign(sink); v.via = goal; v.home = sink; return true
   }
   private mutating func reserve(_ sink: Sink, for v: inout Vehicle, from node: Int, via: Int? = nil) -> Bool {
     guard slots.holders[sink] == nil,
           let waypoint = reachableDestination(network.node(for: sink), from: node, via: via, weight: v.kind.weight),
           slots.reserve(sink, for: v.id) else { return false }
-    v.target = sink; v.via = waypoint
+    v.trip.assign(sink); v.via = waypoint
     return true
   }
   /// Outer optional is route feasibility; inner optional is an unvisited waypoint.
@@ -811,7 +812,7 @@ struct CityFleet: Sendable {
     roadIDs.transition(v, to: destination)
     leave(&v)
     v.place = destination
-    v.target = nil; v.speed = 0; v.stationary = 0
+    v.trip.cancel(); v.speed = 0; v.stationary = 0
     if sink.isPortal {
       slots.release(sink); v.home = nil; v.returning = false
       census.offmap += 1; events.append(.exited(v.id))
@@ -2473,7 +2474,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   private typealias Spot = CityParkingSpot
   private enum Phase { case waiting, arriving, parked, leaving }
   private struct Trip { let id: String, jobID: String?, color: RGB, seed: Int
-    var plot, label: String, phase: Phase, since: Date, origin: CGPoint? = nil, spot: Spot? = nil
+    var plot, label: String, phase: Phase, since: Date, origin: CGPoint? = nil
+    var parking = CityIntent<Spot>.Order()
+    var spot: Spot? { parking.destination }
     var user: String? = nil, overflow = false, release = false, handoff = false, rejectedRoute: WorldSpace.Closures? = nil
     var parked: Bool { phase == .parked }
     var pickup: Bool { jobID == nil }
@@ -2481,13 +2484,16 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     var reason: String { pickup
       ? "\(parked ? "Loading at the reserved berth" : phase == .leaving ? "Returning to depot" : "Dispatch pickup") · \(label)"
       : "\(parked ? "Parked at" : phase == .leaving ? "Leaving" : "Arriving at") \(label)" }
-    mutating func reserve(_ berth: Spot?, overflow: Bool = false) { (spot, self.overflow, rejectedRoute) = (berth, overflow, nil)
+    mutating func reserve(_ berth: Spot?, overflow: Bool = false) {
+      parking.assign(berth); (self.overflow, rejectedRoute) = (overflow, nil)
       if overflow && !id.hasPrefix("memory:") { phase = .parked } }
     mutating func depart(_ date: Date) { if parked { (phase, since, rejectedRoute) = (.leaving, date, nil) }
       (release, handoff) = (true, false) } }
   private struct Berth { let id: String, entry: QueueLedger.Entry, color: RGB, seed: Int, label: String, heading: CGVector, own: Bool
     var jobID: String { entry.job.id }
-    var position, target: CGPoint?
+    var position: CGPoint?
+    let staging: CityIntent<CGPoint>.Order
+    var target: CGPoint? { staging.destination }
     func footprint(at p: CGPoint) -> CGRect { CityVoxelVehicles.footprint(center: p, heading: heading, style: Car.roadStyle(forHash: seed),
       trailing: CGFloat(entry.trailers) * Car.trailerPitch) }
     func vehicle(at p: CGPoint, brake: Bool, date: Date, yielding: Bool = false) -> Car {
@@ -2613,7 +2619,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         setDriver(id, car)
       } else { setDriver(id, nil); if from != nil { from = target } }
       next.append(.init(id: id, entry: entry, color: carColorRGB(for: j.id), seed: seed, label: label, heading: heading, own: own,
-        position: target == nil ? nil : from, target: target)) }
+        position: target == nil ? nil : from, staging: .init(target))) }
     for old in queue where !taken.contains(old.id) { setDriver(old.id, nil) }
     (queue, queueChange, anchors) = (next, nil, positions) }
   private struct QueueFront { let head: CGPoint, axis: CGVector, length: CGFloat }
@@ -2656,7 +2662,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       if !freeing.isEmpty { for p in scape.plots where freeing.contains(p.id) { let node = p.node.name, id = "fleet-\(node)"
         guard let spot = fleetSpots[node], desired[id].map({ $0.plot < p.id }) ?? true else { continue }
         var t = trips[id] ?? Trip(id: id, jobID: nil, color: .init(r: 0, g: 0, b: 0), seed: 9, plot: p.id, label: node, phase: .waiting, since: date)
-        (t.plot, t.spot, t.release, t.rejectedRoute) = (p.id, spot, false, nil)
+        t.reserve(spot); (t.plot, t.release) = (p.id, false)
         desired[id] = t } }
       for t in trips.values where t.pickup && desired[t.id] == nil {
         if reset || still || t.phase == .waiting { remove(t.id) } else { trips[t.id]?.depart(date) } }

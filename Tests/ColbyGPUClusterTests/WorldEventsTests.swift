@@ -199,13 +199,62 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertNil(frame(colby, at: 20, t: 0.55, night: 0, signals: s).dragon)
     }
 
-    func testKaijuKeepsItsBankLegThroughRepeatedLightningAndRestsAfterArrival() throws {
+    func testActorsCannotRewriteDestinationsOutsideTheIntentAPI() {
+        // Swift preserves the actual key path type when it is upcast. This
+        // fails if a trip acquires a bypass setter, including under @testable.
+        func readOnly<Actor, Place>(_ key: KeyPath<Actor, Place>, line: UInt = #line) {
+            XCTAssertFalse(key is WritableKeyPath<Actor, Place>, "Direct destination mutation bypasses the order owner", line: line)
+        }
+        readOnly(\CityIntent<Int>.destination)
+        readOnly(\CityIntent<CGPoint>.Order.destination)
+        readOnly(\Locomotion.Walk.goal)
+        readOnly(\Crew.goal)
+        readOnly(\Crew.travel.destination)
+        readOnly(\CityFleet.Vehicle.target)
+        readOnly(\CityFleet.Vehicle.trip.destination)
+        readOnly(\Locomotion.Walk.intent.destination)
+    }
+
+    func testOpposingStrideRequiresPlantingAndTurningButAnEvacuationCanBreakAway() {
+        var course = CityCourse()
+        let east = SIMD3<Float>(1, 0, 0)
+        XCTAssertTrue(course.plant(east, at: 1, yielding: true))
+        XCTAssertFalse(course.plant(-east, at: 1.25, yielding: true))
+        XCTAssertTrue(course.turn(at: 2))
+        XCTAssertGreaterThan(course.facing.x, 0)
+        XCTAssertGreaterThan(abs(course.facing.y), 0)
+        XCTAssertFalse(course.turn(at: 6))
+        XCTAssertTrue(course.plant(-east, at: 6, yielding: true))
+        XCTAssertTrue(course.plant(east, at: 6.25, yielding: false))
+        XCTAssertEqual(course.facing.x, 1)
+    }
+
+    func testIntentChangesRequireARealEventAndIndependentHistory() {
+        var actor = CityIntent<Int>(), unrelated = CityIntent<Int>()
+        let first = actor.rest(seed: 71), old = actor
+        XCTAssertTrue(actor.request(3, .outing, at: 1))
+        XCTAssertFalse(actor.request(9, .outing, at: 10))
+        XCTAssertEqual(actor.destination, 3)
+        actor.finish(at: 12, dwell: first)
+        XCTAssertFalse(actor.request(9, .outing, at: 13))
+        XCTAssertTrue(actor.request(9, .outing, at: 12 + first))
+        actor.finish(at: 72)
+        XCTAssertFalse(actor.request(3, .outing, at: 73), "Do not oscillate between two recent stops")
+        XCTAssertTrue(actor.request(4, .outing, at: 73))
+        XCTAssertTrue(actor.request(3, .emergency, at: 74))
+        XCTAssertEqual(actor.destination, 3)
+        var replay = old
+        for _ in 0..<30 { _ = unrelated.rest(seed: 22) }
+        XCTAssertEqual(actor.rest(seed: 71), replay.rest(seed: 71), "Traffic elsewhere cannot re-roll this actor's break")
+    }
+
+    func testKaijuKeepsItsRoamLegThroughRepeatedLightningAndRestsAfterArrival() throws {
         let bank = CityWorldDirector.RouteMetrics([(5, 8), (5, 13)])
         var state = WorldState(field: .init(w: 24, h: 16), seed: 31, kaijuHome: bank)
         state.advance(to: now)
         let slot = try XCTUnwrap(state.crews.firstIndex { $0.role == .kaiju })
-        var last = state.crews[slot].position(1), heading: CGFloat = 0, turns = 0, starts = 0
-        var wasStartled = false, distance: CGFloat = 0
+        var last = state.crews[slot].position(1), heading: CGVector?, turns = 0, starts = 0
+        var wasStartled = false, distance: CGFloat = 0, goal: CGPoint?, landed: Int?
         for tick in 1...156 {
             let date = now + Double(tick) * WorldClock.dt
             // Two pulses, then a sustained flash crossing the refractory boundary.
@@ -215,11 +264,22 @@ final class CityWorldDirectorTests: XCTestCase {
                 return .init()
             }
             let pose = state.kaijuPose(date: date, alpha: 1)
-            let p = CGPoint(x: pose.x, y: pose.y), dy = p.y - last.y
-            if abs(dy) > 0.001 {
-                if dy * heading < 0 { turns += 1 }
-                heading = dy
-                distance += abs(dy)
+            let p = CGPoint(x: pose.x, y: pose.y), step = p.cityDistance(last)
+            if step > 0.001 {
+                let next = last.cityUnit(to: p)
+                if let heading, next.dot(heading) < cos(.pi * 5 / 6) { turns += 1 }
+                heading = next
+                distance += step
+            }
+            if tick == 1 { goal = try XCTUnwrap(state.crews[slot].travel.destination) }
+            if landed == nil {
+                if let target = state.crews[slot].travel.destination { XCTAssertEqual(target, goal) }
+                else {
+                    XCTAssertLessThan(p.cityDistance(try XCTUnwrap(goal)), 0.03)
+                    landed = tick
+                }
+            } else if let landed, Double(tick - landed) * WorldClock.dt <= 15 {
+                XCTAssertEqual(p, last, "A new flash cannot cut the minimum rest short")
             }
             let startled = pose.state == .stormFlinch
             if startled && !wasStartled { starts += 1 }
@@ -228,11 +288,11 @@ final class CityWorldDirectorTests: XCTestCase {
             if tick == 40 {
                 XCTAssertLessThanOrEqual(turns, 1, "One committed stride, not a new destination after each flash")
                 XCTAssertGreaterThan(distance, 4, "A reaction must still move a resting giant")
-                XCTAssertEqual(p, last)
             }
             last = p
             wasStartled = startled
         }
+        XCTAssertLessThan(try XCTUnwrap(landed), 96, "Witness the entire 15-second minimum rest")
         XCTAssertEqual(starts, 2, "A held lightning signal must not rearm itself")
         XCTAssertFalse(wasStartled)
     }

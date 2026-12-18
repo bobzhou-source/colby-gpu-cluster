@@ -359,7 +359,7 @@ struct WorldSpace: Sendable {
     for i in oversized {
       let s = shapes[i]
       guard (s.kind == .golem || s.kind == .kaiju) && abs(s.z - to.z) < 2 else { continue }
-      let c = positions[i], delta = c.toward(CGPoint(city: to)), r = CGFloat(s.radius + radius)
+      let c = positions[i], delta = c.toward(CGPoint(city: to)), r = CGFloat(s.radius + radius) + Locomotion.giantClearance
       let d2 = delta.dot(delta)
       if d2 < r * r {
         let old = c.toward(CGPoint(city: from))
@@ -501,15 +501,17 @@ enum LogByte {
   static func encode(_ value: Float) -> UInt8 { UInt8(min(255, encoded(value).rounded())) }
   static func add(_ byte: UInt8, _ value: Float) -> UInt8 { encode(decode(byte) + value) }
 }
-enum FlowClass: Hashable, Sendable { case door(Int), leisure, camp, refuge, transit, waterfront }
+enum FlowClass: Hashable, Sendable { case door(Int), camp, refuge, transit, waterfront }
 extension Locomotion {
   struct Walk {
     var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false, travelled: CGFloat = 0
-    var goal: Int?, node: Int?, next: Int?, previous: Int?, length: CGFloat = 0
-    var local = false, airborne = false
+    var intent = CityIntent<Int>()
+    var goal: Int? { intent.destination }
+    var node: Int?, next: Int?, previous: Int?, length: CGFloat = 0
+    var airborne = false
     var waitingCrosswalk: Int?
     var moving: Bool { goal != nil || !stops.isEmpty }
-    mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); goal = nil; next = nil; waiting = false; waitingCrosswalk = nil; end = nil; local = false }
+    mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); intent.cancel(); next = nil; waiting = false; waitingCrosswalk = nil; end = nil }
     mutating func step(_ b: inout Body, graph: CityPathGraph, traffic: CityTrafficControl, speed: CGFloat, dt: Double,
                        date: Date, vehiclesInCrosswalks: Set<Int> = [], hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool,
                        lift: (UInt16, CGPoint) -> CGFloat = { _, _ in CivicArchetype.slabHeight }) -> Bool {
@@ -571,6 +573,7 @@ struct CrewFlight: Sendable { let home: CGPoint
   mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
     let p = crew.phase == .idle ? home : crew.position(1)
     if crew.role == .ufo && crew.phase == .idle { crew.body.p.z = Float(skyCruise); crew.body.prev = crew.body.p }
+    crew.travel.request(destination, .scheduled)
     crew.lane = .init(p, destination, reversing: false)
     (crew.phase, crew.since, crew.prevS, crew.s) = (returning ? .returning : .rolling, now, 0, 0)
     launchZ = crew.height(1); extracting = false; bearing = crew.lane.heading
@@ -590,6 +593,7 @@ struct CrewFlight: Sendable { let home: CGPoint
       bearing = CGVector(dx: copysign(cos(turn), h.dx), dy: sin(turn)) }
     guard descent >= settle + 0.25 else { return }
     (c.phase, c.since) = (back ? .idle : .onScene, now)
+    c.travel.finish(at: now)
     if back { c.plot = ""; return }
     winch = now; duration = ceil((c.height(1) - deck) / 9 * 4) / 4 } }
 extension Locomotion {
@@ -803,7 +807,7 @@ struct Locomotion: Sendable {
     fileprivate var relaunch = false, apex: Float = 0
     fileprivate(set) var evacuating = false
     fileprivate var bend: SIMD3<Float>?
-    fileprivate var route: [SIMD3<Float>] = [], destination: SIMD3<Float>?, reroute = 0
+    fileprivate var route: [SIMD3<Float>] = [], service = CityIntent<SIMD3<Float>>.Order(), reroute = 0
     var riding: Bool { if case .ride = ctl { return true }; return false }
     mutating func board(host: String, seat: Int, at position: SIMD3<Float>) {
       settleTransfer(at: position)
@@ -815,7 +819,7 @@ struct Locomotion: Sendable {
     }
     private mutating func settleTransfer(at position: SIMD3<Float>) {
       (p, prev, floor, v, desired, jump, impactTime, flight) = (position, position, position.z, .zero, .zero, nil, 0, 0)
-      route.removeAll(keepingCapacity: true); bend = nil; destination = nil; reroute = 0
+      route.removeAll(keepingCapacity: true); bend = nil; service.cancel(); reroute = 0
     }
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
       (self.id, self.kind, self.plot, self.p, prev, vitality, self.slot, self.member, floor) =
@@ -1225,6 +1229,8 @@ struct Locomotion: Sendable {
     let p = SIMD3(Float(a.x), Float(a.y), 0), q = SIMD3(Float(b.x), Float(b.y), 0)
     return sweep(p, q, field, inset: CityScale.kaijuRadius) == nil
   }
+  // Both actors must reserve the same clearance, including during a dwell.
+  static let giantClearance: CGFloat = 0.6
   func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
     let r = CGFloat(b.kind.trait.radius), start = CGPoint(city: b.p)
     let candidate = slide(&b, to: q, f, inset: r), end = CGPoint(city: candidate)
@@ -1233,7 +1239,7 @@ struct Locomotion: Sendable {
     // be reserved for a full LOD interval. Yield to the whole interpolated segment.
     func blocks(_ actor: borrowing Body) -> Bool {
       guard actor.surface == .ground, !actor.winching, abs(actor.p.z - candidate.z) < 2 else { return false }
-      let gap = r + CGFloat(actor.kind.trait.radius) + 0.6
+      let gap = r + CGFloat(actor.kind.trait.radius) + Self.giantClearance
       let a = CGPoint(city: actor.prev), p = CGPoint(city: actor.p)
       guard abs(p.x - end.x) < gap + 5, abs(p.y - end.y) < gap + 5 else { return false }
       let d = cityPointSegmentDistance(end, a, p)
@@ -3581,7 +3587,7 @@ extension Locomotion {
       .lazy.compactMap { dry(pos($0, b.p.z), f) }.min { distance($0, b.p) < distance($1, b.p) } }
   private mutating func serviceMove(_ b: inout Body, to p: SIMD3<Float>, _ f: WorldField, _ r: CGRect?, _ step: Int, speed: Float = 3.2) -> SIMD2<Float> {
     b.ctl = .seek(p)
-    if b.destination != p { b.destination = p; b.route.removeAll(keepingCapacity: true); b.reroute = step }
+    if b.service.destination != p { b.service.assign(p); b.route.removeAll(keepingCapacity: true); b.reroute = step }
     let radius = b.kind.trait.radius
     // Use the same oriented hulls as the contact solver. A tailboard approached
     // from the cab side requires a walk around the vehicle, not a straight seek.
