@@ -572,7 +572,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: crop.size,
             displayScale: displayScale, paletteBucket: world.palette.key, camera: crop.camera, band: band,
             grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
-            content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id)
+            content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id,
+            sunPeak: world.frame.atmosphere.sunPeak)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: pose, viewport: viewport)
         if zooming || band == .province { return (key, visible, crop.visible) }
         // Request the next row before the outer edge of the sprite margin
@@ -590,7 +591,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                            displayed: plate, interacting: false, fit: fittedCamera?.scale) : nil
         // A street opening paints the incident tile first; the atlas does not depend on another pan.
         let resolution = max(1, floor(CGFloat(CityBaseLayerPolicy.maxTextureSide) / (max(viewport.width, viewport.height, 1) * displayScale)))
-        let atlas = live && baseCoordinator.frame?.key.hasSameLayout(as: key) == true && baseCoordinator.overview?.key.hasSameLayout(as: key) != true
+        let cached = baseCoordinator.overview?.key
+        let currentAtlas = cached?.hasSameLayout(as: key) == true && cached?.sameLight(as: key) == true && cached?.roadConditionID == key.roadConditionID
+        let atlas = live && baseCoordinator.frame?.key.hasSameLayout(as: key) == true && !currentAtlas
             ? CityBaseDemand(overview: key, fit: fittedCamera.map { $0.scale * resolution }) : nil
         return ZStack(alignment: .bottomTrailing) {
             if live || !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
@@ -609,7 +612,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let detail = overlay(world, layout: layout, at: date, crop: raster, interacting: zooming, refreshState: refreshState)
             let map = CityCamera(scale: fit.scale * resolution, translation: .init(width: fit.translation.width * resolution, height: fit.translation.height * resolution))
             let survey = Survey(key: AtlasKey(layout: staticPaths.agentLayoutID, observation: scape.observationID,
-                                               palette: world.palette.key, still: reduceMotion, scale: displayScale, fit: map)) {
+                                               palette: world.palette.key, grade: world.frame.atmosphere.grade, peak: key.peak,
+                                               flash: CityVoxelFrame.flashLevel(world.frame.lightningFlash(reduceMotion: reduceMotion)), snowEpoch: key.snowEpoch,
+                                               still: reduceMotion, scale: displayScale, fit: map)) {
                 [palette, reduceMotion] context, size in
                 let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion,
                                             densityStages: world.densityStages, isInteracting: true)
@@ -694,7 +699,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     // A world-sized display list fills only the strips newly exposed by an
     // edit. It has its own lifetime, never replacing the live hit map.
     private struct AtlasKey: Equatable {
-        let layout, observation: UUID, palette: Int, still: Bool, scale: CGFloat, fit: CityCamera
+        let layout, observation: UUID, palette: Int, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32
+        let still: Bool, scale: CGFloat, fit: CityCamera
     }
     private struct Survey: View, Equatable {
         let key: AtlasKey, paint: (inout GraphicsContext, CGSize) -> Void

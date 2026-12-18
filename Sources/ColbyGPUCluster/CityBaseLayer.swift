@@ -8,9 +8,13 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
     let content: CGRect, band: ZoomBand, grade: Grade
     var snowEpoch: UInt32 = 0
     var roadConditionID: UUID?
+    var peak: UInt8 = 16
+    func sameLight(as other: Self) -> Bool {
+        paletteBucket == other.paletteBucket && peak == other.peak && grade == other.grade && snowEpoch == other.snowEpoch
+    }
     private(set) var gridAligned = false
     func hasSamePaint(as other: Self) -> Bool {
-        hasSameLayout(as: other) && roadConditionID == other.roadConditionID && paletteBucket == other.paletteBucket && displayScale == other.displayScale && band == other.band && grade == other.grade && snowEpoch == other.snowEpoch }
+        hasSameLayout(as: other) && roadConditionID == other.roadConditionID && sameLight(as: other) && displayScale == other.displayScale && band == other.band }
     func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content }
     // Keep the outer crop on whole cache-cell boundaries. A shallow
     // diagonal pan then needs one incoming row, not four partial edges.
@@ -28,11 +32,12 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
         return key
     }
     static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand, grade: Grade = .clear, snowEpoch: UInt32 = 0, content: CGRect = .infinite,
-                     roadConditionID: UUID? = nil) -> Self {
+                     roadConditionID: UUID? = nil, sunPeak: Double = 1) -> Self {
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), tile = CityBaseLayerPolicy.tileRect(visible: visible, content: content,
                                                 pixelScale: camera.scale * max(displayScale, 1))
         return Self(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale, scaleBucket: CityBaseLayerPolicy.scaleBucket(for: camera.scale),
-                    tile: tile, content: content, band: band, grade: grade.plate, snowEpoch: snowEpoch, roadConditionID: roadConditionID) } }
+                    tile: tile, content: content, band: band, grade: grade.plate, snowEpoch: snowEpoch, roadConditionID: roadConditionID,
+                    peak: CityPixelLighting.Sky.peak(sunPeak)) } }
 struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: CGFloat
     // Plowing and snow are in field coordinates, independent of the lens.
     var snow: CGImage?
@@ -112,7 +117,7 @@ struct CityBaseDemand: Equatable { let key: CityBaseRenderKey, scale: CGFloat, d
         guard let fit, !key.content.isInfinite, !key.tile.contains(key.content) else { return nil }
         let overview = CityBaseRenderKey(geometrySignature: key.geometrySignature, paletteBucket: key.paletteBucket, displayScale: key.displayScale,
             scaleBucket: CityBaseLayerPolicy.scaleBucket(for: fit), tile: key.content, content: key.content,
-            band: ZoomBand(scale: fit), grade: key.grade, snowEpoch: key.snowEpoch, roadConditionID: key.roadConditionID)
+            band: ZoomBand(scale: fit), grade: key.grade, snowEpoch: key.snowEpoch, roadConditionID: key.roadConditionID, peak: key.peak)
         (self.key, self.scale, self.delay) = (overview, fit, .zero) } }
 struct CitySnowSnapshot: Sendable {
     let snow, water: [UInt8], origin: CGPoint, cell: CGFloat, w, h: Int
@@ -151,14 +156,14 @@ struct CitySnowSnapshot: Sendable {
         for r in request.scape.roadNetwork.segments where !r.isGrid || r.layer == .country { clear(r, 0.56) }
         return mask
     }
-    func image(_ request: CityGroundPlateRequest, colorSpace: CGColorSpace) -> CGImage? {
-        let n = Self.samples, width = w * n, height = h * n, night = request.sample.night
+    func image(_ request: CityGroundPlateRequest, colorSpace: CGColorSpace, sky: CityPixelLighting.Sky) -> CGImage? {
+        let n = Self.samples, width = w * n, height = h * n
         let plow = plowing(request, width: width, height: height)
-        func pigment(_ day: Int, _ moon: Int) -> SIMD3<Float> {
-            let c = RGB.mix(cityRGB(day), cityRGB(moon), night)
+        func pigment(_ hex: Int) -> SIMD3<Float> {
+            let c = sky.surface(cityRGB(hex))
             return SIMD3(Float(c.r), Float(c.g), Float(c.b)) }
-        let bright = pigment(0xF2F6FB, 0x192540), shade = pigment(0xCAD6E3, 0x121D34)
-        let slush = pigment(0x86939E, 0x101A2D), wet = pigment(0x343C46, 0x090F1C)
+        let bright = pigment(0xF2F6FB), shade = pigment(0xCAD6E3)
+        let slush = pigment(0x86939E), wet = pigment(0x343C46)
         let field = snow.indices.map { i in SIMD2(Curve.psi(LogByte.decode(snow[i]) / 1.5), Curve.ss(36, 145, Float(water[i]))) }
         var data = Data(count: width * height * 4)
         data.withUnsafeMutableBytes { raw in
@@ -222,10 +227,10 @@ enum CityHospitalGround {
 
     /// Live overlays do not invalidate the cached base plate. `opacity` is the kept scar's release envelope.
     static func drawTriageTint(in context: inout GraphicsContext, site: CityHospitalSite, density: Double,
-                               depth: Double, opacity: Double = 1, night: Double, visible: CGRect) {
+                               depth: Double, opacity: Double = 1, sky: CityPixelLighting.Sky, visible: CGRect) {
         let strength = 0.35 * Curve.ss(0, 1, depth) * opacity
         guard strength > 0, density > 0 else { return }
-        let ink = CityPalette.nightify(cityRGB(0xC9C2A8), night: night).color
+        let ink = sky.surface(cityRGB(0xC9C2A8)).color
         let whole = Int(density.rounded(.down))
         var admitted = Path()
         for i in 0..<whole {
@@ -241,10 +246,10 @@ enum CityHospitalGround {
     }
 
     static func drawOverflowBays(in context: inout GraphicsContext, site: CityHospitalSite, additional: Double,
-                                 night: Double, visible: CGRect) {
+                                 sky: CityPixelLighting.Sky, visible: CGRect) {
         guard additional > 0 else { return }
-        let hatch = CityPalette.nightify(cityRGB(0xF2C94C), night: 0.75 * night).color
-        let border = CityPalette.nightify(cityRGB(0xF7F5EF), night: 0.75 * night).color
+        let hatch = sky.surface(cityRGB(0xF2C94C), 0.75).color
+        let border = sky.surface(cityRGB(0xF7F5EF), 0.75).color
         let whole = Int(additional.rounded(.down))
         var stripes = Path(), edges = Path()
         for i in 0..<whole {
@@ -287,6 +292,7 @@ enum CityGroundPlate { static let maxBands = 4
         // Always paint the same world tile, never an arbitrary exposed sliver.
         // Only cells with exactly the same clip on both frames can be copied.
         let pitch = raster.pixelScale, side = tilePixels
+        let sky = CityPixelLighting.Sky(request.sample, grade: request.key.grade, peak: request.key.peak)
         func blit() -> CGRect {
             guard request.key.gridAligned, let prior, prior.key.gridAligned,
                   prior.pixelScale == pitch, request.key.hasSamePaint(as: prior.key) else { return .null }
@@ -302,9 +308,9 @@ enum CityGroundPlate { static let maxBands = 4
         let source = blit()
         let snow = request.snow.flatMap { field -> CGImage? in
             if let prior, let image = prior.snow, prior.key.hasSameLayout(as: request.key),
-               prior.key.snowEpoch == request.key.snowEpoch, prior.key.paletteBucket == request.key.paletteBucket,
+               prior.key.sameLight(as: request.key),
                prior.key.roadConditionID == request.key.roadConditionID { return image }
-            return field.image(request, colorSpace: colorSpace)
+            return field.image(request, colorSpace: colorSpace, sky: sky)
         }
         if let snow { inspectSnow?(snow) }
         func start(_ x: CGFloat) -> Int {
@@ -334,7 +340,7 @@ enum CityGroundPlate { static let maxBands = 4
                 ctx.translateBy(x: -tile.minX, y: -tile.minY)
                 let visible = CGRect(x: tile.minX + piece.minX / pitch, y: tile.minY + piece.minY / pitch,
                                      width: piece.width / pitch, height: piece.height / pitch)
-                CityGroundPlatePainter(request: request, context: ctx, visible: visible.cityInset(-8), pixelScale: pitch).draw(snow: snow)
+                CityGroundPlatePainter(request: request, context: ctx, visible: visible.cityInset(-8), pixelScale: pitch, sky: sky).draw(snow: snow)
             }
         }
         return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: pitch, snow: snow) } } }
@@ -471,7 +477,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     typealias Life = CityRiverLife
     typealias Map = CityScape
     let request: CityGroundPlateRequest, context: CGContext, visible: CGRect, pixelScale: CGFloat
-    var sample: CityPalette.Sample { request.sample }
+    let sky: CityPixelLighting.Sky
+    var sample: CityPalette.Sample { sky.palette }
     /// Marks step on the texel lattice, coarsened to one device pixel when zoomed out so runs never drop out.
     private var lattice: CityPixelGrid { CityPixelGrid(pitch: max(CityPixelGrid.texel, 1 / pixelScale)) }
     var band: ZoomBand { request.key.band }
@@ -480,17 +487,14 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     var paths: CitySceneStaticPaths { request.staticPaths }
     var roadCondition: CityRoadCondition? { request.roadCondition }
     var chasm: CGRect? { paths.canyon?.rim }
-    func night(_ token: RGB, _ attenuation: Double = 1) -> Color { CityPalette.nightify(token, night: sample.night * attenuation).color }
-    func surface(_ day: Int, _ night: Int) -> Color { surface(cityRGB(day), cityRGB(night)) }
-    private func surface(_ day: RGB, _ night: RGB) -> Color { CityPalette.surface(day: day, night: night, sample: sample).color }
-    private func weathered(_ day: Int, _ night: Int, _ wornDay: Int, _ wornNight: Int, _ amount: Float) -> Color {
-        surface(RGB.mix(cityRGB(day), cityRGB(wornDay), Double(amount)),
-                RGB.mix(cityRGB(night), cityRGB(wornNight), Double(amount))) }
+    func night(_ token: RGB, _ attenuation: Double = 1) -> Color { sky.surface(token, attenuation).color }
+    private func paving(_ pigment: Int) -> Color { night(cityRGB(pigment)) }
+    private func weathered(_ fresh: Int, _ worn: Int, _ amount: Float) -> Color {
+        night(RGB.mix(cityRGB(fresh), cityRGB(worn), Double(amount))) }
     private static let meadow = cityRGB(0x639B47), washColors = [cityRGB(0x446B43), cityRGB(0x6F9650), cityRGB(0xA6BA68)]
     private static let grassColors = [0x3F7845, 0x81A84F, 0xA5BC5D, 0xDBA5B8, 0xDEBC6A, 0xECE3BC]
     private static func hash(_ seed: String) -> UInt { UInt(bitPattern: cityStableByteHash(seed)) }
-    private func material(_ token: RGB) -> Color { let lit = CityPalette.nightify(token, night: sample.night)
-        return RGB.mix(lit, CityRenderer.stormWashInk, CityRenderer.stormWashOpacity(night: sample.night) * grade.overcast).color }
+    private func material(_ token: RGB) -> Color { sky.surface(token, material: .stone).color }
     private func drawDioramaBase() {
         let bounds = paths.groundWorldBounds, corners = [CGPoint(x: bounds.minX, y: bounds.maxY).cityProjection, bounds.cityEnd.cityProjection,
                        CGPoint(x: bounds.maxX, y: bounds.minY).cityProjection]
@@ -585,7 +589,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 if cull.contains(p) { paint(x, y, seed, p) } } } }
     func draw(snow: CGImage?) {
         drawDioramaBase()
-        fill(paths.ground, night(grade.vegetation(Self.meadow)))
+        fill(paths.ground, sky.surface(grade.vegetation(Self.meadow), material: .meadow).color)
         drawFieldParcels()
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
@@ -602,10 +606,9 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()
         }
-        if grade.overcast > 0 { fill(paths.ground, CityRenderer.stormWash(night: sample.night).opacity(grade.overcast)) }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
     private func drawHospitalAprons() {
-        let slab = surface(0xA9A396, 0x67677A), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
+        let slab = paving(0xA9A396), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
         for site in request.hospitalSites {
             guard visible.intersects(site.apron.cityBox(0, 0).projectedBounds) else { continue }
             fill(site.apron.citySurface(), slab)
@@ -614,26 +617,24 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill((hatch, yellow), (border, white))
         }
     }
-    private func drawRoadNetwork() { let asphalt = surface(0x54585E, 0x1E243A), sidewalk = surface(0xB6B1A5, 0x858593), curb = surface(0xC8C2B5, 0x9695A3), curbLip = surface(0x98948B, 0x67677A)
-        let chippedConcrete = surface(0xA9A18C, 0x717079), chalkStone = surface(0xB8AB98, 0x847E8C), gold = surface(0xE0B652, 0xBA9650), marking = night(Style.paper, 0.75)
+    private func drawRoadNetwork() { let asphalt = paving(0x54585E), sidewalk = paving(0xB6B1A5), curb = paving(0xC8C2B5), curbLip = paving(0x98948B)
+        let chippedConcrete = paving(0xA9A18C), chalkStone = paving(0xB8AB98), gold = paving(0xE0B652), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
         let roadPaint = valley == nil ? batches : batches.filter { $0.visible(above: valley) }
         for b in roadPaint {
             let t = Curve.ss(0.15, 0.35, b.wear)
-            fill(b.paint.sidewalk, t == 0 ? sidewalk : t == 1 ? chippedConcrete : weathered(0xB6B1A5, 0x858593, 0xA9A18C, 0x717079, t)) }
+            fill(b.paint.sidewalk, t == 0 ? sidewalk : t == 1 ? chippedConcrete : weathered(0xB6B1A5, 0xA9A18C, t)) }
         for batch in roadPaint { fill(batch.paint.sidewalkJoints, joint) }
         for b in roadPaint {
             let t = Curve.ss(0.025, 0.175, b.wear)
-            fill((b.paint.curb, t == 0 ? curb : t == 1 ? chalkStone : weathered(0xC8C2B5, 0x9695A3, 0xB8AB98, 0x847E8C, t)), (b.paint.curbLip, curbLip)) }
+            fill((b.paint.curb, t == 0 ? curb : t == 1 ? chalkStone : weathered(0xC8C2B5, 0xB8AB98, t)), (b.paint.curbLip, curbLip)) }
         let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(grade.vegetation(Style.leafDeep))
-        let mossDay = grade.vegetation(cityRGB(0x575B56)), mossNight = grade.vegetation(cityRGB(0x293237))
+        let mossInk = grade.vegetation(cityRGB(0x575B56))
         for batch in roadPaint {
             let stain = Double(Curve.ss(0, 0.15, batch.wear)), moss = Double(Curve.ss(0.15, 0.35, batch.wear))
             let dirt = Double(Curve.ss(0.35, 0.60, batch.wear))
-            func pigment(_ fresh: Int, _ aged: Int, _ green: RGB, _ bare: Int) -> RGB {
-                let paving = RGB.mix(cityRGB(fresh), cityRGB(aged), stain)
-                return RGB.mix(RGB.mix(paving, green, moss), cityRGB(bare), dirt) }
-            let roadColor = surface(pigment(0x54585E, 0x636468, mossDay, 0x75664E), pigment(0x1E243A, 0x2C3140, mossNight, 0x3C3735))
+            let paving = RGB.mix(cityRGB(0x54585E), cityRGB(0x636468), stain)
+            let roadColor = night(RGB.mix(RGB.mix(paving, mossInk, moss), cityRGB(0x75664E), dirt))
             let p = batch.paint
             fill((p.asphalt, roadColor), (p.tracks, track), (p.cracks, crack))
             fill((p.weeds, weed), (p.rubble, chalkStone)) }
@@ -1074,7 +1075,7 @@ final class CityProvincePlate {
     }
     struct Key: Equatable { let layout, observation: UUID
         var camera: CityCamera
-        let size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
+        let size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
         let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision: Int, podiumInk: PodiumInk, powerRevision: UInt64
         let lightPressure: [String: SIMD3<Float>]

@@ -32,7 +32,8 @@ struct Grade: Hashable, Sendable {
     var foliage: Double { Double(level(5)) / 3 }
     /// The plate also paints snow on elevated vegetation outside the flat snow raster.
     var plate: Grade {
-        var result = Grade(bits: bits & 0x30FF)
+        // Chill changes all reflective materials; only the dread rim is absent on a flat receiver.
+        var result = Grade(bits: bits & 0x33FF)
         result.season = season
         return result
     }
@@ -193,7 +194,6 @@ enum CityPalette {
         let tintAmount, night, dayAmount, sunProgress, sunOpacity: Double
         var moonOpacity: Double { 1 - sunOpacity } }
     nonisolated(unsafe) static var pinnedDayFraction: Double?
-    static let surfaceDaylightLift = 0.82
     /// USNO low-precision sun from UTC: sunrise 0.25, noon 0.5, sunset 0.75, independent of the Mac's zone and DST.
     static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double { solarGeometry(date, latitude: latitude, longitude: longitude).t }
     /// W38 season pin; pinned fixtures and demo mode default to June 21 (doy 172) so W37 lighting is reproduced exactly.
@@ -278,13 +278,7 @@ enum CityPalette {
         return Sample(t: t, skyTop: .mix(lower.top, upper.top, f), skyHorizon: horizon, tintAmount: a.tint + (b.tint - a.tint) * f,
                       night: a.night + (b.night - a.night) * f, dayAmount: phase > 0.25 ? sin(.pi * sun) : 0,
                       sunProgress: sun, sunOpacity: smooth(unit((phase - 0.23) / 0.04))) }
-    static func nightify(_ c: RGB, night: Double) -> RGB {
-        let dark = RGB(r: c.r * 0.17 + 10, g: c.g * 0.20 + 16, b: c.b * 0.25 + 38)
-        return .mix(c, dark, pow(unit(night), 1.35) * 0.98) }
-    static func surface(day: RGB, night: RGB, sample: Sample, nightAttenuation: Double = 1, daylightLift: Double = surfaceDaylightLift) -> RGB {
-        let base = RGB.mix(.mix(night, day, daylightLift), night, sample.night)
-        let tint = RGB.mix(base, sample.skyHorizon, sample.tintAmount * 0.25 * (1 - sample.night))
-        return nightify(tint, night: sample.night * sample.night * 0.65 * nightAttenuation) } }
+}
 
 enum CalmCityStyle {
     static let ground = RGB(r: 180, g: 187, b: 149), water = RGB(r: 70, g: 121, b: 152)
@@ -349,8 +343,6 @@ enum CityWeatherFX {
             var shade = context
             shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness)
             shade.fill(path, with: .color(cityRGB(0x101126).color), style: FillStyle(antialiased: false)) } }
-    static func shroudPigment(night: Double) -> RGB {
-        RGB.mix(.init(r: 185, g: 201, b: 198), .init(r: 55, g: 73, b: 99), night) }
     // This is absolute world height, not the vertical position on screen:
     // a distant road is still buried; a lifted island is not.
     static func shroudDensity(at height: Float, rank: Int) -> Float {
@@ -371,18 +363,18 @@ enum CityWeatherFX {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
         return Image(decorative: CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB), scale: 1).interpolation(.none) }
-    static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sample: CityPalette.Sample, time: TimeInterval) {
+    static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sky: CityPixelLighting.Sky, time: TimeInterval) {
         var mist = context
         mist.clip(to: ground, style: FillStyle(antialiased: false))
         let area = Path(visible)
         let hardEdge = FillStyle(antialiased: false)
-        mist.fill(area, with: .color(shroudPigment(night: sample.night).color.opacity(0.90)), style: hardEdge)
+        mist.fill(area, with: .color(sky.mist.color.opacity(0.90)), style: hardEdge)
         for (pace, height, scale) in [(3.4, -24.0, 3.0), (7.1, 30.0, 2.0)] {
             let pitch = scale / Double(bankDetail), travel = time * pace
             func snap(_ x: Double) -> Double { (x / pitch).rounded(.down) * pitch }
             let origin = CGPoint(x: Motion.cycle(snap(travel), period: Double(bankWidth) * scale),
                                  y: height + Motion.cycle(snap(travel * scale / 6), period: Double(bankHeight) * scale))
-            mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sample.night)
+            mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sky.palette.night)
             mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: pitch), style: hardEdge) } }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
                               scale: CGFloat, reduceMotion: Bool, world: WorldSnapshot? = nil, terrain: CityTerrainField? = nil,
@@ -418,14 +410,15 @@ enum CityWeatherFX {
             }
         }
     }
-    static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, night: Double, reduceMotion: Bool) {
+    static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, sky: CityPixelLighting.Sky, reduceMotion: Bool) {
         let precipitation = Curve.ss(0, 0.3, atmosphere.precip), still = reduceMotion ? 0.6 : 1.0
         for (index, path) in batch.bins.enumerated() where !path.isEmpty {
             let i = index % PrecipBatch.inks.count, band = index / PrecipBatch.inks.count
             let depth = 1 - 0.7 * Double(band) / Double(PrecipBatch.bands - 1)
             let amount = i < 5 ? precipitation : (atmosphere.ash > 0 ? 1 : 0)
             guard amount > 0 else { continue }
-            let ink = CityPalette.nightify(cityRGB(PrecipBatch.inks[i]), night: night * (i == 6 ? 0 : 0.30))
+            let pigment = cityRGB(PrecipBatch.inks[i])
+            let ink = i == 6 ? pigment : sky.surface(pigment, 0.30)
             fill(&context, path, ink, PrecipBatch.alpha[i] * still * amount * depth) } }
     typealias Ripple = (center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)
     struct PuddleInk { let surface, glints: Path }
@@ -642,8 +635,7 @@ extension Parcels {
     // opacity lets the fireflies share draws without making them pulse in sync.
     private struct InkBand: Hashable { let tint: Color, alpha: Int }
     static func drawAmbient<S: Sequence>(_ context: inout GraphicsContext, time: Double, atmosphere: CityAtmosphere,
-                                         sample: CityPalette.Sample, anchors: S) where S.Element == CGPoint {
-        let daylight = 1 - sample.night * 0.5
+                                         sky: CityPixelLighting.Sky, anchors: S) where S.Element == CGPoint {
         var slots: [InkBand: Int] = [:], bins: [(InkBand, Path)] = []
         func add(_ rect: CGRect, _ tint: Color, _ alpha: Double, _ cross: CGRect? = nil) {
             let key = InkBand(tint: tint, alpha: Int((32 * alpha).rounded()))
@@ -651,17 +643,17 @@ extension Parcels {
             if i == bins.count { slots[key] = i; bins.append((key, Path())) }
             bins[i].1.addRect(rect)
             if let cross { bins[i].1.addRect(cross) } }
-        ambient(time: time, atmosphere: atmosphere, sample: sample, anchors: anchors) { p in
+        ambient(time: time, atmosphere: atmosphere, sample: sky.palette, anchors: anchors) { p in
             let at = IsoProjection.project(p.x, p.y, p.z), size = CGFloat(p.sizeTexels) * texel
-            let alpha = p.alpha * daylight
+            let alpha = p.alpha
             switch p.kind {
             case .firefly: firefly(at, p.tint.color, p.alpha, add)
             case .butterfly:
                 let wing = size + texel
-                add(grid.rect(at.x - wing, at.y, wing, size), p.tint.color, alpha)
-                add(grid.rect(at.x + texel, at.y, wing, size), RGB.mix(p.tint, Ink.paper, 0.25).color, alpha)
-                add(grid.rect(at.x, at.y, texel, wing), Ink.ink.color, alpha * 0.8)
-            case .petal, .leaf: add(grid.rect(at.x, at.y, size, size + texel), p.tint.color, alpha) } }
+                add(grid.rect(at.x - wing, at.y, wing, size), sky.surface(p.tint).color, alpha)
+                add(grid.rect(at.x + texel, at.y, wing, size), sky.surface(RGB.mix(p.tint, Ink.paper, 0.25)).color, alpha)
+                add(grid.rect(at.x, at.y, texel, wing), sky.surface(Ink.ink).color, alpha * 0.8)
+            case .petal, .leaf: add(grid.rect(at.x, at.y, size, size + texel), sky.surface(p.tint, material: .foliage).color, alpha) } }
         let hardEdge = FillStyle(antialiased: false)
         for (ink, path) in bins { context.fill(path, with: .color(ink.tint.opacity(Double(ink.alpha) / 32)), style: hardEdge) } }
     private static func firefly(_ at: CGPoint, _ tint: Color, _ alpha: Double, _ emit: (CGRect, Color, Double, CGRect?) -> Void) {

@@ -1008,7 +1008,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let key = CityBaseRenderKey.make(geometrySignature: signature, viewport: size,
                 displayScale: displayScale, paletteBucket: palette.key, camera: camera,
                 band: ZoomBand(scale: camera.scale), grade: state.atmosphere.grade, snowEpoch: field.snowEpoch,
-                content: bounds, roadConditionID: roads?.id)
+                content: bounds, roadConditionID: roads?.id, sunPeak: state.atmosphere.sunPeak)
             return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
                          key: key, cameraScale: camera.scale, roadCondition: roads, snow: CitySnowSnapshot(field)) }
         fileprivate func updateRequest(at camera: CityCamera, palette: CityPaletteFrame, state: CityFrameState, replacing plate: CityBaseFrame?) -> CityGroundPlateRequest? {

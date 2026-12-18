@@ -533,6 +533,39 @@ final class CityVoxelLightingTests: XCTestCase {
         return stamp.image.dataProvider!.data! as Data
     }
 
+    func testFlatReceiverMatchesVoxelAtEveryRasterPitchAndInRain() {
+        let chip = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: SIMD3(0, 0, 1), z: 0,
+                                  material: .hardscape, ao: 0, emission: 0, rim: 0)
+        for (t, storm) in [(0.5, false), (0.765, false), (0.92, false), (0.92, true)] {
+            let sample = CityPalette.sample(t: t), grade = Grade.fixture(storm: storm)
+            let ink = CityPixelLighting.Sky(sample, grade: grade.plate, peak: 16).surface(cityRGB(Int(chip.color)))
+            let channels = [ink.r, ink.g, ink.b].map { UInt8(clamping: Int($0.rounded())) }
+            for pitch in [1, 2, 4] {
+                let stamp = cache.sprite(key: "material", angle: 0, sample: sample, lights: [], grade: grade, flash: 0, stride: pitch) {
+                    CityVoxelBuffer(width: 1, height: 1, anchor: .zero, pixels: [chip], stride: pitch)
+                }
+                XCTAssertEqual(Array((stamp.image.dataProvider!.data! as Data).prefix(3)), channels,
+                               "t=\(t), storm=\(storm), stride=\(pitch)")
+            }
+        }
+    }
+
+    func testChangingSolarAltitudeOrChillInvalidatesBothGroundTiers() throws {
+        let camera = CityCamera(scale: 1.25, translation: .zero)
+        func plate(_ sunPeak: Double, chill: Int = 0) -> CityBaseRenderKey {
+            .make(geometrySignature: "city", viewport: CGSize(width: 460, height: 403), displayScale: 2,
+                  paletteBucket: 48, camera: camera, band: .street,
+                  grade: Grade(o: 0, w: 0, s: 0, k: chill, d: 0, f: 0),
+                  content: CGRect(x: -4000, y: -4000, width: 8000, height: 8000), sunPeak: sunPeak)
+        }
+        let noon = plate(1), low = plate(0.5), cold = plate(0.5, chill: 3)
+        XCTAssertFalse(noon.hasSamePaint(as: low))
+        XCTAssertFalse(low.hasSamePaint(as: cold))
+        let overview = try XCTUnwrap(CityBaseDemand(overview: cold, fit: 0.15))
+        XCTAssertTrue(overview.key.sameLight(as: cold))
+        XCTAssertFalse(overview.key.sameLight(as: noon))
+    }
+
     func testSnowRecolorsCachedMeadowAndFoliageAtDayAndNight() {
         func grade(_ day: Double, snow: Double) -> Grade {
             let f = CityPalette.foliage(dayOfYear: day)

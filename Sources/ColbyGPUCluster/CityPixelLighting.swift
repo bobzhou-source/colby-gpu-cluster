@@ -166,7 +166,15 @@ enum CityPixelLighting {
     private static let dayRamp: [SIMD3<Float>] = [
         SIMD3(0.32, 0.36, 0.50), SIMD3(0.45, 0.49, 0.63), SIMD3(0.59, 0.63, 0.75), SIMD3(0.73, 0.75, 0.84),
         SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90), SIMD3(1.06, 0.99, 0.92), ]
-    fileprivate struct Sky {
+    /// One material response for voxel runs, cached relief and world-space ink.
+    struct Sky: Sendable {
+        let light: CityLighting.Sample, grade: Grade
+        static let ticks = 192
+        static func epoch(_ sample: CityPalette.Sample) -> Int { Int((sample.t * Double(ticks)).rounded()) % ticks }
+        static func peak(_ altitude: Double) -> UInt8 { UInt8(clamping: Int((16 * altitude).rounded())) }
+        init(_ sample: CityPalette.Sample, grade: Grade, peak: UInt8) {
+            self.init(epoch: Self.epoch(sample), grade: grade, peak: peak)
+        }
         let palette: CityPalette.Sample, orbit, ink, edge, directTint: SIMD3<Float>, ambient, directional: Double, local: Float
         static let plantSnow: SIMD3<Float> = {
             let frost = CityPalette.snowAlbedo
@@ -174,8 +182,11 @@ enum CityPixelLighting {
         }()
         let snowAlbedo: SIMD3<Float>, vegetation: CityPalette.Vegetation
         let ramps: [(scale: SIMD3<Float>, lift: SIMD3<Float>)]
-        init(_ sample: CityPalette.Sample, grade: Grade, sunPeak: Double) {
-            let light = CityLighting.sample(palette: sample, grade: grade, sunPeak: sunPeak), night = powf(Float(sample.night), 1.18)
+        init(epoch: Int, grade: Grade, peak: UInt8) {
+            let sample = CityPalette.sample(t: Double(epoch) / Double(Self.ticks))
+            self.grade = grade
+            light = CityLighting.sample(palette: sample, grade: grade, sunPeak: Double(peak) / 16)
+            let night = powf(Float(sample.night), 1.18)
             let o = Float(grade.overcast), snow = Float(grade.snow)
             (palette, orbit) = (sample, light.orbit)
             (ambient, directional, local) = (light.ambientIntensity, light.directionalIntensity, Float(localIntensity(light, grade: grade)))
@@ -204,7 +215,31 @@ enum CityPixelLighting {
                         let lift = mix(moon, SIMD3<Float>(3, 7, 17) + SIMD3(9, 16, 26) * rank, o)
                         let bounce = SIMD3<Float>(10, 12, 16) * (snow * (1 - night) * (1 - rank))
                         pigments.append((scale * rain * chill, lift + bounce)) } } }
-            ramps = pigments } }
+            ramps = pigments
+        }
+        @inline(__always) func response(_ base: SIMD3<Float>, kind: Int, rank: Float, direct: Float) -> SIMD3<Float> {
+            let band = Int(rank), ramp = ramps[kind * 7 + band]
+            var c = base * ramp.scale + ramp.lift
+            if materials[kind].dither == 0, band < 6 {
+                let next = ramps[kind * 7 + band + 1]
+                c = mix(c, base * next.scale + next.lift, rank - Float(band))
+            }
+            return c + c * directTint * direct
+        }
+        // An unoccluded pixel on a smooth upward-facing receiver. Authored
+        // reflective inks can return a fraction of their pigment at night.
+        func surface(_ pigment: RGB, _ absorption: Double = 1, material: CityVoxelMaterial = .hardscape) -> RGB {
+            let kind = Int(material.rawValue), m = materials[kind]
+            let direct = max(0, orbit.z) * Float(directional) * m.diffuse
+            let rank = min(6, max(0, (Float(ambient) + direct) * 6 + (m.dither == 0 ? 0 : 0.5)))
+            let base = SIMD3(Float(pigment.r), Float(pigment.g), Float(pigment.b))
+            var lit = response(base, kind: kind, rank: rank, direct: direct)
+            if grade.wet > 0 { lit += simd_max(.zero, wetEdge - lit) * (Float(grade.wet) * m.glint * 0.32) }
+            let c = mix(lit, base, Float((1 - absorption) * palette.night))
+            return RGB(r: Double(c.x), g: Double(c.y), b: Double(c.z))
+        }
+        var mist: RGB { surface(cityRGB(0xB9C9C6), 0.96) }
+    }
     private typealias Emitter = (point: SIMD3<Float>, spectrum: SIMD3<Float>, radius: Float, radius2: Float,
                                  inverseRadius2: Float, strength: Float, beam: SIMD2<Float>?, coneSlope: Float, screen: SIMD4<Float>)
     fileprivate static func shade(_ b: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], grade: Grade,
@@ -235,12 +270,7 @@ enum CityPixelLighting {
                 let grain = (Float(bayer) - 1.5) * m.dither * (0.7 + 0.3 * ao)
                 return min(6, max(0, tone * 6 + (m.dither == 0 ? 0 : 0.5 + grain))) }
             func pigment(_ rank: Float) -> SIMD3<Float> {
-                let band = Int(rank), ramp = sky.ramps[kind * 7 + band]
-                var color = base * ramp.scale + ramp.lift
-                // Broad terrain materials blend neighboring tones instead of projecting the Bayer lattice.
-                if m.dither == 0, band < 6 { let next = sky.ramps[kind * 7 + band + 1]
-                    color = mix(color, base * next.scale + next.lift, rank - Float(band)) }
-                color += color * sky.directTint * direct
+                var color = sky.response(base, kind: kind, rank: rank, direct: direct)
                 if rim > 0 {
                     color = mix(color, sky.ink, rim * (0.64 - 0.23 * angle))
                     color += simd_max(.zero, sky.edge - color) * (rim * angle * directional * m.glint) }
@@ -413,7 +443,12 @@ enum CityPixelLighting {
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 192 << 20, countLimit: 1024)
     private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 << 20, countLimit: 6144, pinnedByteLimit: 320 << 20)
     private var lastSky: (time: Int, grade: Grade, peak: UInt8, value: CityPixelLighting.Sky)?
-    private static let ticks = 192
+    func sky(time: Int, grade: Grade, peak: UInt8) -> CityPixelLighting.Sky {
+        if let lastSky, lastSky.time == time, lastSky.grade == grade, lastSky.peak == peak { return lastSky.value }
+        let value = CityPixelLighting.Sky(epoch: time, grade: grade, peak: peak)
+        lastSky = (time, grade, peak, value)
+        return value
+    }
     var shadedMisses: Int { shaded.misses }
     private var preparing: [GeometryKey: @Sendable () -> CityVoxelBuffer] = [:]
     // Known geometry can keep drawing its resident stamp until the next lighting pass lands.
@@ -451,13 +486,12 @@ enum CityPixelLighting {
         if let stamp = lit.value(for: id)?.stamp, keepAlive(stamp) { return }
         if relighting[id] != nil { return }
         jobs.append(.init(name: key, stride: stride, snow: snow, emission: emission, grade: frame.grade,
-                          peak: frame.peak, flash: frame.flash, time: Self.illuminationEpoch(frame.sample),
+                          peak: frame.peak, flash: frame.flash, time: CityPixelLighting.Sky.epoch(frame.sample),
                           sculpt: build, raster: geometry.value(for: id)))
     }
     func bake(_ jobs: [Bake]) async {
         guard let first = jobs.first else { return }
-        let sky = CityPixelLighting.Sky(CityPalette.sample(t: Double(first.time) / Double(Self.ticks)),
-                                       grade: first.grade, sunPeak: Double(first.peak) / 16)
+        let sky = sky(time: first.time, grade: first.grade, peak: first.peak)
         // Bound temporary raster memory; demand always wins over speculative tiers.
         await withTaskGroup(of: (Int, Relit)?.self) { group in
             var next = jobs.indices.makeIterator()
@@ -501,12 +535,11 @@ enum CityPixelLighting {
     private func store(_ buffer: CityVoxelBuffer, _ key: GeometryKey) {
         geometry.insert(buffer, for: key, cost: buffer.pixels.count * MemoryLayout<CityVoxelPixel>.stride + buffer.styleRuns.count * MemoryLayout<Int32>.stride) }
     func keepAlive(_ stamp: Stamp) -> Bool { stamp.slot.map { shaded.touch(at: $0) { $0 === stamp } } ?? false }
-    static func illuminationEpoch(_ sample: CityPalette.Sample) -> Int { Int((sample.t * Double(ticks)).rounded()) % ticks }
     func sprite(key: String, angle: Int, sample: CityPalette.Sample, lights: [CityPixelLight], grade: Grade,
                 flash: UInt8, snow: UInt8 = 0, peak: UInt8 = 16, modelScale: Float = 1, stride: Int = 1, emission: RoomEmissionMask = .empty,
                 fogDatum: Int? = nil, smoke: UInt8 = 0, extraLights: [CityPixelLight] = [],
                 stack: () -> CityVoxelStack? = { nil }, onProxy: () -> Void = {}, build: () -> CityVoxelBuffer) -> Stamp {
-        let crease = max(1, modelScale), time = Self.illuminationEpoch(sample), lights = Self.snapped(lights, extraLights, modelScale)
+        let crease = max(1, modelScale), time = CityPixelLighting.Sky.epoch(sample), lights = Self.snapped(lights, extraLights, modelScale)
         let model = GeometryKey(name: key, angle: angle & 15, stride: stride, scale: crease)
         let scale = lights.isEmpty ? crease : modelScale
         let key = ImageKey(geometry: model, time: time, lights: lights, scale: scale, grade: grade, peak: peak, flash: flash, snow: snow,
@@ -524,10 +557,8 @@ enum CityPixelLighting {
             stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
             return stamp
         }
-        if lastSky?.time != time || lastSky?.grade != grade || lastSky?.peak != peak {
-            lastSky = (time, grade, peak, .init(CityPalette.sample(t: Double(time) / Double(Self.ticks)), grade: grade, sunPeak: Double(peak) / 16)) }
-        let sky = lastSky!.value, fog = fogDatum.map { datum in
-            let tint = CityWeatherFX.shroudPigment(night: sky.palette.night)
+        let sky = sky(time: time, grade: grade, peak: peak), fog = fogDatum.map { datum in
+            let tint = sky.mist
             return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
                     SIMD3(Float(tint.r), Float(tint.g), Float(tint.b))) }
         let buffer: CityVoxelBuffer
@@ -676,6 +707,8 @@ struct LightReceiver: Sendable {
     let sample: CityPalette.Sample, lighting: CityLighting.Sample, localIntensity: Double, mood: ClusterMood
     let policy: CityWorldPolicy, time: TimeInterval, flash: UInt8, interacting: Bool, rasterStride: Int
     let atmosphere: CityAtmosphere, peak: UInt8
+    let sky: CityPixelLighting.Sky
+    nonisolated static func flashLevel(_ value: Double) -> UInt8 { UInt8(clamping: Int((2 * value).rounded())) }
     let runtimeEras: [String: CityRuntimeEra], festivalLights: [String: Double]
     let directives: CityWorldDirectives
     private let poolGain: Double
@@ -689,16 +722,17 @@ struct LightReceiver: Sendable {
     init(sample: CityPalette.Sample, frame: CityFrameState, time: TimeInterval, flash: Double,
          cameraScale: CGFloat, interacting: Bool, displayScale: CGFloat = 1, preparing: Bool = false) {
         (self.cameraScale, self.displayScale, self.interacting) = (cameraScale, displayScale, interacting)
-        (self.sample, self.time, self.flash) = (sample, time, UInt8(clamping: Int((2 * flash).rounded())))
+        (self.sample, self.time, self.flash) = (sample, time, Self.flashLevel(flash))
         atmosphere = frame.atmosphere
-        peak = UInt8(clamping: Int((16 * frame.atmosphere.sunPeak).rounded()))
+        peak = CityPixelLighting.Sky.peak(frame.atmosphere.sunPeak)
+        sky = CityVoxelCache.shared.sky(time: CityPixelLighting.Sky.epoch(sample), grade: frame.atmosphere.grade, peak: peak)
         (mood, policy) = (frame.mood, frame.policy)
         (runtimeEras, festivalLights, directives) = (frame.runtimeEras, frame.festivalLights, frame.directives)
         // Pools fade in continuously with darkness (W37 §9.3); rain adds a little sheen, never a switch.
         let darkness = min(1, sample.night + 0.25 * frame.atmosphere.overcast)
         poolGain = 0.66 * (Curve.ss(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)
-        lighting = CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: Double(peak) / 16)
-        localIntensity = Shader.localIntensity(lighting, grade: frame.atmosphere.grade)
+        lighting = sky.light
+        localIntensity = Double(sky.local)
         rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
         prior = Self.latest
         if !preparing { Self.latest = queried } }

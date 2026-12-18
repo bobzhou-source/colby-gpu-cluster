@@ -1336,7 +1336,8 @@ final class ClusterMoodTests: XCTestCase {
         context.translateBy(x: 16, y: 16)
         context.scaleBy(x: 0.2, y: 0.2)
         context.translateBy(x: -centre.x, y: -centre.y)
-        CityWeatherFX.drawPrecipitation(batch, in: &context, atmosphere: climate, night: 0, reduceMotion: still)
+        let sky = CityPixelLighting.Sky(CityPalette.sample(t: 0.5), grade: climate.grade, peak: 16)
+        CityWeatherFX.drawPrecipitation(batch, in: &context, atmosphere: climate, sky: sky, reduceMotion: still)
     }
 
     func testStormDropsDoNotMoveWhenOnlyTheCameraMoves() {
