@@ -313,8 +313,13 @@ enum CityWorldDirector {
             func seed(_ tag: String) -> Double { unitSeed("star\(tag)\(slot)#\(cycle)") }
             let u = seed(""), x = 0.12 + 0.76 * u, y = 0.04 + 0.16 * seed("y"), d = 0.10 + 0.08 * seed("l")
             stars.append(.init(start: .init(x: x, y: y), end: .init(x: x + (u < 0.5 ? d : -d), y: y + d * 0.42), progress: t / 1.1)) }
-        if show == nil, !p.wet, p.night >= 0.35, let at = s.completed?.at, (0..<completionStarBurst).contains(date.timeIntervalSince(at)) {
-            for k in 0..<3 { star("done\(k)", Int(unitSeed(s.completed!.jobID) * 1_000_000), date.timeIntervalSince(at) - Double(k) * 0.7) } }
+        if show == nil, !p.wet, p.night >= 0.35, let completed = s.completed {
+            let age = date.timeIntervalSince(completed.at)
+            if (0..<completionStarBurst).contains(age) {
+                let cycle = Int(unitSeed(completed.jobID) * 1_000_000)
+                for k in 0..<3 { star("done\(k)", cycle, age - Double(k) * 0.7) }
+            }
+        }
         guard staged || show == nil && p.shootingStars && s.freeGPUs > 0 else { return stars }
         let t = staged ? 4.5 : beat
         for (i, period) in [11.0, 17.0].prefix(staged || s.freeFraction >= 0.5 ? 2 : 1).enumerated() { let cycle = Int(floor(t / period))
