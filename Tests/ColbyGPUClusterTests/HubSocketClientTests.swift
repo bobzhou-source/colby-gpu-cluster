@@ -472,7 +472,7 @@ final class HubSocketClientTests: XCTestCase {
 final class HubMenuBarClockTests: XCTestCase {
     func testSingleStoreClockAgesBadgeWithoutAViewAndStopsAtShutdown() async {
         let observed = Date(timeIntervalSince1970: 1_000)
-        let snapshot = CityRenderHarness.fixture(.demo, date: observed)
+        let snapshot = CityScenario.fixture(.demo, date: observed)
         let store = ClusterStore(fetchSnapshot: { _ in snapshot })
         await store.refresh(host: "colby")
         store.updateMenuBarStatus(at: observed)

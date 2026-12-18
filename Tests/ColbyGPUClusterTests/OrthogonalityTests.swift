@@ -41,9 +41,9 @@ final class OrthogonalityTests: XCTestCase {
             palette = CityPalette.frame(date: start, demo: false, dayFraction: 0.55)
             let host = rtx ? "n16" : colby ? "n7" : "n1"; self.host = host
             var prior: ClusterSnapshot?
-            census = try colby ? CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: start))
-                : CityRenderHarness.replay(down ? "drained" : vacant ? "free" : "allocated", at: start, prior: &prior, ledger: sim.siteLedger)
-            if rtx { census = CityRenderHarness.fixture(.colby, date: start) }
+            census = try colby ? CityScenario.healthySnapshot(CityScenario.fixture(.colby, date: start))
+                : CityScenario.replay(down ? "drained" : vacant ? "free" : "allocated", at: start, prior: &prior, ledger: sim.siteLedger)
+            if rtx { census = CityScenario.fixture(.colby, date: start) }
             else if !colby { census = .init(generatedAt: start, nodes: [census.nodes[0]], pending: []) }
             census.pending = []
             scape = CityScape.build(snapshot: census)
@@ -170,7 +170,7 @@ final class OrthogonalityTests: XCTestCase {
         }
     }
     func testBoardPowerAndTemperatureRespectThermalHistory() throws {
-        var node = try XCTUnwrap(CityRenderHarness.fixture(.colby).nodes.first { $0.name == "n16" })
+        var node = try XCTUnwrap(CityScenario.fixture(.colby).nodes.first { $0.name == "n16" })
         node.trend = nil
         XCTAssertEqual(ClusterPressure.heat(node, 48, watts: 322), 0.50983, accuracy: 0.0001)
         XCTAssertEqual(ClusterPressure.heat(node, 75, watts: 90), 0.8)
@@ -461,7 +461,7 @@ extension OrthogonalityTests {
     }
     private func campProof(_ dir: URL) throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400), palette = CityPalette.frame(date: date, demo: false, dayFraction: 0.796)
-        var snapshot = CityRenderHarness.fixture(.colby, date: date)
+        var snapshot = CityScenario.fixture(.colby, date: date)
         snapshot.pending = []
         snapshot.leases = []
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city, subjectCamp: true)
@@ -575,7 +575,7 @@ extension OrthogonalityTests {
 
     private func leaseProofs(_ dir: URL) throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400), palette = CityPalette.frame(date: date, demo: false, dayFraction: 0.55)
-        let base = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: base)
+        let base = CityScenario.fixture(.colby, date: date), city = CityScape.build(snapshot: base)
         let boxes = city.plots.flatMap { plot in plot.buildings.map { CityVoxelBuildings.worldBounds(plot: plot, building: $0) } }
         let plots = city.plots.filter { !$0.isCivic && $0.mode == .lit }
         func render(_ plot: CityPlot, lease: Bool, focus: CGPoint, height: CGFloat) throws -> (Shot, CityWorldDirector.UFOEvent) {
@@ -710,7 +710,7 @@ extension OrthogonalityTests {
         let twoWeeks: TimeInterval = 14 * 86_400
         let scale: CGFloat = 8
         let band = ZoomBand(scale: scale)
-        var base = CityRenderHarness.fixture(.colby, date: date)
+        var base = CityScenario.fixture(.colby, date: date)
         base.stamp(at: date)
         base.queue10m = 0.10
         for i in base.nodes.indices {

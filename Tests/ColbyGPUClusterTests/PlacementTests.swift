@@ -657,7 +657,7 @@ final class CombatPhysicsTests: XCTestCase {
 
 @MainActor
 enum CityDioramaFixture {
-    static let snapshot = CityRenderHarness.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    static let snapshot = CityScenario.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
     static let scape = CityScape.build(snapshot: snapshot)
     static let paths = CitySceneStaticPaths(scape: scape)
     static let graph = CityPathGraph(
@@ -680,7 +680,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
     }
 
     private static let colby: World = {
-        let snapshot = CityRenderHarness.fixture(.colby, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+        let snapshot = CityScenario.fixture(.colby, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let graph = CityPathGraph(scape: scape, occupancy: paths.occupancy, groundBounds: paths.groundWorldBounds, campgrounds: paths.campgrounds)
@@ -1207,7 +1207,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let terrain = try XCTUnwrap(paths.canyon)
         let sites = scape.plots.filter(\.isCivic)
@@ -1261,7 +1261,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testWaterfallGeometryStopsOnWaterAndNeverRunsOnFailedAssembly() throws {
-        let snapshot = CityRenderHarness.fixture(.colby, date: date)
+        let snapshot = CityScenario.fixture(.colby, date: date)
         let scape = CityScape.build(snapshot: snapshot)
         let plot = try XCTUnwrap(scape.plots.first { $0.isCivic && $0.civicArchetype == .assembly && $0.mode == .lit })
         let site = LandingSite(plot: plot)
@@ -1287,7 +1287,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testCanyonWaterIsContinuousBelowTheRimTerraces() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let canyon = try XCTUnwrap(paths.canyon)
         let interior = canyon.rim.insetBy(dx: 9, dy: 9)
@@ -1329,7 +1329,7 @@ final class CanyonTerrainTests: XCTestCase {
     }
 
     func testFramePoseControlsIslandHitsOccupantsAndEmitters() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.civic, date: date))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.civic, date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()
         world.reconcile(scape: scape, date: date, reduceMotion: true)

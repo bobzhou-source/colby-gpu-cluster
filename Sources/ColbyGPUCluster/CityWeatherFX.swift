@@ -193,11 +193,11 @@ enum CityPalette {
         let t: Double, skyTop, skyHorizon: RGB
         let tintAmount, night, dayAmount, sunProgress, sunOpacity: Double
         var moonOpacity: Double { 1 - sunOpacity } }
-    nonisolated(unsafe) static var pinnedDayFraction: Double?
+    @TaskLocal static var pinnedDayFraction: Double?
     /// USNO low-precision sun from UTC: sunrise 0.25, noon 0.5, sunset 0.75, independent of the Mac's zone and DST.
     static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double { solarGeometry(date, latitude: latitude, longitude: longitude).t }
     /// W38 season pin; pinned fixtures and demo mode default to June 21 (doy 172) so W37 lighting is reproduced exactly.
-    nonisolated(unsafe) static var pinnedDayOfYear: Double?
+    @TaskLocal static var pinnedDayOfYear: Double?
     static let midsummer = 172.0, latitude = 44.563
     /// One ecliptic/declination computation shared by the day clock and the season (W38 §3.1).
     static func solarGeometry(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> (t: Double, dayOfYear: Double, dec: Double) {
@@ -690,7 +690,7 @@ extension CityRenderer {
 
 /// One projected lattice, with run-length scan conversion for large marks.
 struct CityPixelGrid {
-    static let texel = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+    static let texel = CityScale.projectedTexel
     static let native = Self(pitch: texel), detail = Self(pitch: 4 * texel), effect = Self(pitch: 8 * texel), screen = Self(pitch: 1)
     let pitch: CGFloat
     func snap(_ value: CGFloat) -> CGFloat { (value / pitch).rounded() * pitch }

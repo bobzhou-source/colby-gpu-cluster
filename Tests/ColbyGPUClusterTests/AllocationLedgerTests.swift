@@ -173,7 +173,7 @@ final class CityEconomyIntegrationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_788_998_400)
 
     func testOneVehicleAndCrewPerJobAcrossEightGPUs() throws {
-        let snapshot = CityRenderHarness.fixture(.demo, date: now)
+        let snapshot = CityScenario.fixture(.demo, date: now)
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()
@@ -237,10 +237,10 @@ final class CityEconomyIntegrationTests: XCTestCase {
 
     func testSuccessiveDeviceReleasesRemoveOnlyReclaimedInventory() throws {
         let world = CityWorldSimulation()
-        var scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: now, used: 5))
+        var scape = CityScape.build(snapshot: CityScenario.decaySnapshot(date: now, used: 5))
         for step in 0...4 {
             let instant = now.addingTimeInterval(Double(step))
-            let sample = CityRenderHarness.decaySnapshot(date: instant, used: 5 - step)
+            let sample = CityScenario.decaySnapshot(date: instant, used: 5 - step)
             scape = scape.updatingActivity(from: sample)
             let idle = scape.plots.filter { $0.mode == .vacant }.sorted { $0.gpuIndex < $1.gpuIndex }
             for (plot, age) in zip(idle, [0.0, 1_800, 21_600, 86_400, 604_800]) { world.siteLedger.inject(plot.id, idle: age) }

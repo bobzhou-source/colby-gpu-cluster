@@ -95,7 +95,7 @@ final class HorrorPresentationTests: XCTestCase {
     }
 
     @MainActor func testWalkingPoseTracksGroundDistanceAcrossFramesAndStops() throws {
-        let date = Date(timeIntervalSince1970: 1_788_998_400), snapshot = CityRenderHarness.fixture(.colby, date: date)
+        let date = Date(timeIntervalSince1970: 1_788_998_400), snapshot = CityScenario.fixture(.colby, date: date)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
         sim.reconcile(scape: city, date: date, reduceMotion: false, observation: .init(snapshot: snapshot))
         let sample = CityPalette.sample(t: 0.5)
@@ -138,7 +138,7 @@ final class HorrorPresentationTests: XCTestCase {
 
     @MainActor func testLagoonSpooksPedestriansWithoutTurningThem() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date)), paths = CitySceneStaticPaths(scape: scape)
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: date)), paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation(), agents = world.agentSystem(scape: scape, staticPaths: paths)
         let graph = agents.navGraph
         let start = try XCTUnwrap(graph.nodes.first { n in
@@ -167,7 +167,7 @@ final class HorrorPresentationTests: XCTestCase {
 
     @MainActor func testVacantDistrictCanGatherAndDisperseCrashOnlookersWithoutTeleporting() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: city)
         let agents = CityWorldSimulation().agentSystem(scape: city, staticPaths: paths)
         let vacant = Set(city.plots.map(\.id)), drivers = CityAgentDrivers()
@@ -236,7 +236,7 @@ final class HorrorPresentationTests: XCTestCase {
     }
 
     @MainActor func testCheckpointFloodlightsRequireStandingTowerCells() throws {
-        let date = Date(timeIntervalSinceReferenceDate: 47), snapshot = CityRenderHarness.fixture(.colby, date: date)
+        let date = Date(timeIntervalSinceReferenceDate: 47), snapshot = CityScenario.fixture(.colby, date: date)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
         let night = CityPalette.sample(t: 0), renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false)
         sim.reconcile(scape: city, date: date, reduceMotion: false, observation: .init(snapshot: snapshot))
@@ -272,9 +272,9 @@ final class HorrorPresentationTests: XCTestCase {
 
     @MainActor func testCarcosaStaysOnDryGpuAndCrashedCpuCourtyards() throws {
         let date = Date(timeIntervalSinceReferenceDate: 47), sample = CityPalette.sample(t: 0.5)
-        let base = CityRenderHarness.fixture(.colby, date: date)
+        let base = CityScenario.fixture(.colby, date: date)
         for (name, civic) in [("n7", false), ("n17", true)] {
-            let broken = try CityRenderHarness.drainedSnapshot(base, node: name)
+            let broken = try CityScenario.drainedSnapshot(base, node: name)
             let scape = CityScape.build(snapshot: broken), paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
             for plot in scape.plots where plot.node.name == name { world.siteLedger.inject(plot.id, down: 43_200) }
             world.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: broken))
@@ -385,7 +385,7 @@ final class HorrorPresentationTests: XCTestCase {
 
     @MainActor func testPallidMaskAndAbyssalCombatEyesSurviveIntoShamble() throws {
         let date = Date(timeIntervalSinceReferenceDate: 60), sample = CityPalette.sample(t: 0.5)
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: date)), world = CityWorldSimulation()
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.demo, date: date)), world = CityWorldSimulation()
         let paths = CitySceneStaticPaths(scape: scape)
         world.reconcile(scape: scape, date: date, reduceMotion: true)
         let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true, sample: sample)

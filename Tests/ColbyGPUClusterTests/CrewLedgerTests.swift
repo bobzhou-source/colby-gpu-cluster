@@ -191,7 +191,7 @@ final class CrewLedgerTests: XCTestCase {
     }
 
     func testAdmissionRequiresAVacancyAndAClearGangway() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
         let census = LaborLedger(), docked = CityVehicleSystem.PortCall.docked(remaining: 2)
         agents.labor = census
@@ -216,7 +216,7 @@ final class CrewLedgerTests: XCTestCase {
     }
 
     func testDeliveriesFollowBusyNotHeat() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: .init(scape: city))
         let ids = city.plots.filter { !$0.isCivic }.map(\.id).sorted()
         let hot = try XCTUnwrap(ids.first), busy = try XCTUnwrap(ids.last)
@@ -734,7 +734,7 @@ final class CrewLedgerTests: XCTestCase {
 final class CitySceneTests: XCTestCase {
 
     func testPavilionGlazingFollowsBusyApartFromHardware() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: .distantPast, used: 1))
+        let scape = CityScape.build(snapshot: CityScenario.decaySnapshot(date: .distantPast, used: 1))
         let plot = try XCTUnwrap(scape.plots.first)
         let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
             .first { $0.roomCapacity > 0 })

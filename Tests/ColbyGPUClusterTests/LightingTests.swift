@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class CityLightingTests: XCTestCase {
     func testOccupiedRoomsIgnoreTimeOfDay() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: .distantPast, used: 1))
+        let city = CityScape.build(snapshot: CityScenario.decaySnapshot(date: .distantPast, used: 1))
         let plot = try XCTUnwrap(city.plots.first)
         let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
             .first { $0.pavilion != nil && $0.rooms.count > 3 })
@@ -60,7 +60,7 @@ final class CityLightingTests: XCTestCase {
 
     func testBlockPowerFollowsSubstationIntegrity() throws {
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: date))
         let grid = WorldField(scape: city, paths: .init(scape: city))
         var state = WorldState(field: grid)
         state.reconcile(city.plots, [:], .empty, .init())
@@ -773,8 +773,8 @@ extension Grade {
 final class HospitalLightingTests: XCTestCase {
     func testHospitalFitsBundledDistrictsWithoutTouchingReservedGround() throws {
         let epoch = CityDioramaFixture.snapshot.generatedAt
-        for fixture: CityRenderHarness.Fixture in [.colby, .demo, .civic] {
-            let scape = CityScape.build(snapshot: CityRenderHarness.fixture(fixture, date: epoch))
+        for fixture: CityScenario.Fixture in [.colby, .demo, .civic] {
+            let scape = CityScape.build(snapshot: CityScenario.fixture(fixture, date: epoch))
             let land = scape.groundBounds, occupancy = WorldSpace.Statics(scape: scape)
             let titan = CityVoxelTitan.center(in: land, civicPlots: scape.plots.filter(\.isCivic))
             let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-6)
@@ -787,8 +787,8 @@ final class HospitalLightingTests: XCTestCase {
     }
 
     func testDepotCanopyStaysOffHospitalAndTriageGround() throws {
-        for fixture: CityRenderHarness.Fixture in [.colby, .demo, .civic] {
-            let scape = CityScape.build(snapshot: CityRenderHarness.fixture(fixture, date: CityDioramaFixture.snapshot.generatedAt))
+        for fixture: CityScenario.Fixture in [.colby, .demo, .civic] {
+            let scape = CityScape.build(snapshot: CityScenario.fixture(fixture, date: CityDioramaFixture.snapshot.generatedAt))
             let paths = CitySceneStaticPaths(scape: scape)
             let hospital = try XCTUnwrap(paths.hospitalSites.first, fixture.rawValue)
             let routes = try XCTUnwrap(paths.pathGraph.depotRoutes), depot = routes.depot

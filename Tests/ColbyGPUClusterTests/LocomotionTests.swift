@@ -44,6 +44,33 @@ import simd
         }
     }
 
+    func testKaijuShortcutCannotCrossAParkedRowEvenWhenBothEndsAreClear() {
+        let field = WorldField(w: 32, h: 32)
+        var motion = Locomotion()
+        let a = CGPoint(x: 12, y: 32), b = CGPoint(x: 52, y: 32)
+        motion.occupancy.insert(.init(center: CGPoint(x: 32, y: 32), heading: .init(dx: 1, dy: 0), style: .sedan))
+        XCTAssertTrue(motion.kaijuWalkable(from: a, to: a, field: field))
+        XCTAssertTrue(motion.kaijuWalkable(from: b, to: b, field: field))
+        XCTAssertFalse(motion.kaijuWalkable(from: a, to: b, field: field))
+        let path = CityPathGraph.walkerRoute(from: a, to: b, role: .kaiju, field: field,
+            kaijuSweep: { motion.kaijuWalkable(from: $0, to: $1, field: field) })
+        XCTAssertEqual(path.last?.end, b)
+        for edge in path {
+            XCTAssertGreaterThan(cityPointSegmentDistance(CGPoint(x: 32, y: 32), edge.start, edge.end), CityScale.kaijuRadius)
+        }
+    }
+
+    func testKaijuCannotTakeThePaddedHalfCellBeyondTheCliff() {
+        let field = WorldField(w: 24, h: 24), motion = Locomotion()
+        let r = CityScale.kaijuRadius, edge = field.groundBounds.maxX
+        let start = CGPoint(x: edge - 2 * r, y: field.groundBounds.midY)
+        let near = CGPoint(x: edge - r - field.cell / 4, y: start.y)
+        let overhang = CGPoint(x: edge - r + field.cell / 4, y: start.y)
+        XCTAssertTrue(motion.kaijuWalkable(from: start, to: near, field: field))
+        XCTAssertFalse(motion.kaijuWalkable(from: start, to: overhang, field: field))
+        XCTAssertTrue(motion.kaijuWalkable(from: overhang, to: near, field: field), "Always allow an inward escape")
+    }
+
     func testH4StretcherRidesBetweenFourGripsAndBoardsPatientSeat() throws {
         let scale = Float(CityScale.groundTexelsPerWorldUnit)
         let stretcher = CityVoxelProps.stretcher()
@@ -148,7 +175,7 @@ import simd
 
     func testNoTeleportAcrossLaborCampWinterOutbreakAndRecovery() throws {
         let start = Date(timeIntervalSince1970: 1_788_998_400)
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: start))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: start))
         let paths = CitySceneStaticPaths(scape: scape), sim = CityWorldSimulation()
         let system = sim.agentSystem(scape: scape, staticPaths: paths), labor = LaborLedger()
         labor.configure(ram: 131_072); system.labor = labor
@@ -322,7 +349,7 @@ import simd
     }
 
     func testRemoteShopReassignmentUsesTheStreetBeforeTakingTheCounterPose() throws {
-        let start = Motion.date(0), city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: start))
+        let start = Motion.date(0), city = CityScape.build(snapshot: CityScenario.fixture(.demo, date: start))
         let paths = CitySceneStaticPaths(scape: city)
         let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
         let graph = agents.navGraph
@@ -560,7 +587,7 @@ import simd
     }
 
     func testFlowParityWithAStar() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby))
         let graph = CitySceneStaticPaths(scape: city).pathGraph
         let goal = try XCTUnwrap(graph.nodes.first { $0.kind == .doorway && !graph.neighbors[$0.id].isEmpty }).id
         var cache = FlowCache()
@@ -579,7 +606,7 @@ import simd
     }
 
     func testPartlyExploredFlowKeepsItsOriginalRoadsUntilRebuilt() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby))
         let graph = CitySceneStaticPaths(scape: city).pathGraph
         let door = try XCTUnwrap(graph.nodes.first { $0.kind == .doorway && !graph.neighbors[$0.id].isEmpty }).id
         let start = try XCTUnwrap(graph.neighbors[door].first)

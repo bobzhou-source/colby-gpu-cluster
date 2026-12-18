@@ -1001,8 +1001,8 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         return Self.profileStations(in: rect.minY...rect.maxY).cityRibbon({ edge(rect.minX, $0) }, { edge(rect.maxX, $0) }) }
     static let approachRamps = [deck.minY - rampLength, deck.maxY].map {
         CGRect(x: deck.minX, y: $0, width: deck.width, height: rampLength) }
-    static let modelScale: CGFloat = 2
-    static var modelTexelsPerWorldUnit: CGFloat { CityScale.groundTexelsPerWorldUnit / modelScale }
+    static let modelScale = CityScale.bridgeScale
+    static var modelTexelsPerWorldUnit: CGFloat { CityScale.density(modelScale) }
     static let parapetDepth: CGFloat = 0.5
     static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
     static var faceX: CGFloat { deck.maxX + parapetDepth }
@@ -1052,7 +1052,7 @@ enum CityCampgroundLayout {
     struct Part: Sendable { let center: CGPoint, half: CGSize, height: CGFloat
         var backpack: Part { let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
             return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) } }
-    static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.campgroundScale
+    static let texelsPerUnit = CityScale.density(CityScale.campgroundScale)
     static let guyRopePadding: CGFloat = 0.25, hearthClearance: CGFloat = 1
     private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
         Part(center: CGPoint(x: CGFloat(pivot.0) / texelsPerUnit, y: CGFloat(pivot.1) / texelsPerUnit),
@@ -1202,9 +1202,26 @@ enum CityScale {
     // One authoring lattice for geometry, sockets, collision and projection. A standing
     // adult is the ruler; camera scale never enters a physical dimension.
     static let groundTexelsPerWorldUnit: CGFloat = 36
+    static let projectedTexel = IsoProjection.s / groundTexelsPerWorldUnit
+    static func density(_ scale: CGFloat) -> CGFloat { groundTexelsPerWorldUnit / scale }
+    static func pitch(_ scale: CGFloat) -> CGFloat { scale / groundTexelsPerWorldUnit }
     static let metresPerTexel = 1.75 / CGFloat(humanHeightTexels)
     static func voxels(metres: CGFloat) -> Int { Int((metres / metresPerTexel).rounded()) }
-    static let storeyTexels = voxels(metres: 3)
+    // A storey is one authored façade course, not the height of its doorway.
+    static let storeyTexels = 58
+    // The clinic has high-bay clearance for a stacked ambulance apron and service chase.
+    static let hospitalStoreyTexels = texels(2.4)
+    static let portalHeightLimit = voxels(metres: 3)
+    static let bridgeScale: CGFloat = 2, terrainScale: CGFloat = 2, successionScale: CGFloat = 3
+    static let waterfrontScale: CGFloat = 2, watercraftScale: CGFloat = 2
+    static let rotorcraftScale: CGFloat = 2.45, balloonScale: CGFloat = 2, saucerScale: CGFloat = 1.25
+    static let kingScale: CGFloat = 4, theaterScale: CGFloat = 2.65, basaltScale: CGFloat = 4
+    static let dragonSampling = 2, dragonScale = stature(9, crown: 78)
+    static let gullScale = rigPitch(metres: 0.72, texels: 16), swiftScale = rigPitch(metres: 0.64, texels: 16)
+    static let abyssScale = stature(12, crown: 75), tentacleScale = stature(9, crown: 49)
+    static let meteorScale: CGFloat = 1.35, scorchedFernScale: CGFloat = 1.15
+    static func screeScale(_ jitter: CGFloat) -> CGFloat { 0.95 + jitter * 0.17 }
+    static func fernScale(_ index: Int) -> CGFloat { 1.12 + CGFloat(index % 4) * 0.17 }
     static let tapeHeightTexels = voxels(metres: 1)
     static let tapeStripeTexels = voxels(metres: 0.3)
     static let gateHalfSpan = voxels(metres: 0.85)
@@ -1243,6 +1260,7 @@ enum CityScale {
                 Extent(voxels(metres: 4.5), voxels(metres: 1.9), voxels(metres: 1.6) + (self == .taxi ? 4 : 0))
             case .van: Extent(82, 34, 31); case .serviceTruck: Extent(84, 34, 31) } }
         static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
+        static func responseHeight(fire: Bool) -> CGFloat { world(fire ? 37 : 34) }
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }
         var heightTexels: Int { extent.heightTexels }
@@ -1276,6 +1294,7 @@ enum CityScale {
     static let titanHeight = world(163) * titanScale, kaijuHeight = world(96) * kaijuScale
     static let footRadius = Float(world(11) * kaijuScale)
     static let titanRadius = hypot(CGFloat(40), 54) * titanScale / groundTexelsPerWorldUnit
+    static let kaijuAimZ = kaijuHeight * 0.7
     static let kaijuRadius = hypot(CGFloat(36), 26) * kaijuScale / groundTexelsPerWorldUnit
     static let titanReach = hypot(CGFloat(73), 34) * titanScale / groundTexelsPerWorldUnit
     static let kaijuReach = 58 * kaijuScale / groundTexelsPerWorldUnit }

@@ -397,7 +397,7 @@ extension CityVoxelCivic {
     enum Hospital {
         static let stone: UInt32 = 0xD9D4C7, shade: UInt32 = 0xA9A396, roof: UInt32 = 0x8C9AA3, glass: UInt32 = 0x6FB7C2, crossRed: UInt32 = 0xE5383B
         static let crossWhite: UInt32 = 0xF7F5EF, canopy: UInt32 = 0xECEBE4, mast: UInt32 = 0x5A6068, interior: UInt32 = 0x2B3A4A, hoop: UInt32 = 0x3F4A52
-        static let halfLength = Units.texels(6), halfDepth = Units.texels(4), storey = Units.texels(2.4), plinth = Units.texels(0.4), doorX = Units.texels(4)
+        static let halfLength = Units.texels(6), halfDepth = Units.texels(4), storey = Units.hospitalStoreyTexels, plinth = Units.texels(0.4), doorX = Units.texels(4)
         static let windowPitch = Units.texels(1.6), windowWidth = Units.texels(0.8), windowHeight = Units.texels(1.0), lanternSide = Units.texels(1.2)
         static let plantX = [-Units.texels(4.2), -Units.texels(2.2)], plantY = -Units.texels(1.6)
         static let plantZ = 2 * storey + 3, plantHeight = Units.texels(0.6)

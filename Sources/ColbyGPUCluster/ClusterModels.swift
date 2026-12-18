@@ -751,3 +751,430 @@ struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - Shared demo, replay and historical observation inputs
+extension ClusterSnapshot {
+    mutating func stamp(at date: Date) { generatedAt = date; telemetry?.sampledAt = date }
+    func stamped(at date: Date) -> Self {
+        var copy = self
+        copy.stamp(at: date)
+        return copy }
+    func fixtureObservation(crashes: [Crash] = [], kaijuStrike: Bool = false, islandDrill: Bool = false) -> WorldObservation {
+        .init(snapshot: self, telemetry: telemetry ?? .empty, crashes: crashes, kaijuStrike: kaijuStrike, islandDrill: islandDrill) }
+}
+
+extension ClusterJob {
+    init(starting job: PendingJob, on host: String, cpus: Int? = nil) {
+        self.init(id: job.id, user: job.user, name: job.name, state: "RUNNING", elapsedSeconds: 1,
+                  limitSeconds: job.limitSeconds, remainingSeconds: job.limitSeconds, nodeList: host, reason: "",
+                  gpuRequests: job.gpuRequests, cpus: cpus)
+    }
+}
+
+@MainActor enum CityScenario {
+    private struct InvalidInput: LocalizedError {
+        let errorDescription: String?
+        init(_ reason: String) { errorDescription = reason }
+    }
+    static func readSnapshot(_ url: URL) throws -> ClusterSnapshot {
+        let raw = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        do { return try decoder.decode(ClusterSnapshot.self, from: raw) }
+        catch DecodingError.keyNotFound {
+            guard var record = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else { throw InvalidInput("Invalid snapshot: \(url.lastPathComponent)") }
+            if record["schema"] as? String == StatusFeedMapper.supportedSchema {
+                return try StatusFeedMapper.snapshot(from: raw, localPath: url.path)
+            }
+            if var telemetry = record["telemetry"] as? [String: Any], var nodes = telemetry["nodes"] as? [String: [String: Any]] {
+                for (host, node) in nodes where node["name"] == nil { nodes[host]?["name"] = node["node"] ?? host }
+                telemetry["nodes"] = nodes; record["telemetry"] = telemetry }
+            for key in ["nodes", "cpuNodes"] {
+                guard var nodes = record[key] as? [[String: Any]] else { continue }
+                for i in nodes.indices {
+                    guard var jobs = nodes[i]["jobs"] as? [[String: Any]] else { continue }
+                    for j in jobs.indices {
+                        if jobs[j]["nodeList"] == nil { jobs[j]["nodeList"] = nodes[i]["name"] }
+                        if jobs[j]["reason"] == nil { jobs[j]["reason"] = "" } }
+                    nodes[i]["jobs"] = jobs }
+                record[key] = nodes }
+            return try decoder.decode(ClusterSnapshot.self, from: JSONSerialization.data(withJSONObject: record)) } }
+    enum Fixture: String { case colby, demo, civic }
+    // Captured scheduler data round-trips through the same model as live snapshots.
+    static func fixture(_ name: Fixture, date: Date = .now) -> ClusterSnapshot {
+        let bundle = Bundle.main.url(forResource: "ColbyGPUCluster_ColbyGPUCluster", withExtension: "bundle")
+            .flatMap(Bundle.init(url:)) ?? Bundle.module
+        guard let url = bundle.url(forResource: name.rawValue, withExtension: "json", subdirectory: "Scenarios"), let data = try? Data(contentsOf: url),
+              var snapshot = try? JSONDecoder().decode(ClusterSnapshot.self, from: data) else {
+            preconditionFailure("Missing or invalid bundled scenario: \(name.rawValue)") }
+        let shift = date.timeIntervalSince(snapshot.generatedAt)
+        snapshot.generatedAt = date
+        snapshot.telemetry?.sampledAt?.addTimeInterval(shift)
+        return snapshot }
+    private static func usage(_ gpu: GPUResource, _ used: Int?) -> GPUResource {
+        .init(gpuType: gpu.gpuType, profile: gpu.profile, vramGB: gpu.vramGB, count: gpu.count, used: used) }
+    private static func mapNodes(_ input: ClusterSnapshot, _ transform: (ClusterNode) -> ClusterNode) -> ClusterSnapshot {
+        var snapshot = input
+        (snapshot.nodes, snapshot.cpuNodes) = (input.nodes.map(transform), input.cpuNodes.map(transform))
+        return snapshot }
+    static func healthySnapshot(_ snapshot: ClusterSnapshot) -> ClusterSnapshot {
+        var snapshot = mapNodes(snapshot) { node in
+            let count = node.gpuCount, large = count >= 4, used = node.allocatedGPUCount / (large ? 2 : 1)
+            let status: NodeStatus = count > 0 ? (used == 0 ? .idle : used == count ? .busy : .partial)
+                : node.acceptsAllocations ? node.status : .idle
+            let state = status == .idle ? "IDLE" : status == .busy ? "ALLOCATED" : "MIXED"
+            return ClusterNode(name: node.name, gres: large ? node.gres.map { usage($0, used) } : node.gres,
+                state: state, status: status, stateLabel: state.capitalized, jobs: large ? Array(node.jobs.prefix(used)) : node.jobs,
+                cpu: node.cpu, memoryMB: node.memoryMB, kind: node.kind, partitions: node.partitions) }
+        snapshot.pending = []
+        // Cool every GPU below the hot threshold: a healthy city stirs nothing.
+        for (name, node) in snapshot.telemetry?.nodes ?? [:] { let board = snapshot.nodes.first { $0.name == name }?.boardWatts
+            for (i, d) in node.devices.enumerated() {
+                if let board, let watts = d.powerDrawWatts { snapshot.telemetry?.nodes[name]?.devices[i].powerDrawWatts = min(watts, 0.60 * board) }
+                snapshot.telemetry?.nodes[name]?.devices[i].temperatureCelsius = d.temperatureCelsius.map { min($0, ClusterMood.hotTemperatureCelsius - 12) }
+                snapshot.telemetry?.nodes[name]?.devices[i].utilizationPercent = d.utilizationPercent.map { min($0, 70) } } }
+        return snapshot }
+    /// `--city-drain <node>`: that node drains with its work evicted.
+    static func drainedSnapshot(_ snapshot: ClusterSnapshot, node name: String) throws -> ClusterSnapshot {
+        guard snapshot.nodes.contains(where: { $0.name == name }) || snapshot.cpuNodes.contains(where: { $0.name == name }) else {
+            throw InvalidInput("No node \(name) to drain") }
+        return mapNodes(snapshot) { $0.name == name ? evicted($0) : $0 } }
+    private static func evicted(_ n: ClusterNode, ended: Date? = nil) -> ClusterNode {
+        .init(name: n.name, gres: n.gres.map { usage($0, 0) }, state: ended == nil ? "DRAIN" : "IDLE", status: ended == nil ? .drain : .idle,
+            stateLabel: ended == nil ? "Draining" : "Idle", jobs: [], cpu: n.cpu.map { .init(total: $0.total, allocated: 0) },
+            memoryMB: n.memoryMB, kind: n.kind, partitions: n.partitions, lastJobEnd: ended) }
+    private static let idleH200 = GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 0)
+    private static let busyA100 = GPUResource(gpuType: "A100", profile: "a100", vramGB: 40, count: 1, used: 1)
+    /// Release one device per observation. Extra adjacent idle devices
+    /// share the oldest history, so their access lanes can disappear.
+    static func decaySnapshot(date: Date, used: Int, count: Int = 6) -> ClusterSnapshot {
+        let resource = GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: count, used: used)
+        let job = runningJob("4100", user: "avery", name: "forecast", host: "n1", elapsed: 4_000, limit: 7_200,
+            requests: [.init(type: "h200", count: used)], allocation: ["n1": (0..<used).map { .init(index: $0, type: "h200") }])
+        let host = ClusterNode(name: "n1", gres: [resource], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [job])
+        let drained = ClusterNode(name: "n2", gres: [idleH200], state: "DRAINED", status: .drain, stateLabel: "Drained", jobs: [])
+        let devices = (0..<count).map { index in
+            GPUDeviceTelemetry(index: index, name: "H200", utilizationPercent: index < used ? 92 : 0) }
+        return .init(generatedAt: date, nodes: [host, drained], pending: [], telemetry: .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: devices)])) }
+    /// A first poll with accounting history, without accelerated aging or prior observations.
+    static func vacantSnapshot(date: Date) -> ClusterSnapshot { var s = fixture(.colby, date: date)
+        let hours = ["n8": 0.5, "n2": 6, "n10": 24, "n16": 168]
+        for i in s.nodes.indices { let host = s.nodes[i]
+            guard let age = hours[host.name] else { continue }
+            s.nodes[i] = evicted(host, ended: date - age * 3600)
+            s.telemetry?.nodes.removeValue(forKey: host.name) }
+        s.pending = []
+        return s }
+    @discardableResult
+    static func promoteHandoff(_ snapshot: inout ClusterSnapshot, prior: ClusterSnapshot) -> Bool {
+        guard let next = snapshot.pending.first, let host = snapshot.nodes.firstIndex(where: { $0.name == "n7" }) else { return false }
+        snapshot.nodes[host] = prior.nodes[host]
+        snapshot.telemetry?.nodes["n7"] = prior.telemetry?.nodes["n7"]
+        snapshot.nodes[host].jobs = [.init(starting: next, on: "n7")]
+        snapshot.pending.removeFirst()
+        return true }
+    static let drills: [String: (source: String, node: String?, live: String?)] = [
+        "w32-heli-on-station": ("w29-fire", nil, "fireHeli:c1"), "w32-heli-reinforcement": ("w29-fire", nil, "milHeli:c2"),
+        "w32-meteor-debris": ("meteor", nil, "meteor:n7"), "w32-corpses": ("meteor", "n10", nil), "w32-truck-reinforcement": ("meteor", "n10", nil),
+        "w32-wall-tiers": ("tinder", "n1", nil), "w32-wall-breach": ("tinder", "n1", nil), "w32-spill-overwhelm": ("colby-healthy", "n8", nil),
+        "w32-embers": ("tinder", "n1", nil), "w32-moss-fire-scorch": ("tinder", "n1", nil)]
+    private static let fixtureAges: [Substring: Double] = ["15m": 900, "4h": 14_400, "2d": 172_800, "1w": 604_800, "1m": 2_592_000]
+    static func fixtureAge(_ shot: String, fallback: Double, strictSuffix: Bool = false) -> Double {
+        shot.split(separator: "-", omittingEmptySubsequences: !strictSuffix).last.flatMap { fixtureAges[$0] } ?? fallback }
+    private static func laborShot(_ shot: String, at date: Date, prior: inout ClusterSnapshot?) -> ClusterSnapshot {
+        let age = fixtureAge(shot, fallback: 259_200)
+        var snapshot = healthySnapshot(fixture(.colby, date: date))
+        var readings: [String: GPUNodeTelemetry] = [:]
+        let contrast = shot == "w40-extremes-contrast" || shot == "w40-ladder-mosaic" || shot == "w40-parked-vs-ruin-vs-vacant"
+        let preferred = ["n13", "n14", "n15", "n16"].compactMap { host in snapshot.nodes.firstIndex { $0.name == host } }
+        let indices = preferred.count == 4 ? preferred : Array(snapshot.nodes.indices.prefix(4))
+        let modes = ["burn", "down", "parked", "calm"]
+        var reservations: [ClusterReservation] = []
+        for (position, i) in indices.enumerated() {
+            let original = snapshot.nodes[i], mode = contrast ? modes[position] : shot
+            let parked = mode.contains("parked"), down = mode.contains("down") || mode.contains("jobless") || mode.contains("camps-3plus")
+            let calm = mode.contains("calm"), burn = mode.contains("burn") || mode.contains("thermal") || mode.contains("hazard")
+            let active = !down && !calm && !parked
+            let runs = active ? original.jobs.map { existing -> ClusterJob in
+                var job = existing
+                job.startTime = date - age
+                return job
+            } : []
+            let resources = original.gres.map { usage($0, active ? $0.count : 0) }
+            let node = ClusterNode(name: original.name, gres: resources, state: down ? "DRAIN" : active ? "ALLOCATED" : "IDLE",
+                status: down ? .drain : active ? .busy : .idle, stateLabel: down ? "Drained" : active ? "Allocated" : "Idle",
+                jobs: runs, memoryMB: .init(total: 524_288, allocated: active ? 490_000 : 0),
+                lastBusyAt: calm ? date - age : nil, lastJobEnd: calm ? date - age : nil,
+                trend: .init(duty30m: burn ? 0.98 : 0, duty3d: burn ? 0.97 : 0, wear24h: mode.contains("hazard") ? 1 : 0,
+                    thermal30m: burn ? 0.96 : 0, downSince: down ? date - age : nil, lastActiveAt: parked ? date - age : nil))
+            snapshot.nodes[i] = node
+            if parked {
+                reservations.append(.init(name: "standby-\(node.name)", nodes: [node.name], start: date - age, end: date + age))
+            }
+            let count = resources.reduce(0) { $0 + $1.count }
+            let utilization = active ? 95.0 : 0.0
+            let devices = (0..<count).map { GPUDeviceTelemetry(index: $0, name: node.gpuType, utilizationPercent: utilization,
+                memoryUsedMiB: active ? 75_000 : 0, memoryTotalMiB: 80_000, powerDrawWatts: active ? 620 : 35) }
+            readings[node.name] = .init(name: node.name, devices: devices)
+        }
+        snapshot.telemetry = .init(sampledAt: date, nodes: readings)
+        snapshot.reservations = reservations
+        if let target = indices.first.map({ snapshot.nodes[$0].name }), contrast || shot.contains("queue") {
+            snapshot.pending = [.init(id: "w40-queue", user: "qzhou29", name: "waiting crew",
+                reason: shot.contains("begintime") ? "BeginTime" : "Priority", limitSeconds: 3_600,
+                startEstimate: date + 900, reqNodes: [target], submittedAt: date - age)]
+        }
+        if shot.contains("layoff") || shot.contains("clean-finish") || shot.contains("camp") || contrast {
+            prior = healthySnapshot(fixture(.colby, date: date - 1))
+            var terminals: [String: String] = [:]
+            let current = Set(snapshot.nodes.flatMap(\.jobs).map(\.id))
+            for job in prior?.nodes.flatMap(\.jobs) ?? [] where !current.contains(job.id) {
+                terminals[job.id] = shot.contains("clean") ? "COMPLETED" : "OUT_OF_MEMORY"
+            }
+            snapshot.terminalStates = terminals
+        }
+        return snapshot
+    }
+    /// Synthetic observations only: the normal allocator, duration bank, traffic and incident solvers own the picture.
+    private static func deepShot(_ shot: String, at date: Date, prior: inout ClusterSnapshot?) -> ClusterSnapshot {
+        var s = healthySnapshot(fixture(.colby, date: date))
+        let age = fixtureAge(shot, fallback: 86_400)
+        let groups = s.nodes.indices.filter { s.nodes[$0].gpuCount >= 2 && s.nodes[$0].profile != "mig" }
+        let indices = shot.contains("parking") || shot.contains("freight") || shot.contains("shanty") ? Array(groups) : Array(groups.suffix(4))
+        let names = indices.map { s.nodes[$0].name }, count = indices.reduce(0) { $0 + s.nodes[$1].gpuCount }
+        let members = Dictionary(uniqueKeysWithValues: indices.map { k in
+            (s.nodes[k].name, (0..<s.nodes[k].gpuCount).map { AllocatedGPU(index: $0, type: nil) })
+        })
+        let fabric = shot.contains("cascade"), freight = shot.contains("freight") || shot.contains("parking")
+        let fire = shot.contains("burn") || shot.contains("mixed") || shot.contains("hospital") || shot.contains("triage")
+        var hosts = [String: GPUNodeTelemetry](), leases = [SnapshotLease]()
+        for (idx, k) in indices.enumerated() {
+            let old = s.nodes[k], n = old.gpuCount, id = fabric ? "fabric-run" : "batch-\(old.name)"
+            let duration = shot.contains("street") ? 3600 * expm1([0.0, 2, 5, 8][idx % 4]) : age
+            let spread = shot.contains("petals") || shot.contains("street")
+            let throttle = shot.contains("mixed") || spread && idx == 1, fault = spread && idx == 2
+            let use = fire || throttle ? 100.0 : 74.0
+            let kind: GPUApp.Archetype = spread ? [.serve, .train, .eval, .other][idx % 4] : .train
+            let slots = fabric ? count : n
+            let job = ClusterJob(id: id, user: "operator", name: "compute", state: "RUNNING", elapsedSeconds: Int(duration),
+                limitSeconds: Int(2 * duration + 3600), remainingSeconds: Int(duration + 3600),
+                nodeList: fabric ? names.joined(separator: ",") : old.name, reason: "",
+                gpuRequests: [.init(type: nil, count: slots)], cpus: 32, memoryMB: 131072,
+                allocatedGPUs: fabric ? members : [old.name: members[old.name]!], startTime: date - duration,
+                efficiency: .init(rssMB: spread ? 4096 : 119000, reqMemMB: 131072, cpuEfficiency: spread ? 0.04 : 0.93,
+                                  diskWriteBps: Double(slots) * (freight ? 1e9 : 8e6), restarts: fault ? 4 : 0, observedAt: date))
+            let mem = old.memoryMB?.total ?? 524288
+            s.nodes[k] = ClusterNode(name: old.name, gres: old.gres.map { usage($0, $0.count) }, state: "ALLOCATED",
+                status: .busy, stateLabel: "Allocated", jobs: [job], memoryMB: .init(total: mem, allocated: mem),
+                trend: .init(duty30m: use / 100, duty3d: use / 100, thermal30m: fire || throttle || fabric ? 1 : 0.4,
+                             faults2d: fault ? 4 : 0, hwFault: 0))
+            let devices = (0..<n).map { i in
+                GPUDeviceTelemetry(index: i, name: old.gpuType, utilizationPercent: use, memoryUsedMiB: 73000,
+                    memoryTotalMiB: 80000, powerDrawWatts: fire ? 650 : 340, temperatureCelsius: fire ? 96 : 62,
+                    clockMHz: throttle ? 840 : 1620, clockMaxMHz: 1620, fanPercent: fire ? 98 : 50,
+                    eccUncorrected: fault ? 3 : 0, throttleMask: throttle ? 0x60 : 0,
+                    nvlinkTxBps: 27e9, pcieTxBps: freight ? 12e9 : 1e9, archetype: kind, apps: [.init(archetype: kind, usedMiB: 73000)])
+            }
+            hosts[old.name] = .init(name: old.name, devices: devices, fabricTxBps: fabric ? 12e9 : 0,
+                                     peers: (1..<n).map { .init(a: $0 - 1, b: $0, lanes: 8) })
+            if spread { leases.append(.init(id: "lease-\(k)", profile: nil, state: "active", jobID: id, jobState: "RUNNING",
+                node: old.name, expiresAt: date + 3600, successorJobID: "queued-\(k)", stage: "running", queuedCount: 5)) }
+        }
+        s.telemetry = .init(sampledAt: date, nodes: hosts); s.leases = leases
+        if shot.contains("shanty") {
+            prior = s; s.terminalStates = [:]
+            for k in indices {
+                for j in s.nodes[k].jobs { s.terminalStates?[j.id] = "OUT_OF_MEMORY" }
+                s.nodes[k] = evicted(s.nodes[k], ended: date - age)
+            }
+            s.telemetry = nil
+        }
+        return s
+    }
+    static let handoffPlots: [String: [(host: String, terminal: String)]] = [
+        "handoff": [("n7", "COMPLETED")], "outbreak": [("n7", "FAILED")],
+        "meteor": [("n7", "COMPLETED"), ("n10", "FAILED")], "lifecycle": [("n7", "COMPLETED")]]
+    static func replay(_ shot: String, at date: Date, prior: inout ClusterSnapshot?, ledger: SiteLifecycleLedger, observedAt: Date? = nil) throws -> ClusterSnapshot {
+        let scenario = drills[shot]?.source ?? shot
+        if scenario.hasSuffix(".json") {
+            return try readSnapshot(URL(fileURLWithPath: scenario)).stamped(at: date) }
+        switch scenario.prefix(4) {
+        case "w43-", "w44-": return deepShot(scenario, at: observedAt ?? date, prior: &prior)
+        case "w40-": return laborShot(scenario, at: observedAt ?? date, prior: &prior)
+        default: break
+        }
+        if let layout = scenarioPlots[scenario] {
+            var s = layout.inDemo ? fixture(.demo, date: date) : ClusterSnapshot(generatedAt: date, nodes: [], pending: [])
+            for (i, row) in layout.rows.enumerated() {
+                let node = row.node("n\(i + 1)", observedAt: observedAt ?? date, ledger: ledger)
+                if layout.inDemo { s.nodes[i] = node } else { s.nodes.append(node) }
+                if let utilization = row.utilization {
+                    if s.telemetry == nil { s.telemetry = .init(sampledAt: date, nodes: [:]) }
+                    s.telemetry?.nodes[node.name] = .init(name: node.name, devices: [.init(index: 0, name: node.gpuType, utilizationPercent: utilization)]) } }
+            s.pending = []
+            return s }
+        func colby() -> ClusterSnapshot { healthySnapshot(fixture(.colby, date: date)) }
+        func index(_ host: String, in s: ClusterSnapshot) -> Int { s.nodes.firstIndex { $0.name == host }! }
+        func ticket(_ host: String, _ slot: Int, _ count: Int) -> PendingJob {
+            PendingJob(id: "98\(host.dropFirst())0\(slot)", user: slot == 3 ? "qzhou29" : "vjain",
+                name: "forecast", reason: slot == 1 ? "Priority" : "Resources", limitSeconds: 43_200,
+                gpuRequests: [.init(type: nil, count: count)], reqNodes: [host], submittedAt: date.addingTimeInterval(-Double(5 - slot) * 570)) }
+        lazy var s = colby()
+        switch scenario {
+        case "civic": return fixture(.civic, date: date)
+        case "colby", "canyon": return fixture(.colby, date: date)
+        case "leisure":
+            s = fixture(.colby, date: date); s.pending = []; prior = s
+        case "vacant": return vacantSnapshot(date: observedAt ?? date)
+        case "shift": return shiftSnapshot(date: date)
+        case "w32-camp-laidoff": prior = decaySnapshot(date: date, used: 6, count: 8); fallthrough
+        case "decay": return decaySnapshot(date: date, used: 1, count: 8)
+        case "incidents": return try disruptionSnapshot(date: date)
+        case "shroud", "colby-healthy": return colby()
+        case "stage", "rebirth", "restoration":
+            if scenario == "restoration" { s = try drainedSnapshot(s, node: "n8") }
+            let dead = try drainedSnapshot(s, node: "n7")
+            for n in dead.nodes where RuinTier.tier(for: n)?.dark == true { for id in CityAtlasLayout.plotIDs(for: n) { ledger.inject(id, down: 86_400) } }
+            if scenario == "stage" { return dead }
+            prior = dead
+        case "maintenance", "w29-gpu", "w29-fire", "wall-fire", "ruin-repair":
+            func busy(_ host: String, _ left: Int, _ memory: Int? = nil) -> ClusterNode {
+                let gpu = memory == nil, job = runningJob("run-\(host)", user: gpu ? "avery" : "riley", name: gpu ? "forecast" : "analysis",
+                    host: host, elapsed: 7200 - left, limit: 7200, requests: gpu ? [.init(type: "a100", count: 1)] : nil)
+                return .init(name: host, gres: gpu ? [busyA100] : [], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job],
+                    cpu: memory.map { _ in .init(total: 64, allocated: 64) }, memoryMB: memory.map { .init(total: 128000, allocated: $0) },
+                    kind: gpu ? .gpu : .cpu, partitions: gpu ? [] : ["normal"]) }
+            let nodes = [busy("n1", 5400), busy("n2", 600)], islands = scenario == "w29-fire" || scenario == "maintenance" ? [busy("c1", 720, 119000), busy("c2", 3600, 36000)] : []
+            if scenario != "maintenance" { return .init(generatedAt: date, nodes: nodes, pending: [], cpuNodes: islands) }
+            let service = ClusterNode(name: "n3", gres: [usage(busyA100, 0)], state: "MAINT", status: .drain, stateLabel: "Maintenance", jobs: [])
+            let queue = (1...4).map { n in PendingJob(id: "gpu-\(n)", user: "visitor", name: "forecast", reason: "Resources",
+                limitSeconds: 3600, gpuRequests: [.init(type: "a100", count: 1)], startEstimate: date + 600, submittedAt: date - 9000) }
+            // Keep the tier queued without triggering the independent cluster-wide abyssal crisis.
+            let spare = ClusterNode(name: "n4", gres: [idleH200], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
+            return .init(generatedAt: date, nodes: nodes + [service, spare], pending: queue, cpuNodes: islands,
+                cpuPending: (1...12).map { .init(id: "cpu-\($0)", user: "visitor", name: "analysis", reason: "Priority", limitSeconds: 3600, partition: "normal") },
+                reservations: [.init(name: "MAINT", nodes: ["n3"], start: date - 600, end: date + 2700)])
+        case "w41-deck-busy", "w41-cargo-run", "w41-idle-vs-hot", "w41-crash-salvage":
+            // W41 §9.3: c1 slammed (112/128 cores, 1.3/1.4 TB, 3 RUNNING jobs) coupled to n1's 95 % GPU block by user riley;
+            // c2 online at 0 %. The crash drill drains c1 from that slammed prior so the lift sinks, splashes and is salvaged.
+            func job(_ id: String, _ host: String, gpu: Bool) -> ClusterJob { runningJob(id, user: "riley", name: gpu ? "forecast" : "prep",
+                host: host, elapsed: 1800, limit: 43_200, requests: gpu ? [.init(type: "a100", count: 1)] : nil) }
+            let gpu = ClusterNode(name: "n1", gres: [busyA100], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job("w41-g", "n1", gpu: true)])
+            func island(_ host: String, busy: Bool) -> ClusterNode {
+                return .init(name: host, gres: [], state: busy ? "ALLOCATED" : "IDLE", status: busy ? .busy : .idle, stateLabel: busy ? "Allocated" : "Idle",
+                    jobs: busy ? (1...3).map { job("w41-c\($0)", host, gpu: false) } : [], cpu: .init(total: 128, allocated: busy ? 112 : 0),
+                    memoryMB: .init(total: 1_468_006, allocated: busy ? 1_300_000 : 0), kind: .cpu, partitions: ["normal"]) }
+            let hotFirst = scenario != "w41-idle-vs-hot"
+            var w41 = ClusterSnapshot(generatedAt: date, nodes: [gpu], pending: [],
+                                      cpuNodes: [island("c1", busy: hotFirst), island("c2", busy: !hotFirst)])
+            w41.telemetry = .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [.init(index: 0, name: "A100", utilizationPercent: 95)])])
+            guard scenario == "w41-crash-salvage" else { return w41 }
+            prior = w41
+            return try drainedSnapshot(w41, node: "c1")
+        case let recipe where handoffPlots[recipe] != nil:
+            if scenario == "handoff" || scenario == "meteor" { s.pending = [ticket("n7", 1, 1)] }
+            prior = s
+            s.terminalStates = [:]
+            for (host, terminal) in handoffPlots[recipe]! {
+                let i = index(host, in: s), node = s.nodes[i], gpu = node.gres[0], job = node.jobs[0]
+                s.terminalStates?[job.id] = terminal
+                s.nodes[i] = .init(name: host, gres: [usage(gpu, 0)], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
+                s.telemetry?.nodes[host] = .init(name: host, devices: (0..<gpu.count).map {
+                    .init(index: $0, name: gpu.gpuType, utilizationPercent: 0, memoryUsedMiB: 0, memoryTotalMiB: gpu.vramGB * 1024)
+                }) }
+        case "lease":
+            s.leases = [.init(id: "train", profile: nil, state: "active", jobID: s.nodes[index("n15", in: s)].jobs.first?.id,
+                              jobState: "RUNNING", node: "n15", expiresAt: date.addingTimeInterval(7200))]
+        case "thermal":
+            prior = s
+            s.telemetry?.sampledAt = date
+            s.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 84
+        case "stalled":
+            if let total = s.telemetry?.nodes["n7"]?.devices.first?.memoryTotalMiB {
+                s.telemetry?.nodes["n7"]?.devices[0].utilizationPercent = 4
+                s.telemetry?.nodes["n7"]?.devices[0].memoryUsedMiB = total * 0.95 }
+        case "backlog":
+            for i in s.nodes.indices { s.nodes[i].gres = s.nodes[i].gres.map { usage($0, $0.count) } }
+            s.pending = (1...4).map { ticket("n15", $0, 1) }
+            s.telemetry?.nodes["n15"]?.devices[0].temperatureCelsius = 84
+        case "avenue":
+            // The two allocated hosts across the local street share one distributed allocation.
+            let a = index("n1", in: s), b = index("n10", in: s)
+            let distributed = runningJob("97251", user: "avery", name: "ocean", host: "n1,n10", elapsed: 42_300, limit: 43_200,
+                requests: [.init(type: nil, count: 2)], allocation: ["n1": [.init(index: 1, type: s.nodes[a].gres[0].gpuType)],
+                    "n10": [.init(index: 0, type: s.nodes[b].gres[0].gpuType)]])
+            s.nodes[a].jobs[s.nodes[a].jobs.count - 1] = distributed
+            s.nodes[b].jobs[0] = distributed
+            for (i, host) in ["n2", "n10", "n1", "n15"].enumerated() {
+                for slot in 1...(i + 1) { s.pending.append(ticket(host, slot, slot == 1 ? i + 1 : 1)) } }
+            s.reservations = [.init(name: "inspection", nodes: ["n15"], start: date.addingTimeInterval(2400), end: date.addingTimeInterval(9600)),
+                              .init(name: "service", nodes: ["n7", "n8"], start: date.addingTimeInterval(-600), end: date.addingTimeInterval(18000))]
+            s.telemetry?.nodes["n15"]?.devices[0].memoryUsedMiB = 10 * 1024
+            s.telemetry?.nodes["n15"]?.devices[1].memoryUsedMiB = 110 * 1024
+            prior = s
+            s.telemetry?.nodes["n15"]?.devices[0].memoryUsedMiB = 110 * 1024
+            s.telemetry?.nodes["n15"]?.devices[1].memoryUsedMiB = 40 * 1024
+        default:
+            s = fixture(.demo, date: date)
+            let idle = scenario == "idle"
+            if idle || scenario == "full" {
+                for i in s.nodes.indices where idle || s.nodes[i].status != .drain {
+                    s.nodes[i].gres = s.nodes[i].gres.map { usage($0, idle ? 0 : $0.count) }
+                    if idle { s.nodes[i].jobs = [] } }
+                if idle { s.pending = [] } } }
+        return s }
+    /// Hold hardware, job age and capacity constant across four different loads.
+    static func shiftSnapshot(date: Date) -> ClusterSnapshot { var snapshot = fixture(.colby, date: date)
+        let host = snapshot.nodes.firstIndex { $0.name == "n15" }!
+        let devices = [2.0, 18, 72, 99].enumerated().map { index, load in
+            GPUDeviceTelemetry(index: index, name: "H200", utilizationPercent: load,
+                               memoryUsedMiB: index == 0 ? 133_120 : 1_400 * load, memoryTotalMiB: 144_384) }
+        snapshot.nodes[host].jobs[0].allocatedGPUs = ["n15": devices.indices.map { AllocatedGPU(index: $0, type: "h200") }]
+        snapshot.telemetry?.nodes["n15"] = .init(name: "n15", devices: devices)
+        snapshot.telemetry?.sampledAt = date
+        return snapshot }
+    /// One queue observation with a distributed lease winding down while
+    /// three other nodes finish work, stand empty, and lose contact.
+    private static func disruptionSnapshot(date: Date) throws -> ClusterSnapshot {
+        var snapshot = try drainedSnapshot(fixture(.colby, date: date), node: "n8")
+        snapshot = try drainedSnapshot(snapshot, node: "n2")
+        let lease = runningJob("88001", user: "qzhou29", name: "distributed-train", host: "n1,n10",
+            elapsed: 42_300, limit: 43_200, requests: [.init(type: nil, count: 2)])
+        for i in snapshot.nodes.indices { let node = snapshot.nodes[i]
+            switch node.name {
+            case "n1", "n10": snapshot.nodes[i].jobs[0] = lease
+            case "n7", "n2": let state = node.name == "n7" ? "DRAINING" : "DOWN"
+                snapshot.nodes[i] = ClusterNode(name: node.name, gres: node.gres, state: state, status: .drain,
+                                                stateLabel: state.capitalized, jobs: node.jobs, cpu: node.cpu, memoryMB: node.memoryMB)
+            default: break } }
+        return snapshot }
+    /// Every RUNNING job reports `seconds` elapsed, with its wall limit
+    /// widened past it so progress stays below one.
+    static func withRunningElapsed(_ snapshot: ClusterSnapshot, seconds: Int) -> ClusterSnapshot {
+        mapNodes(snapshot) { input in
+            var node = input
+            for i in node.jobs.indices where node.jobs[i].state == "RUNNING" { let job = node.jobs[i], limit = max(job.limitSeconds ?? 0, seconds + 1)
+                node.jobs[i] = ClusterJob(id: job.id, user: job.user, name: job.name, state: job.state,
+                                         elapsedSeconds: seconds, limitSeconds: limit, remainingSeconds: limit - seconds,
+                                         nodeList: job.nodeList, reason: job.reason, gpuRequests: job.gpuRequests,
+                                         partition: job.partition, cpus: job.cpus, memoryMB: job.memoryMB) }
+            return node } }
+    private static func runningJob(_ id: String, user: String, name: String, host: String, elapsed: Int, limit: Int,
+                                   requests: [JobGPURequest]? = nil, allocation: [String: [AllocatedGPU]]? = nil) -> ClusterJob {
+        .init(id: id, user: user, name: name, state: "RUNNING", elapsedSeconds: elapsed, limitSeconds: limit,
+            remainingSeconds: limit - elapsed, nodeList: host, reason: "", gpuRequests: requests, allocatedGPUs: allocation) }
+    struct ScenarioPlot {
+        let status: NodeStatus
+        var hours: Double? = nil, utilization: Double? = nil
+        @MainActor func node(_ name: String, observedAt: Date, ledger: SiteLifecycleLedger) -> ClusterNode {
+            let busy = status == .busy, state = busy ? "ALLOCATED" : status.rawValue.uppercased()
+            let gpu = GPUResource(gpuType: "A100", profile: "a100", vramGB: 80, count: 1, used: busy ? 1 : 0)
+            let jobs = busy ? [runningJob("4821900", user: "avery", name: "forecast-rl", host: name, elapsed: 3_600, limit: 7_200)] : []
+            if status == .drain, let hours { ledger.inject(name, down: hours * 3600) }
+            return .init(name: name, gres: [gpu], state: state, status: status, stateLabel: status == .drain ? "Draining" : state.capitalized,
+                jobs: jobs, lastJobEnd: status == .idle ? hours.map { observedAt - $0 * 3600 } : nil) } }
+    static let scenarioPlots: [String: (rows: [ScenarioPlot], inDemo: Bool)] = [
+        "allocated": ([.init(status: .busy)], true), "free": ([.init(status: .idle)], true),
+        "drained": ([.init(status: .drain)], true), "unknown": ([.init(status: .unknown)], true),
+        "w32-green-continuum": ([0.5, 2, 6, 24, 168, 336].map { .init(status: .idle, hours: $0) }, false),
+        "w32-down-curve": ([1.0, 6, 24].map { .init(status: .drain, hours: $0) }, false),
+        "tinder": (Array(repeating: .init(status: .idle, hours: 336), count: 3), false),
+        "w32-allocated-underused": ([.init(status: .busy, utilization: 3)], false)] }

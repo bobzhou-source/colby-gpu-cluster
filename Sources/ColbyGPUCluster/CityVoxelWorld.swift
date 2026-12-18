@@ -203,7 +203,7 @@ enum CityVoxelProps {
     if detailed { let spacing = Scale.texels(3.2), inset = margin + joint
       for x in pitches(spacing, width - inset, spacing) {
         s.paint(x, inset, top, joint, depth - 2 * inset, 1, .init(0xBDB199, .hardscape)) } } } }
-  static let islandTexelsPerUnit = Scale.groundTexelsPerWorldUnit / Scale.islandScale
+  static let islandTexelsPerUnit = CityScale.density(Scale.islandScale)
   static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
   static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
   static let islandSpillReach: CGFloat = 1.5
@@ -676,8 +676,8 @@ func equalRuns<Value: Equatable>(in range: Range<Int>, maximum: Int = .max, valu
     emit(start, end - start, current)
     start = end } }
 struct CityTerrainField {
-  static let scale: CGFloat = 2, pitch: CGFloat = 0.5, chunkSide: CGFloat = 12
-  private static let texelsPerUnit = Scale.groundTexelsPerWorldUnit / scale, cellTexels = Int(pitch * texelsPerUnit), chunkCells = Int(chunkSide / pitch)
+  static let scale = CityScale.terrainScale, pitch: CGFloat = 0.5, chunkSide: CGFloat = 12
+  private static let texelsPerUnit = CityScale.density(scale), cellTexels = Int(pitch * texelsPerUnit), chunkCells = Int(chunkSide / pitch)
   struct Chunk { let key: String, origin: CGPoint, box: CityWorldBox, screenBounds: CGRect, stack: Voxels }
   static let cutDepth: CGFloat = 9.5
   // Exposed south and east faces meet precisely at the plate corner. Keep a
@@ -1124,7 +1124,7 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
   func trunkRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.trunk) * scale(tree) }
   func canopyRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.crown) * scale(tree) }
   func visualBounds(_ tree: Tree, baseZ: CGFloat = 0, includeWind: Bool = false) -> CGRect { let (_, _, _, side, top, bottom) = profile, foot = Iso.project(tree.x, tree.y, baseZ)
-    let pitch = scale(tree) * Iso.s / Scale.groundTexelsPerWorldUnit, halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
+    let pitch = scale(tree) * CityScale.projectedTexel, halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
     return CGRect(x: foot.x - halfWidth, y: foot.y - top * pitch, width: 2 * halfWidth, height: (top + bottom) * pitch) }
   private var giantCrownLift: Int { Scale.giantTreeHeightTexels - Self.oak.profile.height }
   func build(height: Float, foliage: Float, char: Float, bend: Float) -> Voxels {
@@ -1361,8 +1361,8 @@ extension CityFantasyFrame.Cthulhu { var energizedRim: CGPoint? { stage == .rise
     let across = (p.x - edge.x) / 38, inland = (edge.y - p.y) / 26
     return inland >= 0 && across * across + inland * inland <= 1 } }
 enum CityVoxelWatercraft {
-  static let scale: CGFloat = 2
-  static var texelsPerWorldUnit: CGFloat { Scale.groundTexelsPerWorldUnit / scale }
+  static let scale = CityScale.watercraftScale
+  static var texelsPerWorldUnit: CGFloat { CityScale.density(scale) }
   static let ferryLanternSocket = XYZ(25.5, 0.5, 11.5), ferryLanternColor: UInt32 = 0xFFC171, ferryDeckTexels = 6, rowerFrameCount = 8
   private static let rowerSeatTexels = 4
   static let rowerFloorTexels = 2
@@ -1524,8 +1524,8 @@ extension CityRenderer {
       drawVoxel(context: &water, key: key, at: origin, angle: angle, surfaceZ: anchor.z, lightCenter: lightCenter, build: build)
       if let effects, visible.contains(effects.origin) { effects.draw(&effectsContext) } } } }
 enum CityVoxelWaterfront {
-  static let angle = 7, scale: CGFloat = 2
-  static var texelsPerWorldUnit: CGFloat { Scale.groundTexelsPerWorldUnit / scale }
+  static let angle = 7, scale = CityScale.waterfrontScale
+  static var texelsPerWorldUnit: CGFloat { CityScale.density(scale) }
   static let axisX = Boat.stampAxes[angle]
   static var axisY: CGVector { CGVector(dx: -axisX.dy, dy: axisX.dx) }
   static let pivot: CGPoint = { let mooring = CityVehicleSystem.ferryDock.mooring

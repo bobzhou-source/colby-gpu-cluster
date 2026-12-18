@@ -621,7 +621,7 @@ enum CityVoxelBuildings {
   static var foundationZ: CGFloat { Scale.world(slab) }
   private static let plinth = 14, doorLeafInset = 2, ink: UInt32 = 0x343443, timber: UInt32 = 0x684437, brass: UInt32 = 0xad7946, iron: UInt32 = 0x58616d, stone: UInt32 = 0x989387
   private static let paper: UInt32 = 0xeed9ad, gold: UInt32 = 0xffbe63, beaconGold: UInt32 = 0xffd27a, crownHeadroom = 151
-  private static let courseHeight = 58
+  private static let courseHeight = Scale.storeyTexels
   static var maximumCourseRise: CGFloat { Scale.world(3 * courseHeight) }
   enum State: String, Sendable { case free, allocated, drained, unknown, building
     var acceptsOccupants: Bool { self == .free || self == .allocated } }
@@ -696,7 +696,7 @@ enum CityVoxelBuildings {
         post(u, 0, scaffold.footingHeight, 3, 2, scaffold.span) } }
       return solids }
     var doorW: Int { min(46, max(Scale.minBuildingDoorWidthTexels + 2 * doorLeafInset, w * 27 / 100)) }
-    var doorH: Int { min(Scale.storeyTexels, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
+    var doorH: Int { min(Scale.portalHeightLimit, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
     var doorLamp: XYZ { .init(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
     var diodeX: Int { doorX - doorW / 2 - 8 }
     var diodeZ: Int { slab + plinth + doorH - 11 }

@@ -213,7 +213,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testCivicMassesUseLiveDeckAndCutHeight() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first { $0.isCivic && $0.civicArchetype == .workshop })
         let deck = LandingSite(plot: plot).pose(powered: true)
         let intact = CityVoxelCivic.plan(for: plot, condition: .init(deckZ: deck.deckZ))
@@ -250,7 +250,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testCivicCraterRazesCourtAndFireUsesDeckHeight() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first { $0.isCivic && $0.civicArchetype == .courtyard })
         let deck = LandingSite(plot: plot).pose(powered: true), center = plot.footprint.cityCenter
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
@@ -269,7 +269,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testWaterBomberCrossesCanyonAndSavesFuelOnAnIsland() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
         state.reconcile(city.plots, [:], .empty, .init(), decks: [plot.id: deck])
@@ -314,7 +314,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testIslandSquadDescendsDecontaminatesAndExtractsDeterministically() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)), seed: 127)
         state.reconcile(city.plots, [:], .empty, .init(), decks: [plot.id: deck])
@@ -390,7 +390,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testMovingDeckCarriesRestingAndWalkingContactsBetweenTicks() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic))
         let site = LandingSite(plot: plot), high = site.pose(powered: true)
         let low = SitePose(site: site, deckZ: site.restingDeckZ, h: 0, theta: 0, wreck: 0, tilt: .zero)
@@ -423,7 +423,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testIslandEdgeFallRendersBallisticArcAndSplashesInCanyon() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
         state.reconcile(city.plots, [:], .empty, .init(), decks: [plot.id: deck])
@@ -464,7 +464,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testStandDownEvacuatesTheRunnerSettlesTheDeadAndSinksDrownedBodies() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), r = plot.footprint
         var field = WorldField(scape: city, paths: .init(scape: city))
         let ord = try XCTUnwrap(field.ordinal[plot.id]), deck = Float(field.plotZ[Int(ord)])
@@ -562,7 +562,7 @@ final class BuildingEffectsTests: XCTestCase {
 
     private let epoch = Date(timeIntervalSinceReferenceDate: 0)
     @MainActor func testMossFireLoopAndAllocatedDecay() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.demo, date: epoch)))
+        let city = CityScape.build(snapshot: CityScenario.healthySnapshot(CityScenario.fixture(.demo, date: epoch)))
         let plot = try XCTUnwrap(city.plots.first { !$0.isCivic }), id = plot.id
         var w = WorldState(field: .init(scape: city, paths: .init(scape: city)))
         let ordinal = try XCTUnwrap(w.field.ordinal[id]), r = plot.footprint, cycle = Double(city.plots.count) * WorldClock.dt
@@ -604,7 +604,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testHoseBeatsBurnout() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.demo, date: epoch))
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
         let i = try XCTUnwrap(state.field.index(state.field.depot.cityCenter))
         state.field.fuel[i] = 255
@@ -750,7 +750,7 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     @MainActor func testDeconSplashDoesNotCrossTheContainmentPerimeter() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: epoch))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.demo, date: epoch))
         let plot = try XCTUnwrap(city.plots.first { !$0.isCivic })
         var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
         let area = try XCTUnwrap(state.field.perimeters[plot.id]), zone = try XCTUnwrap(state.field.ordinal[plot.id])

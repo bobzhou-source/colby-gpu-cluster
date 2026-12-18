@@ -343,6 +343,19 @@ struct WorldSpace: Sendable {
     let style = hull.style
     insert(hull.center, .init(id: 0, kind: carrier == nil ? .car : .truck, radius: Float(hypot(style.length, style.width) / 2),
                               z: hull.z, heading: hull.heading, style: style, carrier: carrier, speed: speed)) }
+  // Heat dispatch and patrol must reserve the same swept hull as each step.
+  // A smoothed A* edge may cross an entire parking row between its endpoints.
+  func crossesVehicle(from a: CGPoint, to b: CGPoint, radius: CGFloat) -> Bool {
+    guard hullEnd > 0 else { return false }
+    let half = max(abs(b.x - a.x), abs(b.y - a.y)) * 0.5
+    let mid = CGPoint(x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5)
+    let margin = radius + 0.4
+    return visit(mid, half + margin + CGFloat(maxRadius), hullEnd, rows: { hullTiles[$0] }) { i in
+      guard shapes[i].style != nil else { return false }
+      let p = positions[i], gap = margin + CGFloat(shapes[i].radius)
+      return cityPointSegmentDistance(p, a, b) < min(gap, p.cityDistance(a))
+    }
+  }
   func visitHulls(near p: SIMD3<Float>, radius: Float, _ visit: (Locomotion.VehicleHull, Float) -> Bool) -> Bool {
     // Vehicle hulls precede the crowd. Stop each chain before the pedestrian tail.
     guard hullEnd > 0 else { return false }
@@ -1274,8 +1287,18 @@ struct Locomotion: Sendable {
     return Float(z)
   }
   func kaijuWalkable(from a: CGPoint, to b: CGPoint, field: WorldField) -> Bool {
+    let interior = field.groundBounds.cityInset(CityScale.kaijuRadius)
+    if !interior.contains(b) {
+      // A resized survey can strand an existing stance outside the margin.
+      // Permit only escape edges, including when it takes several cells.
+      func deficit(_ p: CGPoint) -> CGFloat {
+        max(interior.minX - p.x, p.x - interior.maxX, interior.minY - p.y, p.y - interior.maxY)
+      }
+      guard deficit(b) < deficit(a) else { return false }
+    }
     let p = SIMD3(Float(a.x), Float(a.y), 0), q = SIMD3(Float(b.x), Float(b.y), 0)
-    return sweep(p, q, field, inset: CityScale.kaijuRadius) == nil
+    return !occupancy.crossesVehicle(from: a, to: b, radius: CityScale.kaijuRadius) &&
+      sweep(p, q, field, inset: CityScale.kaijuRadius) == nil
   }
   // Both actors must reserve the same clearance, including during a dwell.
   static let giantClearance: CGFloat = 0.6
@@ -1295,13 +1318,7 @@ struct Locomotion: Sendable {
     }
     if table.street.indices.contains(where: { blocks(table.street[$0]) })
       || table.active.indices.contains(where: { blocks(table.active[$0]) }) { return b.p }
-    func blocked(_ center: CGPoint, _ radius: CGFloat) -> Bool {
-      let d = center.cityDistance(end)
-      return d < r + radius + 0.4 && d < center.cityDistance(start)
-    }
-    if occupancy.contains(near: end, radius: r + 5, where: { i in
-      occupancy.shapes[i].style != nil && blocked(occupancy.positions[i], CGFloat(occupancy.shapes[i].radius))
-    }) { return b.p }
+    if occupancy.crossesVehicle(from: start, to: end, radius: r) { return b.p }
     return candidate
   }
   private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3, street: Bool = false,
@@ -1770,6 +1787,9 @@ struct WorldField: Sendable {
   }
   static let barrier: UInt8 = 64, walled: UInt8 = 128
   enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool), gouge(Int), blood(UInt32, Bool) }
+  // The last navigation cells are padded to full pitch. They are not extra
+  // land: a hull centred there can step off the survey and get trapped.
+  let groundBounds: CGRect
   let origin: CGPoint, cell: CGFloat, w, h: Int, plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
   let circuits: [PowerCircuit], circuitByPlot: [String: Int], ordinal: [String: UInt16], bounds: [String: CGRect]
   private let roadCells: [Int], roads: [CityRoadNetwork.Segment]
@@ -1899,7 +1919,7 @@ struct WorldField: Sendable {
   private var lastDecals = -Double.infinity, dirtyDecals = false
   private static func pitch(_ r: CGRect) -> CGFloat { max(2, ceil(max(r.width, r.height) / CGFloat(maxCells) * 4) / 4) }
   func matches(_ scape: CityScape, _ paths: CitySceneStaticPaths) -> Bool { let r = paths.groundWorldBounds
-    return r.origin == origin && Self.pitch(r) == cell && Int(ceil(r.width / cell)) == w && Int(ceil(r.height / cell)) == h &&
+    return r == groundBounds &&
       scape.plots.elementsEqual(plotIDs, by: { $0.id == $1 }) && scape.plots.elementsEqual(plotRects.dropFirst(), by: { $0.footprint == $1 }) }
   mutating func stamp(_ ord: UInt16, _ solids: ArraySlice<CityWorldBox>) {
     for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord {
@@ -1916,6 +1936,7 @@ struct WorldField: Sendable {
     self.init(w: Int(ceil(r.width / pitch)), h: Int(ceil(r.height / pitch)), origin: r.origin, cell: pitch, layout: (scape, paths)) }
   init(w: Int, h: Int) { self.init(w: w, h: h, origin: .zero, cell: 2, layout: nil) }
   private init(w: Int, h: Int, origin: CGPoint, cell: CGFloat, layout: (CityScape, CitySceneStaticPaths)?) { precondition((1...Self.maxCells).contains(w) && (1...Self.maxCells).contains(h))
+    groundBounds = layout?.1.groundWorldBounds ?? CGRect(origin: origin, size: .init(width: CGFloat(w) * cell, height: CGFloat(h) * cell))
     (self.w, self.h, self.origin, self.cell) = (w, h, origin, cell)
     pathGraph = layout?.1.pathGraph
     if let paths = layout?.1 {

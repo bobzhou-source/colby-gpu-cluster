@@ -3286,7 +3286,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     let x = abs(h.dx), y = abs(h.dy), span = length + trailing, w = x * span + y * width, d = y * span + x * width
     return CGRect(x: p.x - (w + h.dx * trailing) / 2, y: p.y - (d + h.dy * trailing) / 2, width: w, height: d) }
   private static func height(of car: CityVehicle) -> CGFloat {
-    car.isAmbulance ? CityScale.world(AmbulanceBar.socketZ + 3) : car.response == nil ? car.roadStyle.height : CityScale.world(car.response == .fire ? 37 : 34) }
+    car.isAmbulance ? CityScale.world(AmbulanceBar.socketZ + 3) : car.response == nil ? car.roadStyle.height : CityScale.Vehicle.responseHeight(fire: car.response == .fire) }
   static func depthBox(for car: CityVehicle) -> CityWorldBox { car.groundFootprint.cityBox(car.surfaceZ, car.surfaceZ + height(of: car)) }
   static func projectedBounds(for car: CityVehicle) -> CGRect { let s = car.roadStyle, d = car.voxelHeading.direction, p = IsoProjection.project(car.x, car.y, car.surfaceZ)
     let length = car.isAmbulance ? CityScale.world(AmbulanceBar.lengthTexels) : s.length

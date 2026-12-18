@@ -288,7 +288,7 @@ final class SiteLifecycleTests: XCTestCase {
         let ledger = SiteLifecycleLedger()
         func idle(at second: Double, jobTime: Double? = nil, partial: Bool = false, duplicate: Bool = false) throws -> SiteLifecycle {
             let now = epoch + second
-            var snapshot = CityRenderHarness.decaySnapshot(date: now, used: 1)
+            var snapshot = CityScenario.decaySnapshot(date: now, used: 1)
             snapshot.coverage = [
                 "nodes": .init(status: .complete, observedAt: now),
                 "jobs": .init(status: partial ? .partial : .complete, observedAt: epoch + (jobTime ?? second)),

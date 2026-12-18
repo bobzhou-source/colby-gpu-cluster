@@ -27,7 +27,7 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
 /// Works sky-skiff. Four outboard ducts leave the cargo rails clear of the sling.
 struct CityVoxelSkiff {
-  static let scale: CGFloat = 2.45
+  static let scale = Scale.rotorcraftScale
   let duct: Int, crates: Int, beacon: Bool
   init(beat: Double, still: Bool, crates: Int) {
     duct = still ? 0 : Int(beat * 28) & 3; self.crates = min(crates, 4); beacon = still || Motion.cycle(beat, period: 1.0) < 0.2 }
@@ -86,7 +86,7 @@ struct CityVoxelSkiff {
 }
 // Helicopter datum is the lowest skid; +X is the nose, and roll is sculpted into the texel rows.
 struct CityVoxelHelicopter {
-  static let scale: CGFloat = 2.45
+  static let scale = Scale.rotorcraftScale
   let fire, strobe: Bool, rotor, bank: Int
   init(fire: Bool, beat: Double, still: Bool, hover: Bool) {
     self.fire = fire
@@ -376,7 +376,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var beacon: Texel { .init(lean + 2, 4, waist + 2) }
   private var beaconLit: Bool { beat & 1 == 0 }
   private func socket(_ p: Texel, at anchor: CityWorldAnchor) -> XYZ {
-    ActorModel.socket(XYZ(p), yaw: angle, at: .init(Float(anchor.x), Float(anchor.y), Float(anchor.z)), density: Voxels.groundTexelsPerWorldUnit / bodyScale) }
+    ActorModel.socket(XYZ(p), yaw: angle, at: .init(Float(anchor.x), Float(anchor.y), Float(anchor.z)), density: CityScale.density(bodyScale)) }
   func muzzle(at foot: CityWorldAnchor) -> CityWorldAnchor { ActorModel.socket(XYZ(nozzle), yaw: angle, at: foot, scale: bodyScale) }
   static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, _ emit: (XYZ, UInt32, Float, Float) -> Void) {
     let lantern = field.sample.night >= 0.28 && agent.carriesLantern
@@ -942,7 +942,7 @@ enum CityVoxelKaiju { static func worldBox(_ pose: KaijuPose, still: Bool = fals
 // Turn every socket with the body; mirror the near limbs and tail across its local axis.
 struct KaijuRig {
   private static let library = ActorModel.Library(capacity: 128)
-  static let density = Scale.groundTexelsPerWorldUnit / Scale.kaijuScale
+  static let density = CityScale.density(Scale.kaijuScale)
   let pose: KaijuPose, heave, rear, wag, curl, beam: CGFloat, power: Float
   private let gait: CGFloat
   let recoil: CGFloat
@@ -1327,14 +1327,14 @@ enum CityTitanGaze { static func eyelidOpenness(wake: Double) -> Double { min(1,
     let openness = eyelidOpenness(wake: wake)
     return .init(x: 1.1 * openness * min(1, max(-1, (target.x - eyes.x) / 32)), y: 0.45 * openness * min(1, max(-1, (target.y - eyes.y) / 32))) }
   static func target(hover: CGPoint?, busyCPU: CGPoint?, ufo: CityWorldDirector.UFOEvent, kaiju: KaijuPose, seconds: Double) -> CGPoint { if let hover { return hover }
-    let monster = IsoProjection.project(kaiju.x, kaiju.y, Scale.kaijuHeight * 0.7)
+    let monster = IsoProjection.project(kaiju.x, kaiju.y, Scale.kaijuAimZ)
     if kaiju.state == .roarSalute { return monster }
     if ufo.visible, ufo.beam > 0.72 { return ufo.projectedCenter }
     if let busyCPU { return IsoProjection.project(busyCPU.x, busyCPU.y, CivicArchetype.slabHeight) }
     return ufo.visible && Motion.cycle(seconds, period: 12) < 7 ? ufo.projectedCenter : monster } }
 // MARK: - Aerial landmarks
 enum CityVoxelAerial {
-  static let scale: CGFloat = 2, ufoScale: CGFloat = 1.25, beamRadius: CGFloat = 1.6, ufoRadius = 108, ufoKeel = -80, ufoCrown = 86, ufoBeaconZ = 9, balloonBurnerZ = 35
+  static let scale = Scale.balloonScale, ufoScale = Scale.saucerScale, beamRadius: CGFloat = 1.6, ufoRadius = 108, ufoKeel = -80, ufoCrown = 86, ufoBeaconZ = 9, balloonBurnerZ = 35
   private static let balloonMouthZ = 54, cyan: UInt32 = 0x58E8F2, amber: UInt32 = 0xFFA94C, beaconPulses: [UInt8] = [255, 211, 155, 105, 140, 193]
   static let ufoSockets = (0..<16).map { index in let heading = Double(index) * .pi / 8
     return SIMD2(Int((103 * cos(heading)).rounded()), Int((103 * sin(heading)).rounded())) }
@@ -1406,13 +1406,13 @@ enum CityVoxelAerial {
         x += width } } } }
 // MARK: - Eldritch visitors
 enum CityVoxelEldritch {
-  static let cthulhuScale = Scale.stature(12, crown: 75), rimTentacleScale = Scale.stature(9, crown: 49)
+  static let cthulhuScale = Scale.abyssScale, rimTentacleScale = Scale.tentacleScale
   // The planted hook bottoms out at local Z=20 on all three variants.
   // The body rises independently from ten submerged texels at the waterline.
-  static let abyssBaseZ = -Scale.world(20) * rimTentacleScale
-  static let cthulhuBaseZ = -Scale.world(10) * cthulhuScale
+  static let abyssBaseZ = -20 * Scale.pitch(rimTentacleScale)
+  static let cthulhuBaseZ = -10 * Scale.pitch(cthulhuScale)
   static let cthulhuAngle = 15, rimTentacleAngle = 12, rimTentacleLanes: [CGFloat] = [-16, -10, -4, 3, 9, 16]
-  static func rimTentacleRoot(on edge: CGPoint, lane: CGFloat) -> CGPoint { .init(x: edge.x + lane, y: edge.y + Scale.world(18) * rimTentacleScale) }
+  static func rimTentacleRoot(on edge: CGPoint, lane: CGFloat) -> CGPoint { .init(x: edge.x + lane, y: edge.y + 18 * Scale.pitch(rimTentacleScale)) }
   private static func rimWave(_ beat: Int) -> Float { [0, 1, 0, -1][beat & 3] }
   private static func gripJoint(_ variant: Float, _ wave: Float) -> XYZ { .init(46 + variant * 4, 10 * (variant - 1) + wave * 3, 23) }
   static func rimTentacleGrip(at root: CGPoint, variant: Int, beat: Int) -> CGPoint {
@@ -1509,7 +1509,7 @@ enum CityVoxelEldritch {
     if blot < 3 { return teal }
     if blot == 31 && v < 0.4 { return ridge }
     return v > 0.5 && blot > 26 ? high : sea }
-  static let yellowKingScale: CGFloat = 4, theaterScale: CGFloat = 2.65
+  static let yellowKingScale = Scale.kingScale, theaterScale = Scale.theaterScale
   static let theaterAngle = 1, kingOffset = -9, brazierX = 21, brazierY = 25
   static let yellowKingHeight = yellowKingModel(0).worldBox(at: .zero).maxZ, theaterDeckHeight = theaterRise(at: 27)
   static func theaterRise(at x: Int) -> CGFloat { Scale.world(x < 29 ? 3 : x < 32 ? 2 : x < 34 ? 1 : 0) * theaterScale }
@@ -1689,7 +1689,7 @@ struct CityAbyssMonolith: Sendable, Equatable { let variant: Int, center: CGPoin
   var height: CGFloat { CityAbyssBasalt.shapes[variant].height }
   var stackKey: String { CityAbyssBasalt.shapes[variant].key } }
 enum CityAbyssBasalt {
-  static let scale: CGFloat = 4
+  static let scale = Scale.basaltScale
   struct Shape: Sendable { let key: String, model: ActorModel
     var footprint: CGRect { model.worldBox(at: .zero).footprint }
     var height: CGFloat { model.worldBox(at: .zero).maxZ }
@@ -1719,7 +1719,7 @@ enum CityAbyssBasalt {
         s.box(x, y, z, 1, depth, rise, color, material: seam == 2 && level > 1 ? .metal : .slate, ao: seam == 0 || level == 0 ? 76 : 26) } } }, scale: scale)) } }
 // MARK: - Fantasy vignettes
 enum CityBirdModels {
-  static let scale = Scale.rigPitch(metres: 0.72, texels: 16), keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
+  static let scale = Scale.gullScale, keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
   private static let plumage: [CityVoxelStack.Block] = [.init(-3, -1, 1, 7, 2, 2, 0x535D6C), .init(1, -1, 2, 3, 2, 2, 0x9D9F96), .init(-6, -1, 2, 3, 2, 1, 0x555A65)]
   static func woodBird(beat: Int) -> CityVoxelStack { let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0
     var stack = Voxels()
@@ -1797,7 +1797,7 @@ enum CityVoxelFantasy {
     let cream: UInt32 = 0xFFF2CA
     s.box(x - 1, y - 1, top + 2, r >= 6 ? 3 : 1, 2, 1, cream, emission: 18)
     if r >= 5 { s.joint(.init(x - r + 2, y + 1, top + 2, 2, 2, 1, cream, glow: 18), .init(x + 2, y - r + 1, top + 1, 2, 2, 1, cream, glow: 18), .init(x + 1, y + r - 1, top - 2, 3, 1, 2, cream, glow: 18)) } }
-  static let skySculptDensity = 2, dragonScale = Scale.stature(9, crown: 78), dragonSwiftScale = Scale.rigPitch(metres: 0.64, texels: 16)
+  static let skySculptDensity = Scale.dragonSampling, dragonScale = Scale.dragonScale, dragonSwiftScale = Scale.swiftScale
   private static let dragonStroke = [1, 11, 16, 10, 0, -8, -12, -6]
   static func dragonWing(phase: Double) -> Int { Int(phase * Double(dragonStroke.count)) & (dragonStroke.count - 1) }
   static func dragonKey(wing: Int) -> String { "fantasy.dragon.\(wing)" }

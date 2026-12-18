@@ -67,13 +67,13 @@ struct CityVoxelStack: Sendable {
             hi = simd_max(hi, a + simd_max(u, .zero) + simd_max(v, .zero)
                           + SIMD3(0, 0, box.high.z - box.low.z)) }
         if !lo.z.isFinite { lo = .zero; hi = .zero }
-        let unit = scale / Self.groundTexelsPerWorldUnit
+        let unit = CityScale.pitch(scale)
         return CityWorldBox(minX: center.x + CGFloat(lo.x) * unit, maxX: center.x + CGFloat(hi.x) * unit,
                             minY: center.y + CGFloat(lo.y) * unit, maxY: center.y + CGFloat(hi.y) * unit,
                             minZ: z + CGFloat(lo.z) * unit, maxZ: z + CGFloat(hi.z) * unit) }
     func projectedBounds(at anchor: CGPoint, angle: Int = 0, scale: CGFloat = 1) -> CGRect {
         guard let rect = bounds(in: Projection(angle: angle), scale: 1) else { return .null }
-        let unit = scale * IsoProjection.s / Self.groundTexelsPerWorldUnit
+        let unit = scale * CityScale.projectedTexel
         return CGRect(x: anchor.x + CGFloat(rect.left) * unit, y: anchor.y + CGFloat(rect.top) * unit,
                       width: CGFloat(rect.width) * unit, height: CGFloat(rect.height) * unit) }
     private struct Box: Sendable { var low, high: SIMD3<Float>

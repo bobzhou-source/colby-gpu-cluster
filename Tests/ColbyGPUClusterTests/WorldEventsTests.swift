@@ -15,8 +15,8 @@ final class CityWorldDirectorTests: XCTestCase {
         return (name, scape, paths, layout, scape.plots.first { !$0.isCivic }!)
     }
 
-    private lazy var colby = fixture("Colby", CityRenderHarness.fixture(.colby, date: now))
-    private lazy var demo = fixture("Demo", CityRenderHarness.fixture(.demo, date: now))
+    private lazy var colby = fixture("Colby", CityScenario.fixture(.colby, date: now))
+    private lazy var demo = fixture("Demo", CityScenario.fixture(.demo, date: now))
     private let quietWorld = WorldState(field: .init(w: 1, h: 1)).snapshot()
 
     /// Half of 16 GPUs free, nothing queued, no faults: a healthy cluster.
@@ -474,7 +474,7 @@ final class CityWorldDirectorTests: XCTestCase {
     }
 
     func testEveryShowcaseProducesItsVignette() throws {
-        let broken = try CityRenderHarness.drainedSnapshot(CityRenderHarness.fixture(.colby, date: now), node: colby.gpuPlot.node.name)
+        let broken = try CityScenario.drainedSnapshot(CityScenario.fixture(.colby, date: now), node: colby.gpuPlot.node.name)
         let drained = fixture("Drained showcase", broken)
         let host = drained.gpuPlot
         for showcase in CityFantasyShowcase.allCases {
@@ -547,13 +547,13 @@ final class WorldEventsTests: XCTestCase {
         XCTAssertEqual(rig.x, 1)
     }
     private let now = Date(timeIntervalSinceReferenceDate: 710_000_000)
-    private static let city = CityScape.build(snapshot: CityRenderHarness.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 710_000_000)))
+    private static let city = CityScape.build(snapshot: CityScenario.fixture(.demo, date: Date(timeIntervalSinceReferenceDate: 710_000_000)))
     private static let paths = CitySceneStaticPaths(scape: city)
     private static let field = WorldField(scape: city, paths: paths)
 
     func testLoadedCitySharesTheBridgeBetweenFreightAndCommuters() throws {
         var prior: ClusterSnapshot?
-        let snapshot = try CityRenderHarness.replay("w43-freight-1w", at: now, prior: &prior, ledger: CityWorldSimulation().siteLedger)
+        let snapshot = try CityScenario.replay("w43-freight-1w", at: now, prior: &prior, ledger: CityWorldSimulation().siteLedger)
         let network = CityFleet.Network(scape: CityScape.build(snapshot: snapshot))
         let depot = try XCTUnwrap(network.depot)
         var fleet = CityFleet(network: network)
@@ -583,7 +583,7 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testVanReservesBothStripesWhenItCannotWaitBetweenThem() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         let traffic = city.trafficControl, style = CityScale.Vehicle.van
         let stripes = traffic.crosswalks.filter(\.crossesHorizontal)
         for entry in stripes {
@@ -685,9 +685,9 @@ final class WorldEventsTests: XCTestCase {
             }
         }
         try check("Demo", Self.city, Self.paths)
-        let colby = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let colby = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         try check("Colby", colby, .init(scape: colby))
-        let civic = CityScape.build(snapshot: CityRenderHarness.fixture(.civic, date: now))
+        let civic = CityScape.build(snapshot: CityScenario.fixture(.civic, date: now))
         try check("Civic", civic, .init(scape: civic))
         let live = CityScape.build(snapshot: LocomotionTests.liveColby)
         try check("Live Colby", live, .init(scape: live))
@@ -822,7 +822,7 @@ final class WorldEventsTests: XCTestCase {
     }
     func testTierQueueCanTakeEitherHostWithoutStartingAnOutbreak() throws {
         var prior: ClusterSnapshot?
-        let before = try CityRenderHarness.replay("maintenance", at: now, prior: &prior, ledger: .init())
+        let before = try CityScenario.replay("maintenance", at: now, prior: &prior, ledger: .init())
         let city = CityScape.build(snapshot: before), paths = CitySceneStaticPaths(scape: city)
         for host in ["n1", "n2"] {
             let sim = CityWorldSimulation()
@@ -872,7 +872,7 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testEachCordonEnclosesOnlyItsOwnPlotOnSharedHosts() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         let field = WorldField(scape: city, paths: CitySceneStaticPaths(scape: city))
         let shared = city.blocks.filter { $0.plotIDs.count > 1 }
         XCTAssertFalse(shared.isEmpty)
@@ -889,7 +889,7 @@ final class WorldEventsTests: XCTestCase {
     }
 
     func testSporeTicksDepositDiffuseAndDecayLocally() throws {
-        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: CityScenario.fixture(.colby, date: now))
         let field = WorldField(scape: city, paths: .init(scape: city)), plot = try XCTUnwrap(city.plots.first(where: \.isCivic))
         let id = plot.id, ord = try XCTUnwrap(field.ordinal[id]), r = plot.footprint
         let cells = field.cells(in: r).filter { field.plot[$0] == ord && field.flags[$0] & WorldField.walkable != 0 }
@@ -1006,7 +1006,7 @@ final class WorldEventsTests: XCTestCase {
 
     func testSpillRarity() throws {
         XCTAssertEqual(CityRenderBenchmark.Cycle().frame(360).directives.world.spillCount, 0)
-        let snapshot = CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: now))
+        let snapshot = CityScenario.healthySnapshot(CityScenario.fixture(.colby, date: now))
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
         sim.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
         let scene = sim.frame(scape: city, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
@@ -1765,7 +1765,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
     }
 
     func testShowcaseHitsVisibleUpperWallFromDryBroadside() throws {
-        let snapshot = CityRenderHarness.fixture(.demo, date: now), scape = CityScape.build(snapshot: snapshot)
+        let snapshot = CityScenario.fixture(.demo, date: now), scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
         world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
         let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)

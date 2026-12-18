@@ -471,14 +471,9 @@ extension CityIntent where Place == CGPoint {
     guard available(at: now) else { return nil }
     let r = CityScale.kaijuRadius
     let stride = max(1, Int((r / field.cell).rounded()))
-    let width = CGFloat(field.w) * field.cell, depth = CGFloat(field.h) * field.cell
-    let bounds = CGRect(origin: field.origin, size: .init(width: width, height: depth))
-    let inset = min(r, min(width, depth) / 5)
-    let interior = bounds.cityInset(inset)
+    let bounds = field.groundBounds, width = bounds.width, depth = bounds.height
+    let interior = bounds.cityInset(r)
     let reach = min(max(width, depth), 12 * r)
-    // A parking apron can lie across otherwise open terrain. Include the
-    // same broad-phase clearance used by slideGiant, not just buildings.
-    let occupied = motion.occupancy
     func open(_ q: CGPoint) -> Bool {
       func obstructs(_ b: borrowing Locomotion.Body) -> Bool {
         guard b.surface == .ground, !b.winching, abs(b.p.z) < 2 else { return false }
@@ -487,10 +482,6 @@ extension CityIntent where Place == CGPoint {
       }
       if motion.table.street.indices.contains(where: { obstructs(motion.table.street[$0]) }) ||
          motion.table.active.indices.contains(where: { obstructs(motion.table.active[$0]) }) { return false }
-      for i in occupied.shapes.indices where occupied.shapes[i].style != nil {
-        let center = occupied.positions[i], gap = r + CGFloat(occupied.shapes[i].radius) + 0.4
-        if cityPointSegmentDistance(center, p, q) < min(gap, center.cityDistance(p)) { return false }
-      }
       return true
     }
     let minLeg = min(5 * r, min(width, depth) / 3)
@@ -500,26 +491,33 @@ extension CityIntent where Place == CGPoint {
     let pitch = min(stride, max(1, min(field.w, field.h) / 6))
     let start = Int(draw(seed: seed) * Double(pitch))
     var choice: CGPoint?, best = -CGFloat.infinity
-    for y in Swift.stride(from: start, to: field.h, by: pitch) {
-      for x in Swift.stride(from: start, to: field.w, by: pitch) {
-        let i = y * field.w + x, q = field.center(i), d = p.cityDistance(q)
-        guard d >= connector, d <= reach, interior.contains(q), field.clearance(i) >= r,
-              field.walkerDepth(q) < 0.5, !nearRecent({ $0.cityDistance(q) < minLeg * 0.5 }) else { continue }
-        let forward = heading?.dot(p.cityUnit(to: q)) ?? 0
-        let edge = min(q.x - interior.minX, interior.maxX - q.x, q.y - interior.minY, interior.maxY - q.y)
-        let shoulder = 1 - min(1, edge / r)
-        let score = d / reach + 0.5 * draw(seed: seed) - abs(forward - 0.25) + 0.8 * shoulder
-          - (d < minLeg ? 2 : 0) - (forward < -0.75 ? 3 : 0)
-        guard score > best, motion.kaijuWalkable(from: p, to: q, field: field), open(q) else { continue }
-        let n = Int(ceil(2 * d / field.cell)), delta = p.cityUnit(to: q)
-        guard (1...n).allSatisfy({ k in
-          let a = p.cityShift(delta, d * CGFloat(k) / CGFloat(n))
-          guard let j = field.index(a) else { return false }
-          return field.clearance(j) >= r && field.islandOrd[Int(field.plot[j])] == false
-        }) else { continue }
-        (choice, best) = (q, score)
+    func scan(from start: Int, by pitch: Int, historyRadius: CGFloat) {
+      for y in Swift.stride(from: start, to: field.h, by: pitch) {
+        for x in Swift.stride(from: start, to: field.w, by: pitch) {
+          let i = y * field.w + x, q = field.center(i), d = p.cityDistance(q)
+          guard d >= connector, d <= reach, interior.contains(q), field.clearance(i) >= r,
+                field.walkerDepth(q) < 0.5, !nearRecent({ $0.cityDistance(q) < historyRadius }) else { continue }
+          let forward = heading?.dot(p.cityUnit(to: q)) ?? 0
+          let edge = min(q.x - interior.minX, interior.maxX - q.x, q.y - interior.minY, interior.maxY - q.y)
+          let shoulder = 1 - min(1, edge / r)
+          let score = d / reach + 0.5 * draw(seed: seed) - abs(forward - 0.25) + 0.8 * shoulder
+            - (d < minLeg ? 2 : 0) - (forward < -0.75 ? 3 : 0)
+          guard score > best, motion.kaijuWalkable(from: p, to: q, field: field), open(q) else { continue }
+          let n = Int(ceil(2 * d / field.cell)), delta = p.cityUnit(to: q)
+          guard (1...n).allSatisfy({ k in
+            let a = p.cityShift(delta, d * CGFloat(k) / CGFloat(n))
+            guard let j = field.index(a) else { return false }
+            return field.clearance(j) >= r && field.islandOrd[Int(field.plot[j])] == false
+          }) else { continue }
+          (choice, best) = (q, score)
+        }
       }
     }
+    scan(from: start, by: pitch, historyRadius: minLeg * 0.5)
+    // A crowd can narrow a shoulder to one body length. Search all cells
+    // before waiting; keep both past stops excluded, but don't exclude the
+    // entire shoulder just because the current foot is the last stop.
+    if choice == nil { scan(from: 0, by: 1, historyRadius: connector) }
     guard let choice else {
       finish(at: now, dwell: rest(seed: seed))
       return nil

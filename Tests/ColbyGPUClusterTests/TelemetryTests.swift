@@ -1036,7 +1036,7 @@ final class ClusterMoodTests: XCTestCase {
         clusterUsername: "avery",
         localUsername: "mood-fx-test"
     )
-    private static let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.demo))
+    private static let scape = CityScape.build(snapshot: CityScenario.fixture(.demo))
 
     private func mood(telemetry: GPUTelemetrySnapshot = .empty, now: Date = ClusterMoodTests.now) -> ClusterMood {
         ClusterMood.build(scape: Self.scape, identity: Self.identity, telemetry: telemetry, now: now)
@@ -1059,7 +1059,7 @@ final class ClusterMoodTests: XCTestCase {
 
     func testQueueWeatherRisesAndFallsWithoutBeingResetByOverride() {
         let world = CityWorldSimulation(), paths = CitySceneStaticPaths(scape: Self.scape)
-        var snapshot = CityRenderHarness.fixture(.demo, date: Self.now)
+        var snapshot = CityScenario.fixture(.demo, date: Self.now)
         func render(_ offset: Double, queue: Double? = nil, override: WeatherTier? = nil) -> CityFrameState {
             let date = Self.now + offset
             if let queue { (snapshot.generatedAt, snapshot.queue10m) = (date, queue) }
@@ -1095,7 +1095,7 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     func testLegacyQueuePressureUsesRequestedGPUsRatherThanJobCount() {
-        var snapshot = CityRenderHarness.fixture(.demo, date: Self.now)
+        var snapshot = CityScenario.fixture(.demo, date: Self.now)
         let request = JobGPURequest(type: nil, count: snapshot.totalGPUs / 2)
         snapshot.pending = [.init(id: "gpu", user: "peer", name: "wide", reason: "Resources", limitSeconds: nil, gpuRequests: [request]),
                             .init(id: "cpu", user: "peer", name: "cpu", reason: "Resources", limitSeconds: nil)]

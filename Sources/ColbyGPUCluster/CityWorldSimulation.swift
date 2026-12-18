@@ -2820,13 +2820,17 @@ final class CityWorldSimulation {
         let pose: KaijuPose?
         var route: [CityPathGraph.Edge]?
         var component: [CGFloat]?
-        func reaches(_ base: CGPoint) -> Bool {
+        func reaches(_ base: CGPoint, _ budget: CGFloat) -> CGFloat? {
+            // A live response is a journey, not a photo shoot. A nearby wall
+            // can be on the far side of a parking row or an entire canyon.
+            let speed = CGFloat(Locomotion.Kind.kaiju.trait.vmax)
+            if !showcase && start.cityDistance(base) >= budget * speed { return nil }
             // A failed A* exhausts the starting component. Reuse it for the
             // next aperture, but always sweep the exact off-centre final edge.
             if let component, let goal = field.index(base), !component[goal].isFinite {
                 guard let source = field.index(start), field.walkerNeighbors(of: goal, radius: CityScale.kaijuRadius, where: { i in
                     component[i].isFinite && state.motion.kaijuWalkable(from: i == source ? start : field.center(i), to: base, field: field)
-                }) else { return false }
+                }) else { return nil }
             }
             let path = showcase ? state.kaijuStagePath(to: base) : state.kaijuPath(from: start, to: base) { distances, goal in
                 // The failed goal used the proposed foot instead of its cell
@@ -2837,9 +2841,11 @@ final class CityWorldSimulation {
                 }) else { return }
                 component = distances
             }
-            guard path.last?.end == base else { return false }
+            guard path.last?.end == base else { return nil }
+            let seconds = showcase ? 0 : path.reduce(CGFloat.zero) { $0 + $1.length } / speed
+            guard seconds < budget else { return nil }
             route = path
-            return true
+            return seconds
         }
         if showcase {
             // Ground responders use the same paved standoff planner as dispatch.
@@ -2868,7 +2874,7 @@ final class CityWorldSimulation {
         return pose.map { (pose: $0, route: route) } }
         private func vantage(_ plots: [CityPlot], _ id: String?, _ field: WorldField,
                          dry: Bool, response: ((CGPoint, CGPoint) -> Bool)? = nil,
-                         reachable: (CGPoint) -> Bool) -> (pose: KaijuPose, groundResponse: Bool)? {
+                         reachable: (CGPoint, CGFloat) -> CGFloat?) -> (pose: KaijuPose, groundResponse: Bool)? {
         if let id, plans[id]?.isEmpty != false || planBlocked.contains(id) { return nil }
         let solid: Set<WorldSpace.Statics.Tag> = [.building, .shop, .terrain, .bridge, .campground]
         // Live attacks can plant their feet on an open apron. Only the dry
@@ -2954,9 +2960,12 @@ final class CityWorldSimulation {
                             // preview can trade some framing for a real ground approach.
                             let rank = (id == nil ? 0 : misses, band, misses, grade)
                             if Task.isCancelled { return nil }
-                            guard rank < score, reachable(base) else { continue }
-                            (score, best) = (rank, .init(x: base.x, y: base.y, heading: heading, bob: 0,
-                                stride: 0, liveliness: 0, target: target, strike: plan.id, targetZ: hitZ)) }
+                            guard rank < score else { continue }
+                            let sameBand = (rank.0, rank.1, rank.2) == (score.0, score.1, score.2)
+                            guard let travel = reachable(base, sameBand ? score.3 - grade : .infinity) else { continue }
+                            score = (rank.0, rank.1, rank.2, grade + travel)
+                            best = .init(x: base.x, y: base.y, heading: heading, bob: 0,
+                                stride: 0, liveliness: 0, target: target, strike: plan.id, targetZ: hitZ) }
                     } } } }
         return best.map { ($0, score.2 == 0) } }
     }
@@ -3121,7 +3130,9 @@ final class CityWorldSimulation {
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
             let accept = tick >= stamp || show != nil, proposed = show == nil || showcase ? sky.signals.thermal : nil
-            let lure = accept && !showcase ? state.thermalOrder(proposed) : proposed
+            // First publish the traffic hulls for this layout. Otherwise a cold
+            // start certifies a shortcut through a not-yet-indexed garage.
+            let lure = accept && !showcase ? state.thermalOrder(state.clock.step > 1 ? proposed : nil) : proposed
             let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase, state: state) : nil
             let pose = state.stepKaiju(toward: staged?.pose, approach: staged?.route, lure: lure, showcase: showcase,
                 applySignals: accept, salute: salute, date: tick, still: still, flash: light)
@@ -3456,7 +3467,7 @@ struct CityLiveQueue {
                 item.payload(&c) }
             if let phase { CityFrameProfiler.stop(phase, drawStart) } }
         CityFrameProfiler.stop(.depthDraw, start) } }
-enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight = CGFloat(20 * 3) / CityScale.groundTexelsPerWorldUnit
+enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHeight = CityScale.world(20) * scale
     private static let canopySlots = [4, 0, 8, 2, 6, 1, 7], gravel: [UInt32] = [0xA89B85, 0xAEA18B, 0xA09780, 0xA99D87]
     private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
     struct Growth { let weeds, moss, saplings: Int
@@ -3547,7 +3558,7 @@ extension CityRenderer {
         let variant = cityStableByteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale)
         let layout = wear.footingsOnly ? p.civicArchetype : nil, key = "site.ground.\(w).\(d).\(wear.wearByte).true.\(variant).\(layout?.rawValue ?? "")"
         drawVoxel(context: &context, key: key, at: IsoProjection.project(p.x, p.y, z), surfaceZ: z, scale: scale, nearbyLights: false) {
-            let f = CityScale.groundTexelsPerWorldUnit / scale
+            let f = CityScale.density(scale)
             func texels(_ r: CGRect) -> CGRect { .init(x: r.minX * f, y: r.minY * f, width: r.width * f, height: r.height * f) }
             let pads = layout?.halls.map { texels($0.footprint) } ?? [], silo = layout.map { texels($0.silo.footprint) }
             return CitySiteSuccession.ground(width: w, depth: d, civic: true, wear: wear, variant: variant, foundations: pads, silo: silo) } } }

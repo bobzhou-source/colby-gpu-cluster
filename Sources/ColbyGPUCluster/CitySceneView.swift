@@ -262,8 +262,8 @@ enum CitySceneChoice: String, CaseIterable {
     private(set) var snapshot: ClusterSnapshot
     var pollingInterval: TimeInterval { last < 0 ? WorldClock.dt : last == 0 ? 3 - WorldClock.dt : 3 }
 
-    init(date: Date) { let colby = CityRenderHarness.fixture(.colby, date: date)
-        var healthy = CityRenderHarness.healthySnapshot(colby)
+    init(date: Date) { let colby = CityScenario.fixture(.colby, date: date)
+        var healthy = CityScenario.healthySnapshot(colby)
         healthy.leases = nil; healthy.staleLeases = []; healthy.stamp(at: date)
         healthy.cpuPending = healthy.cpuPending.map { var job = $0; job.reqNodes = ["n3"]; return job }
         (start, seed, snapshot, stormQueue) = (date, healthy, healthy, Array(colby.gpuPending.prefix(6))) }
@@ -296,7 +296,7 @@ enum CitySceneChoice: String, CaseIterable {
             case 174: promote("n25", cpu: true)
             case 180: snapshot.pending = stormQueue
             case 228: snapshot.pending = []
-            case 267: snapshot = try! CityRenderHarness.drainedSnapshot(snapshot, node: "n8")
+            case 267: snapshot = try! CityScenario.drainedSnapshot(snapshot, node: "n8")
             case 294:
                 let i = snapshot.nodes.firstIndex { $0.name == "n8" }!
                 snapshot.nodes[i] = seed.nodes[i]
@@ -348,8 +348,8 @@ enum CitySceneChoice: String, CaseIterable {
         case .demoCycle:
             let cycle = Timeline(date: date)
             (timeline, snapshot) = (cycle, cycle.snapshot)
-        case .decay: snapshot = CityRenderHarness.vacantSnapshot(date: date)
-        case .zombies: snapshot = CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: date))
+        case .decay: snapshot = CityScenario.vacantSnapshot(date: date)
+        case .zombies: snapshot = CityScenario.healthySnapshot(CityScenario.fixture(.colby, date: date))
         case .carcosa, .cthulhu, .godzilla, .golem, .meteor, .shroud, .queue:
             let recipe = switch choice {
             case .carcosa: "stage"
@@ -357,12 +357,12 @@ enum CitySceneChoice: String, CaseIterable {
             case .golem: "rebirth"; case .meteor: "meteor"
             case .shroud: "shroud"
             default: "avenue" }
-            snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior, ledger: world.siteLedger) }
+            snapshot = try! CityScenario.replay(recipe, at: date, prior: &prior, ledger: world.siteLedger) }
         director = CitySceneDriver(world)
         self.prior = prior }
     func observation(at date: Date, world: WorldSnapshot? = nil) -> WorldObservation {
         if choice == .meteor, !promoted, let prior, let startedAt, date.timeIntervalSince(startedAt) >= CityWorldDirector.handoffDelay {
-            promoted = CityRenderHarness.promoteHandoff(&snapshot, prior: prior) }
+            promoted = CityScenario.promoteHandoff(&snapshot, prior: prior) }
         let observation = timeline?.observation(at: date, world: world)
             ?? snapshot.stamped(at: choice == .shroud ? date.addingTimeInterval(-190) : date).fixtureObservation()
         latest = observation

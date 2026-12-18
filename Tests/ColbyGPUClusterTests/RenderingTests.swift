@@ -68,7 +68,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
     func testLeasedUFOClearsRoofs() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
-        let snapshot = CityRenderHarness.fixture(.colby, date: date), city = CityScape.build(snapshot: snapshot)
+        let snapshot = CityScenario.fixture(.colby, date: date), city = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
         var next = date
         for plot in city.plots where !plot.isCivic {
@@ -245,7 +245,7 @@ final class CityBaseLayerTests: XCTestCase {
     func testTourCaptureAppendsLivePublications() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshot = CityRenderHarness.fixture(.colby), sim = CityWorldSimulation()
+        let snapshot = CityScenario.fixture(.colby), sim = CityWorldSimulation()
         let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
         sim.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false,
                       observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
@@ -281,7 +281,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
 
     func testPlotsOnlyDrawTheirOwnDecals() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby))
         var field = WorldField(scape: scape, paths: CitySceneStaticPaths(scape: scape))
         let a = try XCTUnwrap(field.plot.firstIndex { $0 > 0 }), first = field.plot[a]
         let b = try XCTUnwrap(field.plot.firstIndex { $0 > 0 && $0 != first }), second = field.plot[b]
@@ -828,7 +828,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
 
     func testStormGradesExposedBedrockAndCanyonStone() throws {
-        let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.colby))
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby))
         let paths = CitySceneStaticPaths(scape: scape)
         let bounds = paths.groundWorldBounds
         let canyon = try XCTUnwrap(paths.canyon)

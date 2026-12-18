@@ -468,7 +468,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
       tip(title, at: p)
     } else if let bubble, opacity > 0, let p = hitSink.bubbleAnchor(for: bubble.target, entityID: bubble.entityID, viewport: window), let title = why(bubble.target) {
       tip(title, at: p, opacity: opacity, pointer: true) } }
-  private func configured(_ frame: CityFrameState, _ field: Frame) -> Self {
+  func configured(_ frame: CityFrameState, _ field: CityVoxelFrame) -> Self {
     var renderer = self
     let directives = frame.directives
     (renderer.telemetry, renderer.power, renderer.atmosphere) = (directives.telemetry, directives.power, frame.atmosphere)
@@ -639,8 +639,8 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
         !power.brownout(plot.id), frame.directives.telemetry[plot.id]?.isStalled != true, let tallest = eraHost(for: plot) {
         let angle = Director.searchlightAngle(plotID: plot.id, beat: fxTime), roof = pavilionRoof(plot, tallest)
         enqueueSearchlight("searchlight-\(plot.id)", roof: roof, angle: angle,
-                           target: lock ? project(kaiju.x, kaiju.y, 8) : pass.frame.directives.focalPoint,
-                           targetZ: lock ? 8 : roof.z + 6, opacity: actors, pass, &queue)
+                           target: lock ? project(kaiju.x, kaiju.y, Units.kaijuAimZ) : pass.frame.directives.focalPoint,
+                           targetZ: lock ? Units.kaijuAimZ : roof.z + 6, opacity: actors, pass, &queue)
       }
       for hazard in [true, false] { let start = hazard ? frame.hazardSighsByPlot[plot.id] : frame.gentlePuffsByPlot[plot.id]
         if let t = pass.phase(since: start, duration: Simulation.exitPuffDuration, still: 0.32) {
@@ -696,7 +696,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
       aircraft(saucer, .init("ufo-voxel-hull", Aerial.ufoHull), scale: Aerial.ufoScale) { ink in saucerLights(&ink, event: ufo, beat: frame.beat, sample: sample) } }
     let titanBox = titan.worldBox(at: center, surfaceZ: titanZ)
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
-    if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * Units.groundTexelsPerWorldUnit / scale).rounded())
+    if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * CityScale.density(scale)).rounded())
       let hit = bodies.entity("titan", .init(center, titanZ), box: titanBox, bounds: titanBounds, hit: .titan)
       let gaze = pass.hover ?? focus?.cityProjection ?? CityTitanGaze.target(hover: nil, busyCPU: frame.titanWatchPoint, ufo: ufo, kaiju: kaiju, seconds: fxTime)
       let lights = titan.lights
@@ -2512,9 +2512,9 @@ extension CityRenderer {
         let chip = ground(offset.shifted((index.isMultiple(of: 2) ? -0.8 : 0.7) * shift, 0.8 + shift * 0.46))
         let fragment = Model("golem.fragment.\(variant)") { Meadow.fragment(variant) }
         pass.sprites.put(&queue, .init("golem.fragment.\(index).\(i)", chip, box: chip.footprint(0.66, 0.42)),
-                         fragment, angle: (index * 3 + i * 7) & 15, scale: 0.95 + shift * 0.17, nearby: false) } }
+                         fragment, angle: (index * 3 + i * 7) & 15, scale: Units.screeScale(shift), nearby: false) } }
     for (i, offset) in Meadow.beds.enumerated() {
-      enqueueGolemFern(pass, into: &queue, at: ground(offset), index: i, vigor: bloom, scale: 1.12 + CGFloat(i % 4) * 0.17) }
+      enqueueGolemFern(pass, into: &queue, at: ground(offset), index: i, vigor: bloom, scale: Units.fernScale(i)) }
     enqueueGolemDust(pass, into: &queue, id: "golem.meadow-dust", at: ground(xy(1.6, 6.5)), spread: .init(width: 10.5, height: 4.2),
                      strength: 0.48 + 0.52 * bloom)
     let clash = pass.field.directives.world.giantClash
@@ -2990,7 +2990,7 @@ extension CityRenderer {
     for i in 0..<7 { let angle = CGFloat(i) * 2.39996, radius = CGFloat(17 + i % 3 * 5) / 10
       let patch = point.shifted(radius * cos(angle), radius * sin(angle))
       if plot.footprint.contains(patch) {
-        enqueueGolemFern(pass, into: &queue, at: .init(patch, z), index: i + 12, vigor: strength, scale: 1.15, opacity: strength) } } }
+        enqueueGolemFern(pass, into: &queue, at: .init(patch, z), index: i + 12, vigor: strength, scale: Units.scorchedFernScale, opacity: strength) } } }
   private func enqueueFantasy(_ pass: Pass, into queue: inout DrawQueue, ground: inout [CityLiveDraw], titan: TitanPose) {
     let state = pass.frame, f = state.fantasy, sample = pass.sample, time = pass.time, visible = pass.visible.cityInset(-24)
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.contains(project(x, y, z)) }
@@ -3008,7 +3008,7 @@ extension CityRenderer {
         let head = at.projected, bounds = CGRect.citySpan(head, project(tail.x, tail.y, tail.z)).padded(23, 23)
         if pass.visible.intersects(bounds) {
           pass.sprites.put(&queue, Entity("fantasy-meteor-\(id)", at, box: at.footprint(size, 2 * size), bounds: bounds, visual: head.citySquare(10), target: .meteor(id), radius: 8),
-              .init(Fantasy.meteorKey, Fantasy.meteor), angle: Int(time * 6) & 15, scale: size * 1.35, casts: false,
+              .init(Fantasy.meteorKey, Fantasy.meteor), angle: Int(time * 6) & 15, scale: size * Units.meteorScale, casts: false,
               bodyVisible: seen(at.x, at.y, at.z), before: { plume.bolide($0, at.xyz, tail, size: size) }) } } }
     for b in state.directives.world.blasts { ground.append { enqueueBlast(b, pass: pass, ground: $0) } }
     enqueueMythicWork(pass, into: &queue, ground: &ground, plume: plume)
