@@ -609,10 +609,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     // the origin of their backing store, never the camera or gesture anchor.
     private struct Crop {
         let camera: CityCamera, size: CGSize, window: CGRect
-        init(_ view: CityCamera, _ viewport: CGSize, _ inset: CGFloat, scale: CGFloat) {
+        init(_ view: CityCamera, _ viewport: CGSize, _ inset: CGFloat, scale: CGFloat, bias: CGFloat = 0) {
             let limit = CGFloat(CityBaseLayerPolicy.maxTextureSide) / max(1, scale)
-            func margin(_ extent: CGFloat) -> CGFloat { min(ceil(extent * inset), max(0, floor((limit - extent) / 2))) }
-            let x = margin(viewport.width), y = margin(viewport.height)
+            func margin(_ extent: CGFloat, _ amount: CGFloat) -> CGFloat {
+                min(ceil(extent * amount), max(0, floor((limit - extent) / 2)))
+            }
+            let x = margin(viewport.width, inset + bias), y = margin(viewport.height, inset - bias)
             window = CGRect(x: x, y: y, width: viewport.width, height: viewport.height)
             size = CGSize(width: viewport.width + 2*x, height: viewport.height + 2*y)
             camera = .init(scale: view.scale, translation: CGSize(width: view.translation.width + x, height: view.translation.height + y))
@@ -654,12 +656,18 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let zooming = navigation.target != nil && !navigation.isTranslating
             let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
                                                  reduceMotion: reduceMotion, interacting: zooming)
-            let raster = Crop(view, viewport, view.scale == fit.scale ? 0 : zooming ? 0.25 : 0.5, scale: displayScale)
+            let inset: CGFloat = view.scale == fit.scale ? 0.05 : zooming ? 0.21 : 0.5
+            let raster = Crop(view, viewport, inset, scale: displayScale,
+                bias: navigation.isTranslating && view.scale != fit.scale ? navigation.panBias : 0)
             let map = CityCamera(scale: fit.scale * resolution, translation: .init(width: fit.translation.width * resolution, height: fit.translation.height * resolution))
+            // Fit has to carry the first mixed drag + pinch, including its
+            // leading edge. Use spare texture space outside the map on all sides.
+            let survey = Crop(map, CGSize(width: viewport.width * resolution, height: viewport.height * resolution),
+                              0.1, scale: displayScale)
             let atlasKey = AtlasKey(layout: staticPaths.agentLayoutID, observation: scape.observationID,
                 palette: world.palette.key, grade: world.frame.atmosphere.grade, peak: key.peak,
                 flash: CityVoxelFrame.flashLevel(world.frame.lightningFlash(reduceMotion: reduceMotion)), snowEpoch: key.snowEpoch,
-                still: reduceMotion, scale: displayScale, fit: map)
+                still: reduceMotion, scale: displayScale, fit: survey.camera)
             let input = OverlayInput(publication: world.date, date: date, layout: staticPaths.agentLayoutID,
                 camera: raster.camera, band: band, interacting: zooming, still: reduceMotion, theme: store.preferences.appTheme,
                 refresh: refreshState, hover: hover.point.map { CGPoint(x: $0.x + raster.window.minX, y: $0.y + raster.window.minY) },
@@ -667,7 +675,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 hud: tooltipHUD.map { $0.offsetBy(dx: raster.window.minX, dy: raster.window.minY) })
             let job = RenderRequest(input: input, crop: raster, viewport: viewport, scale: displayScale,
                 world: world, scape: scape, paths: staticPaths, palette: palette, bubble: bubble, atlas: atlasKey,
-                atlasSize: CGSize(width: viewport.width * resolution, height: viewport.height * resolution), fit: fit)
+                atlasSize: survey.size, fit: fit)
             NativeCity(request: job, plate: plate, atlas: baseCoordinator.overview, rig: navigation, current: view, sink: hitSink)
                 .allowsHitTesting(false)
             interactionSurface(scape, viewport: viewport, date: date)
@@ -701,6 +709,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
         var deferredIngress = false, zoomed = false
         var prefetched: CityBaseDemand?
+        // Redistribute the same overscan budget along the axis of motion.
+        // Keep both ends buffered: the next tick can reverse the drag.
+        var panBias: CGFloat = 0
         var preparation: Task<Void, Never>?
         // Translation does not change the pitch or the world-space crop of
         // the retained planes, so their normal depth-sorted timeline can run.
@@ -765,11 +776,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         private let condition = NSCondition()
         private var pending: RenderRequest?, stopped = false
         private let present: @MainActor @Sendable (AtlasKey, Pixels) -> Void
-        init(_ present: @escaping @MainActor @Sendable (AtlasKey, Pixels) -> Void) {
+        private let survey: Bool
+        init(survey: Bool, _ present: @escaping @MainActor @Sendable (AtlasKey, Pixels) -> Void) {
+            self.survey = survey
             self.present = present
             let thread = Thread { [self] in run() }
-            thread.name = "City raster"
-            thread.qualityOfService = .userInitiated
+            thread.name = survey ? "City survey" : "City raster"
+            thread.qualityOfService = survey ? .utility : .userInitiated
             thread.start()
         }
         func submit(_ request: RenderRequest?) {
@@ -784,36 +797,27 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let cache = CityVoxelCache.shared
             cache.relightsAsync = true
             let skyPool = CityLayerImage.Pool(), spritePool = CityLayerImage.Pool()
-            var last: AtlasKey?, survey: RenderRequest?, recipes = [CityVoxelCache.Bake]()
+            var last: AtlasKey?, recipes = [CityVoxelCache.Bake]()
             while true {
                 condition.lock()
-                while !stopped && pending == nil && recipes.isEmpty && survey == nil { condition.wait() }
+                while !stopped && pending == nil && recipes.isEmpty { condition.wait() }
                 let done = stopped
-                // A 12 Hz foreground stream must not starve the first coarse
-                // fallback. While the camera is stationary, give the matching
-                // survey one slot, leaving the newest detail in the mailbox.
-                let needsMap = survey != nil && survey?.atlas == pending?.atlas && pending?.input.interacting == false
-                let request = needsMap ? nil : pending
-                if !needsMap { pending = nil }
+                let request = pending
+                pending = nil
                 condition.unlock()
                 if done { return }
                 autoreleasepool {
-                    if let item = request ?? survey {
-                        let overview = request == nil
-                        let pool = overview ? CityLayerImage.Pool() : spritePool
-                        if let pixels = item.render(survey: overview, sprites: pool, sky: skyPool) {
-                            let key = item.atlas
+                    if let item = request {
+                        let key = item.atlas
+                        if let pixels = item.render(survey: survey, sprites: spritePool, sky: skyPool) {
                             Task { @MainActor [present] in present(key, pixels) }
                         }
-                        if overview { survey = nil }
-                        else if last != item.atlas {
-                            if last?.layout != item.atlas.layout || last?.observation != item.atlas.observation || last?.scale != item.scale {
-                                recipes = item.recipes().reversed()
-                            }
-                            last = item.atlas
-                            survey = item
+                        if !survey, last?.layout != key.layout || last?.observation != key.observation || last?.scale != key.scale {
+                            recipes = item.recipes().reversed()
+                            last = key
                         }
                     }
+                    if survey { return }
                     // Budget speculative work independently of frame demand.
                     // A single model is the smallest indivisible raster job.
                     let end = ContinuousClock.now + .milliseconds(3)
@@ -826,6 +830,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let layer = CALayer(), ground = CALayer(), sprites = CALayer()
         private(set) var origin: CityCamera?, plate: CityBaseFrame?
         private var buffer: CityLayerImage?
+        private var plateOrigin: CityCamera?
         init(_ root: CALayer) {
             layer.anchorPoint = .zero
             layer.masksToBounds = true
@@ -848,13 +853,23 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         }
         func rebase(_ base: CityBaseFrame?, scale: CGFloat) {
             guard let base, let origin else { return }
+            // Gestures transform the parent. The plate’s local geometry only
+            // changes when replacing the source tile or its backing camera.
+            let replace = plate?.image !== base.image || ground.contents == nil
+            guard replace || plateOrigin != origin else { return }
+            plateOrigin = origin
             let exact = CityBaseLayerPolicy.samplesOneToOne(pixelScale: base.pixelScale, cameraScale: origin.scale, displayScale: scale)
             ground.minificationFilter = exact ? .nearest : .linear
             ground.frame = CityBaseLayerPolicy.destinationRect(tile: base.projectedRect, camera: origin)
-            if plate?.image !== base.image || ground.contents == nil {
+            if replace {
                 ground.contents = base.display?.contents as AnyObject? ?? base.image
                 plate = base
             }
+        }
+        func spans(_ view: CityCamera, bounds: CGRect) -> Bool {
+            guard let origin, sprites.contents != nil,
+                  view.scale <= origin.scale * CityBaseLayerPolicy.maxMagnification else { return false }
+            return layer.bounds.contains(origin.placing(CityBaseLayerPolicy.visibleProjectedRect(camera: view, viewport: bounds.size)))
         }
         func show(_ view: CityCamera) -> CGRect {
             guard let origin else { return .null }
@@ -870,9 +885,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let request: RenderRequest, plate: CityBaseFrame?, atlas: CityBaseFrame?, rig: Navigation, current: CityCamera, sink: CitySceneHitSink
         final class Surface: NSView {
             let sky = CALayer(), detail: Plane, survey: Plane
-            private var worker: RasterWorker?, last: OverlayInput?, key: AtlasKey?, crop: CGSize?
+            private var worker: RasterWorker?, mapWorker: RasterWorker?, last: OverlayInput?, key: AtlasKey?, crop: CGSize?
             private weak var rig: Navigation?
             private var skyBuffer: CityLayerImage?
+            private var requestedMap: AtlasKey?
             private var base: CityBaseFrame?, overview: CityBaseFrame?, sink: CitySceneHitSink?, settled: CityCamera?
             override var isFlipped: Bool { true }
             override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -884,10 +900,19 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 super.init(frame: .zero)
                 layer = root
                 wantsLayer = true
-                worker = RasterWorker { [weak self] key, pixels in self?.present(key, pixels) }
+                // The full survey can take several hundred milliseconds. It must
+                // never occupy the lane advancing the street crop under a drag.
+                let display: @MainActor @Sendable (AtlasKey, Pixels) -> Void = { [weak self] key, pixels in
+                    self?.present(key, pixels)
+                }
+                worker = RasterWorker(survey: false, display)
+                mapWorker = RasterWorker(survey: true, display)
             }
             required init?(coder: NSCoder) { nil }
-            func stop() { worker?.submit(nil); worker = nil }
+            func stop() {
+                worker?.submit(nil); worker = nil
+                mapWorker?.submit(nil); mapWorker = nil
+            }
             override func layout() { super.layout(); sky.frame = bounds }
             func update(_ city: NativeCity) {
                 let request = city.request
@@ -899,11 +924,24 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     detail.sprites.contents = nil; survey.sprites.contents = nil
                     detail.ground.contents = nil; survey.ground.contents = nil
                 }
-                if key != request.atlas || last != request.input || crop != request.crop.size {
-                    key = request.atlas; last = request.input; crop = request.crop.size
-                    worker?.submit(request)
+                let next = request.atlas
+                // Full-map relighting is speculative while a gesture owns the
+                // camera. Coalesce weather changes without delaying a new world.
+                if requestedMap != next, city.rig.target == nil || requestedMap?.layout != next.layout ||
+                    requestedMap?.observation != next.observation || requestedMap?.fit != next.fit {
+                    mapWorker?.submit(request)
+                    requestedMap = next
                 }
-                detail.rebase(base, scale: request.scale); survey.rebase(overview, scale: request.scale)
+                if key != next || last != request.input || crop != request.crop.size {
+                    let tracking = request.input.interacting && city.rig.target != nil
+                    // In the first part of a pinch the full-map image already
+                    // samples the same world more densely than a new crop. Leave
+                    // the raster lane free for the first pitch above the map.
+                    let redundant = tracking && key == next && last?.publication == request.input.publication &&
+                        city.current.scale <= (survey.origin?.scale ?? 0) && survey.spans(city.current, bounds: bounds)
+                    key = next; last = request.input; crop = request.crop.size
+                    if !redundant { worker?.submit(request) }
+                }
                 show(city.rig.target ?? city.current)
                 CATransaction.commit()
             }
@@ -923,12 +961,26 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             }
             func show(_ view: CityCamera) {
                 CATransaction.begin(); CATransaction.setDisableActions(true)
-                let covered = detail.show(view).contains(bounds)
-                let map = survey.show(view)
-                let useAtlas = !covered && map.contains(bounds) && (survey.origin?.scale ?? 0) >= view.scale / CityBaseLayerPolicy.maxMagnification
-                    && (survey.origin?.scale ?? 0) < (detail.origin?.scale ?? 0)
+                // The survey is denser than Fit. During the first pinch it can
+                // be the best sprite source even when Fit covers every point.
+                let mapIsSharper = last?.interacting == true && (survey.origin?.scale ?? 0) >= view.scale &&
+                    (detail.origin?.scale ?? 0) < view.scale
+                let useAtlas = (mapIsSharper || !detail.spans(view, bounds: bounds)) && survey.spans(view, bounds: bounds)
+                let covered = !useAtlas && detail.show(view).contains(bounds)
+                if !covered { _ = survey.show(view) }
                 detail.layer.isHidden = useAtlas
-                survey.layer.isHidden = !useAtlas && covered
+                survey.layer.isHidden = covered
+                if let key {
+                    if !useAtlas { detail.rebase(base, scale: key.scale) }
+                    if !survey.layer.isHidden {
+                        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: view, viewport: bounds.size)
+                        let plate = base.flatMap { frame in
+                            frame.projectedRect.contains(visible.intersection(frame.key.content)) &&
+                            frame.pixelScale > (overview?.pixelScale ?? 0) ? frame : nil
+                        }
+                        survey.rebase(plate ?? overview, scale: key.scale)
+                    }
+                }
                 CATransaction.commit()
             }
         }
@@ -1093,14 +1145,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             chip("No data", "Check connection, then retry from the menu bar", "exclamationmark.triangle", warning)
         case .refreshing where empty:
             chip("Surveying", "Loading district data", "antenna.radiowave.left.and.right", palette.accent)
-        case .stale:
+        default:
+            // Build the chip with the scene, not on the first stale frame.
+            let hidden = refreshState != .stale
             VStack(alignment: .leading, spacing: 2) {
                 chip("Last known", "Data may be outdated", "clock.arrow.circlepath", warning)
                 if let date = store.lastSuccessfulAt {
                     (Text(AppShellTimestampLabel.successPrefix) + Text(date, style: .relative))
                         .font(.caption2.monospaced())
-                        .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2) } }
-        default: EmptyView() } }
+                        .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2) }
+            }.frame(width: hidden ? 0 : nil, height: hidden ? 0 : nil).clipped()
+                .allowsHitTesting(!hidden).accessibilityHidden(hidden) } }
     private func chip(_ title: String, _ detail: String, _ icon: String, _ tint: Color) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon).font(.system(size: 9, weight: .semibold)).foregroundStyle(tint)
@@ -1276,20 +1331,43 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             // translation must not cancel a predicted zoom on every tick.
             let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
             let mapped = camera.apply(target.invert(center))
-            let margin: CGFloat = target.scale == camera.scale && navigation.isTranslating ? 0.27 : 0.16
-            let overlap = margin + (1 - 1 / ratio) / 2
-            guard abs(mapped.x - center.x) > viewportSize.width * overlap ||
-                  abs(mapped.y - center.y) > viewportSize.height * overlap else { return }
-            func lead(_ velocity: CGFloat, _ span: CGFloat) -> CGFloat {
-                (velocity * 5).clamped(to: -0.20 * span ... 0.20 * span)
+            let translating = target.scale == camera.scale && navigation.isTranslating
+            let dx = target.translation.width - previous.translation.width
+            let dy = target.translation.height - previous.translation.height
+            if translating {
+                let x = abs(dx) / viewportSize.width, y = abs(dy) / viewportSize.height
+                navigation.panBias = 0.18 * (x - y) / max(x, y, 0.001)
             }
-            pose.translation.width += lead(target.translation.width - previous.translation.width, viewportSize.width)
-            pose.translation.height += lead(target.translation.height - previous.translation.height, viewportSize.height)
+            func outside(_ offset: CGFloat, _ delta: CGFloat, _ span: CGFloat) -> Bool {
+                // A leading crop is expected to be off-centre. Don’t resubmit
+                // it until the camera approaches the front, or reverses.
+                // Request the next crop at the centre crossing, before
+                // the previous detail's leading edge is exhausted.
+                let margin: CGFloat = translating ? (offset * delta > 0 ? 0.34 : 0.015) : 0.18
+                return abs(offset) > span * (margin + (1 - 1 / ratio) / 2)
+            }
+            guard outside(mapped.x - center.x, dx, viewportSize.width) ||
+                  outside(mapped.y - center.y, dy, viewportSize.height) else { return }
+            func lead(_ velocity: CGFloat, _ span: CGFloat) -> CGFloat {
+                let cap = (translating ? 0.28 : 0.16) * span
+                return (velocity * 8).clamped(to: -cap ... cap)
+            }
+            pose.translation.width += lead(dx, viewportSize.width)
+            pose.translation.height += lead(dy, viewportSize.height)
         } else {
-            guard factor > 1 ? ratio >= 1.07 : ratio <= 0.90 else { return }
+            // Keep hysteresis for a slow trackpad gesture. A fast pinch can
+            // request the next pitch before reaching the previous prediction.
+            let threshold = max(0.92, 1.06 / pow(factor, 8))
+            guard factor > 1 ? ratio >= threshold : ratio <= 0.90 else { return }
             let anchor = CGPoint(x: (factor * previous.translation.width - target.translation.width) / (factor - 1),
                                  y: (factor * previous.translation.height - target.translation.height) / (factor - 1))
-            pose.zoom(by: pow(factor, 6).clamped(to: 0.80...1.32), anchor: anchor, fittedScale: fittedCamera?.scale)
+            // Reserve pan slack when both recognizers are active. Otherwise
+            // a predicted pitch can exhaust the crop before the next drag
+            // event, alternating coarse and fine requests every display tick.
+            let eccentricity = max(abs(anchor.x / viewportSize.width - 0.5), abs(anchor.y / viewportSize.height - 0.5))
+            let reserve: CGFloat = navigation.drag == nil ? 0.19 : 0.10
+            let limit = 1 + reserve / (0.5 + eccentricity)
+            pose.zoom(by: pow(factor, 15).clamped(to: 0.85...limit), anchor: anchor, fittedScale: fittedCamera?.scale)
         }
         pose.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
         // Input only commits the camera transform. Publish a single new

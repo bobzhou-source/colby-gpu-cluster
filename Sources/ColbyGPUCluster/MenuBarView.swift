@@ -342,10 +342,21 @@ struct MenuBarPanel: View {
             HStack(spacing: 8) {
                 Text("Colby cluster").font(p.display(17)).accessibilityLabel("Colby Cluster")
                 Spacer(minLength: 10)
-                if current, let badge = store.activeTransportBadge {
-                    let suffix = store.lastSuccessfulAt.map { " · \(stale ? "last known " : "")\(DurationText.age(from: $0, to: now))" } ?? ""
+                if current {
+                    // Changing freshness must not insert a new row and resize the
+                    // native camera, both raster planes and every HUD constraint.
+                    let transport = store.activeTransportBadge
+                    let badge = transport == "Hub Live" ? "Hub · live" : transport ?? ""
+                    let hidden = transport == nil && !(city && stale)
+                    let warning = store.isCachedSnapshot ? "Cached snapshot · last known" : "Last known · data may be outdated"
+                    let age = store.lastSuccessfulAt.map { DurationText.age(from: $0, to: now) }
+                    let label = transport == nil ? warning : badge + (stale ? " · last known" : "")
+                    let text = label + (age.map { " · " + $0 } ?? "")
+                    let help = stale ? warning + (age.map { " · \(AppShellTimestampLabel.successPrefix)\($0) ago" } ?? "") : text
                     let health: NodeStatus = store.errorMessage != nil ? .busy : stale ? .partial : .idle
-                    p.badge(health) { p.caption((badge == "Hub Live" ? "Hub · live" : badge) + suffix).lineLimit(1) }.accessibilityLabel(badge + suffix)
+                    p.badge(health) { p.caption(text).lineLimit(1) }.help(help)
+                        .frame(width: hidden ? 0 : nil).clipped().accessibilityHidden(hidden).allowsHitTesting(!hidden)
+                        .accessibilityLabel(transport.map { $0 + (stale ? " · " + help : age.map { " · " + $0 } ?? "") } ?? help)
                 }
                 Button(action: refresh) {
                     Group {
@@ -354,7 +365,7 @@ struct MenuBarPanel: View {
                 }.atlasButton(p).disabled(refreshing).accessibilityLabel(refreshing ? "Refreshing cluster state" : "Refresh cluster state").help("Refresh cluster state")
             }.padding(.leading, panelInset).padding(.trailing, panelInset - 5).frame(height: 37)
                 .above(p.insetRule).above(data.totals).background(p.surface).above(p.rule)
-            if current { ribbons(stale: stale, now: now) }
+            if current { ribbons(stale: stale && !city, now: now) }
         }
     }
     @ViewBuilder private func ribbons(stale: Bool, now: Date) -> some View {
