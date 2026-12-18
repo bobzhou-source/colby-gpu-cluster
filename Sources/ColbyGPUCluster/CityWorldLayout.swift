@@ -514,7 +514,8 @@ extension Locomotion {
     var moving: Bool { goal != nil || !stops.isEmpty }
     mutating func stop() { nodes.removeAll(keepingCapacity: true); stops.removeAll(keepingCapacity: true); intent.cancel(); next = nil; waiting = false; waitingCrosswalk = nil; end = nil }
     mutating func step(_ b: inout Body, graph: CityPathGraph, traffic: CityTrafficControl, speed: CGFloat, dt: Double,
-                       date: Date, vehiclesInCrosswalks: Set<Int> = [], hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool,
+                       date: Date, vehiclesInCrosswalks: Set<Int>, usingShoulders: Bool,
+                       hop: (Int) -> Int?, clear: (CGPoint, CGPoint) -> Bool,
                        lift: (UInt16, CGPoint) -> CGFloat = { _, _ in CivicArchetype.slabHeight }) -> Bool {
       var left = dt; waiting = false; waitingCrosswalk = nil
       while left > 0.00001 && moving {
@@ -526,10 +527,9 @@ extension Locomotion {
         if let next {
           let n = graph.nodes[next]
           var foot = n.point
-          // Arrive at the near curb already on our side of the painted
-          // crossing. Opposite queues otherwise aim for the same point and
-          // deadlock nose-to-nose where neither may leave the stripe.
-          if leg == .sidewalk, let node, n.kind == .sidewalk, let following = nodes.last {
+          // A graph-only trip follows its authored centreline. Only the
+          // physical solver can validate shoulder space and correct contact.
+          if usingShoulders, leg == .sidewalk, let node, n.kind == .sidewalk, let following = nodes.last {
             let tail = graph.nodes[node].point, ahead = graph.nodes[following].point
             let lane = CGFloat(b.kind.trait.radius) * 1.25
             if tail.cityDistance(ahead) > 2 * lane {
@@ -540,7 +540,8 @@ extension Locomotion {
               }
             }
           }
-          if n.kind == .crosswalk {
+          // Enter the stripe on our side so opposing queues can get past.
+          if usingShoulders, n.kind == .crosswalk {
             let from = node.flatMap { graph.nodes[$0].kind == .crosswalk ? $0 : nil }
             let toward = nodes.last.flatMap { graph.nodes[$0].kind == .crosswalk ? $0 : nil }
             if let across = from ?? toward {

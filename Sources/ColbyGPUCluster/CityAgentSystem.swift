@@ -1795,7 +1795,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         else { a.body.p += (q - before) * Float(leg.distance / length) }
       }
     } else if a.moving { let controller = a.body.ctl
-      if a.walk.step(&a.body, graph: nav, traffic: traffic, speed: speed(a), dt: dt, date: stepDate, vehiclesInCrosswalks: vehiclesInCrosswalks, hop: { node in
+      if a.walk.step(&a.body, graph: nav, traffic: traffic, speed: speed(a), dt: dt, date: stepDate,
+                     vehiclesInCrosswalks: vehiclesInCrosswalks, usingShoulders: world != nil, hop: { node in
         guard case .flow(let key) = controller else { return nil }
         guard let field = self.field(key) else { return nil } // build budget; resume next tick
         let next = field.hop(node)
