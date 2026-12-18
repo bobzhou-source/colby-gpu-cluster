@@ -79,12 +79,16 @@ struct CityAtmosphere: Equatable, Sendable {
         0.1 * phi(max(0, storm - 0.8) / 0.4) * (1 - 0.6 * coldness) + dread * (1 + 3 * dread) / 13.7 } }
 
 struct PrecipBatch {
-    static let inks = [0x8FA9B4, 0x8FA9B4, 0x8FA9B4, 0xC3D0D8, 0xF4F7FB, 0x2A2630, 0xFF8A3D]
-    static let alpha = [0.55, 0.40, 0.25, 0.70, 0.92, 0.80, 0.95]
-    var bins = Array(repeating: Path(), count: 7)
+    static let inks = [0xC3D9E9, 0xA9C9E0, 0x93B2C7, 0xD3E0E8, 0xF4F7FB, 0x2A2630, 0xFF8A3D]
+    static let alpha = [0.76, 0.62, 0.50, 0.75, 0.96, 0.80, 0.95]
+    static let bands = 4
+    var bins = Array(repeating: Path(), count: inks.count * bands)
+    mutating func clear() { for i in bins.indices where !bins[i].isEmpty { bins[i] = Path() } }
 }
 enum PrecipKernel {
-    static let tile = 12.0, column = 18.0, maxParticles = 1_200
+    // The pool is immutable: age, wind travel and impact are analytic. No
+    // mutable drop array is rebuilt or advanced when the camera moves.
+    static let column = CityRenderer.maxBuildingWorldHeight + 10, side = 128, maxParticles = side * side
     private static let seeds: [SIMD4<Double>] = (0..<maxParticles).map { j in
         var rng = SplitMix64(state: 0x5EED ^ UInt64(j))
         func unit() -> Double { Double(rng.next() >> 11) * 0x1p-53 }
@@ -92,44 +96,96 @@ enum PrecipKernel {
     static func drift(h: Double, t: Double, wind: SIMD2<Double>, carry: Double, sway: Double) -> SIMD2<Double> {
         let f = 0.35 + 0.45 * h, s = sway * sin(2 * .pi * (f * t + h))
         return wind * (carry * t) + SIMD2(s, -0.5 * s) }
-    static func visible(_ p: CGPoint, z: CGFloat, field: WorldField) -> Bool {
-        field.roofHeight(p.x + 1, p.y + 1) <= z + 1.236 &&
-        field.roofHeight(p.x + 2.5, p.y + 2.5) <= z + 3.09 &&
-        field.roofHeight(p.x + 4.5, p.y + 4.5) <= z + 5.562 }
+    // One representative per dyadic world cell. Refinement adds three
+    // siblings without moving the parent's particle or changing its phase.
+    private static func index(_ x: Int, _ y: Int, _ step: Int) -> (Int, Int) {
+        var i = x, j = y, k = step
+        while k > 1 {
+            let h = CityWeatherFX.hash(i, j) &* 0x45D9F3B
+            k >>= 1
+            i += ((h >> 15) & 1) * k
+            j += ((h >> 22) & 1) * k
+        }
+        return (i, j)
+    }
+    private static func visible(_ p: CGPoint, z: CGFloat, top: CGFloat, motion: Locomotion, canopy: CityWorldBox?) -> Bool {
+        // Travel toward the eye along the isometric projection's null axis.
+        let slope = 2 * IsoProjection.fy / IsoProjection.fz, length = (top - z) / slope
+        func blocks(_ b: CityWorldBox) -> Bool {
+            let enter = max(0, b.minX - p.x, b.minY - p.y, (b.minZ - z) / slope)
+            return enter < min(b.maxX - p.x, b.maxY - p.y, (b.maxZ - z) / slope)
+        }
+        if let canopy, blocks(canopy) { return false }
+        if z < CityBridge.deckCrownZ, blocks(CityBridge.deck.cityBox(0, CityBridge.deckCrownZ)) {
+            let t = max(0, CityBridge.deck.minX - p.x, CityBridge.deck.minY - p.y)
+            if CityBridge.shared.surfaceZ(alongY: p.y + t) > z + slope * t { return false }
+        }
+        var clear = true
+        motion.nearby(CGRect(x: p.x, y: p.y, width: length, height: length)) { _, box in
+            if clear && blocks(box) { clear = false }
+        }
+        return clear
+    }
     static func morph(_ seed: Double, _ coldness: Double) -> Double {
         Curve.ss(0.6 * seed - 0.05, 0.6 * seed + 0.35, coldness) }
     static func emit(time: TimeInterval, atmosphere a: CityAtmosphere, window: CGRect, field: WorldField,
-                     _ emit: (CGPoint, CGFloat, CGFloat, Double, Bool, Bool, Double, Double) -> Void) {
+                     world: WorldSnapshot?, terrain: CityTerrainField?, viewport: CGRect?,
+                     _ emit: (CGPoint, CGFloat, CGFloat, Double, Bool, Bool, Double, Double, Bool) -> Void) {
         let density = 1.6 * a.precip + 0.5 * a.ash
         guard density > 0, !window.isNull, !window.isEmpty, window.width.isFinite, window.height.isFinite else { return }
-        let x0 = Int(floor(window.minX / tile)), x1 = Int(ceil(window.maxX / tile))
-        let y0 = Int(floor(window.minY / tile)), y1 = Int(ceil(window.maxY / tile))
-        let rows = y1 - y0, cols = x1 - x0, tiles = rows * cols
-        guard tiles > 0 else { return }
-        let stride = max(1, (tiles + maxParticles - 1) / maxParticles)
-        let tileCount = (tiles + stride - 1) / stride
-        let count = min(maxParticles / tileCount, Int(min(Double(maxParticles), density * tile * tile).rounded()))
-        guard count > 0 else { return }
-        let ashShare = 0.5 * a.ash / density
-        for slot in Swift.stride(from: 0, to: tiles, by: stride) {
-            let x = Double(x0 + slot % cols) * tile, y = Double(y0 + slot / cols) * tile
-            for j in 0..<count {
-                let seed = seeds[j], h = seed.w, ash = h >= 1 - ashShare
-                let m = morph(h, a.coldness), carry = ash ? 5 : 2 + 4 * m
-                let velocity = ash ? 0.7 : (m < 0.5 ? 9 - 8 * m : 5 - 7.8 * (m - 0.5))
-                let d = drift(h: h, t: time, wind: a.wind, carry: carry, sway: ash ? 0.2 : 0.35 * m)
-                let p = CGPoint(x: x + Motion.cycle(seed.x * tile + d.x, period: tile),
-                                y: y + Motion.cycle(seed.y * tile + d.y, period: tile))
-                let floor = field.roofHeight(p.x, p.y), cell = field.index(p)
-                let ember = ash && h > 0.985 - 0.05 * Double(Curve.phi(cell.map { LogByte.decode(field.fire[$0]) } ?? 0))
-                let fall = ember && cell.map({ field.fire[$0] > 0 }) == true ? -0.4 : velocity
-                let z = floor + max(0, column - floor) * (1 - Motion.cycle(seed.z + fall * time / column, period: 1))
-                guard visible(p, z: z, field: field) else { continue }
-                let heat = cell.map { Double(field.columnHeat($0)) } ?? 0
-                let cold = CityAtmosphere.coldness(tempC: a.tempC + 16 * heat * Curve.ss(6, 0, Double(z - floor)))
-                let local = morph(h, cold)
-                emit(p, z, floor, local, ash, ember, h, 9 - 7.9 * local)
-            } } }
+        let ashShare = 0.5 * a.ash / density, canopy = field.routes?.canopy.box
+        let drift = a.wind * (0.18 + 0.2 * a.coldness)
+        let span = window.insetBy(dx: column * abs(drift.x) * -1 - 1, dy: column * abs(drift.y) * -1 - 1)
+        let pitch = max(1, max(span.width, span.height) / Double(side - 1))
+        let step = 1 << Int(ceil(log2(pitch))), spacing = Double(step)
+        let x0 = Int(floor(span.minX / spacing)), x1 = Int(ceil(span.maxX / spacing))
+        let y0 = Int(floor(span.minY / spacing)), y1 = Int(ceil(span.maxY / spacing))
+        let depth = column - CanyonTerrain.waterZ
+        for row in y0..<y1 { for col in x0..<x1 {
+            let (x, y) = index(col * step, row * step, step)
+            let hash = CityWeatherFX.hash(x, y) &* 0x45D9F3B
+            let seed = seeds[(hash ^ (hash >> 16)) & (maxParticles - 1)]
+            guard Double((hash >> 23) & 1023) < 1024 * density else { continue }
+            let h = seed.w, ash = h >= 1 - ashShare
+            let snow = morph(seed.y, a.coldness), speed = ash ? 0.7 : 9 - 7.9 * snow
+            let sway = (ash ? 0.20 : 0.35 * snow) * sin(2 * .pi * ((0.35 + 0.45 * h) * time + h))
+            var z = column - depth * Motion.cycle(seed.z + speed * time / depth, period: 1)
+            let anchor = SIMD2(Double(x) + seed.x + sway, Double(y) + seed.y - 0.5 * sway)
+            var xy = anchor - drift * z
+            var p = CGPoint(x: xy.x, y: xy.y)
+            let cell = field.index(p)
+            let fire = ash ? cell.map { field.fire[$0] } ?? 0 : 0
+            let ember = ash && h > 0.985 - 0.05 * Double(Curve.phi(LogByte.decode(fire)))
+            if ember && fire > 0 {
+                z = column - depth * Motion.cycle(seed.z - 0.4 * time / depth, period: 1)
+                xy = anchor - drift * z
+                p = CGPoint(x: xy.x, y: xy.y)
+            }
+            if let viewport, !viewport.contains(IsoProjection.project(p.x, p.y, z)) { continue }
+            if let terrain, !terrain.bounds.contains(p) { continue }
+            var floor: CGFloat
+            if let world {
+                let support = world.motion.support(.init(Float(p.x), Float(p.y), .infinity), field)
+                floor = CGFloat(support.z)
+                if let terrain, support.surface == .air || support.surface == .ground && support.box != -2 && floor == 0 {
+                    floor = terrain.elevation(p.x, p.y)
+                }
+                if let canopy, canopy.footprint.contains(p) { floor = max(floor, canopy.maxZ) }
+                if z < floor {
+                    guard !ash, snow < 0.75, floor - z <= speed * 0.14 else { continue }
+                    let contact = anchor - drift * floor
+                    p = CGPoint(x: contact.x, y: contact.y)
+                }
+                guard visible(p, z: max(z, floor) + 0.0001, top: column, motion: world.motion, canopy: canopy) else { continue }
+            } else {
+                floor = field.roofHeight(p.x, p.y)
+                guard z >= floor else { continue }
+            }
+            let heat = z - floor < 6 ? cell.map { Double(field.columnHeat($0)) } ?? 0 : 0
+            let local = heat == 0 ? snow : morph(seed.y, CityAtmosphere.coldness(tempC: a.tempC + 16 * heat * Curve.ss(6, 0, z - floor)))
+            emit(p, z, floor, local, ash, ember, h, speed, floor == CityWaterline.surfaceZ || floor == CanyonTerrain.waterZ)
+        } }
+    }
 }
 enum CityPalette {
     struct Sample: Equatable, Sendable {
@@ -322,31 +378,48 @@ enum CityWeatherFX {
             mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sample.night)
             mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: scale), style: hardEdge) } }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
-                              scale: CGFloat, reduceMotion: Bool, into batch: inout PrecipBatch) {
-        let pixel = max(fxTexel, 1 / scale), precipitationGrid = CityPixelGrid(pitch: pixel)
-        PrecipKernel.emit(time: reduceMotion ? 0 : time, atmosphere: atmosphere, window: window, field: field) { p, z, floor, m, ash, ember, h, speed in
+                              scale: CGFloat, reduceMotion: Bool, world: WorldSnapshot? = nil, terrain: CityTerrainField? = nil,
+                              viewport: CGRect? = nil, into batch: inout PrecipBatch) {
+        batch.clear()
+        let pixel = max(fxTexel * 2, 1 / scale), grid = CityPixelGrid(pitch: pixel)
+        let wind = atmosphere.wind * (0.18 + 0.2 * atmosphere.coldness)
+        PrecipKernel.emit(time: reduceMotion ? 0 : time, atmosphere: atmosphere, window: window, field: field,
+                          world: world, terrain: terrain, viewport: viewport?.cityInset(-max(5, pixel * 3))) { p, z, floor, m, ash, ember, h, speed, water in
             let at = IsoProjection.project(p.x, p.y, z)
+            let band = Int(Curve.ss(0, PrecipKernel.column, z) * Double(PrecipBatch.bands - 1) + 0.5)
+            let offset = band * PrecipBatch.inks.count
             if ash {
-                precipitationGrid.addCell(&batch.bins[ember ? 6 : 5], at: at, cells: ember ? 2 : 1)
+                grid.addCell(&batch.bins[offset + (ember ? 6 : 5)], at: at, cells: ember ? 2 : 1)
             } else if m >= 0.75 {
-                precipitationGrid.addCell(&batch.bins[4], at: at, cells: scale > 1.6 && h >= 0.7 ? 2 : 1)
+                grid.addCell(&batch.bins[offset + 4], at: at, cells: scale > 1.6 && h >= 0.7 ? 2 : 1)
             } else {
                 let bin = m >= 0.25 ? 3 : min(2, Int(3 * h))
-                let length = scale < 0.8 || bin == 3 ? 2 : max(2, Int(speed * 0.055 * IsoProjection.fz / pixel))
-                let dx = (atmosphere.wind.x - atmosphere.wind.y) * 0.45 * pixel, run = CGFloat(length - 1)
-                let tail = CGPoint(x: at.x - run * dx, y: at.y - run * pixel)
-                precipitationGrid.addLine(&batch.bins[bin], from: at, to: tail)
-                if !reduceMotion, bin == 0, h < 0.1, z - floor < speed * 0.04 {
-                    let a = CGPoint(x: at.x - pixel, y: at.y), b = CGPoint(x: at.x + pixel, y: at.y)
-                    precipitationGrid.addLine(&batch.bins[bin], from: a, to: b) }
-            } } }
+                if z >= floor {
+                    let length = min(PrecipKernel.column - z, max(pixel / IsoProjection.fz, speed * 0.065))
+                    let tail = IsoProjection.project(p.x - wind.x * length, p.y - wind.y * length, z + length)
+                    grid.addLine(&batch.bins[offset + bin], from: at, to: tail)
+                } else if !reduceMotion {
+                    let impact = IsoProjection.project(p.x, p.y, floor)
+                    if water {
+                        let r = max(pixel, 2.6 * (floor - z) / (speed * 0.14))
+                        grid.addRing(&batch.bins[1], at: impact, rx: r, ry: r * squash, width: pixel)
+                    } else {
+                        grid.addCell(&batch.bins[3], at: .init(x: impact.x - pixel, y: impact.y - pixel))
+                        grid.addCell(&batch.bins[3], at: .init(x: impact.x + pixel, y: impact.y))
+                    }
+                }
+            }
+        }
+    }
     static func drawPrecipitation(_ batch: PrecipBatch, in context: inout GraphicsContext, atmosphere: CityAtmosphere, night: Double, reduceMotion: Bool) {
         let precipitation = Curve.ss(0, 0.3, atmosphere.precip), still = reduceMotion ? 0.6 : 1.0
-        for (i, path) in batch.bins.enumerated() where !path.isEmpty {
+        for (index, path) in batch.bins.enumerated() where !path.isEmpty {
+            let i = index % PrecipBatch.inks.count, band = index / PrecipBatch.inks.count
+            let depth = 1 - 0.7 * Double(band) / Double(PrecipBatch.bands - 1)
             let amount = i < 5 ? precipitation : (atmosphere.ash > 0 ? 1 : 0)
             guard amount > 0 else { continue }
-            let ink = CityPalette.nightify(cityRGB(PrecipBatch.inks[i]), night: night * (i == 6 ? 0 : 0.60))
-            fill(&context, path, ink, PrecipBatch.alpha[i] * still * amount) } }
+            let ink = CityPalette.nightify(cityRGB(PrecipBatch.inks[i]), night: night * (i == 6 ? 0 : 0.30))
+            fill(&context, path, ink, PrecipBatch.alpha[i] * still * amount * depth) } }
     typealias Ripple = (center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)
     struct PuddleInk { let surface, glints: Path }
     static func puddleRipples(time: TimeInterval, anchors: [CityRoadNetwork.Puddle], intensity: Double) -> [Ripple] {

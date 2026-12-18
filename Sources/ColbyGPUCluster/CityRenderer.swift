@@ -3939,6 +3939,7 @@ extension CityRenderer {
       let point = xy(foot.x + cos(a) * radius, foot.y - (0.7 + sin(a) * 0.32) * radius - p * CGFloat(i % 3))
       mist.base.spark(point, i & 1 == 0 ? 4 : 3)
       mist.middle.spark(point.shifted(0, -0.7), strain == .pallid ? 3 : 2) } }
+  private static var precipitation = PrecipBatch()
   private func drawMoodSky(_ pass: Pass, world worldContext: inout CanvasInk, screen screenContext: inout CanvasInk, titan: CGRect) {
     let size = pass.size, time = pass.time, mood = pass.field.mood, sample = pass.sample, plan = pass.plan, targets: (CGPoint?, CGPoint?) = pass.flash > 0.02
       ? lightningTargets(mood: mood, plan: plan, camera: pass.camera, size: size, kaiju: pass.frame.kaiju, titan: titan, time: time) : (nil, nil)
@@ -3947,12 +3948,13 @@ extension CityRenderer {
       Parcels.drawAmbient(&worldContext, time: time, atmosphere: pass.frame.atmosphere, sample: sample, anchors: anchors) }
     let a = pass.frame.atmosphere, screen = CGRect(origin: .zero, size: size)
     if a.precip + a.ash > 0 {
-      var batch = PrecipBatch()
-      let column = 18 * Iso.fz
-      let window = Iso.groundWindow(plan.visibleRect.union(plan.visibleRect.offsetBy(dx: 0, dy: column)))
-      Weather.precipitation(time: time, atmosphere: a, window: window, field: pass.frame.directives.world.field,
-                            scale: pass.camera.scale, reduceMotion: reduceMotion, into: &batch)
-      Weather.drawPrecipitation(batch, in: &worldContext, atmosphere: a, night: sample.night, reduceMotion: reduceMotion) }
+      let top = plan.visibleRect.offsetBy(dx: 0, dy: PrecipKernel.column * Iso.fz)
+      let bottom = plan.visibleRect.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)
+      let window = Iso.groundWindow(top.union(bottom)), world = pass.frame.directives.world
+      Weather.precipitation(time: time, atmosphere: a, window: window, field: world.field,
+                            scale: pass.camera.scale, reduceMotion: reduceMotion, world: world, terrain: staticPaths.terrain,
+                            viewport: plan.visibleRect, into: &Self.precipitation)
+      Weather.drawPrecipitation(Self.precipitation, in: &worldContext, atmosphere: a, night: sample.night, reduceMotion: reduceMotion) }
     if a.veil > 0 { screenContext.paint(screen, Paint.ink.color.opacity(a.veil)) }
     if a.whiteout > 0 { screenContext.paint(screen, cityRGB(0xE6ECF2).color.opacity(a.whiteout)) }
     let eldritch = a.strikeRate > 0 ? a.dread * (1 + 3 * a.dread) / (13.7 * a.strikeRate) : 0

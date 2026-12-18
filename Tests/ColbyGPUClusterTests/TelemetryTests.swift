@@ -1339,6 +1339,27 @@ final class ClusterMoodTests: XCTestCase {
         CityWeatherFX.drawPrecipitation(batch, in: &context, atmosphere: climate, night: 0, reduceMotion: still)
     }
 
+    func testStormDropsDoNotMoveWhenOnlyTheCameraMoves() {
+        let field = WorldField(w: 32, h: 32)
+        for air in [-12.0, 16.0] {
+            let weather = CityAtmosphere(tempC: air, precip: 1, wind: .init(0.6, -0.3))
+            func sample(_ window: CGRect) -> Set<SIMD3<Double>> {
+                var drops = Set<SIMD3<Double>>()
+                PrecipKernel.emit(time: 4, atmosphere: weather, window: window, field: field,
+                                  world: nil, terrain: nil, viewport: nil) { p, z, floor, _, _, _, _, _, _ in
+                    XCTAssertGreaterThanOrEqual(z, floor)
+                    if (10..<20).contains(p.x), (10..<20).contains(p.y) {
+                        drops.insert(SIMD3(p.x, p.y, z))
+                    }
+                }
+                return drops
+            }
+            let frame = CGRect(x: 0, y: 0, width: 26, height: 26), first = sample(frame)
+            XCTAssertFalse(first.isEmpty)
+            XCTAssertEqual(first, sample(frame.offsetBy(dx: 6.75, dy: -4.5)))
+        }
+    }
+
     func testRipplesAreSmallAndStayInPhaseWhenOtherPavementLeavesTheViewport() {
         let first = CityRoadNetwork.Puddle(center: CGPoint(x: 6, y: 1), radius: 0.7, z: 0)
         let second = CityRoadNetwork.Puddle(center: CGPoint(x: 12, y: 5), radius: 0.8, z: CityScale.plotSlabHeight)

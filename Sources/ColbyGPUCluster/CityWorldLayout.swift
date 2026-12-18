@@ -2104,11 +2104,12 @@ struct WorldField: Sendable {
     if Self.decalLevel(old) != Self.decalLevel(level) { markDecals() }
     rubble[i] = level }
   // Join occupied sides; only exposed edges lose ink to the jittered Bayer ramp.
-  private struct DecalStamp: @unchecked Sendable { let path: CGPath } // Borrowed as immutable after construction.
-  private static let decalStamps: [DecalStamp] = (0..<128).map { style in
-    let sides = style & 15, phase = style >> 4, n = 12, stamp = CGMutablePath()
-    let projection = CGAffineTransform(a: IsoProjection.s, b: IsoProjection.fy, c: -IsoProjection.s, d: IsoProjection.fy, tx: 0, ty: 0)
-    if sides == 15 { stamp.addRect(CGRect(x: 0, y: 0, width: 1, height: 1), transform: projection); return .init(path: stamp) }
+  // Append projected rect runs directly: CGPath.addPath repeatedly copies the
+  // accumulated destination when a storm wets thousands of adjoining cells.
+  private static let decalStamps: [[CGRect]] = (0..<128).map { style in
+    let sides = style & 15, phase = style >> 4, n = 12
+    if sides == 15 { return [CGRect(x: 0, y: 0, width: 1, height: 1)] }
+    var stamp: [CGRect] = []
     var rng = SplitMix64(state: UInt64(phase))
     for y in 0..<n { let dy = min(sides & 4 == 0 ? y : n, sides & 8 == 0 ? n - 1 - y : n)
       var start: Int?
@@ -2117,9 +2118,9 @@ struct WorldField: Sendable {
         let coverage = 10 + 5 * (min(dx, dy) - 3 + ripple) - 4 * max(0, 6 - max(dx, dy)) + Int(rng.next() & 7) - 3
         if x < n && coverage > CityBayer.rank(x + phase, y + phase / 2) { if start == nil { start = x } }
         else if let left = start { let pitch = 1 / CGFloat(n)
-          stamp.addRect(CGRect(x: CGFloat(left) * pitch, y: CGFloat(y) * pitch, width: CGFloat(x - left) * pitch, height: pitch), transform: projection)
+          stamp.append(CGRect(x: CGFloat(left) * pitch, y: CGFloat(y) * pitch, width: CGFloat(x - left) * pitch, height: pitch))
           start = nil } } }
-    return .init(path: stamp) }
+    return stamp }
   mutating func refresh(at time: Double) {
     if dirtyRoads {
       dirtyRoads = false
@@ -2148,7 +2149,7 @@ struct WorldField: Sendable {
     for i in plot.indices { let levels = SIMD8(scorch[i], rubble[i], blight[i], moss[i], infection[i], waterLevel[i], water[i], gouge[i]), present = levels .>= minimum
       guard any(present) || blood[i] >= 4 else { continue }
       let x = i % w, y = i / w, owner = plot[i]
-      let shift = CGAffineTransform(a: cell, b: 0, c: 0, d: cell, tx: base.x + CGFloat(x - y) * sx, ty: base.y + CGFloat(x + y) * sy)
+      let shift = CGAffineTransform(a: sx, b: sy, c: -sx, d: sy, tx: base.x + CGFloat(x - y) * sx, ty: base.y + CGFloat(x + y) * sy)
       if present[7] {
         let level = Self.gougeLevel(gouge[i]), key = DecalLevel.gouge(level), path = paths[owner]?[key] ?? CGMutablePath()
         if path.isEmpty { paths[owner, default: [:]][key] = path }
@@ -2168,13 +2169,13 @@ struct WorldField: Sendable {
         let sides = Self.cardinalMask(i, x, y, w, h) { bytes[$0] >= t }
         let stamp = Self.decalStamps[16 * ((x ^ (3 * y) ^ (5 * j) ^ (x >> 3)) & 7) + sides], path = paths[owner]?[level] ?? CGMutablePath()
         if path.isEmpty { paths[owner, default: [:]][level] = path }
-        path.addPath(stamp.path, transform: shift) }
+        path.addRects(stamp, transform: shift) }
       if blood[i] >= 4 {
         let level = DecalLevel.blood(bloodInk[i], blood[i] >= 21), path = paths[owner]?[level] ?? CGMutablePath()
         if path.isEmpty { paths[owner, default: [:]][level] = path }
         let sides = Self.cardinalMask(i, x, y, w, h) { blood[$0] >= 4 && bloodInk[i] == bloodInk[$0] }
         let stamp = Self.decalStamps[((x ^ (y * 3)) & 7) * 16 + sides], size: CGFloat = blood[i] >= 21 ? 0.85 : 0.53
-        path.addPath(stamp.path, transform: CGAffineTransform(scaleX: size, y: size).concatenating(shift))
+        path.addRects(stamp, transform: shift.scaledBy(x: size, y: size))
       } }
     return paths.mapValues { $0.mapValues { let path = Path($0); return (path, path.boundingRect) } } } } }
 struct CityFootKey: Hashable, Sendable { let x, y: CGFloat
