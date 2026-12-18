@@ -3727,7 +3727,10 @@ extension CityRenderer {
   }
   private func enqueueAgents(_ pass: Pass, into queue: inout CityLiveQueue) {
     let bodies = pass.bodies, voxelFrame = pass.field, plan = pass.plan, hitSink = bodies.sink, beat = pass.time, scenicOpacity = pass.opacity, visible = bodies.viewport(18, 30)
-    let crowd = pass.frame.crowd ?? CrowdLOD(band: plan.band), tier = crowd.tier, prior = crowd.previous, mix = crowd.mix, world = pass.frame.directives.world
+    // A retained publication can serve a new raster tier before the next
+    // simulation tick. Never blow up its province markers into street people.
+    let crowd = pass.frame.crowd.flatMap { $0.band == plan.band ? $0 : nil } ?? CrowdLOD(band: plan.band)
+    let tier = crowd.tier, prior = crowd.previous, mix = crowd.mix, world = pass.frame.directives.world
     var dots = CrowdDots(), visibleActors: [(index: Int, foot: CGPoint, distance: CGFloat)] = []
     let center = visible.cityCenter, street = tier == .street || prior == .street
     visibleActors.reserveCapacity(pass.frame.agents.count)

@@ -388,11 +388,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var publicationSource: SceneInput?
     @State private var isSleeping = false
     @State private var camera = CityCamera(scale: 1, translation: .zero)
-    // The rendered camera stays fixed for a continuous gesture. Only the
-    // compositor tracks the finger; settle atomically selects the new LOD.
+    // The compositor follows every event; advance the raster camera only
+    // when the retained resolution runs out or the gesture finishes.
     @State private var navigation = Navigation()
-    @State private var presentationEpoch = 0
-    private struct PresentationClock: Equatable { let cadence: TimeInterval, epoch: Int }
     private var listener: CityCamera { navigation.target ?? camera }
     @State private var cameraFlight: CityCameraFlight?
     @State private var band: ZoomBand = .province
@@ -502,15 +500,14 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if sound.live, sound.prefs.enabled { publishSound(cameraOnly: false, force: true) }
         }
         .onChange(of: camera) { publishSound(cameraOnly: true) }
-        .task(id: live && layout != nil ? PresentationClock(cadence: cadence, epoch: presentationEpoch) : nil) {
+        .task(id: live && layout != nil ? cadence : nil) {
             guard live, layout != nil else { return }
             let step = Duration.seconds(cadence), clock = ContinuousClock()
             var next = clock.now + step
             while !Task.isCancelled {
                 do { try await clock.sleep(until: next) } catch { break }
                 guard !Task.isCancelled else { break }
-                if navigation.settling { commitCamera() }
-                else if navigation.target == nil || navigation.isTranslating {
+                if navigation.target == nil || navigation.isTranslating {
                     publishSimulation(at: .now)
                 }
                 next += step
@@ -579,9 +576,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 )
                 .equatable() }
             let fit = fittedCamera ?? camera
+            let zooming = navigation.target != nil && !navigation.isTranslating
             let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
-                                                 reduceMotion: reduceMotion, interacting: false)
-            let detail = overlay(world, layout: layout, at: date, interacting: false, refreshState: refreshState)
+                                                 reduceMotion: reduceMotion, interacting: zooming)
+            let detail = overlay(world, layout: layout, at: date, interacting: zooming, refreshState: refreshState)
             let resolution = max(1, floor(CGFloat(CityBaseLayerPolicy.maxTextureSide) / (max(viewport.width, viewport.height, 1) * displayScale)))
             let map = CityCamera(scale: fit.scale * resolution, translation: .init(width: fit.translation.width * resolution, height: fit.translation.height * resolution))
             let survey = Survey(key: AtlasKey(layout: staticPaths.agentLayoutID, observation: scape.observationID,
@@ -596,8 +594,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             Plane(content: survey, plate: baseCoordinator.overview, origin: map, scale: displayScale,
                   size: CGSize(width: viewport.width * resolution, height: viewport.height * resolution),
                   rig: navigation, current: camera, attach: { $0.survey = $1 })
-            Plane(content: detail, plate: plate, origin: view, scale: displayScale,
-                  size: viewport, rig: navigation, current: camera, attach: { $0.detail = $1 })
+            Detail(overlay: detail, plate: plate, origin: view, rig: navigation)
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -616,22 +613,30 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
+            guard navigation.preparation == nil else { return }
+            defer { navigation.prefetched = nil }
             guard let demand else { baseCoordinator.cancel(primaryOnly: true); return }
+            guard demand != navigation.prefetched else { return }
             requestBase(demand, layout: layout, frame: world.frame) }
         .onChange(of: atlas, initial: true) { _, atlas in
             if let atlas { requestBase(atlas, layout: layout, frame: world.frame, background: true) } } }
     @MainActor private final class Navigation {
-        weak var detail: Plane<OverlayCanvas>.Surface?
+        weak var detail: Plane<Detail.OrderedCanvas>.Surface?
         weak var survey: Plane<Survey>.Surface?
         var drag: CGSize?, magnification: CGFloat?, target: CityCamera?
         var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
-        var deferredIngress = false, settling = false
+        var deferredIngress = false, zoomed = false
+        var prefetched: CityBaseDemand?
         var preparation: Task<Void, Never>?
         // Translation does not change the pitch or the world-space crop of
         // the retained planes, so their normal depth-sorted timeline can run.
         var isTranslating: Bool {
             drag != nil && magnification == nil && deadline == nil &&
             target?.scale == detail?.host.rootView.origin.scale
+        }
+        func hitPoint(_ location: CGPoint, in view: CityCamera) -> CGPoint {
+            guard let origin = detail?.host.rootView.origin else { return location }
+            return origin.apply(view.invert(location))
         }
         func show(_ settled: CityCamera) {
             guard let detail, let survey else { return }
@@ -643,16 +648,20 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             }
             // Both layers land in the same Core Animation
             // transaction. A burst of input events commits only its last transforms.
-            let transform = map(settled), rect = detail.host.frame.applying(transform)
-            let atlas = survey.host.rootView.origin
-            let magnification = atlas.scale / settled.scale
-            let detailAlpha = magnification == 1 ? 1 : 1 - Curve.ss(1, magnification, transform.a)
+            let origin = detail.host.rootView.origin, atlas = survey.host.rootView.origin
+            let transform = map(origin)
+            let rect = detail.host.frame.applying(transform)
+            // Never dissolve between two independently sampled pixel grids.
+            let useAtlas = view.scale != origin.scale && ((view.scale > origin.scale && atlas.scale > origin.scale)
+                || (view.scale <= atlas.scale && atlas.scale < origin.scale && !rect.contains(detail.host.frame)))
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            detail.layer?.opacity = Float(detailAlpha)
+            detail.pixelFilters()
+            survey.pixelFilters()
+            detail.layer?.opacity = useAtlas ? 0 : 1
             detail.layer?.sublayerTransform = CATransform3DMakeAffineTransform(transform)
             survey.layer?.sublayerTransform = CATransform3DMakeAffineTransform(map(atlas))
-            survey.layer?.opacity = detailAlpha == 1 && rect.contains(detail.host.frame) ? 0 : 1
+            survey.layer?.opacity = !useAtlas && rect.contains(detail.host.frame) ? 0 : 1
             CATransaction.commit()
         }
     }
@@ -692,6 +701,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 host.autoresizingMask = []
                 addSubview(host)
             }
+            // NSHostingView installs its drawing and image-queue layers lazily.
+            // Filtering is not inherited from the container by these backing stores.
+            func pixelFilters() {
+                func apply(_ layer: CALayer) {
+                    if layer.magnificationFilter != .nearest { layer.magnificationFilter = .nearest }
+                    for child in layer.sublayers ?? [] { apply(child) }
+                }
+                if let layer { apply(layer) }
+            }
             required init?(coder: NSCoder) { nil }
         }
         var paint: Paint { Paint(content: content, plate: plate, origin: origin, scale: scale) }
@@ -726,12 +744,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             .simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { tap in
                 switch tap {
                 case let .first(value):
-                    switch hitSink.target(at: camera.apply(listener.invert(value.location))) {
+                    switch hitSink.target(at: navigation.hitPoint(value.location, in: listener)) {
                     case let .plot(id), let .civicIsland(id):
                         select(id, in: scape)
                     case nil: resetFromControl()
                     default: break }
-                case let .second(value): handleTap(at: camera.apply(listener.invert(value.location)), date: date) }
+                case let .second(value): handleTap(at: navigation.hitPoint(value.location, in: listener), date: date) }
             })
             .focusable().focused($isSceneFocused)
             .onKeyPress(keys: [.escape, "+", "=", "-", "0"]) { press in
@@ -757,51 +775,51 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let publication, date: Date, layout: UUID, camera: CityCamera, band: ZoomBand, interacting, still: Bool
         let theme: AppTheme, refresh: SnapshotRefreshState, hover: CGPoint?, selected: String?, bubble: Date?, route: CityRoute?, hud: [CGRect]
     }
-    private struct OverlayCanvas: View, Equatable {
+    private struct OverlayCanvas: Equatable {
         let input: OverlayInput, size: CGSize, scale: CGFloat
         let prepare: @MainActor (CGSize, CGFloat) -> CityRenderer.Overlay
-        @State private var ready: OrderedCanvas?
-        struct Request: Equatable {
-            let input: OverlayInput, size: CGSize, scale: CGFloat
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.input == rhs.input && lhs.size == rhs.size && lhs.scale == rhs.scale
         }
-        nonisolated var request: Request { Request(input: input, size: size, scale: scale) }
-        nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.request == rhs.request }
+    }
+    private struct Detail: View {
+        let overlay: OverlayCanvas, plate: CityBaseFrame?, origin: CityCamera, rig: Navigation
+        @State private var ready: OrderedCanvas?
         struct OrderedCanvas: View, Equatable {
-            let request: Request, draw: CityLiveDraw
+            let request: OverlayCanvas, origin: CityCamera, ground: CityBaseFrame?, draw: CityLiveDraw
             nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.request == rhs.request }
             var body: some View {
                 Canvas(rendersAsynchronously: true) { context, _ in draw(&context) }
             }
         }
         var body: some View {
-            // Keep the old display list across zoom tiers as well as pans.
-            // The hit map changes only when the replacement actually paints.
+            let input = overlay.input
+            // The plate, draw list and camera are a single presentation. Keep
+            // transforming the old host until all three can switch together.
             ZStack(alignment: .topLeading) {
                 if let ready, ready.request.input.layout == input.layout {
-                    let previous = ready.request.input.camera
-                    let factor = input.camera.scale / previous.scale
-                    let old = previous.translation, next = input.camera.translation
-                    ready.equatable().transformEffect(.init(a: factor, b: 0, c: 0, d: factor,
-                        tx: next.width - factor * old.width, ty: next.height - factor * old.height))
+                    Plane(content: ready, plate: origin == ready.origin ? plate : ready.ground,
+                          origin: ready.origin, scale: ready.request.scale, size: ready.request.size,
+                          rig: rig, current: origin, attach: { $0.detail = $1 })
                 } else { Color.clear }
             }
-            .task(id: request) {
-                guard !Task.isCancelled, size.width > 0, size.height > 0 else { return }
+            .task(id: overlay) {
+                guard !Task.isCancelled, overlay.size.width > 0, overlay.size.height > 0 else { return }
                 // A world tick and a scene build share the main actor. With
                 // a display list already on screen, put the next animation
                 // build on a separate refresh, never in the simulation burst.
                 if let ready, ready.request.input.layout == input.layout,
-                   ready.request.input.publication != input.publication,
+                   ready.request.input.camera == input.camera, ready.request.input.publication != input.publication,
                    input.hover == nil, !input.still {
                     let refresh = NSScreen.main?.maximumFramesPerSecond ?? 60
                     do { try await Task.sleep(for: .seconds(1 / Double(max(1, refresh)))) }
                     catch { return }
                 }
-                let overlay = prepare(size, scale)
+                let scene = overlay.prepare(overlay.size, overlay.scale)
                 let draw: CityLiveDraw
-                if input.band == .province { draw = await overlay.ordered() }
-                else { draw = { overlay.paint(&$0, nil) } }
-                if !Task.isCancelled { ready = OrderedCanvas(request: request, draw: draw) }
+                if input.band == .province { draw = await scene.ordered() }
+                else { draw = { scene.paint(&$0, nil) } }
+                if !Task.isCancelled { ready = OrderedCanvas(request: overlay, origin: origin, ground: plate, draw: draw) }
             }
         }
     }
@@ -837,7 +855,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.preparation?.cancel()
         navigation.preparation = nil
         (navigation.timer, navigation.deadline, navigation.target) = (nil, nil, nil)
-        (navigation.drag, navigation.magnification, navigation.deferredIngress, navigation.settling) = (nil, nil, false, false)
+        navigation.prefetched = nil
+        navigation.zoomed = false
+        (navigation.drag, navigation.magnification, navigation.deferredIngress) = (nil, nil, false)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
     private func suspendScene() {
         director.endPresentation()
@@ -1054,15 +1074,23 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
         track(next) }
     private func track(_ next: CityCamera) {
-        navigation.preparation?.cancel()
-        navigation.preparation = nil
-        navigation.settling = false
+        if next.scale != listener.scale {
+            navigation.zoomed = true
+            if next.scale == CityCamera.scaleRange.upperBound || next.scale == fittedCamera?.scale {
+                // Once the camera reaches a hard stop there is no next tier
+                // to predict. Give its visible crop priority immediately.
+                navigation.preparation?.cancel()
+                navigation.preparation = nil
+                prepareGround(next)
+            }
+        }
         navigation.target = next
         navigation.show(camera)
         publishSound(cameraOnly: true)
+        refineZoom()
     }
     private func holdZoom() {
-        navigation.deadline = .now + .milliseconds(250)
+        navigation.deadline = .now + .milliseconds(28)
         guard navigation.timer == nil else { return }
         navigation.timer = Task {
             while let end = navigation.deadline, end > .now {
@@ -1090,11 +1118,39 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             await painter.warmPavilions(world, camera: pose, viewport: viewportSize, scale: displayScale)
         }
     }
-    private func settleCamera() {
-        guard navigation.drag == nil, navigation.magnification == nil, navigation.deadline == nil,
-              cameraFlight == nil, let target = navigation.target else { return }
-        // The compositor is already at the destination. Prefetch its ground on
-        // the plate worker now; do not repaint the previous tick at a new LOD.
+    private func refineZoom() {
+        guard navigation.preparation == nil, let target = navigation.target else { return }
+        let atlas = navigation.survey?.host.rootView.origin.scale ?? camera.scale
+        let available = max(atlas, camera.scale)
+        guard target.scale > available * CityBaseLayerPolicy.scaleDivergence else { return }
+        // Coalesce a display interval and warm the next pitch along the
+        // gesture, keeping its stationary point fixed. This prediction only
+        // selects the backing raster; the visible camera is always the input.
+        navigation.preparation = Task {
+            do { try await Task.sleep(for: .seconds(1.0 / 60)) } catch { return }
+            guard let sample = navigation.target else { return }
+            var pose = sample
+            if sample.scale > target.scale {
+                let k = sample.scale / target.scale
+                let anchor = CGPoint(x: (k * target.translation.width - sample.translation.width) / (k - 1),
+                                     y: (k * target.translation.height - sample.translation.height) / (k - 1))
+                pose.zoom(by: min(k * k, 2), anchor: anchor, fittedScale: fittedCamera?.scale)
+                pose.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
+            }
+            await prepareCamera(pose)
+            guard !Task.isCancelled, let latest = navigation.target else { return }
+            navigation.preparation = nil
+            // A fast wheel burst can cross multiple tiers during a single bake.
+            // Never spend a synchronous Canvas draw on an already obsolete tier.
+            if latest.scale > available, latest.scale >= pose.scale,
+               latest.scale <= pose.scale * CityBaseLayerPolicy.scaleDivergence {
+                camera = pose
+                updateBand()
+            }
+            refineZoom()
+        }
+    }
+    private func prepareGround(_ target: CityCamera) {
         if let layout, let world = publication {
             let paths = layout.paths, frame = world.frame
             let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: viewportSize,
@@ -1104,31 +1160,44 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 roadConditionID: frame.roadCondition?.id)
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: target, viewport: viewportSize)
             if let request = CityBaseDemand(desired: key, visible: visible, scale: target.scale,
-                displayed: baseCoordinator.displayFrame(for: key, visible: visible), interacting: false, fit: fittedCamera?.scale) {
+                displayed: baseCoordinator.displayFrame(for: key, visible: visible), interacting: false, fit: fittedCamera?.scale),
+               request != navigation.prefetched {
+                navigation.prefetched = request
                 requestBase(request, layout: layout, frame: frame)
             }
         }
-        navigation.preparation?.cancel()
-        navigation.preparation = Task {
-            if let layout, let world = publication {
-                let painter = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
-                                           densityStages: world.densityStages)
-                await painter.warmPavilions(world, camera: target, viewport: viewportSize, scale: displayScale)
-            }
-            guard !Task.isCancelled, navigation.target == target else { return }
-            navigation.preparation = nil
-            navigation.settling = true
-            if reduceMotion { commitCamera() } else { presentationEpoch &+= 1 }
+    }
+    private func prepareCamera(_ target: CityCamera) async {
+        prepareGround(target)
+        if let layout, let world = publication {
+            let painter = CityRenderer(scape: layout.scape, staticPaths: layout.paths, reduceMotion: reduceMotion,
+                                       densityStages: world.densityStages)
+            await painter.warmPavilions(world, camera: target, viewport: viewportSize, scale: displayScale)
         }
     }
-    private func commitCamera() {
-        guard let target = navigation.target else { return }
-        navigation.settling = false
-        navigation.target = nil
-        camera = target
-        updateBand()
-        if navigation.deferredIngress { navigation.deferredIngress = false; ingestCurrentSnapshot(at: .now) }
-        else { publishSimulation(at: .now) }
+    private func settleCamera() {
+        guard navigation.drag == nil, navigation.magnification == nil, navigation.deadline == nil,
+              cameraFlight == nil, let target = navigation.target else { return }
+        navigation.preparation?.cancel()
+        navigation.preparation = Task {
+            await prepareCamera(target)
+            guard !Task.isCancelled else { return }
+            navigation.preparation = nil
+            guard navigation.target == target, navigation.drag == nil, navigation.magnification == nil,
+                  navigation.deadline == nil, cameraFlight == nil else { refineZoom(); return }
+            navigation.target = nil
+            camera = target
+            updateBand()
+            if navigation.zoomed {
+                // A retained zoom is not a one-tick sprint. Start the next
+                // simulation sample in the same tier as its prepared canvas.
+                crowdLOD = CrowdLOD(band: band)
+                navigation.zoomed = false
+            }
+            navigation.show(target)
+            if navigation.deferredIngress { navigation.deferredIngress = false; ingestCurrentSnapshot(at: .now) }
+            else if reduceMotion { publishSimulation(at: .now) }
+        }
     }
     private func select(_ id: String, in scape: CityScape) {
         guard let plot = scape.plots.first(where: { $0.id == id }) else { return }
@@ -1202,7 +1271,8 @@ struct CityCachedBaseCanvas: View, Equatable {
         Canvas { context, _ in
             let exact = CityBaseLayerPolicy.samplesOneToOne(pixelScale: frame.pixelScale, cameraScale: camera.scale,
                                                             displayScale: displayScale)
-            let image = context.resolve(Image(decorative: frame.image, scale: 1).interpolation(exact ? .none : .medium))
+            let enlarging = frame.pixelScale < camera.scale * max(displayScale, 1)
+            let image = context.resolve(Image(decorative: frame.image, scale: 1).interpolation(exact || enlarging ? .none : .medium))
             context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: frame.projectedRect, camera: camera)) } } }
 struct CityBackdropView: View, Equatable {
     let scape: CityScape, staticPaths: CitySceneStaticPaths, geometrySignature: String, beat: Double, sample: CityPalette.Sample
