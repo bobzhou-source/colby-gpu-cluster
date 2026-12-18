@@ -501,7 +501,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             soundEngine?.update(owner: soundOwner, live: sound.live, prefs: sound.prefs)
             if sound.live, sound.prefs.enabled { publishSound(cameraOnly: false, force: true) }
         }
-        .onChange(of: camera) { if !reduceMotion { publishSound(cameraOnly: true) } }
+        .onChange(of: camera) { publishSound(cameraOnly: true) }
         .task(id: live && layout != nil ? PresentationClock(cadence: cadence, epoch: presentationEpoch) : nil) {
             guard live, layout != nil else { return }
             let step = Duration.seconds(cadence), clock = ContinuousClock()
@@ -1059,7 +1059,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.settling = false
         navigation.target = next
         navigation.show(camera)
-        if !reduceMotion { publishSound(cameraOnly: true) }
+        publishSound(cameraOnly: true)
     }
     private func holdZoom() {
         navigation.deadline = .now + .milliseconds(250)

@@ -785,6 +785,17 @@ enum CitySoundscape {
 
     enum EmitterKind: UInt8, Sendable {
         case none, ambulance, fire, mythic, vehicle, rotor, hum, walker
+        // These are the actual oscillator pools in DSP.ingest. Hundreds of
+        // inaudible spare cars must not squeeze out all the other buses.
+        var bus: (rank: Int, capacity: Int) {
+            switch self {
+            case .ambulance, .fire: (0, 4)
+            case .vehicle, .rotor: (1, 6)
+            case .hum: (2, 4)
+            case .walker: (3, 10)
+            case .none, .mythic: (4, 0)
+            }
+        }
     }
     enum EventKind: UInt8, Sendable, CaseIterable {
         case none, step, clink, brake, horn, ferry, shuttle, thunder, link, rifle, kaijuStep, roar, golem
@@ -794,16 +805,29 @@ enum CitySoundscape {
         var pan: Float = 0, dist: Float = 0, speed: Float = 0, radial: Float = 0, level: Float = 0
         var seed: UInt32 = 0
         var thermal: Float = 0, power: Float = 0
+        var source: SIMD2<Float>?
     }
     struct Event: Sendable {
         var id: UInt32 = 0
         var kind: EventKind = .none
         var pan: Float = 0, dist: Float = 0, level: Float = 0, parameter: Float = 0
         var simTime: Double = 0
+        var source: SIMD2<Float>?
     }
     struct Scene: Sendable {
         var simTime = 0.0, seed: UInt64 = 0x4347_4353
         var zoom: Float = 0, halfW: Float = 1, volume: Float = 0
+        var center = SIMD2<Float>.zero, radius: Float = .infinity
+        var cafe, link: SIMD2<Float>?
+        var crowdPan: Float = 0, trafficPan: Float = 0, hospitalPan: Float = 0, firePan: Float = 0
+        var tidePan: Float = 0, humPan: Float = 0, groanPan: Float = 0
+
+        func locate(_ point: SIMD2<Float>) -> (pan: Float, dist: Float, gain: Float) {
+            let delta = point - center, r2 = delta.x * delta.x + delta.y * delta.y
+            guard r2 < radius * radius else { return (0, radius, 0) }
+            let d = sqrtf(r2)
+            return (min(1, max(-1, delta.x / halfW)), d, attenuation(d, halfW, radius))
+        }
         var fadeID: UInt32 = 0
         var fadeFrames = 144_000
         var rain: Float = 0, snow: Float = 0, wetness: Float = 0, wind: Float = 0, storm: Float = 0
@@ -849,21 +873,22 @@ enum CitySoundscape {
             let count = scene.emitters
             withUnsafeMutableBytes(of: &emitters) { raw in
                 let base = raw.baseAddress!.assumingMemoryBound(to: Emitter.self)
-                var i = count
-                while i > 0 {
-                    let previous = base.advanced(by: i - 1).pointee
-                    if previous.kind.rawValue < emitter.kind.rawValue ||
-                        (previous.kind == emitter.kind && previous.dist <= emitter.dist) { break }
-                    i -= 1
-                }
-                guard i < 24 else { return }
-                var j = min(count, 23)
+                let bus = emitter.kind.bus
+                var end = count
+                while end > 0, base[end - 1].kind.bus.rank > bus.rank { end -= 1 }
+                var start = end
+                while start > 0, base[start - 1].kind.bus.rank == bus.rank { start -= 1 }
+                var i = end
+                while i > start, base[i - 1].dist > emitter.dist { i -= 1 }
+                let full = end - start == bus.capacity
+                guard !full || i < end else { return }
+                var j = full ? end - 1 : count
                 while j > i {
                     base.advanced(by: j).pointee = base.advanced(by: j - 1).pointee
                     j -= 1
                 }
                 base.advanced(by: i).pointee = emitter
-                scene.emitters = min(24, count + 1)
+                if !full { scene.emitters += 1 }
             }
         }
         mutating func add(_ event: Event) {
@@ -937,47 +962,37 @@ enum CitySoundscape {
     fileprivate struct Builder {
         var slot = Slot()
         let center: CGPoint, halfW: Float
-        private struct Positioned { let pan, dist, radial: Float }
+        private static func point(_ p: CGPoint) -> SIMD2<Float> { .init(Float(p.x), Float(p.y)) }
 
-        init(scale: CGFloat, center: CGPoint, halfW: Float, prefs: Preferences, time: Double) {
-            self.center = center
-            self.halfW = max(1, halfW)
-            slot.scene.simTime = time
-            slot.scene.zoom = min(1, max(0, Float(log(Double(max(0.6, scale)) / 0.6) / log(8 / 0.6))))
-            slot.scene.halfW = self.halfW
-            slot.scene.volume = prefs.gain
-        }
-        private func position(_ p: CGPoint, speed: Float = 0, yaw: Double = 0) -> Positioned {
-            let dx = Float(p.x - center.x), dy = Float(p.y - center.y), dist = hypotf(dx, dy)
-            let vx = Float(IsoProjection.s) * Float(cos(yaw) - sin(yaw))
-            let vy = Float(IsoProjection.fy) * Float(cos(yaw) + sin(yaw))
-            return .init(pan: min(1, max(-1, dx / halfW)), dist: dist,
-                         radial: (dx * vx + dy * vy) * speed / max(1, dist))
-        }
         mutating func emitter(_ kind: EmitterKind, at p: CGPoint, speed: Float = 0, yaw: Double = 0,
                               level: Float = 1, seed: UInt32, thermal: Float = 0, power: Float = 0) {
-            let dx = Float(p.x - center.x), dy = Float(p.y - center.y)
-            let r2 = dx * dx + dy * dy
-            if kind == .walker, r2 <= halfW * halfW {
-                slot.scene.density += 1
-                slot.scene.stepRate += speed / 0.7
+            let point = Self.point(p), pos = slot.scene.locate(point)
+            guard pos.gain > 0 else { return }
+            let d = point - slot.scene.center
+            let vx = Float(IsoProjection.s) * Float(cos(yaw) - sin(yaw))
+            let vy = Float(IsoProjection.fy) * Float(cos(yaw) + sin(yaw))
+            let radial = (d.x * vx + d.y * vy) * speed / max(1, pos.dist)
+            // Diffuse mixes come only from the audible population. A distant
+            // traffic jam or crowd must not leak back through the wash bus.
+            switch kind {
+            case .walker:
+                slot.scene.density += pos.gain
+                slot.scene.crowdPan += pos.pan * pos.gain
+                slot.scene.stepRate += speed * pos.gain / 0.7
+            case .hum:
+                slot.scene.humFar += power * pos.gain
+                slot.scene.humPan += pos.pan * power * pos.gain
+            case .vehicle, .ambulance, .fire, .rotor:
+                slot.scene.trafficFar += level * pos.gain
+                slot.scene.trafficPan += pos.pan * level * pos.gain
+            default: break
             }
-            guard r2 <= 2.56 * halfW * halfW else {
-                switch kind {
-                case .walker: slot.scene.crowdFar += 1
-                case .hum: slot.scene.humFar += power
-                case .vehicle, .ambulance, .fire, .rotor: slot.scene.trafficFar += level
-                default: break
-                }
-                return
-            }
-            let pos = position(p, speed: speed, yaw: yaw)
-            slot.add(Emitter(kind: kind, pan: pos.pan, dist: pos.dist, speed: speed, radial: pos.radial,
-                             level: level, seed: seed, thermal: thermal, power: power))
+            slot.add(Emitter(kind: kind, pan: pos.pan, dist: pos.dist, speed: speed, radial: radial,
+                             level: level, seed: seed, thermal: thermal, power: power, source: point))
         }
         func event(_ kind: EventKind, at p: CGPoint, level: Float) -> Event {
-            let pos = position(p)
-            return .init(kind: kind, pan: pos.pan, dist: pos.dist, level: level, simTime: slot.scene.simTime)
+            let point = Self.point(p), pos = slot.scene.locate(point)
+            return .init(kind: kind, pan: pos.pan, dist: pos.dist, level: level, simTime: slot.scene.simTime, source: point)
         }
         private static let river = (0...16).map { i in
             let p = CGPoint(city: CityScape.riverPoint(CGFloat(i) / 16, lateral: 0))
@@ -985,8 +1000,15 @@ enum CitySoundscape {
         }
         @MainActor init(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
                         night: Double, prefs: Preferences) {
-            self.init(scale: camera.scale, center: camera.invert(.init(x: viewport.width / 2, y: viewport.height / 2)),
-                      halfW: Float(viewport.width / (2 * camera.scale)), prefs: prefs, time: frame.beat)
+            center = camera.invert(.init(x: viewport.width / 2, y: viewport.height / 2))
+            halfW = max(1, Float(viewport.width / (2 * camera.scale)))
+            let halfH = max(1, Float(viewport.height / (2 * camera.scale)))
+            slot.scene.center = Self.point(center)
+            slot.scene.radius = hypotf(halfW, halfH) + min(halfW, halfH) * 0.12
+            slot.scene.halfW = halfW
+            slot.scene.simTime = frame.beat
+            slot.scene.zoom = min(1, max(0, Float(log(Double(max(0.6, camera.scale)) / 0.6) / log(8 / 0.6))))
+            slot.scene.volume = prefs.gain
             let a = frame.atmosphere
             slot.scene.rain = Float(a.liquid)
             slot.scene.snow = Float(max(a.grade.snow, a.snowCover, a.frozen))
@@ -995,7 +1017,11 @@ enum CitySoundscape {
             slot.scene.storm = Float(max(a.storm, frame.directives.skyOmens.storm))
             slot.scene.night = Float(night)
             slot.scene.dread = Float(frame.fantasy.dread)
-            slot.scene.tide = Float(frame.fantasy.cthulhu?.rise ?? 0)
+            if let monster = frame.fantasy.cthulhu {
+                let pos = slot.scene.locate(Self.point(IsoProjection.project(monster.site.x, monster.site.y)))
+                slot.scene.tide = Float(monster.rise) * pos.gain
+                slot.scene.tidePan = pos.pan
+            }
             var nearest = CGPoint.zero, best = CGFloat.infinity
             for (p, q) in zip(Self.river, Self.river.dropFirst()) {
                 let dx = q.x - p.x, dy = q.y - p.y
@@ -1004,16 +1030,23 @@ enum CitySoundscape {
                 let d = hypot(candidate.x - center.x, candidate.y - center.y)
                 if d < best { best = d; nearest = candidate }
             }
-            let r = position(nearest), ratio = r.dist / (0.5 * halfW)
-            slot.scene.river = 1 / (1 + ratio * ratio)
+            let r = slot.scene.locate(Self.point(nearest))
+            slot.scene.river = r.gain
             slot.scene.riverPan = r.pan
 
+            var cafeGain: Float = 0
             for agent in frame.agents where !agent.shelteredIndoors && agent.opacity > 0 && agent.remains == nil {
                 let p = IsoProjection.project(agent.x, agent.y, agent.z)
-                let near = abs(p.x - center.x) < CGFloat(halfW) && abs(p.y - center.y) < CGFloat(halfW)
-                if near {
-                    if agent.leisureVisit { slot.scene.cafes += 0.3 }
-                    if agent.seatedCamper { slot.scene.barrels += 0.15 }
+                if agent.leisureVisit || agent.seatedCamper {
+                    let point = Self.point(p), pos = slot.scene.locate(point)
+                    if agent.leisureVisit {
+                        slot.scene.cafes += 0.3 * pos.gain
+                        if pos.gain > cafeGain { slot.scene.cafe = point; cafeGain = pos.gain }
+                    }
+                    if agent.seatedCamper {
+                        slot.scene.barrels += 0.15 * pos.gain
+                        slot.scene.firePan += pos.pan * 0.15 * pos.gain
+                    }
                 }
                 if agent.speed > 0 && !agent.afloat {
                     emitter(.walker, at: p, speed: Float(agent.speed), seed: UInt32(truncatingIfNeeded: agent.appearanceSeed))
@@ -1055,11 +1088,17 @@ enum CitySoundscape {
                 emitter(.ambulance, at: IsoProjection.project(p.x, p.y), level: Float(ambulance.responding),
                         seed: UInt32(truncatingIfNeeded: i) ^ 0x5000_0000)
             }
+            for fire in world.fires {
+                let pos = slot.scene.locate(Self.point(IsoProjection.project(fire.point.x, fire.point.y, fire.z)))
+                let gain = pos.gain * Float(fire.intensity)
+                slot.scene.barrels += gain
+                slot.scene.firePan += pos.pan * gain
+            }
             for hospital in world.medicine.hospitals {
-                let p = hospital.site.door, at = IsoProjection.project(p.x, p.y), pos = position(at)
-                let gain = 1 / (1 + pos.dist / max(1, halfW * 0.35))
-                slot.scene.lantern += gain
-                slot.scene.ballast += gain * Float(hospital.floodlights * Curve.ss(0.2, 0.8, night))
+                let p = hospital.site.door, pos = slot.scene.locate(Self.point(IsoProjection.project(p.x, p.y)))
+                slot.scene.lantern += pos.gain
+                slot.scene.hospitalPan += pos.pan * pos.gain
+                slot.scene.ballast += pos.gain * Float(hospital.floodlights * Curve.ss(0.2, 0.8, night))
             }
             for plot in scape.plots where !plot.isCivic {
                 for v in frame.vehicles.commuteByPlotID[plot.id] ?? [] where !v.parked {
@@ -1076,14 +1115,30 @@ enum CitySoundscape {
                 emitter(.hum, at: IsoProjection.project(p.x, p.y), speed: util, seed: UInt32(truncatingIfNeeded: cityStableByteHash(plot.id)),
                         thermal: thermal, power: power)
                 if let site = frame.directives.sites[plot.id] {
-                    slot.scene.throttle = max(slot.scene.throttle, Float(Curve.ss(0, 2, site.depth(.throttle))))
-                    slot.scene.fault = max(slot.scene.fault, Float(Curve.ss(0, 2, site.depth(.fault))))
+                    let pos = slot.scene.locate(Self.point(IsoProjection.project(p.x, p.y)))
+                    let throttle = pos.gain * Float(Curve.ss(0, 2, site.depth(.throttle)))
+                    let fault = pos.gain * Float(Curve.ss(0, 2, site.depth(.fault)))
+                    if throttle + fault > slot.scene.throttle + slot.scene.fault {
+                        slot.scene.throttle = throttle; slot.scene.fault = fault; slot.scene.groanPan = pos.pan
+                    }
                 }
             }
+            slot.scene.crowdPan /= max(0.0001, slot.scene.density)
+            slot.scene.humPan /= max(0.0001, slot.scene.humFar)
+            slot.scene.trafficPan /= max(0.0001, slot.scene.trafficFar)
+            slot.scene.hospitalPan /= max(0.0001, slot.scene.lantern)
+            slot.scene.firePan /= max(0.0001, slot.scene.barrels)
             slot.scene.density *= 800 / max(800, halfW * halfW)
             for link in world.field.conduits {
-                slot.scene.sync = max(slot.scene.sync, Float(link.conductance * (1 - link.sag)))
-                slot.scene.pulseRate = max(slot.scene.pulseRate, Float(link.speed))
+                let a = Self.point(scape.plots[link.a].footprint.cityCenter.cityProjection)
+                let ab = Self.point(scape.plots[link.b].footprint.cityCenter.cityProjection) - a
+                let d = slot.scene.center - a
+                let u = (d.x * ab.x + d.y * ab.y) / max(1, ab.x * ab.x + ab.y * ab.y)
+                let point = a + ab * min(1, max(0, u))
+                let gain = slot.scene.locate(point).gain * Float(link.conductance * (1 - link.sag))
+                if gain > slot.scene.sync {
+                    slot.scene.link = point; slot.scene.sync = gain; slot.scene.pulseRate = Float(link.speed)
+                }
             }
         }
     }
@@ -1145,7 +1200,7 @@ enum CitySoundscape {
             for v in frame.vehicles.ambient where v.braking && braking.insert(v.id).inserted {
                 if !brakeIDs.contains(v.id) {
                     let event = build.event(.brake, at: IsoProjection.project(v.x, v.y), level: 0.7)
-                    if event.dist < 1.6 * build.halfW { record(event) }
+                    record(event)
                 }
             }
             brakeIDs = braking
@@ -1177,8 +1232,14 @@ enum CitySoundscape {
             withUnsafeBytes(of: &history) { raw in
                 let base = raw.baseAddress!.assumingMemoryBound(to: Event.self)
                 for i in 0..<length {
-                    let event = base.advanced(by: (start + i) & 15).pointee
-                    if event.simTime >= time - 0.25 { slot.add(event) }
+                    var event = base.advanced(by: (start + i) & 15).pointee
+                    guard event.simTime >= time - 0.25 else { continue }
+                    if let point = event.source {
+                        let pos = slot.scene.locate(point)
+                        guard pos.gain > 0 else { continue }
+                        event.pan = pos.pan; event.dist = pos.dist
+                    }
+                    slot.add(event)
                 }
             }
             return slot
@@ -1210,6 +1271,7 @@ extension CitySoundscape {
         var p: Float = 0, q: Float = 0, r: Float = 0, low: Float = 0, brown: Float = 0
         var gain: Float = 0, env: Float = 0, delta: Float = 0, pitch: Float = 0
         var snow: Float = 0, wet: Float = 0
+        var source: SIMD2<Float>?, nominal: Float = 0
         var pan = SIMD2<Float>(repeating: 0)
     }
     fileprivate struct Delay {
@@ -1247,6 +1309,10 @@ extension CitySoundscape {
         fileprivate var weather = SIMD4<Float>(repeating: 0) // rain, snow, wetness, wind
         fileprivate var washActivity = SIMD4<Float>(repeating: 0) // murmur, traffic, cafés, barrels
         fileprivate var river = SIMD2<Float>(repeating: 0), myth = SIMD2<Float>(repeating: 0)
+        fileprivate var crowdLR = SIMD2<Float>(repeating: 1), trafficLR = SIMD2<Float>(repeating: 1)
+        fileprivate var fireLR = SIMD2<Float>(repeating: 1), cafeLR = SIMD2<Float>(repeating: 1)
+        fileprivate var tideLR = SIMD2<Float>(repeating: 1), humLR = SIMD2<Float>(repeating: 1)
+        fileprivate var hospitalLR = SIMD2<Float>(repeating: 1), groanLR = SIMD2<Float>(repeating: 1)
         fileprivate var mains: Float = 0, lantern: Float = 0, humWash: Float = 0
         fileprivate var pink = SIMD2<Float>(repeating: 0), brown = SIMD2<Float>(repeating: 0)
         fileprivate var rainLP = SIMD2<Float>(repeating: 0), dropLP = SIMD2<Float>(repeating: 0), drops = SIMD2<Float>(repeating: 0)
@@ -1349,14 +1415,17 @@ extension CitySoundscape {
                 guard e.id > lastEvent else { continue }
                 lastEvent = e.id
                 let lag = min(Double(max(0, frames - 1)), max(0, (e.simTime - scene.simTime + 0.083) * 48_000))
-                spawn(e.kind, e.pan, e.dist, e.level, e.parameter, Int(lag))
+                spawn(e.kind, e.pan, e.dist, e.level, e.parameter, Int(lag), e.source)
             }
         }
 
         @inline(__always) fileprivate mutating func control() {
             zoom = glide(zoom, clip01(scene.zoom), 0.01324)
-            let airDB = -42 + 10 * ss(0, 0.267, zoom) - 14 * ss(0.35, 0.80, zoom)
-            let cityDB = -70 + 40 * ss(0.15, 0.50, zoom) - 8 * ss(0.60, 0.95, zoom)
+            // Duck the ambient bed only as the near field actually fills
+            // in. An empty view has no distant crowd to bridge the crossfade.
+            let presence = ss(0.01, 0.08, sqrtf(max(0, level2.z)))
+            let airDB = -42 + 10 * ss(0, 0.267, zoom) - (8 + 6 * presence) * ss(0.42, 0.88, zoom)
+            let cityDB = -70 + 40 * ss(0.15, 0.50, zoom) + 4 * ss(0.45, 0.82, zoom) - 10 * presence * ss(0.66, 1, zoom)
             let streetDB = -80 + 62 * ss(0.45, 0.80, zoom)
             air = exp2f(airDB * 0.1660964); wash = exp2f(cityDB * 0.1660964); street = exp2f(streetDB * 0.1660964)
             width = 0.25 + 0.75 * ss(0.30, 0.85, zoom)
@@ -1368,6 +1437,19 @@ extension CitySoundscape {
                                                  min(2, scene.cafes), min(4, scene.barrels)) - washActivity)
             let riverTarget = stereo(scene.riverPan, width) * clip01(scene.river)
             river += 0.00830 * (riverTarget - river)
+            // Preserve unity at the centre of stereo beds. Interpolate
+            // channel gains over the same control windows as moving voices.
+            func bed(_ current: SIMD2<Float>, _ pan: Float) -> SIMD2<Float> {
+                current + 0.01324 * (stereo(pan, width) * 1.41421356 - current)
+            }
+            crowdLR = bed(crowdLR, scene.crowdPan)
+            trafficLR = bed(trafficLR, scene.trafficPan)
+            fireLR = bed(fireLR, scene.firePan)
+            cafeLR = bed(cafeLR, scene.cafe.map { scene.locate($0).pan } ?? 0)
+            tideLR = bed(tideLR, scene.tidePan)
+            humLR = bed(humLR, scene.humPan)
+            hospitalLR = bed(hospitalLR, scene.hospitalPan)
+            groanLR = bed(groanLR, scene.groanPan)
             // The thunder bed fills out the low end between strikes, but leaves ordinary rain alone.
             let storm = ss(0.65, 1.05, scene.storm)
             myth += 0.01324 * (SIMD2(clip01(scene.tide), storm) - myth)
@@ -1415,14 +1497,15 @@ extension CitySoundscape {
             if scheduler.unit() < audibleSteps / 1500, walkerCount > 0 {
                 let i = min(walkerCount - 1, Int(scheduler.unit() * Float(walkerCount)))
                 let w = walkers.advanced(by: i).pointee
-                spawn(.step, w.pan, w.dist, 0.82, 0, Int(scheduler.unit() * 32))
+                spawn(.step, w.pan, w.dist, 0.82, 0, Int(scheduler.unit() * 32), w.source)
             }
-            if scheduler.unit() < 0.3 * washActivity.z / 1500 {
-                spawn(.clink, scheduler.bipolar(), 0.3 * scene.halfW, 1, 0, 0)
+            if scheduler.unit() < 0.3 * washActivity.z / 1500, let cafe = scene.cafe {
+                let pos = scene.locate(cafe)
+                spawn(.clink, pos.pan, pos.dist, 1, 0, 0, cafe)
             }
-            if scheduler.unit() < scene.pulseRate * scene.sync / 1500 {
-                let choice = scheduler.unit()
-                spawn(.link, scheduler.bipolar(), 0.2 * scene.halfW, 1, choice < 0.33 ? 660 : choice < 0.67 ? 880 : 1320, 0)
+            if scheduler.unit() < scene.pulseRate * scene.sync / 1500, let link = scene.link {
+                let choice = scheduler.unit(), pos = scene.locate(link)
+                spawn(.link, pos.pan, pos.dist, 1, choice < 0.33 ? 660 : choice < 0.67 ? 880 : 1320, 0, link)
             }
 
             voiceMask = 0
@@ -1431,7 +1514,7 @@ extension CitySoundscape {
             for i in 0..<14 {
                 let v = voices.advanced(by: i)
                 if v.pointee.kind == .none && v.pointee.target.kind == .none { continue }
-                v.pointee.steer(width, scene.halfW, scene.seed, i, tune)
+                v.pointee.steer(width, scene.halfW, scene.radius, scene.seed, i, tune)
                 if v.pointee.kind != .none { voiceMask |= 1 << i }
                 if v.pointee.kind == .ambulance { responding = max(responding, v.pointee.gain) }
             }
@@ -1439,7 +1522,17 @@ extension CitySoundscape {
             duck = glide(duck, focused, focused > duck ? 0.0220 : 0.00266)
             var active = shotMask
             while active != 0 {
-                shots.advanced(by: active.trailingZeroBitCount).pointee.steer()
+                let index = active.trailingZeroBitCount, shot = shots.advanced(by: index)
+                if let source = shot.pointee.source {
+                    let pos = scene.locate(source)
+                    shot.pointee.gain = glide(shot.pointee.gain, shot.pointee.nominal * pos.gain, 0.045)
+                    shot.pointee.pan += 0.01324 * (stereo(pos.pan, width) - shot.pointee.pan)
+                    if pos.gain == 0 && (shot.pointee.delay > 0 || shot.pointee.gain < 0.00001) {
+                        shot.pointee.kind = .none
+                        shotMask &= ~(UInt64(1) << index)
+                    }
+                }
+                if shot.pointee.kind != .none { shot.pointee.steer() }
                 active &= active &- 1
             }
 
@@ -1460,7 +1553,8 @@ extension CitySoundscape {
         }
 
         @inline(__always) fileprivate mutating func spawn(_ kind: EventKind, _ pan: Float, _ dist: Float,
-                                                          _ level: Float, _ parameter: Float, _ delay: Int) {
+                                                          _ level: Float, _ parameter: Float, _ delay: Int, _ source: SIMD2<Float>?) {
+            guard dist < scene.radius else { return }
             let start: Int, end: Int, length: Int, ref: Float
             switch kind {
             case .step: (start, end, length, ref) = (0, 12, 4320, 0.20)
@@ -1483,10 +1577,11 @@ extension CitySoundscape {
                 if candidate.pointee.kind == .none { best = i; break }
                 if candidate.pointee.age > shots.advanced(by: best).pointee.age { best = i }
             }
-            let distance = attenuation(dist, scene.halfW), v = shots.advanced(by: best)
+            let distance = attenuation(dist, scene.halfW, scene.radius), v = shots.advanced(by: best)
+            let nominal = ref * min(2, max(0, level))
             var shot = Shot(kind: kind, delay: delay, length: length, noise: Noise(seed: scene.seed ^ scheduler.next() ^ UInt64(best)),
-                            gain: ref * min(2, max(0, level)) * distance, pitch: parameter,
-                            snow: weather.y, wet: weather.z, pan: stereo(pan, width))
+                            gain: nominal * distance, pitch: parameter, snow: weather.y, wet: weather.z,
+                            source: source, nominal: nominal, pan: stereo(pan, width))
             switch kind {
             case .step: shot.filter.band(1800, 1.2); shot.second.band(850, 1)
             case .thunder: shot.delay += Int(min(4, max(0, dist / 120)) * 48_000)
@@ -1509,7 +1604,7 @@ extension CitySoundscape {
             let midSide = 0.30 + 0.20 * width, duckDry = 1 - 0.29 * duck
             let rainRate = (40 + 560 * weather.x) * (1 / 48_000)
             let windScale = 0.95 * weather.w
-            let rumble = 0.65 + 0.20 * washActivity.y, babble = 0.4 + 0.5 * washActivity.x
+            let rumble = trafficLR * (0.20 * washActivity.y) + 0.65, babble = crowdLR * (0.5 * washActivity.x)
             let riverScale = river * riverGain
             let riverOn = abs(riverScale.x) + abs(riverScale.y) > 0.00001
             let cafeLevel = washActivity.z, barrelLevel = washActivity.w
@@ -1532,9 +1627,9 @@ extension CitySoundscape {
                 let murmur = SIMD2(m0 + m2 + 0.55 * (m1 + m3), m1 + m3 + 0.55 * (m0 + m2))
                 advance(&ballastPhase, 60)
                 let grid = wave(ballastPhase) * humWash * 0.04
-                let c = brown * rumble + murmur * babble + grid
+                let c = brown * rumble + murmur * babble + humLR * grid
 
-                var s = murmur * (0.25 * washActivity.x)
+                var s = murmur * crowdLR * (0.25 * washActivity.x)
                 if windScale > 0.00001 { s += SIMD2(windL.run(pink.x), windR.run(pink.y)) * windScale }
                 if weather.x > 0.00001 {
                     rainLP += 0.544 * (w - rainLP) + anti
@@ -1557,15 +1652,15 @@ extension CitySoundscape {
                 if cafeLevel > 0.00001 {
                     advance(&music0, note0 * 0.99769); advance(&music1, note1 * 1.00231)
                     musicLP += 0.111 * ((triangle(music0) + triangle(music1)) * 0.5 - musicLP) + anti
-                    s += (murmur * 0.08 + musicLP * 0.07) * cafeLevel
+                    s += cafeLR * (murmur * 0.08 + musicLP * 0.07) * cafeLevel
                 }
                 if barrelLevel > 0.00001 {
                     let impulse: Float = barrelNoise.unit() < barrelRate ? barrelNoise.bipolar() * 5 : 0
                     fireLP += 0.026 * (brown - fireLP) + anti
-                    s += SIMD2(crackle.run(impulse), -0.35 * impulse) + fireLP * (0.10 * barrelLevel)
+                    s += fireLR * (SIMD2(crackle.run(impulse), -0.35 * impulse) + fireLP * (0.10 * barrelLevel))
                 }
 
-                var fx = SIMD2<Float>(repeating: fxBase > 0.00001 ? wave(2 * ballastPhase) * fxBase : 0)
+                var fx = hospitalLR * (fxBase > 0.00001 ? wave(2 * ballastPhase) * fxBase : 0)
                 var active = dryVoices
                 while active != 0 {
                     s += voices.advanced(by: active.trailingZeroBitCount).pointee.sample(weather.z)
@@ -1587,7 +1682,7 @@ extension CitySoundscape {
                 if myth.x > 0.00001 {
                     advance(&drone, 41)
                     let tide = (brown * 0.17 + 0.085 * wave(drone)) * myth.x
-                    fx += chorus.taps(tide * tideGain, chorus0, chorus1, chorus2)
+                    fx += tideLR * chorus.taps(tide * tideGain, chorus0, chorus1, chorus2)
                 }
                 if stormGain > 0.00001 {
                     advance(&stormPhase, stormHz)
@@ -1595,7 +1690,7 @@ extension CitySoundscape {
                 }
                 if groanGain > 0.00001 {
                     let metallic = groanL.run(w.x) + groanR.run(w.y)
-                    fx += metallic * groanGain * (0.3 + 0.12 * wave(2 * riverPhase))
+                    fx += groanLR * (metallic * groanGain * (0.3 + 0.12 * wave(2 * riverPhase)))
                 }
 
                 energy += SIMD3(norm2(a), norm2(c), norm2(s))
@@ -1653,9 +1748,10 @@ private extension CitySoundscape {
         }
         return 0.8810 * tanhf(t)
     }
-    @inline(__always) static func attenuation(_ d: Float, _ halfW: Float) -> Float {
+    @inline(__always) static func attenuation(_ d: Float, _ halfW: Float, _ radius: Float = .infinity) -> Float {
+        guard d < radius else { return 0 }
         let r = d / max(1, halfW * 0.35)
-        return 1 / sqrtf(1 + r * r)
+        return (1 - ss(0.70, 1, d / radius)) / sqrtf(1 + r * r)
     }
     @inline(__always) static func stereo(_ pan: Float, _ width: Float) -> SIMD2<Float> {
         let p = (min(1, max(-1, pan)) * width + 1) * 0.78539816
@@ -1710,14 +1806,14 @@ extension CitySoundscape.Filter {
 }
 
 extension CitySoundscape.Voice {
-    @inline(__always) fileprivate mutating func steer(_ width: Float, _ halfW: Float, _ seed: UInt64,
+    @inline(__always) fileprivate mutating func steer(_ width: Float, _ halfW: Float, _ radius: Float, _ seed: UInt64,
                                                        _ index: Int, _ tune: Bool) {
         let e = target
         if e.kind != .none {
             if kind != e.kind || id != e.seed {
                 kind = e.kind; id = e.seed; noise.seed = seed ^ UInt64(e.seed) ^ (UInt64(index) << 32)
             }
-            let dist = CitySoundscape.attenuation(e.dist, halfW)
+            let dist = CitySoundscape.attenuation(e.dist, halfW, radius)
             let doppler = min(1.06, max(0.94, 1 / max(0.1, 1 + e.radial / 80)))
             let freq: Float
             switch kind {
