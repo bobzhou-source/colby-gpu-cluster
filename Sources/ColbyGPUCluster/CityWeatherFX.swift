@@ -358,10 +358,15 @@ enum CityWeatherFX {
         return step * (0.87 + Float(rank & 3) * 0.025) }
     // Tile seams are periodic along both axes. The Bayer pattern is authored
     // into the moving banks once, rather than redrawn as thousands of paths.
-    private static let shroudBank = atmosphereTile(96, 56) { x, y in
-        let u = Double(x) / 96 * 2 * .pi, v = Double(y) / 56 * 2 * .pi
+    private static let bankWidth = 96, bankHeight = 56, bankDetail = 8
+    private static let shroudBank = atmosphereTile(bankWidth * bankDetail, bankHeight * bankDetail) { x, y in
+        let u = Double(x) / Double(bankWidth * bankDetail) * 2 * .pi
+        let v = Double(y) / Double(bankHeight * bankDetail) * 2 * .pi
         let swell = 0.5 + 0.5 * cos(v + 0.7 * sin(u) + 0.54 * cos(2 * u))
-        return Double(CityBayer.rank(x, y)) < 16 * swell * swell ? 0x5C5C5C5C : 0 }
+        // Dither one opacity step, not the entire cloud. The old binary
+        // coverage turned into 21-device-pixel checks at maximum street zoom.
+        let level = floor(23 * swell * swell + Double(CityBayer.rank(x, y)) / 16)
+        return UInt32(level) * 0x04040404 }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
@@ -373,10 +378,12 @@ enum CityWeatherFX {
         let hardEdge = FillStyle(antialiased: false)
         mist.fill(area, with: .color(shroudPigment(night: sample.night).color.opacity(0.90)), style: hardEdge)
         for (pace, height, scale) in [(3.4, -24.0, 3.0), (7.1, 30.0, 2.0)] {
-            let travel = (time * pace / scale).rounded(.down) * scale
-            let origin = CGPoint(x: Motion.cycle(travel, period: 96 * scale), y: height + Motion.cycle((travel / 6).rounded(.down) * scale, period: 56 * scale))
+            let pitch = scale / Double(bankDetail), travel = time * pace
+            func snap(_ x: Double) -> Double { (x / pitch).rounded(.down) * pitch }
+            let origin = CGPoint(x: Motion.cycle(snap(travel), period: Double(bankWidth) * scale),
+                                 y: height + Motion.cycle(snap(travel * scale / 6), period: Double(bankHeight) * scale))
             mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sample.night)
-            mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: scale), style: hardEdge) } }
+            mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: pitch), style: hardEdge) } }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
                               scale: CGFloat, reduceMotion: Bool, world: WorldSnapshot? = nil, terrain: CityTerrainField? = nil,
                               viewport: CGRect? = nil, into batch: inout PrecipBatch) {
