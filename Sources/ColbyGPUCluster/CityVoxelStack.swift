@@ -86,6 +86,7 @@ struct CityVoxelStack: Sendable {
                 (box.low, box.high, box.normal) = (simd_min(a, b), simd_max(a, b), normal.map { $0 * sign }) }
             box.low += offset; box.high += offset; return box } }
     private var boxes: [Box] = []
+    var byteCost: Int { boxes.capacity * MemoryLayout<Box>.stride }
     private var bottom = Float.infinity, top = -Float.infinity
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
     func section(fromY start: Float, toY end: Float) -> Self {

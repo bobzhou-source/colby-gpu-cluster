@@ -435,7 +435,7 @@ struct CityFantasyLayout: Sendable {
     var fairyStudySpots: [StudySpot] = [], cropStudySpots: [StudySpot] = []
     let dragonPath: CityWorldDirector.RouteMetrics, wardCenter: CGPoint, wardRadius: CGFloat, abyss: CGPoint?
     var abyssMonoliths: [CityAbyssMonolith] = [], abyssEdge, abyssWater: CGPoint?, carcosaCourts: [String: CityCarcosaCourt] = [:]
-    @MainActor static func make(scape: CityScape, staticPaths paths: CitySceneStaticPaths, graph: CityPathGraph,
+    static func make(scape: CityScape, staticPaths paths: CitySceneStaticPaths, graph: CityPathGraph,
         occupancy o: WorldSpace.Statics, roadCondition roads: CityRoadCondition?) -> Self {
         let world = paths.worldLayout, bounds = paths.groundWorldBounds, civic = scape.plots.filter(\.isCivic)
         func meadow(_ p: CGPoint, _ half: CGFloat) -> Bool { world.surface(for: p.citySquare(half), condition: roads) == .dryMeadowAboveValley }

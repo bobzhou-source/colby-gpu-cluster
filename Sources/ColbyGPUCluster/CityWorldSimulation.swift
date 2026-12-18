@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import Observation
+import os
 import simd
 import SwiftUI
 struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8, burn: UInt8 }
@@ -2344,27 +2344,27 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         fireMass = fires.reduce(0.0) { $0 + $1.mass }
         for f in previous where !fires.contains(where: { $0.id == f.id }) { log.append(.extinguished(Int32(f.id))) }
         for f in fires where !previous.contains(where: { $0.id == f.id }) { log.append(.ignite(Int32(f.id))) } } }
-@MainActor @Observable final class CityWorldSimulation {
+final class CityWorldSimulation {
     typealias Director = CityWorldDirector
     typealias ByPlot<T> = [String: T]
     nonisolated static let exitPuffDuration = 1.45, arrivalDuration = 2.4
     private enum Cue { case gentleExit(String), hazardExit(String), arrival(String) }
-    @ObservationIgnored private var presentation: [(Cue, Date)] = []
-    @ObservationIgnored private var pendingCrashes: [Crash] = []
+    private var presentation: [(Cue, Date)] = []
+    private var pendingCrashes: [Crash] = []
     private(set) var ferryHorn: Date?
     private(set) var campfireStokes: [Int: Date] = [:]
     private(set) var titanWinkUntil: Date?
     private(set) var nextWorldBoundary: Date?
-    @ObservationIgnored private(set) var stages: ByPlot<Int> = [:]
-    @ObservationIgnored private var eras: ByPlot<CityRuntimeEra> = [:]
+    private(set) var stages: ByPlot<Int> = [:]
+    private var eras: ByPlot<CityRuntimeEra> = [:]
     private(set) var vitals = ClusterVitals()
     private(set) var mood = ClusterMood.calm
     private(set) var cpuPending: [PendingJob] = []
     private(set) var campground = LaborLedger.Camps()
-    @ObservationIgnored private var campCenters: [CGPoint] = []
-    @ObservationIgnored private var emptyCampCount: Int?
-    @ObservationIgnored private var streetScratch: [Locomotion.Body] = []
-    @ObservationIgnored private var leisure = LeisureRoster()
+    private var campCenters: [CGPoint] = []
+    private var emptyCampCount: Int?
+    private var streetScratch: [Locomotion.Body] = []
+    private var leisure = LeisureRoster()
     private struct LeisureRoster {
         private var source: [String] = [], available: [String] = [], errands: [String] = []
         private var campers = Set<String>(), drivers = Set<String>()
@@ -2392,19 +2392,19 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private var ufoVisit: Date?
     private var burner: Date?
     private var wakeSignal = Director.EasedSignal<Double>(from: 0, to: 0, start: .distantPast)
-    @ObservationIgnored private(set) var recentEvents: [StampedWorldEvent] = []
-    @ObservationIgnored private(set) var mythicEvents: [StampedWorldEvent] = []
-    @ObservationIgnored private(set) var eventSerial = 0
-    @ObservationIgnored private(set) var sites: ByPlot<SiteLifecycle> = [:]
-    @ObservationIgnored private var syncLinks: [WorldField.Conduit] = []
-    @ObservationIgnored private var relayOrders = [String: ErrandMarket.RelayOrder]()
-    @ObservationIgnored private(set) var crewLedger = CrewLedger()
-    @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
-    @ObservationIgnored var worldState: WorldState!
-    @ObservationIgnored private var fieldLayout: UUID?
-    @ObservationIgnored private var takeoff: CityWildlife.Takeoff?
-    @ObservationIgnored var benchmarkInputs: ((inout WorldState, inout WorldInputs) -> Void)?
-    @ObservationIgnored var airOverride: Double?
+    private(set) var recentEvents: [StampedWorldEvent] = []
+    private(set) var mythicEvents: [StampedWorldEvent] = []
+    private(set) var eventSerial = 0
+    private(set) var sites: ByPlot<SiteLifecycle> = [:]
+    private var syncLinks: [WorldField.Conduit] = []
+    private var relayOrders = [String: ErrandMarket.RelayOrder]()
+    private(set) var crewLedger = CrewLedger()
+    private(set) var vehicles = CityVehicleSystem()
+    var worldState: WorldState!
+    private var fieldLayout: UUID?
+    private var takeoff: CityWildlife.Takeoff?
+    var benchmarkInputs: ((inout WorldState, inout WorldInputs) -> Void)?
+    var airOverride: Double?
     private func syncPlans(_ state: inout WorldState, _ scape: CityScape, reconciled: Bool = false) {
         guard reconciled || state.structureRevision != planRevision || !deferredPlans.isEmpty ||
             state.motion.boxRange.count != scape.plots.count + 1 else { return }
@@ -2412,68 +2412,69 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         state.revisedSites.removeAll(keepingCapacity: true)
         guard !changed.isEmpty else { return }
         state.motion.configure(scape.plots, plans: buildingPlans, field: &state.field, changed: changed) }
-    @ObservationIgnored private var pressureChanged = true
-    @ObservationIgnored private var skySample: (queue: Double, date: Date)?
-    @ObservationIgnored private var salute: Director.KaijuSalute?
-    @ObservationIgnored private var lastRipple: Date?
-    @ObservationIgnored private var lure: Director.KaijuLure?
-    @ObservationIgnored private var titanWatchPoint: CGPoint?
+    private var pressureChanged = true
+    private var skySample: (queue: Double, date: Date)?
+    private var salute: Director.KaijuSalute?
+    private var lastRipple: Date?
+    private var lure: Director.KaijuLure?
+    private var titanWatchPoint: CGPoint?
     private typealias Strike = (pose: KaijuPose, route: [CityPathGraph.Edge]?)
     private struct StrikeKey: Equatable, Sendable {
         let layout: UUID, plot: String?, showcase: Bool, clearance: Int, barriers: Int
     }
-    @ObservationIgnored private var displaying = false
-    @ObservationIgnored private var strikeJob: (key: StrikeKey, task: Task<Void, Never>)?
-    @ObservationIgnored private var strikeCache: (key: StrikeKey, origin: Int?, selection: Strike?)? {
+    private var displaying = false
+    private typealias StrikeReply = OSAllocatedUnfairLock<(ready: Bool, selection: Strike?)>
+    private var strikeJob: (key: StrikeKey, origin: Int?, reply: StrikeReply, task: Task<Void, Never>)?
+    private var strikeCache: (key: StrikeKey, origin: Int?, selection: Strike?)? {
         didSet { if strikeCache == nil { cancelStrike() } }
     }
     func beginPresentation() { displaying = true }
     func endPresentation() { displaying = false; cancelStrike() }
     private func cancelStrike() { strikeJob?.task.cancel(); strikeJob = nil }
-    @ObservationIgnored private var leaseRoof: (layout: UUID, revision: Int, court: CGPoint, hover: CGFloat)?
-    @ObservationIgnored private var titanLoad = 0.0
-    @ObservationIgnored private var titanReason = "Resting over the Works Quarter"
-    @ObservationIgnored private var drift: (date: Date, distance: Double)?
-    @ObservationIgnored private var observedSignals = CityMythicSignals()
-    @ObservationIgnored private var incoming: ByPlot<Impact> = [:]
-    @ObservationIgnored private var evidence = DeviceEvidence()
-    @ObservationIgnored private var disconnected = false
+    private var leaseRoof: (layout: UUID, revision: Int, court: CGPoint, hover: CGFloat)?
+    private var titanLoad = 0.0
+    private var titanReason = "Resting over the Works Quarter"
+    private var drift: (date: Date, distance: Double)?
+    private var observedSignals = CityMythicSignals()
+    private var incoming: ByPlot<Impact> = [:]
+    private var evidence = DeviceEvidence()
+    private var disconnected = false
     private struct Ingress { var observation: WorldObservation
         let date: Date, allocations: AllocationLedger, leases: CityLeaseLedger, identity: ClusterIdentity, fresh: Bool }
     let siteLedger: SiteLifecycleLedger
-    @ObservationIgnored private var ingress: Ingress?
-    @ObservationIgnored private var clusterID: String?
-    @ObservationIgnored private var telemetryCache: (GPUTelemetryFreshness, CityTelemetryDirectives)? {
+    private var ingress: Ingress?
+    private var clusterID: String?
+    private var telemetryCache: (GPUTelemetryFreshness, CityTelemetryDirectives)? {
         didSet { activityIndices = nil }
     }
     var previousObservation: WorldObservation? { ingress?.observation }
     private var identity: ClusterIdentity { ingress?.identity ?? ClusterIdentity() }
-    @ObservationIgnored private var roadWear: ByPlot<Wear> = [:]
-    @ObservationIgnored private var roadRevision = 0
-    @ObservationIgnored private var reclaimed = Set<String>()
-    @ObservationIgnored private var vacancies = Set<String>()
-    @ObservationIgnored private var queueLedger = QueueLedger.empty
-    @ObservationIgnored private var roadCache: (layout: UUID, revision: Int, rubble: WorldSpace.Closures, base: CityRoadCondition?, condition: CityRoadCondition?)?
-    @ObservationIgnored private var plans: ByPlot<[BuildingPlan]> = [:]
-    @ObservationIgnored private var buildingPlans: [BuildingID: BuildingPlan] = [:]
-    @ObservationIgnored private var planBlocked = Set<String>()
-    @ObservationIgnored private var planInputs: ByPlot<PlanInput> = [:]
-    @ObservationIgnored private var deferredPlans: ByPlot<[BuildingPlan]> = [:]
-    @ObservationIgnored private var planRevision = Int.min
-    @ObservationIgnored private var roomsDirty = false
-    @ObservationIgnored private var crewFreshness: GPUTelemetryFreshness?
-    @ObservationIgnored private var crewPending: [PendingJob] = []
-    @ObservationIgnored private var festivalPlots: ByPlot<Double> = [:]
-    @ObservationIgnored private var sitePoses: ByPlot<SitePose> = [:]
-    @ObservationIgnored private var poseLayout: UUID?
-    @ObservationIgnored private var poseRuins: ByPlot<RuinTier> = [:]
-    @ObservationIgnored private var civicIDs: [String] = []
-    @ObservationIgnored private var ownIDs: [String] = []
-    @ObservationIgnored private var activityPlots: [ActivitySite] = [] {
+    private var roadWear: ByPlot<Wear> = [:]
+    private var roadRevision = 0
+    private var reclaimed = Set<String>()
+    private var vacancies = Set<String>()
+    private var queueLedger = QueueLedger.empty
+    private var roadCache: (layout: UUID, revision: Int, rubble: WorldSpace.Closures, base: CityRoadCondition?, condition: CityRoadCondition?)?
+    private var plans: ByPlot<[BuildingPlan]> = [:]
+    private var buildingPlans: [BuildingID: BuildingPlan] = [:]
+    private var planBlocked = Set<String>()
+    private var planInputs: ByPlot<PlanInput> = [:]
+    private var deferredPlans: ByPlot<[BuildingPlan]> = [:]
+    private var planRevision = Int.min
+    private var roomsDirty = false
+    private var crewFreshness: GPUTelemetryFreshness?
+    private var crewPending: [PendingJob] = []
+    private var festivalPlots: ByPlot<Double> = [:]
+    private var sitePoses: ByPlot<SitePose> = [:]
+    private var poseLayout: UUID?
+    private var poseRuins: ByPlot<RuinTier> = [:]
+    private var civicIDs: [String] = []
+    private var ownIDs: [String] = []
+    private var activityPlots: [ActivitySite] = [] {
         didSet { activityIndices = nil }
     }
-    @ObservationIgnored private var activityIndices: [Int]?
-    @ObservationIgnored private var ambulanceReasons = [CityMedicine.Ambulance.Phase: String]()
+    private var activityIndices: [Int]?
+    private var ambulanceReasons = [CityMedicine.Ambulance.Phase: String]()
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
         let state: CityVoxelBuildings.State, worksite: Bool, stage: Int, era: CityRuntimeEra, condition: BuildingPlan.Condition, cleared: Bool }
@@ -2489,8 +2490,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let key: WalkKey, occupancy: WorldSpace.Statics, placement: CityPlacementPlan
         let system: CityAgentSystem, navigation: WorldNavigation
     }
-    @ObservationIgnored private var agentCache: WalkableWorld?
-    @ObservationIgnored private var fantasyCache: (key: WalkKey, layout: CityFantasyLayout)?
+    private var agentCache: WalkableWorld?
+    private var fantasyCache: (key: WalkKey, layout: CityFantasyLayout)?
     func roadCondition(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityRoadCondition? {
         let layout = p.agentLayoutID, old = roadCache.flatMap { $0.layout == layout ? $0 : nil }
         var rubble = worldState?.field.closures ?? .empty
@@ -2765,6 +2766,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let field = state.field, start = state.kaijuPosition, origin = showcase ? nil : field.index(start)
         let key = StrikeKey(layout: paths.agentLayoutID, plot: id, showcase: showcase,
                             clearance: field.clearanceRevision, barriers: field.barrierRevision)
+        if let job = strikeJob, job.key == key {
+            let result = job.reply.withLock { $0 }
+            guard result.ready else { return nil }
+            strikeJob = nil
+            strikeCache = (key, job.origin, result.selection)
+        }
         if let c = strikeCache, c.key == key {
             if showcase || c.selection == nil && c.origin == origin { return c.selection }
             if var selection = c.selection, let first = selection.route?.first {
@@ -2778,21 +2785,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 }
             }
         }
-        if strikeJob?.key == key { return nil }
         cancelStrike()
         let scene = StrikeScene(groundWorldBounds: paths.groundWorldBounds, occupancy: paths.occupancy,
                                 plans: plans, buildingPlans: buildingPlans, planBlocked: planBlocked)
         if displaying {
-            // Only immutable, Sendable simulation inputs leave the main actor.
-            // Never wait for A* when opening or refreshing the popover.
-            let worker = Task.detached(priority: .utility) { scene.select(plots, id, showcase, state) }
-            let task = Task { [weak self] in
-                let answer = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-                guard !Task.isCancelled, let self else { return }
-                self.strikeJob = nil
-                self.strikeCache = (key, origin, answer)
+            // The planner returns a value. Only the simulation owner may
+            // accept it, after checking the layout and route revision again.
+            let reply = StrikeReply(initialState: (false, nil))
+            let task = Task.detached(priority: .utility) {
+                let answer = scene.select(plots, id, showcase, state)
+                reply.withLock { $0 = (true, answer) }
             }
-            strikeJob = (key, task)
+            strikeJob = (key, origin, reply, task)
             return nil
         }
         // Deterministic offline replays have no presentation run loop.
@@ -3291,9 +3295,12 @@ struct CitySceneEntity: Equatable {
     let id: String, layer: CityLiveLayer, anchor: CityWorldAnchor, sortKey: CGFloat, box: CityWorldBox, depthBounds, projectedVisualBounds: CGRect
     let hitTarget: CityHitTarget?, hitsProjectedBox: Bool, minimumHitRadius: CGFloat
     private(set) var visualBounds: CGRect = .null, hitBounds: CGRect = .null
-    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat? = nil, box: CityWorldBox,
+    init(id: String = "", layer: CityLiveLayer = .world, anchor a: CityWorldAnchor = .init(x: 0, y: 0, z: 0), sortKey: CGFloat? = nil, box: CityWorldBox, support: CGPoint? = nil,
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
-        let center = box.centroidKey, key = sortKey.map { center + ($0 - center).clamped(to: -0.01...0.01) } ?? center
+        // A long tail or an outstretched wing can pull the envelope centre
+        // far behind the feet. Use the actual support for ambiguous overlaps.
+        let center = support.map { $0.x + $0.y } ?? box.centroidKey
+        let key = sortKey.map { center + ($0 - center).clamped(to: -0.01...0.01) } ?? center
         (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, key, target, hits, radius)
         self.box = box
         let limit = box.projectedBounds.insetBy(dx: -8, dy: -8)

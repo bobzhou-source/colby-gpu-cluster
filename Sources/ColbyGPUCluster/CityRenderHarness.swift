@@ -2636,12 +2636,23 @@ enum TourCheck: String, CaseIterable {
     private(set) static var lastWorldMs = 0.0
     static var slowestBuild = ("", 0.0)
 
-    @inline(__always) static func start() -> UInt64 { isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0 }
-    @inline(__always) static func stop(_ phase: Phase, _ start: UInt64) { guard isEnabled else { return }
-        let elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start
-        nanos[phase.rawValue] &+= elapsed
-        if phase == .world { lastWorldMs = max(lastWorldMs, Double(elapsed) / 1_000_000) } }
-    static func beginSteps() { lastWorldMs = 0 }
+    // CLI phase capture belongs to the main-actor benchmark. Live simulation
+    // runs independently and must neither hop to nor mutate its counters.
+    @inline(__always) nonisolated static func start() -> UInt64 {
+        guard Thread.isMainThread else { return 0 }
+        return MainActor.assumeIsolated { isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0 }
+    }
+    @inline(__always) nonisolated static func stop(_ phase: Phase, _ start: UInt64) {
+        guard start != 0 else { return }
+        MainActor.assumeIsolated {
+            let elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start
+            nanos[phase.rawValue] &+= elapsed
+            if phase == .world { lastWorldMs = max(lastWorldMs, Double(elapsed) / 1_000_000) }
+        }
+    }
+    nonisolated static func beginSteps() {
+        if Thread.isMainThread { MainActor.assumeIsolated { lastWorldMs = 0 } }
+    }
     @inline(__always) fileprivate static func take(_ phase: Phase) -> Double { let i = phase.rawValue, elapsed = nanos[i]
         nanos[i] = 0
         return Double(elapsed) / 1_000_000 }

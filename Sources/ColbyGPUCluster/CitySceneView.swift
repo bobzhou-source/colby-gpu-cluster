@@ -103,9 +103,63 @@ enum CityWindows {
         return min(1, Double(activeJobs) / Double(max(1, node.totalGPUCount))) } }
 enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool? }
-struct CityScenePublication {
+/// The live simulation is transferred once into a serial consumer. Ingress,
+/// taps, suspension and ticks share one FIFO. Never queue a backlog of frames:
+/// while a tick runs only the newest presentation time is useful.
+@MainActor final class CitySceneDriver {
+    private typealias Command = @Sendable (CityWorldSimulation) -> Void
+    private let inbox: AsyncStream<Command>.Continuation
+    private var generation = 0, busy = false
+    private var pending: (@MainActor () -> Void)?
+    private(set) var previousObservation: WorldObservation?
+
+    init(_ world: sending CityWorldSimulation) {
+        previousObservation = world.previousObservation
+        let (commands, inbox) = AsyncStream<Command>.makeStream()
+        self.inbox = inbox
+        Task.detached(priority: .userInitiated) {
+            for await command in commands { command(world) }
+        }
+    }
+    deinit { inbox.finish() }
+    func enqueue(_ command: @escaping @Sendable (CityWorldSimulation) -> Void) { inbox.yield(command) }
+    func endPresentation() {
+        generation &+= 1
+        pending = nil
+        enqueue { $0.endPresentation() }
+    }
+    func reconcile(scape: CityScape, date: Date, reduceMotion: Bool, identity: ClusterIdentity = .init(),
+                   observation: WorldObservation, clusterID: String = "fixture") {
+        generation &+= 1
+        pending = nil
+        previousObservation = observation
+        enqueue { $0.reconcile(scape: scape, date: date, reduceMotion: reduceMotion, identity: identity,
+                              observation: observation, clusterID: clusterID) }
+    }
+    func submit(_ make: @escaping @Sendable (CityWorldSimulation) -> CityScenePublication,
+                deliver: @escaping @MainActor @Sendable (CityScenePublication) -> Void) {
+        if busy {
+            pending = { [weak self] in self?.submit(make, deliver: deliver) }
+            return
+        }
+        busy = true
+        enqueue { [weak self, generation] world in
+            let frame = make(world)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if generation == self.generation { deliver(frame) }
+                self.busy = false
+                let next = self.pending
+                self.pending = nil
+                next?()
+            }
+        }
+    }
+}
+
+struct CityScenePublication: Sendable {
+    let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
-    @MainActor
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
          date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, lod: CrowdLOD? = nil) {
         self.date = date
@@ -114,7 +168,10 @@ struct CityScenePublication {
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || day != nil) } }
+                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || day != nil)
+        nextWorldBoundary = director.nextWorldBoundary
+    }
+}
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
     let from, to: CityCamera, start: Date
@@ -275,7 +332,7 @@ enum CitySceneChoice: String, CaseIterable {
 
 @MainActor final class CityScenePreview {
     let choice: CitySceneChoice
-    let director = CityWorldSimulation()
+    let director: CitySceneDriver
     private var startedAt: Date?
     private let prior: ClusterSnapshot?
     private var snapshot: ClusterSnapshot, timeline: Timeline?
@@ -284,6 +341,7 @@ enum CitySceneChoice: String, CaseIterable {
     var pollingInterval: TimeInterval { timeline?.pollingInterval ?? (choice == .meteor && !promoted ? 1 : 15) }
     init(_ choice: CitySceneChoice, date: Date = .now) {
         self.choice = choice
+        let world = CityWorldSimulation()
         var prior: ClusterSnapshot?
         switch choice {
         case .live: preconditionFailure("Live is not a preview")
@@ -299,7 +357,8 @@ enum CitySceneChoice: String, CaseIterable {
             case .golem: "rebirth"; case .meteor: "meteor"
             case .shroud: "shroud"
             default: "avenue" }
-            snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior, ledger: director.siteLedger) }
+            snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior, ledger: world.siteLedger) }
+        director = CitySceneDriver(world)
         self.prior = prior }
     func observation(at date: Date, world: WorldSnapshot? = nil) -> WorldObservation {
         if choice == .meteor, !promoted, let prior, let startedAt, date.timeIntervalSince(startedAt) >= CityWorldDirector.handoffDelay {
@@ -314,11 +373,11 @@ enum CitySceneChoice: String, CaseIterable {
         director.reconcile(scape: scape.updatingActivity(from: previous), date: previous.generatedAt, reduceMotion: true, identity: identity,
                            observation: previous.fixtureObservation()) } }
 @MainActor final class CitySceneSelection: ObservableObject {
-    let liveDirector: CityWorldSimulation
+    let liveDirector: CitySceneDriver
     @Published private(set) var preview: CityScenePreview?
     var choice: CitySceneChoice { preview?.choice ?? .live }
-    var director: CityWorldSimulation { preview?.director ?? liveDirector }
-    init(liveDirector: CityWorldSimulation, initialScene: CitySceneChoice = .live) {
+    var director: CitySceneDriver { preview?.director ?? liveDirector }
+    init(liveDirector: CitySceneDriver, initialScene: CitySceneChoice = .live) {
         self.liveDirector = liveDirector
         select(initialScene) }
     func select(_ choice: CitySceneChoice) { if self.choice != choice { preview = choice == .live ? nil : CityScenePreview(choice) } } }
@@ -327,7 +386,7 @@ struct CitySceneView: View {
     @Environment(\.cityWindowVisible) private var isWindowVisible
     @StateObject private var selection: CitySceneSelection
     @State private var previewPlotID: String?
-    private let liveWorld: (CityWorldSimulation) -> CitySceneWorld
+    private let liveWorld: (CitySceneDriver) -> CitySceneWorld
 
     init(store: ClusterStore, palette: AppPalette, isObscured: Bool = false,
         selectedPlotID: Binding<String?> = .constant(nil), focusPlotID: Binding<String?> = .constant(nil),
@@ -335,7 +394,7 @@ struct CitySceneView: View {
         routerStore: RouterStore? = nil, routerSocketPath: String? = nil, initialScene: CitySceneChoice = .live
     ) {
         _selection = StateObject(wrappedValue: CitySceneSelection(
-            liveDirector: CityWorldSimulation(defaults: WindowVisibilityState.captureOverride == nil ? .standard : nil),
+            liveDirector: CitySceneDriver(CityWorldSimulation(defaults: WindowVisibilityState.captureOverride == nil ? .standard : nil)),
             initialScene: initialScene))
         liveWorld = { director in
             CitySceneWorld(store: store, palette: palette, isObscured: isObscured, director: director,
@@ -373,7 +432,7 @@ struct CitySceneView: View {
 
 private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalette
     var isObscured: Bool
-    let director: CityWorldSimulation
+    let director: CitySceneDriver
     @Binding var selectedPlotID: String?
     @Binding var focusPlotID: String?
     let identity: ClusterIdentity
@@ -465,15 +524,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         })
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             isSleeping = true
-            director.interruptObservations() }
+            director.enqueue { $0.interruptObservations() } }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             isSleeping = false }
         .onChange(of: preview == nil ? store.lastErrorAt : nil) { _, failure in
-            if failure != nil { director.interruptObservations() } }
+            if failure != nil { director.enqueue { $0.interruptObservations() } } }
         .onChange(of: live ? source : nil, initial: true) { last, next in
             resetInteraction(focused: next != nil)
             if last != nil { suspendScene() }
-            if next != nil { director.beginPresentation() } }
+            if next != nil { director.enqueue { $0.beginPresentation() } } }
         .task(id: live ? source : nil) {
             guard live else { return }
             // Let AppKit present the retained scene and header before the
@@ -531,7 +590,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                             catch { NSLog("city-tour: %@", error.localizedDescription) }
                             index += 1 } } }
                 if !(await waitUntil(start + 8)) { break } } }
-        .task(id: live ? director.nextWorldBoundary : nil) { guard live, let boundary = director.nextWorldBoundary else { return }
+        .task(id: live ? publication?.nextWorldBoundary : nil) { guard live, let boundary = publication?.nextWorldBoundary else { return }
             if await waitUntil(boundary) { reconcileSimulation(at: .now) } }
         .task(id: cameraFlight?.start) { guard let flight = cameraFlight else { return }
             while !Task.isCancelled, cameraFlight == flight { let now = Date.now
@@ -841,17 +900,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             }
             .task(id: overlay) {
                 guard !Task.isCancelled, overlay.size.width > 0, overlay.size.height > 0 else { return }
-                // A world tick and a scene build share the main actor. With
-                // a display list already on screen, put the next animation
-                // build on a separate refresh, never in the simulation burst.
-                if let ready, ready.request.input.layout == input.layout,
-                   ready.request.input.camera == input.camera, ready.request.input.publication != input.publication,
-                   input.hover == nil, !input.still {
-                    let refresh = NSScreen.main?.maximumFramesPerSecond ?? 60
-                    do { try await Task.sleep(for: .seconds(1 / Double(max(1, refresh)))) }
-                    catch { return }
-                }
                 let scene = overlay.prepare(overlay.size, overlay.scale)
+                await scene.prepareDecks()
+                guard !Task.isCancelled else { return }
                 let draw: CityLiveDraw
                 if input.band == .province { draw = await scene.ordered() }
                 else { draw = { scene.paint(&$0, nil) } }
@@ -864,10 +915,16 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
         crowdLOD.update(camera, viewportSize, band, dt: date.timeIntervalSince(publication?.date ?? date))
-        publication = CityScenePublication(director: director, scape: layout.scape, paths: layout.paths, date: date,
-                                           band: band, reduceMotion: reduceMotion, preview: preview?.choice, lod: crowdLOD)
-        if opening < 8, camera == fittedCamera, publication?.frame.directives.world.step != opening { focusPreview(in: layout.scape) }
-        publishSound(cameraOnly: false) }
+        director.submit { [band, reduceMotion, choice = preview?.choice, lod = crowdLOD] world in
+            CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date,
+                                 band: band, reduceMotion: reduceMotion, preview: choice, lod: lod)
+        } deliver: { result in
+            guard isSceneLive, pendingWorld == nil, self.layout?.paths.agentLayoutID == layout.paths.agentLayoutID else { return }
+            publication = result
+            if opening < 8, camera == fittedCamera, result.frame.directives.world.step != opening { focusPreview(in: layout.scape) }
+            publishSound(cameraOnly: false)
+        }
+    }
     private func publishSound(cameraOnly: Bool, force: Bool = false) {
         guard let soundEngine, soundKey.live, soundKey.prefs.enabled, soundKey.prefs.volume > 0,
               let publication, let layout, hasViewport else { return }
@@ -897,7 +954,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
     private func suspendScene() {
         director.endPresentation()
-        director.interruptObservations()
+        director.enqueue { $0.interruptObservations() }
         cancelWorldBuild()
         baseCoordinator.cancel() }
     private func ingestCurrentSnapshot(at date: Date) {
@@ -924,7 +981,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                                harness: hub.harness, board: hub.board, hubEvents: hub.events, router: hub.router)
             director.reconcile(scape: layout.scape, date: date, reduceMotion: reduceMotion, identity: identity,
                                observation: observation, clusterID: cluster.identity)
-            if store.isCachedSnapshot || store.errorMessage != nil { director.interruptObservations() } }
+            if store.isCachedSnapshot || store.errorMessage != nil { director.enqueue { $0.interruptObservations() } } }
         publicationSource = source
         publishSimulation(at: date) }
     private func consumeFocusCommand() {
@@ -1061,7 +1118,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let scape = original == request.content ? result.scape : result.scape.updatingActivity(from: request.snapshot)
         layout = RetainedWorld(scape: scape, paths: result.staticPaths, content: request.content)
         hitSink.beginFrame(camera: camera)
-        director.installAgentSystem(result.agentSystem, for: result.staticPaths, scape: result.scape)
+        director.enqueue { $0.installAgentSystem(result.agentSystem, for: result.staticPaths, scape: result.scape) }
         pendingWorld = nil
         if let selectedPlotID, !scape.plots.contains(where: { $0.id == selectedPlotID }) { self.selectedPlotID = nil }
         fitCameraIfNeeded()
@@ -1252,16 +1309,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             bubble = CityWhyBubble(target: target, entityID: entity.id, shownAt: date) }
         switch target {
         case let .agent(id):
-            let agents = director.agentSystem(scape: layout.scape, staticPaths: layout.paths)
-            guard let agent = agents.frames.first(where: { $0.id == id }) else { return }
-            agents.react(near: CGPoint(x: agent.x, y: agent.y), radius: 0.3, kind: agent.archetype == .corgi ? .corgiLeap : .cheer, at: date
-            )
-        case .kaiju: director.triggerKaijuRoar(at: date); case .titan: director.triggerTitanWink(at: date)
-        case .ufo: director.triggerUFOInvestigate(at: date)
-        case .balloon: director.triggerBalloonBurner(at: date)
-        case .ferry: director.triggerFerryHorn(at: date)
-        case let .campground(index): if let frame = publication?.frame, frame.campground.count(index) > 0 { director.triggerCampfireStoke(index: index, at: date) }
-        case let .picnic(id): director.triggerCorgiJoy(plotID: id, at: date)
+            director.enqueue { [scape = layout.scape, paths = layout.paths] world in
+                let agents = world.agentSystem(scape: scape, staticPaths: paths)
+                guard let agent = agents.frames.first(where: { $0.id == id }) else { return }
+                agents.react(near: CGPoint(x: agent.x, y: agent.y), radius: 0.3, kind: agent.archetype == .corgi ? .corgiLeap : .cheer, at: date)
+            }
+        case .kaiju: director.enqueue { $0.triggerKaijuRoar(at: date) }; case .titan: director.enqueue { $0.triggerTitanWink(at: date) }
+        case .ufo: director.enqueue { $0.triggerUFOInvestigate(at: date) }
+        case .balloon: director.enqueue { $0.triggerBalloonBurner(at: date) }
+        case .ferry: director.enqueue { $0.triggerFerryHorn(at: date) }
+        case let .campground(index): if let frame = publication?.frame, frame.campground.count(index) > 0 { director.enqueue { $0.triggerCampfireStoke(index: index, at: date) } }
+        case let .picnic(id): director.enqueue { $0.triggerCorgiJoy(plotID: id, at: date) }
         case let .plot(id), let .civicIsland(id): selectedPlotID = id
         case .commuteCar, .queuedCar, .tree, .duck, .worksGate, .activity, .fantasy, .meteor, .telemetryProp, .telemetryLink,
              .ferryPier, .ferryTicketBooth, .abyssMonolith:

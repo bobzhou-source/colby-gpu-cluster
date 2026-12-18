@@ -170,6 +170,7 @@ struct CrowdDots {
   }
   struct Overlay {
     let queue: CityLiveQueue
+    let prepareDecks: @MainActor () async -> Void
     let paint: @MainActor (inout GraphicsContext, CityLiveQueue.Composite?) -> Void
     @MainActor func ordered() async -> CityLiveDraw {
       let plan = await queue.compose(interactive: true)
@@ -196,7 +197,7 @@ struct CrowdDots {
             wind: .init(beat: time, speed: speed, gust: frame.mood.wind), painter: renderer, sink: hitSink,
             opacity: Self.streetDetail(camera.scale))
     let (queue, titanBounds, draw) = renderer.compose(pass, displayScale: displayScale)
-    return Overlay(queue: queue) { context, prepared in
+    return Overlay(queue: queue, prepareDecks: { await renderer.prepareDecks(pass) }) { context, prepared in
       let paintStart = CityFrameProfiler.start()
       defer { CityFrameProfiler.stop(.overlay, paintStart) }
       var overlay = context
@@ -442,8 +443,11 @@ struct CrowdDots {
       pass.sprites.bird(&queue, "forest.flushed-bird.\(tree).\(index)", .init(bird.x, bird.y, bird.z), point,
                         .woodBird(bird.beat), bird.heading, 0.8, opacity: bird.opacity)
     }
-    let kaijuBox = CityVoxelKaiju.worldBox(kaiju, still: reduceMotion), kaijuBounds = kaijuBox.projectedBounds
-    if let entity = bodies.clipped("kaiju", .init(kaiju.x, kaiju.y), box: kaijuBox, coverage: kaijuBounds.padded(30, 46), bounds: kaijuBounds, hit: .kaiju) {
+    let rig = KaijuRig(kaiju, still: reduceMotion), kaijuBox = rig.geometry.world, kaijuBounds = kaijuBox.projectedBounds
+    if visible.intersects(kaijuBounds.padded(30, 46)) {
+      let a = rig.footContact(near: true), b = rig.footContact(near: false)
+      let entity = Entity(id: "kaiju", anchor: .init(kaiju.x, kaiju.y), box: kaijuBox,
+                          support: a.x + a.y > b.x + b.y ? a : b, screenBounds: kaijuBounds, hitTarget: .kaiju)
       pass.paint(&queue, entity) { painter, ink in painter.drawVoxelKaiju(context: &ink, pose: kaiju, hitSink: painter.shadowLighting == nil ? hitSink : nil, hit: entity) } }
     let ufoBox = Aerial.ufoBox(ufo), ufoBounds = Aerial.ufoProjectedBounds(ufo)
     func aircraft(_ entity: Entity, _ model: Model, pad: CGFloat = 0, scale: CGFloat = Aerial.scale, effects: @escaping CityLiveDraw) {
@@ -1877,6 +1881,10 @@ extension CityRenderer {
     let caster = shadowPainter(lighting), scale = Units.islandScale, z = CanyonTerrain.waterZ
     for plot in plan.lightPlots where plot.isCivic { let pose = sitePose(for: plot)
       guard pose.powered, plan.visibleRect.intersects(islandShadow(for: pose, receiverZ: z, lighting: lighting)) else { continue }
+      if let deck = voxelFrame?.decks[plot.id] {
+        deck.cast?.draw(in: water, at: plot.middle.raised(z), scale: scale, frame: voxelFrame)
+        continue
+      }
       let island = islandRecipe(plot, pose, waterfall: (pose.waterfall?.dropTexels ?? 0) > 0), pivot = plot.middle.raised(z)
       caster.drawVoxelShadow(context: &water, key: island.model.key, at: pivot, scale: scale,
                              elevation: Units.texels((pose.deckZ - z) / scale), layer: .waterCast, build: island.model.build) } }
@@ -1957,14 +1965,32 @@ extension CityRenderer {
     moon.scaleBy(x: pixel, y: pixel)
     for (path, ink, strength) in Self.moonPlates[waxing ? 1 : 0] { moon.paint(path, ink.opacity(strength * presence)) } }
   func clipCanyonDepth(_ context: inout GraphicsContext) { if !isolateIsland, let canyon = staticPaths.canyon { context.clip(to: canyon.depthClip) } }
-  private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: Model, w: Int, d: Int, variant: Int, era: CityRuntimeEra, rock: Int) {
+  private struct DeckModel: Sendable {
+    let key: String, build: @Sendable () -> Stack
+    init(_ key: String, _ build: @escaping @Sendable () -> Stack) { self.key = key; self.build = build }
+  }
+  private func prepareDecks(_ pass: Pass) async {
+    let field = pass.field, z = CanyonTerrain.waterZ
+    for plot in pass.plan.lightPlots where plot.isCivic {
+      if Task.isCancelled { return }
+      let pose = sitePose(for: plot)
+      let cast = pose.powered && field.lighting.shadowOpacity > 0 &&
+        pass.visible.intersects(islandShadow(for: pose, receiverZ: z, lighting: field.lighting))
+      guard cast || pass.visible.intersects(pose.islandBox.projectedBounds.padded(14, 18).union(pose.site.sweptBounds.projectedBounds)) else { continue }
+      let recipe = islandRecipe(plot, pose, waterfall: (pose.waterfall?.dropTexels ?? 0) > 0)
+      let spill = pose.powered ? Props.chasmBounce(width: recipe.w, depth: recipe.d, night: (pass.sample.night * 16).rounded() / 16) : []
+      field.decks[plot.id] = await CityVoxelCache.shared.prepareDeck(name: recipe.model.key, build: recipe.model.build,
+        frame: field, at: plot.middle.raised(pose.deckZ), z: pose.deckZ, spill: spill, cast: cast)
+    }
+  }
+  private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: DeckModel, w: Int, d: Int, variant: Int, era: CityRuntimeEra, rock: Int) {
     func count(_ length: CGFloat) -> Int { max(1, Int((length * Props.islandTexelsPerUnit).rounded())) }
     let form = plot.civicLandform, kind = form.kind
     let w = count(plot.w), d = count(plot.d), variant = cityStableByteHash(plot.id) & 7
     let dimensions = "\(w).\(d).\(variant).k\(kind.rawValue).\(form.banks).\(form.modules)"
     if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, wear = power.wear(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded())
-      let wreck = Model("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water)") {
+      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water)") {
         Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form) }
       return (wreck, w, d, variant, .idle, 0) }
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
@@ -1973,7 +1999,7 @@ extension CityRenderer {
     let fill = kind == .crag || kind == .cascade ? Int(((plot.ramFraction ?? 0) * 7).rounded()) : 0
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded()))
-    let slate = Model("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)") {
+    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)") {
       Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge,
                            landform: form, fill: fill, heat: heat, water: water) }
     return (slate, w, d, variant, era, rock) }
@@ -1988,11 +2014,15 @@ extension CityRenderer {
       Grid.wash(&context, at: project(foot.x, foot.y, pose.undersideZ), rx: 21, ry: 10, color: Self.shadowInk.opacity(0.50)) }
     let fall = pose.waterfall, waterfall = (fall?.dropTexels ?? 0) > 0
     let (model, width, depth, variant, era, rock) = islandRecipe(plot, pose, waterfall: waterfall), surfaceZ = pose.deckZ, center = plot.middle
-    let spill = pose.powered ? Props.chasmBounce(width: width, depth: depth, night: (sample.night * 16).rounded() / 16) : []
     if !isolateIsland, pose.powered, let frame = voxelFrame, !frame.directives.shroud {
       let tap = pose.site.powerAnchor, power = frame.directives.fantasy.golem.runes
       VolumetricPlume(reduceMotion ? 0 : time, 0).spring(context, project(tap.x, tap.y, CanyonTerrain.waterZ), 0.32 + 0.24 * pose.load + 0.26 * power) }
-    drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
+    if let deck = voxelFrame?.decks[plot.id] {
+      deck.surface.draw(in: context, at: center.raised(surfaceZ), scale: Units.islandScale, frame: voxelFrame)
+    } else {
+      let spill = pose.powered ? Props.chasmBounce(width: width, depth: depth, night: (sample.night * 16).rounded() / 16) : []
+      drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
+    }
     // Recess the cargo lift into the actual tilted receiver, behind passengers and cargo.
     if !civicCollapsed(plot), !rebuilding(plot.id) {
       if plot.civicLandform.kind == .survey {

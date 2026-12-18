@@ -93,6 +93,23 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertNotNil(closed.path(from: CityBridge.join, to: trunk))
     }
 
+    func testPlantedFootFindsARealBerthAfterTheDriverLeavesItsLane() throws {
+        let scape = CityScape.build(snapshot: snapshot(count: 1))
+        let paths = CitySceneStaticPaths(scape: scape), plot = try XCTUnwrap(scape.plots.first)
+        var system = CityVehicleSystem()
+        system.reconcile(plot: plot, previous: [], current: ["ride-0"], queuedOrigins: [:], endedJobs: [], date: start, animate: false)
+        func sample() -> CityVehicleFrame {
+            system.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: start, reduceMotion: true, riverTempo: 1)
+        }
+        let parked = try XCTUnwrap(sample().commuteByPlotID[plot.id]?.first)
+        XCTAssertTrue(parked.parked)
+        let field = WorldField(scape: scape, paths: paths)
+        let crashes = system.takeCrushed([parked.worldPosition], field: field)
+        XCTAssertEqual(crashes.filter { $0.crushed && $0.id == parked.id }.count, 1)
+        XCTAssertNil(sample().assets[parked.id])
+        XCTAssertTrue(system.takeCrushed([parked.worldPosition], field: field).isEmpty)
+    }
+
     func testResumeSettlesArrivalAndDepartureAndPublishesExactlyOneHandoff() throws {
         let scape = CityScape.build(snapshot: snapshot(count: 1))
         let paths = CitySceneStaticPaths(scape: scape), placement = paths.placement

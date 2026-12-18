@@ -557,10 +557,8 @@ enum CityPixelLighting {
             stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
             return stamp
         }
-        let sky = sky(time: time, grade: grade, peak: peak), fog = fogDatum.map { datum in
-            let tint = sky.mist
-            return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
-                    SIMD3(Float(tint.r), Float(tint.g), Float(tint.b))) }
+        let sky = sky(time: time, grade: grade, peak: peak)
+        let fog = Self.haze(fogDatum, sky, stride, modelScale)
         let buffer: CityVoxelBuffer
         if let hit = geometry.value(for: model) { buffer = hit }
         else {
@@ -616,6 +614,74 @@ enum CityPixelLighting {
             if pitch >= 3, let (_, stamp) = overview.value(for: alt) { return stamp }
         }
         return nil
+    }
+    // The island, not the viewport, is the tile. A lift or a camera pan only
+    // moves its anchor. Cast and surface have different invalidation keys.
+    struct Deck { let surface: Stamp, cast: Stamp? }
+    private struct WaterKey: Hashable { let geometry: GeometryKey, sun: CityLighting.GeometryKey, rise: Int }
+    private var decks = CostCache<String, CityVoxelStack>(byteLimit: 32 << 20, countLimit: 128)
+    private var water = CostCache<WaterKey, Stamp>(byteLimit: 16 << 20, countLimit: 256)
+    private static func haze(_ datum: Int?, _ sky: CityPixelLighting.Sky, _ stride: Int, _ scale: Float) -> (Float, Float, SIMD3<Float>)? {
+        datum.map { value in
+            let tint = sky.mist
+            return (Float(value) * 0.5, Float(stride) * scale / Float(CityScale.groundTexelsPerWorldUnit),
+                    SIMD3(Float(tint.r), Float(tint.g), Float(tint.b)))
+        }
+    }
+    func prepareDeck(name: String, build: @escaping @Sendable () -> CityVoxelStack, frame: CityVoxelFrame,
+                     at origin: CGPoint, z: CGFloat, spill: [CityPixelLight], cast: Bool) async -> Deck {
+        let pitch = CityScale.islandScale, stride = frame.stride(for: pitch), scale = Float(pitch)
+        let model = GeometryKey(name: name, angle: 0, stride: stride, scale: scale)
+        let stack: CityVoxelStack
+        if let hit = decks.value(for: name) { stack = hit }
+        else {
+            stack = await Task.detached(priority: .userInitiated, operation: build).value
+            decks.insert(stack, for: name, cost: stack.byteCost)
+        }
+        let offset = CityVoxelStack.heroLightOffset, elevation = z + offset.worldZ
+        let pivot = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y - offset.worldZ * IsoProjection.fz)
+        let local: [CityPixelLight] = frame.lightQuery(at: pivot, surfaceZ: elevation, around: nil).map {
+            let h = stack.heightRange, unit = scale / Float(CityScale.groundTexelsPerWorldUnit)
+            return frame.lights($0, extent: min(CityVoxelFrame.maximumReceiverExtent, 1.8 * scale),
+                                zRange: (h.lowerBound * unit)...(h.upperBound * unit))
+        } ?? []
+        let lights = Self.snapped(local, spill, scale), sky = frame.sky, sun = frame.lighting
+        let fog = frame.directives.shroud ? Int((elevation * 2).rounded()) : nil
+        let key = ImageKey(geometry: model, time: CityPixelLighting.Sky.epoch(frame.sample), lights: lights,
+                           scale: scale, grade: frame.grade, peak: frame.peak, flash: frame.flash, snow: 0,
+                           emission: .empty, fogDatum: fog, fogScale: fog == nil ? 0 : scale, smoke: frame.smoke(at: pivot, surfaceZ: elevation))
+        let rise = CityScale.texels((z - CanyonTerrain.waterZ) / pitch)
+        let shadowKey = WaterKey(geometry: model, sun: sun.geometryKey, rise: rise)
+        var surface = shaded.value(for: key), shadow = cast ? water.value(for: shadowKey) : nil
+        let needShadow = cast && shadow == nil, needSurface = surface == nil
+        if needShadow || needSurface {
+            let buffer = needSurface ? geometry.value(for: model) : nil
+            let haze = Self.haze(fog, sky, stride, scale)
+            let (built, color, mask) = await Task.detached(priority: .userInitiated) { () -> (CityVoxelBuffer?, Relit?, (CGImage, CGPoint)?) in
+                var built: CityVoxelBuffer?, color: Relit?
+                if needSurface {
+                    if buffer == nil { built = stack.rasterize(angle: 0, stride: stride, modelScale: scale) }
+                    let tile = buffer ?? built!
+                    let (image, rgba) = CityPixelLighting.shade(tile, sky: sky, lights: lights, grade: key.grade,
+                        flash: key.flash, snow: 0, scale: scale, emission: .empty, smoke: key.smoke, fog: haze)
+                    color = Relit(image: image, rgba: rgba, anchor: tile.anchor, stride: stride)
+                }
+                let mask = needShadow ? stack.shadow(lighting: sun, stride: stride, elevation: rise, layer: .waterCast) : nil
+                return (built, color, mask)
+            }.value
+            if let built { store(built, model) }
+            if let color {
+                let tile = Stamp(image: color.image, anchor: color.anchor, stride: stride, rgba: color.rgba)
+                remember(tile, key)
+                surface = tile
+            }
+            if let (image, anchor) = mask {
+                let tile = Stamp(image: image, anchor: anchor, stride: stride)
+                water.insert(tile, for: shadowKey, cost: tile.byteCost)
+                shadow = tile
+            }
+        }
+        return Deck(surface: surface!, cast: shadow)
     }
     private static func snapped(_ lights: [CityPixelLight], _ local: [CityPixelLight], _ scale: Float) -> [CityPixelLight] {
         guard !lights.isEmpty || !local.isEmpty else { return [] }
@@ -716,6 +782,7 @@ struct LightReceiver: Sendable {
     var viewport: CGRect?
     var worldTransform = CGAffineTransform.identity
     var occupiedHoists: [SIMD2<Int>: CityRenderer.ScaffoldLift] = [:]
+    var decks: [String: CityVoxelCache.Deck] = [:]
     var pavilions: [CityRenderer.PavilionSlot: CityRenderer.VoxelPavilion] = [:]
     var pavilionRoofs: [CityRenderer.PavilionSlot: CityVoxelBuildings.RoofLayout] = [:]
     var grade: Grade { atmosphere.grade }

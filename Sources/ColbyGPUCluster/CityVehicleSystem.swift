@@ -2481,6 +2481,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     var parked: Bool { phase == .parked }
     var pickup: Bool { jobID == nil }
     func atBerth(_ admitted: @autoclosure () -> Bool) -> Bool { parked || phase == .leaving && !admitted() }
+    var parkingStyle: CityScale.Vehicle { pickup ? .serviceTruck : Car.roadStyle(forHash: seed) }
     var reason: String { pickup
       ? "\(parked ? "Loading at the reserved berth" : phase == .leaving ? "Returning to depot" : "Dispatch pickup") · \(label)"
       : "\(parked ? "Parked at" : phase == .leaving ? "Leaving" : "Arriving at") \(label)" }
@@ -2771,14 +2772,30 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   }
   mutating func park(_ id: String, at p: CGPoint) {
     setDriver(id, .init(path: .init(edges: [CityPathGraph.Edge(p, .init(x: p.x + 4, y: p.y), reversing: false)]), style: .sedan, cruise: 0, start: .distantPast, admitted: true)) }
+  private static let crushRadius: CGFloat = 2.5
   mutating func takeCrushed(_ feet: [CGPoint], field: WorldField) -> [Crash] { guard !feet.isEmpty else { return [] }
     var crashes: [Crash] = []
+    func contact(_ id: String, _ p: CGPoint, _ axis: CGVector, _ style: CityScale.Vehicle) -> Bool {
+      guard feet.contains(where: { foot in
+        let delta = p.toward(foot)
+        return hypot(max(0, abs(delta.dot(axis)) - style.length / 2),
+                     max(0, abs(delta.cross(axis)) - style.width / 2)) <= Self.crushRadius
+      }), let cell = field.index(p) else { return false }
+      crashes.append(.init(cell: cell, id: id, crushed: true, point: p))
+      return true
+    }
     for id in driverOrder ?? drivers.keys.sorted() {
       guard let b = drivers[id], Locomotion.Kind.kaiju.trait.crushes(b.kind.trait), let d = b.driver, d.admitted,
-        feet.contains(where: { foot in let delta = d.position.toward(foot), axis = d.heading
-          return hypot(max(0, abs(delta.dot(axis)) - d.style.length / 2), max(0, abs(delta.cross(axis)) - d.style.width / 2)) <= 2.5 }), let cell = field.index(d.position) else { continue }
-      crashes.append(.init(cell: cell, id: id, crushed: true, point: d.position)); setDriver(id, nil)
-      if trips[id] != nil { remove(id) } }
+            contact(id, d.position, d.heading, d.style) else { continue }
+      if trips[id] != nil { remove(id) } else { setDriver(id, nil) }
+    }
+    // A parked body has relinquished its lane. Use the same hull as the
+    // pedestrian collision field, including departures awaiting admission.
+    for id in tripOrder ?? trips.keys.sorted() {
+      guard let trip = trips[id], trip.atBerth(drivers[lane: id]?.admitted == true), let spot = trip.spot,
+            contact(id, spot.center, spot.heading, trip.parkingStyle) else { continue }
+      remove(id)
+    }
     return crashes }
   private mutating func stepTraffic(_ date: Date, _ control: CityTrafficControl, _ obstacles: WorldSpace,
     _ corridors: [CGRect], _ notice: WorldSpace.Hazards.Notice?, _ steps: Int, traction: (CGPoint, CGFloat) -> (speed: CGFloat, grip: CGFloat)) {
@@ -2881,8 +2898,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     motion.parked.removeAll(keepingCapacity: true)
     for trip in trips.values where trip.atBerth(drivers[lane: trip.id]?.admitted == true) {
       guard let spot = trip.spot else { continue }
-      let style = trip.pickup ? CityScale.Vehicle.serviceTruck : Car.roadStyle(forHash: trip.seed)
-      motion.parked.append(.init(center: spot.center, heading: spot.heading, style: style))
+      motion.parked.append(.init(center: spot.center, heading: spot.heading, style: trip.parkingStyle))
     }
   }
   mutating func frame(scape: CityScape, graph: CityPathGraph, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
@@ -2927,6 +2943,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if reset || changed || queueChange != nil || placement.queueAnchors != anchors {
       var reserved = crews.map(\.groundFootprint)
       if let world {
+        for foot in world.motion.planted { reserved.append(foot.citySquare(Self.crushRadius)) }
         if !world.field.depot.isNull { reserved.append(world.field.depot) }
         if let routes = world.field.routes {
           reserved.append(contentsOf: routes.pads.lazy.map { $0.citySquare(CityPathGraph.Depot.padWidth / 2) })

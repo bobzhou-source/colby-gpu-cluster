@@ -296,7 +296,8 @@ final class CityReactivityHitTests: XCTestCase {
     private let zoomTransitions: [(CGFloat, ZoomBand)] = [(1.19, .province), (1.2, .city), (2.59, .city), (2.6, .street)]
 
     func testCityPickerDefaultsToLiveAndRestoresItsUntouchedObservation() throws {
-        let (_, _, live) = fixture()
+        let (_, _, simulation) = fixture()
+        let live = CitySceneDriver(simulation)
         let original = try XCTUnwrap(live.previousObservation?.snapshot)
         let selection = CitySceneSelection(liveDirector: live)
         XCTAssertEqual(selection.choice, .live)
@@ -312,6 +313,26 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertNil(selection.preview)
         XCTAssertTrue(selection.director === live)
         XCTAssertEqual(selection.director.previousObservation?.snapshot, original)
+    }
+
+    func testPresentationRejectsOldWorldAndCoalescesQueuedTicks() async {
+        let (scape, paths, simulation) = fixture()
+        let live = CitySceneDriver(simulation), start = now
+        let published = expectation(description: "Latest world delivered after suspension")
+        var dates: [Date] = []
+        for i in 0...3 {
+            if i == 1 { live.endPresentation() }
+            let date = start + Double(i)
+            live.submit { world in
+                CityScenePublication(director: world, scape: scape, paths: paths, date: date,
+                                     band: .city, reduceMotion: true, preview: nil)
+            } deliver: { frame in
+                dates.append(frame.date)
+                if frame.date == start + 3 { published.fulfill() }
+            }
+        }
+        await fulfillment(of: [published], timeout: 5)
+        XCTAssertEqual(dates, [start + 3])
     }
 
     func testPlotTooltipUsesTheHoveredSlotAndIncludesSchedulerContext() throws {
