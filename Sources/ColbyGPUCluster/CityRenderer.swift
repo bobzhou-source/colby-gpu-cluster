@@ -32,11 +32,10 @@ private typealias Titan = CityVoxelTitan
 private typealias Civic = CityVoxelCivic
 private typealias Bridge = CityBridge
 private typealias Water = CityWaterline
-private typealias Creature = CityCreaturePresentation
 private typealias Signal = CityTelemetryDirectives
 private typealias TreeModel = CityVoxelTree
 private typealias Policy = CityRenderPolicies
-private typealias Gulls = CityAbyssGulls
+private typealias Gulls = CityBirdModels
 private typealias Frame = CityVoxelFrame
 private func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> SIMD3<Float> { SIMD3(Float(x), Float(y), Float(z)) }
 private func bearing(_ heading: CGFloat) -> Int { Stack.angleStep(heading: heading) }
@@ -437,8 +436,12 @@ struct CrowdDots {
     enqueueVoxelWaterfront(queue: &queue, visibleRect: visible, lighting: lighting, ferryDocked: ferry.isDocked)
     enqueueVoxelFerry(queue: &queue, ferry: ferry, crew: boatCrew, depth: bodies, load: CGFloat(vitals.allocationFraction), horn: frame.ferryHorn, celebration: frame.directives.celebrationPulse,
                      celebrationElapsed: frame.directives.celebrationElapsed, beat: frame.beat, date: date, sample: sample, lighting: lighting)
-    let history = Creature.forLayout(staticPaths.agentLayoutID)
-    enqueueForestFlock(pass, into: &queue, history: history)
+    for (tree, index, bird) in frame.wildlife.flushed {
+      let point = project(bird.x, bird.y, bird.z)
+      guard pass.visible.cityInset(-8).contains(point) else { continue }
+      pass.sprites.bird(&queue, "forest.flushed-bird.\(tree).\(index)", .init(bird.x, bird.y, bird.z), point,
+                        .woodBird(bird.beat), bird.heading, 0.8, opacity: bird.opacity)
+    }
     let kaijuBox = CityVoxelKaiju.worldBox(kaiju, still: reduceMotion), kaijuBounds = kaijuBox.projectedBounds
     if let entity = bodies.clipped("kaiju", .init(kaiju.x, kaiju.y), box: kaijuBox, coverage: kaijuBounds.padded(30, 46), bounds: kaijuBounds, hit: .kaiju) {
       pass.paint(&queue, entity) { painter, ink in painter.drawVoxelKaiju(context: &ink, pose: kaiju, hitSink: painter.shadowLighting == nil ? hitSink : nil, hit: entity) } }
@@ -485,7 +488,7 @@ struct CrowdDots {
       aircraft(entity, envelope, pad: 64) { ink in balloonEffects(&ink, balloon: balloon, anchor: anchor, beat: fxTime, sample: sample) } }
     arrivals(pass, &queue)
     enqueueFantasy(pass, into: &queue, ground: &ground, titan: (.init(center, titanZ), titanWake, angle, wink != nil, titanVisible))
-    for (birdIndex, bird) in frame.flock.enumerated() {
+    for (birdIndex, bird) in frame.wildlife.flock.enumerated() {
       let point = project(bird.x, bird.y, bird.z)
       guard visible.cityInset(-2).contains(point) else { continue }
       let beat = Int((bird.flapPhase * (2 / Double.pi)).rounded(.down)) & 3
@@ -548,7 +551,7 @@ struct CrowdDots {
   struct Model { let key: String, build: () -> CityVoxelStack
     init(_ key: String, _ build: @escaping () -> CityVoxelStack) { (self.key, self.build) = (key, build) }
     static func swift(_ beat: Int) -> Self { .init(Fantasy.dragonSwiftKey(beat: beat)) { Fantasy.dragonSwift(beat: beat) } }
-    static func woodBird(_ beat: Int) -> Self { .init("kaiju.wood-bird.\(beat)") { CityKaijuVignetteFX.bird(beat: beat) } }
+    static func woodBird(_ beat: Int) -> Self { .init("kaiju.wood-bird.\(beat)") { Gulls.woodBird(beat: beat) } }
     static func gull(_ beat: Int) -> Self { .init(Gulls.keys[beat]) { Gulls.stack(beat: beat) } }
     static func wall(_ field: WorldField, _ i: Int, _ box: CityWorldBox, axis: Int, lo: Int, hi: Int, checkpoint: Bool) -> Self {
       let tier = field.barrierTier(i), crack = tier == 3 && field.sealed[i] < 240
@@ -641,7 +644,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
   var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
-  var flock: [CityIntent<CGPoint>.Flight] = []
+  var wildlife = CityWildlife()
   let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
   let ferryHorn: Date?, cpuPending: [PendingJob]
   let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
@@ -656,7 +659,6 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   var fantasy: CityFantasyFrame { directives.fantasy }
   var riverAvoidance: WorldSpace.Hazards.Current? { directives.hazards.current }
   func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
-  var riverTempo: Double { 1 + 1.2 * vitals.allocationFraction }
   func activityText(for id: String, includesQueue: Bool = true) -> String { let rooms = occupiedRooms.count { $0.building.plotID == id }
     let queue = directives.telemetry.ledger
     var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
@@ -668,6 +670,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
     return text }
   func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? Weather.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false) } }
 struct ClusterVitals: Equatable, Sendable {
+  var riverTempo: Double { 1 + 1.2 * allocationFraction }
   var pendingJobs = 0, totalGPUs = 0, usedGPUs = 0, allocationFraction = 0.0
   static func build(scape: CityScape, pendingCount: Int) -> Self { var vitals = Self(pendingJobs: pendingCount)
     for plot in scape.plots where !plot.isCivic {
@@ -2301,7 +2304,7 @@ extension CityRenderer {
     queue.enqueue(.init(id, anchor, box: box)) { Parcels.golemDust.draw($0, at: anchor.xyz, t: time, wind: wind, strength: strength, seed: seed, spread: spread) } }
   private typealias TitanPose = (foot: Anchor3D, wake: Double, angle: Int, winking: Bool, visible: Bool)
   private func enqueueGolemMeadow(_ pass: Pass, into queue: inout DrawQueue, titan: TitanPose) {
-    let f = pass.frame.fantasy.golem, visible = pass.visible, time = pass.time, defending = f.ward > 0, bloom = f.bloom
+    let f = pass.frame.fantasy.golem, visible = pass.visible, bloom = f.bloom
     let x = f.center.x, y = f.center.y
     func ground(_ p: CGPoint) -> Anchor3D { .init(x + p.x, y + p.y, Meadow.elevation(p)) }
     for (index, offset) in Meadow.stones.enumerated() { let site = ground(offset)
@@ -2333,42 +2336,23 @@ extension CityRenderer {
     if f.heading != nil {
       enqueueGolemDust(pass, into: &queue, id: "golem.trail-dust", at: titan.foot, spread: .init(width: 8, height: 5),
                        strength: !reduceMotion && f.gait == .stride ? 0.33 : f.restoration * 0.57) }
-    let perchWorld = titan.foot.cityFoot, perchPivot = titan.foot.projected, directives = pass.field.directives
-    guard titan.visible, visible.padded(95, 120).contains(perchPivot) else { return }
-    let startle = reduceMotion ? 0 : CityIntent<CGPoint>.panicWave(elapsed: directives.panicElapsed, duration: 5), panic = startle > 0 ? CityIntent<CGPoint>.wildlifePanic(at: perchWorld, sources: directives.panicSources, radius: 100) : nil
-    let flight = startle * (panic?.strength ?? 0), birds = defending && pass.field.policy.golemBirds && flight > 0 ? 2 : f.birds
-    guard birds > 0 else { return }
+    let perchWorld = titan.foot.cityFoot, perchPivot = titan.foot.projected, birds = pass.frame.wildlife.shoulders
+    guard titan.visible, !birds.isEmpty, visible.padded(95, 120).contains(perchPivot) else { return }
     queue.enqueue(.init("fantasy-golem-life", titan.foot, box: titan.foot.footprint(6, 34), order: perchWorld.x + perchWorld.y + 0.5)) { [self] ctx in
       let perches = Titan.shoulderPerches(at: perchPivot, wake: titan.wake, winking: titan.winking, angle: titan.angle)
-      for (index, perch) in perches.prefix(birds).enumerated() { if let panic, flight > 0 {
-          let heading = panic.heading + (index == 0 ? -0.36 : 0.36), distance = flight * (10 + 2 * CGFloat(index))
-          let point = project(perchWorld.x + cos(heading) * distance, perchWorld.y + sin(heading) * distance, titan.foot.z + flight * 7)
-          let anchor = xy(perch.x + point.x - perchPivot.x, perch.y + point.y - perchPivot.y), bird = Model.woodBird((Int(time * 11) + index) & 3)
-          decal(ctx, bird.key, anchor, angle: bearing(heading), scale: 0.8, build: bird.build) } else {
-          let peck = !reduceMotion && (Int(time * 1.3 + Double(index) * 1.7) % 5 == 0) ? 1 : 0
-          decal(ctx, Fantasy.birdKey(beat: peck), perch, angle: index == 0 ? 3 : 13, scale: 0.8) { Fantasy.bird(beat: peck) } } } } }
-// MARK: - Forest guardian
-  private func enqueueForestFlock(_ pass: Pass, into queue: inout DrawQueue, history: Creature) { let directives = pass.field.directives, bounds = pass.visible.cityInset(-8)
-    guard !reduceMotion, let seconds = directives.panicElapsed, (0..<2.6).contains(seconds), let source = directives.panicSources.first else { return }
-    let trees = history.flushingTrees(near: source, startedAt: pass.date - seconds, woods: staticPaths.forest)
-    for (treeIndex, tree) in trees.enumerated() {
-      let dx = tree.x - source.x, dy = tree.y - source.y, heading = atan2(dy, dx), canopy = staticPaths.forestSurfaceZ(tree) + TreeModel.model(for: tree).height(tree) * 0.89
-      for bird in 0..<2 { let elapsed = seconds - Double(treeIndex) * 0.15 - Double(bird) * 0.18
-        guard elapsed >= 0, elapsed < 2.05 else { continue }
-        let u = CGFloat(elapsed / 2.05), spread = CGFloat(treeIndex) * 0.18 + (bird == 0 ? -0.44 : 0.50), angle = heading + spread, distance = 0.7 + u * (12 + CGFloat(bird * 3))
-        let x = tree.x + cos(angle) * distance, y = tree.y + sin(angle) * distance, z = canopy + (1 - (1 - u) * (1 - u)) * (8 + CGFloat(bird) * 2), point = project(x, y, z)
-        guard bounds.contains(point) else { continue }
-        let beat = (Int(elapsed * 12) + bird + treeIndex) & 3
-        pass.sprites.bird(&queue, "forest.flushed-bird.\(treeIndex).\(bird)", .init(x, y, z), point, .woodBird(beat), angle, 0.8, opacity: min(1, elapsed * 10, (2.05 - elapsed) * 3)) } }
-  } }
-private enum CityKaijuVignetteFX {
-  private static let plumage: [CityVoxelStack.Block] = [.init(-3, -1, 1, 7, 2, 2, 0x535D6C), .init(1, -1, 2, 3, 2, 2, 0x9D9F96), .init(-6, -1, 2, 3, 2, 1, 0x555A65)]
-  static func bird(beat: Int) -> CityVoxelStack { let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0
-    var stack = Stack()
-    stack.stamp(plumage)
-    for side in [-1, 1] { stack.box(-2, side < 0 ? -4 : 1, 2, 4, 3, 2, 0x787D80)
-      stack.box(-3, side < 0 ? -8 : 4, 2 + rise, 4, 4, 2, 0x4C5969) }
-    return stack } }
+      for (index, perch) in perches.prefix(birds.count).enumerated() {
+        let bird = birds[index]
+        if bird.z > 0 {
+          let point = project(perchWorld.x + bird.x, perchWorld.y + bird.y, titan.foot.z + bird.z)
+          let anchor = xy(perch.x + point.x - perchPivot.x, perch.y + point.y - perchPivot.y), model = Model.woodBird(bird.beat)
+          decal(ctx, model.key, anchor, angle: bearing(bird.heading), scale: 0.8, build: model.build)
+        } else {
+          decal(ctx, Fantasy.birdKey(beat: bird.beat), perch, angle: index == 0 ? 3 : 13, scale: 0.8) { Fantasy.bird(beat: bird.beat) }
+        }
+      }
+    }
+  }
+}
 private extension Path { mutating func spark(_ point: CGPoint, _ size: CGFloat = 1) { guard point.x.isFinite, point.y.isFinite else { return }
     let side = size * FX.texel
     addRect(Grid.native.rect(point.x - side / 2, point.y - side / 2, side, side)) } }
@@ -2819,8 +2803,8 @@ extension CityRenderer {
     if let fairy = f.fairy, seen(fairy.center.x, fairy.center.y) {
       let c = fairy.center, lush = fairy.glow > 0, base = Anchor3D(c), box = base.footprint(CityFantasySites.fairyHalf, lush ? 0.66 : 0.30)
       let model = Model(Fantasy.fairyKey(lush: lush)) { Fantasy.fairyRing(lush: lush) }
-      pass.sprites.put(&queue, .init("fantasy-fairy", base, box: box, target: .fantasy(.fairyRing), radius: 6), model, after: { [wet = state.policy.wet] ctx in
-        if !wet { CityFairyGroveFX.drawInsects(context: &ctx, center: c, glow: fairy.glow, night: sample.night, time: time) } }) }
+      pass.sprites.put(&queue, .init("fantasy-fairy", base, box: box, target: .fantasy(.fairyRing), radius: 6), model, after: { [wildlife = state.wildlife] ctx in
+        FX.drawInsects(context: &ctx, wildlife: wildlife) }) }
     let plume = VolumetricPlume(reduceMotion ? 0 : time, pass.field.mood.wind)
     for meteor in f.meteors {
       let site = meteor.site, z = meteor.z, id = meteor.plotID ?? "", size: Double = meteor.grand ? 1.6 : 1.12
@@ -2862,8 +2846,11 @@ extension CityRenderer {
           if scout.emote != nil { drawEmoteBubble(key: "emote.question", context: &context, at: foot, aboveWorldHeight: Units.world(Director.scoutTexels), beat: time, phaseSeed: Double(index)) }
         }) } }
     enqueueEldritch(pass, into: &queue, ground: &ground)
-    if let panicElapsed = state.directives.panicElapsed { let range = CityScape.riverLagoonRange, lagoon = CityScape.riverPoint((range.lowerBound + range.upperBound) / 2, lateral: 0)
-      enqueueAbyssGulls(pass.sprites, into: &queue, site: f.cthulhu?.water ?? xy(lagoon.x, lagoon.y), sources: state.directives.panicSources, elapsed: panicElapsed, seen: seen) }
+    for (index, bird) in state.wildlife.gulls.enumerated() where seen(bird.x, bird.y, bird.z) {
+      let point = project(bird.x, bird.y, bird.z)
+      pass.sprites.bird(&queue, "abyss-gull-\(index)", .init(bird.x, bird.y, bird.z), point, .gull(bird.beat),
+                        bird.heading, Gulls.scale, opacity: bird.opacity, visual: point.centered(10, 8))
+    }
     enqueueGolemMeadow(pass, into: &queue, titan: titan)
     // A dragon's shadow can enter before the flock or its body.
     if let dragon = f.dragon, dragon.opacity > 0.02 {
@@ -2880,11 +2867,13 @@ extension CityRenderer {
         let entity = Entity("fantasy-dragon", anchor, .aerial, box: dragonBox, visual: bounds, target: dragon.opacity > 0.3 ? .fantasy(.dragon) : nil, radius: 10)
         pass.sprites.put(&queue, entity, model, at: body, angle: angle, scale: scale, nearby: false, opacity: dragon.opacity, casts: false, bodyVisible: bounds.intersects(viewport), before: { [self] context in
           Dragon.drawSunbeams(context: &context, at: body, lighting: lighting, daylight: sample.dayAmount)
-          Dragon.drawMotes(context: &context, around: dragon, time: time)
-          for index in 0..<Dragon.swiftCount { let swift = Dragon.swift(index, around: dragon, time: time)
-            guard visibleSwifts.contains(swift.point) else { continue }
+          Dragon.drawMotes(context: &context, motes: state.wildlife.motes)
+          for swift in state.wildlife.swifts {
+            let point = project(swift.x, swift.y, swift.z)
+            guard visibleSwifts.contains(point) else { continue }
             let bird = Model.swift(swift.beat)
-            decal(context, bird.key, swift.point, z: swift.altitude, angle: swift.angle, scale: Fantasy.dragonSwiftScale, build: bird.build) } })
+            decal(context, bird.key, point, z: swift.z, angle: bearing(swift.heading), scale: Fantasy.dragonSwiftScale, build: bird.build)
+          } })
       } } }
   private func enqueueEldritch(_ pass: Pass, into queue: inout DrawQueue, ground: inout [CityLiveDraw]) {
     let f = pass.frame.fantasy, visible = pass.visible.cityInset(-12)
@@ -3264,22 +3253,6 @@ private extension CityRenderer {
       let color = Self.shadowInk.opacity(alpha), tail = floor.cityFoot.cityShift(h, -0.88).raised(floor.z)
       Grid.wash(&ink, at: tail, rx: r * Iso.s * 0.78, ry: r * Iso.fy * 0.64, color: color.opacity(0.58))
       Grid.wash(&ink, at: floor.projected, rx: r * Iso.s, ry: r * Iso.fy * 0.78, color: color) } } }
-// MARK: - Presentation history and wildlife
-@MainActor final class CityCreaturePresentation {
-  private static let layouts = Retained<NSUUID, CityCreaturePresentation>(limit: 8)
-  static func forLayout(_ id: UUID) -> CityCreaturePresentation { layouts.cached(id as NSUUID) { Creature() } }
-  private var flushAt: Date?, flushSource: CGPoint?, flushingTrees: [Tree] = []
-  func flushingTrees(near source: CGPoint, startedAt start: Date, woods: [Tree]) -> [Tree] {
-    if let flushSource, hypot(flushSource.x - source.x, flushSource.y - source.y) < 3 { return flushingTrees }
-    if let flushAt, abs(flushAt.timeIntervalSince(start)) < 0.01 { return flushingTrees }
-    (flushSource, flushAt) = (source, start)
-    flushingTrees.removeAll(keepingCapacity: true)
-    for _ in 0..<3 { var choice: Tree?, closest: CGFloat = 58 * 58
-      for tree in woods { let dx = tree.x - source.x, dy = tree.y - source.y, distance = dx * dx + dy * dy
-        if distance < closest, !flushingTrees.contains(where: { hypot($0.x - tree.x, $0.y - tree.y) < 4 }) { (closest, choice) = (distance, tree) } }
-      guard let choice else { break }
-      flushingTrees.append(choice) }
-    return flushingTrees } }
 // Flight culling, picking and sunlight share bounds in coarse sculpt texels.
 enum CityDragonScene {
   private static let sculptPitch = CGFloat(Fantasy.skySculptDensity) * Fantasy.dragonScale * FX.texel
@@ -3293,13 +3266,6 @@ enum CityDragonScene {
   static func shadowProjection(_ dragon: CityFantasyFrame.Dragon, lighting: CityLighting.Sample) -> (anchor: CGPoint, rise: CGVector) {
     let geometry = lighting.geometryKey, dx = CGFloat(geometry.shadowXQuarterUnits) / 40, dy = CGFloat(geometry.shadowYQuarterUnits) / 40
     return (project(dragon.x + dx * dragon.z, dragon.y + dy * dragon.z), CGVector(dx: dx - dy, dy: (dx + dy) * Iso.fy / Iso.s)) }
-  static let swiftCount = 5
-  static func swift(_ index: Int, around dragon: CityFantasyFrame.Dragon, time: TimeInterval) -> (point: CGPoint, angle: Int, beat: Int, altitude: CGFloat) {
-    let clock = CGFloat(time), omega = 0.64 + 0.055 * CGFloat(index % 3), theta = clock * omega + CGFloat(index) * 2 * .pi / CGFloat(swiftCount)
-    let c = cos(theta), s = sin(theta), forward = cos(dragon.heading), right = sin(dragon.heading)
-    let localX = -6.4 + 9.2 * c, localY = 14.8 * s, x = dragon.x + localX * forward - localY * right, y = dragon.y + localX * right + localY * forward
-    let z = dragon.z - 3.5 + 1.2 * cos(theta + 0.7), heading = dragon.heading + atan2(14.8 * c, 3.2 / omega - 9.2 * s), beat = Int(((clock * 3.8 + CGFloat(index) * 0.57) * 4).rounded(.down)) & 3
-    return (project(x, y, z), bearing(heading), beat, z) }
   static func drawSunbeams(context: inout GraphicsContext, at anchor: CGPoint, lighting: CityLighting.Sample, daylight: Double) {
     let opacity = daylight * (0.11 + (1 - lighting.altitude) * 0.20)
     guard opacity > 0.025 else { return }
@@ -3309,33 +3275,44 @@ enum CityDragonScene {
     for (lane, reach, width) in [(-33.0, 68.0, 7.0), (-12.0, 54.0, 4.0), (25.0, 62.0, 9.0)] as [(CGFloat, CGFloat, CGFloat)] {
       let cx = anchor.x - dy * lane, cy = anchor.y + dx * lane, start = xy(cx - dx * reach, cy - dy * reach), end = xy(cx + dx * reach, cy + dy * reach), edge = CGVector(dx: -dy * width, dy: dx * width)
       Grid.effect.fillShaft(&beams, from: start, to: end, near: CGVector(dx: edge.dx * 0.38, dy: edge.dy * 0.38), far: edge, color: gold, bands: bands) } }
-  static func drawMotes(context: inout GraphicsContext, around dragon: CityFantasyFrame.Dragon, time: TimeInterval) { let forward = cos(dragon.heading), right = sin(dragon.heading)
-    FX.scatter(&context, 22, (0xF7BC62, 0.56), (0xFFE5A2, 0.87)) { motes, i in let slot = time * 0.48 + Double(i) / 22, u = CGFloat(slot - floor(slot)), x = -1.6 - 11.4 * u
-      let y = CGFloat(i % 2 == 0 ? 1 : -1) * (1.3 + 4.0 * u) + sin(CGFloat(i) * 2.4 + u * 5) * 1.7, z = dragon.z + 1.8 - 4.4 * u + 1.2 * cos(CGFloat(i) * 1.7 + u * 4)
-      let point = project(dragon.x + forward * x - right * y, dragon.y + right * x + forward * y, z)
-      if i.isMultiple(of: 4), u < 0.68 { motes.middle.spark(point, 5) } else { motes.base.spark(point, 3) } } } }
-enum CityFairyGroveFX {
-  static func drawInsects(context: inout GraphicsContext, center: CGPoint, glow: Double, night: Double, time: TimeInterval) {
-    guard glow > 0 else { return }
-    let t = max(0, min(1, (night - 0.30) / 0.40)), dusk = t * t * (3 - 2 * t), level = 0.52 + 0.48 * sqrt(glow), activity = (butterflies: level * (1 - dusk), fireflies: level * dusk)
-    guard activity.butterflies > 0.02 || activity.fireflies > 0.02 else { return }
-    let clock = CGFloat(time)
-    if activity.butterflies > 0.02 { let b = FX.texel, fade = activity.butterflies
-      FX.scatter(&context, 5, (0xFFBF5C, fade), (0x86DDEC, fade), (0x532F36, fade)) { butterflies, i in
-        let seed = CGFloat(i), a = seed * 2.4 + clock * (i.isMultiple(of: 2) ? 0.82 : -0.63), r = 0.64 + 0.30 * sin(seed * 1.8 + clock * 1.1)
-        let z = 0.62 + 0.32 * cos(clock * 1.7 + seed * 2.7), p = project(center.x + r * cos(a), center.y + r * sin(a), z)
-        let width = (1.2 + 3.2 * abs(sin(clock * 16 + seed))) * b, middle = !i.isMultiple(of: 2)
-        butterflies.dot(p.shifted(-width, -b), 4, middle: middle)
-        butterflies.dot(p.shifted(width, -b), 4, middle: middle)
-        butterflies.top.spark(p, 2) } }
-    if activity.fireflies > 0.02 { let fade = activity.fireflies
-      FX.scatter(&context, 10, (0xDDE982, 0.22 * fade), (0xCFEA80, 0.58 * fade), (0xF6FFA2, fade)) { flies, i in
-        let seed = CGFloat(i), a = seed * 2.4 + clock * 0.43, r = 0.66 + 0.40 * sin(clock * 0.73 + seed * 1.8)
-        let z = 0.43 + 0.40 * (0.5 + 0.5 * sin(clock * 0.91 + seed)), p = project(center.x + r * cos(a), center.y + r * sin(a), z)
-        guard sin(clock * 3.6 + seed * 2.3) > 0 else { return flies.middle.spark(p, 3) }
+  static func drawMotes(context: inout GraphicsContext, motes: [CityWildlife.Mote]) {
+    FX.scatter(&context, motes.count, (0xF7BC62, 0.56), (0xFFE5A2, 0.87)) { ink, i in
+      let mote = motes[i], point = project(mote.x, mote.y, mote.z)
+      if mote.bright { ink.middle.spark(point, 5) } else { ink.base.spark(point, 3) }
+    }
+  }
+}
+private extension CityFantasyFX {
+  static func drawInsects(context: inout GraphicsContext, wildlife: CityWildlife) {
+    if !wildlife.butterflies.isEmpty {
+      let b = texel, fade = wildlife.butterflyLight
+      scatter(&context, wildlife.butterflies.count, (0xFFBF5C, fade), (0x86DDEC, fade), (0x532F36, fade)) { butterflies, i in
+        let insect = wildlife.butterflies[i], p = project(insect.x, insect.y, insect.z), width = insect.spread * b
+        butterflies.dot(p.shifted(-width, -b), 4, middle: !i.isMultiple(of: 2))
+        butterflies.dot(p.shifted(width, -b), 4, middle: !i.isMultiple(of: 2))
+        butterflies.top.spark(p, 2)
+      }
+    }
+    if !wildlife.fireflies.isEmpty {
+      let fade = wildlife.fireflyLight
+      scatter(&context, wildlife.fireflies.count, (0xDDE982, 0.22 * fade), (0xCFEA80, 0.58 * fade), (0xF6FFA2, fade)) { flies, i in
+        let insect = wildlife.fireflies[i], p = project(insect.x, insect.y, insect.z)
+        guard insect.spread > 0 else { return flies.middle.spark(p, 3) }
         flies.base.spark(p, 7)
-        flies.top.spark(p, 4) } } } }
-private enum CityAbyssGulls { static let scale: CGFloat = 0.62, flightTime = 7.5, count = 7, keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
+        flies.top.spark(p, 4)
+      }
+    }
+  }
+}
+private enum CityBirdModels {
+  static let scale: CGFloat = 0.62, keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
+  private static let plumage: [CityVoxelStack.Block] = [.init(-3, -1, 1, 7, 2, 2, 0x535D6C), .init(1, -1, 2, 3, 2, 2, 0x9D9F96), .init(-6, -1, 2, 3, 2, 1, 0x555A65)]
+  static func woodBird(beat: Int) -> CityVoxelStack { let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0
+    var stack = Stack()
+    stack.stamp(plumage)
+    for side in [-1, 1] { stack.box(-2, side < 0 ? -4 : 1, 2, 4, 3, 2, 0x787D80)
+      stack.box(-3, side < 0 ? -8 : 4, 2 + rise, 4, 4, 2, 0x4C5969) }
+    return stack }
   static let body: [Stack.Block] = [.init(-3, -1, 0, 6, 2, 2, 0xC6CDCB), .init(2, -1, 1, 2, 2, 2, 0xE5E7DF), .init(4, 0, 1, 2, 1, 1, 0xB3A482), .init(-5, -1, 0, 3, 2, 1, 0xABB6B6)]
   static func stack(beat: Int) -> Stack { var stack = Stack()
     stack.stamp(body)
@@ -3366,18 +3343,6 @@ extension CityRenderer {
     let pigment = FX.color(hex), levels = Self.abyssGrain
     for (i, path) in levels.enumerated() { ink.paint(path, pigment.opacity(opacity * Double(i + 1) / Double(levels.count))) }
   }
-  private func enqueueAbyssGulls(_ sprites: Sprites, into queue: inout DrawQueue, site: CGPoint, sources: [CGPoint], elapsed: TimeInterval, seen: (CGFloat, CGFloat, CGFloat) -> Bool) {
-    guard !reduceMotion, elapsed >= 0, elapsed < Gulls.flightTime, let panic = CityIntent<CGPoint>.wildlifePanic(at: site, sources: sources, radius: 95) else { return }
-    let origin = CityFantasyLayout.riverCoordinates(site).s
-    for index in 0..<Gulls.count { let age = elapsed - Double(index) * 0.115
-      guard age > 0 else { continue }
-      let s = origin + CGFloat(index - 3) * 0.009, shore = CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)
-      let start = CityScape.riverPoint(s, lateral: shore + 0.15 * CGFloat(index % 3)), heading = panic.heading + CGFloat(index - 3) * 0.2
-      let speed = (1.65 + 0.22 * CGFloat(index % 3)) * (0.65 + 0.55 * panic.strength), vx = cos(heading) * speed, vy = sin(heading) * speed
-      let x = start.x + vx * CGFloat(age), y = start.y + vy * CGFloat(age), z = CGFloat(0.25 + 6.5 * (1 - exp(-age * 0.64)) + age * 0.55)
-      guard seen(x, y, z) else { continue }
-      let point = project(x, y, z), beat = Int(age * 8 + Double(index)) & 3
-      sprites.bird(&queue, "abyss-gull-\(index)", .init(x, y, z), point, .gull(beat), heading, Gulls.scale, opacity: min(1, age * 4, (Gulls.flightTime - elapsed) * 0.8), visual: point.centered(10, 8)) } }
 }
 // MARK: - Roof events
 extension CityRenderer {
@@ -4050,7 +4015,7 @@ enum CityRiverLife {
   static func isNearBridge(x: CGFloat, y: CGFloat) -> Bool { Bridge.natureClearance.contains(xy(x, y)) }
   static let unit = (Iso.s * Iso.s + Iso.fy * Iso.fy).squareRoot()
   static func openLateral(s: CGFloat, hash: UInt) -> CGFloat { openLane(s, (CGFloat((hash >> 12) % 101) / 101 - 0.5) * 2 * (CityScape.riverHalfWidth(s) - 1.5)) }
-  fileprivate static func openLane(_ s: CGFloat, _ lateral: CGFloat) -> CGFloat { let lens = CityScape.riverIslandHalfLens(s), edge = CityScape.riverIslandLateral - lens
+  static func openLane(_ s: CGFloat, _ lateral: CGFloat) -> CGFloat { let lens = CityScape.riverIslandHalfLens(s), edge = CityScape.riverIslandLateral - lens
     return lens > 0 && lateral > edge - 1 ? edge - 1.5 : lateral } }
 extension CityRenderer {
   // MARK: - Live river and shared geometry
@@ -4068,7 +4033,7 @@ extension CityRenderer {
       return Tree(x: world.x, y: world.y, size: size) } }()
   private func river(_ context: inout CanvasInk, _ pass: Pass) { guard Policy.canDrawWaterShimmer(scape.river), pass.visible.intersects(CityShoreline.rockyOpening.boundingRect.cityInset(-14)) else { return }
     let frame = pass.frame, time = pass.time, mood = frame.mood, sample = pass.sample
-    let tempo = time * max(0.1, frame.riverTempo), visible = pass.visible.padded(6, 3)
+    let tempo = time * frame.vitals.riverTempo, visible = pass.visible.padded(6, 3)
     var water = context.clipped(CityShoreline.rockyOpening)
     water.clip(to: CityShoreline.wetSurface, style: FillStyle(eoFill: true))
     glints(&water, time: tempo, visible: visible, sample: sample)
@@ -4112,7 +4077,7 @@ extension CityRenderer {
     if let abyss = frame.fantasy.cthulhu, let contact = abyss.water {
       disturbed(contact, period: 2.65, size: 10.8, strength: 0.62 + 0.35 * abyss.rise, clock: abyss.clock) }
     drawRiverReeds(context, pass)
-    ducks(&water, pass, seconds: tempo, in: visible) }
+    ducks(&water, pass, in: visible) }
   private func glints(_ context: inout CanvasInk, time: TimeInterval, visible: CGRect, sample: Day) {
     let grid = Grid.detail
     var shimmer = Path(), sparks = Path()
@@ -4151,34 +4116,15 @@ extension CityRenderer {
         if stem.cattail { Grid.detail.addLine(&heads, from: tip, to: tip.shifted(0, -1.9)) } } }
     if !stems.isEmpty { context.paint(stems, reed) }
     if !heads.isEmpty { context.paint(heads, cattail) } }
-  nonisolated static let riverDuckCount = 3
-  private nonisolated static let riverDuckLaneFractions = (0..<riverDuckCount).map { duck in let hash = UInt(bitPattern: cityStableByteHash("river-duck-\(duck)"))
-    return CGFloat((hash >> 6) % 81) / 81 - 0.5 }
-  nonisolated static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat { CityRiverLife.openLane(s, riverDuckLaneFractions[duck] * (CityScape.riverHalfWidth(s) - 2)) }
-  static func duckStation(_ duck: Int, seconds: Double, avoidance: WorldSpace.Hazards.Current?) -> CGFloat { let phase = CGFloat(Motion.cycle(Double(duck) / 3 + seconds * 0.004, period: 1))
-    return avoidance?.duckStation(phase) ?? phase }
-  static func duckPosition(_ duck: Int, station: CGFloat, avoidance: WorldSpace.Hazards.Current?) -> CGPoint { let lateral = riverDuckLateral(duck, s: station)
-    if let avoidance { return avoidance.position(station: station, lateral: lateral, bankClearance: 1.5) }
-    let p = CityScape.riverPoint(station, lateral: lateral)
-    return xy(p.x, p.y) }
-  private func ducks(_ context: inout CanvasInk, _ pass: Pass, seconds: Double, in visibleRect: CGRect) {
-    let frame = pass.frame, riverAvoidance = frame.riverAvoidance, panicSources = frame.directives.panicSources, z = Water.surfaceZ
-    let startle = reduceMotion ? 0 : CityIntent<CGPoint>.panicWave(elapsed: frame.directives.panicElapsed, duration: 4.5), unit = CityRiverLife.unit
+  private func ducks(_ context: inout CanvasInk, _ pass: Pass, in visibleRect: CGRect) {
+    let z = Water.surfaceZ, unit = CityRiverLife.unit
     let wakeColor = RGB.mix(Paint.water, Paint.paper, 0.5).color, duckSize = Units.Watercraft.duck, tail = duckSize.length / 2
-    for duck in 0..<Self.riverDuckCount {
-      let idleStation = Self.duckStation(duck, seconds: seconds, avoidance: riverAvoidance)
-      func waterPoint(_ station: CGFloat) -> CGPoint { Self.duckPosition(duck, station: station, avoidance: riverAvoidance) }
-      let idle = waterPoint(idleStation), panic = startle > 0 ? CityIntent<CGPoint>.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
-      var run: CGFloat = 0, direction: CGFloat = 1, s = idleStation
-      if let panic {
-        let next = waterPoint(min(1, idleStation + 0.01)), previous = waterPoint(max(0, idleStation - 0.01)), along = (next.x - previous.x) * cos(panic.heading) + (next.y - previous.y) * sin(panic.heading)
-        (direction, run) = (along < 0 ? -1 : 1, startle * panic.strength)
-        s = min(1, max(0, idleStation + direction * run * 0.035)) }
-      let world = panic == nil ? idle : waterPoint(s)
+    for (duck, pose) in pass.frame.wildlife.ducks.enumerated() {
+      let world = pose.center, run = pose.run, bob = pose.bob
       guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
       let point = project(world.x, world.y, z)
       guard visibleRect.contains(point) else { continue }
-      let aheadWorld = waterPoint(min(1, max(0, s + direction * 0.01))), behindWorld = waterPoint(min(1, max(0, s - direction * 0.01))), ahead = aheadWorld.raised(z), behind = behindWorld.raised(z)
+      let aheadWorld = pose.ahead, behindWorld = pose.behind, ahead = aheadWorld.raised(z), behind = behindWorld.raised(z)
       let rawDir = xy(ahead.x - behind.x, ahead.y - behind.y), dirLen = (rawDir.x * rawDir.x + rawDir.y * rawDir.y).squareRoot()
       guard dirLen > 0.001 else { continue }
       let dir = xy(rawDir.x / dirLen, rawDir.y / dirLen), perp = xy(-dir.y, dir.x), rear = xy(point.x - dir.x * tail * unit, point.y - dir.y * tail * unit), wakeRun = 1 + run * 1.4
@@ -4187,7 +4133,7 @@ extension CityRenderer {
         let mid = edge(0.25, 0.07), tip = edge(0.5, 0.18, wakeRun)
         context.pixels(wakeColor.opacity(0.5)) { Grid.detail.addLine(&$0, from: rear, to: mid) }
         context.pixels(wakeColor.opacity(0.2)) { Grid.detail.addLine(&$0, from: mid, to: tip) } }
-      let heading = atan2(aheadWorld.y - behindWorld.y, aheadWorld.x - behindWorld.x), angle = bearing(heading), bob = reduceMotion ? 0 : CGFloat(sin(seconds * 3.2 + Double(duck) * 1.9)) * (0.012 + run * 0.012)
+      let heading = atan2(aheadWorld.y - behindWorld.y, aheadWorld.x - behindWorld.x), angle = bearing(heading)
       let anchor = project(world.x, world.y, z + bob), drake = duck.isMultiple(of: 2)
       decal(context, drake ? "river.duck.drake" : "river.duck.hen", anchor, z: z + bob, angle: angle) { CityVoxelWatercraft.duck(drake: drake) }
       if let hitSink = pass.sink { let size = hypot(duckSize.length, duckSize.width) / 2, at = Anchor3D(world, z + bob)

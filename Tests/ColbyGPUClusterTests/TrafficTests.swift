@@ -231,8 +231,9 @@ final class CityTrafficControlTests: XCTestCase {
             state.stepField()
             let mask = state.field.closures
             guard !mask.isEmpty else { continue }
-            var closed = original
-            closed.setDynamicClosures(mask)
+            let navigation = WorldNavigation(survey: original)
+            navigation.update(mask)
+            let closed = navigation.graph
             let ends = original.nodes.filter { !closed.neighbors[$0.id].isEmpty && original.neighbors[$0.id] != closed.neighbors[$0.id] }
             for a in ends { for b in ends where b.id > a.id {
                 guard let path = original.path(from: a.id, to: b.id),
@@ -247,11 +248,13 @@ final class CityTrafficControlTests: XCTestCase {
                 XCTAssertTrue(same === agents)
                 XCTAssertEqual(Set(same.frames.map(\.id)), ids)
                 XCTAssertEqual(same.navGraph.path(from: a.id, to: b.id), detour)
-                var cars = CityPathGraph(network: city.roadNetwork)
-                cars.setDynamicClosures(mask)
+                let cars = try XCTUnwrap(simulation.worldState.field.pathGraph)
+                XCTAssertEqual(cars.closures, same.navGraph.closures)
+                XCTAssertEqual(cars.path(from: a.id, to: b.id), detour)
                 XCTAssertNil(cars.path(centerline: original.polyline(path)))
-                closed.setDynamicClosures(.empty)
-                XCTAssertEqual(closed.path(from: a.id, to: b.id), path)
+                navigation.update(.empty)
+                XCTAssertEqual(navigation.graph.path(from: a.id, to: b.id), path)
+                XCTAssertEqual(closed.path(from: a.id, to: b.id), detour)
                 return
             } }
         }
@@ -319,7 +322,7 @@ final class CityTrafficControlTests: XCTestCase {
     }
 
     private func traffic(_ cars: inout CityVehicleSystem, at date: Date, _ directives: CityWorldDirectives) -> [CityVehicle] {
-        cars.frame(scape: Self.colby, placement: Self.colbyPaths.placement, date: date, reduceMotion: false,
+        cars.frame(scape: Self.colby, graph: Self.colbyPaths.pathGraph, placement: Self.colbyPaths.placement, date: date, reduceMotion: false,
                    riverTempo: 1, directives: directives).ambient
     }
 
@@ -892,7 +895,7 @@ final class CityTrafficControlTests: XCTestCase {
         let ledger = QueueLedger(snapshot: waiting, scape: scape, date: start)
         var system = CityVehicleSystem()
         system.setQueue(ledger.gpu, own: identity, at: start, reduceMotion: true)
-        let queued = system.frame(scape: scape, placement: placement, date: start, reduceMotion: true, riverTempo: 1).queue
+        let queued = system.frame(scape: scape, graph: Self.colbyPaths.pathGraph, placement: placement, date: start, reduceMotion: true, riverTempo: 1).queue
 
         system.setQueue([], own: identity, at: start, reduceMotion: true)
         for job in jobs {
@@ -900,7 +903,7 @@ final class CityTrafficControlTests: XCTestCase {
             let plot = try XCTUnwrap(scape.plots.first { $0.id == id })
             system.reconcile(plot: plot, previous: [], current: [job.id], queuedOrigins: [:], endedJobs: [], date: start, animate: false)
         }
-        let running = system.frame(scape: scape, placement: placement, date: start + 1, reduceMotion: true, riverTempo: 1)
+        let running = system.frame(scape: scape, graph: Self.colbyPaths.pathGraph, placement: placement, date: start + 1, reduceMotion: true, riverTempo: 1)
         for job in jobs {
             let queuedCar = try XCTUnwrap(queued.first { $0.pendingJobID == job.id })
             let asset = try XCTUnwrap(running.assets.values.first { $0.jobID == job.id })

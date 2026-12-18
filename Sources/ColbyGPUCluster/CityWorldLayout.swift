@@ -1756,7 +1756,8 @@ struct WorldField: Sendable {
   let origin: CGPoint, cell: CGFloat, w, h: Int, plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
   let circuits: [PowerCircuit], circuitByPlot: [String: Int], ordinal: [String: UInt16], bounds: [String: CGRect]
   private let roadCells: [Int], roads: [CityRoadNetwork.Segment]
-  let perimeters: [String: CGRect], pathGraph: CityPathGraph?, depot: CGRect
+  let perimeters: [String: CGRect], depot: CGRect
+  var pathGraph: CityPathGraph?
   let kaijuCorridor: CityWorldDirector.RouteMetrics?
   var routes: CityPathGraph.Depot? { pathGraph?.depotRoutes }
   let plotRects, perimeterRects: [CGRect], islandOrd: [Bool]
@@ -3152,9 +3153,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     // Grading the three rectangles separately left spurs between their skirts.
     let reserves = [titanZone, meadow, deck, CityVoxelWaterfront.quayBox.footprint.union(CityVoxelWaterfront.boothBox.footprint)]
       + [habitat.reserve].compactMap { $0 } + hospitalSites.map { $0.bounds.cityInset(-CityScale.sidewalkWidth) }
-    var graph = CityPathGraph(scape: scape, occupancy: occupancy, groundBounds: land,
-                              campgrounds: campgrounds, hospitals: hospitalSites)
-    let terrain = CityTerrainField(bounds: land, roads: scape.roadNetwork, walks: graph, occupancy: occupancy,
+    let navigation = WorldNavigation(scape: scape, occupancy: occupancy, land: land, camps: campgrounds, hospitals: hospitalSites)
+    let terrain = CityTerrainField(bounds: land, roads: scape.roadNetwork, walks: navigation.graph, occupancy: occupancy,
                      reserves: reserves, hills: keptHills, island: CityScape.riverIslandPolygon(), canyon: canyon)
     let ward = selected?.building.cityBox(0, CityHospitalSite.projectedHeight).projectedBounds
     for tree in terrain.foothillPines(avoiding: forest, occupancy: occupancy) {
@@ -3175,7 +3175,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     (self.occupancy, groundCover) = (occupancy, .init(occupancy))
     (puddleAnchors, layoutID) = (scape.roadNetwork.puddles(avoiding: chasm), scape.layoutID)
     (puddleInk, puddleIndex) = (puddleAnchors.map(CityWeatherFX.puddleInk), .init(bounds: puddleAnchors.map(\.projectedBounds)))
-    graph.installGround(occupancy, depot: .init(scape: scape, placement: placement, occupancy: occupancy,
+    let graph = navigation.finish(occupancy, depot: .init(scape: scape, placement: placement, occupancy: occupancy,
       bounds: land, valley: chasm, keepouts: golemKeepouts, terrain: terrain, forestIndex: forestIndex))
     pathGraph = graph
     airfield = AirfieldPaint(graph.depotRoutes, streets: scape.roadNetwork, terrain: terrain, occupancy: occupancy)

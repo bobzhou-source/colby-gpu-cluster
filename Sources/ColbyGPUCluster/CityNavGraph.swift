@@ -183,6 +183,37 @@ struct Grid: Sendable {
 
 }
 
+/// One writer per world. A survey is built before the terrain can be graded;
+/// readers get value snapshots, never an alias to the mutable routing state.
+final class WorldNavigation {
+    private(set) var graph: CityPathGraph
+    private var fitted = false
+
+    init(scape: CityScape, occupancy: WorldSpace.Statics, land: CGRect,
+         camps: [CitySceneStaticPaths.Campground], hospitals: [CityHospitalSite]) {
+        graph = CityPathGraph(scape: scape, occupancy: occupancy, groundBounds: land,
+                              campgrounds: camps, hospitals: hospitals)
+    }
+    func finish(_ occupancy: WorldSpace.Statics, depot: CityPathGraph.Depot) -> CityPathGraph {
+        graph.installGround(occupancy, depot: depot)
+        return graph
+    }
+    init(survey: CityPathGraph) { graph = survey }
+
+    /// The first collision envelope is available only after the building plans
+    /// have been placed. Never refit for a camera change or a street closure.
+    @discardableResult
+    func update(_ closures: WorldSpace.Closures, state: @autoclosure () -> WorldState? = nil) -> Bool {
+        if !fitted, let state = state(), !state.motion.boxes.isEmpty || !state.field.streetSolids.footprints.isEmpty {
+            graph.fitFrontages(state.snapshot())
+            fitted = true
+            graph.setDynamicClosures(closures)
+            return true
+        }
+        return graph.setDynamicClosures(closures)
+    }
+}
+
 struct CityPathGraph: Sendable {
     let network: CityRoadNetwork
     private(set) var depotRoutes: Depot?
@@ -235,7 +266,7 @@ struct CityPathGraph: Sendable {
 
     // Foot routes determine the grade. The final forest and apron depend on
     // that grade; install them without regenerating or renumbering the routes.
-    mutating func installGround(_ occupancy: WorldSpace.Statics, depot: Depot) {
+    fileprivate mutating func installGround(_ occupancy: WorldSpace.Statics, depot: Depot) {
         surface = occupancy
         depotRoutes = depot
     }
@@ -243,7 +274,7 @@ struct CityPathGraph: Sendable {
     // The atlas knows lot outlines, but only the installed building plan includes
     // stoops and façade details. Fit the *anchors*, not just the links: no corner
     // detour can finish inside a swept solid. Keep all authored node identities.
-    mutating func fitFrontages(_ world: WorldSnapshot) {
+    fileprivate mutating func fitFrontages(_ world: WorldSnapshot) {
         let radius = CGFloat(Locomotion.Kind.civilian.trait.radius)
         var changed = false
         for i in nodes.indices {
@@ -379,7 +410,7 @@ struct CityPathGraph: Sendable {
             for i in vehicleEdges.indices where vehicle(i) { return 0 } }
         return best }
 
-    @discardableResult mutating func setDynamicClosures(_ next: WorldSpace.Closures) -> Bool { guard next != closures else { return false }
+    @discardableResult fileprivate mutating func setDynamicClosures(_ next: WorldSpace.Closures) -> Bool { guard next != closures else { return false }
         (closures, openLinks) = (next, nil)
         guard !next.isEmpty, !links.isEmpty else { return true }
         var affected = Set<Int>()

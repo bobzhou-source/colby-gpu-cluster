@@ -92,7 +92,8 @@ final class QueueLedgerWaveTests: XCTestCase {
 
         var vehicles = CityVehicleSystem()
         vehicles.setQueue(ledger.gpu, own: owner, at: now, reduceMotion: true)
-        let frame = vehicles.frame(scape: scape, placement: CitySceneStaticPaths(scape: scape).placement, date: now,
+        let paths = CitySceneStaticPaths(scape: scape)
+        let frame = vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: now,
                                    reduceMotion: true, riverTempo: 1, telemetry: .init(plots: [:], links: [], queue: [:], nextLeaseExpiry: nil, ledger: ledger))
         let convoy = try XCTUnwrap(frame.queue.first { $0.pendingJobID == "heavy" }), tandem = try XCTUnwrap(frame.queue.first { $0.pendingJobID == "typed" })
         let mine = try XCTUnwrap(frame.queue.first { $0.pendingJobID == "mine" })
@@ -132,7 +133,7 @@ final class QueueLedgerWaveTests: XCTestCase {
             for destination in ["n15", "n16"] {
                 var vehicles = CityVehicleSystem()
                 vehicles.setQueue(ledger.gpu, own: owner, at: now, reduceMotion: true)
-                let staged = vehicles.frame(scape: scape, placement: paths.placement, date: now, reduceMotion: true, riverTempo: 1)
+                let staged = vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: now, reduceMotion: true, riverTempo: 1)
                 let ready = try XCTUnwrap(staged.queue.first)
                 XCTAssertEqual(ready.staging?.plotID, primary)
                 XCTAssertEqual(ready.staging?.wait, .boarding)
@@ -165,7 +166,7 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertFalse(after.hasHandoffCandidate(holdPlot))
         var vehicles = CityVehicleSystem()
         vehicles.setQueue(after.gpu, at: now + 1, reduceMotion: true)
-        let car = try XCTUnwrap(vehicles.frame(scape: scape, placement: paths.placement, date: now + 1, reduceMotion: true, riverTempo: 1)
+        let car = try XCTUnwrap(vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: now + 1, reduceMotion: true, riverTempo: 1)
             .queue.first { $0.pendingJobID == ready.id })
         XCTAssertEqual(car.staging?.imminent, true)
         XCTAssertTrue(car.queueLights(night: false, at: now + 1, still: true).headlights)

@@ -95,12 +95,12 @@ final class CityMobilityGraphTests: XCTestCase {
 
     func testResumeSettlesArrivalAndDepartureAndPublishesExactlyOneHandoff() throws {
         let scape = CityScape.build(snapshot: snapshot(count: 1))
-        let placement = CitySceneStaticPaths(scape: scape).placement
+        let paths = CitySceneStaticPaths(scape: scape), placement = paths.placement
         let plot = try XCTUnwrap(scape.plots.first)
         var system = CityVehicleSystem()
         system.reconcile(plot: plot, previous: [], current: ["ride-0"], queuedOrigins: [:], endedJobs: [], date: start, animate: true)
         func sample(_ offset: Double) -> CityVehicleFrame {
-            system.frame(scape: scape, placement: placement, date: start + offset, reduceMotion: false, riverTempo: 1)
+            system.frame(scape: scape, graph: paths.pathGraph, placement: placement, date: start + offset, reduceMotion: false, riverTempo: 1)
         }
         let initial = sample(0)
         XCTAssertEqual(system.lastTrafficSteps, 0)
@@ -129,7 +129,7 @@ final class CityMobilityGraphTests: XCTestCase {
         let scape = CityScape.build(snapshot: snapshot(count: 1))
         let plot = try XCTUnwrap(scape.plots.first)
         let job = try XCTUnwrap(plot.node.jobs.first)
-        let parking = CitySceneStaticPaths(scape: scape).placement
+        let paths = CitySceneStaticPaths(scape: scape), parking = paths.placement
         var system = CityVehicleSystem()
         let queue = ["first", "second", job.id, "fourth"].map {
             PendingJob(id: $0, user: job.user, name: job.name, reason: "Resources", limitSeconds: 10)
@@ -139,7 +139,7 @@ final class CityMobilityGraphTests: XCTestCase {
         }
         system.setQueue(entries(queue), at: start, reduceMotion: false)
         func frame(_ time: Double) -> CityVehicleFrame {
-            system.frame(scape: scape, placement: parking, date: start + time, reduceMotion: false, riverTempo: 1)
+            system.frame(scape: scape, graph: paths.pathGraph, placement: parking, date: start + time, reduceMotion: false, riverTempo: 1)
         }
         let waiting = frame(0).queue
         XCTAssertEqual(waiting.count, 4)
@@ -170,7 +170,7 @@ final class CityMobilityGraphTests: XCTestCase {
 
     func testFullLotAndQueueKeepOffsiteIdentitiesWithoutDoubleBooking() throws {
         let scape = CityScape.build(snapshot: snapshot(count: 3))
-        let geometry = CitySceneStaticPaths(scape: scape).placement
+        let paths = CitySceneStaticPaths(scape: scape), geometry = paths.placement
         let site = try XCTUnwrap(scape.plots.first)
         let spot = try XCTUnwrap(geometry.commuteSpots[site.id]?.first)
         let parking = CityPlacementPlan(props: [], commuteSpots: [site.id: [spot]], fleetSpots: [:], occupiedBays: [],
@@ -183,13 +183,13 @@ final class CityMobilityGraphTests: XCTestCase {
             system.reconcile(plot: plot, previous: [], current: Set(plot.node.jobs.map(\.id)), queuedOrigins: [:],
                              endedJobs: [], date: start, animate: true)
         }
-        let first = system.frame(scape: scape, placement: parking, date: start, reduceMotion: false, riverTempo: 1)
+        let first = system.frame(scape: scape, graph: paths.pathGraph, placement: parking, date: start, reduceMotion: false, riverTempo: 1)
         XCTAssertEqual(first.queue.count, 1)
         XCTAssertEqual(Set(first.assets.values.filter { $0.plotID == nil }.compactMap(\.jobID)), Set(pending.map(\.id)))
         XCTAssertEqual(first.assets.values.filter { $0.phase == .overflow }.count, 2)
         XCTAssertEqual(first.assets.values.compactMap(\.spot), [spot])
         XCTAssertEqual(Set(first.recentDropoffs.map(\.jobID)).count, 2)
-        let final = system.frame(scape: scape, placement: parking, date: start + 1800, reduceMotion: false, riverTempo: 1)
+        let final = system.frame(scape: scape, graph: paths.pathGraph, placement: parking, date: start + 1800, reduceMotion: false, riverTempo: 1)
         XCTAssertEqual(Set(first.assets.keys), Set(final.assets.keys))
         XCTAssertEqual(final.assets.values.filter { $0.phase == .parked }.count, 1)
         XCTAssertEqual(final.assets.values.filter { $0.phase == .overflow }.count, 2)
@@ -267,8 +267,9 @@ final class CityNavGraphTests: XCTestCase {
             let point = CGPoint(x: $0.x, y: $0.y)
             return ($0.kind == .sidewalk || $0.kind == .crosswalk || $0.kind == .apron) && closures.blocks(point, point)
         })
-        var closed = graph
-        closed.setDynamicClosures(closures)
+        let navigation = WorldNavigation(survey: graph)
+        navigation.update(closures)
+        let closed = navigation.graph
         XCTAssertEqual(closed.nodes, graph.nodes)
         XCTAssertFalse(closed.isClear(point: CGPoint(x: originalNode.x, y: originalNode.y)))
         for node in closed.nodes {

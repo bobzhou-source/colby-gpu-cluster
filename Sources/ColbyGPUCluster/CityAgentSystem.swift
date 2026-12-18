@@ -258,6 +258,175 @@ struct CityIntent<Place: Equatable & Sendable>: Sendable {
   mutating func cancel() { order.cancel() }
 }
 
+/// World-space poses for every small creature. The camera has no role in
+/// choosing a startle source, a perch or a flight path. Build once per
+/// published world beat; every render tier reads that same instant.
+struct CityWildlife: Sendable {
+  private typealias Intent = CityIntent<CGPoint>
+  struct Bird: Sendable, Equatable {
+    let x, y, z, heading: CGFloat
+    let beat: Int
+    var opacity = 1.0
+  }
+  struct Takeoff: Sendable {
+    let layout: UUID, start: Date, trees: [Tree]
+    init(layout: UUID, start: Date, near source: CGPoint, woods: [Tree]) {
+      self.layout = layout
+      self.start = start
+      var flushingTrees = [Tree]()
+      for _ in 0..<3 { var choice: Tree?, closest: CGFloat = 58 * 58
+        for tree in woods { let dx = tree.x - source.x, dy = tree.y - source.y, distance = dx * dx + dy * dy
+          if distance < closest, !flushingTrees.contains(where: { hypot($0.x - tree.x, $0.y - tree.y) < 4 }) { (closest, choice) = (distance, tree) } }
+        guard let choice else { break }
+        flushingTrees.append(choice) }
+      trees = flushingTrees
+    }
+  }
+  struct Duck: Sendable, Equatable {
+    let center, ahead, behind: CGPoint
+    let run, bob: CGFloat
+  }
+  struct Insect: Sendable { let x, y, z, spread: CGFloat }
+  struct Mote: Sendable { let x, y, z: CGFloat, bright: Bool }
+  var flock: [CityIntent<CGPoint>.Flight] = []
+  var flushed: [(tree: Int, ordinal: Int, pose: Bird)] = []
+  var gulls: [Bird] = [], shoulders: [Bird] = [], swifts: [Bird] = [], ducks: [Duck] = []
+  var butterflies: [Insect] = [], fireflies: [Insect] = [], motes: [Mote] = []
+  var butterflyLight = 0.0, fireflyLight = 0.0
+
+  init() {}
+  init(_ d: CityWorldDirectives, policy: CityWorldPolicy, paths: CitySceneStaticPaths, date: Date, still: Bool,
+       riverTempo: Double, takeoff: inout Takeoff?) {
+    let time = still ? 0 : d.world.beat, sources = d.panicSources, elapsed = still ? nil : d.panicElapsed
+    flock = Intent.flock(in: paths.groundWorldBounds, at: time, still: still, active: policy.birdsActive, alarm: elapsed, sources: sources)
+    swim(seconds: time * riverTempo, riverAvoidance: d.hazards.current, panicSources: sources, elapsed: elapsed, still: still)
+    if !policy.wet, let fairy = d.fantasy.fairy { grove(fairy.center, glow: fairy.glow, night: policy.night, time: time) }
+    if let dragon = d.fantasy.dragon, dragon.opacity > 0.02 { escort(dragon, time: time) }
+    let f = d.fantasy.golem, perch = f.location ?? f.center
+    let startle = Intent.panicWave(elapsed: elapsed, duration: 5)
+    let panic = startle > 0 ? Intent.wildlifePanic(at: perch, sources: sources, radius: 100) : nil
+    let flight = startle * (panic?.strength ?? 0)
+    let birds = f.ward > 0 && policy.golemBirds && flight > 0 ? 2 : f.birds
+    for i in 0..<birds {
+      if let panic, flight > 0 {
+        let heading = panic.heading + (i == 0 ? -0.36 : 0.36), distance = flight * (10 + 2 * CGFloat(i))
+        shoulders.append(.init(x: cos(heading) * distance, y: sin(heading) * distance, z: flight * 7,
+                               heading: heading, beat: (Int(time * 11) + i) & 3))
+      } else {
+        let peck = !still && Int(time * 1.3 + Double(i) * 1.7) % 5 == 0
+        shoulders.append(.init(x: 0, y: 0, z: 0, heading: 0, beat: peck ? 1 : 0))
+      }
+    }
+    guard let elapsed, elapsed >= 0, let source = sources.first else { takeoff = nil; return }
+    if elapsed < 2.6 {
+      let start = date - elapsed
+      if takeoff?.layout != paths.agentLayoutID || takeoff?.start != start {
+        takeoff = Takeoff(layout: paths.agentLayoutID, start: start, near: source, woods: paths.forest)
+      }
+      if let takeoff { flush(takeoff.trees, near: source, seconds: elapsed, paths: paths) }
+    }
+    let range = CityScape.riverLagoonRange, lagoon = CityScape.riverPoint((range.lowerBound + range.upperBound) / 2, lateral: 0)
+    let site = d.fantasy.cthulhu?.water ?? CGPoint(x: lagoon.x, y: lagoon.y), flightTime = 7.5
+    guard elapsed < flightTime, let panic = Intent.wildlifePanic(at: site, sources: sources, radius: 95) else { return }
+    let origin = CityFantasyLayout.riverCoordinates(site).s
+    for index in 0..<7 { let age = elapsed - Double(index) * 0.115
+      guard age > 0 else { continue }
+      let s = origin + CGFloat(index - 3) * 0.009, shore = CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)
+      let start = CityScape.riverPoint(s, lateral: shore + 0.15 * CGFloat(index % 3)), heading = panic.heading + CGFloat(index - 3) * 0.2
+      let speed = (1.65 + 0.22 * CGFloat(index % 3)) * (0.65 + 0.55 * panic.strength), vx = cos(heading) * speed, vy = sin(heading) * speed
+      let x = start.x + vx * CGFloat(age), y = start.y + vy * CGFloat(age), z = CGFloat(0.25 + 6.5 * (1 - exp(-age * 0.64)) + age * 0.55)
+      gulls.append(.init(x: x, y: y, z: z, heading: heading, beat: Int(age * 8 + Double(index)) & 3,
+                         opacity: min(1, age * 4, (flightTime - elapsed) * 0.8)))
+    }
+  }
+  private mutating func flush(_ trees: [Tree], near source: CGPoint, seconds: Double, paths: CitySceneStaticPaths) {
+    for (treeIndex, tree) in trees.enumerated() {
+      let dx = tree.x - source.x, dy = tree.y - source.y, heading = atan2(dy, dx), canopy = paths.forestSurfaceZ(tree) + CityVoxelTree.model(for: tree).height(tree) * 0.89
+      for bird in 0..<2 { let elapsed = seconds - Double(treeIndex) * 0.15 - Double(bird) * 0.18
+        guard elapsed >= 0, elapsed < 2.05 else { continue }
+        let u = CGFloat(elapsed / 2.05), spread = CGFloat(treeIndex) * 0.18 + (bird == 0 ? -0.44 : 0.50), angle = heading + spread, distance = 0.7 + u * (12 + CGFloat(bird * 3))
+        let x = tree.x + cos(angle) * distance, y = tree.y + sin(angle) * distance, z = canopy + (1 - (1 - u) * (1 - u)) * (8 + CGFloat(bird) * 2)
+        let beat = (Int(elapsed * 12) + bird + treeIndex) & 3
+        flushed.append((treeIndex, bird, .init(x: x, y: y, z: z, heading: angle, beat: beat,
+                                             opacity: min(1, elapsed * 10, (2.05 - elapsed) * 3))))
+      }
+    }
+  }
+  private mutating func escort(_ dragon: CityFantasyFrame.Dragon, time: Double) {
+    let swiftCount = 5, forward = cos(dragon.heading), right = sin(dragon.heading)
+    swifts.reserveCapacity(swiftCount)
+    for index in 0..<swiftCount {
+      let clock = CGFloat(time), omega = 0.64 + 0.055 * CGFloat(index % 3), theta = clock * omega + CGFloat(index) * 2 * .pi / CGFloat(swiftCount)
+      let c = cos(theta), s = sin(theta)
+      let localX = -6.4 + 9.2 * c, localY = 14.8 * s, x = dragon.x + localX * forward - localY * right, y = dragon.y + localX * right + localY * forward
+      let z = dragon.z - 3.5 + 1.2 * cos(theta + 0.7), heading = dragon.heading + atan2(14.8 * c, 3.2 / omega - 9.2 * s), beat = Int(((clock * 3.8 + CGFloat(index) * 0.57) * 4).rounded(.down)) & 3
+      swifts.append(.init(x: x, y: y, z: z, heading: heading, beat: beat))
+    }
+    motes.reserveCapacity(22)
+    for i in 0..<22 {
+      let slot = time * 0.48 + Double(i) / 22, u = CGFloat(slot - floor(slot)), x = -1.6 - 11.4 * u
+      let y = CGFloat(i % 2 == 0 ? 1 : -1) * (1.3 + 4.0 * u) + sin(CGFloat(i) * 2.4 + u * 5) * 1.7, z = dragon.z + 1.8 - 4.4 * u + 1.2 * cos(CGFloat(i) * 1.7 + u * 4)
+      motes.append(.init(x: dragon.x + forward * x - right * y, y: dragon.y + right * x + forward * y,
+                         z: z, bright: i.isMultiple(of: 4) && u < 0.68))
+    }
+  }
+  private mutating func grove(_ center: CGPoint, glow: Double, night: Double, time: Double) {
+    guard glow > 0 else { return }
+    let t = max(0, min(1, (night - 0.30) / 0.40)), dusk = t * t * (3 - 2 * t), level = 0.52 + 0.48 * sqrt(glow), activity = (butterflies: level * (1 - dusk), fireflies: level * dusk)
+    guard activity.butterflies > 0.02 || activity.fireflies > 0.02 else { return }
+    let clock = CGFloat(time)
+    if activity.butterflies > 0.02 {
+      butterflyLight = activity.butterflies
+      butterflies.reserveCapacity(5)
+      for i in 0..<5 {
+        let seed = CGFloat(i), a = seed * 2.4 + clock * (i.isMultiple(of: 2) ? 0.82 : -0.63), r = 0.64 + 0.30 * sin(seed * 1.8 + clock * 1.1)
+        let z = 0.62 + 0.32 * cos(clock * 1.7 + seed * 2.7)
+        butterflies.append(.init(x: center.x + r * cos(a), y: center.y + r * sin(a), z: z,
+                                 spread: 1.2 + 3.2 * abs(sin(clock * 16 + seed))))
+      }
+    }
+    if activity.fireflies > 0.02 {
+      fireflyLight = activity.fireflies
+      fireflies.reserveCapacity(10)
+      for i in 0..<10 {
+        let seed = CGFloat(i), a = seed * 2.4 + clock * 0.43, r = 0.66 + 0.40 * sin(clock * 0.73 + seed * 1.8)
+        let z = 0.43 + 0.40 * (0.5 + 0.5 * sin(clock * 0.91 + seed))
+        fireflies.append(.init(x: center.x + r * cos(a), y: center.y + r * sin(a), z: z,
+                               spread: sin(clock * 3.6 + seed * 2.3) > 0 ? 1 : 0))
+      }
+    }
+  }
+  private static let riverDuckCount = 3
+  private static let riverDuckLaneFractions = (0..<riverDuckCount).map { duck in let hash = UInt(bitPattern: cityStableByteHash("river-duck-\(duck)"))
+    return CGFloat((hash >> 6) % 81) / 81 - 0.5 }
+  private static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat { CityRiverLife.openLane(s, riverDuckLaneFractions[duck] * (CityScape.riverHalfWidth(s) - 2)) }
+  private static func duckStation(_ duck: Int, seconds: Double, avoidance: WorldSpace.Hazards.Current?) -> CGFloat { let phase = CGFloat(Motion.cycle(Double(duck) / 3 + seconds * 0.004, period: 1))
+    return avoidance?.duckStation(phase) ?? phase }
+  private static func duckPosition(_ duck: Int, station: CGFloat, avoidance: WorldSpace.Hazards.Current?) -> CGPoint { let lateral = riverDuckLateral(duck, s: station)
+    if let avoidance { return avoidance.position(station: station, lateral: lateral, bankClearance: 1.5) }
+    let p = CityScape.riverPoint(station, lateral: lateral)
+    return CGPoint(x: p.x, y: p.y) }
+  private mutating func swim(seconds: Double, riverAvoidance: WorldSpace.Hazards.Current?, panicSources: [CGPoint],
+                             elapsed: Double?, still: Bool) {
+    let startle = Intent.panicWave(elapsed: elapsed, duration: 4.5)
+    ducks.reserveCapacity(Self.riverDuckCount)
+    for duck in 0..<Self.riverDuckCount {
+      let idleStation = Self.duckStation(duck, seconds: seconds, avoidance: riverAvoidance)
+      func waterPoint(_ station: CGFloat) -> CGPoint { Self.duckPosition(duck, station: station, avoidance: riverAvoidance) }
+      let idle = waterPoint(idleStation), panic = startle > 0 ? Intent.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
+      var run: CGFloat = 0, direction: CGFloat = 1, s = idleStation
+      if let panic {
+        let next = waterPoint(min(1, idleStation + 0.01)), previous = waterPoint(max(0, idleStation - 0.01)), along = (next.x - previous.x) * cos(panic.heading) + (next.y - previous.y) * sin(panic.heading)
+        (direction, run) = (along < 0 ? -1 : 1, startle * panic.strength)
+        s = min(1, max(0, idleStation + direction * run * 0.035)) }
+      let world = panic == nil ? idle : waterPoint(s)
+      let bob = still ? 0 : CGFloat(sin(seconds * 3.2 + Double(duck) * 1.9)) * (0.012 + run * 0.012)
+      ducks.append(.init(center: world, ahead: waterPoint(min(1, max(0, s + direction * 0.01))),
+                         behind: waterPoint(min(1, max(0, s - direction * 0.01))), run: run, bob: bob))
+    }
+  }
+}
+
 extension CityIntent where Place == CGPoint {
   struct Flight: Sendable {
     let x, y, z, heading: CGFloat
@@ -493,7 +662,6 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private var landed = WorldSpace(pitch: 2)
   private var tickCrashes: [Crash] = []
   private let plotByID: [String: Plot], watchPosts: [WatchPost]
-  private var fittedFrontages = false
   private var watchCandidates: [(distance: CGFloat, post: WatchPost)] = []
   private var takenPosts: [(Stimulus, WatchPost)] = []
   private var graph: CityPathGraph, reviewClosures = false, districtNodes: [Int] = [], vacancies = Set<String>()
@@ -587,7 +755,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   var navGraph: CityPathGraph { graph }
   fileprivate func apron(for plot: CityPlot) -> CGPoint {
     (graph.islandLanding(forPlot: plot.id) ?? graph.doorway(forPlot: plot.id)).map(nodePoint) ?? plot.footprint.cityCenter }
-  func setDynamicClosures(_ closures: WorldSpace.Closures) { guard graph.setDynamicClosures(closures) else { return }
+  func receiveNavigation(_ snapshot: CityPathGraph) {
+    graph = snapshot
     walkLinks.invalidateGraph()
     flows.invalidate()
     closureRevision &+= 1
@@ -733,12 +902,6 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
          world: WorldSnapshot? = nil, authority: WorldClock? = nil, evacuating: Bool = false, ward: CityFantasyFrame.Golem? = nil,
          vacantPlots: Set<String> = [], power: CityBlockPower = .init(),
          policy: CityWorldPolicy? = nil, activityCitizens: [CityActivityCitizen] = [], vehiclesInCrosswalks: Set<Int> = []) {
-    if !fittedFrontages, let world, !world.motion.boxes.isEmpty || !world.field.streetSolids.footprints.isEmpty {
-      graph.fitFrontages(world)
-      fittedFrontages = true
-      walkLinks.invalidateGraph()
-      flows.invalidate()
-    }
     let old = drivers, port = ferry != nil && graph.waterfront.count == CityVoxelWaterfront.Stop.allCases.count
     let damage = old.ruinTiers != input.ruinTiers
     let sanctuary = ward.flatMap { $0.radius > 0 && $0.ward > 0 ? $0 : nil }

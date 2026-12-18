@@ -859,7 +859,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         var vehicles = CityVehicleSystem(), truckID: String?
         for countdown in [180, 60, 10] {
             let telemetry = CityTelemetryDirectives(plots: [plot.id: .init(freeingSoonSeconds: countdown)], links: [], queue: [:], nextLeaseExpiry: nil)
-            let frame = vehicles.frame(scape: scape, placement: placement, date: date - Double(countdown), reduceMotion: true,
+            let frame = vehicles.frame(scape: scape, graph: CityDioramaFixture.paths.pathGraph, placement: placement, date: date - Double(countdown), reduceMotion: true,
                                        riverTempo: 1, telemetry: telemetry)
             let truck = try XCTUnwrap(frame.commuteByPlotID[plot.id]?.first)
             if let truckID { XCTAssertEqual(truck.id, truckID) }
@@ -868,9 +868,9 @@ final class CityVoxelRuinsTests: XCTestCase {
             XCTAssertTrue(truck.parked)
             XCTAssertEqual(truck.groundFootprint, spot.footprint)
         }
-        let leaving = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: false, riverTempo: 1)
+        let leaving = vehicles.frame(scape: scape, graph: CityDioramaFixture.paths.pathGraph, placement: placement, date: date, reduceMotion: false, riverTempo: 1)
         XCTAssertEqual(leaving.assets[try XCTUnwrap(truckID)]?.phase, .departing)
-        let cleared = vehicles.frame(scape: scape, placement: placement, date: date + 1, reduceMotion: true, riverTempo: 1)
+        let cleared = vehicles.frame(scape: scape, graph: CityDioramaFixture.paths.pathGraph, placement: placement, date: date + 1, reduceMotion: true, riverTempo: 1)
         XCTAssertNil(cleared.commuteByPlotID[plot.id])
     }
 

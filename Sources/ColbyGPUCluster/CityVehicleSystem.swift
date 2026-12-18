@@ -2511,7 +2511,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   private var ambientObservation: UUID?, ambientTarget = 0
   private var queue: [Berth] = [], queueJobs: [QueueLedger.Entry] = [], queueOwner = ClusterIdentity(), anchors: [CGPoint] = [], queueChange: (Date, Bool)?, changed = true
   private var recentDropoffs: [Dropoff] = [], ferryClock: (date: Date, phase: Double, travel: Double, halted: Bool)?
-  private var clock = WorldClock(), layout: UUID?, signature: Int?, mobility: CityPathGraph?, road = CityTrafficControl.RoadState()
+  private var clock = WorldClock(), layout: UUID?, signature: Int?, lastClosures = WorldSpace.Closures.empty, road = CityTrafficControl.RoadState()
   private var trafficEpoch = 0.0, commuteSpots: [String: [Spot]] = [:], fleetSpots: [String: Spot] = [:], fleetFree = Set<String>()
   private var pendingCrash: Crash?
   mutating func takeCrash() -> Crash? { defer { pendingCrash = nil }; return pendingCrash }
@@ -2885,11 +2885,11 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       motion.parked.append(.init(center: spot.center, heading: spot.heading, style: style))
     }
   }
-  mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
-            ferry: CityVehicle? = nil, telemetry: CityTelemetryDirectives = .empty, layoutID: UUID? = nil, roadClosures: WorldSpace.Closures? = nil,
+  mutating func frame(scape: CityScape, graph: CityPathGraph, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double,
+            ferry: CityVehicle? = nil, telemetry: CityTelemetryDirectives = .empty, layoutID: UUID? = nil,
             directives: CityWorldDirectives? = nil, authority: WorldClock? = nil, waitingCrosswalks: Set<Int> = []) -> CityVehicleFrame {
-    let streets = scape.ambientTraffic, reset = mobility == nil || (layout, signature) != (layoutID, streets.signature)
-    let world = directives?.world, closures = roadClosures ?? world?.field.closures ?? .empty
+    let streets = scape.ambientTraffic, reset = (layout, signature) != (layoutID, streets.signature)
+    let world = directives?.world
     let wrecked = world.map { Set($0.wrecks.values.lazy.map(\.id)) } ?? []
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
       guard crew.role.isVehicle, crew.air == nil, !wrecked.contains(crew.id) else { return nil }
@@ -2913,7 +2913,6 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         reasonText: "\(crew.role.label) · \(status)", braking: parked, response: crew.role, incidentPlot: crew.plot)
     } } ?? []
     let corridors = world.map { Self.dispatchCorridors($0, wrecked: wrecked) } ?? []
-    var graph = (reset ? nil : mobility) ?? world?.field.pathGraph ?? CityPathGraph(network: scape.roadNetwork)
     if reset { (layout, signature, anchors, clock, road) = (layoutID, streets.signature, [], .init(), .init())
       drivers.removeAll(keepingCapacity: true)
       (driverOrder, ambientCount) = (nil, 0)
@@ -2921,10 +2920,10 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       trafficEpoch = Motion.seconds(date) - (world?.beat ?? 0)
       pendingCrash = nil
       (commuteSpots, fleetSpots) = (placement.commuteSpots, placement.fleetSpots) }
-    if graph.closures != closures { mobility = nil; graph.setDynamicClosures(closures)
+    if graph.closures != lastClosures {
       for id in driverOrder ?? Array(drivers.keys) where drivers[lane: id]?.finished == false { drivers[lane: id]?.apply(graph) }
-      if !changed { changed = trips.values.contains { $0.overflow } } }
-    mobility = graph
+      if !changed { changed = trips.values.contains { $0.overflow } }
+      lastClosures = graph.closures }
     if reset || changed || queueChange != nil || placement.queueAnchors != anchors {
       var reserved = crews.map(\.groundFootprint)
       if let world {

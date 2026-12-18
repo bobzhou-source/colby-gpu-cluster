@@ -2402,6 +2402,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
     @ObservationIgnored var worldState: WorldState!
     @ObservationIgnored private var fieldLayout: UUID?
+    @ObservationIgnored private var takeoff: CityWildlife.Takeoff?
     @ObservationIgnored var benchmarkInputs: ((inout WorldState, inout WorldInputs) -> Void)?
     @ObservationIgnored var airOverride: Double?
     private func syncPlans(_ state: inout WorldState, _ scape: CityScape, reconciled: Bool = false) {
@@ -2484,7 +2485,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     func cloudTravel(at date: Date) -> Double { drift.map { $0.distance + max(0, date.timeIntervalSince($0.date)) * CityWeatherFX.cloudDriftSpeed(wind: mood.wind) } ?? 0 }
     private struct WalkKey: Equatable { let layout: UUID, inactive: [CGRect]
         init(_ p: CitySceneStaticPaths, _ c: CityRoadCondition?) { (layout, inactive) = (p.agentLayoutID, c?.inactivePropSurfaces ?? []) } }
-    private struct WalkableWorld { let key: WalkKey, occupancy: WorldSpace.Statics, placement: CityPlacementPlan, system: CityAgentSystem }
+    private struct WalkableWorld {
+        let key: WalkKey, occupancy: WorldSpace.Statics, placement: CityPlacementPlan
+        let system: CityAgentSystem, navigation: WorldNavigation
+    }
     @ObservationIgnored private var agentCache: WalkableWorld?
     @ObservationIgnored private var fantasyCache: (key: WalkKey, layout: CityFantasyLayout)?
     func roadCondition(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityRoadCondition? {
@@ -2507,10 +2511,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             else { result?.closures = .init(footprints: base!.closures.footprints + rubble.footprints) } }
         roadCache = (layout, roadRevision, rubble, base, result)
         return result }
-    nonisolated private static func build(_ scape: CityScape, _ p: CitySceneStaticPaths, _ c: CityRoadCondition?, _ system: CityAgentSystem) -> WalkableWorld {
+    nonisolated private static func build(_ scape: CityScape, _ p: CitySceneStaticPaths, _ c: CityRoadCondition?,
+                                          _ system: CityAgentSystem, navigation: WorldNavigation? = nil) -> WalkableWorld {
         let plan = p.placement.keepingIntactProps(c, scape: scape)
         system.updateBenches(plan)
-        return .init(key: .init(p, c), occupancy: p.occupancy.keepingIntactProps(c), placement: plan, system: system) }
+        return .init(key: .init(p, c), occupancy: p.occupancy.keepingIntactProps(c), placement: plan, system: system,
+                     navigation: navigation ?? WorldNavigation(survey: p.pathGraph)) }
     nonisolated static func makeAgentSystem(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityAgentSystem {
         .init(scape: scape, graph: p.pathGraph, placement: p.placement, campgrounds: p.campgrounds.map(\.center)) }
     func installAgentSystem(_ system: CityAgentSystem, for p: CitySceneStaticPaths, scape: CityScape) {
@@ -2518,15 +2524,21 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private func walking(_ scape: CityScape, _ p: CitySceneStaticPaths, _ roads: CityRoadCondition?) -> WalkableWorld {
         let key = WalkKey(p, roads)
         if agentCache?.key != key {
-            let system = agentCache?.key.layout == key.layout ? agentCache!.system : Self.makeAgentSystem(scape: scape, staticPaths: p)
-            (agentCache, fantasyCache) = (Self.build(scape, p, roads, system), nil) }
-        agentCache!.system.setDynamicClosures(roads?.closures ?? .empty)
-        return agentCache! }
+            let same = agentCache?.key.layout == key.layout ? agentCache : nil
+            let system = same?.system ?? Self.makeAgentSystem(scape: scape, staticPaths: p)
+            (agentCache, fantasyCache) = (Self.build(scape, p, roads, system, navigation: same?.navigation), nil) }
+        let world = agentCache!, live = fieldLayout == key.layout
+        if world.navigation.update(roads?.closures ?? .empty, state: live ? worldState : nil) {
+            world.system.receiveNavigation(world.navigation.graph)
+            if live { worldState.field.pathGraph = world.navigation.graph }
+            fantasyCache = nil
+        }
+        return world }
     func agentSystem(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityAgentSystem { walking(scape, p, roadCondition(scape: scape, staticPaths: p)).system }
     func fantasyLayout(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityFantasyLayout {
         let roads = roadCondition(scape: scape, staticPaths: p), world = walking(scape, p, roads)
         if let c = fantasyCache, c.key == world.key { return c.layout }
-        let layout = CityFantasyLayout.make(scape: scape, staticPaths: p, graph: world.system.navGraph, occupancy: world.occupancy, roadCondition: roads)
+        let layout = CityFantasyLayout.make(scape: scape, staticPaths: p, graph: world.navigation.graph, occupancy: world.occupancy, roadCondition: roads)
         fantasyCache = (world.key, layout)
         return layout }
     func triggerFerryHorn(at date: Date = Date.now) { if ferryHorn != date { ferryHorn = date } }
@@ -3056,7 +3068,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if let oldSky = worldState?.sky { initial.sky = oldSky }
                 initial.plots.reserveCapacity(scape.plots.count); worldState = initial
                 worldState.advance(to: min(date, stamp) - WorldClock.dt) }
-            (fieldLayout, pressureChanged) = (layout, true) }
+            (fieldLayout, pressureChanged) = (layout, true)
+            worldState.field.pathGraph = agentCache!.navigation.graph }
         let drill = previousObservation?.islandDrill == true || show == .zombies || show == .eldritch
         // Time each fixed step, including its inputs and plan updates, separately from cold layout creation and other catch-up steps.
         var started: UInt64 = 0
@@ -3122,7 +3135,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if worldState.clock.step != step || crewFreshness != fresh { rooms(scape, false, cues, fresh) }
         let roads = roadCondition(scape: scape, staticPaths: p)
         // The river runs along the fast isometric diagonal. Keep the boat and its riders below street-scale walking jitter.
-        let world = agentCache!, agents = world.system, tempo = 0.38 + 0.18 * vitals.allocationFraction
+        let world = walking(scape, p, roads), agents = world.system, tempo = 0.38 + 0.18 * vitals.allocationFraction
         if showcase, worldState.clock.step == step, let staged = strike(p, scape.plots, sky.signals.thermal?.plotID, true, state: worldState) {
             worldState.stageKaiju(staged.pose, lure: sky.signals.thermal, approach: staged.route) }
         if worldState.clock.step == step && (show == .cthulhu || show == .yellowKing || show == .eldritch) {
@@ -3153,8 +3166,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         CityFrameProfiler.stop(.director, directing)
         let traffic = CityFrameProfiler.start()
         vehicles.reconcileCommutes(crewLedger.commuteOrders)
-        var cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
-            ferry: ferry, telemetry: d.telemetry, layoutID: layout, roadClosures: roads?.closures ?? .empty, directives: d, authority: worldState.clock,
+        var cars = vehicles.frame(scape: scape, graph: world.navigation.graph, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
+            ferry: ferry, telemetry: d.telemetry, layoutID: layout, directives: d, authority: worldState.clock,
             waitingCrosswalks: agents.waitingCrosswalks)
         // Catch-up consumes assets, dropoffs and the ferry, not the vehicle poses.
         if presenting {
@@ -3232,8 +3245,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
-            flock: CityIntent<CGPoint>.flock(in: p.groundWorldBounds, at: d.world.beat, still: still,
-                active: policy.birdsActive, alarm: d.panicElapsed, sources: d.panicSources),
+            wildlife: .init(d, policy: policy, paths: p, date: date, still: still,
+                            riverTempo: vitals.riverTempo, takeoff: &takeoff),
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,

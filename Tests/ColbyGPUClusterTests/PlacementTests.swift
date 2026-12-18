@@ -814,12 +814,14 @@ final class CityUnifiedPlacementTests: XCTestCase {
         let revisions = WorldSpace.Closures(footprints: curb.map(\.rect))
         XCTAssertTrue(revisions.blocks(last.cityCenter, last.cityCenter))
         XCTAssertFalse(WorldSpace.Closures.empty.blocks(last.cityCenter, last.cityCenter))
-        var graph = CityDioramaFixture.graph
-        XCTAssertTrue(graph.setDynamicClosures(revisions))
-        XCTAssertFalse(graph.setDynamicClosures(revisions))
-        XCTAssertFalse(graph.permits(last.cityCenter, last.cityCenter))
-        XCTAssertTrue(graph.setDynamicClosures(.empty))
-        XCTAssertTrue(graph.permits(last.cityCenter, last.cityCenter))
+        let navigation = WorldNavigation(survey: CityDioramaFixture.graph)
+        XCTAssertTrue(navigation.update(revisions))
+        XCTAssertFalse(navigation.update(revisions))
+        let snapshot = navigation.graph
+        XCTAssertFalse(snapshot.permits(last.cityCenter, last.cityCenter))
+        XCTAssertTrue(navigation.update(.empty))
+        XCTAssertTrue(navigation.graph.permits(last.cityCenter, last.cityCenter))
+        XCTAssertFalse(snapshot.permits(last.cityCenter, last.cityCenter), "Reopening must not mutate a retained frame")
         XCTAssertEqual(chain.cell(100_000).center.y, last.midY)
         XCTAssertGreaterThan(chain.cell(100_000).center.x, last.midX)
     }

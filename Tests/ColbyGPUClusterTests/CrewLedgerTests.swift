@@ -360,7 +360,7 @@ final class CrewLedgerTests: XCTestCase {
         func sample(_ second: Int) -> CityVehicleFrame {
             let date = now + Double(second)
             cars.reconcileCommutes(ledger.commuteOrders)
-            let frame = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1)
+            let frame = cars.frame(scape: city, graph: paths.pathGraph, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1)
             let street = ledger.advance(vehicles: frame, activities: [], policy: rain,
                                          agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: rain, activityCitizens: street)

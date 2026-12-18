@@ -490,7 +490,15 @@ final class CityWorldDirectorTests: XCTestCase {
             case .zombies: XCTAssertGreaterThan(scene.directives.world.containments[host.id]?.strength ?? 0, 0)
             case .kaijuBeam: XCTAssertGreaterThan(out.kaiju.skyBeam, 0)
             case .golemWard: XCTAssertGreaterThan(out.golem.ward, 0)
-            case .dragon: XCTAssertNotNil(out.dragon)
+            case .dragon:
+                let dragon = try XCTUnwrap(out.dragon)
+                let escort = scene.wildlife.swifts
+                XCTAssertFalse(escort.isEmpty)
+                XCTAssertTrue(escort.allSatisfy { hypot($0.x - dragon.x, $0.y - dragon.y) < 21 && $0.z < dragon.z })
+                let street = world.frame(scape: drained.scape, staticPaths: drained.paths, date: now,
+                                         band: .street, reduceMotion: false, fantasyShowcase: showcase)
+                XCTAssertEqual(street.wildlife.swifts, escort, "A camera change cannot advance the escort")
+                XCTAssertEqual(street.wildlife.ducks, scene.wildlife.ducks)
             case .cthulhu:
                 XCTAssertEqual(out.cthulhu?.stage, .risen)
                 XCTAssertNil(out.yellowKing)
@@ -1670,7 +1678,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         var vehicles = CityVehicleSystem()
         func population(_ jobs: [ClusterJob]) -> Int {
             let scape = idle.updatingActivity(from: snapshot(jobs: jobs, date: now))
-            return vehicles.frame(scape: scape, placement: paths.placement, date: now, reduceMotion: false,
+            return vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: now, reduceMotion: false,
                                   riverTempo: 1).ambient.count
         }
         XCTAssertEqual(population([]), 0)
@@ -1711,7 +1719,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let paths = CitySceneStaticPaths(scape: scape)
         var vehicles = CityVehicleSystem()
         func pose(_ seconds: TimeInterval, speed: Double) -> CityVehicle {
-            vehicles.frame(scape: scape, placement: paths.placement, date: Date(timeIntervalSinceReferenceDate: seconds),
+            vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: Date(timeIntervalSinceReferenceDate: seconds),
                            reduceMotion: false, riverTempo: speed).ferry
         }
         let docked = pose(5.25, speed: 1)
