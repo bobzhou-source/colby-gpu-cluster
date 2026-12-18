@@ -308,6 +308,9 @@ struct CityFleet: Sendable {
     var loaded = false, retiring = false, delivering = false, returning = false
     var dwell = 0.0, stationary = 0.0
     var station: CGFloat = 0, previous: CGFloat = 0, speed: CGFloat = 0
+    // Lane ownership changes at a junction before the renderer consumes the tick.
+    // Keep its actual starting pose even when the destination station is zero.
+    var handoff: (point: CGPoint, heading: CGVector)?
     // A negative first-edge station is the remaining merge from a shoulder berth.
     var approach: CGPoint?
     var home: Sink?
@@ -708,6 +711,7 @@ struct CityFleet: Sendable {
       for id in lane.ids {
         guard var v = vehicles[id] else { continue }
         v.previous = v.station
+        v.handoff = nil
         let end = min(limit, v.station + v.kind.cruise * dt)
         while v.station < end {
           let last = v.station
@@ -774,8 +778,10 @@ struct CityFleet: Sendable {
     // No debit for an unadmitted car: the exit, lane and portal must all
     // have room before a resident can leave their previous assignment.
     switch v.place {
-    case .lane: break
-    case .parked, .offmap: guard crewAvailable(v) else { return }
+    case .lane: entry.handoff = groundPose(v, alpha: 0)
+    case .parked, .offmap:
+      guard crewAvailable(v) else { return }
+      entry.handoff = nil
     }
     if v.place == .offmap { portalReady[node] = seconds + Self.portalSeconds }
     roadIDs.transition(v, to: entry.place)
@@ -866,6 +872,10 @@ struct CityFleet: Sendable {
       }
       let t = distance / edge.length
       let point = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t).cityShift(heading.cityNormal, edge.offset)
+      if alpha < 1, let start = vehicle.handoff {
+        let p = start.point.cityShift(start.point.toward(point), alpha)
+        return (p, start.heading.turning(to: heading, alpha: alpha))
+      }
       return (point, heading)
     case let .parked(sink): return network.position(for: sink)
     case .offmap: return nil
@@ -1246,7 +1256,13 @@ extension CGVector {
   fileprivate var norm: CGFloat { hypot(dx, dy) }
   func dot(_ v: Self) -> CGFloat { dx * v.dx + dy * v.dy }
   func cross(_ v: Self) -> CGFloat { cityNormal.dot(v) }
-  fileprivate func turn(to v: Self) -> CGFloat { atan2(cross(v), dot(v)) } }
+  fileprivate func turn(to v: Self) -> CGFloat { atan2(cross(v), dot(v)) }
+  fileprivate func turning(to end: Self, alpha: CGFloat) -> Self {
+    if self == end || alpha == 0 { return self }
+    let theta = atan2(dy, dx) + turn(to: end) * alpha
+    return Self(dx: cos(theta), dy: sin(theta))
+  }
+}
 extension CityPathGraph { struct RoundTrip: Equatable, Sendable { let inbound, outbound: CityWorldDirector.RouteMetrics
     var length: CGFloat { inbound.length } } }
 extension CityRoadNetwork {
@@ -2875,7 +2891,19 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let wrecked = world.map { Set($0.wrecks.values.lazy.map(\.id)) } ?? []
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
       guard crew.role.isVehicle, crew.air == nil, !wrecked.contains(crew.id) else { return nil }
-      let p = crew.position(world.alpha), h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
+      let p = crew.position(world.alpha)
+      var h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
+      // At alpha zero this is still the incoming pose, even when the controller
+      // has already moved to the next leg. Turn with the vehicle, not a tick early.
+      if crew.prevS == 0, crew.s > 0, world.alpha < 1 {
+        let returning = crew.phase == .returning
+        let index = crew.edge + (returning ? 1 : -1)
+        if crew.route.indices.contains(index), crew.route[index].length > 0 {
+          let prior = crew.route[index]
+          let incoming = returning ? prior.end.cityUnit(to: prior.start) : prior.tangent(prior.length)
+          h = incoming.turning(to: h, alpha: world.alpha)
+        }
+      }
       let parked = crew.phase == .idle || crew.phase == .onScene || crew.phase == .working
       let status = crew.phase == .idle ? "In compound" : crew.phase == .returning ? "Returning to compound" : parked ? "On scene" : "Responding"
       return Car(id: crew.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),

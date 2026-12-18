@@ -81,6 +81,28 @@ final class TrafficTests: XCTestCase {
         XCTAssertTrue(fleet.isConserved)
     }
 
+    func testJunctionHandoffStartsAtTheLastRenderedRoadPose() throws {
+        var fleet = CityFleet(network: Self.grid())
+        for _ in 0..<80 {
+            let prior = fleet.vehicles
+            fleet.step(dt: 0.25, population: 160, ioBytesPerSecond: 0, workplaces: [3], freight: [])
+            for v in fleet.vehicles.values {
+                guard let old = prior[v.id], case .lane(let from) = old.place,
+                      case .lane(let to) = v.place, from != to else { continue }
+                let last = try XCTUnwrap(fleet.pose(old))
+                let start = try XCTUnwrap(fleet.pose(v, alpha: 0))
+                let mid = try XCTUnwrap(fleet.pose(v, alpha: 0.5))
+                let end = try XCTUnwrap(fleet.pose(v))
+                XCTAssertEqual(start.point, last.point)
+                XCTAssertEqual(start.heading, last.heading)
+                XCTAssertEqual(mid.point.x, (last.point.x + end.point.x) / 2, accuracy: 1e-6)
+                XCTAssertEqual(mid.point.y, (last.point.y + end.point.y) / 2, accuracy: 1e-6)
+                return
+            }
+        }
+        XCTFail("The simulated commuters never traversed a junction")
+    }
+
     func testW43NoGridlockUnderFreight() {
         let graph = Self.grid()
         var fleet = CityFleet(network: graph)
