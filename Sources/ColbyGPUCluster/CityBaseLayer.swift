@@ -982,17 +982,40 @@ enum CityBridgeArtwork {
         return cityClosedPath(samples.cityRibbon({ IsoProjection.project(x, $0, top($0)) }, { IsoProjection.project(x, $0, bottom($0)) })) } }
 @MainActor
 final class CityProvincePlate {
-    struct Key: Equatable { let layout, observation: UUID, camera: CityCamera, size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
+    struct Key: Equatable { let layout, observation: UUID
+        var camera: CityCamera
+        let size: CGSize, scale: CGFloat, sample: CityPalette.Sample, grade: Grade, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
         let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision, decalRevision: Int, powerRevision: UInt64
-        let lightPressure: [String: SIMD3<Float>] }
+        let lightPressure: [String: SIMD3<Float>]
+        var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }
+        var overview: Bool {
+            CityVoxelFrame.rasterStride(cameraScale: camera.scale, displayScale: scale)
+                == CityVoxelFrame.rasterStride(cameraScale: 0, displayScale: scale)
+        }
+        var density: CGFloat {
+            let limit = CGFloat(CityBaseLayerPolicy.maxTextureSide) / max(1, size.width, size.height)
+            return min(limit, scale * (interactive && overview ? CityBaseLayerPolicy.scaleDivergence : 1))
+        }
+        func covers(_ next: Self) -> Bool {
+            if camera == next.camera { return self == next }
+            // At overview scales the same voxel pitch and the same static
+            // scenery are used over multiple stops. Never stretch a low-res tile.
+            guard interactive, overview, next.overview,
+                  density * camera.scale >= next.scale * next.camera.scale,
+                  visible.contains(next.visible) else { return false }
+            var candidate = next
+            candidate.camera = camera
+            return self == candidate
+        }
+    }
     private static var last: CityProvincePlate?
     private let key: Key, image, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {
         (self.key, self.image, self.casts) = (key, image, casts)
         (self.hits, self.occlusion) = (hits, occlusion) }
     static func render(key: Key, enqueue: (inout CityLiveQueue, CitySceneHitSink?) -> Void,
-                       shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? { if let last, last.key == key { return last }
+                       shadows: @escaping @MainActor (inout GraphicsContext, CitySurfaceShadows) -> Void) -> CityProvincePlate? { if let last, last.key.covers(key) { return last }
         let sink = key.interactive ? CitySceneHitSink() : nil
         sink?.beginFrame(camera: key.camera)
         if CityFrameProfiler.isEnabled { CityFrameProfiler.work.plateBuilds += 1 }
@@ -1006,7 +1029,7 @@ final class CityProvincePlate {
                 paint(&ctx)
             }.frame(width: key.size.width, height: key.size.height).environment(\.displayScale, key.scale)
             let renderer = ImageRenderer(content: view)
-            renderer.scale = key.scale
+            renderer.scale = key.density
             return renderer.cgImage }
         // Separate shadow alpha allows moving lights to clear it without rerasterizing solids.
         guard let casts = raster({ shadows(&$0, solids.shadows) }), let image = raster({ solids.draw(context: &$0, hitSink: sink, recording: depth, drawGroundShadows: false) })
@@ -1022,11 +1045,11 @@ final class CityProvincePlate {
         last = plate
         return plate }
     func drawCasts(in context: inout GraphicsContext) { draw(casts, in: &context) }
-    private func draw(_ source: CGImage, in context: inout GraphicsContext) { let factor = key.scale * key.camera.scale, rect = source.cityRect(at: key.camera.invert(.zero), scale: factor)
+    private func draw(_ source: CGImage, in context: inout GraphicsContext) { let factor = key.density * key.camera.scale, rect = source.cityRect(at: key.camera.invert(.zero), scale: factor)
         context.draw(Image(decorative: source, scale: 1).interpolation(.none), in: rect) }
     func composite(in context: inout GraphicsContext, queue: inout CityLiveQueue, sink: CitySceneHitSink?) {
         draw(image, in: &context)
-        sink?.appendProjected(hits)
+        sink?.appendProjected(hits, from: key.camera)
         queue.provinceDepth = occlusion } }
 extension CityWorldBox {
     var projectedHull: Path {

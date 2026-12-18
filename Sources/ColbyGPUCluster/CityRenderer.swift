@@ -4781,7 +4781,9 @@ enum CityHitTarget: Equatable {
 // Reuse paint-order storage without publishing every frame to SwiftUI.
 @MainActor final class CitySceneHitSink {
   private(set) var entities: [CitySceneEntity] = []
-  func appendProjected(_ items: [CitySceneEntity]) { entities.append(contentsOf: items) }
+  func appendProjected(_ items: [CitySceneEntity], from origin: CityCamera) {
+    if camera == origin { entities.append(contentsOf: items) }
+    else { for item in items { entities.append(item.onScreen(camera: camera)) } } }
   private var camera = CityCamera(scale: 1, translation: .zero)
   private var canyonRim: CGRect?
   private var hitCurves: [String: CityHitCurve] = [:], hitStamps: [Int: CityVoxelCache.Stamp] = [:], locatorCandidates: [(CitySceneEntity, CityTelemetryLocator)] = []
