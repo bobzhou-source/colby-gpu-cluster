@@ -521,7 +521,9 @@ extension Locomotion {
         let leg = next.flatMap { n in node.map { graph.traversal($0, n) } } ?? .sidewalk
         let air = leg == .air, deck = leg == .deck
         if let next { let n = graph.nodes[next]; target = .init(x: n.x, y: n.y, z: n.deckOrd == 0 ? n.z : lift(n.deckOrd, n.point)) }
-        else if let stop = stops.last { target = stop }
+        else if let stop = stops.last, let node, graph.nodes[node].deckOrd != 0 {
+          target = .init(x: stop.x, y: stop.y, z: lift(graph.nodes[node].deckOrd, stop.cityFoot))
+        } else if let stop = stops.last { target = stop }
         else { return node == goal }
         airborne = air
         let q = target.cityFoot, horizontal = p.cityDistance(q)
@@ -1049,6 +1051,16 @@ struct Locomotion: Sendable {
       while lo < hi { let mid = (lo + hi) / 2
         if ranges[mid].upperBound <= j { lo = mid + 1 } else { hi = mid } }
       bodies[i].box = boxRange[lo].first { boxes[$0] == old[j] }.map(Int32.init) ?? -1 } }
+  // Vertical transport doesn't change the XY broad phase or the occupancy
+  // mask. A moving hall is not new construction and cannot be deferred.
+  mutating func moveDeck(_ ord: Int, to z: CGFloat) {
+    guard boxRange.indices.contains(ord), let first = boxRange[ord].first else { return }
+    let dz = z - boxes[first].minZ
+    guard dz != 0 else { return }
+    let cells = solidCells
+    for i in boxRange[ord] { boxes[i] = boxes[i].offsetBy(dx: 0, dy: 0, dz: dz) }
+    solidCells = cells
+  }
   func support(_ p: SIMD3<Float>, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) { let xy = CGPoint(city: p)
     guard let i = f.index(xy) else { return (Self.water, .air, -1) }
     let sag = f.bridgeSurface(xy), deck = CityBridge.shared.surfaceZ(at: xy)
@@ -1070,7 +1082,7 @@ struct Locomotion: Sendable {
     if let z = sag, z < Float(bridge) {
       return z > Self.water ? (z, .ground, -2) : (Self.water, .air, -1) }
     if bridge > 0 { return (Float(bridge), .ground, -2) }
-    if ord != 0 { return (Float(f.plotZ[ord]) + f.deckOffset(ord, xy) - f.gougeDepth(i), .ground, -1) }
+    if ord != 0 { return (Float(f.islandOrd[ord] ? f.deck(ord).height(xy) : f.plotZ[ord]) - f.gougeDepth(i), .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (-f.gougeDepth(i), .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
@@ -1387,6 +1399,23 @@ struct Locomotion: Sendable {
           f.compactSnow(j, factor: 0.94, step: step) }
         bodies[i] = b }
       if b.winching { continue }
+      // Carry the support before resolving the walk. A descending island
+      // isn't a step off a cliff; only leaving its actual footprint is.
+      let ord = Int(b.plot)
+      if f.islandOrd[ord], b.surface != .air, b.surface != .water, b.load != 2 {
+        let p = CGPoint(city: b.p)
+        if f.plotRects[ord].contains(p) {
+          let floor = Float(f.deck(ord).height(p))
+          if (b.surface == .roof || b.surface == .mantle || b.prone), boxes.indices.contains(Int(b.box)) {
+            b.floor = Float(boxes[Int(b.box)].maxZ)
+            b.p.z = b.floor
+          } else {
+            if b.surface == .wall { b.p.z += floor - b.floor }
+            else { b.p.z = floor }
+            b.floor = floor
+          }
+        }
+      }
       if b.surface == .water {
         b.p.z -= 0.65
         if now - b.since >= 1 { retire(b, .decay, at: b.p, step: step); expired = true }
@@ -1727,8 +1756,14 @@ struct WorldField: Sendable {
   var plotTilt: [SIMD2<Float>] = []
   let valley: CGRect?, islands: Set<String>, islandCells: [Int]
   /// Planar deck tilt about the plot centre: props, walkers and the court share one shear.
-  @inline(__always) func deckOffset(_ ord: Int, _ xy: CGPoint) -> Float { guard plotTilt.indices.contains(ord), islandOrd[ord] else { return 0 }
-    let t = plotTilt[ord], c = plotRects[ord]; return t.x * Float(xy.x - c.midX) + t.y * Float(xy.y - c.midY) }
+  func deck(_ ord: Int) -> DeckPlane {
+    .init(center: plotRects[ord].cityCenter, z: plotZ[ord], slope: plotTilt[ord])
+  }
+  func island(at p: CGPoint) -> Int? {
+    guard valley?.contains(p) == true, let cell = index(p) else { return nil }
+    let ord = exactPlot(p, cell)
+    return islandOrd[ord] ? ord : nil
+  }
   var infectionChanged = false
   private var dirtyRoads = false
   private(set) var barrierRevision = 0, barrierBounds = CGRect.null, barrierBases: [Int: CGFloat] = [:], barrierRefs: [Int: UInt8] = [:]
@@ -1802,7 +1837,8 @@ struct WorldField: Sendable {
     for i in cells(in: plotRects[Int(ord)]) where plot[i] == ord {
       let p = center(i)
       var height: CGFloat = 0
-      for solid in solids where solid.footprint.contains(p) { height = max(height, solid.maxZ) }
+      // A negative world elevation must not make a docked hall walkable.
+      for solid in solids where solid.footprint.contains(p) { height = max(height, solid.maxZ - (islandOrd[Int(ord)] ? solid.minZ : 0)) }
       roof[i] = UInt8(clamping: Int((4 * height).rounded(.up)))
       let occupied = height > 0
       guard occupied != (flags[i] & Self.building != 0) else { continue }
@@ -1905,7 +1941,10 @@ struct WorldField: Sendable {
     fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 }
     if layout != nil { _ = Self.decalStamps } }
   func roofHeight(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
-    index(CGPoint(x: x, y: y)).map { CGFloat(roof[$0]) * 0.25 } ?? 0 }
+    let p = CGPoint(x: x, y: y)
+    guard let i = index(p), roof[i] != 0 else { return 0 }
+    let o = Int(plot[i])
+    return CGFloat(roof[i]) * 0.25 + (islandOrd[o] ? deck(o).height(p) : 0) }
   func columnHeat(_ i: Int) -> Float {
     var adjacent: UInt8 = 0
     neighbors(i) { adjacent = max(adjacent, heat[$0]) }
@@ -3639,7 +3678,8 @@ extension Locomotion {
       if let j = crew, let air = crews[j].air, b.winching || air.extracting {
         let c = crews[j]
         if c.phase == .returning { retire(b, .board, at: pos(c.position(1), c.body.p.z), step: step); leaving = true; continue }
-        b.p = air.point(b.member, c, f.plotZ[Int(b.plot)], now); b.winching = air.extracting || air.lift(now) > 0
+        let o = Int(b.plot), z = f.islandOrd[o] ? f.deck(o).height(air.stations[b.member]) : f.plotZ[o]
+        b.p = air.point(b.member, c, z, now); b.winching = air.extracting || air.lift(now) > 0
         if b.winching { b.aim = nil; continue } }
       if !b.kind.crew {
         if b.evacuating, b.turn < 0 {

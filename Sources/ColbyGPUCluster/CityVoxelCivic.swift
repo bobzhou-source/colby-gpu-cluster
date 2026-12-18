@@ -831,7 +831,11 @@ extension CityRenderer {
                     field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), mask.material.warm, 56 / density, 0.13 * Float(light.amount)) } }
             guard power > 0 else { continue }
             let pivot = Civic.siloPivot(plot.civicArchetype), base = SIMD3(Float(plot.x + pivot.x), Float(plot.y + pivot.y), Float(pose.deckZ)) * density
-            for mount in Civic.siloLanternMounts(plot.civicArchetype) { field.add(Civic.lamp(mount, at: base, power: power)) } } }
+            for mount in Civic.siloLanternMounts(plot.civicArchetype) {
+                let lamp = Civic.lamp(mount, at: base, power: power)
+                let p = CGPoint(x: CGFloat(lamp.position.x / density), y: CGFloat(lamp.position.y / density))
+                field.add(lamp.offset(SIMD3(0, 0, Float(pose.plane.height(p) - pose.deckZ) * density)))
+            } } }
 }
 enum RuinTier: Int, Comparable, Sendable {
     case quarantined, abandoned, collapsed

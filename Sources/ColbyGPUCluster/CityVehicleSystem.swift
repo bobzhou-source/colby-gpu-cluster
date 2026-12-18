@@ -85,15 +85,40 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
     return atan2(d.dy, d.dx)
   }
   var voxelHeading: CityVehicleHeading { .init(direction: travelDirection ?? .init(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)) }
-  var surfaceZ: CGFloat { if case .ferry = kind { 0 } else { CityBridge.shared.surfaceZ(at: worldPosition) } }
+  // Publish the deck sample with the pose. Lamps, body, hit box and
+  // contact shadow must use the same height, even on a damaged span.
+  var spanZ: Float?
+  var surfaceZ: CGFloat {
+    if case .ferry = kind { return 0 }
+    if let spanZ { return CGFloat(spanZ) }
+    return CityBridge.shared.surfaceZ(at: worldPosition)
+  }
   var canRunLights: Bool {
     switch kind {
     case .ferry: false
     case .commute, .pickup: !parked
     case .queued, .ambient: true } } }
-struct CityVehicleFrame: Sendable { let assets: [String: CityVehicleAsset], commuteByPlotID: [String: [CityVehicle]]
+struct CityVehicleFrame: Sendable {
+  let assets: [String: CityVehicleAsset]
+  var commuteByPlotID: [String: [CityVehicle]]
   var queue, ambient: [CityVehicle]
-  let ferry: CityVehicle, recentDropoffs: [CityVehicleSystem.Dropoff] }
+  let ferry: CityVehicle, recentDropoffs: [CityVehicleSystem.Dropoff]
+  mutating func conformToBridge(_ field: WorldField) {
+    guard field.bridgeSag.contains(where: { $0 != 0 }) else { return }
+    func seat(_ cars: inout [CityVehicle]) {
+      for i in cars.indices {
+        if let height = field.bridgeSurface(cars[i].worldPosition) { cars[i].spanZ = height }
+      }
+    }
+    seat(&ambient)
+    seat(&queue)
+    var i = commuteByPlotID.startIndex
+    while i != commuteByPlotID.endIndex {
+      seat(&commuteByPlotID.values[i])
+      commuteByPlotID.formIndex(after: &i)
+    }
+  }
+}
 struct CityVehicleAsset: Identifiable, Equatable, Sendable { enum Phase: Equatable, Sendable { case queued, driving, parked, departing, overflow }
   let id: String, jobID: String?, plotID: String?, phase: Phase, position: CGPoint?, spot: CityParkingSpot? }
 struct CityParkingLot: Equatable, Sendable { struct Stall: Equatable, Sendable { let center: CGPoint, heading: CGVector, rect: CGRect }
@@ -3184,7 +3209,6 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     if headlightsOn { let lens = Float(width / 2 - 6)
       for side in [-lens, lens] { light(front + 0.5, z, 0xffce83, 4.2, 1.22 * lamp, ahead, side: side) } }
     if headlightsOn || b { light(-front - 1, z, b ? brake : tail, b ? 1.05 : 0.75, b ? 0.58 : 0.34, behind) }
-    if car.yieldingToResponse && b { light(-front - 3, z, brake, 1.88, 1.6) }
     if headlightsOn && s == .serviceTruck && car.response == nil && car.paintRow == nil { light(Float(axle(s) - 11), Float(s.heightTexels - 1), amber, 0.52, 0.38) }
     if headlightsOn && s == .taxi { light(-2, Float(s.heightTexels - 2), head, 0.42, 0.28) }
     if car.isAmbulance { // W44 §5.3 light bar sockets (roof front of the box); point-light radius 2.5·responding u.
@@ -3199,7 +3223,16 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       light(14, 35, fireWhite, 3.4, 1.42, side: -side)
       light(-front, 23, color, 2.75, 1.5)
     } else if hazardOn { if let response = car.response { light(response == .utility ? 8 : Float(axle(s) - 11), 33, 0xffae35, 4.2, 1.65) }
-      else { for f in [front, -front] { light(f, z, amber, car.yieldingToResponse ? 1.44 : 0.90, car.yieldingToResponse ? 1.25 : 0.75) } }
+      else {
+        // Direction indicators are corner lenses, not a second pair of
+        // headlights. Keep the side spill at the actual sockets and let the
+        // directional stop/tail lamp above own the patch behind the car.
+        let corner = Float(width / 2 - 3)
+        for side in [-corner, corner] {
+          light(front, z, amber, 0.44, 0.31, side: side)
+          light(-front, z, tail, 0.44, 0.31, side: side)
+        }
+      }
     } }
   static func footprint(center p: CGPoint, heading h: CGVector, style s: CityScale.Vehicle, trailing: CGFloat = 0) -> CGRect {
     footprint(center: p, heading: h, length: s.length, width: s.width, trailing: trailing)
@@ -3367,9 +3400,16 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         let trim: UInt32 = front ? 0xb8b4a2 : 0x9e685f
         metal((x,2-w,z-4,1,(w-2)*2,2,chrome), (x,-4,z,1,8,2,base), (x+(front ? 1 : -1),-2,z-3,1,4,1,0xc9c4ad))
         for sign in [-1,1] { s.box(x,sign*(w-4)-2,z,1,4,3,lit ? lens : trim, material: .glass, emission: lit ? (front || braking ? 255 : 220) : 0)
-          let siren = response == .fire, signal = siren ? (front && sign > 0 ? fireWhite : hazard ? fireRed : fireBlue) : amber
-          s.box(x,sign < 0 ? -w : w-2,z,1,2,1,hazard || siren ? signal : 0xb98347, material: .glass, emission: hazard || siren ? 235 : 0)
-          if hazard && response == nil { s.box(front ? x-4 : x,sign < 0 ? -w : w-2,z+3,5,2,2,amber, material: .glass, emission: 255) } }
+          let siren = response == .fire
+          let signal = siren ? (front && sign > 0 ? fireWhite : hazard ? fireRed : fireBlue) : front || response != nil ? amber : tail
+          let corner = sign < 0 ? -w : w-2
+          s.box(x,corner,z,1,2,1,hazard || siren ? signal : 0xb98347, material: .glass, emission: hazard || siren ? 235 : 0)
+          if response == nil {
+            // The quarter panel remains visible when the bumper faces away.
+            let color: UInt32 = hazard ? signal : front ? 0x85552C : lit ? lens : 0x8B2622
+            s.box(front ? x-2 : x, corner, z+1, 3, 2, 2, color, material: .glass,
+                  emission: hazard ? 255 : !front && lit ? (braking ? 235 : 180) : 0)
+          } }
         if !front && braking && response == nil { s.box(x,-6,z+4,2,12,2,brake, material: .glass, emission: 255) } }
       return s } } }
 extension CityRenderer {

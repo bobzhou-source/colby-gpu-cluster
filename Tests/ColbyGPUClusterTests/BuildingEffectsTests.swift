@@ -386,6 +386,39 @@ final class BuildingEffectsTests: XCTestCase {
         XCTFail("Island squad failed to complete the full sortie")
     }
 
+    @MainActor func testMovingDeckCarriesRestingAndWalkingContactsBetweenTicks() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
+        let plot = try XCTUnwrap(city.plots.first(where: \.isCivic))
+        let site = LandingSite(plot: plot), high = site.pose(powered: true)
+        let low = SitePose(site: site, deckZ: site.restingDeckZ, h: 0, theta: 0, wreck: 0, tilt: .zero)
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        state.reconcile(city.plots, [:], .empty, .init(), decks: [plot.id: high])
+        state.advance(to: epoch)
+        let o = try XCTUnwrap(state.field.ordinal[plot.id]), r = plot.footprint
+        let foot = SIMD3(Float(r.midX), Float(r.maxY - 2), Float(high.deckZ))
+        state.motion.spawn(.zombie, o, foot)
+        state.motion.bodies[0].surface = .dead
+        state.motion.bodies[0].hp = 0
+        state.motion.spawn(.fireman, o, foot + SIMD3(2, 0, 0))
+        state.reconcile(city.plots, [:], .empty, .init(), decks: [plot.id: low])
+        var previous = high.deckZ
+        for tick in 1...12 {
+            state.advance(to: epoch + (Double(tick) + 0.5) * WorldClock.dt)
+            let snap = state.snapshot(), pose = try XCTUnwrap(snap.livePoses([plot.id: low])[plot.id])
+            let current = state.field.plotZ[Int(o)]
+            XCTAssertEqual(pose.deckZ, (previous + current) * 0.5, accuracy: 1e-5)
+            let riders = CityAgentSystem.figures(world: snap, alpha: snap.alpha).filter { $0.plotID == plot.id }
+            XCTAssertTrue(riders.contains { $0.remains != nil })
+            XCTAssertTrue(riders.contains { $0.duty == .fire })
+            for rider in riders {
+                let expected = pose.deckZ + CGFloat(pose.tilt.x) * (rider.x - r.midX) + CGFloat(pose.tilt.y) * (rider.y - r.midY)
+                XCTAssertEqual(rider.z, expected, accuracy: 1e-5)
+            }
+            previous = current
+        }
+        XCTAssertLessThan(previous, high.deckZ - 0.1)
+    }
+
     @MainActor func testIslandEdgeFallRendersBallisticArcAndSplashesInCanyon() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)

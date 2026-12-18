@@ -1435,6 +1435,11 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     guard !a.body.riding else { return }
     if !a.walk.airborne && a.body.opacity < 1 { a.body.opacity = min(1, a.body.opacity + Float(dt / 0.6)) }
     a.previousTravel = a.walk.travelled
+    // Rebase before measuring a stride. Lift is motion of the floor, not
+    // distance the passenger must walk to catch up with the floor.
+    if !a.walk.airborne, let world, let ord = world.field.island(at: a.point), !a.courtier, !a.aboard {
+      a.body.p.z = Float(world.field.deck(ord).height(a.point))
+    }
     let before = a.body.p; a.body.prev = before; a.body.panic = max(0, a.body.panic - Float(dt))
     var blocked = false
     if paused(a) { a.speed = 0 }
@@ -1459,7 +1464,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         blocked = !nav.permits($0, $1, exiting: true) || !calm && !hazard.canTraverse(from: $0, to: $1)
         return !blocked }, lift: { o, p in
         guard let f = world?.field, f.plotZ.indices.contains(Int(o)) else { return CivicArchetype.slabHeight }
-        return f.plotZ[Int(o)] + CGFloat(f.deckOffset(Int(o), p)) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
+        return f.deck(Int(o)).height(p) }) { arrive(a); if a.courtier && a.pose.dwell == 0 { begin(a) } }
       else if a.waiting && !stimuli.isEmpty { a.review = true; reviewCrossings = true } } else if a.pose.dwell > dt { a.pose.dwell -= dt }
     else { a.pose.dwell = 0; begin(a) }
     if let world, !a.courtier, !a.aboard, !a.indoors, !a.walk.airborne, a.body.opacity > 0 {
@@ -1800,7 +1805,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let phase = a.body.lastStep > 0 ? min(1, progress) : 1, p = a.body.position(phase)
       let n = a.node.map { graph.nodes[$0] }
       let point = n.map { Float($0.x) == p.x && Float($0.y) == p.y ? $0.point : CGPoint(city: p) } ?? CGPoint(city: p)
-      let z = CGFloat(p.z), person = a.hasLaborID ? labor?.people[a.id] : nil
+      var z = CGFloat(p.z)
+      if let world, !a.walk.airborne, !a.aboard, activity?.kind != .watercraft,
+         let ord = world.field.island(at: point) {
+        let local = a.courtier ? z - (stimuli.king?.court.floor ?? z) : 0
+        z = world.surfaceZ(ordinal: UInt16(ord), at: point) + local
+      }
+      let person = a.hasLaborID ? labor?.people[a.id] : nil
       figures.append(.init(id: a.id, archetype: a.role, state: state, heading: heading, x: point.x, y: point.y, z: z,
         appearanceSeed: a.seed, reasonText: reason ?? a.pose.reason, carriesLantern: walking && !a.danger && lit,
         emote: emote, plotID: a.plotID, animationPhase: Double(a.seed & 0x3FFF) / 48, speed: drivers.reduceMotion || rebirth != nil || incident != nil ? 0 : a.speed,
@@ -1826,18 +1837,29 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   // Carried bodies follow their carrier's earlier frame, never one resolved later in body order.
   var priorAngles: [String: Int]?
   for b in world.motion.bodies {
+    let crew = b.slot >= 0 ? world.crews[b.slot] : nil
+    let p = if b.winching, let crew, let air = crew.air { world.winchPoint(b, crew, air) } else { b.position(alpha) }
+    let point = CGPoint(city: p)
+    var z = CGFloat(p.z)
+    if !b.winching, b.load != 2, b.surface != .air, b.surface != .water,
+       b.impactTime <= Float(WorldClock.dt * alpha),
+       let ord = world.field.island(at: point) {
+      let floor = world.surfaceZ(ordinal: UInt16(ord), at: point)
+      if b.surface == .ground || (b.prone && b.box < 0) { z = floor }
+      else if b.box >= 0, world.motion.boxes.indices.contains(Int(b.box)), b.surface != .wall {
+        z = floor + world.motion.boxes[Int(b.box)].maxZ - world.field.plotZ[ord]
+      }
+    }
     if b.kind == .civilian && !b.prone {
-      let p = b.position(alpha), speed = CGFloat(hypot(b.v.x, b.v.y))
+      let speed = CGFloat(hypot(b.v.x, b.v.y))
       figures.append(.init(id: "civilian-\(b.id)", archetype: .visitor,
         state: speed > 0.1 ? .walk : .idle, heading: .from(dx: CGFloat(b.v.x), dy: CGFloat(b.v.y)),
-        x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z), appearanceSeed: Int(b.id), reasonText: "Recovering after care",
+        x: CGFloat(p.x), y: CGFloat(p.y), z: z, appearanceSeed: Int(b.id), reasonText: "Recovering after care",
         carriesLantern: false, emote: nil, plotID: nil, animationPhase: Double(b.id & 255) / 48,
         speed: speed, partnerID: nil, seatedCamper: false, pendingJobID: nil))
       continue
     }
     let zombie = b.kind == .zombie, runner = b.kind == .runner, hazmat = b.kind == .hazmat, worker = b.kind == .worker
-    let crew = b.slot >= 0 ? world.crews[b.slot] : nil
-    let p = if b.winching, let crew, let air = crew.air { air.point(b.member, crew, world.field.plotZ[Int(b.plot)], beat) } else { b.position(alpha) }
     let host = b.plot == 0 ? nil : world.field.plotIDs[Int(b.plot) - 1], id = "combat-\(b.id)"
     let dry = !b.winching && (b.surface == .ground || b.surface == .roof)
     let speed = dry ? CGFloat(hypot(b.v.x, b.v.y)) : 0, thermal = crew?.thermal != nil
@@ -1864,7 +1886,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       dead ? (Int(b.id) * 7 + 3) & 15 : CityVehicleHeading(direction: d).angle
     if priorAngles?[id] == nil { priorAngles?[id] = angle }
     figures.append(.init(id: id, archetype: runner || b.turn >= 0 ? .visitor : .worker, state: state, heading: .from(dx: d.dx, dy: d.dy),
-      x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z), appearanceSeed: Int(b.id),
+      x: CGFloat(p.x), y: CGFloat(p.y), z: z, appearanceSeed: Int(b.id),
       reasonText: dead ? (carried ? "Being carried to the truck" : "Fallen") : zombie ? (mantle ? "Pulling onto the roof" : wall ? "Climbing the facade" : pounding ? "Pounding the barricade" : "Hunting the streets") : runner ? "Fleeing quarantine" :
         b.winching ? (crew?.air?.extracting == true ? "Winching back aboard" : "Rappelling to the island") : worker ? (aim == nil ? "Walking to the repair site" : "Repairing the block") :
         hazmat ? "Decontaminating the block" : duty == .fire ? "Putting out the fire" : "Securing the cordon",

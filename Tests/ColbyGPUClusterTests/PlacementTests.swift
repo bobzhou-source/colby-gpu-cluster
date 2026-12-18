@@ -1244,6 +1244,25 @@ final class CanyonTerrainTests: XCTestCase {
         XCTAssertFalse(canyon.paint.water.isEmpty)
     }
 
+    func testSlopedSpanCannotCutAcrossVehiclesOrPeopleOnItsLowerEnd() {
+        let bridge = CityBridge.deck, y = bridge.minY + bridge.height / 6
+        let through = CityWorldBox(x: bridge.minX, y: y - 1, w: bridge.width, d: 3, z0: -5, z1: -1)
+        let span = CityWorldBox(x: bridge.minX, y: y, w: bridge.width, d: 6,
+                                z0: -0.5, z1: CityBridge.shared.surfaceZ(alongY: y + 6))
+        let wheels = CityBridge.shared.surfaceZ(alongY: y)
+        var deck = CitySceneEntity(box: span)
+        deck.bridge = .deck
+        for radius: CGFloat in [0.3, 1.1] {
+            var rider = CitySceneEntity(box: .around(x: bridge.midX, y: y, radius: radius, z0: wheels, z1: wheels + 1.4))
+            rider.bridge = .rider
+            var scene = CityDepthScene<String>()
+            scene.add(rider, payload: "passenger")
+            scene.add(deck, payload: "deck")
+            scene.add(CitySceneEntity(box: through), payload: "underpass")
+            XCTAssertEqual(scene.paintOrder().map { scene.items[$0].payload }, ["underpass", "deck", "passenger"])
+        }
+    }
+
     func testFramePoseControlsIslandHitsOccupantsAndEmitters() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.civic, date: date))
         let paths = CitySceneStaticPaths(scape: scape)

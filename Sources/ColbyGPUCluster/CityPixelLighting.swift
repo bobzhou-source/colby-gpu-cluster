@@ -61,7 +61,7 @@ struct CityPixelLight: Hashable, Sendable {
     static func direction(beam: Int) -> SIMD2<Float> { let yaw = Float(beam & (beamSteps - 1)) * (2 * .pi / Float(beamSteps))
         return SIMD2(cos(yaw), sin(yaw)) }
     fileprivate var direction: SIMD2<Float>? { beamHeading.map(Self.direction(beam:)) }
-    fileprivate func offset(_ delta: SIMD3<Float>) -> Self {
+    func offset(_ delta: SIMD3<Float>) -> Self {
         Self(position: position + delta, color: color, radius: radius, intensity: intensity, beamHeading: beamHeading, coneSlope: coneSlope) } }
 
 /// W44 emitters use world-space input and feed the same voxel and surface light path as existing emitters.
@@ -839,6 +839,7 @@ extension CityRenderer {
         let visible = plan.visibleRect.cityInset(-55), chasm = staticPaths.canyon?.rim
         if stationary != false { gatherStationaryLights(into: field, plan: plan, chasm: chasm, visible: visible, date: date) }
         guard stationary != true else { return }
+        gatherCivicLights(into: field, plan: plan)
         let world = field.directives.world, vehicleClock = Motion.date(frame.beat)
         for (site, h) in zip(staticPaths.hospitalSites, world.medicine.hospitals) {
             gatherHospitalLights(into: field, site: site, depth: h.triageDepth, overload: h.omega, density: h.tents, visible: visible)
@@ -901,7 +902,9 @@ extension CityRenderer {
             if budget == 0 { return } }
         let fantasy = field.directives.fantasy, kaiju = fantasy.kaiju
         if let p = kaiju.target { lamp(p, kaiju.targetZ + 1.7, 0x5CDFFF, 19, Float(0.62 * kaiju.charge + 1.34 * Double(kaiju.skyBeam))) }
-        if let king = fantasy.yellowKing { lamp(king.court.center.cityShift(.init(dx: 1, dy: 1), 1.8), king.floor + 1.6, 0xFFD16C, 5.2, Float(1.18 * king.intensity)) }
+        if let king = fantasy.yellowKing {
+            let p = king.court.center.cityShift(.init(dx: 1, dy: 1), 1.8)
+            lamp(p, king.floor(at: p) + 1.6, 0xFFD16C, 5.2, Float(1.18 * king.intensity)) }
         for meteor in fantasy.meteors {
             if let fall = meteor.fall {
                 let head = CityWorldDirector.meteorPosition(site: meteor.site, fall: fall)
@@ -962,8 +965,7 @@ extension CityRenderer {
                     guard !lights.isEmpty else { continue }
                     let p = CityVoxelBuildings.origin(plot: plot, building: building), base = SIMD3(Float(p.x), Float(p.y), 0) * density
                     for light in lights { field.add(light.offset(base)) } } } }
-        gatherFestivalLights(into: field, plan: plan)
-        gatherCivicLights(into: field, plan: plan) } }
+        gatherFestivalLights(into: field, plan: plan) } }
 
 @MainActor final class CitySurfaceShadows {
     private var ground: [CityLiveDraw] = [], surfaces: [String: [CityLiveDraw]] = [:]

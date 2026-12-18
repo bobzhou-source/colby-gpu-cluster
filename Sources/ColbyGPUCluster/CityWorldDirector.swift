@@ -42,8 +42,10 @@ struct CityFantasyFrame: Sendable, Equatable {
         var plotID: String { court.plotID }
         var x: CGFloat { court.center.x }
         var y: CGFloat { court.center.y }
-        var z: CGFloat { court.paving + 0.28 + 0.10 * sin(clock * 1.3) }
-        var floor: CGFloat { court.floor }
+        var deck: DeckPlane? = nil
+        func floor(at point: CGPoint) -> CGFloat { deck?.height(point) ?? court.floor }
+        var z: CGFloat { floor(at: court.throne) + CityVoxelEldritch.theaterDeckHeight + 0.28 + 0.10 * sin(clock * 1.3) }
+        var floor: CGFloat { deck?.z ?? court.floor }
         var footprint: CGRect { court.footprint } }
     struct Dragon: Sendable, Equatable { let x, y, z, heading: CGFloat, wing, opacity: Double
         var elapsed = 0.0, reasonText = "" }
@@ -185,6 +187,8 @@ enum CityWorldDirector {
         // Monotone in rise (addendum §3.5): no stage-switch steps.
         let bend = f.cthulhu.map { WorldSpace.Hazards.Current(site: $0.water ?? $0.site, strength: max(0.5 * Curve.ss(0, 1, abyssAge / 8), $0.rise)) }
         var stimuli = world.stimuli
+        // The court's path coordinates never move. Its rendered support does.
+        if let id = f.yellowKing?.plotID { f.yellowKing?.deck = decks[id]?.plane }
         let king = f.yellowKing.map { WorldSpace.Hazards.King(court: $0.court, radius: 6 + 2 * $0.intensity) }
         if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
         if let target = f.kaiju.target { stimuli.append(.init(kind: .thermal, center: target, radius: 9)) }

@@ -692,6 +692,14 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         let t = target(for: plot, ruin: ruin, reclaimed: reclaimed)
         return equilibrium(h: t.h, theta: t.u * t.h, wreck: t.wreck) }
     func pose(powered: Bool) -> SitePose { equilibrium(h: powered ? 1 : 0, theta: powered ? 1 : 0, wreck: powered ? 0 : 1) } }
+/// Height at a deck-local contact. The integrator and the camera sample the
+/// same plane, at tick boundaries and at presentation time respectively.
+struct DeckPlane: Equatable, Sendable {
+    let center: CGPoint, z: CGFloat, slope: SIMD2<Float>
+    func height(_ p: CGPoint) -> CGFloat {
+        z + CGFloat(slope.x) * (p.x - center.x) + CGFloat(slope.y) * (p.y - center.y)
+    }
+}
 struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h: CGFloat, theta: CGFloat, wreck: CGFloat, tilt: SIMD2<Float>
     /// Open-ended duration reads `log1p(age/τ)` (τ = 10 min): long-idle calm, long-slammed burn, long-drowned wreck.
     var calm: CGFloat = 0, burn: CGFloat = 0, drown: CGFloat = 0
@@ -700,7 +708,7 @@ struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h:
     var load: CGFloat { ((deckZ - site.restingDeckZ) / (site.activeDeckZ - site.restingDeckZ)).clamped(to: 0...1) }
     var wreck8: Int { Int((wreck * 8).rounded()) }
     var undersideZ: CGFloat { site.bedrockContactZ + (site.activeDeckZ - site.floatingDepth - site.bedrockContactZ) * load }
-    var lift: CGFloat { deckZ - CivicArchetype.slabHeight }
+    var plane: DeckPlane { .init(center: site.footprint.cityCenter, z: deckZ, slope: tilt) }
     var islandBox: CityWorldBox { site.footprint.cityBox(undersideZ, deckZ) }
     var tetherSocket: CityWorldAnchor { let r = site.footprint
         return CityWorldAnchor(x: r.minX + 0.64 * r.width, y: r.maxY, z: deckZ - 0.45) }

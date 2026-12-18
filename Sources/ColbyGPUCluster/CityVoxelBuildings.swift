@@ -1617,9 +1617,26 @@ struct BuildingPlan: Sendable {
             .init(x: r.maxX - t, y: r.minY + t, w: t, d: r.height - 2 * t, z0: z, z1: h),
             .init(x: r.minX, y: r.maxY - t, w: left - r.minX, d: t, z0: z, z1: h),
             .init(x: right, y: r.maxY - t, w: r.maxX - right, d: t, z0: z, z1: h)] }
-  let apertures: [WindowSocket], roofSockets: [RoofSocket]
-  private(set) var physicalBounds: CityWorldBox, form: Form, solids: [CityWorldBox]
-  let pavilion: Pavilion.Masonry?, masses: [Mass]
+  private(set) var apertures: [WindowSocket], roofSockets: [RoofSocket]
+  private(set) var physicalBounds: CityWorldBox, form: Form, solids: [CityWorldBox], masses: [Mass]
+  let pavilion: Pavilion.Masonry?
+  // Keep the immutable inventory and local heights. Only the installed
+  // sockets and collision envelopes belong in the camera's world space.
+  func onDeck(_ plane: DeckPlane) -> Self {
+    let base = physicalBounds.minZ, dz = plane.z - base
+    func translate(_ b: CityWorldBox) -> CityWorldBox { b.offsetBy(dx: 0, dy: 0, dz: dz) }
+    func socket(_ p: CityWorldAnchor) -> CityWorldAnchor {
+      .init(x: p.x, y: p.y, z: plane.height(p.cityFoot) + (p.z - base))
+    }
+    var moved = self
+    moved.physicalBounds = translate(physicalBounds)
+    moved.masses = masses.map { .init(form: $0.form, footprint: $0.footprint, solids: $0.solids.map(translate)) }
+    moved.solids = moved.masses.flatMap(\.solids)
+    moved.roofSockets = roofSockets.map { .init(anchor: socket($0.anchor)) }
+    moved.apertures = apertures.map { .init(room: $0.room, side: $0.side, position: $0.position, width: $0.width,
+                                     height: $0.height, anchor: socket($0.anchor)) }
+    return moved
+  }
   private(set) var look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool
   mutating func update(form: Form, bounds: CityWorldBox, solids: [CityWorldBox], look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool) {
     (self.form, physicalBounds, self.solids, self.look, self.era, self.roof, self.telemetryRoof) = (form, bounds, solids, look, era, roof, telemetryRoof) }

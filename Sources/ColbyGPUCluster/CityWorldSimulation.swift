@@ -387,19 +387,34 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Plo
     func livePoses(_ targets: [String: SitePose]) -> [String: SitePose] { guard !isles.ord.isEmpty else { return targets }
         var out = targets
         for (k, o) in isles.ord.enumerated() { let id = field.plotIDs[Int(o) - 1]; guard let t = targets[id] else { continue }
-            out[id] = SitePose(site: t.site, deckZ: CGFloat(isles.z[k]), h: CGFloat(isles.h[k]), theta: CGFloat(isles.theta[k]),
-                               wreck: CGFloat(isles.wreck[k]), tilt: isles.tilt[k], calm: isles.season(isles.idleAge[k]),
+            let plane = deck(k)
+            out[id] = SitePose(site: t.site, deckZ: plane.z, h: CGFloat(isles.h[k]), theta: CGFloat(isles.theta[k]),
+                               wreck: CGFloat(isles.wreck[k]), tilt: plane.slope, calm: isles.season(isles.idleAge[k]),
                                burn: isles.season(isles.burnAge[k]), drown: isles.season(isles.wreckAge[k])) }
         return out }
-    func surfaceZ(ordinal: UInt16) -> CGFloat { field.plotZ[Int(ordinal)] }
+    private func deck(_ k: Int) -> DeckPlane {
+        let o = Int(isles.ord[k]), last = isles.previous[k]
+        let next = SIMD3(isles.tilt[k].x, isles.tilt[k].y, isles.z[k])
+        let p = last + (next - last) * Float(alpha)
+        return .init(center: field.plotRects[o].cityCenter, z: CGFloat(p.z), slope: .init(p.x, p.y))
+    }
+    func surfaceZ(ordinal: UInt16, at point: CGPoint? = nil) -> CGFloat {
+        guard field.islandOrd[Int(ordinal)], let k = isles.slot(ordinal) else { return field.plotZ[Int(ordinal)] }
+        let plane = deck(k)
+        return point.map(plane.height) ?? plane.z
+    }
+    func winchPoint(_ b: Locomotion.Body, _ c: Crew, _ air: CrewFlight) -> SIMD3<Float> {
+        air.point(b.member, c, surfaceZ(ordinal: b.plot, at: air.stations[b.member]), beat)
+    }
     func phase(_ id: String) -> ContainmentPhase? { containments[id]?.phase(field.ordinal[id]!, field, motion) }
     func building(_ id: BuildingID) -> BuildingState? { plots[id.plotID]?.building(at: id.slot) }
     func anchor(_ i: Int) -> CityWorldAnchor { if let a = anchors[i] { return a }
         let p = field.center(i)
-        return .init(x: p.x, y: p.y, z: surfaceZ(ordinal: field.plot[i])) } }
+        return .init(x: p.x, y: p.y, z: surfaceZ(ordinal: field.plot[i], at: p)) } }
 /// W41 §4.1 island SoA, indexed by civic slot k. Every field integrates in sim time; nothing is a tier.
 struct Isles: Equatable, Sendable {
     var ord: [UInt16] = [], z: [Float] = [], vz: [Float] = [], h: [Float] = [], hT: [Float] = [], zf: [Float] = []
+    private(set) var previous: [SIMD3<Float>] = []
     var rest: [Float] = [], depth: [Float] = [], area: [Float] = [], axis: [SIMD2<Float>] = []
     var theta: [Float] = [], u: [Float] = [], gamma: [Float] = [], dest: [UInt16] = [], stock: [Float] = [], wreck: [Float] = []
     var rig: [Float] = [], splash: [Float] = [], blast: [Float] = [], dust: [Float] = [], tilt: [SIMD2<Float>] = []
@@ -427,12 +442,14 @@ struct Isles: Equatable, Sendable {
         area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
         gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
         splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt)
+        previous.append(.init(pose.tilt.x, pose.tilt.y, Float(pose.deckZ)))
         pull.append(0); salvaged.append(0); dead.append(0)
         let th = Float(pose.theta), w = Float(pose.wreck)
         idleAge.append(1800 * Curve.ss(0.25, 0.05, th) * (1 - w)); burnAge.append(1800 * Curve.ss(0.6, 0.9, th)); wreckAge.append(1800 * Curve.ss(0.5, 0.9, w)) }
     /// Buoyancy spring (ω 0.45, ζ 0.6), water drag, bedrock contact; thermal inertia; wreck lag; P5 carries (W41 §7.1–§7.3).
     mutating func step(_ k: Int, dt: Float) -> (splash: Int, blast: Float, dust: Int) {
         let target = hT[k], h0 = h[k]
+        previous[k] = .init(tilt[k].x, tilt[k].y, z[k])
         h[k] += (target - h0) * min(1, dt / (target < h0 ? 6 : 45 / (1 + 5 * rig[k])))
         let water = Float(CanyonTerrain.waterZ), zT = rest[k] + (zf[k] - rest[k]) * h[k], z0 = z[k], v = vz[k]
         let sub = Curve.ss(0, 2, water - (z0 - depth[k]))
@@ -629,7 +646,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if zone != 0, field.islandOrd[Int(zone)],
                let (enter, _) = citySegmentInterval(CGPoint(city: o), CGPoint(city: aim), field.plotRects[Int(zone)]), enter > 0 {
                 let edge = CGPoint(city: o + (aim - o) * Float(enter))
-                clear(Float(enter), Float(field.plotZ[Int(zone)]) + field.deckOffset(Int(zone), edge)) } }
+                clear(Float(enter), Float(field.deck(Int(zone)).height(edge))) } }
         let d = aim - o; rise = max(rise, 2 * d.z + 0.02)
         let t = sqrt((rise - d.z) / 14), v = SIMD3(d.x / t, d.y / t, rise / t), apex = v.z / 28
         func arc(_ s: Float) -> SIMD3<Float> { cityBallistic(o, v, s) }
@@ -1238,6 +1255,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private mutating func stepIsles() { let dt = Float(WorldClock.dt)
         for k in isles.ord.indices { let o = Int(isles.ord[k]), r = field.plotRects[o], out = isles.step(k, dt: dt)
             field.plotZ[o] = CGFloat(isles.z[k]); field.plotTilt[o] = isles.tilt[k]
+            motion.moveDeck(o, to: field.plotZ[o])
             isles.dead[k] = 0
             let id = field.plotIDs[o - 1], heat = 0.9 * isles.theta[k]
             if let prior = plots[id]?.pressure.thermal, heat > prior { plots[id]?.pressure.thermal = heat }
@@ -2890,7 +2908,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if stalled || courier, let s = plan.telemetryFrontages[id], d.ruinTiers[id]?.dark != true {
                 let seed = cityStableByteHash(id), v = s.tangent, heading = CityVehicleHeading(direction: v).angle, run = s.workerRun
                 func append(_ role: AgentArchetype, _ a: CityWorldAnchor, _ shift: CGFloat, _ state: AgentState, _ turn: Int, _ emote: String, _ why: String) {
-                    let foot = CityWorldAnchor(x: a.x + v.dx * shift, y: a.y + v.dy * shift, z: a.z + (sitePoses[id]?.lift ?? 0))
+                    let xy = a.cityFoot.cityShift(v, shift)
+                    let z = p.isCivic ? d.world.surfaceZ(ordinal: d.world.field.ordinal[id]!, at: xy) : a.z
+                    let foot = CityWorldAnchor(x: xy.x, y: xy.y, z: z)
                     result.append(.init(id: "telemetry-\(id)-\(role.rawValue)", role: role, pose: .init(kind: .telemetry, foot: foot,
                         state: state, heading: .from(dx: v.dx, dy: v.dy), angle: (heading + turn) & 15, plotID: id, emote: "emote." + emote, reason: why, afloat: p.isCivic))) }
                 if stalled { append(.worker, s.worker, courier ? -run : 0, .repair, 4, "question", "Repairing the stalled job") }
@@ -3058,6 +3078,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         loaded: a.phase == .returning && a.patient != nil, lightBar: lights))
                 }
             }
+            cars.conformToBridge(d.world.field)
         }
         CityFrameProfiler.stop(.traffic, traffic)
         let boat = CityPathGraph.Watercraft.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.hazards.current); let f = d.fantasy
@@ -3103,8 +3124,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let people = agents.response(directives: d, date: date, still: still, presenting: presenting)
         CityFrameProfiler.stop(.agents, stepping)
         guard presenting else { return nil }
+        var framePlans = buildingPlans
+        for (id, pose) in livePoses {
+            let key = BuildingID(plotID: id, slot: 0)
+            if let plan = buildingPlans[key], pose.deckZ != plan.physicalBounds.minZ || pose.tilt != .zero {
+                framePlans[key] = plan.onDeck(pose.plane)
+            }
+        }
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
-            vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
+            vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
@@ -3142,6 +3170,10 @@ struct CityHitCurve: Equatable { let start, control, end: CGPoint
             a = b }
         return false } }
 struct CitySceneEntity: Equatable {
+    // The envelope of a sloped span extends above feet on its lower end.
+    // The rider still paints after the deck, never between its sections.
+    enum BridgeContact { case none, deck, rider }
+    var bridge: BridgeContact = .none
     let id: String, layer: CityLiveLayer, anchor: CityWorldAnchor, sortKey: CGFloat, box: CityWorldBox, depthBounds, projectedVisualBounds: CGRect
     let hitTarget: CityHitTarget?, hitsProjectedBox: Bool, minimumHitRadius: CGFloat
     private(set) var visualBounds: CGRect = .null, hitBounds: CGRect = .null

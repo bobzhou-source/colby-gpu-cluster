@@ -857,6 +857,27 @@ final class HospitalLightingTests: XCTestCase {
 
 @MainActor
 final class BrakeLightTests: XCTestCase {
+    func testYieldingHazardsLeaveTheRearRedAndDoNotDoubleTheBrakePool() {
+        for angle in 0..<16 {
+            let yaw = CGFloat(angle) * .pi / 8
+            let d = CGVector(dx: cos(yaw), dy: sin(yaw))
+            let car = CityVehicle(id: "yield", x: 0, y: 0, kind: .commute(CalmCityStyle.ink),
+                                  voxelDirection: d, braking: true, yieldingToResponse: true)
+            var headlights = 0, indicators = 0
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: true, hazardOn: true) { p, rgb, radius, _, beam in
+                let forward = CGFloat(p.x) * d.dx + CGFloat(p.y) * d.dy
+                if forward < 0 {
+                    XCTAssertGreaterThan((rgb >> 16) & 255, 3 * ((rgb >> 8) & 255))
+                    if beam == nil {
+                        indicators += 1
+                        XCTAssertLessThan(radius, Float(car.roadStyle.width / 2))
+                    }
+                } else if beam != nil { headlights += 1 }
+            }
+            XCTAssertEqual(headlights, 2)
+            XCTAssertEqual(indicators, 2)
+        }
+    }
     func testRoadLampsProjectOppositeBeamsAndBrakingIntensifiesOnlyTheRear() throws {
         var car = CityVehicle(id: "car", x: 0, y: 0, kind: .commute(RGB(r: 120, g: 150, b: 160)),
                               voxelDirection: CGVector(dx: 1, dy: 1))
