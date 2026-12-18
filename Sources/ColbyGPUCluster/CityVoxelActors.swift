@@ -204,6 +204,12 @@ struct CityFootfall {
     case walk, jog, run
     var step: Int { 11 + 4 * rawValue }
   }
+  // The panel normally publishes at 12 Hz. Leave at least eight distinct
+  // samples for a full left/right cycle, even on the fastest escape route.
+  static let maxCyclesPerSecond: Double = 12.0 / 8
+  static func cycleLength(_ pace: Pace, seed: Int) -> CGFloat {
+    Scale.world(2 * (pace.step + variation(seed)))
+  }
   struct Leg { let x, lift, knee: Int }
   let pace: Pace, step, phase, weight: Int
   let near, far: Leg
@@ -253,11 +259,11 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     self.init(role: agent.archetype, state: agent.state, angle: agent.pose.angle, seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
           reduceMotion: reduceMotion, speed: agent.workPace, nightWalk: agent.carriesLantern && field.sample.night >= 0.28, chair: agent.activity != .picnic, oarGripX: oarGripX,
           mutationProgress: mutation.0, strain: mutation.1, duty: agent.duty, aiming: agent.aim != nil, scaffold: agent.activity == .scaffold,
-          travelled: agent.travelled, moving: agent.speed > 0, gaitStrength: agent.gaitStrength, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains,
+          travelled: agent.travelled, gaitPhase: agent.gaitPhase, moving: agent.speed > 0, gaitStrength: agent.gaitStrength, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim, remains: agent.remains,
           laborTeam: agent.laborTeam, laborCarry: agent.laborCarry, lifeAge: agent.lifeAge, dress: dress ?? agent.care ?? CityActorPlacement.streetDress(agent)) }
   init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil,
-     duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true, gaitStrength: CGFloat? = nil,
+     duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, gaitPhase: Double? = nil, moving: Bool = true, gaitStrength: CGFloat? = nil,
      hazmat: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil,
      laborTeam: UInt8 = 0, laborCarry: UInt8 = 0, lifeAge: Double = -1, dress: CityActorDress? = nil) { let dog = role == .corgi, seated = !dog && state == .sit
     self.remains = remains
@@ -281,8 +287,14 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     let onFoot = self.dress?.pose.gait ?? (walking || state == .sprintPanic)
     if !dog, onFoot, remains == nil {
       let pace: CityFootfall.Pace = state == .sprintPanic || self.dress?.pose == .rush ? .run : state == .hurry ? .jog : .walk
-      let cycle = Scale.world(2 * pace.step)
-      let d = travelled ?? max(0, field.time + phase) * speed * cycle * (1 + 0.35 * Double(pace.rawValue))
+      let cycle = CityFootfall.cycleLength(pace, seed: seed)
+      let d: CGFloat
+      if let gaitPhase { d = gaitPhase * cycle }
+      else if let travelled { d = travelled }
+      else {
+        let rate = min(CityFootfall.maxCyclesPerSecond, speed * (1 + 0.35 * Double(pace.rawValue)))
+        d = max(0, field.time + phase) * rate * cycle
+      }
       let pose = CityFootfall(pace, seed: seed, distance: d, strength: reduceMotion ? 0 : gaitStrength ?? (moving ? 1 : 0))
       gait = pose; beat = pose.phase; return
     }

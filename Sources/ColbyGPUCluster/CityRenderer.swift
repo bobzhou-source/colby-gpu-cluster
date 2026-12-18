@@ -3735,8 +3735,10 @@ extension CityRenderer {
             let u = CGFloat(min(1 - 0.000_001, 1 - abs(2 * t - 1)))
             guard (from..<to).contains(u) else { continue }
             let foot = part.foot((u - from) / (to - from), lane: worker == 0 ? -5 : 5)
+            let cycle = CityFootfall.cycleLength(.walk, seed: seed &+ worker)
+            let rate = min(speed / cycle, CityFootfall.maxCyclesPerSecond)
             let actor = CityVoxelActors(role: .worker, state: moving ? .walk : .wait, angle: (heading + (t >= 0.5 ? 8 : 0)) & 15, seed: seed &+ worker,
-                                        phase: phase + Double(worker), field: field, reduceMotion: !moving, travelled: time * speed + (phase + Double(worker) * 0.5) * (2 * bridge.length))
+                                        phase: phase + Double(worker), field: field, reduceMotion: !moving, gaitPhase: time * rate + phase + Double(worker) * 0.5)
             var ink = ctx.shaded(detail)
             drawVoxel(context: &ink, key: actor.key, at: foot.projected, angle: actor.angle, surfaceZ: foot.z, build: actor.build) }
           if sync > 0 { decal(ctx, "\(key).tray.\(sync)", part.start.projected, z: part.start.z) { part.conduitTray(syncBucket: sync) } }

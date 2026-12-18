@@ -837,10 +837,21 @@ struct Locomotion: Sendable {
     }
     // All controllers integrate only the accepted foot displacement. This
     // includes avoidance, but not attempted routes, deck lift or a missed hop.
-    mutating func beginStride(standing: Bool = true) {
+    // Track fractional cycles independently of the physical odometer. A
+    // pause earns no cadence credit; changing gait keeps the same foot ahead.
+    private var cycles: Double = 0, strideLength: CGFloat = 0
+    private func swing(_ distance: Float) -> Double {
+      guard strideLength > 0 else { return 0 }
+      return min(Double(distance) / strideLength, Double(stride) * WorldClock.dt * CityFootfall.maxCyclesPerSecond)
+    }
+    func gaitPhase(at alpha: Double) -> Double { cycles + alpha * swing(chord) }
+    mutating func beginStride(standing: Bool = true, pace: CityFootfall.Pace = .walk, seed: Int? = nil) {
       if standing && !winching && impactTime == 0 && (surface == .ground || surface == .roof) {
-        groundTravel += Double(chord)
+        let distance = chord
+        groundTravel += Double(distance)
+        cycles = (cycles + swing(distance)).truncatingRemainder(dividingBy: 1)
       }
+      strideLength = CityFootfall.cycleLength(pace, seed: seed ?? Int(id))
       prev = p; impactTime = 0; bend = nil
     }
     func travel(at alpha: Double) -> CGFloat { groundTravel + alpha * Double(chord) }
@@ -1451,7 +1462,7 @@ struct Locomotion: Sendable {
     if retirements.values.contains(where: { step - $0.step >= 8 }) { retirements = retirements.filter { step - $0.value.step < 8 } }
     var expired = false, carrying = false
     for i in bodies.indices { var b = bodies[i]
-      b.beginStride()
+      b.beginStride(pace: b.kind == .runner ? .run : .walk)
       if b.hp > 0 { b.lifeAge += WorldClock.dt }
       defer { if !b.winching, b.surface == .air, fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }
         if b.hp <= 0 && bodies[i].hp > 0 { table.fatalities += 1 }

@@ -70,6 +70,21 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertEqual(bystander.trauma, 0)
     }
 
+    func testFastFeetKeepTheirPhaseAndIdleTimeDoesNotPayForASprint() {
+        var body = Locomotion.Body(id: 12, kind: .civilian, plot: 0, p: .zero, hp: 1)
+        for _ in 0..<80 { body.beginStride() }
+        body.p.x += 0.9
+        XCTAssertEqual(body.travel(at: 1), 0.9, accuracy: 1e-6)
+        let peak = body.gaitPhase(at: 1)
+        XCTAssertEqual(peak, 1.5 * WorldClock.dt, accuracy: 1e-6)
+        XCTAssertEqual(body.gaitPhase(at: 0.5), peak / 2, accuracy: 1e-6)
+        body.beginStride(pace: .run)
+        XCTAssertEqual(body.gaitPhase(at: 0), peak, accuracy: 1e-6)
+        body.p.x += 0.05
+        XCTAssertEqual(body.gaitPhase(at: 1) - peak,
+                       0.05 / CityFootfall.cycleLength(.run, seed: 12), accuracy: 1e-6)
+    }
+
     func testGroundedShoesHoldThroughEveryStanceAndRunnersHaveFlight() {
         for pace in CityFootfall.Pace.allCases {
             var phases = Set<Int>()

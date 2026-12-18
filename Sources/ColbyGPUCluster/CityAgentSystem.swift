@@ -60,7 +60,7 @@ struct CityAgentFrame: Sendable, Equatable { let id: String, archetype: AgentArc
   let animationPhase: Double, speed: CGFloat, partnerID: String?, seatedCamper: Bool, pendingJobID: String?
   var effect: CityAgentEffect? = nil, activity: CityAgentActivity? = nil, angle: Int? = nil, opacity = 1.0
   var leisureVisit = false, shelteredIndoors = false, afloat = false, scaffoldLift: CityRenderer.ScaffoldLift? = nil, workPace = 1.0, strain: CityMutationStrain?
-  var duty: CityResponse? = nil, aim: CityWorldAnchor? = nil, infectionOrigin: String? = nil, travelled: CGFloat = 0
+  var duty: CityResponse? = nil, aim: CityWorldAnchor? = nil, infectionOrigin: String? = nil, travelled: CGFloat = 0, gaitPhase: Double? = nil
   enum Remains: Int, Sendable { case fresh, withered, ash, carried }
   var hazmat = false, elevatedAim = false, tilt: Float? = nil, wallFace: UInt8? = nil, remains: Remains? = nil
   var laborTeam: UInt8 = 0, laborCarry: UInt8 = 0, lifeAge = -1.0
@@ -2026,7 +2026,9 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     guard !a.body.riding else { return }
     if !a.walk.airborne && a.body.opacity < 1 { a.body.opacity = min(1, a.body.opacity + Float(dt / 0.6)) }
     a.previousSpeed = a.speed
-    a.body.beginStride(standing: !a.walk.airborne && !a.aboard && a.body.opacity > 0)
+    let pace: CityFootfall.Pace = a.evacuation != nil || a.body.panic > 0 ? .run :
+      walkingState(a) == .hurry ? .jog : .walk
+    a.body.beginStride(standing: !a.walk.airborne && !a.aboard && a.body.opacity > 0, pace: pace, seed: a.seed)
     // Rebase before measuring a stride. Lift is motion of the floor, not
     // distance the passenger must walk to catch up with the floor.
     if !a.walk.airborne, let world, let ord = world.field.island(at: a.point), !a.courtier, !a.aboard {
@@ -2587,7 +2589,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         leisureVisit: a.leisureDoor != nil, shelteredIndoors: a.indoors || a.returned || a.camp != nil && shelter && a.free && a.packEnd == nil,
         afloat: a.activity?.afloat == true && !a.moving, scaffoldLift: activity?.scaffoldLift,
         workPace: workPace(a), strain: mutation == nil ? nil : .pallid, infectionOrigin: mutation == nil ? nil : a.plotID,
-        travelled: a.body.travel(at: phase),
+        travelled: a.body.travel(at: phase), gaitPhase: a.body.gaitPhase(at: phase),
         tilt: person.map { Float($0.severity * 6 + LaborLedger.seniority($0.body.lifeAge) * 3) },
         laborTeam: person?.team ?? 0, laborCarry: person?.carry ?? 0,
         lifeAge: person?.body.lifeAge ?? -1, fatigue: person?.body.fatigue ?? 0,
@@ -2624,7 +2626,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         state: speed > 0.1 ? .walk : .idle, heading: .from(dx: CGFloat(b.v.x), dy: CGFloat(b.v.y)),
         x: CGFloat(p.x), y: CGFloat(p.y), z: z, appearanceSeed: Int(b.id), reasonText: "Recovering after care",
         carriesLantern: false, emote: nil, plotID: nil, animationPhase: Double(b.id & 255) / 48,
-        speed: speed, partnerID: nil, seatedCamper: false, pendingJobID: nil, travelled: b.travel(at: alpha)))
+        speed: speed, partnerID: nil, seatedCamper: false, pendingJobID: nil, travelled: b.travel(at: alpha), gaitPhase: b.gaitPhase(at: alpha)))
       continue
     }
     let zombie = b.kind == .zombie, runner = b.kind == .runner, hazmat = b.kind == .hazmat, worker = b.kind == .worker
@@ -2661,7 +2663,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       carriesLantern: false, emote: runner && !burst && b.hp > 0 ? "emote.alarm" : nil, plotID: host, animationPhase: beat + Double(b.id & 15) / 16,
       speed: speed, partnerID: partner, seatedCamper: false, pendingJobID: nil,
       effect: effect, angle: angle, afloat: b.winching || b.surface == .water || b.surface == .air, strain: strain,
-      duty: duty, aim: aim, infectionOrigin: zombie || burst ? host : nil, travelled: b.travel(at: alpha),
+      duty: duty, aim: aim, infectionOrigin: zombie || burst ? host : nil, travelled: b.travel(at: alpha), gaitPhase: b.gaitPhase(at: alpha),
       hazmat: hazmat, elevatedAim: thermal && !hazmat && aim != nil, tilt: tilt, wallFace: wall ? b.face : nil, remains: remains)) }
   for c in world.crews where c.deployed && c.role == .tow {
     let target = world.field.center(c.target), axis = CityVehicleHeading(direction: c.lane.tangent(c.s)).direction
@@ -2674,6 +2676,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         appearanceSeed: cityStableByteHash(id), reasonText: "Clearing the wreck",
         carriesLantern: false, emote: nil, plotID: c.plot, animationPhase: max(0, beat - c.since) + Double(i) * 0.6,
         speed: 0, partnerID: nil, seatedCamper: false, pendingJobID: nil, angle: CityVehicleHeading(direction: .init(dx: dx, dy: dy)).angle, duty: c.role)) } }
+  }
+  private func walkingState(_ a: Agent) -> AgentState {
+    if drivers.pedestrianUmbrellas { return a.role == .worker || a.role == .courier ? .hurry : a.dog ? .walk : .umbrellaWalk }
+    switch a.job {
+    case .dispatched, .ferryArrival, .jog: return .hurry
+    default: return a.role == .courier && rush ? .hurry : a.pose.state
+    }
   }
   private func expression(_ a: Agent, _ home: Bool, _ watching: Bool, _ incident: Bool, _ talking: Bool, _ mutation: Double?, _ rebirth: Bool) -> (AgentState, String?, String?, String?) {
     let alarmIcon = "emote.alarm", heart = "emote.heart", p = a.pose
@@ -2696,10 +2705,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if home || a.aboard, let c = a.activity { return (c.state, c.emote, c.partnerID, c.reason) }
     if a.moving { if drivers.reduceMotion { return (.idle, p.emote, nil, nil) }
       if a.waiting { return (.idle, nil, nil, a.walk.waitingCrosswalk == nil ? "Waiting for the walk signal" : "Waiting for the crossing to clear") }
-      if drivers.pedestrianUmbrellas { return (a.role == .worker || a.role == .courier ? .hurry : a.dog ? .walk : .umbrellaWalk, p.emote, nil, nil) }
-      switch a.job {
-      case .dispatched, .ferryArrival, .jog: return (.hurry, p.emote, nil, nil)
-      default: if a.role == .courier && rush { return (.hurry, p.emote, nil, nil) } } }
+      let state = walkingState(a)
+      if state != p.state || state == .hurry { return (state, p.emote, nil, nil) } }
     if talking { return (.chat, a.role == .scholar ? heart : "emote.coffee", p.partner, nil) }
     if p.state == .chat, p.partner != nil { return (.idle, nil, nil, "Waiting for a friend") }
     return (p.state, p.emote, nil, nil) } }
@@ -3109,7 +3116,7 @@ struct CityMedicine: Sendable {
       let center = CityMedicine.anchor(point)
       let d = SIMD3(Float(heading.dx), Float(heading.dy), 0) * (CityStretcherCarry.bearerSpan / 2)
       for i in crew.indices {
-        crew[i].beginStride(standing: carrying && patient?.load == 2)
+        crew[i].beginStride(standing: carrying && patient?.load == 2, pace: carrying ? .walk : .run)
         crew[i].p = crew.count == 1 ? center : center + (i == 0 ? d : -d)
         crew[i].ctl = .hold
       }
@@ -3633,7 +3640,7 @@ struct CityMedicine: Sendable {
         heading: facing, x: CGFloat(body.p.x), y: CGFloat(body.p.y), z: CGFloat(body.p.z),
         appearanceSeed: Int(body.id), reasonText: dress.role.rawValue, carriesLantern: false, emote: nil,
         plotID: nil, animationPhase: beat * 1.8, speed: speed, partnerID: nil, seatedCamper: false, pendingJobID: nil,
-        angle: heading, travelled: body.travel(at: 1), care: dress))
+        angle: heading, travelled: body.travel(at: 1), gaitPhase: body.gaitPhase(at: 1), care: dress))
     }
   }
   var visible: [Figure] {
