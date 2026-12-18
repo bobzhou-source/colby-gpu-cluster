@@ -193,6 +193,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         do { return try decoder.decode(ClusterSnapshot.self, from: raw) }
         catch DecodingError.keyNotFound {
             guard var record = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else { throw ArgumentError("Invalid snapshot: \(url.lastPathComponent)") }
+            if record["schema"] as? String == StatusFeedMapper.supportedSchema {
+                return try StatusFeedMapper.snapshot(from: raw, localPath: url.path)
+            }
             if var telemetry = record["telemetry"] as? [String: Any], var nodes = telemetry["nodes"] as? [String: [String: Any]] {
                 for (host, node) in nodes where node["name"] == nil { nodes[host]?["name"] = node["node"] ?? host }
                 telemetry["nodes"] = nodes; record["telemetry"] = telemetry }

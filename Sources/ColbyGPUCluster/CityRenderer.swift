@@ -4600,9 +4600,7 @@ enum CityWhyText {
     let info = frame.directives, reading = info.telemetry[plot.id], site = info.sites[plot.id], node = plot.node
     let blocker = info.telemetry.ledger.fullNodeBlocker(for: plot), activity = frame.activityText(for: plot.id, includesQueue: blocker == nil)
     var lifecycle = blocker.map { "\n\($0.text)\n\(activity)" } ?? " · \(activity)"
-    if plot.isCivic {
-      lifecycle += " · RAM " + CityHUDModel.Meter(.hostRAM, allocation: node.memoryMB).value
-    } else if reading?.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
+    if !plot.isCivic, reading?.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
       lifecycle += " · VRAM " + CityHUDModel.Meter(.vram, allocated: slot.memoryUsedMiB, total: slot.memoryTotalMiB).value }
     if let site { if site.uncertain { lifecycle += " · Last known, status uncertain" }
       if site.wear >= 0.10 { lifecycle += " · Wear \(Int((site.wear * 100).rounded()))%" }
@@ -4615,6 +4613,10 @@ enum CityWhyText {
     if plot.isCivic { let allocated = node.cpu?.allocated.map(String.init) ?? "?", total = node.cpu?.total.map(String.init) ?? "?"
       let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
+      if let chip = node.cpuHardware { text += " · \(chip.manufacturer) \(chip.classLabel) · \(chip.microarchitecture)" }
+      if let mib = node.memoryMB?.total, node.memoryMB?.allocated == nil {
+        text += String(format: " · %.1f GiB RAM", Double(mib) / 1024)
+      } else { text += " · RAM " + CityHUDModel.Meter(.hostRAM, allocation: node.memoryMB).value }
       if let pose = frame.sitePoses[plot.id] { text += pose.wreck > 0.5 ? " · Crashed CPU site" : !pose.powered ? " · Docked CPU site" : String(format: " · Floating CPU site · Deck lift %.1f u · heat %.2f", pose.deckZ - pose.site.restingDeckZ, pose.theta) }
       text += era
       if band == .street { for job in CityRenderer.jobPlateLines(node: node) { text += " · \(job)" } }

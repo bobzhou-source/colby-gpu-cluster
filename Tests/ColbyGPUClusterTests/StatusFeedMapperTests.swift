@@ -497,6 +497,23 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(modern.pending, legacy.pending)
     }
 
+    func testCPUProbeSurvivesCacheRoundTripWithoutLabelingUnprobedHosts() throws {
+        let data = Data("""
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z","cpu_nodes":[
+          {"name":"n11","state":"idle","cpus_total":64,"mem_total_mb":1500000,"cpu_hardware":{
+            "vendor":"GenuineIntel","model":"Xeon Platinum 8562Y+","class_label":"Xeon 8562Y+",
+            "microarchitecture":"Emerald Rapids","physical_cores":64,"isa":["avx512f","amx_tile"]}},
+          {"name":"webmo-1","state":"idle","cpus_total":4}]}
+        """.utf8)
+        let snapshot = try StatusFeedMapper.snapshot(from: data)
+        let cached = try JSONDecoder().decode(ClusterSnapshot.self, from: JSONEncoder().encode(snapshot))
+        let node = try XCTUnwrap(cached.cpuNodes.first { $0.name == "n11" })
+        XCTAssertEqual(node.cpuHardware?.manufacturer, "Intel")
+        XCTAssertEqual(node.cpuHardware?.classLabel, "Xeon 8562Y+")
+        XCTAssertEqual(CityVoxelCivic.Foundry(node)?.lanes, 2)
+        XCTAssertNil(CityVoxelCivic.Foundry(try XCTUnwrap(cached.cpuNodes.first { $0.name == "webmo-1" })))
+    }
+
     func testHubCPUOnlySnapshotDoesNotRequireGPUNodesOrJobs() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",

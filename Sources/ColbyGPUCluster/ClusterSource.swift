@@ -280,7 +280,14 @@ enum StatusFeedMapper {
             memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"]),
             kind: gres.isEmpty ? .cpu : .gpu, partitions: partitions,
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
-            schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]))
+            schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]),
+            cpuHardware: gres.isEmpty ? cpuHardware(entry["cpu_hardware"]) : nil)
+    }
+    private static func cpuHardware(_ raw: Any?) -> CPUHardware? {
+        guard let row = raw as? [String: Any], let vendor = string(row["vendor"]), let model = string(row["model"]),
+              let label = string(row["class_label"]), let generation = string(row["microarchitecture"]),
+              let cores = integer(row["physical_cores"]), cores > 0, let isa = row["isa"] as? [String] else { return nil }
+        return .init(vendor: vendor, model: model, classLabel: label, microarchitecture: generation, physicalCores: cores, isa: isa)
     }
     private static func trend(_ raw: Any?) -> NodeTrend? {
         guard let fields = raw as? [String: Any] else { return nil }

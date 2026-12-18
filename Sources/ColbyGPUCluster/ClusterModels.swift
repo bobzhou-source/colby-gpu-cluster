@@ -147,6 +147,13 @@ struct NodeTrend: Codable, Hashable, Sendable {
         case faults2d = "faults_2d", hwFault = "hw_fault", faultLastAt = "fault_last_at"
     }
 }
+struct CPUHardware: Hashable, Codable, Sendable {
+    let vendor, model, classLabel, microarchitecture: String
+    let physicalCores: Int, isa: [String]
+    var manufacturer: String {
+        switch vendor { case "AuthenticAMD": "AMD"; case "GenuineIntel": "Intel"; default: vendor }
+    }
+}
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
     let name: String
@@ -159,6 +166,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var lastBusyAt: Date?, lastJobEnd: Date?
     var schedulerState: String?, gpuUsageSource: String?
     var trend: NodeTrend? = nil
+    var cpuHardware: CPUHardware? = nil
     var downSince: Date? { trend?.downSince }
     private var primaryGPU: GPUResource? { gres.first { $0.profile != "mig" } ?? gres.first }
     var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
@@ -224,7 +232,7 @@ extension ClusterNode {
             kind: values.optional(.kind) ?? .gpu, partitions: values.optional(.partitions) ?? [],
             lastBusyAt: values.optional(.lastBusyAt), lastJobEnd: values.optional(.lastJobEnd),
             schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource),
-            trend: values.optional(.trend)
+            trend: values.optional(.trend), cpuHardware: values.optional(.cpuHardware)
         )
     }
 }

@@ -506,6 +506,19 @@ class TestContract(unittest.TestCase):
         self.assertEqual(by_name["n30"]["gpus_total"], 7)
         self.assertTrue(any(node["gpus_total"] > 0 for node in self.status["nodes"]))
 
+    def test_cpu_catalog_requires_a_probed_matching_host_and_only_publishes_hardware(self):
+        node = dict(name="compute.local", gpus_total=0, cpus_total=16, mem_total_mb=64000)
+        public = dict(vendor="GenuineIntel", model="Xeon E5", class_label="E5", microarchitecture="Broadwell-EP",
+                      physical_cores=16, isa=["avx2"])
+        probe = dict(public, status="probed", slurm_cpus=16, slurm_memory_mib=64000, job_id="private")
+        for change in ({"status": "unknown"}, {"slurm_cpus": 8}, {"slurm_memory_mib": 62000}, {"isa": None}):
+            ps._attach_cpu_hardware([node], {"compute": dict(probe, **change)})
+            self.assertNotIn("cpu_hardware", node)
+        gpu = dict(node, gpus_total=1)
+        ps._attach_cpu_hardware([node, gpu], {"compute": probe})
+        self.assertNotIn("cpu_hardware", gpu)
+        self.assertEqual(node["cpu_hardware"], public)
+
     def test_census_includes_cpu_capacity_and_distinguishes_zero_from_missing_ram(self):
         by_name = {node["name"]: node for node in self.status["nodes"]}
         self.assertEqual(by_name["cpu1"]["partitions"], ["normal", "debug"])

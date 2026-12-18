@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import datetime as dt
 import getpass
 import hashlib
+import importlib.resources
 import json
 import math
 import os
@@ -786,6 +787,41 @@ def _topology_fingerprint(nodes: list[dict]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _hardware_catalog() -> dict:
+    """Use the installed harness or a sidecar on standalone publisher hosts."""
+    sidecar = Path(__file__).with_name("hardware-catalog.json")
+    try:
+        source = sidecar if sidecar.is_file() else importlib.resources.files(
+            "ml_experiment_harness.providers.colby"
+        ).joinpath(sidecar.name)
+        catalog = json.loads(source.read_text(encoding="utf-8"))
+    except (ImportError, OSError, ValueError):
+        return {}
+    if not isinstance(catalog, dict) or catalog.get("schema") != "mleh-colby-hardware-catalog/v1":
+        return {}
+    nodes = catalog.get("nodes")
+    return nodes if isinstance(nodes, dict) else {}
+
+
+def _attach_cpu_hardware(nodes: list[dict], catalog: dict) -> None:
+    fields = ("vendor", "model", "class_label", "microarchitecture")
+    for node in nodes:
+        if node.get("gpus_total") != 0:
+            continue
+        record = catalog.get(node["name"].partition(".")[0])
+        if not isinstance(record, dict) or record.get("status") != "probed":
+            continue
+        cores, memory = node.get("cpus_total"), node.get("mem_total_mb")
+        if not cores or not memory or (cores, memory) != (record.get("slurm_cpus"), record.get("slurm_memory_mib")):
+            continue
+        isa, physical = record.get("isa"), record.get("physical_cores")
+        if (not all(isinstance(record.get(k), str) and record[k] for k in fields)
+                or type(physical) is not int or physical < 1
+                or not isinstance(isa, list) or not all(isinstance(flag, str) for flag in isa)):
+            continue
+        node["cpu_hardware"] = {key: record[key] for key in (*fields, "physical_cores", "isa")}
+
+
 def build_status(
     sinfo_raw: str,
     squeue_raw: str,
@@ -812,6 +848,7 @@ def build_status(
         details = parse_node_details(node_details_raw)
         for node in nodes:
             node.update(details.get(node["name"], {}))
+    _attach_cpu_hardware(nodes, _hardware_catalog())
     timestamp = _timestamp(now)
     if sacct_raw and (idle_nodes := {node["name"] for node in nodes if node["state"] == "idle"}):
         cutoff = _census_cutoff(dt.datetime.fromisoformat(timestamp), observed_at or {})
