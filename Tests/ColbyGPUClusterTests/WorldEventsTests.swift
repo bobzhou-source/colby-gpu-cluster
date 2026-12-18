@@ -199,6 +199,44 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertNil(frame(colby, at: 20, t: 0.55, night: 0, signals: s).dragon)
     }
 
+    func testKaijuKeepsItsBankLegThroughRepeatedLightningAndRestsAfterArrival() throws {
+        let bank = CityWorldDirector.RouteMetrics([(5, 8), (5, 13)])
+        var state = WorldState(field: .init(w: 24, h: 16), seed: 31, kaijuHome: bank)
+        state.advance(to: now)
+        let slot = try XCTUnwrap(state.crews.firstIndex { $0.role == .kaiju })
+        var last = state.crews[slot].position(1), heading: CGFloat = 0, turns = 0, starts = 0
+        var wasStartled = false, distance: CGFloat = 0
+        for tick in 1...156 {
+            let date = now + Double(tick) * WorldClock.dt
+            // Two pulses, then a sustained flash crossing the refractory boundary.
+            let bright = tick == 10 || tick == 12 || (20...134).contains(tick) || tick == 144
+            state.advance(to: date) { world, _ in
+                _ = world.stepKaiju(date: date, flash: bright ? 1 : 0)
+                return .init()
+            }
+            let pose = state.kaijuPose(date: date, alpha: 1)
+            let p = CGPoint(x: pose.x, y: pose.y), dy = p.y - last.y
+            if abs(dy) > 0.001 {
+                if dy * heading < 0 { turns += 1 }
+                heading = dy
+                distance += abs(dy)
+            }
+            let startled = pose.state == .stormFlinch
+            if startled && !wasStartled { starts += 1 }
+            if tick == 10 { XCTAssertTrue(startled) }
+            if tick == 20 { XCTAssertFalse(startled) }
+            if tick == 40 {
+                XCTAssertLessThanOrEqual(turns, 1, "One committed stride, not a new destination after each flash")
+                XCTAssertGreaterThan(distance, 4, "A reaction must still move a resting giant")
+                XCTAssertEqual(p, last)
+            }
+            last = p
+            wasStartled = startled
+        }
+        XCTAssertEqual(starts, 2, "A held lightning signal must not rearm itself")
+        XCTAssertFalse(wasStartled)
+    }
+
     func testKaijuCrewWalksToHeatChargesThenReturnsToItsBank() throws {
         let plot = demo.gpuPlot, bank = CityWorldDirector.RouteMetrics([(5, 8), (5, 12)])
         let id = BuildingID(plotID: plot.id, slot: 0), target = CGPoint(x: 27, y: 10)

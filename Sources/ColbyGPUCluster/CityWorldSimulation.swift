@@ -621,6 +621,18 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private var deniedWalk: (origin: CGPoint, target: CGPoint, clearance: Int)?
     let kaijuHome: CityWorldDirector.RouteMetrics
     fileprivate var kaijuStrike: KaijuPose?, kaijuBeamTick = 0
+    private struct KaijuPatrol: Sendable {
+        static let breath = 5.2
+        var restUntil = 0.0, startledAt = -Double.infinity, flashHigh = false
+        var challenger: String?, challengedAt = 0.0
+        mutating func startle(_ high: Bool, at now: Double) -> Bool {
+            defer { flashHigh = high }
+            guard high, !flashHigh, now - startledAt >= 30 else { return false }
+            startledAt = now
+            return true
+        }
+    }
+    private var patrol = KaijuPatrol()
     private var kaijuLure: CityWorldDirector.KaijuLure?, kaijuWalked: CGFloat = 0, prevKaijuWalked: CGFloat = 0, kaijuFootfall: CGPoint?
     struct UFOLease: Sendable { let plotID: String, court: CGPoint, hover: CGFloat, tint: CityWorldDirector.UFOBeamTint, reason: String, boost: Bool }
     fileprivate var ufoLease: UFOLease?
@@ -3077,7 +3089,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             state.fleet?.stageOverflow(p.placement.queueAnchors.dropFirst(reserved))
             buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, rate: state.sky.atmosphere.strikeRate, reduceMotion: still)
-            let accept = tick >= stamp || show != nil, lure = show == nil || showcase ? sky.signals.thermal : nil
+            let accept = tick >= stamp || show != nil, proposed = show == nil || showcase ? sky.signals.thermal : nil
+            let lure = accept && !showcase ? state.thermalOrder(proposed) : proposed
             let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase, state: state) : nil
             let pose = state.stepKaiju(toward: staged?.pose, approach: staged?.route, lure: lure, showcase: showcase,
                 applySignals: accept, salute: salute, date: tick, still: still, flash: light)
@@ -3111,8 +3124,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let snapshot = worldState.snapshot(showcase: showcase)
         CityFrameProfiler.stop(.snapshot, copying)
         let directing = CityFrameProfiler.start()
-        let policy = sky.policy, lightning = still ? 0 : flash ?? CityWeatherFX.lightningFlash(time: time, rate: snapshot.sky.atmosphere.strikeRate, reduceMotion: false)
-        let monster = worldState.kaijuPose(salute: salute, date: date, still: still, flash: lightning, alpha: snapshot.alpha)
+        let policy = sky.policy
+        let monster = worldState.kaijuPose(salute: salute, date: date, still: still, alpha: snapshot.alpha)
         ripple(monster, agents, date)
         var exits: ByPlot<Date> = [:], hazards: ByPlot<Date> = [:], arrivals: ByPlot<Date> = [:]
         presentation.removeAll { cue, start in
@@ -4378,11 +4391,46 @@ extension WorldState {
             kaijuBeamTick = 0 }
         (c.plot, c.phase, kaijuStrike, kaijuLure) = (pose.strike?.plotID ?? "", .working, pose, lure?.plotID == pose.strike?.plotID ? lure : nil)
         c.syncBody(); crews[k] = c }
+    // Filter a competing signal before requesting a path. A new hottest
+    // device has to lead for two strides; a cold or missing target can retire.
+    fileprivate mutating func thermalOrder(_ proposed: CityWorldDirector.KaijuLure?) -> CityWorldDirector.KaijuLure? {
+        guard let proposed, let current = kaijuLure, current.plotID != proposed.plotID,
+              plots[current.plotID] != nil else { patrol.challenger = nil; return proposed }
+        if patrol.challenger != proposed.plotID {
+            patrol.challenger = proposed.plotID
+            patrol.challengedAt = clock.simTime
+        }
+        let stride = Self.kaijuCycle / CGFloat(crews[kaijuSlot].body.kind.trait.vmax)
+        return clock.simTime - patrol.challengedAt < 2 * stride ? current : proposed
+    }
+    // Most banks only have room for two strides. At rest breathe and watch
+    // the city, rather than rolling a new sub-stride destination each tick.
+    private mutating func stroll(_ c: inout Crew, startled: Bool) {
+        let now = clock.simTime, length = kaijuHome.length
+        guard length > 0 else { return }
+        var rng = SplitMix64(state: seed ^ 0x4b41_494a_55 ^ UInt64(clock.step))
+        if c.s == c.lane.length {
+            guard startled || now >= patrol.restUntil else { return }
+            let p = c.position(1), s = kaijuHome.projection(of: p)
+            let far = s < length / 2 ? length : 0
+            let distance = abs(far - s), minimum = min(Self.kaijuCycle, distance)
+            let run = startled ? minimum : minimum + (distance - minimum) * CGFloat(rng.unitFloat())
+            let goal = s + (far > s ? run : -run)
+            c.relane(p, kaijuHome.sampleTangent(distance: goal).0)
+        }
+        // Already moving? Ride out the recoil on this leg, including its
+        // original endpoint. Thermal approaches and returns keep their routes.
+        Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag)
+        if c.s == c.lane.length {
+            patrol.restUntil = now + KaijuPatrol.breath * (2 + 2 * Double(rng.unitFloat()))
+        }
+    }
     mutating func stepKaiju(toward staged: KaijuPose? = nil, approach: [CityPathGraph.Edge]? = nil,
         lure: CityWorldDirector.KaijuLure? = nil, showcase: Bool = false,
         applySignals: Bool = true, salute: CityWorldDirector.KaijuSalute? = nil, date: Date, still: Bool = false, flash: Double = 0) -> KaijuPose {
         (prevKaijuWalked, kaijuFootfall) = (kaijuWalked, nil)
         let k = kaijuSlot, now = clock.simTime
+        let startled = patrol.startle(!still && flash > 0.04, at: now)
         if showcase, let staged { stageKaiju(staged, lure: lure, approach: approach) }
         else {
             var c = crews[k]; c.prevS = c.s; c.body.prev = c.body.p
@@ -4416,33 +4464,33 @@ extension WorldState {
                 if c.phase == .idle { c.route.removeAll(); c.plot = "" }
             case .onScene, .working: c.phase = .working; kaijuBeamTick += 1
             case .idle:
-                if !still, flash <= 0.04, kaijuHome.length > 0,
-                   CityWorldSimulation.eventProgress(since: salute?.start, duration: CityWorldDirector.KaijuSalute.duration, at: date) == nil {
-                    if c.s == c.lane.length {
-                        var rng = SplitMix64(state: seed ^ 0x4b41_494a_55 ^ UInt64(clock.step))
-                        let goal = kaijuHome.length * CGFloat(rng.next() >> 11) * 0x1.0p-53
-                        c.lane = .init(c.position(1), kaijuHome.sampleTangent(distance: goal).0, reversing: false); c.s = 0 }
-                    Locomotion.step(&c, at: now, motion: motion, field: field, structureDrag: structureDrag) } }
+                if !still, CityWorldSimulation.eventProgress(since: salute?.start, duration: CityWorldDirector.KaijuSalute.duration, at: date) == nil {
+                    stroll(&c, startled: startled)
+                }
+            }
             crews[k] = c
             kaijuWalked += c.position(0).cityDistance(c.position(1)) }
         let half = Self.kaijuCycle / 2, landing = floor(kaijuWalked / half)
         if landing > floor(prevKaijuWalked / half) {
             let alpha = (landing * half - prevKaijuWalked) / (kaijuWalked - prevKaijuWalked), near = Int(landing).isMultiple(of: 2)
-            var pose = kaijuPose(salute: salute, date: date, still: still, flash: flash, alpha: alpha)
+            var pose = kaijuPose(salute: salute, date: date, still: still, alpha: alpha)
             pose.step = near ? 0 : 0.5
             kaijuFootfall = KaijuRig(pose, still: still).footContact(near: near) }
-        return kaijuPose(salute: salute, date: date, still: still, flash: flash, alpha: 1) }
-    func kaijuPose(salute: CityWorldDirector.KaijuSalute? = nil, date: Date, still: Bool = false, flash: Double = 0, alpha: Double) -> KaijuPose {
+        return kaijuPose(salute: salute, date: date, still: still, alpha: 1) }
+    func kaijuPose(salute: CityWorldDirector.KaijuSalute? = nil, date: Date, still: Bool = false, alpha: Double) -> KaijuPose {
         let c = crews[kaijuSlot], p = c.position(alpha), staged = c.deployed ? kaijuStrike : nil
         let walked = prevKaijuWalked + (kaijuWalked - prevKaijuWalked) * alpha
         let step = Motion.cycle(walked / Self.kaijuCycle, period: 1)
         let progress = CityWorldSimulation.eventProgress(since: salute?.start, duration: CityWorldDirector.KaijuSalute.duration, at: date)
-        let flinch = flash > 0.04, walking = c.phase == .rolling || c.phase == .returning || c.s != c.prevS, h = c.lane.heading
+        let age = clock.simTime - patrol.startledAt + alpha * WorldClock.dt
+        let reaction = Self.kaijuCycle / CGFloat(c.body.kind.trait.vmax) + WorldClock.dt
+        let flinch = !still && age < reaction, recoil = flinch ? Curve.ss(reaction, 0, age) : 0
+        let walking = c.phase == .rolling || c.phase == .returning || c.s != c.prevS, h = c.lane.heading
         var pose = KaijuPose(x: p.x, y: p.y, heading: staged?.heading ?? -1,
-            bob: c.height(alpha) + (still ? 0 : 0.16 * Motion.wave(step, hz: 1) - 0.62 * min(1, flash)), step: step, stride: walking ? Self.kaijuCycle / 4 : 0,
-            tailPhase: still ? 1.1 : (clock.simTime + alpha * WorldClock.dt) * .pi * 2 / 5.2,
+            bob: c.height(alpha) + (still ? 0 : 0.16 * Motion.wave(step, hz: 1) - 0.62 * recoil), step: step, stride: walking ? Self.kaijuCycle / 4 : 0,
+            tailPhase: still ? 1.1 : (clock.simTime + alpha * WorldClock.dt) * .pi * 2 / KaijuPatrol.breath,
             liveliness: walking ? 0.72 : 0, target: staged?.target, strike: staged?.strike, targetZ: staged?.targetZ ?? 0,
-            travelYaw: walking ? atan2(h.dy, h.dx) : nil)
+            travelYaw: walking || (c.phase == .idle && c.lane.length > 0) ? atan2(h.dy, h.dx) : nil)
         let exposure = staged.flatMap(\.strike).flatMap { plots[$0.plotID]?.pressure.thermal } ?? 0
         pose.dorsalCharge = CitySkyOmens.phi(log1p(Double(exposure) * 2 + clash * 16))
         if flinch { (pose.state, pose.reasonText) = (.stormFlinch, "Startled by lightning") }

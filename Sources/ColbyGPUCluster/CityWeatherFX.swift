@@ -485,8 +485,9 @@ enum CityWeatherFX {
         func pulse(_ s: Int) -> Double {
             guard strikeNoise(s, 91) < rate * 0.5 else { return 0 }
             let d = time - 0.5 * (Double(s) + strikeNoise(s, 17))
-            guard d >= 0 else { return 0 }
-            return exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0) }
+            guard d >= 0, d < 0.4 else { return 0 }
+            let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
+            return intensity * Curve.ss(0.4, 0.3, d) }
         return max(pulse(slot), pulse(slot - 1)) }
     static func drawLightningScreen(context: inout GraphicsContext, size: CGSize, flash: Double,
                                     time: TimeInterval = 0, targets: (CGPoint?, CGPoint?) = (nil, nil), eldritch: Double = 0) {
