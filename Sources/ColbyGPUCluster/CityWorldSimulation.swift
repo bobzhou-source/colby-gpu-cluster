@@ -621,7 +621,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private var pendingWash: [UInt16] = [], washCells: [Int] = []
     private var sporeFlux: [SIMD2<UInt8>] = [], sporeSources: [SIMD2<Float>] = []
     private var deniedWalk: (origin: CGPoint, target: CGPoint, clearance: Int)?
-    let kaijuHome: CityWorldDirector.RouteMetrics
+    private(set) var kaijuHome: CityWorldDirector.RouteMetrics
     fileprivate var kaijuStrike: KaijuPose?, kaijuBeamTick = 0
     private struct KaijuPatrol: Sendable {
         static let breath = 5.2
@@ -4418,6 +4418,10 @@ extension WorldState {
         if c.travel.destination == nil {
             let heading = patrol.yaw.map { CGVector(dx: cos($0), dy: sin($0)) }
             guard let q = c.travel.excursion(from: p, along: heading, at: now, in: field, motion: motion, seed: key) else { return }
+            // Home is the reserved patrol corridor, not permanently the
+            // spawn bank. Commit it before walking so dispatch, return and
+            // the depot audit all use the same independently checked leg.
+            kaijuHome = .init([p.cityPair, q.cityPair])
             c.relane(p, q)
         }
         // Turn the hips in place before putting weight on the forward foot.
