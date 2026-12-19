@@ -1040,10 +1040,10 @@ enum CityBridgeArtwork {
     private static let top = cityClosedPath(bridge.projectedSurface(in: deck.insetBy(dx: -width, dy: 0)))
     static let receiverID = "bridge.deck"
     static let receiver = cityClosedPath(bridge.projectedSurface(in: Bridge.gradeBounds))
-    static let parapetSpan: ClosedRange<CGFloat> = { let run = CGFloat(CityVoxelProps.BridgeLayout.current.parapetEnd) / Bridge.modelTexelsPerWorldUnit
+    static let parapetSpan: ClosedRange<CGFloat> = { let run = CGFloat(CityVoxelProps.BridgeLayout.current.parapetEnd) / CityScale.density(CityScale.bridgeScale)
         return (deck.midY - run)...(deck.midY + run) }()
     static let hull: Path = {
-        let b = CityVoxelProps.BridgeLayout.current, t = Bridge.modelTexelsPerWorldUnit
+        let b = CityVoxelProps.BridgeLayout.current, t = CityScale.density(CityScale.bridgeScale)
         var mask = top
         func panel(_ x: Int, _ y: Int, _ length: Int, _ bottom: Int, _ high: Int) {
             func p(_ u: Int, _ z: Int) -> CGPoint { IsoProjection.project(Bridge.faceX + CGFloat(x) / t, deck.midY + CGFloat(u) / t, CityWaterline.surfaceZ + CGFloat(z) / t) }

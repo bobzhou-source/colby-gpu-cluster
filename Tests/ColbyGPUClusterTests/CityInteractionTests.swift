@@ -667,7 +667,7 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertGreaterThan(extents.maxY, 9.5)
 
         for slab in [hull, sunken] {
-            let r = Int(props.crashedIslandCourtRadius * props.islandTexelsPerUnit)
+            let r = Int(props.crashedIslandCourtRadius * CityScale.density(CityScale.islandScale))
             for y in stride(from: -r + 2, to: r, by: 4) { for x in stride(from: -r + 2, to: r, by: 4) {
                 let u = Int(slab.anchor.x + CGFloat(x - y) / 2)
                 let v = Int(slab.anchor.y + CGFloat(x + y) * IsoProjection.fy / (2 * IsoProjection.s))

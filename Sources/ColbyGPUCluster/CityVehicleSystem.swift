@@ -1480,7 +1480,7 @@ struct Depot: Sendable {
       guard !forest.intersectsAny(screen), !skyline.intersectsAny(screen) else { return false }
       // Even a ledge *in front* of a level site can hide the landing gear.
       // Back-project the top of every potentially overlapping terrain cell.
-      let rise = IsoProjection.fz / (2 * IsoProjection.fy)
+      let rise = IsoProjection.raySlope
       let reach = terrain.visibleChunks(intersecting: screen).reduce(CGFloat.zero) { max($0, terrain.chunks[$1].box.maxZ) } * rise
       let x0 = bounds.minX + (floor((rect.minX - bounds.minX) / pitch) + 0.5) * pitch
       let y0 = bounds.minY + (floor((rect.minY - bounds.minY) / pitch) + 0.5) * pitch
@@ -2435,16 +2435,9 @@ private extension Dictionary where Key == String, Value == Locomotion.Body {
   subscript(lane id: String) -> Locomotion.Lane? {
     get { self[id]?.driver }
     set { guard let car = newValue else { removeValue(forKey: id); return }
-      let i = index(forKey: id)
-      if let i {
-        values[i].ctl = .lane(car)
-        values[i].refreshDriverPose()
-      } else {
-        var body = Locomotion.Body(id: id.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 },
-                                  kind: car.style == .serviceTruck ? .truck : .car, plot: 0, p: .zero, hp: 1)
-        body.owner = .car(id); body.ctl = .lane(car); body.refreshDriverPose()
-        body.floor = body.p.z; self[id] = body
-      }
+      guard let i = index(forKey: id) else { preconditionFailure("A lane update must reference a live vehicle") }
+      values[i].ctl = .lane(car)
+      values[i].refreshDriverPose()
     }
   }
 }
@@ -2527,8 +2520,20 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   private static func uniqueID(_ base: String, _ preferred: String?, _ available: (String) -> Bool) -> String { var id = preferred ?? base, suffix = 1
     while !available(id) { (id, suffix) = ("\(base)#\(suffix)", suffix + 1) }
     return id }
-  private mutating func setDriver(_ id: String, _ driver: Locomotion.Lane?) { if (drivers[lane: id] == nil) != (driver == nil) { driverOrder = nil }
-    drivers[lane: id] = driver }
+  private var driverSerial: UInt32 = 0
+  private mutating func setDriver(_ id: String, _ driver: Locomotion.Lane?) {
+    if drivers[id] == nil {
+      guard let driver else { return }
+      var body = Locomotion.Body(id: CityIdentity.vehicle.issue(&driverSerial),
+                                 kind: driver.style == .serviceTruck ? .truck : .car, plot: 0, p: .zero, hp: 1)
+      body.owner = .car(id); body.ctl = .lane(driver); body.refreshDriverPose()
+      body.floor = body.p.z; drivers[id] = body
+      driverOrder = nil
+    } else {
+      if driver == nil { driverOrder = nil }
+      drivers[lane: id] = driver
+    }
+  }
   private mutating func remove(_ id: String) { guard let trip = trips.removeValue(forKey: id) else { return }
     if let job = trip.jobID { curb[trip.plot]?.remove(id)
       if jobs[job] == id { jobs[job] = nil } }
@@ -2978,20 +2983,20 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let control = scape.trafficControl
     var citizenStart = 0, citizenEnd = 0
     if let world { let field = world.field
-      for c in crews { obstacles.insert(c.worldPosition, .init(id: 0, kind: .truck, radius: 1, heading: c.voxelHeading.direction, style: c.roadStyle)) }
+      for (i, c) in crews.enumerated() { obstacles.insert(c.worldPosition, .init(id: CityIdentity.convoy.id(UInt32(i)), kind: .truck, radius: Float(c.roadStyle.turningRadius), heading: c.voxelHeading.direction, style: c.roadStyle)) }
       citizenStart = obstacles.positions.count
       for b in world.motion.citizens where b.surface == .ground && !b.winching {
         if b.panic > 0 || (b.kind != .civilian && b.kind != .dog) { obstacles.insert(b) } }
       citizenEnd = obstacles.positions.count
       for c in world.crews where c.role.isWalker { obstacles.insertCrew(c) }
       for (i, tip) in world.tentacles.enumerated() {
-        obstacles.insert(tip, .init(id: 0x7fff_ff00 + UInt32(i), kind: .kaiju, radius: 1.4, z: Float(CityWaterline.surfaceZ)))
+        obstacles.insert(tip, .init(id: CityIdentity.tip.id(UInt32(i)), kind: .kaiju, radius: 1.4, z: Float(CityWaterline.surfaceZ)))
       }
-      for foot in world.motion.feet { obstacles.insert(foot, .init(id: .max, kind: .kaiju, radius: CityScale.footRadius)) }
+      for (i, foot) in world.motion.feet.enumerated() { obstacles.insert(foot, .init(id: CityIdentity.foot.id(UInt32(i)), kind: .kaiju, radius: CityScale.footRadius)) }
       for b in world.motion.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {
         let p = CGPoint(city: b.p)
         guard let i = field.index(p), field.flags[i] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road else { continue }
-        obstacles.insert(p, .init(id: b.id, kind: b.kind, radius: 0.6, loose: world.motion.loose(b, field))) }
+        obstacles.insert(p, .init(id: b.id, kind: b.kind, radius: b.kind.trait.radius + CityScale.trafficBuffer, loose: world.motion.loose(b, field))) }
       if !reduceMotion, pendingCrash == nil {
         for i in 0..<ambientCount { let id = streets.id(i)
           guard let c = drivers[lane: id], c.admitted, c.speed > 0 else { continue }
@@ -3143,7 +3148,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       (from, to) = cycle < leg ? (0.06, 0.94) : (0.94, 0.06)
       approach = duration * Double(abs(ferryDock.station - from) / abs(to - from)) }
     var ferry: Car { let dock = ferryDock.station, depart = approach + ferryDockPause, docked = elapsed >= approach && elapsed < depart
-      let station = elapsed < approach ? from + (dock - from) * cityEase(elapsed / approach) : dock + (to - dock) * cityEase((elapsed - depart) / (travel - approach))
+      let station = elapsed < approach ? from + (dock - from) * Curve.ease(elapsed / approach) : dock + (to - dock) * Curve.ease((elapsed - depart) / (travel - approach))
       let p = ferryPath(station), step: CGFloat = from < to ? 0.016 : -0.016
       return .init(id: "river-ferry", x: p.x, y: p.y, kind: .ferry(ahead: ferryPath(station + step), behind: ferryPath(station - step), station: station),
         reasonText: docked ? "Moored at the dock" : "Crossing the river", portCall: docked ? .docked(remaining: depart - elapsed) : .crossing) } }
@@ -3161,7 +3166,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       ferry.reasonText = "Ferry halted · abyssal surge" }
     return ferry }
   static func ferryPath(_ station: CGFloat) -> CGPoint { if station == ferryDock.station { return ferryDock.mooring }
-    let inset = CityScape.riverHalfWidth(station) - FerryDock.mooringInset, blend = cityEase(1 - abs(station - ferryDock.station) / 0.11)
+    let inset = CityScape.riverHalfWidth(station) - FerryDock.mooringInset, blend = Curve.ease(1 - abs(station - ferryDock.station) / 0.11)
     return .init(city: CityScape.riverPoint(station, lateral: ferryDock.side * inset * blend)) }
   struct AmbientTraffic: Sendable { private struct Seed: Sendable { let id: String, route: Int, speed, start, brightness: Double, forward: Bool }
     private let lanes: [(inbound: CityPathGraph.Path, outbound: CityPathGraph.Path, length: Double)], seeds: [Seed]

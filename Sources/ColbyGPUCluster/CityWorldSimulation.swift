@@ -78,7 +78,7 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         (self.slot, self.role, self.reserve, self.phase, self.lane, self.target, self.deployedMask) = (slot, role, reserve, phase, lane, target, deployedMask)
         berth = lane
         let kind: Locomotion.Kind = role == .ufo ? .ufo : air != nil ? .heli : role == .kaiju ? .kaiju : role == .golem ? .golem : .truck
-        body = .init(id: 0x40000000 + UInt32(slot), kind: kind, plot: 0, p: .init(Float(lane.start.x), Float(lane.start.y), role == .ufo ? 23 : 0), hp: 1)
+        body = .init(id: CityIdentity.responder.id(UInt32(slot)), kind: kind, plot: 0, p: .init(Float(lane.start.x), Float(lane.start.y), role == .ufo ? 23 : 0), hp: 1)
         body.owner = .crew(slot); body.ctl = air.map(Locomotion.Controller.air) ?? .hold }
     func height(_ alpha: Double) -> CGFloat { CGFloat(body.position(alpha).z) }
     mutating func syncBody() { let p = lane.point(s), a = lane.point(prevS)
@@ -152,11 +152,20 @@ enum Motion {
     static func date(_ beat: Double) -> Date { Date(timeIntervalSinceReferenceDate: beat) } }
 struct Impact: Sendable { let job: String, grand, handoff: Bool
     var siblings: [String] = [], violent = false }
+struct FrameTime: Sendable {
+    // Display link and wall time have different epochs. Convert once, before
+    // handing the same target instant to the camera and simulation.
+    let date: Date
+    init(target: TimeInterval, mediaNow: TimeInterval, wallNow: Date) {
+        date = wallNow + (target - mediaNow)
+    }
+}
 struct WorldClock: Sendable {
     static let dt = 0.25
     var simTime = 0.0, step = 0, acc = 0.0
     private var last: Date?
     private(set) var skipped = 0..<0
+    var tickDuration: Double { Double(step == skipped.upperBound ? skipped.count + 1 : 1) * Self.dt }
     func isWake(at date: Date, after gap: TimeInterval = 60) -> Bool { last.map { date.timeIntervalSince($0) > gap } ?? false }
     mutating func follow(_ source: Self?, at date: Date, paused: Bool, tick: (Self, Date) -> Void) {
         guard let source else { advance(to: date, paused: paused, tick: tick); return }
@@ -201,17 +210,20 @@ struct WorldSky: Sendable {
     var atmosphere = CityAtmosphere.june
     var storm: Double { atmosphere.storm }
     var queueTarget = 0.0
-    private var sampledAt: Date?, gradeAt: Date?
+    private var gradeAt: Date?
+    static let campusZone = TimeZone(identifier: "America/New_York")!
+    static func localSeconds(at date: Date, in zone: TimeZone = campusZone) -> Double {
+        date.timeIntervalSince1970 + Double(zone.secondsFromGMT(for: date))
+    }
+    static func hour(at date: Date) -> Double { Motion.cycle(localSeconds(at: date), period: 86_400) / 3600 }
     private var queueStorm = 0.0
     var tier: WeatherTier { WeatherTier(storm: queueStorm) }
-    mutating func advance(queue: Double, at date: Date, demo: Bool = false, dayFraction: Double? = nil,
+    mutating func advance(queue: Double, at date: Date, dt: Double, demo: Bool = false, dayFraction: Double? = nil,
                           stormOverride: Double? = nil, airOverride: Double? = nil, dread: Double = 0, fire: Double = 0, wind: Double = 0) {
         queueTarget = queue
-        let dt = sampledAt.map { max(0, date.timeIntervalSince($0)) } ?? WorldClock.dt
-        let initial = sampledAt == nil
-        sampledAt = date
+        let initial = gradeAt == nil
         func smooth(_ x: Double, _ target: Double, rise: Double, fall: Double) -> Double {
-            x + (target - x) * -expm1(-dt / (target > x ? rise : fall)) }
+            x + (target - x) * Curve.lag(dt, target > x ? rise : fall) }
         var a = atmosphere
         let solar = CityPalette.solarGeometry(date), pin = CityPalette.pinnedDayFraction
         a.dayOfYear = CityPalette.pinnedDayOfYear ?? (demo || pin != nil ? CityPalette.midsummer : solar.dayOfYear)
@@ -459,7 +471,7 @@ struct Isles: Equatable, Sendable {
     mutating func step(_ k: Int, dt: Float) -> (splash: Int, blast: Float, dust: Int) {
         let target = hT[k], h0 = h[k]
         previous[k] = .init(tilt[k].x, tilt[k].y, z[k])
-        h[k] += (target - h0) * min(1, dt / (target < h0 ? 6 : 45 / (1 + 5 * rig[k])))
+        h[k] += (target - h0) * Curve.lag(dt, (target < h0 ? 6 : 45 / (1 + 5 * rig[k])))
         let water = Float(CanyonTerrain.waterZ), zT = rest[k] + (zf[k] - rest[k]) * h[k], z0 = z[k], v = vz[k]
         let sub = Curve.ss(0, 2, water - (z0 - depth[k]))
         // A tethered hull is hauled out of the water: the rig carries it, so it stops fighting water drag on the way up.
@@ -475,9 +487,9 @@ struct Isles: Equatable, Sendable {
         splash[k] += dt * area[k] / 40 * entry
         blast[k] += 0.02 * area[k] * vz[k] * vz[k] * dt * Curve.ss(-0.5, 0.5, water - (z[k] - depth[k])) * (vz[k] < 0 ? 1 : 0)
         dust[k] += dt * (2 * abs(vz[k]) + 40 * simd_length(tilt[k] - prev) / max(dt, 1e-3)) * Curve.ss(0.02, 0.3, abs(vz[k]) + wreck[k] * 0.1)
-        let w = wreck[k], wT = wreckT[k]; wreck[k] += (wT - w) * min(1, dt / (wT > w ? 4 : 60))
-        rig[k] += (pull[k] - rig[k]) * min(1, dt / (pull[k] > rig[k] ? 4 : 2)); pull[k] = 0
-        salvaged[k] *= 1 - Curve.ss(0.15, 0.02, wreck[k]) * min(1, dt / 30)
+        let w = wreck[k], wT = wreckT[k]; wreck[k] += (wT - w) * Curve.lag(dt, (wT > w ? 4 : 60))
+        rig[k] += (pull[k] - rig[k]) * Curve.lag(dt, (pull[k] > rig[k] ? 4 : 2)); pull[k] = 0
+        salvaged[k] *= 1 - Curve.ss(0.15, 0.02, wreck[k]) * Curve.lag(dt, 30)
         func age(_ a: inout Float, _ weight: Float) { a += dt * weight - a * (1 - weight) * dt / 30 }
         age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * (1 - wreck[k])); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
         let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
@@ -1830,7 +1842,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         }
         let depth = level / max(0.000001, 1 - level)
         let reach = CGFloat(0.94 - 0.64 * CitySkyOmens.phi(depth / 3) / (1 + tentacleFlinch * 0.3))
-        tentacleReach += (reach - tentacleReach) * CGFloat(-expm1(-dt / 0.55))
+        tentacleReach += (reach - tentacleReach) * CGFloat(Curve.lag(dt, 0.55))
         if abyss == nil && level < 0.001 {
             tentacles.removeAll(keepingCapacity: true); return
         }
@@ -1877,7 +1889,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let contact = CityScale.titanReach + CityScale.kaijuReach
         let distance = golem.cityDistance(kaiju)
         let tension = Curve.ss(Double(contact + 2.4), Double(contact), Double(distance))
-        clash += (tension - clash) * (-expm1(-WorldClock.dt / 0.36))
+        clash += (tension - clash) * (Curve.lag(WorldClock.dt, 0.36))
         let a = crews[k].body.p, b = crews[g].body.p
         if tension > 0 {
             if distance < contact {
@@ -2556,17 +2568,17 @@ final class CityWorldSimulation {
         let layout = CityFantasyLayout.make(scape: scape, staticPaths: p, graph: world.navigation.graph, occupancy: world.occupancy, roadCondition: roads)
         fantasyCache = (world.key, layout)
         return layout }
-    func triggerFerryHorn(at date: Date = Date.now) { if ferryHorn != date { ferryHorn = date } }
-    func triggerCampfireStoke(index: Int, at date: Date = Date.now) { guard index >= 0, campfireStokes[index] != date else { return }
+    func triggerFerryHorn(at date: Date) { if ferryHorn != date { ferryHorn = date } }
+    func triggerCampfireStoke(index: Int, at date: Date) { guard index >= 0, campfireStokes[index] != date else { return }
         campfireStokes = campfireStokes.filter { $0.value + CityCampgroundState.stokeDuration > date }
         campfireStokes[index] = date }
     nonisolated static func eventProgress(since start: Date?, duration: TimeInterval, at date: Date) -> Double? { start.map(date.timeIntervalSince).flatMap { $0 >= 0 && $0 < duration ? $0 / duration : nil } }
-    func triggerKaijuRoar(at date: Date = Date.now) {
+    func triggerKaijuRoar(at date: Date) {
         if salute.map({ $0.start < date }) ?? true { salute = .init(start: date, reasonText: "Saluting a visitor") } }
-    func triggerUFOInvestigate(at date: Date = Date.now) { if ufoVisit != date { ufoVisit = date } }
-    func triggerBalloonBurner(at date: Date = Date.now) { if burner != date { burner = date } }
-    func triggerTitanWink(at date: Date = Date.now) { if titanWinkUntil != date.addingTimeInterval(3.5) { titanWinkUntil = date.addingTimeInterval(3.5) } }
-    func triggerCorgiJoy(plotID: String, at date: Date = Date.now) { agentCache?.system.reactToActivityCorgi(plotID: plotID, at: date) }
+    func triggerUFOInvestigate(at date: Date) { if ufoVisit != date { ufoVisit = date } }
+    func triggerBalloonBurner(at date: Date) { if burner != date { burner = date } }
+    func triggerTitanWink(at date: Date) { if titanWinkUntil != date.addingTimeInterval(3.5) { titanWinkUntil = date.addingTimeInterval(3.5) } }
+    func triggerCorgiJoy(plotID: String, at date: Date) { agentCache?.system.reactToActivityCorgi(plotID: plotID, at: date) }
     func telemetryDirectives(scape: CityScape, telemetry: GPUTelemetrySnapshot, date: Date) -> CityTelemetryDirectives {
         let freshness = telemetry.freshness(at: date)
         if let (f, cues) = telemetryCache, f == freshness, cues.nextLeaseExpiry.map({ date < $0 }) != false { return cues }
@@ -3112,7 +3124,7 @@ final class CityWorldSimulation {
             if let sample = skySample, tick >= sample.date { skySample = nil; state.sky.queueTarget = sample.queue }
             let previous = state.sky.tier
             let dread = 0.6 * state.cthulhuRise + 0.4 * state.dread
-            state.sky.advance(queue: state.sky.queueTarget, at: tick, demo: demo, dayFraction: demo ? sample?.t : nil,
+            state.sky.advance(queue: state.sky.queueTarget, at: tick, dt: state.clock.tickDuration, demo: demo, dayFraction: demo ? sample?.t : nil,
                 stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: airOverride, dread: dread,
                 fire: state.fireMass, wind: m.wind)
             if state.sky.tier != previous {
@@ -3448,8 +3460,7 @@ struct CitySceneEntity: Equatable {
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
         // A long tail or an outstretched wing can pull the envelope centre
         // far behind the feet. Use the actual support for ambiguous overlaps.
-        let center = support.map { $0.x + $0.y } ?? box.centroidKey
-        let key = sortKey.map { center + ($0 - center).clamped(to: -0.01...0.01) } ?? center
+        let key = sortKey ?? support.map { IsoProjection.sortKey($0) } ?? box.centroidKey
         (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, key, target, hits, radius)
         self.box = box
         let limit = box.projectedBounds.insetBy(dx: -8, dy: -8)
@@ -3894,7 +3905,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                     multiHost: (bindings?.count ?? 0) > 1, slots: bindings?.first(where: { $0.host == n.name })?.plotIDs.count ?? 1,
                     stale: stale, since: since)
                 if let rate = deep.writes {
-                    let prior = writeEMA[id] ?? rate, ema = prior + (rate - prior) * -expm1(-dt / 900)
+                    let prior = writeEMA[id] ?? rate, ema = prior + (rate - prior) * Curve.lag(dt, 900)
                     writeEMA[id] = ema
                     deep.pulse = Curve.ss(2, 6, rate / max(1e6, ema))
                 } else if job == nil { writeEMA[id] = nil }
@@ -4546,8 +4557,8 @@ struct ClusterMood: Sendable, Equatable {
     let ownJobPlotIDs, activePlotIDs, drainedPlotIDs: [String]
     private static let bands: [(wind: Double, gust: Double, tempo: Double)] = [
         (0.08, 0.16, 1), (0.32, 0.18, 1.5), (0.58, 0.16, 1.8), (0.82, 0.18, 2.4)]
-    private static func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
-    static func wind(tier: WeatherTier, load: Double) -> Double { bands[tier.rawValue].wind + bands[tier.rawValue].gust * unit(load) }
+
+    static func wind(tier: WeatherTier, load: Double) -> Double { bands[tier.rawValue].wind + bands[tier.rawValue].gust * Curve.unit(load) }
     static func build(scape: CityScape, identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, tier: WeatherTier = .calm, now: Date, vitals: ClusterVitals? = nil) -> Self {
         let load = (vitals ?? .build(scape: scape, pendingCount: 0)).allocationFraction
         let readings = telemetry.freshness(at: now) == .fresh ? telemetry.nodes : [:]

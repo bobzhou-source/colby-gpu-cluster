@@ -341,7 +341,7 @@ struct WorldSpace: Sendable {
                                   zombiePlot: b.kind == .zombie && b.vitality > 0 ? b.plot : nil)) }
   mutating func insert(_ hull: Locomotion.VehicleHull, carrier: Int? = nil, speed: Float = 0) {
     let style = hull.style
-    insert(hull.center, .init(id: 0, kind: carrier == nil ? .car : .truck, radius: Float(hypot(style.length, style.width) / 2),
+    insert(hull.center, .init(id: CityIdentity.hull.id(UInt32(positions.count)), kind: carrier == nil ? .car : .truck, radius: Float(style.turningRadius),
                               z: hull.z, heading: hull.heading, style: style, carrier: carrier, speed: speed)) }
   // Heat dispatch and patrol must reserve the same swept hull as each step.
   // A smoothed A* edge may cross an entire parking row between its endpoints.
@@ -428,10 +428,15 @@ struct WorldSpace: Sendable {
 }
 /// W37 progression curves (§0.1): C¹ ramps and asymptotic saturations; `ss` accepts reversed edges.
 enum Curve {
-  @inline(__always) static func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
-  @inline(__always) static func ss(_ a: Float, _ b: Float, _ x: Float) -> Float { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+  @inline(__always) static func unit<T: BinaryFloatingPoint>(_ x: T) -> T { x.isFinite ? min(1, max(0, x)) : 0 }
+  @inline(__always) static func ease<T: BinaryFloatingPoint>(_ x: T) -> T {
+    let t = unit(x); return t * t * (3 - 2 * t) }
+  @inline(__always) static func ss<T: BinaryFloatingPoint>(_ a: T, _ b: T, _ x: T) -> T { ease((x - a) / (b - a)) }
+  @inline(__always) static func lag(_ dt: Double, _ tau: Double) -> Double { psi(dt / tau) }
+  @inline(__always) static func lag(_ dt: Float, _ tau: Float) -> Float { psi(dt / tau) }
+  @inline(__always) static func psi(_ x: Double) -> Double { -expm1(-x) }
   @inline(__always) static func phi(_ x: Float) -> Float { x / (1 + x) }
-  @inline(__always) static func psi(_ x: Float) -> Float { 1 - exp(-x) }
+  @inline(__always) static func psi(_ x: Float) -> Float { -expm1(-x) }
   @inline(__always) static func lg(_ x: Float) -> Float { log1p(max(0, x)) }
   @inline(__always) static func soft(_ x: Float, _ k: Float) -> Float { (1 + k) * x / (1 + k * x) }
   /// C¹ continuation past an old ceiling: identity up to 1, then rising asymptotically toward `1 + headroom`.
@@ -631,11 +636,11 @@ struct CrewFlight: Sendable { let home: CGPoint
     let cruise = sky ? max(launchZ, skyCruise) : ship ? max(12, deck + 8) : 21, end = back ? (sky ? skyCruise : 0) : hover
     let liftOff = sky ? max(0.5, (cruise - launchZ) / 12) : launchZ == 0 ? 0.75 : 0.5, settle = sky ? max(0.75, abs(end - cruise) / 12) : 0.75
     let travel = sky ? max(0.75, c.lane.length * 1.5 / 53) : ship ? max(1.5, c.lane.length / 14) : min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
-    c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
-    c.body.p.z = Float(launchZ + (cruise - launchZ) * cityEase(age / liftOff) + (end - cruise) * cityEase(descent / settle))
+    c.prevS = c.s; c.s = c.lane.length * Curve.ease((age - liftOff) / travel)
+    c.body.p.z = Float(launchZ + (cruise - launchZ) * Curve.ease(age / liftOff) + (end - cruise) * Curve.ease(descent / settle))
     // Crab into the drop run parallel to the island frontage as forward speed falls away.
     if c.role == .fire && !back && descent > -0.5 {
-      let h = c.lane.heading, turn = atan2(h.dy, abs(h.dx)) * (1 - cityEase(descent + 0.5))
+      let h = c.lane.heading, turn = atan2(h.dy, abs(h.dx)) * (1 - Curve.ease(descent + 0.5))
       bearing = CGVector(dx: copysign(cos(turn), h.dx), dy: sin(turn)) }
     guard descent >= settle + 0.25 else { return }
     (c.phase, c.since) = (back ? .idle : .onScene, now)
@@ -692,31 +697,51 @@ extension Locomotion {
         rail.advance(min(distance, gap), dt: WorldClock.dt / 4) }
       c.body.ctl = .lane(rail); c.s = rail.s }
     c.syncBody() } }
+// The high nibble is a namespace; the low 28 bits are local to one world.
+// Routes may reuse serials next step. Live bodies must not reuse a serial.
+enum CityIdentity: UInt32, CaseIterable {
+  case resident = 0, worker, rider, vehicle, responder, hull, sheltered, tip, foot, convoy, visitor, route = 13
+  private static let shift = 28
+  private static let mask: UInt32 = (1 << shift) - 1
+  func id(_ serial: UInt32) -> UInt32 {
+    precondition(serial <= Self.mask)
+    return rawValue << Self.shift | serial
+  }
+  func contains(_ id: UInt32) -> Bool { id >> Self.shift == rawValue }
+  func issue(_ next: inout UInt32) -> UInt32 {
+    defer { next += 1 }
+    return id(next)
+  }
+  static func workerName(_ id: UInt32) -> String {
+    precondition(worker.contains(id))
+    return "p-" + String(id & mask, radix: 16)
+  }
+}
 struct Locomotion: Sendable {
   struct Trait: Sendable {
     let radius, mass, vmax, stepH: Float
-    var height: Float = 1.75
+    var height: Float = Float(CityScale.humanHeight)
     var health: Int8 = 1, crew = false, trooper = false, crushes = false, crushable = false, flies = false
     func crushes(_ other: Trait) -> Bool { crushes && other.crushable && mass >= 25 * other.mass } }
   enum Kind: UInt8, CaseIterable, Sendable { case zombie, rifle, heavy, hazmat, runner, fireman, worker, civilian, dog, golem, kaiju, car, truck, heli, ufo, flyer
     private static let traits = allCases.map(\.definition)
     var trait: Trait { Self.traits[Int(rawValue)] }
+    private var vehicle: CityScale.Vehicle { self == .car ? .sedan : .serviceTruck }
     private var definition: Trait { switch self {
-    case .civilian: .init(radius: 0.28, mass: 70, vmax: 3.6, stepH: 0.65)
-    case .dog: .init(radius: 0.18, mass: 12, vmax: 4.2, stepH: 0.4)
-    case .zombie: .init(radius: 0.3, mass: 70, vmax: 6, stepH: 0.65, health: 2)
-    case .runner: .init(radius: 0.28, mass: 70, vmax: 3.2, stepH: 0.65)
-    case .rifle, .hazmat, .fireman, .worker: .init(radius: 0.3, mass: 90, vmax: 3.2, stepH: 0.65, health: self == .rifle || self == .hazmat ? 2 : 1, crew: true, trooper: self == .rifle || self == .hazmat)
-    case .heavy: .init(radius: 0.32, mass: 110, vmax: 3.2, stepH: 0.65, health: 3, crew: true, trooper: true)
+    case .civilian: .init(radius: Float(CityScale.walkerRadius), mass: 70, vmax: 3.6, stepH: 0.65)
+    case .dog: .init(radius: Float(CityScale.dogRadius), mass: 12, vmax: 4.2, stepH: 0.4, height: Float(CityScale.corgiHeight))
+    case .zombie: .init(radius: Float(CityScale.uniformRadius), mass: 70, vmax: 6, stepH: 0.65, health: 2)
+    case .runner: .init(radius: Float(CityScale.walkerRadius), mass: 70, vmax: 3.2, stepH: 0.65)
+    case .rifle, .hazmat, .fireman, .worker: .init(radius: Float(CityScale.uniformRadius), mass: 90, vmax: 3.2, stepH: 0.65, health: self == .rifle || self == .hazmat ? 2 : 1, crew: true, trooper: self == .rifle || self == .hazmat)
+    case .heavy: .init(radius: Float(CityScale.armouredRadius), mass: 110, vmax: 3.2, stepH: 0.65, health: 3, crew: true, trooper: true)
     case .kaiju: .init(radius: Float(CityScale.kaijuRadius), mass: 2e6, vmax: 3.2, stepH: 4, height: Float(CityScale.kaijuHeight), crushes: true)
     case .golem: .init(radius: Float(CityScale.titanRadius), mass: 40000, vmax: 2.4, stepH: 1.2, height: Float(CityScale.titanHeight))
-    case .car, .truck: .init(radius: self == .car ? 0.95 : 1.25, mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, height: self == .car ? 1.5 : 3.2, crushable: true)
+    case .car, .truck: .init(radius: Float(vehicle.turningRadius), mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, height: Float(vehicle.height), crushable: true)
     case .heli, .ufo, .flyer: .init(radius: self == .ufo ? 4 : self == .heli ? 2 : 3, mass: self == .flyer ? 0 : 5000, vmax: self == .ufo ? 53 / 1.5 : 53, stepH: 0, height: 2.2, flies: true) } }
     var trooper: Bool { trait.trooper }; var crew: Bool { trait.crew }
     var health: Int8 { trait.health }; var vmax: Float { trait.vmax } }
   enum Owner: Equatable, Sendable { case combat, citizen(UInt32), car(String), crew(Int), flyer(Int) }
-  // Labor serials occupy a signed-Int32-safe namespace distinct from ambient walkers and emergency rosters.
-  static let laborBodyBase: UInt32 = 0x1000_0000
+
   enum Controller: Sendable { case flow(FlowClass), seek(SIMD3<Float>), script, hold, combat, ride(host: String, seat: Int); indirect case lane(Locomotion.Lane), air(CrewFlight) }
   static func limit(_ v: SIMD2<Float>, _ cap: Float) -> SIMD2<Float> { let d = simd_length_squared(v); return d > cap * cap ? v * (cap / sqrt(d)) : v }
   // Bodies move between partitions when their controller changes. Seated people have no
@@ -745,8 +770,7 @@ struct Locomotion: Sendable {
     var serial: UInt32 = 0
     plans.begin(step)
     medicine.step(dt: WorldClock.dt, street: &table.street, field: &table.active) { a, b, travel in
-      defer { serial &+= 1 }
-      guard plans.admit(0xD000_0000 | serial) else { return nil }
+      guard plans.admit(CityIdentity.route.issue(&serial)) else { return nil }
       return graph.medicalRoute(from: a, to: b, ambulance: travel == .ambulance)
     }
     streetTransfers.append(contentsOf: medicine.drainTransfers())
@@ -808,7 +832,7 @@ struct Locomotion: Sendable {
     return pressure }
   private mutating func indexFleet(_ crews: [Crew]) {
     occupancy.reset()
-    for foot in planted { occupancy.insert(foot, .init(id: .max, kind: .kaiju, radius: CityScale.footRadius)) }
+    for (i, foot) in planted.enumerated() { occupancy.insert(foot, .init(id: CityIdentity.foot.id(UInt32(i)), kind: .kaiju, radius: CityScale.footRadius)) }
     for c in crews where !c.body.kind.trait.flies {
       if let hull = c.groundHull(1) { occupancy.insert(hull, carrier: c.slot) }
       else if !c.role.isVehicle { occupancy.insertCrew(c) } }
@@ -1049,7 +1073,7 @@ struct Locomotion: Sendable {
           let b = boxes[i]
           if max(top, tile(b.minY)) == row, max(left, tile(b.minX)) == col { visit(i, b) } } } } } }
   mutating func spawn(_ kind: Kind, _ plot: UInt16, _ p: SIMD3<Float>, slot: Int = -1, member: Int = 0) {
-    let id = table.nextID; table.nextID += 1
+    let id = CityIdentity.resident.issue(&table.nextID)
     bodies.append(.init(id: id, kind: kind, plot: plot, p: p, hp: kind.health, slot: slot, member: member)) }
   mutating func staff(_ crews: [Crew], capacity: Int = Crew.stationCapacity) {
     // Fill active seats across the fleet first; the last residents take relief seats.
@@ -1072,7 +1096,7 @@ struct Locomotion: Sendable {
         // A scenario may start mid-call with members already standing on the ground.
         if i < squad.count, bodies.contains(where: { $0.slot == c.slot && $0.member == i }) { continue }
         let kind: Kind = i < squad.count ? squad[i] : .civilian
-        let id = UInt32(0x20000000 + c.slot * 256 + i)
+        let id = CityIdentity.rider.id(UInt32(c.slot) << 8 | UInt32(UInt8(i)))
         var b = Body(id: id, kind: kind, plot: 0, p: c.body.p, hp: kind.health, slot: c.slot, member: i)
         b.ctl = .hold; riders.append(b) }
       table.seats[c.slot] = riders } }
@@ -1423,7 +1447,7 @@ struct Locomotion: Sendable {
     var kept = 0
     for i in table.street.indices {
       let id = table.street[i].id
-      if id >> 28 == Self.laborBodyBase >> 28, table.street[i].kind == .civilian, table.street[i].surface == .ground,
+      if CityIdentity.worker.contains(id), table.street[i].kind == .civilian, table.street[i].surface == .ground,
          table.street[i].vitality > 0, table.street[i].owner == .citizen(id) {
         // Street bodies can have a multi-tick walk stride. Contact is against the
         // interpolated position, not the scheduled endpoint of that stride.
@@ -1667,7 +1691,7 @@ struct WorldField: Sendable {
     var integrity = Hardware(), trench: [CGPoint]?
     var id: UInt64 { UInt64(a) << 32 | UInt64(b) }
     mutating func advance(dt: Double) {
-      speed += (target - speed) * -expm1(-dt / (1.5 * Double(hops)))
+      speed += (target - speed) * Curve.lag(dt, 1.5 * Double(hops))
       phase += dt * speed * Double(Structure.spanSpeed(Float(integrity.x)))
     }
     static func links(scape: CityScape, sites: [String: SiteLifecycle], telemetry: GPUTelemetrySnapshot) -> [Self] {
@@ -3555,11 +3579,12 @@ extension Locomotion {
   mutating func seedHomes(_ households: [UInt16: Int]?, field f: WorldField) {
     // Detached worlds use one full-strength outbreak (14 infected, one runner)
     // and up to three spill residents per plot. Live worlds supply their budget.
-    var next: UInt32 = 0x60000000
+    var next = CityIdentity.sheltered.id(0)
     for ord in f.plotRects.indices.dropFirst() {
       let key = UInt16(ord), count = households.map { $0[key] ?? 0 } ?? Self.householdSize
       guard count > 0 else { continue }
       let end = next + UInt32(count)
+      precondition(CityIdentity.sheltered.contains(end - 1))
       table.homes[key] = next..<end; next = end } }
   private mutating func emerge(_ ord: UInt16, as kind: Kind, at p: SIMD3<Float>, step: Int, camp: Int = -1) {
     let ids = table.homes[ord]!, id = ids.lowerBound

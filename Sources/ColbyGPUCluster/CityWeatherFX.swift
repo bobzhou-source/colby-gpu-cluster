@@ -7,7 +7,7 @@ import Synchronization
 struct RGB: Equatable, Sendable {
     let r, g, b: Double
     static func mix(_ a: RGB, _ b: RGB, _ t: Double) -> RGB { RGB(r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t) }
-    var color: Color { Color(red: unit(r / 255), green: unit(g / 255), blue: unit(b / 255)) } }
+    var color: Color { Color(red: Curve.unit(r / 255), green: Curve.unit(g / 255), blue: Curve.unit(b / 255)) } }
 
 struct CityPaletteFrame: Equatable, Sendable { let key: Int, sample: CityPalette.Sample }
 
@@ -199,12 +199,12 @@ enum CityPalette {
         var moonOpacity: Double { 1 - sunOpacity } }
     @TaskLocal static var pinnedDayFraction: Double?
     /// USNO low-precision sun from UTC: sunrise 0.25, noon 0.5, sunset 0.75, independent of the Mac's zone and DST.
-    static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double { solarGeometry(date, latitude: latitude, longitude: longitude).t }
+    static func solarDayFraction(_ date: Date) -> Double { solarGeometry(date).t }
     /// W38 season pin; pinned fixtures and demo mode default to June 21 (doy 172) so W37 lighting is reproduced exactly.
     @TaskLocal static var pinnedDayOfYear: Double?
-    static let midsummer = 172.0, latitude = 44.563
+    static let midsummer = 172.0, latitude = 44.563, longitude = -69.662
     /// One ecliptic/declination computation shared by the day clock and the season (W38 §3.1).
-    static func solarGeometry(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> (t: Double, dayOfYear: Double, dec: Double) {
+    static func solarGeometry(_ date: Date) -> (t: Double, dayOfYear: Double, dec: Double) {
         let rad = Double.pi / 180, days = date.timeIntervalSince1970 / 86_400, d = days - 10_957.5, g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d
         let ecliptic = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad, obliquity = (23.439 - 3.6e-7 * d) * rad, dec = asin(sin(obliquity) * sin(ecliptic)), phi = latitude * rad, h0 = -0.833 * rad
         let eqt = remainder(q - atan2(cos(obliquity) * sin(ecliptic), cos(ecliptic)) / rad, 360), hour = Motion.cycle(days + (longitude + eqt) / 360, period: 1) * 2 * .pi - .pi
@@ -274,14 +274,14 @@ enum CityPalette {
     static func sample(t: Double) -> Sample {
         let t = Motion.cycle(t, period: 1), i = stops.dropFirst().firstIndex { t <= $0.time } ?? stops.count - 1
         let a = stops[i - 1], b = stops[i], lower = colors[a.colors], upper = colors[b.colors]
-        let f = smooth((t - a.time) / (b.time - a.time))
+        let f = Curve.ease((t - a.time) / (b.time - a.time))
         // Ease the reversal at either horizon; keep the center of the track unchanged.
         let p = 1 - abs(1 - abs(2 * t - 0.5)), phase = 0.5 - abs(t - 0.5), edge = min(p, 1 - p), u = min(1, edge / 0.04)
         let shoulder = edge * u * (2 - u), sun = p < 0.5 ? shoulder : 1 - shoulder
         let horizon = RGB.mix(lower.horizon, upper.horizon, f)
         return Sample(t: t, skyTop: .mix(lower.top, upper.top, f), skyHorizon: horizon, tintAmount: a.tint + (b.tint - a.tint) * f,
                       night: a.night + (b.night - a.night) * f, dayAmount: phase > 0.25 ? sin(.pi * sun) : 0,
-                      sunProgress: sun, sunOpacity: smooth(unit((phase - 0.23) / 0.04))) }
+                      sunProgress: sun, sunOpacity: Curve.ease(Curve.unit((phase - 0.23) / 0.04))) }
 }
 
 enum CalmCityStyle {
@@ -299,8 +299,7 @@ enum CalmCityStyle {
         return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
     static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) } }
 
-private func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
-private func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
+
 typealias CloudShadow = (x: CGFloat, y: CGFloat, radiusX: CGFloat, radiusY: CGFloat, alpha: Double, darkness: Double)
 
 enum AmbientKind: Int, Sendable { case butterfly, firefly, petal, leaf }
@@ -315,7 +314,7 @@ enum CityWeatherFX {
     fileprivate static func noise(_ a: Int, _ b: Int) -> Double {
         let h = hash(a, b)
         return Double((h == .min ? 0 : abs(h)) % 10_000) / 9_999 }
-    static func cloudDriftSpeed(wind: Double) -> Double { 0.004 + 0.016 * unit(wind) }
+    static func cloudDriftSpeed(wind: Double) -> Double { 0.004 + 0.016 * Curve.unit(wind) }
     static func wrappedCloudX(seed: Double, travel: Double, padding: Double) -> Double { Motion.cycle(seed + travel + padding, period: 1 + 2 * padding) - padding }
     static func celestialVisibility(overcast: Double) -> Double { 1 - 0.8 * overcast }
     static func starTwinkle(index: Int, time: TimeInterval) -> Double {
@@ -324,7 +323,7 @@ enum CityWeatherFX {
         let w = Double(worldBounds.width), h = Double(worldBounds.height)
         guard w > 1, h > 1, w.isFinite, h.isFinite else { return [] }
         let dark = 0.22 + 0.2 * cloud, fade = (1 - Curve.ss(0.6, 0.95, cloud)) * (0.14 + 0.08 * cloud)
-        let speed = time * (0.35 + unit(wind) * 2.2)
+        let speed = time * (0.35 + Curve.unit(wind) * 2.2)
         return (0..<12).compactMap { i in
             let alpha = fade * Curve.ss(Double(i) / 12, Double(i + 1) / 12, 1.4 * cloud)
             guard alpha >= 0.02 else { return nil }
@@ -332,7 +331,7 @@ enum CityWeatherFX {
             return (worldBounds.minX + Motion.cycle(noise(i, 1) * w + drift, period: w), worldBounds.minY + Motion.cycle(noise(i, 2) * h + drift * 0.32, period: h),
                     radius, radius * (0.52 + noise(i, 5) * 0.22), alpha * (0.8 + 0.2 * noise(i, 6)), dark) } }
     static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout CityInk, sample: CityPalette.Sample, visible: CGRect) {
-        let visibility = smooth(unit(1 - sample.night / 0.30))
+        let visibility = Curve.ease(Curve.unit(1 - sample.night / 0.30))
         for s in shadows where s.alpha * visibility > 0.02 && min(s.radiusX, s.radiusY) > 0.2 {
             let p = IsoProjection.project(s.x, s.y), span = hypot(s.radiusX, s.radiusY)
             let ry = IsoProjection.fy * span, rx = 2 * IsoProjection.s * s.radiusX * s.radiusY / span
@@ -554,7 +553,7 @@ enum CityWeatherFX {
             warmMix = Curve.ss(0.40, 0.50, load)
             emberMix = Curve.ss(0.70, 0.80, load)
             (rise, strength, rate) = (1.65 + 1.25 * level, (0.22 + 0.54 * level) * Curve.ss(0.40, 0.45, load), 1.5 + 1.32 * level)
-            shimmer = 0.35 * smooth(unit(Double((thermal - 0.45) / 0.45)))
+            shimmer = 0.35 * Curve.ease(Curve.unit(Double((thermal - 0.45) / 0.45)))
         }
     }
     static func warmGlow(thermal: Float, night: Double, at point: CityWorldAnchor) -> CityPixelLight? {
@@ -569,11 +568,11 @@ enum CityWeatherFX {
     static func drawIslandCrystalGlow(context: inout CityInk, at p: CGPoint, load: Double,
                                       time: TimeInterval, era: CityRuntimeEra, crystalBlue: Bool) {
         let maturity = Double(era.rawValue) / 5, pulse = 0.85 + 0.15 * Motion.wave(time, hz: 2.2 / (2 * .pi))
-        let glow = min(1, (0.16 + 0.62 * unit(load) + 0.24 * maturity) * pulse)
+        let glow = min(1, (0.16 + 0.62 * Curve.unit(load) + 0.24 * maturity) * pulse)
         let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)
         CityPixelGrid.wash(&context, at: p, rx: 5 + 2 * maturity, ry: 7 + 4 * maturity, color: hue.color.opacity(0.42 * glow)) }
     static func drawArrivalDust(context: inout CityInk, at p: CGPoint, progress: Double) {
-        let alpha = 1 - unit(progress)
+        let alpha = 1 - Curve.unit(progress)
         guard alpha > 0.02 else { return }
         let path = Path { for i in 0..<22 {
             let angle = Double(i) * 2.399963, radius = (1.5 + progress * 7) * (0.35 + noise(i, 2) * 0.75)
@@ -581,7 +580,7 @@ enum CityWeatherFX {
             $0.addRect(grid.rect(p.x + cos(angle) * radius, p.y + sin(angle) * radius * squash, size, size)) } }
         fill(&context, path, .mix(Ink.road, Ink.paper, 0.4), alpha * 0.65) }
     static func drawEntranceFlare(context: inout CityInk, at p: CGPoint, progress: Double) {
-        let alpha = 1 - unit(progress), height = max(fxTexel, grid.snap(8 + unit(progress) * 18))
+        let alpha = 1 - Curve.unit(progress), height = max(fxTexel, grid.snap(8 + Curve.unit(progress) * 18))
         guard alpha > 0.02 else { return }
         let pigment = RGB.mix(Ink.paper, Ink.marigold, 0.3)
         rect(&context, p.x, p.y - height, fxTexel, height, pigment, alpha * 0.9)
@@ -589,7 +588,7 @@ enum CityWeatherFX {
         if alpha * 0.4 > 0.02 { CityPixelGrid.wash(&context, at: p, rx: 6 + progress * 4, ry: 3, color: Ink.marigold.color.opacity(alpha * 0.4)) }
     }
     static func drawHeartBurst(context: inout CityInk, at p: CGPoint, progress: Double) {
-        let alpha = 1 - unit(progress)
+        let alpha = 1 - Curve.unit(progress)
         guard alpha > 0.02 else { return }
         for i in 0..<3 {
             let x = p.x + CGFloat(i - 1) * (4 + progress * 6), y = p.y - (progress * 14 + CGFloat(i) * 2)
@@ -597,7 +596,7 @@ enum CityWeatherFX {
                 $0.addRect(grid.rect(x + dx * block, y + dy * block, width * block, block)) } }
             fill(&context, path, Ink.coral, alpha * (1 - Double(i) * 0.15)) } }
     static func drawHornSpark(context: inout CityInk, at p: CGPoint, progress: Double) {
-        let alpha = 1 - unit(progress), radius = 2 + unit(progress) * 8
+        let alpha = 1 - Curve.unit(progress), radius = 2 + Curve.unit(progress) * 8
         guard alpha > 0.02 else { return }
         for i in 0..<6 {
             let angle = Double(i) / 6 * Double.pi * 2, dx = cos(angle), dy = sin(angle)
@@ -1161,7 +1160,7 @@ enum CitySoundscape {
                 let heading = crew.air?.bearing ?? crew.lane.heading
                 let speed = Float(hypot(p.x - crew.position(0).x, p.y - crew.position(0).y) / WorldClock.dt)
                 let yaw = atan2(Double(heading.dy), Double(heading.dx))
-                let id = UInt32(truncatingIfNeeded: crew.slot) ^ 0x4000_0000
+                let id = crew.body.id
                 if crew.air != nil, crew.role != .ufo {
                     emitter(.rotor, at: at, speed: max(0.5, speed), yaw: yaw, seed: id)
                 } else if crew.role == .fire && crew.phase == .rolling {
@@ -1508,14 +1507,14 @@ extension CitySoundscape {
             zoom = glide(zoom, clip01(scene.zoom), 0.01324)
             // Duck the ambient bed only as the near field actually fills
             // in. An empty view has no distant crowd to bridge the crossfade.
-            let presence = ss(0.01, 0.08, sqrtf(max(0, level2.z)))
-            let airDB = -42 + 10 * ss(0, 0.267, zoom) - (8 + 6 * presence) * ss(0.42, 0.88, zoom)
-            let cityDB = -70 + 40 * ss(0.15, 0.50, zoom) + 4 * ss(0.45, 0.82, zoom) - 10 * presence * ss(0.66, 1, zoom)
-            let streetDB = -80 + 62 * ss(0.45, 0.80, zoom)
+            let presence = Curve.ss(0.01, 0.08, sqrtf(max(0, level2.z)))
+            let airDB = -42 + 10 * Curve.ss(0, 0.267, zoom) - (8 + 6 * presence) * Curve.ss(0.42, 0.88, zoom)
+            let cityDB = -70 + 40 * Curve.ss(0.15, 0.50, zoom) + 4 * Curve.ss(0.45, 0.82, zoom) - 10 * presence * Curve.ss(0.66, 1, zoom)
+            let streetDB = -80 + 62 * Curve.ss(0.45, 0.80, zoom)
             air = exp2f(airDB * 0.1660964); wash = exp2f(cityDB * 0.1660964); street = exp2f(streetDB * 0.1660964)
-            width = 0.25 + 0.75 * ss(0.30, 0.85, zoom)
-            cutoff = coefficient(1800 * exp2f(3.3 * ss(0.20, 0.80, zoom)))
-            reverb = 0.25 - 0.13 * ss(0.5, 0.9, zoom)
+            width = 0.25 + 0.75 * Curve.ss(0.30, 0.85, zoom)
+            cutoff = coefficient(1800 * exp2f(3.3 * Curve.ss(0.20, 0.80, zoom)))
+            reverb = 0.25 - 0.13 * Curve.ss(0.5, 0.9, zoom)
             weather += 0.01324 * (SIMD4(clip01(scene.rain), clip01(scene.snow), clip01(scene.wetness), clip01(scene.wind)) - weather)
             let crowd = log1pf(max(0, scene.density + 0.04 * scene.crowdFar) / 8)
             washActivity += 0.01324 * (SIMD4(min(2, crowd), min(2, log1pf(max(0, scene.trafficFar)) * 0.25),
@@ -1536,7 +1535,7 @@ extension CitySoundscape {
             hospitalLR = bed(hospitalLR, scene.hospitalPan)
             groanLR = bed(groanLR, scene.groanPan)
             // The thunder bed fills out the low end between strikes, but leaves ordinary rain alone.
-            let storm = ss(0.65, 1.05, scene.storm)
+            let storm = Curve.ss(0.65, 1.05, scene.storm)
             myth += 0.01324 * (SIMD2(clip01(scene.tide), storm) - myth)
             lantern = glide(lantern, 0.3 * clip01(scene.night) * clip01(scene.lantern) + clip01(scene.ballast), 0.01324)
             humWash = glide(humWash, min(1, scene.humFar * 0.04), 0.01324)
@@ -1603,7 +1602,7 @@ extension CitySoundscape {
                 if v.pointee.kind != .none { voiceMask |= 1 << i }
                 if v.pointee.kind == .ambulance { responding = max(responding, v.pointee.gain) }
             }
-            let focused = ss(0.035, 0.33, responding) * ss(0.30, 0.69, zoom)
+            let focused = Curve.ss(0.035, 0.33, responding) * Curve.ss(0.30, 0.69, zoom)
             duck = glide(duck, focused, focused > duck ? 0.0220 : 0.00266)
             var active = shotMask
             while active != 0 {
@@ -1818,9 +1817,7 @@ extension CitySoundscape {
 private extension CitySoundscape {
     @inline(__always) static func clip01(_ x: Float) -> Float { min(1, max(0, x)) }
     @inline(__always) static func glide(_ from: Float, _ to: Float, _ k: Float) -> Float { from + k * (to - from) }
-    @inline(__always) static func ss(_ a: Float, _ b: Float, _ x: Float) -> Float {
-        let x = clip01((x - a) / (b - a)); return x * x * (3 - 2 * x)
-    }
+
     @inline(__always) static func coefficient(_ hz: Float) -> Float { 1 - expf(-hz * 0.0001308997) }
     @inline(__always) static func norm2(_ v: SIMD2<Float>) -> Float { (v.x * v.x + v.y * v.y) * 0.5 }
     @inline(__always) static func limit(_ x: Float) -> Float {
@@ -1836,7 +1833,7 @@ private extension CitySoundscape {
     @inline(__always) static func attenuation(_ d: Float, _ halfW: Float, _ radius: Float = .infinity) -> Float {
         guard d < radius else { return 0 }
         let r = d / max(1, halfW * 0.35)
-        return (1 - ss(0.70, 1, d / radius)) / sqrtf(1 + r * r)
+        return (1 - Curve.ss(0.70, 1, d / radius)) / sqrtf(1 + r * r)
     }
     @inline(__always) static func stereo(_ pan: Float, _ width: Float) -> SIMD2<Float> {
         let p = (min(1, max(-1, pan)) * width + 1) * 0.78539816
@@ -1971,9 +1968,9 @@ extension CitySoundscape.Shot {
             dst = min(1, next * 15) * (1 - next)
         case .golem: dst = expf(-4.8 * next) * (1 - next)
         case .ferry:
-            dst = min(1, next / 0.09375) * (1 - 0.25 * CitySoundscape.ss(0.094, 0.219, next)) * (1 - CitySoundscape.ss(0.625, 1, next))
+            dst = min(1, next / 0.09375) * (1 - 0.25 * Curve.ss(0.094, 0.219, next)) * (1 - Curve.ss(0.625, 1, next))
         case .link: dst = 0.5 - 0.5 * cosf(6.2831853 * next)
-        case .horn, .brake: dst = min(1, next * 48) * (1 - CitySoundscape.ss(0.45, 1, next))
+        case .horn, .brake: dst = min(1, next * 48) * (1 - Curve.ss(0.45, 1, next))
         case .step:
             second.band(900 - 500 * t, 1)
             dst = expf(-4.0 * next) * (1 - next)

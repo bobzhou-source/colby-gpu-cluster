@@ -77,7 +77,7 @@ final class CivicLandform: Sendable {
     var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
     private static let yard = CGRect(x: 1.2, y: 1.7, width: 21.5, height: 14.8)
     private static let serviceGap: CGFloat = 0.6, lanternRadius: CGFloat = 0.85
-    static let pierWidth = yard.maxX + serviceGap + 2 * lanternRadius + walkerClearance + walkwayInset + CityScale.world(2)
+    static let pierWidth = yard.maxX + serviceGap + 2 * lanternRadius + CityScale.walkerClearance + walkwayInset + CityScale.world(2)
     init(_ node: ClusterNode, _ w: CGFloat, _ d: CGFloat) {
         let kind = Kind(node.cpuHardware), type = CivicArchetype(node)
         let cores = CGFloat(max(1, node.cpuHardware?.physicalCores ?? node.cpu?.total ?? 4))
@@ -98,7 +98,7 @@ final class CivicLandform: Sendable {
         let buildings = (type.halls + [type.silo]).map { $0.footprint.cityInset(-CivicArchetype.serviceJoint) }
         func add(_ role: Role, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ z: CGFloat) {
             func fits(_ p: CGPoint) -> Bool {
-                let box = p.citySquare(r), clearance = box.cityInset(-Self.walkerClearance)
+                let box = p.citySquare(r), clearance = box.cityInset(-CityScale.walkerClearance)
                 return !Self.yard.intersects(box.cityInset(-Self.serviceGap)) &&
                     !buildings.contains(where: { $0.intersects(box) }) &&
                     !sites.contains(where: { $0.rect.cityInset(-CityScale.world(1)).intersects(box) }) &&
@@ -136,7 +136,7 @@ final class CivicLandform: Sendable {
             for i in 0..<m { add(.units, w - 2 - 2.2 * CGFloat(i), d - 1.1, 0.45, 2.2) }
         case .pier:
             // Split the narrow margin equally between the mass reserve and quay.
-            let quay = w - Self.walkwayInset - Self.walkerClearance
+            let quay = w - Self.walkwayInset - CityScale.walkerClearance
             add(.landmark, (Self.yard.maxX + Self.serviceGap + quay) / 2, d - 3.8, Self.lanternRadius, CityScale.PierLens.height)
             for i in 0..<b { add(.reservoir, w - 1.4, 5.2 + 1.2 * CGFloat(i), 0.45, 0.9) }
         case .mesa:
@@ -175,7 +175,7 @@ final class CivicLandform: Sendable {
             for x in stride(from: CGFloat(3), to: w - 3, by: 0.5) {
                 let p = CGPoint(x: x, y: y), distance = p.cityDistance(goal)
                 guard distance < cost else { continue }
-                let rack = p.citySquare(Self.palletRadius), clear = rack.cityInset(-Self.walkerClearance)
+                let rack = p.citySquare(Self.palletRadius), clear = rack.cityInset(-CityScale.walkerClearance)
                 guard !exclusion.contains(where: { clear.intersects($0) }),
                       clear.cityCorners.allSatisfy({ outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 }),
                       !promenade.indices.contains(where: { citySegmentIntersects(promenade[$0], promenade[($0 + 1) % promenade.count], clear) }) else { continue }
@@ -230,7 +230,7 @@ final class CivicLandform: Sendable {
         }
         return true
     }
-    static let walkwayInset: CGFloat = 0.9, walkerClearance: CGFloat = 0.35
+    static let walkwayInset: CGFloat = 0.9
     var promenade: [CGPoint] { Self.promenade(outline.points) }
     private static func promenade(_ v: [CGPoint]) -> [CGPoint] {
         let n = v.count, pitch: CGFloat = 1.6, inset = walkwayInset
@@ -1113,19 +1113,19 @@ struct CityScape: Sendable { let layoutID = UUID()
     struct RiverStation: Sendable { let s, x, y, west, east: CGFloat }
     static let riverStationCount = 61
     static let riverIslandRange: ClosedRange<CGFloat> = 0.66...0.75, riverLagoonRange: ClosedRange<CGFloat> = 0.76...0.93
-    private static func smoothstep(_ a: CGFloat, _ b: CGFloat, _ s: CGFloat) -> CGFloat { cityEase((s - a) / (b - a)) }
-    private static func riverCalm(_ s: CGFloat) -> CGFloat { smoothstep(0.31, 0.22, s) + smoothstep(0.66, 0.74, s) }
-    private static func riverEndTaper(_ s: CGFloat) -> CGFloat { smoothstep(0, 0.06, s) * smoothstep(1, 0.94, s) }
+
+    private static func riverCalm(_ s: CGFloat) -> CGFloat { Curve.ss(0.31, 0.22, s) + Curve.ss(0.66, 0.74, s) }
+    private static func riverEndTaper(_ s: CGFloat) -> CGFloat { Curve.ss(0, 0.06, s) * Curve.ss(1, 0.94, s) }
     static func riverIslandHalfLens(_ s: CGFloat) -> CGFloat { let range = riverIslandRange
         guard range.contains(s) else { return 0 }
         return 2.5 * sin(.pi * (s - range.lowerBound) / (range.upperBound - range.lowerBound)) }
     static let riverIslandLateral: CGFloat = 5
     static func riverCenter(_ s: CGFloat) -> (x: CGFloat, y: CGFloat) { let y = 28 + 112 * s, wave = 6 * sin(2 * .pi * 1.5 * s + 0.9) + 2.5 * sin(2 * .pi * 3.3 * s + 2.1)
         return (158 - y + wave * riverCalm(s) * riverEndTaper(s) - 6 * CityBridge.narrows(atRiverY: y), y) }
-    static func riverHalfWidth(_ s: CGFloat) -> CGFloat { let shaped = riverCalm(s) * riverEndTaper(s), braid = 2.5 * smoothstep(0.66, 0.69, s) * smoothstep(0.75, 0.72, s)
+    static func riverHalfWidth(_ s: CGFloat) -> CGFloat { let shaped = riverCalm(s) * riverEndTaper(s), braid = 2.5 * Curve.ss(0.66, 0.69, s) * Curve.ss(0.75, 0.72, s)
         return 10 + (2.2 * sin(2 * .pi * 2.6 * s + 4.0) + braid) * shaped
             - 4 * CityBridge.narrows(atRiverY: 28 + 112 * s) }
-    static func riverLagoonBulge(_ s: CGFloat) -> CGFloat { 8 * smoothstep(0.76, 0.82, s) * smoothstep(0.93, 0.88, s) }
+    static func riverLagoonBulge(_ s: CGFloat) -> CGFloat { 8 * Curve.ss(0.76, 0.82, s) * Curve.ss(0.93, 0.88, s) }
     static func riverEastBank(_ s: CGFloat) -> CGFloat { riverHalfWidth(s) + riverLagoonBulge(s) }
     static let riverStations: [RiverStation] = (0..<riverStationCount).map { index in
         let s = CGFloat(index) / CGFloat(riverStationCount - 1), center = riverCenter(s), half = riverHalfWidth(s)
@@ -1385,7 +1385,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         floatingDepth = CityVoxelProps.floatingIslandDepth(for: plot)
         powerAnchor = CityWorldAnchor(x: plot.x + plot.w * 0.57, y: plot.y + plot.d + 1.15, z: bedrockContactZ)
         if plot.civicArchetype.isAssembly {
-            let texels = CityVoxelProps.islandTexelsPerUnit, depth = Int((plot.d * texels).rounded())
+            let texels = CityScale.density(CityScale.islandScale), depth = Int((plot.d * texels).rounded())
             spill = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels)
         } else { spill = nil } }
     func receivesSpill(_ point: CGPoint) -> Bool { guard let spill else { return false }
@@ -1432,7 +1432,7 @@ struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h:
     var tetherSocket: CityWorldAnchor { let r = site.footprint
         return CityWorldAnchor(x: r.minX + 0.64 * r.width, y: r.maxY, z: deckZ - 0.45) }
     struct Waterfall: Equatable, Sendable { let lip, impact: CityWorldAnchor
-        var dropTexels: Int { Int(((lip.z - impact.z) * CityVoxelProps.islandTexelsPerUnit).rounded()) } }
+        var dropTexels: Int { Int(((lip.z - impact.z) * CityScale.density(CityScale.islandScale)).rounded()) } }
     var waterfall: Waterfall? { guard powered, let spill = site.spill else { return nil }
         return Waterfall(lip: CityWorldAnchor(x: spill.x, y: spill.y, z: deckZ),
                          impact: CityWorldAnchor(x: spill.x + CityVoxelProps.islandSpillReach, y: spill.y, z: CanyonTerrain.waterZ)) } }
@@ -1440,14 +1440,13 @@ extension CityRenderer {
     func sitePose(for plot: CityPlot) -> SitePose { if let pose = sitePoses[plot.id] { return pose }
         let site = staticPaths.canyon?.landingSites[plot.id] ?? LandingSite(plot: plot)
         return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.wear(for: plot.id).shellLost) } }
-func cityEase(_ value: CGFloat) -> CGFloat { let t = value.clamped(to: 0...1)
-    return t * t * (3 - 2 * t) }
+
 struct CityBridge: Sendable { static let shared = CityBridge()
     static let centerX: CGFloat = 78, halfWidth = CityRoad.boulevardHalfWidth, join = CGPoint(x: centerX, y: 90)
     static let deckCrownZ: CGFloat = 1.26, sillZ: CGFloat = 0.19, rampLength: CGFloat = 2
     static let foundationZ: CGFloat = CityWaterline.surfaceZ - 0.50
     private init() {}
-    static func narrows(atRiverY y: CGFloat) -> CGFloat { cityEase((y - 46) / 17) * cityEase((108 - y) / 20) }
+    static func narrows(atRiverY y: CGFloat) -> CGFloat { Curve.ease((y - 46) / 17) * Curve.ease((108 - y) / 20) }
     static let deck: CGRect = {
         let left = centerX - halfWidth, right = centerX + halfWidth, stations = CityScape.riverStations
         func crossingY(x: CGFloat, offset: KeyPath<CityScape.RiverStation, CGFloat>) -> CGFloat {
@@ -1463,11 +1462,11 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         guard point.x >= bounds.minX, point.x <= bounds.maxX, point.y > bounds.minY, point.y < bounds.maxY else { return 0 }
         return surfaceZ(alongY: point.y) }
     func surfaceZ(alongY y: CGFloat) -> CGFloat { let deck = Self.deck
-        if y < deck.minY { return Self.sillZ * cityEase((y - Self.gradeBounds.minY) / Self.rampLength) }
-        if y > deck.maxY { return Self.sillZ * cityEase((Self.gradeBounds.maxY - y) / Self.rampLength) }
+        if y < deck.minY { return Self.sillZ * Curve.ease((y - Self.gradeBounds.minY) / Self.rampLength) }
+        if y > deck.maxY { return Self.sillZ * Curve.ease((Self.gradeBounds.maxY - y) / Self.rampLength) }
         let crown = Self.crownY, u = y <= crown ? (y - deck.minY) / (crown - deck.minY)
                           : (deck.maxY - y) / (deck.maxY - crown)
-        return Self.sillZ + (Self.deckCrownZ - Self.sillZ) * cityEase(u) }
+        return Self.sillZ + (Self.deckCrownZ - Self.sillZ) * Curve.ease(u) }
     static func profileStations(in range: ClosedRange<CGFloat>, wall: Bool = false) -> [CGFloat] {
         let start = range.lowerBound, end = range.upperBound, steps = max(1, Int(ceil((end - start) * 4)))
         var samples = (0...steps).map { start + (end - start) * CGFloat($0) / CGFloat(steps) }
@@ -1483,15 +1482,15 @@ struct CityBridge: Sendable { static let shared = CityBridge()
     static let approachRamps = [deck.minY - rampLength, deck.maxY].map {
         CGRect(x: deck.minX, y: $0, width: deck.width, height: rampLength) }
     static let modelScale = CityScale.bridgeScale
-    static var modelTexelsPerWorldUnit: CGFloat { CityScale.density(modelScale) }
+
     static let parapetDepth: CGFloat = 0.5
-    static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
+    static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / CityScale.density(modelScale) }
     static var faceX: CGFloat { deck.maxX + parapetDepth }
     static let walkwayWidth: CGFloat = 0.77, spandrelDepth: CGFloat = 0.22, portalRelief: CGFloat = 0.46
     static let portalBand: CGFloat = 0.30, cutwaterReach: CGFloat = 1.08, cutwaterRise: CGFloat = 1.13
     static let lampLightColor: UInt32 = 0xFFAD51, lampLightRadius: CGFloat = 6.6, lampLightPower: CGFloat = 1.72
     static let wetSpan: ClosedRange<CGFloat> = {
-        let k = -CityWaterline.surfaceZ * IsoProjection.fz / (2 * IsoProjection.fy)
+        let k = -CityWaterline.surfaceZ * IsoProjection.raySlope
         let river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river), x = faceX + k
         var span: ClosedRange<CGFloat>?, y = deck.minY
         while y <= deck.maxY {
@@ -1508,7 +1507,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
             let rise = min(half * 0.72, surfaceZ(alongY: centre) - CityWaterline.surfaceZ - Self.spandrelDepth - 0.05)
             return min(surfaceZ(alongY: y) - Self.spandrelDepth, CityWaterline.surfaceZ + rise * sqrt(max(0, 1 - u * u))) }
         return nil }
-    static let lampBaseZ: CGFloat = { let water = CityWaterline.surfaceZ, t = modelTexelsPerWorldUnit
+    static let lampBaseZ: CGFloat = { let water = CityWaterline.surfaceZ, t = CityScale.density(modelScale)
         return water + ((deckCrownZ - water) * t).rounded() / t + parapetHeight }()
     static let lampSockets = [deck.minX - parapetDepth / 2, deck.maxX + parapetDepth / 2].map {
         SIMD3(Float($0), Float(crownY), Float(lampBaseZ) + CityVoxelProps.lanternLightHeight) }
@@ -1533,10 +1532,10 @@ enum CityCampgroundLayout {
     struct Part: Sendable { let center: CGPoint, half: CGSize, height: CGFloat
         var backpack: Part { let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
             return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) } }
-    static let texelsPerUnit = CityScale.density(CityScale.campgroundScale)
+
     static let guyRopePadding: CGFloat = 0.25, hearthClearance: CGFloat = 1
     private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
-        Part(center: CGPoint(x: CGFloat(pivot.0) / texelsPerUnit, y: CGFloat(pivot.1) / texelsPerUnit),
+        Part(center: CGPoint(x: CGFloat(pivot.0) / CityScale.density(CityScale.campgroundScale), y: CGFloat(pivot.1) / CityScale.density(CityScale.campgroundScale)),
              half: CGSize(width: extent.length / 2, height: extent.width / 2), height: extent.height + raisedBy) }
     static let hearth = part((0, 0), extent: CityScale.Prop.campfire)
     static let tents = CityVoxelProps.campTentSites.map { part($0, extent: CityScale.Prop.campTent) }
@@ -1678,7 +1677,16 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
         return (CGPoint(x: nw.x, y: ne.y), CGPoint(x: se.x, y: sw.y)) }
     static func groundWindow(_ rect: CGRect) -> CGRect { let (lo, hi) = groundLimits(rect)
         return CGRect(x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y) }
-    static func sortKey(x: CGFloat, y: CGFloat) -> CGFloat { x + y } }
+    // Order by position along the viewing ray. Footprints use ground contact;
+    // suspended particles have no support and use their actual altitude.
+    static let raySlope = fz / (2 * fy)
+    enum Plane: CGFloat { case floor = -0.01, seat = -0.001, body = 0, trim = 0.01 }
+    static func sortKey(x: CGFloat, y: CGFloat, z: CGFloat = 0, plane: Plane = .body) -> CGFloat {
+        x + y + z / raySlope + plane.rawValue
+    }
+    static func sortKey(_ point: CGPoint, plane: Plane = .body) -> CGFloat {
+        sortKey(x: point.x, y: point.y, plane: plane)
+    } }
 enum CityScale {
     // One authoring lattice for geometry, sockets, collision and projection. A standing
     // adult is the ruler; camera scale never enters a physical dimension.
@@ -1743,6 +1751,12 @@ enum CityScale {
         var width: CGFloat { CityScale.world(widthTexels) }
         var height: CGFloat { CityScale.world(heightTexels) } }
     static let boardingPitch = world(3 * humanShoulderTexels)
+    // A moving disc includes elbow swing; navigation additionally allows passing room.
+    static let walkerRadius = world(humanShoulderTexels)
+    static let walkerClearance = walkerRadius * 1.26
+    static let uniformRadius = walkerRadius * 1.08, armouredRadius = walkerRadius * 1.15
+    static let dogRadius = world(corgiLengthTexels) * 0.38
+    static let trafficBuffer = Float(walkerClearance - walkerRadius)
     static let humanHeightTexels = 24, humanShoulderTexels = 10, umbrellaHeightTexels = 30
     static let humanSittingHeightTexels = 21, corgiHeightTexels = 7, corgiLengthTexels = 17
     static let corgiSittingHeightTexels = 7
@@ -1753,8 +1767,10 @@ enum CityScale {
             switch self {
             case .sedan, .taxi:
                 Extent(voxels(metres: 4.5), voxels(metres: 1.9), voxels(metres: 1.6) + (self == .taxi ? 4 : 0))
-            case .van: Extent(82, 34, 31); case .serviceTruck: Extent(84, 34, 31) } }
-        static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
+            case .van, .serviceTruck:
+                Extent(voxels(metres: self == .van ? 6 : 6.125), voxels(metres: 2.48), voxels(metres: 2.26)) } }
+        static let maximumTurningRadius = serviceTruck.turningRadius
+        var turningRadius: CGFloat { hypot(length, width) / 2 }
         static func responseHeight(fire: Bool) -> CGFloat { world(fire ? 37 : 34) }
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }
@@ -1792,7 +1808,8 @@ enum CityScale {
     static let kaijuAimZ = kaijuHeight * 0.7
     static let kaijuRadius = hypot(CGFloat(36), 26) * kaijuScale / groundTexelsPerWorldUnit
     static let titanReach = hypot(CGFloat(73), 34) * titanScale / groundTexelsPerWorldUnit
-    static let kaijuReach = 58 * kaijuScale / groundTexelsPerWorldUnit }
+    static let kaijuReach = world(58) * kaijuScale // Maximum forward claw socket in rig space.
+    }
 struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
     static let scaleRange: ClosedRange<CGFloat> = 0.6...8.0, minimumScale: CGFloat = 0.000_001
     func apply(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * scale + translation.width, y: p.y * scale + translation.height) }

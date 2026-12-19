@@ -4,6 +4,29 @@ import XCTest
 
 @MainActor
 final class CityLightingTests: XCTestCase {
+    func testFrameTargetAndCampusHourAreIndependentOfHostClockZone() throws {
+        let wall = try XCTUnwrap(ISO8601Parsing.date("2026-03-08T06:59:59Z"))
+        let frame = FrameTime(target: 201, mediaNow: 200, wallNow: wall)
+        XCTAssertEqual(frame.date, wall + 1)
+        XCTAssertEqual(WorldSky.hour(at: wall), 2 - 1.0 / 3600, accuracy: 1e-8)
+        XCTAssertEqual(WorldSky.hour(at: frame.date), 3, accuracy: 1e-8)
+        var clock = WorldClock(), elapsed = 0.0
+        clock.advance(to: wall, paused: false) { _, _ in XCTFail("No prior frame") }
+        clock.advance(to: wall + 90, paused: false, coalescingWake: true) { step, _ in elapsed += step.tickDuration }
+        XCTAssertEqual(elapsed, 90)
+        let blend = Curve.lag(0.5 as Double, 6)
+        XCTAssertEqual(Curve.lag(1 as Double, 6), 1 - (1 - blend) * (1 - blend), accuracy: 1e-12)
+    }
+    func testDepthPreservesExplicitOverridesAndPhysicalSupports() {
+        let box = CityWorldBox(x: 3, y: 4, w: 6, d: 8, z1: 20)
+        let support = CGPoint(x: 5, y: 5)
+        let ground = CitySceneEntity(box: box, support: support)
+        let smoke = IsoProjection.sortKey(x: support.x, y: support.y, z: 20)
+        XCTAssertEqual(ground.sortKey, 10)
+        XCTAssertGreaterThan(smoke, box.centroidKey)
+        XCTAssertEqual(CitySceneEntity(sortKey: smoke, box: box, support: support).sortKey, smoke)
+        XCTAssertEqual(CitySceneEntity(box: box).sortKey, 14)
+    }
     func testOccupiedRoomsIgnoreTimeOfDay() throws {
         let city = CityScape.build(snapshot: CityScenario.decaySnapshot(date: .distantPast, used: 1))
         let plot = try XCTUnwrap(city.plots.first)

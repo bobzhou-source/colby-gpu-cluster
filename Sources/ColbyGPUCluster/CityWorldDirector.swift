@@ -111,19 +111,19 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
     var carcosa: Bool { carcosaLevel > 0 }
     var abyss: CityFantasyFrame.Cthulhu.Stage? { abyssLevel >= 0.4999 ? .risen : abyssLevel >= 0.42 ? .stirring : nil }
     static func phi(_ x: Double) -> Double { x / (1 + x) }
-    static func psi(_ x: Double) -> Double { 1 - exp(-x) }
+
     static func follow(_ x: Double, _ target: Double, rise: Double = 20, fall: Double = 60) -> Double {
-        x + (target - x) * psi(WorldClock.dt / (target > x ? rise : fall)) }
+        x + (target - x) * Curve.lag(WorldClock.dt, target > x ? rise : fall) }
     init(dread: Double = 0, carcosa: Double = 0, abyss: Double = 0, storm: Double = 0) { (self.dread, carcosaLevel, abyssLevel, self.storm) = (dread, carcosa, abyss, storm) }
     init(frame: CityFantasyFrame) {
-        self.init(dread: frame.dread, carcosa: frame.yellowKing.map { $0.rise * Self.psi(3 * $0.intensity) } ?? 0,
+        self.init(dread: frame.dread, carcosa: frame.yellowKing.map { $0.rise * Curve.psi(3 * $0.intensity) } ?? 0,
                   abyss: frame.cthulhu?.abyss ?? 0) }
     init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
         let storm = Double(s.tier.rawValue) / 3
         if let showcase {
             // Showcases set the inputs, not the outputs (§13A.5): x_d = 9, H_s = 9, y = 9.
             self.init(dread: showcase == .eldritch && s.tier == .storm ? Self.phi(9) : 0,
-                      carcosa: !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch) ? Self.psi(9) : 0,
+                      carcosa: !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch) ? Curve.psi(9) : 0,
                       abyss: showcase == .cthulhu || showcase == .eldritch ? Self.phi(9) : 0, storm: storm)
         } else {
             var xd = 0.0, hs = 0.0
@@ -135,7 +135,7 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
             // A queue only pulls the abyss in when fewer than one in eight slots are free.
             let saturation = s.totalGPUs > 0 ? 1 - Curve.ss(0.0625, 0.125, s.freeFraction) : 0
             let y = Double(max(0, s.pendingGPU)) / 4 * saturation
-            self.init(dread: Self.phi(xd), carcosa: Self.psi(hs), abyss: Self.phi(y), storm: storm) } }
+            self.init(dread: Self.phi(xd), carcosa: Curve.psi(hs), abyss: Self.phi(y), storm: storm) } }
     static let moons = [CGPoint(x: 0.147, y: 0.114), CGPoint(x: 0.201, y: 0.079)]
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
         (0.74, 0.067), (0.824, 0.136), (0.868, 0.099), (0.942, 0.182)].map(CGPoint.init(city:))
@@ -657,7 +657,7 @@ extension CityWorldDirector {
         static let absent = Self(x: 0, y: 0, altitude: 0, beam: 0, visible: false)
         var worldCenter: CGPoint { CGPoint(x: x, y: y) }
         var projectedCenter: CGPoint { IsoProjection.project(x, y, altitude) }
-        var groundLight: CityPixelLight { let d = Float(CityVoxelStack.groundTexelsPerWorldUnit)
+        var groundLight: CityPixelLight { let d = Float(CityScale.groundTexelsPerWorldUnit)
             return .init(position: SIMD3(Float(x), Float(y), 3.5) * d, color: tint.rgb, radius: (6 + 3 * Float(beam)) * d, intensity: 1.45 * Float(beam)) }
     }
     static func unitSeed(_ value: String) -> Double { let hash = value.utf8.reduce(UInt64(1_469_598_103_934_665_603)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }

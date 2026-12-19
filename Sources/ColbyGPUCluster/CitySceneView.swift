@@ -616,9 +616,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             resetInteraction(focused: false)
             suspendScene() }
         .allowsHitTesting(live).accessibilityHidden(!live).clipped() }
-    private func displayTick(_ publish: Bool) {
+    private func displayTick(_ publish: Bool, _ frame: FrameTime) {
         if let flight = cameraFlight {
-            let now = Date.now
+            let now = frame.date
             track(flight.camera(at: now))
             if now.timeIntervalSince(flight.start) >= CityCameraFlight.duration {
                 cameraFlight = nil
@@ -629,7 +629,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if quiet < 2 { navigation.wheelQuiet = quiet + 1 }
             else { navigation.wheelQuiet = nil; settleCamera() }
         }
-        if publish { publishSimulation(at: .now) }
+        if publish { publishSimulation(at: frame.date) }
     }
     private func waitUntil(_ date: Date) async -> Bool {
         try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
@@ -991,9 +991,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     }
     private struct NativeCity: NSViewRepresentable {
         let request: RenderRequest, plate: CityBaseFrame?, atlas: CityBaseFrame?, rig: Navigation, current: CityCamera, sink: CitySceneHitSink
-        let live: Bool, cadence: TimeInterval, pulse: (Bool) -> Void
+        let live: Bool, cadence: TimeInterval, pulse: (Bool, FrameTime) -> Void
         final class Surface: NSView {
-            private var link: CADisplayLink?, pulse: ((Bool) -> Void)?, request: RenderRequest?
+            private var link: CADisplayLink?, pulse: ((Bool, FrameTime) -> Void)?, request: RenderRequest?
             private var period: TimeInterval = 0, due: CFTimeInterval = 0, tick: CFTimeInterval = 0
             private var readyMap: (AtlasKey, Pixels)?, readyDetail: (AtlasKey, Pixels)?
             private var tracking: CityCamera?, settlingLens: CityCamera?
@@ -1039,7 +1039,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     due += period
                     if due <= tick { due = tick + period }
                 }
-                pulse?(publish)
+                pulse?(publish, FrameTime(target: tick, mediaNow: CACurrentMediaTime(), wallNow: .now))
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 // Limit atlas transfers: a single detail and a single survey
                 // can be installed per refresh. Producers replace stale jobs.

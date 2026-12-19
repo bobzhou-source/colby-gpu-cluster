@@ -65,7 +65,7 @@ final class CityBaseLayerTests: XCTestCase {
                 XCTAssertEqual(errors,0,"\(plot.id) \(rect)") }
             let walk = form.promenade
             for socket in form.sockets {
-                let hull = socket.rect.cityInset(-CivicLandform.walkerClearance)
+                let hull = socket.rect.cityInset(-CityScale.walkerClearance)
                 XCTAssertFalse(walk.indices.contains { i in
                     citySegmentIntersects(walk[i], walk[(i + 1) % walk.count], hull)
                 }, "\(plot.id) landmark cuts the perimeter into a dead end")

@@ -3,6 +3,20 @@ import simd
 @testable import ColbyGPUCluster
 
 @MainActor final class LocomotionTests: XCTestCase {
+    func testIdentityRangesAndVehicleEnvelopesDoNotAlias() {
+        var ids = Set<UInt32>()
+        for namespace in CityIdentity.allCases {
+            var next: UInt32 = 0
+            for _ in 0..<512 { XCTAssertTrue(ids.insert(namespace.issue(&next)).inserted) }
+        }
+        XCTAssertEqual(CityIdentity.workerName(CityIdentity.worker.id(31)), "p-1f")
+        XCTAssertFalse(CityIdentity.worker.contains(CityIdentity.vehicle.id(31)))
+        for (kind, model) in [(Locomotion.Kind.car, CityScale.Vehicle.sedan), (.truck, .serviceTruck)] {
+            XCTAssertEqual(kind.trait.height, Float(model.height))
+            XCTAssertEqual(kind.trait.radius, Float(hypot(model.length, model.width) / 2))
+        }
+        XCTAssertGreaterThan(CityScale.walkerClearance, CGFloat(Locomotion.Kind.civilian.trait.radius))
+    }
     private func walker(_ id: Int, _ x: Float, _ y: Float) -> Locomotion.Body {
         .init(id: UInt32(id), kind: .civilian, plot: 0, p: .init(x, y, 0), hp: 1)
     }

@@ -19,7 +19,7 @@ final class CrewLedgerTests: XCTestCase {
     }
 
     private func resident(_ id: UInt32, injured: Bool = false) -> Locomotion.Body {
-        var b = Locomotion.Body(id: Locomotion.laborBodyBase + id, kind: .civilian, plot: 0,
+        var b = Locomotion.Body(id: CityIdentity.worker.id(id), kind: .civilian, plot: 0,
                                 p: .init(Float(id % 16), 3, 0), hp: 1)
         b.owner = .citizen(b.id)
         if injured { b.surface = .dead; b.vitality = 0; b.trauma = 0.6 }
@@ -46,7 +46,7 @@ final class CrewLedgerTests: XCTestCase {
             sawWard = sawWard || !h.ward.isEmpty
             sawStaff = sawStaff || !h.staff.isEmpty
             sawCot = sawCot || !h.cots.isEmpty
-            sawDischarge = sawDischarge || field.contains { $0.morale > 0.5 && $0.id > Locomotion.laborBodyBase + 32 }
+            sawDischarge = sawDischarge || field.contains { $0.morale > 0.5 && $0.id > CityIdentity.worker.id(32) }
             if tick.isMultiple(of: 64) {
                 var ids = (street + field + h.staff + h.walkQueue).map(\.id)
                 ids += h.ward.map(\.body.id)

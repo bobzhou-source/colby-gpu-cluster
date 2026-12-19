@@ -862,7 +862,7 @@ struct CityPathGraph: Sendable {
         let a = plot.civicArchetype, slab = plot.footprint, inner = slab.insetBy(dx: 0.6, dy: 0.6), start = nodes.count
         let form = plot.civicLandform
         let masses = ((a.halls + [a.silo]).map(\.footprint) + form.sockets.map(\.rect) + (form.pallet.map { [$0] } ?? [])).map {
-            $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-CivicLandform.walkerClearance) }
+            $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-CityScale.walkerClearance) }
         func local(_ p: CGPoint) -> CGPoint { .init(x: p.x - plot.x, y: p.y - plot.y) }
         func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } && form.plateau(local(p), margin: 0.6) }
         func open(_ p: CGPoint, _ q: CGPoint) -> Bool {

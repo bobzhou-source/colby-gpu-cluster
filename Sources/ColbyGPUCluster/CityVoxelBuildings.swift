@@ -1035,7 +1035,7 @@ enum CityVoxelBuildings {
               for i in 1...4 { let p = candidate.foot(CGFloat(i) / 5, lane: halfWidth, height: -20)
                 for block in blocks where block.maxZ > p.z && block != a.box && block != b.box {
                   let ray = max(0, block.minX - p.x, block.minY - p.y)
-                  if ray < min(block.maxX - p.x, block.maxY - p.y, (block.maxZ - p.z) * IsoProjection.fz / (2 * IsoProjection.fy)) {
+                  if ray < min(block.maxX - p.x, block.maxY - p.y, (block.maxZ - p.z) * IsoProjection.raySlope) {
                     cost += 6; break } } }
               if cost < score { (score, best) = (cost, candidate) } }
             break } } } }
@@ -1105,7 +1105,7 @@ enum CityVoxelBuildings {
     var right: Int { width * 8 / 9 }
     let outer = 12, footingHeight = 4, deckY = 2, liftDepth = Scale.humanShoulderTexels + 2
     var span: Int { max(Self.minimumHeight, height) - footingHeight }
-    var levels: Int { min(5, max(1, span / 58)) }
+    var levels: Int { min(5, max(1, span / CityScale.storeyTexels)) }
     var deckX: Int { left - 3 }
     var deckWidth: Int { (hasLift ? middle : right) + 3 - deckX }
     var deckFront: Int { outer + 3 }

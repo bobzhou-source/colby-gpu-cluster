@@ -31,8 +31,8 @@ enum CityLighting {
     static func celestialPosition(palette: CityPalette.Sample) -> CGPoint {
         let body = track(palette.sunProgress)
         return CGPoint(x: 0.48 + 0.30 * body.side, y: 0.62 - 0.56 * body.altitude) }
-    static func waxing(at date: Date, calendar: Calendar = .current) -> Bool {
-        let local = date.timeIntervalSince1970 + Double(calendar.timeZone.secondsFromGMT(for: date))
+    static func waxing(at date: Date, calendar: Calendar? = nil) -> Bool {
+        let local = WorldSky.localSeconds(at: date, in: calendar?.timeZone ?? WorldSky.campusZone)
         // Local noon keeps the terminator fixed across midnight. Epoch: 2000-01-06 new moon.
         let cycle = (floor(local / 86_400 + 0.5) - 10_962) / 29.53059
         return cycle - floor(cycle) < 0.5 }
@@ -121,7 +121,7 @@ enum CityMedicalLights {
     }
 }
 
-private func unit(_ x: Float) -> Float { min(1, max(0, x)) }
+
 private func rgb(_ c: UInt32) -> SIMD3<Float> { SIMD3(Float((c >> 16) & 255), Float((c >> 8) & 255), Float(c & 255)) }
 private func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
 
@@ -154,8 +154,8 @@ enum CityPixelLighting {
         let forward = -(beam.x * d.x + beam.y * d.y)
         guard forward > 0 else { return 0 }
         let offset = abs(beam.x * d.y - beam.y * d.x), width = forward * slope, span = width + filter
-        let amount = unit(1 - offset * offset / (span * span))
-        return amount * amount * (width / span) * unit(forward * 14 / radius) }
+        let amount = Curve.unit(1 - offset * offset / (span * span))
+        return amount * amount * (width / span) * Curve.unit(forward * 14 / radius) }
     fileprivate static func localIntensity(_ lighting: CityLighting.Sample, grade: Grade) -> Double {
         let local = lighting.localLightIntensity, clear = min(1, local * (1.36 - 0.36 * local))
         return clear + grade.overcast * (0.47 + 0.53 * local - clear) }
@@ -415,7 +415,7 @@ final class CityVoxelCache {
         private let rgba: UnsafeRawPointer? // Owned by the image's provider.
         init(image: CGImage, anchor: CGPoint, stride: Int, rgba: UnsafeRawPointer? = nil) {
             (self.image, self.rgba) = (image, rgba)
-            let pitch = IsoProjection.s * CGFloat(stride) / CityVoxelStack.groundTexelsPerWorldUnit
+            let pitch = IsoProjection.s * CGFloat(stride) / CityScale.groundTexelsPerWorldUnit
             bounds = CGRect(x: -anchor.x * pitch, y: -anchor.y * pitch, width: CGFloat(image.width) * pitch, height: CGFloat(image.height) * pitch)
         }
         func projectedBounds(at p: CGPoint, scale: CGFloat) -> CGRect {
@@ -734,7 +734,7 @@ struct LightReceiver: Sendable {
     fileprivate func transmission(_ light: CityPixelLight, at center: CGPoint, slab: Float) -> Float {
         switch material {
         case .podium where !footprint.contains(center):
-            let beam = light.beamHeading != nil, leak: Float = beam ? 0.06 : 0.16, x = unit((light.position.z - slab) / slab / (beam ? 2.5 : 1.5))
+            let beam = light.beamHeading != nil, leak: Float = beam ? 0.06 : 0.16, x = Curve.unit((light.position.z - slab) / slab / (beam ? 2.5 : 1.5))
             return leak + (1 - leak) * x * x * (3 - 2 * x)
         case .bedrock, .deck, .water: return light.position.z >= slab ? 1 : 0
         default: return 1 } } }
@@ -871,7 +871,7 @@ final class CityVoxelFrame {
     private static var revision: UInt64 { get { _revision.value } _modify { yield &_revision.value } }
     private let prior: LightCells, queried = LightCells()
     var hasSurfaceLights: Bool { !queried.sources.isEmpty }
-    private static let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
+    private static let density = Float(CityScale.groundTexelsPerWorldUnit)
     nonisolated static let maximumReceiverExtent: Float = 4
     private func cell(_ value: Float) -> Int { Int(floor(value / (Self.density * 8))) }
     func emit(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float, beam: Int? = nil, castsPool: Bool = true) {
@@ -1094,7 +1094,7 @@ extension CityRenderer {
         visitCamps(in: visible) { i, camp in
             if let light = campState(i, camp, frame, date).light { field.add(light) } }
         if let light = CityVoxelVehicles.ferryLantern(for: frame.vehicles.ferry, night: field.sample.night) {
-            let p = light.position, u = CityVoxelStack.groundTexelsPerWorldUnit
+            let p = light.position, u = CityScale.groundTexelsPerWorldUnit
             let lantern = IsoProjection.project(CGFloat(p.x) / u, CGFloat(p.y) / u, CGFloat(p.z) / u)
             if visible.contains(lantern), !staticPaths.bridgeTop.contains(lantern) { field.add(light) } }
         for car in frame.vehicles.ambient where !isCivicRoadPoint((car.x, car.y), chasm: chasm) { carLights(car) }
@@ -1128,7 +1128,7 @@ extension CityRenderer {
                 let head = CityWorldDirector.meteorPosition(site: meteor.site, fall: fall)
                 lamp(CGPoint(x: head.x, y: head.y), meteor.z + head.z, 0xFFB663, 14, Float(0.97 + 0.68 * fall))
             } else if meteor.impact != nil {
-                let fade = unit(1 - Float(meteor.elapsed - CityWorldDirector.meteorFallDuration) / 2.4)
+                let fade = Curve.unit(1 - Float(meteor.elapsed - CityWorldDirector.meteorFallDuration) / 2.4)
                 lamp(meteor.site, meteor.z + 1, 0xFFCB85, 20, 1.8 * fade * fade) }
             if budget == 0 { break } } }
     private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, chasm: CGRect?, visible: CGRect, date: Date) {
@@ -1165,7 +1165,7 @@ extension CityRenderer {
                 field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25 * Float(field.policy.headlightLamp)) } }
         let night = field.sample.night, workLamps = field.policy.scaffoldWorkLampsOn
         if night > 0 || workLamps {
-            let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
+            let density = Float(CityScale.groundTexelsPerWorldUnit)
             for plot in plan.lightPlots {
                 let thermal = field.directives.world.plots[plot.id]?.pressure.thermal ?? 0
                 if night > 0, thermal >= 0.55 {

@@ -12,11 +12,11 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
   func worldBox(at center: CGPoint, z: CGFloat = 0) -> CityWorldBox { world.offsetBy(dx: center.x, dy: center.y, dz: z) }
   func projectedBounds(at anchor: CGPoint) -> CGRect { projected.offsetBy(dx: anchor.x, dy: anchor.y) }
   static func projected(_ p: XYZ, scale: CGFloat, at anchor: CGPoint) -> CGPoint {
-    let pitch = scale / Voxels.groundTexelsPerWorldUnit, offset = IsoProjection.project(CGFloat(p.x) * pitch, CGFloat(p.y) * pitch, CGFloat(p.z) * pitch)
+    let pitch = scale / CityScale.groundTexelsPerWorldUnit, offset = IsoProjection.project(CGFloat(p.x) * pitch, CGFloat(p.y) * pitch, CGFloat(p.z) * pitch)
     return .init(x: anchor.x + offset.x, y: anchor.y + offset.y) }
   fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: XYZ, density: CGFloat) -> XYZ { pivot + Voxels.rotated(p, angle: yaw) / Float(density) }
   fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: CityWorldAnchor, scale: CGFloat) -> CityWorldAnchor {
-    let local = Voxels.rotated(p, angle: yaw), pitch = scale / Voxels.groundTexelsPerWorldUnit
+    let local = Voxels.rotated(p, angle: yaw), pitch = scale / CityScale.groundTexelsPerWorldUnit
     return .init(x: pivot.x + CGFloat(local.x) * pitch, y: pivot.y + CGFloat(local.y) * pitch, z: pivot.z + CGFloat(local.z) * pitch) }
   final class Library: @unchecked Sendable {
     private let cache: Retained<NSString, ActorModel>
@@ -954,7 +954,7 @@ enum CityVoxelKaiju { static func worldBox(_ pose: KaijuPose, still: Bool = fals
 // Turn every socket with the body; mirror the near limbs and tail across its local axis.
 struct KaijuRig {
   private static let library = ActorModel.Library(capacity: 128)
-  static let density = CityScale.density(Scale.kaijuScale)
+
   let pose: KaijuPose, heave, rear, wag, curl, beam: CGFloat, power: Float
   private let gait: CGFloat
   let recoil: CGFloat
@@ -970,12 +970,12 @@ struct KaijuRig {
     (heave, power) = (pose.bob * 3 + breath + abs(gait) * pose.liveliness * 1.5 - recoil * 0.52, (0.18 + 0.86 * Float(charge) + 0.46 * Float(rear)) * (1 + 0.42 * Float(night)))
     (wag, curl) = still ? (0, 0) : (sin(pose.tailPhase) * (2 + 3 * charge), sin(pose.tailPhase - 0.65) * (3 + 5 * charge)) }
   func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> XYZ {
-    ActorModel.socket(.init(Float(x), Float(y) * Float(side), Float(z)), yaw: angle, at: .init(Float(pose.x), Float(pose.y), 0), density: Self.density) }
+    ActorModel.socket(.init(Float(x), Float(y) * Float(side), Float(z)), yaw: angle, at: .init(Float(pose.x), Float(pose.y), 0), density: CityScale.density(Scale.kaijuScale)) }
   static func screen(_ p: XYZ) -> CGPoint { IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
   func step(_ near: Bool) -> (x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
     let phase = CGFloat(Motion.cycle(Double(pose.step) + (near ? 0.5 : 0), period: 1)), travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
     let lift = max(0, sin(phase * 2 * .pi)) * pose.liveliness, swing = gait * pose.liveliness * (near ? 1 : -1)
-    return (travel * pose.stride * Self.density, lift * 6, near ? 15 : -15, swing) }
+    return (travel * pose.stride * CityScale.density(Scale.kaijuScale), lift * 6, near ? 15 : -15, swing) }
   func footContact(near: Bool) -> CGPoint { let (x, _, lane, _) = step(near), p = world(x + 5, lane, 0)
     return CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) }
   private var torso: XYZ { world(-recoil, 0, heave) }
@@ -1017,14 +1017,14 @@ struct KaijuRig {
     forEachPart { _, model, p in let part = model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y)), z: CGFloat(p.z))
       (world, projected) = (world.map { $0.union(part) } ?? part, projected.union(model.projectedBounds(at: Self.screen(p)))) }
     return (world!, projected) }
-  func headSocket(_ p: XYZ) -> XYZ { ActorModel.socket(p, yaw: headAngle, at: skull, density: Self.density) }
+  func headSocket(_ p: XYZ) -> XYZ { ActorModel.socket(p, yaw: headAngle, at: skull, density: CityScale.density(Scale.kaijuScale)) }
   func spinePower(_ order: Int) -> Float { min(1, max(0, Float(pose.dorsalCharge) * 8 - Float(order))) }
   func forEachSpine(_ visit: (XYZ, Float, Int) -> Void) { let flip = SIMD3(1, Float(side), 1)
     for (i, spine) in KaijuSculpt.chargingSpines.enumerated() { let (p, mount) = spine
       let (socket, yaw, pivot) = switch mount {
       case .tip: (p * flip, angle, tailTip); case .tail: (p * flip, angle, tail)
       case .back: (p, angle, torso); case .nape: (p, headAngle, skull) }
-      visit(ActorModel.socket(socket, yaw: yaw, at: pivot, density: Self.density), spinePower(i), i) } }
+      visit(ActorModel.socket(socket, yaw: yaw, at: pivot, density: CityScale.density(Scale.kaijuScale)), spinePower(i), i) } }
   var mouth: XYZ { headSocket(KaijuSculpt.mouth) }
   var beamTip: XYZ { pose.target.map { .init(Float($0.x), Float($0.y), Float(pose.targetZ)) } ?? mouth } }
 extension Voxels {

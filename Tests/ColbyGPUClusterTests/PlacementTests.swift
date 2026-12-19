@@ -1250,7 +1250,7 @@ final class CanyonTerrainTests: XCTestCase {
                 XCTAssertEqual(fall.impact.z, surface)
                 XCTAssertEqual(paths.terrain.elevation(fall.impact.x, fall.impact.y), surface)
                 XCTAssertEqual(fall.lip.z, active.deckZ)
-                let density = CityVoxelProps.islandTexelsPerUnit
+                let density = CityScale.density(CityScale.islandScale)
                 let reach = CGFloat(CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))) / density
                 for offset in [-reach, reach] {
                     let splash = CGPoint(x: fall.impact.x + 0.27, y: fall.impact.y + offset)
@@ -1267,7 +1267,7 @@ final class CanyonTerrainTests: XCTestCase {
         let site = LandingSite(plot: plot)
         let pose = site.pose(for: plot, ruin: nil)
         let fall = try XCTUnwrap(pose.waterfall)
-        let density = CityVoxelProps.islandTexelsPerUnit
+        let density = CityScale.density(CityScale.islandScale)
         let span = CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))
         for phase in 0..<4 {
             let water = CityVoxelProps.islandWaterfall(halfWidth: span, drop: fall.dropTexels, phase: phase)

@@ -680,9 +680,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 try renderFrame(index, count, u) } }
         func renderFrame(_ index: Int, _ count: Int, _ u: Double) throws -> CGImage {
             let elapsed = options.speed * Double(index) / Double(options.fps), date = options.date + elapsed
-            if let endFocus, let goal = endFocus(frame) { let pan = cityEase((u - 0.12) / 0.76)
+            if let endFocus, let goal = endFocus(frame) { let pan = Curve.ease((u - 0.12) / 0.76)
                 let start = cameraSnapshot.invert(viewportCenter), wide = min(1.04, cameraSnapshot.scale)
-                camera.scale = wide + (cameraSnapshot.scale - wide) * cityEase(abs(2 * u - 1))
+                camera.scale = wide + (cameraSnapshot.scale - wide) * Curve.ease(abs(2 * u - 1))
                 centerCamera(on: CGPoint(x: start.x + (goal.x - start.x) * pan, y: start.y + (goal.y - start.y) * pan)) }
             let band = ZoomBand(scale: camera.scale), palette = CityPalette.frame(date: date, demo: false)
             while let audit, auditedElapsed + WorldClock.dt < elapsed {

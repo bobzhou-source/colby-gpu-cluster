@@ -636,14 +636,15 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var ownerID: String? { activity?.partnerID ?? handlerID }
     var atHome: Bool { guard let p = activity, !moving, !leavingLeisure, leisureDoor == nil || pose.dwell == .infinity else { return false }
       return home == nil || (node == home && (point == p.point || point.cityDistance(p.point) < (p.kind == .dogWalk ? 2.5 : 0.65))) }
-    init(_ id: String, _ role: AgentArchetype, _ job: Job, resident: LaborLedger.Person?) {
+    init(_ id: String, _ role: AgentArchetype, _ job: Job, resident: LaborLedger.Person) {
       (self.id, self.role, self.job, seed) = (id, role, job, cityStableByteHash(id))
-      // LaborLedger.mint owns the p- namespace. Membership inside it can change.
-      hasLaborID = id.hasPrefix("p-")
-      let person = resident ?? LaborLedger.Person(id: id, age: 0, kind: role == .corgi ? .dog : .civilian)
-      self.resident = person } }
+      self.resident = resident
+      hasLaborID = CityIdentity.worker.contains(resident.body.id) } }
+  private var guestSerial: UInt32 = 0
   private func agent(_ id: String, _ role: AgentArchetype, _ job: Job) -> Agent {
-    Agent(id, role, job, resident: labor?.people[id]) }
+    let person = labor?.people[id] ?? LaborLedger.Person(age: 0, kind: role == .corgi ? .dog : .civilian,
+                                                        bodyID: CityIdentity.visitor.issue(&guestSerial))
+    return Agent(id, role, job, resident: person) }
   private let campgrounds: [CGPoint], traffic: CityTrafficControl, streetIDs: [Int], activities: [String: CityWorldDirector.ActivityScene]
   private struct LeisurePlot {
     let id: String, door: Int, seats: [(citizen: CityActivityCitizen, home: Int)]
@@ -2751,8 +2752,7 @@ final class LaborLedger {
   final class Person {
     var body: Locomotion.Body
     var team: UInt8 = 0, carry: UInt8 = 0
-    init(id: String, age: Double, kind: Locomotion.Kind = .civilian, bodyID: UInt32? = nil) {
-      let key = bodyID ?? (UInt32(truncatingIfNeeded: cityStableByteHash(id)) | 0x80000000)
+    init(age: Double, kind: Locomotion.Kind = .civilian, bodyID key: UInt32) {
       body = .init(id: key, kind: kind, plot: 0, p: .zero, hp: kind.health)
       body.owner = .citizen(key); body.ctl = .hold; body.lifeAge = age }
     var severity = 0.0, jobless = DurationIntegrator()
@@ -2815,8 +2815,8 @@ final class LaborLedger {
 
   @discardableResult private func mint(age: Double) -> String {
     serial += 1
-    let id = "p-" + String(serial, radix: 16)
-    ids.append(id); people[id] = Person(id: id, age: age, bodyID: Locomotion.laborBodyBase + serial)
+    let body = CityIdentity.worker.id(serial), id = CityIdentity.workerName(body)
+    ids.append(id); people[id] = Person(age: age, bodyID: body)
     return id
   }
 
@@ -2824,7 +2824,7 @@ final class LaborLedger {
     guard !bodies.isEmpty else { return false }
     var moved = Set<String>()
     for body in bodies {
-      let id = "p-" + String(body - Locomotion.laborBodyBase, radix: 16)
+      let id = CityIdentity.workerName(body)
       if people.removeValue(forKey: id) != nil { moved.insert(id) } }
     guard !moved.isEmpty else { return false }
     // The same people are now field bodies, not deaths or arrivals.
@@ -2855,7 +2855,7 @@ final class LaborLedger {
   func advance(beat: Double, ferry: CityVehicleSystem.PortCall, agents: CityAgentSystem, fatalities: Int = 0) {
     let dt = min(1, max(0, beat - (lastBeat ?? beat))); lastBeat = beat
     let retention = exp(-dt / 120)
-    let gains = (fatigue: -expm1(-dt / 7_200), heat: -expm1(-dt / 1_800), morale: -expm1(-dt / 3_600))
+    let gains = (fatigue: Curve.lag(dt, 7_200), heat: Curve.lag(dt, 1_800), morale: Curve.lag(dt, 3_600))
     hadReleases = false
     for p in people.values {
       p.body.lifeAge += dt
@@ -3115,7 +3115,7 @@ struct CityMedicine: Sendable {
     mutating func recover(dt: Double, care: Double, seed: UInt64) -> Bool {
       let v = Double(body.vitality), down = body.prone
       let decay = down ? (1 - care) * Curve.ss(0.05, -0.25, v) / 200 : 0
-      body.vitality = Float(v + (1 - v) * -expm1(-dt * care / 600) - dt * decay)
+      body.vitality = Float(v + (1 - v) * Curve.lag(dt * care, 600) - dt * decay)
       body.viralLoad *= Float(exp(-dt * care / 480))
       body.trauma *= Float(exp(-dt * care / 900))
       body.fatigue = max(0, body.fatigue - Float(dt * (1 + 2 * care) / 1_200))
@@ -3425,7 +3425,7 @@ struct CityMedicine: Sendable {
   }
 
   private static func labor(_ b: Body) -> Bool {
-    b.kind == .civilian && b.owner == .citizen(b.id) && b.id >> 28 == Locomotion.laborBodyBase >> 28
+    b.kind == .civilian && b.owner == .citizen(b.id) && CityIdentity.worker.contains(b.id)
   }
 
   private static func take(_ id: UInt32, street: inout [Body], field: inout [Body], transfers: inout [UInt32],
@@ -3737,9 +3737,9 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
   private(set) var districts: [String: Census.District] = [:], waitingByPlot: [String: Int] = [:]
   private var running = 0, pendingCount = 0, failures: [Date] = []
   func census(at date: Date, night: Double) -> Census {
-    let time = Motion.cycle(date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date)), period: 86400)
+
     failures.removeAll { date.timeIntervalSince($0) >= 86400 }
-    return Census(districts.values, pending: pendingCount, running: running, failed: failures.count, day: 1 - 0.65 * night, hour: time / 3600) }
+    return Census(districts.values, pending: pendingCount, running: running, failed: failures.count, day: 1 - 0.65 * night, hour: WorldSky.hour(at: date)) }
   var failuresInDay: Int { failures.count }
   func noteFailure(_ date: Date) { failures.append(date) }
   private var roster = Roster(), outbound: [String: Crew] = [:], landings: [String: Landing] = [:]
@@ -4150,7 +4150,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
           // Import the first shift's exposure, not a cold-start population with zero needs.
           if !person.exposureKnown {
             person.exposureKnown = true
-            if age > 0 { person.body.fatigue = Float((1 + 0.6 * person.strain) * -expm1(-age / 7_200)) }
+            if age > 0 { person.body.fatigue = Float((1 + 0.6 * person.strain) * Curve.lag(age, 7_200)) }
           }
         }
       }
@@ -4399,7 +4399,7 @@ extension CityPathGraph {
 struct Watercraft { private typealias Craft = CityVoxelWatercraft
   struct Station { let id: String, x, y, z: Int, sternFacing: Bool
     func anchor(center: CGPoint, heading: CGFloat) -> CityWorldAnchor { let d = Craft.worldOffset(CGFloat(x), CGFloat(y), heading: heading)
-      return .init(x: center.x + d.dx, y: center.y + d.dy, z: CityWaterline.surfaceZ + CGFloat(z) / Craft.texelsPerWorldUnit) } }
+      return .init(x: center.x + d.dx, y: center.y + d.dy, z: CityWaterline.surfaceZ + CGFloat(z) / CityScale.density(CityScale.watercraftScale)) } }
   static let port = Station(id: "ferry-passenger-port", x: -24, y: -4, z: Craft.ferryDeckTexels, sternFacing: false)
   static let starboard = Station(id: "ferry-passenger-starboard", x: -21, y: 4, z: Craft.ferryDeckTexels, sternFacing: true)
   static let rowing = Station(id: "lagoon-rower", x: 0, y: 0, z: Craft.rowerFloorTexels, sternFacing: true), passengers = [port, starboard]

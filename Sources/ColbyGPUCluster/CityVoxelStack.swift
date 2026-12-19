@@ -44,7 +44,7 @@ struct CityVoxelBuffer: Sendable { let width, height: Int
 /// Axis-aligned texel boxes in the asset's own axes. Only camera-facing surfaces are sliced
 /// into screen rows; no work or storage is proportional to the enclosed voxel volume.
 struct CityVoxelStack: Sendable {
-    static let groundTexelsPerWorldUnit = CityScale.groundTexelsPerWorldUnit
+
     static let directions: [SIMD2<Float>] = (0..<16).map { i in
         let angle = Double(i) * .pi / 8, (x, y) = (cos(angle), sin(angle))
         return SIMD2(abs(x) < 1e-6 ? 0 : Float(x), abs(y) < 1e-6 ? 0 : Float(y)) }
@@ -218,7 +218,7 @@ struct CityVoxelStack: Sendable {
             for var box in boxes {
                 let y = (box.low.y + box.high.y) * 0.5
                 let i = min(spans.count - 1, max(0, Int(floor(y / pitch + Float(spans.count) / 2))))
-                let sag = Float(spans[i]) * 0.12 * Float(CityBridge.modelTexelsPerWorldUnit)
+                let sag = Float(spans[i]) * 0.12 * Float(CityScale.density(CityScale.bridgeScale))
                 box.high.z -= sag
                 if box.high.z <= box.low.z { box.low.z = box.high.z - 1 }
                 if sag > 1 { box.color = Self.weatherMix(box.color, 0x3C353B, 0.37) }
@@ -485,11 +485,11 @@ extension CityVoxelStack {
             halfX = max(halfX, abs(box.low.x), abs(box.high.x))
             halfY = max(halfY, abs(box.low.y), abs(box.high.y))
             top = max(top, box.high.z) }
-        let unit = Self.groundTexelsPerWorldUnit
+        let unit = CityScale.groundTexelsPerWorldUnit
         return (CGFloat(halfX) / unit, CGFloat(halfY) / unit, CGFloat(top) / unit) }
 
     /// Largest half-extent, in world units, of the boxes standing on the
     /// ground plane: the part of the stack that actually touches the plate.
     var groundFootHalfExtent: CGFloat { var half: Float = 0
         for box in boxes where box.low.z == 0 { half = max(half, abs(box.low.x), abs(box.high.x), abs(box.low.y), abs(box.high.y)) }
-        return CGFloat(half) / Self.groundTexelsPerWorldUnit } }
+        return CGFloat(half) / CityScale.groundTexelsPerWorldUnit } }
