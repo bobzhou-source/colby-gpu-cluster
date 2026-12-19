@@ -739,7 +739,37 @@ struct LightReceiver: Sendable {
         case .bedrock, .deck, .water: return light.position.z >= slab ? 1 : 0
         default: return 1 } } }
 
+// Camera resolution is sampled at the output device, not at a survey's
+// oversampled backing store. No policy here changes the simulation roster.
+struct CityDetail {
+    enum Style { case hidden, mark, full }
+    static let minimum: CGFloat = 2, articulated: CGFloat = 6
+    let density: CGFloat
+    init(scale: CGFloat, display: CGFloat) { density = scale * display }
+    var pitch: CGFloat { 1 / density }
+    func pixels(height: CGFloat) -> CGFloat { height * IsoProjection.fz * density }
+    func visible(_ projectedExtent: CGFloat) -> Bool { projectedExtent * density >= Self.minimum }
+    func style(height: CGFloat, seed: Int = 0) -> Style {
+        let h = pixels(height: height)
+        guard h >= Self.minimum else { return .hidden }
+        return h < Self.articulated + CGFloat(seed & 15) / 20 ? .mark : .full
+    }
+    // Each cohort enters over a small range. At the low edge an individual
+    // is already fully transparent by the time its pose can be discarded.
+    func opacity(height: CGFloat, seed: Int = 0) -> Double {
+        let start = Self.minimum + CGFloat(seed & 15) / 42
+        return Curve.ss(start, start + 0.5, pixels(height: height))
+    }
+    final class History {
+        private var scale: CGFloat = 0
+        func settle(_ proposed: CGFloat, tracking: Bool) -> CGFloat {
+            if scale == 0 || !tracking || proposed > scale * 1.04 || proposed < scale * 0.96 { scale = proposed }
+            return scale
+        }
+    }
+}
 final class CityVoxelFrame {
+    let detail: CityDetail
     private typealias Shader = CityPixelLighting
     let cameraScale: CGFloat
     private let displayScale: CGFloat
@@ -760,7 +790,9 @@ final class CityVoxelFrame {
     var pavilionRoofs: [CityRenderer.PavilionSlot: CityVoxelBuildings.RoofLayout] = [:]
     var grade: Grade { atmosphere.grade }
     init(sample: CityPalette.Sample, frame: CityFrameState, time: TimeInterval, flash: Double,
-         cameraScale: CGFloat, interacting: Bool, displayScale: CGFloat = 1, preparing: Bool = false) {
+         cameraScale: CGFloat, interacting: Bool, displayScale: CGFloat = 1, preparing: Bool = false,
+         outputScale: CGFloat? = nil) {
+        detail = .init(scale: outputScale ?? cameraScale, display: displayScale)
         (self.cameraScale, self.displayScale, self.interacting) = (cameraScale, displayScale, interacting)
         (self.sample, self.time, self.flash) = (sample, time, Self.flashLevel(flash))
         atmosphere = frame.atmosphere
@@ -783,7 +815,10 @@ final class CityVoxelFrame {
         // Sample the foreshortened ground axis near the device pitch; leave close-ups at native resolution.
         let span = cameraScale * displayScale * max(1, scale) * IsoProjection.fy / CityScale.groundTexelsPerWorldUnit
         let lod = cameraScale < 3 ? (span < 0.5 ? 3 : span < 1 ? 2 : 1) : 1
-        return max(lod, Int((CGFloat(rasterStride) / max(1, scale)).rounded())) }
+        // A distant storey may occupy less than two pixels. Bake the
+        // silhouette at the voxel pitch that can actually reach the display.
+        let coarse = max(1, min(16, Int(0.55 / max(span, 0.001))))
+        return max(lod, coarse, Int((CGFloat(rasterStride) / max(1, scale)).rounded())) }
     struct LightQuery { let pivot: SIMD3<Float>, center: SIMD2<Float>, revision: UInt64
         fileprivate let sources: [CityPixelLight], indices: [Int] }
     private final class LightCells {

@@ -3266,7 +3266,7 @@ final class CityWorldSimulation {
             }
         }
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
-            vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
+            figures: .init(people), vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
             wildlife: .init(d, policy: policy, paths: p, date: date, still: still,
                             riverTempo: vitals.riverTempo, takeoff: &takeoff),
@@ -3351,7 +3351,38 @@ extension CityFrameState {
     }
 }
 struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: CityWorldPolicy, cloudTravel: Double
-  let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame], vehicles: CityVehicleFrame
+  let identity: ClusterIdentity, telemetry: GPUTelemetrySnapshot, agents: [CityAgentFrame]
+  // Screen-independent projected positions are produced once per publication.
+  // Both the survey and the detail worker borrow exactly the same bins.
+  struct Figures: Sendable {
+    let grid: WorldSpace
+    init(_ actors: [CityAgentFrame]) {
+      var grid = WorldSpace(pitch: 128)
+      for a in actors { grid.append(IsoProjection.project(a.x, a.y, a.z)) }
+      self.grid = grid
+    }
+  }
+  var figures: Figures? = nil
+  func forEachFigure(in window: CGRect, _ visit: (CityAgentFrame, CGPoint) -> Void) {
+    guard let grid = figures?.grid else {
+      for a in agents {
+        let p = IsoProjection.project(a.x, a.y, a.z)
+        if window.contains(p) { visit(a, p) }
+      }
+      return
+    }
+    func show(_ i: Int) {
+      let p = grid.positions[i]
+      if window.contains(p) { visit(agents[i], p) }
+    }
+    let span = max(window.width, window.height)
+    if span * span > CGFloat(grid.positions.count) * grid.pitch * grid.pitch {
+      for i in agents.indices { show(i) }
+    } else {
+      _ = grid.contains(near: window.cityCenter, radius: span / 2) { show($0); return false }
+    }
+  }
+  let vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
   var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
   var wildlife = CityWildlife()
@@ -3461,10 +3492,15 @@ struct CityLiveQueue {
             Self.audit?(item.entity)
             let phase = CityFrameProfiler.isEnabled ? CityFrameProfiler.kind(item.entity.id) : nil
             let drawStart = phase == nil ? 0 : CityFrameProfiler.start()
-            if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
+            if let provinceDepth {
+                if !c.paintEntity(item.entity, { provinceDepth.draw(item.entity, in: $0, sink: sink, paint: item.payload) }) {
+                    provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload)
+                }
+            } else {
                 recording?.record(item.entity.box)
                 sink?.record(item.entity)
-                item.payload(&c) }
+                if recording != nil || !c.paintEntity(item.entity, item.payload) { item.payload(&c) }
+            }
             if let phase { CityFrameProfiler.stop(phase, drawStart) } }
         CityFrameProfiler.stop(.depthDraw, start) } }
 enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHeight = CityScale.world(20) * scale

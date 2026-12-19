@@ -666,15 +666,19 @@ import simd
         XCTAssertTrue(waiting.isEmpty)
     }
 
-    func testCrowdTiers() throws {
-        let cycle = CityRenderBenchmark.Cycle(start: Date(timeIntervalSince1970: 1_788_998_400))
-        let actor = try XCTUnwrap(cycle.frame(0).agents.first)
-        for band in [ZoomBand.province, .city, .street] {
-            var dots = CrowdDots()
-            for index in 0..<1000 { _ = dots.enqueue(actor, at: .zero, opacity: 1, band: band, index: index) }
-            XCTAssertEqual(dots.full, band == .street ? 150 : 0)
-            XCTAssertEqual(dots.points.count, 1000 - dots.full)
-            XCTAssertEqual(dots.tiles.count, 1)
+    func testCrowdTiers() {
+        let height = CityScale.humanHeight
+        let one = 1 / (IsoProjection.fz * height)
+        let held = CityDetail.History()
+        XCTAssertEqual(held.settle(one, tracking: true), one)
+        XCTAssertEqual(held.settle(one * 0.99, tracking: true), one)
+        XCTAssertEqual(held.settle(one * 0.99, tracking: false), one * 0.99)
+        for seed in 0..<1000 {
+            let near = CityDetail(scale: one * 3.5, display: 2)
+            XCTAssertEqual(near.style(height: height, seed: seed), .full)
+            XCTAssertEqual(CityDetail(scale: one * 3.5, display: 1).style(height: height, seed: seed), .mark)
+            XCTAssertEqual(CityDetail(scale: one * 0.99, display: 2).style(height: height, seed: seed), .hidden)
+            XCTAssertEqual(CityDetail(scale: one * 1.4, display: 1).style(height: height * 10, seed: seed), .full)
         }
     }
 }

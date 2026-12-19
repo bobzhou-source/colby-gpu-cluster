@@ -3474,12 +3474,52 @@ extension CityRenderer {
     for car in cars {
       let at = CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ)
       let scene: CitySceneEntity, mask: CitySceneEntity?, locator: CityTelemetryLocator?, emote: String?
+      guard view.contains(at.cityProjected) else { continue }
+      // Fired and queued alerts must remain discoverable. No model, vehicle
+      // lights, occlusion stencil or rig lookup for subpixel road traffic.
+      if let field = voxelFrame, car.response == nil, car.staging == nil, !car.ownAllocation {
+        let detail = field.detail, h = car.roadStyle.height
+        switch detail.style(height: h, seed: car.roadStyleHash) {
+        case .hidden: continue
+        case .mark:
+          let id: String, target: CityHitTarget?
+          switch role {
+          case .commute(let gap, _):
+            guard gap?.contains(at.cityFoot) != true else { continue }
+            id = "car-\(car.id)"; target = .commuteCar(car.id)
+          case .ambient(let gap):
+            guard !isCivicRoadPoint((at.x, at.y), chasm: gap) else { continue }
+            id = car.id; target = nil
+          case .queued: id = car.id; target = .queuedCar(car.id)
+          }
+          let tint: RGB
+          switch car.kind {
+          case .commute(let c), .queued(let c): tint = c
+          case .ambient, .pickup, .ferry: tint = cityRGB(0x9BADC0)
+          }
+          let gain = opacity * detail.opacity(height: h, seed: car.roadStyleHash)
+          let body = field.sky.surface(tint, 1).color.opacity(gain)
+          let glass = field.sky.surface(cityRGB(0x30404D), 1).color.opacity(gain)
+          let p = detail.pitch, a = at.cityProjected
+          let rect = CGRect(x: a.x - 1.5 * p, y: a.y - 1.5 * p, width: 3 * p, height: 1.5 * p)
+          let entity = depth.entity(id, at, box: CityVoxelVehicles.depthBox(for: car), bounds: rect,
+                                    visual: rect, hit: target, radius: 4)
+          queue.enqueue(entity) { ink in
+            ink.fill(Path(rect), with: .color(body), style: .init(antialiased: false))
+            ink.fill(Path(CGRect(x: rect.minX + p, y: rect.minY, width: p, height: p)),
+                     with: .color(glass), style: .init(antialiased: false))
+          }
+          if CityFrameProfiler.isEnabled { CityFrameProfiler.work.roadBodies += 1 }
+          continue
+        case .full: break
+        }
+      }
       if case .commute(let chasm, let band) = role {
         guard view.contains(at.cityProjected), chasm?.contains(at.cityFoot) != true else { continue }
         let box = CityVoxelVehicles.depthBox(for: car), pickup = band != .province && car.kind == .pickup
         let hit = depth.sink.map { _ in depth.entity("car-\(car.id)", at, box: box, footOrder: true,
           visual: pickup ? nil : CityVoxelVehicles.projectedBounds(for: car), hit: .commuteCar(car.id)) }
-        scene = (pickup ? nil : hit) ?? .init(sortKey: IsoProjection.sortKey(x: at.x, y: at.y), box: box)
+        scene = (pickup ? nil : hit) ?? .init(id: "car-\(car.id)", anchor: at, sortKey: IsoProjection.sortKey(x: at.x, y: at.y), box: box)
         (mask, locator, emote) = (pickup ? hit : nil, pickup && car.parked ? .pickup : nil, nil)
       } else {
         let queued: Bool
