@@ -786,7 +786,7 @@ extension CityRenderer {
     }
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
         let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
-        let color = status.sign.pigment.enamel, active = status == .active || status == .partial
+        let color = status.scene.pigment.enamel, active = status == .active || status == .partial
         let bands = active ? CityStateStyle.louvres(plot.facts.scheduledFill) : 0
         let glow = CityStateStyle.beacon(status, night: sample.night > 0.5)
         let time = voxelFrame?.time ?? 0, turning = !reduceMotion && (active || status == .idle)

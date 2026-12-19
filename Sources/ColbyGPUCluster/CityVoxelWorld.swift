@@ -576,6 +576,53 @@ enum CityVoxelProps {
     s.place((-7, -7, 23, 14, 14, 11, .glass(0xFFAA43, emission)), (-5, 7, 26, 10, 1, 4, .glass(0xFFDE83, emission)), (7, -5, 26, 1, 10, 4, .glass(0xFFDE83, emission)))
     s.posts(z: 22, rx: 8, ry: 8, size: 2, height: 13, 0x725751)
     s.paint(-9, -9, 34, 18, 18, 3, .metal(0x4A4E53)) } }
+  // A surveyed loading space may have freight, a weather shelter or nothing.
+  // The same four service positions follow allocation on islands and streets.
+  static func serviceYard(_ scene: CityStateStyle.Scene, occupied: Int) -> Voxels { .sculpt { s in
+    typealias Yard = CityScale.Yard
+    let r = Yard.half, z = Yard.eave, d = r / 2, metal = Ink.metal(Tone.mastSteel)
+    let wood = Ink.timber(CityStateStyle.wood), paint = Ink.metal(scene.pigment.enamel)
+    let activity = scene.yard
+    func canopy(_ s: inout Voxels, _ height: Int) {
+      for x in [-r, r-2] { for y in [-d, d-2] { s.paint(x, y, 0, 2, 2, height, metal) } }
+      s.paint(-r-1, -d-1, height, 2*r+2, 2*d+2, 2, paint)
+    }
+    switch activity {
+    case .unattended: s.paint(-r, -d, 0, 2*r, 2*d, 1, metal)
+    case .departure, .loading, .waiting, .hold, .shelter:
+      if activity == .shelter { canopy(&s, z) }
+      if activity == .hold || activity == .shelter { s.paint(-r, -d, 1, 2*r, 2, d*2, wood) }
+      s.paint(-r, -d, 0, r*2, d*2, 2, wood)
+      if activity != .departure { packedCrate(&s, x: -r+2, y: -d+1, z: 2, size: 2*d-2) }
+      if activity == .loading { packedCrate(&s, x: 1, y: -d+2, z: 2, size: 2*d-3) }
+    case .damaged: s.paint(-r, -d, 0, r, 2*d, 3, metal); s.paint(1, -d, 0, 3, d, z/2, wood)
+    case .assembly, .repair, .survey:
+      for x in [-r, r-2] { s.paint(x, -d, 0, 2, 2, z, metal) }
+      if activity != .survey { s.paint(-r, -d, z, r*2, d, 2, wood) }
+      if activity == .repair {
+        for h in stride(from: 1, to: z, by: 4) { s.paint(-r, -d+1, h, d, 2, 1, wood) }
+        s.paint(-r+d, -d, 0, 2, 2, z, metal)
+      }
+    default:
+      canopy(&s, z)
+      let closed = activity == .dark || activity == .closed || activity == .emergency || activity == .shut
+      let gap = closed ? 0 : activity == .closing || activity == .paused ? z/3 : z-3
+      s.paint(-r, -d, 0, 2*r, 2, z, metal)
+      s.paint(-r, d-2, gap, 2*r, 2, z-gap, closed ? metal : paint)
+      if activity == .secured || activity == .closed { s.paint(-r, d, z/2, r*2, 2, 3, wood) }
+      if activity == .priority {
+        s.paint(-r, -1, z+2, 2, 2, d*3, metal)
+        s.paint(-r+2, -1, z+d*2, r, 1, d, paint)
+      }
+      if activity == .cooling {
+        for x in [-d, d] { s.paint(x-3, -3, z+2, 6, 6, d*2, metal); s.paint(x-4, -4, z+2+d*2, 8, 8, 2, paint) }
+      }
+      if activity == .service || activity == .emergency { s.paint(-3, -3, z+2, 6, 6, 5, .glass(scene.pigment.enamel, 244)) }
+    }
+    // Supply bins fill the apron from left to right; the rear operation is independent.
+    let pitch = 2*r / Yard.stations
+    for i in 0..<occupied { packedCrate(&s, x: -r+i*pitch, y: d+1, z: 0, size: pitch-1) }
+  } }
   static func dispatchCrates() -> Voxels { .sculpt { s in for y in [-12, 0, 10] { s.paint(-16, y, 0, 32, 4, 3, .timber(0x6A5140)) }
     for x in pitches(-16, 16, 5) { s.paint(x, -13, 3, 4, 27, 3, .timber(0xB18559)) }
     for (x, y, z, size) in [(-14, -11, 6, 17), (4, 0, 6, 11), (-12, -7, 23, 10)] { packedCrate(&s, x: x, y: y, z: z, size: size) } } }
@@ -1952,7 +1999,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .stanchions: Props.reservationStanchions(.paused)
     case .queueGate: Props.reservationStanchions(.waiting)
     case .reliefRail: Props.reservationStanchions(.relief)
-    case .faultMarker: Props.strobe(CityStateStyle.Code.fault.sign.pigment.enamel)
+    case .faultMarker: Props.strobe(CityStateStyle.Code.fault.scene.pigment.enamel)
     case .bench: Props.bench()
     case .leaves: Props.decal(0xAE9867, material: .foliage, width: 24, depth: 22, ring: true)
     case .crate: .sculpt { s in

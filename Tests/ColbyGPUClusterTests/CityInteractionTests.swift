@@ -533,9 +533,7 @@ final class CityReactivityHitTests: XCTestCase {
 
         XCTAssertTrue(truck.parked)
         let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
-        let pickupLocator = "locator-\(pickupBody.id)"
-        // Short-job laboratories leave the truck exposed where taller halls may hide it.
-        // Either way, the dispatch tooltip must come from a real painted hit.
+        // Occluded props never manufacture overlay targets above the actual foreground.
         let center = CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)
         func exposed(_ body: CitySceneEntity, in pass: CitySceneHitSink) -> Bool {
             (0..<5).contains { row in (0..<5).contains { column in
@@ -549,29 +547,28 @@ final class CityReactivityHitTests: XCTestCase {
         if !bodyIsExposed {
             XCTAssertEqual(hits.target(at: center), .plot(source.id), "A hidden pickup leaves the facade pickable")
         }
-        XCTAssertEqual(hits.entities.contains { $0.id == pickupLocator }, !bodyIsExposed)
-        try assertPaintedHit(.commuteCar(truck.id), id: bodyIsExposed ? pickupBody.id : pickupLocator,
-                             containing: ["Dispatch pickup", "n1", "10m"], hits: hits,
-                             scape: scape, frame: frame, size: size, band: band)
+        if bodyIsExposed {
+            try assertPaintedHit(.commuteCar(truck.id), id: pickupBody.id,
+                                 containing: ["Dispatch pickup", "n1", "10m"], hits: hits,
+                                 scape: scape, frame: frame, size: size, band: band)
+        }
 
         let reservedFocus = IsoProjection.project(stage.x, stage.y, stage.z)
         let reservedSize = CGSize(width: 180, height: 140)
         let reservedCamera = centeredCamera(at: reservedFocus, size: reservedSize, scale: 1.5)
         let reservedHits = try renderHits(scape: scape, paths: paths, frame: frame, camera: reservedCamera,
                                           size: reservedSize, date: date, sample: sample, band: band)
-        // The guardian can cross this berth. Its painted pixels must win over
-        // the fence, whose locator then has to carry the reservation details.
+        // The guardian can cross this berth. Its painted pixels must win over the fence.
         let bodyID = "telemetry-\(reserved.id)-reserved"
         let stanchions = try XCTUnwrap(reservedHits.entities.first { $0.id == bodyID })
-        let uncovered = exposed(stanchions, in: reservedHits), locator = "locator-\(bodyID)"
-        XCTAssertEqual(reservedHits.entities.contains { $0.id == locator }, !uncovered)
-        if !uncovered {
+        if !exposed(stanchions, in: reservedHits) {
             let art = stanchions.visualBounds
             XCTAssertEqual(reservedHits.target(at: CGPoint(x: art.midX, y: art.midY)), .titan)
+        } else {
+            try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: bodyID,
+                                 containing: ["Reservation stanchions", "n3", "Job 44"], hits: reservedHits,
+                                 scape: scape, frame: frame, size: reservedSize, band: band)
         }
-        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: uncovered ? bodyID : locator,
-                             containing: ["Reservation stanchions", "n3", "Job 44"], hits: reservedHits,
-                             scape: scape, frame: frame, size: reservedSize, band: band)
         let viewport = CGRect(origin: .zero, size: size)
         let bridge = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
         let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: bridge.id, viewport: viewport))

@@ -829,11 +829,11 @@ final class WorldEventsTests: XCTestCase {
             sim.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: before))
             let first = sim.frame(scape: city, staticPaths: paths, date: now, band: .street, reduceMotion: false)
             let queue = first.directives.telemetry.ledger
-            XCTAssertNil(queue.stagingBadge("n1"))
-            XCTAssertEqual(queue.stagingBadge("n2"), "4+")
+            XCTAssertEqual(queue.stagingDepth("n1"), 0)
+            XCTAssertGreaterThanOrEqual(queue.stagingDepth("n2"), 4)
             XCTAssertEqual(queue.depth("c1-cpu"), 12)
-            XCTAssertEqual(queue.stagingBadge("c1-cpu"), "4+")
-            XCTAssertNil(queue.stagingBadge("c2-cpu"))
+            XCTAssertGreaterThanOrEqual(queue.stagingDepth("c1-cpu"), 4)
+            XCTAssertEqual(queue.stagingDepth("c2-cpu"), 0)
             XCTAssertEqual(queue.moorings(canyon: paths.canyon, time: 0, identity: .init()).count, 3)
             var after = before
             let index = try XCTUnwrap(after.nodes.firstIndex { $0.name == host })

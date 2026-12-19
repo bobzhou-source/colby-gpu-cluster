@@ -4,34 +4,16 @@ import XCTest
 
 @MainActor
 final class NativeCaptureTests: XCTestCase {
-    func testSiteSignRastersDoNotAliasWhenTheSameHostChangesState() throws {
-        for scale: CGFloat in [1, 2] {
-            var pixels = Set<Data>()
-            for mark in CityStateStyle.Code.allCases {
-                let key = CityRenderer.BadgeKey(host: "n12", ordinal: 1, count: 1, mark: mark, extra: nil, charge: nil, scale: scale)
-                let image = try XCTUnwrap(CityRenderer.badge(key)?.image)
-                let data = try XCTUnwrap(image.dataProvider?.data)
-                XCTAssertTrue(pixels.insert(data as Data).inserted, "Duplicate badge at \(scale)x: \(mark)")
-            }
-        }
-    }
-    func testSiteSignsRemainDistinctWithoutColorAndFillIsMonotone() {
+    func testWorldTreatmentsKeepWarningsAndQueuesSeparate() {
         typealias Style = CityStateStyle
-        let codes = Style.Code.allCases, signs = codes.map(\.sign)
-        XCTAssertEqual(Set(Style.Marks.order), Set(codes))
-        XCTAssertEqual(Style.Marks.order.count, codes.count)
-        XCTAssertEqual(Set(signs.map(\.bits)).count, signs.count, "Conflicting monochrome glyphs")
-        XCTAssertEqual(Set(signs.filter { $0.pigment == .fault }.map(\.bits)),
-                       Set([Style.Code.failed.sign.bits, Style.Code.fault.sign.bits, Style.Code.wreck.sign.bits]))
-        var summary = Style.Marks()
-        summary.add(.idle); summary.add(.hot); summary.add(.fault)
-        XCTAssertEqual(summary.first, .fault)
+        var observations = Style.Marks()
+        observations.add(.idle); observations.add(.hot); observations.add(.fault)
+        XCTAssertEqual(observations.first, .fault)
+        XCTAssertTrue(observations.text.contains("Hot"))
+        XCTAssertEqual(Set(Style.Marks.order), Set(Style.Code.allCases))
         XCTAssertEqual(Style.Code.ticket(.locked), .locked)
         XCTAssertNotEqual(Style.Gate.blocked.pigment, Style.Gate.fortified.pigment)
-        XCTAssertNil(Style.charge(nil, steps: Style.gaugeSteps))
-        let fill = (0...4).map { Style.charge(Double($0) / 4, steps: Style.gaugeSteps)! }
-        XCTAssertEqual(fill, fill.sorted()); XCTAssertEqual(Set(fill).count, fill.count)
-        XCTAssertEqual(fill.last, Style.gaugeSteps)
+        XCTAssertNotEqual(Style.Gate.blocked.pigment, Style.Code.fault.scene.pigment)
         XCTAssertEqual((1...4).map { Style.louvres(Double($0) / 4) }, [1, 2, 3, 4])
     }
     func testConvoyGateClearsPeopleAndUsesTheSameWorldHullForBothJobs() {

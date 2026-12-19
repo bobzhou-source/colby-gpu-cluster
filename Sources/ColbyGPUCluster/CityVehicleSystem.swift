@@ -62,7 +62,7 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
     case .ferry: preconditionFailure("The ferry is not a road vehicle") } }
   var roadStyle: CityScale.Vehicle { Self.roadStyle(forHash: roadStyleHash) }
   func roadDetail(_ detail: CityDetail) -> CityDetail.Style {
-    if response != nil || staging != nil || ownAllocation { return .full }
+    if response != nil || staging != nil || ownAllocation || kind == .pickup { return .full }
     return detail.style(height: roadStyle.height, seed: roadStyleHash)
   }
   static func commuteSeed(jobID: String, slot: Int) -> Int { (cityStableByteHash(jobID) & 7) * 10 + (slot % 3 == 0 ? 0 : slot % 3 == 1 ? 7 : 9) }
@@ -3475,7 +3475,7 @@ extension CityRenderer {
     let painters = CityBodyDepth.Painters(painter: self, caster: caster)
     for car in cars {
       let at = CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ)
-      let scene: CitySceneEntity, mask: CitySceneEntity?, locator: CityTelemetryLocator?, emote: String?
+      let scene: CitySceneEntity
       guard view.contains(at.cityProjected) else { continue }
       // Fired and queued alerts must remain discoverable. No model, vehicle
       // lights, occlusion stencil or rig lookup for subpixel road traffic.
@@ -3517,12 +3517,10 @@ extension CityRenderer {
         }
       }
       if case .commute(let chasm) = role {
-        guard view.contains(at.cityProjected), chasm?.contains(at.cityFoot) != true else { continue }
-        let box = CityVoxelVehicles.depthBox(for: car), pickup = car.kind == .pickup && voxelFrame?.detail.overview != true
-        let hit = depth.sink.map { _ in depth.entity("car-\(car.id)", at, box: box, footOrder: true,
-          visual: pickup ? nil : CityVoxelVehicles.projectedBounds(for: car), hit: .commuteCar(car.id)) }
-        scene = (pickup ? nil : hit) ?? .init(id: "car-\(car.id)", anchor: at, sortKey: IsoProjection.sortKey(x: at.x, y: at.y), box: box)
-        (mask, locator, emote) = (pickup ? hit : nil, pickup && car.parked ? .pickup : nil, nil)
+        guard chasm?.contains(at.cityFoot) != true else { continue }
+        // Dispatch and commuter trucks share the same visible hull and depth pass.
+        scene = depth.entity("car-\(car.id)", at, box: CityVoxelVehicles.depthBox(for: car), footOrder: true,
+                             visual: CityVoxelVehicles.projectedBounds(for: car), hit: .commuteCar(car.id))
       } else {
         let queued: Bool
         if case .ambient(let chasm) = role {
@@ -3533,14 +3531,12 @@ extension CityRenderer {
         let anchor = queued ? CityWorldAnchor(x: at.x, y: at.y, z: at.z + 0.5) : at
         scene = depth.entity(car.id, anchor, box: CityVoxelVehicles.depthBox(for: car), bounds: queued ? nil : bounds,
                              visual: queued && depth.sink != nil ? bounds : nil, hit: queued ? .queuedCar(car.id) : nil, radius: queued ? 4 : 0)
-        (mask, locator) = (nil, nil)
-        emote = car.staging.map { $0.wait == .held ? "emote.dependency" : telemetryQueueEmote(jobID: car.pendingJobID) } ?? nil
       }
-      let lights = car.queueLights(night: night, at: date, still: reduceMotion), sink = mask == nil ? nil : depth.sink
+      let lights = car.queueLights(night: night, at: date, still: reduceMotion)
       if CityFrameProfiler.isEnabled { CityFrameProfiler.work.roadBodies += 1 }
       painters.paint(&queue, scene, receiver: at.z > 0 ? CityBridgeArtwork.receiverID : nil, opacity: opacity) { painter, ink in
-        painter.drawVehicle(context: &ink, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, hitSink: sink, hit: mask, locator: locator)
-        if painter.shadowLighting == nil, let emote { painter.drawEmoteBubble(key: emote, context: &ink, at: at.cityProjected, aboveWorldHeight: car.roadStyle.height, beat: beat) }
+        painter.drawVehicle(context: &ink, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards)
+
       }
     } }
   func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {

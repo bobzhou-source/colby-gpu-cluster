@@ -9,6 +9,7 @@ SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
 # Keep the default-deny rules active in new files too. Material pigments in
 # geometry builders are content, unlike a raw colour selected by site state.
 RULES = {
+    'status alphabet': r'\b(?:BadgeKey|stagingBadge|statusGlyph|statusBadge|badgeFactors|badgePitch|forEachPixel|CityTelemetryLocator|telemetryQueueEmote|drawTelemetryLocators)\b|\b0b[01]{5}(?:_[01]{5}){4}\b',
     'unregistered signal': r'\benqueueHazardBarricade\b|\bmode == \.vacant && ruin == nil|case \.queue: \[\[\.stanchions|enum UFOBeamTint: UInt32|\bStatusTones\b|reservationStanchions\(red:|\bonlookers\s*=|\bstatusMark\(for:|\bfixtureSeed\(stack\)|draw\(\"antenna|\bskyline\s*=\s*\w+\.utf8|\bstyle\.low\s*\+.*\brng\.next\(',
     'local visual zoom': r'\.rasterStride\s*[<>=!]|\bstreetDetail\b|(?<!\* )\b(?:camera|pass\.camera|field)\.scale\s*[<>]=?\s*[1-9]|\bcameraScale\s*[<>]=?\s*[1-9]|\b(?:plan\.band|request\.key\.band)\s*[!=]=\s*\.(?:province|city|street)\b',
     'retired load and heat rules': r'\b(?:CivicActivity|thermalLure|thermalTemperature|hotTemperatureCelsius)\b|\bClusterPressure\.(?:heat|load|recentDuty)\b|\b(?:powerWattsPerDevice|utilizationPercent)\s*(?:\?\?[^\n)]*\))?\s*/\s*\d',
@@ -54,6 +55,9 @@ def inspect_city(path):
         if declaration:
             exempt = declaration[1] in OWNERS.get(path.stem, ())
         if exempt:
+            # Even the owner may not encode scheduler state as an alphabet.
+            for match in re.finditer(RULES['status alphabet'], raw.partition('//')[0]):
+                yield 'status alphabet', line_no, match[0]
             continue
         line = raw.partition('//')[0]
         for name, pattern in RULES.items():

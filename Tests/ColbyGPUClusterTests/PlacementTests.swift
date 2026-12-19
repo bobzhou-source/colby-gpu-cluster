@@ -1024,7 +1024,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let ledger = QueueLedger(snapshot: snapshot, scape: world.scape, date: snapshot.generatedAt)
             let boats = ledger.moorings(canyon: canyon, time: 0, identity: owner)
             XCTAssertEqual(ledger.cpu.count, 12)
-            XCTAssertEqual(ledger.stagingBadge(plot.id), "4+")
+            XCTAssertGreaterThanOrEqual(ledger.stagingDepth(plot.id), 4)
             XCTAssertEqual(boats.map(\.entry.position), [0, 1, 2], plot.id)
             for (index, boat) in boats.enumerated() {
                 let hull = boat.hull, point = boat.foot.cityFoot, label = "\(plot.id) slot \(index)"

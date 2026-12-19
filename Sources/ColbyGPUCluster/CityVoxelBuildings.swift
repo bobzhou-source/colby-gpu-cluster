@@ -1144,7 +1144,7 @@ enum CityVoxelBuildings {
     let night = Float(light.amount), cold = activity.isStalled
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
-      return [.init(position: design.doorLamp, color: CityStateStyle.Code.draining.sign.pigment.enamel, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
+      return [.init(position: design.doorLamp, color: CityStateStyle.Code.draining.scene.pigment.enamel, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
     guard activity.state == .allocated else { return [] }
     var lights = [source(design.doorLamp, cold ? CityStateStyle.Enamel.stalled : CityStateStyle.Enamel.fan, 116, cold ? 0.12 : 0.60)]
     plan?.appendLights(to: &lights, emission: activity.emission)

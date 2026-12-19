@@ -291,7 +291,7 @@ struct SiteCapacity: Equatable, Sendable {
 /// Two progressions within a site, not new availability states. Visible
 /// figures are a sample of the conserved population, not extra job claims.
 enum CityStateStyle {
-    // The same key selects the plate glyph, landmark pigment, hover title and legend.
+    // Each condition describes real equipment and activity. Exact distinctions stay in the inspector.
     enum Pigment: Sendable {
         case available, work, haze, gold, queue, reserve, wait, fault
         var inks: (paper: UInt32, dark: UInt32) {
@@ -309,14 +309,18 @@ enum CityStateStyle {
         var enamel: UInt32 { inks.dark }
         var color: Color { Color(hex: enamel) }
     }
-    struct Sign: Sendable {
-        let pigment: Pigment, bits: UInt32, label, shape, reading: String
-        init(_ pigment: Pigment, _ bits: UInt32, _ label: String, _ shape: String, _ reading: String) {
-            self.pigment = pigment; self.bits = bits; self.label = label; self.shape = shape; self.reading = reading
-        }
-        // Five rows, MSB at the top left. No dependence on system symbol availability.
-        func forEachPixel(_ put: (Int, Int) -> Void) {
-            for i in 0..<25 where bits & (1 << (24 - i)) != 0 { put(i % 5, i / 5) }
+    // These are physical operations, not a second scheduler state machine.
+    // Several reasons can leave exactly the same scene (e.g. who owns a shift).
+    enum Yard: String, Sendable {
+        case shut, working, unattended, priority, waiting, hold, shelter, loading, survey, secured, repair
+        case paused, cooling, service, closing, closed, dark, emergency, damaged, assembly, departure
+    }
+    struct Scene: Sendable {
+        let yard: Yard
+        let pigment: Pigment, label, reading: String
+        init(_ pigment: Pigment, _ yard: Yard, _ label: String, _ reading: String) {
+            self.yard = yard
+            self.pigment = pigment; self.label = label; self.reading = reading
         }
     }
     enum Code: Int, CaseIterable, Sendable {
@@ -326,78 +330,78 @@ enum CityStateStyle {
         case failed, wreck, starting, ending, lease, partial
         case running, completed, cancelled, jobError, preparing, relay, closing, stageError
         var mask: UInt64 { 1 << rawValue }
-        var sign: Sign {
+        var scene: Scene {
             switch self {
-            case .idle: .init(.available, 0b01110_10001_10001_10001_01110, "Idle", "Open ring",
-                "No allocation. Skeleton shift and a quiet beacon; not a closed site.")
-            case .active: .init(.work, 0b11111_11111_11111_11111_11111, "Allocated", "Solid square",
-                "Busy bays and lit windows. The underline gives scheduler fill, not measured utilisation.")
-            case .unknown: .init(.haze, 0b01110_10001_00010_00100_00100, "Not reported", "Question mark",
-                "No trustworthy slot assignment. The fill bar is omitted, never drawn empty.")
-            case .mine: .init(.gold, 0b11111_11110_10000_10000_10000, "My job", "Flag",
-                "A bound job or lease matches your identity. A gold pennant marks the site.")
-            case .other: .init(.work, 0b10001_10001_10001_10001_11111, "Other user", "Twin posts",
-                "Work is assigned to another user. No job at this site matches your identity.")
-            case .unattributed: .init(.haze, 0b11111_10101_11010_10000_10000, "Owner unknown", "Notched flag",
-                "Capacity is taken but an owner cannot be confirmed.")
-            case .queued: .init(.queue, 0b11111_10001_01010_10001_11111, "Queued", "Ticket",
-                "Q counts eligible jobs, not a promised placement. The same job can qualify at several sites.")
-            case .held: .init(.queue, 0b11111_01010_00100_01010_11111, "Held", "Hourglass",
-                "A hold or dependency delays entry. A held ticket is not running.")
-            case .locked: .init(.queue, 0b01110_10001_11111_11011_11111, "Long queue", "Padlock",
-                "The lead ticket is over two hours old. A double rail marks age, not a scheduler or device fault.")
-            case .boarding: .init(.queue, 0b11000_01100_00110_01100_11000, "Boarding", "Chevron",
-                "The scheduler indicates imminent entry. Queue figures represent waiting passengers.")
-            case .upcoming: .init(.reserve, 0b01010_11111_10001_10001_11111, "Reservation due", "Calendar",
-                "A broken indigo rail marks a future reservation. The timer counts down to entry.")
-            case .reserved: .init(.reserve, 0b01010_11111_11111_11111_11111, "Reserved", "Solid calendar",
-                "The indigo rail stays up through the active reservation. It does not imply compute load.")
-            case .maintenance: .init(.reserve, 0b10010_11100_01100_01010_10001, "Maintenance", "Spanner",
-                "The site has planned work. This is not a hardware failure.")
-            case .stalled: .init(.wait, 0b11011_11011_11011_11011_11011, "Stalled", "Pause",
-                "Allocated but sustained low activity. Allocation stays visible beneath the pause mark.")
-            case .stale: .init(.haze, 0b01110_10001_00100_00010_00000, "Stale reading", "Broken gauge",
-                "No fresh observation. A missing measurement is not the same as zero.")
-            case .hot: .init(.wait, 0b00100_00100_01110_11111_01110, "Hot", "Thermometer",
-                "Thermal pressure combines available temperature and board-power evidence. Heat is not an error count.")
-            case .limited: .init(.wait, 0b10001_10101_01110_10101_10001, "Throttling", "Narrow fan",
-                "Clock deficit under demand or a throttle flag. An estimate, not proof of a specific fault.")
-            case .fault: .init(.fault, 0b00111_01100_11111_00110_01100, "Hardware warning", "Bolt",
-                "Device fault evidence. The warning does not identify the board when only a host aggregate is known.")
-            case .draining: .init(.reserve, 0b11111_10101_10001_10101_11111, "Draining", "Striped door",
-                "New admissions have stopped while current jobs finish.")
-            case .drained: .init(.reserve, 0b11111_10001_11111_10001_11111, "Drained", "Barred door",
-                "No new assignments. The shell can weather until the node returns.")
-            case .down: .init(.haze, 0b10001_10001_01010_00100_10001, "Down", "Crossed box",
-                "The scheduler reports an offline or unresponsive host. This is separate from simulated damage.")
-            case .failed: .init(.fault, 0b01110_01110_01110_00000_00100, "Failed", "Exclamation",
-                "The scheduler reports failure. This differs from a failed job.")
-            case .wreck: .init(.fault, 0b00100_01010_10001_10101_11011, "Structural damage", "Broken roof",
-                "A simulated collapse or crash, not a scheduler verdict.")
-            case .starting: .init(.work, 0b00100_01110_10101_00100_00100, "Starting", "Up arrow",
-                "A job is configuring. A scaffold marks the first work site.")
-            case .ending: .init(.gold, 0b00100_00100_10101_01110_00100, "Completing", "Down arrow",
-                "A job is winding down. A release estimate alone does not set this mark.")
-            case .running: .init(.work, 0b10000_11100_11111_11100_10000, "Running", "Play triangle",
-                "A job is executing. Its elapsed fraction is distinct from scheduler fill and measured activity.")
-            case .completed: .init(.available, 0b00000_00001_00010_10100_01000, "Job finished", "Tick",
-                "A confirmed successful exit here in the recent event window. The site may already have new work.")
-            case .cancelled: .init(.haze, 0b01110_10011_10101_11001_01110, "Job cancelled", "Slashed circle",
-                "A confirmed cancellation, not a machine failure. The sign expires with the recent event.")
-            case .jobError: .init(.wait, 0b10001_01010_00100_01010_10001, "Job error", "Cross",
-                "Recent unsuccessful exit. The job, not necessarily the machine, failed.")
-            case .preparing: .init(.reserve, 0b01100_10010_01100_00100_00111, "Lease preparing", "Open key",
-                "A request is acquiring resources. This sign does not confirm an allocation.")
-            case .relay: .init(.reserve, 0b10100_01010_00101_01010_10100, "Lease relay", "Double chevron",
-                "A successor is queued. This is not a second running worker.")
-            case .closing: .init(.reserve, 0b00100_01000_11111_01000_00100, "Lease ending", "Return arrow",
-                "Retiring or within the last 30 minutes without a successor. Closure removes the key.")
-            case .stageError: .init(.wait, 0b01001_10010_00000_01001_10010, "Step error", "Broken chain",
-                "The lease reports a nonzero exit for the last step. The allocation can still be active.")
-            case .lease: .init(.reserve, 0b00110_01001_01001_10010_01100, "Lease", "Link",
-                "A retained allocation. The hover lists reported lease stages even if no work is running.")
-            case .partial: .init(.work, 0b11111_11001_11001_11001_11111, "Partly free", "Half pane",
-                "Some resources are allocated. The underline gives the fill to the nearest badge pixel.")
+            case .idle: .init(.available, .shut, "Idle",
+                "A quiet, intact workshop. The inspection shift stays on site and the loading doors close.")
+            case .active: .init(.work, .working, "Allocated",
+                "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
+            case .unknown: .init(.haze, .unattended, "Not reported",
+                "Unreported usage. A veiled site has no reliable fill estimate; it is not necessarily idle.")
+            case .mine: .init(.gold, .priority, "My job",
+                "A gold pennant flies above work assigned to you. On a stalled site it hangs still.")
+            case .other: .init(.work, .working, "Other user",
+                "Workshops are occupied without your pennant. Check the inspector for the assigned user.")
+            case .unattributed: .init(.haze, .working, "Owner unknown",
+                "Occupied space without a confirmed owner looks like other allocated space. Hover for the attribution.")
+            case .queued: .init(.queue, .waiting, "Queued",
+                "A waiting vehicle or supply boat heads for an eligible site. A job can be eligible at more than one location.")
+            case .held: .init(.queue, .hold, "Held",
+                "A hold delays entry. Side rails stay up, and crates wait at the staging area.")
+            case .locked: .init(.queue, .shelter, "Long queue",
+                "The lead ticket is over two hours old. A double rail and shelter indicate a long wait, not a fault.")
+            case .boarding: .init(.queue, .loading, "Boarding",
+                "Passengers and freight gather by the gate for imminent entry. Look for the loading ramp.")
+            case .upcoming: .init(.reserve, .survey, "Reservation due",
+                "A broken indigo rail marks a future reservation. Hover for the schedule.")
+            case .reserved: .init(.reserve, .secured, "Reserved",
+                "An unbroken rail closes off reserved space. Long reservations also reinforce the perimeter.")
+            case .maintenance: .init(.reserve, .repair, "Maintenance",
+                "A clean work cordon keeps residents clear of planned repairs. It does not signal failure.")
+            case .stalled: .init(.wait, .paused, "Stalled",
+                "Lights dim and the flag goes limp, but the allocated space remains occupied.")
+            case .stale: .init(.haze, .unattended, "Stale reading",
+                "Fog or the last known scene replaces a fresh reading. The inspector distinguishes missing readings from zero.")
+            case .hot: .init(.wait, .cooling, "Hot",
+                "Exhaust and deck lift respond to heat. A hot tower can attract the thermal beast.")
+            case .limited: .init(.wait, .cooling, "Throttling",
+                "Cooling equipment stays busy as clocks fall behind demand. Hover distinguishes throttling from heat.")
+            case .fault: .init(.fault, .service, "Hardware warning",
+                "A red fault strobe warns of device trouble. Host evidence alone cannot identify the affected board.")
+            case .draining: .init(.reserve, .closing, "Draining",
+                "Entrances close while existing shifts finish. New jobs cannot enter.")
+            case .drained: .init(.reserve, .closed, "Drained",
+                "The site stops admitting work. Shuttered rooms can weather until service returns.")
+            case .down: .init(.haze, .dark, "Down",
+                "An offline host goes dark. Prolonged outages damage the shell; the inspector distinguishes the cause.")
+            case .failed: .init(.fault, .emergency, "Failed",
+                "A failed machine goes dark and may trigger emergency activity. Hover distinguishes failure from an offline host.")
+            case .wreck: .init(.fault, .damaged, "Structural damage",
+                "A damaged roof or collapsed structure records a simulated impact, not necessarily a scheduler failure.")
+            case .starting: .init(.work, .assembly, "Starting",
+                "A scaffold and crew prepare the first work site while the job starts.")
+            case .ending: .init(.gold, .loading, "Completing",
+                "Freight waits for pickup as work winds down. A release estimate alone is not a confirmed job exit.")
+            case .running: .init(.work, .working, "Running",
+                "Active crews and lit rooms share the allocation scene. Hover separates running jobs from held space.")
+            case .completed: .init(.available, .departure, "Job finished",
+                "A successful final departure can bring a meteor. Hover shows a recent exit even after new work arrives.")
+            case .cancelled: .init(.haze, .shut, "Job cancelled",
+                "A cancelled job leaves quietly. Check recent departures on hover; no failure is implied.")
+            case .jobError: .init(.wait, .service, "Job error",
+                "An unsuccessful job exit can bring an outbreak. Hover distinguishes a job failure from machine trouble.")
+            case .preparing: .init(.reserve, .survey, "Lease preparing",
+                "A lease is acquiring resources. The yard keeps its actual occupancy until admission.")
+            case .relay: .init(.reserve, .loading, "Lease relay",
+                "A successor waits for handoff. Incoming freight does not mean a second worker is running.")
+            case .closing: .init(.reserve, .closing, "Lease ending",
+                "The lease is retiring or has less than thirty minutes left without a successor. Hover for its actual expiry.")
+            case .stageError: .init(.wait, .paused, "Step error",
+                "The last step exited unsuccessfully. The workshop keeps its allocation; check the exit on hover.")
+            case .lease: .init(.reserve, .secured, "Lease",
+                "A retained workshop can hold space without running work. Hover for the lease stage.")
+            case .partial: .init(.work, .working, "Partly free",
+                "Some resources remain available. The open bays and occupied rooms follow the allocated share.")
             }
         }
         static func status(_ value: NodeStatus) -> Self {
@@ -406,7 +410,7 @@ enum CityStateStyle {
             case .drain: .drained; case .unknown: .unknown
             }
         }
-        static let key: [Self] = [.active, .partial, .idle, .drained]
+
         static func ticket(_ wait: QueueLedger.Wait?) -> Self {
             switch wait { case .held: .held; case .locked: .locked; case .boarding: .boarding; default: .queued }
         }
@@ -426,7 +430,7 @@ enum CityStateStyle {
         }
     }
     static let audienceLimit = 4
-    /// Glyphs are ordered by urgency, not by hue. No raw readings are consumed in the painter.
+    /// Report all simultaneous facts in urgency order, not just the one visible at this distance.
     struct Marks: Hashable, Sendable {
         private var bits: UInt64 = 0
         static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
@@ -434,16 +438,16 @@ enum CityStateStyle {
             .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
             .mine, .other, .unattributed, .running, .active, .partial, .idle, .unknown]
         mutating func add(_ code: Code) { bits |= code.mask }
-        mutating func merge(_ other: Self) { bits |= other.bits }
+
         func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
         var first: Code { Self.order.first(where: contains) ?? .unknown }
-        var text: String { Self.order.compactMap { contains($0) ? $0.sign.label : nil }.joined(separator: " · ") }
+        var text: String { Self.order.compactMap { contains($0) ? $0.scene.label : nil }.joined(separator: " · ") }
     }
-    static func marks(_ plot: CityPlot, _ frame: CityFrameState, host: Bool = false) -> Marks {
+    static func marks(_ plot: CityPlot, _ frame: CityFrameState) -> Marks {
         let facts = plot.facts, id = plot.id, directives = frame.directives, ledger = directives.telemetry.ledger
         let site = directives.sites[id], sample = directives.telemetry[id]
         var result = Marks()
-        result.add(host ? .status(facts.status) : facts.localCode)
+        result.add(facts.localCode)
         if let outage = facts.outage { result.add(outage) }
         if let p = frame.sitePoses[id], p.wreck > 0.5 { result.add(.wreck) }
         if site?.uncertain == true || sample?.isStale == true { result.add(.stale) }
@@ -463,27 +467,24 @@ enum CityStateStyle {
         if ledger.depth(id) > 0 { result.add(.ticket(ledger.stagingLeads[id].flatMap { lead in frame.observed.map { lead.wait(at: $0) } })) }
         return result
     }
-    static func charge(_ fraction: Double?, steps: Int) -> Int? {
-        fraction.map { Int((min(1, max(0, $0)) * Double(steps)).rounded()) }
-    }
+
     enum Enamel {
-        static let fan = Code.active.sign.pigment.enamel, heat = Code.hot.sign.pigment.enamel
-        static let owner = Code.mine.sign.pigment.enamel, stalled = Code.stalled.sign.pigment.enamel
-        static let door = Code.active.sign.pigment.inks.paper
+        static let fan = Code.active.scene.pigment.enamel, heat = Code.hot.scene.pigment.enamel
+        static let owner = Code.mine.scene.pigment.enamel, stalled = Code.stalled.scene.pigment.enamel
+        static let door = Code.active.scene.pigment.inks.paper
         static func diode(_ state: CityVoxelBuildings.State, stalled: Bool, heat: Float) -> Color? {
             switch state {
-            case .free: Code.idle.sign.pigment.color
-            case .building: Code.starting.sign.pigment.color
-            case .allocated: stalled ? Code.stalled.sign.pigment.color :
+            case .free: Code.idle.scene.pigment.color
+            case .building: Code.starting.scene.pigment.color
+            case .allocated: stalled ? Code.stalled.scene.pigment.color :
                 RGB.mix(cityRGB(Int(fan)), cityRGB(Int(Self.heat)), Double(min(1, max(0, heat)))).color
             case .drained, .unknown: nil
             }
         }
     }
-    static let lensBands = 4, gaugeSteps = 16
-    static let badgeWidth: CGFloat = 10, badgePitch: CGFloat = 1.5
-    static let badgeFactors: [CGFloat] = [1, 0.825, 0.65]
-    static func louvres(_ fill: Double) -> Int { max(1, charge(fill, steps: lensBands) ?? 0) }
+    static let lensBands = 4
+    static let compactNameScale: CGFloat = 0.65
+    static func louvres(_ fill: Double) -> Int { max(1, Int((min(1, max(0, fill)) * Double(lensBands)).rounded())) }
     static func beacon(_ code: Code, night: Bool) -> UInt8 {
         switch code {
         case .unknown: 0
@@ -520,19 +521,19 @@ enum CityStateStyle {
     }
     static let readings: [Reading] = [
         .init(.hardware, "GPU districts", "GPUTier",
-              "H200 towers, RTX Pro industrial blocks, A100 or L40S mid-rises, L4 towns and small MIG or unclassified lots. VRAM scales each plot; the label gives its host and slot."),
+              "H200 towers, RTX Pro industrial blocks, A100 or L40S mid-rises, L4 towns and small MIG or unclassified lots. VRAM scales each plot. Hover for the slot."),
         .init(.hardware, "CPU islands", "CivicLandform.Kind",
               "AMD bastion; large Emerald atoll or smaller lantern pier; Cascade terraces; Skylake crater; Broadwell mesa; unknown survey raft. Deck size follows RAM and cores, not current use."),
         .init(.hardware, "Rooms and berths", "SiteCapacity",
               "The hardware fixes the space on site. Outdoor figures are only part of its workforce. A room may hold several workers."),
         .init(.activity, "Jobs and cranes", "ClusterJob.progress",
               "Hardware sets the footprint. The longest wall limit scales height; rebuilds rise in eighths. The hoist cycles while crews work. Hover separates elapsed and remaining time."),
-        .init(.activity, "W · active crew", "Progression.crew",
+        .init(.activity, "Active crew", "Progression.crew",
               Progression.crew.precision),
-        .init(.activity, "Q · eligible jobs", "Progression.boarding",
+        .init(.activity, "Eligible jobs", "Progression.boarding",
               Progression.boarding.precision),
         .init(.activity, "Vehicles and freight", "QueueLedger.Entry",
-              "A ticket can send a car, convoy or boat. Multi-host jobs need more trailer space. A 4+ staging badge counts at least four staged tickets, not all eligible jobs."),
+              "A ticket can send a car, convoy or boat. Multi-host jobs need more trailer space. The inspector separates staged tickets from all eligible jobs."),
         .init(.activity, "Shuttles and ferries", "QueueLedger.moorings",
               "Passenger crossings serve floating sites. A ferry carries a party, not one job. Excursions, docking and traffic can all delay a crossing."),
         .init(.activity, "Crowds and windows", "Census",
@@ -593,7 +594,7 @@ enum CityStateStyle {
             case .boarding: "ceil(2 ln(1 + eligible jobs)); limited by boarding places and available passengers."
             }
         }
-        var mark: String { self == .crew ? "W" : "Q" }
+
         func count(_ capacity: SiteCapacity, _ amount: Int, jobs: Int = 0) -> Int {
             switch self {
             case .crew: min(capacity.stations, max(0, amount + 2) / 3 + jobs)
@@ -607,10 +608,7 @@ enum CityStateStyle {
     static let inspection = Duty(role: .researcher, activity: .studyInspect, label: "Inspecting")
     static let service = Duty(role: .worker, activity: .workRepair, label: "Servicing")
     static let waiting = Duty(role: .visitor, activity: .wait, label: "Waiting for")
-    static func readout(workers: Int, eligible: Int) -> String {
-        let w = Progression.crew.mark, q = Progression.boarding.mark
-        return " \(w)\(workers)" + (eligible > 0 ? " \(q)\(eligible)" : "")
-    }
+
     static let rail: UInt32 = 0xACB8B2, railBase: UInt32 = 0x52636C, railShoe: UInt32 = 0xAFB4A5, stringer: UInt32 = 0x7B8987
     static let wood: UInt32 = 0xB98F5F, hardwood: UInt32 = 0x624936, board: UInt32 = 0x749D8D
     static let brass: UInt32 = 0x977854, cap: UInt32 = 0xBDA37A, docked: UInt32 = 0xAFC2D0, airborne: UInt32 = 0x36E0C8
@@ -1710,6 +1708,12 @@ enum CityScale {
     static let gateHalfSpan = voxels(metres: 0.85)
     static let gateHeight = tapeHeightTexels + 4
     static let gateRadius = world(gateHalfSpan + 3)
+    enum Yard {
+        static let half = voxels(metres: 0.95), eave = doorLeafHeightTexels + 4
+        static let radius = world(half + 2), height = world(eave + humanHeightTexels)
+        static let stations = 4
+        static func occupied(_ share: Double) -> Int { Int((min(1, max(0, share)) * Double(stations)).rounded()) }
+    }
     static let woodBirdScale: CGFloat = 0.8
     static let flightDeckFanScale: CGFloat = 2
     static let flightDeckFan = Extent(30, 18, 2)

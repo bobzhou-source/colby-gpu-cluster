@@ -122,13 +122,13 @@ final class QueueLedgerWaveTests: XCTestCase {
             let ledger = QueueLedger(snapshot: snapshot, scape: scape, date: now)
             let primary = try XCTUnwrap(scape.allocations.plotIDsByHost[expected]?.first)
             XCTAssertEqual(ledger.gpu.compactMap(\.primaryHost), Array(repeating: expected, count: 4))
-            XCTAssertEqual(ledger.stagingBadge(primary), "4+")
+            XCTAssertGreaterThanOrEqual(ledger.stagingDepth(primary), 4)
             XCTAssertEqual(ledger.gpu.map(\.position), [0, 1, 2, 3])
             for site in scape.plots where site.node.name != "n17" {
                 XCTAssertEqual(ledger.depth(site.id), 4)
                 XCTAssertTrue(ledger.hasHandoffCandidate(site.id))
                 XCTAssertTrue(ledger.handoff(site.id))
-                if site.id != primary { XCTAssertNil(ledger.stagingBadge(site.id)) }
+                if site.id != primary { XCTAssertEqual(ledger.stagingDepth(site.id), 0) }
             }
             for destination in ["n15", "n16"] {
                 var vehicles = CityVehicleSystem()
@@ -263,8 +263,8 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertTrue(ledger.handoff(primary))
         XCTAssertFalse(ledger.handoff(alternate))
         XCTAssertEqual(ledger.entries[waiting[0].id]?.plotIDs, [primary, alternate])
-        XCTAssertNil(ledger.stagingBadge(alternate))
-        XCTAssertEqual(ledger.stagingBadge(primary), "4+")
+        XCTAssertEqual(ledger.stagingDepth(alternate), 0)
+        XCTAssertGreaterThanOrEqual(ledger.stagingDepth(primary), 4)
         let boats = ledger.moorings(canyon: paths.canyon, time: 0, identity: owner)
         XCTAssertEqual(boats.map(\.entry.primaryPlotID), Array(repeating: primary, count: 3))
         XCTAssertEqual(boats.map(\.entry.position), [0, 1, 2])

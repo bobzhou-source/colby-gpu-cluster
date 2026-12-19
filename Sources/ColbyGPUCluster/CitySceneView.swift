@@ -437,22 +437,13 @@ private struct CityKey: View {
             Picker("Section", selection: $page) {
                 ForEach(Style.Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.labelsHidden().pickerStyle(.segmented)
-            Text("Zoom out for site signs. Zoom in for crews and equipment. Hover for exact values.")
+            Text("Look for lit rooms, crews and equipment. Hover to read the exact values.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if page == .status {
                         ForEach(Style.Marks.order, id: \.self) { code in
-                            let sign = code.sign
-                            HStack(alignment: .top, spacing: 10) {
-                                Canvas { context, _ in
-                                    sign.forEachPixel { x, y in
-                                        context.fill(Path(CGRect(x: 5+x*3, y: 5+y*3, width: 3, height: 3)),
-                                            with: .color(Color(hex: sign.pigment.inks.paper)))
-                                    }
-                                }.frame(width: 25, height: 25).background(CalmCityStyle.paper.color, in: RoundedRectangle(cornerRadius: 4))
-                                row(sign.label, sign.reading)
-                            }
+                            row(code.scene.label, code.scene.reading)
                         }
                     } else {
                         ForEach(Style.readings) { item in

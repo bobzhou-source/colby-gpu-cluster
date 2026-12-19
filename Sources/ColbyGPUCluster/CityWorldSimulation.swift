@@ -4248,7 +4248,7 @@ struct QueueLedger: Equatable, Sendable {
     private(set) var stagingLeads: [String: Entry] = [:], convoys: [Entry] = [], nextBoundary: Date?
     private var cpuBoatEntries: [Entry] = []
     func stagingDepth(_ id: String) -> Int { stagedDepths[id] ?? 0 }
-    func stagingBadge(_ id: String) -> String? { switch stagingDepth(id) { case 0: nil; case let depth where depth < 4: "\(depth)"; default: "4+" } }
+
     func depth(_ plotID: String) -> Int { depths[plotID] ?? 0 }
     func hasHandoffCandidate(_ plotID: String) -> Bool { candidates.contains(plotID) && !reserved(plotID) }
     func handoff(_ plotID: String) -> Bool { handoffs.contains(plotID) }

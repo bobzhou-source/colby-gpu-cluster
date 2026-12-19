@@ -228,7 +228,7 @@ occupied rooms and jobs waiting here. Packing crates mark work due to end
 within 30 minutes or a queue preparing to board. A time limit or start
 estimate is not a guarantee of availability. Cyan tickets mark queues. Broken indigo rails announce
 upcoming reservations; solid rails mark active ones. Open the book button
-for the city legend and the meaning of each site sign. A rolling fog bank means the feed
+for a guide to the buildings, crews and equipment. Name tags identify sites only; hover for exact readings. A rolling fog bank means the feed
 has gone stale, not that the valley lost power.
 
 Barricades mark a quarantine or work finishing under drain. Boarded
