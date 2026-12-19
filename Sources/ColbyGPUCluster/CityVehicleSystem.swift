@@ -2542,7 +2542,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     if plot.mode == .unknown { return removePlot(p) }
     for key in curb[p] ?? [] { guard let trip = trips[key], let job = trip.jobID, !present.contains(job) else { continue }
       if animate && !trip.overflow { trips[key]?.depart(date) } else { remove(key) } }
-    for j in plot.node.jobs.sorted(by: { $0.id < $1.id }) where present.contains(j.id) { let id = j.id, label = "\(node) · \(id) · \(j.user)", origin = queuedOrigins[id]
+    for j in plot.facts.jobs.sorted(by: { $0.id < $1.id }) where present.contains(j.id) { let id = j.id, label = "\(node) · \(id) · \(j.user)", origin = queuedOrigins[id]
       var t: Trip
       if let prior = jobs[id].flatMap({ trips[$0] }), origin == nil { t = prior } else { if let old = jobs[id] { remove(old) }
         let slot = max(0, plot.gpuIndex - 1) + (curb[p]?.count ?? 0) + (trips["fleet-\(node)"]?.plot == p ? 1 : 0)
@@ -2713,16 +2713,15 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     var unmeteredJobs = Set<String>()
     // A plot only carries jobs bound to its site. The block retains the full
     // host load, including jobs whose GPU binding could not be resolved.
-    for block in scape.blocks where !block.node.cityOutage && (block.node.memoryMB?.total ?? 0) <= 0 {
-      for job in block.node.jobs where occupiesCurb(job) { unmeteredJobs.insert(job.id) }
+    for block in scape.blocks where !block.node.cityOutage && (block.facts.memory?.total ?? 0) <= 0 {
+      for job in block.facts.jobs where occupiesCurb(job) { unmeteredJobs.insert(job.id) }
     }
     let commuterRAM = scape.plots.reduce(0.0) { total, plot in
-      guard let memory = plot.node.memoryMB?.total, memory > 0 else { return total }
-      let share = Double(memory) / Double(max(1, plot.gpuCount))
-      let live = plot.isCivic ? plot.ramFraction ?? 0 : (plot.mode == .lit ? 1 : plot.mode == .half ? 0.5 : 0)
+      let share = plot.capacity.ramMB
+      let live = plot.isCivic ? plot.facts.ramFraction ?? 0 : (plot.mode == .lit ? 1 : plot.mode == .half ? 0.5 : 0)
       return total + share * live
     }
-    return (commuterRAM * 160 / 1_048_576 + Double(unmeteredJobs.count * Locomotion.householdSize)) / 12 }
+    return (SiteCapacity.population(commuterRAM) + Double(unmeteredJobs.count * Locomotion.householdSize)) / 12 }
   private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityPathGraph, phase: Double,
     wrecked: Set<String>, crews: [Car], corridors: [CGRect], fleetHulls: WorldSpace,
     traction: (CGPoint, CGFloat) -> (speed: CGFloat, grip: CGFloat)) {

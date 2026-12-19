@@ -294,8 +294,8 @@ enum CalmCityStyle {
     static let leaf = RGB(r: 116, g: 152, b: 98), leafDeep = RGB(r: 70, g: 112, b: 92)
     static func buildingState(for plot: CityPlot, slot: Int? = nil) -> CityVoxelBuildings.State {
         if plot.node.cityOutage { return .drained }
-        if plot.node.status == .unknown { return .unknown }
-        if slot == 0, plot.mode != .closed, plot.mode != .unknown, plot.node.jobs.contains(where: { $0.state == "CONFIGURING" || $0.state == "STARTING" }) { return .building }
+        if plot.facts.status == .unknown { return .unknown }
+        if slot == 0, plot.mode != .closed, plot.mode != .unknown, plot.facts.jobs.contains(where: { $0.state == "CONFIGURING" || $0.state == "STARTING" }) { return .building }
         return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
     static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) } }
 

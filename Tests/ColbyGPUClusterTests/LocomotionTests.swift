@@ -626,14 +626,14 @@ import simd
     }
     func testCensusProfiles() {
         typealias District = Census.District
-        func group(_ n: Int, _ gpu: Int, _ memory: Double, _ busy: Double) -> [District] {
-            Array(repeating: District(gpus: gpu, memory: memory, busy: busy), count: n)
+        func group(_ n: Int, _ residents: Int, _ memory: Double, _ busy: Double) -> [District] {
+            Array(repeating: District(residents: residents, memory: memory, busy: busy), count: n)
         }
-        let cpu = group(19, 0, 0.25, 0.15) + group(2, 0, 0, 0.15)
-        let quiet = group(2, 2, 0.36, 1) + group(1, 2, 0.08, 0.05) + group(2, 2, 0.12, 0.19) + group(1, 3, 0.08, 0.05) + group(1, 3, 0.1, 0.2) + cpu
-        let idle = group(1, 2, 0.08, 0.05) + group(4, 2, 0.05, 0.05) + group(2, 3, 0.05, 0.05) + group(19, 0, 0.25, 0.05) + group(2, 0, 0, 0.05)
-        let busy = group(5, 2, 0.84, 1) + group(2, 3, 0.84, 1) + group(21, 0, 0.25, 0.25)
-        let demo = group(8, 4, 0.9, 1) + group(8, 7, 0.9, 1)
+        let cpu = group(19, 4, 0.25, 0.15) + group(2, 4, 0, 0.15)
+        let quiet = group(2, 44, 0.36, 1) + group(1, 44, 0.08, 0.05) + group(2, 44, 0.12, 0.19) + group(1, 64, 0.08, 0.05) + group(1, 64, 0.1, 0.2) + cpu
+        let idle = group(1, 44, 0.08, 0.05) + group(4, 44, 0.05, 0.05) + group(2, 64, 0.05, 0.05) + group(19, 4, 0.25, 0.05) + group(2, 4, 0, 0.05)
+        let busy = group(5, 44, 0.84, 1) + group(2, 64, 0.84, 1) + group(21, 4, 0.25, 0.25)
+        let demo = group(8, 84, 0.9, 1) + group(8, 144, 0.9, 1)
         func check(_ districts: [District], _ pending: Int, _ running: Int, _ failed: Int, _ hour: Double, _ expected: [Int]) {
             let c = Census(districts, pending: pending, running: running, failed: failed, day: hour == 23 ? 0.35 : 1, hour: hour)
             XCTAssertEqual([c.residents, c.workers, c.curb, c.leisure, c.street], expected)

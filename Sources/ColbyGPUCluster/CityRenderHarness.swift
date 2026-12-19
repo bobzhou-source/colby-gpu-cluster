@@ -249,7 +249,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 if plot.node.cityOutage {
                     if pose.powered || pose.wreck < 0.5 || pose.tilt == .zero { fail("wreck", plot.id) }
                 } else if plot.mode != .unknown {
-                    let busy = (plot.cpuFraction ?? 0) > 0 || (plot.ramFraction ?? 0) > 0 || plot.node.jobs.contains(where: \.holdsAllocation)
+                    let busy = (plot.facts.cpuFraction ?? 0) > 0 || (plot.facts.ramFraction ?? 0) > 0 || plot.facts.jobs.contains(where: \.holdsAllocation)
                     if busy ? !pose.powered || pose.deckZ <= pose.site.restingDeckZ : pose.h != 0 || abs(pose.deckZ - pose.site.restingDeckZ) > 0.001 || pose.tilt != .zero || pose.wreck != 0 {
                         fail("lift", "\(plot.id) h=\(pose.h) z=\(pose.deckZ) busy=\(busy)") } } } }
     }
@@ -1333,8 +1333,8 @@ enum TourCheck: String, CaseIterable {
             // Both hosts lose one job at 42s, before the cycle introduces building damage.
             for (host, finished) in [("n1", "87161"), ("n3", "87303")] {
                 guard let block = scape.blocks.first(where: { $0.node.name == host }) else { fail(.partialNoImpact, "\(host) missing"); continue }
-                if elapsed == 0 || (43...55).contains(elapsed), block.node.jobs.contains(where: { $0.id == finished }) != (elapsed == 0)
-                    || !block.node.jobs.contains(where: { $0.id != finished && $0.holdsAllocation }) { fail(.partialNoImpact, "\(host) roster") }
+                if elapsed == 0 || (43...55).contains(elapsed), block.facts.jobs.contains(where: { $0.id == finished }) != (elapsed == 0)
+                    || !block.facts.jobs.contains(where: { $0.id != finished && $0.holdsAllocation }) { fail(.partialNoImpact, "\(host) roster") }
                 for id in block.plotIDs where w.pendingImpacts[id] != nil || w.log.impacts[id] != nil || w.craters[id] != nil
                     || (42...55).contains(elapsed) && w.plots[id]?.buildings.allSatisfy({ $0.integrity == 1 }) != true { fail(.partialNoImpact, id) } }
             if w.step != lastStep, w.crews.filter({ $0.role != .shuttle }).map({ $0.air == nil ? $0.role.rawValue : $0.id }).sorted() != ["fire", "fire", "fire", "fireHeli", "golem", "kaiju", "milHeli", "military", "military", "military", "tow", "ufo", "utility"] {

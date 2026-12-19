@@ -1665,10 +1665,6 @@ struct BuildingPlan: Sendable {
       if index == rooms.count { rooms.append(.init(id: room, floor: opening.floor, mass: opening.mass, bay: opening.bay, windows: .init(firstIndex: i))) } else { rooms[index].windows.secondIndex = i }
       return WindowSocket(room: room, side: opening.side, position: opening.position, width: opening.width, height: opening.height, anchor: origin.offset(texels: opening.position)) }
     (self.rooms, self.apertures) = (rooms, apertures) }
-  static func staffingCapacity(for plot: CityPlot, installed: Int) -> Int {
-    if plot.isCivic { return min(installed, 1 + plot.civicCrystalCount * 2) }
-    guard let vram = plot.gres?.vramGB, vram.isFinite, vram > 0 else { return installed }
-    return min(installed, max(1, Int(min(vram, 256) / 6))) }
   static func completedRoomCount(for plot: CityPlot, visible: [BuildingPlan]) -> Int { if plot.isCivic { return CityVoxelCivic.inventory(plot.civicArchetype).count }
     var next = 0
     return plot.buildings.enumerated().reduce(0) { count, pair in let (slot, building) = pair, current = next < visible.count && visible[next].id.slot == slot ? visible[next] : nil

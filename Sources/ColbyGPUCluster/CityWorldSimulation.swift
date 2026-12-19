@@ -1025,7 +1025,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 damage(id, by: drain / 0.6)
                 if Int(8 * previous) != Int(8 * (plots[id.plotID]?.buildings[id.slot].integrity ?? 1)) { revise(id.plotID) } } } }
     mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
-                            _ signals: CityMythicSignals, decks: [String: SitePose] = [:]) {
+                            _ signals: CityMythicSignals, decks: [String: SitePose] = [:], reclaimed: Set<String> = []) {
         succession.removeAll(keepingCapacity: true)
         incidents.formUnion(signals.incidents.subtracting(notices)); notices = signals.incidents
         stalled = Set(layout.compactMap { cues[$0.id]?.isStalled == true ? $0.id : nil })
@@ -1033,10 +1033,11 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let id = p.id, site = sites[id], ordinal = UInt16(index + 1)
             // A reservation closes the gate to new jobs, not power to the current tenant.
             let allocated = site?.occupancy == .allocated || (site?.occupancy == .reserved && (p.mode == .lit || p.mode == .half))
-            if let deck = decks[id] { let t = deck.site.target(for: p, ruin: nil)
+            if let deck = decks[id] {
+                let t = deck.site.target(for: p, ruin: signals.ruinTiers[id], reclaimed: reclaimed.contains(id))
                 if isles.slot(ordinal) == nil { isles.admit(ordinal, deck, footprint: p.footprint); field.plotZ[index + 1] = deck.deckZ }
-                let k = isles.slot(ordinal)!; (isles.hT[k], isles.wreckT[k], isles.u[k]) = (Float(deck.h), Float(deck.wreck), Float(t.u)) }
-            let waiting = impacts[id].map { f in f.handoff && !p.node.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
+                let k = isles.slot(ordinal)!; (isles.hT[k], isles.wreckT[k], isles.u[k]) = (Float(t.h), Float(t.wreck), Float(t.u)) }
+            let waiting = impacts[id].map { f in f.handoff && !p.facts.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
             pressure.sample(p.node, cues[id])
@@ -2715,7 +2716,7 @@ final class CityWorldSimulation {
             guard let id = ids.first, let allocations = ingress?.allocations.byJobID[job.id],
                   sites[id]?.health == nil, scape.allocations.sites[id]?.mode != .unknown, !queueLedger.fortified(id),
                   let block = scape.blocks.first(where: { $0.plotIDs.contains(id) }),
-                  !block.node.jobs.contains(where: { $0.holdsAllocation && $0.id != job.id }) else { return }
+                  !block.facts.jobs.contains(where: { $0.holdsAllocation && $0.id != job.id }) else { return }
             let released = allocations.flatMap(\.plotIDs)
             incoming[id] = .init(job: job.id, grand: own || (job.requestedGPUCount ?? released.count) >= 2,
                 handoff: !violent && released.contains(where: queueLedger.hasHandoffCandidate),
@@ -2759,12 +2760,12 @@ final class CityWorldSimulation {
     private func reconcileTitan(_ snapshot: ClusterSnapshot, _ scape: CityScape, _ date: Date) {
         let totals = snapshot.cpuCoreTotals.flatMap { $0.total > 0 ? $0 : nil }
         let cpu = max(totals.map { min(1, max(0, Double($0.allocated) / Double($0.total))) } ?? 0, scape.plots.lazy.filter(\.isCivic).map { p in
-            max(p.cpuFraction ?? 0, CivicActivity.fraction(for: p.node.memoryMB) ?? 0)
+            max(p.facts.cpuFraction ?? 0, p.facts.ramFraction ?? 0)
         }.max() ?? 0)
         let target = Self.titanWakeTarget(cpuFraction: cpu), reason = totals.map { "Guarding \($0.allocated)/\($0.total) CPU cores" } ?? "Resting over the CPU valley"
         (titanLoad, titanReason) = (cpu, reason + (cpuPending.isEmpty ? "" : " · \(cpuPending.count) CPU jobs queued"))
         var best: (point: CGPoint, rank: (Double, Int))?
-        for p in scape.plots where p.isCivic { let rank = (p.cpuFraction ?? 0, p.node.cpu?.allocated ?? 0)
+        for p in scape.plots where p.isCivic { let rank = (p.facts.cpuFraction ?? 0, p.facts.cpu?.allocated ?? 0)
             if rank.0 > 0, rank > (best?.rank ?? (0, 0)) { best = (p.footprint.cityCenter, rank) } }
         titanWatchPoint = best?.point
         if target != titanWakeTarget { wakeSignal = .init(from: wakeSignal.sample(at: date, over: Self.titanWakeEase), to: target, start: date) } }
@@ -3121,7 +3122,7 @@ final class CityWorldSimulation {
                 state.prepareFleet(scape, sites: sites)
                 state.field.configureConduits(syncLinks, sites: sites)
                 state.field.growDistricts(scape.plots, sites: sites, paths: p)
-                state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses)
+                state.reconcile(scape.plots, sites, cues, sky.signals, decks: sitePoses, reclaimed: reclaimed)
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
             state.advanceFleet(crewLedger, agents: agentCache?.system, closures: roadCache?.condition?.closures ?? state.field.closures)
@@ -3239,7 +3240,7 @@ final class CityWorldSimulation {
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
-                ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground,
+                ruinTiers: d.ruinTiers, waitingByPlot: crewLedger.waitingByPlot, workerPace: crewLedger.workerPace, roster: campground,
                 leisureIDs: leisure.residents(crewLedger.leisureIDs, campers: campground.memberIDs,
                     errands: crewLedger.errandIDs, drivers: crewLedger.drivers)),
                 stimuli: d.hazards, ferry: cars.ferry.portCall,
@@ -4113,7 +4114,7 @@ struct ClusterState: Sendable {
                     if layoutChanged { state.civicIDs.append(id) }
                 } else {
                     if layoutChanged { state.stages[id] = CityDensity.stage(for: p.node) }
-                    if node.hasOwnJob && p.node.jobs.contains(where: { $0.state == "RUNNING" && identity.isOwn($0.user) }) { state.ownIDs.append(id) }
+                    if node.hasOwnJob && p.facts.jobs.contains(where: { $0.state == "RUNNING" && identity.isOwn($0.user) }) { state.ownIDs.append(id) }
                     switch p.mode {
                     case .vacant: state.vitals.totalGPUs += 1
                     case .lit, .half: state.vitals.totalGPUs += 1; state.vitals.usedGPUs += 1
@@ -4144,7 +4145,7 @@ struct DeviceEvidence: Sendable {
     mutating func record(_ p: CityPlot, _ slot: SlotTelemetry?, sample: Date?, previous: Self) {
             guard let sample, !p.isCivic, let s = slot, s.isDeviceReading else { return }
             guard p.mode == .lit, p.bindingConfidence == .schedulerConfirmed || p.gpuCount == 1,
-                  let j = p.node.jobs.first, j.state == "RUNNING",
+                  let j = p.facts.jobs.first, j.state == "RUNNING",
                   let used = s.memoryUsedMiB, let total = s.memoryTotalMiB, used.isFinite, total > 0, used >= 0.9 * total,
                   let u = s.utilizationPercent, (0...100).contains(u) else { return }
             var run = Run(jobID: j.id, startTime: j.startTime, first: sample, last: sample)
@@ -4445,7 +4446,7 @@ struct CityTelemetryDirectives: Equatable, Sendable {
                     (r.temperatureCelsius, r.utilizationPercent, r.powerWattsPerDevice) = (slot.temperatureCelsius, slot.utilizationPercent, slot.powerWattsPerDevice)
                     if let u = slot.memoryUsedMiB, let t = slot.memoryTotalMiB, u.isFinite, t.isFinite, u >= 0, t > 0 { r.vramFraction = min(1, u / t) } }
                 if p.mode == .lit {
-                    r.freeingSoonSeconds = p.node.jobs.lazy.filter(\.isFreeingSoon).compactMap(\.remainingSeconds).min()
+                    r.freeingSoonSeconds = p.facts.jobs.lazy.filter(\.isFreeingSoon).compactMap(\.remainingSeconds).min()
                     if r.freeingSoonSeconds != nil { closing.insert(id) } }
                 let profile = p.gres?.profile ?? p.node.profile
                 r.tierSoonestFreeSeconds = GPUTier(rawValue: profile).flatMap { soon[$0] }
@@ -4493,7 +4494,7 @@ struct ClusterMood: Sendable, Equatable {
             let n = p.node, id = p.id, util = slot?.utilizationPercent.flatMap { $0.isFinite ? ClusterMood.unit($0 / 100) : nil }
             let fraction: Double
             if p.isCivic {
-                fraction = ClusterMood.unit(p.cpuFraction ?? 0)
+                fraction = ClusterMood.unit(p.facts.cpuFraction ?? 0)
                 cpu[id] = fraction
             } else { var used = 0, total = 0
                 for g in n.gres { (used, total) = (used + max(0, g.used ?? 0), total + max(0, g.count)) }

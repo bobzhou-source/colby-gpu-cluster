@@ -861,7 +861,7 @@ struct CityPathGraph: Sendable {
     private mutating func layDeck(_ plot: CityPlot, ord: UInt16) {
         let a = plot.civicArchetype, slab = plot.footprint, inner = slab.insetBy(dx: 0.6, dy: 0.6), start = nodes.count
         let form = plot.civicLandform
-        let masses = ((a.halls + [a.silo]).map(\.footprint) + form.sockets.map(\.rect)).map {
+        let masses = ((a.halls + [a.silo]).map(\.footprint) + form.sockets.map(\.rect) + (form.pallet.map { [$0] } ?? [])).map {
             $0.offsetBy(dx: plot.x, dy: plot.y).cityInset(-CivicLandform.walkerClearance) }
         func local(_ p: CGPoint) -> CGPoint { .init(x: p.x - plot.x, y: p.y - plot.y) }
         func free(_ p: CGPoint) -> Bool { inner.contains(p) && !masses.contains { $0.contains(p) } && form.plateau(local(p), margin: 0.6) }
@@ -893,6 +893,14 @@ struct CityPathGraph: Sendable {
         let anchor = CivicArchetype.shuttleLanding(on: slab)
         guard let pad = put(anchor, .deckPad) ?? (1...10).cityFirst({ i in ring(anchor, CGFloat(i) * 0.4, max(8, i * 4)).cityFirst { put($0, .deckPad) } }) else { return }
         pads[plot.id] = pad; moor(pad, 3)
+        // A separate parallel line lets passengers wait without blocking the
+        // promenade, the flight receiver or each other.
+        var previous = pad
+        for slot in 0..<plot.capacity.waitingPlaces {
+            let p = CGPoint(x: anchor.x - 1.9 - CGFloat(slot) * CityScale.boardingPitch, y: slab.maxY - 2)
+            guard let stop = put(p, .deck) else { break }
+            wire(previous, stop); moor(stop, 1); previous = stop
+        }
         // Every deck node must reach its pad on foot; stitch stragglers to the nearest reached node with a clear segment.
         var reached = component(pad)
         var prior: Int

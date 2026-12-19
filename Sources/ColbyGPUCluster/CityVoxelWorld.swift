@@ -425,7 +425,13 @@ enum CityVoxelProps {
         if e < 0.3 { ink = .stone(0xF2DDC2) }
         else if x % 36 < 2 || y % 36 < 2 { ink = .stone(0xEFD3B4) }
       case .pier:
-        if e < 0.4 { ink = .timber(0xEEF3EE) } else if y % 6 == 1 { ink = .timber(0x78AE98) }
+        if e < 0.4 { ink = .timber(0xEEF3EE) }
+        else {
+          // Weather whole planks, not a single dark row every sixth texel.
+          let row = y / 13, board = (x + (row % 3) * 17) / 54
+          let tone = (row &* 31 ^ board &* 73) & 7
+          if tone < 3 { ink = .init(CityVoxelCivic.mix(albedo, CityStateStyle.board, 0.08), .hardscape) }
+        }
       case .survey: if e < 0.35 && (x + y) / 7 % 2 == 0 { ink = .stone(0xF4ECDB) }
       case .mesa:
         if level < 0 { let off = a < 4.4 ? abs(p.y - d/2) : abs(p.x - 5.9)
@@ -461,6 +467,29 @@ enum CityVoxelProps {
         let next = course(x+1, y+1)
         if next != last { if let last { emit(last, start, x-start, &s) }; last = next; start = x } }
       if let last { emit(last, start, end-start, &s) }
+    }
+    // The guard follows the actual chamfered boundary and steps down with
+    // relief. Every upright starts in a supporting course, never in the air.
+    let height = max(3, t(Scale.humanHeight * 0.64)), bay = t(1.6)
+    for i in vertices.indices {
+      let a = vertices[i], b = vertices[(i+1) % vertices.count], length = a.cityDistance(b)
+      let nx = (a.y - b.y) / length, ny = (b.x - a.x) / length
+      guard nx < -0.01 || ny < -0.01 else { continue }
+      let steps = max(1, t(length))
+      var prior: Int?
+      for j in 0...steps {
+        let f = CGFloat(j) / CGFloat(steps)
+        let x = t(a.x + f*(b.x-a.x) + 0.18*nx), y = t(a.y + f*(b.y-a.y) + 0.18*ny)
+        guard let c = course((x / 2) * 2 + 1, (y / 2) * 2 + 1), !c.skirt else { prior = nil; continue }
+        let foot = c.top, post = prior != foot || j % bay == 0 || j == steps
+        if post {
+          s.paint(x0 + x - 1, y0 + y - 1, foot - 1, 2, 2, height + 1, .metal(CityStateStyle.railBase))
+          s.paint(x0 + x - 1, y0 + y - 1, foot, 2, 2, 1, .metal(CityStateStyle.railShoe))
+        }
+        s.paint(x0 + x - 1, y0 + y - 1, foot + height, 2, 2, 1, .metal(CityStateStyle.rail))
+        s.paint(x0 + x, y0 + y, foot + height / 2, 1, 1, 1, .metal(CityStateStyle.stringer))
+        prior = foot
+      }
     }
     if kind == .pier {
       let n = 2 + form.modules
@@ -550,6 +579,26 @@ enum CityVoxelProps {
   static func dispatchCrates() -> Voxels { .sculpt { s in for y in [-12, 0, 10] { s.paint(-16, y, 0, 32, 4, 3, .timber(0x6A5140)) }
     for x in pitches(-16, 16, 5) { s.paint(x, -13, 3, 4, 27, 3, .timber(0xB18559)) }
     for (x, y, z, size) in [(-14, -11, 6, 17), (4, 0, 6, 11), (-12, -7, 23, 10)] { packedCrate(&s, x: x, y: y, z: z, size: size) } } }
+  static func cargoPallet(_ count: Int) -> Voxels { .sculpt { s in
+    let r = Scale.texels(CivicLandform.palletRadius)
+    for x in [-r + 1, -2, r - 5] { s.paint(x, -r, 0, 4, 2*r, 3, .timber(CityStateStyle.hardwood)) }
+    for y in pitches(-r, r-3, 6) { s.paint(-r, y, 3, 2*r, 5, 2, .timber(CityStateStyle.wood)) }
+    // Stack an uneven skyline rather than a 3×3 field of identical stamps.
+    let bays = [0, 1, 4, 0, 3, 7, 1, 5, 2, 3, 8, 6]
+    var heights = [Int](repeating: 5, count: 9)
+    for i in 0..<count {
+      let cell = bays[i % bays.count], size = 12 + (cell * 7 % 3)
+      packedCrate(&s, x: -24 + cell % 3 * 17, y: -24 + cell / 3 * 17, z: heights[cell], size: size)
+      heights[cell] += size + 1
+    }
+  } }
+  static func liftLantern(health: Int, flashing: Bool) -> Voxels { .sculpt { s in
+    let copper: Ink = .metal(CityStateStyle.brass), lamp = CityVoxelCivic.mix(CityStateStyle.docked, CityStateStyle.airborne, Double(health)/8)
+    s.paint(-3, -3, 0, 6, 6, 3, copper)
+    s.paint(-2, -2, 3, 4, 4, 5, .glass(lamp, flashing ? 240 : 88))
+    for x in [-3, 2] { for y in [-3, 2] { s.paint(x, y, 3, 1, 1, 5, copper) } }
+    s.paint(-3, -3, 8, 6, 6, 1, copper); s.paint(-2, -2, 9, 4, 4, 1, .metal(CityStateStyle.cap))
+  } }
   static func packedCrate(_ s: inout Voxels, x: Int, y: Int, z: Int, size: Int) { s.paint(x, y, z, size, size, size, .timber(0xAE784A))
     for n in [1, size - 3] { s.lay(.timber(0x714C39), (x, y + size, z + n, size, 1, 2), (x + size, y, z + n, 1, size, 2)) }
     s.place((x + size / 2 - 1, y, z + size, 3, size, 1, .metal(0x3B8279)), (x + size / 2 - 1, y + size, z, 3, 1, size, .metal(0x3B8279)), (x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)) }

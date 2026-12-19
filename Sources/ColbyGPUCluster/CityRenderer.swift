@@ -714,7 +714,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
         let scene = staticPaths.placement.activities[plot.id], !ruinClearsLeisure(at: xy(scene.x, scene.y)),
         staticPaths.worldLayout.surface(for: scene.footprint, condition: roadCondition) == (scene.z > 0 ? .activePlaza : .dryMeadowAboveValley) {
         enqueueLeisureActivity(pass, into: &queue, plotID: plot.id, scene: scene, participants: players[plot.id] ?? [], opacity: leisure) }
-      if voxelFrame.detail.visible(6 * Weather.fxTexel), !frame.policy.wet, !plot.isCivic, sample.night > 0.3, plot.node.jobs.isEmpty, plot.node.totalGPUCount > 0, plot.node.freeGPUCount == plot.node.totalGPUCount {
+      if voxelFrame.detail.visible(6 * Weather.fxTexel), !frame.policy.wet, !plot.isCivic, sample.night > 0.3, plot.facts.jobs.isEmpty, plot.node.totalGPUCount > 0, plot.node.freeGPUCount == plot.node.totalGPUCount {
         let flies = Director.fireflies(plotID: plot.id, anchor: plot.middle.cityPair, count: 2, beat: frame.beat, reduceMotion: reduceMotion)
         for (i, fly) in flies.enumerated() { let at = Anchor3D(fly.x, fly.y, fly.z), point = at.projected
           queue.enqueue(.init("firefly-\(plot.id)-\(i)", at, box: at.footprint(0.16, 0.18), bounds: point.citySquare(3 * Weather.fxTexel))) {
@@ -2265,7 +2265,7 @@ extension CityRenderer {
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
     let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
     let charge = Int((pose.h * 16).rounded())
-    let fill = kind == .crag || kind == .cascade ? Int(((plot.ramFraction ?? 0) * 7).rounded()) : 0
+    let fill = kind == .crag || kind == .cascade ? Int(((plot.facts.ramFraction ?? 0) * 7).rounded()) : 0
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * Props.islandTexelsPerUnit).rounded()))
     let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)") {
@@ -2297,6 +2297,13 @@ extension CityRenderer {
       if plot.civicLandform.kind == .survey {
         drawCivicSignal(&context, plot, sample, at: project(plot.x + plot.w - 2.4, plot.y + 2.4, surfaceZ)) }
       drawDeckBelt(context, plot, pose, time: time)
+      if let pallet = plot.civicLandform.pallet, civicPlan(for: plot) != nil {
+        let count = Self.cargoCount(pose, cpu: plot.facts.cpuFraction ?? 0)
+        if count > 0 {
+          let center = pallet.cityCenter.shifted(plot.x, plot.y)
+          decal(context, "island.pallet.\(count)", center.raised(surfaceZ), z: surfaceZ) { Props.cargoPallet(count) }
+        }
+      }
       let pad = CivicArchetype.shuttleLanding(on: plot.footprint)
       decal(context, "deck.freight-lift", pad.raised(surfaceZ), z: surfaceZ) {
         var lift = Stack(silhouetteInk: false)
@@ -2380,7 +2387,7 @@ extension CityRenderer {
     let start = type.silo.w / 2, base = origin.shifted(plot.x, plot.y)
     func at(_ u: CGFloat) -> CGPoint { base.cityShift(axis, u).raised(pose.deckZ + 0.4) }
     context.pixels(FX.color(0x454D61)) { Grid.detail.addLine(&$0, from: at(start), to: at(limit)) }
-    let cpu = min(1, plot.cpuFraction ?? 0)
+    let cpu = min(1, plot.facts.cpuFraction ?? 0)
     guard cpu > 0.02 else { return }
     let drive = power.brownout(plot.id) || reduceMotion ? 0 : Double(pose.h)
     let offset = (time * 0.6 * cpu * drive).truncatingRemainder(dividingBy: 1.2)
@@ -2388,12 +2395,15 @@ extension CityRenderer {
       for u in stride(from: start + offset, to: limit, by: 1.2) { path.addRect(at(u).citySquare(1)) }
     }
   }
+  nonisolated static func cargoCount(_ pose: SitePose, cpu: Double) -> Int {
+    Int(((6 * Double(pose.theta) + 4 * Double(pose.burn)) * Double(pose.h) + 0.5 * min(1, cpu)).rounded())
+  }
   nonisolated static let annexVents = [xy(4.6, 13.2), xy(7.4, 13.2)]
   /// W41-C4 deck machinery for every archetype. Each element is a continuous function of heat θ, lift health h and CPU:
   /// idle decks read still, white and cold; slammed decks read lit, steaming, spinning and stacked with crates.
   private func enqueueCivicMachinery(queue: inout DrawQueue, plot: CityPlot, phase: TimeInterval, sample: Day, pose: SitePose, visible: CGRect) {
     guard !civicCollapsed(plot), !rebuilding(plot.id) else { return }
-    let cpu = min(1, plot.cpuFraction ?? 0), theta = Double(pose.theta), h = Double(pose.h), archetype = plot.civicArchetype, deck = pose.deckZ
+    let cpu = min(1, plot.facts.cpuFraction ?? 0), theta = Double(pose.theta), h = Double(pose.h), archetype = plot.civicArchetype, deck = pose.deckZ
     let islandSortKey = Iso.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01, t = reduceMotion ? 0 : phase
     let brown = power.brownout(plot.id) ? 0.0 : 1.0, drive = h * brown, ink = outlineInk(sample)
     let plane = pose.plane
@@ -2410,7 +2420,7 @@ extension CityRenderer {
       let form = plot.civicLandform, cool = form.kind == .cascade, kiln = form.kind == .mesa
       let vent = (cool || kiln) && i < form.sockets.count && form.sockets[i].role == .landmark ? form.sockets[i] : nil
       let x = plot.x + (vent?.center.x ?? stack.x + stack.w / 2), y = plot.y + (vent?.center.y ?? stack.y + stack.d / 2)
-      guard plot.node.status == .partial || plot.node.status == .busy else { continue }
+      guard plot.facts.status == .partial || plot.facts.status == .busy else { continue }
       enqueueSmoke(queue: &queue, id: i == 0 ? plot.id : "\(plot.id)-vent\(i)", x: x, y: y,
              z: z(x,y) + (vent?.height ?? stack.roofH), period: 3.6 - 2.1 * theta, phase: phase + Double(i) * 0.7, sample: sample,
              sortKeyOverride: islandSortKey, visible: visible, opacity: lift * Curve.ss(0, 1, pressure - Double(i)),
@@ -2423,15 +2433,7 @@ extension CityRenderer {
       put("fan\(i).\(side)", x, y, zz, 10, 8) { ctx in
         ctx.pixels(ink) { Grid.detail.addLine(&$0, from: project(x - dx, y - dy, zz), to: project(x + dx, y + dy, zz))
           Grid.detail.addLine(&$0, from: project(x + dy, y - dx, zz), to: project(x - dy, y + dx, zz)) } } } }
-    // Yard crate stacks: P5 count of crates from heat (stacked levels unbounded), cargoCrate with crateBand straps.
-    let crates = Int((6 * theta * h + 0.5 * cpu + 4 * Double(pose.burn) * h).rounded())
-    if crates > 0 { let ox = plot.x + archetype.silo.x - 2.6, oy = plot.y + archetype.silo.y + archetype.silo.d + 0.6
-      put("crates", ox + 1.2, oy, z(ox, oy) + 0.7, 30, 30) { ctx in
-        for n in 0..<crates { let gx = CGFloat(n % 3) * 0.8, gy = CGFloat((n / 3) % 4) * 0.8, lvl = CGFloat(n / 12) * 0.7
-          let base = project(ox + gx, oy + gy, z(ox + gx, oy + gy) + lvl), top = project(ox + gx, oy + gy, z(ox + gx, oy + gy) + lvl + 0.7)
-          let r = CGRect(x: base.x - 3, y: top.y, width: 6, height: max(3, base.y - top.y))
-          ctx.pixels(rgb(0xB8864B, 1)) { $0.addRect(r) }
-          ctx.pixels(rgb(0x5A4632, 1)) { $0.addRect(CGRect(x: r.minX, y: r.maxY - r.height * 0.52, width: r.width, height: 1)) } } } }
+
     // Long-burn soot rings darken every vent lip; long-calm decks host perched gulls on the still fans.
     let soot = -expm1(-0.6 * Double(pose.burn)), gulls = Int((3 * Double(pose.calm) * h * (1 - theta)).rounded())
     for (i, hall) in archetype.halls.enumerated() { let x = plot.x + hall.x + hall.w * 0.5, y = plot.y + hall.y + hall.d * 0.5, zz = z(x, y) + hall.roofH + 0.1
@@ -2474,14 +2476,18 @@ extension CityRenderer {
     // Long-drowned decks show snapped fans: a fixed crooked blade instead of a spinning rotor.
     if pose.wreck > 0.5 { for (i, hall) in archetype.halls.enumerated() { let x = plot.x + hall.x + hall.w * 0.3, y = plot.y + hall.y + hall.d * 0.5, zz = z(x, y) + hall.roofH
       put("snapped\(i)", x, y, zz, 8, 8) { ctx in ctx.pixels(ink) { Grid.detail.addLine(&$0, from: project(x, y, zz), to: project(x + 0.3, y - 0.1, zz + 0.35)) } } } }
-    // Safety rail around the lookout (posts every 1.6 u).
-    let rail = plot.footprint.cityInset(0.9)
-    put("rail", rail.midX, rail.maxY, z(rail.midX, rail.maxY) + 0.9, rail.width * 12, 16) { ctx in
-      ctx.pixels(rgb(0xAA7158, 0.9)) { path in
-        Grid.detail.addLine(&path, from: project(rail.minX, rail.maxY, z(rail.minX, rail.maxY) + 0.9), to: project(rail.maxX, rail.maxY, z(rail.maxX, rail.maxY) + 0.9))
-        Grid.detail.addLine(&path, from: project(rail.maxX, rail.minY, z(rail.maxX, rail.minY) + 0.9), to: project(rail.maxX, rail.maxY, z(rail.maxX, rail.maxY) + 0.9)) }
-      ctx.pixels(rgb(0x454D61, 1)) { path in var x = rail.minX
-        while x <= rail.maxX { let q = project(x, rail.maxY, z(x, rail.maxY)); path.addRect(CGRect(x: q.x, y: q.y - 4, width: 1, height: 4)); x += 1.6 } } }
+
+    // The silo cap is the socket, not a flat alert rectangle in screen space.
+    if civicPlan(for: plot) != nil, pose.wreck < 0.5 {
+      let health = Int((h * 8).rounded()).clamped(to: 0...8)
+      let flash = reduceMotion || (t * (0.4 + 0.6 * (1-h))).truncatingRemainder(dividingBy: 1) < 0.25
+      let roof = sz - 0.3
+      put("beacon", sx, sy, roof, 8, 8) { [self] ctx in
+        decal(ctx, "lift.lamp.\(health).\(flash)", project(sx,sy,roof), z: roof) {
+          Props.liftLantern(health: health, flashing: flash)
+        }
+      }
+    }
     // Deck work lamps: I = (0.25 + 0.75·ss(0.1, 0.6, u))·(0.35 + 0.65·night)·h (W41 §7.2).
     let u = 0.7 * cpu + 0.3 * Double(pose.load), lamp = (0.25 + 0.75 * Curve.ss(0.10, 0.60, u)) * (0.35 + 0.65 * sample.night) * drive
     if lamp > 0.02 { for (i, hall) in archetype.halls.enumerated() {
@@ -2490,11 +2496,7 @@ extension CityRenderer {
         ctx.pixels(rgb(0xFFB547, 0.25 * lamp)) { Grid.detail.addDisc(&$0, at: q, rx: 5, ry: 3) }
         ctx.pixels(rgb(0xFFB547, min(1, 0.4 + lamp))) { $0.addRect(CGRect(x: q.x - 1, y: q.y - 1, width: 2, height: 2)) }
         ctx.pixels(rgb(0x454D61, 1)) { $0.addRect(CGRect(x: q.x, y: q.y + 1, width: 1, height: 6)) } } } }
-    // Island beacon on the silo: teal when healthy, sliding to red as lift fails; blink 0.4 + 0.6(1 − h) Hz, duty 0.25.
-    let blink = reduceMotion ? 1.0 : ((t * (0.4 + 0.6 * (1 - h))).truncatingRemainder(dividingBy: 1) < 0.25 ? 1 : 0.25)
-    let mixed = SIMD3<Double>(1, 0.231, 0.188) * (1 - h) + SIMD3<Double>(0.212, 0.878, 0.784) * h
-    put("beacon", sx, sy, sz, 8, 8) { ctx in let q = project(sx, sy, sz)
-      ctx.pixels(Color(red: mixed.x, green: mixed.y, blue: mixed.z).opacity(0.6 * blink)) { $0.addRect(CGRect(x: q.x - 1.5, y: q.y - 1.5, width: 3, height: 3)) } }
+
   }
   private func enqueueWorksEntrance(_ gate: CGPoint, _ gateBox: WorldBox, _ pass: Pass, into queue: inout DrawQueue) {
     let camera = pass.camera, detail = pass.opacity, sample = pass.sample, visibleRect = pass.visible, x = gate.x, y = gate.y, p = project(x, y), bounds = region(p.x - 32, p.y - 40, 75, 50)
@@ -4829,15 +4831,18 @@ enum CityWhyText {
         lifecycle += " · \(held) · \(Int(site.utilization * 100))% util · idle \(DurationText.compact(Int(site.parked.age)))"
       }
     }
-    if plot.isCivic { let allocated = node.cpu?.allocated.map(String.init) ?? "?", total = node.cpu?.total.map(String.init) ?? "?"
+    if plot.isCivic { let allocated = plot.facts.cpu?.allocated.map(String.init) ?? "?", total = plot.facts.cpu?.total.map(String.init) ?? "?"
       let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
-      if let chip = node.cpuHardware { text += " · \(chip.manufacturer) \(chip.classLabel) · \(chip.microarchitecture)" }
-      if let mib = node.memoryMB?.total, node.memoryMB?.allocated == nil {
+      if let chip = plot.facts.chip { text += " · \(chip.manufacturer) \(chip.classLabel) · \(chip.microarchitecture)" }
+      if let mib = plot.facts.memory?.total, plot.facts.memory?.allocated == nil {
         text += String(format: " · %.1f GiB RAM", Double(mib) / 1024)
-      } else { text += " · RAM " + CityHUDModel.Meter(.hostRAM, allocation: node.memoryMB).value }
+      } else { text += " · RAM " + CityHUDModel.Meter(.hostRAM, allocation: plot.facts.memory).value }
       if let pose = frame.sitePoses[plot.id] { text += pose.wreck > 0.5 ? " · Crashed CPU site" : !pose.powered ? " · Docked CPU site" : String(format: " · Floating CPU site · Deck lift %.1f u · heat %.2f", pose.deckZ - pose.site.restingDeckZ, pose.theta) }
       text += era
+      let queued = frame.directives.telemetry.ledger.depth(plot.id)
+      text += " · \(plot.facts.jobs.count { $0.holdsAllocation }) jobs · \(plot.capacity.stations) stations · \(plot.capacity.waitingPlaces) boarding places"
+      if queued > 0 { text += " · \(queued) eligible for this site" }
       if band == .street { for job in CityRenderer.jobPlateLines(node: node) { text += " · \(job)" } }
       return text + lifecycle + leaseText(reading) }
     var text = plotName(plot)
@@ -4955,7 +4960,9 @@ extension CityRenderer {
         guard canyon.depthClip.contains(anchor) else { continue } }
       let foot = pass.camera.apply(anchor)
       guard screen.contains(foot) else { continue }
-      let key = BadgeKey(host: plot.node.name, ordinal: plot.gpuIndex, count: compact ? 1 : plot.gpuCount, mark: statusMark(for: plot, palette: palette), scale: rasterScale)
+      let fill = plot.isCivic ? CityStateStyle.readout(workers: pass.frame.activeCrewByPlot[plot.id, default: 0],
+        eligible: pass.frame.directives.telemetry.ledger.depth(plot.id)) : ""
+      let key = BadgeKey(host: plot.node.name + fill, ordinal: plot.gpuIndex, count: compact ? 1 : plot.gpuCount, mark: statusMark(for: plot, palette: palette), scale: rasterScale)
       guard let badge = Self.badge(key) else { continue }
       let factor = 0.65 + 0.35 * pass.opacity
       let size = CGSize(width: (badge.size.width * factor).rounded(), height: (badge.size.height * factor).rounded())

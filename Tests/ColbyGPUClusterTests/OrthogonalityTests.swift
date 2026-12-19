@@ -142,7 +142,7 @@ final class OrthogonalityTests: XCTestCase {
         let district = try XCTUnwrap(city.sim.crewLedger.districts[city.subject.id])
         XCTAssertEqual(district.curb, Census.curb(district.workers, 1))
         XCTAssertGreaterThan(district.curb, 0)
-        let levels = (0...100).map { Census.District(gpus: 2, memory: Double($0) / 100, busy: 1).curb }
+        let levels = (0...100).map { Census.District(residents: 44, memory: Double($0) / 100, busy: 1).curb }
         XCTAssertEqual(levels, levels.sorted())
         for second in 0..<72 { XCTAssertLessThanOrEqual(curb(city, city.frame(Double(second))), 18) }
     }

@@ -646,6 +646,7 @@ private extension Mason {
             box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
 /// Stocks and lamps have separate stamps: an allocation change never rebuilds a tower.
 private extension Mason {
+    static let verdigris = Voxels.Paint.metal(0x2E8C6E), frame = Voxels.Paint.metal(0x254941)
     static func works(_ form: CivicLandform, _ group: CivicLandform.Group, fill: Int, heat: Int, cut: Int?) -> Voxels {
         let kind = form.kind, origin = group.sockets[0].center
         var s = Voxels()
@@ -690,8 +691,8 @@ private extension Mason {
                 s.paint(x-3,y+r-2,31,6,3,17,.glass(0xFFB547,heat > 0 ? 205 : 0))
             case (.pier, .landmark):
                 drum(23,0,180,.stone(0xF4F6F2))
-                for k in [54,137] { drum(24,k,29,.metal(0x2E8C6E)) }
-                drum(r,180,11,.metal(0x254941)); drum(19,z-4,4,.metal(0x2E8C6E))
+                for k in [54,137] { drum(24,k,29,verdigris) }
+                drum(r,180,Units.PierLens.sill-180,frame)
             case (.pier, .reservoir):
                 s.paint(x-r, y-r, 0, 2*r, 2*r, z, .metal(0x2E8C6E))
                 s.paint(x-r+4, y+r, 4, 2*r-8, 2, z-8, .glass(0x36E0C8,i*7 < form.banks*fill ? 200 : 0))
@@ -728,7 +729,28 @@ private extension Mason {
             case .atoll: s.paint(-11,-11,223,22,22,22,lamp)
             case .bastion: s.paint(-12,-12,194,24,24,15,lamp)
             case .mesa: s.paint(-23,-23,202,46,46,14,lamp)
-            case .pier: Voxels.roundRows(18,step:3) { v,a in s.paint(-a,v,191,2*a,3,28,.glass(glow == 0 ? color : Civic.mix(color,0xFFE9A8,0.5),glow)) }
+            case .pier:
+                // The lens, mullions and projecting hood share one depth stamp:
+                // a separate emissive overlay would paint over its own roof.
+                let r = Units.PierLens.radius, rib = Units.PierLens.rib, sill = Units.PierLens.sill
+                let top = Units.texels(Units.PierLens.height), eave = top - 3 * rib
+                func course(_ radius: Int, _ z: Int, _ h: Int, _ paint: Voxels.Paint) {
+                    Voxels.roundRows(radius, step: rib) { y, a in
+                        s.paint(-a, y, z, 2*a, min(rib, radius-y), h, paint)
+                    }
+                }
+                course(r-rib, sill, eave-sill, .glass(glow == 0 ? color : Civic.mix(color,0xFFE9A8,0.5), glow))
+                for side in [-1, 1] {
+                    let u = side * (r-rib) - rib/2
+                    s.paint(u, -rib/2, sill, rib, rib, eave-sill, frame)
+                    s.paint(-rib/2, u, sill, rib, rib, eave-sill, frame)
+                    for sign in [-1, 1] {
+                        s.paint(side*r/2-rib/2, sign*r/2-rib/2, sill, rib, rib, eave-sill, frame)
+                    }
+                }
+                course(r+rib, eave, rib, frame)
+                course(r, eave+rib, rib, verdigris)
+                course(r/2, top-rib, rib, frame)
             case .cascade:
                 for i in 0..<towers { let y = Units.texels(4.6*CGFloat(i))
                     Voxels.roundRows(43,step:3) { v,a in
@@ -749,7 +771,7 @@ extension CityRenderer {
                           _ group: CivicLandform.Group, shadow: Bool, cut: Int?) {
         let form = plot.civicLandform, role = group.role, kind = form.kind, at = group.sockets[0].center.cityProjection
         let liveRAM = role == .reservoir || kind == .atoll, liveHeat = kind == .mesa || (kind == .bastion && role == .units)
-        let fill = liveRAM ? Int(((plot.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
+        let fill = liveRAM ? Int(((plot.facts.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
         let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()) : 0
         let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
         func build() -> Voxels { Mason.works(form,group,fill:fill,heat:heat,cut:cut) }
@@ -758,12 +780,12 @@ extension CityRenderer {
         if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
     }
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
-        let form = plot.civicLandform, kind = form.kind, status = plot.node.status
+        let form = plot.civicLandform, kind = form.kind, status = plot.facts.status
         let color: UInt32 = switch status { case .busy: 0xD0563E; case .partial: 0xE4AA46; case .idle: 0x548C74; case .drain: 0x9690B0; case .unknown: 0x3A3F4C }
         let active = status == .busy || status == .partial, night = sample.night > 0.5
         let glow: UInt8 = status == .unknown ? 0 : (active ? 160 : 120) + (night ? 60 : 0)
         let time = voxelFrame?.time ?? 0, turning = !reduceMotion && (active || status == .idle)
-        let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.cpuFraction ?? 0))) & 7 : 1
+        let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
         let key = "landmark.\(kind.rawValue).\(color).\(glow).\(form.sockets.count)"
         drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
             Mason.signal(kind,color,glow,towers:form.sockets.count) }
@@ -772,7 +794,7 @@ extension CityRenderer {
             drawVoxel(context:&beam,key:"landmark.pier.beam",at:at,angle:(Int(time) & 7) * 2,nearbyLights:false) {
                 .sculpt(.init(silhouetteInk:false)) { s in
                     for i in 0..<12 { let r = i + 3
-                        s.paint(18+i*9,-r,202-r/2,9,2*r,r,.glass(0xFFE9A8,UInt8(240-i*15))) } } }
+                        s.paint(Units.PierLens.radius+i*9,-r,Units.PierLens.beam-r/2,9,2*r,r,.glass(0xFFE9A8,UInt8(240-i*15))) } } }
         }
     }
 }
@@ -1121,7 +1143,7 @@ extension CityRenderer {
         let density = Float(Units.groundTexelsPerWorldUnit)
         for plot in plan.lightPlots where plot.isCivic { let pose = sitePose(for: plot)
             guard pose.powered else { continue }
-            let load = Float(min(1, plot.cpuFraction ?? 0))
+            let load = Float(min(1, plot.facts.cpuFraction ?? 0))
             if !field.directives.shroud { let tap = pose.site.powerAnchor
                 field.emit(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount)) }
             let (mask, power) = civicLighting(plot, light, powered: pose.powered)

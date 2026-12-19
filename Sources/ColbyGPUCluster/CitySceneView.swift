@@ -96,11 +96,6 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
     static func label(for node: ClusterNode) -> String? { guard let seconds = runningSeconds(of: node) else { return nil }
         let era = CityRuntimeEra(elapsedSeconds: max(1, seconds))
         return seconds > 0 ? "\(DurationText.compact(seconds)) · \(era.title)" : era.title } }
-enum CityWindows {
-    static func runningJobPressure(for node: ClusterNode) -> Double {
-        if node.kind == .cpu { return CivicActivity.fraction(for: node.cpu) ?? 0 }
-        let activeJobs = node.jobs.count { $0.state == "RUNNING" }
-        return min(1, Double(activeJobs) / Double(max(1, node.totalGPUCount))) } }
 enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool? }
 /// The live simulation is transferred once into a serial consumer. Ingress,
@@ -567,7 +562,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     var stops = CityRenderBenchmark.stops(publication.frame, layout.scape, layout.paths)
                     // Quiet polls still have live allocations worth inspecting. Incidents always take priority.
                     if stops.isEmpty {
-                        for plot in layout.scape.plots where plot.node.jobs.contains(where: \.holdsAllocation) || plot.mode == .lit || plot.mode == .half {
+                        for plot in layout.scape.plots where plot.facts.jobs.contains(where: \.holdsAllocation) || plot.mode == .lit || plot.mode == .half {
                             let p = plot.footprint.cityCenter, z = publication.frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight
                             stops.append(.init(kind: "allocation", id: plot.id, focus: IsoProjection.project(p.x, p.y, z))) } }
                     if !stops.isEmpty { let stop = stops[index % stops.count]

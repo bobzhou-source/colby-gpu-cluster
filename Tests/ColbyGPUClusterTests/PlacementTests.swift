@@ -1188,7 +1188,7 @@ final class CanyonTerrainTests: XCTestCase {
         var snapshot = ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: [], cpuNodes: nodes)
         let scape = CityScape.build(snapshot: snapshot), signature = CityScape.geometrySignature(of: snapshot)
         func width(_ cores: Int) throws -> CGFloat {
-            let plot = try XCTUnwrap(scape.plots.first { $0.node.cpu?.total == cores })
+            let plot = try XCTUnwrap(scape.plots.first { $0.facts.cpu?.total == cores })
             let masses = CityVoxelCivic.massFootprints(plot.civicArchetype)
             XCTAssertTrue(CityVoxelCivic.placementViolations(for: plot).isEmpty)
             for rect in masses {
@@ -1223,7 +1223,7 @@ final class CanyonTerrainTests: XCTestCase {
             let pose = try XCTUnwrap(poses[plot.id])
             let site = try XCTUnwrap(terrain.landingSites[plot.id])
             let online = plot.mode != .closed && plot.mode != .unknown
-            let busy = (plot.cpuFraction ?? 0) > 0 || (plot.ramFraction ?? 0) > 0 || plot.node.jobs.contains(where: \.holdsAllocation)
+            let busy = (plot.facts.cpuFraction ?? 0) > 0 || (plot.facts.ramFraction ?? 0) > 0 || plot.facts.jobs.contains(where: \.holdsAllocation)
             XCTAssertEqual(pose.powered, online && busy, plot.id)
             let idle = site.pose(powered: false), active = site.pose(powered: true)
             XCTAssertTrue((idle.deckZ...active.deckZ).contains(pose.deckZ))
@@ -1361,7 +1361,7 @@ final class CanyonTerrainTests: XCTestCase {
             var queue = CityLiveQueue()
             renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: renderer.shadowPainter(field.lighting),
                                           band: .street, wind: .init(beat: 0, speed: 1),
-                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, clearCourt: false, hitSink: CitySceneHitSink())
+                                          cpuLoad: plot.facts.cpuFraction ?? 0, visible: .infinite, clearCourt: false, hitSink: CitySceneHitSink())
             let islandID = "island.\(plot.id)"
             let pieces = queue.entities
             let base = try XCTUnwrap(pieces.first { $0.id == islandID })

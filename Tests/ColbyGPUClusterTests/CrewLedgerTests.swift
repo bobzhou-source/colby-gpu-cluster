@@ -291,7 +291,7 @@ final class CrewLedgerTests: XCTestCase {
             for plot in plots {
                 let supply = (rooms[plot] ?? []).reduce(0) { $0 + $1.roomCapacity }
                 let site = try XCTUnwrap(city.plots.first { $0.id == plot })
-                let capacity = BuildingPlan.staffingCapacity(for: site, installed: supply)
+                let capacity = site.capacity.roomLimit(supply)
                 XCTAssertEqual(occupied.count { $0.building.plotID == plot }, Int((Double(capacity) * 0.6).rounded()))
             }
         }
@@ -309,7 +309,7 @@ final class CrewLedgerTests: XCTestCase {
         let city = CityScape.build(snapshot: .init(generatedAt: now, nodes: [node("n1", [job("33", on: "n1")])], pending: []))
         let plot = try XCTUnwrap(city.plots.first), supply = plans(city), ledger = CrewLedger()
         let buildings = try XCTUnwrap(supply[plot.id])
-        let capacity = BuildingPlan.staffingCapacity(for: plot, installed: buildings.reduce(0) { $0 + $1.roomCapacity })
+        let capacity = plot.capacity.roomLimit(buildings.reduce(0) { $0 + $1.roomCapacity })
         func observe(_ util: Double, _ fill: Double) {
             ledger.reconcile(scape: city, plans: supply, pending: [], telemetry: telemetry(plot, compute: util, vram: fill))
         }
@@ -403,7 +403,7 @@ final class CrewLedgerTests: XCTestCase {
         let stalled = telemetry(plot, compute: 1, vram: 0.9, stalled: true)
         ledger.reconcile(scape: city, plans: full, pending: [], telemetry: stalled)
         let capacity = try XCTUnwrap(full[plot.id]).reduce(0) { $0 + $1.roomCapacity }
-        let staffed = BuildingPlan.staffingCapacity(for: plot, installed: capacity)
+        let staffed = plot.capacity.roomLimit(capacity)
         XCTAssertEqual(ledger.occupiedRooms.count, max(1, Int((Double(staffed) * 0.9).rounded())))
         let pavilion = try XCTUnwrap(full[plot.id]?.first { $0.roomCapacity > 0 })
         var glazing = MasonryInventory()
@@ -456,6 +456,33 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.locations.values.allSatisfy { if case .sheltered = $0 { return true }; return false })
         XCTAssertEqual(ledger.departures, 0)
         assertConserved(ledger)
+    }
+
+    func testLiveIslandAllocationRefreshesWithoutMovingOrReclassifyingTheSite() throws {
+        func source(_ cores: Int) -> ClusterSnapshot {
+            let island = ClusterNode(name: "n12", gres: [], state: cores == 0 ? "IDLE" : "ALLOCATED",
+                status: cores == 0 ? .idle : .busy, stateLabel: "CPU", jobs: [],
+                cpu: .init(total: 8, allocated: cores), memoryMB: .init(total: 60_000, allocated: 0), kind: .cpu)
+            return .init(generatedAt: now, nodes: [], pending: [], cpuNodes: [island])
+        }
+        let cold = CityScape.build(snapshot: source(0))
+        let hot = cold.updatingActivity(from: source(8))
+        let vacant = try XCTUnwrap(cold.plots.first), occupied = try XCTUnwrap(hot.plots.first)
+        XCTAssertEqual(vacant.capacity, occupied.capacity)
+        XCTAssertEqual(vacant.footprint, occupied.footprint)
+        let landing = LandingSite(plot: vacant)
+        XCTAssertEqual(landing.target(for: vacant, ruin: nil).h, 0)
+        XCTAssertEqual(occupied.facts.cpuFraction, 1)
+        XCTAssertEqual(landing.target(for: occupied, ruin: nil).h, 1)
+        XCTAssertEqual(landing.target(for: occupied, ruin: nil).u, 0.7, accuracy: 0.001)
+        XCTAssertEqual(landing.target(for: occupied, ruin: .abandoned).h, 0)
+        let capacity = occupied.capacity
+        XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 1), 4)
+        XCTAssertEqual(CityStateStyle.Progression.boarding.count(capacity, 25), 7)
+        XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 99), capacity.stations)
+        XCTAssertEqual(CityStateStyle.Progression.boarding.count(capacity, 0), 0)
+        let steps = (0...8).map { CityStateStyle.Progression.crew.count(capacity, $0) }
+        XCTAssertEqual(steps, steps.sorted())
     }
 
     func testCivicCapacityUsesCoreSharesAndDoesNotAttributeUnknownCores() throws {

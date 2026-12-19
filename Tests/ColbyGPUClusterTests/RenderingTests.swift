@@ -28,6 +28,26 @@ final class CityBaseLayerTests: XCTestCase {
             if kind != .survey { XCTAssertGreaterThanOrEqual(try XCTUnwrap(first.peak[kind]),150,"\(kind)") }
         }
     }
+    func testIslandMachineryHasPhysicalSupportAndShapedLight() throws {
+        for health in [0, 4, 8] {
+            let lens = CityVoxelProps.liftLantern(health: health, flashing: true).rasterize()
+            let lit = lens.pixels.filter { $0.emission > 0 }
+            XCTAssertFalse(lit.isEmpty)
+            XCTAssertTrue(lens.pixels.contains { $0.alpha == 0 })
+            XCTAssertTrue(lens.pixels.contains { $0.alpha > 0 && $0.emission == 0 })
+        }
+        let cargo = CityVoxelProps.cargoPallet(9).rasterize().pixels.filter { $0.alpha > 0 }
+        XCTAssertGreaterThan(try XCTUnwrap(cargo.map(\.z).max()), 24)
+        XCTAssertGreaterThan(Set(cargo.map(\.color)).count, 4)
+        let plots = CityScape.build(snapshot: IslandClasses.fixture).plots.filter(\.isCivic)
+        for p in plots {
+            let rack = try XCTUnwrap(p.civicLandform.pallet, p.id)
+            XCTAssertTrue(rack.cityCorners.allSatisfy { p.civicLandform.plateau($0, margin: 0.3) })
+            XCTAssertFalse(p.civicLandform.sockets.contains { rack.intersects($0.rect) })
+            XCTAssertEqual(p.footprint.size, p.capacity.size)
+            XCTAssertLessThanOrEqual(CityStateStyle.Progression.crew.count(p.capacity, p.capacity.cores, jobs: 100), p.capacity.stations)
+        }
+    }
     func testIslandClassesReserveMassPadAndWalkableDeck() throws {
         let city = CityScape.build(snapshot:IslandClasses.fixture), graph = CitySceneStaticPaths(scape:city).pathGraph
         let plots = city.plots.filter(\.isCivic)

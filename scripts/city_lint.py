@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Architecture lint for the city. Counts are ceilings on legacy sites, not targets."""
+from collections import Counter
+from pathlib import Path
+import re
+import sys
+
+SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
+# Keep the default-deny rules active in new files too. Material pigments in
+# geometry builders are content, unlike a raw colour selected by site state.
+RULES = {
+    'retired population rules': r'\b(?:gpuResidents|nodeResidents|staffShare|memoryLots|staffingCapacity)\b',
+    'site fact bypass': r'\.node\.(?:cpu|memoryMB|cpuHardware|jobs|status)\b|\b(?:let|var|func)\s+(?:cpuFraction|ramFraction|vramFraction)\b(?!,)',
+    'raw hardware': r'\.(?:utilizationPercent|temperatureCelsius|memoryUsedMiB|memoryTotalMiB|powerDrawWatts|powerLimitWatts|clockMHz|clockMaxMHz|throttleMask|eccUncorrected|fanPercent|memoryUtilPercent|pstate|pcie(?:Gen|Width|TxBps|RxBps)|nvlink(?:Tx|Rx)Bps|fabric(?:Tx|Rx)Bps|duty30m|duty3d|wear24h|thermal30m|faults2d|hwFault)\b|\.(?:cpu|memoryMB)\??\.(?:allocated|total)\b',
+    'local threshold': r'\b(?:heat|load|util\w*|busy|temperature\w*|vram\w*|cpuFraction|ramFraction|duty\w*|scale)\s*[<>]=?\s*\d|\bss\([\d.]+,\s*[\d.]+,\s*(?:temp|util|watts|cpu|ram|scale)\w*',
+    'local dimensions': r'\bradius:\s*\d|\bExtent\(\s*\d|[*/]\s*58\b|\b(?:let|var)\s+\w*[Tt]exelsPer\w*\s*[:=]',
+    'headcount': r'\b(?:let|var)\s+\w*(?:Residents|CrewCap|WorkerCap|CrewCount|WaitingPlaces|PartySize|residents|stations|waitingPlaces)\s*(?::\s*Int\s*)?=\s*[1-9]',
+    'status paint': r'\.(?:busy|partial|idle|drain|unknown|down|failed|allocated|queued|stalled)\s*:\s*(?:0x|Color\(|tint\()|\bStatusTones\(',
+}
+OWNERS = {
+    'CityScape': ('SiteFacts', 'SiteLoad', 'SiteCapacity', 'CityScale', 'CityStateStyle', 'CivicActivity'),
+    'CityWorldSimulation': ('ClusterPressure', 'SlotEvidence'),
+    'CityPixelLighting': ('CityDetail',),
+}
+LIMITS = {
+    'local dimensions': {
+        'AgentSystem': 5, 'BaseLayer': 1, 'NavGraph': 4, 'RenderHarness': 2,
+        'Renderer': 27, 'Scape': 3, 'SceneView': 2, 'VehicleSystem': 14,
+        'VoxelActors': 1, 'VoxelBuildings': 2, 'VoxelCivic': 1, 'VoxelStack': 1,
+        'VoxelWorld': 6, 'WeatherFX': 1, 'WorldDirector': 4, 'WorldLayout': 14,
+        'WorldSimulation': 12,
+    },
+    'local threshold': {
+        'AgentSystem': 1, 'BaseLayer': 2, 'RenderHarness': 2, 'Renderer': 10,
+        'Scape': 5, 'VehicleSystem': 1, 'VoxelBuildings': 1, 'VoxelCivic': 1,
+        'VoxelWorld': 2, 'WorldSimulation': 11,
+    },
+    'raw hardware': {
+        'AgentSystem': 3, 'RenderHarness': 2, 'Renderer': 11, 'Scape': 10,
+        'SceneView': 2, 'VoxelCivic': 1, 'WeatherFX': 2, 'WorldDirector': 2,
+        'WorldSimulation': 37,
+    },
+    'status paint': {
+        'VoxelCivic': 5,
+    },
+}
+
+
+def inspect_city(path):
+    # Top-level declarations are unindented. Nested types stay in their owner.
+    exempt = False
+    for line_no, raw in enumerate(path.read_text().splitlines(), 1):
+        declaration = re.match(r'^(?:\w+ )*(?:class|struct|enum|extension|actor|protocol) (\w+)', raw)
+        if declaration:
+            exempt = declaration[1] in OWNERS.get(path.stem, ())
+        if exempt:
+            continue
+        line = raw.partition('//')[0]
+        for name, pattern in RULES.items():
+            for match in re.finditer(pattern, line):
+                yield name, line_no, match[0]
+
+
+def main():
+    errors = 0
+    for path in sorted(SOURCES.glob('City*.swift')):
+        counts = Counter()
+        for rule, line, token in inspect_city(path):
+            counts[rule] += 1
+            if counts[rule] > LIMITS.get(rule, {}).get(path.stem[4:], 0):
+                print(f'{path.name}:{line}: {rule}: {token}; use the shared authority', file=sys.stderr)
+                errors += 1
+    return int(errors != 0)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

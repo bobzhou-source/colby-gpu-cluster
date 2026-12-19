@@ -13,6 +13,9 @@ jobs:
       - name: Swift version
         run: swift --version
 
+      - name: Check city authorities
+        run: python3 scripts/city_lint.py
+
       - name: Build
         run: swift build
 
