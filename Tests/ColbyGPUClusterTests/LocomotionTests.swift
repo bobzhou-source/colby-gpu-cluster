@@ -185,7 +185,7 @@ import simd
             pose: .init(kind: .telemetry, foot: .init(x: door.x, y: door.y, z: door.z), state: .work,
                         plotID: site.id, reason: "Reading instruments"), managedByLedger: true)
         var drivers = CityAgentDrivers(), prior = [String: SIMD3<Float>](), distance: Float = 0
-        let bands: [ZoomBand] = [.province, .province, .street, .city, .street]
+        let screenHeights: [CGFloat] = [1, 1, 9, 4, 9], viewport = CGSize(width: 460, height: 600)
         for tick in 0..<112 {
             let phase = tick / 16, now = start + WorldClock.dt * Double(tick)
             let winter = phase == 4, outbreak = phase == 5, busy = phase == 1 || phase == 6
@@ -197,7 +197,8 @@ import simd
             drivers.leisureIDs = busy || (3...5).contains(phase) ? Array(labor.ids.dropFirst()) : labor.ids
             drivers.pedestrianHurryFactor = winter ? 1.6 : 1; drivers.workerPace[site.id] = 1.4
             let hazards = outbreak ? WorldSpace.Hazards([.init(kind: .outbreak, center: site.footprint.cityCenter, radius: 10)]) : .init()
-            system.lod = .init(band: bands[tick % bands.count])
+            let scale = screenHeights[tick % screenHeights.count] / (IsoProjection.fz * CityScale.humanHeight)
+            system.lod.update(.centered(on: site.footprint.cityCenter.cityProjection, scale: scale, in: viewport), viewport, display: 1, dt: 0)
             system.advance(to: now, drivers: drivers, stimuli: hazards, evacuating: outbreak,
                            policy: .init(night: winter ? 1 : 0, weatherTier: winter ? .storm : .calm, storm: winter, wind: 0.2),
                            activityCitizens: busy ? [shift] : [])
@@ -514,8 +515,8 @@ import simd
         let sim = CityWorldSimulation(), size = CGSize(width: 1280, height: 800)
         sim.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
         let system = sim.agentSystem(scape: scape, staticPaths: paths)
-        var lod = CrowdLOD(band: .street)
-        lod.update(.centered(on: system.crowdAnchor.cityProjection, scale: 2.6, in: size), size, .street, dt: WorldClock.dt)
+        var lod = CrowdLOD()
+        lod.update(.centered(on: system.crowdAnchor.cityProjection, scale: 2.6, in: size), size, display: 1, dt: WorldClock.dt)
         var anchors: [String: (tick: Int, position: SIMD3<Float>, since: Int)] = [:], failures = Set<String>()
         var walkers = Set<String>(), queued = Set<String>()
         var mergedSince: [String: Int] = [:]

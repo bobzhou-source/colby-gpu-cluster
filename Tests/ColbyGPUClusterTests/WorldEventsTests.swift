@@ -1562,7 +1562,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let renderer = CityRenderer(scape: running, staticPaths: paths, reduceMotion: false)
         var depth = CityLiveQueue()
         renderer.enqueueCommuteCars(queue: &depth, plan: plan, chasm: nil, frame: initial,
-                                     sample: CityPalette.sample(t: 0.5), band: .city, date: dispatch, hitSink: CitySceneHitSink())
+                                     sample: CityPalette.sample(t: 0.5), date: dispatch, hitSink: CitySceneHitSink())
         XCTAssertTrue(depth.entities.contains { $0.hitTarget == .commuteCar(car.id) })
         let follower = try XCTUnwrap(initial.vehicles.queue.first)
         XCTAssertEqual(follower.id, queued.last?.id)

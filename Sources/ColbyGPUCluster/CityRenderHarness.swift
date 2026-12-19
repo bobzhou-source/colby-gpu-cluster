@@ -284,8 +284,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         let band = bands[tick % bands.count], palette = CityPalette.frame(date: date, demo: false)
                         let zoom: CGFloat = band == .province ? 1 : band == .city ? 1.8 : 2.6
                         let focus = system.crowdAnchor.cityProjection
-                        var lod = CrowdLOD(band: band)
-                        lod.update(.centered(on: focus, scale: zoom, in: size), size, band, dt: WorldClock.dt)
+                        var lod = CrowdLOD()
+                        lod.update(.centered(on: focus, scale: zoom, in: size), size, display: 1, dt: WorldClock.dt)
                         let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: band, lod: lod, reduceMotion: false, sample: palette.sample)
                         audit.check(frame, scape, system, settled: tick == 0 && stage == 0)
                         if tick == count - 1 && stage == run.count - 1 {
@@ -744,7 +744,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if let request = surface.updateRequest(at: camera, palette: palette, state: state, replacing: plate) {
                 plate = CityGroundPlate.render(request) }
             guard let plate else { throw ArgumentError("Missing plate at frame \(index)") }
-            let (output, amount) = try covered(renderer, state, camera, options.size, subjectPlots, subjectCamp, hitSink) {
+            let (output, amount) = try covered(renderer, state, camera, options.size, options.renderScale, subjectPlots, subjectCamp, hitSink) {
                 composite(renderer, date: date, frame: state, sample: palette.sample, camera: camera, band: band, plate: plate,
                           size: options.size, scale: options.renderScale, theme: options.theme, hover: hoverPoint, hitSink: hitSink, queuePlot: queuePlot) }
             maxCoverage = max(maxCoverage, amount)
@@ -863,9 +863,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             }
         default: break }
         throw ArgumentError("No live focus target: \(query)") }
-    fileprivate static func shaken(_ renderer: CityRenderer, _ camera: CityCamera, _ size: CGSize, _ band: ZoomBand, _ fantasy: CityFantasyFrame) -> CityCamera {
-        CityRenderer.impactCamera(camera, size: size, band: band, fantasy: fantasy, reduceMotion: renderer.reduceMotion, interacting: renderer.isInteracting) }
-    @MainActor static func covered(_ renderer: CityRenderer, _ state: CityFrameState, _ camera: CityCamera, _ size: CGSize,
+    fileprivate static func shaken(_ renderer: CityRenderer, _ camera: CityCamera, _ size: CGSize, _ display: CGFloat, _ fantasy: CityFantasyFrame) -> CityCamera {
+        CityRenderer.impactCamera(camera, size: size, display: display, fantasy: fantasy, reduceMotion: renderer.reduceMotion, interacting: renderer.isInteracting) }
+    @MainActor static func covered(_ renderer: CityRenderer, _ state: CityFrameState, _ camera: CityCamera, _ size: CGSize, _ scale: CGFloat,
                                    _ subjectPlots: Set<String>, _ subjectCamp: Bool, _ hitSink: CitySceneHitSink?,
                                    render: () throws -> CGImage?) throws -> (CGImage, CGFloat) {
         let scape = renderer.scape, staticPaths = renderer.staticPaths, w = state.directives.world
@@ -880,7 +880,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 let camp = staticPaths.campgrounds[i], parts = CityCampgroundLayout.tents + CityCampgroundLayout.gear
                 crops.append(("camp-\(i)", parts.reduce(CGRect.null) { $0.union(camp.worldRect($1).cityBox(0, $1.height).projectedBounds) }))
                 campers = Set(state.campground.tents(i).map(\.plot)) }
-            let display = CityBaseLayerPolicy.visibleProjectedRect(camera: shaken(renderer, camera, size, ZoomBand(scale: camera.scale), state.fantasy), viewport: size)
+            let display = CityBaseLayerPolicy.visibleProjectedRect(camera: shaken(renderer, camera, size, scale, state.fantasy), viewport: size)
             let owners = state.agents.reduce(into: [String: String]()) { $0[$1.id] = $1.plotID }
             var actors = Set(w.crews.map(\.id) + [state.vehicles.ferry.id, "river-rowboat"])
             state.vehicles.forEachRoadVehicle { actors.insert($0.id) }
@@ -947,7 +947,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
                           queuePlot: CityPlot? = nil) -> CGImage? {
-        let displayCamera = shaken(renderer, camera, size, band, frame.fantasy)
+        let displayCamera = shaken(renderer, camera, size, scale, frame.fantasy)
         guard let image = CityInk.image(size: size, scale: scale, { context in
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: displayCamera, viewport: size)
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) {
@@ -1407,7 +1407,7 @@ enum TourCheck: String, CaseIterable {
                 if !drawn.allSatisfy({ matchSolid($0, &boxes) }) || !boxes.isEmpty {
                     fail(.continuity, "step \(world.step): \(plot.id) drawn/collision pavilion solids differ") } } }
         func inspect(_ frame: CityFrameState, _ renderer: CityRenderer, _ camera: CityCamera,
-                     _ size: CGSize, _ render: (CitySceneHitSink) -> CGImage?) -> CGImage? {
+                     _ size: CGSize, _ scale: CGFloat, _ render: (CitySceneHitSink) -> CGImage?) -> CGImage? {
             let scape = renderer.scape, paths = renderer.staticPaths, sink = CitySceneHitSink(), d = frame.directives, world = d.world
             func why(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: frame, scape: scape, band: ZoomBand(scale: camera.scale)) }
             var entities: [CitySceneEntity] = [], decks = Set<String>()
@@ -1431,7 +1431,7 @@ enum TourCheck: String, CaseIterable {
                     matches = matchSolid(box, &buildings)
                 } else { continue }
                 if !matches { fail(.continuity, "step \(world.step): \(id) has no matching collision solid") } }
-            let paintCamera = CityRenderHarness.shaken(renderer, camera, size, ZoomBand(scale: camera.scale), frame.fantasy)
+            let paintCamera = CityRenderHarness.shaken(renderer, camera, size, scale, frame.fantasy)
             let paintView = CityBaseLayerPolicy.visibleProjectedRect(camera: paintCamera, viewport: size)
             if barriers.contains(where: { paintView.contains($0.projectedBounds) }) || buildings.contains(where: { paintView.contains($0.projectedBounds) }) {
                 fail(.continuity, "step \(world.step): missing draw for an on-screen collision solid") }
@@ -1568,7 +1568,7 @@ enum TourCheck: String, CaseIterable {
                 painter.isolateIsland = true
                 var caster = painter; caster.shadowLighting = field.lighting
                 var queue = CityLiveQueue()
-                painter.enqueueVoxelCivicPlot(queue:&queue,plot:plot,sample:sample,caster:caster,band:.province,wind:.init(beat:0,speed:0),cpuLoad:frame.mood.cpuLoadByPlotID[plot.id] ?? 0,
+                painter.enqueueVoxelCivicPlot(queue:&queue,plot:plot,sample:sample,caster:caster,wind:.init(beat:0,speed:0),cpuLoad:frame.mood.cpuLoadByPlotID[plot.id] ?? 0,
                                                visible:.infinite,clearCourt:false,hitSink:nil)
                 let center = IsoProjection.project(plot.x+plot.w/2,plot.y+plot.d/2,z)
                 let offset = CGPoint(x:size.width/2-center.x*scale,y:size.height/2-center.y*scale)
@@ -1747,7 +1747,7 @@ enum TourCheck: String, CaseIterable {
         let plate = CityGroundPlate.render(surface.request(at: camera, palette: pub.palette, state: pub.frame))
         let audit = TourCheck.Audit(), band = ZoomBand(scale: camera.scale), time = pub.date.timeIntervalSince1970
         audit.checkFrame(pub.frame, interpolated: false)
-        let image = audit.inspect(pub.frame, surface.renderer, camera, size) { sink in
+        let image = audit.inspect(pub.frame, surface.renderer, camera, size, scale) { sink in
             CityRenderHarness.composite(surface.renderer, date: pub.date, frame: pub.frame, sample: pub.palette.sample, camera: camera,
                 band: band, plate: plate, size: size, scale: scale, hitSink: sink) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1830,7 +1830,7 @@ enum TourCheck: String, CaseIterable {
                         CityRenderHarness.composite(surface.renderer, date: now, frame: sample.value, sample: palette.sample,
                             camera: camera, band: band, plate: plate, size: size, scale: displayScale, hitSink: sink) }
                     audit.motion(sample.value, camera)
-                    if i == -1 { _ = audit.inspect(sample.value, surface.renderer, camera, size, draw); continue }
+                    if i == -1 { _ = audit.inspect(sample.value, surface.renderer, camera, size, displayScale, draw); continue }
                     let result = captureTime { autoreleasepool { draw(nil) } }
                     if i >= 0 { let wall = sample.ms + result.ms
                         times.append(wall); image = result.value

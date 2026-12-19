@@ -1003,7 +1003,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
             renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
                                                  cameraScale: camera.scale, interacting: false)
             var queue = CityLiveQueue()
-            renderer.enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: .city, date: date)
+            renderer.enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, date: date)
             let spans = queue.entities.filter { $0.hitTarget == .telemetryLink("42") }
             XCTAssertFalse(spans.isEmpty, "\(tier)")
             XCTAssertTrue(spans.allSatisfy { $0.layer == .world && $0.box.minZ > CityScale.plotSlabHeight })

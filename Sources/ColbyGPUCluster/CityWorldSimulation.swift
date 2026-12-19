@@ -3229,7 +3229,7 @@ final class CityWorldSimulation {
             CityFrameProfiler.stop(.population, start)
             stepping = CityFrameProfiler.start()
             citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(ferry: cars.ferry, rowboat: boat, directives: d))
-            agents.lod = lod ?? CrowdLOD(band: band); agents.districts = crewLedger.districts
+            agents.lod = lod ?? CrowdLOD(); agents.districts = crewLedger.districts
             agents.population = crewLedger.census(at: date, night: policy.night)
             agents.advance(to: date, drivers: .init(pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,

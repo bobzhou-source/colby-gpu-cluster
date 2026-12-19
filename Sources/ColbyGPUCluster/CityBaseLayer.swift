@@ -6,7 +6,7 @@ import SwiftUI
 func cityRGB(_ hex: Int) -> RGB { RGB(r: Double((hex >> 16) & 255), g: Double((hex >> 8) & 255), b: Double(hex & 255)) }
 struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, paletteBucket: Int, displayScale: CGFloat
     fileprivate(set) var scaleBucket: CGFloat, tile: CGRect
-    let content: CGRect, band: ZoomBand, grade: Grade
+    let content: CGRect, band: ZoomBand, grade: Grade, terrain: CityDetail.Terrain
     var snowEpoch: UInt32 = 0
     var roadConditionID: UUID?
     var peak: UInt8 = 16
@@ -15,7 +15,7 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
     }
     private(set) var gridAligned = false
     func hasSamePaint(as other: Self) -> Bool {
-        hasSameLayout(as: other) && roadConditionID == other.roadConditionID && sameLight(as: other) && displayScale == other.displayScale && band == other.band }
+        hasSameLayout(as: other) && roadConditionID == other.roadConditionID && sameLight(as: other) && displayScale == other.displayScale && band == other.band && terrain == other.terrain }
     func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content }
     // Keep the outer crop on whole cache-cell boundaries. A shallow
     // diagonal pan then needs one incoming row, not four partial edges.
@@ -37,7 +37,8 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), tile = CityBaseLayerPolicy.tileRect(visible: visible, content: content,
                                                 pixelScale: camera.scale * max(displayScale, 1))
         return Self(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale, scaleBucket: CityBaseLayerPolicy.scaleBucket(for: camera.scale),
-                    tile: tile, content: content, band: band, grade: grade.plate, snowEpoch: snowEpoch, roadConditionID: roadConditionID,
+                    tile: tile, content: content, band: band, grade: grade.plate,
+                    terrain: CityDetail(scale: camera.scale, display: displayScale).terrain, snowEpoch: snowEpoch, roadConditionID: roadConditionID,
                     peak: CityPixelLighting.Sky.peak(sunPeak)) } }
 struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: CGFloat
     // Plowing and snow are in field coordinates, independent of the lens.
@@ -45,11 +46,11 @@ struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: C
     var display: CityLayerImage?
     // Use actual pixel dimensions: the ceiled image extends beyond the requested tile.
     var projectedRect: CGRect { image.cityRect(at: key.tile.origin, scale: pixelScale) } }
-enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .milliseconds(100), scaleDivergence: CGFloat = 1.4
+enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .milliseconds(100)
     static let maxTextureSide: Int = 4096, tileGrid: CGFloat = 24, panMarginFraction: CGFloat = 0.25
     static let keepMarginFraction: CGFloat = 0.10, contentPadding: CGFloat = 16
     static func scaleBucket(for scale: CGFloat) -> CGFloat { guard scale.isFinite, scale > 0 else { return 1 }
-        let threshold = scale - min(0.000_1, scale * 0.5), bucket = pow(scaleDivergence, ceil(log(threshold) / log(scaleDivergence)))
+        let threshold = scale - min(0.000_1, scale * 0.5), bucket = pow(CityDetail.cacheStep, ceil(log(threshold) / log(CityDetail.cacheStep)))
         return bucket.isFinite && bucket > 0 ? bucket : scale }
     static func visibleProjectedRect(camera: CityCamera, viewport: CGSize) -> CGRect {
         guard camera.scale.isFinite, camera.scale > 0, viewport.width.isFinite, viewport.height.isFinite, viewport.width > 0, viewport.height > 0 else { return .null }
@@ -79,7 +80,7 @@ enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .millisecond
         return clipped(CGRect(x: x, y: y, width: w, height: h)) }
     static func scaleDiverges(_ rendered: CGFloat, from current: CGFloat) -> Bool { guard rendered.isFinite, current.isFinite, rendered > 0, current > 0 else { return true }
         let ratio = max(current / rendered, rendered / current)
-        return ratio > scaleDivergence + 0.000_1 }
+        return ratio > CityDetail.cacheStep + 0.000_1 }
     static func covers(_ frameKey: CityBaseRenderKey, desired: CityBaseRenderKey, visible: CGRect, scale: CGFloat) -> Bool {
         guard frameKey.hasSamePaint(as: desired), !visible.isNull, !scaleDiverges(frameKey.scaleBucket, from: scale) else { return false }
         let padding = tilePadding(visible: visible, pixelScale: scale * max(1, desired.displayScale)), keep = padding.margin * (keepMarginFraction / panMarginFraction)
@@ -88,7 +89,6 @@ enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .millisecond
         return !covers(displayed, desired: desired, visible: visible, scale: scale) }
     static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey, visible: CGRect) -> Bool {
         frameKey.hasSameLayout(as: desiredKey) && !visible.isNull && coversContent(frameKey, visible: visible) }
-    static let maxMagnification: CGFloat = 1.5
     private static func coversContent(_ key: CityBaseRenderKey, visible: CGRect) -> Bool { let needed = visible.intersection(key.content)
         return needed.isEmpty || key.tile.cityInset(-0.000_001).contains(needed) }
     // A cache bucket can survive a zoom, but its raster may still need a one-to-one redraw.
@@ -113,13 +113,14 @@ struct CityBaseDemand: Equatable { let key: CityBaseRenderKey, scale: CGFloat, d
     init?(desired: CityBaseRenderKey, visible: CGRect, scale: CGFloat, displayed: CityBaseFrame?, interacting: Bool, fit: CGFloat?) {
         guard !visible.isEmpty, !desired.tile.isEmpty, let delay = CityBaseLayerPolicy.requestDelay(displayed: displayed, desired: desired, visible: visible, scale: scale, interacting: interacting)
         else { return nil }
-        if displayed == nil, desired.band != .street, let overview = Self(overview: desired, fit: fit) { self = overview }
+        if displayed == nil, desired.terrain.ground != .full, let overview = Self(overview: desired, fit: fit) { self = overview }
         else { (self.key, self.scale, self.delay) = (desired, scale, delay) } }
     init?(overview key: CityBaseRenderKey, fit: CGFloat?) {
         guard let fit, !key.content.isInfinite, !key.tile.contains(key.content) else { return nil }
         let overview = CityBaseRenderKey(geometrySignature: key.geometrySignature, paletteBucket: key.paletteBucket, displayScale: key.displayScale,
             scaleBucket: CityBaseLayerPolicy.scaleBucket(for: fit), tile: key.content, content: key.content,
-            band: ZoomBand(scale: fit), grade: key.grade, snowEpoch: key.snowEpoch, roadConditionID: key.roadConditionID, peak: key.peak)
+            band: ZoomBand(scale: fit), grade: key.grade, terrain: CityDetail(scale: fit, display: key.displayScale).terrain,
+                      snowEpoch: key.snowEpoch, roadConditionID: key.roadConditionID, peak: key.peak)
         (self.key, self.scale, self.delay) = (overview, fit, .zero) } }
 struct CitySnowSnapshot: Sendable {
     let snow, water: [UInt8], origin: CGPoint, cell: CGFloat, w, h: Int
@@ -388,8 +389,8 @@ final class CityBaseRenderCoordinator {
         // A prefetch may run ahead of the lens. Preserve its high-resolution
         // predecessor until the next window is ready; never replace an entire
         // street with a magnified Fit because one edge crossed a boundary.
-        if let frame, let overview, frame.pixelScale * CityBaseLayerPolicy.maxMagnification >= key.displayScale * key.scaleBucket,
-           overview.pixelScale * CityBaseLayerPolicy.maxMagnification < frame.pixelScale, frame.key.tile.intersects(visible),
+        if let frame, let overview, frame.pixelScale * CityDetail.maxMagnification >= key.displayScale * key.scaleBucket,
+           overview.pixelScale * CityDetail.maxMagnification < frame.pixelScale, frame.key.tile.intersects(visible),
            frame.key.hasSamePaint(as: key) { return frame }
         return overview.flatMap(covering) ?? overview.flatMap(compatible) ?? frame.flatMap(compatible) }
     // Camera crops coalesce without replacing the one atlas build; both use the same worker slot.
@@ -506,7 +507,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     var sample: CityPalette.Sample { sky.palette }
     /// Marks step on the texel lattice, coarsened to one device pixel when zoomed out so runs never drop out.
     private var lattice: CityPixelGrid { CityPixelGrid(pitch: max(CityPixelGrid.texel, 1 / pixelScale)) }
-    var band: ZoomBand { request.key.band }
+    var detail: CityDetail.Terrain { request.key.terrain }
     var grade: Grade { request.key.grade }
     var scape: CityScape { request.scape }
     var paths: CitySceneStaticPaths { request.staticPaths }
@@ -541,8 +542,9 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                           .init(x: p.x + reach, y: p.y + lean * lift), .init(x: p.x - reach * 0.3, y: p.y + lift * 0.7)) }
         let bladeWindow = world.cityInset(-2).intersection(bounds)
         var blades = [Path](repeating: Path(), count: Self.grassColors.count)
+        let resolution = detail.ground
         if !bladeWindow.isEmpty {
-            let step: CGFloat = band == .province ? 2.8 : band == .city ? 1.4 : 1.0, grid = CityPixelGrid.detail
+            let step: CGFloat = resolution == .hidden ? 2.8 : resolution == .mark ? 1.4 : 1, grid = CityPixelGrid.detail
             forEachTurfCell(in: bladeWindow, step: step, cull: visible.cityInset(-7), grain: true) { x, y, seed, p in
                 let site = CGPoint(x: x, y: y).citySquare(0.25)
                 guard paths.terrain.elevation(x, y) == 0, !paths.groundCover.parcels.intersectsAny(site), chasm?.intersects(site) != true else { return }
@@ -550,9 +552,9 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let left = CGPoint(x: p.x - height * 0.65, y: p.y - height * 0.68), right = CGPoint(x: p.x + height * 0.55, y: p.y - height * 0.8)
                 let tip = CGPoint(x: p.x + height * 0.15, y: p.y - height)
                 grid.addLine(&blades[0], from: p, to: left)
-                if band != .province { grid.addLine(&blades[1], from: p, to: right) }
+                if resolution != .hidden { grid.addLine(&blades[1], from: p, to: right) }
                 grid.addLine(&blades[2], from: p, to: tip)
-                if band != .province, (seed >> 22) % 13 == 3 {
+                if resolution != .hidden, (seed >> 22) % 13 == 3 {
                     grid.addCell(&blades[1], at: .init(x: p.x - grid.pitch, y: p.y - grid.pitch))
                     grid.addCell(&blades[1], at: .init(x: p.x + grid.pitch, y: p.y - grid.pitch))
                     grid.addCell(&blades[2], at: .init(x: p.x, y: p.y - 2 * grid.pitch)) } }
@@ -574,7 +576,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             }
             for i in blades.indices {
                 let pigment = grade.vegetation(cityRGB(Self.grassColors[i]))
-                fill(blades[i], night(pigment).opacity(band == .province ? 0.52 : i < 3 ? 0.80 : 0.92))
+                fill(blades[i], night(pigment).opacity(resolution == .hidden ? 0.52 : i < 3 ? 0.80 : 0.92))
             }
         }
     }
@@ -645,12 +647,13 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill((p.curbReturnFeet, curbLip), (p.curbReturns, curb))
             fill((p.lines, marking.opacity(0.32)), (p.stalls, marking.opacity(0.9)), (p.stopBases, shadow))
             fill((p.stopEnds, curbLip), (p.stopFronts, sidewalk), (p.stopTops, curb)) }
-        if band != .province { drawParkingBays(marking) }
-        for batch in roadPaint { let paint = batch.paint, fade = Double(1 - Curve.ss(0, 0.25, batch.wear)), solid = band == .province || batch.layer == .country
+        let simplified = detail.overview
+        if !simplified { drawParkingBays(marking) }
+        for batch in roadPaint { let paint = batch.paint, fade = Double(1 - Curve.ss(0, 0.25, batch.wear)), solid = simplified || batch.layer == .country
             fill(solid ? paint.goldSolid : paint.goldDashes, gold.opacity(fade))
             if !solid { fill(paint.streetDashes, marking.opacity(0.6 * fade)) }
             fill(paint.zebra, marking.opacity(zebraOpacity * fade))
-            if band != .province { fill(paint.stopBars, marking.opacity(min(1, zebraOpacity + 0.08) * fade)) } } }
+            if !simplified { fill(paint.stopBars, marking.opacity(min(1, zebraOpacity + 0.08) * fade)) } } }
     private func drawParkingBays(_ marking: Color) { var brackets = Path()
         let grid = lattice
         for spot in paths.placement.occupiedBays {
@@ -850,7 +853,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         }
     }
     private static func lily(at point: CGPoint, rx: CGFloat, ry: CGFloat) -> Path { Path { CityPixelGrid.detail.addDisc(&$0, at: point, rx: rx, ry: ry) } }
-    private func drawCityDetail() { guard band == .street else { return }
+    private func drawCityDetail() { guard detail.ground == .full else { return }
         let asphalt = roadCondition?.asphalt ?? paths.asphalt
         let manholeInk = night(Style.ink).opacity(0.46), grate = night(Style.paper).opacity(0.19)
         clipped(CollectionOfOne(asphalt)) {
@@ -1091,12 +1094,11 @@ final class CityProvincePlate {
         let lightPressure: [String: SIMD3<Float>]
         var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }
         var overview: Bool {
-            CityVoxelFrame.rasterStride(cameraScale: camera.scale, displayScale: scale)
-                == CityVoxelFrame.rasterStride(cameraScale: 0, displayScale: scale)
+            CityDetail(scale: camera.scale, display: scale).isCoarsest
         }
         var density: CGFloat {
             let limit = CGFloat(CityBaseLayerPolicy.maxTextureSide) / max(1, size.width, size.height)
-            return min(limit, scale * (interactive && overview ? CityBaseLayerPolicy.scaleDivergence : 1))
+            return min(limit, scale * (interactive && overview ? CityDetail.cacheStep : 1))
         }
         func covers(_ next: Self, within extent: CGRect = .infinite) -> Bool {
             if camera == next.camera && size == next.size { return self == next }

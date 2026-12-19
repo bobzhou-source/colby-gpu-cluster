@@ -3460,14 +3460,14 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         if !front && braking && response == nil { s.box(x,-6,z+4,2,12,2,brake, material: .glass, emission: 255) } }
       return s } } }
 extension CityRenderer {
-  enum RoadBodyRole { case commute(chasm: CGRect?, band: ZoomBand), ambient(CGRect?), queued
+  enum RoadBodyRole { case commute(chasm: CGRect?), ambient(CGRect?), queued
     var margin: CGFloat { switch self { case .commute: 19; case .ambient: 16; case .queued: 32 } } }
   func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
-              sample: CityPalette.Sample, band: ZoomBand, date: Date, hitSink: CitySceneHitSink?) {
+              sample: CityPalette.Sample, date: Date, hitSink: CitySceneHitSink?) {
     let byPlot = frame.vehicles.commuteByPlotID
     guard !byPlot.isEmpty else { return }
     let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: frame.atmosphere.sunPeak))
-    enqueueRoadBodies(scape.sortedPlots.lazy.flatMap { byPlot[$0.id] ?? [] }, role: .commute(chasm: chasm, band: band),
+    enqueueRoadBodies(scape.sortedPlots.lazy.flatMap { byPlot[$0.id] ?? [] }, role: .commute(chasm: chasm),
                       depth: .init(visible: plan.visibleRect, sink: hitSink), caster: caster, frame: frame, date: date, beat: frame.beat, into: &queue) }
   func enqueueRoadBodies(_ cars: some Sequence<CityVehicle>, role: RoadBodyRole, depth: CityBodyDepth, caster: CityRenderer,
                          frame: CityFrameState, date: Date, beat: Double, opacity: Double = 1, into queue: inout CityLiveQueue) {
@@ -3486,7 +3486,7 @@ extension CityRenderer {
         case .mark:
           let id: String, target: CityHitTarget?
           switch role {
-          case .commute(let gap, _):
+          case .commute(let gap):
             guard gap?.contains(at.cityFoot) != true else { continue }
             id = "car-\(car.id)"; target = .commuteCar(car.id)
           case .ambient(let gap):
@@ -3516,9 +3516,9 @@ extension CityRenderer {
         case .full: break
         }
       }
-      if case .commute(let chasm, let band) = role {
+      if case .commute(let chasm) = role {
         guard view.contains(at.cityProjected), chasm?.contains(at.cityFoot) != true else { continue }
-        let box = CityVoxelVehicles.depthBox(for: car), pickup = band != .province && car.kind == .pickup
+        let box = CityVoxelVehicles.depthBox(for: car), pickup = car.kind == .pickup && voxelFrame?.detail.overview != true
         let hit = depth.sink.map { _ in depth.entity("car-\(car.id)", at, box: box, footOrder: true,
           visual: pickup ? nil : CityVoxelVehicles.projectedBounds(for: car), hit: .commuteCar(car.id)) }
         scene = (pickup ? nil : hit) ?? .init(id: "car-\(car.id)", anchor: at, sortKey: IsoProjection.sortKey(x: at.x, y: at.y), box: box)

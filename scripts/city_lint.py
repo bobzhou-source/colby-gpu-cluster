@@ -9,6 +9,7 @@ SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
 # Keep the default-deny rules active in new files too. Material pigments in
 # geometry builders are content, unlike a raw colour selected by site state.
 RULES = {
+    'local visual zoom': r'\.rasterStride\s*[<>=!]|\bstreetDetail\b|(?<!\* )\b(?:camera|pass\.camera|field)\.scale\s*[<>]=?\s*[1-9]|\bcameraScale\s*[<>]=?\s*[1-9]|\b(?:plan\.band|request\.key\.band)\s*[!=]=\s*\.(?:province|city|street)\b',
     'retired load and heat rules': r'\b(?:CivicActivity|thermalLure|thermalTemperature|hotTemperatureCelsius)\b|\bClusterPressure\.(?:heat|load|recentDuty)\b|\b(?:powerWattsPerDevice|utilizationPercent)\s*(?:\?\?[^\n)]*\))?\s*/\s*\d',
     'retired population rules': r'\b(?:gpuResidents|nodeResidents|staffShare|memoryLots|staffingCapacity)\b',
     'site fact bypass': r'\.node\.(?:cpu|memoryMB|cpuHardware|jobs|status)\b|\b(?:let|var|func)\s+(?:cpuFraction|ramFraction|vramFraction)\b(?!,)',
@@ -32,7 +33,7 @@ LIMITS = {
         'WorldSimulation': 12,
     },
     'local threshold': {
-        'AgentSystem': 1, 'BaseLayer': 2, 'RenderHarness': 2, 'Renderer': 10,
+        'AgentSystem': 1, 'BaseLayer': 2, 'RenderHarness': 2, 'Renderer': 8,
         'Scape': 5, 'VehicleSystem': 1, 'VoxelBuildings': 1, 'VoxelCivic': 1,
         'VoxelWorld': 2, 'WorldSimulation': 8,
     },

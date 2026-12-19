@@ -158,7 +158,9 @@ final class CivicLandform: Sendable {
         for i in 0..<count {
             let p = CGPoint(x: front ? w * CGFloat(i + 1) / CGFloat(count + 1) : (apron + w) / 2,
                             y: front ? d * 0.78 : 4 + CGFloat(i) * 3.5)
-            let rect = CGRect(x: p.x - 5.0 / 6, y: p.y - 0.5, width: 5.0 / 3, height: 1)
+            let fan = CityScale.flightDeckFan, magnification = CityScale.flightDeckFanScale
+            let width = fan.length * magnification, depth = fan.width * magnification
+            let rect = CGRect(x: p.x - width / 2, y: p.y - depth / 2, width: width, height: depth)
             if rect.cityInset(-0.3).cityCorners.allSatisfy({ outline.contains($0) && Self.level(kind, w, d, b, $0) == 0 }),
                !sites.contains(where: { rect.cityInset(-0.5).intersects($0.rect) }) { intakes.append(p) }
         }
@@ -1377,6 +1379,7 @@ enum CityScale {
     static let gateRadius = world(gateHalfSpan + 3)
     static let woodBirdScale: CGFloat = 0.8
     static let flightDeckFanScale: CGFloat = 2
+    static let flightDeckFan = Extent(30, 18, 2)
     static let tractorCrystalScale: CGFloat = 2.3
     // Province-only cartographic marks, not substitutes for a street model.
     static func provinceMarkerPitch(cameraScale: CGFloat) -> CGFloat { 1 / cameraScale }

@@ -626,7 +626,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id,
             sunPeak: world.frame.atmosphere.sunPeak)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: pose, viewport: viewport)
-        if zooming || band == .province { return (key, visible, crop.visible) }
+        if zooming || key.terrain.overview { return (key, visible, crop.visible) }
         // Request the next row before the outer edge of the sprite margin
         // reaches it. tileRect already adds a quarter span around the crop.
         let demand = Crop(pose, viewport, 0.35, scale: displayScale).visible
@@ -649,7 +649,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         return ZStack(alignment: .bottomTrailing) {
             let fit = fittedCamera ?? camera
             let zooming = navigation.target != nil && !navigation.isTranslating
-            let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
+            let view = CityRenderer.impactCamera(camera, size: viewport, display: displayScale, fantasy: world.frame.fantasy,
                                                  reduceMotion: reduceMotion, interacting: zooming)
             let inset: CGFloat = view.scale == fit.scale ? 0.32 : zooming ? 0.31 : 0.5
             let raster = Crop(view, viewport, inset, scale: displayScale,
@@ -743,7 +743,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             var painter = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: input.still,
                 densityStages: world.densityStages, isInteracting: survey || input.interacting)
             painter.separatePrecipitation = !input.still
-            painter.outputScale = lod.settle(survey ? fit.scale : camera.scale, tracking: input.interacting)
+            painter.outputScale = survey ? fit.scale : lod.settle(camera.scale, tracking: input.interacting)
             let sink = survey ? nil : CitySceneHitSink()
             let frame = world.frame
             guard let sprites = CityInk.layer(size: size, scale: scale, pool: spritePool, { ink in
@@ -942,7 +942,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         }
         func spans(_ view: CityCamera, bounds: CGRect) -> Bool {
             guard let origin, sprites.contents != nil,
-                  view.scale <= origin.scale * CityBaseLayerPolicy.maxMagnification else { return false }
+                  view.scale <= origin.scale * CityDetail.maxMagnification else { return false }
             return layer.bounds.contains(origin.placing(CityBaseLayerPolicy.visibleProjectedRect(camera: view, viewport: bounds.size)))
         }
         func show(_ view: CityCamera) -> CGRect {
@@ -987,7 +987,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                       job.atlas.peak == CityPixelLighting.Sky.peak(next.frame.atmosphere.sunPeak),
                       job.atlas.flash == CityVoxelFrame.flashLevel(next.frame.lightningFlash(reduceMotion: job.input.still)),
                       job.input.hover == nil, job.input.bubble == nil,
-                      CityRenderer.impactCamera(camera, size: job.viewport, band: job.input.band, fantasy: next.frame.fantasy,
+                      CityRenderer.impactCamera(camera, size: job.viewport, display: job.scale, fantasy: next.frame.fantasy,
                           reduceMotion: job.input.still, interacting: job.input.interacting) == camera else { return false }
                 job.input.publication = next.date
                 job.input.date = next.date
@@ -1054,7 +1054,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 weatherReady = nil
                 if let source = weatherOrigin {
                     let k = view.scale / source.scale
-                    weather.isHidden = k > CityBaseLayerPolicy.maxMagnification
+                    weather.isHidden = k > CityDetail.maxMagnification
                     weather.position = .init(x: view.translation.width - k * source.translation.width,
                                              y: view.translation.height - k * source.translation.height)
                     weather.setAffineTransform(.init(scaleX: k, y: k))
@@ -1167,14 +1167,14 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 guard let key, let source = detail.origin, let base else { return target }
                 let backing = min(source.scale, base.pixelScale / key.scale)
                 let atlas = min(survey.origin?.scale ?? 0, (overview?.pixelScale ?? 0) / key.scale)
-                var limit = CityBaseLayerPolicy.maxMagnification * max(backing, atlas)
+                var limit = CityDetail.maxMagnification * max(backing, atlas)
                 if settlingLens != nil, let old = presentedView, old.scale < target.scale {
                     let intermediate = min(limit, old.scale * 1.23)
                     let focus = target.invert(bounds.cityCenter)
                     let step = CityCamera.centered(on: focus, scale: intermediate, in: bounds.size)
                     // A new close-up does not necessarily contain the wider
                     // intermediate view. Never expose an enlarged survey rim.
-                    if detail.spans(step, bounds: bounds) || intermediate <= atlas * CityBaseLayerPolicy.maxMagnification {
+                    if detail.spans(step, bounds: bounds) || intermediate <= atlas * CityDetail.maxMagnification {
                         limit = intermediate
                     }
                 }
@@ -1186,7 +1186,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 // border before its replacement arrives. Limit only that
                 // part of the zoom, never a translation. Leave the worker's
                 // requested view untouched so the new crop releases it.
-                if target.scale < source.scale, target.scale > atlas * CityBaseLayerPolicy.maxMagnification,
+                if target.scale < source.scale, target.scale > atlas * CityDetail.maxMagnification,
                    let prior = presentedView, target.scale < prior.scale || settlingLens != nil {
                     let focus = target.invert(bounds.cityCenter), pivot = source.apply(focus)
                     let size = detail.layer.bounds.size
@@ -1277,7 +1277,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
-        navigation.crowdLOD.update(camera, viewportSize, band, dt: date.timeIntervalSince(publication?.date ?? date))
+        navigation.crowdLOD.update(camera, viewportSize, display: displayScale, dt: date.timeIntervalSince(publication?.date ?? date))
         director.submit { [band, reduceMotion, choice = preview?.choice, lod = navigation.crowdLOD] world in
             CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date,
                                  band: band, reduceMotion: reduceMotion, preview: choice, lod: lod)
@@ -1647,7 +1647,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if navigation.zoomed {
                 // A retained zoom is not a one-tick sprint. Start the next
                 // simulation sample in the same tier as its prepared surface.
-                navigation.crowdLOD = CrowdLOD(band: band)
+                navigation.crowdLOD = CrowdLOD()
                 navigation.zoomed = false
             }
             navigation.show(target)

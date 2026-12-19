@@ -478,6 +478,24 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertEqual(delay(band, 1.1), .zero)
     }
 
+    func testDetailFollowsDisplayedPixelsNotAtlasScaleOrLabelBand() {
+        let low = CityDetail(scale: 1.6, display: 1), high = CityDetail(scale: 1.6, display: 2)
+        XCTAssertEqual(low.person, .mark)
+        XCTAssertEqual(high.person, .full)
+        XCTAssertEqual(high, CityDetail(scale: 3.2, display: 1))
+        XCTAssertGreaterThan(low.stride(modelScale: 1), high.stride(modelScale: 1))
+        XCTAssertLessThan(low.fittings, high.fittings)
+        func key(_ scale: CGFloat) -> CityBaseRenderKey {
+            .make(geometrySignature: "retina", viewport: CGSize(width: 400, height: 300), displayScale: 2,
+                  paletteBucket: 42, camera: CityCamera(scale: scale, translation: .zero), band: .city)
+        }
+        // Same label and raster bucket, but an apron fitting crosses two pixels.
+        let near = key(1.12), far = key(1.07)
+        XCTAssertEqual(near.scaleBucket, far.scaleBucket)
+        XCTAssertFalse(near.hasSamePaint(as: far))
+        XCTAssertTrue(near.hasSamePaint(as: key(1.16)))
+    }
+
     func testRetinaVoxelStrideDoesNotChangeWhenDragBeginsOrEnds() {
         let sample = CityPalette.sample(t: 0.5)
         let state = CityWorldSimulation().frame(scape: CityDioramaFixture.scape,
@@ -1039,7 +1057,7 @@ private extension CityBaseRenderKey {
          tile: CGRect, content: CGRect, band: ZoomBand, storm: Bool) {
         self.init(geometrySignature: geometrySignature, paletteBucket: paletteBucket, displayScale: displayScale,
                   scaleBucket: scaleBucket, tile: tile, content: content, band: band,
-                  grade: Grade.fixture(storm: storm).plate)
+                  grade: Grade.fixture(storm: storm).plate, terrain: CityDetail(scale: scaleBucket, display: displayScale).terrain)
     }
     static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int,
                      camera: CityCamera, band: ZoomBand, storm: Bool, content: CGRect = .infinite,

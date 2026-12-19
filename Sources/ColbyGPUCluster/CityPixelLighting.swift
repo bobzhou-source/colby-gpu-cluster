@@ -741,11 +741,38 @@ struct LightReceiver: Sendable {
 
 // Camera resolution is sampled at the output device, not at a survey's
 // oversampled backing store. No policy here changes the simulation roster.
-struct CityDetail {
-    enum Style { case hidden, mark, full }
+struct CityDetail: Equatable, Sendable {
+    enum Style: Equatable, Sendable { case hidden, mark, full }
     static let minimum: CGFloat = 2, articulated: CGFloat = 6
     let density: CGFloat
     init(scale: CGFloat, display: CGFloat) { density = scale * display }
+    // Content is sampled on the final display, not the backing texture of
+    // an oversampled atlas. Physical roles share a ruler, not zoom bands.
+    static let cacheStep: CGFloat = 1.4, maxMagnification: CGFloat = 1.5
+    private static let fitting = CityScale.world(CityScale.humanHeightTexels / 4)
+    private static let paving = CityScale.world(CityScale.humanShoulderTexels)
+    var texel: CGFloat { CityScale.projectedTexel * density }
+    var person: Style { style(height: CityScale.humanHeight) }
+    struct Terrain: Equatable, Sendable {
+        let ground: Style
+        let overview: Bool
+    }
+    var ground: Style { style(height: Self.paving) }
+    var terrain: Terrain { .init(ground: ground, overview: overview) }
+    var overview: Bool { pixels(height: Self.fitting) < Self.minimum }
+    var fittings: Double { opacity(height: Self.fitting) }
+    private static let finePitch: CGFloat = 0.9
+    var fineFX: Bool { texel >= Self.finePitch }
+    var isCoarsest: Bool { rasterStride == 6 }
+    func motionFloor(height: CGFloat) -> CGFloat { isCoarsest ? 0.25 / pixels(height: height) : 0 }
+    var rasterStride: Int { texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1 }
+    func stride(modelScale: CGFloat) -> Int {
+        let model = max(1, modelScale), face = texel * model
+        let ground = face * IsoProjection.fy / IsoProjection.s
+        let coarse = min(16, Int(0.55 / max(ground, 0.001)))
+        let silhouette = face >= Self.finePitch ? 1 : 2
+        return max(silhouette, coarse, Int((CGFloat(rasterStride) / model).rounded()))
+    }
     var pitch: CGFloat { 1 / density }
     func pixels(height: CGFloat) -> CGFloat { height * IsoProjection.fz * density }
     func visible(_ projectedExtent: CGFloat) -> Bool { projectedExtent * density >= Self.minimum }
@@ -805,20 +832,10 @@ final class CityVoxelFrame {
         poolGain = 0.66 * (Curve.ss(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)
         lighting = sky.light
         localIntensity = Double(sky.local)
-        rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
+        rasterStride = detail.rasterStride
         prior = Self.latest
         if !preparing { Self.latest = queried } }
-    nonisolated static func rasterStride(cameraScale: CGFloat, displayScale: CGFloat) -> Int {
-        let pixels = cameraScale * max(1, displayScale)
-        return pixels < 0.8 ? 6 : pixels < 1.6 ? 3 : pixels < 3 ? 2 : 1 }
-    func stride(for scale: CGFloat) -> Int {
-        // Sample the foreshortened ground axis near the device pitch; leave close-ups at native resolution.
-        let span = cameraScale * displayScale * max(1, scale) * IsoProjection.fy / CityScale.groundTexelsPerWorldUnit
-        let lod = cameraScale < 3 ? (span < 0.5 ? 3 : span < 1 ? 2 : 1) : 1
-        // A distant storey may occupy less than two pixels. Bake the
-        // silhouette at the voxel pitch that can actually reach the display.
-        let coarse = max(1, min(16, Int(0.55 / max(span, 0.001))))
-        return max(lod, coarse, Int((CGFloat(rasterStride) / max(1, scale)).rounded())) }
+    func stride(for scale: CGFloat) -> Int { detail.stride(modelScale: scale) }
     struct LightQuery { let pivot: SIMD3<Float>, center: SIMD2<Float>, revision: UInt64
         fileprivate let sources: [CityPixelLight], indices: [Int] }
     private final class LightCells {
@@ -1115,7 +1132,7 @@ extension CityRenderer {
                 lamp(meteor.site, meteor.z + 1, 0xFFCB85, 20, 1.8 * fade * fade) }
             if budget == 0 { break } } }
     private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, chasm: CGRect?, visible: CGRect, date: Date) {
-        let band = plan.band, stride = band == .province ? 2 : 1
+        let detail = field.detail, stride = detail.overview ? 2 : 1
         for i in staticPaths.lampIndex.indices(intersecting: visible) where i % stride == 0 {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
             guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
@@ -1125,7 +1142,7 @@ extension CityRenderer {
             field.emit(bentLamp(at: p),
                        abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level)) }
         let destruction = field.directives.world
-        if band != .province, !reduceMotion {
+        if !detail.overview, !reduceMotion {
             for arc in destruction.fixtures.arcs {
                 let p = destruction.fixtures.entries[arc.fixture].point
                 guard visible.contains(p.cityProjection) else { continue }
@@ -1139,7 +1156,7 @@ extension CityRenderer {
                     let center = spec.footprint(at: plot.footprint.origin).cityCenter
                     let z = Float(CityScale.world(p.height)) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, p.activity.integrity))
                     field.emit(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow) } } }
-        if field.policy.headlightLamp > 0, band != .province { let control = scape.trafficControl
+        if field.policy.headlightLamp > 0, !detail.overview { let control = scape.trafficControl
             for post in staticPaths.placement.trafficSignals { let head = post.headPoint
                 guard visible.contains(IsoProjection.project(head.x, head.y)),
                       roadCondition?.permitsProp(post.footprint, attachedTo: control.approaches[post.approach].stopLine) != false,
@@ -1159,7 +1176,7 @@ extension CityRenderer {
                 guard night > 0.02 || workLamps, !plot.isCivic, !power.brownout(plot.id), vacantLot(for: plot) == nil else { continue }
                 let stage = densityStage(for: plot)
                 for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
-                    if band == .street {
+                    if detail.ground == .full {
                         let box = CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds
                         guard CityRenderPlan.lightBounds(for: box).intersects(plan.visibleRect) else { continue } }
                     let lights = voxelBuildingLights(for: plot, building: building, sample: field.sample)

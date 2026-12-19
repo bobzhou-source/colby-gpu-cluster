@@ -265,7 +265,7 @@ final class OrthogonalityTests: XCTestCase {
         let request = surface.request(at: camera, palette: palette, state: frame)
         if ground?.key != request.key { ground = CityGroundPlate.render(request) }
         let sink = CitySceneHitSink(), band = ZoomBand(scale: scale)
-        let (image, amount) = try CityRenderHarness.covered(renderer, frame, camera, size, subjects, subjects.isEmpty, sink) {
+        let (image, amount) = try CityRenderHarness.covered(renderer, frame, camera, size, surface.displayScale, subjects, subjects.isEmpty, sink) {
             CityRenderHarness.composite(renderer, date: date, frame: frame, sample: palette.sample, camera: camera,
                 band: band, plate: ground, size: size, scale: 2, hitSink: sink)
         }

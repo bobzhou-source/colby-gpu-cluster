@@ -1050,7 +1050,7 @@ extension CityRenderer {
       let tint = atmosphere.grade.vegetation(cityRGB(color), top: true)
       context.fill(path, with: .color(nightified(tint, sample: sample)), style: FillStyle(antialiased: false)) }
   }
-  func drawMeadowWind(_ context: inout CityInk, frame: CityFrameState, band: ZoomBand, visible: CGRect, sample: CityPalette.Sample) {
+  func drawMeadowWind(_ context: inout CityInk, frame: CityFrameState, detail: CityDetail, visible: CGRect, sample: CityPalette.Sample) {
     guard !reduceMotion else { return }
     let storm = frame.mood.tier == .storm, fantasy = frame.fantasy, ufo = frame.ufo, kaiju = frame.kaiju
     guard storm || ufo.beam > 0.023 || fantasy.dragon != nil || fantasy.kaiju.skyBeam > 0 || kaiju.state == .heatPatrol || kaiju.roar > 0.03 else { return }
@@ -1074,7 +1074,7 @@ extension CityRenderer {
     if let target = fantasy.kaiju.target { source(target, 20, fantasy.kaiju.skyBeam * 2, 0.74) }
     let area = storm ? viewport : viewport.intersection(reach)
     guard !area.isEmpty else { return }
-    let step: CGFloat = storm ? (band == .province ? 4.1 : 2.5) : (band == .province ? 2.2 : 1.28)
+    let step: CGFloat = storm ? (detail.overview ? 4.1 : 2.5) : (detail.overview ? 2.2 : 1.28)
     let grid = CityPixelGrid.detail, clock = CGFloat(frame.beat)
     let columns = Int(floor(area.minX / step))...Int(floor(area.maxX / step))
     let rows = Int(floor(area.minY / step))...Int(floor(area.maxY / step))
@@ -1099,7 +1099,7 @@ extension CityRenderer {
       let tip = Iso.project(x + dx * bend * 0.69, y + dy * bend * 0.69, rise)
       grid.addLine(&roots, from: p, to: knee)
       let lit = length > 0.56 || (!storm && hash & 3 == 1)
-      if lit { grid.addLine(&gold, from: knee, to: tip, cells: !storm && band != .province && length > 0.65 ? 2 : 1) }
+      if lit { grid.addLine(&gold, from: knee, to: tip, cells: !storm && !detail.overview && length > 0.65 ? 2 : 1) }
       else { grid.addLine(&mids, from: knee, to: tip) }
     } }
     let crisp = FillStyle(antialiased: false)
@@ -1147,7 +1147,7 @@ extension CityRenderer {
         drawVoxel(context: &crown, key: "\(model.rawValue).h\(h).f\(f).c\(c).b\(angle)", at: anchor, angle: azimuth, surfaceZ: surfaceZ, scale: scale) {
           model.build(height: Float(h) / 5, foliage: Float(f) / 4, char: Float(c) / 3, bend: Float(angle) * .pi / 18) }
         return } }
-    if let wind, !reduceMotion, let field = voxelFrame { let shear = model.windShear(gust: wind.gust), threshold = field.rasterStride == 6 ? 0.25 / (model.height(tree) * Iso.fz * field.cameraScale) : 0
+    if let wind, !reduceMotion, let field = voxelFrame { let shear = model.windShear(gust: wind.gust), threshold = field.detail.motionFloor(height: model.height(tree))
       if shear >= threshold { let phase = Double(tree.x * 0.17 + tree.y * 0.11)
         let bend = shear * CGFloat(0.56 + 0.32 * Motion.wave(wind.beat, hz: 1.24 / (2 * .pi), phase: phase) + 0.12 * Motion.wave(wind.beat, hz: 2.74 / (2 * .pi), phase: phase))
         if bend >= threshold { crown.concatenate(.init(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0)) } } }

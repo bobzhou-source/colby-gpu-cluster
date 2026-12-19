@@ -1360,7 +1360,7 @@ final class CanyonTerrainTests: XCTestCase {
             let pose = try XCTUnwrap(frame.sitePoses[plot.id])
             var queue = CityLiveQueue()
             renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: renderer.shadowPainter(field.lighting),
-                                          band: .street, wind: .init(beat: 0, speed: 1),
+                                          wind: .init(beat: 0, speed: 1),
                                           cpuLoad: plot.facts.cpuFraction ?? 0, visible: .infinite, clearCourt: false, hitSink: CitySceneHitSink())
             let islandID = "island.\(plot.id)"
             let pieces = queue.entities
