@@ -355,7 +355,7 @@ struct MenuBarPanel: View {
                     let help = stale ? warning + (age.map { " · \(AppShellTimestampLabel.successPrefix)\($0) ago" } ?? "") : text
                     let health: NodeStatus = store.errorMessage != nil ? .busy : stale ? .partial : .idle
                     p.badge(health) { p.caption(text).lineLimit(1) }.help(help)
-                        .frame(width: hidden ? 0 : nil).clipped().accessibilityHidden(hidden).allowsHitTesting(!hidden)
+                        .opacity(hidden ? 0 : 1).accessibilityHidden(hidden).allowsHitTesting(!hidden)
                         .accessibilityLabel(transport.map { $0 + (stale ? " · " + help : age.map { " · " + $0 } ?? "") } ?? help)
                 }
                 Button(action: refresh) {

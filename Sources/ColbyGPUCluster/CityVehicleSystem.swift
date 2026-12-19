@@ -61,6 +61,10 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
     case .pickup: 9; case .ambient: commuteStyleSeed ?? (cityStableByteHash(id) & Int.max)
     case .ferry: preconditionFailure("The ferry is not a road vehicle") } }
   var roadStyle: CityScale.Vehicle { Self.roadStyle(forHash: roadStyleHash) }
+  func roadDetail(_ detail: CityDetail) -> CityDetail.Style {
+    if response != nil || staging != nil || ownAllocation { return .full }
+    return detail.style(height: roadStyle.height, seed: roadStyleHash)
+  }
   static func commuteSeed(jobID: String, slot: Int) -> Int { (cityStableByteHash(jobID) & 7) * 10 + (slot % 3 == 0 ? 0 : slot % 3 == 1 ? 7 : 9) }
   static func roadStyle(forHash hash: Int) -> CityScale.Vehicle { let i = (hash & Int.max) % 10
     return i < 5 ? .sedan : i < 7 ? .taxi : i < 9 ? .van : .serviceTruck }
@@ -3477,9 +3481,9 @@ extension CityRenderer {
       guard view.contains(at.cityProjected) else { continue }
       // Fired and queued alerts must remain discoverable. No model, vehicle
       // lights, occlusion stencil or rig lookup for subpixel road traffic.
-      if let field = voxelFrame, car.response == nil, car.staging == nil, !car.ownAllocation {
+      if let field = voxelFrame {
         let detail = field.detail, h = car.roadStyle.height
-        switch detail.style(height: h, seed: car.roadStyleHash) {
+        switch car.roadDetail(detail) {
         case .hidden: continue
         case .mark:
           let id: String, target: CityHitTarget?

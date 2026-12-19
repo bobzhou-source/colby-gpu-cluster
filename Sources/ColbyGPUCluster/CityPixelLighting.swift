@@ -1047,7 +1047,7 @@ extension CityRenderer {
         }
         gatherDistrictLights(into: field, plan: plan, visible: visible)
         func carLights(_ car: CityVehicle) {
-            guard visible.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) else { return }
+            guard visible.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)), car.roadDetail(field.detail) == .full else { return }
             let lights = car.queueLights(night: field.policy.headlightLamp > 0, at: vehicleClock, still: reduceMotion)
             CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, lamp: Float(field.policy.headlightLamp)) {
                 field.emit($0, $1, $2, $3, beam: $4) }

@@ -130,7 +130,7 @@ enum PrecipKernel {
     static func morph(_ seed: Double, _ coldness: Double) -> Double {
         Curve.ss(0.6 * seed - 0.05, 0.6 * seed + 0.35, coldness) }
     static func emit(time: TimeInterval, atmosphere a: CityAtmosphere, window: CGRect, field: WorldField,
-                     world: WorldSnapshot?, terrain: CityTerrainField?, viewport: CGRect?,
+                     world: WorldSnapshot?, terrain: CityTerrainField?, viewport: CGRect?, detail: CityDetail? = nil,
                      _ emit: (CGPoint, CGFloat, CGFloat, Double, Bool, Bool, Double, Double, Bool) -> Void) {
         let density = 1.6 * a.precip + 0.5 * a.ash
         guard density > 0, !window.isNull, !window.isEmpty, window.width.isFinite, window.height.isFinite else { return }
@@ -149,6 +149,10 @@ enum PrecipKernel {
             guard Double((hash >> 23) & 1023) < 1024 * density else { continue }
             let h = seed.w, ash = h >= 1 - ashShare
             let snow = morph(seed.y, a.coldness), speed = ash ? 0.7 : 9 - 7.9 * snow
+            // A heat plume can change the local phase, but not the seed's
+            // terminal velocity. Use the larger possible impact silhouette.
+            if let detail, !detail.visible(4 * CityWeatherFX.fxTexel),
+               ash || !detail.visible(speed * 0.065 * IsoProjection.fz) { continue }
             let sway = (ash ? 0.20 : 0.35 * snow) * sin(2 * .pi * ((0.35 + 0.45 * h) * time + h))
             var z = column - depth * Motion.cycle(seed.z + speed * time / depth, period: 1)
             let anchor = SIMD2(Double(x) + seed.x + sway, Double(y) + seed.y - 0.5 * sway)
@@ -376,21 +380,31 @@ enum CityWeatherFX {
                                  y: height + Motion.cycle(snap(travel * scale / 6), period: Double(bankHeight) * scale))
             mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sky.palette.night)
             mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: pitch), style: hardEdge) } }
+    static func showsParticles(_ air: CityAtmosphere, _ detail: CityDetail) -> Bool {
+        guard air.precip + air.ash > 0 else { return false }
+        if detail.visible(4 * fxTexel) { return true }
+        // The fastest member of the distribution sets the upper bound on
+        // the projected rain streak, including snow melted near a hot roof.
+        let fastest = 9 - 7.9 * PrecipKernel.morph(1, air.coldness)
+        return air.precip > 0 && detail.visible(fastest * 0.065 * IsoProjection.fz)
+    }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
                               scale: CGFloat, reduceMotion: Bool, world: WorldSnapshot? = nil, terrain: CityTerrainField? = nil,
-                              viewport: CGRect? = nil, into batch: inout PrecipBatch) {
+                              viewport: CGRect? = nil, detail: CityDetail? = nil, into batch: inout PrecipBatch) {
         batch.clear()
         let pixel = max(fxTexel * 2, 1 / scale), grid = CityPixelGrid(pitch: pixel)
         let wind = atmosphere.wind * (0.18 + 0.2 * atmosphere.coldness)
         PrecipKernel.emit(time: reduceMotion ? 0 : time, atmosphere: atmosphere, window: window, field: field,
-                          world: world, terrain: terrain, viewport: viewport?.cityInset(-max(5, pixel * 3))) { p, z, floor, m, ash, ember, h, speed, water in
+                          world: world, terrain: terrain, viewport: viewport?.cityInset(-max(5, pixel * 3)), detail: detail) { p, z, floor, m, ash, ember, h, speed, water in
+            let cells = ember || (!ash && m >= 0.75 && h >= 0.7) ? 2 : 1
+            if let detail, !detail.visible(ash || m >= 0.75 ? CGFloat(cells) * 2 * fxTexel : speed * 0.065 * IsoProjection.fz) { return }
             let at = IsoProjection.project(p.x, p.y, z)
             let band = Int(Curve.ss(0, PrecipKernel.column, z) * Double(PrecipBatch.bands - 1) + 0.5)
             let offset = band * PrecipBatch.inks.count
             if ash {
                 grid.addCell(&batch.bins[offset + (ember ? 6 : 5)], at: at, cells: ember ? 2 : 1)
             } else if m >= 0.75 {
-                grid.addCell(&batch.bins[offset + 4], at: at, cells: scale > 1.6 && h >= 0.7 ? 2 : 1)
+                grid.addCell(&batch.bins[offset + 4], at: at, cells: cells)
             } else {
                 let bin = m >= 0.25 ? 3 : min(2, Int(3 * h))
                 if z >= floor {

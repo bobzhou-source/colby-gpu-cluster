@@ -157,7 +157,10 @@ enum WindowVisibilityState {
     }
 }
 
-struct CityScenePublication: Sendable {
+// A single immutable hand-off. A publication contains the field, actors,
+// collision bins and plans. Raster and display-link consumers only need a
+// reference; copying their aggregate on every tick churns thousands of retains.
+final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
@@ -445,11 +448,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
 
     // The display mailbox, not SwiftUI, carries animation-only snapshots.
     // Layout changes still update a State so the HUD and demand keys reflow.
-    @State private var layoutPublication: CityScenePublication?
-    private var publication: CityScenePublication? {
-        guard let layoutPublication else { return nil }
-        return navigation.latest ?? layoutPublication
-    }
+    @State private var layoutStamp: Date?
+    private var publication: CityScenePublication? { layoutStamp == nil ? nil : navigation.latest }
     @State private var publicationSource: SceneInput?
     @State private var isSleeping = false
     @State private var camera = CityCamera(scale: 1, translation: .zero)
@@ -652,7 +652,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let zooming = navigation.target != nil && !navigation.isTranslating
             let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
                                                  reduceMotion: reduceMotion, interacting: zooming)
-            let inset: CGFloat = view.scale == fit.scale ? 0.05 : zooming ? 0.21 : 0.5
+            let inset: CGFloat = view.scale == fit.scale ? 0.32 : zooming ? 0.31 : 0.5
             let raster = Crop(view, viewport, inset, scale: displayScale,
                 bias: navigation.isTranslating && view.scale != fit.scale ? navigation.panBias : 0)
             let map = CityCamera(scale: fit.scale * resolution, translation: .init(width: fit.translation.width * resolution, height: fit.translation.height * resolution))
@@ -720,7 +720,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         }
         func hitPoint(_ location: CGPoint, in view: CityCamera) -> CGPoint {
             guard let origin = surface?.detail.origin else { return location }
-            return origin.apply(view.invert(location))
+            return origin.apply((surface?.presentedView ?? view).invert(location))
         }
         func show(_ settled: CityCamera) { surface?.follow(target ?? settled) }
     }
@@ -741,6 +741,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let camera = survey ? atlas.fit : input.camera, size = survey ? atlasSize : crop.size
             var painter = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: input.still,
                 densityStages: world.densityStages, isInteracting: survey || input.interacting)
+            painter.separatePrecipitation = !input.still
             painter.outputScale = lod.settle(survey ? fit.scale : camera.scale, tracking: input.interacting)
             let sink = survey ? nil : CitySceneHitSink()
             let frame = world.frame
@@ -843,7 +844,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             }
         }
         private var anchors: [String: Track] = [:], next: [String: Track] = [:]
-        private var slots: [CALayer] = [], destinations: [Track] = []
+        private var slots: [CALayer] = []
         private var surface: CityLayerImage?, started: CFTimeInterval = 0, duration: CFTimeInterval = 0
         private func progress(_ now: CFTimeInterval) -> CGFloat {
             duration > 0 ? max(0, min(1, (now - started) / duration)) : 1
@@ -853,12 +854,22 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         // screen coordinates from different camera origins.
         private func install(_ sheet: CityMotionSheet?, origin: CityCamera, now: CFTimeInterval) {
             let f = progress(now)
-            duration = started == 0 ? 0 : min(0.25, max(1 / 60, now - started))
+            // Absorb small publication jitter without coasting past the
+            // destination. Rebase each leg from the actually presented point.
+            let interval = min(0.25, max(1 / 60, now - started))
+            duration = started == 0 ? 0 : max(interval, 0.8 * duration) * 1.08
             started = now
             next.removeAll(keepingCapacity: true)
-            destinations.removeAll(keepingCapacity: true)
-            for slice in sheet?.slices ?? [] {
-                let index = destinations.count
+            // CA interpolates in the compositor even if the host is busy at a
+            // subsequent refresh. It copies the transition on add; reuse the
+            // descriptor across this bounded sheet, never per display tick.
+            let move = CABasicAnimation(keyPath: "position")
+            move.beginTime = now
+            move.duration = duration
+            move.timingFunction = CAMediaTimingFunction(name: .linear)
+            move.fillMode = .backwards
+            let slices = sheet?.slices ?? []
+            for (index, slice) in slices.enumerated() {
                 if index == slots.count {
                     let tile = CALayer()
                     tile.anchorPoint = .zero
@@ -874,22 +885,21 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 let end = slice.rect.origin, point = anchors[slice.id]?.point(f) ?? slice.previous
                 let start = CGPoint(x: end.x + (point.x - slice.anchor.x) * origin.scale,
                                     y: end.y + (point.y - slice.anchor.y) * origin.scale)
-                tile.position = start
+                tile.position = end
                 tile.isHidden = false
-                destinations.append(.init(from: start, to: end))
+                if duration > 0 && start != end {
+                    move.fromValue = start
+                    move.toValue = end
+                    tile.add(move, forKey: "travel")
+                } else { tile.removeAnimation(forKey: "travel") }
                 next[slice.id] = .init(from: point, to: slice.anchor)
             }
-            for i in destinations.count..<slots.count where !slots[i].isHidden {
+            for i in slices.count..<slots.count where !slots[i].isHidden {
+                slots[i].removeAnimation(forKey: "travel")
                 slots[i].contents = nil; slots[i].isHidden = true
             }
             swap(&anchors, &next)
             surface = sheet?.image
-        }
-        func animate(_ now: CFTimeInterval) {
-            guard !destinations.isEmpty, !layer.isHidden else { return }
-            let t = progress(now)
-            for i in destinations.indices { slots[i].position = destinations[i].point(t) }
-            if t == 1 { destinations.removeAll(keepingCapacity: true) }
         }
         private var buffer: CityLayerImage?
         private var plateOrigin: CityCamera?
@@ -951,7 +961,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             private var link: CADisplayLink?, pulse: ((Bool) -> Void)?, request: RenderRequest?
             private var period: TimeInterval = 0, due: CFTimeInterval = 0, tick: CFTimeInterval = 0
             private var readyMap: (AtlasKey, Pixels)?, readyDetail: (AtlasKey, Pixels)?
-            private var tracking: CityCamera?
+            private var tracking: CityCamera?, settlingLens: CityCamera?
+            private(set) var presentedView: CityCamera?
             private func drive(_ city: NativeCity) {
                 period = city.cadence
                 pulse = city.live ? city.pulse : nil
@@ -1000,8 +1011,66 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 if let (key, frame) = readyDetail { readyDetail = nil; present(key, frame) }
                 if let (key, frame) = readyMap { readyMap = nil; present(key, frame) }
                 if let tracking { self.tracking = nil; show(rig?.target ?? settled ?? tracking) }
-                detail.animate(tick)
+                if let target = settlingLens { show(target) }
+                advanceWeather()
                 CATransaction.commit()
+            }
+            // A keyframe cannot advect hundreds of independently occluded
+            // particles. Evaluate the same analytic volume on a dedicated
+            // lane, only for the displayed viewport, at most one job ahead.
+            private final class WeatherLane: @unchecked Sendable {
+                let queue = DispatchQueue(label: "City precipitation", qos: .userInitiated)
+                private let pool = CityLayerImage.Pool() // queue-confined
+                func render(_ job: RenderRequest, view: CityCamera, beat: Double) -> CityLayerImage? {
+                    let sample = job.world.palette.sample, field = job.world.frame
+                    let sky = CityVoxelCache.shared.sky(time: CityPixelLighting.Sky.epoch(sample),
+                        grade: job.atlas.grade, peak: job.atlas.peak)
+                    let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: view, viewport: job.viewport)
+                    return CityInk.layer(size: job.viewport, scale: job.scale, pool: pool) { ink in
+                        ink.translateBy(x: view.translation.width, y: view.translation.height)
+                        ink.scaleBy(x: view.scale, y: view.scale)
+                        CityRenderer.drawWeather(in: &ink, frame: field, time: beat, visible: visible,
+                            scale: view.scale, terrain: job.paths.terrain, sky: sky, still: false)
+                    }
+                }
+            }
+            private let rainLane = WeatherLane(), weather = CALayer()
+            private var weatherBusy = false, rainBuffer: CityLayerImage?, weatherOrigin: CityCamera?
+            private var weatherReady: (UUID, CityCamera, CityLayerImage)?
+            private var weatherBeat: Double?, weatherStamp: CFTimeInterval = 0
+            private func advanceWeather() {
+                guard let job = request, !job.input.still, let view = presentedView ?? rig?.target ?? settled,
+                      CityWeatherFX.showsParticles(job.world.frame.atmosphere, .init(scale: view.scale, display: job.scale)) else {
+                    if rainBuffer != nil { weather.contents = nil; rainBuffer = nil; weatherOrigin = nil }
+                    weatherReady = nil; weatherBeat = nil
+                    return
+                }
+                if let (layout, camera, image) = weatherReady, layout == job.atlas.layout {
+                    weather.contents = image.contents
+                    weather.bounds = bounds
+                    rainBuffer = image; weatherOrigin = camera
+                }
+                weatherReady = nil
+                if let source = weatherOrigin {
+                    let k = view.scale / source.scale
+                    weather.isHidden = k > CityBaseLayerPolicy.maxMagnification
+                    weather.position = .init(x: view.translation.width - k * source.translation.width,
+                                             y: view.translation.height - k * source.translation.height)
+                    weather.setAffineTransform(.init(scaleX: k, y: k))
+                }
+                guard !weatherBusy else { return }
+                let now = job.world.frame.beat
+                if weatherBeat != now { weatherBeat = now; weatherStamp = tick }
+                let beat = now + min(max(0, tick - weatherStamp), period)
+                weatherBusy = true
+                rainLane.queue.async { [rainLane, weak self] in
+                    let pixels = autoreleasepool { rainLane.render(job, view: view, beat: beat) }
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.weatherBusy = false
+                        if let pixels, self.link != nil { self.weatherReady = (job.atlas.layout, view, pixels) }
+                    }
+                }
             }
             let sky = CALayer(), detail: Plane, survey: Plane
             private var worker: RasterWorker?, mapWorker: RasterWorker?, last: OverlayInput?, key: AtlasKey?, crop: CGSize?
@@ -1016,6 +1085,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 root.masksToBounds = true
                 root.addSublayer(sky)
                 survey = Plane(root); detail = Plane(root)
+                weather.anchorPoint = .zero
+                weather.magnificationFilter = .nearest
+                root.addSublayer(weather)
                 super.init(frame: .zero)
                 layer = root
                 wantsLayer = true
@@ -1033,6 +1105,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             func stop() {
                 link?.invalidate(); link = nil; pulse = nil; request = nil
                 readyMap = nil; readyDetail = nil
+                weather.contents = nil; rainBuffer = nil; weatherReady = nil
                 worker?.submit(nil); worker = nil
                 mapWorker?.submit(nil); mapWorker = nil
             }
@@ -1046,6 +1119,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 base = city.plate; overview = city.atlas
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 if key?.layout != request.atlas.layout {
+                    presentedView = nil; settlingLens = nil
                     detail.sprites.contents = nil; survey.sprites.contents = nil
                     detail.ground.contents = nil; survey.ground.contents = nil
                 }
@@ -1084,7 +1158,35 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 show(rig?.target ?? settled)
                 CATransaction.commit()
             }
-            func show(_ view: CityCamera) {
+            // An instantaneous focus jump may cross several unprepared
+            // pitches. Move the focus immediately, but never blow an old
+            // low-resolution plane up to the requested zoom. The worker
+            // always receives the *final* pitch, not these in-between steps.
+            private func drawableLens(_ target: CityCamera) -> CityCamera {
+                guard let key, let source = detail.origin, let base else { return target }
+                let backing = min(source.scale, base.pixelScale / key.scale)
+                let atlas = min(survey.origin?.scale ?? 0, (overview?.pixelScale ?? 0) / key.scale)
+                var limit = CityBaseLayerPolicy.maxMagnification * max(backing, atlas)
+                if settlingLens != nil, let old = presentedView, old.scale < target.scale {
+                    let intermediate = min(limit, old.scale * 1.23)
+                    let focus = target.invert(bounds.cityCenter)
+                    let step = CityCamera.centered(on: focus, scale: intermediate, in: bounds.size)
+                    // A new close-up does not necessarily contain the wider
+                    // intermediate view. Never expose an enlarged survey rim.
+                    if detail.spans(step, bounds: bounds) || intermediate <= atlas * CityBaseLayerPolicy.maxMagnification {
+                        limit = intermediate
+                    }
+                }
+                if target.scale > limit && limit > 0 {
+                    settlingLens = target
+                    return .centered(on: target.invert(bounds.cityCenter), scale: limit, in: bounds.size)
+                }
+                settlingLens = nil
+                return target
+            }
+            func show(_ requested: CityCamera) {
+                let view = drawableLens(requested)
+                presentedView = view
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 // The survey is denser than Fit. During the first pinch it can
                 // be the best sprite source even when Fit covers every point.
@@ -1167,7 +1269,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 navigation.surface?.advance(result, selection: layout.scape.observationID, camera: camera,
                     refresh: preview == nil ? store.refreshState(at: result.date) : nil) == true
             navigation.latest = result
-            if !direct { layoutPublication = result }
+            if !direct { layoutStamp = result.date }
             if opening < 8, camera == fittedCamera, result.frame.directives.world.step != opening { focusPreview(in: layout.scape) }
             publishSound(cameraOnly: false)
         }
@@ -1284,7 +1386,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     (Text(AppShellTimestampLabel.successPrefix) + Text(date, style: .relative))
                         .font(.caption2.monospaced())
                         .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2) }
-            }.frame(width: hidden ? 0 : nil, height: hidden ? 0 : nil).clipped()
+            }.opacity(hidden ? 0 : 1)
                 .allowsHitTesting(!hidden).accessibilityHidden(hidden) } }
     private func chip(_ title: String, _ detail: String, _ icon: String, _ tint: Color) -> some View {
         HStack(spacing: 6) {

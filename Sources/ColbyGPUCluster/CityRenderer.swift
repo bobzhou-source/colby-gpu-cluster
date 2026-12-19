@@ -473,7 +473,7 @@ struct CityBodyDepth {
 struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, reduceMotion: Bool
   var densityStages: [String: Int] = [:], isInteracting = false, voxelFrame: CityVoxelFrame?, sitePoses: [String: SitePose] = [:]
   var shadowLighting: CityLighting.Sample?, telemetry: CityTelemetryDirectives?
-  var isolateIsland = false, outputScale: CGFloat?
+  var isolateIsland = false, outputScale: CGFloat?, separatePrecipitation = false
   var buildingPlans: [BuildingID: BuildingPlan] = [:], occupiedRooms: Set<RoomID> = [], atmosphere = CityAtmosphere.june
   var ruinTiers: [String: RuinTier]?, ruinAprons: [CGRect] = [], ruinTime: TimeInterval = 0, power = CityBlockPower()
   var roadCondition: CityRoadCondition?
@@ -3219,9 +3219,9 @@ extension CityRenderer {
       if let edge = cthulhu.edge {
         if visible.intersects(WorldBox(x: edge.x - 61, y: edge.y - 25, w: 122, d: 100, z0: -20, z1: 1).projectedBounds) {
           ground.append { let ground = $0.shaded(presence)
-          abyssVeil(ground, at: project(edge.x, edge.y + 23, -8), span: 60, reach: 51, hex: 0x132832, opacity: 0.99)
-          abyssVeil(ground, at: project(edge.x, edge.y + 5, -3), span: 48, reach: 28, hex: 0x0A191D, opacity: 0.96)
-          abyssVeil(ground, at: project(edge.x, edge.y - 6, 0), span: 35, reach: 16, hex: 0x143737, opacity: 0.75) } }
+          abyssVeil(ground, at: project(edge.x, edge.y + 23, -8), span: 60, reach: 51, ink: .shelf, opacity: 0.99)
+          abyssVeil(ground, at: project(edge.x, edge.y + 5, -3), span: 48, reach: 28, ink: .deep, opacity: 0.96)
+          abyssVeil(ground, at: project(edge.x, edge.y - 6, 0), span: 35, reach: 16, ink: .tide, opacity: 0.75) } }
         let basalt = CityAbyssBasalt.rimShapes
         for i in -6...6 { let p = xy(edge.x + CGFloat(i) * 4.6, edge.y + CGFloat((i + 6) % 3) * 0.24)
           let rock = basalt[(i + 8) % basalt.count], at = Anchor3D(p, CityAbyssBasalt.rimZ), box = rock.model.worldBox(at: p, z: at.z)
@@ -3230,7 +3230,7 @@ extension CityRenderer {
             scale: rock.model.scale, nearby: false, opacity: presence * (abs(i) == 6 ? 0.34 : abs(i) == 5 ? 0.72 : 1), casts: false) }
         let seam = Anchor3D(edge.x, edge.y + 9, -6), mist = seam.footprint(44, 8)
         if visible.intersects(mist.projectedBounds) { queue.enqueue(.init("abyss-rim-mist", seam, box: mist)) { ctx in
-            abyssVeil(ctx, at: seam.projected, span: 46, reach: 15, hex: 0x10262D, opacity: 0.85 * presence)
+            abyssVeil(ctx, at: seam.projected, span: 46, reach: 15, ink: .seam, opacity: 0.85 * presence)
             VolumetricPlume(clock, pass.field.mood.wind).mist(ctx.shaded(presence), seam.xyz) } }
         for (i, lane) in Eldritch.rimTentacleLanes.enumerated() {
           let root = Eldritch.rimTentacleRoot(on: edge, lane: lane), foot = Anchor3D(root, Eldritch.abyssBaseZ)
@@ -3238,7 +3238,7 @@ extension CityRenderer {
           let v = i % 3, b = (beat + i) & 3, limb = Eldritch.rimTentacleModel(variant: v, beat: b), box = limb.worldBox(at: root, z: foot.z)
           guard visible.intersects(box.projectedBounds) else { continue }
           let grip = Eldritch.rimTentacleGrip(at: root, variant: v, beat: b)
-          ground.append { abyssVeil($0.shaded(presence), at: grip.cityProjection, span: 1.8, reach: 2.8, hex: 0x0C2427, opacity: 0.68) }
+          ground.append { abyssVeil($0.shaded(presence), at: grip.cityProjection, span: 1.8, reach: 2.8, ink: .grip, opacity: 0.68) }
           pass.sprites.masked(&queue, "fantasy-tentacle-\(i)", foot, box: box, target: .fantasy(.cthulhu),
             model: .init(Eldritch.cthulhuTentacleKey(variant: v, beat: b)) { limb.stack }, angle: limb.angle, scale: limb.scale, nearby: false, opacity: presence, casts: false)
         } } }
@@ -3603,25 +3603,36 @@ private extension CityFantasyFX {
 extension CityRenderer {
   // A fixed ground lattice keeps the undersea shadow grain attached to the
   // tide, not to the screen. Four interleaved ranks break up each density step.
-  private static let abyssGrain: [Path] = {
-    var layers = [Path](repeating: Path(), count: 12)
-    let n = 64, side = 1 / CGFloat(n)
-    for y in -n..<n { for x in -n..<n {
-      let u = (CGFloat(x) + 0.5) * side, v = (CGFloat(y) + 0.5) * side, t = hypot(u, v)
-      guard t < 1 else { continue }
-      let bayer = ((x ^ y) & 1) * 2 + (y & 1)
-      let weight = 1 - Curve.ss(0.1, 1, t)
-      let level = Int(weight * CGFloat(layers.count) + (CGFloat(bayer) + 0.5) / 4)
-      if level > 0 { layers[level - 1].addRect(region(CGFloat(x) * side, CGFloat(y) * side, side, side)) }
-    } }
-    return layers
-  }()
-  private func abyssVeil(_ context: CanvasInk, at p: CGPoint, span: CGFloat, reach: CGFloat, hex: UInt32, opacity: Double) {
-    guard opacity > 0 else { return }
-    var ink = context
-    ink.concatenate(.init(a: Iso.s * span, b: Iso.fy * span, c: -Iso.s * reach, d: Iso.fy * reach, tx: p.x, ty: p.y))
-    let pigment = FX.color(hex), levels = Self.abyssGrain
-    for (i, path) in levels.enumerated() { ink.paint(path, pigment.opacity(opacity * Double(i + 1) / Double(levels.count))) }
+  private enum AbyssInk: UInt32, CaseIterable {
+    case shelf = 0x132832, deep = 0x0A191D, tide = 0x143737, seam = 0x10262D, grip = 0x0C2427
+    // This is a texture, not 13k independently transformed polygons. Bake
+    // once at the lattice pitch, sharing the alpha ranks between pigments.
+    static let stamps: [Self: CGImage] = {
+      let n = 64, size = 2 * n
+      var grain = [Int](repeating: 0, count: size * size)
+      for y in -n..<n { for x in -n..<n {
+        let radius = hypot(CGFloat(x) + 0.5, CGFloat(y) + 0.5) / CGFloat(n)
+        guard radius < 1 else { continue }
+        let bayer = ((x ^ y) & 1) * 2 + (y & 1)
+        let rank = Int((1 - Curve.ss(0.1, 1, radius)) * 12 + (CGFloat(bayer) + 0.5) / 4)
+        grain[(y + n) * size + x + n] = (rank * 255 + 6) / 12
+      } }
+      return Dictionary(uniqueKeysWithValues: allCases.map { ink in
+        let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: grain.count)
+        for (i, alpha) in grain.enumerated() {
+          let a = UInt32(alpha)
+          func channel(_ shift: Int) -> UInt32 { (((ink.rawValue >> shift) & 255) * a + 127) / 255 }
+          pixels[i] = channel(16) | (channel(8) << 8) | (channel(0) << 16) | (a << 24)
+        }
+        return (ink, CityRGBABitmap.image(owning: pixels, width: size, height: size, space: CityRGBABitmap.deviceRGB))
+      })
+    }()
+  }
+  private func abyssVeil(_ context: CanvasInk, at p: CGPoint, span: CGFloat, reach: CGFloat, ink: AbyssInk, opacity: Double) {
+    guard opacity > 0, let stamp = AbyssInk.stamps[ink] else { return }
+    var layer = context.shaded(opacity)
+    layer.concatenate(.init(a: Iso.s * span, b: Iso.fy * span, c: -Iso.s * reach, d: Iso.fy * reach, tx: p.x, ty: p.y))
+    layer.draw(stamp, in: region(-1, -1, 2, 2))
   }
 }
 // MARK: - Roof events
@@ -4152,6 +4163,18 @@ extension CityRenderer {
       mist.middle.spark(point.shifted(0, -0.7), strain == .pallid ? 3 : 2) } }
   private static let _precipitation = CityRasterLocal<PrecipBatch> { PrecipBatch() }
   private static var precipitation: PrecipBatch { get { _precipitation.value } _modify { yield &_precipitation.value } }
+  static func drawWeather(in ink: inout CityInk, frame: CityFrameState, time: Double, visible: CGRect,
+                          scale: CGFloat, terrain: CityTerrainField, sky: CityPixelLighting.Sky, still: Bool) {
+    let a = frame.atmosphere, detail = CityDetail(scale: scale, display: ink.displayScale)
+    guard Weather.showsParticles(a, detail) else { return }
+    let top = visible.offsetBy(dx: 0, dy: PrecipKernel.column * Iso.fz)
+    let bottom = visible.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)
+    let window = Iso.groundWindow(top.union(bottom)), world = frame.directives.world
+    Weather.precipitation(time: time, atmosphere: a, window: window, field: world.field,
+                          scale: scale, reduceMotion: still, world: world, terrain: terrain,
+                          viewport: visible, detail: detail, into: &Self.precipitation)
+    Weather.drawPrecipitation(Self.precipitation, in: &ink, atmosphere: a, sky: sky, reduceMotion: still)
+  }
   private func drawMoodSky(_ pass: Pass, world worldContext: inout CanvasInk, screen screenContext: inout CanvasInk, titan: CGRect) {
     let size = pass.size, time = pass.time, mood = pass.field.mood, plan = pass.plan, targets: (CGPoint?, CGPoint?) = pass.flash > 0.02
       ? lightningTargets(mood: mood, plan: plan, camera: pass.camera, size: size, kaiju: pass.frame.kaiju, titan: titan, time: time) : (nil, nil)
@@ -4159,14 +4182,10 @@ extension CityRenderer {
       let anchors = plan.visibleForest.lazy.map { xy($0.x, $0.y + 0.6) }.filter { plan.visibleRect.contains(project($0.x, $0.y)) }.prefix(40)
       Parcels.drawAmbient(&worldContext, time: time, atmosphere: pass.frame.atmosphere, sky: pass.field.sky, anchors: anchors) }
     let a = pass.frame.atmosphere, screen = CGRect(origin: .zero, size: size)
-    if a.precip + a.ash > 0 {
-      let top = plan.visibleRect.offsetBy(dx: 0, dy: PrecipKernel.column * Iso.fz)
-      let bottom = plan.visibleRect.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)
-      let window = Iso.groundWindow(top.union(bottom)), world = pass.frame.directives.world
-      Weather.precipitation(time: time, atmosphere: a, window: window, field: world.field,
-                            scale: pass.camera.scale, reduceMotion: reduceMotion, world: world, terrain: staticPaths.terrain,
-                            viewport: plan.visibleRect, into: &Self.precipitation)
-      Weather.drawPrecipitation(Self.precipitation, in: &worldContext, atmosphere: a, sky: pass.field.sky, reduceMotion: reduceMotion) }
+    if !separatePrecipitation {
+      Self.drawWeather(in: &worldContext, frame: pass.frame, time: time, visible: plan.visibleRect,
+                       scale: pass.camera.scale, terrain: staticPaths.terrain, sky: pass.field.sky, still: reduceMotion)
+    }
     if a.veil > 0 { screenContext.paint(screen, Paint.ink.color.opacity(a.veil)) }
     if a.whiteout > 0 { screenContext.paint(screen, cityRGB(0xE6ECF2).color.opacity(a.whiteout)) }
     let eldritch = a.strikeRate > 0 ? a.dread * (1 + 3 * a.dread) / (13.7 * a.strikeRate) : 0
@@ -4339,11 +4358,18 @@ extension CityRenderer {
   private func ducks(_ context: inout CanvasInk, _ pass: Pass, in visibleRect: CGRect) {
     let z = Water.surfaceZ, unit = CityRiverLife.unit
     let wakeColor = RGB.mix(Paint.water, Paint.paper, 0.5).color, duckSize = Units.Watercraft.duck, tail = duckSize.length / 2
+    let detail = pass.field.detail
+    guard detail.style(height: duckSize.height) != .hidden else { return }
     for (duck, pose) in pass.frame.wildlife.ducks.enumerated() {
       let world = pose.center, run = pose.run, bob = pose.bob
       guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
       let point = project(world.x, world.y, z)
       guard visibleRect.contains(point) else { continue }
+      if detail.style(height: duckSize.height, seed: duck) == .mark {
+        let pitch = detail.pitch
+        context.paint(region(point.x - pitch, point.y - pitch, pitch * 2, pitch), pass.field.sky.surface(Paint.paper, 1).color)
+        continue
+      }
       let aheadWorld = pose.ahead, behindWorld = pose.behind, ahead = aheadWorld.raised(z), behind = behindWorld.raised(z)
       let rawDir = xy(ahead.x - behind.x, ahead.y - behind.y), dirLen = (rawDir.x * rawDir.x + rawDir.y * rawDir.y).squareRoot()
       guard dirLen > 0.001 else { continue }
@@ -4911,12 +4937,15 @@ extension CityRenderer {
     badges.insert(badge, for: key, cost: bitmap.bytesPerRow * bitmap.height)
     return badge }
   private func drawLabels(_ overlay: CanvasInk, _ pass: Pass, palette: AppPalette, avoiding exclusionRects: [CGRect]) { let scale = pass.camera.scale, viewport = pass.visible
-    guard pass.opacity > 0 else { return }
+    // When the individual GPU plots shrink, keep a single small status
+    // label per host rather than disappearing with the street-only details.
+    let compact = pass.opacity < 0.5
     let screen = region(0, 0, viewport.width * scale, viewport.height * scale).cityInset(5), rasterScale = max(1, overlay.displayScale.rounded(.up))
-    let layer = overlay.shaded(pass.opacity * min(1, Double((scale - 0.8) / 0.7)))
+    let layer = overlay.shaded(0.88 + 0.12 * pass.opacity)
     var reserved = exclusionRects
     reserved.reserveCapacity(reserved.count + pass.plan.visiblePlots.count)
     for plot in pass.plan.visiblePlots {
+      if compact && plot.gpuIndex > 1 { continue }
       let z = surfaceZ(plot)
       let corner = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d)
       var anchor = corner.raised(sitePoses[plot.id]?.plane.height(corner) ?? z)
@@ -4926,12 +4955,14 @@ extension CityRenderer {
         guard canyon.depthClip.contains(anchor) else { continue } }
       let foot = pass.camera.apply(anchor)
       guard screen.contains(foot) else { continue }
-      let key = BadgeKey(host: plot.node.name, ordinal: plot.gpuIndex, count: plot.gpuCount, mark: statusMark(for: plot, palette: palette), scale: rasterScale)
+      let key = BadgeKey(host: plot.node.name, ordinal: plot.gpuIndex, count: compact ? 1 : plot.gpuCount, mark: statusMark(for: plot, palette: palette), scale: rasterScale)
       guard let badge = Self.badge(key) else { continue }
-      let origin = xy((foot.x - badge.size.width * 0.5).rounded(), (foot.y + 2).rounded()), frame = CGRect(origin: origin, size: badge.size)
+      let factor = 0.65 + 0.35 * pass.opacity
+      let size = CGSize(width: (badge.size.width * factor).rounded(), height: (badge.size.height * factor).rounded())
+      let origin = xy((foot.x - size.width * 0.5).rounded(), (foot.y + 2).rounded()), frame = CGRect(origin: origin, size: size)
       guard screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
       reserved.append(frame.padded(6, 3))
-      layer.draw(badge.image, in: frame) } }
+      layer.draw(badge.image, in: frame, interpolation: compact ? .low : .none) } }
   private static let reservationMark = (Path.bars([(4, 4, 2, 6), (12, 4, 2, 6), (6, 6, 6, 2)]), tint(0.60, 0.27, 0.09))
   private static let pickupMark = (Path.bars([(3, 6, 12, 3), (10, 4, 4, 2), (5, 9, 2, 2), (11, 9, 2, 2)]), tint(0.17, 0.40, 0.34))
   func drawTelemetryLocators(context: inout CityInk, sink: CitySceneHitSink, size: CGSize, avoiding hud: [CGRect]) -> [CGRect] {

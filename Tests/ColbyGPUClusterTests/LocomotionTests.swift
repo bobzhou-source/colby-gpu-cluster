@@ -666,6 +666,40 @@ import simd
         XCTAssertTrue(waiting.isEmpty)
     }
 
+    func testMotionSheetRespectsForegroundAndSpawnDiscontinuities() throws {
+        let packer = CityMotionPacker(), window = CGRect(x: 0, y: 0, width: 80, height: 80)
+        func frame(_ x: CGFloat) throws -> CGImage {
+            let actor = CityWorldAnchor(x: x, y: 0, z: 0)
+            let box = CityWorldBox(x: x, y: 0, w: 1, d: 1, z0: 0, z1: 1)
+            let item = CitySceneEntity(id: "agent-walker", anchor: actor, box: box)
+            let foot = actor.cityProjected
+            return try XCTUnwrap(CityInk.image(size: window.size, scale: 2) { ink in
+                packer.capture(&ink, viewport: window, enabled: true) { canvas in
+                    canvas.translateBy(x: 40 - foot.x, y: 40 - foot.y)
+                    let body = CGRect(x: foot.x - 4, y: foot.y - 8, width: 8, height: 8)
+                    let paint: (inout CityInk) -> Void = { $0.fill(.init(body), with: .color(.white)) }
+                    if !canvas.paintEntity(item, paint) { paint(&canvas) }
+                    canvas.fill(.init(CGRect(x: foot.x, y: foot.y - 8, width: 4, height: 8)), with: .color(.black))
+                    canvas.sealMotion()
+                }
+            })
+        }
+        func alpha(_ image: CGImage, _ x: Int, _ y: Int) throws -> UInt8 {
+            let data = try XCTUnwrap(image.dataProvider?.data)
+            return CFDataGetBytePtr(data)[image.bytesPerRow * y + 4 * x + 3]
+        }
+        XCTAssertEqual(try alpha(frame(1), 75, 70), 255) // entrance paints directly
+        let base = try frame(1.25)
+        let motion = try XCTUnwrap(packer.result), slice = try XCTUnwrap(motion.slices.first)
+        let image = try XCTUnwrap(motion.image.snapshot())
+        let x = Int((40 - slice.rect.minX) * 2), y = Int((36 - slice.rect.minY) * 2)
+        XCTAssertEqual(try alpha(base, 75, 70), 0) // no ghost on the base
+        XCTAssertEqual(try alpha(image, x - 4, y), 255)
+        XCTAssertEqual(try alpha(image, x + 4, y), 0) // nearer wall stays in front
+        XCTAssertEqual(try alpha(frame(30), 75, 70), 255) // never tween across a respawn
+        XCTAssertNil(packer.result)
+    }
+
     func testCrowdTiers() {
         let height = CityScale.humanHeight
         let one = 1 / (IsoProjection.fz * height)
