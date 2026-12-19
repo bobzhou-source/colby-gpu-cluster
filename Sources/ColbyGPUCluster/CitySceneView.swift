@@ -596,6 +596,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 settleCamera()
             }
         }
+        if let quiet = navigation.wheelQuiet {
+            if quiet < 2 { navigation.wheelQuiet = quiet + 1 }
+            else { navigation.wheelQuiet = nil; settleCamera() }
+        }
         if publish { publishSimulation(at: .now) }
     }
     private func waitUntil(_ date: Date) async -> Bool {
@@ -705,7 +709,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var latest: CityScenePublication?
         var crowdLOD = CrowdLOD()
         var drag: CGSize?, magnification: CGFloat?, target: CityCamera?
-        var deadline: ContinuousClock.Instant?, timer: Task<Void, Never>?
+        // Quiet *presentations*, not elapsed milliseconds. A busy compositor
+        // cannot accidentally finish a wheel gesture between two queued events.
+        var wheelQuiet: UInt8?
         var deferredIngress = false, zoomed = false
         var prefetched: CityBaseDemand?
         // Redistribute the same overscan budget along the axis of motion.
@@ -715,7 +721,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         // Translation does not change the pitch or the world-space crop of
         // the retained planes, so their normal depth-sorted timeline can run.
         var isTranslating: Bool {
-            drag != nil && magnification == nil && deadline == nil &&
+            drag != nil && magnification == nil && wheelQuiet == nil &&
             target?.scale == surface?.detail.origin?.scale
         }
         func hitPoint(_ location: CGPoint, in view: CityCamera) -> CGPoint {
@@ -1181,6 +1187,23 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     settlingLens = target
                     return .centered(on: target.invert(bounds.cityCenter), scale: limit, in: bounds.size)
                 }
+                // On a quick zoom-out the previous close-up can run out of
+                // border before its replacement arrives. Limit only that
+                // part of the zoom, never a translation. Leave the worker's
+                // requested view untouched so the new crop releases it.
+                if target.scale < source.scale, target.scale > atlas * CityBaseLayerPolicy.maxMagnification,
+                   let prior = presentedView, target.scale < prior.scale || settlingLens != nil {
+                    let focus = target.invert(bounds.cityCenter), pivot = source.apply(focus)
+                    let size = detail.layer.bounds.size
+                    let dx = min(pivot.x, size.width - pivot.x), dy = min(pivot.y, size.height - pivot.y)
+                    if dx > 0, dy > 0 {
+                        let floor = source.scale * max(bounds.midX / dx, bounds.midY / dy)
+                        if floor > target.scale, floor <= min(prior.scale, limit) {
+                            settlingLens = target
+                            return .centered(on: focus, scale: floor, in: bounds.size)
+                        }
+                    }
+                }
                 settlingLens = nil
                 return target
             }
@@ -1293,10 +1316,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     }
     private func resetInteraction(focused: Bool) {
         if let target = navigation.target { camera = target; updateBand() }
-        navigation.timer?.cancel()
         navigation.preparation?.cancel()
         navigation.preparation = nil
-        (navigation.timer, navigation.deadline, navigation.target) = (nil, nil, nil)
+        (navigation.wheelQuiet, navigation.target) = (nil, nil)
         navigation.prefetched = nil
         navigation.zoomed = false
         (navigation.drag, navigation.magnification, navigation.deferredIngress) = (nil, nil, false)
@@ -1539,19 +1561,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         publishSound(cameraOnly: true)
         refineCamera(from: previous)
     }
-    private func holdZoom() {
-        navigation.deadline = .now + .milliseconds(28)
-        guard navigation.timer == nil else { return }
-        navigation.timer = Task {
-            while let end = navigation.deadline, end > .now {
-                do { try await ContinuousClock().sleep(until: end) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            navigation.timer = nil
-            navigation.deadline = nil
-            settleCamera()
-        }
-    }
+    private func holdZoom() { navigation.wheelQuiet = 0 }
     private func refineCamera(from previous: CityCamera) {
         guard let target = navigation.target, navigation.preparation == nil else { return }
         var pose = target
@@ -1625,7 +1635,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         }
     }
     private func settleCamera() {
-        guard navigation.drag == nil, navigation.magnification == nil, navigation.deadline == nil,
+        guard navigation.drag == nil, navigation.magnification == nil, navigation.wheelQuiet == nil,
               cameraFlight == nil, let target = navigation.target else { return }
         navigation.preparation?.cancel()
         navigation.preparation = Task {
@@ -1634,7 +1644,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             // voxel rasters already publish asynchronously into the live view.
             navigation.preparation = nil
             guard navigation.target == target, navigation.drag == nil, navigation.magnification == nil,
-                  navigation.deadline == nil, cameraFlight == nil else { return }
+                  navigation.wheelQuiet == nil, cameraFlight == nil else { return }
             navigation.target = nil
             prepareGround(target)
             camera = target
