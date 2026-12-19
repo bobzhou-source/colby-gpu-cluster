@@ -7,7 +7,6 @@ enum AppTheme: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
     private struct Inks {
         let background, surface, elevated, rule, primary, secondary, tertiary, amber, gpu, cpu: UInt32
-        let idle, partial, busy, drain, unknown: UInt32
         let divider, track: Double
         func palette(light: Self? = nil, mono: Bool = false) -> AppPalette {
             func color(_ key: KeyPath<Self, UInt32>, _ opacity: KeyPath<Self, Double>? = nil, alpha: Double = 1) -> Color {
@@ -19,42 +18,36 @@ enum AppTheme: String, CaseIterable, Identifiable {
             return AppPalette(background: color(\.background), surface: color(\.surface), elevated: color(\.elevated), divider: color(\.rule, \.divider),
                 primary: color(\.primary), secondary: color(\.secondary), tertiary: color(\.tertiary), accent: color(\.amber),
                 gpu: color(\.gpu), cpu: color(\.cpu), track: color(\.rule, \.track), sceneChip: color(\.surface, alpha: 0.94),
-                statusTones: .init(idle: color(\.idle), partial: color(\.partial), busy: color(\.busy), drain: color(\.drain), unknown: color(\.unknown)),
+                adapts: light != nil,
                 displayDesign: mono ? .monospaced : .serif, textDesign: mono ? .monospaced : .default)
         }
     }
     private static let paper = Inks(background: 0xF4EFE4, surface: 0xFAF7EF, elevated: 0xEAE3D3, rule: 0x23222B,
         primary: 0x23222B, secondary: 0x6A665D, tertiary: 0x9A958A, amber: 0xA9650B, gpu: 0x3F5878, cpu: 0xA8614A,
-        idle: 0x3F7560, partial: 0xB07C17, busy: 0xBF4A32, drain: 0x776F96, unknown: 0x8E897E, divider: 0.13, track: 0.10)
+        divider: 0.13, track: 0.10)
     private static let soot = Inks(background: 0x1D1C1B, surface: 0x262523, elevated: 0x31302D, rule: 0xEFEADF,
         primary: 0xEFEADF, secondary: 0xA8A398, tertiary: 0x77736B, amber: 0xE9B44C, gpu: 0x8FA6C4, cpu: 0xC98A72,
-        idle: 0x74AD94, partial: 0xD9A441, busy: 0xD8705A, drain: 0x9C95B8, unknown: 0x8A867E, divider: 0.11, track: 0.10)
+        divider: 0.11, track: 0.10)
     private static let graphiteInk = soot.palette()
     private static let inks: [Self: AppPalette] = [.system: soot.palette(light: paper),
         .blueprint: Inks(background: 0x14263F, surface: 0x1A2F4C, elevated: 0x223A5A, rule: 0xDCE8F2,
         primary: 0xE8EFF5, secondary: 0x9DB2C7, tertiary: 0x6F87A0, amber: 0xF2C879, gpu: 0xBFD4E8, cpu: 0xE0A990,
-        idle: 0x86C5B0, partial: 0xE3BE6A, busy: 0xE58F78, drain: 0xA9A6CF, unknown: 0x8296AB, divider: 0.16, track: 0.12).palette(),
+        divider: 0.16, track: 0.12).palette(),
         .terminal: Inks(background: 0x0F130F, surface: 0x151A14, elevated: 0x1D241B, rule: 0xC9E3B8,
         primary: 0xD3E8C4, secondary: 0x8FA583, tertiary: 0x62755A, amber: 0xE8B04A, gpu: 0xA9D18E, cpu: 0x7FB5A6,
-        idle: 0x8CCB7A, partial: 0xD9B352, busy: 0xE0785C, drain: 0x8E9A8A, unknown: 0x6F7C69, divider: 0.14, track: 0.12).palette(mono: true)]
+        divider: 0.14, track: 0.12).palette(mono: true)]
     var palette: AppPalette { Self.inks[self, default: Self.graphiteInk] }
 }
-struct StatusTones { let idle, partial, busy, drain, unknown: Color }
 struct AppPalette {
     let background, surface, elevated, divider, primary, secondary, tertiary, accent, gpu, cpu, track, sceneChip: Color
-    let statusTones: StatusTones, displayDesign: Font.Design, textDesign: Font.Design
+    let adapts: Bool, displayDesign: Font.Design, textDesign: Font.Design
     var own: Color { accent }
     var sceneForeground: Color { primary }
     func display(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font { .system(size: size, weight: weight, design: displayDesign).monospacedDigit() }
     func text(_ size: CGFloat, weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: textDesign).monospacedDigit() }
     func status(_ status: NodeStatus) -> Color {
-        switch status {
-        case .idle: statusTones.idle
-        case .partial: statusTones.partial
-        case .busy: statusTones.busy
-        case .drain: statusTones.drain
-        case .unknown: statusTones.unknown
-        }
+        let inks = CityStateStyle.Code.status(status).sign.pigment.inks
+        return adapts ? .adaptive(light: inks.paper, dark: inks.dark) : Color(hex: inks.dark)
     }
     func ink(_ title: String, _ size: CGFloat, _ weight: Font.Weight, _ color: Color) -> Text { Text(title).font(text(size, weight: weight)).foregroundStyle(color) }
     func caption(_ title: String, size: CGFloat = 11, tint: Color? = nil) -> Text { ink(title, size, .regular, tint ?? secondary) }

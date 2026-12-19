@@ -355,7 +355,7 @@ final class SiteLifecycleTests: XCTestCase {
         let zone = try XCTUnwrap(active.directives.world.containments[id])
         XCTAssertEqual(active.directives.sites[id]?.occupancy, .reserved)
         XCTAssertNil(active.directives.ruinTiers[id])
-        XCTAssertTrue(active.activityText(for: id).contains("Fortified reservation: class"))
+        XCTAssertTrue(active.activityText(for: id).contains("Active reservation: class"))
         XCTAssertEqual(zone.strength, 0)
         XCTAssertEqual(active.directives.world.phase(id), .lockdown)
         XCTAssertTrue(zone.cells.isEmpty)
@@ -607,7 +607,7 @@ final class SiteLifecycleTests: XCTestCase {
         }
     }
 
-    func testFreshVacancyImmediatelyChoosesClearPadInsteadOfPavilionsOrLights() throws {
+    func testFreshVacancyRetainsPavilionsWithoutWorkingLights() throws {
         let initial = observation(0, used: 1, cores: 8)
         let scape = CityScape.build(snapshot: initial.snapshot), paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation(), night = CityPalette.sample(t: 0)
@@ -619,16 +619,12 @@ final class SiteLifecycleTests: XCTestCase {
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
         XCTAssertEqual(frame.directives.sites[vacant.id]?.verifiedIdle, 0)
-        XCTAssertFalse(renderer.power.brownout(vacant.id), "The clear pad must not depend on a decay or outage threshold")
-        XCTAssertEqual(renderer.vacantLot(for: vacant), 0)
-        XCTAssertTrue(renderer.visiblePavilions(for: vacant).isEmpty)
-        XCTAssertNil(renderer.completedChimneyHost(for: vacant))
+        XCTAssertFalse(renderer.power.brownout(vacant.id))
+        XCTAssertNil(renderer.vacantLot(for: vacant))
+        XCTAssertFalse(renderer.visiblePavilions(for: vacant).isEmpty)
         XCTAssertTrue(renderer.voxelBuildingLights(for: vacant, building: pavilion, sample: night).isEmpty)
-        XCTAssertFalse(frame.buildingPlans.keys.contains { $0.plotID == vacant.id })
-        XCTAssertNil(frame.festivalLights[vacant.id])
-        XCTAssertNil(frame.activeCrewByPlot[vacant.id])
-        XCTAssertFalse(frame.agents.contains { $0.plotID == vacant.id && $0.opacity > 0 &&
-            vacant.footprint.contains(CGPoint(x: $0.x, y: $0.y)) })
+        XCTAssertTrue(frame.buildingPlans.keys.contains { $0.plotID == vacant.id })
+        XCTAssertFalse(frame.occupiedRooms.contains { $0.building.plotID == vacant.id })
         XCTAssertNil(renderer.vacantLot(for: active))
         XCTAssertFalse(renderer.visiblePavilions(for: active).isEmpty)
         XCTAssertTrue(frame.buildingPlans.keys.contains { $0.plotID == active.id })
@@ -679,7 +675,7 @@ final class SiteLifecycleTests: XCTestCase {
         }
     }
 
-    func testVacantTerrainReturnsToAWeedyMeadowAndCivicFootingsStayMossy() throws {
+    func testVacancyNeverSelectsTheWeatheredOutagePad() throws {
         let obs = observation(0), world = CityWorldSimulation()
         let scape = CityScape.build(snapshot: obs.snapshot), paths = CitySceneStaticPaths(scape: scape)
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
@@ -690,8 +686,10 @@ final class SiteLifecycleTests: XCTestCase {
             world.reconcile(scape: scape, date: date, reduceMotion: true, observation: sample)
             let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
             (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
-            XCTAssertEqual(renderer.vacantLot(for: plot)?.band, stage)
-            XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
+            XCTAssertEqual(frame.directives.sites[plot.id]?.wear.band, stage)
+            XCTAssertEqual(frame.directives.sites[plot.id]?.surfaceWear, 0)
+            XCTAssertNil(renderer.vacantLot(for: plot))
+            XCTAssertFalse(renderer.visiblePavilions(for: plot).isEmpty)
             XCTAssertNil(frame.directives.world.containments[plot.id])
         }
         func vacantPixels(_ stage: WearBand, down: Bool = false) -> [CityVoxelPixel] {

@@ -620,7 +620,7 @@ enum CityVoxelBuildings {
   private static let slab = Scale.plotSlabHeightTexels
   static var foundationZ: CGFloat { Scale.world(slab) }
   private static let plinth = 14, doorLeafInset = 2, ink: UInt32 = 0x343443, timber: UInt32 = 0x684437, brass: UInt32 = 0xad7946, iron: UInt32 = 0x58616d, stone: UInt32 = 0x989387
-  private static let paper: UInt32 = 0xeed9ad, gold: UInt32 = 0xffbe63, beaconGold: UInt32 = 0xffd27a, crownHeadroom = 151
+  private static let paper: UInt32 = 0xeed9ad, crownHeadroom = 151
   private static let courseHeight = Scale.storeyTexels
   static var maximumCourseRise: CGFloat { Scale.world(3 * courseHeight) }
   enum State: String, Sendable { case free, allocated, drained, unknown, building
@@ -1075,9 +1075,9 @@ enum CityVoxelBuildings {
           stone.window(&s, opening, 4, w - 6, 27, pane, 0x543F37, recess: 4) } } } } }
   static func repairBarrier(beacon: Bool) -> Voxels { .sculpt { s in
     for x in [-11, 9] { s.joint(.init(x - 3, -4, 0, 7, 8, 3, iron, .metal), .init(x, -2, 3, 3, 4, 15, timber, .wood)) }
-    s.box(-14, -2, 9, 28, 4, 7, 0xe6a645, material: .wood)
-    for x in [-11, -2, 7] { for row in 0..<3 { s.box(x + row, 2, 10 + 2 * row, 3, 1, 2, ink) } }
-    s.box(7, -3, 16, 7, 6, 5, 0xffbf63, material: .glass, emission: beacon ? 245 : 15) } }
+    s.box(-14, -2, 9, 28, 4, 7, CityStateStyle.Enamel.stalled, material: .wood)
+    for x in [-5, 2] { s.box(x, 2, 10, 3, 1, 5, ink) }
+    s.box(7, -3, 16, 7, 6, 5, CityStateStyle.Enamel.stalled, material: .glass, emission: beacon ? 245 : 15) } }
   static let radarPedestalHeight = 16
   static func fanPhase(time: Double, utilization: Double, running: Bool) -> Int {
     guard running, utilization > 0 else { return 0 }
@@ -1144,15 +1144,15 @@ enum CityVoxelBuildings {
     let night = Float(light.amount), cold = activity.isStalled
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
-      return [.init(position: design.doorLamp, color: gold, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
+      return [.init(position: design.doorLamp, color: CityStateStyle.Code.draining.sign.pigment.enamel, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
     guard activity.state == .allocated else { return [] }
-    var lights = [source(design.doorLamp, cold ? 0x91aab8 : gold, 116, cold ? 0.12 : 0.60)]
+    var lights = [source(design.doorLamp, cold ? CityStateStyle.Enamel.stalled : CityStateStyle.Enamel.fan, 116, cold ? 0.12 : 0.60)]
     plan?.appendLights(to: &lights, emission: activity.emission)
     guard complete, activity.owner || era == .citadel else { return lights }
     let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
-    if activity.owner, let p = layout.point(for: .ownerLamp) { lights.append(source(XYZ(p), 0xffb43b, 110, 0.78)) }
+    if activity.owner, let p = layout.point(for: .ownerLamp) { lights.append(source(XYZ(p), CityStateStyle.Enamel.owner, 110, 0.78)) }
     if era == .citadel, let crown = layout.crown { let top = design.spireTop(on: design.top(building: building), crown: crown)
-      lights.append(source(SIMD3(Float(crown.x), Float(crown.y), Float(top - 8)), beaconGold, 170, 0.95)) }
+      lights.append(source(SIMD3(Float(crown.x), Float(crown.y), Float(top - 8)), cold ? CityStateStyle.Enamel.stalled : CityStateStyle.Enamel.fan, 170, 0.95)) }
     return lights }
   static func collapse(design: Design, height: Int) -> StructuralDamage {
     let wing = design.wing, frontage = RoofSpan(x: wing.x, y: wing.y, w: design.crossWing ? wing.frontWidth : wing.w, d: wing.d, z: slab + height)
@@ -1742,14 +1742,16 @@ struct RoomEmissionMask: Hashable, Sendable {
     (words, roomTint, roomBoost) = (bits, bits.isEmpty ? 0 : tint, boost) }
   func contains(_ group: Int) -> Bool { let i = group - 1
     return i >= 0 && i >> 6 < words.count && words[i >> 6] & (1 << (i & 63)) != 0 }
-  func color(_ group: Int, reflective: UInt32) -> UInt32 { func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
+  func color(_ group: Int, reflective: UInt32) -> UInt32 {
+    typealias Enamel = CityStateStyle.Enamel
+    func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
     switch UInt16(group) {
-    case Self.fins: return material.heatLight.color(reflective: reflective, warm: 0xdd864b)
-    case Self.indicator: return material.running && !material.stalled ? 0x7bc7a7 : reflective
-    case Self.door: return material.running ? 0x944f3c : reflective
-    case Self.ownerLamp: return material.owner ? tint(0xffb43b) : reflective
-    case Self.lantern, Self.beacon: return tint(material.stalled ? 0x91aab8 : group == Int(Self.lantern) ? 0xffbe63 : 0xffd27a)
-    case Self.transom: return material.running ? tint(0xe4aa46) : reflective
+    case Self.fins: return material.heatLight.color(reflective: reflective, warm: Enamel.heat)
+    case Self.indicator: return material.running && !material.stalled ? Enamel.fan : reflective
+    case Self.door: return material.running ? Enamel.door : reflective
+    case Self.ownerLamp: return material.owner ? tint(Enamel.owner) : reflective
+    case Self.lantern, Self.beacon: return tint(material.stalled ? Enamel.stalled : Enamel.fan)
+    case Self.transom: return material.running ? tint(Enamel.fan) : reflective
     default: return contains(group) ? light.floored(2).color(reflective: reflective, warm: roomTint) : reflective } }
   func emission(_ group: Int, maximum: UInt8) -> UInt8 { let intensity: Int
     switch UInt16(group) {

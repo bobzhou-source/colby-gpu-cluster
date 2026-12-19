@@ -4,9 +4,39 @@ import XCTest
 
 @MainActor
 final class NativeCaptureTests: XCTestCase {
+    func testSiteSignRastersDoNotAliasWhenTheSameHostChangesState() throws {
+        for scale: CGFloat in [1, 2] {
+            var pixels = Set<Data>()
+            for mark in CityStateStyle.Code.allCases {
+                let key = CityRenderer.BadgeKey(host: "n12", ordinal: 1, count: 1, mark: mark, extra: nil, charge: nil, scale: scale)
+                let image = try XCTUnwrap(CityRenderer.badge(key)?.image)
+                let data = try XCTUnwrap(image.dataProvider?.data)
+                XCTAssertTrue(pixels.insert(data as Data).inserted, "Duplicate badge at \(scale)x: \(mark)")
+            }
+        }
+    }
+    func testSiteSignsRemainDistinctWithoutColorAndFillIsMonotone() {
+        typealias Style = CityStateStyle
+        let codes = Style.Code.allCases, signs = codes.map(\.sign)
+        XCTAssertEqual(Set(Style.Marks.order), Set(codes))
+        XCTAssertEqual(Style.Marks.order.count, codes.count)
+        XCTAssertEqual(Set(signs.map(\.bits)).count, signs.count, "Conflicting monochrome glyphs")
+        XCTAssertEqual(Set(signs.filter { $0.pigment == .fault }.map(\.bits)),
+                       Set([Style.Code.failed.sign.bits, Style.Code.fault.sign.bits, Style.Code.wreck.sign.bits]))
+        var summary = Style.Marks()
+        summary.add(.idle); summary.add(.hot); summary.add(.fault)
+        XCTAssertEqual(summary.first, .fault)
+        XCTAssertEqual(Style.Code.ticket(.locked), .locked)
+        XCTAssertNotEqual(Style.Gate.blocked.pigment, Style.Gate.fortified.pigment)
+        XCTAssertNil(Style.charge(nil, steps: Style.gaugeSteps))
+        let fill = (0...4).map { Style.charge(Double($0) / 4, steps: Style.gaugeSteps)! }
+        XCTAssertEqual(fill, fill.sorted()); XCTAssertEqual(Set(fill).count, fill.count)
+        XCTAssertEqual(fill.last, Style.gaugeSteps)
+        XCTAssertEqual((1...4).map { Style.louvres(Double($0) / 4) }, [1, 2, 3, 4])
+    }
     func testConvoyGateClearsPeopleAndUsesTheSameWorldHullForBothJobs() {
-        for red in [true, false] {
-            let box = CityVoxelProps.reservationStanchions(red: red, lit: true).worldBox(at: .zero)
+        for gate in CityStateStyle.Gate.allCases where gate.lamp {
+            let box = CityVoxelProps.reservationStanchions(gate, lit: true).worldBox(at: .zero)
             XCTAssertEqual(box.minZ, 0, accuracy: 0.001)
             XCTAssertEqual(box.maxZ, CityScale.world(CityScale.gateHeight), accuracy: 0.001)
             XCTAssertLessThanOrEqual(box.maxZ, CityScale.humanHeight * 1.2)

@@ -111,8 +111,7 @@ feed below carries all of them.
 An HPC admin can publish the richer JSON feed with the script in
 [`publisher/`](publisher/README.md). It reads `sinfo` and `squeue`, adds
 optional `scontrol` and `sacct` details, then atomically writes `status.json`.
-Point the app at that URL. With accounting history, idle sites can open already
-overgrown (2 hours), derelict (6 hours) or reclaimed (24 hours).
+Point the app at that URL. Accounting history supplies verified idle time without implying structural damage.
 
 The copy-ready `sinfo` command in a node's inspector is SSH-only. Status pages
 and SSH can also show an optional local telemetry file you choose.
@@ -227,8 +226,9 @@ to return to the current cluster.
 Hover or select a plot to compare memory used and available, active crew,
 occupied rooms and jobs waiting here. Packing crates mark work due to end
 within 30 minutes or a queue preparing to board. A time limit or start
-estimate is not a guarantee of availability. Amber beacons announce
-upcoming reservations. A rolling fog bank means the feed
+estimate is not a guarantee of availability. Cyan tickets mark queues. Broken indigo rails announce
+upcoming reservations; solid rails mark active ones. Open the book button
+for the city legend and the meaning of each site sign. A rolling fog bank means the feed
 has gone stale, not that the valley lost power.
 
 Barricades mark a quarantine or work finishing under drain. Boarded
@@ -272,9 +272,8 @@ Operational state is part of the architecture:
   limit distinguishes short workshops from long-running towers. Distributed
   jobs get a glazed skybridge below the eaves where two facades face each
   other across a clear street.
-- **Free** — survey stakes mark cleared GPU foundations. Idle CPU workshops
-  crash onto the riverbed, leaving broken roofs and flooded decks. Weeds
-  gradually reclaim both sites. Streets and lamps decay with their neighbors. Traffic avoids
+- **Free** — GPU workshops keep their roofs and idle CPU islands dock level.
+  An empty shift never wrecks a building. Streets and lamps age separately. Traffic avoids
   reclaimed local spurs but can still cross the district on through-roads.
 - **Unavailable** — broken roofs, exposed timbers, shuttered windows and rubble
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.

@@ -9,6 +9,7 @@ SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
 # Keep the default-deny rules active in new files too. Material pigments in
 # geometry builders are content, unlike a raw colour selected by site state.
 RULES = {
+    'unregistered signal': r'\benqueueHazardBarricade\b|\bmode == \.vacant && ruin == nil|case \.queue: \[\[\.stanchions|enum UFOBeamTint: UInt32|\bStatusTones\b|reservationStanchions\(red:|\bonlookers\s*=|\bstatusMark\(for:|\bfixtureSeed\(stack\)|draw\(\"antenna|\bskyline\s*=\s*\w+\.utf8|\bstyle\.low\s*\+.*\brng\.next\(',
     'local visual zoom': r'\.rasterStride\s*[<>=!]|\bstreetDetail\b|(?<!\* )\b(?:camera|pass\.camera|field)\.scale\s*[<>]=?\s*[1-9]|\bcameraScale\s*[<>]=?\s*[1-9]|\b(?:plan\.band|request\.key\.band)\s*[!=]=\s*\.(?:province|city|street)\b',
     'retired load and heat rules': r'\b(?:CivicActivity|thermalLure|thermalTemperature|hotTemperatureCelsius)\b|\bClusterPressure\.(?:heat|load|recentDuty)\b|\b(?:powerWattsPerDevice|utilizationPercent)\s*(?:\?\?[^\n)]*\))?\s*/\s*\d',
     'retired population rules': r'\b(?:gpuResidents|nodeResidents|staffShare|memoryLots|staffingCapacity)\b',
@@ -17,7 +18,7 @@ RULES = {
     'local threshold': r'\b(?:heat|load|util\w*|busy|temperature\w*|vram\w*|cpuFraction|ramFraction|duty\w*|scale)\s*[<>]=?\s*\d|\bss\([\d.]+,\s*[\d.]+,\s*(?:temp|util|watts|cpu|ram|scale)\w*',
     'local dimensions': r'\bradius:\s*\d|\bExtent\(\s*\d|[*/]\s*58\b|\b(?:let|var)\s+\w*[Tt]exelsPer\w*\s*[:=]',
     'headcount': r'\b(?:let|var)\s+\w*(?:Residents|CrewCap|WorkerCap|CrewCount|WaitingPlaces|PartySize|residents|stations|waitingPlaces)\s*(?::\s*Int\s*)?=\s*[1-9]',
-    'status paint': r'\.(?:busy|partial|idle|drain|unknown|down|failed|allocated|queued|stalled)\s*:\s*(?:0x|Color\(|tint\()|\bStatusTones\(',
+    'status paint': r'\bcase\s+(?:Self\.(?:ownerLamp|indicator|transom|lantern|beacon|fins|door)|\.(?:free|allocated|building|drained)):[^\n]*(?:\b0x[\da-fA-F]{6}|\btint\(\d)|\.(?:busy|partial|idle|drain|unknown|down|failed|allocated|queued|stalled)\s*:\s*(?:0x|Color\(|tint\()|\bStatusTones\(',
 }
 OWNERS = {
     'CityScape': ('SiteFacts', 'SiteLoad', 'SiteCapacity', 'CityScale', 'CityStateStyle'),
@@ -41,9 +42,6 @@ LIMITS = {
         'AgentSystem': 1, 'RenderHarness': 2, 'Renderer': 8, 'Scape': 10,
         'SceneView': 2, 'VoxelCivic': 1, 'WorldDirector': 1,
         'WorldSimulation': 14,
-    },
-    'status paint': {
-        'VoxelCivic': 5,
     },
 }
 

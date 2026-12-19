@@ -721,7 +721,7 @@ private extension Mason {
             s.carve(x: -span, y: -span, z: cut, w: 2*span, d: 2*span, h: Units.texels(form.top)) }
         return s
     }
-    static func signal(_ kind: CivicLandform.Kind, _ color: UInt32, _ glow: UInt8, towers: Int) -> Voxels {
+    static func signal(_ kind: CivicLandform.Kind, _ color: UInt32, _ glow: UInt8, towers: Int, bands: Int) -> Voxels {
         .sculpt(.init(silhouetteInk: false)) { s in
             let lamp = Voxels.Paint.glass(color, glow)
             switch kind {
@@ -739,7 +739,12 @@ private extension Mason {
                         s.paint(-a, y, z, 2*a, min(rib, radius-y), h, paint)
                     }
                 }
-                course(r-rib, sill, eave-sill, .glass(glow == 0 ? color : Civic.mix(color,0xFFE9A8,0.5), glow))
+                // A hooded lantern, not a red fault beacon. Louvres open from the bottom up.
+                course(r-rib, sill, eave-sill, .glass(color, glow / 3))
+                for tier in 0..<bands {
+                    let pitch = (eave - sill) / CityStateStyle.lensBands
+                    course(r-rib, sill + tier * pitch, pitch - 1, lamp)
+                }
                 for side in [-1, 1] {
                     let u = side * (r-rib) - rib/2
                     s.paint(u, -rib/2, sill, rib, rib, eave-sill, frame)
@@ -780,15 +785,15 @@ extension CityRenderer {
         if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
     }
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
-        let form = plot.civicLandform, kind = form.kind, status = plot.facts.status
-        let color: UInt32 = switch status { case .busy: 0xD0563E; case .partial: 0xE4AA46; case .idle: 0x548C74; case .drain: 0x9690B0; case .unknown: 0x3A3F4C }
-        let active = status == .busy || status == .partial, night = sample.night > 0.5
-        let glow: UInt8 = status == .unknown ? 0 : (active ? 160 : 120) + (night ? 60 : 0)
+        let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
+        let color = status.sign.pigment.enamel, active = status == .active || status == .partial
+        let bands = active ? CityStateStyle.louvres(plot.facts.scheduledFill) : 0
+        let glow = CityStateStyle.beacon(status, night: sample.night > 0.5)
         let time = voxelFrame?.time ?? 0, turning = !reduceMotion && (active || status == .idle)
         let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
-        let key = "landmark.\(kind.rawValue).\(color).\(glow).\(form.sockets.count)"
+        let key = "landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(form.sockets.count)"
         drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
-            Mason.signal(kind,color,glow,towers:form.sockets.count) }
+            Mason.signal(kind,color,glow,towers:form.sockets.count,bands:bands) }
         if kind == .pier && active && !reduceMotion {
             var beam = context; beam.opacity *= 0.35
             drawVoxel(context:&beam,key:"landmark.pier.beam",at:at,angle:(Int(time) & 7) * 2,nearbyLights:false) {
@@ -1162,23 +1167,9 @@ enum RuinTier: Int, Comparable, Sendable {
     case quarantined, abandoned, collapsed
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     var dark: Bool { self >= .abandoned }
-    static func tier(for plot: CityPlot) -> Self? { tier(for: plot.node) }
-    static func tier(for node: ClusterNode) -> Self? {
-        // The normalized allocation state omits Slurm suffixes such as +DRAIN and *.
-        let state = (node.schedulerState ?? node.state).lowercased()
-        let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if state.contains("*") || ["down", "not responding", "not_responding", "failed", "failing"].contains(label) { return .collapsed }
-        var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
-        for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
-            switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
-            case "down", "not_responding", "no_resp", "fail", "failed", "failing": return .collapsed
-            case "drained", "drned", "power_down", "powered_down", "offline": dark = true
-            case "drain", "drng", "draining": drain = true
-            default: break
-            } }
-        if dark { return .abandoned }
-        guard drain, !node.plannedMaintenance else { return nil }
-        return node.jobs.contains { $0.state == "RUNNING" } ? .quarantined : .abandoned } }
+    static func tier(for plot: CityPlot) -> Self? { plot.facts.availability?.tier }
+    static func tier(for node: ClusterNode) -> Self? { SiteFacts.Availability.read(node)?.tier }
+}
 extension StructuralDamage {
     var ashMouth: Texel { .init(entrance ?? span.x + span.w / 2, span.maxY - 4, bottom + 14) }
     private func exposeRafters(_ s: inout Voxels, side: Bool, u: Int, rear: Int, z: Int, reach: Int, hot: Bool = false) {

@@ -568,7 +568,7 @@ enum CityVoxelProps {
       s.place((-2, -2, 0, 5, 5, h + 4, .glass(body, glow)), (0, 2, 0, 2, 1, h, .glass(glint, shine)), (-1, -1, -3, 3, 3, 3, .glass(body, glow + UInt8(10 * charge / 16))), x: x + dx, y: y + dy, z: z - h) } }
   static func ownJobPennant(phase: Int) -> Voxels { .sculpt { s in s.place((-6, -5, -8, 12, 10, 11, .metal(0x454451)), (-2, -2, 2, 4, 4, 50, .metal(0xBD9560)), (-3, -3, 50, 6, 6, 5, .metal(0xF0CA72)))
     for i in 0..<10 { let wave = sin(Double(phase - i) * .pi / 4), x = 1 + i * 4, y = Int((wave * Double(min(10, i * 2))).rounded()), z = 44 - i / 2 + Int((wave * 2).rounded())
-      let height = 20 - i, fabric = Ink(i % 3 == 0 ? 0xDA7F25 : 0xEBA533), badge = 8 - abs(4 - i) * 3
+      let height = 20 - i, fabric = Ink(i % 3 == 0 ? CityStateStyle.Pigment.gold.inks.paper : CityStateStyle.Enamel.owner), badge = 8 - abs(4 - i) * 3
       s.place((x, y, z - height, 5, 3, height, fabric), (x, y, z - 3, 5, 4, 3, 0xFFDB7C))
       if badge > 0 { s.paint(x, y + 3, z - 9 - badge / 2, 5, 1, badge, 0xFFF3C5) } } } }
   private static let releaseBeaconStand: [Voxels.Course] = [.init(-8, 16, 16, 10, 0x4A4E53, .metal), .init(2, 8, 8, 17, 0x71797B, .metal), .init(18, 18, 18, 5, 0x52433D, .metal)]
@@ -602,23 +602,34 @@ enum CityVoxelProps {
   static func packedCrate(_ s: inout Voxels, x: Int, y: Int, z: Int, size: Int) { s.paint(x, y, z, size, size, size, .timber(0xAE784A))
     for n in [1, size - 3] { s.lay(.timber(0x714C39), (x, y + size, z + n, size, 1, 2), (x + size, y, z + n, 1, size, 2)) }
     s.place((x + size / 2 - 1, y, z + size, 3, size, 1, .metal(0x3B8279)), (x + size / 2 - 1, y + size, z, 3, 1, size, .metal(0x3B8279)), (x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)) }
-  /// Same posts for reservations, staging bays and caution tape. The lamp sits
-  /// above the tape socket; a locked lane also has a rigid striped crossbar.
-  static func reservationStanchions(red: Bool? = nil, lit: Bool = false, tape: Bool = false) -> Voxels { .sculpt { s in
+  /// The socket and ground hull are common. Only a safety barrier wears hazard stripes.
+  static func reservationStanchions(_ gate: CityStateStyle.Gate, lit: Bool = false) -> Voxels { .sculpt { s in
     let r = Scale.gateHalfSpan, rail = Scale.tapeHeightTexels, stripe = Scale.tapeStripeTexels
-    let shaft = Ink.metal(tape ? Tone.mastSteel : 0xDB7830)
+    let ink = gate.pigment.enamel, shaft = Ink.metal(Tone.mastSteel)
     for x in [-r, r] {
       s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 2, 2, rail, shaft), (-2, -1, rail - 1, 4, 2, 2, edge), x: x)
-      if !tape { s.paint(x - 1, -1, rail - 6, 2, 2, 2, .metal(0xFFF4D4)) }
-      if let red {
-        let lens = Ink.glass(red ? 0xF84436 : 0xFFBD42, lit || red ? 244 : 0)
-        s.place((-2, -2, rail + 1, 4, 4, 1, steel), (-1, -1, rail + 2, 2, 2, 2, lens), x: x) }
+      if gate != .caution { s.paint(x - 1, -1, rail - 6, 2, 2, 2, .metal(ink)) }
+      if gate.lamp {
+        let lens = Ink.glass(ink, lit || gate.double ? 244 : 0)
+        s.place((-2, -2, rail + 1, 4, 4, 1, steel), (-1, -1, rail + 2, 2, 2, 2, lens), x: x)
+      }
     }
     for (i, x) in pitches(-r, r, stripe).enumerated() {
       let w = min(stripe, r - x)
-      s.paint(x, -1, rail, w, 1, 1, Ink(i.isMultiple(of: 2) ? Tone.hazardTape : Tone.stripeDark))
-      if red == true { s.paint(x, -1, rail - 5, w, 2, 3, .metal(i.isMultiple(of: 2) ? 0xECE0C7 : 0xBA453A)) }
-    } } }
+      let tone = gate.dashed && !i.isMultiple(of: 2) ? Tone.stripeDark : gate == .caution ? Tone.hazardTape : ink
+      s.paint(x, -1, rail, w, 1, 1, Ink(tone))
+    }
+    if gate.double { s.paint(-r, -1, rail - 5, 2 * r, 2, 3, .metal(ink)) }
+    switch gate {
+    case .reserved, .fortified, .reservationDue:
+      for x in [-stripe, stripe] { s.paint(x, -1, rail - 2, 1, 2, 5, .metal(ink)) }
+    case .held, .paused:
+      for x in [-2, 1] { s.paint(x, -1, rail - 4, 1, 2, 4, .metal(ink)) }
+    case .boarding:
+      for j in 0..<stripe { s.paint(j, -1, rail-j, 1, 2, 1, .metal(ink)) }
+    default: break
+    }
+  } }
   static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] { let w = Float(width), d = Float(depth), drop = Float(rockDepth(width, depth)), intensity = 0.15 + 0.39 * Float(night)
     return [.init(position: .init(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9, radius: drop * 0.88, intensity: intensity),
         .init(position: .init(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5, radius: drop * 0.84, intensity: intensity * 0.8)] }
@@ -1825,7 +1836,7 @@ extension CityVoxelProps {
   /// Roof safety rail, with the top edge above the adjacent tape line (G4).
   static func barrier() -> Voxels { .sculpt { s in let w = Scale.texels(1.0), h = Scale.voxels(metres: 1.15), post = Ink.metal(Tone.floodMast)
     s.place((-w / 2, -2, 0, 3, 4, h, post), (w / 2 - 3, -2, 0, 3, 4, h, post))
-    for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : Tone.hazardTape)) } } }
+    for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : CityStateStyle.Pigment.haze.enamel)) } } }
   /// Facade outrigger net (1.2 u out, 0.3 u sag) hanging below its sill attachment at z = 0.
   static func net(width w: Int = 43) -> Voxels { .sculpt { s in let mesh = Ink.metal(Tone.netMesh), out = Scale.texels(1.2), sag = Scale.texels(0.3)
     for y in [-w / 2, w / 2 - 1] { s.paint(0, y, 0, out, 1, 1, .metal(Tone.floodMast)) }
@@ -1912,7 +1923,7 @@ extension CityVoxelProps {
 /// Cached native geometry; the same authored box extents drive the physical clearance
 /// and the cluster stamps, including rail and sheet overhangs.
 enum CityDistrictKit: Int, CaseIterable, Sendable {
-  case lantern, stanchions, bench, leaves, crate, beacon
+  case lantern, stanchions, bench, leaves, crate, beacon, queueGate, reliefRail, faultMarker
   case chiller, trench, soot, tower, strobe, coffee, vending, cup, barrier, net, tent
   case blanket, table, planter, garden, lights, stage
   case dispatch, ticket, rails, abyss, rubble, vines, char, fence, sign, overgrowth
@@ -1938,7 +1949,10 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
   private func make() -> Voxels {
     switch self {
     case .lantern: Props.lantern(emission: 145)
-    case .stanchions: Props.reservationStanchions()
+    case .stanchions: Props.reservationStanchions(.paused)
+    case .queueGate: Props.reservationStanchions(.waiting)
+    case .reliefRail: Props.reservationStanchions(.relief)
+    case .faultMarker: Props.strobe(CityStateStyle.Code.fault.sign.pigment.enamel)
     case .bench: Props.bench()
     case .leaves: Props.decal(0xAE9867, material: .foliage, width: 24, depth: 22, ring: true)
     case .crate: .sculpt { s in
@@ -1984,7 +1998,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .shack: Props.shack()
     case .tanShack: Props.shack(variant: 1)
     case .barricade: Props.hazardBarricade(beaconOn: true)
-    case .tape: Props.reservationStanchions(tape: true)
+    case .tape: Props.reservationStanchions(.caution)
     case .ash: Props.decal(0x77746E, width: 25, depth: 24)
     case .scorch: Props.decal(Tone.downChar, ring: true)
     case .manhole: Props.decal(Tone.conduitJacket, width: 12, depth: 12, ring: true)
@@ -2023,15 +2037,15 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
   private static let rows: [[[CityDistrictKit]]] = DurationBank.Axis.allCases.map { axis in
     switch axis {
     case .parked: [[.lantern], [.stanchions], [.bench], [.leaves], [.crate], [.beacon]]
-    case .burn: [[], [.chiller, .strobe], [.trench, .coffee, .vending, .cup], [.soot, .barrier], [.chiller, .tape], [.tower, .tent]]
+    case .burn: [[], [.chiller, .strobe], [.trench, .coffee, .vending, .cup], [.soot, .barrier], [.chiller, .reliefRail], [.tower, .tent]]
     case .calm: [[.blanket], [.table], [.planter], [.garden], [.lights], [.stage]]
-    case .queue: [[.stanchions], [.dispatch], [.ticket], [.rails], [.rails], [.abyss]]
+    case .queue: [[.queueGate], [.dispatch], [.ticket], [.rails], [.rails], [.abyss]]
     case .down: [[.rubble], [.vines], [.char], [.fence], [.sign], [.overgrowth]]
     case .jobless: [[.bedroll, .mat], [.leanTo, .cart], [.tarp, .tanTarp, .barrel], [.soupTable], [.planks], [.shack, .tanShack]]
     case .hazard: [[.barricade], [.tape], [.ash], [.barricade], [.scorch], [.scorch]]
     case .sync: [[.manhole], [.spool], [.spool], [.junction], [.trench], [.pylon]]
     case .throttle: [[.puddle], [.mistSkid], [.mistSkid], [.fan], [.fan], [.fan]]
-    case .fault: [[.barricade], [.repair], [.cones], [.crate], [.scorch], [.repair]]
+    case .fault: [[.faultMarker], [.repair], [.cones], [.crate], [.scorch], [.repair]]
     case .scar: [[.patchBarrel], [.rust], [.patchBarrel], [.patchFence], [.patchFence], [.patchFence]]
     case .vault: [[.cage], [.cage], [.pallet], [.pallet], [.pallet], [.pallet]]
     case .freight: [[.pallet], [.crates], [.stack], [.container], [.container], [.forklift]]
@@ -2065,7 +2079,7 @@ enum CityDistrictRungs {
     func w(_ i: Int) -> Double { k.weight(i, age) }
     let scale = 1 + beta / log1p(LadderKit.ages[5] / k.tau)
     return amounts([(.strobe, w(1)), (.chiller, w(1) * scale), (.coffee, w(2)), (.vending, 2 * w(2)), (.cup, 4 * beta * w(2)),
-                    (.barrier, w(3)), (.net, w(3)), (.soot, w(3) * scale), (.tape, w(4)), (.tower, w(5) * scale), (.tent, w(5) * scale)])
+                    (.barrier, w(3)), (.net, w(3)), (.soot, w(3) * scale), (.reliefRail, w(4)), (.tower, w(5) * scale), (.tent, w(5) * scale)])
   }
 
   static func shantytown(_ age: DurationIntegrator, members: Double) -> [Amount] {

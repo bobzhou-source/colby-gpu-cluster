@@ -291,6 +291,294 @@ struct SiteCapacity: Equatable, Sendable {
 /// Two progressions within a site, not new availability states. Visible
 /// figures are a sample of the conserved population, not extra job claims.
 enum CityStateStyle {
+    // The same key selects the plate glyph, landmark pigment, hover title and legend.
+    enum Pigment: Sendable {
+        case available, work, haze, gold, queue, reserve, wait, fault
+        var inks: (paper: UInt32, dark: UInt32) {
+            switch self {
+            case .available: (0x25694D, 0x79DDB1)
+            case .work: (0x235987, 0x6ABFEB)
+            case .haze: (0x445064, 0xB4BDCA)
+            case .gold: (0x865309, 0xF9CE63)
+            case .queue: (0x006574, 0x6FE4EE)
+            case .reserve: (0x604791, 0xC2ABF7)
+            case .wait: (0x944702, 0xFFB457)
+            case .fault: (0xAE263F, 0xFF7791)
+            }
+        }
+        var enamel: UInt32 { inks.dark }
+        var color: Color { Color(hex: enamel) }
+    }
+    struct Sign: Sendable {
+        let pigment: Pigment, bits: UInt32, label, shape, reading: String
+        init(_ pigment: Pigment, _ bits: UInt32, _ label: String, _ shape: String, _ reading: String) {
+            self.pigment = pigment; self.bits = bits; self.label = label; self.shape = shape; self.reading = reading
+        }
+        // Five rows, MSB at the top left. No dependence on system symbol availability.
+        func forEachPixel(_ put: (Int, Int) -> Void) {
+            for i in 0..<25 where bits & (1 << (24 - i)) != 0 { put(i % 5, i / 5) }
+        }
+    }
+    enum Code: Int, CaseIterable, Sendable {
+        case idle, active, unknown, mine, other, unattributed, queued
+        case held, locked, boarding, upcoming, reserved, maintenance, stalled
+        case stale, hot, limited, fault, draining, drained, down
+        case failed, wreck, starting, ending, lease, partial
+        case running, completed, cancelled, jobError, preparing, relay, closing, stageError
+        var mask: UInt64 { 1 << rawValue }
+        var sign: Sign {
+            switch self {
+            case .idle: .init(.available, 0b01110_10001_10001_10001_01110, "Idle", "Open ring",
+                "No allocation. Skeleton shift and a quiet beacon; not a closed site.")
+            case .active: .init(.work, 0b11111_11111_11111_11111_11111, "Allocated", "Solid square",
+                "Busy bays and lit windows. The underline gives scheduler fill, not measured utilisation.")
+            case .unknown: .init(.haze, 0b01110_10001_00010_00100_00100, "Not reported", "Question mark",
+                "No trustworthy slot assignment. The fill bar is omitted, never drawn empty.")
+            case .mine: .init(.gold, 0b11111_11110_10000_10000_10000, "My job", "Flag",
+                "A bound job or lease matches your identity. A gold pennant marks the site.")
+            case .other: .init(.work, 0b10001_10001_10001_10001_11111, "Other user", "Twin posts",
+                "Work is assigned to another user. No job at this site matches your identity.")
+            case .unattributed: .init(.haze, 0b11111_10101_11010_10000_10000, "Owner unknown", "Notched flag",
+                "Capacity is taken but an owner cannot be confirmed.")
+            case .queued: .init(.queue, 0b11111_10001_01010_10001_11111, "Queued", "Ticket",
+                "Q counts eligible jobs, not a promised placement. The same job can qualify at several sites.")
+            case .held: .init(.queue, 0b11111_01010_00100_01010_11111, "Held", "Hourglass",
+                "A hold or dependency delays entry. A held ticket is not running.")
+            case .locked: .init(.queue, 0b01110_10001_11111_11011_11111, "Long queue", "Padlock",
+                "The lead ticket is over two hours old. A double rail marks age, not a scheduler or device fault.")
+            case .boarding: .init(.queue, 0b11000_01100_00110_01100_11000, "Boarding", "Chevron",
+                "The scheduler indicates imminent entry. Queue figures represent waiting passengers.")
+            case .upcoming: .init(.reserve, 0b01010_11111_10001_10001_11111, "Reservation due", "Calendar",
+                "A broken indigo rail marks a future reservation. The timer counts down to entry.")
+            case .reserved: .init(.reserve, 0b01010_11111_11111_11111_11111, "Reserved", "Solid calendar",
+                "The indigo rail stays up through the active reservation. It does not imply compute load.")
+            case .maintenance: .init(.reserve, 0b10010_11100_01100_01010_10001, "Maintenance", "Spanner",
+                "The site has planned work. This is not a hardware failure.")
+            case .stalled: .init(.wait, 0b11011_11011_11011_11011_11011, "Stalled", "Pause",
+                "Allocated but sustained low activity. Allocation stays visible beneath the pause mark.")
+            case .stale: .init(.haze, 0b01110_10001_00100_00010_00000, "Stale reading", "Broken gauge",
+                "No fresh observation. A missing measurement is not the same as zero.")
+            case .hot: .init(.wait, 0b00100_00100_01110_11111_01110, "Hot", "Thermometer",
+                "Thermal pressure combines available temperature and board-power evidence. Heat is not an error count.")
+            case .limited: .init(.wait, 0b10001_10101_01110_10101_10001, "Throttling", "Narrow fan",
+                "Clock deficit under demand or a throttle flag. An estimate, not proof of a specific fault.")
+            case .fault: .init(.fault, 0b00111_01100_11111_00110_01100, "Hardware warning", "Bolt",
+                "Device fault evidence. The warning does not identify the board when only a host aggregate is known.")
+            case .draining: .init(.reserve, 0b11111_10101_10001_10101_11111, "Draining", "Striped door",
+                "New admissions have stopped while current jobs finish.")
+            case .drained: .init(.reserve, 0b11111_10001_11111_10001_11111, "Drained", "Barred door",
+                "No new assignments. The shell can weather until the node returns.")
+            case .down: .init(.haze, 0b10001_10001_01010_00100_10001, "Down", "Crossed box",
+                "The scheduler reports an offline or unresponsive host. This is separate from simulated damage.")
+            case .failed: .init(.fault, 0b01110_01110_01110_00000_00100, "Failed", "Exclamation",
+                "The scheduler reports failure. This differs from a failed job.")
+            case .wreck: .init(.fault, 0b00100_01010_10001_10101_11011, "Structural damage", "Broken roof",
+                "A simulated collapse or crash, not a scheduler verdict.")
+            case .starting: .init(.work, 0b00100_01110_10101_00100_00100, "Starting", "Up arrow",
+                "A job is configuring. A scaffold marks the first work site.")
+            case .ending: .init(.gold, 0b00100_00100_10101_01110_00100, "Completing", "Down arrow",
+                "A job is winding down. A release estimate alone does not set this mark.")
+            case .running: .init(.work, 0b10000_11100_11111_11100_10000, "Running", "Play triangle",
+                "A job is executing. Its elapsed fraction is distinct from scheduler fill and measured activity.")
+            case .completed: .init(.available, 0b00000_00001_00010_10100_01000, "Job finished", "Tick",
+                "A confirmed successful exit here in the recent event window. The site may already have new work.")
+            case .cancelled: .init(.haze, 0b01110_10011_10101_11001_01110, "Job cancelled", "Slashed circle",
+                "A confirmed cancellation, not a machine failure. The sign expires with the recent event.")
+            case .jobError: .init(.wait, 0b10001_01010_00100_01010_10001, "Job error", "Cross",
+                "Recent unsuccessful exit. The job, not necessarily the machine, failed.")
+            case .preparing: .init(.reserve, 0b01100_10010_01100_00100_00111, "Lease preparing", "Open key",
+                "A request is acquiring resources. This sign does not confirm an allocation.")
+            case .relay: .init(.reserve, 0b10100_01010_00101_01010_10100, "Lease relay", "Double chevron",
+                "A successor is queued. This is not a second running worker.")
+            case .closing: .init(.reserve, 0b00100_01000_11111_01000_00100, "Lease ending", "Return arrow",
+                "Retiring or within the last 30 minutes without a successor. Closure removes the key.")
+            case .stageError: .init(.wait, 0b01001_10010_00000_01001_10010, "Step error", "Broken chain",
+                "The lease reports a nonzero exit for the last step. The allocation can still be active.")
+            case .lease: .init(.reserve, 0b00110_01001_01001_10010_01100, "Lease", "Link",
+                "A retained allocation. The hover lists reported lease stages even if no work is running.")
+            case .partial: .init(.work, 0b11111_11001_11001_11001_11111, "Partly free", "Half pane",
+                "Some resources are allocated. The underline gives the fill to the nearest badge pixel.")
+            }
+        }
+        static func status(_ value: NodeStatus) -> Self {
+            switch value {
+            case .idle: .idle; case .partial: .partial; case .busy: .active
+            case .drain: .drained; case .unknown: .unknown
+            }
+        }
+        static let key: [Self] = [.active, .partial, .idle, .drained]
+        static func ticket(_ wait: QueueLedger.Wait?) -> Self {
+            switch wait { case .held: .held; case .locked: .locked; case .boarding: .boarding; default: .queued }
+        }
+    }
+    static func leasePhase(_ entry: CityLeaseLedger.Entry, at date: Date, lastExit: Int?) -> Code {
+        if let lastExit, lastExit != 0 { return .stageError }
+        if entry.isAcquiring || entry.row.state?.lowercased() == "preparing" { return .preparing }
+        if entry.hasSuccessor { return .relay }
+        if entry.warning(at: date) != nil || ["retiring", "closing", "releasing"].contains(entry.row.state?.lowercased() ?? "") { return .closing }
+        return .lease
+    }
+    static func terminal(_ event: ClusterWorldEvent) -> (sites: [String], code: Code)? {
+        switch event {
+        case let .jobCompleted(_, ids, true, _, _): return (ids, .completed)
+        case let .jobFailedOrCancelled(_, ids, state): return (ids, state.hasPrefix("CANCEL") ? .cancelled : .jobError)
+        default: return nil
+        }
+    }
+    static let audienceLimit = 4
+    /// Glyphs are ordered by urgency, not by hue. No raw readings are consumed in the painter.
+    struct Marks: Hashable, Sendable {
+        private var bits: UInt64 = 0
+        static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
+            .stale, .limited, .hot, .stalled, .stageError, .jobError, .starting, .ending, .reserved, .upcoming,
+            .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
+            .mine, .other, .unattributed, .running, .active, .partial, .idle, .unknown]
+        mutating func add(_ code: Code) { bits |= code.mask }
+        mutating func merge(_ other: Self) { bits |= other.bits }
+        func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
+        var first: Code { Self.order.first(where: contains) ?? .unknown }
+        var text: String { Self.order.compactMap { contains($0) ? $0.sign.label : nil }.joined(separator: " · ") }
+    }
+    static func marks(_ plot: CityPlot, _ frame: CityFrameState, host: Bool = false) -> Marks {
+        let facts = plot.facts, id = plot.id, directives = frame.directives, ledger = directives.telemetry.ledger
+        let site = directives.sites[id], sample = directives.telemetry[id]
+        var result = Marks()
+        result.add(host ? .status(facts.status) : facts.localCode)
+        if let outage = facts.outage { result.add(outage) }
+        if let p = frame.sitePoses[id], p.wreck > 0.5 { result.add(.wreck) }
+        if site?.uncertain == true || sample?.isStale == true { result.add(.stale) }
+        if sample?.isStalled == true { result.add(.stalled) }
+        if sample?.activity.isHot == true { result.add(.hot) }
+        if (site?.deep.fault ?? 0) > 0 { result.add(.fault) }
+        if (site?.deep.throttle ?? 0) > 0 { result.add(.limited) }
+        if let reservation = ledger.reservations[id] { result.add(reservation.phase == .upcoming ? .upcoming : .reserved) }
+        else if site?.fortified == true || directives.telemetry.queueReservationPlotIDs.contains(id) { result.add(.reserved) }
+        if let sample { for lease in sample.leases { result.add(lease.phase) } }
+        if let terminal = frame.terminalSigns[id] { result.add(terminal) }
+        if facts.jobs.contains(where: { $0.state == "RUNNING" }) { result.add(.running) }
+        if sample?.isOwn == true { result.add(.mine) }
+        else if facts.occupied { result.add(facts.jobs.isEmpty ? .unattributed : .other) }
+        if plot.hasStartingJob { result.add(.starting) }
+        if facts.jobs.contains(where: { $0.state == "COMPLETING" }) { result.add(.ending) }
+        if ledger.depth(id) > 0 { result.add(.ticket(ledger.stagingLeads[id].flatMap { lead in frame.observed.map { lead.wait(at: $0) } })) }
+        return result
+    }
+    static func charge(_ fraction: Double?, steps: Int) -> Int? {
+        fraction.map { Int((min(1, max(0, $0)) * Double(steps)).rounded()) }
+    }
+    enum Enamel {
+        static let fan = Code.active.sign.pigment.enamel, heat = Code.hot.sign.pigment.enamel
+        static let owner = Code.mine.sign.pigment.enamel, stalled = Code.stalled.sign.pigment.enamel
+        static let door = Code.active.sign.pigment.inks.paper
+        static func diode(_ state: CityVoxelBuildings.State, stalled: Bool, heat: Float) -> Color? {
+            switch state {
+            case .free: Code.idle.sign.pigment.color
+            case .building: Code.starting.sign.pigment.color
+            case .allocated: stalled ? Code.stalled.sign.pigment.color :
+                RGB.mix(cityRGB(Int(fan)), cityRGB(Int(Self.heat)), Double(min(1, max(0, heat)))).color
+            case .drained, .unknown: nil
+            }
+        }
+    }
+    static let lensBands = 4, gaugeSteps = 16
+    static let badgeWidth: CGFloat = 10, badgePitch: CGFloat = 1.5
+    static let badgeFactors: [CGFloat] = [1, 0.825, 0.65]
+    static func louvres(_ fill: Double) -> Int { max(1, charge(fill, steps: lensBands) ?? 0) }
+    static func beacon(_ code: Code, night: Bool) -> UInt8 {
+        switch code {
+        case .unknown: 0
+        case .active, .partial: night ? 220 : 160
+        default: night ? 180 : 120
+        }
+    }
+    enum Gate: String, CaseIterable, Sendable {
+        case waiting, blocked, held, boarding, reservationDue, reserved, fortified, caution, paused, relief
+        var pigment: Pigment {
+            switch self {
+            case .reservationDue, .reserved, .fortified: .reserve
+            case .waiting, .blocked, .held, .boarding: .queue
+            case .caution, .paused: .wait; case .relief: .haze
+            }
+        }
+        var lamp: Bool { self != .relief && self != .caution }
+        var double: Bool { self == .blocked || self == .fortified }
+        var dashed: Bool { self == .reservationDue || self == .caution }
+        init(_ wait: QueueLedger.Wait) {
+            switch wait { case .locked: self = .blocked; case .held: self = .held
+            case .boarding: self = .boarding; default: self = .waiting }
+        }
+    }
+    enum Page: String, CaseIterable, Sendable {
+        case status = "Signals", hardware = "Hardware", activity = "Activity", events = "Events"
+    }
+    struct Reading: Identifiable, Sendable {
+        let page: Page, title, field, meaning: String
+        var id: String { field + title }
+        init(_ page: Page, _ title: String, _ field: String, _ meaning: String) {
+            self.page = page; self.title = title; self.field = field; self.meaning = meaning
+        }
+    }
+    static let readings: [Reading] = [
+        .init(.hardware, "GPU districts", "GPUTier",
+              "H200 towers, RTX Pro industrial blocks, A100 or L40S mid-rises, L4 towns and small MIG or unclassified lots. VRAM scales each plot; the label gives its host and slot."),
+        .init(.hardware, "CPU islands", "CivicLandform.Kind",
+              "AMD bastion; large Emerald atoll or smaller lantern pier; Cascade terraces; Skylake crater; Broadwell mesa; unknown survey raft. Deck size follows RAM and cores, not current use."),
+        .init(.hardware, "Rooms and berths", "SiteCapacity",
+              "The hardware fixes the space on site. Outdoor figures are only part of its workforce. A room may hold several workers."),
+        .init(.activity, "Jobs and cranes", "ClusterJob.progress",
+              "Hardware sets the footprint. The longest wall limit scales height; rebuilds rise in eighths. The hoist cycles while crews work. Hover separates elapsed and remaining time."),
+        .init(.activity, "W · active crew", "Progression.crew",
+              Progression.crew.precision),
+        .init(.activity, "Q · eligible jobs", "Progression.boarding",
+              Progression.boarding.precision),
+        .init(.activity, "Vehicles and freight", "QueueLedger.Entry",
+              "A ticket can send a car, convoy or boat. Multi-host jobs need more trailer space. A 4+ staging badge counts at least four staged tickets, not all eligible jobs."),
+        .init(.activity, "Shuttles and ferries", "QueueLedger.moorings",
+              "Passenger crossings serve floating sites. A ferry carries a party, not one job. Excursions, docking and traffic can all delay a crossing."),
+        .init(.activity, "Crowds and windows", "Census",
+              "Working hours, memory and daylight shift the balance of commuters, residents and lit rooms. Seats and transport limit the number visible."),
+        .init(.activity, "Couriers and scouts", "Census.queueParty",
+              "The city budgets \(Census.queueParty) visitors per pending job and one courier per two running jobs, rounded up. Routes and available people determine how many reach a gate."),
+        .init(.activity, "Camps and packing", "Camps.reconcile",
+              "Tents house displaced crews. A packing tent is leaving. Failed jobs separately add visitor demand in pairs over the last day. Count the residents in hover, not the tents."),
+        .init(.activity, "Onlookers", "CityStateStyle.audienceLimit",
+              "At most \(audienceLimit) people per active spectacle. They come from nearby residents, not a separate population."),
+        .init(.activity, "Fans, vaults and cables", "SlotEvidence",
+              "Cooling, memory, transfers and links accumulate from device evidence. Bigger fittings mean sustained pressure, not an exact bandwidth."),
+        .init(.activity, "Heat and deck lift", "SiteLoad",
+              "CPU demand raises a deck. GPU heat combines thermometers and power when available. Lifts ease into place, so the exact height can differ from current demand."),
+        .init(.activity, "Shift fatigue", "DurationBank",
+              "Sustained verified work under heat builds soot, steam and tired crews. Months of strain can still change a site; recovery takes time."),
+        .init(.activity, "Wear and recovery", "SiteLifecycle",
+              "Cracks, scaffolding, fragments and repairs track accumulated wear, not a count of failed jobs. The hover gives the latest wear and verified idle duration."),
+        .init(.activity, "Cars and garage", "CityVehicleSystem",
+              "Traffic follows commutes and freight. Added parking decks mean demand has outgrown the available stalls. These are simulated vehicles."),
+        .init(.events, "Kaiju", "KaijuPatrol",
+              "The thermal beast favours hot GPU sites. Its patrol, beam and flinches reflect simulated heat and storms. There is no creature per device."),
+        .init(.events, "Moss golem", "CityWorldDirector.Golem",
+              "The golem responds to CPU load, restoration and threats. Runes indicate its current action; hover for the reason."),
+        .init(.events, "Cthulhu and tentacles", "WorldState.cthulhuReason",
+              "GPU scarcity and waiting jobs wake the abyss. The rise and reach show pressure over time, not queue length alone."),
+        .init(.events, "Yellow King", "CityCarcosaCourt",
+              "Outages feed the court. Dread spreads as trouble persists. This is separate from waiting for a busy node."),
+        .init(.events, "Meteors, dragons and stars", "CityFantasyFrame",
+              "Job starts, endings and personal milestones trigger brief flights, impacts or stars. The same job can have more than one effect."),
+        .init(.events, "UFOs and crop circles", "CityWorldDirector.UFOEvent",
+              "A retained lease or a visit can bring a craft and scouts. Hover distinguishes the event from an ordinary shuttle."),
+        .init(.events, "Fairy ring and fireflies", "CityFantasyFrame.FairyRing",
+              "More spare GPUs brighten the ring. The glow levels off; the exact free count is in the header."),
+        .init(.events, "Zombies and cordons", "WorldState",
+              "Failures can trigger a simulated outbreak. Injuries, remains and responders are consequences of the simulation, not extra job failures."),
+        .init(.events, "Hospital and triage", "WorldSnapshot.medicine",
+              "Doctors and ambulances answer simulated injuries. Tents mark overflow. Patients are people, not a measure of failed nodes."),
+        .init(.events, "Fire and smoke", "WorldField",
+              "Tall flames and emergency lamps mark a spreading incident. Soot and exhaust show long-term load. A small camp hearth is not an alarm."),
+        .init(.events, "Weather and lightning", "ClusterPressure.queue",
+              "Pressure builds storms. Light, season and temperature influence rain, snow, puddles and ice. These are not observations of local weather."),
+        .init(.events, "Birds, ducks and pets", "CityWildlife",
+              "Ambient life follows the time, habitat and weather. It carries no scheduler status. Small details disappear before buildings and warning signs."),
+    ]
+
     enum Progression: CaseIterable {
         case crew, boarding
         var source: String {
@@ -336,6 +624,44 @@ struct SiteLoad: Sendable, Equatable {
 /// Values shared by hover, motion and attendance. A zero reading and missing
 /// telemetry are intentionally different, including on an empty host.
 struct SiteFacts: Sendable {
+    enum Availability: Sendable {
+        case draining, drained, failed, down
+        var tier: RuinTier {
+            switch self { case .draining: .quarantined; case .drained: .abandoned; case .failed, .down: .collapsed }
+        }
+        var code: CityStateStyle.Code {
+            switch self { case .draining: .draining; case .drained: .drained; case .failed: .failed; case .down: .down }
+        }
+        static func read(_ node: ClusterNode) -> Self? {
+            // Preserve Slurm suffixes, including IDLE+DRAIN and a non-responding host (*).
+            let state = (node.schedulerState ?? node.state).lowercased()
+            let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if ["failed", "failing"].contains(label) { return .failed }
+            var down = state.contains("*") || ["down", "not responding", "not_responding"].contains(label)
+            var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
+            for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
+                switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
+                case "fail", "failed", "failing": return .failed
+                case "down", "not_responding", "no_resp": down = true
+                case "drained", "drned", "power_down", "powered_down", "offline": dark = true
+                case "drain", "drng", "draining": drain = true
+                default: break
+                }
+            }
+            if down { return .down }
+            if dark { return .drained }
+            guard drain, !node.plannedMaintenance else { return nil }
+            return node.jobs.contains { $0.state == "RUNNING" } ? .draining : .drained
+        }
+    }
+    let availability: Availability?, outage: CityStateStyle.Code?
+    var localCode: CityStateStyle.Code {
+        switch mode {
+        case .vacant: .idle; case .lit: .active; case .half: .partial
+        case .unknown: .unknown; case .closed: outage ?? .drained
+        }
+    }
+
     let load: SiteLoad
     let cpu, memory: SchedulerAllocation?
     let cpuFraction, ramFraction: Double?
@@ -366,6 +692,9 @@ struct SiteFacts: Sendable {
     }
     init(_ node: ClusterNode, mode: CityMode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
+        let condition = Availability.read(node)
+        availability = condition
+        outage = condition?.code ?? (node.plannedMaintenance ? .maintenance : node.status == .drain ? .drained : nil)
         cpuSite = node.kind == .cpu
         cpuFraction = Self.fraction(cpu)
         ramFraction = Self.fraction(memory)
@@ -497,7 +826,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 let block = CityBlock(node: node, district: district, plotIDs: units.map { $0.id }, bounds: (origin.x, y, grid.width, grid.depth))
                 for (i, unit) in units.enumerated() {
                     let (id, resource, style, capacity) = unit, site = ledger.sites[id]!, p = grid.origin(i, in: origin)
-                    let scale = CityPlot.wallLimitHeight(site.jobs), base = buildings(style, id, node.name)
+                    let scale = CityPlot.wallLimitHeight(site.jobs), base = buildings(style, id)
                     let masses = scale == 1 ? base : base.map { $0.withHeight(scale) }
                     plots.append(.init(node: site.scoped(node), bindingConfidence: site.binding, gres: resource,
                         gpuIndex: i + 1, gpuCount: count, plotID: id, x: p.x, y: p.y, w: style.width, d: style.depth, mode: site.mode, buildings: masses, hasCrane: style.hasCrane,
@@ -626,10 +955,10 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
     fileprivate static func plotID(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> String {
         if let first = node.gres.first, resource == first { return node.gres.count == 1 && resource.count == 1 ? node.id : "\(node.id)-gpu\(ordinal)" }
         return "\(node.id)-\(resource.gpuType)-gpu\(ordinal)" }
-    private static func tiers(for height: CGFloat, random: inout CityRandom.Mulberry32) -> [Tier] {
+    private static func tiers(for height: CGFloat) -> [Tier] {
         guard height >= 6.5 else { return [.init(f0: 0, f1: 1, inset: 0)] }
-        let first = CGFloat(0.48 + random.next() * 0.12), second = height >= 9 ? min(0.88, first + CGFloat(0.25 + random.next() * 0.10)) : 1
-        let inset = CGFloat(0.25 + random.next() * 0.25), top = inset + CGFloat(0.25 + random.next() * 0.25)
+        let first: CGFloat = 0.54, second: CGFloat = height >= 9 ? 0.84 : 1
+        let inset = CityScale.world(CityScale.humanShoulderTexels), top = inset * 2
         var tiers = [Tier(f0: 0, f1: first, inset: 0), Tier(f0: first, f1: second, inset: inset)]
         if height >= 9 { tiers.append(.init(f0: second, f1: 1, inset: top)) }
         return tiers }
@@ -652,33 +981,36 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         }
         for i in result.indices { result[i].revealStage = CityDensity.revealStage(index: i, baseline: baselineTreeCount, total: result.count) }
         return result }
-    private static func buildings(_ style: DistrictStyle, _ id: String, _ node: String) -> [BuildingSpec] {
+    private static func buildings(_ style: DistrictStyle, _ id: String) -> [BuildingSpec] {
         let cellW = (style.width - 2) / CGFloat(style.columns), cellD = (style.depth - 2) / CGFloat(style.rows)
-        let seed = CityRandom.stringHash(id), facades = style.facadeFamilies, skyline = node.utf8.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1) } &* 31
+        let seed = CityRandom.stringHash(id), facades = style.facadeFamilies
         func origin(_ index: Int, _ cell: CGFloat, _ size: CGFloat, _ draw: Double) -> CGFloat {
             let start = 1 + CGFloat(index) * cell, jitter = CGFloat((draw - 0.5) * 0.30) * cell
             return min(max(start, start + (cell - size) / 2 + jitter), start + cell - size) }
         var result = (0..<style.count).map { i -> BuildingSpec in
             var rng = CityRandom.Mulberry32(seed: (seed ^ UInt32(i)) &* 0x9E37_79B9)
-            let w = cellW * CGFloat(0.70 + 0.24 * rng.next()), d = cellD * CGFloat(0.68 + 0.24 * rng.next())
+            // The plant, service wing and office have fixed envelopes for identical hardware.
+            // A job can grow a building; renaming a host or moving the camera cannot.
+            let rank = CGFloat((i + 1) % baselineBuildingCount) / CGFloat(baselineBuildingCount - 1)
+            let w = cellW * (0.79 + 0.08 * rank), d = cellD * (0.84 - 0.08 * rank)
             let x = origin(i % style.columns, cellW, w, rng.next()), y = origin(i / style.columns, cellD, d, rng.next())
-            let base = style.low + CGFloat(rng.next()) * (style.high - style.low), variation = CGFloat(Double((skyline &+ i &* 7919) % 1000) / 1000)
-            let h = base * (0.85 + 0.3 * variation) * buildingHeightScale, crack = rng.next() < 0.25
-            let levels = tiers(for: h, random: &rng), facade = facades[Int(rng.next() * Double(facades.count))]
+            let h = (style.low + rank * (style.high - style.low)) * buildingHeightScale
+            let crack = rng.next() < 0.25, levels = tiers(for: h), facade = facades[Int(rng.next() * Double(facades.count))]
             return BuildingSpec(ox: x, oy: y, bw: w, bd: d, h: h, crackSeed: crack, facade: facade, tiers: levels,
                 revealStage: CityDensity.revealStage(index: i, baseline: baselineBuildingCount, total: style.count)) }
         let shortest = result.indices.min { result[$0].h < result[$1].h }
+        let tallest = result.indices.max { result[$0].h < result[$1].h }
         for i in result.indices { let b = result[i], prefix = "\(id)-fixture-\(i)"
             func draw(_ key: String) -> Double { fixtureSeed("\(prefix)-\(key)") }
             func mount(_ key: String, _ gap: CGFloat, _ make: (CGFloat, CGFloat) -> RoofFixture) {
                 let inset = b.tiers.last?.inset ?? 0
                 result[i].fixtures.append(make(fixtureOffset(key, "x", b.bw / 2 - inset - gap),
                                                fixtureOffset(key, "y", b.bd / 2 - inset - gap))) }
-            if b.h >= 8, draw("antenna") < 0.60 {
-                result[i].fixtures.append(.antennaMast(height: 1.2 + CGFloat(draw("antenna-height")) * 1.2)) }
+            if i == tallest, b.h >= CityScale.roofMast.threshold {
+                result[i].fixtures.append(.antennaMast(height: CityScale.roofMast.height)) }
             if draw("ac") < 0.55 { for n in 0..<(draw("ac-count") < 0.5 ? 1 : 2) { mount("\(prefix)-ac-\(n)", 0.45, RoofFixture.acUnit) } }
             let stack = "\(id)-smokestack"
-            if i == shortest, fixtureSeed(stack) < 0.40 { mount(stack, 0.4, RoofFixture.smokestack) } }
+            if i == shortest, i != tallest { mount(stack, 0.4, RoofFixture.smokestack) } }
         return result }
     private static func fixtureOffset(_ key: String, _ axis: String, _ reach: CGFloat) -> CGFloat {
         CGFloat(fixtureSeed("\(key)-\(axis)") * 2 - 1) * max(0, reach) }
@@ -1354,6 +1686,7 @@ enum CityScale {
     static func voxels(metres: CGFloat) -> Int { Int((metres / metresPerTexel).rounded()) }
     // A storey is one authored façade course, not the height of its doorway.
     static let storeyTexels = 58
+    static let roofMast = (threshold: world(5 * storeyTexels), height: world(storeyTexels))
     enum PierLens {
         static let height: CGFloat = 6.2
         static let sill = 191, radius = storeyTexels / 3, rib = radius / 4

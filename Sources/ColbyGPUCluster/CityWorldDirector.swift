@@ -647,8 +647,10 @@ extension CityWorldDirector {
             (score, best) = (weight, .init(plotID: p.id, reasonText: "Thermal beast · \(p.node.name) · \(detail)")) } }
     struct KaijuSalute: Equatable, Sendable { static let duration = 2.6
         let start: Date, reasonText: String }
-    enum UFOBeamTint: UInt32, Sendable { case cyan = 0x59E8F6, marigold = 0xFFDB68, amber = 0xFFAC43, coral = 0xFF7970
-        var rgb: UInt32 { rawValue }
+    enum UFOBeamTint: Sendable { case cyan, marigold, amber
+        var rgb: UInt32 {
+            switch self { case .cyan: CityStateStyle.Pigment.work.enamel; case .marigold: CityStateStyle.Pigment.gold.enamel; case .amber: CityStateStyle.Pigment.wait.enamel }
+        }
         var pigment: RGB { RGB(r: Double((rgb >> 16) & 255), g: Double((rgb >> 8) & 255), b: Double(rgb & 255)) } }
     struct UFOEvent: Equatable, Sendable { let x, y, altitude, beam: CGFloat
         var tint: UFOBeamTint = .cyan, reasonText = "", visible = true

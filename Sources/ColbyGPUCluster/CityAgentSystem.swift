@@ -14,13 +14,13 @@ struct Census: Sendable, Equatable {
     return Int(Double(workers) * breakShare * u * u * (3 - 2 * u)) }
   static func shift(_ hour: Double) -> Double { let x = min(abs(hour - 8.5), abs(hour - 17.5)) / 0.75
     return max(0.15, 0.6 * exp(-x * x)) }
-  var residents = 0, workers = 0, curb = 0, leisure = 0, queue = 0, couriers = 0, commuters = 0, campers = 0, strollers = 0, pairs = 0, scholars = 0, onlookers = 0
-  var street: Int { curb + leisure + queue + couriers + commuters + campers + strollers + 2 * pairs + scholars + onlookers }
-  init(_ districts: some Sequence<District>, pending: Int, running: Int, failed: Int, day: Double, hour: Double, incidents: Int = 0) {
+  var residents = 0, workers = 0, curb = 0, leisure = 0, queue = 0, couriers = 0, commuters = 0, campers = 0, strollers = 0, pairs = 0, scholars = 0
+  var street: Int { curb + leisure + queue + couriers + commuters + campers + strollers + 2 * pairs + scholars }
+  init(_ districts: some Sequence<District>, pending: Int, running: Int, failed: Int, day: Double, hour: Double) {
     for d in districts { residents += d.residents; workers += d.workers; curb += d.curb; leisure += d.leisure(day) }
     let h = Double(residents); queue = Self.queueParty * pending; couriers = (running + 1) / 2; campers = 2 * ((failed + 1) / 2)
     commuters = Int((0.12 * Self.shift(hour) * h).rounded()); strollers = Int((Self.strollShare * h * day).rounded())
-    pairs = Int((0.02 * h * day).rounded()); scholars = Int((0.05 * h * day).rounded()); onlookers = 4 * incidents } }
+    pairs = Int((0.02 * h * day).rounded()); scholars = Int((0.05 * h * day).rounded()) } }
 struct CityAgentDrivers: Sendable, Equatable { var pedestrianUmbrellas = false, pedestrianHurryFactor = 1.0, pendingGPU = 0, pendingCPU = 0
   var ownJobPlotIDs: [String] = [], activePlotIDs: [String] = [], drainedPlotIDs: [String] = [], civicPlotIDs: [String] = [], celebrations: [String: Date] = [:]
   var arrivals: [String: Date] = [:], busyPlotIDs: [String] = [], events: [StampedWorldEvent] = []
@@ -1546,7 +1546,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     guard recruit else { hasOnlookers = !takenPosts.isEmpty; return }
     nextRecruit = stepDate + 1
     for s in incidents where !drivers.reduceMotion {
-      var needed = 4 - takenPosts.count(where: { $0.0 == s })
+      var needed = CityStateStyle.audienceLimit - takenPosts.count(where: { $0.0 == s })
       guard needed > 0 else { continue }
       let band = s.radius + 1...s.radius + 22
       watchCandidates.removeAll(keepingCapacity: true)
@@ -3740,6 +3740,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     let time = Motion.cycle(date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date)), period: 86400)
     failures.removeAll { date.timeIntervalSince($0) >= 86400 }
     return Census(districts.values, pending: pendingCount, running: running, failed: failures.count, day: 1 - 0.65 * night, hour: time / 3600) }
+  var failuresInDay: Int { failures.count }
   func noteFailure(_ date: Date) { failures.append(date) }
   private var roster = Roster(), outbound: [String: Crew] = [:], landings: [String: Landing] = [:]
   private var transit: Places = [:], duty: Places = [:], inVehicles: Places = [:], onFoot: Places = [:], onBreak: [String: String] = [:]

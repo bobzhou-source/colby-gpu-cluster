@@ -112,6 +112,8 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(signals["n1-gpu3"]?.leases.first?.state, "acquiring")
         XCTAssertEqual(signals["n1-gpu1"]?.leases.first?.id, "b")
         XCTAssertEqual(signals.nextLeaseExpiry, now.addingTimeInterval(120))
+        XCTAssertEqual(signals["n1-gpu3"]?.leases.first?.phase, .preparing)
+        XCTAssertEqual(signals["n1-gpu1"]?.leases.first?.phase, .closing)
         let events = ClusterWorldEvent.diff(previous: empty, current: next,
                                             identity: identity, at: now)
         XCTAssertEqual(events, [.leaseAcquired(leaseID: "b", plotID: "n1-gpu1")])
@@ -235,7 +237,7 @@ final class CityEconomyIntegrationTests: XCTestCase {
         XCTAssertEqual(expired.directives.telemetry[try XCTUnwrap(scape.plots.first).id]?.isStale, true)
     }
 
-    func testSuccessiveDeviceReleasesRemoveOnlyReclaimedInventory() throws {
+    func testSuccessiveDeviceReleasesKeepUnoccupiedBuildings() throws {
         let world = CityWorldSimulation()
         var scape = CityScape.build(snapshot: CityScenario.decaySnapshot(date: now, used: 5))
         for step in 0...4 {
@@ -256,9 +258,9 @@ final class CityEconomyIntegrationTests: XCTestCase {
             XCTAssertEqual(frame.runtimeEra(plotID: plot.id), .idle)
             XCTAssertFalse(frame.occupiedRooms.contains { $0.building.plotID == plot.id })
         }
-        let reclaimed = try XCTUnwrap(free.last)
-        XCTAssertFalse(frame.buildingPlans.keys.contains { $0.plotID == reclaimed.id })
-        XCTAssertNil(frame.festivalLights[reclaimed.id])
-        XCTAssertNil(frame.directives.ruinTiers[reclaimed.id])
+        for plot in free {
+            XCTAssertTrue(frame.buildingPlans.keys.contains { $0.plotID == plot.id })
+            XCTAssertNil(frame.directives.ruinTiers[plot.id])
+        }
     }
 }

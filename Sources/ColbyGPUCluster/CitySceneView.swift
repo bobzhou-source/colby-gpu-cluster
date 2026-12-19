@@ -428,6 +428,48 @@ struct CitySceneView: View {
         return scape.plots.lazy.map(CitySceneStaticPaths.renderBounds)
             .reduce(staticPaths.projectedGroundBounds) { $0.union($1) } } }
 
+private struct CityKey: View {
+    private typealias Style = CityStateStyle
+    @State private var page = Style.Page.status
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Reading the city").font(.headline)
+            Picker("Section", selection: $page) {
+                ForEach(Style.Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented)
+            Text("Zoom out for site signs. Zoom in for crews and equipment. Hover for exact values.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if page == .status {
+                        ForEach(Style.Marks.order, id: \.self) { code in
+                            let sign = code.sign
+                            HStack(alignment: .top, spacing: 10) {
+                                Canvas { context, _ in
+                                    sign.forEachPixel { x, y in
+                                        context.fill(Path(CGRect(x: 5+x*3, y: 5+y*3, width: 3, height: 3)),
+                                            with: .color(Color(hex: sign.pigment.inks.paper)))
+                                    }
+                                }.frame(width: 25, height: 25).background(CalmCityStyle.paper.color, in: RoundedRectangle(cornerRadius: 4))
+                                row(sign.label, sign.reading)
+                            }
+                        }
+                    } else {
+                        ForEach(Style.readings) { item in
+                            if item.page == page { row(item.title, item.meaning) }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
+            }.id(page)
+        }.padding(14).frame(width: 375, height: 380)
+    }
+    private func row(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.callout.weight(.semibold))
+            Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
 private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalette
     var isObscured: Bool
     let director: CitySceneDriver
@@ -472,6 +514,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var lastSoundSimulation: ContinuousClock.Instant?
     @State private var lastSoundCamera: CityCamera?
     @State private var soundHovered = false
+    @State private var readingGuide = false
 
     private var worldBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
     private var hasViewport: Bool { viewportSize.width > 0 && viewportSize.height > 0 }
@@ -1422,6 +1465,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             tabButton("minus", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
             tabRule(width: 14, height: 0.5)
             tabButton("viewfinder", help: "Fit city", action: resetFromControl)
+            tabRule(width: 14, height: 0.5)
+            tabButton("book", help: "Reading the city") { readingGuide.toggle() }
+                .popover(isPresented: $readingGuide, arrowEdge: .leading) { CityKey() }
             if isSceneLive {
                 tabRule(width: 14, height: 0.5)
                 tabButton(enabled ? "speaker.wave.2.fill" : "speaker.slash.fill",

@@ -1058,7 +1058,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 plot.enter(allocated ? .occupied : .vacant, clock.simTime)
             } else if recovered || arrival && (containments[id]?.strength ?? 0) == 0 && needsRepair {
                 plot.enter(.swept, clock.simTime); changing.insert(id)
-            } else if arrival && plot.life == .vacant { plot.enter(.foundations, clock.simTime); changing.insert(id) }
+            } else if arrival && plot.life == .vacant { plot.enter(.occupied, clock.simTime) }
             else if strength == 0 && plot.life == .infested { plot.enter(craters[id] != nil ? .impacted : .occupied, clock.simTime) }
             if let duty = pressure.duty, !p.isCivic && !pressure.locked {
                 plot.retarget(duty)
@@ -2396,7 +2396,17 @@ final class CityWorldSimulation {
     private var ufoVisit: Date?
     private var burner: Date?
     private var wakeSignal = Director.EasedSignal<Double>(from: 0, to: 0, start: .distantPast)
-    private(set) var recentEvents: [StampedWorldEvent] = []
+    private(set) var recentEvents: [StampedWorldEvent] = [] {
+        didSet {
+            guard recentEvents.count != oldValue.count || recentEvents.last != oldValue.last else { return }
+            terminalSigns.removeAll(keepingCapacity: true)
+            for stamp in recentEvents {
+                guard let event = CityStateStyle.terminal(stamp.event) else { continue }
+                for id in event.sites { terminalSigns[id] = event.code }
+            }
+        }
+    }
+    private var terminalSigns: [String: CityStateStyle.Code] = [:]
     private(set) var mythicEvents: [StampedWorldEvent] = []
     private(set) var eventSerial = 0
     private(set) var sites: ByPlot<SiteLifecycle> = [:]
@@ -2729,8 +2739,8 @@ final class CityWorldSimulation {
                 if confirmed { finish(job, ids, own: own, violent: false) }
             case let .jobFailedOrCancelled(job, ids, state):
                 crewLedger.noteTerminal(job.id, state)
-                crewLedger.noteFailure(date)
                 let violent = CityBlockPower.isIncident(state)
+                if violent { crewLedger.noteFailure(date) }
                 mark(ids, job, violent ? Cue.hazardExit : Cue.gentleExit)
                 if violent { finish(job, ids, own: false, violent: true) }
             case let .departedUnknown(job, ids):
@@ -3263,7 +3273,7 @@ final class CityWorldSimulation {
         }
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             figures: .init(people), vehicles: cars, buildingPlans: framePlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: livePoses, ruinAprons: observedSignals.ruinAprons,
-            activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
+            observed: date, failuresInDay: crewLedger.failuresInDay, terminalSigns: terminalSigns, activeCrewByPlot: crewLedger.activeCrewByPlot, crowd: lod,
             wildlife: .init(d, policy: policy, paths: p, date: date, still: still,
                             riverTempo: vitals.riverTempo, takeoff: &takeoff),
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
@@ -3287,9 +3297,9 @@ final class CityWorldSimulation {
         return .init(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind),
               signals: mythicEvents.isEmpty ? s : s.applying(events: mythicEvents, date: date),
               date: date, beat: beat, showcase: showcase, reduceMotion: reduceMotion) } }
-extension CityPlot { var hasStartingJob: Bool { node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
+extension CityPlot { var hasStartingJob: Bool { facts.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
     func isClearedGPU(ruin: RuinTier?, site: SiteLifecycle?) -> Bool {
-        !isCivic && mode == .vacant && ruin == nil && site?.occupancy != .reserved } }
+        !isCivic && ruin?.dark == true && site?.surfaceWear.footingsOnly == true } }
 enum CityLiveLayer: Int, Comparable { case world, aerial, overlayUI
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
@@ -3380,6 +3390,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   }
   let vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
+  var observed: Date? = nil, failuresInDay = 0, terminalSigns: [String: CityStateStyle.Code] = [:]
   var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
   var wildlife = CityWildlife()
   let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
@@ -3401,9 +3412,8 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
     var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
     if includesQueue { text += " · \(queue.depth(id)) queued here" }
     if let r = queue.reservations[id] {
-      let phase = r.phase == .upcoming ? "Reservation" : "Fortified reservation"
       let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
-      text += " · \(phase): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
+      text += " · \(r.title): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
     return text }
   func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false) } }
 struct ClusterVitals: Equatable, Sendable {
@@ -3586,7 +3596,7 @@ enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHe
         return stack } }
 extension CityRenderer {
     func drawSuccession(context: inout CityInk, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteLifecycle?) {
-        guard site?.occupancy == .free, wear > 0 else { return }
+        guard site?.health != nil, wear > 0 else { return }
         let variant = cityStableByteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale)
         let layout = wear.footingsOnly ? p.civicArchetype : nil, key = "site.ground.\(w).\(d).\(wear.wearByte).true.\(variant).\(layout?.rawValue ?? "")"
         drawVoxel(context: &context, key: key, at: IsoProjection.project(p.x, p.y, z), surfaceZ: z, scale: scale, nearbyLights: false) {
@@ -3749,16 +3759,18 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
     var scorchTarget: UInt8 {
         UInt8(clamping: downFor > 7200 ? Int(200 * Curve.extend(outageDepth / log1p(5.0), headroom: 0.275)) : 0)
     }
-    var wear: Wear {
+    private var structuralWear: Wear {
         let down = axes[.down]
         // Continue past the last knot at the log slope, independent of decal saturation.
         let s = 200 * outageDepth / log1p(5.0)
         let outage = down.age <= 7200 ? 0.1 * max(0, down.age - 3600) / 3600 :
             s <= 67 ? 0.1 + 0.15 * s / 67 : 0.25 + 0.20 * (s - 67) / 67
-        return Wear(max(axes[.jobless].depth(tau: 1800) / log1p(672.0), outage))
+        return Wear(outage)
     }
-    // Occupants reopen their access immediately; the residual age decays in the bank.
-    var surfaceWear: Wear { occupancy == .free || health != nil ? wear.voxelWear : 0 }
+    // Quiet streets lose passing trade, not the roofs of healthy workshops.
+    var wear: Wear { max(Wear(axes[.jobless].depth(tau: 1800) / log1p(672.0)), structuralWear) }
+    var frontageWear: Wear { occupancy == .free || health != nil ? wear.voxelWear : 0 }
+    var surfaceWear: Wear { health == nil ? 0 : structuralWear.voxelWear }
 }
 final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
@@ -4098,7 +4110,7 @@ struct ClusterState: Sendable {
                 state.signals.record(p, site)
                 CityWorldDirector.KaijuLure.consider(p, node, burn: site.axes[.burn], score: &score, best: &state.signals.thermal)
                 let wear = site.surfaceWear
-                if wear > 0 { state.roads[id] = wear }
+                if site.frontageWear > 0 { state.roads[id] = site.frontageWear }
                 if wear.shellLost { state.reclaimed.insert(id) }
                 if p.isClearedGPU(ruin: site.health, site: site) { state.vacancies.insert(id) }
                 if layoutChanged { state.eras[id] = CityRuntimeEra(node: p.node) }
@@ -4172,7 +4184,11 @@ struct QueueLedger: Equatable, Sendable {
             j.reason.trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased() } }
     struct Reservation: Equatable, Sendable {
         enum Phase: Int, Equatable, Sendable { case upcoming, active, fortified }
-        let name: String, start, end: Date, phase: Phase }
+        let name: String, start, end: Date, phase: Phase
+        // Duration changes the number of rails, not whether entry is barred.
+        var locksSite: Bool { phase != .upcoming }
+        var title: String { phase == .fortified ? "Fortified reservation" : phase == .active ? "Active reservation" : "Reservation" }
+    }
     static let empty = Self()
     struct FullNodeBlocker: Equatable, Sendable { let jobID, host: String, profile: String?, queued, requested, free, total: Int
         var text: String { let need = requested == total ? "full node" : "\(requested) GPUs on one node"
@@ -4278,7 +4294,7 @@ struct QueueLedger: Equatable, Sendable {
                 if let old = reservations[id], (old.phase.rawValue, r.start, old.name) >= (phase.rawValue, old.start, r.name) { continue }
                 reservations[id] = .init(name: r.name, start: r.start, end: r.end, phase: phase)
             } } }
-        closedPlotIDs = Set(reservations.lazy.filter { $0.value.phase != .upcoming }.map(\.key))
+        closedPlotIDs = Set(reservations.lazy.filter { $0.value.locksSite }.map(\.key))
         let cpuJobs = s.allCPUPending
         guard !gpuJobs.isEmpty || !cpuJobs.isEmpty else { return }
         let releases = allocations.sites.compactMapValues { site in
@@ -4358,7 +4374,7 @@ struct QueueLedger: Equatable, Sendable {
 struct CityTelemetryDirectives: Equatable, Sendable {
     enum VRAMBand: Equatable, Sendable { case normal, warm, critical }
     struct Lease: Equatable, Sendable, Identifiable { let id: String, jobLabel, purpose, owner: String?
-        var state: String? }
+        var state: String?, phase: CityStateStyle.Code = .lease }
     struct Plot: Equatable, Sendable {
         let activity: SiteActivity
         var isStalled = false
@@ -4400,7 +4416,6 @@ struct CityTelemetryDirectives: Equatable, Sendable {
         let a = scape.allocations
         var links: [Link] = [], running = Set<String>(), queue: [String: QueueCue] = [:], leased: [String: [Lease]] = [:], expiry: Date?, soon: [GPUTier: Int] = [:]
         var queueReservationPlotIDs = Set<String>()
-        for e in staging.convoys where !e.boarding { queueReservationPlotIDs.formUnion(e.perimeter) }
         for j in a.jobs where j.state == "RUNNING" { let ids = a.anchors(for: j.id)
             running.insert(j.id)
             for (from, to) in zip(ids, ids.dropFirst()) { links.append(.init(jobID: j.id, sourcePlotID: from, destinationPlotID: to)) } }
@@ -4429,7 +4444,8 @@ struct CityTelemetryDirectives: Equatable, Sendable {
         for id in ledger.entries.keys.sorted() {
             guard let e = ledger.entries[id], let p = e.plotID, e.row.expiresAt.map({ $0 > date }) != false else { continue }
             let r = e.row
-            leased[p, default: []].append(.init(id: id, jobLabel: r.jobLabel, purpose: r.purpose, owner: r.owner, state: r.state))
+            leased[p, default: []].append(.init(id: id, jobLabel: r.jobLabel, purpose: r.purpose, owner: r.owner, state: r.state,
+                phase: CityStateStyle.leasePhase(e, at: date, lastExit: o?.snapshot.leases?.first { $0.id == id }?.lastExitCode)))
             if let end = r.expiresAt { expiry = min(expiry ?? end, end) } }
         for section in o?.snapshot.tierSections ?? [] { soon[section.tier] = section.soonestFreeSeconds }
         let routes = Dictionary((o?.router?.estimate.candidates ?? []).lazy.map { ($0.gpuProfile.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
@@ -4542,7 +4558,7 @@ struct ClusterMood: Sendable, Equatable {
             let n = p.node, id = p.id
             if p.isCivic { cpu[id] = p.facts.allocatedCompute ?? 0 }
             var mine = false, running = 0
-            for j in n.jobs { (mine, running) = (mine || identity.isOwn(j.user), running + (j.state == "RUNNING" ? 1 : 0)) }
+            for j in p.facts.jobs { (mine, running) = (mine || identity.isOwn(j.user), running + (j.state == "RUNNING" ? 1 : 0)) }
             if activity.isBusy { busy.append(id) }
             if mine { own.append(id) }
             if running > 0 && !p.isCivic { active.append(id) }

@@ -683,7 +683,7 @@ extension Parcels {
 }
 
 extension CityRenderer {
-    func enqueueHazardBarricade(queue: inout CityLiveQueue, x: CGFloat, y: CGFloat, sample: CityPalette.Sample, time: TimeInterval) {
+    func enqueueStallBarrier(queue: inout CityLiveQueue, x: CGFloat, y: CGFloat, sample: CityPalette.Sample, time: TimeInterval) {
         let z = scape.groundZ(x: x, y: y), point = IsoProjection.project(x, y, z)
         let lit = CityWeatherFX.hazardBeaconOn(at: point, time: time, reduceMotion: reduceMotion)
         let half = CityVoxelProps.barricadeLength / 2, back = CityVoxelProps.barricadeDepth / 2
@@ -696,11 +696,11 @@ extension CityRenderer {
             !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(CGPoint(x: x, y: y))
         }?.id
         queue.shadows.add(on: receiver) { [self] ctx in
-            shadowPainter(light).drawVoxelShadow(context: &ctx, key: "prop.barricade", at: point) { CityVoxelProps.hazardBarricade(beaconOn: false) }
+            shadowPainter(light).drawVoxelShadow(context: &ctx, key: "stall.barrier", at: point) { CityVoxelBuildings.repairBarrier(beacon: false) }
         }
-        queue.enqueue(.init(id: "hazard-barricade-\(x)-\(y)", box: bounds)) { [self] ctx in
-            drawVoxel(context: &ctx, key: lit ? "prop.barricade:lit" : "prop.barricade:dim", at: point, surfaceZ: z) {
-                CityVoxelProps.hazardBarricade(beaconOn: lit) } } } }
+        queue.enqueue(.init(id: "stall.barrier-\(x)-\(y)", box: bounds)) { [self] ctx in
+            drawVoxel(context: &ctx, key: lit ? "stall.barrier:lit" : "stall.barrier:dim", at: point, surfaceZ: z) {
+                CityVoxelBuildings.repairBarrier(beacon: lit) } } } }
 
 /// One projected lattice, with run-length scan conversion for large marks.
 struct CityPixelGrid {
