@@ -60,6 +60,14 @@ enum CityVoxelCivic {
         let style: Door.Style = type.isAssembly ? .panel : type == .workshop ? .roller : .arch
         return specs.enumerated().map { Door(mass: $0, centerX: $1.0, width: $1.1, height: $1.2, style: style) } }
     static let siloDoor = (width: 18, height: 34)
+    static let sill = 5
+    static func storefront(_ type: CivicArchetype, mass index: Int) -> CityScale.ShopFront? {
+        let geometry = layout(type)
+        guard let door = geometry.doorways.first(where: { $0.door.mass == index })?.door else { return nil }
+        let face = geometry.parts[index].s.maxY - inset
+        return .init(x: door.centerX, y: geometry.pivot.y + Units.world(face + 2), z: Units.world(sill),
+                     width: door.width, height: door.height)
+    }
     static func siloLanternMounts(_ type: CivicArchetype) -> [(x: Int, y: Int, z: Int)] { layout(type).mounts }
     fileprivate static func lamp(_ m: (x: Int, y: Int, z: Int), at base: SIMD3<Float>, power: Float) -> CityPixelLight {
         let center = base + SIMD3(Float(m.x) + 0.5, Float(m.y) + 2.5, Float(m.z) + 4)
@@ -843,7 +851,7 @@ private struct Mason: CityVoxelMason {
         box(center, y, z, 1, 1, height, Palette.ink, .wood)
         for u in [center - 3, center + 2] { box(u, y + 1, z + height * 45 / 100, 2, 1, 4, Prop.brass, .metal) } }
     mutating func door(_ s: Span, _ doorway: Doorway) {
-        let door = doorway.door, center = doorway.along, w = door.width, h = door.height, a = center - w / 2, z = 5
+        let door = doorway.door, center = doorway.along, w = door.width, h = door.height, a = center - w / 2, z = Civic.sill
         face(s, false, a - 1, z, w + 2, h + 2, Palette.ink, ao: 80)
         casement(s, false, a, z + h + 1, w, 6, Palette.skyGlass, Palette.trim, Palette.trimLight, Mask.transom, rise: door.style == .arch ? 5 : 0)
         let open = look.entrance == .open && !dark

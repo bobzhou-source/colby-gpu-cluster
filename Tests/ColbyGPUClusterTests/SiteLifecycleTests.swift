@@ -13,6 +13,29 @@ extension Wear {
 
 @MainActor
 final class SiteLifecycleTests: XCTestCase {
+    func testTradeContractsOnlyDuringVerifiedVacancyAndReopensWithoutStructuralDamage() throws {
+        typealias Trade = CityStateStyle.Trade
+        let sequence: [(Double, Trade)] = [(0, .open), (3599, .open), (3600, .quiet), (21599, .quiet),
+                                         (21600, .reduced), (86399, .reduced), (86400, .closed), (86400 * 30, .closed)]
+        var bays = Set<Int>()
+        for (age, expected) in sequence {
+            let site = SiteLifecycle(occupancy: .free, verifiedIdle: age, uncertain: false)
+            let trade = try XCTUnwrap(site.trade)
+            XCTAssertEqual(trade, expected)
+            XCTAssertFalse(site.surfaceWear.shellLost)
+            XCTAssertFalse(site.surfaceWear.footingsOnly)
+            bays.insert(trade.openBays)
+        }
+        XCTAssertEqual(bays, [0, 1, 2, 3])
+        var returning = SiteLifecycle(occupancy: .free, verifiedIdle: 86400, uncertain: false)
+        XCTAssertEqual(returning.trade?.capacity, 0)
+        returning.occupancy = .allocated
+        XCTAssertEqual(returning.trade?.capacity, 1)
+        returning.uncertain = true
+        XCTAssertNil(returning.trade)
+        XCTAssertNil(SiteLifecycle(occupancy: .reserved, uncertain: false).trade)
+        XCTAssertNil(SiteLifecycle(occupancy: .free, verifiedIdle: 86400, uncertain: false, fortified: true).trade)
+    }
     private let origin = Date(timeIntervalSinceReferenceDate: 711_000_000)
     private let idleAges: [TimeInterval] = [0, 1_800, 21_600, 86_400, 604_800]
 

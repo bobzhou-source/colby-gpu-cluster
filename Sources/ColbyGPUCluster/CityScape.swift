@@ -315,6 +315,20 @@ enum CityStateStyle {
         case shut, working, unattended, priority, waiting, hold, shelter, loading, survey, secured, repair
         case paused, cooling, service, closing, closed, dark, emergency, damaged, assembly, departure
     }
+    // Opening hours are inferred from continuous verified vacancy, never from
+    // unreported utilization or a retained allocation that is momentarily quiet.
+    enum Trade: Int, CaseIterable, Sendable {
+        case open, quiet, reduced, closed
+        init(seconds: Double) {
+            let ages = LadderKit.ages
+            self = seconds >= ages[3] ? .closed : seconds >= ages[2] ? .reduced : seconds >= ages[1] ? .quiet : .open
+        }
+        var code: Code { switch self {
+        case .open: .idle; case .quiet: .tradeQuiet; case .reduced: .tradeReduced; case .closed: .tradeClosed
+        } }
+        var openBays: Int { Self.closed.rawValue - rawValue }
+        var capacity: Double { Double(openBays) / Double(Self.closed.rawValue) }
+    }
     struct Scene: Sendable {
         let yard: Yard
         let pigment: Pigment, label, reading: String
@@ -324,7 +338,7 @@ enum CityStateStyle {
         }
     }
     enum Code: Int, CaseIterable, Sendable {
-        case idle, active, unknown, mine, other, unattributed, queued
+        case idle, tradeQuiet, tradeReduced, tradeClosed, active, unknown, mine, other, unattributed, queued
         case held, locked, boarding, upcoming, reserved, maintenance, stalled
         case stale, hot, limited, fault, draining, drained, down
         case failed, wreck, starting, ending, lease, partial
@@ -332,8 +346,14 @@ enum CityStateStyle {
         var mask: UInt64 { 1 << rawValue }
         var scene: Scene {
             switch self {
-            case .idle: .init(.available, .shut, "Idle",
-                "A quiet, intact workshop. The inspection shift stays on site and the loading doors close.")
+            case .idle: .init(.available, .shut, "Idle · open for work",
+                "For the first hour the shop stays open: three lit display windows and goods for sale.")
+            case .tradeQuiet: .init(.available, .shut, "Idle · fewer customers",
+                "After an hour without work one shutter drops. Two bays stay lit and stocked.")
+            case .tradeReduced: .init(.available, .shut, "Idle · reduced hours",
+                "After six hours only one stall trades. The counter shrinks and the other windows go dark.")
+            case .tradeClosed: .init(.available, .shut, "Idle · shop closed",
+                "After a day all three shutters close. The structure stays intact and the next allocation reopens it.")
             case .active: .init(.work, .working, "Allocated",
                 "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
             case .unknown: .init(.haze, .unattended, "Not reported",
@@ -436,7 +456,7 @@ enum CityStateStyle {
         static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
             .stale, .limited, .hot, .stalled, .stageError, .jobError, .starting, .ending, .reserved, .upcoming,
             .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
-            .mine, .other, .unattributed, .running, .active, .partial, .idle, .unknown]
+            .mine, .other, .unattributed, .running, .active, .partial, .tradeClosed, .tradeReduced, .tradeQuiet, .idle, .unknown]
         mutating func add(_ code: Code) { bits |= code.mask }
 
         func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
@@ -447,7 +467,10 @@ enum CityStateStyle {
         let facts = plot.facts, id = plot.id, directives = frame.directives, ledger = directives.telemetry.ledger
         let site = directives.sites[id], sample = directives.telemetry[id]
         var result = Marks()
-        result.add(facts.localCode)
+        let local = facts.localCode
+        if local != .idle { result.add(local) }
+        else if let site, site.occupancy == .free, let trade = site.trade { result.add(trade.code) }
+        else if site?.occupancy != .reserved { result.add(.unknown) }
         if let outage = facts.outage { result.add(outage) }
         if let p = frame.sitePoses[id], p.wreck > 0.5 { result.add(.wreck) }
         if site?.uncertain == true || sample?.isStale == true { result.add(.stale) }
@@ -1721,6 +1744,9 @@ enum CityScale {
     static let tapeStripeTexels = voxels(metres: 0.3)
     static let gateHalfSpan = voxels(metres: 0.85)
     static let gateHeight = tapeHeightTexels + 4
+    struct ShopFront {
+        let x, y, z: CGFloat, width, height: Int
+    }
     static let gateRadius = world(gateHalfSpan + 3)
     enum Yard {
         static let half = voxels(metres: 0.95), eave = doorLeafHeightTexels + 4

@@ -810,7 +810,7 @@ struct CityHUDView: View {
             let close = Button(action: onDismiss) { Image(systemName: "xmark").font(.system(size: 13)).foregroundStyle(p.secondary).frame(width: 26, height: 26) }
             Text(model.nodeName).font(p.display(20)).layoutPriority(1).beside(p.caption(model.hardwareText, size: 12), alignment: .firstTextBaseline)
                 .lineLimit(1).beside(close.atlasButton(p).accessibilityLabel("Dismiss inspector").padding(.trailing, -4), spacing: 6, spacer: 0)
-            p.badge(model.statusKey, spacing: 5) {
+            HStack(spacing: 5) {
                 Text(allocated ? "Allocated" : model.stateLabel).foregroundStyle(p.primary).fixedSize()
                 Text("· \(detail)").foregroundStyle(p.secondary)
             }.font(p.text(11)).lineLimit(1).minimumScaleFactor(0.9).atlasLabel("\(model.stateLabel). \(model.statusText)")

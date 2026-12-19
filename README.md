@@ -398,9 +398,11 @@ one PNG per snapshot and season. DIR contains `snapshots/` and a
 lists of filenames). Adjacent numbered a/b pairs replay together by default.
 
 `--city-scenario vacant` opens the Colby map with simulated last-job end
-times on four idle hosts, using the normal decay thresholds.
+times on four idle hosts. Shops close one stall after an hour, another after
+six hours and the last after a day of verified vacancy. The shell stays intact;
+work returning ends the idle spell. Unknown or reserved time is not vacancy.
 `--city-scenario decay` releases a GPU on each successive observation,
-showing the five idle stages beside active and drained sites. `--city-scenario
+showing the four trading levels beside active and drained sites. `--city-scenario
 canyon` uses the same accelerated idle clock in the Works Quarter. Use
 `--city-scenario shift --city-focus n15 --city-t 0.95` to compare a stalled
 device, light work and heavy work on the same four-GPU host. For a

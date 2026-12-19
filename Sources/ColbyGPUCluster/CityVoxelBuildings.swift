@@ -696,6 +696,11 @@ enum CityVoxelBuildings {
         post(u, 0, scaffold.footingHeight, 3, 2, scaffold.span) } }
       return solids }
     var doorW: Int { min(46, max(Scale.minBuildingDoorWidthTexels + 2 * doorLeafInset, w * 27 / 100)) }
+    static let doorProjection = 8
+    var storefront: CityScale.ShopFront {
+      .init(x: Scale.world(doorX), y: Scale.world(d + Self.doorProjection), z: Scale.world(slab + plinth + 1),
+            width: doorW - 2 * doorLeafInset, height: Scale.doorLeafHeightTexels)
+    }
     var doorH: Int { min(Scale.portalHeightLimit, max(Scale.minBuildingDoorHeightTexels, campusHeight * (district == .hamlet ? 43 : 30) / 100)) }
     var doorLamp: XYZ { .init(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
     var diodeX: Int { doorX - doorW / 2 - 8 }
@@ -1320,7 +1325,7 @@ enum CityVoxelBuildings {
       // handle serve a person. Glaze the surplus above the lintel as a fanlight.
       let leaf = Scale.doorLeafHeightTexels, clear = width - 2 * doorLeafInset
       box(x + doorLeafInset, d + 5, z + 1, clear, 3, leaf, door, .wood, group: Mask.door, ao: 44)
-      for u in pitches(6, width - doorLeafInset, 6) { box(x + u, d + 8, z + 3, 1, 1, leaf - 5, mix(door, ink, 40), .wood) }
+      for u in pitches(6, width - doorLeafInset, 6) { box(x + u, d + Design.doorProjection, z + 3, 1, 1, leaf - 5, mix(door, ink, 40), .wood) }
       box(x + width / 2 - 1, d + 8, z + leaf / 2 - 1, 3, 4, 3, brass, .metal)
       if h > leaf + 3 {
         box(x + doorLeafInset, d + 5, z + leaf + 3, clear, 2, h - leaf - 3, 0x668288, .glass)

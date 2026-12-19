@@ -4347,7 +4347,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         }
         for shop in plot.shops {
           let (reason, prop, base) = ErrandMarket.shop(shop.kind)
-          let supply = base * (1 + 2 * (site?.duration(.calm).band(3_600, 259_200) ?? 0)) * (1 - 0.7 * policy.night)
+          let supply = (site?.trade?.capacity ?? 0) * base * (1 + 2 * (site?.duration(.calm).band(3_600, 259_200) ?? 0)) * (1 - 0.7 * policy.night)
           let seats = Int(supply + Double(cityStableByteHash(plot.id) & 255) / 256)
           for i in 0..<seats {
             guard let id = nextResident() else { break }

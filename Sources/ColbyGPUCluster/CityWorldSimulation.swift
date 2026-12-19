@@ -3739,6 +3739,14 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
     }
     var parked: DurationIntegrator { axes[.parked] }
     var verifiedIdle: Double { occupancy == .free ? axes[.jobless].age : 0 }
+    var trade: CityStateStyle.Trade? {
+        guard !uncertain, !fortified, health == nil else { return nil }
+        switch occupancy {
+        case .allocated: return .open
+        case .free: return .init(seconds: verifiedIdle)
+        case .unknown, .reserved, .unavailable: return nil
+        }
+    }
     var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
     func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
     mutating func updateDurations(node: ClusterNode, activity: SiteActivity, elapsed dt: Double, since: (Date) -> Double,

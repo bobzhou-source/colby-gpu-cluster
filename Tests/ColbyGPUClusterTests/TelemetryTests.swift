@@ -51,7 +51,8 @@ final class DurationTelemetryTests: XCTestCase {
         {"timestamp":"2026-08-25T23:00:00Z","nodes":[{"node":"g","gpus":[
           {"index":0,"temperature_celsius":90,"power_draw_watts":0},
           {"index":1,"temperature_memory_celsius":61.5,"power_draw_watts":200,"power_limit_watts":400},
-          {"index":2,"temperature_memory_celsius":"N/A"}]}]}
+          {"index":2,"temperature_memory_celsius":"N/A"},
+          {"index":3,"temperature_celsius":72,"temperature_memory_celsius":null}]}]}
         """
         let readings = try GPUTelemetryReader.snapshot(from: Data(payload.utf8), sourcePath: nil)
         let host = try XCTUnwrap(readings.nodes["g"])
@@ -64,7 +65,10 @@ final class DurationTelemetryTests: XCTestCase {
         XCTAssertEqual(second.memoryTemperatureCelsius, 61.5)
         XCTAssertEqual(second.limitWattsPerDevice, 400)
         XCTAssertEqual(SlotTelemetry(node: host).memoryTemperatureCelsius, 61.5)
-        XCTAssertNil(host.devices.last?.memoryTemperatureCelsius)
+        XCTAssertNil(try XCTUnwrap(host.device(at: 2)).memoryTemperatureCelsius)
+        let unsupported = SlotTelemetry(device: try XCTUnwrap(host.device(at: 3)))
+        XCTAssertNil(unsupported.memoryTemperatureCelsius)
+        XCTAssertTrue(unsupported.memoryThermometer.contains("unavailable (not collected)"))
     }
 
     func testStatusFeedKeepsLastActiveAtWhenItIsTheOnlyTrend() throws {

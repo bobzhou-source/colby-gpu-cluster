@@ -1303,6 +1303,9 @@ extension CityRenderer {
             drawRoofEvent(ctx, at: roof, failure: failure) }
         }) { body in
           drawVoxelCivicMass(&body, plot, sample, shadow: false, index: index, mass: mass, look: civic.look, accretion: civicWord)
+          if !silo, let entrance = Civic.storefront(type, mass: index) {
+            drawTrade(&body, plot, entrance, origin: .zero)
+          }
           if silo && ownPennant { let pivot = Civic.siloPivot(type), roof = Anchor3D(pivot.x, pivot.y, type.silo.roofH - 0.12)
             var pennant = body.shaded(detail); drawOwnPennant(&pennant, plot, roof: roof, stalled: false)
             hitSink?.recordRoofProp(.ownPennant, plotID: plot.id, at: .init(x: plot.x + roof.x, y: plot.y + roof.y, z: slabZ + roof.z)) } } } }
@@ -1380,6 +1383,9 @@ extension CityRenderer {
     var context = parent
     let stage = densityStage(for: plot), pavilion = voxelPavilion(plot, building, sample, stage)
     drawVoxelPavilion(&context, plot, building, pavilion, hitSink: pass.field.detail.overview ? nil : hitSink)
+    if case .intact = pavilion.plan.form {
+      drawTrade(&context, plot, pavilion.design.storefront, origin: Buildings.origin(plot: plot, building: building))
+    }
     if pavilion.telemetryRoof, let block = telemetry?[plot.id], block.isOwn || block.freeingSoonSeconds != nil {
       drawTelemetryRoof(&context, plot, building, pavilion, block: block, hitSink: hitSink) }
     // A physical collapse has field-driven flames. Only scheduler ruins use a symbolic vent.
@@ -1644,6 +1650,14 @@ extension CityRenderer {
     let foot = lift.foot, key = "scaffold:cradle:\(lift.width):\(lift.depth):\(rider?.key ?? "empty")"
     let model = damagedFixture(.init(key) { Props.scaffoldCradle(width: lift.width, depth: lift.depth, rider: rider?.build()) }, at: foot.cityFoot)
     drawVoxel(context: &context, key: model.key, at: foot.projected, angle: lift.angle, surfaceZ: foot.z, build: model.build) }
+  // Already inside the mass pass, including deck pitch and building occlusion.
+  private func drawTrade(_ context: inout CanvasInk, _ plot: CityPlot, _ face: CityScale.ShopFront, origin: CGPoint) {
+    guard plot.facts.localCode == .idle, let site = power.sites[plot.id], site.occupancy == .free, let trade = site.trade else { return }
+    let foot = project(origin.x + face.x, origin.y + face.y, face.z)
+    decal(context, "shop.\(trade.rawValue).\(face.width).\(face.height)", foot, z: face.z) {
+      Props.storefront(trade, width: face.width, height: face.height)
+    }
+  }
   // Stamp telemetry fixtures on their host, after its roof.
   private func drawTelemetryRoof(_ context: inout CanvasInk, _ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion, block: Signal.Plot, hitSink: HitSink?) {
     guard shadowLighting == nil, let voxelFrame else { return }
@@ -1904,21 +1918,7 @@ extension CityRenderer {
   }
   private func enqueueDistricts(_ pass: Pass, into queue: inout DrawQueue) {
     let world = pass.frame.directives.world
-    for plot in pass.plan.visiblePlots where !plot.shops.isEmpty {
-      guard let site = pass.frame.directives.sites[plot.id], site.duration(.jobless).age > 0,
-            vacantLot(for: plot) == nil, ruinTier(for: plot)?.dark != true else { continue }
-      let idle = site.duration(.jobless), amount = LadderKit(.jobless).weight(4, idle)
-      guard amount > 0 else { continue }
-      for (i, shop) in plot.shops.enumerated() {
-        let p = CGPoint(x: shop.x + (shop.facingX ? 0.14 : 0), y: shop.y + (shop.facingX ? 0 : 0.14))
-        let key = "boarded-\(plot.id)-\(i)"
-        guard CityDistrictRungs.boarded(shopHash: UInt64(truncatingIfNeeded: cityStableByteHash(key)),
-                 distance: p.cityDistance(plot.footprint.cityCenter), footfall: site.utilization, age: idle) else { continue }
-        let z = Units.plotSlabHeight + 0.3, anchor = Anchor3D(p, z)
-        let entity = Entity(key, anchor, box: p.citySquare(0.56).cityBox(z, z + 1), target: .plot(plot.id))
-        pass.sprites.put(&queue, entity, Model("shop.planks", { Props.planks() }), angle: shop.facingX ? 4 : 8, opacity: amount)
-      }
-    }
+
     for d in world.field.districts {
       guard let area = world.field.bounds[d.id] else { continue }
       let foot = area.cityCenter, anchor = Anchor3D(foot)

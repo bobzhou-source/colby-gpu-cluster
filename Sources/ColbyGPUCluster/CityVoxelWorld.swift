@@ -576,6 +576,26 @@ enum CityVoxelProps {
     s.place((-7, -7, 23, 14, 14, 11, .glass(0xFFAA43, emission)), (-5, 7, 26, 10, 1, 4, .glass(0xFFDE83, emission)), (7, -5, 26, 1, 10, 4, .glass(0xFFDE83, emission)))
     s.posts(z: 22, rx: 8, ry: 8, size: 2, height: 13, 0x725751)
     s.paint(-9, -9, 34, 18, 18, 3, .metal(0x4A4E53)) } }
+  // The entrance itself closes one bay at a time. No separate marker or
+  // extra footprint: the existing building supplies all three dimensions.
+  static func storefront(_ trade: CityStateStyle.Trade, width w: Int, height h: Int) -> Voxels { .sculpt { s in
+    let metal = Ink.metal(Tone.mastSteel), wood = Ink.timber(CityStateStyle.hardwood)
+    let lamp = Ink.glass(CityStateStyle.Pigment.gold.enamel, 188)
+    let bays = CityStateStyle.Trade.closed.rawValue, base = -w / 2
+    for i in 0..<bays {
+      let x = base + i*w/bays, width = base + (i+1)*w/bays - x
+      s.paint(x, 0, 0, 1, 2, h, wood)
+      if i < trade.openBays {
+        s.paint(x+1, 0, 0, width-1, 1, h, lamp)
+        s.paint(x+1, 1, 0, width-1, 2, h/3, wood)
+        s.paint(x, 1, h/3, width, 4, 2, .timber(CityStateStyle.board))
+        s.paint(x+1, 1, h/3+2, width-2, 2, width/2, .timber(CityStateStyle.wood))
+      } else {
+        s.paint(x+1, 0, 0, width-1, 2, h, metal)
+        for z in stride(from: 1, to: h, by: 4) { s.paint(x+1, 2, z, width-1, 1, 1, wood) }
+      }
+    }
+  } }
   // A surveyed loading space may have freight, a weather shelter or nothing.
   // The same four service positions follow allocation on islands and streets.
   static func serviceYard(_ scene: CityStateStyle.Scene, occupied: Int) -> Voxels { .sculpt { s in
@@ -2146,12 +2166,7 @@ enum CityDistrictRungs {
     return .init(x: center.x + CGFloat(radius * cos(angle)), y: center.y + CGFloat(radius * sin(angle)))
   }
 
-  static func boarded(shopHash: UInt64, distance: CGFloat, footfall: Double, age: DurationIntegrator) -> Bool {
-    let gamma = age.depth(tau: LadderKit(.jobless).tau)
-    return Double(distance) <= 6 + 5 * gamma &&
-        Double(SplitMix64.mix(shopHash) >> 11) * 0x1p-53 <
-        Curve.ss(1, 3, gamma) * (1 - min(1, max(0, footfall))) * LadderKit(.jobless).weight(4, age)
-  }
+
 
   static func triage(pLawn: Double, delta: Double, omega: Double) -> [Amount] {
     let tents = CityTriageSpill.density(pLawn: pLawn, delta: delta)

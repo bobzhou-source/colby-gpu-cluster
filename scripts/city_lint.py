@@ -15,6 +15,7 @@ RULES = {
     'local lattice': r'\b(?:texelsPer(?:Unit|WorldUnit)|islandTexelsPerUnit|modelTexelsPerWorldUnit)\b|\blet groundTexelsPerWorldUnit|\bspan\s*/\s*58\b',
     'duplicate easing': r'\b(?:cityEase|smoothstep)\b|\bfunc (?:ss|psi|ease|lag)\b|-expm1\(|min\(1, dt /',
 
+    'idle as damage': r'\bCityDistrictRungs\.boarded|\bmode == \.vacant && ruin == nil|\bsurfaceWear:.*jobless|\bverifiedIdle\s*[<>]=?\s*\d{2,}',
     'status alphabet': r'\b(?:BadgeKey|stagingBadge|statusGlyph|statusBadge|badgeFactors|badgePitch|forEachPixel|CityTelemetryLocator|telemetryQueueEmote|drawTelemetryLocators)\b|\b0b[01]{5}(?:_[01]{5}){4}\b',
     'host and board telemetry': r'\.node\.hostTelemetry\b|\.(?:memoryTemperatureCelsius|freeMB|configuredMB|loadAverage|bootTime)\b',
     'unregistered signal': r'\benqueueHazardBarricade\b|\bmode == \.vacant && ruin == nil|case \.queue: \[\[\.stanchions|enum UFOBeamTint: UInt32|\bStatusTones\b|reservationStanchions\(red:|\bonlookers\s*=|\bstatusMark\(for:|\bfixtureSeed\(stack\)|draw\(\"antenna|\bskyline\s*=\s*\w+\.utf8|\bstyle\.low\s*\+.*\brng\.next\(',
