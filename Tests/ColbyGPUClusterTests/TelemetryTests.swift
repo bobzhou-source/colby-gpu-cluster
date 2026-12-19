@@ -860,7 +860,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let previousSlot = try XCTUnwrap(stale.directives.telemetry[slots[2].id])
         XCTAssertTrue(previousSlot.isStale)
         XCTAssertFalse(previousSlot.isStalled)
-        XCTAssertNil(previousSlot.vramFraction)
+        XCTAssertNil(previousSlot.activity.vramFraction)
         XCTAssertNil(previousSlot.powerWattsPerDevice)
         let unmeasured = try XCTUnwrap(scape.plots.first { $0.node.name == "n2" })
         XCTAssertEqual(stale.directives.telemetry[unmeasured.id]?.isStale, false)
@@ -1150,12 +1150,12 @@ final class ClusterMoodTests: XCTestCase {
         let own = plots(named: "n1", in: built)
         XCTAssertFalse(own.isEmpty)
         XCTAssertTrue(own.allSatisfy {
-            !$0.isHot && !$0.hasDome && $0.runningJobs <= 1 && $0.load == 1
+            !$0.isHot && !$0.hasDome && $0.runningJobs <= 1 && $0.activity.hostAllocation == 1
         })
         XCTAssertEqual(own.reduce(0) { $0 + $1.runningJobs }, 4)
         XCTAssertEqual(own.count(where: \.hasOwnJob), 1)
         let second = plots(named: "n2", in: built)
-        XCTAssertTrue(second.allSatisfy { !$0.isHot && abs($0.load - 0.625) < 1e-9 })
+        XCTAssertTrue(second.allSatisfy { !$0.isHot && abs(($0.activity.hostAllocation ?? .nan) - 0.625) < 1e-9 })
         XCTAssertEqual(second.count(where: \.hasOwnJob), 1)
         XCTAssertTrue(plots(named: "n3", in: built).allSatisfy { !$0.hasOwnJob })
         XCTAssertTrue(built.hotPlotIDs.isEmpty, "Scheduler allocation is not heat evidence")
@@ -1176,6 +1176,38 @@ final class ClusterMoodTests: XCTestCase {
         let built = mood()
         let expected = ClusterVitals.build(scape: Self.scape, pendingCount: 0).allocationFraction
         XCTAssertEqual(built.load, expected, accuracy: 1e-9)
+    }
+
+    func testPowerBudgetFollowsMeterAndNeverInventsAPartialHostLimit() throws {
+        let plot = try XCTUnwrap(Self.scape.plots.first { $0.node.name == "n4" })
+        var board = GPUDeviceTelemetry(index: plot.gpuIndex - 1, name: "metered", utilizationPercent: 0,
+                                       powerDrawWatts: 180, powerLimitWatts: 200)
+        let sample = SiteActivity(plot, slot: .init(device: board))
+        XCTAssertEqual(sample.heat, 0.855, accuracy: 0.0001)
+        XCTAssertEqual(sample.powerFraction, 0.9)
+        XCTAssertTrue(sample.isHot)
+        XCTAssertFalse(sample.isBusy)
+        XCTAssertEqual(sample.burnDrive, 0, "A hot but parked board is not evidence of workers burning out")
+        board.index = nil
+        var second = board
+        second.powerLimitWatts = 400
+        let host = GPUNodeTelemetry(name: plot.node.name, devices: [board, second])
+        let aggregate = SiteActivity(plot, slot: .init(node: host))
+        XCTAssertEqual(aggregate.powerFraction, 0.6)
+        XCTAssertFalse(aggregate.isHot)
+        XCTAssertNil(aggregate.verifiedCompute)
+        for invalid: Double? in [nil, 0, -1, .nan] {
+            second.powerLimitWatts = invalid
+            XCTAssertNil(GPUNodeTelemetry(name: "mixed", devices: [board, second]).meanPowerLimitWatts)
+        }
+    }
+
+    func testPartialHostDoesNotLightAllSlotsOrInventMeasurements() throws {
+        let entries = plots(named: "n2", in: mood())
+        XCTAssertEqual(entries.count, 8)
+        XCTAssertEqual(entries.count { $0.activity.isBusy }, 5)
+        XCTAssertTrue(entries.allSatisfy { $0.activity.measuredCompute == nil && $0.activity.verifiedCompute == nil })
+        XCTAssertTrue(entries.allSatisfy { $0.activity.burnDrive == 0 })
     }
 
     func testHeatNeedsAFreshTemperatureEvenWhenUtilizationIsHigh() {

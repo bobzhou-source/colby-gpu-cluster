@@ -1,6 +1,6 @@
 import Foundation
 import SwiftUI
-enum WorldTempo { static let kaijuCooldown = 18.0, meteorFall = 2.2, reclaim = 7_200.0, thermalLure = 0.78 }
+enum WorldTempo { static let kaijuCooldown = 18.0, meteorFall = 2.2, reclaim = 7_200.0 }
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
@@ -164,7 +164,7 @@ enum CityWorldDirector {
             return from + (to - from) * t * t * (3 - 2 * t) } }
     static let panicDuration = 7.5, meteorFallDuration = Double(WorldState.fallSteps) * WorldClock.dt, meteorAcceleration = 1.35
     static let dragonFlight = 56.0, scoutTexels = 22, completionStarBurst = 8.0
-    static let handoffDelay = 12.0, thermalTemperature = WorldTempo.thermalLure * 100
+    static let handoffDelay = 12.0
     static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let t = 1 - CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], date: Date, reduceMotion still: Bool,
@@ -632,7 +632,7 @@ extension CityWorldDirector {
             guard !p.isCivic, p.node.acceptsAllocations, node.isHot else { return }
             let reading = node.slotTelemetry, history = ClusterPressure.thermalHistory(p.node) != nil
             guard history || reading?.isDeviceReading == true else { return }
-            let heat = ClusterPressure.heat(p.node, reading?.temperatureCelsius, watts: reading?.powerWattsPerDevice)
+            let heat = node.activity.heat
             // A sustained burn breaks ties between currently hot devices. Cold history
             // alone cannot keep a cooled facade under attack.
             let weight = heat * Float(1 + 0.15 * burn.blend(tau: 900))

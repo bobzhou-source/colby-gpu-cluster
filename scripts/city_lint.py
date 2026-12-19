@@ -9,6 +9,7 @@ SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
 # Keep the default-deny rules active in new files too. Material pigments in
 # geometry builders are content, unlike a raw colour selected by site state.
 RULES = {
+    'retired load and heat rules': r'\b(?:CivicActivity|thermalLure|thermalTemperature|hotTemperatureCelsius)\b|\bClusterPressure\.(?:heat|load|recentDuty)\b|\b(?:powerWattsPerDevice|utilizationPercent)\s*(?:\?\?[^\n)]*\))?\s*/\s*\d',
     'retired population rules': r'\b(?:gpuResidents|nodeResidents|staffShare|memoryLots|staffingCapacity)\b',
     'site fact bypass': r'\.node\.(?:cpu|memoryMB|cpuHardware|jobs|status)\b|\b(?:let|var|func)\s+(?:cpuFraction|ramFraction|vramFraction)\b(?!,)',
     'raw hardware': r'\.(?:utilizationPercent|temperatureCelsius|memoryUsedMiB|memoryTotalMiB|powerDrawWatts|powerLimitWatts|clockMHz|clockMaxMHz|throttleMask|eccUncorrected|fanPercent|memoryUtilPercent|pstate|pcie(?:Gen|Width|TxBps|RxBps)|nvlink(?:Tx|Rx)Bps|fabric(?:Tx|Rx)Bps|duty30m|duty3d|wear24h|thermal30m|faults2d|hwFault)\b|\.(?:cpu|memoryMB)\??\.(?:allocated|total)\b',
@@ -18,8 +19,8 @@ RULES = {
     'status paint': r'\.(?:busy|partial|idle|drain|unknown|down|failed|allocated|queued|stalled)\s*:\s*(?:0x|Color\(|tint\()|\bStatusTones\(',
 }
 OWNERS = {
-    'CityScape': ('SiteFacts', 'SiteLoad', 'SiteCapacity', 'CityScale', 'CityStateStyle', 'CivicActivity'),
-    'CityWorldSimulation': ('ClusterPressure', 'SlotEvidence'),
+    'CityScape': ('SiteFacts', 'SiteLoad', 'SiteCapacity', 'CityScale', 'CityStateStyle'),
+    'CityWorldSimulation': ('ClusterPressure', 'SlotEvidence', 'SiteActivity', 'SlotTelemetry'),
     'CityPixelLighting': ('CityDetail',),
 }
 LIMITS = {
@@ -33,12 +34,12 @@ LIMITS = {
     'local threshold': {
         'AgentSystem': 1, 'BaseLayer': 2, 'RenderHarness': 2, 'Renderer': 10,
         'Scape': 5, 'VehicleSystem': 1, 'VoxelBuildings': 1, 'VoxelCivic': 1,
-        'VoxelWorld': 2, 'WorldSimulation': 11,
+        'VoxelWorld': 2, 'WorldSimulation': 8,
     },
     'raw hardware': {
-        'AgentSystem': 3, 'RenderHarness': 2, 'Renderer': 11, 'Scape': 10,
-        'SceneView': 2, 'VoxelCivic': 1, 'WeatherFX': 2, 'WorldDirector': 2,
-        'WorldSimulation': 37,
+        'AgentSystem': 1, 'RenderHarness': 2, 'Renderer': 8, 'Scape': 10,
+        'SceneView': 2, 'VoxelCivic': 1, 'WorldDirector': 1,
+        'WorldSimulation': 14,
     },
     'status paint': {
         'VoxelCivic': 5,

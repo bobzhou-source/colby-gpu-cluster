@@ -144,9 +144,9 @@ final class AllocationLedgerTests: XCTestCase {
             return world.telemetryDirectives(scape: city, telemetry: sample, date: date)
         }
         let first = reading(2, after: 0)
-        XCTAssertEqual(first["n1-gpu3"]?.vramFraction, 0.9)
-        XCTAssertEqual(first["n1-gpu1"]?.vramFraction, 0.25)
-        XCTAssertNil(first["n1-gpu2"]?.vramFraction)
+        XCTAssertEqual(first["n1-gpu3"]?.activity.vramFraction, 0.9)
+        XCTAssertEqual(first["n1-gpu1"]?.activity.vramFraction, 0.25)
+        XCTAssertNil(first["n1-gpu2"]?.activity.vramFraction)
         XCTAssertEqual(first["n1-gpu3"]?.isStalled, false)
         XCTAssertEqual(reading(2, after: 0)["n1-gpu3"]?.isStalled, false)
         XCTAssertEqual(reading(4, after: 15)["n1-gpu3"]?.isStalled, false)

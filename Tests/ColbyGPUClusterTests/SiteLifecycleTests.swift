@@ -858,7 +858,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         let date = Date(timeIntervalSinceReferenceDate: 100)
         var vehicles = CityVehicleSystem(), truckID: String?
         for countdown in [180, 60, 10] {
-            let telemetry = CityTelemetryDirectives(plots: [plot.id: .init(freeingSoonSeconds: countdown)], links: [], queue: [:], nextLeaseExpiry: nil)
+            let telemetry = CityTelemetryDirectives(plots: [plot.id: .init(activity: .init(plot, slot: nil), freeingSoonSeconds: countdown)], links: [], queue: [:], nextLeaseExpiry: nil)
             let frame = vehicles.frame(scape: scape, graph: CityDioramaFixture.paths.pathGraph, placement: placement, date: date - Double(countdown), reduceMotion: true,
                                        riverTempo: 1, telemetry: telemetry)
             let truck = try XCTUnwrap(frame.commuteByPlotID[plot.id]?.first)

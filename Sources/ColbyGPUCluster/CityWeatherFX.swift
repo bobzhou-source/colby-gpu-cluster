@@ -1194,11 +1194,9 @@ enum CitySoundscape {
                             level: level, seed: UInt32(truncatingIfNeeded: cityStableByteHash(v.id)))
                 }
                 let p = plot.footprint.cityCenter
-                let reading = frame.telemetry.nodes[plot.node.name]?.reading(for: plot)
-                let activity = plot.mode == .lit ? 0.72 : plot.mode == .half ? 0.4 : 0.06
-                let util = Float((reading?.utilizationPercent ?? activity * 100) / 100)
-                let thermal = Float(max(0, ((reading?.temperatureCelsius ?? 48) - 40) / 50))
-                let power = Float((reading?.powerWattsPerDevice ?? activity * 400) / 400)
+                let activity = frame.mood.nodesByPlotID[plot.id]?.activity ?? SiteActivity(plot, slot: nil)
+                let util = Float(activity.demand), thermal = activity.heat
+                let power = Float(activity.powerFraction ?? activity.demand)
                 emitter(.hum, at: IsoProjection.project(p.x, p.y), speed: util, seed: UInt32(truncatingIfNeeded: cityStableByteHash(plot.id)),
                         thermal: thermal, power: power)
                 if let site = frame.directives.sites[plot.id] {

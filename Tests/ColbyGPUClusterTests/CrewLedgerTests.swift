@@ -249,7 +249,9 @@ final class CrewLedgerTests: XCTestCase {
     }
 
     private func telemetry(_ plot: CityPlot, compute: Double?, vram: Double?, stalled: Bool = false) -> CityTelemetryDirectives {
-        .init(plots: [plot.id: .init(vramFraction: vram, utilizationPercent: compute, isStalled: stalled)],
+        let slot = SlotTelemetry(device: .init(index: plot.gpuIndex - 1, name: plot.id, utilizationPercent: compute,
+                                              memoryUsedMiB: vram, memoryTotalMiB: 1))
+        return .init(plots: [plot.id: .init(activity: .init(plot, slot: slot), isStalled: stalled)],
               links: [], queue: [:], nextLeaseExpiry: nil)
     }
 

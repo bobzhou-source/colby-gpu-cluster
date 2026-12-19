@@ -14,16 +14,11 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
     static func hardwareFault(_ node: ClusterNode) -> Double? { node.trend?.hwFault }
     static func incidentHistory(_ node: ClusterNode) -> Double? { node.trend?.faults2d }
-    static func heat(_ node: ClusterNode, _ celsius: Double?, watts: Double? = nil) -> Float {
-        let burn = watts.flatMap { w in w.isFinite ? node.boardWatts.map { 0.95 * w / $0 } : nil }
-        // θ is unbounded (W37 §13A.7): unchanged up to the old ceiling, then still rising toward 3×.
-        return Float(Curve.extend(max(0, thermalHistory(node) ?? max(celsius.flatMap { $0.isFinite ? ($0 - 35) / 50 : nil } ?? 0, burn ?? 0)), headroom: 2)) }
-    static func recentDuty(_ n: ClusterNode) -> Double? { n.trend?.duty30m }
-    static func load(_ n: ClusterNode, _ fraction: Double) -> Double { recentDuty(n) ?? fraction }
     static func lastActive(_ n: ClusterNode) -> Date? { n.trend?.lastActiveAt }
-    mutating func sample(_ n: ClusterNode, _ cue: CityTelemetryDirectives.Plot?) {
-        if allocated { (compute, vram) = (Float(((cue?.utilizationPercent ?? 0) / 100).clamped(to: 0...1)), Float((cue?.vramFraction ?? 0).clamped(to: 0...1))) }
-        (thermal, duty, wear) = (Self.heat(n, cue?.temperatureCelsius, watts: cue?.powerWattsPerDevice), n.trend?.duty3d.map(Float.init), n.trend?.wear24h.map(Float.init)) }
+    mutating func sample(_ plot: CityPlot, _ cue: CityTelemetryDirectives.Plot?) {
+        let n = plot.node, reading = cue?.activity ?? SiteActivity(plot, slot: nil)
+        if allocated { (compute, vram) = (Float(reading.measuredCompute ?? 0), Float(reading.memory ?? 0)) }
+        (thermal, duty, wear) = (reading.heat, n.trend?.duty3d.map(Float.init), n.trend?.wear24h.map(Float.init)) }
     static func queue(_ snapshot: ClusterSnapshot) -> Double {
         snapshot.queue10m ?? snapshot.pending.lazy.filter { $0.queueKind == .gpu }
             .reduce(0.0) { $0 + Double($1.requestedGPUCount ?? 0) } / Double(max(1, snapshot.totalGPUs)) }
@@ -1040,7 +1035,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let waiting = impacts[id].map { f in f.handoff && !p.facts.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
             var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
                 health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
-            pressure.sample(p.node, cues[id])
+            pressure.sample(p, cues[id])
             if let site { pressure.thermal += 0.4 * Float(Curve.ss(1, 3, site.depth(.throttle))) }
             succession.append(.init(UInt8(clamping: Int(255 * (site?.green ?? 0))), site?.scorchTarget ?? 0, UInt8(clamping: Int(pressure.thermal * 255))))
             let vacant = p.mode == .vacant && !pressure.fortified, count = p.isCivic ? 1 : p.buildings.count, old = plots[id]
@@ -2760,7 +2755,7 @@ final class CityWorldSimulation {
     private func reconcileTitan(_ snapshot: ClusterSnapshot, _ scape: CityScape, _ date: Date) {
         let totals = snapshot.cpuCoreTotals.flatMap { $0.total > 0 ? $0 : nil }
         let cpu = max(totals.map { min(1, max(0, Double($0.allocated) / Double($0.total))) } ?? 0, scape.plots.lazy.filter(\.isCivic).map { p in
-            max(p.facts.cpuFraction ?? 0, p.facts.ramFraction ?? 0)
+            p.facts.scheduledFill
         }.max() ?? 0)
         let target = Self.titanWakeTarget(cpuFraction: cpu), reason = totals.map { "Guarding \($0.allocated)/\($0.total) CPU cores" } ?? "Resting over the CPU valley"
         (titanLoad, titanReason) = (cpu, reason + (cpuPending.isEmpty ? "" : " · \(cpuPending.count) CPU jobs queued"))
@@ -3238,7 +3233,7 @@ final class CityWorldSimulation {
             agents.population = crewLedger.census(at: date, night: policy.night)
             agents.advance(to: date, drivers: .init(pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
-                drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: override?.busyPlotIDs ?? worldState.plots.compactMap { $0.value.pressure.busy >= 0.75 ? $0.key : nil }.sorted(),
+                drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: m.busyPlotIDs,
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
                 ruinTiers: d.ruinTiers, waitingByPlot: crewLedger.waitingByPlot, workerPace: crewLedger.workerPace, roster: campground,
                 leisureIDs: leisure.residents(crewLedger.leisureIDs, campers: campground.memberIDs,
@@ -3725,18 +3720,14 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
     var verifiedIdle: Double { occupancy == .free ? axes[.jobless].age : 0 }
     var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
     func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
-    mutating func updateDurations(node: ClusterNode, slot: SlotTelemetry?, elapsed dt: Double, since: (Date) -> Double,
+    mutating func updateDurations(node: ClusterNode, activity: SiteActivity, elapsed dt: Double, since: (Date) -> Double,
                                   reservation: Date?, pending: QueueLedger.Demand?, calm: Double, cold: Bool, deep: SlotEvidence = .init()) {
-        let device = slot?.isDeviceReading == true ? slot : nil
-        let measured = device?.utilizationPercent.flatMap { (0...100).contains($0) ? $0 : nil }
-        let recentDuty = ClusterPressure.recentDuty(node)
-        let util = measured ?? (recentDuty ?? 0) * 100
-        utilization = (util / 100).clamped(to: 0...1)
+        let util = activity.verifiedCompute ?? 0
+        utilization = util
         func age(_ date: Date?) -> Double { date.map { max(0, since($0)) } ?? 0 }
         let held = health == nil && (occupancy == .allocated || occupancy == .reserved)
-        let parked = held && (measured != nil || recentDuty != nil) ? 1 - Curve.ss(2, 8, util) : 0
-        let temperature = device?.temperatureCelsius.flatMap { $0.isFinite ? $0 : nil } ?? (35 + 50 * (ClusterPressure.thermalHistory(node) ?? 0))
-        let hot = Curve.ss(70, 90, temperature) * Curve.ss(60, 95, util)
+        let parked = held && activity.verifiedCompute != nil ? 1 - Curve.ss(0.02, 0.08, util) : 0
+        let hot = activity.burnDrive
         let waiting = pending.map { Curve.ss(0.0, 1.0, $0.pressure) } ?? 0
         if cold {
             let job = node.jobs.lazy.filter(\.holdsAllocation).max { ($0.elapsedSeconds ?? 0) < ($1.elapsedSeconds ?? 0) }
@@ -3819,7 +3810,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         durations.removeAll(keepingCapacity: true); writeEMA.removeAll(keepingCapacity: true) }
     func reconcile(scape: CityScape, observation o: WorldObservation, clusterID: String, date: Date, leases: CityLeaseLedger,
                    queue: QueueLedger, world: [String: PlotState] = [:],
-                   record: (CityPlot, SiteLifecycle, SlotTelemetry?) -> Void) -> [String: SiteLifecycle] {
+                   record: (CityPlot, SiteLifecycle, SiteActivity) -> Void) -> [String: SiteLifecycle] {
         select(clusterID)
         func current(_ stamp: Date) -> Bool { RefreshLoopPolicy.isCurrent(stamp, at: date, maximumAge: self.gap) }
         let s = o.snapshot, c = s.coverage, time = s.generatedAt, nodes = c?["nodes"]?.observedAt, jobs = c?["jobs"]?.observedAt
@@ -3840,11 +3831,11 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         for n in [s.nodes, s.cpuNodes].joined() { hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance && !n.cityOutage) }
         func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?, slot: SlotTelemetry?) -> SiteLifecycle.Occupancy { let n = p.node
             if tier != nil || fortified { return tier?.dark == true ? .unavailable : .reserved }
-            if p.mode == .lit || p.mode == .half || p.isCivic && ((n.cpu?.allocated ?? 0) > 0 || n.jobs.contains(where: \.holdsAllocation)) { return .allocated }
+            if p.facts.occupied { return .allocated }
             if leased.contains(p.id) || reserved.contains(n.name) { return .reserved }
             if p.mode == .closed { return .unavailable }
             guard !gap, p.mode == .vacant else { return .unknown }
-            if p.isCivic { return n.cpu?.allocated == 0 && (n.cpu?.total ?? 0) > 0 ? .free : .unknown }
+            if p.isCivic { return p.facts.allocatedCompute == 0 ? .free : .unknown }
             guard p.gres?.used != nil, !n.gres.contains(where: { $0.profile == "mig" }) else { return .unknown }
             if jobEnd != nil, telemetry.isEmpty || measured, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
             guard slot?.isDeviceReading == true, let u = slot?.utilizationPercent else { return .unknown }
@@ -3855,6 +3846,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         for p in scape.plots { let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
             let elapsed = open[id].map(since)
             let slot = measured ? telemetry.nodes[n.name]?.reading(for: p) : nil
+            let activity = SiteActivity(p, slot: slot)
             let dt = elapsed.flatMap { (0...self.gap).contains($0) ? $0 : nil } ?? 0
             let scheduled = queue.fortified(p.id)
             var row = old ?? History(), uncertain = true
@@ -3894,13 +3886,13 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                     writeEMA[id] = ema
                     deep.pulse = Curve.ss(2, 6, rate / max(1e6, ema))
                 } else if job == nil { writeEMA[id] = nil }
-                site.updateDurations(node: n, slot: slot, elapsed: dt, since: since,
+                site.updateDurations(node: n, activity: activity, elapsed: dt, since: since,
                     reservation: scheduled ? queue.reservations[p.id]?.start : nil,
                     pending: queue.demand[p.id], calm: calm, cold: prior == nil, deep: deep)
                 durations[id] = site.axes
             }
             result[p.id] = site
-            record(p, site, slot)
+            record(p, site, activity)
         }
         (open, seeds) = (next, [:])
         if changed, let defaults, let key, let data = try? PropertyListEncoder().encode(history) { defaults.set(data, forKey: key) }
@@ -3926,7 +3918,7 @@ struct AllocationLedger: Equatable, Sendable {
         for n in nodes { let ids = CityAtlasLayout.plotIDs(for: n), active = assigned[n.name] ?? []
             plotIDsByHost[n.name] = ids
             if n.kind == .cpu, let id = ids.first {
-                sites[id] = .init(jobs: active, mode: CivicActivity.mode(for: n), binding: .hostOnly)
+                sites[id] = .init(jobs: active, mode: SiteFacts.mode(for: n, jobsHeld: !active.isEmpty), binding: .hostOnly)
                 for j in active { byJobID[j.id, default: []].append(.init(jobID: j.id, host: n.name, plotIDs: ids, deviceIndices: [], binding: .hostOnly)) }
             } else { assign(n, ids, active, previous) } } }
     private struct Slot { let group: Int
@@ -3962,7 +3954,7 @@ struct AllocationLedger: Equatable, Sendable {
             if let j = s.owner {
                 owners[j].plots.append(id)
                 if s.physical { owners[j].devices.append(i) } } else if !s.physical && used { left[s.group] -= 1 }
-            let mode: CityMode = n.cityOutage ? .closed : n.status == .unknown ? .unknown : used ? .lit : g.used == nil ? .unknown : .vacant
+            let mode = SiteFacts.mode(for: n, slotUsed: used ? true : g.used == nil ? nil : false)
             sites[id] = .init(jobs: s.owner.map { [jobs[$0]] } ?? [], mode: mode, binding: s.owner == nil ? .hostOnly : s.physical ? .schedulerConfirmed : .deterministicEstimate, resource: g)
         }
         for (job, owner) in zip(jobs, owners) {
@@ -4057,7 +4049,7 @@ enum ClusterWorldEvent: Equatable, Sendable {
                 : .jobFailedOrCancelled(job: j, plotIDs: ids, state: state)) }
             else if canInfer, assigned.allSatisfy({ (newNodes[$0.host]?.status ?? .unknown) != .unknown }) { events.append(.departedUnknown(job: j, plotIDs: ids)) }
         }
-        let fresh = current.telemetry.freshness(at: date) == .fresh, measured = previous.telemetry.freshness(at: prior) == .fresh, hot = CityWorldDirector.thermalTemperature
+        let fresh = current.telemetry.freshness(at: date) == .fresh, measured = previous.telemetry.freshness(at: prior) == .fresh, hot = SiteActivity.hotCelsius
         for (name, n) in newNodes.sorted(by: { $0.key < $1.key }) {
             let ids = after.plotIDsByHost[name] ?? []
             if let old = oldNodes[name], old.status != n.status || old.state != n.state || old.stateLabel != n.stateLabel {
@@ -4100,9 +4092,9 @@ struct ClusterState: Sendable {
         let cues = CityTelemetryDirectives.reduce(scape: scape, telemetry: telemetry, fresh: fresh, date: date,
                 observation: observation, identity: identity, leases: leases, queueLedger: queue) { emit in
             let sites = lifecycle.reconcile(scape: scape, observation: observation, clusterID: clusterID, date: date,
-                    leases: leases, queue: queue, world: world) { p, site, slot in
-                let id = p.id, node = mood.record(p, identity: identity, slot: slot)
-                state.evidence.record(p, slot, sample: telemetry.sampledAt, previous: previous)
+                    leases: leases, queue: queue, world: world) { p, site, activity in
+                let id = p.id, node = mood.record(p, identity: identity, activity: activity)
+                state.evidence.record(p, activity.slot, sample: telemetry.sampledAt, previous: previous)
                 state.signals.record(p, site)
                 CityWorldDirector.KaijuLure.consider(p, node, burn: site.axes[.burn], score: &score, best: &state.signals.thermal)
                 let wear = site.surfaceWear
@@ -4367,9 +4359,15 @@ struct CityTelemetryDirectives: Equatable, Sendable {
     enum VRAMBand: Equatable, Sendable { case normal, warm, critical }
     struct Lease: Equatable, Sendable, Identifiable { let id: String, jobLabel, purpose, owner: String?
         var state: String? }
-    struct Plot: Equatable, Sendable { var vramFraction, utilizationPercent, temperatureCelsius, powerWattsPerDevice: Double?, isHostReading = false, isStalled = false
+    struct Plot: Equatable, Sendable {
+        let activity: SiteActivity
+        var isStalled = false
+        var isHostReading: Bool { activity.slot?.isDeviceReading == false }
+        var utilizationPercent: Double? { activity.slot?.utilizationPercent }
+        var temperatureCelsius: Double? { activity.slot?.temperatureCelsius }
+        var powerWattsPerDevice: Double? { activity.slot?.powerWattsPerDevice }
         var freeingSoonSeconds, tierSoonestFreeSeconds: Int?, routerReleaseSeconds: Double?, routerQuotaReason: String?, isOwn = false, isStale = false, leases: [Lease] = []
-        var vramBand: VRAMBand? { vramFraction.map { $0 >= 0.90 ? .critical : $0 >= 0.60 ? .warm : .normal } } }
+        var vramBand: VRAMBand? { activity.vramFraction.map { $0 >= 0.90 ? .critical : $0 >= 0.60 ? .warm : .normal } } }
     struct Link: Equatable, Sendable { let jobID, sourcePlotID, destinationPlotID: String }
     struct QueueCue: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case dependency, reservation, blocked }
@@ -4438,13 +4436,11 @@ struct CityTelemetryDirectives: Equatable, Sendable {
         var plots = [String: Plot](minimumCapacity: scape.plots.count), closing = Set<String>()
         walk { p, node, stalled in
             let id = p.id, leases = leased[id] ?? [], own = leases.contains { $0.owner.map(identity.isOwn) == true } || node?.hasOwnJob == true
-            var r = Plot(isOwn: own, leases: leases)
+            let sample = fresh == .fresh || p.isCivic ? node?.activity : nil
+            var r = Plot(activity: sample ?? SiteActivity(p, slot: nil), isOwn: own, leases: leases)
             if !p.isCivic {
                 r.isStale = fresh == .stale && telemetry.nodes[p.node.name]?.reading(for: p) != nil
-                if fresh == .fresh, let slot = node?.slotTelemetry {
-                    (r.isHostReading, r.isStalled) = (!slot.isDeviceReading, stalled)
-                    (r.temperatureCelsius, r.utilizationPercent, r.powerWattsPerDevice) = (slot.temperatureCelsius, slot.utilizationPercent, slot.powerWattsPerDevice)
-                    if let u = slot.memoryUsedMiB, let t = slot.memoryTotalMiB, u.isFinite, t.isFinite, u >= 0, t > 0 { r.vramFraction = min(1, u / t) } }
+                r.isStalled = r.activity.slot != nil && stalled
                 if p.mode == .lit {
                     r.freeingSoonSeconds = p.facts.jobs.lazy.filter(\.isFreeingSoon).compactMap(\.remainingSeconds).min()
                     if r.freeingSoonSeconds != nil { closing.insert(id) } }
@@ -4456,25 +4452,76 @@ struct CityTelemetryDirectives: Equatable, Sendable {
         return .init(plots: plots, links: links, queue: queue, nextLeaseExpiry: expiry, ledger: staging, queueReservationPlotIDs: queueReservationPlotIDs, closing: closing) } }
 enum WeatherTier: Int, CaseIterable, Comparable, Sendable { case calm, active, surge, storm
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
+/// One sample per published site. Scheduler fill may drive demand when a meter
+/// is absent; it is never relabelled utilization, heat or evidence of idling.
+struct SiteActivity: Equatable, Sendable {
+    static let busyThreshold = 0.75
+    static let hotCelsius = 72.0
+    private static let temperatureOrigin = 35.0, temperatureSpan = 50.0
+    static let hotThreshold = Float((hotCelsius - temperatureOrigin) / temperatureSpan)
+    let measuredCompute, memory, powerFraction, verifiedCompute: Double?
+    let demand: Double, heat: Float
+    let hostAllocation: Double?
+    let slot: SlotTelemetry?
+    var vramFraction: Double? { slot == nil ? nil : memory }
+    var isHot: Bool { heat >= Self.hotThreshold }
+    let isBusy: Bool
+    var burnDrive: Double {
+        // Integrate only verified compute; a hot empty board or a large
+        // unmetered reservation alone cannot burn out an entire work force.
+        Curve.ss(Double(Self.hotThreshold), 1.1, Double(heat)) * Curve.ss(0.60, 0.95, verifiedCompute ?? 0)
+    }
+    static func power(_ watts: Double?, limit: Double?, fallback: @autoclosure () -> Double?) -> Double? {
+        guard let watts, watts.isFinite, watts >= 0,
+              let board = limit.flatMap({ $0.isFinite && $0 > 0 ? $0 : nil }) ?? fallback(), board > 0 else { return nil }
+        return watts / board
+    }
+    static func thermal(_ n: ClusterNode, _ celsius: Double?, watts: Double?, limit: Double? = nil) -> (heat: Float, power: Double?) {
+        let power = Self.power(watts, limit: limit, fallback: n.boardWatts)
+        let temperature = celsius.flatMap { $0.isFinite ? ($0 - temperatureOrigin) / temperatureSpan : nil }
+        let raw = ClusterPressure.thermalHistory(n) ?? max(temperature ?? 0, 0.95 * (power ?? 0))
+        return (Float(Curve.extend(max(0, raw), headroom: 2)), power)
+    }
+    init(_ plot: CityPlot, slot: SlotTelemetry?) {
+        self.slot = slot
+        let facts = plot.facts, n = plot.node
+        hostAllocation = facts.hostAllocation
+        measuredCompute = slot?.utilizationPercent.flatMap { (0...100).contains($0) ? $0 / 100 : nil }
+        let duty = n.trend?.duty30m.flatMap { (0...1).contains($0) ? $0 : nil }
+        verifiedCompute = slot?.isDeviceReading == true ? measuredCompute ?? duty : duty
+        demand = facts.mode == .closed ? 0 : measuredCompute ?? duty ?? facts.allocatedCompute ?? 0
+        if plot.isCivic { memory = facts.ramFraction }
+        else if let used = slot?.memoryUsedMiB, let total = slot?.memoryTotalMiB,
+                used.isFinite, total.isFinite, used >= 0, total > 0 { memory = min(1, used / total) }
+        else { memory = nil }
+        isBusy = facts.mode != .closed && max(demand, memory ?? 0) >= Self.busyThreshold
+        (heat, powerFraction) = Self.thermal(n, slot?.temperatureCelsius, watts: slot?.powerWattsPerDevice, limit: slot?.limitWattsPerDevice)
+    }
+}
 struct SlotTelemetry: Sendable, Equatable {
     let isDeviceReading: Bool, utilizationPercent, temperatureCelsius, powerDrawWatts, memoryUsedMiB, memoryTotalMiB: Double?
     private let deviceCount: Int
+    let limitWattsPerDevice: Double?
     var powerWattsPerDevice: Double? { powerDrawWatts.map { $0 / Double(max(1, deviceCount)) } }
     init(device d: GPUDeviceTelemetry) {
         (isDeviceReading, deviceCount, utilizationPercent, temperatureCelsius) = (true, 1, d.utilizationPercent, d.temperatureCelsius)
+        limitWattsPerDevice = d.powerLimitWatts
         (powerDrawWatts, memoryUsedMiB, memoryTotalMiB) = (d.powerDrawWatts, d.memoryUsedMiB, d.memoryTotalMiB) }
     init(node n: GPUNodeTelemetry) {
         (isDeviceReading, deviceCount, utilizationPercent, temperatureCelsius) = (false, n.deviceCount, n.utilizationPercent, n.temperatureCelsius)
+        limitWattsPerDevice = n.meanPowerLimitWatts
         (powerDrawWatts, memoryUsedMiB, memoryTotalMiB) = (n.powerDrawWatts, n.memoryUsedMiB, n.memoryTotalMiB) } }
-struct NodeMood: Sendable, Equatable { let load: Double, utilization: Double?
-    let slotTelemetry: SlotTelemetry?
+struct NodeMood: Sendable, Equatable {
+    let activity: SiteActivity
+    var slotTelemetry: SlotTelemetry? { activity.slot }
+    var utilization: Double? { activity.measuredCompute }
     var temperatureCelsius: Double? { slotTelemetry?.temperatureCelsius }
-    var powerWattsPerDevice: Double? { slotTelemetry?.powerWattsPerDevice }
-    let hasOwnJob, isHot, isDrained, hasDome: Bool, runningJobs: Int }
+    var isHot: Bool { activity.isHot }
+    var hasDome: Bool { isHot }
+    let hasOwnJob, isDrained: Bool, runningJobs: Int }
 struct ClusterMood: Sendable, Equatable {
     let load: Double, tier: WeatherTier, wind: Double, nodesByPlotID: [String: NodeMood], cpuLoadByPlotID: [String: Double]
     let ownJobPlotIDs, activePlotIDs, drainedPlotIDs: [String]
-    static let hotTemperatureCelsius = 72.0
     private static let bands: [(wind: Double, gust: Double, tempo: Double)] = [
         (0.08, 0.16, 1), (0.32, 0.18, 1.5), (0.58, 0.16, 1.8), (0.82, 0.18, 2.4)]
     private static func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
@@ -4483,45 +4530,40 @@ struct ClusterMood: Sendable, Equatable {
         let load = (vitals ?? .build(scape: scape, pendingCount: 0)).allocationFraction
         let readings = telemetry.freshness(at: now) == .fresh ? telemetry.nodes : [:]
         var builder = Builder(count: scape.plots.count)
-        for p in scape.plots { builder.record(p, identity: identity, slot: readings[p.node.name]?.reading(for: p)) }
+        for p in scape.plots { let slot = readings[p.node.name]?.reading(for: p)
+            builder.record(p, identity: identity, activity: .init(p, slot: slot)) }
         return builder.finish(load: load, tier: tier)
     }
     struct Builder {
         private var nodes: [String: NodeMood], cpu: [String: Double]
-        private var own: [String] = [], active: [String] = [], drained: [String] = []
+        private var own: [String] = [], active: [String] = [], drained: [String] = [], busy: [String] = []
         init(count: Int) { nodes = .init(minimumCapacity: count); cpu = .init(minimumCapacity: min(count, 32)) }
-        @discardableResult mutating func record(_ p: CityPlot, identity: ClusterIdentity, slot: SlotTelemetry?) -> NodeMood {
-            let n = p.node, id = p.id, util = slot?.utilizationPercent.flatMap { $0.isFinite ? ClusterMood.unit($0 / 100) : nil }
-            let fraction: Double
-            if p.isCivic {
-                fraction = ClusterMood.unit(p.facts.cpuFraction ?? 0)
-                cpu[id] = fraction
-            } else { var used = 0, total = 0
-                for g in n.gres { (used, total) = (used + max(0, g.used ?? 0), total + max(0, g.count)) }
-                fraction = total > 0 ? ClusterMood.unit(Double(used) / Double(total)) : 0 }
-            let hot = ClusterPressure.heat(n, slot?.temperatureCelsius, watts: slot?.powerWattsPerDevice) >= 0.74
+        @discardableResult mutating func record(_ p: CityPlot, identity: ClusterIdentity, activity: SiteActivity) -> NodeMood {
+            let n = p.node, id = p.id
+            if p.isCivic { cpu[id] = p.facts.allocatedCompute ?? 0 }
             var mine = false, running = 0
             for j in n.jobs { (mine, running) = (mine || identity.isOwn(j.user), running + (j.state == "RUNNING" ? 1 : 0)) }
+            if activity.isBusy { busy.append(id) }
             if mine { own.append(id) }
             if running > 0 && !p.isCivic { active.append(id) }
             let outage = n.cityOutage
             if outage { drained.append(id) }
-            let node = NodeMood(load: ClusterPressure.load(n, fraction), utilization: util, slotTelemetry: slot, hasOwnJob: mine, isHot: hot, isDrained: outage, hasDome: hot, runningJobs: running)
+            let node = NodeMood(activity: activity, hasOwnJob: mine, isDrained: outage, runningJobs: running)
             nodes[id] = node
             return node
         }
         func finish(load: Double, tier: WeatherTier) -> ClusterMood {
             .init(load: load, tier: tier, wind: ClusterMood.wind(tier: tier, load: load), nodesByPlotID: nodes,
-                  cpuLoadByPlotID: cpu, ownJobPlotIDs: own.sorted(), activePlotIDs: active.sorted(), drainedPlotIDs: drained.sorted())
+                  cpuLoadByPlotID: cpu, ownJobPlotIDs: own.sorted(), activePlotIDs: active.sorted(), drainedPlotIDs: drained.sorted(), busyPlotIDs: busy.sorted())
         }
     }
     static let calm = Self(load: 0, tier: .calm, wind: wind(tier: .calm, load: 0), nodesByPlotID: [:], cpuLoadByPlotID: [:], ownJobPlotIDs: [], activePlotIDs: [], drainedPlotIDs: [])
     func withWeatherTier(_ tier: WeatherTier) -> Self {
         .init(load: load, tier: tier, wind: Self.wind(tier: tier, load: load), nodesByPlotID: nodesByPlotID,
-              cpuLoadByPlotID: cpuLoadByPlotID, ownJobPlotIDs: ownJobPlotIDs, activePlotIDs: activePlotIDs, drainedPlotIDs: drainedPlotIDs) }
+              cpuLoadByPlotID: cpuLoadByPlotID, ownJobPlotIDs: ownJobPlotIDs, activePlotIDs: activePlotIDs, drainedPlotIDs: drainedPlotIDs, busyPlotIDs: busyPlotIDs) }
     func slotTelemetry(plotID: String) -> SlotTelemetry? { nodesByPlotID[plotID]?.slotTelemetry }
     var hotPlotIDs: [String] { nodesByPlotID.compactMap { $0.value.isHot ? $0.key : nil }.sorted() }
-    var busyPlotIDs: [String] { nodesByPlotID.compactMap { id, node in let s = node.slotTelemetry; return max(node.utilization ?? 0, (s?.memoryUsedMiB ?? 0) / max(1, s?.memoryTotalMiB ?? 0)) >= 0.75 ? id : nil }.sorted() }
+    private(set) var busyPlotIDs: [String] = []
     var windSpeedMultiplier: Double { Self.bands[tier.rawValue].tempo } }
 
 extension WorldState {

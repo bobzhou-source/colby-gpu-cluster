@@ -696,6 +696,10 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     var memoryUsedMiB: Double? { reportedMemory.flatMap { $0.count == deviceCount ? $0.used : nil } }
     var memoryTotalMiB: Double? { reportedMemory.flatMap { $0.count == deviceCount ? $0.total : nil } }
     var powerDrawWatts: Double? { reportedPower.flatMap { $0.count == deviceCount ? $0.watts : nil } }
+    var meanPowerLimitWatts: Double? {
+        guard let (watts, count) = sum(\.powerLimitWatts, valid: { $0.isFinite && $0 > 0 }), count == deviceCount else { return nil }
+        return watts / Double(count)
+    }
     var reportedPower: (watts: Double, count: Int)? { sum(\.powerDrawWatts) { $0.isFinite && $0 >= 0 } }
     var temperatureCelsius: Double? { devices.lazy.compactMap(\.temperatureCelsius).filter { $0.isFinite && $0 > -273.15 }.max() }
     var reportedMemory: (used: Double, total: Double, count: Int)? {
@@ -828,8 +832,8 @@ extension ClusterJob {
         // Cool every GPU below the hot threshold: a healthy city stirs nothing.
         for (name, node) in snapshot.telemetry?.nodes ?? [:] { let board = snapshot.nodes.first { $0.name == name }?.boardWatts
             for (i, d) in node.devices.enumerated() {
-                if let board, let watts = d.powerDrawWatts { snapshot.telemetry?.nodes[name]?.devices[i].powerDrawWatts = min(watts, 0.60 * board) }
-                snapshot.telemetry?.nodes[name]?.devices[i].temperatureCelsius = d.temperatureCelsius.map { min($0, ClusterMood.hotTemperatureCelsius - 12) }
+                if let board = d.powerLimitWatts.flatMap({ $0 > 0 && $0.isFinite ? $0 : nil }) ?? board, let watts = d.powerDrawWatts { snapshot.telemetry?.nodes[name]?.devices[i].powerDrawWatts = min(watts, 0.60 * board) }
+                snapshot.telemetry?.nodes[name]?.devices[i].temperatureCelsius = d.temperatureCelsius.map { min($0, SiteActivity.hotCelsius - 12) }
                 snapshot.telemetry?.nodes[name]?.devices[i].utilizationPercent = d.utilizationPercent.map { min($0, 70) } } }
         return snapshot }
     /// `--city-drain <node>`: that node drains with its work evicted.

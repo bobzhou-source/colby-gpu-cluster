@@ -1664,7 +1664,7 @@ extension CityRenderer {
     let design = pavilion.design, activity = pavilion.activity, origin = Buildings.origin(plot: plot, building: building)
     let seed = Double(design.seed % 251) / 251, time = reduceMotion ? 0 : voxelFrame?.time ?? 0, texels = Buildings.texels
     guard voxelFrame?.rasterStride != 6 else { return }
-    let utilization = max(0, min(1, (telemetry?[plot.id]?.utilizationPercent ?? 0) / 100)), running = activity.state == .allocated && !activity.isStalled
+    let utilization = telemetry?[plot.id]?.activity.measuredCompute ?? 0, running = activity.state == .allocated && !activity.isStalled
     func local(_ x: Int, _ y: Int, _ z: Int) -> CGPoint { project(origin.x + CGFloat(x) / texels, origin.y + CGFloat(y) / texels, CGFloat(z) / texels) }
     let phase = time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + seed * 11
     let lit = activity.isStalled ? 0.42 : reduceMotion ? 0.72 : 0.48 + 0.44 * sin(phase), pixel = Iso.s / texels
@@ -3828,7 +3828,7 @@ extension CityRenderer {
       if Self.captureMap { print("gallery \(source) → \(target) \(bridge.start) to \(bridge.end)") }
       guard visible.intersects(bridge.bounds.projectedBounds) else { continue }
       let seed = cityStableByteHash(link.jobID), phase = Double(seed & 31) / 32, stalled = data[link.sourcePlotID]?.isStalled == true || data[link.destinationPlotID]?.isStalled == true
-      let utilization = max(data[link.sourcePlotID]?.utilizationPercent ?? 0, data[link.destinationPlotID]?.utilizationPercent ?? 0) / 100
+      let utilization = max(data[link.sourcePlotID]?.activity.measuredCompute ?? 0, data[link.destinationPlotID]?.activity.measuredCompute ?? 0)
       let moving = !reduceMotion && !stalled, speed = 1.25 + 1.05 * utilization, workerCount = detail == 0 || stalled ? 0
         : min(bridge.length > 7 ? 2 : 1, crew[link.sourcePlotID, default: 0] + crew[link.destinationPlotID, default: 0])
       let heading = bearing(atan2(bridge.end.y - bridge.start.y, bridge.end.x - bridge.start.x)), chunks = max(1, Int(ceil(bridge.length / 18)))
@@ -4821,7 +4821,7 @@ enum CityWhyText {
     let info = frame.directives, reading = info.telemetry[plot.id], site = info.sites[plot.id], node = plot.node
     let blocker = info.telemetry.ledger.fullNodeBlocker(for: plot), activity = frame.activityText(for: plot.id, includesQueue: blocker == nil)
     var lifecycle = blocker.map { "\n\($0.text)\n\(activity)" } ?? " · \(activity)"
-    if !plot.isCivic, reading?.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
+    if !plot.isCivic, reading?.activity.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
       lifecycle += " · VRAM " + CityHUDModel.Meter(.vram, allocated: slot.memoryUsedMiB, total: slot.memoryTotalMiB).value }
     if let site { if site.uncertain { lifecycle += " · Last known, status uncertain" }
       if site.wear >= 0.10 { lifecycle += " · Wear \(Int((site.wear * 100).rounded()))%" }
@@ -4861,11 +4861,11 @@ enum CityWhyText {
         if let job = node.jobs.first { text += " · \(plot.bindingConfidence.label) · \(job.name) · \(job.state)" } else { text += " · Allocated · Host only, job unreported" }
       case .closed: text += " · \(node.stateLabel)"; case .unknown: text += " · Usage unknown" } }
     if let reading { if reading.isHostReading { text += " · Host telemetry" }
-      else if reading.utilizationPercent != nil || reading.temperatureCelsius != nil || reading.vramFraction != nil || reading.powerWattsPerDevice != nil { text += " · Device #\(plot.gpuIndex - 1)" }
+      else if reading.utilizationPercent != nil || reading.temperatureCelsius != nil || reading.activity.vramFraction != nil || reading.powerWattsPerDevice != nil { text += " · Device #\(plot.gpuIndex - 1)" }
       func metric(_ value: Double?, _ unit: String) { if let value, value.isFinite { text += " · \(value.formatted(.number.precision(.fractionLength(0))))\(unit)" } }
       metric(reading.utilizationPercent, "% util")
       metric(reading.temperatureCelsius, "°C")
-      if let vram = reading.vramFraction { text += " · \(RouterText.percent(vram)) VRAM\(reading.vramBand == .critical ? " (OOM risk)" : "")" }
+      if let vram = reading.activity.vramFraction { text += " · \(RouterText.percent(vram)) VRAM\(reading.vramBand == .critical ? " (OOM risk)" : "")" }
       metric(reading.powerWattsPerDevice, " W/GPU")
       if reading.isStalled { text += " · Sustained low utilization" }
       if reading.isStale { text += " · GPU telemetry stale" }

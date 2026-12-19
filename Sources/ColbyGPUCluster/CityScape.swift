@@ -38,16 +38,6 @@ extension ClusterNode {
     // Scheduler flags such as IDLE+DRAIN survive a normalized idle display status.
     var cityOutage: Bool { RuinTier.tier(for: self) != nil || status == .drain && !plannedMaintenance }
 }
-enum CivicActivity {
-    static func fraction(for allocation: SchedulerAllocation?) -> Double? {
-        guard let allocated = allocation?.allocated, let total = allocation?.total, total > 0 else { return nil }
-        return Double(allocated) / Double(total) }
-    static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
-    static func mode(for node: ClusterNode) -> CityMode { if node.cityOutage { return .closed }
-        let utilization = max(bucket(fraction(for: node.cpu)) ?? -1, bucket(fraction(for: node.memoryMB)) ?? -1)
-        guard node.status != .unknown, utilization >= 0 else { return .unknown }
-        if utilization == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
-        return utilization == 4 ? .lit : .half } }
 enum ShopKind: CaseIterable, Sendable, Equatable { case cafe, market, bakery, records, arcade }
 struct ShopSpec: Sendable, Equatable { let kind: ShopKind, x, y: CGFloat, facingX: Bool, accent: Int }
 struct CityPlaza: Sendable, Equatable { let blockID: String, x, y: CGFloat
@@ -348,12 +338,51 @@ struct SiteFacts: Sendable {
     let cpu, memory: SchedulerAllocation?
     let cpuFraction, ramFraction: Double?
     let jobs: [ClusterJob], status: NodeStatus, chip: CPUHardware?
-    init(_ node: ClusterNode) {
+    // Host allocation is a scheduler summary, never a per-device utilization reading.
+    let hostAllocation, allocatedCompute: Double?
+    let mode: CityMode
+    var occupied: Bool { mode == .lit || mode == .half }
+    var scheduledFill: Double { max(allocatedCompute ?? 0, cpuSite ? ramFraction ?? 0 : 0) }
+    var occupiedRAM: Double { occupied ? (cpuSite ? ramFraction ?? allocatedCompute : allocatedCompute) ?? 0 : 0 }
+    private let cpuSite: Bool
+    static func fraction(_ value: SchedulerAllocation?) -> Double? {
+        guard let a = value?.allocated, let t = value?.total, a >= 0, t > 0 else { return nil }
+        return min(1, Double(a) / Double(t))
+    }
+    static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
+    /// Only a binding on this slot can light it. A sibling's jobs and their
+    /// host RAM allocation are not evidence that this GPU is occupied.
+    static func mode(for node: ClusterNode, slotUsed: Bool? = nil, jobsHeld: Bool = false) -> CityMode {
+        if node.cityOutage { return .closed }
+        guard node.status != .unknown else { return .unknown }
+        let compute = node.kind == .cpu ? fraction(node.cpu) : slotUsed.map { $0 ? 1.0 : 0 }
+        let memory = node.kind == .cpu ? fraction(node.memoryMB) : nil
+        let band = max(bucket(compute) ?? -1, bucket(memory) ?? -1)
+        if band < 0 && !jobsHeld { return .unknown }
+        if band <= 0 && !jobsHeld { return .vacant }
+        return band == 4 ? .lit : .half
+    }
+    init(_ node: ClusterNode, mode: CityMode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
-        cpuFraction = CivicActivity.fraction(for: node.cpu)
-        ramFraction = CivicActivity.fraction(for: node.memoryMB).map { min(1, max(0, $0)) }
-        let floor: CGFloat = jobs.contains(where: \.holdsAllocation) ? 1 / CGFloat(max(1, cpu?.total ?? 64)) : 0
-        let used = max(floor, CGFloat(cpuFraction ?? 0).clamped(to: 0...1)), ram = CGFloat(ramFraction ?? 0)
+        cpuSite = node.kind == .cpu
+        cpuFraction = Self.fraction(cpu)
+        ramFraction = Self.fraction(memory)
+        let held = jobs.contains(where: \.holdsAllocation)
+        self.mode = mode ?? Self.mode(for: node, jobsHeld: held)
+        if cpuSite {
+            hostAllocation = cpuFraction
+            allocatedCompute = cpuFraction
+        } else {
+            var total = 0, used = 0, complete = true
+            for g in node.gres {
+                total += max(0, g.count)
+                if let u = g.used { used += max(0, u) } else { complete = false }
+            }
+            hostAllocation = complete && total > 0 ? min(1, Double(used) / Double(total)) : nil
+            allocatedCompute = switch self.mode { case .lit: 1; case .half: 0.5; case .vacant: 0; default: nil }
+        }
+        let floor: CGFloat = held ? 1 / CGFloat(max(1, cpu?.total ?? 64)) : 0
+        let used = max(floor, CGFloat(allocatedCompute ?? 0)), ram = CGFloat(cpuSite ? ramFraction ?? 0 : 0)
         let spare = (1 - used) * (1 - ram)
         load = SiteLoad(h: 1 - spare * spare, u: 0.7 * used + 0.3 * ram, wreck: 0)
     }
@@ -365,12 +394,13 @@ struct CityPlot: Identifiable, Sendable {
     let gpuIndex, gpuCount: Int, plotID: String, x, y, w, d: CGFloat
     let landform: CivicLandform?
     var civicLandform: CivicLandform { landform! }
-    fileprivate(set) var mode: CityMode, buildings: [BuildingSpec]
+    var mode: CityMode { facts.mode }
+    fileprivate(set) var buildings: [BuildingSpec]
     let hasCrane: Bool, trees: [Tree], shops: [ShopSpec], isOODCivic, isDebugCivic: Bool
     init(node: ClusterNode, bindingConfidence: BindingConfidence = .hostOnly, gres: GPUResource? = nil,
          gpuIndex: Int, gpuCount: Int, plotID: String? = nil, x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat,
          mode: CityMode, buildings: [BuildingSpec], hasCrane: Bool, trees: [Tree] = [], shops: [ShopSpec] = [], capacity: SiteCapacity? = nil) {
-        facts = SiteFacts(node)
+        facts = SiteFacts(node, mode: mode)
         self.capacity = capacity ?? SiteCapacity(node, slots: gpuCount, resource: gres ?? node.gres.first, fallback: CGSize(width: w, height: d))
         (self.node, self.bindingConfidence, self.gres) = (node, bindingConfidence, gres ?? node.gres.first)
         (self.gpuIndex, self.gpuCount) = (gpuIndex, gpuCount)
@@ -380,7 +410,7 @@ struct CityPlot: Identifiable, Sendable {
         (self.x, self.y, self.w, self.d) = (x, y, w, d)
         let form = civic ? CivicLandform(node, w, d) : nil
         landform = form
-        (self.mode, self.buildings, self.hasCrane, self.shops) = (mode, buildings, hasCrane, shops)
+        (self.buildings, self.hasCrane, self.shops) = (buildings, hasCrane, shops)
         if let form { self.trees = trees.filter { tree in
             let p = CGPoint(x: tree.x - x, y: tree.y - y)
             return form.plateau(p, margin: 1) && !form.sockets.contains { $0.center.cityDistance(p) < $0.radius + 1.2 } }
@@ -404,7 +434,7 @@ struct CityPlot: Identifiable, Sendable {
         // without a tier jump or an unbounded roof over the neighboring lot.
         let scale = log1p(Double(limit) / 10_800) / log(5.0)
         return CGFloat(0.37 + 1.08 * Curve.extend(scale, headroom: 0.25)) }
-    var cpuBucket: Int? { CivicActivity.bucket(facts.cpuFraction) }
+    var cpuBucket: Int? { SiteFacts.bucket(facts.cpuFraction) }
     var lotCorner: (x: CGFloat, y: CGFloat) { (x + w - 1.2, y + d - 2.8) }
     var leaseCourt: CGPoint {
         let fractions: [CGFloat] = [0.68, 0.5, 0.82, 0.32, 0.18], origin = footprint.origin, courtY = y + d - min(4.8, d * 0.26)
@@ -788,8 +818,8 @@ struct CityScape: Sendable { let layoutID = UUID()
         for i in plots.indices { var plot = plots[i]
             let site = city.allocations.sites[plot.id]!
             let scale = plot.isCivic ? 1 : CityPlot.wallLimitHeight(site.jobs) / plot.wallLimitHeight
-            (plot.node, plot.mode, plot.bindingConfidence, plot.gres) = (site.scoped(nodes[plot.node.id]!), site.mode, site.binding, site.resource)
-            plot.facts = SiteFacts(plot.node)
+            (plot.node, plot.bindingConfidence, plot.gres) = (site.scoped(nodes[plot.node.id]!), site.binding, site.resource)
+            plot.facts = SiteFacts(plot.node, mode: site.mode)
             if scale != 1 { plot.buildings = plot.buildings.map { $0.withHeight(scale) } }
             city.plots[i] = plot }
         city.sortedPlots = drawOrder.map { city.plots[$0] }

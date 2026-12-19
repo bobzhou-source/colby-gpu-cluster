@@ -2718,8 +2718,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     }
     let commuterRAM = scape.plots.reduce(0.0) { total, plot in
       let share = plot.capacity.ramMB
-      let live = plot.isCivic ? plot.facts.ramFraction ?? 0 : (plot.mode == .lit ? 1 : plot.mode == .half ? 0.5 : 0)
-      return total + share * live
+      return total + share * plot.facts.occupiedRAM
     }
     return (SiteCapacity.population(commuterRAM) + Double(unmeteredJobs.count * Locomotion.householdSize)) / 12 }
   private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityPathGraph, phase: Double,

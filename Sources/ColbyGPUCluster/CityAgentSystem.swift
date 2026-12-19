@@ -3787,7 +3787,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     return n }
   private static func share(_ p: CityPlot, _ reading: Double?) -> Double { if p.mode == .vacant || p.mode == .unknown { return 0 }
     if let reading { return reading }
-    if p.isCivic { return min(1, max(0, p.facts.cpuFraction ?? 0)) }
+    if p.isCivic { return p.facts.allocatedCompute ?? 0 }
     return p.facts.jobs.contains(where: \.holdsAllocation) ? 0.6 : 0 }
   private func refreshPresence() {
     occupiedRooms.removeAll(keepingCapacity: true); activeCrewByPlot.removeAll(keepingCapacity: true)
@@ -3869,15 +3869,16 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     let previousAnonymous = anonymous
     anonymous.removeAll(keepingCapacity: true); workerPace.removeAll(keepingCapacity: true)
     for p in scape.plots where !blockedPlots.contains(p.id) { let id = p.id, built = plans[id] ?? [], jobs = p.facts.jobs
-      let load = p.isCivic ? p.facts.ramFraction : telemetry[id]?.vramFraction, ids = jobs.map(\.id).sorted()
+      let activity = telemetry[id]?.activity ?? SiteActivity(p, slot: nil)
+      let load = activity.memory, ids = jobs.map(\.id).sorted()
       let previous = self.measurements[id].flatMap { $0.jobs == ids ? $0.fill : nil }
       let online = p.mode == .lit || p.mode == .half || p.isCivic && p.mode == .vacant
       if online, let fill = load ?? previous { measurements[id] = (fill, ids) }
       if online, let load, let previous, previous != load { changed.insert(id) }
-      if let util = p.isCivic ? p.facts.cpuFraction : telemetry[id]?.utilizationPercent.map({ $0 / 100 }), util.isFinite {
-        workerPace[id] = telemetry[id]?.isStalled == true ? 0.55 : 0.65 + 0.75 * min(1, max(0, util)) }
+      if activity.measuredCompute != nil || p.facts.allocatedCompute != nil {
+        workerPace[id] = telemetry[id]?.isStalled == true ? 0.55 : 0.65 + 0.75 * activity.demand }
       if online { waitingByPlot[id] = CityStateStyle.Progression.boarding.count(p.capacity, telemetry.ledger.depth(id)) }
-      let ratio = Self.share(p, load ?? previous), busy = p.isCivic ? p.facts.cpuFraction ?? 0 : (telemetry[id]?.utilizationPercent ?? 0) / 100
+      let ratio = Self.share(p, load ?? previous), busy = activity.demand
       districts[id] = .init(residents: p.capacity.residents, memory: ratio, busy: busy)
       for job in jobs where job.state == "RUNNING" { jobsRunning.insert(job.id) }
       func staffed(_ installed: Int) -> Int {

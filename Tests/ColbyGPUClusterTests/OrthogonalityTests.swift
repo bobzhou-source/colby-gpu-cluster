@@ -172,17 +172,17 @@ final class OrthogonalityTests: XCTestCase {
     func testBoardPowerAndTemperatureRespectThermalHistory() throws {
         var node = try XCTUnwrap(CityScenario.fixture(.colby).nodes.first { $0.name == "n16" })
         node.trend = nil
-        XCTAssertEqual(ClusterPressure.heat(node, 48, watts: 322), 0.50983, accuracy: 0.0001)
-        XCTAssertEqual(ClusterPressure.heat(node, 75, watts: 90), 0.8)
-        let overdrive = ClusterPressure.heat(node, nil, watts: 800)
+        XCTAssertEqual(SiteActivity.thermal(node, 48, watts: 322).heat, 0.50983, accuracy: 0.0001)
+        XCTAssertEqual(SiteActivity.thermal(node, 75, watts: 90).heat, 0.8)
+        let overdrive = SiteActivity.thermal(node, nil, watts: 800).heat
         XCTAssertGreaterThan(overdrive, 1, "θ keeps rising past the old ceiling")
         XCTAssertLessThan(overdrive, 3)
-        XCTAssertEqual(ClusterPressure.heat(node, 38, watts: .nan), 0.06)
+        XCTAssertEqual(SiteActivity.thermal(node, 38, watts: .nan).heat, 0.06)
         node.trend = .init(thermal30m: 0.2)
-        XCTAssertEqual(ClusterPressure.heat(node, 85, watts: 550), 0.2)
+        XCTAssertEqual(SiteActivity.thermal(node, 85, watts: 550).heat, 0.2)
         node.gres = []
         node.trend = nil
-        XCTAssertEqual(ClusterPressure.heat(node, 38, watts: 560), 0.06)
+        XCTAssertEqual(SiteActivity.thermal(node, 38, watts: 560).heat, 0.06)
     }
     func testAllocatedLeisureIsNeverRewilded() throws {
         let c = try City(); c.publish(0, busy: 0.05); c.frame(0)
