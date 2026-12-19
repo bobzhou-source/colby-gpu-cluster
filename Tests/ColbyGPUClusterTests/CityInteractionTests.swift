@@ -532,9 +532,23 @@ final class CityReactivityHitTests: XCTestCase {
         }
 
         XCTAssertTrue(truck.parked)
-        let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
-        // Occluded props never manufacture overlay targets above the actual foreground.
+        // The final depth pass can legitimately omit fully covered vehicles.
+        // Pick the actual parked truck in the road pass, then assert that the
+        // composed scene leaves the foreground pickable wherever it hides it.
+        let roads = CitySceneHitSink(), roadRenderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        roads.beginFrame(camera: camera)
+        var bodies = CityLiveQueue()
+        roadRenderer.enqueueCommuteCars(queue: &bodies,
+            plan: CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: size, band: band),
+            chasm: nil, frame: frame, sample: sample, date: date, hitSink: roads)
+        _ = try XCTUnwrap(CityInk.image(size: size, scale: 1) { ink in
+            bodies.draw(context: &ink, hitSink: roads, drawGroundShadows: false)
+        })
+        let pickupBody = try XCTUnwrap(roads.entities.first { $0.hitTarget == .commuteCar(truck.id) })
         let center = CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)
+        try assertPaintedHit(.commuteCar(truck.id), id: pickupBody.id,
+                             containing: ["Dispatch pickup", "n1", "10m"], hits: roads,
+                             scape: scape, frame: frame, size: size, band: band)
         func exposed(_ body: CitySceneEntity, in pass: CitySceneHitSink) -> Bool {
             (0..<5).contains { row in (0..<5).contains { column in
                 let bounds = body.visualBounds
