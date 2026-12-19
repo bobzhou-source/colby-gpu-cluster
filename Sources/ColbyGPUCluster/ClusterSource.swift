@@ -199,7 +199,7 @@ enum StatusFeedMapper {
         func readNodes(_ key: String, explicitCPU: Bool = false) throws -> [ClusterNode] {
             guard let raw = document[key] else { return [] }
             let rows = raw as? [Any]
-            let nodes = (rows ?? []).compactMap { node(from: $0, usageReported: usageReported, explicitCPU: explicitCPU) }
+            let nodes = (rows ?? []).compactMap { node(from: $0, usageReported: usageReported, explicitCPU: explicitCPU, details: coverage?["node_details"]) }
             if localPath != nil, nodes.count != rows?.count { throw StatusFeedError.invalidSnapshot }
             return nodes
         }
@@ -255,7 +255,7 @@ enum StatusFeedMapper {
         return SnapshotSectionCoverage(status: status, observedAt: ISO8601Parsing.date(row["observed_at"]),
                                        partitions: (row["partitions"] as? [Any])?.compactMap(string))
     }
-    private static func node(from raw: Any, usageReported: Bool, explicitCPU: Bool) -> ClusterNode? {
+    private static func node(from raw: Any, usageReported: Bool, explicitCPU: Bool, details: SnapshotSectionCoverage?) -> ClusterNode? {
         guard let entry = raw as? [String: Any], let name = string(entry["name"]) else { return nil }
         let partitions = (entry["partitions"] as? [String] ?? []).flatMap { SlurmParser.partitionNames($0[...]) }
         let legacyTotal = integer(entry["gpus_total"]) ?? integer(entry["gpus"])
@@ -281,7 +281,16 @@ enum StatusFeedMapper {
             kind: gres.isEmpty ? .cpu : .gpu, partitions: partitions,
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
             schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]),
-            cpuHardware: gres.isEmpty ? cpuHardware(entry["cpu_hardware"]) : nil)
+            cpuHardware: gres.isEmpty ? cpuHardware(entry["cpu_hardware"]) : nil,
+            hostTelemetry: hostTelemetry(entry, details: details))
+    }
+    private static func hostTelemetry(_ entry: [String: Any], details: SnapshotSectionCoverage?) -> HostTelemetry? {
+        guard details?.status != .unavailable else { return nil }
+        let load = jsonNumber(entry["cpu_load"]).nonNegative, free = integer(entry["mem_free_mb"]).nonNegative
+        let configured = integer(entry["real_memory_mb"]).flatMap { $0 > 0 ? $0 : nil }
+        let boot = ISO8601Parsing.date(entry["boot_time"])
+        guard load != nil || free != nil || configured != nil || boot != nil else { return nil }
+        return HostTelemetry(loadAverage: load, freeMB: free, configuredMB: configured, bootTime: boot, observedAt: details?.observedAt)
     }
     private static func cpuHardware(_ raw: Any?) -> CPUHardware? {
         guard let row = raw as? [String: Any], let vendor = string(row["vendor"]), let model = string(row["model"]),
@@ -596,6 +605,7 @@ enum GPUTelemetryReader {
                     memoryUsedMiB: metric("memory_used_mib"), memoryTotalMiB: metric("memory_total_mib"),
                     powerDrawWatts: metric("power_draw_watts"),
                     temperatureCelsius: jsonNumber(device["temperature_celsius"]).flatMap { $0 > -273.15 ? $0 : nil },
+                    memoryTemperatureCelsius: jsonNumber(device["temperature_memory_celsius"]).flatMap { $0 > -273.15 ? $0 : nil },
                     memoryUtilPercent: percent("memory_utilization_percent"),
                     clockMHz: metric("clock_mhz"), clockMaxMHz: metric("clock_max_mhz"),
                     fanPercent: percent("fan_percent"), eccUncorrected: metric("ecc_uncorrected"),

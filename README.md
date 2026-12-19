@@ -122,7 +122,10 @@ Choose **Local snapshot file** in **Settings → Connection**. The default path
 is `~/.local/state/ml-experiment-harness/cluster-status.json`; set a different
 path to read a different snapshot. The app does not run the harness or produce
 this file. When the snapshot includes them, the menu summarizes harness leases
-and the node inspector shows CPU/RAM allocation and GPU measurements. Depending
+and the node inspector shows CPU/RAM allocation and GPU measurements.
+On either host type, optional Slurm readings show load average, OS free
+memory, configured memory and boot time. Board draw is distinct from the
+power limit. A missing memory temperature is never inferred from the GPU core. Depending
 on the snapshot, jobs may be limited to the harness user's jobs or the queue
 may not have been observed at all. Incomplete snapshots are labelled partial.
 

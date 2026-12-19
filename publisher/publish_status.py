@@ -531,7 +531,8 @@ def parse_squeue(raw: str) -> list[dict]:
 
 
 def parse_node_details(raw: str) -> dict[str, dict]:
-    """Read optional allocation and idle-history fields in one `scontrol` census."""
+    """Read host gauges and scheduler facts from the existing `scontrol` census."""
+    memory_fields = {"AllocMem": "mem_alloc_mb", "FreeMem": "mem_free_mb", "RealMemory": "real_memory_mb"}
     details: dict[str, dict] = {}
     for line in raw.splitlines():
         fields = iter(line.split())
@@ -543,8 +544,17 @@ def parse_node_details(raw: str) -> dict[str, dict]:
             key, _, value = field.partition("=")
             if key == "Reason":
                 break  # A free-text reason can itself contain words with '='.
-            if key == "AllocMem" and value.isascii() and value.isdecimal():
-                row["mem_alloc_mb"] = int(value)
+            if key == "CPULoad" and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+                load = float(value)
+                if math.isfinite(load):
+                    row["cpu_load"] = load
+            elif key in memory_fields and value.isascii() and value.isdecimal():
+                amount = int(value)
+                if key != "RealMemory" or amount > 0:
+                    row[memory_fields[key]] = amount
+            elif key == "BootTime":
+                if boot := to_iso8601(value):
+                    row["boot_time"] = boot
             elif key == "LastBusyTime":
                 row["last_busy_at"] = to_iso8601(value)
         details[name] = row

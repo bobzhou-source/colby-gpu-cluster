@@ -154,6 +154,18 @@ struct CPUHardware: Hashable, Codable, Sendable {
         switch vendor { case "AuthenticAMD": "AMD"; case "GenuineIntel": "Intel"; default: vendor }
     }
 }
+struct HostTelemetry: Hashable, Codable, Sendable {
+    let loadAverage: Double?, freeMB, configuredMB: Int?, bootTime, observedAt: Date?
+    var summary: String {
+        var pieces = [String]()
+        if let loadAverage { pieces.append("Load average \(loadAverage.formatted(.number.precision(.fractionLength(0...3))))") }
+        if let freeMB { pieces.append("OS free \(freeMB) MB") }
+        if let configuredMB { pieces.append("Configured \(configuredMB) MB") }
+        if let bootTime { pieces.append("Boot \(bootTime.formatted(date: .abbreviated, time: .standard))") }
+        if let observedAt { pieces.append("Sampled \(observedAt.formatted(date: .abbreviated, time: .standard))") }
+        return pieces.joined(separator: " · ")
+    }
+}
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
     let name: String
@@ -167,6 +179,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var schedulerState: String?, gpuUsageSource: String?
     var trend: NodeTrend? = nil
     var cpuHardware: CPUHardware? = nil
+    var hostTelemetry: HostTelemetry? = nil
     var downSince: Date? { trend?.downSince }
     private var primaryGPU: GPUResource? { gres.first { $0.profile != "mig" } ?? gres.first }
     var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
@@ -232,7 +245,7 @@ extension ClusterNode {
             kind: values.optional(.kind) ?? .gpu, partitions: values.optional(.partitions) ?? [],
             lastBusyAt: values.optional(.lastBusyAt), lastJobEnd: values.optional(.lastJobEnd),
             schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource),
-            trend: values.optional(.trend), cpuHardware: values.optional(.cpuHardware)
+            trend: values.optional(.trend), cpuHardware: values.optional(.cpuHardware), hostTelemetry: values.optional(.hostTelemetry)
         )
     }
 }
@@ -623,7 +636,7 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     var index: Int?
     var name: String
     var utilizationPercent: Double?, memoryUsedMiB: Double?, memoryTotalMiB: Double?
-    var powerDrawWatts: Double?, temperatureCelsius: Double?
+    var powerDrawWatts: Double?, temperatureCelsius: Double?, memoryTemperatureCelsius: Double?
     var memoryUtilPercent, clockMHz, clockMaxMHz, fanPercent, eccUncorrected, powerLimitWatts: Double?
     var throttleMask: UInt32?, pstate, pcieGen, pcieWidth: Int?
     var nvlinkTxBps, nvlinkRxBps, pcieTxBps, pcieRxBps: Double?
@@ -656,7 +669,7 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     }
     var hasReading: Bool {
         utilizationPercent != nil || memoryUsedMiB != nil || memoryTotalMiB != nil ||
-            powerDrawWatts != nil || temperatureCelsius != nil
+            powerDrawWatts != nil || temperatureCelsius != nil || memoryTemperatureCelsius != nil
     }
 }
 struct GPUNodeTelemetry: Equatable, Codable, Sendable {
@@ -701,6 +714,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         return watts / Double(count)
     }
     var reportedPower: (watts: Double, count: Int)? { sum(\.powerDrawWatts) { $0.isFinite && $0 >= 0 } }
+    var memoryTemperatureCelsius: Double? { devices.lazy.compactMap(\.memoryTemperatureCelsius).max() }
     var temperatureCelsius: Double? { devices.lazy.compactMap(\.temperatureCelsius).filter { $0.isFinite && $0 > -273.15 }.max() }
     var reportedMemory: (used: Double, total: Double, count: Int)? {
         var used = 0.0, total = 0.0, count = 0

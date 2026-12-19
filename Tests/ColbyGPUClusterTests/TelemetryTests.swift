@@ -18,6 +18,55 @@ final class DurationTelemetryTests: XCTestCase {
         XCTAssertEqual(legacy.duty30m, 0.25)
     }
 
+    func testHostGaugesRemainDistinctFromAllocationAndRoundTripWithoutFallbacks() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","coverage":{"node_details":{"status":"partial","observed_at":"2026-08-25T23:00:00Z"}},
+         "nodes":[{"name":"g","state":"idle","gpus_total":1,"gpus_used":0,"cpu_load":0,"mem_free_mb":0,
+                   "mem_alloc_mb":12,"mem_total_mb":800,"real_memory_mb":900,"boot_time":"2026-08-15T19:00:00-04:00"},
+                  {"name":"old","state":"idle","gpus_total":1,"cpu_load":true,"mem_free_mb":-1,"real_memory_mb":0}],
+         "cpu_nodes":[{"name":"c","state":"idle","cpus_total":2,"cpus_alloc":0,"cpu_load":12.5,"mem_free_mb":35}],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let saved = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(ClusterSnapshot.self, from: saved)
+        let gpu = try XCTUnwrap(decoded.nodes.first { $0.name == "g" })
+        XCTAssertEqual(gpu.hostTelemetry?.loadAverage, 0)
+        XCTAssertEqual(gpu.hostTelemetry?.freeMB, 0)
+        XCTAssertEqual(gpu.hostTelemetry?.configuredMB, 900)
+        XCTAssertEqual(gpu.hostTelemetry?.bootTime, ISO8601Parsing.date("2026-08-15T23:00:00Z"))
+        XCTAssertEqual(gpu.hostTelemetry?.observedAt, ISO8601Parsing.date("2026-08-25T23:00:00Z"))
+        XCTAssertEqual(gpu.memoryMB?.allocated, 12)
+        XCTAssertEqual(gpu.memoryMB?.total, 800)
+        XCTAssertNil(decoded.nodes.first { $0.name == "old" }?.hostTelemetry)
+        let island = try XCTUnwrap(CityScape.build(snapshot: decoded).plots.first { $0.node.name == "c" })
+        XCTAssertEqual(island.facts.hostTelemetry?.loadAverage, 12.5)
+        XCTAssertEqual(island.facts.allocatedCompute, 0)
+        let unavailable = payload.replacingOccurrences(of: "partial", with: "unavailable")
+        let missing = try StatusFeedMapper.snapshot(from: Data(unavailable.utf8))
+        XCTAssertTrue(missing.nodes.allSatisfy { $0.hostTelemetry == nil })
+    }
+
+    func testMemoryThermometerRequiresItsOwnSensor() throws {
+        let payload = """
+        {"timestamp":"2026-08-25T23:00:00Z","nodes":[{"node":"g","gpus":[
+          {"index":0,"temperature_celsius":90,"power_draw_watts":0},
+          {"index":1,"temperature_memory_celsius":61.5,"power_draw_watts":200,"power_limit_watts":400},
+          {"index":2,"temperature_memory_celsius":"N/A"}]}]}
+        """
+        let readings = try GPUTelemetryReader.snapshot(from: Data(payload.utf8), sourcePath: nil)
+        let host = try XCTUnwrap(readings.nodes["g"])
+        let first = SlotTelemetry(device: try XCTUnwrap(host.device(at: 0)))
+        XCTAssertNil(first.memoryTemperatureCelsius)
+        XCTAssertEqual(first.powerWattsPerDevice, 0)
+        XCTAssertTrue(first.memoryThermometer.contains("unavailable (not collected)"))
+        let second = SlotTelemetry(device: try XCTUnwrap(host.device(at: 1)))
+        XCTAssertNil(second.temperatureCelsius)
+        XCTAssertEqual(second.memoryTemperatureCelsius, 61.5)
+        XCTAssertEqual(second.limitWattsPerDevice, 400)
+        XCTAssertEqual(SlotTelemetry(node: host).memoryTemperatureCelsius, 61.5)
+        XCTAssertNil(host.devices.last?.memoryTemperatureCelsius)
+    }
+
     func testStatusFeedKeepsLastActiveAtWhenItIsTheOnlyTrend() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","nodes":[

@@ -546,6 +546,10 @@ enum CityStateStyle {
               "At most \(audienceLimit) people per active spectacle. They come from nearby residents, not a separate population."),
         .init(.activity, "Fans, vaults and cables", "SlotEvidence",
               "Cooling, memory, transfers and links accumulate from device evidence. Bigger fittings mean sustained pressure, not an exact bandwidth."),
+        .init(.activity, "Host readings", "HostTelemetry",
+              "Slurm load average is not CPU utilization. OS free MB and configured memory are separate from RAM allocated. These readings never change a site's size or job count."),
+        .init(.activity, "Board power and memory temperature", "SlotTelemetry",
+              "Draw is measured in watts. Heat uses the reported power limit when available. Host readings are aggregates, not a device binding. Memory temperature: unavailable (not collected) unless the feed supplies a separate sensor."),
         .init(.activity, "Heat and deck lift", "SiteLoad",
               "CPU demand raises a deck. GPU heat combines thermometers and power when available. Lifts ease into place, so the exact height can differ from current demand."),
         .init(.activity, "Shift fatigue", "DurationBank",
@@ -662,6 +666,7 @@ struct SiteFacts: Sendable {
 
     let load: SiteLoad
     let cpu, memory: SchedulerAllocation?
+    let hostTelemetry: HostTelemetry?
     let cpuFraction, ramFraction: Double?
     let jobs: [ClusterJob], status: NodeStatus, chip: CPUHardware?
     // Host allocation is a scheduler summary, never a per-device utilization reading.
@@ -690,6 +695,7 @@ struct SiteFacts: Sendable {
     }
     init(_ node: ClusterNode, mode: CityMode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
+        hostTelemetry = node.hostTelemetry
         let condition = Availability.read(node)
         availability = condition
         outage = condition?.code ?? (node.plannedMaintenance ? .maintenance : node.status == .drain ? .drained : nil)

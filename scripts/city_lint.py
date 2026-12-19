@@ -10,6 +10,7 @@ SOURCES = Path(__file__).resolve().parents[1] / 'Sources' / 'ColbyGPUCluster'
 # geometry builders are content, unlike a raw colour selected by site state.
 RULES = {
     'status alphabet': r'\b(?:BadgeKey|stagingBadge|statusGlyph|statusBadge|badgeFactors|badgePitch|forEachPixel|CityTelemetryLocator|telemetryQueueEmote|drawTelemetryLocators)\b|\b0b[01]{5}(?:_[01]{5}){4}\b',
+    'host and board telemetry': r'\.node\.hostTelemetry\b|\.(?:memoryTemperatureCelsius|freeMB|configuredMB|loadAverage|bootTime)\b',
     'unregistered signal': r'\benqueueHazardBarricade\b|\bmode == \.vacant && ruin == nil|case \.queue: \[\[\.stanchions|enum UFOBeamTint: UInt32|\bStatusTones\b|reservationStanchions\(red:|\bonlookers\s*=|\bstatusMark\(for:|\bfixtureSeed\(stack\)|draw\(\"antenna|\bskyline\s*=\s*\w+\.utf8|\bstyle\.low\s*\+.*\brng\.next\(',
     'local visual zoom': r'\.rasterStride\s*[<>=!]|\bstreetDetail\b|(?<!\* )\b(?:camera|pass\.camera|field)\.scale\s*[<>]=?\s*[1-9]|\bcameraScale\s*[<>]=?\s*[1-9]|\b(?:plan\.band|request\.key\.band)\s*[!=]=\s*\.(?:province|city|street)\b',
     'retired load and heat rules': r'\b(?:CivicActivity|thermalLure|thermalTemperature|hotTemperatureCelsius)\b|\bClusterPressure\.(?:heat|load|recentDuty)\b|\b(?:powerWattsPerDevice|utilizationPercent)\s*(?:\?\?[^\n)]*\))?\s*/\s*\d',

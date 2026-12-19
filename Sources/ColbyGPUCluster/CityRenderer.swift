@@ -4822,6 +4822,7 @@ enum CityWhyText {
         lifecycle += " · \(held) · \(Int(site.utilization * 100))% util · idle \(DurationText.compact(Int(site.parked.age)))"
       }
     }
+    if let host = plot.facts.hostTelemetry { lifecycle += " · " + host.summary }
     if plot.isCivic { let allocated = plot.facts.cpu?.allocated.map(String.init) ?? "?", total = plot.facts.cpu?.total.map(String.init) ?? "?"
       let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
@@ -4858,6 +4859,10 @@ enum CityWhyText {
       metric(reading.temperatureCelsius, "°C")
       if let vram = reading.activity.vramFraction { text += " · \(RouterText.percent(vram)) VRAM\(reading.vramBand == .critical ? " (OOM risk)" : "")" }
       metric(reading.powerWattsPerDevice, " W/GPU")
+      if let slot = reading.activity.slot {
+        metric(slot.limitWattsPerDevice, " W/GPU limit")
+        text += " · " + slot.memoryThermometer
+      }
       if reading.isStalled { text += " · Sustained low utilization" }
       if reading.isStale { text += " · GPU telemetry stale" }
       if let seconds = reading.freeingSoonSeconds { text += " · " + releaseText(seconds) }

@@ -58,7 +58,7 @@ JOB_KEYS = {
     "reason",
 }
 RESERVATION_KEYS = {"name", "nodes", "start", "end", "users"}
-OPTIONAL_NODE_KEYS = {"gpu_usage_source", "last_busy_at", "last_job_end"}
+OPTIONAL_NODE_KEYS = {"gpu_usage_source", "last_busy_at", "last_job_end", "cpu_load", "mem_free_mb", "real_memory_mb", "boot_time"}
 SACCT_CAPTURE = "n[15-16,22]|2026-10-05T12:40:00+00:00|COMPLETED\n"
 CENSUS_TIME = "2026-10-05T13:00:00+00:00"
 
@@ -202,6 +202,17 @@ class TestDurationParsing(unittest.TestCase):
 
 
 class TestNodeParsing(unittest.TestCase):
+    def test_host_gauges_are_independent_of_allocations(self):
+        details = ps.parse_node_details(
+            "NodeName=g CPULoad=0.00 FreeMem=0 AllocMem=400 RealMemory=800 BootTime=2026-10-01T10:22:00Z\n"
+            "NodeName=c CPULoad=17.23 FreeMem=912 RealMemory=900 Reason=old CPULoad=4 FreeMem=1\n"
+            "NodeName=x CPULoad=N/A FreeMem=-1 RealMemory=0 BootTime=Unknown\n"
+        )
+        self.assertEqual(details["g"], {"cpu_load": 0, "mem_free_mb": 0, "mem_alloc_mb": 400,
+                                        "real_memory_mb": 800, "boot_time": "2026-10-01T10:22:00+00:00"})
+        self.assertEqual(details["c"], {"cpu_load": 17.23, "mem_free_mb": 912, "real_memory_mb": 900})
+        self.assertEqual(details["x"], {})
+
     def test_seven_field_line(self):
         nodes = ps.parse_sinfo("n1|idle|gpu:h200:4|0/64/0/64|515000|(null)|gpu\n")
         self.assertEqual(len(nodes), 1)

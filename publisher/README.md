@@ -15,7 +15,7 @@ each command except the optional accounting queries:
 | `sinfo --all -N -h --Format …` | CPU and GPU nodes, states, GresUsed, CPU counts, memory, reasons and partitions |
 | `squeue --all -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%P\|%b\|%E\|%v\|%C'` | jobs, actual partitions, start or expected start, requests, dependencies and reservations |
 | `scontrol show res` | reservations |
-| `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) and `LastBusyTime` when reported |
+| `scontrol --oneliner show nodes` | `AllocMem`, `LastBusyTime`, `CPULoad`, `FreeMem`, `RealMemory` and `BootTime` when reported |
 | `sacct` | recent job end times for idle nodes, when accounting is available (3-second timeout) |
 
 Raw stdout is parsed and written as one JSON object:
@@ -67,6 +67,11 @@ Parsing notes:
 * `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory;
   `null` is unknown and `0` is measured zero. `last_busy_at` is present when
   the scheduler reports node idle history.
+* On both CPU and GPU hosts, `cpu_load` is the reported load average, not
+  utilization. `mem_free_mb` is OS free memory; `real_memory_mb` is configured
+  Slurm memory. Their difference is not job usage. `boot_time` is ISO8601.
+  These optional fields use `coverage.node_details`; unavailable readings
+  are omitted and measured zero is preserved.
 * Optional `last_job_end` gives the most recent known job end for an idle
   node. If accounting is unavailable or returns no usable history, the field
   is omitted and the snapshot still publishes.

@@ -4517,15 +4517,21 @@ struct SiteActivity: Equatable, Sendable {
 struct SlotTelemetry: Sendable, Equatable {
     let isDeviceReading: Bool, utilizationPercent, temperatureCelsius, powerDrawWatts, memoryUsedMiB, memoryTotalMiB: Double?
     private let deviceCount: Int
-    let limitWattsPerDevice: Double?
+    let limitWattsPerDevice, memoryTemperatureCelsius: Double?
+    var memoryThermometer: String {
+        let label = isDeviceReading ? "Memory temp" : "Peak memory temp"
+        return label + " · " + (memoryTemperatureCelsius.map { String(format: "%.1f °C", $0) } ?? "unavailable (not collected)")
+    }
     var powerWattsPerDevice: Double? { powerDrawWatts.map { $0 / Double(max(1, deviceCount)) } }
     init(device d: GPUDeviceTelemetry) {
         (isDeviceReading, deviceCount, utilizationPercent, temperatureCelsius) = (true, 1, d.utilizationPercent, d.temperatureCelsius)
         limitWattsPerDevice = d.powerLimitWatts
+        memoryTemperatureCelsius = d.memoryTemperatureCelsius
         (powerDrawWatts, memoryUsedMiB, memoryTotalMiB) = (d.powerDrawWatts, d.memoryUsedMiB, d.memoryTotalMiB) }
     init(node n: GPUNodeTelemetry) {
         (isDeviceReading, deviceCount, utilizationPercent, temperatureCelsius) = (false, n.deviceCount, n.utilizationPercent, n.temperatureCelsius)
         limitWattsPerDevice = n.meanPowerLimitWatts
+        memoryTemperatureCelsius = n.memoryTemperatureCelsius
         (powerDrawWatts, memoryUsedMiB, memoryTotalMiB) = (n.powerDrawWatts, n.memoryUsedMiB, n.memoryTotalMiB) } }
 struct NodeMood: Sendable, Equatable {
     let activity: SiteActivity

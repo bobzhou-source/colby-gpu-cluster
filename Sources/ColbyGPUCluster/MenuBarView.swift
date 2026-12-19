@@ -832,6 +832,14 @@ struct CityHUDView: View {
             let values = pieces.compactMap { $0 }
             if !values.isEmpty { lines.append(title + "  " + values.joined(separator: " · ")) }
         }
+        if let host = plot.facts.hostTelemetry { lines.append(host.summary) }
+        if showsTelemetry, gpuTelemetry.freshness(at: now) == .fresh,
+           let slot = gpuTelemetry.nodes[plot.node.name]?.reading(for: plot) {
+            row(slot.isDeviceReading ? "Board" : "Mean per GPU",
+                slot.powerWattsPerDevice.map { String(format: "%.1f W draw", $0) },
+                slot.limitWattsPerDevice.map { String(format: "%.1f W limit", $0) })
+            lines.append(slot.memoryThermometer)
+        }
         if showsTelemetry, gpuTelemetry.freshness(at: now) == .fresh,
            let host = gpuTelemetry.nodes[plot.node.name], host.reading(for: plot)?.isDeviceReading == true,
            let d = host.device(at: plot.gpuIndex - 1) {
