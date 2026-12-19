@@ -4138,6 +4138,24 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
           state: state, plotID: plot?.id, jobID: job, emote: emote, reason: reason)
         show(id, role, pose, .walking(plot?.id ?? reason))
       }
+      func shopDoor(_ p: CityPlot) -> CGPoint {
+        guard p.isCivic, let face = CityVoxelCivic.storefront(p.civicArchetype, mass: 0) else {
+          return agents.apron(for: p)
+        }
+        // Island nav landings can be on the mainland. Work on the terrace,
+        // not by the mainland ferry stop. The support pass applies deck tilt.
+        return CGPoint(x: p.x + face.x, y: p.y + face.y + CityScale.Block.apron)
+      }
+      // Assign actual residents before optional errands. They approach on
+      // the existing street graph, then strip boards from the entrance.
+      for p in scape.plots where sites[p.id]?.economy.recovering == true {
+        let door = shopDoor(p)
+        for i in 0..<min(p.capacity.stations, CityScale.Block.crew) {
+          guard let id = nextResident() else { break }
+          let point = offset(door, CGFloat(i) * CityScale.Block.apron, 0)
+          visit(id, p, point, .workRepair, "Reopening the workshop", carry: 13)
+        }
+      }
       let dt = max(0, time - relayBeat)
       relayBeat = time
       let review = time >= marketReview || time < marketReview - 2
@@ -4345,9 +4363,18 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
            let id = roster.members[plot.id]?.first(where: idle) {
           visit(id, plot, offset(door(), 1.2, 2), .idle, "Checking the hot air vent", carry: 5)
         }
+        if site?.occupancy == .free, let economy = site?.economy, economy.footfall > 0 {
+          let buyers = CityScale.Block.customers(plot.capacity.waitingPlaces), entry = shopDoor(plot)
+          for i in 0..<buyers {
+            guard let id = nextResident() else { break }
+            let step = CityScale.Block.apron
+            visit(id, plot, offset(entry, CGFloat(i - buyers / 2) * step, step), .idle,
+                  "Visiting the storefront", carry: 0, role: .visitor)
+          }
+        }
         for shop in plot.shops {
           let (reason, prop, base) = ErrandMarket.shop(shop.kind)
-          let supply = (site?.trade?.capacity ?? 0) * base * (1 + 2 * (site?.duration(.calm).band(3_600, 259_200) ?? 0)) * (1 - 0.7 * policy.night)
+          let supply = (site?.trade == nil || site?.economy.dark == true ? 0 : 1) * base * (1 + 2 * (site?.duration(.calm).band(3_600, 259_200) ?? 0)) * (1 - 0.7 * policy.night)
           let seats = Int(supply + Double(cityStableByteHash(plot.id) & 255) / 256)
           for i in 0..<seats {
             guard let id = nextResident() else { break }

@@ -690,6 +690,15 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     }
     enqueueVoxelBridge(queue: &queue, visibleRect: visible)
     enqueueShoreline(queue: &queue, visibleRect: visible, lighting: lighting)
+    for lot in scape.parkingLots {
+      let economy = power.street(lot.rect.cityCenter)
+      guard economy.dark else { continue }
+      let bounds = lot.rect.cityBox(0, Units.humanHeight)
+      guard visible.intersects(bounds.projectedBounds) else { continue }
+      queue.enqueue(Entity(id: "yard.\(lot.id)", sortKey: bounds.centroidKey, box: bounds)) { [self] ink in
+        millYard(ink, lot.rect, 0, economy: economy, parking: true)
+      }
+    }
     // Keep bodies interleaved with their scenery at the existing insertion points: depth ties use queue order.
     let bodies = pass.bodies
     if let pose = frame.rowboat, let rower = boatCrew.rower { enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower, depth: bodies, lighting: lighting) }
@@ -1234,8 +1243,8 @@ extension CityRenderer {
       let load = working ? Curve.unit(cpuLoad) : 0, frame = Self.fountainFrame(beat: time, speed: 0.35 + 2.15 * load, phase: 0, reduceMotion: reduceMotion)
       return Self.fountain(frame, lit: sample.night >= Self.fountainGlowNight, pressure: Int((load * 2).rounded()), water: load > 0) }
     let fixture: (name: String, point: CGPoint, size: Units.Extent, model: Model)?
-    if let fountain, !clearCourt { fixture = ("fountain", Self.civicFountainCenter, Fixture.fountain, fountain) }
-    else if working && type == .workshop && decay < 0.10 { fixture = ("rack", Civic.workshopRackSpot, Fixture.serverRack, Model("prop.server-rack", Props.serverRack)) }
+    if let fountain, !clearCourt, !power.economy(plot.id).dark { fixture = ("fountain", Self.civicFountainCenter, Fixture.fountain, fountain) }
+    else if working && type == .workshop && decay < 0.10 && !power.economy(plot.id).dark { fixture = ("rack", Civic.workshopRackSpot, Fixture.serverRack, Model("prop.server-rack", Props.serverRack)) }
     else { fixture = nil }
     let deckShear = tiltShear(pose, plot.middle), shadows = queue.shadows
     func deckContext(_ ink: CanvasInk) -> CanvasInk {
@@ -1337,8 +1346,13 @@ extension CityRenderer {
       return treeCasts(&meadow, 0) }
     let tier = ruinTier(for: plot), cleared = isSurveyed(plot.id), ruined = court != nil || tier?.dark == true || decay.shellLost || worldSnapshot?.craters[plot.id] != nil
     let slabZ = Units.plotSlabHeight, w = Units.texels(plot.w), d = Units.texels(plot.d), h = Units.texels(slabZ), detailed = !ruined && !cleared
-    decal(context, "plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)", project(plot.x, plot.y)) {
-      Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed) }
+    let economy = detailed ? power.economy(plot.id) : .none
+    decal(context, "plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)" + economy.key, project(plot.x, plot.y)) {
+      Stack.sculpt(Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed)) {
+        $0.tenancy(economy, detail: false, ground: true)
+      }
+    }
+    millYard(context, plot.footprint, slabZ, economy: economy)
     if !cleared, let ruin = court != nil ? .collapsed : tier, court != nil || ruin.dark && decay < 0.25 {
       drawRuinPodium(&context, plot: plot, z: slabZ, tier: ruin, sample: sample) }
     let plazaTop = plot.footprint.citySurface(at: slabZ)
@@ -1398,7 +1412,7 @@ extension CityRenderer {
               design: design, building: building, height: pavilion.height, complete: pavilion.complete, layout: pavilion.complete ? voxelRoofLayout(plot, building, pavilion) : nil)
           mouth = .init(origin.x + Units.world(local.x), origin.y + Units.world(local.y), Units.world(local.z)) }
         ruinOverlay(&context, at: mouth, seed: design.seed, time: ruinTime, tier: tier, visible: pass.visible) }
-    } else if pavilion.separateFittings && pavilion.activity.state != .drained && !power.brownout(plot.id) { pavilionLights(&context, plot, building, pavilion, sample) }
+    } else if pavilion.separateFittings && pavilion.activity.state != .drained && !power.brownout(plot.id) && !power.economy(plot.id).dark { pavilionLights(&context, plot, building, pavilion, sample) }
     if let site = pavilion.plan.scaffold {
       drawVoxelScaffold(&context, plot, building, site: site)
       if worldSnapshot?.plots[plot.id]?.life == .foundations, building == plot.buildings.first { drawConstructionProps(&context, plot, building) } } }
@@ -1540,7 +1554,7 @@ extension CityRenderer {
       material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), busy: resident)
     return shell(.init(state: pavilionState, heat: heat, owner: owner, isStalled: stalled, windowLight: windowLight, emission: mask)) }
   func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample) -> [CityPixelLight] { let field = voxelFrame
-    guard vacantLot(for: plot) == nil, !power.brownout(plot.id), !isSurveyed(plot.id),
+    guard vacantLot(for: plot) == nil, !power.economy(plot.id).dark, !power.brownout(plot.id), !isSurveyed(plot.id),
           CityWindowLight(darkness: sample.night).isOn || field?.policy.scaffoldWorkLampsOn == true else { return [] }
     let pavilion = voxelPavilion(plot, building, sample, densityStage(for: plot))
     let layout = pavilion.complete && pavilion.activity.windowLight.isOn && (pavilion.activity.owner || pavilion.era == .citadel) ? voxelRoofLayout(plot, building, pavilion) : nil
@@ -1566,7 +1580,12 @@ extension CityRenderer {
       func layer(_ key: String, _ mask: RoomEmissionMask, _ build: () -> Stack) {
         let base = Anchor3D(anchor)
         let hit = hitSink.map { _ in Entity(key, base, box: pavilion.plan.physicalBounds, target: .plot(plot.id)) }
-        drawVoxel(context: &context, key: key, at: point, lightCenter: center, emission: mask, snow: plotSnow(plot.id), hitSink: hitSink, hit: hit, build: build) }
+        let economy = power.economy(plot.id), detail = voxelFrame?.detail.ground == .full
+        let suffix = economy.finishKey(detail)
+        drawVoxel(context: &context, key: key + suffix, at: point, lightCenter: center, emission: mask,
+                  snow: plotSnow(plot.id), hitSink: hitSink, hit: hit) {
+          Stack.sculpt(build()) { $0.tenancy(economy, detail: detail) }
+        } }
       layer(key, pavilion.separateFittings ? emission.glazingOnly : emission, shell)
       if pavilion.separateFittings {
         let site = voxelFrame?.directives.sites[plot.id], axes = site?.axes ?? .zero
@@ -1651,8 +1670,22 @@ extension CityRenderer {
     let model = damagedFixture(.init(key) { Props.scaffoldCradle(width: lift.width, depth: lift.depth, rider: rider?.build()) }, at: foot.cityFoot)
     drawVoxel(context: &context, key: model.key, at: foot.projected, angle: lift.angle, surfaceZ: foot.z, build: model.build) }
   // Already inside the mass pass, including deck pitch and building occlusion.
+  private func millYard(_ context: CanvasInk, _ rect: CGRect, _ z: CGFloat, economy: CityStateStyle.Economy,
+                        form: CivicLandform? = nil, parking: Bool = false) {
+    guard economy.dark, let detail = voxelFrame?.detail, detail.person != .hidden else { return }
+    let scale = Units.successionScale, w = Units.texels(rect.width / scale), d = Units.texels(rect.height / scale)
+    let fine = detail.ground == .full
+    guard detail.ground != .hidden || economy.fenced else { return }
+    let key = "mill.\(w).\(d).\(form.map { String(describing: $0.kind) } ?? "street").\(parking)" + economy.finishKey(fine)
+    decal(context, key, rect.origin.raised(z), z: z, scale: scale) {
+      Props.millYard(width: w, depth: d, form: form, trade: economy.lot, detail: fine, parking: parking)
+    }
+  }
   private func drawTrade(_ context: inout CanvasInk, _ plot: CityPlot, _ face: CityScale.ShopFront, origin: CGPoint) {
-    guard plot.facts.localCode == .idle, let site = power.sites[plot.id], site.occupancy == .free, let trade = site.trade else { return }
+    let economy = power.economy(plot.id)
+    guard economy.whole, !economy.recovering, !power.brownout(plot.id),
+          voxelFrame?.detail.style(height: Units.world(face.height)) != .hidden else { return }
+    let trade = economy.level
     let foot = project(origin.x + face.x, origin.y + face.y, face.z)
     decal(context, "shop.\(trade.rawValue).\(face.width).\(face.height)", foot, z: face.z) {
       Props.storefront(trade, width: face.width, height: face.height)
@@ -2231,7 +2264,7 @@ extension CityRenderer {
         pass.visible.intersects(islandShadow(for: pose, receiverZ: z, lighting: field.lighting))
       guard cast || pass.visible.intersects(pose.islandBox.projectedBounds.padded(14, 18).union(pose.site.sweptBounds.projectedBounds)) else { continue }
       let recipe = islandRecipe(plot, pose, waterfall: (pose.waterfall?.dropTexels ?? 0) > 0)
-      let spill = pose.powered ? Props.chasmBounce(width: recipe.w, depth: recipe.d, night: (pass.sample.night * 16).rounded() / 16) : []
+      let spill = pose.powered && !power.economy(plot.id).dark ? Props.chasmBounce(width: recipe.w, depth: recipe.d, night: (pass.sample.night * 16).rounded() / 16) : []
       field.decks[plot.id] = CityVoxelCache.shared.prepareDeck(name: recipe.model.key, build: recipe.model.build,
         frame: field, at: plot.middle.raised(pose.deckZ), z: pose.deckZ, spill: spill, cast: cast)
     }
@@ -2252,9 +2285,13 @@ extension CityRenderer {
     let fill = kind == .crag || kind == .cascade ? Int(((plot.facts.ramFraction ?? 0) * 7).rounded()) : 0
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded()))
-    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)") {
-      Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era, crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge,
-                           landform: form, fill: fill, heat: heat, water: water) }
+    let economy = power.economy(plot.id)
+    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)" + economy.key) {
+      Stack.sculpt(Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era,
+          crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge, landform: form, fill: fill, heat: heat, water: water)) {
+        $0.tenancy(economy, detail: false, ground: true)
+      }
+    }
     return (slate, w, d, variant, era, rock) }
   func drawCivicIsland(context: inout CityInk, plot: CityPlot, pose: SitePose, sample: CityPalette.Sample, time: TimeInterval, load: Double) {
     clipCanyonDepth(&context)
@@ -2267,14 +2304,19 @@ extension CityRenderer {
       Grid.wash(&context, at: project(foot.x, foot.y, pose.undersideZ), rx: 21, ry: 10, color: Self.shadowInk.opacity(0.50)) }
     let fall = pose.waterfall, waterfall = (fall?.dropTexels ?? 0) > 0
     let (model, width, depth, variant, era, rock) = islandRecipe(plot, pose, waterfall: waterfall), surfaceZ = pose.deckZ, center = plot.middle
-    if !isolateIsland, pose.powered, let frame = voxelFrame, !frame.directives.shroud {
+    let economy = power.economy(plot.id)
+    if !economy.dark, !isolateIsland, pose.powered, let frame = voxelFrame, !frame.directives.shroud {
       let tap = pose.site.powerAnchor, power = frame.directives.fantasy.golem.runes
       VolumetricPlume(reduceMotion ? 0 : time, 0).spring(context, project(tap.x, tap.y, CanyonTerrain.waterZ), 0.32 + 0.24 * pose.load + 0.26 * power) }
     if let deck = voxelFrame?.decks[plot.id] {
       deck.surface.draw(in: context, at: center.raised(surfaceZ), scale: Units.islandScale, frame: voxelFrame)
     } else {
-      let spill = pose.powered ? Props.chasmBounce(width: width, depth: depth, night: (sample.night * 16).rounded() / 16) : []
+      let spill = pose.powered && !economy.dark ? Props.chasmBounce(width: width, depth: depth, night: (sample.night * 16).rounded() / 16) : []
       drawVoxel(context: &context, key: model.key, at: center.raised(surfaceZ), surfaceZ: surfaceZ, scale: Units.islandScale, extraLights: spill, build: model.build)
+    }
+    if economy.dark {
+      millYard(context, plot.footprint, surfaceZ, economy: economy, form: plot.civicLandform)
+      return
     }
     // Recess the cargo lift into the actual tilted receiver, behind passengers and cargo.
     if !civicCollapsed(plot), !rebuilding(plot.id) {
@@ -3723,6 +3765,7 @@ extension CityRenderer {
                 } } }
             previous = p } } } }
     for boat in ledger.moorings(canyon: staticPaths.canyon, time: time, identity: frame.identity, avoidance: frame.directives.hazards.current) {
+        if let id = boat.entry.primaryPlotID, power.economy(id).dark { continue }
         let at = boat.foot, box = boat.hull.cityBox(at.z, at.z + Units.Watercraft.rowboat.height), own = boat.own
         guard plan.visibleRect.intersects(box.projectedBounds.padded(8, 12)) else { continue }
         let model = Model(own ? "queue.supply.gold" : "queue.supply") { .sculpt(CityVoxelWatercraft.rowboatHull()) { s in
@@ -4816,7 +4859,9 @@ enum CityWhyText {
       lifecycle += " · VRAM " + CityHUDModel.Meter(.vram, allocated: slot.memoryUsedMiB, total: slot.memoryTotalMiB).value }
     if let site { if site.uncertain { lifecycle += " · Last known, status uncertain" }
       if site.surfaceWear >= 0.10 { lifecycle += " · Wear \(Int((site.surfaceWear * 100).rounded()))%" }
-      if site.verifiedIdle >= 1 { lifecycle += " · \(DurationText.compact(Int(site.verifiedIdle))) verified idle" }
+      if Int(site.verifiedIdle) > 0 { lifecycle += " · \(DurationText.compact(Int(site.verifiedIdle))) verified idle" }
+      if site.economy.recovering { lifecycle += " · Reopening, stage \(site.economy.work) of \(CityStateStyle.Economy.workSteps)" }
+      if site.spare.vacant > 0 { lifecycle += " · Spare floors: " + site.spare.level.code.scene.label }
       if site.parked.age >= 60 {
         let held = site.occupancy == .allocated ? "Allocated" : "Reserved"
         lifecycle += " · \(held) · \(Int(site.utilization * 100))% util · idle \(DurationText.compact(Int(site.parked.age)))"

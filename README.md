@@ -398,9 +398,11 @@ one PNG per snapshot and season. DIR contains `snapshots/` and a
 lists of filenames). Adjacent numbered a/b pairs replay together by default.
 
 `--city-scenario vacant` opens the Colby map with simulated last-job end
-times on four idle hosts. Shops close one stall after an hour, another after
-six hours and the last after a day of verified vacancy. The shell stays intact;
-work returning ends the idle spell. Unknown or reserved time is not vacancy.
+times on four idle hosts. An hour of verified vacancy costs half the lights and
+street trade. At six hours the shutters close, then at a day fences and plywood
+appear. At three days the dark buildings are covered in ivy but still standing.
+Spare floors age separately from occupied floors. New work brings a crew and
+lights return over 48 seconds. Unknown or reserved time is not vacancy.
 `--city-scenario decay` releases a GPU on each successive observation,
 showing the four trading levels beside active and drained sites. `--city-scenario
 canyon` uses the same accelerated idle clock in the Works Quarter. Use

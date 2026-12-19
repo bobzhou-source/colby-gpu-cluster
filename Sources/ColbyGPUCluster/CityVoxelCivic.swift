@@ -787,17 +787,22 @@ extension CityRenderer {
         let fill = liveRAM ? Int(((plot.facts.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
         let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()) : 0
         let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
-        func build() -> Voxels { Mason.works(form,group,fill:fill,heat:heat,cut:cut) }
-        if shadow { return drawVoxelShadow(context: &context,key:key,at:at,modelKey:key,build:build) }
-        drawVoxel(context:&context,key:key,at:at,build:build)
+        let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
+        func build() -> Voxels { .sculpt(Mason.works(form,group,fill:fill,heat:heat,cut:cut)) {
+            $0.tenancy(economy, detail: fine)
+        } }
+        let surface = key + economy.finishKey(fine)
+        if shadow { return drawVoxelShadow(context: &context,key:key,at:at,modelKey:surface,build:build) }
+        drawVoxel(context:&context,key:surface,at:at,build:build)
         if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
     }
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
         let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
-        let color = status.scene.pigment.enamel, active = status == .active || status == .partial
+        let dark = power.economy(plot.id).dark
+        let color = dark ? CityStateStyle.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial
         let bands = active ? CityStateStyle.louvres(plot.facts.scheduledFill) : 0
-        let glow = CityStateStyle.beacon(status, night: sample.night > 0.5)
-        let time = voxelFrame?.time ?? 0, turning = !reduceMotion && (active || status == .idle)
+        let glow = dark ? 0 : CityStateStyle.beacon(status, night: sample.night > 0.5)
+        let time = voxelFrame?.time ?? 0, turning = !dark && !reduceMotion && (active || status == .idle)
         let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
         let key = "landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(form.sockets.count)"
         drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
@@ -1110,8 +1115,10 @@ extension CityRenderer {
         let top: Int?
         if case let .scaffold(height) = mass.form { top = height } else { top = nil }
         let word = silo ? .zero : accretion, suffix = ".part.\(index)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
-        let key = look.key(type, silo: silo) + suffix
+        let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
+        let key = look.key(type, silo: silo) + suffix + economy.finishKey(fine)
         func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: index, accretion: word)) { stack in
+            stack.tenancy(economy, detail: fine)
             if let top { let span = Units.texels(max(plot.w, plot.d))
                 stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) } } }
         if shadow { return drawVoxelShadow(context: &context, key: look.silhouetteKey(type, silo: silo) + suffix, at: at, modelKey: key, build: build) }
@@ -1142,7 +1149,7 @@ extension CityRenderer {
         }
     }
     private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, silo: Bool = false, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
-        guard powered, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
+        guard powered, !power.economy(plot.id).dark, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
@@ -1155,7 +1162,7 @@ extension CityRenderer {
         guard light.isOn else { return }
         let density = Float(Units.groundTexelsPerWorldUnit)
         for plot in plan.lightPlots where plot.isCivic { let pose = sitePose(for: plot)
-            guard pose.powered else { continue }
+            guard pose.powered, !power.economy(plot.id).dark else { continue }
             let load = Float(min(1, plot.facts.cpuFraction ?? 0))
             if !field.directives.shroud { let tap = pose.site.powerAnchor
                 field.emit(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount)) }

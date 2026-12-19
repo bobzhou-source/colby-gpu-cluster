@@ -315,19 +315,74 @@ enum CityStateStyle {
         case shut, working, unattended, priority, waiting, hold, shelter, loading, survey, secured, repair
         case paused, cooling, service, closing, closed, dark, emergency, damaged, assembly, departure
     }
-    // Opening hours are inferred from continuous verified vacancy, never from
-    // unreported utilization or a retained allocation that is momentarily quiet.
+    // An idle clock is never fed by utilization. One step per building, from
+    // its own verified share of spare capacity. Hardware geometry never changes.
     enum Trade: Int, CaseIterable, Sendable {
-        case open, quiet, reduced, closed
+        case open, quiet, reduced, closed, abandoned
         init(seconds: Double) {
             let ages = LadderKit.ages
-            self = seconds >= ages[3] ? .closed : seconds >= ages[2] ? .reduced : seconds >= ages[1] ? .quiet : .open
+            self = seconds >= ages[4] ? .abandoned : seconds >= ages[3] ? .closed : seconds >= ages[2] ? .reduced : seconds >= ages[1] ? .quiet : .open
         }
         var code: Code { switch self {
-        case .open: .idle; case .quiet: .tradeQuiet; case .reduced: .tradeReduced; case .closed: .tradeClosed
+        case .open: .idle; case .quiet: .tradeQuiet; case .reduced: .tradeReduced; case .closed: .tradeClosed; case .abandoned: .tradeAbandoned
         } }
-        var openBays: Int { Self.closed.rawValue - rawValue }
-        var capacity: Double { Double(openBays) / Double(Self.closed.rawValue) }
+        static let bays = 3
+        var openBays: Int { self == .open ? Self.bays : self == .quiet ? Self.bays - 1 : 0 }
+        var capacity: Double { self == .open ? 1 : self == .quiet ? 0.5 : 0 }
+        var boarded: Bool { self == .closed || self == .abandoned }
+        var overgrown: Bool { self == .abandoned }
+        var neglected: Bool { capacity == 0 }
+        var fade: Int { switch self { case .open: 0; case .quiet: 3; case .reduced: 6; case .closed: 8; case .abandoned: 10 } }
+        func windowLit(_ bay: Int) -> Bool { switch self {
+        case .open: true; case .quiet: bay.isMultiple(of: 2); case .reduced: bay.isMultiple(of: 8); case .closed, .abandoned: false
+        } }
+    }
+    struct Economy: Equatable, Sendable {
+        // Sixteen vertical slices per mass, rounded down so genuinely occupied
+        // capacity never receives the idle treatment. No extra buildings.
+        static let slices = 16, workSteps = 8, shift = 48.0
+        static let none = Self(level: .open, vacant: 0)
+        let level: Trade, vacant: Int
+        var work = 0, returningFootfall: Double?
+        var recovering: Bool { work > 0 }
+        var whole: Bool { vacant == Self.slices }
+        var lot: Trade { whole ? level : .open }
+        var fenced: Bool { lot.boarded && !recovering }
+        var dark: Bool { lot.neglected && !recovering }
+        var footfall: Double { returningFootfall ?? (1 - Double(vacant) / Double(Self.slices) * (1 - level.capacity)) }
+        var key: String { vacant == 0 && !recovering ? "" : ".commerce.\(level.rawValue).\(vacant).\(work)" }
+        func finishKey(_ fine: Bool) -> String { level.neglected && fine ? key + ".fine" : key }
+        static func bands(_ share: Double) -> Int { Int((Double(slices) * min(1, max(0, share))).rounded(.down)) }
+        func admits(_ seed: Int) -> Bool { footfall == 1 || seed & (Self.slices - 1) < Self.bands(footfall) }
+        func liveLamp(_ i: Int) -> Bool { !dark || (!lot.boarded && i.isMultiple(of: 2)) }
+        struct Reopening: Equatable, Sendable {
+            let started: Date, previous: Economy
+            func step(at date: Date) -> Int { min(workSteps, Int(max(0, date.timeIntervalSince(started)) * Double(workSteps) / shift)) }
+            func progress(at date: Date, target: Economy) -> Economy {
+                let step = step(at: date)
+                guard step < workSteps else { return target }
+                let remaining = max(0, previous.vacant - target.vacant) * (workSteps - step) / workSteps
+                let traffic = previous.footfall + (target.footfall - previous.footfall) * Double(step) / Double(workSteps)
+                return .init(level: previous.level, vacant: target.vacant + remaining, work: step + 1, returningFootfall: traffic)
+            }
+        }
+    }
+    // Shared surface palette: weathering removes chroma and reflectance,
+    // while plywood, oxide and ivy occupy actual exposed faces.
+    enum Mill {
+        static let amber: UInt32 = 0xffd78e, unlit: UInt32 = 0x1e2527, rust: UInt32 = 0x74452d, post: UInt32 = 0x433f37, wire: UInt32 = 0x897c6c
+        static let plank: UInt32 = 0xad8555, ply: UInt32 = 0x85603c, paper: UInt32 = 0xcac4a6, tar: UInt32 = 0x313234
+        static let thicket: UInt32 = 0x35452c, vine: UInt32 = 0x546536, reed: UInt32 = 0x888944, dry: UInt32 = 0xab925c
+        static let shopGlow: UInt8 = 196
+        static func weather(_ rgb: UInt32, by trade: Trade) -> UInt32 {
+            let amount = trade.fade
+            if amount == 0 { return rgb }
+            let r = Int(rgb >> 16 & 255), g = Int(rgb >> 8 & 255), b = Int(rgb & 255)
+            let value = (r + 2 * g + b) / 4
+            let gray = trade.overgrown ? value * 3 / 10 + 19 : trade.boarded ? value / 2 + 28 : value * 3 / 5 + 14
+            func blend(_ a: Int, _ b: Int) -> UInt32 { UInt32((a * (10 - amount) + b * amount) / 10) }
+            return blend(r, gray + 8) << 16 | blend(g, gray) << 8 | blend(b, gray - 10)
+        }
     }
     struct Scene: Sendable {
         let yard: Yard
@@ -338,7 +393,7 @@ enum CityStateStyle {
         }
     }
     enum Code: Int, CaseIterable, Sendable {
-        case idle, tradeQuiet, tradeReduced, tradeClosed, active, unknown, mine, other, unattributed, queued
+        case idle, tradeQuiet, tradeReduced, tradeClosed, tradeAbandoned, reopening, active, unknown, mine, other, unattributed, queued
         case held, locked, boarding, upcoming, reserved, maintenance, stalled
         case stale, hot, limited, fault, draining, drained, down
         case failed, wreck, starting, ending, lease, partial
@@ -347,13 +402,17 @@ enum CityStateStyle {
         var scene: Scene {
             switch self {
             case .idle: .init(.available, .shut, "Idle · open for work",
-                "For the first hour the shop stays open: three lit display windows and goods for sale.")
-            case .tradeQuiet: .init(.available, .shut, "Idle · fewer customers",
-                "After an hour without work one shutter drops. Two bays stay lit and stocked.")
-            case .tradeReduced: .init(.available, .shut, "Idle · reduced hours",
-                "After six hours only one stall trades. The counter shrinks and the other windows go dark.")
-            case .tradeClosed: .init(.available, .shut, "Idle · shop closed",
-                "After a day all three shutters close. The structure stays intact and the next allocation reopens it.")
+                "For an hour shops and public windows stay lit. Workshop occupancy still follows the scheduler.")
+            case .tradeQuiet: .init(.available, .shut, "Idle · slowing down",
+                "After an hour, half the lights and street activity remain. One shop bay shuts.")
+            case .tradeReduced: .init(.available, .shut, "Idle · struggling",
+                "Six hours without work: grates, litter, fading walls, empty streets and failing lamps.")
+            case .tradeClosed: .init(.available, .shut, "Idle · boarded up",
+                "After a day the lot is fenced, ground floors boarded and parking overgrown. Buildings stay intact.")
+            case .tradeAbandoned: .init(.available, .shut, "Idle · abandoned",
+                "After three days all windows go dark, roof plant stops and vines cover the standing buildings.")
+            case .reopening: .init(.work, .working, "Reopening",
+                "New work brings a repair crew. Lights and street life return floor by floor over 48 seconds.")
             case .active: .init(.work, .working, "Allocated",
                 "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
             case .unknown: .init(.haze, .unattended, "Not reported",
@@ -456,7 +515,7 @@ enum CityStateStyle {
         static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
             .stale, .limited, .hot, .stalled, .stageError, .jobError, .starting, .ending, .reserved, .upcoming,
             .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
-            .mine, .other, .unattributed, .running, .active, .partial, .tradeClosed, .tradeReduced, .tradeQuiet, .idle, .unknown]
+            .mine, .other, .unattributed, .running, .active, .partial, .reopening, .tradeAbandoned, .tradeClosed, .tradeReduced, .tradeQuiet, .idle, .unknown]
         mutating func add(_ code: Code) { bits |= code.mask }
 
         func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
@@ -471,6 +530,7 @@ enum CityStateStyle {
         if local != .idle { result.add(local) }
         else if let site, site.occupancy == .free, let trade = site.trade { result.add(trade.code) }
         else if site?.occupancy != .reserved { result.add(.unknown) }
+        if let site, site.economy.recovering { result.add(.reopening) }
         if let outage = facts.outage { result.add(outage) }
         if let p = frame.sitePoses[id], p.wreck > 0.5 { result.add(.wreck) }
         if site?.uncertain == true || sample?.isStale == true { result.add(.stale) }
@@ -1744,6 +1804,14 @@ enum CityScale {
     static let tapeStripeTexels = voxels(metres: 0.3)
     static let gateHalfSpan = voxels(metres: 0.85)
     static let gateHeight = tapeHeightTexels + 4
+    enum Block {
+        static let curbReach: CGFloat = 3.5
+        static let panel = humanHeightTexels, mesh = max(2, panel / 7)
+        static let picket = panel + mesh, grass = panel / 4
+        static let vinePitch = storeyTexels / 3, apron = humanHeight / 2
+        static let crew = 2
+        static func customers(_ labor: Int) -> Int { min(CityStateStyle.Trade.bays, max(0, labor)) }
+    }
     struct ShopFront {
         let x, y, z: CGFloat, width, height: Int
     }

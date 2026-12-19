@@ -361,6 +361,10 @@ struct CityBlockPower {
     init(world: WorldSnapshot, ruinTiers: [String: RuinTier], events: [StampedWorldEvent], date: Date,
          notice: WorldSpace.Hazards.Notice?, reduceMotion: Bool, sites: [String: SiteLifecycle], abyssEdge: CGPoint? = nil) {
         (self.world, self.sites, self.abyssEdge, interference) = (world, sites, abyssEdge, notice)
+        for (id, site) in sites {
+            guard let job = site.reopening else { continue }
+            self.sites[id]?.work = job.progress(at: date, target: site.spare)
+        }
         tick = notice == nil || reduceMotion ? 0 : Int(world.beat * 5)
         for e in events.reversed() { guard case let .jobFailedOrCancelled(_, ids, state) = e.event else { continue }
             let age = date.timeIntervalSince(e.date)
@@ -368,10 +372,22 @@ struct CityBlockPower {
             for id in ids where failures[id] == nil && ruinTiers[id] == nil && !wear(for: id).shellLost { failures[id] = .init(age: age, still: reduceMotion) }
         } }
     func wear(for id: String) -> Wear { sites[id]?.surfaceWear ?? 0 }
+    func economy(_ id: String) -> CityStateStyle.Economy { sites[id]?.economy ?? .none }
+    func street(_ point: CGPoint) -> CityStateStyle.Economy {
+        guard let field = world?.field, let i = field.index(point) else { return .none }
+        let ordinal = Int(field.frontage[i])
+        return ordinal == 0 ? .none : economy(field.plotIDs[ordinal - 1])
+    }
+    func admit(_ person: CityAgentFrame) -> Bool {
+        if person.activity == .telemetry && person.state == .workRepair,
+           let id = person.plotID, economy(id).recovering { return true }
+        return street(.init(x: person.x, y: person.y)).admits(person.appearanceSeed)
+    }
     func brownout(_ id: String) -> Bool { if wear(for: id) >= 0.10 || sites[id]?.health?.dark == true { return true }
         return world?.field.unpowered(id) ?? false }
     func failure(_ id: String) -> Failure? { failures[id] }
-    func lampOut(_ p: CGPoint) -> Bool { if let field = world?.field, let i = field.index(p), field.power[i] == 0 { return true }
+    func lampOut(_ p: CGPoint) -> Bool { if let field = world?.field, let i = field.index(p),
+        field.power[i] == 0 || !street(p).liveLamp(CityBayer.rank(i % field.w, i / field.w)) { return true }
         guard interference?.contains(p) == true else { return false }
         let phase = (tick &+ Int(p.x * 13 + p.y * 7)) & 7
         return phase < 3 || phase == 5 } }

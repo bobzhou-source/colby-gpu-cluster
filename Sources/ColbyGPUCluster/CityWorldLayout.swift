@@ -1833,6 +1833,9 @@ struct WorldField: Sendable {
   let kaijuCorridor: CityWorldDirector.RouteMetrics?
   var routes: CityPathGraph.Depot? { pathGraph?.depotRoutes }
   let plotRects, perimeterRects: [CGRect], islandOrd: [Bool]
+  // Physical owner, including the closest street frontage. The electrical
+  // circuit can serve many buildings and cannot identify an idle sibling.
+  let frontage: [UInt16]
   let landforms: [CivicLandform?]
   var plotZ: [CGFloat], flags: [UInt8], drop: [Float]
   private(set) var clear: [UInt8] = [], clearanceRevision = 0
@@ -2046,9 +2049,29 @@ struct WorldField: Sendable {
         for member in host.plotIDs { circuitByPlot[member] = stations.count }
         let r = host.footprint
         stations.append(.init(plotID: id, slot: 0)); circuitBounds.append(r)
-        paint(r.cityInset(-3.5)) { i, p in let old = Int(block[i]) - 1
+        paint(r.cityInset(-CityScale.Block.curbReach)) { i, p in let old = Int(block[i]) - 1
           if old < 0 || r.cityDistance(to: p) < circuitBounds[old].cityDistance(to: p) { block[i] = UInt16(stations.count) } } }
       for (i, ordinal) in plot.enumerated() where ordinal != 0 { block[i] = circuitByPlot[plots[Int(ordinal) - 1].id].map { UInt16($0 + 1) } ?? 0 } }
+    var street = plot
+    if let (scape, _) = layout {
+      for (slot, site) in plots.enumerated() where !site.isCivic {
+        let footprint = site.footprint
+        paint(footprint.cityInset(-CityScale.Block.curbReach)) { i, p in
+          let previous = Int(street[i]) - 1
+          if previous < 0 || (plot[i] == 0 && footprint.cityDistance(to: p) < plots[previous].footprint.cityDistance(to: p)) {
+            street[i] = UInt16(slot + 1)
+          }
+        }
+      }
+      for lot in scape.parkingLots {
+        let point = lot.rect.cityCenter
+        guard let slot = plots.indices.lazy.filter({ !plots[$0].isCivic }).min(by: {
+          plots[$0].footprint.cityDistance(to: point) < plots[$1].footprint.cityDistance(to: point)
+        }) else { continue }
+        paint(lot.rect) { i, _ in if plot[i] == 0 { street[i] = UInt16(slot + 1) } }
+      }
+    }
+    frontage = street
     var stationCells = [[Int]](repeating: [], count: stations.count), owned = stationCells
     for (i, ordinal) in block.enumerated() where ordinal != 0 { let j = Int(ordinal) - 1; owned[j].append(i) }
     for (i, id) in masses where id.slot == 0 { if let j = circuitByPlot[id.plotID], stations[j] == id { stationCells[j].append(i) } }

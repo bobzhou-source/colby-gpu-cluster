@@ -16,7 +16,8 @@ final class SiteLifecycleTests: XCTestCase {
     func testTradeContractsOnlyDuringVerifiedVacancyAndReopensWithoutStructuralDamage() throws {
         typealias Trade = CityStateStyle.Trade
         let sequence: [(Double, Trade)] = [(0, .open), (3599, .open), (3600, .quiet), (21599, .quiet),
-                                         (21600, .reduced), (86399, .reduced), (86400, .closed), (86400 * 30, .closed)]
+                                         (21600, .reduced), (86399, .reduced), (86400, .closed), (259199, .closed),
+                                         (259200, .abandoned), (86400 * 30, .abandoned)]
         var bays = Set<Int>()
         for (age, expected) in sequence {
             let site = SiteLifecycle(occupancy: .free, verifiedIdle: age, uncertain: false)
@@ -26,7 +27,7 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertFalse(site.surfaceWear.footingsOnly)
             bays.insert(trade.openBays)
         }
-        XCTAssertEqual(bays, [0, 1, 2, 3])
+        XCTAssertEqual(bays, [0, 2, 3])
         var returning = SiteLifecycle(occupancy: .free, verifiedIdle: 86400, uncertain: false)
         XCTAssertEqual(returning.trade?.capacity, 0)
         returning.occupancy = .allocated
@@ -234,6 +235,47 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertEqual(world.sites[id]?.lastConfirmedBusyAt, active.snapshot.generatedAt)
         }
         XCTAssertEqual(world.sites[sibling.id]?.wear.band, .reclaimed)
+    }
+
+    func testReopeningIsPerSocketAndRestoresOnlyAllocatedFloors() throws {
+        let ledger = SiteLifecycleLedger(), vacant = observation(0)
+        let source = CityScape.build(snapshot: vacant.snapshot)
+        for p in source.plots { ledger.inject(p.id, idle: 259_200) }
+        _ = apply(ledger, vacant, scape: source)
+        let start = observation(5, used: 1, cores: 16), busy = CityScape.build(snapshot: start.snapshot)
+        let sites = apply(ledger, start, scape: busy)
+        let cpu = try XCTUnwrap(busy.plots.first(where: \.isCivic)?.id)
+        let gpu = try XCTUnwrap(busy.plots.first { !$0.isCivic && $0.mode == .lit }?.id)
+        let idle = try XCTUnwrap(busy.plots.first { !$0.isCivic && $0.mode == .vacant }?.id)
+        XCTAssertEqual(sites[idle]?.economy.lot, .abandoned)
+        XCTAssertNil(sites[idle]?.reopening)
+        for (id, target) in [(gpu, 0), (cpu, 8)] {
+            let site = try XCTUnwrap(sites[id]), job = try XCTUnwrap(site.reopening)
+            let stages = stride(from: 0.0, through: 48.0, by: 6.0).map {
+                job.progress(at: start.snapshot.generatedAt.addingTimeInterval($0), target: site.spare)
+            }
+            XCTAssertEqual(stages.first?.vacant, 16)
+            XCTAssertEqual(stages.last?.vacant, target)
+            XCTAssertEqual(stages.last?.recovering, false)
+            for (earlier, later) in zip(stages, stages.dropFirst()) {
+                XCTAssertLessThan(later.vacant, earlier.vacant)
+                XCTAssertGreaterThanOrEqual(later.footfall, earlier.footfall)
+                XCTAssertFalse(later.fenced)
+            }
+        }
+        let held = apply(ledger, observation(55, used: 1, cores: 16), scape: busy)
+        XCTAssertNil(held[gpu]?.reopening)
+        XCTAssertEqual(held[cpu]?.economy.vacant, 8)
+        XCTAssertEqual(held[gpu]?.economy, CityStateStyle.Economy.none)
+        XCTAssertEqual(held[idle]?.economy.level, .abandoned)
+        let missing = observation(60, used: 1, cores: 16, devices: [])
+        let frozen = apply(ledger, missing, scape: busy)
+        XCTAssertNil(frozen[idle]?.trade)
+        XCTAssertFalse(try XCTUnwrap(frozen[idle]).economy.fenced)
+        let release = observation(65)
+        let reopened = apply(ledger, release, scape: source)
+        XCTAssertEqual(reopened[gpu]?.trade, .open, "A new vacancy must not resurrect old boarding")
+        XCTAssertEqual(reopened[cpu]?.trade, .open)
     }
 
     func testReoccupyingDecaysOnlyTheClaimedDeviceAndReplayDoesNotAgeIt() throws {

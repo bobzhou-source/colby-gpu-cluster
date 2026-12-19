@@ -3029,6 +3029,7 @@ final class CityWorldSimulation {
         var result: [CityActivityCitizen] = []
         let time = still ? 0 : d.world.beat, queue = d.telemetry.ledger
         for boat in queue.moorings(canyon: canyon, time: time, identity: identity, avoidance: d.hazards.current) {
+            if let id = boat.entry.primaryPlotID, d.power.economy(id).dark { continue }
             let p = boat.foot, foot = CityWorldAnchor(x: p.x - 0.32, y: p.y, z: p.z + 0.20)
             result.append(CityAgentSystem.stagedCitizen(boat.entry, at: foot, tangent: .init(dx: 1, dy: 0), afloat: true,
                 own: identity.isOwn(boat.entry.job.user), date: date)) }
@@ -3243,7 +3244,7 @@ final class CityWorldSimulation {
             var masons: [CityActivityCitizen] = []
             let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
-                reduceMotion: still, scape: scape, sites: sites, campers: campground.memberIDs,
+                reduceMotion: still, scape: scape, sites: d.sites, campers: campground.memberIDs,
                 campSites: campCenters, relayOrders: relayOrders,
                 moduleIntegrity: Dictionary(uniqueKeysWithValues: d.world.field.hardware.lazy.map { (d.world.field.plotIDs[$0.key], Double($0.value.x)) }))
             worldState.field.repairStaff = crewLedger.repairStaff
@@ -3273,9 +3274,13 @@ final class CityWorldSimulation {
             if presenting { d.publishStreet(worldState.snapshot(showcase: showcase)) } }
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
         // Catch-up still applies twilight, watch and chat state before the next step.
-        let people = agents.response(directives: d, date: date, still: still, presenting: presenting)
+        var people = agents.response(directives: d, date: date, still: still, presenting: presenting)
         CityFrameProfiler.stop(.agents, stepping)
         guard presenting else { return nil }
+        if d.sites.values.contains(where: { $0.economy.footfall < 1 }) {
+            people.removeAll { !d.power.admit($0) }
+            cars.limitToOpenFrontages(d.power)
+        }
         var framePlans = buildingPlans
         for (id, pose) in livePoses {
             let key = BuildingID(plotID: id, slot: 0)
@@ -3737,6 +3742,13 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
         if occupancy == .free { axes[.jobless].seed(verifiedIdle) }
         if !fortified { axes[.down].seed(downFor) }
     }
+    // Economic vacancy is separate from outage damage and from machine load.
+    typealias Economy = CityStateStyle.Economy
+    var spare = Economy.none, reopening: Economy.Reopening?, work: Economy?
+    var economy: Economy {
+        guard let trade else { return .none }
+        return work ?? (occupancy == .free ? Economy(level: trade, vacant: Economy.slices) : spare)
+    }
     var parked: DurationIntegrator { axes[.parked] }
     var verifiedIdle: Double { occupancy == .free ? axes[.jobless].age : 0 }
     var trade: CityStateStyle.Trade? {
@@ -3795,6 +3807,14 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
     private struct History: Codable, Equatable { var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
         var fortified: Bool?, down: Double?
+        // Only uninterrupted scheduler evidence can age unassigned floors.
+        // An allocation increase retains the age of the still-empty share.
+        var spareAge: Double?, spareBands: Int?
+        var former: SiteLifecycle.Economy {
+            if occupancy == .free { return .init(level: .init(seconds: idle), vacant: SiteLifecycle.Economy.slices) }
+            guard occupancy == .allocated, let age = spareAge, let bands = spareBands else { return .none }
+            return .init(level: .init(seconds: age), vacant: bands)
+        }
         mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date,
                               elapsed dt: Double, since: (Date) -> Double, jobEnd: Date?) {
             var outage = DurationIntegrator(age: down ?? 0)
@@ -3805,8 +3825,9 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             guard state != .unknown else { return }
             // Old v1 records used idle for an outage. Never reinterpret that duration
             // as greenery; actual returning tenants, by contrast, decay it over time.
-            var jobless = DurationIntegrator(age: occupancy == .unavailable || tier != nil ? 0 : idle)
             let free = state == .free
+            let freshVacancy = free && occupancy != .free
+            var jobless = DurationIntegrator(age: freshVacancy || occupancy == .unavailable || tier != nil ? 0 : idle)
             var seconds = !free || occupancy == .free ? dt : 0
             if free, node.status == .idle {
                 let last = max(node.lastBusyAt.flatMap { $0 <= stamp ? $0 : nil } ?? .distantPast, jobEnd ?? .distantPast)
@@ -3828,9 +3849,10 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     private var seeds: [String: (idle: Double, down: Double?)] = [:]
     private var durations: [Resource: DurationBank] = [:]
     private var writeEMA: [Resource: Double] = [:]
+    private var reopenings: [Resource: SiteLifecycle.Economy.Reopening] = [:]
     func inject(_ id: String, idle: Double = 0, down: Double? = nil) { seeds[id] = (idle, down) }
     init(defaults: UserDefaults? = nil, maximumGap: TimeInterval = 60) { (self.defaults, gap) = (defaults, maximumGap) }
-    func interrupt() { open.removeAll(keepingCapacity: true) }
+    func interrupt() { open.removeAll(keepingCapacity: true); reopenings.removeAll(keepingCapacity: true) }
     private func select(_ id: String) { guard source != id else { return }
         interrupt()
         if let defaults { let name = "city.site-history.v1." + Data(SHA256.hash(data: Data(id.utf8))).base64EncodedString()
@@ -3889,6 +3911,22 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                 let state = occupancy(p, tier, fortified: host.planned || scheduled, jobEnd: jobEnd, slot: slot)
                 uncertain = state == .unknown
                 if !uncertain && (elapsed != nil || row.verified != stamp) { next[id] = stamp }
+                let former = row.former
+                if state == .allocated {
+                    let fill = p.facts.scheduledFill
+                    let spare = fill > 0 ? SiteLifecycle.Economy.bands(1 - fill) : 0
+                    if former.vacant > spare && former.level != .open {
+                        reopenings[id] = .init(started: date, previous: former)
+                    }
+                    if spare > 0 {
+                        let prior = row.occupancy == .free ? row.idle : row.spareAge ?? 0
+                        row.spareAge = spare <= former.vacant ? prior + dt : 0
+                        row.spareBands = spare
+                    } else { row.spareAge = nil; row.spareBands = nil }
+                } else if state != .unknown {
+                    reopenings[id] = nil
+                    row.spareAge = nil; row.spareBands = nil
+                }
                 row.observe(state, tier, n, stamp, elapsed: dt, since: since, jobEnd: jobEnd)
                 if let seed = seeds[p.id] { (row.idle, row.down) = (state == .free ? seed.idle : 0, tier == nil ? nil : seed.down) }
                 row.fortified = host.planned ? true : nil }
@@ -3896,6 +3934,13 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             let tier = row.health.flatMap(RuinTier.init(rawValue:)), fortified = tier?.dark != true && (row.fortified == true || scheduled)
             var site = SiteLifecycle(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy,
                 lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified, uncertain: uncertain, fortified: fortified)
+            if !uncertain, site.occupancy == .allocated {
+                site.spare = row.former
+                if let job = reopenings[id] {
+                    if job.step(at: date) < SiteLifecycle.Economy.workSteps { site.reopening = job }
+                    else { reopenings[id] = nil }
+                }
+            }
             let prior = durations[id]
             site.axes = prior ?? .zero
             if row.occupancy == .free { site.axes[.jobless].seed(row.idle) }

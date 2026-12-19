@@ -107,6 +107,22 @@ struct CityVehicleFrame: Sendable {
   var commuteByPlotID: [String: [CityVehicle]]
   var queue, ambient: [CityVehicle]
   let ferry: CityVehicle, recentDropoffs: [CityVehicleSystem.Dropoff]
+  mutating func limitToOpenFrontages(_ power: CityBlockPower) {
+    func absent(_ car: CityVehicle) -> Bool {
+      let frontage = power.street(car.worldPosition)
+      return frontage.footfall < 1 && !frontage.admits(cityStableByteHash(car.id))
+    }
+    ambient.removeAll(where: absent)
+    queue.removeAll(where: absent)
+    var i = commuteByPlotID.startIndex
+    while i != commuteByPlotID.endIndex {
+      let owner = power.economy(commuteByPlotID.keys[i])
+      commuteByPlotID.values[i].removeAll { car in
+        absent(car) || car.parked && owner.footfall < 1 && !owner.admits(cityStableByteHash(car.id))
+      }
+      commuteByPlotID.formIndex(after: &i)
+    }
+  }
   mutating func conformToBridge(_ field: WorldField) {
     guard field.bridgeSag.contains(where: { $0 != 0 }) else { return }
     func seat(_ cars: inout [CityVehicle]) {

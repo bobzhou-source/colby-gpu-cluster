@@ -581,7 +581,7 @@ enum CityVoxelProps {
   static func storefront(_ trade: CityStateStyle.Trade, width w: Int, height h: Int) -> Voxels { .sculpt { s in
     let metal = Ink.metal(Tone.mastSteel), wood = Ink.timber(CityStateStyle.hardwood)
     let lamp = Ink.glass(CityStateStyle.Pigment.gold.enamel, 188)
-    let bays = CityStateStyle.Trade.closed.rawValue, base = -w / 2
+    let bays = CityStateStyle.Trade.bays, base = -w / 2
     for i in 0..<bays {
       let x = base + i*w/bays, width = base + (i+1)*w/bays - x
       s.paint(x, 0, 0, 1, 2, h, wood)
@@ -590,9 +590,91 @@ enum CityVoxelProps {
         s.paint(x+1, 1, 0, width-1, 2, h/3, wood)
         s.paint(x, 1, h/3, width, 4, 2, .timber(CityStateStyle.board))
         s.paint(x+1, 1, h/3+2, width-2, 2, width/2, .timber(CityStateStyle.wood))
+      } else if trade.boarded {
+        typealias Mill = CityStateStyle.Mill
+        s.paint(x, 0, 0, width, 3, h, .timber(i.isMultiple(of: 2) ? Mill.plank : Mill.ply))
+        for z in [h / 4, h * 3 / 4] { s.paint(x, 3, z, width, 2, 3, .timber(Mill.rust)) }
       } else {
         s.paint(x+1, 0, 0, width-1, 2, h, metal)
         for z in stride(from: 1, to: h, by: 4) { s.paint(x+1, 2, z, width-1, 1, 1, wood) }
+      }
+    }
+  } }
+  // Surface-only kit: the lot is never excavated. Perimeter samples follow
+  // the real footprint (including clipped piers and lowered terrace steps).
+  static func millYard(width w: Int, depth d: Int, form: CivicLandform?, trade: CityStateStyle.Trade,
+                       detail: Bool, parking: Bool) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+    typealias Mill = CityStateStyle.Mill
+    typealias Kit = CityScale.Block
+    let pitch = Scale.successionScale, unit = Scale.density(pitch)
+    let h = max(1, Int(CGFloat(Kit.picket) / pitch)), span = h * 2
+    func elevation(_ x: Int, _ y: Int) -> Int? {
+      guard let form else { return 0 }
+      let p = CGPoint(x: CGFloat(x) / unit, y: CGFloat(y) / unit)
+      return form.outline.contains(p) ? Int((form.level(p) * unit).rounded()) : nil
+    }
+    func bunch(_ x: Int, _ y: Int, _ z: Int, _ n: Int) {
+      let height = trade.overgrown ? h + n % h : 1 + n % max(1, h / 2)
+      let leaf = n.isMultiple(of: 3) ? Mill.reed : Mill.vine
+      s.box(x - 2, y - 2, z, 5, 5, height / 2 + 1, Mill.thicket)
+      s.box(x, y, z, 2, 2, height, leaf)
+      if detail { s.box(x - 2, y + 1, z, 1, 1, height + 1, Mill.dry) }
+    }
+    if trade.boarded && !parking {
+      let points = form?.outline.points.map { CGPoint(x: $0.x * unit, y: $0.y * unit) } ?? [
+        CGPoint.zero, CGPoint(x: w, y: 0), CGPoint(x: w, y: d), CGPoint(x: 0, y: d)]
+      let center = CGPoint(x: w / 2, y: d / 2)
+      for edge in points.indices {
+        let a = points[edge], b = points[(edge + 1) % points.count]
+        let intervals = max(1, Int(ceil(a.cityDistance(b) / CGFloat(span))))
+        for k in 0..<intervals {
+          let steps = detail ? span : 1
+          func point(_ step: Int) -> (Int, Int) {
+            let t = (CGFloat(k) + CGFloat(step) / CGFloat(steps)) / CGFloat(intervals)
+            let x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t
+            return (Int(x) + (x < center.x ? 1 : -1), Int(y) + (y < center.y ? 1 : -1))
+          }
+          let (x, y) = point(0)
+          guard let z = elevation(x, y) else { continue }
+          s.box(x, y, z, 2, 2, h + 1, Mill.post, material: .metal)
+          for i in 0..<steps {
+            let (u, v) = point(i), (a, b) = point(i + 1)
+            s.box(min(a,u), min(b,v), z + h, abs(a-u)+1, abs(b-v)+1, 1, Mill.wire, material: .metal)
+            if detail {
+              for j in 1..<h where (i + j).isMultiple(of: 4) || (i - j).isMultiple(of: 4) {
+                s.box(u, v, z+j, 1, 1, 1, Mill.wire, material: .metal)
+              }
+            }
+          }
+          if k.isMultiple(of: 2) || trade.overgrown { bunch(x, y, z, k) }
+        }
+      }
+    }
+    // Broken pavement and tufts share a root; they spread along seams and
+    // lot edges rather than forming a regular grid across the sidewalk.
+    let area = max(1, w * d / (span * span))
+    let count = trade.overgrown ? area / 2 : area / 4
+    for i in 0..<count {
+      let n = (i * 193 + i * i * 43 + 97) % 4093
+      let u = h + n * 23 % max(1, w - span)
+      let v = h + (n * 619 + i * 107) % max(1, d - span)
+      guard let z = elevation(u,v) else { continue }
+      if trade.boarded {
+        s.box(u-h,v,z,h,1,1,Mill.tar); s.box(u,v,z,1,h/2,1,Mill.tar)
+        if n.isMultiple(of: 3) || parking { s.box(u,v+h/2,z,h/2,1,1,Mill.tar) }
+        bunch(u,v,z,n)
+        if trade.overgrown {
+          for branch in 1...3 {
+            let x = u + branch * (n % 5 - 2), y = v + branch * (n % 7 - 3)
+            if let ground = elevation(x,y) { bunch(x,y,ground,n+branch) }
+          }
+        }
+      }
+      if i.isMultiple(of: 3) {
+        s.box(u - 4,v,z,3,2,1,Mill.paper)
+        s.box(u,v,z,4,4,4,Mill.tar); s.box(u+1,v+1,z+4,2,2,1,Mill.post)
+        s.box(u+3,v+1,z,3,3,3,Mill.unlit)
+        if detail { s.box(u+4,v-3,z,2,2,1,Mill.paper); s.box(u-3,v+4,z,2,1,1,Mill.dry) }
       }
     }
   } }

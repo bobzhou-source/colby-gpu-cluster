@@ -79,7 +79,8 @@ struct CityVoxelStack: Sendable {
     private struct Box: Sendable { var low, high: SIMD3<Float>
         var normal: SIMD3<Float>?
         var color: UInt32
-        let material: CityVoxelMaterial, emission: UInt8, emissionGroup: UInt16, ao: UInt8
+        var material: CityVoxelMaterial, emission: UInt8, emissionGroup: UInt16
+        let ao: UInt8
         func transformed(sign: SIMD3<Float>?, offset: SIMD3<Float> = .zero) -> Self { var box = self
             if let sign { let a = low * sign, b = high * sign
                 (box.low, box.high, box.normal) = (simd_min(a, b), simd_max(a, b), normal.map { $0 * sign }) }
@@ -88,6 +89,83 @@ struct CityVoxelStack: Sendable {
     var byteCost: Int { boxes.capacity * MemoryLayout<Box>.stride }
     private var bottom = Float.infinity, top = -Float.infinity
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
+    // Dress the authored panes, not a second wall. This runs on a geometry
+    // cache miss, before rasterization; the original masonry and supports stay.
+    mutating func tenancy(_ economy: CityStateStyle.Economy, detail: Bool, ground: Bool = false) {
+        typealias Paint = CityStateStyle.Mill
+        typealias Kit = CityScale.Block
+        guard economy.vacant > 0, !boxes.isEmpty else { return }
+        let level = economy.level
+        if ground && (!economy.whole || level == .open) { return }
+        let whole = economy.whole
+        var sill = top, lintel = bottom
+        if !ground {
+            for b in boxes where b.material == .glass && b.emissionGroup > 0 && b.emissionGroup < RoomEmissionMask.transom {
+                sill = min(sill, b.low.z); lintel = max(lintel, b.high.z)
+            }
+        }
+        let span = max(1, lintel - sill)
+        let limit = lintel - span * Float(economy.vacant) / Float(CityStateStyle.Economy.slices)
+        let count = boxes.count
+        for i in 0..<count {
+            let b = boxes[i], group = b.emissionGroup
+            let pane = !ground && b.material == .glass && group > 0 && group < RoomEmissionMask.transom
+            let k = Int(group)
+            if !whole {
+                // Partition a one-storey building by actual bays instead of
+                // switching the entire storey off for a fractional allocation.
+                guard pane else { continue }
+                let spare = span < Float(CityScale.storeyTexels) ? (k * 7) % CityStateStyle.Economy.slices < economy.vacant : (b.high.z + b.low.z) / 2 >= limit
+                if !spare {
+                    if economy.recovering {
+                        boxes[i].color = Paint.amber; boxes[i].emission = Paint.shopGlow; boxes[i].emissionGroup = 0
+                    }
+                    continue
+                }
+            }
+            if !pane {
+                if level != .open { boxes[i].color = Paint.weather(b.color, by: level) }
+                if level.neglected {
+                    if b.material == .glass { boxes[i].material = .slate; boxes[i].color = Paint.unlit }
+                    boxes[i].emissionGroup = 0; boxes[i].emission = 0
+                }
+                continue
+            }
+            let on = level.windowLit(k)
+            boxes[i].color = on ? Paint.amber : Paint.unlit
+            boxes[i].emissionGroup = 0; boxes[i].emission = on ? Paint.shopGlow : 0
+            if !on { boxes[i].material = .slate }
+            let width = Int(b.high.x - b.low.x), depth = Int(b.high.y - b.low.y), h = Int(b.high.z - b.low.z)
+            guard level.neglected, h >= Kit.grass, min(width, depth) == 1 else { continue }
+            let along = width > depth, w = max(width, depth), z = Int(b.low.z)
+            let face = VoxelSpan(along, Int(along ? b.low.x : b.low.y), Int(along ? b.high.y : b.high.x))
+            if level.boarded && (level.overgrown || b.low.z - sill < Float(CityScale.storeyTexels)) {
+                let wood = k.isMultiple(of: 2) ? Paint.ply : Paint.plank
+                face.lay(&self, -1, z, w + 2, h, 2, .timber(wood), out: Kit.mesh)
+                if detail {
+                    for x in stride(from: Kit.grass, to: w, by: Kit.grass) {
+                        face.lay(&self, x, z, 1, h, 1, .timber(Paint.rust), out: Kit.mesh + 2)
+                    }
+                    face.lay(&self, -1, z + h / 3, w + 2, 2, 2, .timber(Paint.plank), out: Kit.mesh + 2)
+                }
+            }
+            if detail && k.isMultiple(of: 2) {
+                let drip = min(z - Int(bottom), h + k % Kit.panel)
+                face.lay(&self, w / 3, z - drip, 2, drip, 1, .timber(Paint.rust), out: Kit.mesh)
+            }
+            if level.overgrown && !k.isMultiple(of: 3) {
+                // Clumps overlap courses; no wall cut or deletion of the roof.
+                let root = max(Int(bottom), z - Kit.vinePitch), reach = z + h + Kit.vinePitch - root
+                let x = k.isMultiple(of: 2) ? w / 2 : -Kit.grass
+                face.lay(&self, x, root, Kit.grass, reach, Kit.grass, .init(Paint.thicket, .matte), out: Kit.grass)
+                for offset in stride(from: 0, to: reach, by: detail ? Kit.grass : Kit.vinePitch) {
+                    let n = (k + offset / Kit.grass) % 5, leaf = n < 2 ? Paint.reed : Paint.vine
+                    face.lay(&self, x - n, root + offset, Kit.grass + n * 2, detail ? Kit.grass : Kit.vinePitch,
+                             Kit.grass + n, .init(leaf, .matte), out: Kit.grass + 1)
+                }
+            }
+        }
+    }
     func section(fromY start: Float, toY end: Float) -> Self {
         var slice = Self(baseZ: Int(baseZ), silhouetteInk: false)
         for var box in boxes where box.high.y > start && box.low.y < end {
