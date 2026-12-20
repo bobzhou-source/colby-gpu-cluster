@@ -1751,11 +1751,12 @@ struct Depot: Sendable {
         (length, previous) = (length + line.length + (next?.length ?? 0), next)
         if i == 1, entryRadius != nil { maneuver = length } }
       (self.edges, self.length, self.loops, entryManeuverEnd) = (edges, length, closed, maneuver) } }
-  private func blocked(_ edge: CityPathGraph.Edge, from start: CGFloat = 0) -> CGFloat? { guard !closures.isEmpty else { return nil }
+  private func blocked(_ edge: CityPathGraph.Edge, from start: CGFloat = 0, halfWidth: CGFloat) -> CGFloat? {
+    let sweep = closures.padded(by: halfWidth)
     var s = start
     repeat {
       let end = edge.curvature == 0 ? edge.length : min(s + 0.35, edge.length)
-      if let hit = closures.firstHit(edge.point(s), edge.point(end)) { return s + (end - s) * hit }
+      if let hit = sweep.firstHit(edge.point(s), edge.point(end)) { return s + (end - s) * hit }
       s = end
     } while s < edge.length
     return nil }
@@ -1763,16 +1764,16 @@ struct Depot: Sendable {
     let edges = car.path.edges
     var distance = car.distance - car.s, edge = car.edge
     for i in 0..<(car.path.loops ? edges.count + 1 : edges.count - edge) { let lane = edges[edge]
-      if let s = blocked(lane, from: i == 0 ? car.s : 0) { return distance + s }
+      if let s = blocked(lane, from: i == 0 ? car.s : 0, halfWidth: car.style.width / 2) { return distance + s }
       distance += lane.length
       edge = edge + 1 == edges.count ? 0 : edge + 1 }
     return nil }
-  private func checked(_ path: Path) -> Path? {
-    path.edges.isEmpty || (!closures.isEmpty && path.edges.contains { blocked($0) != nil }) ? nil : path }
+  private func checked(_ path: Path, halfWidth: CGFloat = 0) -> Path? {
+    path.edges.isEmpty || (!closures.isEmpty && path.edges.contains { blocked($0, halfWidth: halfWidth) != nil }) ? nil : path }
   private func roadPoint(_ p: CGPoint, cityOnly: Bool = false) -> CGPoint? {
     network.segments.lazy.filter { $0.isGrid && (!cityOnly || $0.layer == .city) && $0.strip(half: $0.half).contains(p) }
       .map { $0.point(along: $0.station(p)) }.min { p.cityDistance($0) < p.cityDistance($1) } }
-  fileprivate func replan(_ old: Path, edge: Int = 0, station: CGFloat = 0) -> Path? {
+  fileprivate func replan(_ old: Path, edge: Int = 0, station: CGFloat = 0, halfWidth: CGFloat = 0) -> Path? {
     let lanes = old.edges
     guard lanes.indices.contains(edge) else { return nil }
     let p = lanes[edge].point(station)
@@ -1783,7 +1784,7 @@ struct Depot: Sendable {
     if let last = next.last, last.end != lanes[j].end { next.append(.init(last.end, lanes[j].end, reversing: false)) }
     next += lanes[(j+1)...]
     if old.loops { next += lanes[..<edge]; if station > 0 { next.append(lanes[edge].slice(0, station)) } }
-    return checked(.init(edges: next, loops: old.loops)) }
+    return checked(.init(edges: next, loops: old.loops), halfWidth: halfWidth) }
   func permits(_ route: CityPathGraph.RoundTrip) -> Bool { closures.permits(route.inbound) && closures.permits(route.outbound) }
   func path(centerline: [CGPoint]) -> Path? { guard !centerline.cityEdges.contains(where: { closures.blocks($0, $1) }) else { return nil }
     return checked(.init(network.drivingPath(centerline).inbound)) }
@@ -1836,7 +1837,7 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
   fileprivate var brakingDistance: CGFloat { speed * speed / 18 }
   mutating func apply(_ graph: CityPathGraph) {
     obstruction = graph.obstruction(self)
-    guard obstruction != nil, !staging, let alternative = graph.replan(path, edge: edge, station: s) else { return }
+    guard obstruction != nil, !staging, let alternative = graph.replan(path, edge: edge, station: s, halfWidth: style.width / 2) else { return }
     let h = heading
     (path, edge, s, distance, obstruction, stop, waited, yaw) = (alternative, 0, 0, 0, nil, nil, 0, atan2(h.dy, h.dx)) }
   var lane: CityPathGraph.Edge { path.edges[edge] }

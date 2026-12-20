@@ -101,7 +101,7 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(plot.civicArchetype, .workshop)
         XCTAssertEqual(plot.mode, .half)
         XCTAssertEqual(plot.facts.cpuFraction, 0.5)
-        XCTAssertEqual(plot.cpuBucket, 2)
+        XCTAssertEqual(plot.facts.allocatedCompute, 32.0 / 64)
         XCTAssertNil(plot.facts.ramFraction)
 
         snapshot.cpuNodes[0].cpu = SchedulerAllocation(total: 64, allocated: 62)
@@ -113,7 +113,7 @@ final class ClusterSnapshotTests: XCTestCase {
         let activePlot = try XCTUnwrap(refreshed.plots.first)
         XCTAssertEqual(refreshed.plots.map(\.id), ["n3-cpu"])
         XCTAssertEqual(activePlot.mode, .lit)
-        XCTAssertEqual(activePlot.cpuBucket, 4)
+        XCTAssertEqual(activePlot.facts.allocatedCompute, 62.0 / 64)
         XCTAssertNil(activePlot.facts.ramFraction)
         XCTAssertEqual(activePlot.buildings, plot.buildings)
         XCTAssertEqual(activePlot.trees, plot.trees)

@@ -96,20 +96,24 @@ extension WorldSpace {
       }
     }
     private let index: Index?
-    var bounds: CGRect { index?.bounds ?? .null }
+    private var radius: CGFloat = 0
+    // Share the spatial index. Only the query changes with the actor's hull.
+    func padded(by radius: CGFloat) -> Self { var copy = self; copy.radius = radius; return copy }
+    var bounds: CGRect { index?.bounds.cityInset(-radius) ?? .null }
     static let empty = Self(footprints: [])
     var isEmpty: Bool { bounds.isNull }
-    static func == (a: Self, b: Self) -> Bool { a.footprints == b.footprints }
+    static func == (a: Self, b: Self) -> Bool { a.radius == b.radius && a.footprints == b.footprints }
     init(footprints: [CGRect]) {
       self.footprints = footprints
       index = footprints.isEmpty ? nil : Index(footprints) }
     // Inclusive broad phase: an edge or a stationary foot can just touch a closure.
-    @inline(__always) fileprivate func visit(_ a: CGPoint, _ b: CGPoint, _ match: (CGRect) -> Bool) -> Bool {
+    @inline(__always) private func visit(_ a: CGPoint, _ b: CGPoint, normal: CGVector? = nil, _ match: (CGRect) -> Bool) -> Bool {
       guard let index else { return false }
-      let left = min(a.x, b.x), right = max(a.x, b.x), top = min(a.y, b.y), bottom = max(a.y, b.y)
+      let x = radius * abs(normal?.dx ?? 1), y = radius * abs(normal?.dy ?? 1)
+      let left = min(a.x, b.x) - x, right = max(a.x, b.x) + x, top = min(a.y, b.y) - y, bottom = max(a.y, b.y) + y
       func overlaps(_ r: CGRect) -> Bool { left <= r.maxX && right >= r.minX && top <= r.maxY && bottom >= r.minY }
       guard left <= index.high.x, right >= index.low.x, top <= index.high.y, bottom >= index.low.y else { return false }
-      func test(_ i: Int) -> Bool { let r = footprints[i]; return overlaps(r) && !r.isEmpty && match(r) }
+      func test(_ i: Int) -> Bool { let r = footprints[i]; return overlaps(r) && !r.isEmpty && match(radius == 0 ? r : r.insetBy(dx: -x, dy: -y)) }
       if let grid = index.grid { return grid.visitCells(left, top, right, bottom, test) }
       return footprints.indices.contains(where: test) }
     func blocks(_ a: CGPoint, _ b: CGPoint, exiting: Bool = false) -> Bool {
@@ -117,7 +121,8 @@ extension WorldSpace {
         !(exiting && r.contains(a) && !r.contains(b)) && (a.x == b.x || a.y == b.y || citySegmentIntersects(a, b, r)) } }
     func firstHit(_ a: CGPoint, _ b: CGPoint) -> CGFloat? {
       var fraction = CGFloat.infinity
-      _ = visit(a, b) { r in
+      // The longitudinal clearance is already accounted for by the front bumper.
+      _ = visit(a, b, normal: radius > 0 && a != b ? a.cityUnit(to: b).cityNormal : nil) { r in
         if let hit = citySegmentInterval(a, b, r) { fraction = min(fraction, hit.0) }
         return fraction == 0 }
       return fraction.isFinite ? fraction : nil }
@@ -1035,7 +1040,7 @@ struct Locomotion: Sendable {
       barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i][k] = slot }
     // The route graph consumes the exact strips and posts swept by physics, not
     // a second grid of whole sealed cells. Reindex only on topology changes.
-    if !changed.isEmpty { wallClosures = .init(footprints: barriers.map { $0.footprint.cityInset(-CityScale.walkerRadius) }) } }
+    if !changed.isEmpty { wallClosures = WorldSpace.Closures(footprints: barriers.map(\.footprint)).padded(by: CityScale.walkerRadius) } }
   func canBuild(_ solids: [CityWorldBox]) -> Bool { !solids.contains { occupied($0, swept: true) } }
   // Buildings may appear after resolution, but a cordon goes up before motion, at the start of the new segment.
   var hasPedestrians: Bool { !bodies.isEmpty || !citizens.isEmpty }

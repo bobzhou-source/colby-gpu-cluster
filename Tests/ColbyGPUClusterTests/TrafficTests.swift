@@ -4,6 +4,14 @@ import XCTest
 
 @MainActor
 final class TrafficTests: XCTestCase {
+    func testShoulderObstacleClipsWideHullButNotNarrowHull() throws {
+        let shoulder = WorldSpace.Closures(footprints: [CGRect(x: 4, y: 0.8, width: 1, height: 1)])
+        let a = CGPoint.zero, b = CGPoint(x: 10, y: 0)
+        XCTAssertNil(shoulder.padded(by: 0.7).firstHit(a, b))
+        XCTAssertEqual(try XCTUnwrap(shoulder.padded(by: 1).firstHit(a, b)), 0.4, accuracy: 1e-6)
+        XCTAssertFalse(shoulder.blocks(a, b))
+    }
+
     func testW43FleetFormulas() {
         XCTAssertEqual([0, 1, 16, 160, 640, 3_200].map(CityFleet.carCount(population:)), [0, 1, 3, 30, 120, 600])
         XCTAssertEqual([0, 200_000_000, 2_000_000_000, 20_000_000_000].map(CityFleet.truckCount(ioBytesPerSecond:)), [2, 5, 12, 21])

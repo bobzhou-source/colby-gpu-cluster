@@ -757,23 +757,25 @@ struct CityPathGraph: Sendable {
         }
     }
     var medicalPortal: CGPoint { CityRoadNetwork.commuteEntry }
-    func roadCenterline(from start: CGPoint, to end: CGPoint) -> [CGPoint]? {
-        RoadTree(network: network, origin: start, closures: closures).path(to: end)
+    func roadCenterline(from start: CGPoint, to end: CGPoint, halfWidth: CGFloat = 0) -> [CGPoint]? {
+        RoadTree(network: network, origin: start, closures: closures.padded(by: halfWidth)).path(to: end)
     }
     func medicalRoute(from a: CGPoint, to b: CGPoint, ambulance: Bool) -> [CGPoint]? {
         if !ambulance { return isClear(segmentFrom: a, to: b) ? [b] : mainlandRoute(from: a, to: b) }
+        let lane = closures.padded(by: CityScale.Vehicle.serviceTruck.width / 2)
         func shoulder(_ p: CGPoint) -> CGPoint? {
             var distance = CGFloat.infinity, chosen: CGPoint?
             for road in network.segments where road.isGrid {
                 let q = road.point(along: road.station(p).clamped(to: road.range))
                 let d = q.cityDistance(p)
-                if d < distance, !closures.blocks(q, q) { distance = d; chosen = q }
+                if d < distance, !lane.blocks(q, q) { distance = d; chosen = q }
             }
             return chosen
         }
         guard let start = shoulder(a), let stop = shoulder(b) else { return nil }
-        if start.cityDistance(stop) < 0.1 { return [stop] }
-        return roadCenterline(from: start, to: stop)
+        guard !lane.blocks(a, start, exiting: true) else { return nil }
+        if start.cityDistance(stop) < 0.1 { return lane.blocks(start, stop) ? nil : [stop] }
+        return roadCenterline(from: start, to: stop, halfWidth: CityScale.Vehicle.serviceTruck.width / 2)
     }
     private mutating func build(_ scape: CityScape, campgrounds: [CitySceneStaticPaths.Campground], hospitals: [CityHospitalSite]) {
         let roads = scape.roadNetwork

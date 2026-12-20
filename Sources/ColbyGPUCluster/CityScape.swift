@@ -751,7 +751,6 @@ struct SiteFacts: Sendable {
         guard let a = value?.allocated, let t = value?.total, a >= 0, t > 0 else { return nil }
         return min(1, Double(a) / Double(t))
     }
-    static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
     /// Only a binding on this slot can light it. A sibling's jobs and their
     /// host RAM allocation are not evidence that this GPU is occupied.
     static func mode(for node: ClusterNode, slotUsed: Bool? = nil, jobsHeld: Bool = false) -> SiteState.Mode {
@@ -759,10 +758,9 @@ struct SiteFacts: Sendable {
         guard node.status != .unknown else { return .unknown }
         let compute = node.kind == .cpu ? fraction(node.cpu) : slotUsed.map { $0 ? 1.0 : 0 }
         let memory = node.kind == .cpu ? fraction(node.memoryMB) : nil
-        let band = max(bucket(compute) ?? -1, bucket(memory) ?? -1)
-        if band < 0 && !jobsHeld { return .unknown }
-        if band <= 0 && !jobsHeld { return .vacant }
-        return band == 4 ? .lit : .half
+        let peak = max(compute ?? -1, memory ?? -1)
+        if peak <= 0 && !jobsHeld { return peak < 0 ? .unknown : .vacant }
+        return peak >= 0.95 ? .lit : .half
     }
     init(_ node: ClusterNode, mode: SiteState.Mode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
@@ -780,10 +778,9 @@ struct SiteFacts: Sendable {
             allocatedCompute = cpuFraction
         } else {
             hostAllocation = Self.units(node)?.share
-            allocatedCompute = switch self.mode { case .lit: 1; case .half: 0.5; case .vacant: 0; default: nil }
+            allocatedCompute = switch self.mode { case .lit: 1; case .vacant: 0; default: nil }
         }
-        let floor: CGFloat = held ? 1 / CGFloat(max(1, cpu?.total ?? 64)) : 0
-        let used = max(floor, CGFloat(allocatedCompute ?? 0)), ram = CGFloat(cpuSite ? ramFraction ?? 0 : 0)
+        let used = CGFloat(allocatedCompute ?? 0), ram = CGFloat(cpuSite ? ramFraction ?? 0 : 0)
         let spare = (1 - used) * (1 - ram)
         load = SiteLoad(h: 1 - spare * spare, u: 0.7 * used + 0.3 * ram, wreck: 0)
     }
@@ -835,7 +832,6 @@ struct CityPlot: Identifiable, Sendable {
         // without a tier jump or an unbounded roof over the neighboring lot.
         let scale = log1p(Double(limit) / 10_800) / log(5.0)
         return CGFloat(0.37 + 1.08 * Curve.extend(scale, headroom: 0.25)) }
-    var cpuBucket: Int? { SiteFacts.bucket(facts.cpuFraction) }
     var lotCorner: (x: CGFloat, y: CGFloat) { (x + w - 1.2, y + d - 2.8) }
     var leaseCourt: CGPoint {
         let fractions: [CGFloat] = [0.68, 0.5, 0.82, 0.32, 0.18], origin = footprint.origin, courtY = y + d - min(4.8, d * 0.26)
