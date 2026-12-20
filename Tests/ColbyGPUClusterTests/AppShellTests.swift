@@ -13,10 +13,26 @@ final class AppShellTests: XCTestCase {
                                                                  includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         XCTAssertEqual(files.count, 24)
         let clock = try NSRegularExpression(pattern: #"Date\(\)|timeIntervalSince"#)
+        let declaration = try NSRegularExpression(pattern: #"\b(?:struct|enum|class|func)\s+(\w+)"#)
+        let unique: Set<String> = ["SiteState", "BuildingUse", "buildingUse", "IsoProjection", "Body", "Crew", "Locomotion",
+                                   "WorldSpace", "IslandMotion", "stepSegment", "CityPixelLight", "lampFixture"]
+        let retired: Set<String> = ["CityMode", "PlotState", "PlotLife", "SiteLifecycle", "CityRuntimeEra", "ClusterPressure",
+                                    "BarrierGrid", "projectedBounds", "projectedCorners", "buildingState", "streetLampLevel", "chargesLamp"]
+        var owners = [String: String]()
         let uses = try files.reduce(0) { count, file in
             let source = try String(contentsOf: file, encoding: .utf8)
-            return count + clock.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
+            let ns = source as NSString, range = NSRange(source.startIndex..., in: source)
+            for match in declaration.matches(in: source, range: range) {
+                let name = ns.substring(with: match.range(at: 1))
+                if unique.contains(name) {
+                    XCTAssertNil(owners.updateValue(file.lastPathComponent, forKey: name), "Duplicate \(name): \(file.lastPathComponent)")
+                }
+                if name == "project" || name == "sortKey" { XCTAssertEqual(file.lastPathComponent, "CityScape.swift", name) }
+                if retired.contains(name) { XCTFail("Retired authority \(name) in \(file.lastPathComponent)") }
+            }
+            return count + clock.numberOfMatches(in: source, range: range)
         }
+        XCTAssertEqual(Set(owners.keys), unique)
         XCTAssertLessThanOrEqual(uses, 64)
     }
     func testSendableFetchClosureRecordsTrimmedHostThroughActor() async throws {

@@ -1,6 +1,6 @@
 import Foundation
 import SwiftUI
-enum WorldTempo { static let kaijuCooldown = 18.0, meteorFall = 2.2, reclaim = 7_200.0 }
+enum WorldTempo { static let meteorFall = 2.2, reclaim = 7_200.0 }
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
@@ -242,7 +242,7 @@ enum CityWorldDirector {
             for (id, impact) in world.impacts { let t = world.impactAge(id), a = meteorFallDuration
                 if impact.handoff, (handoffDelay..<(handoffDelay + dragonFlight)).contains(t),
                    next.map({ (t, id) < ($0.age, $0.key) }) ?? true { next = (id, impact, t) }
-                guard live, (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.pressure.fortified != true, let site = center(id) else { continue }
+                guard live, (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.fortified != true, let site = center(id) else { continue }
                 let text = t < a ? "job \(impact.job) finished · incoming" : world.impactText(id)
                 guard let text, t < a || world.craters[id] != nil else { continue }
                 f.meteors.append(.init(site: site, fall: t < a ? t / a : nil, impact: (a..<(a + 2.4)).contains(t) ? (t - a) / 2.4 : nil,
@@ -387,7 +387,7 @@ extension WorldState {
         for circuit in field.circuits { guard let first = circuit.cells.first else { continue }
             let live = plots[circuit.plotID].map { state in
                 let slot = circuit.station.slot
-                return state.pressure.health?.dark != true && state.buildings.indices.contains(slot) && state.buildings[slot].integrity > 0.3
+                return state.health?.dark != true && state.buildings.indices.contains(slot) && state.buildings[slot].integrity > 0.3
             } == true && !circuit.stationCells.contains { field.fire[$0] >= 128 }
             let level: UInt8 = live ? UInt8((255 * (field.circuitGain[circuit.plotID] ?? 1)).rounded()) : 0
             guard field.power[first] != level else { continue }
@@ -637,7 +637,7 @@ extension CityWorldDirector {
             return best }
         static func consider(_ p: CityPlot, _ node: NodeMood, burn: DurationIntegrator = .init(), score: inout Float, best: inout Self?) {
             guard !p.isCivic, p.node.acceptsAllocations, node.isHot else { return }
-            let reading = node.slotTelemetry, history = ClusterPressure.thermalHistory(p.node) != nil
+            let reading = node.slotTelemetry, history = SiteState.thermalHistory(p.node) != nil
             guard history || reading?.isDeviceReading == true else { return }
             let heat = node.activity.heat
             // A sustained burn breaks ties between currently hot devices. Cold history

@@ -84,7 +84,7 @@ final class OrthogonalityTests: XCTestCase {
         let lit, rooms, outside, trees, soot, floors, scorch: Int
         let haze: Double, glow: Float, sky: WeatherTier, plume: CityWeatherFX.ExhaustHeat?
         @MainActor init(_ city: City, _ frame: CityFrameState) {
-            let id = city.subject.id, state = city.site, p = state.pressure
+            let id = city.subject.id, p = city.site
             let plan = frame.buildingPlans[.init(plotID: id, slot: 0)]
             let fill = frame.directives.sites[id]?.economy.panes?.share ?? 0
             let mask = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: Float(fill))
@@ -98,7 +98,7 @@ final class OrthogonalityTests: XCTestCase {
             glow = CityWeatherFX.warmGlow(thermal: p.thermal, night: 1, at: .init(x: 0, y: 0, z: 0))?.intensity ?? 0
             plume = CityWeatherFX.Exhaust(thermal: p.thermal)?.heat
             sky = frame.directives.world.sky.tier
-            floors = Int(state.massing); soot = Int(state.soot)
+            floors = Int(p.massing); soot = Int(p.soot)
             trees = CitySiteSuccession.trees(for: city.subject, green: city.sim.sites[id]?.green ?? 0).count
             let field = frame.directives.world.field
             scorch = field.cells(in: city.subject.footprint).reduce(0) { max($0, Int(field.scorch[$1])) }
@@ -249,7 +249,7 @@ final class OrthogonalityTests: XCTestCase {
             var code = try String(contentsOf: file, encoding: .utf8)
             XCTAssertFalse(code.contains("ClusterMood.tier(load:"), file.lastPathComponent)
             if ["ClusterSource.swift", "ClusterModels.swift"].contains(file.lastPathComponent) { continue }
-            if let first = code.range(of: "struct ClusterPressure:"), let end = code.range(of: "struct SiteState:") {
+            if let first = code.range(of: "extension SiteState {\n    static func thermalHistory"), let end = code.range(of: "struct SiteState:") {
                 code.removeSubrange(first.lowerBound..<end.lowerBound)
             }
             XCTAssertNil(code.range(of: #"\.trend\b"#, options: .regularExpression), file.lastPathComponent)
@@ -316,7 +316,7 @@ final class OrthogonalityTests: XCTestCase {
                 if i < 212 { outward = max(outward, count) }
                 let walking = f.agents.filter { $0.leisureVisit && $0.plotID == c.subject.id }
                 if i >= 212 && walking.isEmpty { returned = true }
-                if i.isMultiple(of: 35) || i == 211 { print("A16 break \(i) busy=\(c.site.pressure.busy) outside=\(count) cast=\(walking.count) peak=\(outward)") }
+                if i.isMultiple(of: 35) || i == 211 { print("A16 break \(i) busy=\(c.site.compute) outside=\(count) cast=\(walking.count) peak=\(outward)") }
                 guard i < 212 ? i < 64 || i >= 204 || (outward < 4 && i.isMultiple(of: 2)) : !returned || i < 226 else { continue }
                 try paint(c.sim, c.scape, c.paths, f, c.date, c.palette, anchor.cityProjection, 5.8, [c.subject.id],
                           to: root.appendingPathComponent(String(format: "frames/life/%03d.png", k)))
@@ -383,7 +383,7 @@ final class OrthogonalityTests: XCTestCase {
                 c.day = high ? 0.77 : 0.55
                 c.publish(261, busy: use, heat: high ? 0.80 : 0.2, duty: duty)
                 let f = c.frame(261), v = Readout(c, f)
-                print("A16 colby id=\(c.subject.id) busy=\(c.site.pressure.busy) thermal=\(c.site.pressure.thermal) massing=\(v.floors) lit=\(v.lit)/\(v.rooms) outdoor=\(v.outside)")
+                print("A16 colby id=\(c.subject.id) busy=\(c.site.compute) thermal=\(c.site.thermal) massing=\(v.floors) lit=\(v.lit)/\(v.rooms) outdoor=\(v.outside)")
                 XCTAssertEqual(v.floors, high ? 2 : 0)
                 if high { try take(c, f, "tiles/tower", 4, 9) }
                 else {
@@ -542,7 +542,7 @@ extension OrthogonalityTests {
             }
             let f = c.frame(48), light = CityWindowLight(darkness: c.palette.sample.night)
             let plans = f.buildingPlans.values.filter { $0.id.plotID == id && $0.operational && !$0.rooms.isEmpty }
-            let pressure = c.site.pressure, walkers = curb(c, f, plot: id)
+            let pressure = c.site, walkers = curb(c, f, plot: id)
             let fill = Float(f.directives.sites[id]?.economy.panes?.share ?? 0)
             let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: fill).litCount }
             let rooms = plans.reduce(0) { $0 + $1.rooms.count }, exhaust = CityWeatherFX.Exhaust(thermal: pressure.thermal)?.heat

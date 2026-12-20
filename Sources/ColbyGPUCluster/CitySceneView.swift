@@ -418,7 +418,7 @@ private struct CityKey: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if page == .status {
-                        ForEach(Style.Marks.order, id: \.self) { code in
+                        ForEach(Style.Code.allCases, id: \.self) { code in
                             row(code.scene.label, code.scene.reading)
                         }
                     } else {

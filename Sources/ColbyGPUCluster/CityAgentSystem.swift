@@ -1030,7 +1030,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     var leisureChanged = false
     for i in leisurePlots.indices {
       let id = leisurePlots[i].id
-      let district = districts[id] ?? (world?.plots[id]?.pressure).map { Census.District(residents: plotByID[id]?.capacity.residents ?? 0, memory: 0, busy: Double($0.busy)) }
+      let district = districts[id] ?? (world?.plots[id]).map { Census.District(residents: plotByID[id]?.capacity.residents ?? 0, memory: 0, busy: Double($0.compute)) }
       // Like the deck and doorway rosters, close break seats as soon as
       // service is withdrawn, not only when a prolonged outage destroys them.
       let limit = input.drainedPlotIDs.contains(id) ? 0 : (district?.leisure(1 - 0.65 * (policy?.night ?? 0)) ?? 0)
@@ -4117,7 +4117,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         marketReview = time + 2
         for (id, plot) in roster.memberPlots {
           guard let person = labor.people[id] else { continue }
-          let age = sites[plot]?.duration(.burn).age ?? 0
+          let age = sites[plot]?.axes[.burn].age ?? 0
           person.strain = sites[plot]?.depth(.burn) ?? 0
           // Import the first shift's exposure, not a cold-start population with zero needs.
           if !person.exposureKnown {
@@ -4210,7 +4210,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         }
         let fatigue = members.reduce(0.0) { $0 + Double(labor.people[$1]?.body.fatigue ?? 0) } / Double(max(1, members.count))
         let snack = ErrandMarket.Venue.snack(plot.id)
-        let want = ErrandMarket.snackWant(staff: members.count, meanFatigue: fatigue) * site.duration(.burn).band(7_200, 21_600)
+        let want = ErrandMarket.snackWant(staff: members.count, meanFatigue: fatigue) * site.axes[.burn].band(7_200, 21_600)
         if want > 0 || !market.members(snack).isEmpty {
           serveAt(snack, want: want, pool: members.filter(idle), plot: plot, point: agents.apron(for: plot),
                   state: .wait, reason: "Queuing for a coffee break", carry: 7, relieveNeed: true)
@@ -4272,9 +4272,9 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
             visit(id, p, offset(door, patience * 3, 0.7), .work, "Unpacking setup crates", carry: 4)
           } else if patience < swap * 0.25 {
             visit(id, p, offset(door, cos(patience * 30) * 2.5, sin(patience * 30) * 2.5), .chat, "Shift handover", carry: 5)
-          } else if let site, patience < site.duration(.burn).band(43_200, 259_200) * 0.16 {
+          } else if let site, patience < site.axes[.burn].band(43_200, 259_200) * 0.16 {
             visit(id, p, offset(door, 1 + patience * 15, 2.5), .sit, "Resting after a long shift", carry: 7)
-          } else if let site, patience < site.duration(.parked).band(0, 1_800) * 0.12 {
+          } else if let site, patience < site.axes[.parked].band(0, 1_800) * 0.12 {
             visit(id, p, offset(door, patience * 8, 0.8), .sit, "Guarding the idle lease", carry: 7)
           }
         }
@@ -4294,7 +4294,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
               carry: maintenance ? 12 : 11)
           }
         }
-        if (ClusterPressure.thermalHistory(plot.node) ?? 0) > 0.6,
+        if (SiteState.thermalHistory(plot.node) ?? 0) > 0.6,
            let id = roster.members[plot.id]?.first(where: idle) {
           visit(id, plot, offset(door(), 1.2, 2), .idle, "Checking the hot air vent", carry: 5)
         }

@@ -243,7 +243,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 if plot.node.plannedMaintenance && !plot.node.cityOutage && (plot.mode == .closed || frame.directives.ruinTiers[plot.id] != nil || (world.containments[plot.id]?.strength ?? 0) > 0) {
                     fail("reservation", plot.id) }
                 if plot.node.plannedMaintenance, !plot.node.cityOutage, !plot.isCivic, plot.mode == .lit,
-                   world.plots[plot.id]?.pressure.allocated != true { fail("unpowered tenant", plot.id) }
+                   world.plots[plot.id]?.allocated != true { fail("unpowered tenant", plot.id) }
                 guard plot.isCivic else { continue }
                 guard let pose = frame.sitePoses[plot.id] else { fail("missing deck", plot.id); continue }
                 if plot.node.cityOutage {
@@ -293,7 +293,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                             let islands = scape.plots.filter(\.isCivic)
                             let active = islands.filter { frame.sitePoses[$0.id]?.powered == true }
                             let cpu = (active.isEmpty ? islands : active).max { $0.w < $1.w }
-                            let hottest = scape.plots.max { (frame.directives.world.plots[$0.id]?.pressure.compute ?? 0) < (frame.directives.world.plots[$1.id]?.pressure.compute ?? 0) }
+                            let hottest = scape.plots.max { (frame.directives.world.plots[$0.id]?.compute ?? 0) < (frame.directives.world.plots[$1.id]?.compute ?? 0) }
                             let reservation = scape.plots.first { !$0.isCivic && $0.node.plannedMaintenance }
                             let focusDeck = active.count > 2 || active.isEmpty && snapshot.gpuPending.isEmpty
                             let target = gpuIncident ?? reservation ?? (focusDeck ? cpu : hottest) ?? cpu ?? scape.plots[0]
@@ -1106,7 +1106,7 @@ enum TourCheck: String, CaseIterable {
             checkLocality(old, w)
             for (id, plot) in w.plots {
                 if let before = old.plots[id], before.massing != plot.massing || before.course != plot.course || before.level != plot.level,
-                   plot.lastMasonStep != w.step || plot.pressure.locked { pop("\(id) envelope changed without scaffold workers") }
+                   plot.lastMasonStep != w.step || plot.locked { pop("\(id) envelope changed without scaffold workers") }
                 if w.damagePlots.contains(id) { continue }
                 for b in plot.buildings where b.integrity < (old.building(b.id)?.integrity ?? b.integrity) { pop("\(b.id) lost integrity without damage") } }
             for (i, wreck) in old.wrecks { let slot = Int(wreck.tow)
@@ -1260,7 +1260,11 @@ enum TourCheck: String, CaseIterable {
                 for c in world.crews where c.air == nil && c.deployed { if let i = b.index(c.position(1)) { allow(i) } }
                 for i in world.wrecks.keys { allow(i) } }
             let golem = w.crews.first { $0.role == .golem && $0.deployed }?.handContact(in: b)
-            let changing = old.changing.union(w.changing).union(w.plots.keys.filter { w.plots[$0]?.pressure != old.plots[$0]?.pressure })
+            func inputsChanged(_ id: String) -> Bool {
+                guard let a = old.plots[id], let b = w.plots[id] else { return true }
+                return (a.allocated, a.handoffPending, a.health, a.fortified, a.downFor) != (b.allocated, b.handoffPending, b.health, b.fortified, b.downFor)
+                    || (a.compute, a.vram, a.thermal, a.duty, a.wear) != (b.compute, b.vram, b.thermal, b.duty, b.wear) }
+            let changing = old.changing.union(w.changing).union(w.plots.keys.filter(inputsChanged))
             let reconcile = changing.compactMap { b.perimeters[$0]?.cityInset(-b.cell) }
             let spores = sporesChanged && w.step.isMultiple(of: 2)
                 ? Set(old.containments.keys).union(w.containments.keys).compactMap { b.perimeters[$0] } : []
@@ -1295,7 +1299,7 @@ enum TourCheck: String, CaseIterable {
                 if b.rubble[i] > a.rubble[i], !deposits.contains(i), w.wrecks[i] == nil, !(a.sealed[i] >= 200 && b.sealed[i] == 0),
                    !near({ j in guard let id = b.buildings[j], w.plots[id.plotID]?.life != .impacted else { return false }
                        return (old.building(id)?.integrity ?? 0) > 0 && w.building(id)?.integrity == 0 }),
-                   !changing.contains(where: { w.plots[$0]?.pressure.health == .collapsed && old.plots[$0]?.pressure.health != .collapsed
+                   !changing.contains(where: { w.plots[$0]?.health == .collapsed && old.plots[$0]?.health != .collapsed
                        && b.bounds[$0]?.cityInset(-3.5 - b.cell / 2).contains(p) == true }) {
                     fail(.locality, "step \(w.step): rubble at \(i) without contact or debris") }
                 // A hot pressure wave also chars wet or fuel-free ground. Require

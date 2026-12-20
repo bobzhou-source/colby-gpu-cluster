@@ -1450,7 +1450,7 @@ extension CityRenderer { private func lampStep(_ field: CityVoxelFrame) -> Int {
     let caster = shadowPainter(lighting), step = lampStep(voxelFrame), radius = 2.4 * Float(Scale.groundTexelsPerWorldUnit)
     for (index, f) in CityShoreline.features.enumerated() { let box = f.box, bounds = box.projectedBounds.cityInset(-2), i = f.variant
       guard visibleRect.intersects(bounds) else { continue }
-      let anchor = CityWorldAnchor(x: f.x, y: f.y, z: f.z), item = CitySceneEntity(id: "shore-\(index)", anchor: anchor, sortKey: box.centroidKey, box: box, screenBounds: bounds)
+      let anchor = CityWorldAnchor(x: f.x, y: f.y, z: f.z), item = CitySceneEntity(id: "shore-\(index)", anchor: anchor, box: box, screenBounds: bounds)
       switch f.kind {
       case .boulder: place(&queue, item, "shore.boulder.\(i)", caster: caster) { CityShoreline.boulder(variant: i) }
       case .reeds: place(&queue, item, "shore.reeds.\(i)") { CityShoreline.reeds(variant: i) }
@@ -1739,7 +1739,7 @@ extension CityRenderer {
     func draw(_ context: inout CityInk, _ key: String, _ build: () -> Voxels) {
       drawVoxel(context: &context, key: key, at: origin, angle: Port.angle, scale: Port.scale, extraLights: Port.lanternLights, nearbyLights: false, build: build) }
     func add(_ id: String, _ box: CityWorldBox, _ hit: CityHitTarget, _ key: String, moored: Bool = false, _ build: @escaping () -> Voxels) {
-      queue.enqueue(.init(id: id, anchor: anchor, sortKey: box.centroidKey, box: box, hitTarget: hit, hitsProjectedBox: true)) { ctx in draw(&ctx, key, build)
+      queue.enqueue(.init(id: id, anchor: anchor, box: box, hitTarget: hit, hitsProjectedBox: true)) { ctx in draw(&ctx, key, build)
         if moored { draw(&ctx, "prop.port.moorings") { Boat.moorings(deckEdge: Port.deckEdge(atX:), hullSide: Port.hullSideY) } } } }
     add("ferry-port", Port.quayBox, .ferryPier, "prop.port.quay", moored: ferryDocked, Port.quay)
     add("ferry-port-lantern", Port.lanternBox, .ferryPier, "prop.port.lantern.\(step)") { Port.lantern(emission: UInt8(step * 30)) }

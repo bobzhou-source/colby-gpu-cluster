@@ -80,7 +80,6 @@ final class CivicLandform: Sendable {
     var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
     private static let yard = CGRect(x: 1.2, y: 1.7, width: 21.5, height: 14.8)
     private static let serviceGap: CGFloat = 0.6, lanternRadius: CGFloat = 0.85
-    static let pierWidth = yard.maxX + serviceGap + 2 * lanternRadius + CityScale.walkerClearance + walkwayInset + CityScale.world(2)
     init(_ node: ClusterNode, _ w: CGFloat, _ d: CGFloat) {
         let kind = Kind(node.cpuHardware), type = CivicArchetype(node)
         let cores = CGFloat(max(1, node.cpuHardware?.physicalCores ?? node.cpu?.total ?? 4))
@@ -387,11 +386,11 @@ extension SiteState {
         }
     }
     enum Code: Int, CaseIterable, Sendable {
-        case idle, reopening, active, unknown, mine, other, unattributed, queued
-        case held, locked, boarding, upcoming, reserved, maintenance, stalled
-        case stale, hot, limited, fault, draining, drained, down
-        case failed, wreck, starting, ending, lease, partial
-        case running, completed, cancelled, jobError, preparing, relay, closing, stageError
+        // Declaration order is priority order for both hover text and the legend.
+        case failed, down, fault, wreck, maintenance, draining, drained
+        case stale, limited, hot, stalled, stageError, jobError, starting, ending, reserved, upcoming
+        case held, locked, boarding, queued, preparing, closing, relay, lease, completed, cancelled
+        case mine, other, unattributed, running, active, partial, reopening, idle, unknown
         var mask: UInt64 { 1 << rawValue }
         var scene: (pigment: Pigment, label: String, reading: String) {
             switch self {
@@ -498,15 +497,11 @@ extension SiteState {
     /// Report all simultaneous facts in urgency order, not just the one visible at this distance.
     struct Marks: Hashable, Sendable {
         private var bits: UInt64 = 0
-        static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
-            .stale, .limited, .hot, .stalled, .stageError, .jobError, .starting, .ending, .reserved, .upcoming,
-            .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
-            .mine, .other, .unattributed, .running, .active, .partial, .reopening, .idle, .unknown]
         mutating func add(_ code: Code) { bits |= code.mask }
 
         func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
-        var first: Code { Self.order.first(where: contains) ?? .unknown }
-        var text: String { Self.order.compactMap { contains($0) ? $0.scene.label : nil }.joined(separator: " · ") }
+        var first: Code { Code.allCases.first(where: contains) ?? .unknown }
+        var text: String { Code.allCases.compactMap { contains($0) ? $0.scene.label : nil }.joined(separator: " · ") }
     }
     static func marks(_ plot: CityPlot, _ frame: CityFrameState) -> Marks {
         let facts = plot.facts, id = plot.id, directives = frame.directives, ledger = directives.telemetry.ledger
@@ -653,7 +648,7 @@ extension SiteState {
               "Doctors and ambulances answer simulated injuries. Tents mark overflow. Patients are people, not a measure of failed nodes."),
         .init(.events, "Fire and smoke", "WorldField",
               "Tall flames and emergency lamps mark a spreading incident. Soot and exhaust show long-term load. A small camp hearth is not an alarm."),
-        .init(.events, "Weather and lightning", "ClusterPressure.queue",
+        .init(.events, "Weather and lightning", "SiteState.queue",
               "Pressure builds storms. Light, season and temperature influence rain, snow, puddles and ice. These are not observations of local weather."),
         .init(.events, "Birds, ducks and pets", "CityWildlife",
               "Ambient life follows the time, habitat and weather. It carries no scheduler status. Small details disappear before buildings and warning signs."),
@@ -697,37 +692,28 @@ struct SiteLoad: Sendable, Equatable {
 /// Values shared by hover, motion and attendance. A zero reading and missing
 /// telemetry are intentionally different, including on an empty host.
 struct SiteFacts: Sendable {
-    enum Availability: Sendable {
-        case draining, drained, failed, down
-        var tier: RuinTier {
-            switch self { case .draining: .quarantined; case .drained: .abandoned; case .failed, .down: .collapsed }
-        }
-        var code: SiteState.Code {
-            switch self { case .draining: .draining; case .drained: .drained; case .failed: .failed; case .down: .down }
-        }
-        static func read(_ node: ClusterNode) -> Self? {
-            // Preserve Slurm suffixes, including IDLE+DRAIN and a non-responding host (*).
-            let state = (node.schedulerState ?? node.state).lowercased()
-            let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if ["failed", "failing"].contains(label) { return .failed }
-            var down = state.contains("*") || ["down", "not responding", "not_responding"].contains(label)
-            var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
-            for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
-                switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
-                case "fail", "failed", "failing": return .failed
-                case "down", "not_responding", "no_resp": down = true
-                case "drained", "drned", "power_down", "powered_down", "offline": dark = true
-                case "drain", "drng", "draining": drain = true
-                default: break
-                }
+    static func outage(for node: ClusterNode) -> (code: SiteState.Code, tier: RuinTier)? {
+        // Preserve Slurm suffixes, including IDLE+DRAIN and a non-responding host (*).
+        let state = (node.schedulerState ?? node.state).lowercased()
+        let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["failed", "failing"].contains(label) { return (.failed, .collapsed) }
+        var down = state.contains("*") || ["down", "not responding", "not_responding"].contains(label)
+        var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
+        for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
+            switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
+            case "fail", "failed", "failing": return (.failed, .collapsed)
+            case "down", "not_responding", "no_resp": down = true
+            case "drained", "drned", "power_down", "powered_down", "offline": dark = true
+            case "drain", "drng", "draining": drain = true
+            default: break
             }
-            if down { return .down }
-            if dark { return .drained }
-            guard drain, !node.plannedMaintenance else { return nil }
-            return node.jobs.contains { $0.state == "RUNNING" } ? .draining : .drained
         }
+        if down { return (.down, .collapsed) }
+        if dark { return (.drained, .abandoned) }
+        guard drain, !node.plannedMaintenance else { return nil }
+        return node.jobs.contains { $0.state == "RUNNING" } ? (.draining, .quarantined) : (.drained, .abandoned)
     }
-    let availability: Availability?, outage: SiteState.Code?
+    let ruin: RuinTier?, outage: SiteState.Code?
     var localCode: SiteState.Code {
         switch mode {
         case .vacant: .idle; case .lit: .active; case .half: .partial
@@ -781,8 +767,8 @@ struct SiteFacts: Sendable {
     init(_ node: ClusterNode, mode: SiteState.Mode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
         hostTelemetry = node.hostTelemetry
-        let condition = Availability.read(node)
-        availability = condition
+        let condition = Self.outage(for: node)
+        ruin = condition?.tier
         outage = condition?.code ?? (node.plannedMaintenance ? .maintenance : node.status == .drain ? .drained : nil)
         cpuSite = node.kind == .cpu
         cpuFraction = Self.fraction(cpu)
@@ -1382,7 +1368,7 @@ struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
         let near = Array(south.reversed().dropLast()) + west.reversed().dropLast()
         contour = far + near
         opening = cityClosedPath(contour.map(\.cityProjection))
-        let top = IsoProjection.project(r.minX, r.minY, 18).y, corners = CitySceneStaticPaths.projectedCorners(r)
+        let top = IsoProjection.project(r.minX, r.minY, 18).y, corners = IsoProjection.corners(r)
         let skyline = [3, 1].map { CGPoint(x: corners[$0].x, y: top) }
         depthClip = cityClosedPath(skyline + east.map(\.cityProjection) + south.dropLast().reversed().map(\.cityProjection)) } }
 // Quarter-unit samples shared by water, rock, lighting and terrain queries.
@@ -1500,8 +1486,8 @@ struct DeckPlane: Equatable, Sendable {
     }
 }
 struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h: CGFloat, theta: CGFloat, wreck: CGFloat, tilt: SIMD2<Float>
-    /// Open-ended duration reads `log1p(age/τ)` (τ = 10 min): long-idle calm, long-slammed burn, long-drowned wreck.
-    var calm: CGFloat = 0, burn: CGFloat = 0, drown: CGFloat = 0
+    /// Log-scaled measured burn and current outage, never seeded from a deck pose.
+    var burn: CGFloat = 0, drown: CGFloat = 0
     var powered: Bool { h > 0 && wreck < 0.5 }
     /// Lift fraction between the canyon rest and the slammed deck height.
     var load: CGFloat { ((deckZ - site.restingDeckZ) / (site.activeDeckZ - site.restingDeckZ)).clamped(to: 0...1) }
@@ -1752,6 +1738,9 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
     static func project(_ p: SIMD3<Float>) -> CGPoint { project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
     static func project(_ p: CGPoint, _ z: CGFloat) -> CGPoint { project(p.x, p.y, z) }
     static func project(_ a: CityAgentFrame) -> CGPoint { project(a.x, a.y, a.z) }
+    static func project(_ line: CityLine) -> [CGPoint] { line.map { project($0.0, $0.1) } }
+    static func corners(_ r: CGRect, z: CGFloat = 0) -> [CGPoint] {
+        [project(r.minX, r.minY, z), project(r.maxX, r.minY, z), project(r.maxX, r.maxY, z), project(r.minX, r.maxY, z)] }
     static func socket(_ local: SIMD3<Float>, scale: CGFloat, at anchor: CGPoint) -> CGPoint {
         let pitch = CityScale.pitch(scale), offset = project(CGFloat(local.x) * pitch, CGFloat(local.y) * pitch, CGFloat(local.z) * pitch)
         return CGPoint(x: anchor.x + (offset.x - ox), y: anchor.y + (offset.y - oy))

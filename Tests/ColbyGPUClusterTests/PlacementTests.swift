@@ -565,7 +565,7 @@ final class CombatPhysicsTests: XCTestCase {
                 crew.air = CrewFlight(home: .zero,
                                       stations: (0..<5).map { CGPoint(x: 7, y: 9 + $0) })
             }
-            let zones = [crew.plot: Containment(strength: 1)]
+            let zones = [crew.plot: SiteState.Zone(strength: 1)]
             var crews = [crew], seen = Set<UInt32>(), step = 0
             combat.staff(crews)
             let roster = try XCTUnwrap(combat.table.seats[crew.slot]).map(\.id).sorted()

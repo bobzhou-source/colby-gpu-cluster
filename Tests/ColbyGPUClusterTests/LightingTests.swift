@@ -704,7 +704,7 @@ final class CityVoxelLightingTests: XCTestCase {
             BuildingPlan.plans(for: $0, stage: CityDensity.stageCount, ruin: nil).map { ($0.id, $0) }
         })
         func frame(busy: Float, after age: TimeInterval) -> CityVoxelFrame {
-            world.benchmarkInputs = { state, _ in state.plots[plot.id]?.pressure.busy = busy; state.plots[plot.id]?.pressure.vram = busy }
+            world.benchmarkInputs = { state, _ in state.plots[plot.id]?.compute = busy; state.plots[plot.id]?.vram = busy }
             let state = world.frame(scape: scape, staticPaths: paths, date: date + age,
                                     band: .province, reduceMotion: true, sample: sample)
             renderer.power = state.directives.power

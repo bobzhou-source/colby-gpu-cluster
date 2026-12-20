@@ -350,7 +350,7 @@ final class CityWorldDirectorTests: XCTestCase {
             let date = now + Double(step) * WorldClock.dt
             let heat: Float = step < 3 ? 0.5 : step < 18 ? 0.76 : step < 42 ? 0.66 : 0.5
             state.advance(to: date) { state, _ in
-                state.plots[plot.id]?.pressure.thermal = heat
+                state.plots[plot.id]?.thermal = heat
                 let pose = state.stepKaiju(toward: heat >= 0.74 ? strike : nil, lure: heat >= 0.74 ? lure : nil, date: date, still: true)
                 state.latch(pose: pose, plots: [plot], showcase: nil, crater: nil)
                 return .init()

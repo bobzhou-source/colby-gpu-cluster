@@ -582,7 +582,9 @@ final class BuildingEffectsTests: XCTestCase {
         var previous = high.deckZ
         for tick in 1...12 {
             state.advance(to: epoch + (Double(tick) + 0.5) * WorldClock.dt)
-            let snap = state.snapshot(), pose = try XCTUnwrap(snap.livePoses([plot.id: low])[plot.id])
+            let snap = state.snapshot(), pose = try XCTUnwrap(snap.livePoses([plot.id: low], sites: [:])[plot.id])
+            XCTAssertEqual(pose.burn, 0)
+            XCTAssertEqual(pose.drown, 0)
             let current = state.field.plotZ[Int(o)]
             XCTAssertEqual(pose.deckZ, (previous + current) * 0.5, accuracy: 1e-5)
             let riders = CityAgentSystem.figures(world: snap, alpha: snap.alpha).filter { $0.plotID == plot.id }

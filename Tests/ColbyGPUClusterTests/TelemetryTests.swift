@@ -143,6 +143,16 @@ final class DurationTelemetryTests: XCTestCase {
             bank[axis].step(drive: 0, dt: 210, decayHalfLife: 10)
         }
         XCTAssertEqual(bank, .zero)
+        bank[.eval].seed(0)
+        var next = bank
+        next[.eval].sync(60, dt: 0)
+        next[.parked].sync(60, dt: 0)
+        XCTAssertEqual(next[.eval].age, 0)
+        XCTAssertEqual(next[.parked].age, 60)
+        XCTAssertEqual(bank[.parked].age, 0)
+        next[.eval] = .init()
+        next[.eval].sync(60, dt: 0)
+        XCTAssertEqual(next[.eval].age, 60)
     }
 }
 
@@ -1152,9 +1162,9 @@ final class ClusterMoodTests: XCTestCase {
         let request = JobGPURequest(type: nil, count: snapshot.totalGPUs / 2)
         snapshot.pending = [.init(id: "gpu", user: "peer", name: "wide", reason: "Resources", limitSeconds: nil, gpuRequests: [request]),
                             .init(id: "cpu", user: "peer", name: "cpu", reason: "Resources", limitSeconds: nil)]
-        XCTAssertEqual(ClusterPressure.queue(snapshot), Double(request.count) / Double(snapshot.totalGPUs), accuracy: 1e-9)
+        XCTAssertEqual(SiteState.queue(snapshot), Double(request.count) / Double(snapshot.totalGPUs), accuracy: 1e-9)
         snapshot.queue10m = 0
-        XCTAssertEqual(ClusterPressure.queue(snapshot), 0, "A published zero must suppress the legacy estimate")
+        XCTAssertEqual(SiteState.queue(snapshot), 0, "A published zero must suppress the legacy estimate")
     }
 
     func testWindIsMonotonicInTierAndLoad() {

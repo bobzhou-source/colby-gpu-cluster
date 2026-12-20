@@ -271,7 +271,7 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertEqual(world.sites[id]?.occupancy, .allocated)
             let occupied = try XCTUnwrap(world.sites[id])
             XCTAssertEqual(occupied.surfaceWear, 0)
-            XCTAssertEqual(occupied.duration(.jobless).age, 0)
+            XCTAssertEqual(occupied.axes[.jobless].age, 0)
             XCTAssertEqual(occupied.wear, 0)
             XCTAssertEqual(world.sites[id]?.lastConfirmedBusyAt, active.snapshot.generatedAt)
         }
@@ -347,7 +347,7 @@ final class SiteLifecycleTests: XCTestCase {
         let poll = observation(90, used: 1), live = apply(ledger, poll, scape: active)
         let tenant = try XCTUnwrap(live[held])
         XCTAssertEqual(tenant.green, 0)
-        XCTAssertEqual(tenant.duration(.jobless).age, 0)
+        XCTAssertEqual(tenant.axes[.jobless].age, 0)
         XCTAssertEqual(live[free]?.verifiedIdle, 90)
         XCTAssertEqual(tenant.parked.age, 30)
         XCTAssertEqual(apply(ledger, poll, scape: active)[held]?.axes, tenant.axes)
@@ -1012,7 +1012,7 @@ final class CityVoxelRuinsTests: XCTestCase {
 
 }
 
-// W41 §7.1–§7.3 floating-island dynamics on the `Isles` integrator alone (no world, no renderer).
+// W41 §7.1–§7.3 floating-island dynamics on the `IslandMotion` integrator alone (no world, no renderer).
 extension SiteLifecycleTests {
     private func island(cores: Int, memory: Int) throws -> (plot: CityPlot, site: LandingSite) {
         let node = ClusterNode(name: "c1", gres: [], state: cores > 0 ? "MIXED" : "IDLE", status: cores > 0 ? .partial : .idle, stateLabel: "CPU",
@@ -1026,7 +1026,7 @@ extension SiteLifecycleTests {
         let idle = try island(cores: 0, memory: 0), pose = idle.site.pose(for: idle.plot, ruin: nil)
         XCTAssertEqual(pose.deckZ, idle.site.restingDeckZ)
         XCTAssertFalse(pose.powered)
-        var isles = Isles()
+        var isles = IslandMotion()
         isles.admit(1, pose, footprint: idle.plot.footprint)
         for _ in 0..<240 { _ = isles.step(0, dt: 0.25) }
         XCTAssertEqual(isles.wreck[0], 0)
@@ -1041,7 +1041,7 @@ extension SiteLifecycleTests {
 
     func testDrainSinkIsContinuous() throws {
         let hot = try island(cores: 112, memory: 1_300_000)
-        var isles = Isles()
+        var isles = IslandMotion()
         isles.admit(1, hot.site.pose(for: hot.plot, ruin: nil), footprint: hot.plot.footprint)
         isles.hT[0] = 0; isles.wreckT[0] = 1
         var z = isles.z[0], jump: Float = 0, low = z, splashes = 0, tilt: Float = 0
@@ -1063,7 +1063,7 @@ extension SiteLifecycleTests {
     func testTetherRigSpeedsRelift() throws {
         let idle = try island(cores: 0, memory: 0)
         func relift(rig: Bool) -> Float {
-            var isles = Isles()
+            var isles = IslandMotion()
             isles.admit(1, idle.site.pose(powered: false), footprint: idle.plot.footprint)
             isles.hT[0] = 1; isles.wreckT[0] = 0
             let goal = isles.z[0] + 0.9 * (isles.zf[0] - isles.z[0])
@@ -1081,7 +1081,7 @@ extension SiteLifecycleTests {
     func testCargoRateIsMinOfCPUAndGPU() throws {
         let hot = try island(cores: 112, memory: 1_300_000)
         func produced(gamma: Float, heat: Float) -> Float {
-            var isles = Isles()
+            var isles = IslandMotion()
             isles.admit(1, hot.site.pose(for: hot.plot, ruin: nil), footprint: hot.plot.footprint)
             (isles.u[0], isles.theta[0], isles.h[0], isles.gamma[0], isles.dest[0]) = (heat, heat, 1, gamma, gamma > 0 ? 2 : 0)
             for _ in 0..<2400 { _ = isles.step(0, dt: 0.25) }

@@ -474,7 +474,7 @@ struct ServiceSnapshotGate: Sendable {
 
 public struct DurationIntegrator: Equatable, Sendable {
     public var age: Double = 0
-    private var seeded = false
+    fileprivate var seeded = false
 
     public init() {}
 
@@ -531,57 +531,24 @@ public struct DurationBank: Equatable, Sendable {
 
     public static let zero = DurationBank()
 
-    private var parked = DurationIntegrator(), burn = DurationIntegrator(), calm = DurationIntegrator()
-    private var queue = DurationIntegrator(), down = DurationIntegrator(), jobless = DurationIntegrator()
-    private var hazard = DurationIntegrator()
-    private var sync = DurationIntegrator(), throttle = DurationIntegrator(), fault = DurationIntegrator()
-    private var scar = DurationIntegrator(), vault = DurationIntegrator(), freight = DurationIntegrator()
-    private var relay = DurationIntegrator(), serve = DurationIntegrator(), train = DurationIntegrator(), eval = DurationIntegrator()
+    // A fixed-size value keeps the hot site snapshot heap-free. Age and the
+    // first-sample flag share the same Axis index (zero can also be seeded).
+    private var ages = SIMD32<Double>.zero
+    private var seeded: UInt32 = 0
 
     public init() {}
 
     public subscript(axis: Axis) -> DurationIntegrator {
         get {
-            switch axis {
-            case .parked: parked
-            case .burn: burn
-            case .calm: calm
-            case .queue: queue
-            case .down: down
-            case .jobless: jobless
-            case .hazard: hazard
-            case .sync: sync
-            case .throttle: throttle
-            case .fault: fault
-            case .scar: scar
-            case .vault: vault
-            case .freight: freight
-            case .relay: relay
-            case .serve: serve
-            case .train: train
-            case .eval: eval
-            }
+            var value = DurationIntegrator()
+            value.age = ages[axis.rawValue]
+            value.seeded = seeded & (1 << axis.rawValue) != 0
+            return value
         }
         set {
-            switch axis {
-            case .parked: parked = newValue
-            case .burn: burn = newValue
-            case .calm: calm = newValue
-            case .queue: queue = newValue
-            case .down: down = newValue
-            case .jobless: jobless = newValue
-            case .hazard: hazard = newValue
-            case .sync: sync = newValue
-            case .throttle: throttle = newValue
-            case .fault: fault = newValue
-            case .scar: scar = newValue
-            case .vault: vault = newValue
-            case .freight: freight = newValue
-            case .relay: relay = newValue
-            case .serve: serve = newValue
-            case .train: train = newValue
-            case .eval: eval = newValue
-            }
+            let bit = UInt32(1) << axis.rawValue
+            ages[axis.rawValue] = newValue.age
+            if newValue.seeded { seeded |= bit } else { seeded &= ~bit }
         }
     }
 }

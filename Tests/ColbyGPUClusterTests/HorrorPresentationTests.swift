@@ -28,7 +28,7 @@ final class HorrorPresentationTests: XCTestCase {
     func testRiflemanFlanksOpaqueBoxBeforeFiring() {
         var combat = Locomotion(), crews = depletedSquad
         var field = WorldField(w: 8, h: 6)
-        let zone = Containment(strength: 1, recovered: true)
+        let zone = SiteState.Zone(strength: 1, recovered: true)
         combat.boxes = [.init(x: 5, y: 3, w: 2, d: 2, z0: 0, z1: 3)]
         combat.boxRange = [0..<1]
         combat.spawn(.rifle, 0, .init(3, 4, 0), slot: 0)
@@ -50,7 +50,7 @@ final class HorrorPresentationTests: XCTestCase {
     func testHeavyBlastHitsPackButNotZombieOutsideItsCone() {
         var combat = Locomotion(), crews = depletedSquad
         var field = WorldField(w: 8, h: 6)
-        let zone = Containment(strength: 1)
+        let zone = SiteState.Zone(strength: 1)
         combat.spawn(.heavy, 0, .init(4, 5, 0), slot: 0, member: 3)
         for y in [Float(5), 4.7, 5.3] { combat.spawn(.zombie, 0, .init(6, y, 0)) }
         combat.spawn(.zombie, 0, .init(4, 7.5, 0))

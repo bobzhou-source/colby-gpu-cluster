@@ -1196,8 +1196,8 @@ enum RuinTier: Int, Comparable, Sendable {
     case quarantined, abandoned, collapsed
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     var dark: Bool { self >= .abandoned }
-    static func tier(for plot: CityPlot) -> Self? { plot.facts.availability?.tier }
-    static func tier(for node: ClusterNode) -> Self? { SiteFacts.Availability.read(node)?.tier }
+    static func tier(for plot: CityPlot) -> Self? { plot.facts.ruin }
+    static func tier(for node: ClusterNode) -> Self? { SiteFacts.outage(for: node)?.tier }
 }
 extension StructuralDamage {
     static func collapsed(_ ruin: RuinTier?, _ wear: Wear, crashed: Bool = false, integrity: Float = 1) -> Bool {

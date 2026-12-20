@@ -3060,7 +3060,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
           }
         }
         foot.citySurface(slab)
-        let rim = CitySceneStaticPaths.projectedCorners(slab.cityInset(Road.curbWidth / 2), z: lip)
+        let rim = IsoProjection.corners(slab.cityInset(Road.curbWidth / 2), z: lip)
         grid.addPolyline(&curb, rim, closed: true, cells: 3)
         let floor = slab.cityInset(Road.curbWidth)
         concrete.citySurface(floor, at: lip)
@@ -3110,7 +3110,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
           let stopWidth = rect.width * 0.58, stopY = head - stall.heading.dy * 0.16
           let stop = CGRect(x: rect.midX - stopWidth / 2, y: stopY - 0.065, width: stopWidth, height: 0.13)
           add(stop.insetBy(dx: -0.035, dy: -0.025), &stopBases)
-          let base = CitySceneStaticPaths.projectedCorners(stop), top = CitySceneStaticPaths.projectedCorners(stop.insetBy(dx: 0.035, dy: 0.022), z: CityScale.world(3))
+          let base = IsoProjection.corners(stop), top = IsoProjection.corners(stop.insetBy(dx: 0.035, dy: 0.022), z: CityScale.world(3))
           stopEnds.cityQuad(top[1], base[1], base[2], top[2])
           stopFronts.cityQuad(top[3], top[2], base[2], base[3])
           stopTops.cityFill(top) } } }
@@ -3252,8 +3252,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     for lot in scape.parkingLots { for point in lot.treePositions { let tree = Tree(x: point.x, y: point.y, size: 0.55)
       forest.append(tree)
       occupancy.register(center: (tree.x, tree.y), half: CityVoxelTree.model(for: tree).trunkRadius(tree), tag: .tree) } }
-    func projected(_ line: CityLine) -> [CGPoint] { line.map { IsoProjection.project($0.0, $0.1) } }
-    (river, lampFeet) = (Path { CityPixelGrid.effect.addPolygon(&$0, projected(scape.river)) }, projected(scape.lamps))
+    (river, lampFeet) = (Path { CityPixelGrid.effect.addPolygon(&$0, IsoProjection.project(scape.river)) }, IsoProjection.project(scape.lamps))
     (lampIndex, roadFrontages) = (.init(bounds: lampFeet.map { $0.citySquare(0.05) }), .init(scape: scape))
     roadBatches = Self.makeRoadPaint(scape: scape, frontages: roadFrontages)
     (asphalt, parkingPaint, bridgeTop) = (Self.pavedPath(roadBatches, valley: chasm), .init(lots: scape.parkingLots), CityBridgeArtwork.receiver)
@@ -3539,8 +3538,6 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
         ground.size.height = max(ground.height, height + ceil(plot.footprint.maxY + clearance - home.y)) }
     }
     return ground }
-  static func projectedCorners(_ r: CGRect, z: CGFloat = 0) -> [CGPoint] { func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
-    return [p(r.minX, r.minY), p(r.maxX, r.minY), p(r.maxX, r.maxY), p(r.minX, r.maxY)] }
   static func renderBounds(for plot: CityPlot) -> CGRect {
     renderBounds(for: plot, roofs: plot.projectedRoofs, canyon: nil) }
   private static func renderBounds(for plot: CityPlot, roofs: CGRect, canyon: CanyonTerrain?) -> CGRect {
@@ -3792,7 +3789,7 @@ extension Locomotion {
     if !b.route.isEmpty, distance(next, b.p) <= b.kind.vmax * Self.dt { return (xy(next - b.p) / Self.dt - xy(b.v) * 0.4) / 0.6 }
     return steer(b, to: next, speed: min(speed, 3 * distance(b.p, p)), f, r) }
   private typealias WallWork = [Int: (damage: Int, body: UInt32, removing: Bool)]
-  private mutating func build(_ b: inout Body, _ c: Crew, _ z: Containment, _ f: WorldField, _ step: Int, _ work: inout WallWork) -> Bool {
+  private mutating func build(_ b: inout Body, _ c: Crew, _ z: SiteState.Zone, _ f: WorldField, _ step: Int, _ work: inout WallWork) -> Bool {
     guard !z.blueprint.isEmpty, c.thermal == nil, c.air == nil, b.surface == .ground,
           b.kind == .worker ? z.strength == 0 : (b.kind == .heavy || b.kind == .hazmat) && z.strength > 0 &&
             !bodies.contains(where: { $0.kind == .zombie && $0.hp > 0 && $0.surface != .water && distance(b.p, $0.p) <= 5 }) else { return false }
@@ -3852,7 +3849,7 @@ extension Locomotion {
       if b.desired == .zero { (b.target, bodies[i].target) = (-1, -1); return false } } else if b.aim == nil { b.aim = p; b.cooldown = 7 }
     else if b.cooldown == 0 { b.aim = nil; b.load = 2; bodies[i].load = 2 }
     return true }
-  mutating func orders(_ f: inout WorldField, crews: inout [Crew], zones: [String: Containment], step: Int, seed: UInt64) {
+  mutating func orders(_ f: inout WorldField, crews: inout [Crew], zones: [String: SiteState.Zone], step: Int, seed: UInt64) {
     plans.begin(step)
     if table.seats.isEmpty { staff(crews) }
     var deployed: UInt64 = 0, occupied = SIMD64<UInt8>.zero, leaving = false, indexedDocks = false
@@ -4042,7 +4039,7 @@ extension Locomotion {
     b.tactic = blocked(b.p + Self.chest, b.p + SIMD3(dir.x, dir.y, 0) * min(2, d) + Self.chest) ? .pound : .hunt
     let speed: Float = close ? min(3, max(0, d - 0.5) / Self.dt) : 3
     b.desired = b.surface == .roof ? dir * 1.4 : steer(b, to: goal, speed: speed, f, limit) + pack * (0.15 / max(1, neighbors)) }
-  private mutating func soldier(_ b: inout Body, crew c: Crew, field f: WorldField, bounds r: CGRect?, zone z: Containment?, step: Int, seed: UInt64) {
+  private mutating func soldier(_ b: inout Body, crew c: Crew, field f: WorldField, bounds r: CGRect?, zone z: SiteState.Zone?, step: Int, seed: UInt64) {
     let muzzle = b.p + Self.chest, ord = b.plot
     var victim: (id: UInt32, p: SIMD3<Float>, surface: Surface)?
     var near = b.p, nearest = Float.infinity, score = Float.infinity, alive = 0, packed = 0

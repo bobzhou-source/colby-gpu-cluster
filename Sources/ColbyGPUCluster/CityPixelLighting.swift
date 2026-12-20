@@ -1169,7 +1169,7 @@ extension CityRenderer {
         if night > 0 || workLamps {
             let density = Float(CityScale.groundTexelsPerWorldUnit)
             for plot in plan.lightPlots {
-                let thermal = field.directives.world.plots[plot.id]?.pressure.thermal ?? 0
+                let thermal = field.directives.world.plots[plot.id]?.thermal ?? 0
                 if night > 0, thermal >= 0.55 {
                     let z = plot.isCivic ? sitePose(for: plot).deckZ : CityScale.plotSlabHeight
                     let p = plot.footprint.cityCenter

@@ -10,7 +10,13 @@ final class NativeCaptureTests: XCTestCase {
         observations.add(.idle); observations.add(.hot); observations.add(.fault)
         XCTAssertEqual(observations.first, .fault)
         XCTAssertTrue(observations.text.contains("Hot"))
-        XCTAssertEqual(Set(Style.Marks.order), Set(Style.Code.allCases))
+        for code in Style.Code.allCases {
+            var single = Style.Marks()
+            single.add(code)
+            XCTAssertEqual(single.first, code)
+            XCTAssertEqual(single.text, code.scene.label)
+            XCTAssertEqual(Style.Code.allCases.filter(single.contains), [code])
+        }
         XCTAssertEqual(Style.Code.ticket(.locked), .locked)
         XCTAssertNotEqual(Style.Gate.blocked.pigment, Style.Gate.fortified.pigment)
         XCTAssertNotEqual(Style.Gate.blocked.pigment, Style.Code.fault.scene.pigment)
@@ -109,10 +115,10 @@ final class NativeCaptureTests: XCTestCase {
         let plot = try XCTUnwrap(city.plots.first), agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
         let doorway = try XCTUnwrap(agents.navGraph.doorway(forPlot: plot.id)), door = agents.navGraph.nodes[doorway].point
         var world = WorldState(field: .init(scape: city, paths: paths)), plotState = SiteState()
-        plotState.pressure.allocated = true
+        plotState.allocated = true
         let day = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
         func sample(_ time: Double, busy: Float) -> [String: CityAgentFrame] {
-            plotState.pressure.busy = busy
+            plotState.compute = busy
             world.plots[plot.id] = plotState
             agents.advance(to: now + time, drivers: .init(), world: world.snapshot(), policy: day)
             return Dictionary(uniqueKeysWithValues: agents.frames.lazy.filter {
@@ -426,7 +432,7 @@ final class NativeCaptureTests: XCTestCase {
         var state = WorldState(field: .init(w: 16, h: 8))
         var crews = [Crew(slot: 2, role: .military, reserve: 0, deployedMask: 0b11111,
                           phase: .working, lane: .init(a, q, reversing: false))]
-        let zone = Containment(strength: 1)
+        let zone = SiteState.Zone(strength: 1)
         state.motion.spawn(.rifle, 0, .init(4, 4, 0), slot: crews[0].slot)
         state.motion.spawn(.zombie, 0, .init(10, 4, 0))
         state.motion.bodies[1].hp = 1
