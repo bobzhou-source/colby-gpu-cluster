@@ -852,7 +852,7 @@ enum CityVoxelBuildings {
     design.course = condition.course
     let (height, complete) = CityRenderer.pavilionHeight(design, building, stage: stage, progress: condition.progress.map { Double($0) / 8 })
     let assigned = condition.progress != nil ? SiteState.BuildingUse.building : SiteState.buildingUse(plot, slot: condition.remodel ? nil : slot)
-    let ruin = condition.collapsed.contains(slot) ? RuinTier.collapsed : condition.ruin, decay = condition.decay
+    let ruin = condition.tier(slot), decay = condition.decay
     let look = BuildingPlan.Look(state: assigned, ruin: ruin, decay: decay, remodel: condition.remodel)
     let painted: SiteState.BuildingUse = ruin.map { $0.dark ? .drained : .free } ?? (decay < 0.10 ? assigned : .free)
     let activity = Activity(state: painted, heat: 0, owner: false, ruin: ruin, decay: decay, remodel: look.remodel)
@@ -863,11 +863,10 @@ enum CityVoxelBuildings {
     let reuseMasonry = previous?.pavilion?.design.course == design.course && previous?.pavilion?.height == height && previous?.pavilion?.complete == complete
     let masonry = reuseMasonry ? previous!.pavilion! : Masonry(design: design, building: building, height: height, complete: complete)
     let form: BuildingPlan.Form, solids: [CityWorldBox], layout: RoofLayout?
-    if decay.footingsOnly || condition.razed(footprint) { (form, solids, layout) = (.rubble, [], nil) }
-    else if ruin == .collapsed || decay.shellLost {
-      // A structural failure leaves a low, walk-in brick shell; abandoned facades retain their eaves.
-      let top = Ruins.shellTop(bottom: slab, eave: slab + (condition.collapsed.contains(slot) ? min(height, Scale.texels(1.3)) : height), wear: decay) - slab
-      (form, solids, layout) = (.shell(ruin ?? .collapsed, top), BuildingPlan.walls(footprint, z: foundationZ, top: top, entrance: base.x + Scale.world(design.doorX)), nil)
+    if let damaged = condition.damagedMass(footprint, z: foundationZ, bottom: slab,
+      height: condition.collapsed.contains(slot) ? min(height, Scale.texels(1.3)) : height,
+      entrance: base.x + Scale.world(design.doorX), tier: ruin) {
+      (form, solids, layout) = (damaged.form, damaged.solids, nil)
     } else if let previous, reuseMasonry, previous.look.matchesGeometry(of: look), previous.era == era,
               previous.telemetryRoof == host, !previous.solids.isEmpty, { if case .shell = previous.form { return false }; return true }() {
       (form, solids, layout) = (previous.form, previous.solids, previous.roof)
@@ -1174,7 +1173,7 @@ enum CityVoxelBuildings {
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era, remodel: activity.remodel) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy ? era : .idle, scaffoldFace: scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
-    if (ruin == .collapsed && activity.integrity == 1) || decay.shellLost {
+    if StructuralDamage.collapsed(ruin, decay, integrity: activity.integrity) {
       let main = decay.footingsOnly ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
       main.collapse(&painter.stack, wear: decay)
       if design.crossWing && !decay.footingsOnly { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
@@ -1204,8 +1203,7 @@ enum CityVoxelBuildings {
       if let scaffold { painter.scaffold(scaffold) } }
     if let shell {
       let damage = StructuralDamage(span: roof, bottom: slab, seed: design.seed), root = shell.tiers.first?.halls.first?.span
-      if decay >= 0.10 { damage.breach(&painter.stack, wear: decay, root: root) }
-      for breach in activity.breaches { damage.breach(&painter.stack, wear: decay, impact: breach, inventory: shell.inventory, root: root) }
+      damage.finish(&painter.stack, wear: decay, impacts: activity.breaches, inventory: shell.inventory, root: root)
       painter.stack.jaggedSink(collapse(design: design, height: height), integrity: min(activity.integrity, decay.wearIntegrity), height: height,
                                storey: courseHeight, glow: activity.embers) }
     let char = Float(activity.soot) / 255
@@ -1614,7 +1612,16 @@ struct BuildingPlan: Sendable {
   struct Condition: Equatable, Sendable {
     var ruin: RuinTier? = nil, decay: Wear = 0, collapsed = Set<Int>(), progress: Int? = nil, course: UInt8 = 0, remodel = false
     var deckZ: CGFloat? = nil, crashed = false, court: CGRect? = nil
-    func razed(_ footprint: CGRect) -> Bool { court?.intersects(footprint) == true } }
+    func razed(_ footprint: CGRect) -> Bool { court?.intersects(footprint) == true }
+    func tier(_ slot: Int) -> RuinTier? { collapsed.contains(slot) ? .collapsed : ruin }
+    func damagedMass(_ rect: CGRect, z: CGFloat, bottom: Int = 0, height: @autoclosure () -> Int,
+                     entrance: @autoclosure () -> CGFloat, tier: RuinTier?, part: CivicPart? = nil) -> Mass? {
+      if razed(rect) { return .init(form: .rubble, footprint: .null, solids: [], civicPart: part) }
+      if decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: [], civicPart: part) }
+      guard StructuralDamage.collapsed(tier, decay, crashed: crashed) else { return nil }
+      let top = Ruins.shellTop(bottom: bottom, eave: bottom + height(), wear: decay) - bottom
+      return .init(form: .shell(tier ?? .collapsed, top), footprint: rect,
+                   solids: BuildingPlan.walls(rect, z: z, top: top, entrance: entrance()), civicPart: part) } }
   enum CivicPart: Equatable, Sendable { case hall(Int), silo, landmark(CivicLandform.Group) }
   struct CivicTopology: Equatable, Sendable { let archetype: CivicArchetype, landform: CivicLandform.Identity }
   struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox], civicPart: CivicPart?

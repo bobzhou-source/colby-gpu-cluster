@@ -145,20 +145,19 @@ final class Hazards: Equatable, Sendable {
   private let aprons: Closures
   var blight: [CGRect] { aprons.footprints }
   private func blighted(_ p: CGPoint) -> Bool { aprons.visit(p, p) { $0.contains(p) } }
-  private let barrier: BarrierGrid?
+  private let walls: Closures, wallRevision: Int
   private let bins: StimulusBins?
   static func == (a: Hazards, b: Hazards) -> Bool {
     a.stimuli == b.stimuli && a.river == b.river && a.king == b.king && a.notice == b.notice
-      && a.current == b.current && a.aprons == b.aprons && a.barrier == b.barrier }
-  func onlyAddingWalls(to old: Hazards) -> Bool { guard let barrier else { return false }
-    if let prior = old.barrier, barrier.count <= prior.count || barrier.revision != prior.revision + 1 { return false }
+      && a.current == b.current && a.aprons == b.aprons && a.wallRevision == b.wallRevision && a.walls == b.walls }
+  func onlyAddingWalls(to old: Hazards) -> Bool { guard !walls.isEmpty, old.walls.isEmpty || wallRevision == old.wallRevision + 1 && walls.footprints.count > old.walls.footprints.count else { return false }
     return stimuli == old.stimuli && blight == old.blight && river == old.river && king == old.king }
-  init(_ stimuli: [Stimulus] = [], field: WorldField? = nil, river: CGPoint? = nil, king: King? = nil, blight: [CGRect] = [], notice: Notice? = nil, current: Current? = nil) {
+  init(_ stimuli: [Stimulus] = [], walls: Closures = .empty, wallRevision: Int = 0, river: CGPoint? = nil, king: King? = nil, blight: [CGRect] = [], notice: Notice? = nil, current: Current? = nil) {
     (self.notice, self.current) = (notice, current)
     (self.stimuli, self.river, self.king) = (stimuli, river, king)
     aprons = .init(footprints: blight)
     bins = stimuli.count > 4 ? StimulusBins(stimuli) : nil
-    barrier = field.flatMap { $0.barrierCount > 0 ? BarrierGrid($0) : nil } }
+    (self.walls, self.wallRevision) = (walls, wallRevision) }
   // Each bit represents a contiguous group in the snapshot. Inclusive cell
   // ranges can admit extras, never drop a touching edge or reorder stimuli.
   // A query borrows one reference rather than projecting two SIMD16 masks
@@ -197,7 +196,7 @@ final class Hazards: Equatable, Sendable {
       mask &= mask - 1 }
     return false }
   var thermal: CGPoint? { stimuli.first { $0.kind == .thermal }?.center }
-  var isEmpty: Bool { stimuli.isEmpty && blight.isEmpty && river == nil && barrier == nil }
+  var isEmpty: Bool { stimuli.isEmpty && blight.isEmpty && river == nil && walls.isEmpty }
   func threat(at p: CGPoint) -> Threat? { if waterfront(p) { return .lagoon }
     var nearest: Threat?
     _ = anyStimulus(p.x, p.y, p.x, p.y) { s in
@@ -207,7 +206,7 @@ final class Hazards: Equatable, Sendable {
   func affects(_ p: CGPoint, threat: Threat) -> Bool {
     (threat == .lagoon && waterfront(p)) || (threat == .blight && blighted(p))
       || anyStimulus(p.x, p.y, p.x, p.y) { $0.kind == threat && $0.contains(p) } }
-  func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool { if barrier?.intersects(a, b) == true { return false }
+  func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool { if walls.blocks(a, b) { return false }
     let dx = b.x - a.x, dy = b.y - a.y
     guard dx * dx + dy * dy > 1e-9 else { return true }
     let left = min(a.x, b.x), right = max(a.x, b.x), top = min(a.y, b.y), bottom = max(a.y, b.y)
@@ -229,7 +228,7 @@ final class Hazards: Equatable, Sendable {
     if waterfront(a) { return inland(a, b, -0.001) }
     return !waterfront(b) && !waterfront(a.cityMid(b)) }
   func isRefuge(_ p: CGPoint, from a: CGPoint) -> Bool {
-    threat(at: p) == nil && barrier?.intersects(p, p) != true && (!waterfront(a) || inland(a, p, 1)) }
+    threat(at: p) == nil && !walls.blocks(p, p) && (!waterfront(a) || inland(a, p, 1)) }
   private func inland(_ a: CGPoint, _ b: CGPoint, _ gap: CGFloat) -> Bool { guard let start = bank(a), let end = bank(b) else { return false }
     return start.west == end.west && end.depth >= start.depth + gap }
   private func waterfront(_ p: CGPoint) -> Bool {
@@ -238,26 +237,16 @@ final class Hazards: Equatable, Sendable {
   private func bank(_ p: CGPoint) -> (west: Bool, depth: CGFloat)? {
     let (s, x) = CityFantasyLayout.riverCoordinates(p)
     return (0...1).contains(s) ? (x < 0, abs(x) - CityScape.riverHalfWidth(s) - (x < 0 ? 0 : CityScape.riverLagoonBulge(s))) : nil }
-  private struct BarrierGrid: Equatable, Sendable { let origin: CGPoint, cell: CGFloat, w, h, revision: Int, sealed: [UInt8]
-    let count: Int, low, high: CGPoint
-    init(_ field: WorldField) {
-      count = field.barrierCount; low = .init(x: field.barrierBounds.minX, y: field.barrierBounds.minY); high = field.barrierBounds.cityEnd
-      (origin, cell, w, h, revision, sealed) = (field.origin, field.cell, field.w, field.h, field.barrierRevision, field.sealed) }
-    static func == (a: Self, b: Self) -> Bool { a.revision == b.revision && a.origin == b.origin && a.cell == b.cell && a.w == b.w && a.h == b.h }
-    func intersects(_ a: CGPoint, _ b: CGPoint) -> Bool {
-      guard min(a.x, b.x) <= high.x, max(a.x, b.x) >= low.x,
-            min(a.y, b.y) <= high.y, max(a.y, b.y) >= low.y else { return false }
-      // Include both edges of a grid line: no diagonal gaps between touching barriers.
-      func span(_ a: CGFloat, _ b: CGFloat, _ offset: CGFloat, _ count: Int) -> Range<Int> {
-        let lo = max(0, Int(ceil((min(a, b) - offset) / cell)) - 1), hi = min(count, Int(floor((max(a, b) - offset) / cell)) + 1)
-        return lo..<max(lo, hi) }
-      let columns = span(a.x, b.x, origin.x, w)
-      for y in span(a.y, b.y, origin.y, h) { for x in columns where sealed[y * w + x] != 0 {
-        if citySegmentInterval(a, b, CGRect(x: origin.x + CGFloat(x) * cell, y: origin.y + CGFloat(y) * cell, width: cell, height: cell)) != nil { return true } } }
-      return false } } }
+  }
 }
 func cityBallistic(_ o: SIMD3<Float>, _ v: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { var p = o + v * t; p.z -= 14 * t * t; return p }
 struct WorldSpace: Sendable {
+  static func conflicts(_ footprints: [CGRect], clearance: CGFloat) -> [(Int, Int)] {
+    var pairs: [(Int, Int)] = []
+    for i in footprints.indices {
+      let reserved = footprints[i].cityInset(-clearance)
+      for j in 0..<i where reserved.intersects(footprints[j]) { pairs.append((j, i)) } }
+    return pairs }
   struct Tile: Sendable, Hashable { let x, y: Int
     init(x: Int, y: Int) { (self.x, self.y) = (x, y) }
     init(_ p: CGPoint, pitch: CGFloat = 12) { self.init(x: Int(floor(p.x / pitch)), y: Int(floor(p.y / pitch))) }
@@ -523,6 +512,35 @@ enum LogByte {
 }
 enum FlowClass: Hashable, Sendable { case door(Int), camp, refuge, transit, waterfront }
 extension Locomotion {
+  // Consume only the distance reached; stopping at a lane, curb or waypoint
+  // retains any unused travel for the next segment in the same tick.
+  @inline(__always) static func consume(_ available: inout CGFloat, upTo length: CGFloat) -> CGFloat {
+    let step = min(available, length); available -= step; return step }
+  struct Path: Sendable {
+    private var points: [CGPoint], next = 0
+    private(set) var p: CGPoint, heading = CGVector(dx: 1, dy: 0)
+    init(from: CGPoint, to: CGPoint, via: [CGPoint]) {
+      p = from; points = via
+      if points.last != to { points.append(to) }
+    }
+    static func planned(from: CGPoint, to: CGPoint, travel: CityMedicine.Travel, route: CityMedicine.Route, stopAtRouteEnd: Bool = false) -> Self? {
+      guard let via = route(from, to, travel) else { return nil }
+      return .init(from: from, to: stopAtRouteEnd ? via.last ?? to : to, via: via)
+    }
+
+    mutating func advance(_ distance: CGFloat) -> Bool {
+      var available = distance
+      while next < points.count {
+        let q = points[next], length = p.cityDistance(q)
+        let step = Locomotion.consume(&available, upTo: length)
+        if length > 0 { heading = p.cityUnit(to: q) }
+        if step < length { p = p.cityShift(heading, step); return false }
+        p = q; next += 1
+      }
+      return true
+    }
+  }
+
   struct Walk {
     var nodes: [Int] = [], stops: [CityWorldAnchor] = [], end: CGPoint?, waiting = false
     var intent = CityIntent<Int>()
@@ -997,6 +1015,7 @@ struct Locomotion: Sendable {
   private let index: PlotTileIndex
   init(plotRects: [CGRect] = []) { index = PlotTileIndex(plotRects) }
   private(set) var barriers: [CityWorldBox] = [], barrierCell: [Int] = []
+  private(set) var wallClosures = WorldSpace.Closures.empty
   private var barrierRuns: [[Int]] = []
   mutating func rebuildBarriers(_ f: WorldField, changed: [Int]) { var affected = Set(changed), free = Set<Int>()
     if !changed.isEmpty && barrierRuns.isEmpty { barrierRuns = .init(repeating: [], count: f.w * f.h) }
@@ -1013,12 +1032,16 @@ struct Locomotion: Sendable {
     while !free.isEmpty { let last = barriers.count - 1, box = barriers.removeLast(), i = barrierCell.removeLast()
       if free.remove(last) != nil { continue }
       let slot = free.removeFirst(), k = barrierRuns[i].firstIndex(of: last)!
-      barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i][k] = slot } }
+      barriers[slot] = box; barrierCell[slot] = i; barrierRuns[i][k] = slot }
+    // The route graph consumes the exact strips and posts swept by physics, not
+    // a second grid of whole sealed cells. Reindex only on topology changes.
+    if !changed.isEmpty { wallClosures = .init(footprints: barriers.map { $0.footprint.cityInset(-CityScale.walkerRadius) }) } }
   func canBuild(_ solids: [CityWorldBox]) -> Bool { !solids.contains { occupied($0, swept: true) } }
   // Buildings may appear after resolution, but a cordon goes up before motion, at the start of the new segment.
   var hasPedestrians: Bool { !bodies.isEmpty || !citizens.isEmpty }
-  private func occupied(_ box: CityWorldBox, swept: Bool = false) -> Bool { let r = box.footprint.cityInset(-0.3)
+  private func occupied(_ box: CityWorldBox, swept: Bool = false) -> Bool {
     func intersects(_ b: Body) -> Bool {
+      let r = box.footprint.cityInset(-CGFloat(b.kind.trait.radius))
       // Street walkers interpolate a multi-tick stride. The endpoint alone can be
       // clear while a new barrier would enclose their current foot or next step.
       if !swept && b.stride <= 1 { return b.surface != .water && Self.blocksFeet(b.p, box) && r.contains(CGPoint(city: b.p)) }
@@ -1232,7 +1255,7 @@ struct Locomotion: Sendable {
         if d < distance { best = (v, Int32(i), face); distance = d } }
       if p.x >= q.maxX { face(q.maxX + 0.31, min(q.maxY - 0.15, max(q.minY + 0.15, p.y)), 0) }
       if p.y >= q.maxY { face(min(q.maxX - 0.15, max(q.minX + 0.15, p.x)), q.maxY + 0.31, 1) } }
-    guard let (q, i, face) = best, sweep(b.p, q, f) == nil else { return false }
+    guard let (q, i, face) = best, sweep(b.p, q, f, inset: CGFloat(b.kind.trait.radius)) == nil else { return false }
     if distance > 0.35 { let d = q - b.p; b.desired = .init(d.x, d.y) / distance * min(3, distance / Self.dt); return false }
     (b.p, b.box, b.face, b.surface, b.tactic, b.since, b.v) = (q, i, face, .wall, .climb, Double(step) * WorldClock.dt, .zero)
     return true }
@@ -1254,7 +1277,7 @@ struct Locomotion: Sendable {
     let x = max(r.minX - a.x, a.x - r.maxX), y = max(r.minY - a.y, a.y - r.maxY)
     return x >= y && (a.x <= r.minX && b.x < a.x || a.x >= r.maxX && b.x > a.x) ||
       y >= x && (a.y <= r.minY && b.y < a.y || a.y >= r.maxY && b.y > a.y) }
-  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = 0.3,
+  private func sweep(_ p: SIMD3<Float>, _ q: SIMD3<Float>, _ f: WorldField, walls: Bool = true, inset: CGFloat = CityScale.walkerRadius,
                      street: Bool = false) -> (t: Float, axis: Int, box: CityWorldBox, cell: Int)? {
     guard street || !barriers.isEmpty || walls && (!boxes.isEmpty || !gatePiers.isEmpty || !f.districtSolids.footprints.isEmpty) else { return nil }
     let a = CGPoint(city: p), b = CGPoint(city: q), span = CGRect.citySpan(a, b).cityInset(-inset)
@@ -1289,8 +1312,8 @@ struct Locomotion: Sendable {
       test(pier.cityBox(0, 2.6), -1, pier: true) } }
     nearbyBarrier(span, f) { i, box in test(box, barrierCell[i]) }
     return hit }
-  func walkable(from p: SIMD3<Float>, to q: SIMD3<Float>, field: WorldField) -> Bool {
-    sweep(p, q, field, street: true) == nil }
+  func walkable(from p: SIMD3<Float>, to q: SIMD3<Float>, field: WorldField, radius: CGFloat = CityScale.walkerRadius) -> Bool {
+    sweep(p, q, field, inset: radius, street: true) == nil }
   // Market queues and inspections are authored as points, not routes. Pick the nearest
   // free side of the storefront, keeping the requested elevation on an upper deck.
   func standingRoom(_ p: SIMD3<Float>, _ field: WorldField) -> SIMD3<Float>? {
@@ -1339,7 +1362,7 @@ struct Locomotion: Sendable {
   static let giantClearance: CGFloat = 0.6
   func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
     let r = CGFloat(b.kind.trait.radius), start = CGPoint(city: b.p)
-    let candidate = slide(&b, to: q, f, inset: r), end = CGPoint(city: candidate)
+    let candidate = slide(&b, to: q, f), end = CGPoint(city: candidate)
     guard end != start else { return candidate }
     // A giant cannot rely on pushing the crowd clear: the next pose may already
     // be reserved for a full LOD interval. Yield to the whole interpolated segment.
@@ -1356,8 +1379,9 @@ struct Locomotion: Sendable {
     if occupancy.crossesVehicle(from: start, to: end, radius: r) { return b.p }
     return candidate
   }
-  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, inset: CGFloat = 0.3, street: Bool = false,
+  private func slide(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField, street: Bool = false,
                      firstHit: (t: Float, axis: Int, box: CityWorldBox, cell: Int)? = nil) -> SIMD3<Float> {
+    let inset = CGFloat(b.kind.trait.radius)
     var p = b.p, d = q - p
     for pass in 0..<2 {
       let end = p + d
@@ -1589,7 +1613,7 @@ struct Locomotion: Sendable {
       }
       if b.surface == .air { if push != .zero || b.relaunch {
         // Sustained spray against a wall cannot restart the bounce and suspend gravity every tick.
-        if b.relaunch, push != .zero, let h = sweep(b.p, b.p + (b.v + push) * Self.dt, f), h.t < 0.08 { push[h.axis] = 0 }
+        if b.relaunch, push != .zero, let h = sweep(b.p, b.p + (b.v + push) * Self.dt, f, inset: CGFloat(b.kind.trait.radius)), h.t < 0.08 { push[h.axis] = 0 }
         b.v += push; lift(&b, f, now) } }
       else if let jump = b.jump { b.jump = nil; b.v = jump + push; lift(&b, f, now - WorldClock.dt) }
       else if b.hp == 0 || (attached ? grip > 2 : push.z > 0) {
@@ -1637,7 +1661,7 @@ struct Locomotion: Sendable {
           continue }
         b.bend = nil
         for axis in (0...1).reversed() { var edge = q; edge[axis] = b.p[axis]
-          guard let foot = dry(edge, f), foot.z >= b.p.z - b.kind.trait.stepH, sweep(b.p, edge, f, street: b.followsStreet) == nil else { continue }
+          guard let foot = dry(edge, f), foot.z >= b.p.z - b.kind.trait.stepH, sweep(b.p, edge, f, inset: CGFloat(b.kind.trait.radius), street: b.followsStreet) == nil else { continue }
           q = foot; s = (foot.z, .ground, -1); b.v[axis] = 0; break }
         if s.surface != .ground || s.z < b.p.z - b.kind.trait.stepH { b.v = .zero; continue } }
       if s.surface != .wall {
@@ -3548,7 +3572,7 @@ extension Locomotion {
          || b.p.z != b.prev.z && dryFoot != b.p && !walkable(from: b.p, to: b.p, field: field) { b.p = b.prev }
       b.bend = nil }
     b.p = clearVehicleHulls(b.p, radius: mode.radius)
-    if let first = sweep(b.prev, b.p, field, street: true) {
+    if let first = sweep(b.prev, b.p, field, inset: CGFloat(b.kind.trait.radius), street: true) {
       let goal = b.p; b.p = b.prev; b.p = slide(&b, to: goal, field, street: true, firstHit: first) }
     else { cleared = b.p }
     if b.p.z < b.prev.z {
@@ -3696,7 +3720,7 @@ extension Locomotion {
       if k == 0, b.kind == .zombie, floor.surface != .air { return dir * min(speed, length / Self.dt) }
       if b.tactic == .kite && b.plot != 0 && !f.perimeterRects[Int(b.plot)].contains(CGPoint(city: q)) { continue }
       if floor.surface == .ground, floor.z >= b.p.z - b.kind.trait.stepH, r?.contains(CGPoint(city: q)) != false,
-         sweep(b.p, q, f, street: b.followsStreet) == nil {
+         sweep(b.p, q, f, inset: CGFloat(b.kind.trait.radius), street: b.followsStreet) == nil {
         return v * min(speed, length / Self.dt) } }
     return .zero }
   private func exit(_ b: Body, _ f: WorldField) -> SIMD3<Float>? {
@@ -4052,7 +4076,7 @@ extension Locomotion {
         let offset = side * (Float(b.member / 2 + 1) * 1.2 + Float(i) * 1.8)
         let point = stand + tangent * offset
         guard let q = dry(.init(point.x, point.y, b.p.z), f),
-              !blocked(q + Self.chest, thermal), sweep(b.p, q, f) == nil else { continue }
+              !blocked(q + Self.chest, thermal), sweep(b.p, q, f, inset: CGFloat(b.kind.trait.radius)) == nil else { continue }
         if distance(b.p, q) > 0.25 { b.desired = steer(b, to: q, speed: 1.8, f) }
         break
       }

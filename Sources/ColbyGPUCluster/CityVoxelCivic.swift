@@ -129,21 +129,17 @@ enum CityVoxelCivic {
                 + [silo(type, look: look).worldBox(at: siloPivot(type))]) })
     static func plan(for plot: CityPlot, condition: BuildingPlan.Condition) -> BuildingPlan {
         let type = plot.civicArchetype, model = layout(type), state = SiteState.buildingUse(plot)
-        let z = condition.deckZ ?? CivicArchetype.slabHeight, ruin = condition.collapsed.contains(0) ? RuinTier.collapsed : condition.ruin
+        let z = condition.deckZ ?? CivicArchetype.slabHeight, ruin = condition.tier(0)
         let datum = CityWorldAnchor(x: plot.x + model.pivot.x, y: plot.y + model.pivot.y, z: z)
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
-        let collapsed = condition.crashed || ruin == .collapsed || condition.decay.shellLost
+        let collapsed = StructuralDamage.collapsed(ruin, condition.decay, crashed: condition.crashed)
         let halls = type.halls, all = halls + [type.silo], landform = plot.civicLandform
         var masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
             let part: BuildingPlan.CivicPart = i == halls.count ? .silo : .hall(i)
-            if condition.razed(rect) { return .init(form: .rubble, footprint: .null, solids: [], civicPart: part) }
-            if condition.decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: [], civicPart: part) }
-            if collapsed {
-                let top = Ruins.shellTop(bottom: 0, eave: Units.texels(mass.h), wear: condition.decay)
-                let entrance = model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX
-                return .init(form: .shell(ruin ?? .collapsed, top), footprint: rect,
-                             solids: BuildingPlan.walls(rect, z: z, top: top, entrance: entrance), civicPart: part) }
+            if let damaged = condition.damagedMass(rect, z: z, height: Units.texels(mass.h),
+                entrance: model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX,
+                tier: ruin, part: part) { return damaged }
             var box = intactBounds[type]![i].offsetBy(dx: plot.x, dy: plot.y, dz: z)
             let top = min(cut ?? Int.max, Units.texels(box.maxZ - z))
             box.maxZ = z + Units.world(top)
@@ -185,7 +181,7 @@ enum CityVoxelCivic {
     }
     /// W43 C4: `accretion` grows vault/scar/fault/freight/relay modules on the drawn hall spans; `.zero` draws the plain hall.
     static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil, accretion: AccretionWord = .zero) -> CityVoxelStack {
-        let model = layout(type), decay = look.decay, gone = look.crashed || decay.shellLost || look.ruin == .collapsed
+        let model = layout(type), decay = look.decay, gone = StructuralDamage.collapsed(look.ruin, decay, crashed: look.crashed)
         var parts = model.parts
         if let f = look.foundry {
             for i in parts.indices { parts[i].facade = mix(f.stone, parts[i].facade, 0.15) }
@@ -206,7 +202,7 @@ enum CityVoxelCivic {
         if accretion.rawValue != 0 {
             let spans = parts.indices.filter { wing == nil || wing == $0 }.map { parts[$0].s }, salt = seed &+ (wing ?? parts.count) &* 101
             mason.accrete(AccretionSockets.civic(spans: spans, bottom: 6, seed: UInt32(salt)), word: accretion, seed: UInt64(salt)) }
-        for i in parts.indices where (wing == nil || wing == i) && decay >= 0.10 { damage(i).breach(&mason.stack, wear: decay) }
+        for i in parts.indices where wing == nil || wing == i { damage(i).finish(&mason.stack, wear: decay) }
         return mason.stack }
     static func silo(_ type: CivicArchetype, look: Look) -> CityVoxelStack {
         var mason = Mason(look: look, seed: seed(type) + 1)
@@ -216,15 +212,6 @@ enum CityVoxelCivic {
     /// Compare the sculpted XY envelopes, including trim and rooftop vaults,
     /// rather than just the authored wall rectangles. Mounted parts belong to
     /// their parent hall, never to another independent footprint.
-    static func footprintConflicts(_ volumes: [CGRect]) -> [(Int, Int)] {
-        let gap = Units.world(1) - 1e-8
-        var collisions: [(Int, Int)] = []
-        for i in volumes.indices {
-            let reserved = volumes[i].cityInset(-gap)
-            for j in 0..<i where reserved.intersects(volumes[j]) { collisions.append((j,i)) }
-        }
-        return collisions
-    }
     @MainActor
     static func placementViolations(for plot: CityPlot) -> [String] {
         let type = plot.civicArchetype
@@ -234,7 +221,7 @@ enum CityVoxelCivic {
         if type == .workshop { obstacles.append(("rack", workshopRackSpot.citySquare(Units.Prop.serverRack.length / 2 + propClearance))) }
         if type.hasCourt { obstacles.append(("fountain", CityRenderer.civicFountainCenter.citySquare(Units.Prop.fountain.length / 2 + propClearance))) }
         let volumes = intactBounds[type]!.map(\.footprint) + plot.civicLandform.sockets.map(\.rect)
-        let conflicts = footprintConflicts(volumes).map { "\(plot.id) \(type.rawValue) masses \($0.0) and \($0.1) lack a clear voxel" }
+        let conflicts = WorldSpace.conflicts(volumes, clearance: Units.world(1) - 1e-8).map { "\(plot.id) \(type.rawValue) masses \($0.0) and \($0.1) lack a clear voxel" }
         return conflicts + obstacles.flatMap { name, rect in
             volumes.enumerated().compactMap { $1.intersects(rect) ? "\(plot.id) \(type.rawValue) mass \($0) overlaps \(name)" : nil } } }
     @MainActor
@@ -1073,7 +1060,7 @@ private struct Mason: CityVoxelMason {
     mutating func silo(_ mass: CivicMass, radius: Int, lanterns: [(x: Int, y: Int, z: Int)]) {
         let body = radius - inset, eave = Units.texels(mass.h), top = Units.texels(mass.roofH)
         let damage = StructuralDamage(span: .init(x: -body, y: -body, w: 2 * body, d: 2 * body, z: eave), bottom: 0, seed: UInt32(seed))
-        if look.crashed || look.ruin == .collapsed || look.decay.shellLost {
+        if StructuralDamage.collapsed(look.ruin, look.decay, crashed: look.crashed) {
             return damage.collapse(&stack, wear: look.decay, cold: look.crashed, round: true) }
         let facade = look.foundry?.stone ?? Civic.hex(mass.facade), stave = Civic.mix(facade, Palette.ink, 0.07)
         cylinder(radius, z: 0, h: 5, lift: 0.6, ao: 70) { _ in Palette.plinth }
@@ -1105,7 +1092,7 @@ private struct Mason: CityVoxelMason {
         box(-dw / 2 - 4, body + 2, 5 + dh + 7, dw + 8, 1, 3, Palette.trimLight)
         box(-2, body + 2, 5 + dh + 6, 4, 1, 5, Palette.trim)
         for (x, y, z) in lanterns { fit(Self.doorLamp, x: x, y: y, z: z) }
-        if look.decay >= 0.10 { damage.breach(&stack, wear: look.decay) } }
+        damage.finish(&stack, wear: look.decay) }
     private mutating func cylinder(_ radius: Int, z: Int, h: Int, material: CityVoxelMaterial = .stone, lift: Float = 0, ao: UInt8 = 0, color: (Int) -> UInt32) {
         guard radius > 0, h > 0 else { return }
         Voxels.roundRows(radius, step: 2) { y, c in
@@ -1130,7 +1117,7 @@ extension CityRenderer {
         case nil: return
         }
         let pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
-        let at = IsoProjection.project(pivot.x, pivot.y), state = SiteState.buildingUse(plot)
+        let at = IsoProjection.project(pivot.x, pivot.y), state = planned.state
         var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         look.foundry = Civic.Foundry(plot.node)
         let word = silo ? .zero : accretion, suffix = ".part.\(wing ?? type.halls.count)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
@@ -1213,6 +1200,11 @@ enum RuinTier: Int, Comparable, Sendable {
     static func tier(for node: ClusterNode) -> Self? { SiteFacts.Availability.read(node)?.tier }
 }
 extension StructuralDamage {
+    static func collapsed(_ ruin: RuinTier?, _ wear: Wear, crashed: Bool = false, integrity: Float = 1) -> Bool {
+        crashed || wear.shellLost || (ruin == .collapsed && integrity == 1) }
+    func finish(_ stack: inout Voxels, wear: Wear, impacts: [Breach] = [], inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
+        if wear >= 0.10 { breach(&stack, wear: wear, root: root) }
+        for impact in impacts { breach(&stack, wear: wear, impact: impact, inventory: inventory, root: root) } }
     var ashMouth: Texel { .init(entrance ?? span.x + span.w / 2, span.maxY - 4, bottom + 14) }
     private func exposeRafters(_ s: inout Voxels, side: Bool, u: Int, rear: Int, z: Int, reach: Int, hot: Bool = false) {
         let dip = min(4, max(1, (z - bottom) / 5))

@@ -193,7 +193,7 @@ enum CityWorldDirector {
         if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
         if let target = f.kaiju.target { stimuli.append(.init(kind: .thermal, center: target, radius: 9)) }
         if let edge = f.cthulhu?.edge ?? f.cthulhu?.site { stimuli.append(.init(kind: .lagoon, center: edge, radius: 15)) }
-        let hazards = WorldSpace.Hazards(stimuli, field: world.field, river: f.cthulhu?.water, king: king, blight: s.ruinAprons, notice: notice, current: bend)
+        let hazards = WorldSpace.Hazards(stimuli, walls: world.motion.wallClosures, wallRevision: world.field.barrierRevision, river: f.cthulhu?.water, king: king, blight: s.ruinAprons, notice: notice, current: bend)
         let closing = telemetry.closing.isEmpty ? telemetry.closing : telemetry.closing.intersection(plots.lazy.map(\.id))
         func startle(_ point: CGPoint, _ age: Double) { guard !still, (0..<panicDuration).contains(age) else { return }
             panic.insert(point, at: age < (elapsed ?? .infinity) ? 0 : panic.count)

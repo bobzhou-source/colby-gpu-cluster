@@ -1855,8 +1855,8 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
     let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate * grip } ?? .infinity
     var left = dt == nil && path.loops ? CGFloat(Motion.cycle(Double(travel), period: Double(path.length))) : travel
     var budget = maximum, moved: CGFloat = 0, shift = false
-    while left > 0 { let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = min(left, room, k == 0 ? .infinity : budget / k)
-      (s, distance, left, moved, budget) = (s + step, distance + step, left - step, moved + step, max(0, budget - step * k))
+    while left > 0 { let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
+      (s, distance, moved, budget) = (s + step, distance + step, moved + step, max(0, budget - step * k))
       guard step == room else { break }
       s = leg.length
       let reverse = leg.reversing
@@ -2026,9 +2026,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
             hi - lo > 1e-6 else { return }
           let key = (lo * length, i)
           if key > prior && key < next { next = key } } }
-      let target = min(length, max(travelled, next.0 - Self.curbWait)), needed = Double((target - travelled) / speed)
-      guard needed <= left else { return (travelled + speed * CGFloat(left), 0, false) }
-      (travelled, left) = (target, left - needed)
+      let target = min(length, max(travelled, next.0 - Self.curbWait)), room = target - travelled
+      var budget = speed * CGFloat(left)
+      let step = Locomotion.consume(&budget, upTo: room)
+      guard step == room else { return (travelled + step, 0, false) }
+      (travelled, left) = (target, speed > 0 ? Double(budget / speed) : left)
       guard next.1 != Int.max else { return (travelled, left, false) }
       if checkingSignals, let t = walkPhase(next.1, at: end - left) {
         let wait = t + Double(max(0, next.0 - travelled) / speed) >= Self.greenEnd ? Self.cycle - t : 0

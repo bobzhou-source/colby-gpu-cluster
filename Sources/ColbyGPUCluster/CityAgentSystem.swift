@@ -1358,7 +1358,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         } else if stepped, a.body.lastStep == clock.step, a.body.stride == 1 {
           // Queue and inspection targets move. Drop a stale corner as soon as
           // the new position is directly reachable, including after a reversal.
-          if !a.bypass.isEmpty, let world, world.motion.walkable(from: a.body.p, to: target, field: world.field),
+          if !a.bypass.isEmpty, let world, world.motion.walkable(from: a.body.p, to: target, field: world.field, radius: CGFloat(a.body.kind.trait.radius)),
              nav.permits(a.point, p.point, exiting: true), hazard.canTraverse(from: a.point, to: p.point) {
             a.bypass.removeAll(keepingCapacity: true)
           }
@@ -1367,14 +1367,14 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           let travel = min(length, budget)
           if p.state == .walk, let world, length > a.body.kind.trait.radius, travel > 0,
              a.progress.observe(-1 - a.bypass.count, distance: length, request: budget, radius: a.body.kind.trait.radius),
-             !world.motion.walkable(from: a.body.p, to: target, field: world.field) {
+             !world.motion.walkable(from: a.body.p, to: target, field: world.field, radius: CGFloat(a.body.kind.trait.radius)) {
             // Unlike a bench, an orbit is not a fixed destination. Recompute for
             // the current phase rather than holding a corner from the old phase.
             detour(a, to: target, world: world)
             a.progress = .init()
           } else if travel > 0 {
             let q = a.body.p + d * (travel / length), end = CGPoint(city: q)
-            if let world, !world.motion.walkable(from: a.body.p, to: q, field: world.field) {
+            if let world, !world.motion.walkable(from: a.body.p, to: q, field: world.field, radius: CGFloat(a.body.kind.trait.radius)) {
               detour(a, to: target, world: world)
             } else if nav.permits(a.point, end, exiting: true), hazard.canTraverse(from: a.point, to: end),
                       traffic.permitsStep(from: a.point, to: end, at: stepDate, vehiclesInCrosswalks: vehiclesInCrosswalks) {
@@ -1392,7 +1392,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
                   probe.p = a.body.p + v
                   let here = CGPoint(city: probe.p)
                   guard !world.motion.occupancy.overlapsDisc(probe), nav.permits(a.point, here, exiting: true),
-                        hazard.canTraverse(from: a.point, to: here), world.motion.walkable(from: a.body.p, to: probe.p, field: world.field),
+                        hazard.canTraverse(from: a.point, to: here), world.motion.walkable(from: a.body.p, to: probe.p, field: world.field, radius: CGFloat(a.body.kind.trait.radius)),
                         traffic.permitsStep(from: a.point, to: here, at: stepDate, vehiclesInCrosswalks: vehiclesInCrosswalks) else { continue }
                   let support = world.motion.support(probe.p, world.field)
                   guard support.surface == .ground, abs(support.z - probe.p.z) < 0.01 else { continue }
@@ -3064,32 +3064,6 @@ struct CityMedicine: Sendable {
     var heading: CGVector = .init(dx: 1, dy: 0)
   }
 
-  struct Path: Sendable {
-    private var points: [CGPoint], next = 0
-    private(set) var p: CGPoint, heading = CGVector(dx: 1, dy: 0)
-    init(from: CGPoint, to: CGPoint, via: [CGPoint]) {
-      p = from; points = via
-      if points.last != to { points.append(to) }
-    }
-    static func planned(from: CGPoint, to: CGPoint, travel: Travel, route: Route, stopAtRouteEnd: Bool = false) -> Self? {
-      guard let via = route(from, to, travel) else { return nil }
-      return .init(from: from, to: stopAtRouteEnd ? via.last ?? to : to, via: via)
-    }
-
-    mutating func advance(_ distance: CGFloat) -> Bool {
-      var available = distance
-      while next < points.count {
-        let q = points[next], length = p.cityDistance(q)
-        if length > 0 {
-          heading = p.cityUnit(to: q)
-          if length > available { p = p.cityShift(heading, available); return false }
-        }
-        available -= length; p = q; next += 1
-      }
-      return true
-    }
-  }
-
   struct Patient: Sendable {
     var body: Body
     private var discharge = 0.0
@@ -3115,7 +3089,7 @@ struct CityMedicine: Sendable {
     var phase: Phase = .idle, p: CGPoint, heading = CGVector(dx: 1, dy: 0)
     var crew: [Body] = [], patient: Body?, claim: UInt32?
     var urgency = 0.0, timer = 0.0, hazard = 0.0, dispatchCount: UInt64 = 0
-    var path: Path?, returnPath: Path?, intakePath: Path?
+    var path: Locomotion.Path?, returnPath: Locomotion.Path?, intakePath: Locomotion.Path?
     var skipped = Set<UInt32>()
     var responding: Double { Curve.ss(0.05, 0.4, urgency) }
     var seats: [Body] {
@@ -3200,14 +3174,14 @@ struct CityMedicine: Sendable {
         var bay = 0
         while occupied.contains(bay) { bay += 1 }
         let end = site.parked(bay)
-        guard let path = Path.planned(from: site.portal, to: end, travel: .ambulance, route: route) else { return }
+        guard let path = Locomotion.Path.planned(from: site.portal, to: end, travel: .ambulance, route: route) else { return }
         addAmbulance(at: bay, hospital: hospital, p: site.portal)
         let i = ambulances.count - 1
         (ambulances[i].phase, ambulances[i].path) = (.incoming, path)
         aid -= 1
       } else if aid <= -1, fleet > CityHospitalSite.baseBays, let i = ambulances.lastIndex(where: { $0.phase == .idle }),
                 !waiting.contains(where: { $0.destination == .medic(ambulances[i].id) }),
-                let path = Path.planned(from: ambulances[i].p, to: site.portal, travel: .ambulance, route: route) {
+                let path = Locomotion.Path.planned(from: ambulances[i].p, to: site.portal, travel: .ambulance, route: route) {
         let p = ambulances[i].p
         for b in ambulances[i].crew { CityMedicine.release(b, at: p, field: &field) }
         ambulances[i].crew.removeAll()
@@ -3319,7 +3293,7 @@ struct CityMedicine: Sendable {
   struct Walker: Sendable {
     var body: Body
     let destination: ErrandMarket.Venue
-    var path: Path, pause = 0.0
+    var path: Locomotion.Path, pause = 0.0
   }
 
   private struct Sample: Sendable {
@@ -3467,7 +3441,7 @@ struct CityMedicine: Sendable {
       guard hazard >= Self.threshold(seed ^ UInt64(s.id) ^ 0xC11C) else { continue }
       let nearby = hospitals.indices.sorted { hospitals[$0].site.curb.cityDistance(s.p) < hospitals[$1].site.curb.cityDistance(s.p) }
       for h in nearby {
-        guard let path = Path.planned(from: s.p, to: hospitals[h].site.curb, travel: .foot, route: route) else { continue }
+        guard let path = Locomotion.Path.planned(from: s.p, to: hospitals[h].site.curb, travel: .foot, route: route) else { continue }
         guard let b = Self.take(s.id, street: &street, field: &field, transfers: &transfers) else { break }
         hospitals[h].waiting.append(.init(body: b, destination: .clinic(h), path: path))
         clearSample(b.id); claims.insert(s.id)
@@ -3538,7 +3512,7 @@ struct CityMedicine: Sendable {
     for b in field { rank(b) }
     guard let best, bestFit > 0 else { skipped.removeAll(); return nil }
     let from = CGPoint(city: best.p)
-    guard let path = Path.planned(from: from, to: to, travel: .foot, route: route),
+    guard let path = Locomotion.Path.planned(from: from, to: to, travel: .foot, route: route),
           let body = take(best.id, street: &street, field: &field, transfers: &transfers, asStaff: true) else {
       skipped.insert(best.id); return nil }
     claims.insert(best.id)
@@ -3560,9 +3534,9 @@ struct CityMedicine: Sendable {
     // bidirectional; the return follows the approach back to the same bay.
     guard let via = route(a.p, candidate.p, .ambulance) else { a.skipped.insert(candidate.id); return }
     let curb = via.last ?? candidate.p
-    guard let intake = Path.planned(from: site.bay(a.bay), to: site.door, travel: .foot, route: route) else { return }
-    let path = Path(from: a.p, to: curb, via: via)
-    a.returnPath = Path(from: curb, to: a.p, via: Array(via.reversed()))
+    guard let intake = Locomotion.Path.planned(from: site.bay(a.bay), to: site.door, travel: .foot, route: route) else { return }
+    let path = Locomotion.Path(from: a.p, to: curb, via: via)
+    a.returnPath = Locomotion.Path(from: curb, to: a.p, via: Array(via.reversed()))
     a.intakePath = intake
     a.skipped.removeAll()
     (a.phase, a.claim, a.urgency, a.hazard, a.path) = (.outbound, candidate.id, urgency, 0, path)
@@ -3574,7 +3548,7 @@ struct CityMedicine: Sendable {
     switch a.phase {
     case .idle: break
     case .incoming, .outbound, .returning, .outgoing:
-      guard var path = a.path ?? (a.phase == .returning ? a.returnPath ?? Path.planned(from: a.p, to: site.parked(a.bay), travel: .ambulance, route: route) : nil)
+      guard var path = a.path ?? (a.phase == .returning ? a.returnPath ?? Locomotion.Path.planned(from: a.p, to: site.parked(a.bay), travel: .ambulance, route: route) : nil)
       else { return nil }
       let arrived = path.advance(CGFloat(dt * (6 + 2 * a.responding)))
       a.p = path.p; a.heading = path.heading; a.path = arrived ? nil : path
@@ -3597,7 +3571,7 @@ struct CityMedicine: Sendable {
       // An injured resident may have moved since sampling. A failed stretcher
       // approach must leave them in their original ledger, not stranded in carry.
       guard let id = a.claim, let patient = field.first(where: { $0.id == id }) ?? street.first(where: { $0.id == id }),
-            let path = Path.planned(from: .init(city: patient.p), to: a.p, travel: .foot, route: route),
+            let path = Locomotion.Path.planned(from: .init(city: patient.p), to: a.p, travel: .foot, route: route),
             let b = take(id, street: &street, field: &field, transfers: &transfers) else {
         if let id = a.claim { a.skipped.insert(id) }
         (a.claim, a.phase) = (nil, .returning); return nil
@@ -3612,7 +3586,7 @@ struct CityMedicine: Sendable {
     case .carry, .unload:
       guard let patient = a.patient else { return nil }
       let from = CGPoint(city: patient.p), end = a.phase == .carry ? a.p : site.door
-      guard var path = a.path ?? Path.planned(from: from, to: end, travel: .foot, route: route) else { return nil }
+      guard var path = a.path ?? Locomotion.Path.planned(from: from, to: end, travel: .foot, route: route) else { return nil }
       let arrived = path.advance(CGFloat(0.7 * 3.6 * dt))
       a.setStretcher(at: path.p, carrying: true)
       a.path = arrived ? nil : path
@@ -3693,6 +3667,9 @@ struct CityMedicine: Sendable {
 
 enum CitizenLocation: Equatable, Sendable {
   case queued(String), travelling(String), walking(String), working(RoomID), repairing(String), sheltered(String), departing }
+extension Crew {
+  struct Manifest: Equatable, Sendable { let jobID: String, allocations: [Allocation], members: [String], own: Bool }
+}
 final class CrewLedger { private typealias Places = [String: CitizenLocation]
   let labor = LaborLedger()
   private(set) var leisureIDs: [String] = []
@@ -3707,7 +3684,6 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
   private(set) var relays: [String: ErrandMarket.Relay] = [:]
   private var relayBeat = 0.0
   func noteTerminal(_ id: String, _ state: String) { terminalSeverity[id] = LaborLedger.severity(state) }
-  struct Crew: Equatable, Sendable { let jobID: String, allocations: [Allocation], members: [String], own: Bool }
   private typealias Party = (plot: String, members: [String], guides: Int)
   private typealias Break = (plot: String, member: String, phase: Double, interval: Double)
   private struct Landing { let dropoff: CityVehicleSystem.Dropoff
@@ -3724,13 +3700,13 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     return Census(districts.values, pending: pendingCount, running: running, failed: failures.count, day: 1 - 0.65 * night, hour: WorldSky.hour(at: date)) }
   var failuresInDay: Int { failures.count }
   func noteFailure(_ date: Date) { failures.append(date) }
-  private var roster = Roster(), outbound: [String: Crew] = [:], landings: [String: Landing] = [:]
+  private var roster = Roster(), outbound: [String: Crew.Manifest] = [:], landings: [String: Landing] = [:]
   private var transit: Places = [:], duty: Places = [:], inVehicles: Places = [:], onFoot: Places = [:], onBreak: [String: String] = [:]
   private static let breakReviewInterval = 2.0
   private var nextBreakReview = -Double.infinity, startDate: Date?
   private weak var previousAgents: CityAgentSystem?
   private var previousClosures = 0
-  private(set) var crews: [String: Crew] = [:], occupiedRooms = Set<RoomID>(), arrivals = 0, departures = 0, anonymous: [String: [String]] = [:]
+  private(set) var crews: [String: Crew.Manifest] = [:], occupiedRooms = Set<RoomID>(), arrivals = 0, departures = 0, anonymous: [String: [String]] = [:]
   private var memoryTransit: Places = [:], accounted = Set<String>(), presentScratch = Set<String>()
   private var scratchWalkers = Set<String>(), scratchTransport: Places = [:], scratchRoutes: Places = [:]
   private var scratchShifts: Places = [:], scratchMemory: Places = [:]
@@ -3817,7 +3793,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
   func reconcile(scape: CityScape, plans: [String: [BuildingPlan]], pending: [PendingJob],
            identity: ClusterIdentity = ClusterIdentity(), telemetry: CityTelemetryDirectives = .empty,
            commuteAt date: Date? = nil, blockedPlots: Set<String> = []) { let bindings = scape.allocations.byJobID
-    var r = Roster(), quotas: [String: [String: Int]] = [:], limits: [String: Int] = [:], next: [String: Crew] = [:]
+    var r = Roster(), quotas: [String: [String: Int]] = [:], limits: [String: Int] = [:], next: [String: Crew.Manifest] = [:]
     let totalRAM = scape.hostRAM_MB
     // A missing host RAM reading isn't a zero-capacity machine. Reserve its completed
     // shifts, not just the rooms already visible during construction.
@@ -3904,7 +3880,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       if members.count < count { left = Self.apportion(members.count, weights: left) }
       let sites = left.keys.sorted().filter { left[$0, default: 0] > 0 }
       for member in members { labor.bind(member, user: j.user) }
-      next[id] = Crew(jobID: id, allocations: bindings, members: members, own: own)
+      next[id] = Crew.Manifest(jobID: id, allocations: bindings, members: members, own: own)
       if own { r.own.formUnion(members) }
       if old.count == sites.count && old.allSatisfy({ left[$0.plot] == $0.members.count && $0.members.allSatisfy { labor.people[$0] != nil } }) {
         r.parties[id] = old
@@ -3957,7 +3933,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       let members = allocate(1, keeping: crews[job.id]?.members ?? [])
       guard let id = members.first else { continue }
       labor.bind(id, user: job.user)
-      next[job.id] = Crew(jobID: job.id, allocations: [], members: members, own: identity.isOwn(job.user))
+      next[job.id] = Crew.Manifest(jobID: job.id, allocations: [], members: members, own: identity.isOwn(job.user))
       r.posts[id] = .queued(job.id)
     }
     // A group that arrived by car keeps its people until its car leaves. A
@@ -3966,7 +3942,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       let passengers = old.members.filter { labor.people[$0] != nil && claimed.insert($0).inserted }
       guard !passengers.isEmpty else { outbound[job] = nil; continue }
       for member in passengers { r.posts[member] = .departing }
-      let crew = Crew(jobID: job, allocations: old.allocations, members: passengers, own: old.own)
+      let crew = Crew.Manifest(jobID: job, allocations: old.allocations, members: passengers, own: old.own)
       outbound[job] = crew; next[job] = crew
     }
     leisureIDs = labor.ids.filter { !claimed.contains($0) }
