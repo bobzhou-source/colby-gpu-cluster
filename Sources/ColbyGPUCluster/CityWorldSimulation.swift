@@ -492,10 +492,15 @@ struct Isles: Equatable, Sendable {
         salvaged[k] *= 1 - Curve.ss(0.15, 0.02, wreck[k]) * Curve.lag(dt, 30)
         func age(_ a: inout Float, _ weight: Float) { a += dt * weight - a * (1 - weight) * dt / 30 }
         age(&idleAge[k], Curve.ss(0.25, 0.05, theta[k]) * (1 - wreck[k])); age(&burnAge[k], Curve.ss(0.6, 0.9, theta[k])); age(&wreckAge[k], Curve.ss(0.5, 0.9, wreck[k]))
-        let n = Int(splash[k]); splash[k] -= Float(n); let d = Int(dust[k]); dust[k] -= Float(d)
+        func drain(_ carry: inout Float) -> UInt32 {
+            let available = carry.isFinite ? max(0, carry) : 0
+            guard let count = UInt32(exactly: available.rounded(.towardZero)) else { carry = 0; return 0 }
+            carry = available - Float(count)
+            return count }
+        let n = drain(&splash[k]), d = drain(&dust[k])
         var e: Float = 0; if blast[k] >= 1 { e = blast[k]; blast[k] = 0 }
-        splashes &+= UInt32(n); dustChips &+= UInt32(d); if e > 0 { blasts &+= 1 }
-        return (n, e, d) } }
+        splashes &+= n; dustChips &+= d; if e > 0 { blasts &+= 1 }
+        return (Int(n), e, Int(d)) } }
 struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog(), sky = WorldSky()
     fileprivate let seed: UInt64
     private var snowSeeded = false, snowChanged = false
@@ -2503,6 +2508,7 @@ final class CityWorldSimulation {
     private var ambulanceReasons = [CityMedicine.Ambulance.Phase: String]()
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
+        let civicLandform: CivicLandform.Identity?
         let state: CityVoxelBuildings.State, worksite: Bool, stage: Int, era: CityRuntimeEra, condition: BuildingPlan.Condition, cleared: Bool }
     init(defaults: UserDefaults? = nil) { siteLedger = .init(defaults: defaults) }
     func interruptObservations() {
@@ -2679,7 +2685,8 @@ final class CityWorldSimulation {
             if let ordinal, cold || !old.elementsEqual(next, by: { $0.id == $1.id && $0.solids == $1.solids }) { changed.insert(ordinal) }
             roomsDirty = true; strikeCache = nil; leaseRoof = nil }
         func apply(_ id: String, _ next: [BuildingPlan], _ ordinal: UInt16?) {
-            if let world, world.motion.hasPedestrians { let old = plans[id] ?? []
+            let old = plans[id] ?? [], topologyChanged = old.first?.civicTopology != next.first?.civicTopology
+            if !topologyChanged, let world, world.motion.hasPedestrians {
                 let growth = next.flatMap { plan in plan.solids.filter { box in
                     !(old.first { $0.id == plan.id }?.solids.contains { prior in
                         prior.minX <= box.minX && prior.maxX >= box.maxX && prior.minY <= box.minY && prior.maxY >= box.maxY
@@ -2703,7 +2710,8 @@ final class CityWorldSimulation {
                 if let site { (condition.course, condition.remodel) = (site.course, site.renovating && site.life == .occupied && site.pressure.allocated)
                     for b in site.buildings where b.integrity <= 0 { condition.collapsed.insert(b.id.slot) } }
                 let input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
-                    civic: p.isCivic ? p.civicArchetype : nil, state: CalmCityStyle.buildingState(for: p), worksite: p.hasStartingJob,
+                    civic: p.isCivic ? p.civicArchetype : nil, civicLandform: p.isCivic ? p.civicLandform.identity : nil,
+                    state: CalmCityStyle.buildingState(for: p), worksite: p.hasStartingJob,
                     stage: stages[id] ?? 0, era: eras[id] ?? .idle, condition: condition,
                     cleared: site?.life == .surveyed || (!p.isCivic && (decay.footingsOnly || (vacancies.contains(id) && progress == nil && world?.craters[id] == nil))))
                 if cold, let ordinal { changed.insert(ordinal) }

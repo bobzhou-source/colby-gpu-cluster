@@ -133,21 +133,22 @@ enum CityVoxelCivic {
         let datum = CityWorldAnchor(x: plot.x + model.pivot.x, y: plot.y + model.pivot.y, z: z)
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
         let collapsed = condition.crashed || ruin == .collapsed || condition.decay.shellLost
-        let all = type.halls + [type.silo]
+        let halls = type.halls, all = halls + [type.silo], landform = plot.civicLandform
         var masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
-            if condition.razed(rect) { return .init(form: .rubble, footprint: .null, solids: []) }
-            if condition.decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: []) }
+            let part: BuildingPlan.CivicPart = i == halls.count ? .silo : .hall(i)
+            if condition.razed(rect) { return .init(form: .rubble, footprint: .null, solids: [], civicPart: part) }
+            if condition.decay.footingsOnly { return .init(form: .rubble, footprint: rect, solids: [], civicPart: part) }
             if collapsed {
                 let top = Ruins.shellTop(bottom: 0, eave: Units.texels(mass.h), wear: condition.decay)
                 let entrance = model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX
                 return .init(form: .shell(ruin ?? .collapsed, top), footprint: rect,
-                             solids: BuildingPlan.walls(rect, z: z, top: top, entrance: entrance)) }
+                             solids: BuildingPlan.walls(rect, z: z, top: top, entrance: entrance), civicPart: part) }
             var box = intactBounds[type]![i].offsetBy(dx: plot.x, dy: plot.y, dz: z)
             let top = min(cut ?? Int.max, Units.texels(box.maxZ - z))
             box.maxZ = z + Units.world(top)
-            return .init(form: cut != nil ? .scaffold(top) : .intact(top), footprint: box.footprint, solids: [box]) }
-        for group in plot.civicLandform.groups {
+            return .init(form: cut != nil ? .scaffold(top) : .intact(top), footprint: box.footprint, solids: [box], civicPart: part) }
+        for group in landform.groups {
             var rect = CGRect.null, boxes: [CityWorldBox] = []
             for socket in group.sockets {
                 let base = socket.rect.offsetBy(dx: plot.x, dy: plot.y)
@@ -163,7 +164,7 @@ enum CityVoxelCivic {
             let top = Units.texels((BuildingPlan.envelope(boxes)?.maxZ ?? z) - z)
             let state: BuildingPlan.Form = boxes.isEmpty ? .rubble : collapsed ? (group.role == .reservoir ? .shell(ruin ?? .collapsed, top) : .rubble)
                 : cut != nil ? .scaffold(top) : .intact(top)
-            masses.append(.init(form: state, footprint: rect, solids: boxes))
+            masses.append(.init(form: state, footprint: rect, solids: boxes, civicPart: .landmark(group)))
         }
         let solids = masses.flatMap(\.solids), bounds = BuildingPlan.envelope(solids)
         let top = Units.texels((bounds?.maxZ ?? z) - z)
@@ -171,7 +172,17 @@ enum CityVoxelCivic {
         return .init(id: .init(plotID: plot.id, slot: 0), inventory: model.inventory, origin: datum,
                      roofSockets: model.parts.map { .init(anchor: datum.offset(texels: SIMD3($0.s.x + $0.s.w / 2, $0.s.y + $0.s.d / 2, $0.top))) },
                      physicalBounds: bounds ?? model.footprint.offsetBy(dx: plot.x, dy: plot.y).cityBox(z, z), form: form, solids: solids, masses: masses,
-                     look: .init(state: state, ruin: ruin, decay: condition.decay)) }
+                     civicTopology: .init(archetype: type, landform: landform.identity), look: .init(state: state, ruin: ruin, decay: condition.decay)) }
+    // Synthetic masses without tags may still use the plan's original ordering.
+    static func untaggedPart(at index: Int, for plot: CityPlot) -> BuildingPlan.CivicPart? {
+        guard index >= 0 else { return nil }
+        let halls = plot.civicArchetype.halls
+        if halls.indices.contains(index) { return .hall(index) }
+        if index == halls.count { return .silo }
+        let extra = index - halls.count - 1, groups = plot.civicLandform.groups
+        guard groups.indices.contains(extra) else { return nil }
+        return .landmark(groups[extra])
+    }
     /// W43 C4: `accretion` grows vault/scar/fault/freight/relay modules on the drawn hall spans; `.zero` draws the plain hall.
     static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil, accretion: AccretionWord = .zero) -> CityVoxelStack {
         let model = layout(type), decay = look.decay, gone = look.crashed || decay.shellLost || look.ruin == .collapsed
@@ -656,8 +667,9 @@ private extension Mason {
 private extension Mason {
     static let verdigris = Voxels.Paint.metal(0x2E8C6E), frame = Voxels.Paint.metal(0x254941)
     static func works(_ form: CivicLandform, _ group: CivicLandform.Group, fill: Int, heat: Int, cut: Int?) -> Voxels {
-        let kind = form.kind, origin = group.sockets[0].center
         var s = Voxels()
+        guard let origin = group.sockets.first?.center else { return s }
+        let kind = form.kind, heatGlow = UInt8(clamping: Int(UInt8(clamping: heat)) * 85)
         for (i, site) in group.sockets.enumerated() {
             let x = Units.texels(site.center.x - origin.x), y = Units.texels(site.center.y - origin.y)
             let r = Units.texels(site.radius), z = Units.texels(site.height)
@@ -708,7 +720,7 @@ private extension Mason {
                 for k in pitches(0,z,6) { let a = r - 9*k/z
                     let color: UInt32 = k >= z-7 ? 0x2A2220 : k >= 216 ? 0xE8DCC8 : k % 30 == 0 ? 0x793827 : 0x8E3B2A
                     s.paint(x-a,y-a,k,a*2,a*2,min(6,z-k),.stone(color)) }
-                s.paint(x-14,y-14,z-2,28,28,2,.glass(heat == 0 ? 0x2A2220 : 0xFF9A5A,UInt8(heat*85)))
+                s.paint(x-14,y-14,z-2,28,28,2,.glass(heat == 0 ? 0x2A2220 : 0xFF9A5A, heatGlow))
             case (.mesa, .reservoir):
                 let bell = Int((Double(z)-14) * (0.35 + 0.65*Double(fill)/7))
                 drum(r-6,0,bell,.metal(0x7D8A90)); drum(r-5,bell-4,4,.metal(0xB6C5CB))
@@ -716,7 +728,7 @@ private extension Mason {
                 for n in [1,-1] { s.paint(x+n*(r-3)-2,y-2,0,4,4,z,.metal(0x5E6A70)); s.paint(x-2,y+n*(r-3)-2,0,4,4,z,.metal(0x5E6A70)) }
             case (.mesa, .units):
                 for k in pitches(0,z,4) { drum(r - (r-4)*k*k/(z*z),k,min(4,z-k),.stone(0xA0553A)) }
-                s.paint(x-8,y+r-3,0,16,4,17,.glass(heat == 0 ? 0x412B21 : 0xFF9A5A, UInt8(heat*85)))
+                s.paint(x-8,y+r-3,0,16,4,17,.glass(heat == 0 ? 0x412B21 : 0xFF9A5A, heatGlow))
             case (.crag, .landmark):
                 drum(16,0,166,.metal(0xC8CDD2)); drum(25,0,11,.stone(0x4A4A58)); drum(19,154,14,.metal(0x566275))
             case (.crag, .units):
@@ -782,10 +794,11 @@ private extension Mason {
 extension CityRenderer {
     private func landmark(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample,
                           _ group: CivicLandform.Group, shadow: Bool, cut: Int?) {
-        let form = plot.civicLandform, role = group.role, kind = form.kind, at = group.sockets[0].center.cityProjection
+        guard let first = group.sockets.first else { return }
+        let form = plot.civicLandform, role = group.role, kind = form.kind, at = first.center.cityProjection
         let liveRAM = role == .reservoir || kind == .atoll, liveHeat = kind == .mesa || (kind == .bastion && role == .units)
         let fill = liveRAM ? Int(((plot.facts.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
-        let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()) : 0
+        let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()).clamped(to: 0...3) : 0
         let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
         let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
         func build() -> Voxels { .sculpt(Mason.works(form,group,fill:fill,heat:heat,cut:cut)) {
@@ -1103,21 +1116,27 @@ extension CityRenderer {
         civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
     func drawVoxelCivicMass(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
                             accretion: AccretionWord = .zero) {
-        let extra = index - plot.civicArchetype.halls.count - 1
-        if extra >= 0 {
-            var cut: Int?
-            if case let .scaffold(h) = mass.form { cut = h }
-            return landmark(&context, plot, sample, plot.civicLandform.groups[extra], shadow: shadow, cut: cut) }
-        let type = plot.civicArchetype, silo = index == type.halls.count, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
+        let type = plot.civicArchetype, top: Int?
+        if case let .scaffold(height) = mass.form { top = height } else { top = nil }
+        let silo: Bool, wing: Int?
+        switch mass.civicPart ?? Civic.untaggedPart(at: index, for: plot) {
+        case .landmark(let group)?:
+            return landmark(&context, plot, sample, group, shadow: shadow, cut: top)
+        case .silo?:
+            (silo, wing) = (true, nil)
+        case .hall(let hall)?:
+            guard type.halls.indices.contains(hall) else { return }
+            (silo, wing) = (false, hall)
+        case nil: return
+        }
+        let pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
         let at = IsoProjection.project(pivot.x, pivot.y), state = CalmCityStyle.buildingState(for: plot)
         var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         look.foundry = Civic.Foundry(plot.node)
-        let top: Int?
-        if case let .scaffold(height) = mass.form { top = height } else { top = nil }
-        let word = silo ? .zero : accretion, suffix = ".part.\(index)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
+        let word = silo ? .zero : accretion, suffix = ".part.\(wing ?? type.halls.count)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
         let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
         let key = look.key(type, silo: silo) + suffix + economy.finishKey(fine)
-        func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: index, accretion: word)) { stack in
+        func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, accretion: word)) { stack in
             stack.tenancy(economy, detail: fine)
             if let top { let span = Units.texels(max(plot.w, plot.d))
                 stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) } } }

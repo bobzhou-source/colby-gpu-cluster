@@ -64,11 +64,15 @@ final class CivicLandform: Sendable {
         var crystals: Bool { self != .atoll && self != .pier }
     }
     enum Role: String, CaseIterable, Sendable { case landmark, reservoir, units }
-    struct Socket: Sendable {
+    struct Socket: Equatable, Sendable {
         let role: Role, center: CGPoint, radius, height: CGFloat
         var rect: CGRect { center.citySquare(radius) }
     }
-    struct Group: Sendable { let role: Role, sockets: [Socket] }
+    struct Group: Equatable, Sendable { let role: Role, sockets: [Socket] }
+    /// The value a baked civic plan was built from. A plan whose identity
+    /// differs from its plot's live landform belongs to another frame.
+    struct Identity: Equatable, Sendable { let kind: Kind, banks: Int, modules: Int, groups: [Group] }
+    var identity: Identity { .init(kind: kind, banks: banks, modules: modules, groups: groups) }
     let kind: Kind, w, d, top: CGFloat, banks, modules: Int
     let outline: WorldSpace.Statics.Polygon, sockets: [Socket], groups: [Group], vents: [CGPoint]
     static let palletRadius = CityScale.world(27)

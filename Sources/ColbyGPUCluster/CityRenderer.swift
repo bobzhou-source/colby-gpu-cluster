@@ -1205,12 +1205,15 @@ extension CityRenderer {
   func rebuilding(_ id: String) -> Bool { let life = worldSnapshot?.plots[id]?.life
     return life == .surveyed || life == .foundations }
   func civicCollapsed(_ plot: CityPlot) -> Bool {
-    switch civicPlan(for: plot)?.form {
-    case .shell?, .rubble?: true
-    default: false } }
-  func civicPlan(for plot: CityPlot) -> BuildingPlan? { guard !isSurveyed(plot.id) else { return nil }
-    if let plan = buildingPlans[.init(plotID: plot.id, slot: 0)] { return plan }
-    guard worldSnapshot == nil else { return nil }
+    guard !isSurveyed(plot.id) else { return false }
+    let plan = plot.isCivic ? civicPlan(for: plot) : buildingPlans[.init(plotID: plot.id, slot: 0)]
+    switch plan?.form {
+    case .shell?, .rubble?: return true
+    default: return false } }
+  func civicPlan(for plot: CityPlot) -> BuildingPlan? { guard plot.isCivic, !isSurveyed(plot.id) else { return nil }
+    if let plan = buildingPlans[.init(plotID: plot.id, slot: 0)] {
+      if plan.matches(civicPlot: plot) { return plan }
+    } else if worldSnapshot != nil { return nil }
     let pose = sitePose(for: plot)
     return Civic.plan(for: plot, condition: .init(ruin: ruinTier(for: plot), decay: power.wear(for: plot.id), deckZ: pose.deckZ, crashed: pose.wreck > 0.5)) }
   private func drawConstructionProps(_ context: inout CanvasInk, _ plot: CityPlot, _ building: BuildingSpec) {
@@ -1235,7 +1238,7 @@ extension CityRenderer {
     let civic = civicPlan(for: plot), cleared = civic == nil, hallCollapsed = civicCollapsed(plot), working = pose.powered && !hallCollapsed && !rebuilding(plot.id)
     let slabZ = pose.deckZ, offset = xy((plot.x - plot.y) * Iso.s, (plot.x + plot.y) * Iso.fy), islandID = "island.\(plot.id)"
     let decay = power.wear(for: plot.id), interactive = hitSink != nil, target: CityHitTarget? = interactive ? .civicIsland(plot.id) : nil
-    let hallCount = type.halls.count, failure = power.failure(plot.id)
+    let failure = power.failure(plot.id)
     let civicWord = AccretionWord(axes: voxelFrame?.directives.sites[plot.id]?.axes ?? .zero)
     let detail = voxelFrame?.detail.fittings ?? 1
     let ownPennant = working && telemetry?[plot.id]?.isOwn == true && decay < 0.10
@@ -1305,14 +1308,16 @@ extension CityRenderer {
         guard let shape = mass.bounds else { continue }
         let bounds = shape.offsetBy(dx: 0, dy: 0, dz: slabZ - shape.minZ)
         guard visible.intersects(bounds.projectedBounds.padded(12, 8)) else { continue }
-        let silo = index == hallCount
-        part(silo ? "silo" : "hall.\(index)", bounds, bounds: bounds.projectedBounds.padded(12, 8), target: target, projected: true, finish: { _, ctx in
-          if working, let failure, index == 0, let peak = type.halls.max(by: { $0.roofH < $1.roofH }) {
+        let civicPart = mass.civicPart ?? Civic.untaggedPart(at: index, for: plot), silo = civicPart == .silo
+        let wing: Int?
+        if case .hall(let hall)? = civicPart, type.halls.indices.contains(hall) { wing = hall } else { wing = nil }
+        part(silo ? "silo" : "hall.\(wing ?? index)", bounds, bounds: bounds.projectedBounds.padded(12, 8), target: target, projected: true, finish: { _, ctx in
+          if working, let failure, wing == 0, let peak = type.halls.max(by: { $0.roofH < $1.roofH }) {
             let roof = Anchor3D(plot.x + peak.footprint.midX, plot.y + peak.footprint.midY, slabZ + peak.roofH)
             drawRoofEvent(ctx, at: roof, failure: failure) }
         }) { body in
           drawVoxelCivicMass(&body, plot, sample, shadow: false, index: index, mass: mass, look: civic.look, accretion: civicWord)
-          if !silo, let entrance = Civic.storefront(type, mass: index) {
+          if let wing, let entrance = Civic.storefront(type, mass: wing) {
             drawTrade(&body, plot, entrance, origin: .zero)
           }
           if silo && ownPennant { let pivot = Civic.siloPivot(type), roof = Anchor3D(pivot.x, pivot.y, type.silo.roofH - 0.12)

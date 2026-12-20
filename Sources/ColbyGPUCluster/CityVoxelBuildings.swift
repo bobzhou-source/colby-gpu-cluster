@@ -1617,7 +1617,11 @@ struct BuildingPlan: Sendable {
     var ruin: RuinTier? = nil, decay: Wear = 0, collapsed = Set<Int>(), progress: Int? = nil, course: UInt8 = 0, remodel = false
     var deckZ: CGFloat? = nil, crashed = false, court: CGRect? = nil
     func razed(_ footprint: CGRect) -> Bool { court?.intersects(footprint) == true } }
-  struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox]
+  enum CivicPart: Equatable, Sendable { case hall(Int), silo, landmark(CivicLandform.Group) }
+  struct CivicTopology: Equatable, Sendable { let archetype: CivicArchetype, landform: CivicLandform.Identity }
+  struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox], civicPart: CivicPart?
+    init(form: Form, footprint: CGRect, solids: [CityWorldBox], civicPart: CivicPart? = nil) {
+      (self.form, self.footprint, self.solids, self.civicPart) = (form, footprint, solids, civicPart) }
     var bounds: CityWorldBox? { BuildingPlan.envelope(solids) } }
   static func envelope(_ solids: [CityWorldBox]) -> CityWorldBox? {
     guard let first = solids.first else { return nil }
@@ -1633,7 +1637,10 @@ struct BuildingPlan: Sendable {
             .init(x: right, y: r.maxY - t, w: r.maxX - right, d: t, z0: z, z1: h)] }
   private(set) var apertures: [WindowSocket], roofSockets: [RoofSocket]
   private(set) var physicalBounds: CityWorldBox, form: Form, solids: [CityWorldBox], masses: [Mass]
-  let pavilion: Pavilion.Masonry?
+  let pavilion: Pavilion.Masonry?, civicTopology: CivicTopology?
+  func matches(civicPlot plot: CityPlot) -> Bool {
+    guard let civicTopology else { return false }
+    return plot.isCivic && civicTopology == .init(archetype: plot.civicArchetype, landform: plot.civicLandform.identity) }
   // Keep the immutable inventory and local heights. Only the installed
   // sockets and collision envelopes belong in the camera's world space.
   func onDeck(_ plane: DeckPlane) -> Self {
@@ -1644,7 +1651,7 @@ struct BuildingPlan: Sendable {
     }
     var moved = self
     moved.physicalBounds = translate(physicalBounds)
-    moved.masses = masses.map { .init(form: $0.form, footprint: $0.footprint, solids: $0.solids.map(translate)) }
+    moved.masses = masses.map { .init(form: $0.form, footprint: $0.footprint, solids: $0.solids.map(translate), civicPart: $0.civicPart) }
     moved.solids = moved.masses.flatMap(\.solids)
     moved.roofSockets = roofSockets.map { .init(anchor: socket($0.anchor)) }
     moved.apertures = apertures.map { .init(room: $0.room, side: $0.side, position: $0.position, width: $0.width,
@@ -1660,8 +1667,9 @@ struct BuildingPlan: Sendable {
     return Pavilion.scaffold(for: pavilion.design, state: look.state, height: pavilion.height, complete: pavilion.complete, era: era, remodel: look.remodel) }
   init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, roofSockets: [RoofSocket],
        physicalBounds: CityWorldBox, pavilion: Pavilion.Masonry? = nil, form: Form? = nil, solids: [CityWorldBox]? = nil, masses: [Mass] = [],
-       look: Look, era: CityRuntimeEra = .idle, roof: Pavilion.RoofLayout? = nil, telemetryRoof: Bool = false) {
+       civicTopology: CivicTopology? = nil, look: Look, era: CityRuntimeEra = .idle, roof: Pavilion.RoofLayout? = nil, telemetryRoof: Bool = false) {
     (self.id, self.pavilion, self.roofSockets, self.physicalBounds) = (id, pavilion, roofSockets, physicalBounds)
+    self.civicTopology = civicTopology
     self.form = form ?? .intact(Scale.texels(physicalBounds.maxZ - physicalBounds.minZ))
     (self.solids, self.masses, self.look, self.era, self.roof, self.telemetryRoof) = (solids ?? [physicalBounds], masses, look, era, roof, telemetryRoof)
     var rooms = [Room]()

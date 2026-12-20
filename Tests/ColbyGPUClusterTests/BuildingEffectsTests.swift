@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -233,6 +234,180 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(ruin.solids.count, intact.solids.count * 5)
         XCTAssertTrue(ruin.solids.allSatisfy { $0.minZ == crashed.deckZ })
         XCTAssertFalse(ruin.solids.contains { $0.footprint.contains(ruin.masses[0].footprint.cityCenter) })
+    }
+
+    private static let bastionCPU = CPUHardware(vendor: "AuthenticAMD", model: "AMD EPYC 9554", classLabel: "EPYC",
+                                                microarchitecture: "Zen 4", physicalCores: 64, isa: [])
+    private static let pierCPU = CPUHardware(vendor: "GenuineIntel", model: "Intel Xeon Gold 6526Y", classLabel: "Xeon",
+                                             microarchitecture: "Emerald Rapids", physicalCores: 24, isa: [])
+    private static let mesaCPU = CPUHardware(vendor: "GenuineIntel", model: "Intel Xeon E5-2680 v4", classLabel: "Xeon",
+                                             microarchitecture: "Broadwell", physicalCores: 28, isa: [])
+
+    /// One floating CPU site. 64 scheduler cores keep the archetype at `.workshop`
+    /// whatever the probed hardware says, so only the landform changes.
+    private func civicNode(_ hardware: CPUHardware?, memoryMB: Int = 131_072) -> ClusterNode {
+        var node = ClusterNode(name: "c1", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [],
+                               cpu: .init(total: 64, allocated: 32), memoryMB: .init(total: memoryMB, allocated: 0), kind: .cpu)
+        node.cpuHardware = hardware
+        return node
+    }
+
+    @MainActor private func civicFrame(_ node: ClusterNode, world: CityWorldSimulation, at date: Date) throws
+        -> (scape: CityScape, paths: CitySceneStaticPaths, plot: CityPlot, frame: CityFrameState) {
+        let scape = CityScape.build(snapshot: ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [node]))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let plot = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        world.reconcile(scape: scape, date: date, reduceMotion: true)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
+        return (scape, paths, plot, frame)
+    }
+
+    private func assertCivicPlan(_ plan: BuildingPlan, matches plot: CityPlot, _ message: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let landform: CivicLandform.Identity = plot.civicLandform.identity
+        let expected = BuildingPlan.CivicTopology(archetype: plot.civicArchetype, landform: landform)
+        let parts: [BuildingPlan.CivicPart] = plot.civicArchetype.halls.indices.map { .hall($0) }
+            + [.silo] + landform.groups.map { .landmark($0) }
+        XCTAssertTrue(plan.matches(civicPlot: plot), message, file: file, line: line)
+        XCTAssertEqual(plan.civicTopology, expected, message, file: file, line: line)
+        XCTAssertEqual(plan.masses.count, plot.civicArchetype.halls.count + 1 + landform.groups.count, message, file: file, line: line)
+        XCTAssertEqual(plan.masses.map(\.civicPart), parts.map(Optional.some), message, file: file, line: line)
+    }
+
+    private func hasCivicPaint(_ image: CGImage, pixels: Data) -> Bool {
+        // CityInk.image produces little-endian premultiplied-first (BGRA).
+        for row in 0..<image.height {
+            let start = row * image.bytesPerRow
+            if stride(from: start + 3, to: start + image.width * 4, by: 4).contains(where: { pixels[$0] != 0 }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @MainActor private func drawCivicMasses(_ renderer: CityRenderer, _ plot: CityPlot, shadow: Bool, look: BuildingPlan.Look,
+                                            _ masses: [(offset: Int, element: BuildingPlan.Mass)]) throws -> CGImage {
+        let size = CGSize(width: 440, height: 400), sample = CityPalette.sample(t: 0.5)
+        let center = IsoProjection.project(plot.w / 2, plot.d / 2)
+        return try XCTUnwrap(CityInk.image(size: size, scale: 1) { context in
+            // The island pass draws civic masses in plot-local projected space.
+            var local = context
+            local.translateBy(x: size.width / 2 - center.x, y: size.height / 2 - center.y)
+            for (index, mass) in masses {
+                renderer.drawVoxelCivicMass(&local, plot, sample, shadow: shadow, index: index, mass: mass, look: look)
+            }
+        })
+    }
+
+    @MainActor func testCivicPlanRebuildsWhenLandformGroupsShrink() throws {
+        let world = CityWorldSimulation()
+        var node = civicNode(Self.bastionCPU, memoryMB: 360_000)
+        let bastion = try civicFrame(node, world: world, at: epoch)
+        XCTAssertEqual(bastion.plot.civicLandform.kind, .bastion)
+        XCTAssertEqual(bastion.plot.civicLandform.groups.map(\.role), [.landmark, .reservoir, .units])
+        let id = BuildingID(plotID: bastion.plot.id, slot: 0)
+        assertCivicPlan(try XCTUnwrap(bastion.frame.buildingPlans[id]), matches: bastion.plot, "AMD bastion plan")
+
+        // The probe drops out: same node, same cores, same archetype, no landmark groups.
+        node.cpuHardware = nil
+        let survey = try civicFrame(node, world: world, at: epoch + 1)
+        XCTAssertEqual(survey.plot.id, bastion.plot.id)
+        XCTAssertEqual(survey.plot.civicArchetype, bastion.plot.civicArchetype)
+        XCTAssertEqual(survey.plot.civicLandform.kind, .survey)
+        XCTAssertTrue(survey.plot.civicLandform.groups.isEmpty)
+        let surveyed = try XCTUnwrap(survey.frame.buildingPlans[id])
+        assertCivicPlan(surveyed, matches: survey.plot, "Lost probe must replace the bastion plan in the same frame")
+        XCTAssertFalse(surveyed.matches(civicPlot: bastion.plot))
+
+        // Emerald Rapids under 32 physical cores is a pier; no RAM means no reservoir.
+        let pierWorld = CityWorldSimulation()
+        var pierNode = civicNode(Self.pierCPU)
+        let pier = try civicFrame(pierNode, world: pierWorld, at: epoch)
+        XCTAssertEqual(pier.plot.civicLandform.kind, .pier)
+        XCTAssertEqual(pier.plot.civicLandform.groups.map(\.role), [.landmark, .reservoir])
+        let pierID = BuildingID(plotID: pier.plot.id, slot: 0)
+        assertCivicPlan(try XCTUnwrap(pier.frame.buildingPlans[pierID]), matches: pier.plot, "Intel pier plan")
+
+        pierNode.memoryMB = .init(total: 0, allocated: 0)
+        let drained = try civicFrame(pierNode, world: pierWorld, at: epoch + 1)
+        XCTAssertEqual(drained.plot.id, pier.plot.id)
+        XCTAssertEqual(drained.plot.civicArchetype, pier.plot.civicArchetype)
+        XCTAssertEqual(drained.plot.civicLandform.kind, .pier)
+        XCTAssertFalse(drained.plot.civicLandform.groups.contains { $0.role == .reservoir })
+        let reservoirless = try XCTUnwrap(drained.frame.buildingPlans[pierID])
+        assertCivicPlan(reservoirless, matches: drained.plot, "Lost RAM banks must drop the reservoir mass in the same frame")
+        XCTAssertFalse(reservoirless.matches(civicPlot: pier.plot))
+    }
+
+    @MainActor func testCivicRendererHandlesStalePlanWithFewerLandformGroupsWithoutTrapping() throws {
+        // The world built the plan from the bastion snapshot...
+        var node = civicNode(Self.bastionCPU, memoryMB: 360_000)
+        let bastion = try civicFrame(node, world: CityWorldSimulation(), at: epoch)
+        let id = BuildingID(plotID: bastion.plot.id, slot: 0)
+        let stale = try XCTUnwrap(bastion.frame.buildingPlans[id])
+        let halls = bastion.plot.civicArchetype.halls.count
+        XCTAssertEqual(stale.masses.count, halls + 1 + 3)
+        // ...while the published scape already carries the unprobed node under the same plot ID.
+        node.cpuHardware = nil
+        let survey = try civicFrame(node, world: CityWorldSimulation(), at: epoch)
+        let plot = survey.plot
+        XCTAssertEqual(plot.id, bastion.plot.id)
+        XCTAssertEqual(plot.civicLandform.kind, .survey)
+        XCTAssertTrue(plot.civicLandform.groups.isEmpty)
+        XCTAssertTrue(stale.matches(civicPlot: bastion.plot))
+        XCTAssertFalse(stale.matches(civicPlot: plot))
+
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: survey.frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        var renderer = CityRenderer(scape: survey.scape, staticPaths: survey.paths, reduceMotion: true).configured(survey.frame, field)
+        let installed = try XCTUnwrap(renderer.civicPlan(for: plot))
+        assertCivicPlan(installed, matches: plot, "Consistent installed plan")
+        renderer.buildingPlans[id] = stale
+
+        let fresh = try XCTUnwrap(renderer.civicPlan(for: plot))
+        assertCivicPlan(fresh, matches: plot, "Renderer must not pair a three-group plan with a zero-group plot")
+        XCTAssertEqual(fresh.masses.count, halls + 1)
+
+        let hall = try XCTUnwrap(fresh.masses.first)
+        let orphan = BuildingPlan.Mass(form: .intact(40), footprint: hall.footprint, solids: hall.solids, civicPart: nil)
+        for shadow in [true, false] {
+            for plan in [fresh, stale] {
+                let image = try drawCivicMasses(renderer, plot, shadow: shadow, look: plan.look, Array(plan.masses.enumerated()))
+                if !shadow {
+                    let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+                    XCTAssertTrue(hasCivicPaint(image, pixels: pixels), "The halls and silo must still paint")
+                }
+            }
+            let image = try drawCivicMasses(renderer, plot, shadow: shadow, look: fresh.look, [(halls + 5, orphan)])
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertFalse(hasCivicPaint(image, pixels: pixels), "An untagged, out-of-range mass must not paint")
+        }
+
+        // Missing is not stale: a live frame with no plan still suppresses the building.
+        renderer.buildingPlans[id] = nil
+        XCTAssertNil(renderer.civicPlan(for: plot))
+    }
+
+    @MainActor func testCivicLandmarkClampsExcessiveHeatWithoutOverflow() throws {
+        let mesa = try civicFrame(civicNode(Self.mesaCPU), world: CityWorldSimulation(), at: epoch)
+        let plot = mesa.plot
+        XCTAssertEqual(plot.civicLandform.kind, .mesa)
+        let group = try XCTUnwrap(plot.civicLandform.groups.first { $0.role == .landmark })
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: mesa.frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        var renderer = CityRenderer(scape: mesa.scape, staticPaths: mesa.paths, reduceMotion: true).configured(mesa.frame, field)
+        let pose = try XCTUnwrap(mesa.frame.sitePoses[plot.id]), plan = try XCTUnwrap(renderer.civicPlan(for: plot))
+        let landmark = try XCTUnwrap(plan.masses.enumerated().first { $0.element.civicPart == .landmark(group) })
+
+        func paint(theta: CGFloat) throws -> Data {
+            renderer.sitePoses[plot.id] = SitePose(site: pose.site, deckZ: pose.deckZ, h: pose.h, theta: theta, wreck: pose.wreck, tilt: pose.tilt)
+            let image = try drawCivicMasses(renderer, plot, shadow: false, look: plan.look, [landmark])
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertTrue(hasCivicPaint(image, pixels: pixels), "The mesa landmark must paint at heat \(theta)")
+            return pixels
+        }
+
+        // Before clamping, 2.5 rounds to heat bucket 8, whose glass emission overflows a byte.
+        let excessive = try paint(theta: 2.5)
+        XCTAssertTrue(excessive == (try paint(theta: 1)), "Excess heat must saturate at the hottest normal landmark appearance")
     }
 
     func testLowLiftIslandCrystalsDoNotExtendBelowBedrock() {
