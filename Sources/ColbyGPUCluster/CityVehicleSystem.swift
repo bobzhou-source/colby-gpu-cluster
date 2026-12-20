@@ -70,13 +70,18 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
     return i < 5 ? .sedan : i < 7 ? .taxi : i < 9 ? .van : .serviceTruck }
   var trailerLength: CGFloat { CGFloat(staging?.trailers ?? 0) * Self.trailerPitch }
   static let trailerPitch = CityScale.world(90)
-  var groundFootprint: CGRect {
+  var roadHull: (length: CGFloat, width: CGFloat, height: CGFloat) {
     if isAmbulance {
-      return CityVoxelVehicles.footprint(center: worldPosition, heading: voxelHeading.direction,
-                                        length: CityScale.world(CityVoxelVehicles.AmbulanceBar.lengthTexels),
-                                        width: CityScale.world(CityVoxelVehicles.AmbulanceBar.widthTexels))
+      typealias Bar = CityVoxelVehicles.AmbulanceBar
+      return (CityScale.world(Bar.lengthTexels), CityScale.world(Bar.widthTexels), CityScale.world(Bar.socketZ + 3))
     }
-    return CityVoxelVehicles.footprint(center: worldPosition, heading: voxelHeading.direction, style: roadStyle, trailing: trailerLength)
+    let style = roadStyle
+    return (style.length, style.width, response == nil ? style.height : CityScale.Vehicle.responseHeight(fire: response == .fire))
+  }
+  var groundFootprint: CGRect {
+    let hull = roadHull
+    return CityVoxelVehicles.footprint(center: worldPosition, heading: voxelHeading.direction,
+                                       length: hull.length, width: hull.width, trailing: trailerLength)
   }
   private var travelDirection: CGVector? {
     if let voxelDirection { return voxelDirection }
@@ -1566,7 +1571,7 @@ struct Depot: Sendable {
   private func projection(_ p: CGPoint, on road: CityRoadNetwork.Segment) -> CGPoint {
     road.point(along: max(road.range.lowerBound, min(road.range.upperBound, road.station(p)))) }
   func homeLane(near p: CGPoint) -> CityPathGraph.Edge {
-    let body = golemKeepouts.isEmpty ? CGRect.null : CityVoxelTitan.resting.projectedBounds(at: .zero)
+    let body = golemKeepouts.isEmpty ? CGRect.null : CityVoxelTitan.resting.silhouette
     let crops = golemKeepouts.map { $0.cityBox(0, CityScale.plotSlabHeight).projectedBounds }
     func overlaps(_ q: CGPoint) -> Bool { guard !crops.isEmpty else { return false }
       let p = q.cityProjection
@@ -3328,19 +3333,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   static func footprint(center p: CGPoint, heading h: CGVector, length: CGFloat, width: CGFloat, trailing: CGFloat = 0) -> CGRect {
     let x = abs(h.dx), y = abs(h.dy), span = length + trailing, w = x * span + y * width, d = y * span + x * width
     return CGRect(x: p.x - (w + h.dx * trailing) / 2, y: p.y - (d + h.dy * trailing) / 2, width: w, height: d) }
-  private static func height(of car: CityVehicle) -> CGFloat {
-    car.isAmbulance ? CityScale.world(AmbulanceBar.socketZ + 3) : car.response == nil ? car.roadStyle.height : CityScale.Vehicle.responseHeight(fire: car.response == .fire) }
-  static func depthBox(for car: CityVehicle) -> CityWorldBox { car.groundFootprint.cityBox(car.surfaceZ, car.surfaceZ + height(of: car)) }
-  static func projectedBounds(for car: CityVehicle) -> CGRect { let s = car.roadStyle, d = car.voxelHeading.direction, p = IsoProjection.project(car.x, car.y, car.surfaceZ)
-    let length = car.isAmbulance ? CityScale.world(AmbulanceBar.lengthTexels) : s.length
-    let width = car.isAmbulance ? CityScale.world(AmbulanceBar.widthTexels) : s.width
-    let slope = abs(d.dx + d.dy), rise = abs(d.dx - d.dy), x = (rise * length + slope * width) * IsoProjection.s / 2
-    let y = (slope * length + rise * width) * IsoProjection.fy / 2, h = height(of: car) * IsoProjection.fz
-    let bounds = CGRect(x: p.x - x, y: p.y - y - h, width: x * 2, height: y * 2 + h).cityInset(-IsoProjection.s / unit)
-    guard car.staging != nil else { return bounds }
-    let end = IsoProjection.project(car.x - d.dx * car.trailerLength, car.y - d.dy * car.trailerLength, car.surfaceZ)
-    return bounds.union(bounds.offsetBy(dx: end.x - p.x, dy: end.y - p.y)).insetBy(dx: 0, dy: -IsoProjection.fz * CityScale.world(car.staging?.own == true ? 20 : 10))
-  }
+  static func depthBox(for car: CityVehicle) -> CityWorldBox { car.groundFootprint.cityBox(car.surfaceZ, car.surfaceZ + car.roadHull.height) }
   private static func axle(_ s: CityScale.Vehicle) -> Int { (s.lengthTexels * 8 + 12) / 25 }
   // Merged scanlines of the four-, five- and six-texel wheel discs, relative to the axle.
   private static let wheelBands: [[(z: Int, half: Int, height: Int)]] = [
@@ -3561,13 +3554,13 @@ extension CityRenderer {
         guard chasm?.contains(at.cityFoot) != true else { continue }
         // Dispatch and commuter trucks share the same visible hull and depth pass.
         scene = depth.entity("car-\(car.id)", at, box: CityVoxelVehicles.depthBox(for: car), footOrder: true,
-                             visual: CityVoxelVehicles.projectedBounds(for: car), hit: .commuteCar(car.id))
+                             visual: IsoProjection.bounds(car), hit: .commuteCar(car.id))
       } else {
         let queued: Bool
         if case .ambient(let chasm) = role {
           guard !isCivicRoadPoint((at.x, at.y), chasm: chasm) else { continue }; queued = false
         } else { guard case .queued = car.kind else { continue }; queued = true }
-        let bounds = CityVoxelVehicles.projectedBounds(for: car)
+        let bounds = IsoProjection.bounds(car)
         guard view.intersects(bounds) else { continue }
         let anchor = queued ? CityWorldAnchor(x: at.x, y: at.y, z: at.z + 0.5) : at
         scene = depth.entity(car.id, anchor, box: CityVoxelVehicles.depthBox(for: car), bounds: queued ? nil : bounds,

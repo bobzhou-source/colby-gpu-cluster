@@ -1784,7 +1784,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertGreaterThan(k.targetZ, CityScale.plotSlabHeight + 2)
         XCTAssertEqual(rig.beamTip, .init(Float(target.x), Float(target.y), Float(k.targetZ)))
         XCTAssertGreaterThan(rig.beam, 0.95)
-        XCTAssertGreaterThan(KaijuRig.screen(rig.mouth).cityDistance(KaijuRig.screen(rig.beamTip)), 10)
+        XCTAssertGreaterThan(IsoProjection.project(rig.mouth).cityDistance(IsoProjection.project(rig.beamTip)), 10)
         let muzzle = CGPoint(x: CGFloat(rig.mouth.x), y: CGFloat(rig.mouth.y))
         XCTAssertLessThan(muzzle.cityDistance(target), 9)
         XCTAssertEqual(cityPointSegmentDistance(muzzle, target, .init(x: k.x, y: k.y)), 0, accuracy: 0.001)

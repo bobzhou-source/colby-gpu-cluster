@@ -3426,16 +3426,16 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     var origin: CGFloat { road.a.x * axis.dx + road.a.y * axis.dy }
     init(_ road: CityRoadNetwork.Segment) { let d = road.a.cityDistance(road.b)
       (self.road, length, axis) = (road, d, CGVector(dx: (road.b.x - road.a.x) / d, dy: (road.b.y - road.a.y) / d)) }
-    func project(_ u: CGFloat, _ v: CGFloat) -> CGPoint { (u == length ? road.b : road.a.cityShift(axis, u)).cityShift(axis.cityNormal, v).cityProjection }
-    func tile(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ path: inout Path) { path.cityQuad(project(a, c), project(b, c), project(b, d), project(a, d)) }
+    func roadPoint(_ u: CGFloat, _ v: CGFloat) -> CGPoint { (u == length ? road.b : road.a.cityShift(axis, u)).cityShift(axis.cityNormal, v).cityProjection }
+    func tile(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ path: inout Path) { path.cityQuad(roadPoint(a, c), roadPoint(b, c), roadPoint(b, d), roadPoint(a, d)) }
     func joints(_ start: CGFloat, _ end: CGFloat, _ path: inout Path) {
       let inner = road.half + Road.curbWidth, grid = CityPixelGrid.native
       for station in Int(ceil(origin - start))..<Int(ceil(origin + length + end)) {
         for side: CGFloat in [1, -1] { let u = CGFloat(station) - origin
-          grid.addLine(&path, from: project(u, side * inner), to: project(u, side * road.verge), cells: 2)
+          grid.addLine(&path, from: roadPoint(u, side * inner), to: roadPoint(u, side * road.verge), cells: 2)
           let seed = station &* 73_856_093 ^ Int(side * inner * 64) &* 19_349_663
           if seed & 3 == 0 { let v = side * (inner + 0.15 + CGFloat((seed >> 7) & 7) * 0.03)
-            grid.addLine(&path, from: project(u, v), to: project(min(u + 0.12, length + end), v + 0.05), cells: 2) } } } }
+            grid.addLine(&path, from: roadPoint(u, v), to: roadPoint(min(u + 0.12, length + end), v + 0.05), cells: 2) } } } }
     // Anchor dash phases to world space rather than each condition boundary.
     func markings(_ gaps: [ClosedRange<CGFloat>], _ paint: inout RoadPaint) { guard length > 1.6 else { return }
       let lo = origin + 0.5, hi = origin + length - 0.5

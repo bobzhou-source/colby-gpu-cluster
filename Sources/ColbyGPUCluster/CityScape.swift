@@ -1731,7 +1731,39 @@ struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: Time
                                intensity: Float((1.65 * flicker + stoke) * fireIntensity)) } }
 enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat = 5.5, ox: CGFloat = 250, oy: CGFloat = 30
     static func project(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> CGPoint { CGPoint(x: (x - y) * s + ox, y: (x + y) * fy - z * fz + oy) }
-    static func unproject(_ p: CGPoint) -> (x: CGFloat, y: CGFloat) { let a = (p.x - ox) / s, b = (p.y - oy) / fy
+    static func project(_ p: SIMD3<Float>) -> CGPoint { project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
+    static func project(_ p: CGPoint, _ z: CGFloat) -> CGPoint { project(p.x, p.y, z) }
+    static func project(_ a: CityAgentFrame) -> CGPoint { project(a.x, a.y, a.z) }
+    static func socket(_ local: SIMD3<Float>, scale: CGFloat, at anchor: CGPoint) -> CGPoint {
+        let pitch = CityScale.pitch(scale), offset = project(CGFloat(local.x) * pitch, CGFloat(local.y) * pitch, CGFloat(local.z) * pitch)
+        return CGPoint(x: anchor.x + (offset.x - ox), y: anchor.y + (offset.y - oy))
+    }
+    static func axes(_ cosine: Float, _ sine: Float) -> (SIMD2<Float>, SIMD2<Float>) {
+        let pitch = Float(fy / s)
+        return (SIMD2(cosine - sine, pitch * (cosine + sine)), SIMD2(-sine - cosine, pitch * (cosine - sine)))
+    }
+    // A pre-rasterized silhouette is an offset, not a second projected world position.
+    static func bounds(_ rect: CGRect, at anchor: CGPoint, scale: CGFloat = 1) -> CGRect {
+        guard !rect.isNull else { return .null }
+        return CGRect(x: anchor.x + rect.minX * scale, y: anchor.y + rect.minY * scale,
+                      width: rect.width * scale, height: rect.height * scale)
+    }
+    static func bounds(_ car: CityVehicle) -> CGRect {
+        let hull = car.roadHull, d = car.voxelHeading.direction, p = project(car.worldPosition, car.surfaceZ)
+        let slope = abs(d.dx + d.dy), rise = abs(d.dx - d.dy)
+        let x = (rise * hull.length + slope * hull.width) * s / 2
+        let y = (slope * hull.length + rise * hull.width) * fy / 2, h = hull.height * fz
+        let rect = CGRect(x: p.x - x, y: p.y - y - h, width: x * 2, height: y * 2 + h).cityInset(-CityScale.projectedTexel)
+        guard let staging = car.staging else { return rect }
+        let end = project(car.worldPosition.cityShift(d, -car.trailerLength), car.surfaceZ)
+        return rect.union(rect.offsetBy(dx: end.x - p.x, dy: end.y - p.y)).insetBy(dx: 0, dy: -fz * CityScale.world(staging.own ? 20 : 10))
+    }
+    static func bounds(_ box: CityWorldBox) -> CGRect {
+        let top = project(box.minX, box.minY, box.maxZ).y, bottom = project(box.maxX, box.maxY, box.minZ).y
+        let left = project(box.minX, box.maxY).x, right = project(box.maxX, box.minY).x
+        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+    static func unproject(_ p: CGPoint, z: CGFloat = 0) -> (x: CGFloat, y: CGFloat) { let a = (p.x - ox) / s, b = (p.y + z * fz - oy) / fy
         return ((a + b) / 2, (b - a) / 2) }
     static func groundLimits(_ rect: CGRect) -> (min: CGPoint, max: CGPoint) { let nw = unproject(rect.origin), ne = unproject(CGPoint(x: rect.maxX, y: rect.minY))
         let sw = unproject(CGPoint(x: rect.minX, y: rect.maxY)), se = unproject(rect.cityEnd)
@@ -1745,9 +1777,18 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
     static func sortKey(x: CGFloat, y: CGFloat, z: CGFloat = 0, plane: Plane = .body) -> CGFloat {
         x + y + z / raySlope + plane.rawValue
     }
-    static func sortKey(_ point: CGPoint, plane: Plane = .body) -> CGFloat {
-        sortKey(x: point.x, y: point.y, plane: plane)
-    } }
+    static func sortKey(_ point: CGPoint, z: CGFloat = 0, plane: Plane = .body) -> CGFloat {
+        sortKey(x: point.x, y: point.y, z: z, plane: plane)
+    }
+    static func sortKey(_ box: CityWorldBox, plane: Plane = .body) -> CGFloat {
+        sortKey(x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2, z: box.minZ, plane: plane)
+    }
+}
+extension CityWorldAnchor { var projected: CGPoint { IsoProjection.project(x, y, z) } }
+extension CityWorldBox {
+    var centroidKey: CGFloat { IsoProjection.sortKey(self) }
+    var projectedBounds: CGRect { IsoProjection.bounds(self) }
+}
 enum CityScale {
     // One authoring lattice for geometry, sockets, collision and projection. A standing
     // adult is the ruler; camera scale never enters a physical dimension.

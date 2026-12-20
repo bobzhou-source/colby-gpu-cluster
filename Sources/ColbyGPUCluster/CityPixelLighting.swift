@@ -411,15 +411,12 @@ final class CityVoxelCache {
     final class Stamp { let image: CGImage
         var byteCost: Int { image.bytesPerRow * image.height }
         fileprivate var slot: Int?
-        private let bounds: CGRect
+        let silhouette: CGRect
         private let rgba: UnsafeRawPointer? // Owned by the image's provider.
         init(image: CGImage, anchor: CGPoint, stride: Int, rgba: UnsafeRawPointer? = nil) {
             (self.image, self.rgba) = (image, rgba)
-            let pitch = IsoProjection.s * CGFloat(stride) / CityScale.groundTexelsPerWorldUnit
-            bounds = CGRect(x: -anchor.x * pitch, y: -anchor.y * pitch, width: CGFloat(image.width) * pitch, height: CGFloat(image.height) * pitch)
-        }
-        func projectedBounds(at p: CGPoint, scale: CGFloat) -> CGRect {
-            CGRect(x: p.x + bounds.minX * scale, y: p.y + bounds.minY * scale, width: bounds.width * scale, height: bounds.height * scale)
+            let rect = CGRect(x: -anchor.x, y: -anchor.y, width: CGFloat(image.width), height: CGFloat(image.height))
+            silhouette = IsoProjection.bounds(rect, at: .zero, scale: CGFloat(stride) * CityScale.projectedTexel)
         }
         // Only immutable image bytes leave the paint lane, not LRU metadata.
         struct Coverage: @unchecked Sendable {
@@ -434,7 +431,7 @@ final class CityVoxelCache {
         var coverage: Coverage { Coverage(image: image, rgba: rgba) }
         func paints(_ p: CGPoint, in rect: CGRect) -> Bool { coverage.paints(p, in: rect) }
         func draw(in context: CityInk, at p: CGPoint, scale: CGFloat, frame: CityVoxelFrame?, visibleRect: CGRect? = nil) {
-            let rect = projectedBounds(at: p, scale: scale)
+            let rect = IsoProjection.bounds(silhouette, at: p, scale: scale)
             let visible = visibleRect ?? (context.transform == frame?.worldTransform ? frame?.viewport : nil)
             guard visible?.intersects(rect) != false else { return }
             draw(in: context, rect: rect) }
@@ -894,7 +891,7 @@ final class CityVoxelFrame {
         pools.append((light, box, opacity)) }
     func smoke(at point: CGPoint, surfaceZ: CGFloat) -> UInt8 {
         guard !directives.world.fires.isEmpty, surfaceZ < 17 else { return 0 }
-        let grid = directives.world.field, p = IsoProjection.unproject(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz))
+        let grid = directives.world.field, p = IsoProjection.unproject(point, z: surfaceZ)
         guard let i = grid.index(CGPoint(city: p)) else { return 0 }
         var mass = Int(grid.fire[i])
         grid.neighbors(i) { mass += Int(grid.fire[$0]) / 4 }
@@ -902,10 +899,10 @@ final class CityVoxelFrame {
         return UInt8((CGFloat(mass) * height / 64).rounded()) }
     func lightQuery(at point: CGPoint, surfaceZ: CGFloat, around groundCenter: CGPoint?) -> LightQuery? {
         guard hasSurfaceLights else { return nil }
-        func xy(_ p: CGPoint) -> SIMD2<Float> { let w = IsoProjection.unproject(p)
+        func xy(_ p: CGPoint, z: CGFloat = 0) -> SIMD2<Float> { let w = IsoProjection.unproject(p, z: z)
             return SIMD2(Float(w.x), Float(w.y)) * Self.density }
-        let base = xy(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz)), pivot = SIMD3(base, Float(surfaceZ) * Self.density)
-        let center = groundCenter.map(xy) ?? base, key = SIMD2(cell(center.x), cell(center.y))
+        let base = xy(point, z: surfaceZ), pivot = SIMD3(base, Float(surfaceZ) * Self.density)
+        let center = groundCenter.map { xy($0) } ?? base, key = SIMD2(cell(center.x), cell(center.y))
         guard let indices = queried.indices(at: key) else { return nil }
         let revision = queried.revisions[key] ?? revise(key, indices)
         return LightQuery(pivot: pivot, center: center, revision: revision, sources: queried.sources, indices: indices) }

@@ -3485,7 +3485,7 @@ struct CitySceneEntity: Equatable {
          screenBounds: CGRect? = nil, projectedVisualBounds visual: CGRect? = nil, hitTarget target: CityHitTarget? = nil, hitsProjectedBox hits: Bool = false, minimumHitRadius radius: CGFloat = 0) {
         // A long tail or an outstretched wing can pull the envelope centre
         // far behind the feet. Use the actual support for ambiguous overlaps.
-        let key = sortKey ?? support.map { IsoProjection.sortKey($0) } ?? box.centroidKey
+        let key = sortKey ?? support.map { IsoProjection.sortKey($0, z: box.minZ) } ?? box.centroidKey
         (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, key, target, hits, radius)
         self.box = box
         let limit = box.projectedBounds.insetBy(dx: -8, dy: -8)

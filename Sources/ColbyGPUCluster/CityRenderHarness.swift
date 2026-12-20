@@ -389,7 +389,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         case .zombies: return shamblerFocus(agents); case .kaijuBeam: return kaiju.strikeFocus
         case .golemWard:
             let p = fantasy.golem.center
-            return CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(p.x, p.y, CityVoxelGolemMeadow.floorZ)).cityCenter
+            return IsoProjection.bounds(CityVoxelTitan.resting.silhouette, at: IsoProjection.project(p.x, p.y, CityVoxelGolemMeadow.floorZ)).cityCenter
         case .dragon: return fantasyHoverPoint(fantasy, agents: agents, kind: .dragon)
         case .cthulhu: return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
         case .yellowKing: return fantasyHoverPoint(fantasy, agents: agents, kind: .yellowKing)
@@ -1374,9 +1374,8 @@ enum TourCheck: String, CaseIterable {
             guard w.crews.contains(where: \.deployed) || w.motion.bodies.contains(where: { $0.kind.crew }) else { previousCrew.removeAll(); return }
             let maxScale = CityRenderBenchmark.scales.max()!, airborne = fallingIDs(w)
             for i in 0..<15 { let sampled = CityAgentSystem.figures(world: w, alpha: Double(i) / 15).filter { $0.duty != nil && !airborne.contains($0.id) }
-                for a in sampled where previousCrew.contains(where: { $0.id == a.id && projected(a).cityDistance(projected($0)) * maxScale > 6 }) { fail(.crewBudget, a.id) }
+                for a in sampled where previousCrew.contains(where: { $0.id == a.id && IsoProjection.project(a).cityDistance(IsoProjection.project($0)) * maxScale > 6 }) { fail(.crewBudget, a.id) }
                 previousCrew = sampled } }
-        private func projected(_ a: CityAgentFrame) -> CGPoint { IsoProjection.project(a.x, a.y, a.z) }
         private func fallingIDs(_ w: WorldSnapshot) -> Set<String> {
             Set(w.motion.bodies.lazy.filter { $0.surface == .air || $0.impactTime > 0 || $0.surface == .water || self.winching($0, w) }.map { "combat-\($0.id)" }) }
         func motion(_ frame: CityFrameState, _ camera: CityCamera) { var current: [String: CGPoint] = [:]
@@ -1386,7 +1385,7 @@ enum TourCheck: String, CaseIterable {
                 current[id] = p }
             func car(_ v: CityVehicle) { track("vehicle:" + v.id, IsoProjection.project(v.x, v.y, v.surfaceZ)) }
             let falling = fallingIDs(frame.directives.world)
-            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors && !falling.contains(a.id) { track(a.id, projected(a), crew: a.duty != nil) }
+            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors && !falling.contains(a.id) { track(a.id, IsoProjection.project(a), crew: a.duty != nil) }
             frame.vehicles.forEachRoadVehicle(car)
             car(frame.vehicles.ferry)
             previous = current }

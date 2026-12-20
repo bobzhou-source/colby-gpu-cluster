@@ -1605,7 +1605,7 @@ extension CityRenderer {
                    _ depth: CityBodyDepth, ferryBounds: CGRect? = nil, occluder: Path? = nil, wake: CityLiveDraw? = nil,
                    effects: (origin: CGPoint, draw: CityLiveDraw)? = nil, model: () -> Voxels) {
     let vessel = Boat.poses.posed(key, angle: angle, model), anchor = CityWorldAnchor(x: p.x, y: p.y, z: Water.surfaceZ), origin = Iso.project(p.x, p.y, anchor.z)
-    let ferry = ferryBounds != nil, screen = ferryBounds ?? vessel.projectedBounds(at: origin)
+    let ferry = ferryBounds != nil, screen = ferryBounds ?? IsoProjection.bounds(vessel.silhouette, at: origin)
     guard ferry || depth.visible.intersects(screen) else { return }
     let box = vessel.worldBox(at: p, z: anchor.z), lightCenter = ferry ? Iso.project(p.x, p.y) : nil
     let entity = depth.entity(id, anchor, box: box, bounds: screen, footOrder: ferry, hit: ferry && occluder?.contains(origin) != true ? .ferry : nil)

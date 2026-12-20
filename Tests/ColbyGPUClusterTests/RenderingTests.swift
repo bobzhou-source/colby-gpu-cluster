@@ -674,7 +674,7 @@ final class CityBaseLayerTests: XCTestCase {
                 let pivot = CityVoxelTitan.center(in: paths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
                 let home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
                 let anchor = IsoProjection.project(home.x, home.y, CityVoxelGolemMeadow.floorZ)
-                let bounds = CityVoxelTitan.resting.projectedBounds(at: anchor)
+                let bounds = IsoProjection.bounds(CityVoxelTitan.resting.silhouette, at: anchor)
                 center = CGPoint(x: bounds.midX, y: bounds.midY)
             }
             if let center {
@@ -882,7 +882,7 @@ final class CityBaseLayerTests: XCTestCase {
                     let stamp = CityVoxelCache.shared.sprite(key: chunk.key, angle: 0, sample: sample,
                         lights: [], grade: .fixture(storm: storm), flash: 0, modelScale: Float(scale)) {
                             chunk.stack.rasterize(modelScale: Float(scale)) }
-                    let rect = stamp.projectedBounds(at: chunk.origin.cityProjection, scale: scale)
+                    let rect = IsoProjection.bounds(stamp.silhouette, at: chunk.origin.cityProjection, scale: scale)
                     guard stamp.paints(p, in: rect) else { continue }
                     let image = stamp.image, data = try XCTUnwrap(image.dataProvider?.data) as Data
                     let x = Int((p.x - rect.minX) * CGFloat(image.width) / rect.width)

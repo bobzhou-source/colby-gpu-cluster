@@ -6,14 +6,11 @@ private typealias Scale = CityScale
 typealias ActorModel = CityVoxelActorModel
 typealias KaijuPose = CityWorldDirector.KaijuPose
 final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale: CGFloat
-  private let world: CityWorldBox, projected: CGRect
+  private let world: CityWorldBox
+  let silhouette: CGRect
   init(_ stack: Voxels, angle: Int = 0, scale: CGFloat = 1) { (self.stack, self.angle, self.scale) = (stack, angle, scale)
-    (world, projected) = (stack.worldBox(at: .zero, angle: angle, scale: scale), stack.projectedBounds(at: .zero, angle: angle, scale: scale)) }
+    (world, silhouette) = (stack.worldBox(at: .zero, angle: angle, scale: scale), stack.silhouette(angle: angle, scale: scale)) }
   func worldBox(at center: CGPoint, z: CGFloat = 0) -> CityWorldBox { world.offsetBy(dx: center.x, dy: center.y, dz: z) }
-  func projectedBounds(at anchor: CGPoint) -> CGRect { projected.offsetBy(dx: anchor.x, dy: anchor.y) }
-  static func projected(_ p: XYZ, scale: CGFloat, at anchor: CGPoint) -> CGPoint {
-    let pitch = scale / CityScale.groundTexelsPerWorldUnit, offset = IsoProjection.project(CGFloat(p.x) * pitch, CGFloat(p.y) * pitch, CGFloat(p.z) * pitch)
-    return .init(x: anchor.x + offset.x, y: anchor.y + offset.y) }
   fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: XYZ, density: CGFloat) -> XYZ { pivot + Voxels.rotated(p, angle: yaw) / Float(density) }
   fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: CityWorldAnchor, scale: CGFloat) -> CityWorldAnchor {
     let local = Voxels.rotated(p, angle: yaw), pitch = scale / CityScale.groundTexelsPerWorldUnit
@@ -971,7 +968,6 @@ struct KaijuRig {
     (wag, curl) = still ? (0, 0) : (sin(pose.tailPhase) * (2 + 3 * charge), sin(pose.tailPhase - 0.65) * (3 + 5 * charge)) }
   func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> XYZ {
     ActorModel.socket(.init(Float(x), Float(y) * Float(side), Float(z)), yaw: angle, at: .init(Float(pose.x), Float(pose.y), 0), density: CityScale.density(Scale.kaijuScale)) }
-  static func screen(_ p: XYZ) -> CGPoint { IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
   func step(_ near: Bool) -> (x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
     let phase = CGFloat(Motion.cycle(Double(pose.step) + (near ? 0.5 : 0), period: 1)), travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
     let lift = max(0, sin(phase * 2 * .pi)) * pose.liveliness, swing = gait * pose.liveliness * (near ? 1 : -1)
@@ -985,7 +981,7 @@ struct KaijuRig {
   private var tailTip: XYZ { world(0, tipWag, 0) }
   var groundContact: Path { var path = Path()
     let grid = CityPixelGrid.detail
-    func outline(_ points: [(CGFloat, CGFloat)]) { grid.addPolygon(&path, points.map { Self.screen(world($0.0, $0.1, 0)) }) }
+    func outline(_ points: [(CGFloat, CGFloat)]) { grid.addPolygon(&path, points.map { IsoProjection.project(world($0.0, $0.1, 0)) }) }
     outline([(-74, 19 + tipWag), (-64, 12 + tipWag), (-51, 6 + wag), (-28, -4 + wag), (-8, -11),
              (11, -10), (17, 0), (11, 10), (-8, 11), (-28, 11 + wag), (-51, 16 + wag), (-65, 21 + tipWag)])
     for near in [false, true] { let (x, lift, y, _) = step(near), spread = 11 - lift * 0.42
@@ -1011,11 +1007,11 @@ struct KaijuRig {
   var strikeLegs: (CGRect, CGRect) {
     let model = Self.library.posed("kaiju.leg", angle: angle, scale: Scale.kaijuScale, KaijuSculpt.leg)
     func bounds(_ near: Bool) -> CGRect { let (x, lift, lane, _) = step(near)
-      return model.projectedBounds(at: Self.screen(world(x, lane, lift))).cityInset(-2) }
+      return IsoProjection.bounds(model.silhouette, at: IsoProjection.project(world(x, lane, lift))).cityInset(-2) }
     return (bounds(false), bounds(true)) }
   var geometry: (world: CityWorldBox, projected: CGRect) { var world: CityWorldBox?, projected = CGRect.null
     forEachPart { _, model, p in let part = model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y)), z: CGFloat(p.z))
-      (world, projected) = (world.map { $0.union(part) } ?? part, projected.union(model.projectedBounds(at: Self.screen(p)))) }
+      (world, projected) = (world.map { $0.union(part) } ?? part, projected.union(IsoProjection.bounds(model.silhouette, at: IsoProjection.project(p)))) }
     return (world!, projected) }
   func headSocket(_ p: XYZ) -> XYZ { ActorModel.socket(p, yaw: headAngle, at: skull, density: CityScale.density(Scale.kaijuScale)) }
   func spinePower(_ order: Int) -> Float { min(1, max(0, Float(pose.dorsalCharge) * 8 - Float(order))) }
@@ -1149,8 +1145,8 @@ extension CityRenderer {
       if alpha > 0.02 {
         context.fill(rig.groundContact, with: .color(CityFantasyFX.color(0x171F1D).opacity(min(1, alpha))), style: FillStyle(antialiased: false)) }
       return }
-    let base = KaijuRig.screen(rig.world(0, 0, 0))
-    rig.forEachPart { key, model, position in drawVoxel(context: &context, key: key, at: KaijuRig.screen(position), angle: model.angle,
+    let base = IsoProjection.project(rig.world(0, 0, 0))
+    rig.forEachPart { key, model, position in drawVoxel(context: &context, key: key, at: IsoProjection.project(position), angle: model.angle,
             surfaceZ: CGFloat(position.z), lightCenter: base, scale: model.scale, hitSink: hitSink, hit: hit) { model.stack } } } }
 // MARK: - Golem & meadow
 struct CityVoxelTitan {
@@ -1171,7 +1167,7 @@ struct CityVoxelTitan {
   private func bounds<T>(_ get: (ActorModel) -> T, union: (T, T) -> T) -> T { let main = get(body.model)
     return legs.map { union(union(main, get($0.far.model)), get($0.near.model)) } ?? main }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { bounds({ $0.worldBox(at: center, z: surfaceZ) }) { $0.union($1) } }
-  func projectedBounds(at anchor: CGPoint) -> CGRect { bounds({ $0.projectedBounds(at: anchor) }) { $0.union($1) } }
+  var silhouette: CGRect { bounds({ $0.silhouette }) { $0.union($1) } }
   let yaw: Int, key: String
   private let rise, wave: Int, stride: Int?, wink, braced: Bool, lidStage: Int, load: Float
   private var awake: Bool { lidStage > 0 }
@@ -1200,7 +1196,7 @@ struct CityVoxelTitan {
       torso(&c)
       for side in [-1, 1] { shoulder(&c, side); if legs == nil { arm(&c, side) } }
       face(&c) } }
-  private static func point(_ position: Texel, at anchor: CGPoint, angle: Int) -> CGPoint { ActorModel.projected(Voxels.rotated(XYZ(position), angle: angle), scale: scale, at: anchor) }
+  private static func point(_ position: Texel, at anchor: CGPoint, angle: Int) -> CGPoint { IsoProjection.socket(Voxels.rotated(XYZ(position), angle: angle), scale: scale, at: anchor) }
   private func turned(_ position: Texel) -> XYZ { Voxels.rotated(XYZ(position), angle: yaw) }
   private func eye(_ side: Int) -> Texel { .init(-8 + side * 9, chinY + 4, head) }
   private var heartSocket: Texel { .init(0, 20, core + 2) }
@@ -1355,7 +1351,7 @@ enum CityVoxelAerial {
   private static let hullModel = ActorModel(sculptHull(), scale: ufoScale), canopyModel = ActorModel(sculptCanopy(), scale: ufoScale), balloonModels = ActorModel.Library(capacity: 4)
   static func ufoBox(_ event: CityWorldDirector.UFOEvent) -> CityWorldBox { let center = CGPoint(x: event.x, y: event.y)
     return hullModel.worldBox(at: center, z: event.altitude).union(canopyModel.worldBox(at: center, z: event.altitude)) }
-  static func ufoProjectedBounds(_ event: CityWorldDirector.UFOEvent) -> CGRect { hullModel.projectedBounds(at: event.projectedCenter).union(canopyModel.projectedBounds(at: event.projectedCenter)) }
+  static func ufoProjectedBounds(_ event: CityWorldDirector.UFOEvent) -> CGRect { IsoProjection.bounds(hullModel.silhouette.union(canopyModel.silhouette), at: event.projectedCenter) }
   static func balloonBox(x: CGFloat, y: CGFloat, altitude: CGFloat, frame: Int) -> CityWorldBox { balloonModel(frame).worldBox(at: CGPoint(x: x, y: y), z: altitude) }
   private static func balloonModel(_ frame: Int) -> ActorModel { balloonModels.model("\(frame)") { .init(sculptBalloon(frame: frame), scale: scale) } }
   private static func frame(_ beat: Double, _ still: Bool, hz: Double, count: Int) -> Int { still ? 0 : Int(Motion.cycle(beat * hz, period: Double(count))) }

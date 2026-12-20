@@ -71,11 +71,10 @@ struct CityVoxelStack: Sendable {
         return CityWorldBox(minX: center.x + CGFloat(lo.x) * unit, maxX: center.x + CGFloat(hi.x) * unit,
                             minY: center.y + CGFloat(lo.y) * unit, maxY: center.y + CGFloat(hi.y) * unit,
                             minZ: z + CGFloat(lo.z) * unit, maxZ: z + CGFloat(hi.z) * unit) }
-    func projectedBounds(at anchor: CGPoint, angle: Int = 0, scale: CGFloat = 1) -> CGRect {
+    func silhouette(angle: Int, scale: CGFloat) -> CGRect {
         guard let rect = bounds(in: Projection(angle: angle), scale: 1) else { return .null }
-        let unit = scale * CityScale.projectedTexel
-        return CGRect(x: anchor.x + CGFloat(rect.left) * unit, y: anchor.y + CGFloat(rect.top) * unit,
-                      width: CGFloat(rect.width) * unit, height: CGFloat(rect.height) * unit) }
+        return IsoProjection.bounds(CGRect(x: rect.left, y: rect.top, width: rect.width, height: rect.height),
+                                    at: .zero, scale: scale * CityScale.projectedTexel) }
     private struct Box: Sendable { var low, high: SIMD3<Float>
         var normal: SIMD3<Float>?
         var color: UInt32
@@ -442,8 +441,7 @@ struct CityVoxelStack: Sendable {
             extent.high = simd_max(extent.high, origin + simd_max(u, .zero) + simd_max(v, .zero) + simd_max(w, .zero)) }
         init(angle: Int, z: SIMD2<Float> = SIMD2(0, -Float(IsoProjection.fz / IsoProjection.s))) {
             let heading = CityVoxelStack.directions[angle & 15], cosine = heading.x, sine = heading.y
-            let pitch = Float(IsoProjection.fy / IsoProjection.s), x = SIMD2(cosine - sine, pitch * (cosine + sine))
-            let y = SIMD2(-sine - cosine, pitch * (cosine - sine))
+            let (x, y) = IsoProjection.axes(cosine, sine)
             (self.x, self.y, self.z) = (x, y, z)
             (self.cosine, self.sine) = (cosine, sine)
             // Cross products of the screen-map rows are the view ray components.

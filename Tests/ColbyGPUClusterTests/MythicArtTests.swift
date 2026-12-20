@@ -48,7 +48,7 @@ final class MythicArtTests: XCTestCase {
             pose.step = 0.37
             let rig = KaijuRig(pose, still: true)
             let contact = rig.groundContact
-            func covered(_ x: CGFloat, _ y: CGFloat) -> Bool { contact.contains(KaijuRig.screen(rig.world(x, y, 0))) }
+            func covered(_ x: CGFloat, _ y: CGFloat) -> Bool { contact.contains(IsoProjection.project(rig.world(x, y, 0))) }
             for near in [false, true] {
                 let (x, _, lane, _) = rig.step(near)
                 let sole = rig.footContact(near: near)

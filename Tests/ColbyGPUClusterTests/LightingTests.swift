@@ -26,6 +26,11 @@ final class CityLightingTests: XCTestCase {
         XCTAssertGreaterThan(smoke, box.centroidKey)
         XCTAssertEqual(CitySceneEntity(sortKey: smoke, box: box, support: support).sortKey, smoke)
         XCTAssertEqual(CitySceneEntity(box: box).sortKey, 14)
+        let lifted = box.offsetBy(dx: 0, dy: 0, dz: 7)
+        XCTAssertEqual(CitySceneEntity(box: lifted).sortKey, IsoProjection.sortKey(x: 6, y: 8, z: 7))
+        XCTAssertEqual(CitySceneEntity(box: lifted, support: support).sortKey, IsoProjection.sortKey(support, z: 7))
+        XCTAssertEqual(lifted.projectedBounds.minY, box.projectedBounds.minY - 7 * IsoProjection.fz, accuracy: 1e-8)
+        XCTAssertEqual(IsoProjection.socket(.zero, scale: 1, at: support), support)
     }
     func testOccupiedRoomsIgnoreTimeOfDay() throws {
         let city = CityScape.build(snapshot: CityScenario.decaySnapshot(date: .distantPast, used: 1))
