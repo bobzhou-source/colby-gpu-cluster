@@ -1089,7 +1089,7 @@ final class CityProvincePlate {
         var camera: CityCamera
         var size: CGSize
         let scale: CGFloat, sample: CityPalette.Sample, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
-        let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
+        let stages: [String: Int], sites: [String: SiteState.Observation], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, shroud: Bool
         let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision: Int, podiumInk: PodiumInk, powerRevision: UInt64
         let lightPressure: [String: SIMD3<Float>]
         var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }

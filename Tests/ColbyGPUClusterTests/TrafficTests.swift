@@ -411,7 +411,7 @@ final class CityTrafficControlTests: XCTestCase {
         let plots = Array(Self.colby.plots.prefix(2)), camp = 0
         let p = try XCTUnwrap(paths.campgrounds.first?.center)
         var drivers = CityAgentDrivers()
-        let sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now)) })
+        let sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteState.Observation(occupancy: .free, lastConfirmedBusyAt: now)) })
         // Assign one crew per camp independently of which side of town the fixture plots occupy.
         drivers.roster.reconcile(plots, sites: sites, camps: plots.map { $0.footprint.cityCenter }, date: now)
         func visible(_ world: WorldSnapshot) -> Set<String> {

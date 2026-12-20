@@ -742,7 +742,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private var sanctuary: CityFantasyFrame.Golem?
   private var activityIDs = Set<String>(), nextActivityIDs = Set<String>()
   // Keep site wear for the next census, not the power snapshot's entire previous world.
-  private var sites: [String: SiteLifecycle] = [:]
+  private var sites: [String: SiteState.Observation] = [:]
   private func shellLost(_ id: String) -> Bool { (sites[id]?.surfaceWear ?? 0).shellLost }
   private var reservedFrontage = WorldSpace()
   private var eventJobs: [String: String] = [:]; private(set) var deliveryPlots: [String] = [], priorityCount = 0
@@ -1550,7 +1550,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     guard recruit else { hasOnlookers = !takenPosts.isEmpty; return }
     nextRecruit = stepDate + 1
     for s in incidents where !drivers.reduceMotion {
-      var needed = CityStateStyle.audienceLimit - takenPosts.count(where: { $0.0 == s })
+      var needed = SiteState.audienceLimit - takenPosts.count(where: { $0.0 == s })
       guard needed > 0 else { continue }
       let band = s.radius + 1...s.radius + 22
       watchCandidates.removeAll(keepingCapacity: true)
@@ -1635,7 +1635,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if crewWalkers.contains(id), agents[id]?.job == job { return true }
     let circuit = decks[i].circuit, start = circuit[slot * circuit.count / decks[i].stations]
     _ = stageParty(id, own, date, job, start)
-    if !own { agents[id]?.role = slot.isMultiple(of: 3) ? CityStateStyle.inspection.role : CityStateStyle.service.role }
+    if !own { agents[id]?.role = slot.isMultiple(of: 3) ? SiteState.inspection.role : SiteState.service.role }
     return agents[id]?.job == job
   }
   fileprivate func campOf(_ id: String) -> Int? { agents[id]?.camp }
@@ -2505,7 +2505,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let j = (slot * count / deck.stations + leg * max(1, count / 5)) % count
       let station = deck.circuit[j], work = j == 0 || j.isMultiple(of: 2)
       let subject = j == 0 ? "\(label(deck.plot)) · \(deck.landmark)" : "\(label(deck.plot)) promenade"
-      let style = a.role == .worker || a.role == .own ? CityStateStyle.service : CityStateStyle.inspection
+      let style = a.role == .worker || a.role == .own ? SiteState.service : SiteState.inspection
       let action = style.label
       let reason = work ? "\(action) \(subject)" : "Taking a break at \(subject)"
       let task: AgentState = work ? style.activity : .idle
@@ -3788,7 +3788,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       commuteOrders[id] = .init(plot: p.id, node: p.node.name, color: paint, leg: incoming ? .arrival : .pickup, since: date)
       shiftsByCar[id] = .init(plot: p.id, incoming: incoming, own: Set(group.filter(own.contains)), members: group) } }
   private func resizeTrips(_ r: Roster, plots: [CityPlot], changed: Set<String>, date: Date?) {
-    let live = Set(plots.lazy.filter { $0.mode == .lit || $0.mode == .half || $0.isCivic && $0.mode == .vacant }.map(\.id))
+    let live = Set(plots.lazy.filter { $0.facts.occupied || $0.isCivic && $0.mode == .vacant }.map(\.id))
     for (id, order) in commuteOrders where !live.contains(order.plot) { (commuteOrders[id], shiftsByCar[id]) = (nil, nil) }
     for (id, var trip) in shiftsByCar {
       trip.members.removeAll { [incoming = trip.incoming, plot = trip.plot] member in
@@ -3853,7 +3853,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       let activity = telemetry[id]?.activity ?? SiteActivity(p, slot: nil)
       let load = activity.memory, ids = jobs.map(\.id).sorted()
       let previous = self.measurements[id].flatMap { $0.jobs == ids ? $0.fill : nil }
-      let online = p.mode == .lit || p.mode == .half || p.isCivic && p.mode == .vacant
+      let online = p.facts.occupied || p.isCivic && p.mode == .vacant
       if online, let fill = load ?? previous { measurements[id] = (fill, ids) }
       if online, let load, let previous, previous != load { changed.insert(id) }
       if activity.measuredCompute != nil || p.facts.allocatedCompute != nil {
@@ -3871,7 +3871,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       var unknown = 0
       if p.isCivic { let used = max(0, p.facts.cpu?.allocated ?? 0)
         let filled = staffed(built.reduce(0) { $0 + $1.rooms.count })
-        let shift = online && used > 0 ? CityStateStyle.Progression.crew.count(p.capacity, used, jobs: jobs.count { $0.holdsAllocation }) : 0
+        let shift = online && used > 0 ? SiteState.Progression.crew.count(p.capacity, used, jobs: jobs.count { $0.holdsAllocation }) : 0
         // Hosts without RAM counters have only their measured share of
         // completed rooms to staff. Never take a second job's allocation.
         let onDeck = p.capacity.ramMB > 0 ? shift : min(shift, filled)
@@ -4012,7 +4012,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       shiftsByCar[id] = shift } }
   func advance(vehicles: CityVehicleFrame, activities: [CityActivityCitizen], policy: CityWorldPolicy,
          evacuating: Bool = false, agents: CityAgentSystem, at date: Date, beat: Double? = nil, reduceMotion: Bool = false,
-         scape: CityScape? = nil, sites: [String: SiteLifecycle] = [:], campers: Set<String> = [],
+         scape: CityScape? = nil, sites: [String: SiteState.Observation] = [:], campers: Set<String> = [],
          campSites: [CGPoint] = [], relayOrders: [String: ErrandMarket.RelayOrder] = [:],
          moduleIntegrity: [String: Double] = [:]) -> [CityActivityCitizen] {
     var visible: [CityActivityCitizen] = [], walkers = Set<String>(), transport: Places = [:], routes: Places = [:], shifts: Places = [:], currentMemory: Places = [:]

@@ -1887,7 +1887,7 @@ enum TourCheck: String, CaseIterable {
             hash = ((hash ^ cell ^ (surface << 32)) &* 0x100000001b3 ^ UInt64(f.moss[i]) ^ UInt64(f.blight[i]) << 8) &* 0x100000001b3 }
         return String(hash, radix: 16) }
     static func demoCycle() -> [String: Any] {
-        let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = ContainmentPhase.allCases
+        let audit = TourCheck.Audit(), lives = SiteState.Phase.allCases, phases = ContainmentPhase.allCases
         var drops: UInt32 = 0, hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
         var outbreakClearance: [[String: Any]] = [], craterRebuilds: [[String: Any]] = []
         for run in 0..<2 { let cycle = Cycle()

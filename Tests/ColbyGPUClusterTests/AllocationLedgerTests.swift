@@ -43,13 +43,13 @@ final class AllocationLedgerTests: XCTestCase {
         let stages = world.stages
         for plot in scape.plots {
             if plot.node.jobs.first?.id == old.id {
-                XCTAssertEqual(CityRuntimeEra(node: plot.node), .citadel)
+                XCTAssertEqual(SiteState.Era(node: plot.node), .citadel)
                 XCTAssertGreaterThanOrEqual(try XCTUnwrap(stages[plot.id]), 8)
             } else if plot.node.jobs.isEmpty {
-                XCTAssertEqual(CityRuntimeEra(node: plot.node), .idle)
+                XCTAssertEqual(SiteState.Era(node: plot.node), .idle)
                 XCTAssertEqual(stages[plot.id], 0)
             } else {
-                XCTAssertEqual(CityRuntimeEra(node: plot.node), .kickoff)
+                XCTAssertEqual(SiteState.Era(node: plot.node), .kickoff)
             }
         }
         let updated = scape.updatingActivity(from: snapshot([node([job("10"), recent], used: 2)]))

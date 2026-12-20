@@ -16,7 +16,7 @@ struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDire
         world = snapshot
         power.world = snapshot
     }
-    var sites: [String: SiteLifecycle] { power.sites } }
+    var sites: [String: SiteState.Observation] { power.sites } }
 enum CityFantasyShowcase: String, CaseIterable, Sendable { case alien, meteor, zombies, kaijuBeam = "kaiju-beam", golemWard = "golem-ward", dragon, cthulhu, yellowKing = "yellow-king", eldritch }
 enum CityFantasyKind: String, CaseIterable, Sendable { case cthulhu, yellowKing, meteor, dragon, alien, zombie, fairyRing }
 struct CityFantasyFrame: Sendable, Equatable {
@@ -81,11 +81,11 @@ struct CityMythicSignals: Equatable, Sendable {
     var thermal: CityWorldDirector.KaijuLure?, cpuLoad = 0.0, shroud = false
     var freeGPUs: Int { max(0, totalGPUs - usedGPUs) }
     var freeFraction: Double { totalGPUs > 0 ? Double(freeGPUs) / Double(totalGPUs) : 0 }
-    static func make(scape: CityScape, vitals v: ClusterVitals, sites: [String: SiteLifecycle]) -> Self {
+    static func make(scape: CityScape, vitals v: ClusterVitals, sites: [String: SiteState.Observation]) -> Self {
         var s = Self(totalGPUs: v.totalGPUs, usedGPUs: v.usedGPUs, pendingGPU: v.pendingJobs)
         for p in scape.plots { if let site = sites[p.id] { s.record(p, site) } }
         return s }
-    mutating func record(_ p: CityPlot, _ site: SiteLifecycle) {
+    mutating func record(_ p: CityPlot, _ site: SiteState.Observation) {
         guard !site.fortified, let tier = site.health else { return }
         ruinTiers[p.id] = tier
         if tier.dark { ruinAprons.append(CityVoxelRuins.apron(of: p)) }
@@ -169,7 +169,7 @@ enum CityWorldDirector {
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], date: Date, reduceMotion still: Bool,
         showcase: CityFantasyShowcase?, wind: Double, events: [StampedWorldEvent], kaiju pose: KaijuPose, roarAt: Date?, burner: Date?,
-        telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], world: WorldSnapshot, decks: [String: SitePose]) -> CityWorldDirectives {
+        telemetry: CityTelemetryDirectives, sites: [String: SiteState.Observation], world: WorldSnapshot, decks: [String: SitePose]) -> CityWorldDirectives {
         let s = sky.signals
         var f = vignettes(layout: layout, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
         for i in f.meteors.indices { if let id = f.meteors[i].plotID { f.meteors[i].z = decks[id]?.deckZ ?? CityScale.plotSlabHeight } }
@@ -352,14 +352,14 @@ struct CityBlockPower {
     struct Failure { let age: TimeInterval, still: Bool
         var arc: Bool { !still && (age < 0.24 || (0.46..<0.65).contains(age)) }
         var strength: Double { min(1, (18 - age) / 6) } }
-    private(set) var sites: [String: SiteLifecycle] = [:]
+    private(set) var sites: [String: SiteState.Observation] = [:]
     fileprivate var world: WorldSnapshot?
     private var failures: [String: Failure] = [:], interference: WorldSpace.Hazards.Notice?, tick = 0
     private(set) var abyssEdge: CGPoint?
     var revision: UInt64 { world?.field.powerRevision ?? 0 }
     init() {}
     init(world: WorldSnapshot, ruinTiers: [String: RuinTier], events: [StampedWorldEvent], date: Date,
-         notice: WorldSpace.Hazards.Notice?, reduceMotion: Bool, sites: [String: SiteLifecycle], abyssEdge: CGPoint? = nil) {
+         notice: WorldSpace.Hazards.Notice?, reduceMotion: Bool, sites: [String: SiteState.Observation], abyssEdge: CGPoint? = nil) {
         (self.world, self.sites, self.abyssEdge, interference) = (world, sites, abyssEdge, notice)
         tick = notice == nil || reduceMotion ? 0 : Int(world.beat * 5)
         for e in events.reversed() { guard case let .jobFailedOrCancelled(_, ids, state) = e.event else { continue }
@@ -368,8 +368,8 @@ struct CityBlockPower {
             for id in ids where failures[id] == nil && ruinTiers[id] == nil && !wear(for: id).shellLost { failures[id] = .init(age: age, still: reduceMotion) }
         } }
     func wear(for id: String) -> Wear { sites[id]?.surfaceWear ?? 0 }
-    func economy(_ id: String) -> CityStateStyle.Economy { sites[id]?.economy ?? .none }
-    func street(_ point: CGPoint) -> CityStateStyle.Economy {
+    func economy(_ id: String) -> SiteState.Economy { sites[id]?.economy ?? .none }
+    func street(_ point: CGPoint) -> SiteState.Economy {
         guard let field = world?.field, let i = field.index(point) else { return .none }
         let ordinal = Int(field.frontage[i])
         return ordinal == 0 ? .none : economy(field.plotIDs[ordinal - 1])
@@ -656,7 +656,7 @@ extension CityWorldDirector {
         let start: Date, reasonText: String }
     enum UFOBeamTint: Sendable { case cyan, marigold, amber
         var rgb: UInt32 {
-            switch self { case .cyan: CityStateStyle.Pigment.work.enamel; case .marigold: CityStateStyle.Pigment.gold.enamel; case .amber: CityStateStyle.Pigment.wait.enamel }
+            switch self { case .cyan: SiteState.Pigment.work.enamel; case .marigold: SiteState.Pigment.gold.enamel; case .amber: SiteState.Pigment.wait.enamel }
         }
         var pigment: RGB { RGB(r: Double((rgb >> 16) & 255), g: Double((rgb >> 8) & 255), b: Double(rgb & 255)) } }
     struct UFOEvent: Equatable, Sendable { let x, y, altitude, beam: CGFloat

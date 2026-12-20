@@ -623,9 +623,7 @@ enum CityVoxelBuildings {
   private static let paper: UInt32 = 0xeed9ad, crownHeadroom = 151
   private static let courseHeight = Scale.storeyTexels
   static var maximumCourseRise: CGFloat { Scale.world(3 * courseHeight) }
-  enum State: String, Sendable { case free, allocated, drained, unknown, building
-    var acceptsOccupants: Bool { self == .free || self == .allocated } }
-  struct Activity { let state: State, heat: Int, owner: Bool
+  struct Activity { let state: SiteState.BuildingUse, heat: Int, owner: Bool
     var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: Wear = 0, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
     var integrity: Float = 1, embers: UInt8 = 0
     var intact: Bool { ruin == nil && decay < 0.10 && breaches.isEmpty } }
@@ -750,7 +748,7 @@ enum CityVoxelBuildings {
     func chimney(on roof: RoofSpan) -> Texel {
       let x = roof.x + roof.w * (cupola ? 19 : ridgeAlongX ? 28 : 48) / 100, y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 25) / 100)
       return .init(x, y, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28)) }
-    func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: CityRuntimeEra = .idle) -> Int {
+    func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: SiteState.Era = .idle) -> Int {
       let mast = fixtures.contains { if case .antennaMast = $0 { true } else { false } }, peak = roof.z + rise(of: roof)
       var top = peak + (mast || district == .metropolis ? 89 : cupola || turret ? 81 : 45)
       if era >= .campus { top = max(top, peak + 60) }
@@ -848,15 +846,15 @@ enum CityVoxelBuildings {
       (self.tiers, self.inventory) = (tiers, inventory)
       tierKey = tiers.map { "\($0.span.x),\($0.span.y),\($0.span.w),\($0.span.d),\($0.bottom),\($0.span.z)" }.joined(separator: ";") } }
   static func plan(for plot: CityPlot, building: BuildingSpec, slot: Int, stage: Int, condition: BuildingPlan.Condition,
-                   era: CityRuntimeEra, host: Bool, previous: BuildingPlan? = nil) -> BuildingPlan {
+                   era: SiteState.Era, host: Bool, previous: BuildingPlan? = nil) -> BuildingPlan {
     let id = BuildingID(plotID: plot.id, slot: slot), previous = previous.flatMap { $0.id == id ? $0 : nil }
     var design = previous?.pavilion?.design ?? Design(plot: plot, building: building, slot: slot)
     design.course = condition.course
     let (height, complete) = CityRenderer.pavilionHeight(design, building, stage: stage, progress: condition.progress.map { Double($0) / 8 })
-    let assigned = condition.progress != nil ? State.building : CalmCityStyle.buildingState(for: plot, slot: condition.remodel ? nil : slot)
+    let assigned = condition.progress != nil ? SiteState.BuildingUse.building : SiteState.buildingUse(plot, slot: condition.remodel ? nil : slot)
     let ruin = condition.collapsed.contains(slot) ? RuinTier.collapsed : condition.ruin, decay = condition.decay
     let look = BuildingPlan.Look(state: assigned, ruin: ruin, decay: decay, remodel: condition.remodel)
-    let painted: State = ruin.map { $0.dark ? .drained : .free } ?? (decay < 0.10 ? assigned : .free)
+    let painted: SiteState.BuildingUse = ruin.map { $0.dark ? .drained : .free } ?? (decay < 0.10 ? assigned : .free)
     let activity = Activity(state: painted, heat: 0, owner: false, ruin: ruin, decay: decay, remodel: look.remodel)
     let era = complete && activity.intact ? (host ? era : era == .kickoff ? .idle : min(era, .campus)) : .idle
     let host = complete && activity.intact && host
@@ -921,7 +919,7 @@ enum CityVoxelBuildings {
           for b in [Int(r.minY - envelope.maxY) - 1, Int(r.maxY - envelope.minY) + 1] where (lo.y...hi.y).contains(b) { ys.append(b) } }
         for a in xs { for b in ys { _ = consider(.init(a, b)) } } }
       return best } }
-  static func roofLayout(design: Design, building: BuildingSpec, activity: Activity, era: CityRuntimeEra, telemetry: Bool) -> RoofLayout {
+  static func roofLayout(design: Design, building: BuildingSpec, activity: Activity, era: SiteState.Era, telemetry: Bool) -> RoofLayout {
     let roof = design.top(building: building), rise = design.rise(of: roof)
     let dressed = era >= .settling && activity.ruin == nil && activity.state != .unknown && activity.state != .building, crowned = dressed && era >= .thriving
     var layout = RoofLayout()
@@ -1080,9 +1078,9 @@ enum CityVoxelBuildings {
           stone.window(&s, opening, 4, w - 6, 27, pane, 0x543F37, recess: 4) } } } } }
   static func repairBarrier(beacon: Bool) -> Voxels { .sculpt { s in
     for x in [-11, 9] { s.joint(.init(x - 3, -4, 0, 7, 8, 3, iron, .metal), .init(x, -2, 3, 3, 4, 15, timber, .wood)) }
-    s.box(-14, -2, 9, 28, 4, 7, CityStateStyle.Enamel.stalled, material: .wood)
+    s.box(-14, -2, 9, 28, 4, 7, SiteState.Enamel.stalled, material: .wood)
     for x in [-5, 2] { s.box(x, 2, 10, 3, 1, 5, ink) }
-    s.box(7, -3, 16, 7, 6, 5, CityStateStyle.Enamel.stalled, material: .glass, emission: beacon ? 245 : 15) } }
+    s.box(7, -3, 16, 7, 6, 5, SiteState.Enamel.stalled, material: .glass, emission: beacon ? 245 : 15) } }
   static let radarPedestalHeight = 16
   static func fanPhase(time: Double, utilization: Double, running: Bool) -> Int {
     guard running, utilization > 0 else { return 0 }
@@ -1131,12 +1129,12 @@ enum CityVoxelBuildings {
       return .init(x: origin.x + Scale.world(point.x), y: origin.y + Scale.world(point.y)) }
     func worldRect(origin: CGPoint, _ u: Int, _ v: Int, _ width: Int, _ depth: Int) -> CGRect {
       .citySpan(worldPoint(origin: origin, u, v), worldPoint(origin: origin, u + width, v + depth)) } }
-  static func scaffold(for design: Design, state: State, height: Int, complete: Bool, era: CityRuntimeEra, remodel: Bool = false) -> Scaffold? { let construction = state == .building || remodel
+  static func scaffold(for design: Design, state: SiteState.BuildingUse, height: Int, complete: Bool, era: SiteState.Era, remodel: Bool = false) -> Scaffold? { let construction = state == .building || remodel
     guard construction || (complete && era == .kickoff && state.acceptsOccupants) else { return nil }
     let workingHeight = remodel ? height : construction ? max(plinth, complete ? (plinth + height) * 2 / 3 : height) : plinth + (height - plinth) * 55 / 100
     return .init(design: design, height: workingHeight, wantsLift: construction) }
   static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec, height: Int, complete: Bool, scaffold: Bool, drained: Bool,
-               era: CityRuntimeEra = .idle, shellTop: Int? = nil) -> CGRect {
+               era: SiteState.Era = .idle, shellTop: Int? = nil) -> CGRect {
     let front = scaffold || era == .kickoff ? 41 : drained ? 36 : design.arcade ? 33 : 23, margin = scaffold ? 18 : 12, pallet = era == .kickoff ? design.kickoffPallet : nil
     let left = max(margin, pallet.map { 1 - $0.x } ?? 0), rear = max(margin, pallet.map { 1 - $0.y } ?? 0), right = max(margin + 4, pallet.map { $0.x + 15 - design.w } ?? 0)
     let bodyTop = shellTop ?? (complete ? design.maximumZ(on: design.top(building: building), fixtures: building.fixtures, era: era) : slab + height + 18)
@@ -1144,20 +1142,20 @@ enum CityVoxelBuildings {
     return CityWorldBox(x: origin.x - CGFloat(left) / texels, y: origin.y - CGFloat(rear) / texels, w: CGFloat(design.w + left + right) / texels,
               d: CGFloat(design.d + rear + front) / texels, z0: foundationZ, z1: CGFloat(top) / texels).projectedBounds }
   static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double,
-             era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] { let light = CityWindowLight(darkness: night)
+             era: SiteState.Era = .idle, layout planned: RoofLayout? = nil, plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] { let light = CityWindowLight(darkness: night)
     guard activity.breaches.isEmpty, light.isOn, activity.decay < 0.10, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
     let night = Float(light.amount), cold = activity.isStalled
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
-      return [.init(position: design.doorLamp, color: CityStateStyle.Code.draining.scene.pigment.enamel, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
+      return [.init(position: design.doorLamp, color: SiteState.Code.draining.scene.pigment.enamel, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
     guard activity.state == .allocated else { return [] }
-    var lights = [source(design.doorLamp, cold ? CityStateStyle.Enamel.stalled : CityStateStyle.Enamel.fan, 116, cold ? 0.12 : 0.60)]
+    var lights = [source(design.doorLamp, cold ? SiteState.Enamel.stalled : SiteState.Enamel.fan, 116, cold ? 0.12 : 0.60)]
     plan?.appendLights(to: &lights, emission: activity.emission)
     guard complete, activity.owner || era == .citadel else { return lights }
     let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
-    if activity.owner, let p = layout.point(for: .ownerLamp) { lights.append(source(XYZ(p), CityStateStyle.Enamel.owner, 110, 0.78)) }
+    if activity.owner, let p = layout.point(for: .ownerLamp) { lights.append(source(XYZ(p), SiteState.Enamel.owner, 110, 0.78)) }
     if era == .citadel, let crown = layout.crown { let top = design.spireTop(on: design.top(building: building), crown: crown)
-      lights.append(source(SIMD3(Float(crown.x), Float(crown.y), Float(top - 8)), cold ? CityStateStyle.Enamel.stalled : CityStateStyle.Enamel.fan, 170, 0.95)) }
+      lights.append(source(SIMD3(Float(crown.x), Float(crown.y), Float(top - 8)), cold ? SiteState.Enamel.stalled : SiteState.Enamel.fan, 170, 0.95)) }
     return lights }
   static func collapse(design: Design, height: Int) -> StructuralDamage {
     let wing = design.wing, frontage = RoofSpan(x: wing.x, y: wing.y, w: design.crossWing ? wing.frontWidth : wing.w, d: wing.d, z: slab + height)
@@ -1170,7 +1168,7 @@ enum CityVoxelBuildings {
     return design.tier(inset: inset, z: slab + max(plinth + 4, height)) }
   enum Layer { case combined, shell, fittings }
   static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
-            era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, masonry: Masonry? = nil, layer: Layer = .combined,
+            era: SiteState.Era = .idle, layout planned: RoofLayout? = nil, masonry: Masonry? = nil, layer: Layer = .combined,
             accretion: AccretionWord = .zero, accretionSockets: AccretionSockets? = nil, burnOverflow: Int = 0) -> Voxels {
     let ruin = activity.ruin, decay = activity.decay, healthy = ruin == nil && decay < 0.10, scaffold = healthy
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era, remodel: activity.remodel) : nil
@@ -1212,7 +1210,7 @@ enum CityVoxelBuildings {
                                storey: courseHeight, glow: activity.embers) }
     let char = Float(activity.soot) / 255
     return painter.stack.scorched(char: char, top: Float(slab) + Float(height) * (0.3 + 0.7 * Curve.ss(0, 0.6, char))) }
-  private struct Painter: CityVoxelMason { let design: Design, activity: Activity, era: CityRuntimeEra, scaffoldFace: ScaffoldFace?
+  private struct Painter: CityVoxelMason { let design: Design, activity: Activity, era: SiteState.Era, scaffoldFace: ScaffoldFace?
     var stack = Voxels(baseZ: slab)
     private var lush: Bool { era >= .thriving && !drained && !unknown }
     private var w: Int { design.w }
@@ -1608,7 +1606,7 @@ struct BuildingPlan: Sendable {
   private(set) var index: PavilionIndex?
   let id: BuildingID, rooms: [Room]
   enum Form: Equatable, Sendable { case intact(Int), scaffold(Int), shell(RuinTier, Int), rubble }
-  struct Look: Sendable { let state: Pavilion.State
+  struct Look: Sendable { let state: SiteState.BuildingUse
     var ruin: RuinTier?, decay: Wear = 0, remodel = false
     func matchesGeometry(of other: Self) -> Bool {
       ruin == other.ruin && decay == other.decay && remodel == other.remodel
@@ -1658,8 +1656,8 @@ struct BuildingPlan: Sendable {
                                      height: $0.height, anchor: socket($0.anchor)) }
     return moved
   }
-  private(set) var look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool
-  mutating func update(form: Form, bounds: CityWorldBox, solids: [CityWorldBox], look: Look, era: CityRuntimeEra, roof: Pavilion.RoofLayout?, telemetryRoof: Bool) {
+  private(set) var look: Look, era: SiteState.Era, roof: Pavilion.RoofLayout?, telemetryRoof: Bool
+  mutating func update(form: Form, bounds: CityWorldBox, solids: [CityWorldBox], look: Look, era: SiteState.Era, roof: Pavilion.RoofLayout?, telemetryRoof: Bool) {
     (self.form, physicalBounds, self.solids, self.look, self.era, self.roof, self.telemetryRoof) = (form, bounds, solids, look, era, roof, telemetryRoof) }
   var operational: Bool { if case .intact = form { look.ruin == nil && look.state == .allocated } else { false } }
   var roomCapacity: Int { operational ? rooms.count : 0 }
@@ -1667,7 +1665,7 @@ struct BuildingPlan: Sendable {
     return Pavilion.scaffold(for: pavilion.design, state: look.state, height: pavilion.height, complete: pavilion.complete, era: era, remodel: look.remodel) }
   init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, roofSockets: [RoofSocket],
        physicalBounds: CityWorldBox, pavilion: Pavilion.Masonry? = nil, form: Form? = nil, solids: [CityWorldBox]? = nil, masses: [Mass] = [],
-       civicTopology: CivicTopology? = nil, look: Look, era: CityRuntimeEra = .idle, roof: Pavilion.RoofLayout? = nil, telemetryRoof: Bool = false) {
+       civicTopology: CivicTopology? = nil, look: Look, era: SiteState.Era = .idle, roof: Pavilion.RoofLayout? = nil, telemetryRoof: Bool = false) {
     (self.id, self.pavilion, self.roofSockets, self.physicalBounds) = (id, pavilion, roofSockets, physicalBounds)
     self.civicTopology = civicTopology
     self.form = form ?? .intact(Scale.texels(physicalBounds.maxZ - physicalBounds.minZ))
@@ -1686,7 +1684,7 @@ struct BuildingPlan: Sendable {
       let design = current?.pavilion?.design ?? Pavilion.Design(plot: plot, building: building, slot: slot)
       return count + Pavilion.Masonry.completedRoomCount(design: design, building: building) } }
   static func plans(for plot: CityPlot, stage: Int, ruin: RuinTier?, reusing previous: [BuildingPlan] = [],
-                    condition: Condition? = nil, era: CityRuntimeEra = .idle) -> [BuildingPlan] {
+                    condition: Condition? = nil, era: SiteState.Era = .idle) -> [BuildingPlan] {
     let condition = condition ?? .init(ruin: ruin)
     if plot.isCivic { return [CityVoxelCivic.plan(for: plot, condition: condition)] }
     let old = previous.first.flatMap { $0.id.plotID == plot.id && $0.index?.matches(plot) == true ? $0.index : nil }
@@ -1747,7 +1745,7 @@ struct RoomEmissionMask: Hashable, Sendable {
   func contains(_ group: Int) -> Bool { let i = group - 1
     return i >= 0 && i >> 6 < words.count && words[i >> 6] & (1 << (i & 63)) != 0 }
   func color(_ group: Int, reflective: UInt32) -> UInt32 {
-    typealias Enamel = CityStateStyle.Enamel
+    typealias Enamel = SiteState.Enamel
     func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
     switch UInt16(group) {
     case Self.fins: return material.heatLight.color(reflective: reflective, warm: Enamel.heat)

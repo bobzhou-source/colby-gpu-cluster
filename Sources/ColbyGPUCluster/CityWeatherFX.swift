@@ -292,11 +292,6 @@ enum CalmCityStyle {
     static let lavender = RGB(r: 150, g: 144, b: 176), blossom = RGB(r: 226, g: 156, b: 152)
     static let sun = RGB(r: 240, g: 196, b: 104), moon = RGB(r: 240, g: 234, b: 210)
     static let leaf = RGB(r: 116, g: 152, b: 98), leafDeep = RGB(r: 70, g: 112, b: 92)
-    static func buildingState(for plot: CityPlot, slot: Int? = nil) -> CityVoxelBuildings.State {
-        if plot.node.cityOutage { return .drained }
-        if plot.facts.status == .unknown { return .unknown }
-        if slot == 0, plot.mode != .closed, plot.mode != .unknown, plot.facts.jobs.contains(where: { $0.state == "CONFIGURING" || $0.state == "STARTING" }) { return .building }
-        return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
     static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) } }
 
 
@@ -566,7 +561,7 @@ enum CityWeatherFX {
         reduceMotion || Motion.wave(time, hz: 6.2 / (2 * .pi), phase: noise(hash(Int(p.x * 4), Int(p.y * 4)), 9) * 2 * .pi) > 0
     }
     static func drawIslandCrystalGlow(context: inout CityInk, at p: CGPoint, load: Double,
-                                      time: TimeInterval, era: CityRuntimeEra, crystalBlue: Bool) {
+                                      time: TimeInterval, era: SiteState.Era, crystalBlue: Bool) {
         let maturity = Double(era.rawValue) / 5, pulse = 0.85 + 0.15 * Motion.wave(time, hz: 2.2 / (2 * .pi))
         let glow = min(1, (0.16 + 0.62 * Curve.unit(load) + 0.24 * maturity) * pulse)
         let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)

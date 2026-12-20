@@ -479,9 +479,9 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertEqual(landing.target(for: occupied, ruin: nil).u, 0.7, accuracy: 0.001)
         XCTAssertEqual(landing.target(for: occupied, ruin: .abandoned).h, 0)
         let capacity = occupied.capacity
-        XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 1), 4)
-        XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 99), capacity.stations)
-        let steps = (0...8).map { CityStateStyle.Progression.crew.count(capacity, $0) }
+        XCTAssertEqual(SiteState.Progression.crew.count(capacity, 8, jobs: 1), 4)
+        XCTAssertEqual(SiteState.Progression.crew.count(capacity, 8, jobs: 99), capacity.stations)
+        let steps = (0...8).map { SiteState.Progression.crew.count(capacity, $0) }
         XCTAssertEqual(steps, steps.sorted())
     }
 
@@ -689,7 +689,7 @@ final class CrewLedgerTests: XCTestCase {
         let graph = agents.navGraph, camps = paths.campgrounds.map(\.center)
         let plot = try XCTUnwrap(city.plots.first { !$0.isCivic })
         let destination = try XCTUnwrap(graph.nodes.first { $0.kind == .islandLanding }?.id ?? graph.transitHub)
-        let sites = [plot.id: SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 43_199)]
+        let sites = [plot.id: SiteState.Observation(occupancy: .free, lastConfirmedBusyAt: now - 43_199)]
         var drivers = CityAgentDrivers()
         func step(_ t: Double) -> [CityAgentFrame] {
             drivers.roster.reconcile([plot], sites: sites, camps: camps, date: now + t)

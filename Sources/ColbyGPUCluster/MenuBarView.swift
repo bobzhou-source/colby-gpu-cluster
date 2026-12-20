@@ -46,7 +46,7 @@ struct AppPalette {
     func display(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font { .system(size: size, weight: weight, design: displayDesign).monospacedDigit() }
     func text(_ size: CGFloat, weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: textDesign).monospacedDigit() }
     func status(_ status: NodeStatus) -> Color {
-        let inks = CityStateStyle.Code.status(status).scene.pigment.inks
+        let inks = SiteState.Code.status(status).scene.pigment.inks
         return adapts ? .adaptive(light: inks.paper, dark: inks.dark) : Color(hex: inks.dark)
     }
     func ink(_ title: String, _ size: CGFloat, _ weight: Font.Weight, _ color: Color) -> Text { Text(title).font(text(size, weight: weight)).foregroundStyle(color) }
@@ -625,7 +625,7 @@ struct CityHUDModel {
     struct JobRow: Identifiable {
         let id, user, name: String, requestText: String?, remainingText: String, timingDetail: String, progress: Double?
     }
-    private static let uses: [CityMode: String] = [.vacant: "Vacant", .closed: "Unavailable", .unknown: "Usage unknown"]
+    private static let uses: [SiteState.Mode: String] = [.vacant: "Vacant", .closed: "Unavailable", .unknown: "Usage unknown"]
     let nodeName, hardwareText, statusText, stateLabel, command: String
     let plotContext: (caption: String, detail: String)?, partitionText: String?, unavailabilityReason: String?, statusKey: NodeStatus
     let meters: [Meter], ownJobs: [JobRow], otherJobs: [JobRow], isVacant: Bool

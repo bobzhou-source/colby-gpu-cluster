@@ -37,9 +37,9 @@ enum CityVoxelCivic {
     }
     struct Look {
         enum Entrance { case shut, open }
-        let state: CityVoxelBuildings.State, entrance: Entrance, ruin: RuinTier?, decay: Wear, crashed: Bool
+        let state: SiteState.BuildingUse, entrance: Entrance, ruin: RuinTier?, decay: Wear, crashed: Bool
         var foundry: Foundry?
-        init(state: CityVoxelBuildings.State, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: Wear = 0, crashed: Bool = false) {
+        init(state: SiteState.BuildingUse, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: Wear = 0, crashed: Bool = false) {
             (self.state, self.ruin, self.decay, self.crashed) = (state, ruin, decay, crashed)
             self.entrance = crashed || ruin != nil || state == .drained || decay >= 0.10 ? .shut : entrance }
         func silhouetteKey(_ type: CivicArchetype, silo: Bool = false) -> String {
@@ -128,7 +128,7 @@ enum CityVoxelCivic {
         return (type, type.halls.indices.map { hall(type, look: look, courtyardWing: $0).worldBox(at: hallPivot(type)) }
                 + [silo(type, look: look).worldBox(at: siloPivot(type))]) })
     static func plan(for plot: CityPlot, condition: BuildingPlan.Condition) -> BuildingPlan {
-        let type = plot.civicArchetype, model = layout(type), state = CalmCityStyle.buildingState(for: plot)
+        let type = plot.civicArchetype, model = layout(type), state = SiteState.buildingUse(plot)
         let z = condition.deckZ ?? CivicArchetype.slabHeight, ruin = condition.collapsed.contains(0) ? RuinTier.collapsed : condition.ruin
         let datum = CityWorldAnchor(x: plot.x + model.pivot.x, y: plot.y + model.pivot.y, z: z)
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
@@ -762,7 +762,7 @@ private extension Mason {
                 // A hooded lantern, not a red fault beacon. Louvres open from the bottom up.
                 course(r-rib, sill, eave-sill, .glass(color, glow / 3))
                 for tier in 0..<bands {
-                    let pitch = (eave - sill) / CityStateStyle.lensBands
+                    let pitch = (eave - sill) / SiteState.lensBands
                     course(r-rib, sill + tier * pitch, pitch - 1, lamp)
                 }
                 for side in [-1, 1] {
@@ -812,9 +812,9 @@ extension CityRenderer {
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
         let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
         let dark = plot.facts.outage == nil && power.economy(plot.id).dark
-        let color = dark ? CityStateStyle.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial
-        let bands = active ? CityStateStyle.louvres(plot.facts.scheduledFill) : 0
-        let glow = dark ? 0 : CityStateStyle.beacon(status, night: sample.night > 0.5)
+        let color = dark ? SiteState.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial
+        let bands = active ? SiteState.louvres(plot.facts.scheduledFill) : 0
+        let glow = dark ? 0 : SiteState.beacon(status, night: sample.night > 0.5)
         let time = voxelFrame?.time ?? 0, turning = power.economy(plot.id).powered && !reduceMotion && active
         let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
         let key = "landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(form.sockets.count)"
@@ -1130,7 +1130,7 @@ extension CityRenderer {
         case nil: return
         }
         let pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
-        let at = IsoProjection.project(pivot.x, pivot.y), state = CalmCityStyle.buildingState(for: plot)
+        let at = IsoProjection.project(pivot.x, pivot.y), state = SiteState.buildingUse(plot)
         var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         look.foundry = Civic.Foundry(plot.node)
         let word = silo ? .zero : accretion, suffix = ".part.\(wing ?? type.halls.count)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
@@ -1174,7 +1174,7 @@ extension CityRenderer {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
             return (.init(plan: nil, occupied: [], powered: warning > 0, light: light, material: .init(warning: warning)), lamps * Float(warning) / 8) }
         guard power.economy(plot.id).powered else { return (.empty, 0) }
-        let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state.acceptsOccupants
+        let state = look?.state ?? SiteState.buildingUse(plot), active = state.acceptsOccupants
         return (.init(plan: nil, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         let light = CityWindowLight(darkness: field.sample.night)

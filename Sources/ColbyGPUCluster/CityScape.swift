@@ -32,7 +32,6 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSee
     func withHeight(_ scale: CGFloat) -> Self { var building = self
         building.h *= scale
         return building } }
-enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
 extension ClusterNode {
     /// Slurm blocks new allocations on reserved hosts, even when existing jobs are healthy.
     // Scheduler flags such as IDLE+DRAIN survive a normalized idle display status.
@@ -294,7 +293,33 @@ struct SiteCapacity: Equatable, Sendable {
 }
 /// Two progressions within a site, not new availability states. Visible
 /// figures are a sample of the conserved population, not extra job claims.
-enum CityStateStyle {
+extension SiteState {
+    enum Era: Int, CaseIterable, Comparable, Hashable, Sendable {
+        case idle, kickoff, settling, campus, thriving, citadel
+        init(elapsedSeconds: Int?) { guard let seconds = elapsedSeconds, seconds > 0 else { self = .idle; return }
+            self = switch seconds {
+            case ..<600: .kickoff
+            case ..<3_600: .settling
+            case ..<14_400: .campus
+            case ..<43_200: .thriving
+            default: .citadel } }
+        init(node: ClusterNode) { self.init(elapsedSeconds: Self.runningSeconds(of: node).map { max(1, $0) }) }
+        private static func runningSeconds(of node: ClusterNode) -> Int? {
+            node.jobs.lazy.filter { $0.state == "RUNNING" }.map { $0.elapsedSeconds ?? 0 }.max() }
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+        var title: String { switch self {
+            case .idle: "Idle"; case .kickoff: "Kickoff"
+            case .settling: "Settling"; case .campus: "Campus"
+            case .thriving: "Thriving"; case .citadel: "Citadel" } }
+        var stages: ClosedRange<Int> { switch self {
+            case .idle: 0...CityDensity.stageCount; case .kickoff: 0...3
+            case .settling: 2...5; case .campus: 4...7
+            case .thriving: 6...9; case .citadel: 8...CityDensity.stageCount } }
+        static func label(for node: ClusterNode) -> String? { guard let seconds = runningSeconds(of: node) else { return nil }
+            let era = Era(elapsedSeconds: max(1, seconds))
+            return seconds > 0 ? "\(DurationText.compact(seconds)) · \(era.title)" : era.title } }
+}
+extension SiteState {
     // Each condition describes real equipment and activity. Exact distinctions stay in the inspector.
     enum Pigment: Sendable {
         case available, work, haze, gold, queue, reserve, wait, fault
@@ -361,12 +386,6 @@ enum CityStateStyle {
             return blend(r) << 16 | blend(g) << 8 | blend(b)
         }
     }
-    struct Scene: Sendable {
-        let pigment: Pigment, label, reading: String
-        init(_ pigment: Pigment, _ label: String, _ reading: String) {
-            self.pigment = pigment; self.label = label; self.reading = reading
-        }
-    }
     enum Code: Int, CaseIterable, Sendable {
         case idle, reopening, active, unknown, mine, other, unattributed, queued
         case held, locked, boarding, upcoming, reserved, maintenance, stalled
@@ -374,79 +393,79 @@ enum CityStateStyle {
         case failed, wreck, starting, ending, lease, partial
         case running, completed, cancelled, jobError, preparing, relay, closing, stageError
         var mask: UInt64 { 1 << rawValue }
-        var scene: Scene {
+        var scene: (pigment: Pigment, label: String, reading: String) {
             switch self {
-            case .idle: .init(.available, "Idle · no units allocated",
+            case .idle: (.available, "Idle · no units allocated",
                 "Working windows and site lights are dark, motors stopped and shutters closed. Idle buildings stay intact.")
-            case .reopening: .init(.work, "Reopening",
+            case .reopening: (.work, "Reopening",
                 "The first arriving job opens the workshop. Shutters and lights follow live allocation immediately.")
-            case .active: .init(.work, "Allocated",
+            case .active: (.work, "Allocated",
                 "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
-            case .unknown: .init(.haze, "Not reported",
+            case .unknown: (.haze, "Not reported",
                 "Unreported usage. A veiled site has no reliable fill estimate; it is not necessarily idle.")
-            case .mine: .init(.gold, "My job",
+            case .mine: (.gold, "My job",
                 "A gold pennant flies above work assigned to you. On a stalled site it hangs still.")
-            case .other: .init(.work, "Other user",
+            case .other: (.work, "Other user",
                 "Workshops are occupied without your pennant. Check the inspector for the assigned user.")
-            case .unattributed: .init(.haze, "Owner unknown",
+            case .unattributed: (.haze, "Owner unknown",
                 "Occupied space without a confirmed owner looks like other allocated space. Hover for the attribution.")
-            case .queued: .init(.queue, "Queued",
+            case .queued: (.queue, "Queued",
                 "One waiting party per pending scheduler row. Only an explicitly required destination gets a local queue.")
-            case .held: .init(.queue, "Held",
+            case .held: (.queue, "Held",
                 "A hold delays entry. Side rails stay up, and crates wait at the staging area.")
-            case .locked: .init(.queue, "Long queue",
+            case .locked: (.queue, "Long queue",
                 "The lead ticket is over two hours old. A double rail and shelter indicate a long wait, not a fault.")
-            case .boarding: .init(.queue, "Boarding",
+            case .boarding: (.queue, "Boarding",
                 "Passengers and freight gather by the gate for imminent entry. Look for the loading ramp.")
-            case .upcoming: .init(.reserve, "Reservation due",
+            case .upcoming: (.reserve, "Reservation due",
                 "A broken indigo rail marks a future reservation. Hover for the schedule.")
-            case .reserved: .init(.reserve, "Reserved",
+            case .reserved: (.reserve, "Reserved",
                 "An unbroken rail closes off reserved space. Long reservations also reinforce the perimeter.")
-            case .maintenance: .init(.reserve, "Maintenance",
+            case .maintenance: (.reserve, "Maintenance",
                 "A clean work cordon keeps residents clear of planned repairs. It does not signal failure.")
-            case .stalled: .init(.wait, "Stalled",
+            case .stalled: (.wait, "Stalled",
                 "Lights dim and the flag goes limp, but the allocated space remains occupied.")
-            case .stale: .init(.haze, "Stale reading",
+            case .stale: (.haze, "Stale reading",
                 "Fog or the last known scene replaces a fresh reading. The inspector distinguishes missing readings from zero.")
-            case .hot: .init(.wait, "Hot",
+            case .hot: (.wait, "Hot",
                 "Exhaust and deck lift respond to heat. A hot tower can attract the thermal beast.")
-            case .limited: .init(.wait, "Throttling",
+            case .limited: (.wait, "Throttling",
                 "Cooling equipment stays busy as clocks fall behind demand. Hover distinguishes throttling from heat.")
-            case .fault: .init(.fault, "Hardware warning",
+            case .fault: (.fault, "Hardware warning",
                 "A red fault strobe warns of device trouble. Host evidence alone cannot identify the affected board.")
-            case .draining: .init(.reserve, "Draining",
+            case .draining: (.reserve, "Draining",
                 "Entrances close while existing shifts finish. New jobs cannot enter.")
-            case .drained: .init(.reserve, "Drained",
+            case .drained: (.reserve, "Drained",
                 "The site stops admitting work. Shuttered rooms can weather until service returns.")
-            case .down: .init(.haze, "Down",
+            case .down: (.haze, "Down",
                 "An offline host goes dark. Prolonged outages damage the shell; the inspector distinguishes the cause.")
-            case .failed: .init(.fault, "Failed",
+            case .failed: (.fault, "Failed",
                 "A failed machine goes dark and may trigger emergency activity. Hover distinguishes failure from an offline host.")
-            case .wreck: .init(.fault, "Structural damage",
+            case .wreck: (.fault, "Structural damage",
                 "A damaged roof or collapsed structure records a simulated impact, not necessarily a scheduler failure.")
-            case .starting: .init(.work, "Starting",
+            case .starting: (.work, "Starting",
                 "A scaffold and crew prepare the first work site while the job starts.")
-            case .ending: .init(.gold, "Completing",
+            case .ending: (.gold, "Completing",
                 "Freight waits for pickup as work winds down. A release estimate alone is not a confirmed job exit.")
-            case .running: .init(.work, "Running",
+            case .running: (.work, "Running",
                 "Active crews and lit rooms share the allocation scene. Hover separates running jobs from held space.")
-            case .completed: .init(.available, "Job finished",
+            case .completed: (.available, "Job finished",
                 "A successful final departure can bring a meteor. Hover shows a recent exit even after new work arrives.")
-            case .cancelled: .init(.haze, "Job cancelled",
+            case .cancelled: (.haze, "Job cancelled",
                 "A cancelled job leaves quietly. Check recent departures on hover; no failure is implied.")
-            case .jobError: .init(.wait, "Job error",
+            case .jobError: (.wait, "Job error",
                 "An unsuccessful job exit can bring an outbreak. Hover distinguishes a job failure from machine trouble.")
-            case .preparing: .init(.reserve, "Lease preparing",
+            case .preparing: (.reserve, "Lease preparing",
                 "A lease is acquiring resources. The yard keeps its actual occupancy until admission.")
-            case .relay: .init(.reserve, "Lease relay",
+            case .relay: (.reserve, "Lease relay",
                 "A successor waits for handoff. Incoming freight does not mean a second worker is running.")
-            case .closing: .init(.reserve, "Lease ending",
+            case .closing: (.reserve, "Lease ending",
                 "The lease is retiring or has less than thirty minutes left without a successor. Hover for its actual expiry.")
-            case .stageError: .init(.wait, "Step error",
+            case .stageError: (.wait, "Step error",
                 "The last step exited unsuccessfully. The workshop keeps its allocation; check the exit on hover.")
-            case .lease: .init(.reserve, "Lease",
+            case .lease: (.reserve, "Lease",
                 "A retained workshop can hold space without running work. Hover for the lease stage.")
-            case .partial: .init(.work, "Partly free",
+            case .partial: (.work, "Partly free",
                 "Some resources remain available. The open bays and occupied rooms follow the allocated share.")
             }
         }
@@ -522,7 +541,7 @@ enum CityStateStyle {
         static let fan = Code.active.scene.pigment.enamel, heat = Code.hot.scene.pigment.enamel
         static let owner = Code.mine.scene.pigment.enamel, stalled = Code.stalled.scene.pigment.enamel
         static let door = Code.active.scene.pigment.inks.paper
-        static func diode(_ state: CityVoxelBuildings.State, stalled: Bool, heat: Float) -> Color? {
+        static func diode(_ state: SiteState.BuildingUse, stalled: Bool, heat: Float) -> Color? {
             switch state {
             case .free: Code.idle.scene.pigment.color
             case .building: Code.starting.scene.pigment.color
@@ -596,7 +615,7 @@ enum CityStateStyle {
               "Each waiting party stands for one pending job. Each customer at a workshop stands for one job assigned to that host."),
         .init(.activity, "Camps and packing", "Camps.reconcile",
               "Tents house displaced crews. A packing tent is leaving. Failed jobs separately add visitor demand in pairs over the last day. Count the residents in hover, not the tents."),
-        .init(.activity, "Onlookers", "CityStateStyle.audienceLimit",
+        .init(.activity, "Onlookers", "SiteState.audienceLimit",
               "At most \(audienceLimit) people per active spectacle. They come from nearby residents, not a separate population."),
         .init(.activity, "Fans, vaults and cables", "SlotEvidence",
               "Cooling, memory, transfers and links accumulate from device evidence. Bigger fittings mean sustained pressure, not an exact bandwidth."),
@@ -608,7 +627,7 @@ enum CityStateStyle {
               "CPU demand raises a deck. GPU heat combines thermometers and power when available. Lifts ease into place, so the exact height can differ from current demand."),
         .init(.activity, "Shift fatigue", "DurationBank",
               "Sustained verified work under heat builds soot, steam and tired crews. Months of strain can still change a site; recovery takes time."),
-        .init(.activity, "Wear and recovery", "SiteLifecycle",
+        .init(.activity, "Wear and recovery", "SiteState.Observation",
               "Structural wear follows outages, not idle time. Hover for the latest wear."),
         .init(.activity, "Recent visitors", "allocation_history.windows.24h.users",
               "One parked visitor car per distinct scheduler user in the last day, limited to this host's legal bays. Hover for the number shown."),
@@ -683,7 +702,7 @@ struct SiteFacts: Sendable {
         var tier: RuinTier {
             switch self { case .draining: .quarantined; case .drained: .abandoned; case .failed, .down: .collapsed }
         }
-        var code: CityStateStyle.Code {
+        var code: SiteState.Code {
             switch self { case .draining: .draining; case .drained: .drained; case .failed: .failed; case .down: .down }
         }
         static func read(_ node: ClusterNode) -> Self? {
@@ -708,8 +727,8 @@ struct SiteFacts: Sendable {
             return node.jobs.contains { $0.state == "RUNNING" } ? .draining : .drained
         }
     }
-    let availability: Availability?, outage: CityStateStyle.Code?
-    var localCode: CityStateStyle.Code {
+    let availability: Availability?, outage: SiteState.Code?
+    var localCode: SiteState.Code {
         switch mode {
         case .vacant: .idle; case .lit: .active; case .half: .partial
         case .unknown: .unknown; case .closed: outage ?? .drained
@@ -723,10 +742,10 @@ struct SiteFacts: Sendable {
     let jobs: [ClusterJob], status: NodeStatus, chip: CPUHardware?
     // Host allocation is a scheduler summary, never a per-device utilization reading.
     let hostAllocation, allocatedCompute: Double?
-    let mode: CityMode
+    let mode: SiteState.Mode
     var occupied: Bool { mode == .lit || mode == .half }
     var scheduledFill: Double { allocatedCompute ?? 0 }
-    static func units(_ node: ClusterNode) -> CityStateStyle.Economy.Units? {
+    static func units(_ node: ClusterNode) -> SiteState.Economy.Units? {
         if node.kind == .cpu {
             guard let total = node.cpu?.total, total > 0, let used = node.cpu?.allocated,
                   (0...total).contains(used) else { return nil }
@@ -749,7 +768,7 @@ struct SiteFacts: Sendable {
     static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
     /// Only a binding on this slot can light it. A sibling's jobs and their
     /// host RAM allocation are not evidence that this GPU is occupied.
-    static func mode(for node: ClusterNode, slotUsed: Bool? = nil, jobsHeld: Bool = false) -> CityMode {
+    static func mode(for node: ClusterNode, slotUsed: Bool? = nil, jobsHeld: Bool = false) -> SiteState.Mode {
         if node.cityOutage { return .closed }
         guard node.status != .unknown else { return .unknown }
         let compute = node.kind == .cpu ? fraction(node.cpu) : slotUsed.map { $0 ? 1.0 : 0 }
@@ -759,7 +778,7 @@ struct SiteFacts: Sendable {
         if band <= 0 && !jobsHeld { return .vacant }
         return band == 4 ? .lit : .half
     }
-    init(_ node: ClusterNode, mode: CityMode? = nil) {
+    init(_ node: ClusterNode, mode: SiteState.Mode? = nil) {
         (cpu, memory, jobs, status, chip) = (node.cpu, node.memoryMB, node.jobs, node.status, node.cpuHardware)
         hostTelemetry = node.hostTelemetry
         let condition = Availability.read(node)
@@ -790,12 +809,12 @@ struct CityPlot: Identifiable, Sendable {
     let gpuIndex, gpuCount: Int, plotID: String, x, y, w, d: CGFloat
     let landform: CivicLandform?
     var civicLandform: CivicLandform { landform! }
-    var mode: CityMode { facts.mode }
+    var mode: SiteState.Mode { facts.mode }
     fileprivate(set) var buildings: [BuildingSpec]
     let hasCrane: Bool, trees: [Tree], shops: [ShopSpec], isOODCivic, isDebugCivic: Bool
     init(node: ClusterNode, bindingConfidence: BindingConfidence = .hostOnly, gres: GPUResource? = nil,
          gpuIndex: Int, gpuCount: Int, plotID: String? = nil, x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat,
-         mode: CityMode, buildings: [BuildingSpec], hasCrane: Bool, trees: [Tree] = [], shops: [ShopSpec] = [], capacity: SiteCapacity? = nil) {
+         mode: SiteState.Mode, buildings: [BuildingSpec], hasCrane: Bool, trees: [Tree] = [], shops: [ShopSpec] = [], capacity: SiteCapacity? = nil) {
         facts = SiteFacts(node, mode: mode)
         self.capacity = capacity ?? SiteCapacity(node, slots: gpuCount, resource: gres ?? node.gres.first, fallback: CGSize(width: w, height: d))
         (self.node, self.bindingConfidence, self.gres) = (node, bindingConfidence, gres ?? node.gres.first)
@@ -1636,7 +1655,7 @@ struct Camps: Equatable, Sendable {
         if ids.isEmpty { return crew.isEmpty ? "No crews laid off" : "Back to work · " + crew.map(\.plot).joined(separator: ", ") }
         return "\(ids.count) \(ids.count == 1 ? "crew" : "crews") laid off · \(ids.joined(separator: ", ")) · waiting for work" }
     mutating func finish(_ ids: Set<String>) { for i in groups.indices { groups[i].removeAll { $0.pack != nil && ids.contains($0.plot) } } }
-    mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteLifecycle], camps: [CGPoint], date: Date, labor: LaborLedger? = nil) {
+    mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteState.Observation], camps: [CGPoint], date: Date, labor: LaborLedger? = nil) {
         if let labor {
             reconcilePeople(plots, camps: camps, date: date, labor: labor)
             return

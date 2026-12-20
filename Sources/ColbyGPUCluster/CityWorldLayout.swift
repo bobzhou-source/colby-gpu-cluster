@@ -1694,7 +1694,7 @@ struct WorldField: Sendable {
       speed += (target - speed) * Curve.lag(dt, 1.5 * Double(hops))
       phase += dt * speed * Double(Structure.spanSpeed(Float(integrity.x)))
     }
-    static func links(scape: CityScape, sites: [String: SiteLifecycle], telemetry: GPUTelemetrySnapshot) -> [Self] {
+    static func links(scape: CityScape, sites: [String: SiteState.Observation], telemetry: GPUTelemetrySnapshot) -> [Self] {
       var edges = [Self](), seen = Set<UInt64>()
       let plots = scape.plots, indices = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, $0) })
       func join(_ lhs: String, _ rhs: String, fabric: Bool) {
@@ -1751,7 +1751,7 @@ struct WorldField: Sendable {
   private(set) var streetSolids = WorldSpace.Statics()
   var districtSolids = WorldSpace.Statics(), districts = [CityDistrictClusters.Placement]()
   private var districtWords = [UInt64]()
-  mutating func growDistricts(_ plots: [CityPlot], sites: [String: SiteLifecycle], paths: CitySceneStaticPaths) {
+  mutating func growDistricts(_ plots: [CityPlot], sites: [String: SiteState.Observation], paths: CitySceneStaticPaths) {
     let graph = paths.pathGraph
     let inputs = plots.compactMap { p -> CityDistrictClusters.Plot? in
       guard !p.isCivic, let site = sites[p.id] else { return nil }
@@ -1773,7 +1773,7 @@ struct WorldField: Sendable {
       heat[edge.a] -= q; heat[edge.b] += q
     }
   }
-  mutating func configureConduits(_ links: [Conduit], sites: [String: SiteLifecycle]) {
+  mutating func configureConduits(_ links: [Conduit], sites: [String: SiteState.Observation]) {
     let previous = Dictionary(uniqueKeysWithValues: conduits.map { ($0.id, $0) })
     conduits = links; circuitGain.removeAll(keepingCapacity: true)
     for (i, id) in plotIDs.enumerated() {

@@ -90,8 +90,8 @@ struct CityVoxelStack: Sendable {
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
     // Dress the authored panes, not a second wall. This runs on a geometry
     // cache miss, before rasterization; the original masonry and supports stay.
-    mutating func tenancy(_ economy: CityStateStyle.Economy, ground: Bool = false) {
-        typealias Paint = CityStateStyle.Mill
+    mutating func tenancy(_ economy: SiteState.Economy, ground: Bool = false) {
+        typealias Paint = SiteState.Mill
         guard let units = economy.panes, !boxes.isEmpty else { return }
         let fade = economy.fade ?? 0
         if ground && fade == 0 { return }

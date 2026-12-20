@@ -60,7 +60,7 @@ enum CityDensity {
         return Int(min(1, progress) * Double(stageCount)) }
     static func stage(for node: ClusterNode) -> Int {
         let progressStage = stage(progress: node.jobs.lazy.filter { $0.state == "RUNNING" }.compactMap(\.progress).max())
-        return progressStage.clamped(to: CityRuntimeEra(node: node).stages) }
+        return progressStage.clamped(to: SiteState.Era(node: node).stages) }
     static func isRevealed(_ revealStage: Int, at stage: Int) -> Bool { revealStage <= stage }
     static func revealStage(index: Int, baseline: Int, total: Int) -> Int { guard index >= baseline, total > baseline else { return 0 }
         let extras = total - baseline
@@ -72,30 +72,6 @@ enum CityDensity {
         guard steps > 0 else { return tierCount }
         let progressed = min(stage - revealStage, steps)
         return 1 + (progressed * (tierCount - 1)) / steps } }
-enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
-    case idle, kickoff, settling, campus, thriving, citadel
-    init(elapsedSeconds: Int?) { guard let seconds = elapsedSeconds, seconds > 0 else { self = .idle; return }
-        self = switch seconds {
-        case ..<600: .kickoff
-        case ..<3_600: .settling
-        case ..<14_400: .campus
-        case ..<43_200: .thriving
-        default: .citadel } }
-    init(node: ClusterNode) { self.init(elapsedSeconds: Self.runningSeconds(of: node).map { max(1, $0) }) }
-    private static func runningSeconds(of node: ClusterNode) -> Int? {
-        node.jobs.lazy.filter { $0.state == "RUNNING" }.map { $0.elapsedSeconds ?? 0 }.max() }
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-    var title: String { switch self {
-        case .idle: "Idle"; case .kickoff: "Kickoff"
-        case .settling: "Settling"; case .campus: "Campus"
-        case .thriving: "Thriving"; case .citadel: "Citadel" } }
-    var stages: ClosedRange<Int> { switch self {
-        case .idle: 0...CityDensity.stageCount; case .kickoff: 0...3
-        case .settling: 2...5; case .campus: 4...7
-        case .thriving: 6...9; case .citadel: 8...CityDensity.stageCount } }
-    static func label(for node: ClusterNode) -> String? { guard let seconds = runningSeconds(of: node) else { return nil }
-        let era = CityRuntimeEra(elapsedSeconds: max(1, seconds))
-        return seconds > 0 ? "\(DurationText.compact(seconds)) · \(era.title)" : era.title } }
 enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool? }
 /// The live simulation is transferred once into a serial consumer. Ingress,
@@ -429,7 +405,7 @@ struct CitySceneView: View {
             .reduce(staticPaths.projectedGroundBounds) { $0.union($1) } } }
 
 private struct CityKey: View {
-    private typealias Style = CityStateStyle
+    private typealias Style = SiteState
     @State private var page = Style.Page.status
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -596,7 +572,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     var stops = CityRenderBenchmark.stops(publication.frame, layout.scape, layout.paths)
                     // Quiet polls still have live allocations worth inspecting. Incidents always take priority.
                     if stops.isEmpty {
-                        for plot in layout.scape.plots where plot.facts.jobs.contains(where: \.holdsAllocation) || plot.mode == .lit || plot.mode == .half {
+                        for plot in layout.scape.plots where plot.facts.jobs.contains(where: \.holdsAllocation) || plot.facts.occupied {
                             let p = plot.footprint.cityCenter, z = publication.frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight
                             stops.append(.init(kind: "allocation", id: plot.id, focus: IsoProjection.project(p.x, p.y, z))) } }
                     if !stops.isEmpty { let stop = stops[index % stops.count]

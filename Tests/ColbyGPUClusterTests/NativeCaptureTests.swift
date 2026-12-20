@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class NativeCaptureTests: XCTestCase {
     func testWorldTreatmentsKeepWarningsAndQueuesSeparate() {
-        typealias Style = CityStateStyle
+        typealias Style = SiteState
         var observations = Style.Marks()
         observations.add(.idle); observations.add(.hot); observations.add(.fault)
         XCTAssertEqual(observations.first, .fault)
@@ -17,7 +17,7 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertEqual((1...4).map { Style.louvres(Double($0) / 4) }, [1, 2, 3, 4])
     }
     func testConvoyGateClearsPeopleAndUsesTheSameWorldHullForBothJobs() {
-        for gate in CityStateStyle.Gate.allCases where gate.lamp {
+        for gate in SiteState.Gate.allCases where gate.lamp {
             let box = CityVoxelProps.reservationStanchions(gate, lit: true).worldBox(at: .zero)
             XCTAssertEqual(box.minZ, 0, accuracy: 0.001)
             XCTAssertEqual(box.maxZ, CityScale.world(CityScale.gateHeight), accuracy: 0.001)
@@ -108,7 +108,7 @@ final class NativeCaptureTests: XCTestCase {
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
         let plot = try XCTUnwrap(city.plots.first), agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
         let doorway = try XCTUnwrap(agents.navGraph.doorway(forPlot: plot.id)), door = agents.navGraph.nodes[doorway].point
-        var world = WorldState(field: .init(scape: city, paths: paths)), plotState = PlotState()
+        var world = WorldState(field: .init(scape: city, paths: paths)), plotState = SiteState()
         plotState.pressure.allocated = true
         let day = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
         func sample(_ time: Double, busy: Float) -> [String: CityAgentFrame] {

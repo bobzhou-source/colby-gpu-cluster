@@ -7,7 +7,6 @@ struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8,
 struct BuildingState: Equatable, Sendable { let id: BuildingID
     var integrity: Float = 1, breaches: [Breach] = [], healed: Float = 0
     var blastTrauma: Float16 = 0 }
-enum PlotLife: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, swept, surveyed, foundations, occupied }
 struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, health: RuinTier?, fortified = false, downFor: TimeInterval = 0
     var compute: Float = 0, vram: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
     var busy: Float { get { compute } set { compute = newValue } }
@@ -26,7 +25,22 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
     var locked: Bool { fortified || health != nil }
     /// Spore source `s = 1 − ss(3600, 10800, downFor)`: fades over hours, never cut by a clock.
     var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : 1 - Curve.ss(3600, 10800, downFor) } }
-struct PlotState: Sendable {
+struct SiteState: Sendable {
+    // Scheduler fill, construction phase and rendered use are different axes. A
+    // reservation blocks entry without evicting an already allocated tenant.
+    enum Mode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
+    enum Phase: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, swept, surveyed, foundations, occupied }
+    enum BuildingUse: String, Sendable { case free, allocated, drained, unknown, building
+      var acceptsOccupants: Bool { self == .free || self == .allocated } }
+    static func buildingUse(_ plot: CityPlot, slot: Int? = nil) -> BuildingUse {
+        if plot.node.cityOutage { return .drained }
+        if plot.facts.status == .unknown { return .unknown }
+        if plot.mode == .closed { return .drained }
+        if plot.mode == .unknown { return .unknown }
+        if slot == 0 && plot.hasStartingJob { return .building }
+        return plot.facts.occupied ? .allocated : .free
+    }
+
     var hazard = DurationIntegrator()
     var repairing = false, soot: UInt8 = 0
     var massing: UInt8 = 0, massingTarget: UInt8 = 0, massingProgress: Float = 0, baseCourse: Float = 0, lastMasonStep = -1
@@ -43,8 +57,16 @@ struct PlotState: Sendable {
         massingProgress += Float(WorldClock.dt / 240)
         if massingProgress >= 0.99999 {
             (massing, baseCourse, massingProgress) = (massingTarget, Float(massingTarget), 0) } }
-    var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], since = 0.0, progress = 1.0
-    mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
+    var life = Phase.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], since = 0.0, progress = 1.0
+    mutating func enter(_ next: Phase, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) }
+    func condition(deckZ: CGFloat?, crashed: Bool, court: CGRect?, wear: Wear) -> BuildingPlan.Condition {
+        let rise = life == .foundations ? max(1, Int(ceil(progress * 8))) : nil
+        var result = BuildingPlan.Condition(ruin: pressure.health, decay: wear, progress: rise, course: course,
+            remodel: renovating && life == .occupied && pressure.allocated, deckZ: deckZ, crashed: crashed, court: court)
+        for b in buildings where b.integrity <= 0 { result.collapsed.insert(b.id.slot) }
+        return result
+    }
+}
 enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared, lockdown }
 struct Containment: Sendable { var strain = CityMutationStrain.outbreak
     var strength: Double
@@ -367,7 +389,7 @@ struct Fixtures: Sendable {
                 slots[i] = -1; sparkAcc[i] = 0
             } else { cursor += 1 } } }
 }
-final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double
+final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: SiteState], fires: [FireCluster], log: WorldEventLog, simTime: Double
     let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
     let containments: [String: Containment], wrecks: [Int: Crash], beamPhase: Int, alpha: Double
     let crews: [Crew], stimuli: [Stimulus], step, spillCount: Int, pendingImpacts: [String: Int], impacts: [String: Impact]
@@ -502,7 +524,7 @@ struct Isles: Equatable, Sendable {
         var e: Float = 0; if blast[k] >= 1 { e = blast[k]; blast[k] = 0 }
         splashes &+= n; dustChips &+= d; if e > 0 { blasts &+= 1 }
         return (Int(n), e, Int(d)) } }
-struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog(), sky = WorldSky()
+struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots: [String: SiteState] = [:], log = WorldEventLog(), sky = WorldSky()
     fileprivate let seed: UInt64
     private var snowSeeded = false, snowChanged = false
     private var snowTotals = SIMD4<Double>.zero
@@ -543,7 +565,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     var fleet: CityFleet?
     private var drivers = [Int: String](), workLots = [Int](), freight = [CityFleet.Freight](), ioRate = 0.0
     private var workplaces = [String: Int]()
-    mutating func prepareFleet(_ scape: CityScape, sites: [String: SiteLifecycle]) {
+    mutating func prepareFleet(_ scape: CityScape, sites: [String: SiteState.Observation]) {
         if fleet == nil {
             let network = CityFleet.Network(scape: scape)
             for plot in scape.plots { workplaces[plot.id] = network.lot(nearest: plot.footprint.cityCenter) }
@@ -1037,25 +1059,21 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let previous = plots[id.plotID]?.buildings[id.slot].integrity ?? 1
                 damage(id, by: drain / 0.6)
                 if Int(8 * previous) != Int(8 * (plots[id.plotID]?.buildings[id.slot].integrity ?? 1)) { revise(id.plotID) } } } }
-    mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
+    mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteState.Observation], _ cues: CityTelemetryDirectives,
                             _ signals: CityMythicSignals, decks: [String: SitePose] = [:], reclaimed: Set<String> = []) {
         succession.removeAll(keepingCapacity: true)
         incidents.formUnion(signals.incidents.subtracting(notices)); notices = signals.incidents
         stalled = Set(layout.compactMap { cues[$0.id]?.isStalled == true ? $0.id : nil })
         for (index, p) in layout.enumerated() {
             let id = p.id, site = sites[id], ordinal = UInt16(index + 1)
-            // A reservation closes the gate to new jobs, not power to the current tenant.
-            let allocated = site?.occupancy == .allocated || (site?.occupancy == .reserved && (p.mode == .lit || p.mode == .half))
             if let deck = decks[id] {
                 let t = deck.site.target(for: p, ruin: signals.ruinTiers[id], reclaimed: reclaimed.contains(id))
                 if isles.slot(ordinal) == nil { isles.admit(ordinal, deck, footprint: p.footprint); field.plotZ[index + 1] = deck.deckZ }
                 let k = isles.slot(ordinal)!; (isles.hT[k], isles.wreckT[k], isles.u[k]) = (Float(t.h), Float(t.wreck), Float(t.u)) }
             let waiting = impacts[id].map { f in f.handoff && !p.facts.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
-            var pressure = ClusterPressure(allocated: allocated, handoffPending: waiting,
-                health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
-            pressure.sample(p, cues[id])
-            if let site { pressure.thermal += 0.4 * Float(Curve.ss(1, 3, site.depth(.throttle))) }
-            succession.append(.init(UInt8(clamping: Int(255 * (site?.green ?? 0))), site?.scorchTarget ?? 0, UInt8(clamping: Int(pressure.thermal * 255))))
+            let reading = site ?? SiteState.Observation(health: signals.ruinTiers[id], fortified: cues.ledger.fortified(id))
+            let pressure = reading.pressure(for: p, cue: cues[id], waiting: waiting), allocated = pressure.allocated
+            succession.append(.init(UInt8(clamping: Int(255 * reading.green)), reading.scorchTarget, UInt8(clamping: Int(pressure.thermal * 255))))
             let vacant = p.mode == .vacant && !pressure.fortified, count = p.isCivic ? 1 : p.buildings.count, old = plots[id]
             var plot = old ?? .init(life: vacant ? .vacant : .occupied, pressure: pressure, since: clock.simTime)
             let prior = plot.pressure, strength = pressure.containmentStrength
@@ -2378,7 +2396,6 @@ final class CityWorldSimulation {
     private(set) var titanWinkUntil: Date?
     private(set) var nextWorldBoundary: Date?
     private(set) var stages: ByPlot<Int> = [:]
-    private var eras: ByPlot<CityRuntimeEra> = [:]
     private(set) var vitals = ClusterVitals()
     private(set) var mood = ClusterMood.calm
     private(set) var cpuPending: [PendingJob] = []
@@ -2419,15 +2436,15 @@ final class CityWorldSimulation {
             guard recentEvents.count != oldValue.count || recentEvents.last != oldValue.last else { return }
             terminalSigns.removeAll(keepingCapacity: true)
             for stamp in recentEvents {
-                guard let event = CityStateStyle.terminal(stamp.event) else { continue }
+                guard let event = SiteState.terminal(stamp.event) else { continue }
                 for id in event.sites { terminalSigns[id] = event.code }
             }
         }
     }
-    private var terminalSigns: [String: CityStateStyle.Code] = [:]
+    private var terminalSigns: [String: SiteState.Code] = [:]
     private(set) var mythicEvents: [StampedWorldEvent] = []
     private(set) var eventSerial = 0
-    private(set) var sites: ByPlot<SiteLifecycle> = [:]
+    private(set) var sites: ByPlot<SiteState.Observation> = [:]
     private var syncLinks: [WorldField.Conduit] = []
     private var relayOrders = [String: ErrandMarket.RelayOrder]()
     private(set) var crewLedger = CrewLedger()
@@ -2510,7 +2527,7 @@ final class CityWorldSimulation {
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
         let civicLandform: CivicLandform.Identity?
-        let state: CityVoxelBuildings.State, worksite: Bool, stage: Int, era: CityRuntimeEra, condition: BuildingPlan.Condition, cleared: Bool }
+        let state: SiteState.BuildingUse, worksite: Bool, stage: Int, era: SiteState.Era, condition: BuildingPlan.Condition, cleared: Bool }
     init(defaults: UserDefaults? = nil) { siteLedger = .init(defaults: defaults) }
     func interruptObservations() {
         siteLedger.interrupt()
@@ -2646,7 +2663,7 @@ final class CityWorldSimulation {
                 cpuPending = queue.cpu.map(\.job)
                 crewPending = queue.gpu.map(\.job) + cpuPending
             }
-            if nodes { (civicIDs, stages, eras) = (state.civicIDs, state.stages, state.eras) }
+            if nodes { (civicIDs, stages) = (state.civicIDs, state.stages) }
             reconcileTitan(snap, scape, date) }
         if nodes || sensor || moodChanged {
             let m = state.mood
@@ -2671,9 +2688,9 @@ final class CityWorldSimulation {
         var dependencies = Set<String>()
         for cue in cues.queue.values where cue.kind == .dependency { dependencies.formUnion(cue.targetPlotIDs) }
         activityPlots = scape.plots.compactMap { plot in let id = plot.id, courier = dependencies.contains(id), starting = plot.hasStartingJob
-            return courier || starting || cues[id]?.isStalled == true || eras[id] == .kickoff || live[id]?.occupancy == .allocated ? (plot, courier, starting) : nil }
-        if nodes || inventory { festivalPlots = eras.reduce(into: [:]) {
-            if $1.value == .citadel && !removed.contains($1.key) && !empty.contains($1.key) { $0[$1.key] = 1 } } }
+            return courier || starting || cues[id]?.isStalled == true || live[id]?.era == .kickoff || live[id]?.occupancy == .allocated ? (plot, courier, starting) : nil }
+        if nodes || inventory { festivalPlots = live.reduce(into: [:]) {
+            if $1.value.era == .citadel && !removed.contains($1.key) && !empty.contains($1.key) { $0[$1.key] = 1 } } }
         if rebuild || queues || owner || sensor || crewFreshness != fresh {
             rooms(scape, rebuild, cues, fresh, commuteAt: still ? nil : date) } }
     private func refreshPlans(_ scape: CityScape, _ world: WorldState?, reconciled: Bool = false) -> Set<UInt16> {
@@ -2704,23 +2721,20 @@ final class CityWorldSimulation {
                 install(id, [], nil); planInputs[id] = nil; deferredPlans[id] = nil; plans[id] = nil } }
             for p in scape.plots where reconciled || cold || world?.revisedSites.contains(p.id) != false {
                 let id = p.id, ordinal = world?.field.ordinal[id], site = world?.plots[id], pose = sitePoses[id]
-                let progress = site?.life == .foundations ? max(1, Int(ceil((site?.progress ?? 0) * 8))) : nil
-                let ruin = site?.pressure.health ?? observedSignals.ruinTiers[id], decay = sites[id]?.surfaceWear ?? 0
-                var condition = BuildingPlan.Condition(ruin: ruin, decay: decay, progress: progress,
-                    deckZ: p.isCivic ? ordinal.flatMap { world?.field.plotZ[Int($0)] } ?? pose?.deckZ : nil,
-                    crashed: p.isCivic && (world.flatMap { w in ordinal.flatMap { w.isles.slot($0) }.map { w.isles.wreck[$0] > 0.5 } } ?? pose.map { $0.wreck > 0.5 } ?? (p.mode == .unknown || p.mode == .closed)),
-                    court: world?.court.flatMap { $0.plotID == id ? $0.footprint : nil })
-                if let site { (condition.course, condition.remodel) = (site.course, site.renovating && site.life == .occupied && site.pressure.allocated)
-                    for b in site.buildings where b.integrity <= 0 { condition.collapsed.insert(b.id.slot) } }
+                let deckZ = p.isCivic ? ordinal.flatMap { world?.field.plotZ[Int($0)] } ?? pose?.deckZ : nil
+                let crashed = p.isCivic && (world.flatMap { w in ordinal.flatMap { w.isles.slot($0) }.map { w.isles.wreck[$0] > 0.5 } } ?? pose.map { $0.wreck > 0.5 } ?? (p.mode == .unknown || p.mode == .closed))
+                let court = world?.court.flatMap { $0.plotID == id ? $0.footprint : nil }, decay = sites[id]?.surfaceWear ?? 0
+                let condition = site?.condition(deckZ: deckZ, crashed: crashed, court: court, wear: decay)
+                    ?? .init(ruin: observedSignals.ruinTiers[id], decay: decay, deckZ: deckZ, crashed: crashed, court: court)
                 let input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
                     civic: p.isCivic ? p.civicArchetype : nil, civicLandform: p.isCivic ? p.civicLandform.identity : nil,
-                    state: CalmCityStyle.buildingState(for: p), worksite: p.hasStartingJob,
-                    stage: stages[id] ?? 0, era: eras[id] ?? .idle, condition: condition,
-                    cleared: site?.life == .surveyed || (!p.isCivic && (decay.footingsOnly || (vacancies.contains(id) && progress == nil && world?.craters[id] == nil))))
+                    state: SiteState.buildingUse(p), worksite: p.hasStartingJob,
+                    stage: stages[id] ?? 0, era: sites[id]?.era ?? .idle, condition: condition,
+                    cleared: site?.life == .surveyed || (!p.isCivic && (decay.footingsOnly || (vacancies.contains(id) && condition.progress == nil && world?.craters[id] == nil))))
                 if cold, let ordinal { changed.insert(ordinal) }
                 guard planInputs[id] != input else { continue }
                 planInputs[id] = input
-                let next = input.cleared ? [] : BuildingPlan.plans(for: p, stage: input.stage, ruin: ruin, reusing: plans[id] ?? [], condition: condition, era: input.era)
+                let next = input.cleared ? [] : BuildingPlan.plans(for: p, stage: input.stage, ruin: condition.ruin, reusing: plans[id] ?? [], condition: condition, era: input.era)
                 apply(id, next, ordinal) } }
         for id in deferredPlans.keys.sorted() { if let next = deferredPlans[id] { apply(id, next, world?.field.ordinal[id]) } }
         return changed }
@@ -3317,7 +3331,7 @@ final class CityWorldSimulation {
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
-            arrivalsByPlot: arrivals, lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalPlots) }
+            arrivalsByPlot: arrivals, lightningFlashOverride: flash, festivalLights: festivalPlots) }
         if displaying { worldState.clock.coalesceDisplayGap(to: date) }
         var ticks = worldState.clock
         if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in
@@ -3334,9 +3348,7 @@ final class CityWorldSimulation {
         return .init(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind),
               signals: mythicEvents.isEmpty ? s : s.applying(events: mythicEvents, date: date),
               date: date, beat: beat, showcase: showcase, reduceMotion: reduceMotion) } }
-extension CityPlot { var hasStartingJob: Bool { facts.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
-    func isClearedGPU(ruin: RuinTier?, site: SiteLifecycle?) -> Bool {
-        !isCivic && ruin?.dark == true && site?.surfaceWear.footingsOnly == true } }
+extension CityPlot { var hasStartingJob: Bool { facts.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } } }
 enum CityLiveLayer: Int, Comparable { case world, aerial, overlayUI
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
@@ -3427,7 +3439,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   }
   let vehicles: CityVehicleFrame
   let buildingPlans: [BuildingID: BuildingPlan], occupiedRooms: Set<RoomID>, sitePoses: [String: SitePose], ruinAprons: [CGRect]
-  var observed: Date? = nil, failuresInDay = 0, terminalSigns: [String: CityStateStyle.Code] = [:]
+  var observed: Date? = nil, failuresInDay = 0, terminalSigns: [String: SiteState.Code] = [:]
   var activeCrewByPlot: [String: Int] = [:], crowd: CrowdLOD? = nil
   var wildlife = CityWildlife()
   let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
@@ -3440,10 +3452,10 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   var balloon: CityWorldDirector.Balloon { directives.balloon }
   var kaijuReasonText: String { kaiju.reasonText }
   let titanWinkUntil: Date?, gentlePuffsByPlot, hazardSighsByPlot, arrivalsByPlot: [String: Date]
-  let lightningFlashOverride: Double?, runtimeEras: [String: CityRuntimeEra], festivalLights: [String: Double]
+  let lightningFlashOverride: Double?, festivalLights: [String: Double]
   var fantasy: CityFantasyFrame { directives.fantasy }
   var riverAvoidance: WorldSpace.Hazards.Current? { directives.hazards.current }
-  func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
+  func runtimeEra(plotID: String) -> SiteState.Era { directives.sites[plotID]?.era ?? .idle }
   func activityText(for id: String, includesQueue: Bool = true) -> String { let rooms = occupiedRooms.count { $0.building.plotID == id }
     let queue = directives.telemetry.ledger
     var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
@@ -3631,7 +3643,7 @@ enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHe
             if let r = silo { Ruins.siloFootings(&stack, radius: Int(r.width / 2), x: Int(r.midX), y: Int(r.midY), unit: 1, seed: seed) } }
         return stack } }
 extension CityRenderer {
-    func drawSuccession(context: inout CityInk, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteLifecycle?) {
+    func drawSuccession(context: inout CityInk, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteState.Observation?) {
         guard site?.health != nil, wear > 0 else { return }
         let variant = cityStableByteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale)
         let layout = wear.footingsOnly ? p.civicArchetype : nil, key = "site.ground.\(w).\(d).\(wear.wearByte).true.\(variant).\(layout?.rawValue ?? "")"
@@ -3725,103 +3737,115 @@ struct SlotEvidence: Equatable, Sendable {
     }
 }
 
-struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
-    var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
-    var uncertain: Bool, fortified: Bool, axes = DurationBank.zero
-    var deep = SlotEvidence()
-    func depth(_ axis: DurationBank.Axis) -> Double { axes[axis].depth(tau: LadderKit(axis).tau) }
-    mutating func advanceDeep(_ evidence: SlotEvidence, node: ClusterNode, dt: Double, held: Bool) {
-        deep = evidence
-        let active: Double = held ? 1 : 0
-        func advance(_ axis: DurationBank.Axis, _ x: Double?, wake: Double, seed: Double = 0, gated: Bool = true) {
-            guard let x else {
-                if evidence.stale { axes[axis].step(x: 0, dt: dt, wake: 4 * wake) }
-                return
+extension SiteState {
+    // Ledger input is immutable to the stepper. Keep the large duration bank
+    // out of fixed-step physics and reduce it once per accepted observation.
+    struct Observation: Equatable, Sendable {
+        enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
+        var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
+        var uncertain: Bool, fortified: Bool, axes = DurationBank.zero
+        var deep = SlotEvidence()
+        func depth(_ axis: DurationBank.Axis) -> Double { axes[axis].depth(tau: LadderKit(axis).tau) }
+        mutating func advanceDeep(_ evidence: SlotEvidence, node: ClusterNode, dt: Double, held: Bool) {
+            deep = evidence
+            let active: Double = held ? 1 : 0
+            func advance(_ axis: DurationBank.Axis, _ x: Double?, wake: Double, seed: Double = 0, gated: Bool = true) {
+                guard let x else {
+                    if evidence.stale { axes[axis].step(x: 0, dt: dt, wake: 4 * wake) }
+                    return
+                }
+                let drive = gated ? active * x : x
+                axes[axis].step(x: drive, dt: dt, wake: wake)
+                if drive > 0, seed > 0 { axes[axis].sync(seed * drive, dt: dt) }
             }
-            let drive = gated ? active * x : x
-            axes[axis].step(x: drive, dt: dt, wake: wake)
-            if drive > 0, seed > 0 { axes[axis].sync(seed * drive, dt: dt) }
+            let elapsed = evidence.elapsed
+            advance(.sync, evidence.sync, wake: 120, seed: evidence.distributed ? elapsed : 0)
+            advance(.throttle, evidence.throttle, wake: 300, seed: 1800 * Curve.ss(0.6, 0.9, ClusterPressure.thermalHistory(node) ?? 0), gated: false)
+            advance(.fault, evidence.fault, wake: 3600, seed: (ClusterPressure.hardwareFault(node) ?? 0) > 0 ? downFor : 0, gated: false)
+            advance(.scar, evidence.scar, wake: 7200, seed: 86400 * Curve.ss(0, 4, ClusterPressure.incidentHistory(node) ?? 0), gated: false)
+            advance(.vault, evidence.vault, wake: 600, seed: elapsed)
+            advance(.freight, evidence.freight, wake: 120)
+            advance(.relay, evidence.relay, wake: 900, seed: elapsed)
+            advance(.serve, evidence.serve, wake: 300, seed: elapsed)
+            advance(.train, evidence.train, wake: 900, seed: elapsed)
+            advance(.eval, evidence.eval, wake: 120, seed: elapsed)
         }
-        let elapsed = evidence.elapsed
-        advance(.sync, evidence.sync, wake: 120, seed: evidence.distributed ? elapsed : 0)
-        advance(.throttle, evidence.throttle, wake: 300, seed: 1800 * Curve.ss(0.6, 0.9, ClusterPressure.thermalHistory(node) ?? 0), gated: false)
-        advance(.fault, evidence.fault, wake: 3600, seed: (ClusterPressure.hardwareFault(node) ?? 0) > 0 ? downFor : 0, gated: false)
-        advance(.scar, evidence.scar, wake: 7200, seed: 86400 * Curve.ss(0, 4, ClusterPressure.incidentHistory(node) ?? 0), gated: false)
-        advance(.vault, evidence.vault, wake: 600, seed: elapsed)
-        advance(.freight, evidence.freight, wake: 120)
-        advance(.relay, evidence.relay, wake: 900, seed: elapsed)
-        advance(.serve, evidence.serve, wake: 300, seed: elapsed)
-        advance(.train, evidence.train, wake: 900, seed: elapsed)
-        advance(.eval, evidence.eval, wake: 120, seed: elapsed)
-    }
-    var utilization = 0.0
-    init(health: RuinTier? = nil, occupancy: Occupancy = .unknown, lastConfirmedBusyAt: Date? = nil,
-         lastVerifiedAt: Date? = nil, verifiedIdle: Double = 0, uncertain: Bool = true, fortified: Bool = false, downFor: Double = 0) {
-        (self.health, self.occupancy, self.uncertain, self.fortified) = (health, occupancy, uncertain, fortified)
-        (self.lastConfirmedBusyAt, self.lastVerifiedAt) = (lastConfirmedBusyAt, lastVerifiedAt)
-        self.verifiedIdle = occupancy == .free ? verifiedIdle : 0
-        if !fortified { axes[.down].seed(downFor) }
-    }
-    // Local continuity is diagnostic only. It must never drive a finish, a
-    // building module, a lamp, or a count of people on the street.
-    var verifiedIdle = 0.0
-    var economy = CityStateStyle.Economy.none
-    struct Customer: Equatable, Sendable {
-        let id, jobID: String
-    }
-    var customers = [Customer]()
-    var openingJob: String?, latestObservedStart: Date?
-    var arrivals = Set<String>()
-    var activeJobs, activeUsers: Int?
-    var parked: DurationIntegrator { axes[.parked] }
-    var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
-    func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
-    mutating func updateDurations(node: ClusterNode, activity: SiteActivity, elapsed dt: Double, since: (Date) -> Double,
-                                  reservation: Date?, pending: QueueLedger.Demand?, calm: Double, cold: Bool, deep: SlotEvidence = .init()) {
-        let util = activity.verifiedCompute ?? 0
-        utilization = util
-        func age(_ date: Date?) -> Double { date.map { max(0, since($0)) } ?? 0 }
-        let held = health == nil && (occupancy == .allocated || occupancy == .reserved)
-        let parked = held && activity.verifiedCompute != nil ? 1 - Curve.ss(0.02, 0.08, util) : 0
-        let hot = activity.burnDrive
-        let waiting = pending.map { Curve.ss(0.0, 1.0, $0.pressure) } ?? 0
-        if cold {
-            let job = node.jobs.lazy.filter(\.holdsAllocation).max { ($0.elapsedSeconds ?? 0) < ($1.elapsedSeconds ?? 0) }
-            let heldSince = reservation ?? job?.startTime
-            axes[.parked].seed(parked * age(ClusterPressure.lastActive(node) ?? node.lastBusyAt ?? heldSince))
-            axes[.burn].seed(hot * max(age(job?.startTime), Double(job?.elapsedSeconds ?? 0)))
-            axes[.queue].seed(waiting * age(pending?.oldest))
+        var era = Era.idle, utilization = 0.0
+        init(health: RuinTier? = nil, occupancy: Occupancy = .unknown, lastConfirmedBusyAt: Date? = nil,
+             lastVerifiedAt: Date? = nil, verifiedIdle: Double = 0, uncertain: Bool = true, fortified: Bool = false, downFor: Double = 0) {
+            (self.health, self.occupancy, self.uncertain, self.fortified) = (health, occupancy, uncertain, fortified)
+            (self.lastConfirmedBusyAt, self.lastVerifiedAt) = (lastConfirmedBusyAt, lastVerifiedAt)
+            self.verifiedIdle = occupancy == .free ? verifiedIdle : 0
+            if !fortified { axes[.down].seed(downFor) }
         }
-        axes[.parked].step(x: parked, dt: dt, wake: 600)
-        // Integrate hot-equivalent seconds, including partial loads. The blended
-        // wake law otherwise equilibrates at 900*x/(1-x) even during a long job.
-        axes[.burn].step(drive: hot, dt: dt, decayHalfLife: 900 * log(2.0))
-        axes[.calm].step(x: calm, dt: dt, wake: 300)
-        axes[.queue].step(x: waiting, dt: dt, wake: 300)
-        advanceDeep(deep, node: node, dt: dt, held: held)
+        // Local continuity is diagnostic only. It must never drive a finish, a
+        // building module, a lamp, or a count of people on the street.
+        var verifiedIdle = 0.0
+        var economy = SiteState.Economy.none
+        struct Customer: Equatable, Sendable {
+            let id, jobID: String
+        }
+        var customers = [Customer]()
+        var openingJob: String?, latestObservedStart: Date?
+        var arrivals = Set<String>()
+        var activeJobs, activeUsers: Int?
+        var parked: DurationIntegrator { axes[.parked] }
+        var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
+        func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
+        mutating func updateDurations(node: ClusterNode, activity: SiteActivity, elapsed dt: Double, since: (Date) -> Double,
+                                      reservation: Date?, pending: QueueLedger.Demand?, calm: Double, cold: Bool, deep: SlotEvidence = .init()) {
+            let util = activity.verifiedCompute ?? 0
+            utilization = util
+            func age(_ date: Date?) -> Double { date.map { max(0, since($0)) } ?? 0 }
+            let held = health == nil && (occupancy == .allocated || occupancy == .reserved)
+            let parked = held && activity.verifiedCompute != nil ? 1 - Curve.ss(0.02, 0.08, util) : 0
+            let hot = activity.burnDrive
+            let waiting = pending.map { Curve.ss(0.0, 1.0, $0.pressure) } ?? 0
+            if cold {
+                let job = node.jobs.lazy.filter(\.holdsAllocation).max { ($0.elapsedSeconds ?? 0) < ($1.elapsedSeconds ?? 0) }
+                let heldSince = reservation ?? job?.startTime
+                axes[.parked].seed(parked * age(ClusterPressure.lastActive(node) ?? node.lastBusyAt ?? heldSince))
+                axes[.burn].seed(hot * max(age(job?.startTime), Double(job?.elapsedSeconds ?? 0)))
+                axes[.queue].seed(waiting * age(pending?.oldest))
+            }
+            axes[.parked].step(x: parked, dt: dt, wake: 600)
+            // Integrate hot-equivalent seconds, including partial loads. The blended
+            // wake law otherwise equilibrates at 900*x/(1-x) even during a long job.
+            axes[.burn].step(drive: hot, dt: dt, decayHalfLife: 900 * log(2.0))
+            axes[.calm].step(x: calm, dt: dt, wake: 300)
+            axes[.queue].step(x: waiting, dt: dt, wake: 300)
+            advanceDeep(deep, node: node, dt: dt, held: held)
+        }
+        private var outageDepth: Double { axes[.down].depth(tau: 7200, delay: 7200) }
+        var scorchTarget: UInt8 {
+            UInt8(clamping: downFor > 7200 ? Int(200 * Curve.extend(outageDepth / log1p(5.0), headroom: 0.275)) : 0)
+        }
+        var wear: Wear {
+            let down = axes[.down]
+            // Continue past the last knot at the log slope, independent of decal saturation.
+            let s = 200 * outageDepth / log1p(5.0)
+            let outage = down.age <= 7200 ? 0.1 * max(0, down.age - 3600) / 3600 :
+                s <= 67 ? 0.1 + 0.15 * s / 67 : 0.25 + 0.20 * (s - 67) / 67
+            return Wear(outage)
+        }
+        var reclaimed: Bool { health?.dark == true && surfaceWear.footingsOnly }
+        var green: Double { reclaimed ? min(1, outageDepth / log1p(672.0)) : 0 }
+        var surfaceWear: Wear { downFor > 0 ? wear.voxelWear : 0 }
+        func pressure(for plot: CityPlot, cue: CityTelemetryDirectives.Plot?, waiting: Bool) -> ClusterPressure {
+            let occupied = occupancy == .allocated || (occupancy == .reserved && plot.facts.occupied)
+            var input = ClusterPressure(allocated: occupied, handoffPending: waiting, health: health, fortified: fortified, downFor: downFor)
+            input.sample(plot, cue)
+            input.thermal += 0.4 * Float(Curve.ss(1, 3, depth(.throttle)))
+            return input
+        }
     }
-    private var outageDepth: Double { axes[.down].depth(tau: 7200, delay: 7200) }
-    var scorchTarget: UInt8 {
-        UInt8(clamping: downFor > 7200 ? Int(200 * Curve.extend(outageDepth / log1p(5.0), headroom: 0.275)) : 0)
-    }
-    private var structuralWear: Wear {
-        let down = axes[.down]
-        // Continue past the last knot at the log slope, independent of decal saturation.
-        let s = 200 * outageDepth / log1p(5.0)
-        let outage = down.age <= 7200 ? 0.1 * max(0, down.age - 3600) / 3600 :
-            s <= 67 ? 0.1 + 0.15 * s / 67 : 0.25 + 0.20 * (s - 67) / 67
-        return Wear(outage)
-    }
-    var green: Double { health?.dark == true && surfaceWear.footingsOnly ? min(1, outageDepth / log1p(672.0)) : 0 }
-    var wear: Wear { structuralWear }
-    var surfaceWear: Wear { health == nil ? 0 : structuralWear.voxelWear }
 }
 final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
-    private struct History: Codable, Equatable { var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
+    private struct History: Codable, Equatable { var health: Int?, occupancy: SiteState.Observation.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
         var fortified: Bool?, down: Double?
         var lastHostAllocation: Date?
-        mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date,
+        mutating func observe(_ state: SiteState.Observation.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date,
                               elapsed dt: Double, since: (Date) -> Double, jobEnd: Date?) {
             var outage = DurationIntegrator(age: down ?? 0)
             if tier != nil, health != nil { outage.step(x: 1, dt: dt, wake: 3600) }
@@ -3855,7 +3879,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     private var durations: [Resource: DurationBank] = [:]
     private var writeEMA: [Resource: Double] = [:]
     private struct Census {
-        let stamp: Date, units: CityStateStyle.Economy.Units
+        let stamp: Date, units: SiteState.Economy.Units
         let jobs: [ClusterJob], users: Int?
         var openingJob: String?, latestStart: Date?
         var arrivals = Set<String>()
@@ -3873,8 +3897,8 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         source = id
         durations.removeAll(keepingCapacity: true); writeEMA.removeAll(keepingCapacity: true) }
     func reconcile(scape: CityScape, observation o: WorldObservation, clusterID: String, date: Date, leases: CityLeaseLedger,
-                   queue: QueueLedger, world: [String: PlotState] = [:],
-                   record: (CityPlot, SiteLifecycle, SiteActivity) -> Void) -> [String: SiteLifecycle] {
+                   queue: QueueLedger, world: [String: SiteState] = [:],
+                   record: (CityPlot, SiteState.Observation, SiteActivity) -> Void) -> [String: SiteState.Observation] {
         select(clusterID)
         func current(_ stamp: Date) -> Bool { RefreshLoopPolicy.isCurrent(stamp, at: date, maximumAge: self.gap) }
         let s = o.snapshot, c = s.coverage, time = s.generatedAt, nodes = c?["nodes"]?.observedAt, jobs = c?["jobs"]?.observedAt
@@ -3923,7 +3947,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             census[n.name] = sample
         }
         connected = census
-        func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?, slot: SlotTelemetry?) -> SiteLifecycle.Occupancy { let n = p.node
+        func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?, slot: SlotTelemetry?) -> SiteState.Observation.Occupancy { let n = p.node
             if tier != nil || fortified { return tier?.dark == true ? .unavailable : .reserved }
             if p.facts.occupied { return .allocated }
             if leased.contains(p.id) || reserved.contains(n.name) { return .reserved }
@@ -3934,7 +3958,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             if jobEnd != nil, telemetry.isEmpty || measured, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
             guard slot?.isDeviceReading == true, let u = slot?.utilizationPercent else { return .unknown }
             return u == 0 ? .free : .unknown }
-        var result = [String: SiteLifecycle](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
+        var result = [String: SiteState.Observation](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
         let calm = 1 - Curve.ss(0.08, 0.15, ClusterPressure.queue(s))
         func since(_ date: Date) -> Double { stamp.timeIntervalSince(date) }
         for p in scape.plots { let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
@@ -3960,8 +3984,9 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             }
             if row != old { (history[id], changed) = (row, true) }
             let tier = row.health.flatMap(RuinTier.init(rawValue:)), fortified = tier?.dark != true && (row.fortified == true || scheduled)
-            var site = SiteLifecycle(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy,
+            var site = SiteState.Observation(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy,
                 lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified, uncertain: uncertain, fortified: fortified)
+            site.era = .init(node: p.node)
             // Missing samples may retain the previous verified reading; a positive
             // device measurement explicitly contradicts an earlier free reading.
             if site.uncertain, site.occupancy == .free, slot?.isDeviceReading == true,
@@ -4020,7 +4045,7 @@ enum BindingConfidence: String, Sendable { case schedulerConfirmed = "Scheduler 
     var label: String { rawValue } }
 struct Allocation: Equatable, Sendable { let jobID, host: String, plotIDs: [String], deviceIndices: [Int], binding: BindingConfidence }
 struct AllocationLedger: Equatable, Sendable {
-    struct Site: Equatable, Sendable { let jobs: [ClusterJob], mode: CityMode, binding: BindingConfidence
+    struct Site: Equatable, Sendable { let jobs: [ClusterJob], mode: SiteState.Mode, binding: BindingConfidence
         var resource: GPUResource? }
     private(set) var byJobID: [String: [Allocation]] = [:], sites: [String: Site] = [:], plotIDsByHost: [String: [String]] = [:], jobs: [ClusterJob] = []
     private(set) var activeByHost: [String: [ClusterJob]] = [:]
@@ -4152,7 +4177,7 @@ struct CityLeaseLedger: Sendable {
                 anchor = hosts.sorted().flatMap { a.plotIDsByHost[$0] ?? [] }.filter { id in r.profile.flatMap { a.sites[id]?.resource?.matches($0) } ?? true }.min { rank($0) < rank($1) }
                 if let anchor { protectedPlotIDs.insert(anchor) } }
             entries[r.id] = .init(row: r, plotID: anchor, hasSuccessor: successors.contains(r.id)) } } }
-private extension PlotState {
+private extension SiteState {
     @inline(__always) func building(at slot: Int) -> BuildingState? { buildings.indices.contains(slot) ? buildings[slot] : nil }
 }
 struct WorldObservation: Equatable, Sendable {
@@ -4225,14 +4250,14 @@ enum ClusterWorldEvent: Equatable, Sendable {
 struct ClusterState: Sendable {
     var vitals = ClusterVitals(), signals = CityMythicSignals(), mood = ClusterMood.calm
     var evidence = DeviceEvidence(), telemetry = CityTelemetryDirectives.empty
-    var sites: [String: SiteLifecycle] = [:], roads: [String: Wear] = [:]
+    var sites: [String: SiteState.Observation] = [:], roads: [String: Wear] = [:]
     var links: [WorldField.Conduit] = []
     var reclaimed = Set<String>(), vacancies = Set<String>(), ownIDs: [String] = [], civicIDs: [String] = []
-    var stages: [String: Int] = [:], eras: [String: CityRuntimeEra] = [:]
+    var stages: [String: Int] = [:]
 
     static func build(scape: CityScape, observation: WorldObservation, identity: ClusterIdentity, lifecycle: SiteLifecycleLedger,
                       clusterID: String, date: Date, tier: WeatherTier, previous: DeviceEvidence, leases: CityLeaseLedger,
-                      queue: QueueLedger, world: [String: PlotState], fresh: GPUTelemetryFreshness, layoutChanged: Bool) -> Self {
+                      queue: QueueLedger, world: [String: SiteState], fresh: GPUTelemetryFreshness, layoutChanged: Bool) -> Self {
         var state = Self(), mood = ClusterMood.Builder(count: scape.plots.count), score: Float = 0
         state.vitals.pendingJobs = queue.gpu.count
         let telemetry = observation.telemetry
@@ -4247,8 +4272,7 @@ struct ClusterState: Sendable {
                 let wear = site.surfaceWear
                 if wear > 0 { state.roads[id] = wear }
                 if wear.shellLost { state.reclaimed.insert(id) }
-                if p.isClearedGPU(ruin: site.health, site: site) { state.vacancies.insert(id) }
-                if layoutChanged { state.eras[id] = CityRuntimeEra(node: p.node) }
+                if !p.isCivic && site.reclaimed { state.vacancies.insert(id) }
                 if p.isCivic {
                     if layoutChanged { state.civicIDs.append(id) }
                 } else {
@@ -4524,7 +4548,7 @@ struct QueueLedger: Equatable, Sendable {
 struct CityTelemetryDirectives: Equatable, Sendable {
     enum VRAMBand: Equatable, Sendable { case normal, warm, critical }
     struct Lease: Equatable, Sendable, Identifiable { let id: String, jobLabel, purpose, owner: String?
-        var state: String?, phase: CityStateStyle.Code = .lease }
+        var state: String?, phase: SiteState.Code = .lease }
     struct Plot: Equatable, Sendable {
         let activity: SiteActivity
         var isStalled = false
@@ -4594,7 +4618,7 @@ struct CityTelemetryDirectives: Equatable, Sendable {
             guard let e = ledger.entries[id], let p = e.plotID, e.row.expiresAt.map({ $0 > date }) != false else { continue }
             let r = e.row
             leased[p, default: []].append(.init(id: id, jobLabel: r.jobLabel, purpose: r.purpose, owner: r.owner, state: r.state,
-                phase: CityStateStyle.leasePhase(e, at: date, lastExit: o?.snapshot.leases?.first { $0.id == id }?.lastExitCode)))
+                phase: SiteState.leasePhase(e, at: date, lastExit: o?.snapshot.leases?.first { $0.id == id }?.lastExitCode)))
             if let end = r.expiresAt { expiry = min(expiry ?? end, end) } }
         for section in o?.snapshot.tierSections ?? [] { soon[section.tier] = section.soonestFreeSeconds }
         let routes = Dictionary((o?.router?.estimate.candidates ?? []).lazy.map { ($0.gpuProfile.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })

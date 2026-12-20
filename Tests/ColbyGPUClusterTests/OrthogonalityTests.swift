@@ -71,7 +71,7 @@ final class OrthogonalityTests: XCTestCase {
             palette = CityPalette.frame(date: date, demo: false, dayFraction: day)
             return sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: palette.sample)
         }
-        var site: PlotState { sim.worldState.plots[subject.id]! }
+        var site: SiteState { sim.worldState.plots[subject.id]! }
         func hold(until t: Int, duty: Double? = 0.1, wear: Double = 0, heat: Double = 0.2, busy: Double = 0.55) {
             for k in stride(from: 0, through: t, by: 20) {
                 publish(Double(k), busy: busy, heat: heat, duty: duty, wear: wear)
@@ -249,7 +249,7 @@ final class OrthogonalityTests: XCTestCase {
             var code = try String(contentsOf: file, encoding: .utf8)
             XCTAssertFalse(code.contains("ClusterMood.tier(load:"), file.lastPathComponent)
             if ["ClusterSource.swift", "ClusterModels.swift"].contains(file.lastPathComponent) { continue }
-            if let first = code.range(of: "struct ClusterPressure:"), let end = code.range(of: "struct PlotState:") {
+            if let first = code.range(of: "struct ClusterPressure:"), let end = code.range(of: "struct SiteState:") {
                 code.removeSubrange(first.lowerBound..<end.lowerBound)
             }
             XCTAssertNil(code.range(of: #"\.trend\b"#, options: .regularExpression), file.lastPathComponent)

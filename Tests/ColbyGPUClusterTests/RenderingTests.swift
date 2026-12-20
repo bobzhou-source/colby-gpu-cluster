@@ -45,7 +45,7 @@ final class CityBaseLayerTests: XCTestCase {
             XCTAssertTrue(rack.cityCorners.allSatisfy { p.civicLandform.plateau($0, margin: 0.3) })
             XCTAssertFalse(p.civicLandform.sockets.contains { rack.intersects($0.rect) })
             XCTAssertEqual(p.footprint.size, p.capacity.size)
-            XCTAssertLessThanOrEqual(CityStateStyle.Progression.crew.count(p.capacity, p.capacity.cores, jobs: 100), p.capacity.stations)
+            XCTAssertLessThanOrEqual(SiteState.Progression.crew.count(p.capacity, p.capacity.cores, jobs: 100), p.capacity.stations)
         }
     }
     func testIslandClassesReserveMassPadAndWalkableDeck() throws {
@@ -205,7 +205,7 @@ final class CityBaseLayerTests: XCTestCase {
             ferryHorn: source.ferryHorn, cpuPending: source.cpuPending, titanWake: source.titanWake, titanLoad: source.titanLoad,
             titanReasonText: source.titanReasonText, titanWatchPoint: source.titanWatchPoint, directives: source.directives,
             titanWinkUntil: source.titanWinkUntil, gentlePuffsByPlot: source.gentlePuffsByPlot, hazardSighsByPlot: source.hazardSighsByPlot,
-            arrivalsByPlot: source.arrivalsByPlot, lightningFlashOverride: source.lightningFlashOverride, runtimeEras: source.runtimeEras, festivalLights: source.festivalLights)
+            arrivalsByPlot: source.arrivalsByPlot, lightningFlashOverride: source.lightningFlashOverride, festivalLights: source.festivalLights)
         let viewport = CGSize(width: 200, height: 150)
         let camera = CityCamera.centered(on: tower.physicalBounds.projectedBounds.cityCenter, scale: 0.7, in: viewport)
         func hit(interacting: Bool) throws -> CitySceneEntity {

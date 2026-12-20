@@ -430,7 +430,7 @@ enum CityVoxelProps {
           // Weather whole planks, not a single dark row every sixth texel.
           let row = y / 13, board = (x + (row % 3) * 17) / 54
           let tone = (row &* 31 ^ board &* 73) & 7
-          if tone < 3 { ink = .init(CityVoxelCivic.mix(albedo, CityStateStyle.board, 0.08), .hardscape) }
+          if tone < 3 { ink = .init(CityVoxelCivic.mix(albedo, SiteState.board, 0.08), .hardscape) }
         }
       case .survey: if e < 0.35 && (x + y) / 7 % 2 == 0 { ink = .stone(0xF4ECDB) }
       case .mesa:
@@ -483,11 +483,11 @@ enum CityVoxelProps {
         guard let c = course((x / 2) * 2 + 1, (y / 2) * 2 + 1), !c.skirt else { prior = nil; continue }
         let foot = c.top, post = prior != foot || j % bay == 0 || j == steps
         if post {
-          s.paint(x0 + x - 1, y0 + y - 1, foot - 1, 2, 2, height + 1, .metal(CityStateStyle.railBase))
-          s.paint(x0 + x - 1, y0 + y - 1, foot, 2, 2, 1, .metal(CityStateStyle.railShoe))
+          s.paint(x0 + x - 1, y0 + y - 1, foot - 1, 2, 2, height + 1, .metal(SiteState.railBase))
+          s.paint(x0 + x - 1, y0 + y - 1, foot, 2, 2, 1, .metal(SiteState.railShoe))
         }
-        s.paint(x0 + x - 1, y0 + y - 1, foot + height, 2, 2, 1, .metal(CityStateStyle.rail))
-        s.paint(x0 + x, y0 + y, foot + height / 2, 1, 1, 1, .metal(CityStateStyle.stringer))
+        s.paint(x0 + x - 1, y0 + y - 1, foot + height, 2, 2, 1, .metal(SiteState.rail))
+        s.paint(x0 + x, y0 + y, foot + height / 2, 1, 1, 1, .metal(SiteState.stringer))
         prior = foot
       }
     }
@@ -509,7 +509,7 @@ enum CityVoxelProps {
       for a in [2,5,8] { for b in [2,5] { s.paint(x0+grid.width-a*12, y0+grid.depth-b*12, 0, 4, 4, 2, .glass(0xFFB547, 210)) } }
     }
   }
-  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int,
+  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: SiteState.Era, crystalCount: Int, rockHeight: Int,
                              wreck: Int = 0, charge: Int = 16, landform: CivicLandform, fill: Int, heat: Int, water: Int) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width
     let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight)
@@ -568,7 +568,7 @@ enum CityVoxelProps {
       s.place((-2, -2, 0, 5, 5, h + 4, .glass(body, glow)), (0, 2, 0, 2, 1, h, .glass(glint, shine)), (-1, -1, -3, 3, 3, 3, .glass(body, glow + UInt8(10 * charge / 16))), x: x + dx, y: y + dy, z: z - h) } }
   static func ownJobPennant(phase: Int) -> Voxels { .sculpt { s in s.place((-6, -5, -8, 12, 10, 11, .metal(0x454451)), (-2, -2, 2, 4, 4, 50, .metal(0xBD9560)), (-3, -3, 50, 6, 6, 5, .metal(0xF0CA72)))
     for i in 0..<10 { let wave = sin(Double(phase - i) * .pi / 4), x = 1 + i * 4, y = Int((wave * Double(min(10, i * 2))).rounded()), z = 44 - i / 2 + Int((wave * 2).rounded())
-      let height = 20 - i, fabric = Ink(i % 3 == 0 ? CityStateStyle.Pigment.gold.inks.paper : CityStateStyle.Enamel.owner), badge = 8 - abs(4 - i) * 3
+      let height = 20 - i, fabric = Ink(i % 3 == 0 ? SiteState.Pigment.gold.inks.paper : SiteState.Enamel.owner), badge = 8 - abs(4 - i) * 3
       s.place((x, y, z - height, 5, 3, height, fabric), (x, y, z - 3, 5, 4, 3, 0xFFDB7C))
       if badge > 0 { s.paint(x, y + 3, z - 9 - badge / 2, 5, 1, badge, 0xFFF3C5) } } } }
   private static let releaseBeaconStand: [Voxels.Course] = [.init(-8, 16, 16, 10, 0x4A4E53, .metal), .init(2, 8, 8, 17, 0x71797B, .metal), .init(18, 18, 18, 5, 0x52433D, .metal)]
@@ -576,12 +576,12 @@ enum CityVoxelProps {
     s.place((-7, -7, 23, 14, 14, 11, .glass(0xFFAA43, emission)), (-5, 7, 26, 10, 1, 4, .glass(0xFFDE83, emission)), (7, -5, 26, 1, 10, 4, .glass(0xFFDE83, emission)))
     s.posts(z: 22, rx: 8, ry: 8, size: 2, height: 13, 0x725751)
     s.paint(-9, -9, 34, 18, 18, 3, .metal(0x4A4E53)) } }
-  static func storefront(_ economy: CityStateStyle.Economy, width w: Int, height h: Int) -> Voxels { .sculpt { s in
+  static func storefront(_ economy: SiteState.Economy, width w: Int, height h: Int) -> Voxels { .sculpt { s in
     guard let share = economy.aperture else { return }
-    typealias Paint = CityStateStyle.Mill
+    typealias Paint = SiteState.Mill
     let base = Float(-w / 2), end = base + Float(w), open = base + Float(share) * Float(w)
     s.strip(base, open, 0, 0, 1, h, Paint.amber, .glass, emission: Paint.shopGlow)
-    s.strip(base, open, 1, 0, 2, h / 3, CityStateStyle.hardwood, .wood)
+    s.strip(base, open, 1, 0, 2, h / 3, SiteState.hardwood, .wood)
     guard open < end else { return }
     s.strip(open, end, 0, 0, 2, h, Tone.mastSteel, .metal)
     for z in stride(from: 1, to: h, by: CityScale.Block.shutterPitch) {
@@ -612,8 +612,8 @@ enum CityVoxelProps {
           let p = CGPoint(x: (CGFloat(x) + 0.5) / unit, y: (CGFloat(y) + 0.5) / unit)
           guard form?.outline.contains(p) != false else { continue }
           let z = Int(((form?.level(p) ?? 0) * unit).rounded())
-          s.box(x, y, z, 1, 1, height, CityStateStyle.Mill.thicket, material: .foliage)
-          s.box(x, y, z + height, 1, 1, 1, CityStateStyle.Mill.reed, material: .foliage)
+          s.box(x, y, z, 1, 1, height, SiteState.Mill.thicket, material: .foliage)
+          s.box(x, y, z + height, 1, 1, 1, SiteState.Mill.reed, material: .foliage)
         }
         remaining -= length
       }
@@ -624,8 +624,8 @@ enum CityVoxelProps {
     for (x, y, z, size) in [(-14, -11, 6, 17), (4, 0, 6, 11), (-12, -7, 23, 10)] { packedCrate(&s, x: x, y: y, z: z, size: size) } } }
   static func cargoPallet(_ count: Int) -> Voxels { .sculpt { s in
     let r = Scale.texels(CivicLandform.palletRadius)
-    for x in [-r + 1, -2, r - 5] { s.paint(x, -r, 0, 4, 2*r, 3, .timber(CityStateStyle.hardwood)) }
-    for y in pitches(-r, r-3, 6) { s.paint(-r, y, 3, 2*r, 5, 2, .timber(CityStateStyle.wood)) }
+    for x in [-r + 1, -2, r - 5] { s.paint(x, -r, 0, 4, 2*r, 3, .timber(SiteState.hardwood)) }
+    for y in pitches(-r, r-3, 6) { s.paint(-r, y, 3, 2*r, 5, 2, .timber(SiteState.wood)) }
     // Stack an uneven skyline rather than a 3×3 field of identical stamps.
     let bays = [0, 1, 4, 0, 3, 7, 1, 5, 2, 3, 8, 6]
     var heights = [Int](repeating: 5, count: 9)
@@ -636,17 +636,17 @@ enum CityVoxelProps {
     }
   } }
   static func liftLantern(health: Int, flashing: Bool) -> Voxels { .sculpt { s in
-    let copper: Ink = .metal(CityStateStyle.brass), lamp = CityVoxelCivic.mix(CityStateStyle.docked, CityStateStyle.airborne, Double(health)/8)
+    let copper: Ink = .metal(SiteState.brass), lamp = CityVoxelCivic.mix(SiteState.docked, SiteState.airborne, Double(health)/8)
     s.paint(-3, -3, 0, 6, 6, 3, copper)
     s.paint(-2, -2, 3, 4, 4, 5, .glass(lamp, flashing ? 240 : 88))
     for x in [-3, 2] { for y in [-3, 2] { s.paint(x, y, 3, 1, 1, 5, copper) } }
-    s.paint(-3, -3, 8, 6, 6, 1, copper); s.paint(-2, -2, 9, 4, 4, 1, .metal(CityStateStyle.cap))
+    s.paint(-3, -3, 8, 6, 6, 1, copper); s.paint(-2, -2, 9, 4, 4, 1, .metal(SiteState.cap))
   } }
   static func packedCrate(_ s: inout Voxels, x: Int, y: Int, z: Int, size: Int) { s.paint(x, y, z, size, size, size, .timber(0xAE784A))
     for n in [1, size - 3] { s.lay(.timber(0x714C39), (x, y + size, z + n, size, 1, 2), (x + size, y, z + n, 1, size, 2)) }
     s.place((x + size / 2 - 1, y, z + size, 3, size, 1, .metal(0x3B8279)), (x + size / 2 - 1, y + size, z, 3, 1, size, .metal(0x3B8279)), (x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)) }
   /// The socket and ground hull are common. Only a safety barrier wears hazard stripes.
-  static func reservationStanchions(_ gate: CityStateStyle.Gate, lit: Bool = false) -> Voxels { .sculpt { s in
+  static func reservationStanchions(_ gate: SiteState.Gate, lit: Bool = false) -> Voxels { .sculpt { s in
     let r = Scale.gateHalfSpan, rail = Scale.tapeHeightTexels, stripe = Scale.tapeStripeTexels
     let ink = gate.pigment.enamel, shaft = Ink.metal(Tone.mastSteel)
     for x in [-r, r] {
@@ -1875,7 +1875,7 @@ extension CityVoxelProps {
   /// Roof safety rail, with the top edge above the adjacent tape line (G4).
   static func barrier() -> Voxels { .sculpt { s in let w = Scale.texels(1.0), h = Scale.voxels(metres: 1.15), post = Ink.metal(Tone.floodMast)
     s.place((-w / 2, -2, 0, 3, 4, h, post), (w / 2 - 3, -2, 0, 3, 4, h, post))
-    for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : CityStateStyle.Pigment.haze.enamel)) } } }
+    for (i, x) in pitches(-w / 2 + 3, w / 2 - 3, 5).enumerated() { s.paint(x, -1, h / 3, min(5, w / 2 - 3 - x), 2, h - h / 3 - 2, Ink(i % 2 == 0 ? Tone.barrierWhite : SiteState.Pigment.haze.enamel)) } } }
   /// Facade outrigger net (1.2 u out, 0.3 u sag) hanging below its sill attachment at z = 0.
   static func net(width w: Int = 43) -> Voxels { .sculpt { s in let mesh = Ink.metal(Tone.netMesh), out = Scale.texels(1.2), sag = Scale.texels(0.3)
     for y in [-w / 2, w / 2 - 1] { s.paint(0, y, 0, out, 1, 1, .metal(Tone.floodMast)) }
@@ -1991,7 +1991,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .stanchions: Props.reservationStanchions(.paused)
     case .queueGate: Props.reservationStanchions(.waiting)
     case .reliefRail: Props.reservationStanchions(.relief)
-    case .faultMarker: Props.strobe(CityStateStyle.Code.fault.scene.pigment.enamel)
+    case .faultMarker: Props.strobe(SiteState.Code.fault.scene.pigment.enamel)
     case .bench: Props.bench()
     case .leaves: Props.decal(0xAE9867, material: .foliage, width: 24, depth: 22, ring: true)
     case .crate: .sculpt { s in

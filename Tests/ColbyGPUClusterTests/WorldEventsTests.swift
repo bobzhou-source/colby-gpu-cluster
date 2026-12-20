@@ -1013,7 +1013,7 @@ final class WorldEventsTests: XCTestCase {
         let field = WorldField(scape: city, paths: paths)
         func outbreak(_ ids: [String], seed: UInt64 = 0, thermal: Bool = false) throws -> WorldState {
             var state = WorldState(field: field, seed: seed)
-            state.reconcile(city.plots, Dictionary(uniqueKeysWithValues: ids.map { ($0, SiteLifecycle(health: .quarantined)) }), .empty, .init())
+            state.reconcile(city.plots, Dictionary(uniqueKeysWithValues: ids.map { ($0, SiteState.Observation(health: .quarantined)) }), .empty, .init())
             state.motion.configure(city.plots, plans: scene.buildingPlans, field: &state.field)
             if thermal { state.latch(pose: scene.kaiju, plots: city.plots, showcase: .kaijuBeam, crater: nil) }
             state.advance(to: now)
@@ -1433,7 +1433,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n\(n)", x: n < 6 ? 95 : 3, y: 1,
                      w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
         }
-        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 60)) })
+        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteState.Observation(occupancy: .free, lastConfirmedBusyAt: now - 60)) })
         sites["n1"]?.lastConfirmedBusyAt = nil
         sites["n2"]?.lastConfirmedBusyAt = now - 43_200
         sites["n3"]?.lastConfirmedBusyAt = now + 60
@@ -1468,7 +1468,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertEqual(roster.tents(0).map(\.plot), ["n7", "n12", "n13"])
         let arrival = CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n14", x: 2, y: 2,
                                w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
-        sites[arrival.id] = SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 60)
+        sites[arrival.id] = SiteState.Observation(occupancy: .free, lastConfirmedBusyAt: now - 60)
         roster.reconcile(plots + [arrival], sites: sites, camps: camps, date: strike + 4)
         XCTAssertEqual(roster.tents(0).first { $0.plot == arrival.id }?.slot, 1)
         let expiry = now + 43_140
@@ -1484,7 +1484,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n\(n)", x: 2, y: 1,
                      w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
         }
-        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now)) })
+        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteState.Observation(occupancy: .free, lastConfirmedBusyAt: now)) })
         var roster = LaborLedger.Camps()
         roster.reconcile(plots.reversed(), sites: sites, camps: camps, date: now)
         XCTAssertEqual(roster.tents(0).map(\.slot), Array(0...5))

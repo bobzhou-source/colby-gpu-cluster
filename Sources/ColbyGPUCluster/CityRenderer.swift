@@ -666,7 +666,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
        max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
       let key = CityProvincePlate.Key(layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
         size: size, scale: displayScale, sample: sample, grade: voxelFrame.grade, peak: voxelFrame.peak, flash: voxelFrame.flash, snowEpoch: snapshot.field.snowEpoch,
-        still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
+        still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms,
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
         structureRevision: snapshot.structureRevision, podiumInk: .init(snapshot.field), powerRevision: power.revision,
         lightPressure: snapshot.plots.mapValues { SIMD3($0.pressure.compute, $0.pressure.vram, $0.pressure.thermal) })
@@ -946,7 +946,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
   static let plazaFixtures: [PlazaFixture] = [.init(kind: .fountain, radius: CityPlaza.fountainRadius, height: Fixture.fountain.height),
     .init(kind: .cart, radius: CityPlaza.cartRadius, height: Fixture.cart.height)]
   private func cafes(in visible: CGRect, lift: CGFloat, visit: (Int, CGPoint, [CGPoint], CGFloat) -> Void) { var index = 0
-    for plot in scape.plots where (plot.mode == .lit || plot.mode == .half) && ruinTier(for: plot)?.dark != true { for shop in plot.shops {
+    for plot in scape.plots where (plot.facts.occupied) && ruinTier(for: plot)?.dark != true { for shop in plot.shops {
         defer { index += 1 }
         guard shop.kind == .cafe else { continue }
         let (table, patrons) = CityPlacementResolver.cafeSeating(for: shop), z = scape.groundZ(x: table.x, y: table.y)
@@ -1114,7 +1114,7 @@ extension CityRenderer {
     scenery(plan.visibleProps) { prop, _ in place(furniture(prop), .init(prop.x, prop.y, prop.z), prop.worldBox, angle: prop.angleStep, pad: 6) } }
   func densityStage(for plot: CityPlot) -> Int { densityStages[plot.id] ?? 0 }
   func vacantLot(for plot: CityPlot) -> Wear? {
-    guard !plot.isCivic, !rebuilding(plot.id), worldSnapshot?.craters[plot.id] == nil, plot.isClearedGPU(ruin: ruinTier(for: plot), site: power.sites[plot.id]) else { return nil }
+    guard !plot.isCivic, !rebuilding(plot.id), worldSnapshot?.craters[plot.id] == nil, power.sites[plot.id]?.reclaimed == true else { return nil }
     return power.wear(for: plot.id) }
   private func forEachPlotTree(_ plot: CityPlot, stage: Int, court: CGRect?, _ visit: (Tree) -> Void) {
     for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) && court?.intersects(xy(tree.x, tree.y).citySquare(TreeModel.model(for: tree).canopyRadius(tree))) != true {
@@ -1473,7 +1473,7 @@ extension CityRenderer {
   }
   struct PavilionSlot: Hashable { let building: BuildingID, stage: Int, course: UInt8, remodel: Bool }
   struct VoxelPavilion { let design: CityVoxelBuildings.Design, activity: CityVoxelBuildings.Activity, height: Int, complete: Bool, plan: BuildingPlan
-    var era: CityRuntimeEra { plan.era }
+    var era: SiteState.Era { plan.era }
     var telemetryRoof: Bool { plan.telemetryRoof }
     var separateFittings: Bool { complete && activity.intact && activity.integrity == 1 }
     func silhouetteKey(plotID: String) -> String {
@@ -1488,7 +1488,7 @@ extension CityRenderer {
       Buildings.stack(design: design, building: building, activity: activity, height: height, complete: complete, era: era,
                       layout: layout ?? plan.roof, masonry: plan.pavilion, layer: layer, accretion: accretion,
                       accretionSockets: sockets, burnOverflow: burnOverflow) } }
-  func runtimeEra(for plot: CityPlot) -> CityRuntimeEra { voxelFrame?.runtimeEras[plot.id] ?? .idle }
+  func runtimeEra(for plot: CityPlot) -> SiteState.Era { power.sites[plot.id]?.era ?? .idle }
   private func voxelRoofLayout(_ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion) -> Buildings.RoofLayout {
     if let layout = pavilion.plan.roof { return layout }
     let key = PavilionSlot(building: pavilion.plan.id, stage: densityStage(for: plot), course: pavilion.design.course, remodel: pavilion.plan.look.remodel)
@@ -1537,10 +1537,10 @@ extension CityRenderer {
       return shell(.init(state: tier.dark ? .drained : .free, heat: 0, owner: false, ruin: tier, decay: decay, warning: warning, windowLight: windowLight, emission: mask)) }
     if decay >= 0.10 { return shell(.init(state: .free, heat: 0, owner: false, decay: decay)) }
     // Roof heat and occupancy are separate channels.
-    let busy = worldSnapshot?.plots[plot.id]?.pressure.compute ?? 0, state = Paint.buildingState(for: plot)
+    let busy = worldSnapshot?.plots[plot.id]?.pressure.compute ?? 0, state = SiteState.buildingUse(plot)
     let assignedState = plan.look.state, brownout = power.brownout(plot.id)
     // An outage darkens the allocated rooms but preserves the worksite.
-    let pavilionState: Buildings.State = brownout && assignedState == .allocated ? .free : assignedState
+    let pavilionState: SiteState.BuildingUse = brownout && assignedState == .allocated ? .free : assignedState
     let allocated = state == .allocated && !brownout, stalled = allocated && telemetry?[plot.id]?.isStalled == true
     let heat = Int((busy * 4).rounded()), ownsJob = telemetry?[plot.id]?.isOwn == true
     let owner = allocated && !stalled && complete && ownsJob && building == completedChimneyHost(for: plot)
@@ -1574,7 +1574,7 @@ extension CityRenderer {
       func layer(_ key: String, _ mask: RoomEmissionMask, _ build: () -> Stack) {
         let base = Anchor3D(anchor)
         let hit = hitSink.map { _ in Entity(key, base, box: pavilion.plan.physicalBounds, target: .plot(plot.id)) }
-        let economy = power.brownout(plot.id) ? CityStateStyle.Economy.none : power.economy(plot.id)
+        let economy = power.brownout(plot.id) ? SiteState.Economy.none : power.economy(plot.id)
         let suffix = economy.key
         drawVoxel(context: &context, key: key + suffix, at: point, lightCenter: center, emission: mask,
                   snow: plotSnow(plot.id), hitSink: hitSink, hit: hit) {
@@ -1664,7 +1664,7 @@ extension CityRenderer {
     let model = damagedFixture(.init(key) { Props.scaffoldCradle(width: lift.width, depth: lift.depth, rider: rider?.build()) }, at: foot.cityFoot)
     drawVoxel(context: &context, key: model.key, at: foot.projected, angle: lift.angle, surfaceZ: foot.z, build: model.build) }
   // Already inside the mass pass, including deck pitch and building occlusion.
-  private func drawVerge(_ context: CanvasInk, _ rect: CGRect, _ z: CGFloat, economy: CityStateStyle.Economy,
+  private func drawVerge(_ context: CanvasInk, _ rect: CGRect, _ z: CGFloat, economy: SiteState.Economy,
                          form: CivicLandform? = nil) {
     guard let fraction = economy.verge, fraction > 0 else { return }
     let scale = Units.successionScale, w = Units.texels(rect.width / scale), d = Units.texels(rect.height / scale)
@@ -1703,13 +1703,13 @@ extension CityRenderer {
     func local(_ x: Int, _ y: Int, _ z: Int) -> CGPoint { Iso.project(origin.x + CGFloat(x) / texels, origin.y + CGFloat(y) / texels, CGFloat(z) / texels) }
     let phase = time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + seed * 11
     let lit = activity.isStalled ? 0.42 : reduceMotion ? 0.72 : 0.48 + 0.44 * sin(phase), pixel = Iso.s / texels
-    let diode = CityStateStyle.Enamel.diode(activity.state, stalled: activity.isStalled, heat: telemetry?[plot.id]?.activity.heat ?? 0)
+    let diode = SiteState.Enamel.diode(activity.state, stalled: activity.isStalled, heat: telemetry?[plot.id]?.activity.heat ?? 0)
     if let diode { context.paint(local(design.diodeX, design.d + 10, design.diodeZ).centered(6 * pixel, 4 * pixel), diode.opacity(max(0.28, lit) * (0.82 + sample.night * 0.18))) }
     let rotor = Buildings.fanPhase(time: time, utilization: 1, running: running)
     for mount in voxelRoofLayout(plot, building, pavilion).mounts where mount.kind == .cooler { let p = mount.point, z = p.z + 15
       decal(context, "roof.cooler.rotors.\(rotor)", local(p.x, p.y, z), z: Units.world(z)) { Buildings.coolerRotors(phase: rotor) }
       if running { let lens = local(p.x + 7, p.y + 10, p.z + 5)
-        context.paint(lens.centered(4 * pixel, 2 * pixel), CityStateStyle.Pigment.work.color.opacity(lit)) } } }
+        context.paint(lens.centered(4 * pixel, 2 * pixel), SiteState.Pigment.work.color.opacity(lit)) } } }
   static let civicFountainCenter = xy(11, 10.6)
 // MARK: - Damaged plots and repair crews
   func ruinTier(for plot: CityPlot) -> RuinTier? { ruinTiers == nil ? RuinTier.tier(for: plot) : ruinTiers?[plot.id] }
@@ -2257,7 +2257,7 @@ extension CityRenderer {
         frame: field, at: Iso.project(plot.middle, pose.deckZ), z: pose.deckZ, spill: spill, cast: cast)
     }
   }
-  private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: DeckModel, w: Int, d: Int, variant: Int, era: CityRuntimeEra, rock: Int) {
+  private func islandRecipe(_ plot: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: DeckModel, w: Int, d: Int, variant: Int, era: SiteState.Era, rock: Int) {
     func count(_ length: CGFloat) -> Int { max(1, Int((length * CityScale.density(CityScale.islandScale)).rounded())) }
     let form = plot.civicLandform, kind = form.kind
     let w = count(plot.w), d = count(plot.d), variant = cityStableByteHash(plot.id) & 7
@@ -3709,11 +3709,11 @@ extension CityRenderer {
             // uncovered runs, on the same one-texel section and socket elevation.
             let stripe = Units.tapeStripeTexels
             enqueueVolume("convoy-chain-\(block.id)-\(i)", .init(left, y, rail), .init(right, y, rail), Units.world(1), visible: plan.visibleRect, layer: .world, into: &queue) { ctx, a, b, _, _ in
-              ctx.pixels(Color(hex: CityStateStyle.Pigment.queue.inks.paper).opacity(detail)) { Grid.native.addLine(&$0, from: a, to: b) }
-              ctx.pixels(CityStateStyle.Pigment.queue.color.opacity(detail)) { Grid.native.addLine(&$0, from: a, to: b, dash: stripe, gap: stripe) } }
+              ctx.pixels(Color(hex: SiteState.Pigment.queue.inks.paper).opacity(detail)) { Grid.native.addLine(&$0, from: a, to: b) }
+              ctx.pixels(SiteState.Pigment.queue.color.opacity(detail)) { Grid.native.addLine(&$0, from: a, to: b, dash: stripe, gap: stripe) } }
             if i == count { break }
             left = x + half
-            let at = Anchor3D(x, y, Units.plotSlabHeight), gate: CityStateStyle.Gate = i >= free ? .blocked : .waiting
+            let at = Anchor3D(x, y, Units.plotSlabHeight), gate: SiteState.Gate = i >= free ? .blocked : .waiting
             let box = at.footprint(Units.gateRadius, Units.world(Units.gateHeight))
             guard plan.visibleRect.intersects(box.projectedBounds.cityInset(-6)) else { continue }
             sprites.put(&queue, .init("convoy-bay-\(block.id)-\(i)", at, box: box),
@@ -3725,7 +3725,7 @@ extension CityRenderer {
         guard plan.visibleRect.intersects(box.projectedBounds.padded(8, 12)) else { continue }
         let model = Model(own ? "queue.supply.gold" : "queue.supply") { .sculpt(CityVoxelWatercraft.rowboatHull()) { s in
           Props.packedCrate(&s, x: 1, y: -4, z: 2, size: 8)
-          if own { s.box(-9, 0, 3, 1, 1, 11, 0x724F32); s.box(-8, 0, 11, 5, 1, 3, CityStateStyle.Enamel.owner) }
+          if own { s.box(-9, 0, 3, 1, 1, 11, 0x724F32); s.box(-8, 0, 11, 5, 1, 3, SiteState.Enamel.owner) }
         } }
         sprites.masked(&queue, "supply-\(boat.entry.job.id)", at, box: box, target: .worksGate, model: model,
           scale: CityVoxelWatercraft.scale, nearby: false, casts: false, radius: 4, before: at.z < Water.surfaceZ - 1 ? clipCanyonDepth : nil) }
@@ -3749,10 +3749,10 @@ extension CityRenderer {
       if reserved {
         let lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 0)
 
-        let gate: CityStateStyle.Gate = reservation?.phase == .upcoming ? .reservationDue : reservation?.phase == .active ? .reserved : fortified ? .fortified : .reserved
+        let gate: SiteState.Gate = reservation?.phase == .upcoming ? .reservationDue : reservation?.phase == .active ? .reserved : fortified ? .fortified : .reserved
         prop(.reservationStanchions, "reserved", at, radius: Units.gateRadius, height: Units.gateHeight, angle: angle, modelKey: "reserved-\(gate.rawValue)-\(lit)") {
           Props.reservationStanchions(gate, lit: lit) } } else if let wait {
-        let gate = CityStateStyle.Gate(wait), lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 1)
+        let gate = SiteState.Gate(wait), lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 1)
         prop(.releaseBeacon, "staging-\(gate.rawValue)-\(lit)", at, radius: Units.gateRadius, height: Units.gateHeight, angle: angle) {
           Props.reservationStanchions(gate, lit: lit) }
         let crowded = ledger.stagingDepth(id) >= 3
@@ -3795,7 +3795,7 @@ extension CityRenderer {
         let top = complete ? design.maximumZ(on: design.top(building: b), fixtures: b.fixtures, era: runtimeEra(for: plot)) : z + 18
         let box = b.footprint(at: plot.footprint.origin).cityBox(Units.plotSlabHeight, Units.world(top))
         blocks.append(box)
-        if live && complete && Paint.buildingState(for: plot, slot: i) == .allocated {
+        if live && complete && SiteState.buildingUse(plot, slot: i) == .allocated {
           docks[name]?.append(.init(box: box, eave: Units.world(z - Bridge.corniceDrop), design: design, tiers: b.tiers)) } } }
     let detail = field.detail.fittings, visible = plan.visibleRect.padded(8, 12)
     for link in data.links {
@@ -4792,7 +4792,7 @@ enum CityWhyText {
     let names = cue.targetPlotIDs.compactMap { id -> String? in guard let name = scape.plots.first(where: { $0.id == id })?.node.name, seen.insert(name).inserted else { return nil }
       return name }
     return (names.isEmpty ? "" : " · \(names.joined(separator: ", "))") + arrival }
-  static func allocationText(_ site: SiteLifecycle, node: ClusterNode, shown: Int) -> String {
+  static func allocationText(_ site: SiteState.Observation, node: ClusterNode, shown: Int) -> String {
     let cpu = node.kind == .cpu, unit = cpu ? "Slurm CPU" : "GPU"
     func timestamp(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .standard) }
     func hours(_ seconds: Int) -> String { String(format: "%.2f", Double(seconds) / 3600) }
@@ -4838,7 +4838,7 @@ enum CityWhyText {
     let info = frame.directives, reading = info.telemetry[plot.id], site = info.sites[plot.id], node = plot.node
     let blocker = info.telemetry.ledger.fullNodeBlocker(for: plot), activity = frame.activityText(for: plot.id, includesQueue: blocker == nil)
     var lifecycle = blocker.map { "\n\($0.text)\n\(activity)" } ?? " · \(activity)"
-    lifecycle += " · " + CityStateStyle.marks(plot, frame).text
+    lifecycle += " · " + SiteState.marks(plot, frame).text
     let staged = info.telemetry.ledger.stagingDepth(plot.id)
     if staged > 0 { lifecycle += " · \(staged) staged" }
     if !plot.isCivic, reading?.activity.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
@@ -4855,7 +4855,7 @@ enum CityWhyText {
     let queue = info.telemetry.ledger
     if let stop = queue.sharedStop(for: plot) { lifecycle += "\n" + stop }
     if plot.isCivic { let allocated = plot.facts.cpu?.allocated.map(String.init) ?? "?", total = plot.facts.cpu?.total.map(String.init) ?? "?"
-      let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = CityRuntimeEra.label(for: node).map { " · \($0)" } ?? ""
+      let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = SiteState.Era.label(for: node).map { " · \($0)" } ?? ""
       var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
       if let chip = plot.facts.chip { text += " · \(chip.manufacturer) \(chip.classLabel) · \(chip.microarchitecture)" }
       if let mib = plot.facts.memory?.total, plot.facts.memory?.allocated == nil {
@@ -4873,7 +4873,7 @@ enum CityWhyText {
       text += " · \(plot.bindingConfidence.label)"
       if band == .province { text += " · \(node.jobs.count { $0.state == "RUNNING" }) running" }
       text += " · \(job.name) · \(job.user)"
-      if let era = CityRuntimeEra.label(for: node) { text += " · \(era)" }
+      if let era = SiteState.Era.label(for: node) { text += " · \(era)" }
       if let remaining = job.remainingSeconds { text += " · \(DurationText.compact(remaining)) left" } } else { switch plot.mode {
       case .vacant:
         text += site?.occupancy == .reserved || reading?.leases.isEmpty == false ? " · Reserved capacity" : " · Vacant"
@@ -4984,7 +4984,7 @@ extension CityRenderer {
       let foot = pass.camera.apply(anchor)
       guard screen.contains(foot) else { continue }
       guard let plate = Self.nameplate(.init(host: plot.node.name, scale: rasterScale)) else { continue }
-      let minimum = CityStateStyle.compactNameScale, factor = minimum + (1 - minimum) * pass.opacity
+      let minimum = SiteState.compactNameScale, factor = minimum + (1 - minimum) * pass.opacity
       let size = CGSize(width: (plate.size.width * factor).rounded(), height: (plate.size.height * factor).rounded())
       let origin = xy((foot.x - size.width * 0.5).rounded(), (foot.y + 2).rounded()), frame = CGRect(origin: origin, size: size)
       guard screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }

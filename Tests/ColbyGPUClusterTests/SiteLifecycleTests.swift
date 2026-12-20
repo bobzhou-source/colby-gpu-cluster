@@ -43,15 +43,15 @@ final class SiteLifecycleTests: XCTestCase {
                     stack.tenancy(economy)
                     let panes = stack.rasterize().pixels.filter { $0.alpha > 0 && $0.material == .glass }
                     XCTAssertFalse(panes.isEmpty)
-                    let glowing = panes.count { $0.emission == CityStateStyle.Mill.shopGlow }
+                    let glowing = panes.count { $0.emission == SiteState.Mill.shopGlow }
                     XCTAssertEqual(Double(glowing) / Double(panes.count), try XCTUnwrap(economy.panes).share, accuracy: 0.02)
                     if economy.panes?.allocated == 0 {
                         XCTAssertEqual(glowing, 0)
-                        XCTAssertFalse(panes.contains { $0.color == CityStateStyle.Mill.amber || $0.emission > 0 })
+                        XCTAssertFalse(panes.contains { $0.color == SiteState.Mill.amber || $0.emission > 0 })
                     }
                     if economy.frontage {
                         let shop = CityVoxelProps.storefront(economy, width: 128, height: 30).rasterize().pixels
-                        XCTAssertEqual(shop.contains { $0.emission == CityStateStyle.Mill.shopGlow }, a > 0)
+                        XCTAssertEqual(shop.contains { $0.emission == SiteState.Mill.shopGlow }, a > 0)
                         XCTAssertEqual(shop.contains { $0.alpha > 0 && $0.material == .metal }, a < c)
                     }
                 }
@@ -112,7 +112,7 @@ final class SiteLifecycleTests: XCTestCase {
 
     func testUnknownFreezesAxisAndW43AxesRecover() {
         let host = observation(0).snapshot.nodes[0]
-        var site = SiteLifecycle(), deep = SlotEvidence()
+        var site = SiteState.Observation(), deep = SlotEvidence()
         func drive(_ value: Double?) {
             deep.nv = value; deep.throttle = value; deep.fault = value; deep.scar = value; deep.vault = value
             deep.freight = value; deep.relay = value; deep.serve = value; deep.train = value; deep.eval = value
@@ -155,7 +155,7 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     private func apply(_ ledger: SiteLifecycleLedger, _ obs: WorldObservation, scape: CityScape,
-                       cluster: String = "east", at date: Date? = nil) -> [String: SiteLifecycle] {
+                       cluster: String = "east", at date: Date? = nil) -> [String: SiteState.Observation] {
         let stamp = date ?? obs.snapshot.generatedAt
         return ClusterState.build(scape: scape, observation: obs, identity: .init(), lifecycle: ledger,
             clusterID: cluster, date: stamp, tier: .calm, previous: .init(),
@@ -180,7 +180,7 @@ final class SiteLifecycleTests: XCTestCase {
 
     func testIdleAgesNeverDamageHealthySites() {
         for age in idleAges + [1_209_600, 2_419_200] {
-            let site = SiteLifecycle(occupancy: .free, verifiedIdle: age, uncertain: false)
+            let site = SiteState.Observation(occupancy: .free, verifiedIdle: age, uncertain: false)
             XCTAssertEqual(site.green, 0)
             XCTAssertEqual(site.surfaceWear, 0)
             XCTAssertEqual(site.wear, 0)
@@ -191,7 +191,7 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     func testWearKnotsKeepTheLogTail() {
-        func outage(_ seconds: Double) -> Wear { SiteLifecycle(health: .collapsed, downFor: seconds).wear }
+        func outage(_ seconds: Double) -> Wear { SiteState.Observation(health: .collapsed, downFor: seconds).wear }
         XCTAssertEqual(outage(3_600), 0)
         XCTAssertEqual(outage(5_400), 0.05, accuracy: 0.00001)
         XCTAssertEqual(outage(7_200), 0.10, accuracy: 0.00001)
@@ -408,7 +408,7 @@ final class SiteLifecycleTests: XCTestCase {
     func testPartialCensusReplayedSectionAndAmbiguousDeviceBreakIdleEvidence() throws {
         let epoch = Date(timeIntervalSinceReferenceDate: 710_000_000)
         let ledger = SiteLifecycleLedger()
-        func idle(at second: Double, jobTime: Double? = nil, partial: Bool = false, duplicate: Bool = false) throws -> SiteLifecycle {
+        func idle(at second: Double, jobTime: Double? = nil, partial: Bool = false, duplicate: Bool = false) throws -> SiteState.Observation {
             let now = epoch + second
             var snapshot = CityScenario.decaySnapshot(date: now, used: 1)
             snapshot.coverage = [
@@ -652,7 +652,7 @@ final class SiteLifecycleTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var ledger = SiteLifecycleLedger(defaults: defaults)
-        func sample(_ second: Double, _ state: String) throws -> SiteLifecycle {
+        func sample(_ second: Double, _ state: String) throws -> SiteState.Observation {
             var obs = observation(second)
             obs.snapshot.nodes[0].schedulerState = state
             let scape = CityScape.build(snapshot: obs.snapshot)
@@ -721,6 +721,9 @@ final class SiteLifecycleTests: XCTestCase {
         for id in [gpu.id, cpu.id] {
             let active = try XCTUnwrap(recovered[id])
             XCTAssertEqual(active.surfaceWear, 0)
+            XCTAssertFalse(active.reclaimed)
+            XCTAssertEqual(active.green, 0)
+            XCTAssertEqual(active.scorchTarget, 0)
             XCTAssertLessThan(active.wear, try XCTUnwrap(thirty[id]).wear)
             XCTAssertGreaterThan(active.wear, 0)
             XCTAssertNil(recovered[id]?.health)
@@ -766,7 +769,7 @@ final class SiteLifecycleTests: XCTestCase {
         let city = CityScape.build(snapshot: observation(0).snapshot)
         for plot in city.plots {
             for age in idleAges + [1_209_600] {
-                let site = SiteLifecycle(occupancy: .free, verifiedIdle: age, uncertain: false)
+                let site = SiteState.Observation(occupancy: .free, verifiedIdle: age, uncertain: false)
                 XCTAssertTrue(CitySiteSuccession.trees(for: plot, green: site.green).isEmpty)
             }
         }
@@ -837,7 +840,7 @@ final class SiteLifecycleTests: XCTestCase {
 @MainActor
 final class CityVoxelRuinsTests: XCTestCase {
     private func plot(_ status: NodeStatus, state: String, label: String,
-                      mode: CityMode = .closed, buildings: [BuildingSpec] = [], used: Int? = nil,
+                      mode: SiteState.Mode = .closed, buildings: [BuildingSpec] = [], used: Int? = nil,
                       jobState: String? = nil) -> CityPlot {
         let gpu = GPUResource(gpuType: "h200", profile: "h200", vramGB: 141, count: 1, used: used)
         let jobs: [ClusterJob] = jobState.map { [.init(id: "1", user: "ops", name: "demo", state: $0,

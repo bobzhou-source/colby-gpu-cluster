@@ -802,7 +802,7 @@ final class CityVoxelFrame {
     let atmosphere: CityAtmosphere, peak: UInt8
     let sky: CityPixelLighting.Sky
     nonisolated static func flashLevel(_ value: Double) -> UInt8 { UInt8(clamping: Int((2 * value).rounded())) }
-    let runtimeEras: [String: CityRuntimeEra], festivalLights: [String: Double]
+    let festivalLights: [String: Double]
     let directives: CityWorldDirectives
     private let poolGain: Double
     nonisolated static let floodlightHeight: CGFloat = 3.5, floodlightColor: UInt32 = 0xE3F5FF
@@ -823,7 +823,7 @@ final class CityVoxelFrame {
         peak = CityPixelLighting.Sky.peak(frame.atmosphere.sunPeak)
         sky = CityVoxelCache.shared.sky(time: CityPixelLighting.Sky.epoch(sample), grade: frame.atmosphere.grade, peak: peak)
         (mood, policy) = (frame.mood, frame.policy)
-        (runtimeEras, festivalLights, directives) = (frame.runtimeEras, frame.festivalLights, frame.directives)
+        (festivalLights, directives) = (frame.festivalLights, frame.directives)
         // Pools fade in continuously with darkness (W37 §9.3); rain adds a little sheen, never a switch.
         let darkness = min(1, sample.night + 0.25 * frame.atmosphere.overcast)
         poolGain = 0.66 * (Curve.ss(0.15, 0.55, darkness) + 0.10 * frame.atmosphere.grade.wet)

@@ -2549,7 +2549,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   mutating func removePlot(_ id: String) { for car in curb[id] ?? [] { remove(car) } }
   static func occupiesCurb(_ job: ClusterJob) -> Bool { job.holdsAllocation }
   mutating func reconcile(plot: CityPlot, previous: Set<String>, current: Set<String>, queuedOrigins: [String: CityVehicle], endedJobs: Set<String>, date: Date, animate: Bool) {
-    let p = plot.id, node = plot.node.name, present = plot.mode == .lit || plot.mode == .half ? current.subtracting(endedJobs) : []
+    let p = plot.id, node = plot.node.name, present = plot.facts.occupied ? current.subtracting(endedJobs) : []
     if plot.mode == .unknown { return removePlot(p) }
     for key in curb[p] ?? [] { guard let trip = trips[key], let job = trip.jobID, !present.contains(job) else { continue }
       if animate && !trip.overflow { trips[key]?.depart(date) } else { remove(key) } }
@@ -3125,7 +3125,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
             let id = "visitor-\(primary)-\(count)", p = spot.center, h = spot.heading
             ledger[id] = .init(id: id, jobID: nil, plotID: plot, phase: .parked, position: p, spot: spot)
             commute[plot, default: []].append(.init(id: id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
-              kind: .commute(cityRGB(Int(CityStateStyle.Pigment.work.enamel))), voxelDirection: h, parked: true,
+              kind: .commute(cityRGB(Int(SiteState.Pigment.work.enamel))), voxelDirection: h, parked: true,
               reasonText: "\(block.node.name) · one of \(users) distinct users in the last 24 hours"))
             count += 1
             if count == users { break bays }
