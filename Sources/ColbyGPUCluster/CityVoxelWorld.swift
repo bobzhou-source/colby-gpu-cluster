@@ -1443,10 +1443,9 @@ enum CityShoreline {
     return SIMD3(Float(lantern.x), Float(lantern.y), Float(lantern.z))
       + lanternSocket / Float(Scale.groundTexelsPerWorldUnit) } }
 extension CityRenderer { private func lampStep(_ field: CityVoxelFrame) -> Int { min(8, Int((field.localIntensity * 8).rounded())) }
-  func abyssalStreetLamp(at p: CGPoint) -> Bool { voxelFrame?.directives.fantasy.cthulhu?.chargesLamp(at: p) == true }
   func gatherShoreLights(into field: CityVoxelFrame, visible: CGRect) { let lantern = CityShoreline.islandLantern
     guard field.sample.night > 0.2, visible.contains(Iso.project(lantern.x, lantern.y)) else { return }
-    field.emit(CityShoreline.islandLanternLight, CityShoreline.lanternLightColor, 4.2, 1.35) }
+    field.add(.world(CityShoreline.islandLanternLight, CityShoreline.lanternLightColor, 4.2, 1.35)) }
   func enqueueShoreline(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
     let caster = shadowPainter(lighting), step = lampStep(voxelFrame), radius = 2.4 * Float(Scale.groundTexelsPerWorldUnit)
     for (index, f) in CityShoreline.features.enumerated() { let box = f.box, bounds = box.projectedBounds.cityInset(-2), i = f.variant
@@ -1458,10 +1457,7 @@ extension CityRenderer { private func lampStep(_ field: CityVoxelFrame) -> Int {
       case .lantern: let lights = step > 0 ? [CityPixelLight(position: CityShoreline.lanternSocket, color: CityShoreline.lanternLightColor, radius: radius, intensity: Float(step) / 8)] : []
         place(&queue, item, "shore.picnic.\(step)", lights: lights, caster: caster) { CityShoreline.picnicLantern(emission: UInt8(step * 30)) } } } } }
 extension CityFantasyFrame.Cthulhu { var energizedRim: CGPoint? { stage == .risen ? edge : nil }
-  func chargesLamp(at p: CGPoint) -> Bool {
-    guard let edge = energizedRim else { return false }
-    let across = (p.x - edge.x) / 38, inland = (edge.y - p.y) / 26
-    return inland >= 0 && across * across + inland * inland <= 1 } }
+}
 enum CityVoxelWatercraft {
   static let scale = CityScale.watercraftScale
   static let ferryLanternSocket = XYZ(25.5, 0.5, 11.5), ferryLanternColor: UInt32 = 0xFFC171, ferryDeckTexels = 6, rowerFrameCount = 8
@@ -1685,8 +1681,8 @@ enum CityVoxelWaterfront {
   static var lanternPoint: (x: CGFloat, y: CGFloat, z: CGFloat) { let p = world(CGFloat(lanternBase.x) + 1, CGFloat(lanternBase.y) + 1)
     return (p.x, p.y, (CGFloat(lanternGlassZ) + CGFloat(lanternGlassHeight) / 2) / CityScale.density(CityScale.waterfrontScale)) }
   static let lanternLightColor: UInt32 = 0xFFC779, lanternLightRadius: CGFloat = 3.6, lanternLightPower: CGFloat = 1.3
-  static let lanternLights: [CityPixelLight] = { let p = lanternPoint, t = Float(CityScale.density(CityScale.waterfrontScale))
-    return [CityPixelLight(position: SIMD3(Float(p.x - pivot.x), Float(p.y - pivot.y), Float(p.z)) * t, color: lanternLightColor, radius: Float(lanternLightRadius) * t, intensity: Float(lanternLightPower))] }()
+  static let lanternLights: [CityPixelLight] = { let p = lanternPoint
+    return [.world(.init(Float(p.x - pivot.x), Float(p.y - pivot.y), Float(p.z)), lanternLightColor, Float(lanternLightRadius), Float(lanternLightPower), scale: CityScale.waterfrontScale)] }()
   private static let ashlar: [UInt32] = [0xA79A86, 0x9E927F, 0xB2A691, 0x948877], paving: [UInt32] = [0xB9AC95, 0xAA9D87], coping: UInt32 = 0xD2C6AF
   private static let wetStone: UInt32 = 0x7F8574, algae: UInt32 = 0x5C6656, planks: [UInt32] = [0xB47B4D, 0xA86F45], pileWood: UInt32 = 0x6E4A2F, iron: UInt32 = 0x3A3A40
   static func quay() -> Voxels { .sculpt { s in for x in pitches(quayX.lowerBound, quayX.upperBound, 2) { let end = deckX.contains(x) ? deckStart(atX: x) : Int.max
@@ -1750,7 +1746,7 @@ extension CityRenderer {
     add("ferry-ticket-booth", Port.boothBox, .ferryTicketBooth, "prop.port.booth.\(lit ? 1 : 0)") { Port.booth(lit: lit) } }
   func gatherWaterfrontLights(into field: CityVoxelFrame, visible: CGRect) { let p = Port.lanternPoint
     guard visible.contains(Iso.project(p.x, p.y, p.z)) else { return }
-    field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), Port.lanternLightColor, Float(Port.lanternLightRadius), Float(Port.lanternLightPower)) }
+    field.add(.world(SIMD3(Float(p.x), Float(p.y), Float(p.z)), Port.lanternLightColor, Float(Port.lanternLightRadius), Float(Port.lanternLightPower))) }
   func drawVoxelPortRipples(context: inout CityInk, time: TimeInterval, visibleRect: CGRect) { let ink = CalmCityStyle.ink.color
     for (index, x) in Port.pileXs.enumerated() { let foot = Port.world(CGFloat(x) + 1, CGFloat(Port.deckEdge(atX: x)) - 1), center = Iso.project(foot.x, foot.y, Water.surfaceZ)
       guard visibleRect.contains(center) else { continue }

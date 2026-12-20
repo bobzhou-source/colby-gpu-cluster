@@ -232,7 +232,7 @@ final class CityLightingTests: XCTestCase {
         func brightness(sourceHeight: CGFloat, material: LightReceiver.Material) throws -> Int {
             let field = CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0,
                                        cameraScale: 1, interacting: false)
-            field.emit(SIMD3(-1.5, 0, Float(sourceHeight)), 0xFFFFFF, 4, 1, beam: 0)
+            field.add(.world(SIMD3(-1.5, 0, Float(sourceHeight)), 0xFFFFFF, 4, 1, beam: 0))
             let receiver = LightReceiver(footprint: footprint, elevation: slab, material: material)
             let pixels = try renderGrayscale(center: IsoProjection.project(0, 0, slab), side: 16) { context in
                 context.clip(to: receiver.path)
@@ -282,7 +282,7 @@ final class CityLightingTests: XCTestCase {
         func render(_ t: Double, siren: Bool, maskOnly: Bool = false) throws -> [UInt8] {
             let field = CityVoxelFrame(sample: CityPalette.sample(t: t), frame: state, time: 0, flash: 0, cameraScale: 3.2, interacting: false)
             if siren { CityVoxelVehicles.forEachLight(for: truck, headlightsOn: false) { p, color, radius, power, beam in
-                field.emit(p, maskOnly ? 0 : color, radius, power, beam: beam) } }
+                field.add(.world(p, maskOnly ? 0 : color, radius, power, beam: beam)) } }
             return try renderGrayscale(center: center, side: 64) { context in
                 context.fill(Path(center.citySquare(32)), with: .color(.gray))
                 field.drawGround(in: &context, footprint: ground, canyon: nil) {
@@ -307,7 +307,7 @@ final class CityLightingTests: XCTestCase {
             let field = CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0,
                                        cameraScale: 1, interacting: false)
             // Black changes the cast mask but adds no light under screen blending.
-            if lamp { field.emit(SIMD3(0, 0, 0.3), 0x000000, 2, 8) }
+            if lamp { field.add(.world(SIMD3(0, 0, 0.3), 0x000000, 2, 8)) }
             let area = CGRect(x: center.x - CGFloat(middle), y: center.y - CGFloat(middle),
                               width: CGFloat(side), height: CGFloat(side))
             let shade = CGRect(x: area.minX, y: area.minY, width: CGFloat(middle), height: area.height)
@@ -506,13 +506,13 @@ final class CityUnifiedShadowsTests: XCTestCase {
         let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
                                    flash: 0, cameraScale: 1, interacting: false)
         let east = IsoProjection.project(64, -8), west = IsoProjection.project(-8, -8)
-        field.emit(SIMD3(64, -8, 0), 0xFFEEDD, 3, 2)
+        field.add(.world(SIMD3(64, -8, 0), 0xFFEEDD, 3, 2))
         let lamp = try XCTUnwrap(field.lightQuery(at: east, surfaceZ: 0, around: nil))
         XCTAssertNil(field.lightQuery(at: west, surfaceZ: 0, around: nil))
-        field.emit(SIMD3(-8, -8, 0), 0xFFDDEE, 3, 2)
+        field.add(.world(SIMD3(-8, -8, 0), 0xFFDDEE, 3, 2))
         let westQuery = try XCTUnwrap(field.lightQuery(at: west, surfaceZ: 0, around: nil))
         XCTAssertEqual(field.lights(westQuery, extent: 0, zRange: 0...0).map(\.color), [0xFFDDEE])
-        field.emit(SIMD3(-8, -8, 0), 0xDDFFEE, 3, 2)
+        field.add(.world(SIMD3(-8, -8, 0), 0xDDFFEE, 3, 2))
         let lit = try XCTUnwrap(field.lightQuery(at: west, surfaceZ: 0, around: nil))
         XCTAssertEqual(field.lights(lit, extent: 0, zRange: 0...0).map(\.color), [0xFFDDEE, 0xDDFFEE])
         XCTAssertNotEqual(lit.revision, westQuery.revision)
@@ -527,9 +527,9 @@ final class CityUnifiedShadowsTests: XCTestCase {
         let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
                                    flash: 0, cameraScale: 1, interacting: false)
         for i in 0..<5 {
-            field.emit(SIMD3(2, 8, -16), 0x00EE00 + UInt32(i), 4, 4)
+            field.add(.world(SIMD3(2, 8, -16), 0x00EE00 + UInt32(i), 4, 4))
         }
-        field.emit(SIMD3(2, 8, 8), 0xFFDDEE, 2, 1)
+        field.add(.world(SIMD3(2, 8, 8), 0xFFDDEE, 2, 1))
         let deck = try XCTUnwrap(field.lightQuery(at: IsoProjection.project(2, 8, 3.5), surfaceZ: 3.5, around: nil))
         XCTAssertTrue(field.lights(deck, extent: 0, zRange: 0...0).isEmpty)
         XCTAssertEqual(field.lights(deck, extent: 0, zRange: 0...5).map(\.color), [0xFFDDEE])

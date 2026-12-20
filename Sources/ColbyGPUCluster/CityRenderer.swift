@@ -653,7 +653,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
       if stationary != true, !reduceMotion, !frame.directives.shroud { for event in snapshot.motion.events where Self.isShot(event.kind) {
         let age = Self.combatAge(event, snapshot), at = Anchor3D(event.from)
         if (0..<0.09).contains(age), visible.padded(32, 32).contains(at.projected) {
-          voxelFrame.emit(event.from, 0xFFA93B, 4.5, Float(2.2 * (1 - age / 0.09))) } } }
+          voxelFrame.add(.world(event.from, 0xFFA93B, 4.5, Float(2.2 * (1 - age / 0.09)))) } } }
       CityFrameProfiler.stop(.lights, start) }
     func staticShadows(_ ink: inout CanvasInk, shadows: CitySurfaceShadows) { var pavement = groundReceiver(ink, chasm: canyon?.rim)
       drawPlotStreetShadows(pavement, pass)
@@ -1074,7 +1074,7 @@ extension CityRenderer {
       guard bodies.intersects(screen) else { return }
       pass.sprites.put(&queue, .init(sortKey: box.centroidKey, box: box, screenBounds: screen), model, at: at.projected, z: at.z, angle: angle, lightCenter: light, opacity: detail, casts: false, after: after) }
     for i in staticPaths.lampIndex.indices(intersecting: lampView) { let p = scape.lamps[i], point = xy(p.0, p.1)
-      guard !isCivicRoadPoint(p, chasm: chasm), roadCondition?.permitsLamp(at: point) != false,
+      guard !isCivicRoadPoint(p, chasm: chasm),
          let fixture = lantern(at: point, lighting: lighting) else { continue }
       let foot = Anchor3D(point)
       street.append((fixture.model, foot.projected, fixture.angle))
@@ -2034,28 +2034,29 @@ extension CityRenderer {
         let expected = state.entries.filter { $0.pack == nil && ($0.people.isEmpty || $0.age >= 60 + Double(cityStableByteHash($0.key) & 255) * 0.70) }
           .map { tentPrefix + "\($0.slot)" }.sorted()
         precondition(rendered == expected && clearance >= Layout.hearthClearance, "\(prefix) tents \(rendered), expected \(expected); clearance \(clearance)") } } }
-  func streetLampLevel(at point: CGPoint) -> Double { let wear = roadCondition?.lampWear(at: point) ?? 0
-    guard wear < 0.25, !power.lampOut(point) else { return 0 }
-    let x = worldSnapshot?.fixtures.integrity(at: point) ?? 1
-    let arcing = worldSnapshot.flatMap { w in w.fixtures.fixture(at: point).map { i in w.fixtures.arcs.contains { $0.fixture == i } } } ?? false
-    return Double(1 - Curve.ss(0, 0.25, wear)) * Double(Structure.light(x)) * (arcing ? 0.4 : 1) }
-  func bentLamp(at point: CGPoint, z: Float = 0) -> SIMD3<Float> {
-    guard let w = worldSnapshot, let i = w.fixtures.fixture(at: point) else { return .init(Float(point.x), Float(point.y), z + Props.lanternLightHeight) }
-    let angle = Structure.bend(Float(w.fixtures.x[i])) * .pi / 180, n = w.fixtures.direction(i), h = Props.lanternLightHeight - 3 / Float(Units.groundTexelsPerWorldUnit)
-    return .init(Float(point.x) + n.x * h * sin(angle), Float(point.y) + n.y * h * sin(angle), z + Props.lanternLightHeight + h * (cos(angle) - 1)) }
+  func lampFixture(at point: CGPoint, baseZ: Float = 0) -> CityPixelLight.Lamp? {
+    let wear = roadCondition?.lamps[CityFootKey(point)] ?? 0
+    guard !wear.footingsOnly, roadCondition?.closures.blocks(point, point) != true else { return nil }
+    let fixtures = worldSnapshot?.fixtures, fixture = fixtures?.fixture(at: point)
+    let x = fixture.flatMap { fixtures?.x[$0] }.map { Float($0) } ?? 1
+    let n = fixture.flatMap { fixtures?.direction($0) } ?? SIMD2<Float>(1, 0)
+    let arc = fixture.map { i in fixtures?.arcs.contains { $0.fixture == i } == true } ?? false
+    let level = wear >= 0.25 || power.lampOut(point) ? 0 : Double(1 - Curve.ss(0, 0.25, wear)) * Double(Structure.light(x)) * (arc ? 0.4 : 1)
+    let angle = Structure.bend(x) * .pi / 180, h = Props.lanternLightHeight - 3 / Float(Units.groundTexelsPerWorldUnit)
+    let head = SIMD3(Float(point.x) + n.x * h * sin(angle), Float(point.y) + n.y * h * sin(angle), baseZ + Props.lanternLightHeight + h * (cos(angle) - 1))
+    let charged = level > 0 && CityPixelLight.Lamp.charged(at: point, rim: voxelFrame?.directives.fantasy.cthulhu?.energizedRim)
+    return .init(head: head, direction: n, integrity: x, level: level, abyssal: charged, arcing: arc) }
   private func lantern(at point: CGPoint, lighting: Light, baseZ: Float = 0) -> (model: Model, angle: Int, sparks: CityLiveDraw?)? {
-    guard roadCondition?.permitsLamp(at: point) != false else { return nil }
-    let level = streetLampLevel(at: point), off = level == 0, abyssal = !off && abyssalStreetLamp(at: point)
-    let intensity = level * max(abyssal ? 0.55 : 0, voxelFrame?.localIntensity ?? lighting.localLightIntensity)
-    let step = min(8, Int((intensity * 8).rounded())), fixture = worldSnapshot?.fixtures.fixture(at: point)
-    let x = fixture.flatMap { i in worldSnapshot.map { Float($0.fixtures.x[i]) } } ?? 1
+    guard let lamp = lampFixture(at: point, baseZ: baseZ) else { return nil }
+    let off = lamp.level == 0, abyssal = lamp.abyssal, x = lamp.integrity, n = lamp.direction
+    let intensity = lamp.level * max(abyssal ? 0.55 : 0, voxelFrame?.localIntensity ?? lighting.localLightIntensity)
+    let step = min(8, Int((intensity * 8).rounded()))
     let b = Int((Structure.bend(x) / 16).rounded()), g = Int((2 * Curve.ss(0.2, 0.6, x)).rounded())
-    let n = fixture.flatMap { i in worldSnapshot.map { $0.fixtures.direction(i) } } ?? .init(1, 0)
     let angle = b == 0 ? 0 : bearing(CGFloat(atan2(n.y, n.x)))
     let model = Model("prop.lantern.\(step).\(off).\(abyssal).b\(b).g\(g)") {
       Props.lantern(emission: UInt8(step * 30), blackedOut: off, abyssal: abyssal, bend: Float(b) * .pi * 16 / 180, glass: Float(g) / 2) }
-    guard let world = worldSnapshot, let fixture, world.fixtures.arcs.contains(where: { $0.fixture == fixture }) else { return (model, angle, nil) }
-    let head = bentLamp(at: point, z: baseZ), age = world.alpha, still = reduceMotion
+    guard let world = worldSnapshot, lamp.arcing else { return (model, angle, nil) }
+    let head = lamp.head, age = world.alpha, still = reduceMotion
     return (model, angle, { context in
       let p = Iso.project(head)
       var sparks = Path()
@@ -2712,8 +2713,8 @@ struct VolumetricPlume {
   private let time, wind: Double
   init(_ time: Double, _ wind: Double) { (self.time, self.wind) = (time, wind) }
   static func illuminate(_ field: CityVoxelFrame, _ p: SIMD3<Float>, to q: SIMD3<Float>? = nil, color: UInt32, power: Float) {
-    field.emit(p, color, 8, power)
-    if let q { field.emit((p + q) / 2, color, 5, power * 0.48, castsPool: false); field.emit(q, color, 3, power * 0.48, castsPool: false) } }
+    field.add(.world(p, color, 8, power))
+    if let q { field.add(.world((p + q) / 2, color, 5, power * 0.48), castsPool: false); field.add(.world(q, color, 3, power * 0.48), castsPool: false) } }
   fileprivate func flow(_ age: Double, _ phase: Double) -> P {
     let swirl = 8 * age + phase, drift = wind * age * age
     return P(drift + age * 0.21 * sin(swirl), -0.48 * drift + age * 0.19 * cos(swirl * 1.37), age) }
@@ -2986,23 +2987,23 @@ extension CityRenderer {
   func gatherFantasyLights(into field: CityVoxelFrame, frame f: CityFantasyFrame, visible: CGRect) {
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.cityInset(-30).contains(Iso.project(x, y, z)) }
     if let visit = f.alien, seen(visit.landing.center.x, visit.landing.center.y) {
-      for scout in visit.scouts where scout.opacity > 0.3 { field.emit(world(scout.x, scout.y, scout.z + 0.55), 0x9CFFB8, 0.9, Float(0.45 * scout.opacity)) } }
+      for scout in visit.scouts where scout.opacity > 0.3 { field.add(.world(world(scout.x, scout.y, scout.z + 0.55), 0x9CFFB8, 0.9, Float(0.45 * scout.opacity))) } }
     if !field.directives.shroud, let target = f.golem.location, f.golem.restoration > 0.02, let cell = field.directives.world.field.index(target) {
       let z = field.directives.world.surfaceZ(ordinal: field.directives.world.field.plot[cell], at: target) + 1.6
       if seen(target.x, target.y, z) { VolumetricPlume.illuminate(field, world(target.x, target.y, z), color: 0x80DE8E, power: Float(0.37 * f.golem.restoration)) } }
     if let cthulhu = f.cthulhu {
       let site = cthulhu.site, eyeZ = cthulhu.elevation + Units.world(48) * Eldritch.cthulhuScale
-      if seen(site.x, site.y, eyeZ) { field.emit(world(site.x + Units.world(10) * Eldritch.cthulhuScale, site.y - Units.world(2) * Eldritch.cthulhuScale, eyeZ), 0x9FFFE0, Float(Units.world(12) * Eldritch.cthulhuScale), 2.6 * Float(CitySkyOmens.phi(cthulhu.abyss)), castsPool: false) }
+      if seen(site.x, site.y, eyeZ) { field.add(.world(world(site.x + Units.world(10) * Eldritch.cthulhuScale, site.y - Units.world(2) * Eldritch.cthulhuScale, eyeZ), 0x9FFFE0, Float(Units.world(12) * Eldritch.cthulhuScale), 2.6 * Float(CitySkyOmens.phi(cthulhu.abyss))), castsPool: false) }
       for p in cthulhu.tentacles where seen(p.x, p.y, 1) {
-        field.emit(world(p.x, p.y, 0.6), 0x53BDA7, 2.1, Float(0.32 * CitySkyOmens.phi(cthulhu.abyss / 0.6)))
+        field.add(.world(world(p.x, p.y, 0.6), 0x53BDA7, 2.1, Float(0.32 * CitySkyOmens.phi(cthulhu.abyss / 0.6))))
       }
     }
     if let king = f.yellowKing, seen(king.x, king.y, king.floor) { let sign = king.court.point(13, 0)
       let flame = king.intensity * king.rise
-      field.emit(world(sign.x, sign.y, king.floor(at: sign) + Eldritch.theaterDeckHeight + 0.19), 0xFFE385, 2.7, Float(0.86 * flame))
+      field.add(.world(world(sign.x, sign.y, king.floor(at: sign) + Eldritch.theaterDeckHeight + 0.19), 0xFFE385, 2.7, Float(0.86 * flame)))
       for side in [-1, 1] { let p = king.court.point(Eldritch.brazierX, side * Eldritch.brazierY)
         let beat = (king.theaterPhase + (side < 0 ? 0 : 2)) & 3
-        field.emit(world(p.x, p.y, king.floor(at: p) + Units.world(15) * Eldritch.theaterScale), 0xFFBB61, 3, Float((1 + 0.09 * Double(beat)) * flame))
+        field.add(.world(world(p.x, p.y, king.floor(at: p) + Units.world(15) * Eldritch.theaterScale), 0xFFBB61, 3, Float((1 + 0.09 * Double(beat)) * flame)))
       } } }
   private func enqueueBlast(_ b: Blast, pass: Pass, ground: CanvasInk) {
     let world = pass.frame.directives.world, p = CGPoint(city: b.o), z = CGFloat(b.o.z), a = Float(world.alpha)
@@ -4443,8 +4444,8 @@ extension CityRenderer {
     guard detail > 0 else { return }
     festivals(plan.lightPlots, field.festivalLights, night: field.sample.night) { plot, glow in
       let z = Float(Units.plotSlabHeight + Self.festivalPoleHeight - Self.festivalSag), inset = Self.festivalPoleInset, intensity = Float(detail * glow * (0.85 + 0.30 * field.directives.celebrationPulse))
-      field.emit(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, intensity)
-      field.emit(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, intensity) } }
+      field.add(.world(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, intensity))
+      field.add(.world(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, intensity)) } }
   nonisolated private static let festivalPost: [CityVoxelStack.Block] = { let top = Units.texels(festivalPoleHeight)
     return [.init(-3, -3, 0, 6, 6, top + 2, 0x885942, .wood), .init(-4, -4, 0, 8, 8, 6, 0x554C48, .metal),
         .init(-3, 2, 6, 1, 1, top - 8, 0xA47750, .wood), .init(-3, -3, top - 2, 6, 6, 3, 0x715845, .metal), .init(-3, -3, top + 2, 6, 6, 2, 0xC59156, .wood)] }()
@@ -4482,23 +4483,21 @@ extension CityRenderer {
     plazaFixtures(in: visible, plots: plan.lightPlots, court: field.directives.fantasy.yellowKing?.footprint,
                   carts: night >= Self.cafeCandleNight) { index, fixture, point, _ in let z = point.z
       switch fixture.kind {
-      case .fountain: field.emit(world(point.x, point.y, z + Props.fountainLightHeight), Props.fountainLightColor, 4.2, 1.35)
+      case .fountain: field.add(.world(world(point.x, point.y, z + Props.fountainLightHeight), Props.fountainLightColor, 4.2, 1.35))
       case .cart:
         let facing = Double(Self.cartAngle(plazaIndex: index)) * .pi / 8, reach = Units.world(12) + Units.world(1) / 2, x = point.x - CGFloat(sin(facing)) * reach, y = point.y + CGFloat(cos(facing)) * reach
-        field.emit(world(x, y, z + Props.cartLanternHeight), 0xFFB860, 3.4, 1.25) } }
+        field.add(.world(world(x, y, z + Props.cartLanternHeight), 0xFFB860, 3.4, 1.25)) } }
     if night >= Self.cafeCandleNight { cafes(in: visible, lift: 0) { _, table, _, baseZ in
         guard !ruinClearsLeisure(at: table) else { return }
         let flame = baseZ + Fixture.bistroTable.height - Units.world(1) / 2
-        field.emit(world(table.x, table.y + Units.world(2), flame), 0xFFB45E, 2.6, 1.05) } }
+        field.add(.world(world(table.x, table.y + Units.world(2), flame), 0xFFB45E, 2.6, 1.05)) } }
     for socket in Bridge.lampSockets where visible.contains(Iso.project(CGFloat(socket.x), CGFloat(socket.y), CGFloat(socket.z))) {
-      let p = CGPoint(city: socket), level = streetLampLevel(at: p)
-      if level > 0 { field.emit(bentLamp(at: p, z: Float(Bridge.lampBaseZ)), Bridge.lampLightColor,
-                               Float(Bridge.lampLightRadius), Float(Bridge.lampLightPower) * Float(level)) } }
+      if let source = lampFixture(at: CGPoint(city: socket), baseZ: Float(Bridge.lampBaseZ))?.source() { field.add(source) } }
     gatherWaterfrontLights(into: field, visible: visible) }
   // MARK: Voxel stone bridge
   // Keep moving headlights out of the long bridge raster stamps.
-  private static func bridgeLampLights(pivot: SIMD3<Float>) -> [CityPixelLight] { let t = Float(CityScale.density(CityScale.bridgeScale))
-    return Bridge.lampSockets.map { socket in CityPixelLight(position: (socket - pivot) * t, color: Bridge.lampLightColor, radius: Float(Bridge.lampLightRadius) * t, intensity: Float(Bridge.lampLightPower)) } }
+  private func bridgeLampLights(pivot: SIMD3<Float>) -> [CityPixelLight] {
+    Bridge.lampSockets.compactMap { lampFixture(at: CGPoint(city: $0), baseZ: Float(Bridge.lampBaseZ))?.source(relativeTo: pivot, scale: CityScale.bridgeScale) } }
   // Clip the whole cast to both banks, not the deck footprint.
   private func drawBridgeWaterCast(context: inout CityInk, visible: CGRect, lighting: Light) {
     guard lighting.shadowOpacity > 0 else { return }
@@ -4546,7 +4545,7 @@ extension CityRenderer {
   }()
   func enqueueBridgeDeck(queue: inout CityLiveQueue, visibleRect: CGRect) {
     guard let voxelFrame, visibleRect.intersects(Self.bridgeSpanBounds) else { return }
-    let deck = Bridge.deck, z = Water.surfaceZ, root = deck.cityCenter, point = Iso.project(root, z), lights = Self.bridgeLampLights(pivot: world(root.x, root.y, z))
+    let deck = Bridge.deck, z = Water.surfaceZ, root = deck.cityCenter, point = Iso.project(root, z), lights = bridgeLampLights(pivot: world(root.x, root.y, z))
     let shadows = queue.shadows, field = voxelFrame.directives.world.field
     let spans = field.bridgeSag.map { Int(($0 / 0.12).rounded()) }
     let pitch = Float(deck.height * CityScale.density(CityScale.bridgeScale)) / Float(max(1, spans.count))
@@ -4574,7 +4573,7 @@ extension CityRenderer {
     for (index, cx) in [deck.minX - pd / 2, Bridge.faceX - pd / 2].enumerated() {
       let run = CityBridgeArtwork.parapetSpan, lip = pd / 2 + 2 / CityScale.density(CityScale.bridgeScale)
       let box = WorldBox(minX: cx - lip, maxX: cx + lip, minY: run.lowerBound, maxY: run.upperBound, minZ: Bridge.sillZ, maxZ: capZ), bounds = box.projectedBounds.cityInset(-5)
-      if visibleRect.intersects(bounds) { let foot = Iso.project(cx, deck.midY, waterZ), lights = Self.bridgeLampLights(pivot: world(cx, deck.midY, waterZ))
+      if visibleRect.intersects(bounds) { let foot = Iso.project(cx, deck.midY, waterZ), lights = bridgeLampLights(pivot: world(cx, deck.midY, waterZ))
         let entity = Entity("bridge-parapet-\(index)", .init(cx, deck.midY, Bridge.deckCrownZ), box: box, order: box.centroidKey, bounds: bounds, visual: bounds)
         sprites.put(&queue, entity, .init("prop.bridge.parapet", Props.bridgeParapet), at: foot, z: waterZ, scale: CityBridge.modelScale, nearby: false, lights: lights) }
       let socket = Bridge.lampSockets[index], lx = CGFloat(socket.x), ly = CGFloat(socket.y)

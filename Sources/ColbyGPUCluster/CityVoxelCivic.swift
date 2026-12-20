@@ -1172,15 +1172,15 @@ extension CityRenderer {
             guard pose.powered, !economy.dark || ruinTier(for: plot) != nil else { continue }
             let load = Float(min(1, plot.facts.cpuFraction ?? 0))
             if economy.powered && !field.directives.shroud { let tap = pose.site.powerAnchor
-                field.emit(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount)) }
+                field.add(.world(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount))) }
             let (mask, power) = civicLighting(plot, light, powered: pose.powered)
             if power > 0, let share = economy.aperture, let rooms = buildingPlans[BuildingID(plotID: plot.id, slot: 0)] {
                 var remaining = Float(share) * Float(rooms.apertures.count)
                 for room in rooms.apertures {
                     guard remaining > 0 else { break }
                     let p = room.anchor
-                    field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), mask.material.warm, 56 / density,
-                               min(1, remaining) * 0.13 * Float(light.amount))
+                    field.add(.world(SIMD3(Float(p.x), Float(p.y), Float(p.z)), mask.material.warm, 56 / density,
+                               min(1, remaining) * 0.13 * Float(light.amount)))
                     remaining -= 1
                 }
             }

@@ -56,6 +56,23 @@ struct CityPixelLight: Hashable, Sendable {
     /// Beam yaw in 1/256 turns (≈1.4°), so a lamp follows the vehicle's true heading instead of a 16-step compass.
     var beamHeading: Int? = nil
     var coneSlope: Float = CityPixelLighting.coneSlope
+    // Model sockets are already in texels. All world emitters, including local
+    // bridge and waterfront stamps, enter through this conversion exactly once.
+    static func world(_ point: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ intensity: Float,
+                      beam: Int? = nil, scale: CGFloat = 1) -> Self {
+        let density = Float(CityScale.density(scale))
+        return .init(position: point * density, color: color, radius: radius * density, intensity: intensity, beamHeading: beam) }
+    struct Lamp {
+        let head: SIMD3<Float>, direction: SIMD2<Float>, integrity: Float, level: Double, abyssal: Bool, arcing: Bool
+        static func charged(at p: CGPoint, rim: CGPoint?) -> Bool {
+            guard let edge = rim else { return false }
+            let across = (p.x - edge.x) / 38, inland = (edge.y - p.y) / 26
+            return inland >= 0 && across * across + inland * inland <= 1 }
+        func source(relativeTo pivot: SIMD3<Float> = .zero, scale: CGFloat = 1) -> CityPixelLight? {
+            guard level > 0 else { return nil }
+            let color = abyssal ? CityVoxelProps.abyssLampColor : CityBridge.lampLightColor
+            let power = abyssal ? 2.15 : Double(CityBridge.lampLightPower)
+            return .world(head - pivot, color, Float(CityBridge.lampLightRadius), Float(power * level), scale: scale) } }
     static let beamSteps = 256
     static func beamHeading(yaw: Double) -> Int { Int((yaw / (2 * .pi) * Double(beamSteps)).rounded()) & (beamSteps - 1) }
     static func direction(beam: Int) -> SIMD2<Float> { let yaw = Float(beam & (beamSteps - 1)) * (2 * .pi / Float(beamSteps))
@@ -68,23 +85,17 @@ struct CityPixelLight: Hashable, Sendable {
 enum CityMedicalLights {
     static let white: UInt32 = 0xF5F1E6, red: UInt32 = 0xFF3B30, blue: UInt32 = 0x3A7BFF, amber: UInt32 = 0xFFB020
     static let floodlightHeight: Float = 3.6
-    private static let density = Float(CityScale.groundTexelsPerWorldUnit)
-
-    private static func light(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ intensity: Double) -> CityPixelLight {
-        .init(position: p * density, color: color, radius: radius * density, intensity: Float(intensity))
-    }
-
     static func lantern(at p: SIMD3<Float>, night: Double, overload: Double, time: Double, reduceMotion: Bool) -> CityPixelLight {
         let blend = Curve.ss(0, 1, overload), phase = 2 * Double.pi * time
         let pulse = reduceMotion ? 0 : 0.08 * sin(phase / 1.6) * (1 - blend) + 0.15 * sin(phase) * blend
-        return light(p, CityVoxelCivic.Hospital.crossRed, 6, (0.25 + 0.75 * night) * (1 + pulse))
+        return CityPixelLight.world(p, CityVoxelCivic.Hospital.crossRed, 6, Float((0.25 + 0.75 * night) * (1 + pulse)))
     }
 
-    static func canopy(at p: SIMD3<Float>, night: Double) -> CityPixelLight { light(p, white, 3, night) }
+    static func canopy(at p: SIMD3<Float>, night: Double) -> CityPixelLight { CityPixelLight.world(p, white, 3, Float(night)) }
 
     static func floodlight(at mast: CGPoint, toward target: CGPoint, groundZ: Float = 0, level: Double, night: Double) -> CityPixelLight {
         let p = SIMD3(Float(mast.x), Float(mast.y), groundZ + floodlightHeight)
-        var beam = light(p, white, hypotf(4, floodlightHeight), level * Curve.ss(0.2, 0.8, night))
+        var beam = CityPixelLight.world(p, white, hypotf(4, floodlightHeight), Float(level * Curve.ss(0.2, 0.8, night)))
         beam.beamHeading = CityPixelLight.beamHeading(yaw: atan2(Double(target.y - mast.y), Double(target.x - mast.x)))
         beam.coneSlope = tanf(19 * .pi / 180)
         return beam
@@ -95,8 +106,8 @@ enum CityMedicalLights {
         let gain = level * Curve.ss(1, 2, overload) * night
         guard gain > 0 else { return }
         let blueShare = reduceMotion ? 0.5 : Curve.ss(-0.18, 0.18, cos(2 * .pi * time))
-        emit(light(p, blue, 1.5, blueShare * gain))
-        emit(light(p, white, 1.5, (1 - blueShare) * gain))
+        emit(CityPixelLight.world(p, blue, 1.5, Float(blueShare * gain)))
+        emit(CityPixelLight.world(p, white, 1.5, Float((1 - blueShare) * gain)))
     }
 
     static func burnoutBeacon(at p: SIMD3<Float>, beta: Double, scale: Double, time: Double,
@@ -108,16 +119,16 @@ enum CityMedicalLights {
         func beat(_ i: Double) -> Double { sin(2 * .pi * time * (1 + 0.3 * i / 8) / 1.2) }
         let blend = Curve.ss(0, 1, lane - lower)
         let pulse = reduceMotion ? 1 : 1 + 0.35 * ((1 - blend) * beat(lower) + blend * beat(lower + 1))
-        return light(p, color, Float(1 + 0.5 * scale), pulse * Curve.ss(0, 1, beta) * night)
+        return CityPixelLight.world(p, color, Float(1 + 0.5 * scale), Float(pulse * Curve.ss(0, 1, beta) * night))
     }
 
     static func vending(at p: SIMD3<Float>, level: Double, night: Double) -> CityPixelLight {
-        light(p, 0x9FD6FF, 1.6, 0.55 * level * night)
+        CityPixelLight.world(p, 0x9FD6FF, 1.6, Float(0.55 * level * night))
     }
 
     static func hearth(at p: SIMD3<Float>, flame: Double, time: Double, night: Double, reduceMotion: Bool) -> CityPixelLight {
         let flicker = reduceMotion ? 1 : 1 + 0.18 * sin(12 * .pi * time)
-        return light(p, 0xFF9A3C, 2, flame * flicker * night)
+        return CityPixelLight.world(p, 0xFF9A3C, 2, Float(flame * flicker * night))
     }
 }
 
@@ -871,8 +882,6 @@ final class CityVoxelFrame {
     private static let density = Float(CityScale.groundTexelsPerWorldUnit)
     nonisolated static let maximumReceiverExtent: Float = 4
     private func cell(_ value: Float) -> Int { Int(floor(value / (Self.density * 8))) }
-    func emit(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float, beam: Int? = nil, castsPool: Bool = true) {
-        add(.init(position: p * Self.density, color: color, radius: radius * Self.density, intensity: power, beamHeading: beam), castsPool: castsPool) }
     func add(_ light: CityPixelLight, castsPool: Bool = true) {
         let p = light.position, r = light.radius, opacity = Double(light.intensity) * poolGain
         if light.intensity * Float(localIntensity) > 0.05 {
@@ -1064,27 +1073,27 @@ extension CityRenderer {
             guard visible.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)), car.roadDetail(field.detail) == .full else { return }
             let lights = car.queueLights(night: field.policy.headlightLamp > 0, at: vehicleClock, still: reduceMotion)
             CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards, lamp: Float(field.policy.headlightLamp)) {
-                field.emit($0, $1, $2, $3, beam: $4) }
+                field.add(.world($0, $1, $2, $3, beam: $4)) }
         }
         for i in world.field.barrierTowers.keys where world.field.sealed[i] > 0 {
             let p = world.field.center(i), z = world.field.barrierZ(i) + CityVoxelFrame.floodlightHeight
             if visible.contains(IsoProjection.project(p.x, p.y, z)) {
-                field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), CityVoxelFrame.floodlightColor, 7, 2.2) } }
+                field.add(.world(SIMD3(Float(p.x), Float(p.y), Float(z)), CityVoxelFrame.floodlightColor, 7, 2.2)) } }
         gatherTransientLights(into: field, visible: plan.visibleRect)
         if let mil = world.crews.first(where: { $0.role == .military && $0.air != nil }) {
             for event in world.motion.events.reversed() where event.body == mil.body.id && (event.kind == .rifle || event.kind == .miss) {
                 let age = (Double(world.step - event.step) + world.alpha) * WorldClock.dt
-                if age < 0.15 { field.emit(event.from, 0xFFD05A, 2.4, Float(1.6 * exp(-age / 0.04))) }
+                if age < 0.15 { field.add(.world(event.from, 0xFFD05A, 2.4, Float(1.6 * exp(-age / 0.04)))) }
                 break
             }
         }
         if let pads = world.field.routes?.pads {
             for p in pads where visible.contains(IsoProjection.project(p.x, p.y)) {
-                field.emit(.init(Float(p.x), Float(p.y), 0.1), 0x7CFF9E, 3.2, 0.6)
+                field.add(.world(.init(Float(p.x), Float(p.y), 0.1), 0x7CFF9E, 3.2, 0.6))
             }
         }
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
-            CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) { field.emit($0, $1, $2, $3) } }
+            CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) { field.add(.world($0, $1, $2, $3)) } }
         for car in frame.vehicles.queue { carLights(car) }
         for cars in frame.vehicles.commuteByPlotID.values {
             for car in cars where chasm?.contains(car.worldPosition) != true { carLights(car) } }
@@ -1108,7 +1117,7 @@ extension CityRenderer {
         func lamp(_ p: CGPoint, _ z: CGFloat, _ color: UInt32, _ radius: Float, _ power: Float) {
             let reach = CGFloat(radius) * IsoProjection.s * CGFloat(2).squareRoot()
             guard budget > 0, power > 0.075, visible.cityInset(-reach).contains(IsoProjection.project(p.x, p.y, z)) else { return }
-            field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), color, radius, power)
+            field.add(.world(SIMD3(Float(p.x), Float(p.y), Float(z)), color, radius, power))
             budget -= 1 }
         for fire in field.directives.world.fires {
             // Per-tick fire churn must not re-key every nearby shaded stamp at 4 Hz.
@@ -1133,17 +1142,13 @@ extension CityRenderer {
         for i in staticPaths.lampIndex.indices(intersecting: visible) where i % stride == 0 {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
             guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
-            let level = streetLampLevel(at: p)
-            guard level > 0, roadCondition?.closures.blocks(p, p) != true else { continue }
-            let abyssal = abyssalStreetLamp(at: p)
-            field.emit(bentLamp(at: p),
-                       abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level)) }
+            if let source = lampFixture(at: p)?.source() { field.add(source) } }
         let destruction = field.directives.world
         if !detail.overview, !reduceMotion {
             for arc in destruction.fixtures.arcs {
-                let p = destruction.fixtures.entries[arc.fixture].point
-                guard visible.contains(p.cityProjection) else { continue }
-                field.emit(bentLamp(at: p), 0xCFE8FF, 2.5, 1.2 * Float(1 - destruction.alpha)) } }
+                let entry = destruction.fixtures.entries[arc.fixture]
+                guard visible.contains(entry.point.cityProjection), let lamp = lampFixture(at: entry.point, baseZ: Float(entry.z)) else { continue }
+                field.add(.world(lamp.head, 0xCFE8FF, 2.5, 1.2 * Float(1 - destruction.alpha))) } }
         if !destruction.fires.isEmpty {
             for plot in plan.lightPlots {
                 for spec in plot.buildings {
@@ -1152,14 +1157,14 @@ extension CityRenderer {
                     guard glow > 0 else { continue }
                     let center = spec.footprint(at: plot.footprint.origin).cityCenter
                     let z = Float(CityScale.world(p.height)) * (0.25 + 0.75 * Curve.ss(-0.2, 0.15, p.activity.integrity))
-                    field.emit(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow) } } }
+                    field.add(.world(.init(Float(center.x), Float(center.y), z * 0.45), 0xFF8A3D, 3.6, 1.6 * glow)) } } }
         if field.policy.headlightLamp > 0, !detail.overview { let control = scape.trafficControl
             for post in staticPaths.placement.trafficSignals { let head = post.headPoint
                 guard visible.contains(IsoProjection.project(head.x, head.y)),
                       roadCondition?.permitsProp(post.footprint, attachedTo: control.approaches[post.approach].stopLine) != false,
                       !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
                 let aspect = control.aspect(forApproach: post.approach, at: date)
-                field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25 * Float(field.policy.headlightLamp)) } }
+                field.add(.world(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25 * Float(field.policy.headlightLamp))) } }
         let night = field.sample.night, workLamps = field.policy.scaffoldWorkLampsOn
         if night > 0 || workLamps {
             let density = Float(CityScale.groundTexelsPerWorldUnit)

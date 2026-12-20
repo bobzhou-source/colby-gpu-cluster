@@ -2419,8 +2419,7 @@ struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySce
   var closures: WorldSpace.Closures, inactivePropSurfaces: [CGRect] = [], frontageWear: [Wear] = []
   func permitsProp(_ rect: CGRect, attachedTo road: CGPoint? = nil) -> Bool {
     !inactivePropSurfaces.contains { patch in patch.intersects(rect) || road.map { patch.contains($0) } == true } }
-  func lampWear(at point: CGPoint) -> Wear? { lamps[CityFootKey(point)] }
-  func permitsLamp(at point: CGPoint) -> Bool { !closures.blocks(point, point) && lampWear(at: point)?.footingsOnly != true } }
+}
 struct CityRoad: Sendable { enum Kind: Sendable, Equatable { case boulevard, crossStreet, connector }
   let points: CityLine, halfWidth: CGFloat, kind: Kind
   static let boulevardHalfWidth: CGFloat = 3, civicSouthHalfWidth: CGFloat = 1.8, crossStreetHalfWidth: CGFloat = 2 }

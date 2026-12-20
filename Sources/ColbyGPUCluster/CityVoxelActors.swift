@@ -1133,10 +1133,10 @@ extension CityRenderer {
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
       if strength > 0.04 && i.isMultiple(of: 2) {
         let glow = CityVoxelCivic.mix(cyan, 0xEFFDFF, overload)
-        field.emit(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2))
-        if overload > 0.03 { field.emit(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7)) }
+        field.add(.world(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2)))
+        if overload > 0.03 { field.add(.world(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7))) }
       } } }
-    if rig.open, pose.target != nil { field.emit(rig.mouth, cyan, 5, 2.5 * rig.power) }
+    if rig.open, pose.target != nil { field.add(.world(rig.mouth, cyan, 5, 2.5 * rig.power)) }
     if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } }
   func drawVoxelKaiju(context: inout CityInk, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }
     let rig = KaijuRig(pose, still: reduceMotion, night: frame.sample.night)

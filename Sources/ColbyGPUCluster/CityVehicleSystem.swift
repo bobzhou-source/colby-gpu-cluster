@@ -3263,8 +3263,8 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   }
   private static let town: [UInt32] = [0x508b8c, 0xb85e51, 0xc49b4f, 0xd4ccba, 0x65799e, 0x6a8262], marigold: UInt32 = 0xE1A42B
   static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? { guard night > 0.25 else { return nil }
-    let p = CityVoxelWatercraft.ferryLanternPoint(ferry), u = Float(unit)
-    return .init(position: SIMD3(Float(p.x), Float(p.y), Float(p.z)) * u, color: CityVoxelWatercraft.ferryLanternColor, radius: 4.2 * u, intensity: 1.25) }
+    let p = CityVoxelWatercraft.ferryLanternPoint(ferry)
+    return .world(.init(Float(p.x), Float(p.y), Float(p.z)), CityVoxelWatercraft.ferryLanternColor, 4.2, 1.25) }
   static func appearance(for car: CityVehicle, headlightsOn: Bool = false, hazardOn: Bool = false, braking: Bool = false) -> Appearance {
     let hash = car.roadStyleHash, style = CityVehicle.roadStyle(forHash: hash), paint: UInt32, jobVehicle: Bool
     let pennant = car.staging?.own == true

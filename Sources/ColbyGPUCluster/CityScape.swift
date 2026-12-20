@@ -1744,10 +1744,9 @@ struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: Time
         let phase = Double(seed % 6_283) / 1_000, coals = fireIntensity < CityVoxelProps.campfireCoalsThreshold
         let flicker = reduceMotion ? 1
             : 1 + 0.14 * Motion.wave(beat, hz: 8.4 / (2 * .pi), phase: phase) + 0.075 * Motion.wave(beat, hz: 17.9 / (2 * .pi), phase: phase * 2)
-        let stoke = stokeProgress.map { 0.56 * sin($0 * .pi) } ?? 0, units = Float(CityScale.groundTexelsPerWorldUnit)
+        let stoke = stokeProgress.map { 0.56 * sin($0 * .pi) } ?? 0
         let lightZ = coals ? CityScale.world(4) : CityScale.Prop.campfire.height * 0.7
-        light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), Float(lightZ)) * units, color: 0xFF983F, radius: 4.8 * units,
-                               intensity: Float((1.65 * flicker + stoke) * fireIntensity)) } }
+        light = .world(.init(Float(center.x), Float(center.y), Float(lightZ)), 0xFF983F, 4.8, Float((1.65 * flicker + stoke) * fireIntensity)) } }
 enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat = 5.5, ox: CGFloat = 250, oy: CGFloat = 30
     static func project(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> CGPoint { CGPoint(x: (x - y) * s + ox, y: (x + y) * fy - z * fz + oy) }
     static func project(_ p: SIMD3<Float>) -> CGPoint { project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
@@ -1856,7 +1855,6 @@ enum CityScale {
     static let flightDeckFan = Extent(30, 18, 2)
     static let tractorCrystalScale: CGFloat = 2.3
     // Province-only cartographic marks, not substitutes for a street model.
-    static func provinceMarkerPitch(cameraScale: CGFloat) -> CGFloat { 1 / cameraScale }
     static func world(_ texels: Int) -> CGFloat { CGFloat(texels) / groundTexelsPerWorldUnit }
     static func texels(_ world: CGFloat) -> Int { Int((world * groundTexelsPerWorldUnit).rounded()) }
     static func rigPitch(metres: CGFloat, texels: Int) -> CGFloat { metres / (CGFloat(texels) * metresPerTexel) }

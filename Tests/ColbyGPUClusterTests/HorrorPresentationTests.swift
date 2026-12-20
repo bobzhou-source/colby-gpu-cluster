@@ -387,9 +387,9 @@ final class HorrorPresentationTests: XCTestCase {
         let rim = CGPoint(x: 50, y: 145)
         let cthulhu = CityFantasyFrame.Cthulhu(site: .init(x: rim.x, y: rim.y + 7), stage: .risen,
                                               rise: 1, clock: 0, reasonText: "", edge: rim)
-        XCTAssertTrue(cthulhu.chargesLamp(at: .init(x: rim.x + 10, y: rim.y - 9)))
-        XCTAssertFalse(cthulhu.chargesLamp(at: .init(x: rim.x, y: rim.y - 35)))
-        XCTAssertFalse(cthulhu.chargesLamp(at: .init(x: rim.x, y: rim.y + 2)))
+        XCTAssertTrue(CityPixelLight.Lamp.charged(at: .init(x: rim.x + 10, y: rim.y - 9), rim: cthulhu.energizedRim))
+        XCTAssertFalse(CityPixelLight.Lamp.charged(at: .init(x: rim.x, y: rim.y - 35), rim: cthulhu.energizedRim))
+        XCTAssertFalse(CityPixelLight.Lamp.charged(at: .init(x: rim.x, y: rim.y + 2), rim: cthulhu.energizedRim))
         func hasGreenGlass(_ lamp: CityVoxelStack) -> Bool {
             lamp.rasterize().pixels.contains { $0.alpha != 0 && $0.color == CityVoxelProps.abyssLampColor && $0.emission > 0 }
         }
