@@ -153,18 +153,22 @@ func drawAtlasHatch(_ context: GraphicsContext, in band: CGRect, step: CGFloat, 
 }
 enum AppShellTimestampLabel { static let failurePrefix = "Failed ", successPrefix = "Last updated " }
 @MainActor struct MenuBarStatusPresentation: Equatable {
-    let text, symbolName, accessibilityLabel: String
+    let text, accessibilityLabel: String
     private static let checkingText = "Checking GPU availability"
-    static let checking = Self(text: "—", symbolName: "building.2.fill", accessibilityLabel: checkingText)
+    static let checking = Self(text: "Checking GPUs", accessibilityLabel: checkingText)
 }
 extension MenuBarStatusPresentation {
     init(store: ClusterStore, now: Date = .now) {
         let hasCounts = store.hasLoaded && !store.snapshot.nodes.isEmpty, label: String
-        text = hasCounts ? store.snapshot.menuBarAvailabilityText : "—"
+        let counts = store.snapshot.menuBarAvailabilityText
         if let error = store.errorMessage {
-            (symbolName, label) = ("exclamationmark.triangle", "GPU availability \(hasCounts ? "may be outdated" : "unavailable"): \(error)")
-        } else if hasCounts, store.refreshState(at: now) == .stale { (symbolName, label) = ("clock.arrow.circlepath", "Last known GPU availability: \(text)") }
-        else { (symbolName, label) = (Self.checking.symbolName, hasCounts ? text : Self.checkingText) }
+            text = hasCounts ? "Failed · \(counts)" : "GPU unavailable"
+            label = "GPU availability \(hasCounts ? "may be outdated" : "unavailable"): \(error)"
+        } else if hasCounts, store.refreshState(at: now) == .stale {
+            text = "Stale · \(counts)"
+            label = "Last known GPU availability: \(counts)"
+        }
+        else { text = hasCounts ? counts : Self.checking.text; label = hasCounts ? counts : Self.checkingText }
         accessibilityLabel = store.statusPageFallbackMessage.map { "\(label) · \($0)" } ?? label
     }
 }
@@ -172,7 +176,7 @@ struct MenuBarStatusLabel: View {
     let store: ClusterStore
     var body: some View {
         let status = store.menuBarStatus
-        Image(systemName: status.symbolName).beside(Text(status.text).monospacedDigit(), spacing: 4).accessibilityLabel(status.accessibilityLabel)
+        Text(status.text).monospacedDigit().accessibilityLabel(status.accessibilityLabel)
     }
 }
 enum PanelViewMode: String, CaseIterable {

@@ -619,53 +619,6 @@ enum CityVoxelProps {
       }
     }
   }
-  // A surveyed loading space may have freight, a weather shelter or nothing.
-  // The same four service positions follow allocation on islands and streets.
-  static func serviceYard(_ scene: CityStateStyle.Scene, occupied: Int) -> Voxels { .sculpt { s in
-    typealias Yard = CityScale.Yard
-    let r = Yard.half, z = Yard.eave, d = r / 2, metal = Ink.metal(Tone.mastSteel)
-    let wood = Ink.timber(CityStateStyle.wood), paint = Ink.metal(scene.pigment.enamel)
-    let activity = scene.yard
-    func canopy(_ s: inout Voxels, _ height: Int) {
-      for x in [-r, r-2] { for y in [-d, d-2] { s.paint(x, y, 0, 2, 2, height, metal) } }
-      s.paint(-r-1, -d-1, height, 2*r+2, 2*d+2, 2, paint)
-    }
-    switch activity {
-    case .unattended: s.paint(-r, -d, 0, 2*r, 2*d, 1, metal)
-    case .departure, .loading, .waiting, .hold, .shelter:
-      if activity == .shelter { canopy(&s, z) }
-      if activity == .hold || activity == .shelter { s.paint(-r, -d, 1, 2*r, 2, d*2, wood) }
-      s.paint(-r, -d, 0, r*2, d*2, 2, wood)
-      if activity != .departure { packedCrate(&s, x: -r+2, y: -d+1, z: 2, size: 2*d-2) }
-      if activity == .loading { packedCrate(&s, x: 1, y: -d+2, z: 2, size: 2*d-3) }
-    case .damaged: s.paint(-r, -d, 0, r, 2*d, 3, metal); s.paint(1, -d, 0, 3, d, z/2, wood)
-    case .assembly, .repair, .survey:
-      for x in [-r, r-2] { s.paint(x, -d, 0, 2, 2, z, metal) }
-      if activity != .survey { s.paint(-r, -d, z, r*2, d, 2, wood) }
-      if activity == .repair {
-        for h in stride(from: 1, to: z, by: 4) { s.paint(-r, -d+1, h, d, 2, 1, wood) }
-        s.paint(-r+d, -d, 0, 2, 2, z, metal)
-      }
-    default:
-      canopy(&s, z)
-      let closed = activity == .dark || activity == .closed || activity == .emergency || activity == .shut
-      let gap = closed ? 0 : activity == .closing || activity == .paused ? z/3 : z-3
-      s.paint(-r, -d, 0, 2*r, 2, z, metal)
-      s.paint(-r, d-2, gap, 2*r, 2, z-gap, closed ? metal : paint)
-      if activity == .secured || activity == .closed { s.paint(-r, d, z/2, r*2, 2, 3, wood) }
-      if activity == .priority {
-        s.paint(-r, -1, z+2, 2, 2, d*3, metal)
-        s.paint(-r+2, -1, z+d*2, r, 1, d, paint)
-      }
-      if activity == .cooling {
-        for x in [-d, d] { s.paint(x-3, -3, z+2, 6, 6, d*2, metal); s.paint(x-4, -4, z+2+d*2, 8, 8, 2, paint) }
-      }
-      if activity == .service || activity == .emergency { s.paint(-3, -3, z+2, 6, 6, 5, .glass(scene.pigment.enamel, 244)) }
-    }
-    // Supply bins fill the apron from left to right; the rear operation is independent.
-    let pitch = 2*r / Yard.stations
-    for i in 0..<occupied { packedCrate(&s, x: -r+i*pitch, y: d+1, z: 0, size: pitch-1) }
-  } }
   static func dispatchCrates() -> Voxels { .sculpt { s in for y in [-12, 0, 10] { s.paint(-16, y, 0, 32, 4, 3, .timber(0x6A5140)) }
     for x in pitches(-16, 16, 5) { s.paint(x, -13, 3, 4, 27, 3, .timber(0xB18559)) }
     for (x, y, z, size) in [(-14, -11, 6, 17), (4, 0, 6, 11), (-12, -7, 23, 10)] { packedCrate(&s, x: x, y: y, z: z, size: size) } } }
@@ -1816,7 +1769,7 @@ extension CityVoxelProps {
   /// W43 §3.1 and W44 §3.1 colour tokens used by the cluster kits.
   enum DistrictInk {
     static let burnPlume: UInt32 = 0x4A4440, burnGlow: UInt32 = 0xFF7A1A, soot: UInt32 = 0x3A3632, hazardTape: UInt32 = 0xF2C94C, stripeDark: UInt32 = 0x1C1C1C
-    static let strobeBlue: UInt32 = 0x3A7BFF, strobeRed: UInt32 = 0xFF3B30, cargoCrate: UInt32 = 0xB8864B, crateBand: UInt32 = 0x5A4632, housing: UInt32 = 0x63808A
+    static let strobeBlue: UInt32 = 0x3A7BFF, cargoCrate: UInt32 = 0xB8864B, crateBand: UInt32 = 0x5A4632, housing: UInt32 = 0x63808A
     static let finMetal: UInt32 = 0x75969B, rotorBlade: UInt32 = 0xB4D5D6, mastSteel: UInt32 = 0x8B9BA3, conduitJacket: UInt32 = 0x2B3A4A, nvlinkPulse: UInt32 = 0x8BE04E
     static let fabricPulse: UInt32 = 0x4FC3F7, mist: UInt32 = 0xDCEEFF, rust: UInt32 = 0x7A4A2E, patchBoard: UInt32 = 0x9C7A4F, vaultSteel: UInt32 = 0x5B6670
     static let vaultBrass: UInt32 = 0xC9B37E, vaultLamp: UInt32 = 0xFF9F1C, servePave: UInt32 = 0xC8BFAD, serveSignal: UInt32 = 0x00C2D1, boardDark: UInt32 = 0x1E2329
@@ -1880,10 +1833,9 @@ extension CityVoxelProps {
     s.lay(band, (18, -6, 1, 1, 1, 12), (18, -1, 1, 1, 1, 12), (18, 4, 1, 1, 1, 12)) } }
   static func patchBarrel() -> Voxels {
     .kit((-3, -3, 0, 6, 6, 9, .metal(Tone.rust)), (-3, -4, 2, 6, 1, 1, .metal(Tone.crateBand)), (-3, -4, 6, 6, 1, 1, .metal(Tone.crateBand)), (-2, -4, 3, 3, 1, 3, .timber(Tone.patchBoard)), (-2, -2, 9, 4, 4, 1, .metal(Tone.soot))) }
-  /// §5.4 dispatch kiosk 10×8×12; the queue rung tints the roof `strobeRed`.
-  static func kiosk(roof: UInt32 = Tone.serveSignal, glow: UInt8 = 90) -> Voxels {
+  static func kiosk() -> Voxels {
     .kit((-5, -4, 0, 10, 8, 7, .timber(Tone.kioskTimber)), (-4, -5, 4, 8, 1, 2, .timber(woodEdge)), (-5, -4, 7, 1, 1, 3, steel), (4, -4, 7, 1, 1, 3, steel), (-5, 3, 7, 10, 1, 3, .glass(Tone.boardDark)),
-         (-6, -5, 10, 12, 10, 2, Ink(roof, .matte, glow / 3)), (-2, -6, 8, 4, 1, 1, .glass(roof, glow))) }
+         (-6, -5, 10, 12, 10, 2, .metal(Tone.mastSteel)), (-2, -6, 8, 4, 1, 1, .timber(woodEdge))) }
   static func relayPost(lit: UInt8 = 140) -> Voxels { .sculpt { s in let mast = Ink.metal(Tone.mastSteel), baton = Ink(Tone.relaySignal, .matte, lit / 4)
     s.place((-2, -2, 0, 4, 4, 1, steel), (-1, -1, 1, 3, 3, 18, mast), (-2, -2, 19, 4, 4, 1, .glass(Tone.relaySignal, lit)))
     s.place((3, -3, 0, 6, 6, 1, .timber(Tone.kioskTimber)), (3, -3, 1, 1, 1, 8, mast), (8, -3, 1, 1, 1, 8, mast), (3, 2, 1, 1, 1, 8, mast), (8, 2, 1, 1, 1, 8, mast))
@@ -2013,7 +1965,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
   case lantern, stanchions, bench, leaves, crate, beacon, queueGate, reliefRail, faultMarker
   case chiller, trench, soot, tower, strobe, coffee, vending, cup, barrier, net, tent
   case blanket, table, planter, garden, lights, stage
-  case dispatch, ticket, rails, abyss, rubble, vines, char, fence, sign, overgrowth
+  case dispatch, rails, abyss, rubble, vines, char, fence, sign, overgrowth
   case bedroll, mat, leanTo, cart, tarp, tanTarp, barrel, soupTable, planks, shack, tanShack
   case barricade, tape, ash, scorch, manhole, spool, junction, pylon
   case puddle, mistSkid, fan, repair, cones, patchBarrel, rust, patchFence, cage
@@ -2064,7 +2016,6 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .lights: Props.stringLights()
     case .stage: Props.festivalStage()
     case .dispatch: Props.dispatchCrates()
-    case .ticket: Props.kiosk(roof: Tone.strobeRed)
     case .rails: Props.lineRails()
     case .abyss: Props.decal(Tone.boardDark, ring: true)
     case .rubble: Props.rubble()
@@ -2126,7 +2077,7 @@ enum CityDistrictKit: Int, CaseIterable, Sendable {
     case .parked: [[.lantern], [.stanchions], [.bench], [.leaves], [.crate], [.beacon]]
     case .burn: [[], [.chiller, .strobe], [.trench, .coffee, .vending, .cup], [.soot, .barrier], [.chiller, .reliefRail], [.tower, .tent]]
     case .calm: [[.blanket], [.table], [.planter], [.garden], [.lights], [.stage]]
-    case .queue: [[.queueGate], [.dispatch], [.ticket], [.rails], [.rails], [.abyss]]
+    case .queue: [[.queueGate], [.dispatch], [.kiosk], [.rails], [.rails], [.abyss]]
     case .down: [[.rubble], [.vines], [.char], [.fence], [.sign], [.overgrowth]]
     case .jobless: [[.bedroll, .mat], [.leanTo, .cart], [.tarp, .tanTarp, .barrel], [.soupTable], [.planks], [.shack, .tanShack]]
     case .hazard: [[.barricade], [.tape], [.ash], [.barricade], [.scorch], [.scorch]]

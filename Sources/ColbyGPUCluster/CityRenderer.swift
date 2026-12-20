@@ -3738,17 +3738,6 @@ extension CityRenderer {
       let reserved = fortified || reservation != nil || (!boarding && reservedByJob.contains(id))
       let floating = plot.isCivic, plane = frame.sitePoses[id]?.plane
       let angle = CityVehicleHeading(direction: site.tangent).angle
-      // The clear staging pad belongs to dispatched freight first. Do not double-book it.
-      if !freeing, lead == nil, !reserved || site.stanchions != nil, vacantLot(for: plot) == nil {
-        let states = CityStateStyle.marks(plot, frame), scene = states.first.scene, pad = site.staging
-        let used = Units.Yard.occupied(plot.facts.scheduledFill)
-        let at = Anchor3D(pad.x, pad.y, plane?.height(pad.cityFoot) ?? pad.z)
-        let box = at.footprint(Units.Yard.radius, Units.Yard.height)
-        if plan.visibleRect.intersects(box.projectedBounds) {
-          let model = Model("yard.\(scene.yard.rawValue).\(scene.pigment.enamel).\(used)") { Props.serviceYard(scene, occupied: used) }
-          sprites.masked(&queue, "yard-\(id)", at, box: box, target: .plot(id), model: model, angle: angle, nearby: !floating)
-        }
-      }
       guard freeing || reserved || lead != nil else { continue }
       func prop(_ kind: CityTelemetryProp, _ name: String, _ site: CityWorldAnchor, radius: CGFloat, height: Int, angle: Int = 0,
                 modelKey: String? = nil, after: CityLiveDraw? = nil,
@@ -5059,10 +5048,9 @@ extension CityRenderer {
     for stop in stops { let rank = stop.stop.rank, existing = planted[rank]
       if existing == nil || (stop.hasGap && existing?.hasGap == false) { planted[rank] = stop } }
     var pennants: [RoutePennant] = []
-    for stop in planted.values.sorted(by: { $0.stop.rank < $1.stop.rank }) { let rank = stop.stop.rank, pick = rank == 1, name = "#\(rank) \(stop.stop.name)"
+    for stop in planted.values.sorted(by: { $0.stop.rank < $1.stop.rank }) { let rank = stop.stop.rank, pick = rank == 1, name = stop.stop.name
       var slip = SlipLayout()
       slip.append(context, name, Self.labelFont(size: pick ? 11 : 10, weight: .bold), pick || stop.stop.isRacer ? 1 : 0.72, pick ? Paint.marigold.color : nil)
-      if stop.hasGap { slip.append(context, "idle gap", Self.labelFont(size: 9, weight: .medium), 0.86, Paint.spruce.color) }
       var pennant = RoutePennant(stop: stop, slip: slip, foot: stop.roof.shifted(0, -11))
       for _ in pennants { guard let blocker = pennants.first(where: { $0.frame.cityInset(-3).intersects(pennant.frame) }) else { break }
         pennant.foot.y = blocker.frame.minY - 5 }

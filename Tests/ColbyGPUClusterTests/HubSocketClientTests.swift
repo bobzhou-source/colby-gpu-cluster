@@ -476,7 +476,7 @@ final class HubMenuBarClockTests: XCTestCase {
         let store = ClusterStore(fetchSnapshot: { _ in snapshot })
         await store.refresh(host: "colby")
         store.updateMenuBarStatus(at: observed)
-        XCTAssertNotEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
+        XCTAssertEqual(store.menuBarStatus.text, snapshot.menuBarAvailabilityText)
 
         let changed = expectation(description: "Clock advanced to next interval")
         let cancelled = expectation(description: "Shutdown interrupted clock")
@@ -493,7 +493,7 @@ final class HubMenuBarClockTests: XCTestCase {
             throw CancellationError()
         }
         await fulfillment(of: [changed], timeout: 2)
-        XCTAssertEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
+        XCTAssertEqual(store.menuBarStatus.text, "Stale · \(snapshot.menuBarAvailabilityText)")
         store.shutdown()
         await fulfillment(of: [cancelled], timeout: 2)
     }

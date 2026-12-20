@@ -17,7 +17,7 @@ final class AppShellTests: XCTestCase {
             let source = try String(contentsOf: file, encoding: .utf8)
             return count + clock.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
         }
-        XCTAssertLessThanOrEqual(uses, 66)
+        XCTAssertLessThanOrEqual(uses, 64)
     }
     func testSendableFetchClosureRecordsTrimmedHostThroughActor() async throws {
         let recorder = FetchHostRecorder()
@@ -50,8 +50,8 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(store.snapshot.totalGPUs, 1)
         XCTAssertNotNil(store.lastErrorAt)
         XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 1_100)), .stale)
-        XCTAssertEqual(store.menuBarStatus.text, "1/1")
-        XCTAssertEqual(store.menuBarStatus.symbolName, "exclamationmark.triangle")
+        XCTAssertEqual(store.menuBarStatus.text, "Failed · 1/1")
+        XCTAssertTrue(store.menuBarStatus.accessibilityLabel.contains("unreachable"))
     }
 
     func testIdenticalSnapshotDoesNotPublishContentChanges() async throws {
@@ -143,14 +143,14 @@ final class AppShellTests: XCTestCase {
         let store = ClusterStore(fetchSnapshot: { _ in snapshot })
         await store.refresh(host: "colby")
         store.updateMenuBarStatus(at: observed)
-        XCTAssertEqual(store.menuBarStatus.symbolName, "building.2.fill")
+        XCTAssertEqual(store.menuBarStatus.text, "1/1")
         let changed = expectation(description: "visible status became stale")
         withObservationTracking { _ = store.menuBarStatus } onChange: { changed.fulfill() }
         store.updateMenuBarStatus(at: observed.addingTimeInterval(120))
-        XCTAssertEqual(store.menuBarStatus.symbolName, "building.2.fill")
+        XCTAssertEqual(store.menuBarStatus.text, "1/1")
         store.updateMenuBarStatus(at: observed.addingTimeInterval(121))
         await fulfillment(of: [changed], timeout: 0.1)
-        XCTAssertEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
+        XCTAssertEqual(store.menuBarStatus.text, "Stale · 1/1")
         withObservationTracking { _ = store.menuBarStatus } onChange: {
             XCTFail("An unchanged stale badge must not invalidate the status label")
         }
@@ -170,7 +170,7 @@ final class AppShellTests: XCTestCase {
         store.updateMenuBarStatus(at: gpuOnly.generatedAt)
         let gpuStatus = store.menuBarStatus
         XCTAssertEqual(gpuStatus.text, "1/1")
-        XCTAssertEqual(gpuStatus.symbolName, "building.2.fill")
+        XCTAssertEqual(gpuStatus.accessibilityLabel, "1/1")
 
         var withCPU = gpuOnly
         withCPU.cpuNodes = (1...20).map { index in

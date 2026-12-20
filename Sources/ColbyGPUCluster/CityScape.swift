@@ -313,12 +313,6 @@ enum CityStateStyle {
         var enamel: UInt32 { inks.dark }
         var color: Color { Color(hex: enamel) }
     }
-    // These are physical operations, not a second scheduler state machine.
-    // Several reasons can leave exactly the same scene (e.g. who owns a shift).
-    enum Yard: String, Sendable {
-        case shut, working, unattended, priority, waiting, hold, shelter, loading, survey, secured, repair
-        case paused, cooling, service, closing, closed, dark, emergency, damaged, assembly, departure
-    }
     /// One node owns the frontage, jobs and accounting. GPU plots share its
     /// circuit but each contributes only its own pane; CPU halls share one bank.
     struct Economy: Equatable, Sendable {
@@ -368,10 +362,8 @@ enum CityStateStyle {
         }
     }
     struct Scene: Sendable {
-        let yard: Yard
         let pigment: Pigment, label, reading: String
-        init(_ pigment: Pigment, _ yard: Yard, _ label: String, _ reading: String) {
-            self.yard = yard
+        init(_ pigment: Pigment, _ label: String, _ reading: String) {
             self.pigment = pigment; self.label = label; self.reading = reading
         }
     }
@@ -384,77 +376,77 @@ enum CityStateStyle {
         var mask: UInt64 { 1 << rawValue }
         var scene: Scene {
             switch self {
-            case .idle: .init(.available, .shut, "Idle · no units allocated",
+            case .idle: .init(.available, "Idle · no units allocated",
                 "Working windows and site lights are dark, motors stopped and shutters closed. Idle buildings stay intact.")
-            case .reopening: .init(.work, .working, "Reopening",
+            case .reopening: .init(.work, "Reopening",
                 "The first arriving job opens the workshop. Shutters and lights follow live allocation immediately.")
-            case .active: .init(.work, .working, "Allocated",
+            case .active: .init(.work, "Allocated",
                 "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
-            case .unknown: .init(.haze, .unattended, "Not reported",
+            case .unknown: .init(.haze, "Not reported",
                 "Unreported usage. A veiled site has no reliable fill estimate; it is not necessarily idle.")
-            case .mine: .init(.gold, .priority, "My job",
+            case .mine: .init(.gold, "My job",
                 "A gold pennant flies above work assigned to you. On a stalled site it hangs still.")
-            case .other: .init(.work, .working, "Other user",
+            case .other: .init(.work, "Other user",
                 "Workshops are occupied without your pennant. Check the inspector for the assigned user.")
-            case .unattributed: .init(.haze, .working, "Owner unknown",
+            case .unattributed: .init(.haze, "Owner unknown",
                 "Occupied space without a confirmed owner looks like other allocated space. Hover for the attribution.")
-            case .queued: .init(.queue, .waiting, "Queued",
+            case .queued: .init(.queue, "Queued",
                 "One waiting party per pending scheduler row. Only an explicitly required destination gets a local queue.")
-            case .held: .init(.queue, .hold, "Held",
+            case .held: .init(.queue, "Held",
                 "A hold delays entry. Side rails stay up, and crates wait at the staging area.")
-            case .locked: .init(.queue, .shelter, "Long queue",
+            case .locked: .init(.queue, "Long queue",
                 "The lead ticket is over two hours old. A double rail and shelter indicate a long wait, not a fault.")
-            case .boarding: .init(.queue, .loading, "Boarding",
+            case .boarding: .init(.queue, "Boarding",
                 "Passengers and freight gather by the gate for imminent entry. Look for the loading ramp.")
-            case .upcoming: .init(.reserve, .survey, "Reservation due",
+            case .upcoming: .init(.reserve, "Reservation due",
                 "A broken indigo rail marks a future reservation. Hover for the schedule.")
-            case .reserved: .init(.reserve, .secured, "Reserved",
+            case .reserved: .init(.reserve, "Reserved",
                 "An unbroken rail closes off reserved space. Long reservations also reinforce the perimeter.")
-            case .maintenance: .init(.reserve, .repair, "Maintenance",
+            case .maintenance: .init(.reserve, "Maintenance",
                 "A clean work cordon keeps residents clear of planned repairs. It does not signal failure.")
-            case .stalled: .init(.wait, .paused, "Stalled",
+            case .stalled: .init(.wait, "Stalled",
                 "Lights dim and the flag goes limp, but the allocated space remains occupied.")
-            case .stale: .init(.haze, .unattended, "Stale reading",
+            case .stale: .init(.haze, "Stale reading",
                 "Fog or the last known scene replaces a fresh reading. The inspector distinguishes missing readings from zero.")
-            case .hot: .init(.wait, .cooling, "Hot",
+            case .hot: .init(.wait, "Hot",
                 "Exhaust and deck lift respond to heat. A hot tower can attract the thermal beast.")
-            case .limited: .init(.wait, .cooling, "Throttling",
+            case .limited: .init(.wait, "Throttling",
                 "Cooling equipment stays busy as clocks fall behind demand. Hover distinguishes throttling from heat.")
-            case .fault: .init(.fault, .service, "Hardware warning",
+            case .fault: .init(.fault, "Hardware warning",
                 "A red fault strobe warns of device trouble. Host evidence alone cannot identify the affected board.")
-            case .draining: .init(.reserve, .closing, "Draining",
+            case .draining: .init(.reserve, "Draining",
                 "Entrances close while existing shifts finish. New jobs cannot enter.")
-            case .drained: .init(.reserve, .closed, "Drained",
+            case .drained: .init(.reserve, "Drained",
                 "The site stops admitting work. Shuttered rooms can weather until service returns.")
-            case .down: .init(.haze, .dark, "Down",
+            case .down: .init(.haze, "Down",
                 "An offline host goes dark. Prolonged outages damage the shell; the inspector distinguishes the cause.")
-            case .failed: .init(.fault, .emergency, "Failed",
+            case .failed: .init(.fault, "Failed",
                 "A failed machine goes dark and may trigger emergency activity. Hover distinguishes failure from an offline host.")
-            case .wreck: .init(.fault, .damaged, "Structural damage",
+            case .wreck: .init(.fault, "Structural damage",
                 "A damaged roof or collapsed structure records a simulated impact, not necessarily a scheduler failure.")
-            case .starting: .init(.work, .assembly, "Starting",
+            case .starting: .init(.work, "Starting",
                 "A scaffold and crew prepare the first work site while the job starts.")
-            case .ending: .init(.gold, .loading, "Completing",
+            case .ending: .init(.gold, "Completing",
                 "Freight waits for pickup as work winds down. A release estimate alone is not a confirmed job exit.")
-            case .running: .init(.work, .working, "Running",
+            case .running: .init(.work, "Running",
                 "Active crews and lit rooms share the allocation scene. Hover separates running jobs from held space.")
-            case .completed: .init(.available, .departure, "Job finished",
+            case .completed: .init(.available, "Job finished",
                 "A successful final departure can bring a meteor. Hover shows a recent exit even after new work arrives.")
-            case .cancelled: .init(.haze, .shut, "Job cancelled",
+            case .cancelled: .init(.haze, "Job cancelled",
                 "A cancelled job leaves quietly. Check recent departures on hover; no failure is implied.")
-            case .jobError: .init(.wait, .service, "Job error",
+            case .jobError: .init(.wait, "Job error",
                 "An unsuccessful job exit can bring an outbreak. Hover distinguishes a job failure from machine trouble.")
-            case .preparing: .init(.reserve, .survey, "Lease preparing",
+            case .preparing: .init(.reserve, "Lease preparing",
                 "A lease is acquiring resources. The yard keeps its actual occupancy until admission.")
-            case .relay: .init(.reserve, .loading, "Lease relay",
+            case .relay: .init(.reserve, "Lease relay",
                 "A successor waits for handoff. Incoming freight does not mean a second worker is running.")
-            case .closing: .init(.reserve, .closing, "Lease ending",
+            case .closing: .init(.reserve, "Lease ending",
                 "The lease is retiring or has less than thirty minutes left without a successor. Hover for its actual expiry.")
-            case .stageError: .init(.wait, .paused, "Step error",
+            case .stageError: .init(.wait, "Step error",
                 "The last step exited unsuccessfully. The workshop keeps its allocation; check the exit on hover.")
-            case .lease: .init(.reserve, .secured, "Lease",
+            case .lease: .init(.reserve, "Lease",
                 "A retained workshop can hold space without running work. Hover for the lease stage.")
-            case .partial: .init(.work, .working, "Partly free",
+            case .partial: .init(.work, "Partly free",
                 "Some resources remain available. The open bays and occupied rooms follow the allocated share.")
             }
         }
@@ -1799,12 +1791,6 @@ enum CityScale {
         let x, y, z: CGFloat, width, height: Int
     }
     static let gateRadius = world(gateHalfSpan + 3)
-    enum Yard {
-        static let half = voxels(metres: 0.95), eave = doorLeafHeightTexels + 4
-        static let radius = world(half + 2), height = world(eave + humanHeightTexels)
-        static let stations = 4
-        static func occupied(_ share: Double) -> Int { Int((min(1, max(0, share)) * Double(stations)).rounded()) }
-    }
     static let woodBirdScale: CGFloat = 0.8
     static let flightDeckFanScale: CGFloat = 2
     static let flightDeckFan = Extent(30, 18, 2)
