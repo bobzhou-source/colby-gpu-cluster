@@ -1177,10 +1177,11 @@ enum CityVoxelBuildings {
     var painter = Painter(design: design, activity: activity, era: complete && healthy ? era : .idle, scaffoldFace: scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
     if StructuralDamage.collapsed(ruin, decay, integrity: activity.integrity) {
+      let cold = ruin == nil
       let main = decay.footingsOnly ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
-      main.collapse(&painter.stack, wear: decay)
+      main.collapse(&painter.stack, wear: decay, cold: cold)
       if design.crossWing && !decay.footingsOnly { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
-        StructuralDamage(span: rear, bottom: slab, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, wear: decay) }
+        StructuralDamage(span: rear, bottom: slab, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, wear: decay, cold: cold) }
       return painter.stack }
     if layer != .fittings { painter.foundation() }
     if !complete && activity.state == .building && healthy { painter.risingShell(height: height)

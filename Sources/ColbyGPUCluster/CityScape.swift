@@ -346,6 +346,7 @@ extension SiteState {
         }
         static let none = Self()
         var units, panes: Units?
+        var operational = false
         var frontage = false
         var boards, verge, fade: Double?
         var visitors: Int?
@@ -364,7 +365,7 @@ extension SiteState {
                 seconds.map { min(1, max(0, Double($0) / Double(length))) }
             }
             let working = units.allocated == 0 ? Units(allocated: 0, total: local.total) : local
-            return .init(units: units, panes: working, frontage: frontage && operational,
+            return .init(units: units, panes: working, operational: operational, frontage: frontage && operational,
                          boards: vacant ? share(day?.idleSeconds, AllocationHistory.daySeconds) : nil,
                          verge: vacant ? share(week?.idleTailSeconds, AllocationHistory.weekSeconds) : nil,
                          fade: operational ? share(week?.idleSeconds, AllocationHistory.weekSeconds) : nil,
@@ -392,7 +393,7 @@ extension SiteState {
         var scene: (pigment: Pigment, label: String, reading: String) {
             switch self {
             case .idle: (.available, "Idle · no units allocated",
-                "Working windows and site lights are dark, motors stopped and shutters closed. Idle buildings stay intact.")
+                "Unallocated slots collapse into cold ruins and wear down to overgrown footings from measured 7d idle history.")
             case .reopening: (.work, "Reopening",
                 "The first arriving job opens the workshop. Shutters and lights follow live allocation immediately.")
             case .active: (.work, "Allocated",

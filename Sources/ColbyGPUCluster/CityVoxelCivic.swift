@@ -1409,10 +1409,10 @@ enum CityVoxelRuins {
         for (x, y) in [(w / 4, d / 3), (w * 4 / 5, d / 2), (w / 2, d / 7)] {
             stack.box(x - w / 9, y - d / 9, 2, w / 5, d / 5, 1, char, material: .slate)
             StructuralDamage.scatterRubble(&stack, x: x, y: y, z: 2, width: w / 5, depth: d / 4, rise: 9, seed: seed &+ UInt32(x), hot: false) } } }
-    fileprivate static func wallLoss(_ wear: Wear) -> Int { Int((29 * Curve.ss(0.20, 0.55, wear)).rounded()) }
+    fileprivate static func wallLoss(_ wear: Wear) -> Int { Int((52 * Curve.ss(0.20, 0.72, wear)).rounded()) }
     static func shellTop(bottom: Int, eave: Int, wear: Wear) -> Int {
         let height = max(16, eave - bottom)
-        return bottom + max(34, height * (94 - wallLoss(wear)) / 100 + 3) }
+        return bottom + max(18, height * (94 - wallLoss(wear)) / 100 + 3) }
     static func fallout(seed: UInt32, side: Bool, drop: Int, scale: Int) -> CityVoxelStack { .sculpt { stack in
         func fan(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ hash: UInt32) {
             let r = VoxelSpan(!side, u, v).rect(0, width: w, depth: d)

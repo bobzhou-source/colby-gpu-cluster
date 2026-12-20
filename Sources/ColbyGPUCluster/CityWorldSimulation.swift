@@ -2205,7 +2205,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let ord = Int(field.plot[i])
             if field.flags[i] & WorldField.building == 0 {
                 landCover += Double(field.snowCover(i)); landCells += 1
-            } else if ord > 0 {
+            }
+            if ord > 0 {
                 snowRoofSums[ord] += field.snowCover(i); snowRoofCounts[ord] += 1 }
             if ord > 0, water > 0 { field.meltSteam[ord] += Float(water) / 120 * 0.01 }
         }
@@ -2274,7 +2275,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if field.spores[i] > 0 {
                 field.spores[i] = dither(max(0, Float(field.spores[i]) - 2 * liquid - 1.2 * frozen)) }
             if flags & WorldField.building == 0 { snowTotals.x += Double(cover); snowTotals.y += 1 }
-            else if ord > 0 { snowRoofSums[ord] += cover; snowRoofCounts[ord] += 1 }
+            if ord > 0 { snowRoofSums[ord] += cover; snowRoofCounts[ord] += 1 }
             if flags & WorldField.walkable != 0 { snowTotals.z += Double(field.water[i]); snowTotals.w += 1 }
             if ord > 0 {
                 field.meltSteam[ord] += melt * h + liquid * Curve.ss(20, 35, t)
@@ -3641,7 +3642,7 @@ enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHe
         return stack } }
 extension CityRenderer {
     func drawSuccession(context: inout CityInk, plot p: CityPlot, z: CGFloat, wear: Wear, site: SiteState.Observation?) {
-        guard site?.health != nil, wear > 0 else { return }
+        guard site?.health != nil || site?.idleDestroyed == true, wear > 0 else { return }
         let variant = cityStableByteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale)
         let layout = wear.footingsOnly ? p.civicArchetype : nil, key = "site.ground.\(w).\(d).\(wear.wearByte).true.\(variant).\(layout?.rawValue ?? "")"
         drawVoxel(context: &context, key: key, at: IsoProjection.project(p.x, p.y, z), surfaceZ: z, scale: scale, nearbyLights: false) {
@@ -3816,17 +3817,29 @@ extension SiteState {
         var scorchTarget: UInt8 {
             UInt8(clamping: downFor > 7200 ? Int(200 * Curve.extend(outageDepth / log1p(5.0), headroom: 0.275)) : 0)
         }
+        /// Operational slot with zero measured allocation (per-GPU on GPU nodes, per-node on CPU islands).
+        var idleDestroyed: Bool {
+            health == nil && !fortified && occupancy != .reserved && occupancy != .unavailable
+                && economy.operational && economy.panes?.allocated == 0
+        }
         var wear: Wear {
             let down = axes[.down]
             // Continue past the last knot at the log slope, independent of decal saturation.
             let s = 200 * outageDepth / log1p(5.0)
             let outage = down.age <= 7200 ? 0.1 * max(0, down.age - 3600) / 3600 :
                 s <= 67 ? 0.1 + 0.15 * s / 67 : 0.25 + 0.20 * (s - 67) / 67
-            return Wear(outage)
+            guard idleDestroyed else { return Wear(outage) }
+            // Idle slots immediately drop to collapsed cold ruins (0.50 -> shellLost)
+            // and wear to razed footings (0.75..0.80 -> footingsOnly) from real 7d idle share.
+            return max(Wear(outage), Wear(0.50 + 0.30 * (economy.fade ?? 0)))
         }
-        var reclaimed: Bool { health?.dark == true && surfaceWear.footingsOnly }
-        var green: Double { reclaimed ? min(1, outageDepth / log1p(672.0)) : 0 }
-        var surfaceWear: Wear { downFor > 0 ? wear.voxelWear : 0 }
+        var reclaimed: Bool { (health?.dark == true || idleDestroyed) && surfaceWear.footingsOnly }
+        var green: Double {
+            guard reclaimed else { return 0 }
+            if health?.dark == true { return min(1, outageDepth / log1p(672.0)) }
+            return economy.verge ?? economy.fade ?? 0
+        }
+        var surfaceWear: Wear { downFor > 0 || idleDestroyed ? wear.voxelWear : 0 }
 
     }
 }

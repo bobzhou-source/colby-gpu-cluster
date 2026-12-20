@@ -226,16 +226,46 @@ final class SiteLifecycleTests: XCTestCase {
         }
     }
 
-    func testIdleAgesNeverDamageHealthySites() {
+    func testOperationalIdleSlotsCollapseAndLongIdleReclaimsWhileActiveAndReservedStayIntact() throws {
+        // Session-only verifiedIdle without operational economy never triggers destruction.
         for age in idleAges + [1_209_600, 2_419_200] {
-            let site = SiteState.Observation(occupancy: .free, verifiedIdle: age, uncertain: false)
-            XCTAssertEqual(site.green, 0)
-            XCTAssertEqual(site.surfaceWear, 0)
-            XCTAssertEqual(site.wear, 0)
-            XCTAssertFalse(site.surfaceWear.shellLost)
-            XCTAssertFalse(site.surfaceWear.footingsOnly)
-            XCTAssertEqual(CitySiteSuccession.Growth(site.green, area: 10000).saplings, 0)
+            let unmeasured = SiteState.Observation(occupancy: .free, verifiedIdle: age, uncertain: false)
+            XCTAssertFalse(unmeasured.idleDestroyed)
+            XCTAssertEqual(unmeasured.surfaceWear, 0)
+            XCTAssertFalse(unmeasured.reclaimed)
         }
+        // Partial GPU node: allocated slot stays intact, idle slot collapses into cold ruin.
+        let partial = observation(0, used: 1, cores: 8)
+        let scape = CityScape.build(snapshot: partial.snapshot)
+        let sites = apply(SiteLifecycleLedger(), partial, scape: scape)
+        let activeGPU = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.facts.occupied })
+        let idleGPU = try XCTUnwrap(scape.plots.first { !$0.isCivic && !$0.facts.occupied })
+        let activeSite = try XCTUnwrap(sites[activeGPU.id])
+        let idleSite = try XCTUnwrap(sites[idleGPU.id])
+        XCTAssertFalse(activeSite.idleDestroyed)
+        XCTAssertEqual(activeSite.surfaceWear, 0)
+        XCTAssertTrue(idleSite.idleDestroyed)
+        XCTAssertTrue(idleSite.surfaceWear.shellLost)
+        XCTAssertFalse(idleSite.surfaceWear.footingsOnly)
+        XCTAssertFalse(idleSite.reclaimed)
+        XCTAssertEqual(idleSite.scorchTarget, 0)
+
+        // Sustained 7d idle from real sacct history razes footings and reclaims without outage scorch.
+        var longIdle = SiteState.Observation(occupancy: .free, uncertain: false)
+        longIdle.economy = .init(units: .init(allocated: 0, total: 4), panes: .init(allocated: 0, total: 1),
+                                 operational: true, frontage: true, boards: 1, verge: 0.9, fade: 0.93, visitors: 0)
+        XCTAssertTrue(longIdle.idleDestroyed)
+        XCTAssertTrue(longIdle.surfaceWear.footingsOnly)
+        XCTAssertTrue(longIdle.reclaimed)
+        XCTAssertEqual(longIdle.green, 0.9, accuracy: 1e-6)
+        XCTAssertEqual(longIdle.scorchTarget, 0)
+
+        // Reserved or fortified slots stay standing even when unallocated.
+        var reserved = longIdle
+        reserved.occupancy = .reserved
+        XCTAssertFalse(reserved.idleDestroyed)
+        XCTAssertEqual(reserved.surfaceWear, 0)
+        XCTAssertFalse(reserved.reclaimed)
     }
 
     func testWearKnotsKeepTheLogTail() {
@@ -274,6 +304,7 @@ final class SiteLifecycleTests: XCTestCase {
         for plot in active.plots {
             let site = try XCTUnwrap(sites[plot.id]), e = site.economy
             XCTAssertTrue(e.powered); XCTAssertNil(e.boards); XCTAssertNil(e.verge)
+            XCTAssertFalse(site.idleDestroyed); XCTAssertEqual(site.surfaceWear, 0); XCTAssertFalse(site.reclaimed)
             XCTAssertEqual(e.panes?.share, plot.isCivic ? 0.25 : 1)
             if e.frontage { XCTAssertEqual(e.aperture, plot.isCivic ? 0.25 : 1) }
             if !plot.isCivic { XCTAssertEqual(site.activeJobs, 1); XCTAssertEqual(site.activeUsers, 1) }
@@ -342,10 +373,14 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertEqual(recovered[id]?.occupancy, .allocated)
         }
     }
-    func testOnlySustainedOutageCanReclaimLand() {
+    func testSustainedOutageOrMeasuredSevenDayIdleCanReclaimLand() {
         XCTAssertFalse(SiteState.Observation(health: .collapsed, downFor: 7_200).reclaimed)
         XCTAssertTrue(SiteState.Observation(health: .collapsed, downFor: 2_419_200).reclaimed)
         XCTAssertFalse(SiteState.Observation(occupancy: .free, verifiedIdle: 2_419_200, uncertain: false).reclaimed)
+        var idleWeek = SiteState.Observation(occupancy: .free, uncertain: false)
+        idleWeek.economy = .init(units: .init(allocated: 0, total: 1), panes: .init(allocated: 0, total: 1),
+                                 operational: true, frontage: true, boards: 1, verge: 0.85, fade: 0.90, visitors: 0)
+        XCTAssertTrue(idleWeek.reclaimed)
         XCTAssertFalse(Wear(0.749).footingsOnly)
         XCTAssertTrue(Wear(0.75).footingsOnly)
     }

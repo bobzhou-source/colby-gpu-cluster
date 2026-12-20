@@ -1070,7 +1070,7 @@ extension CityRenderer {
         guard bodies.intersects(box.projectedBounds.cityInset(-8)) else { continue }
         switch model.form {
         case .shell, .rubble:
-          enqueueRuin(&queue, model.id, footprint: box.footprint, floorZ: box.minZ, walls: model.solids, cold: false, visible: bodies, target: interactive ? .plot(plot.id) : nil)
+          enqueueRuin(&queue, model.id, footprint: box.footprint, floorZ: box.minZ, walls: model.solids, cold: ruinTier(for: plot) == nil, visible: bodies, target: interactive ? .plot(plot.id) : nil)
         case .intact, .scaffold:
           let body = interactive && pass.field.detail.overview ? box.projectedBounds : nil
           let entity = Entity(id: "pavilion.\(plot.id).\(model.id.slot)", box: box, screenBounds: box.projectedBounds.cityInset(-4), projectedVisualBounds: body, hitTarget: body.map { _ in .plot(plot.id) })
@@ -1139,7 +1139,7 @@ extension CityRenderer {
     func slab(_ down: Bool, _ weight: Double) { guard weight > 0 else { return }
       var layer = ink.shaded(weight)
       drawVoxel(context: &layer, key: "site.vacant.\(w).\(d).\(wear.wearByte).\(down).\(seed).\(growth.weeds).\(growth.moss).\(growth.saplings)", at: Iso.project(plot.x, plot.y),
-                scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, wear: wear, down: down, variant: seed, growth: growth) } }
+                scale: scale, nearbyLights: false, snow: plotSnow(plot.id)) { CitySiteSuccession.vacant(width: w, depth: d, wear: wear, down: down, variant: seed, growth: growth) } }
     slab(false, 1 - settling); slab(true, settling) }
   func visiblePavilions(for plot: CityPlot) -> [BuildingSpec] {
     guard !power.wear(for: plot.id).footingsOnly, vacantLot(for: plot) == nil, !isSurveyed(plot.id) else { return [] }
@@ -1155,30 +1155,33 @@ extension CityRenderer {
     if plot.isCivic { return civicPlan(for: plot)?.masses.flatMap(\.solids) ?? [] }
     let sample = voxelFrame?.sample ?? CityPalette.sample(t: 0.5)
     return visiblePavilions(for: plot).flatMap { voxelPavilion(plot, $0, sample).plan.solids } }
-  private func ruinWall(_ context: inout CanvasInk, _ box: CityWorldBox, cold: Bool, street: CGRect? = nil) {
+  private func ruinWall(_ context: inout CanvasInk, _ box: CityWorldBox, cold: Bool, street: CGRect? = nil, snow: UInt8 = 0) {
     let foot = xy(box.minX, box.minY), key = "shell.wall.\(Units.texels(box.maxX - box.minX)).\(Units.texels(box.maxY - box.minY)).\(Units.texels(box.maxZ - box.minZ)).\(cold)"
     if let lighting = shadowLighting {
+      guard lighting.shadowOpacity > 0 else { return }
       let anchor = street == nil ? Iso.project(foot, box.minZ) : Self.pavementCastAnchor(foot.cityProjection, height: box.minZ, geometry: lighting.geometryKey)
-      drawVoxelShadow(context: &context, key: key, at: anchor, layer: .opaqueCast, minimumStride: 2, visibleRect: street) { CityVoxelRuins.wall(box, cold: cold) }
-    } else { drawVoxel(context: &context, key: key, at: Iso.project(foot, box.minZ), surfaceZ: box.minZ) { CityVoxelRuins.wall(box, cold: cold) } } }
+      var cast = context.shaded(lighting.shadowOpacity)
+      drawVoxelShadow(context: &cast, key: key, at: anchor, layer: .opaqueCast, minimumStride: 2, visibleRect: street) { CityVoxelRuins.wall(box, cold: cold) }
+    } else { drawVoxel(context: &context, key: key, at: Iso.project(foot, box.minZ), surfaceZ: box.minZ, snow: snow) { CityVoxelRuins.wall(box, cold: cold) } } }
   private func enqueueRuin(_ queue: inout DrawQueue, _ id: BuildingID, footprint: CGRect, floorZ: CGFloat,
                            walls: [CityWorldBox], cold: Bool, visible: CGRect, target: CityHitTarget?, part: Int = 0,
                            transform: CGAffineTransform = .identity) {
     guard !footprint.isNull else { return }
     // Paving is a receiver, not a volume that can occlude someone standing in the courtyard.
     let floor = footprint.cityBox(floorZ, floorZ), seed = UInt32(truncatingIfNeeded: cityStableByteHash(id.plotID) &+ id.slot &+ part), prefix = "ruin.\(id.plotID).\(id.slot).\(part)"
+    let snow = plotSnow(id.plotID)
     if visible.intersects(floor.projectedBounds) {
       queue.enqueue(Entity(id: prefix, sortKey: Iso.sortKey(x: floor.minX, y: floor.minY, z: floor.minZ), box: floor, hitTarget: target, hitsProjectedBox: target != nil)) { [self] ctx in
         var ink = ctx
         ink.concatenate(transform)
         let at = Iso.project(xy(footprint.minX, footprint.minY), floorZ)
-        drawVoxel(context: &ink, key: "\(prefix).floor.\(Units.texels(footprint.width)).\(Units.texels(footprint.height))", at: at, surfaceZ: floorZ) {
+        drawVoxel(context: &ink, key: "\(prefix).floor.\(Units.texels(footprint.width)).\(Units.texels(footprint.height))", at: at, surfaceZ: floorZ, snow: snow) {
           CityVoxelRuins.floor(footprint, seed: seed) } } }
     for (i, wall) in walls.enumerated() where visible.intersects(wall.projectedBounds) {
       queue.enqueue(Entity(id: "\(prefix).wall.\(i)", box: wall, hitTarget: target, hitsProjectedBox: target != nil)) { [self] in
         var ink = $0
         ink.concatenate(transform)
-        ruinWall(&ink, wall, cold: cold) } } }
+        ruinWall(&ink, wall, cold: cold, snow: snow) } } }
   private func pavilionIndex(_ plot: CityPlot) -> BuildingPlan.PavilionIndex? { let id = BuildingID(plotID: plot.id, slot: 0)
     return buildingPlans[id].flatMap { $0.id == id ? $0.index : nil } }
   private func pavilionSlot(_ plot: CityPlot, _ building: BuildingSpec) -> Int { pavilionIndex(plot)?.slot(for: building) ?? plot.buildings.firstIndex(of: building) ?? 0 }
@@ -1272,7 +1275,7 @@ extension CityRenderer {
           var receiver = ink.translated(offset.shifted(0, -slabZ * Iso.fz))
           for (index, mass) in civic.masses.enumerated() { switch mass.form {
             case .shell, .rubble:
-              for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed) }
+              for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed || ruinTier(for: plot) == nil) }
             case .intact, .scaffold:
               caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look, accretion: civicWord) } }
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
@@ -1294,7 +1297,7 @@ extension CityRenderer {
     for (index, mass) in civic.masses.enumerated() {
       switch mass.form {
       case .shell, .rubble:
-        enqueueRuin(&queue, civic.id, footprint: mass.footprint, floorZ: slabZ, walls: mass.solids, cold: crashed, visible: visible, target: target, part: index, transform: deckShear)
+        enqueueRuin(&queue, civic.id, footprint: mass.footprint, floorZ: slabZ, walls: mass.solids, cold: crashed || ruinTier(for: plot) == nil, visible: visible, target: target, part: index, transform: deckShear)
       case .intact, .scaffold:
         guard let shape = mass.bounds else { continue }
         let bounds = shape.offsetBy(dx: 0, dy: 0, dz: slabZ - shape.minZ)
@@ -1367,7 +1370,7 @@ extension CityRenderer {
         guard pass.visible.cityInset(-8).intersects(box.projectedBounds.expanded(reach)) else { continue }
         switch pavilion.plan.form {
         case .shell, .rubble:
-          for wall in pavilion.plan.solids { caster.ruinWall(&ctx, wall, cold: false) }
+          for wall in pavilion.plan.solids { caster.ruinWall(&ctx, wall, cold: ruinTier(for: plot) == nil) }
         case .intact, .scaffold: caster.drawVoxelPavilion(&ctx, plot, building, pavilion) } }
       treeCasts(&ctx, slabZ) }
     pass.field.drawPools(context: &receiver, receiver: surface, shadows: cast) }
@@ -1386,7 +1389,7 @@ extension CityRenderer {
         guard casterRect.intersects(pavilion.plan.physicalBounds.projectedBounds.cityInset(-8)) else { continue }
         switch pavilion.plan.form {
         case .shell, .rubble:
-          for wall in pavilion.plan.solids { caster.ruinWall(&street, wall, cold: false, street: streetRect) }
+          for wall in pavilion.plan.solids { caster.ruinWall(&street, wall, cold: ruinTier(for: plot) == nil, street: streetRect) }
         case .intact, .scaffold: caster.drawPavilionCast(&street, plot, building, pavilion, lighting: lighting, streetRect: streetRect) } } } }
   private func drawPlotBuilding(_ parent: CanvasInk, _ plot: CityPlot, _ building: BuildingSpec, _ pass: Pass, hitSink: HitSink?) {
     let sample = pass.sample, decay = power.wear(for: plot.id)
