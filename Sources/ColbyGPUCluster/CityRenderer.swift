@@ -741,7 +741,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
           let back = Anchor3D(point.cityShift(heading.direction, -offset), z), w = abs(dy) * size.width + abs(dx) * unit, d = abs(dx) * size.width + abs(dy) * unit
           let backBox = WorldBox(x: back.x - w / 2, y: back.y - d / 2, w: w, d: d, z0: z, z1: z + size.height)
           func chair(_ part: String, _ anchor: Anchor3D, _ box: WorldBox, _ plane: Iso.Plane, _ build: @escaping () -> Stack) {
-            let entity = Entity("cafe-\(part)-\(shopIndex)-\(seat)", anchor, box: box, order: box.depth(plane))
+            let entity = Entity("cafe-\(part)-\(shopIndex)-\(seat)", anchor, box: box, order: Iso.sortKey(box, plane: plane))
             pass.sprites.put(&queue, entity, .init("prop.bistro.chair.\(part)", build), at: foot.projected, angle: heading.angle, opacity: actors, receiver: surface) }
           chair("seat", foot, seatBox, .seat, Props.bistroChairSeat)
           chair("back", back, backBox, .body, Props.bistroChairBack) } }

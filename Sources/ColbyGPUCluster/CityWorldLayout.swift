@@ -107,7 +107,7 @@ extension WorldSpace {
       self.footprints = footprints
       index = footprints.isEmpty ? nil : Index(footprints) }
     // Inclusive broad phase: an edge or a stationary foot can just touch a closure.
-    @inline(__always) private func visit(_ a: CGPoint, _ b: CGPoint, normal: CGVector? = nil, _ match: (CGRect) -> Bool) -> Bool {
+    @inline(__always) fileprivate func visit(_ a: CGPoint, _ b: CGPoint, normal: CGVector? = nil, _ match: (CGRect) -> Bool) -> Bool {
       guard let index else { return false }
       let x = radius * abs(normal?.dx ?? 1), y = radius * abs(normal?.dy ?? 1)
       let left = min(a.x, b.x) - x, right = max(a.x, b.x) + x, top = min(a.y, b.y) - y, bottom = max(a.y, b.y) + y
