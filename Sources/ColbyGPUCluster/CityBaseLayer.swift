@@ -191,7 +191,7 @@ struct CitySnowSnapshot: Sendable {
                     let opacity = alpha * 255, lit = color * cover + wet * (alpha - cover)
                     let rgb = simd_clamp(lit, .zero, SIMD3(repeating: opacity))
                     let j = ((height - 1 - y) * width + x) * 4
-                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), UInt8(opacity))
+                    (pixels[j], pixels[j + 1], pixels[j + 2], pixels[j + 3]) = (UInt8(rgb.z), UInt8(rgb.y), UInt8(rgb.x), UInt8(opacity))
                 }
             }
         }

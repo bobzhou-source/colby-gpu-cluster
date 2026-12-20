@@ -382,9 +382,8 @@ struct CityVoxelStack: Sendable {
                             for x in startX..<endX { let p = pixels[row + x]
                                 pixels[row + x] = p == 0 ? soleInk : p == castInk ? both : p } } } } } }
         guard let provider = CGDataProvider(data: bytes as CFData), let image = CGImage(width: bounds.width, height: bounds.height,
-                                  bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)
-                                      .union(.byteOrder32Little),
+                                  bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow, space: CityRGBABitmap.sRGB,
+                                  bitmapInfo: CityRGBABitmap.format,
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
         return (image, bounds.anchor) }

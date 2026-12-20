@@ -360,7 +360,7 @@ enum CityWeatherFX {
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> CGImage {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
-        return CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB) }
+        return CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.sRGB) }
     static func drawShroud(in context: CityInk, ground: Path, visible: CGRect, sky: CityPixelLighting.Sky, time: TimeInterval) {
         var mist = context
         mist.clip(to: ground, style: FillStyle(antialiased: false))

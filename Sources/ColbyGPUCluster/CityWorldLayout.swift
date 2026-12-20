@@ -3157,7 +3157,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
         curbGrid.addPolyline(&curbReturns, throat(side, offset: edge / 2, z: CityScale.world(3)), cells: 3) } } }
   struct Hill: Sendable, Equatable { let x, y, radius, height: CGFloat }
   struct Campground: Sendable, Equatable { let center: CGPoint, heading: CGFloat, seed: Int }
-  let ground: Path, groundWorldBounds: CGRect, river: Path, roadBatches: [RoadPaintBatch], worldLayout: CityWorldLayout, roadFrontages: CityRoadFrontages, lampFeet: [CGPoint]
+  let ground: Path, groundCG: CachedCGPath, groundWorldBounds: CGRect, river: Path, roadBatches: [RoadPaintBatch], worldLayout: CityWorldLayout, roadFrontages: CityRoadFrontages, lampFeet: [CGPoint]
   let lampIndex: ProjectedCullIndex, asphalt: Path, parkingPaint: ParkingPaint, puddleAnchors: [CityRoadNetwork.Puddle], puddleInk: [CityWeatherFX.PuddleInk]
   let puddleIndex: ProjectedCullIndex, bridgeTop: Path, renderBoundsByPlotID, lightBoundsByPlotID: [String: CGRect], occupancy: WorldSpace.Statics
   let groundCover: GroundCover, placement: CityPlacementPlan, forest: [Tree], campgrounds: [Campground], terrain: CityTerrainField
@@ -3167,7 +3167,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
   let hills: [Hill], framedWorldBounds, projectedGroundBounds: CGRect
   private let layoutID: UUID, forestIndex, forestShadowIndex, propIndex: ProjectedCullIndex, propShadowIndex: ProjectedCullIndex
   init(scape: CityScape, subjectPlots: Set<String> = [], subjectCamp: Bool = false) { let land = scape.groundBounds
-    (groundWorldBounds, ground) = (land, land.citySurface())
+    let groundPath = land.citySurface()
+    (groundWorldBounds, ground, groundCG) = (land, groundPath, CachedCGPath(cg: groundPath.cgPath))
     let civicPlots = scape.plots.filter(\.isCivic), titan = CityVoxelTitan.center(in: land, civicPlots: civicPlots)
     let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2)
     let meadow = CityVoxelGolemMeadow.footprint(center: titanZone.cityCenter)

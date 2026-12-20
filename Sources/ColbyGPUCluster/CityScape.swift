@@ -1397,15 +1397,16 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
     func bedrock(_ p: CGPoint) -> CGFloat? { guard rim.contains(p) else { return nil }
         let z = elevation(east.cell(p.x), south.cell(p.y))
         return z < 0 ? z : nil } }
+struct CachedCGPath: @unchecked Sendable { let cg: CGPath }
 struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CGFloat = -17.5
     private let grid: CanyonGrid
     var rim: CGRect { grid.rim }
-    let landingSites: [String: LandingSite], opening: Path, depthClip: Path, paint: CanyonArtwork
+    let landingSites: [String: LandingSite], opening: Path, openingNormCG: CachedCGPath, depthClip: Path, depthClipCG: CachedCGPath, paint: CanyonArtwork
     init(rim: CGRect, plots: [CityPlot]) {
         let civic = plots.lazy.filter(\.isCivic), sites = Array(civic.map(LandingSite.init(plot:)))
         landingSites = Dictionary(uniqueKeysWithValues: zip(civic.map(\.id), sites))
         let edge = CanyonRim(rim, sweep: sites.reduce(CGRect.null) { $0.union($1.sweptFootprint) })
-        (opening, depthClip) = (edge.opening, edge.depthClip)
+        (opening, openingNormCG, depthClip, depthClipCG) = (edge.opening, CachedCGPath(cg: edge.opening.cgPath.normalized(using: .winding)), edge.depthClip, CachedCGPath(cg: edge.depthClip.cgPath))
         grid = CanyonGrid(rim, edge: edge, sites: sites)
         paint = CanyonArtwork(grid: grid, edge: edge, sites: sites) }
     func bedrockZ(at point: CGPoint) -> CGFloat? { grid.bedrock(point) }

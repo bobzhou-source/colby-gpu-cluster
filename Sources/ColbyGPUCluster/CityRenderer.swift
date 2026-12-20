@@ -272,6 +272,13 @@ struct CityInk {
     init(_ parent: Clip?, _ shape: CGPath, _ transform: CGAffineTransform, _ style: FillStyle, _ inverse: Bool) {
       self.parent = parent; self.shape = shape; self.transform = transform; self.style = style; self.inverse = inverse
     }
+    func matches(_ other: Clip?) -> Bool {
+      guard let other else { return false }
+      if self === other { return true }
+      return inverse == other.inverse && style == other.style && transform == other.transform
+        && (shape === other.shape || shape == other.shape)
+        && (parent == nil ? other.parent == nil : parent!.matches(other.parent))
+    }
     func install(_ raw: CGContext) {
       parent?.install(raw)
       raw.saveGState()
@@ -293,7 +300,8 @@ struct CityInk {
     private var current: Clip?
     init(_ raw: CGContext) { self.raw = raw }
     func apply(_ target: Clip?) {
-      guard target !== current else { return }
+      if target == nil && current == nil { return }
+      if let target, target.matches(current) { return }
       while let active = current { raw.restoreGState(); current = active.parent }
       target?.install(raw)
       current = target
@@ -335,6 +343,9 @@ struct CityInk {
   mutating func concatenate(_ matrix: CGAffineTransform) { transform = matrix.concatenating(transform) }
   mutating func clip(to path: Path, style: FillStyle = .init(), options: Options = []) {
     mask = Clip(mask, path.cgPath, transform, style, options.contains(.inverse))
+  }
+  mutating func clip(to shape: CGPath, style: FillStyle = .init(), options: Options = []) {
+    mask = Clip(mask, shape, transform, style, options.contains(.inverse))
   }
   private func render(_ draw: (CGContext) -> Void) {
     guard opacity > 0 else { return }
@@ -826,7 +837,8 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     drawWorldDecals(pavement, field: snapshot.field, visible: visible, ordinal: 0, sample: sample)
     drawLandingPads(pavement, pass)
     for paint in ground { paint(&context) }
-    var surface = context.clipped(staticPaths.ground)
+    var surface = context
+    surface.clip(to: staticPaths.groundCG.cg, style: FillStyle(antialiased: false))
     let casts = queue.shadows
     voxelFrame.drawGround(in: &surface, footprint: bounds, canyon: canyon) { ink in
       if lighting.shadowOpacity > 0 { var pavement = groundReceiver(ink, chasm: canyon?.rim)
@@ -2229,7 +2241,7 @@ extension CityRenderer {
     var moon = context.translated(xy(((center.x / pixel).rounded() - 8) * pixel, ((center.y / pixel).rounded() - 8) * pixel))
     moon.scaleBy(x: pixel, y: pixel)
     for (path, ink, strength) in Self.moonPlates[waxing ? 1 : 0] { moon.paint(path, ink.opacity(strength * presence)) } }
-  func clipCanyonDepth(_ context: inout CityInk) { if !isolateIsland, let canyon = staticPaths.canyon { context.clip(to: canyon.depthClip) } }
+  func clipCanyonDepth(_ context: inout CityInk) { if !isolateIsland, let canyon = staticPaths.canyon { context.clip(to: canyon.depthClipCG.cg, style: FillStyle(antialiased: false)) } }
   private struct DeckModel: Sendable {
     let key: String, build: @Sendable () -> Stack
     init(_ key: String, _ build: @escaping @Sendable () -> Stack) { self.key = key; self.build = build }
@@ -2765,10 +2777,10 @@ struct VolumetricPlume {
           for k in 0...(hasSmoke ? 13 : 8) {
             let rgb = palette[min(k, palette.count - 1)], a = diffuse ? UInt32(min(k, 8) * 31) : 255
             let premultiplied = diffuse ? (((rgb & 0xFF00FF) * a / 256) & 0xFF00FF) | (((rgb & 0xFF00) * a / 256) & 0xFF00) : rgb
-            rgba[k] = k == 0 ? 0 : (premultiplied << 8 | a).byteSwapped.littleEndian }
+            rgba[k] = k == 0 ? 0 : (premultiplied | (a << 24)).littleEndian }
           for y in 0..<h { let src = density.baseAddress! + y * stride, dst = pixels + y * w
             for x in 0..<w { dst[x] = rgba.baseAddress![Int(src[x] & 15)] } } } }
-      let image = CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.deviceRGB)
+      let image = CityRGBABitmap.image(owning: pixels, width: w, height: h, space: CityRGBABitmap.sRGB)
       return (image, region(x0 + Double(ox) * step, y0 + Double(oy) * step, step * Double(w), step * Double(h))) }
     mutating func draw(_ ctx: CityInk, _ ramp: [UInt32], _ pitch: Double, _ opacity: Double, visible: CGRect? = nil, diffuse: Bool = false) {
       guard !cells.isEmpty, opacity > 0.015 else { return }
@@ -3608,9 +3620,9 @@ extension CityRenderer {
         for (i, alpha) in grain.enumerated() {
           let a = UInt32(alpha)
           func channel(_ shift: Int) -> UInt32 { (((ink.rawValue >> shift) & 255) * a + 127) / 255 }
-          pixels[i] = channel(16) | (channel(8) << 8) | (channel(0) << 16) | (a << 24)
+          pixels[i] = channel(0) | (channel(8) << 8) | (channel(16) << 16) | (a << 24)
         }
-        return (ink, CityRGBABitmap.image(owning: pixels, width: size, height: size, space: CityRGBABitmap.deviceRGB))
+        return (ink, CityRGBABitmap.image(owning: pixels, width: size, height: size, space: CityRGBABitmap.sRGB))
       })
     }()
   }

@@ -137,8 +137,9 @@ private func rgb(_ c: UInt32) -> SIMD3<Float> { SIMD3(Float((c >> 16) & 255), Fl
 private func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a + (b - a) * t }
 
 enum CityRGBABitmap {
-    static let format = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
+    static let format = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little)
     static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+    static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
     static func image(owning pixels: UnsafeMutablePointer<UInt32>, width: Int, height: Int, space: CGColorSpace) -> CGImage {
         let bytesPerRow = width * 4
@@ -356,7 +357,7 @@ enum CityPixelLighting {
     private static func pack(_ color: SIMD3<Float>, _ alpha: UInt8) -> UInt32 {
         var c = simd_min(SIMD3(repeating: 255), simd_max(.zero, color))
         if alpha < 255 { c *= Float(alpha) * (1 / 255) }
-        return (UInt32(c.x + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.z + 0.5) << 16 | UInt32(alpha) << 24).littleEndian }
+        return (UInt32(c.z + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.x + 0.5) << 16 | UInt32(alpha) << 24).littleEndian }
     fileprivate static func poolImage(_ color: UInt32, _ width: Int, _ height: Int, strength: (Int, Int) -> Float) -> CGImage {
         let tint = rgb(color), bands = (0...16).map { pack(tint, UInt8(($0 * 255 + 8) / 16)) }
         return bitmap(width, height) { y, pixels in
@@ -1204,8 +1205,8 @@ extension CityRenderer {
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
     func groundReceiver(_ context: CityInk, chasm: CGRect?) -> CityInk { var canvas = context
         let hardEdge = FillStyle(antialiased: false)
-        canvas.clip(to: staticPaths.ground, style: hardEdge)
-        if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, style: hardEdge, options: .inverse) }
+        canvas.clip(to: staticPaths.groundCG.cg, style: hardEdge)
+        if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.openingNormCG.cg, style: FillStyle(eoFill: true, antialiased: false), options: .inverse) }
         return canvas }
     nonisolated static func pavementCastAnchor(_ p: CGPoint, height: CGFloat, geometry: CityLighting.GeometryKey) -> CGPoint {
         let dx = CGFloat(geometry.shadowXQuarterUnits) * height / 40, dy = CGFloat(geometry.shadowYQuarterUnits) * height / 40
