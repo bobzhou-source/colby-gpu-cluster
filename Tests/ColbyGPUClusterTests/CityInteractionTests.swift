@@ -353,6 +353,33 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertNil(CityWhyText.text(for: .plot("missing"), frame: frame, scape: scape, band: .city))
     }
 
+    func testFullGPUCardFitsBesideTheScenePicker() throws {
+        let history = AllocationHistory(resource: .gpu, asOf: now, coveredFrom: now - 604_800,
+            lastAllocStartAt: now - 1_080, lastAllocEndAt: now - 3_600,
+            day: .init(status: .complete, coveredSeconds: 86_400, jobs: 11, users: 3, allocatedUnitSeconds: 129_240, idleSeconds: 6_480),
+            week: .init(status: .complete, coveredSeconds: 604_800, jobs: 105, users: 3, allocatedUnitSeconds: 756_000, idleSeconds: 16_560))
+        let (scape, paths, world) = fixture(history: history)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: true)
+        let text = try XCTUnwrap(CityWhyText.text(for: .plot("n1-gpu1"), frame: frame, scape: scape, band: .city))
+        let rows = text.components(separatedBy: "\n")
+        XCTAssertLessThanOrEqual(rows.count, 8)
+        XCTAssertTrue(text.hasPrefix("n1 · GPU 1/2 · Allocated"), text)
+        XCTAssertTrue(rows.contains("17% util · 52°C · 10/141 GB VRAM · 57/700 W"), text)
+        XCTAssertTrue(rows.contains("24h · 11 jobs · 3u · 35.9h · 1.8h idle"), text)
+        XCTAssertTrue(rows.contains("7d · 105 jobs · 3u · 210.0h · 4.6h idle"), text)
+        XCTAssertTrue(rows.contains { $0.hasPrefix("Queue · ") }, text)
+        XCTAssertTrue(rows.last?.hasPrefix("Last · ") == true, text)
+        XCTAssertFalse(text.contains("not collected"))
+        XCTAssertFalse(text.contains("% VRAM"))
+        let picker = CGRect(x: 526, y: 340, width: 104, height: 26)
+        let plate = try XCTUnwrap(CityTooltipLayout.plate(anchoredAt: .init(x: 620, y: 385),
+            canvasSize: .init(width: 640, height: 400), avoiding: [picker]) { width in
+                XCTAssertLessThanOrEqual(width, 300)
+                return CGSize(width: width, height: 140)
+            })
+        XCTAssertFalse(plate.intersects(picker))
+    }
+
     func testProvinceHoverUsesThePaintedPlotAndDrawsItsTooltip() throws {
         let (scape, paths, director) = fixture()
         let date = now
@@ -383,7 +410,7 @@ final class CityReactivityHitTests: XCTestCase {
             scan.lazy.map { dx in CGPoint(x: 120 + dx, y: 78 + dy) }
         }.first { hits.target(at: $0) == .plot(plot.id) })
         let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(plot.id), frame: frame, scape: scape, band: .province))
-        XCTAssertTrue(tooltip.contains("1 running"), tooltip)
+        XCTAssertTrue(tooltip.contains("1 job · 1u"), tooltip)
         let hovered = try render(hover: pointer)
         let overlaidControl = CGRect(x: pointer.x - 4, y: pointer.y - 4, width: 8, height: 8)
         let blocked = try render(hover: pointer, avoiding: [overlaidControl])
@@ -409,9 +436,9 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertTrue(frame.vehicles.queue.contains { $0.id == "commuter-q1" })
         let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" })
         let text = try reason(.plot(plot.id))
-        XCTAssertTrue(text.contains("2 of 2 GPUs allocated"), text)
-        XCTAssertTrue(text.contains("1 active job from 1 user"), text)
-        XCTAssertTrue(text.contains("Accounting history not collected"), text)
+        XCTAssertTrue(text.contains("2/2 GPUs"), text)
+        XCTAssertTrue(text.contains("1 job · 1u"), text)
+        XCTAssertTrue(text.contains("No accounting history"), text)
         XCTAssertEqual(frame.directives.sites.values.flatMap(\.customers).map(\.jobID), ["94883"])
         XCTAssertFalse(frame.vehicles.commuteByPlotID.values.joined().contains { $0.parked && $0.kind != .pickup })
         let queueText = try reason(.queuedCar("commuter-q1"))
@@ -726,7 +753,7 @@ final class CityReactivityHitTests: XCTestCase {
             let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
                                       size: size, date: now, sample: sample, band: band)
             try assertPaintedHit(.civicIsland(plot.id), id: "island.\(plot.id)",
-                                 containing: [site, "/64 cores"],
+                                 containing: [site, "/64 CPUs"],
                                  hits: hits, scape: scape, frame: frame, size: size, band: band)
             let bubble = try XCTUnwrap(hits.bubbleAnchor(for: .civicIsland(plot.id), entityID: "island.\(plot.id)",
                                                         viewport: CGRect(origin: .zero, size: size)))
@@ -819,20 +846,20 @@ final class CityReactivityHitTests: XCTestCase {
         return point
     }
 
-    private func fixture() -> (CityScape, CitySceneStaticPaths, CityWorldSimulation) {
+    private func fixture(history: AllocationHistory? = nil) -> (CityScape, CitySceneStaticPaths, CityWorldSimulation) {
         let running = ClusterJob(id: "94883", user: "alice", name: "train-cats", state: "RUNNING", elapsedSeconds: 1_080,
                                  limitSeconds: 3_600, remainingSeconds: 2_520, nodeList: "n1", reason: "")
         let gpu = ClusterNode(name: "n1", gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 2, used: 2)],
-                              state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [running])
+                              state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [running], allocationHistory: history)
         let cpu = ClusterNode(name: "c1", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [],
                               cpu: .init(total: 64, allocated: 32), kind: .cpu)
         let gpuPending = PendingJob(id: "q1", user: "carol", name: "embed", reason: "Resources", limitSeconds: 3_600)
         let cpuPending = PendingJob(id: "q2", user: "dave", name: "preprocess", reason: "Priority", limitSeconds: 3_600)
         let snapshot = ClusterSnapshot(generatedAt: now, nodes: [gpu], pending: [gpuPending], cpuNodes: [cpu], cpuPending: [cpuPending])
         let devices = [
-            GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 17, memoryUsedMiB: 10, memoryTotalMiB: 141,
-                               powerDrawWatts: 57, temperatureCelsius: 52),
-            GPUDeviceTelemetry(index: 1, name: "H200", utilizationPercent: 91, memoryUsedMiB: 11, memoryTotalMiB: 141,
+            GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 17, memoryUsedMiB: 10_240, memoryTotalMiB: 144_384,
+                               powerDrawWatts: 57, temperatureCelsius: 52, powerLimitWatts: 700),
+            GPUDeviceTelemetry(index: 1, name: "H200", utilizationPercent: 91, memoryUsedMiB: 11_264, memoryTotalMiB: 144_384,
                                powerDrawWatts: 300, temperatureCelsius: 78),
         ]
         let telemetry = GPUTelemetrySnapshot(sampledAt: now, nodes: ["n1": .init(name: "n1", devices: devices)])

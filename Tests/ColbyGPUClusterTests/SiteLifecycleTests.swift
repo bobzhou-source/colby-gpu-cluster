@@ -71,9 +71,9 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertEqual(e.verge, 14_000.0 / 604_800)
             XCTAssertEqual(e.fade, 302_401.0 / 604_800)
             XCTAssertEqual(e.visitors, 3)
-            let text = CityWhyText.allocationText(site, node: block.node, shown: 2)
-            for label in ["2 shown of 3", "5 jobs", "7 jobs", "6 starts", "Accounting through", "Last start", "last end",
-                          block.node.kind == .cpu ? "Slurm CPU-hours" : "GPU-hours"] { XCTAssertTrue(text.contains(label), text) }
+            let text = CityWhyText.allocationText(site, node: block.node, rooms: 2, shown: 2)
+            for label in ["2 rooms · 2/3 cars", "24h · 5 jobs · 3u · 25.0h · 6.0h idle",
+                          "7d · 7 jobs · 4u · 128.0h · 84.0h idle · cont. idle 3.9h", "Last · "] { XCTAssertTrue(text.contains(label), text) }
         }
         let world = CityWorldSimulation(), paths = CitySceneStaticPaths(scape: city)
         world.reconcile(scape: city, date: origin, reduceMotion: true, observation: obs)
@@ -100,12 +100,13 @@ final class SiteLifecycleTests: XCTestCase {
             let city = CityScape.build(snapshot: obs.snapshot), sites = apply(SiteLifecycleLedger(), obs, scape: city)
             for block in city.blocks {
                 let site = try XCTUnwrap(sites[block.plotIDs[0]])
-                let economy = site.economy, text = CityWhyText.allocationText(site, node: block.node, shown: 0)
+                let economy = site.economy, text = CityWhyText.allocationText(site, node: block.node, rooms: 2, shown: 0)
                 XCTAssertNil(economy.boards); XCTAssertNil(economy.verge)
                 XCTAssertNil(economy.fade); XCTAssertNil(economy.visitors)
-                XCTAssertFalse(text.contains("0 shown"), text)
+                XCTAssertFalse(text.contains("cars"), text)
+                XCTAssertFalse(text.contains("0.0h"), text)
                 let incomplete = block.node.allocationHistory != nil && status == .partial
-                XCTAssertTrue(text.contains(incomplete ? "incomplete" : "not collected"), text)
+                XCTAssertTrue(text.lowercased().contains(incomplete ? "partial" : block.node.allocationHistory == nil ? "no accounting history" : "no history"), text)
             }
         }
     }

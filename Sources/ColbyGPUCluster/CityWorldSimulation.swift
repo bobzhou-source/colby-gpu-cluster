@@ -4343,7 +4343,7 @@ struct QueueLedger: Equatable, Sendable {
     private var blockers: [FullNodeBlocker] = []
     func fullNodeBlocker(for plot: CityPlot) -> FullNodeBlocker? { guard !plot.isCivic else { return nil }
         return blockers.first { $0.host == plot.node.name && ($0.profile == nil || $0.profile == plot.gres?.profile) } }
-    func sharedStop(for plot: CityPlot) -> String? {
+    func sharedStop(for plot: CityPlot) -> (rows: Int, typed: Int, generic: Int)? {
         let node = plot.node, resource = plot.gres
         var rows = 0, typed = 0, generic = 0
         for entry in (plot.isCivic ? cpu : gpu) where entry.primaryHost == nil {
@@ -4356,9 +4356,7 @@ struct QueueLedger: Equatable, Sendable {
                 if requested.isEmpty { generic += 1 }
             }
         }
-        guard rows > 0 else { return nil }
-        let detail = resource.map { " · \(typed) requesting \($0.gpuType) · \(generic) unspecified" } ?? ""
-        return "Shared stop: \(rows) pending rows\(detail) · Not assigned here"
+        return rows > 0 ? (rows, typed, generic) : nil
     }
     private static func reservationHosts(_ s: ClusterSnapshot) -> [String: Set<String>] {
         var named = s.reservationNodes ?? [:]

@@ -76,9 +76,9 @@ final class QueueLedgerWaveTests: XCTestCase {
         for plot in city.plots {
             XCTAssertEqual(queue.stagingDepth(plot.id), 0)
             let notice = try XCTUnwrap(queue.sharedStop(for: plot))
-            XCTAssertTrue(notice.contains("2 pending rows"), notice)
-            XCTAssertTrue(notice.contains("1 requesting"), notice)
-            XCTAssertTrue(notice.contains("1 unspecified"), notice)
+            XCTAssertEqual(notice.rows, 2)
+            XCTAssertEqual(notice.typed, 1)
+            XCTAssertEqual(notice.generic, 1)
         }
     }
 
@@ -206,12 +206,14 @@ final class QueueLedgerWaveTests: XCTestCase {
             if used == 2 {
                 XCTAssertEqual(ledger.fullNodeBlocker(for: target)?.text, expected)
                 XCTAssertEqual(queueHUD.map(\.text), [expected])
-                XCTAssertTrue(tooltip.contains(expected), tooltip)
+                XCTAssertTrue(tooltip.contains("Queue · 1 (4g)"), tooltip)
+                XCTAssertTrue(tooltip.contains("2/4 GPUs"), tooltip)
             } else {
                 XCTAssertNil(ledger.fullNodeBlocker(for: target))
                 XCTAssertTrue(queueHUD.isEmpty)
                 XCTAssertFalse(tooltip.contains("waiting for full node"), tooltip)
-                XCTAssertTrue(tooltip.contains("1 queued here"), tooltip)
+                XCTAssertTrue(tooltip.contains("Queue · 1"), tooltip)
+                XCTAssertFalse(tooltip.contains("(4g)"), tooltip)
             }
         }
     }

@@ -24,7 +24,7 @@ enum CityTooltipLayout {
         var best: CGRect?
         var bestCost = CGFloat.infinity, measurements: [CGFloat: CGSize] = [:]
         for region in regions {
-            let width = min(380, region.width), size = measurements[width] ?? measure(width)
+            let width = min(300, region.width), size = measurements[width] ?? measure(width)
             measurements[width] = size
             guard size.width <= region.width, size.height <= region.height else { continue }
             for below in [false, true] { let x = min(max(region.minX, point.x + 8), region.maxX - size.width)
@@ -360,6 +360,7 @@ struct CitySceneView: View {
     @Environment(\.cityWindowVisible) private var isWindowVisible
     @StateObject private var selection: CitySceneSelection
     @State private var previewPlotID: String?
+    @State private var tooltipHUD: [CGRect] = []
     private let liveWorld: (CitySceneDriver) -> CitySceneWorld
 
     init(store: ClusterStore, palette: AppPalette, isObscured: Bool = false,
@@ -375,15 +376,17 @@ struct CitySceneView: View {
                            selectedPlotID: selectedPlotID, focusPlotID: focusPlotID, identity: identity,
                            route: route, canRoute: canRoute, routerStore: routerStore, routerSocketPath: routerSocketPath) } }
     var body: some View { var live = liveWorld(selection.liveDirector)
-        let obscured = live.isObscured
-        live.isObscured = obscured || selection.preview != nil
+        let obscured = live.isObscured, previewing = selection.preview != nil
+        live.isObscured = obscured || previewing
+        live.tooltipHUD = tooltipHUD
         return ZStack(alignment: .bottomTrailing) {
             live.opacity(selection.preview == nil ? 1 : 0)
                 .allowsHitTesting(selection.preview == nil).accessibilityHidden(selection.preview != nil)
+                .transformPreference(TooltipObstacles.self) { if previewing { $0.removeAll() } }
             if let preview = selection.preview {
                 CitySceneWorld(store: live.store, palette: live.palette, isObscured: obscured, director: selection.director,
                                selectedPlotID: $previewPlotID, focusPlotID: .constant(nil),
-                               identity: ClusterIdentity(clusterUsername: "qzhou29", localUsername: ""), preview: preview)
+                               identity: ClusterIdentity(clusterUsername: "qzhou29", localUsername: ""), preview: preview, tooltipHUD: tooltipHUD)
                     .background(live.palette.background).id(preview.choice) }
             if !obscured, isWindowVisible {
                 Picker("City scene", selection: Binding(get: { selection.choice }, set: selectScene)) {
@@ -392,7 +395,9 @@ struct CitySceneView: View {
                 .frame(width: selection.choice == .live ? 68 : 198)
                 .padding(3).background(live.palette.surface, in: RoundedRectangle(cornerRadius: 7))
                 .help("City scene · previews use sample data")
-                .background(CitySceneScrollOccluder()).padding(.trailing, 10).padding(.bottom, 34) } } }
+                .background(CitySceneScrollOccluder()).avoidsCityTooltip().padding(.trailing, 10).padding(.bottom, 34) } }
+        .coordinateSpace(.named(TooltipObstacles.space))
+        .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
     private func selectScene(_ choice: CitySceneChoice) { guard choice != selection.choice else { return }
         previewPlotID = nil
         selection.select(choice) }
@@ -466,7 +471,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var fittedCamera: CityCamera?
     @State private var viewportSize = CGSize.zero
     @State private var hover = HoverState()
-    @State private var tooltipHUD: [CGRect] = []
+    var tooltipHUD: [CGRect] = []
     @State private var hitSink = CitySceneHitSink()
     @FocusState private var isSceneFocused: Bool
     @State private var bubble: CityWhyBubble?
@@ -698,8 +703,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             zoomControls.avoidsCityTooltip().padding(10).background(CitySceneScrollOccluder())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             if live, canRoute, selectedPlotID == nil { routeChip.cityChrome(at: .topTrailing) } }
-        .coordinateSpace(.named(TooltipObstacles.space))
-        .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard navigation.preparation == nil else { return }

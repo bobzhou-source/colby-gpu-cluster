@@ -910,14 +910,16 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(readings.map(\.isStalled), [false, false, false, false])
         XCTAssertEqual(readings.map(\.powerWattsPerDevice), [80, 120, 160, 40])
         let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(slots[2].id), frame: fresh, scape: scape, band: .city))
-        for part in ["90% VRAM", "VRAM 90 / 100 GB", "OOM risk", "160 W/GPU", "Host only", "active crew", "occupied rooms", "0 queued here"] {
+        for part in ["90/100 GB VRAM", "OOM risk", "160 W", "Host only", "room"] {
             XCTAssertTrue(tooltip.contains(part), tooltip)
         }
+        XCTAssertFalse(tooltip.contains("Queue · "))
+        XCTAssertFalse(tooltip.contains("% VRAM"))
         XCTAssertFalse(tooltip.contains("Stalled"))
         let vacant = try XCTUnwrap(CityWhyText.text(for: .plot(slots[3].id), frame: fresh, scape: scape, band: .province))
         XCTAssertTrue(vacant.contains("Vacant"), vacant)
         XCTAssertFalse(vacant.contains("running"), vacant)
-        XCTAssertTrue(vacant.contains("40 W/GPU"), vacant)
+        XCTAssertTrue(vacant.contains("40 W"), vacant)
 
         let stale = frame(at: date.addingTimeInterval(GPUTelemetrySnapshot.freshWindow + 1))
         let previousSlot = try XCTUnwrap(stale.directives.telemetry[slots[2].id])
@@ -930,7 +932,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let staleText = try XCTUnwrap(CityWhyText.text(for: .plot(slots[2].id), frame: stale, scape: scape, band: .city))
         XCTAssertTrue(staleText.contains("GPU telemetry stale"), staleText)
         XCTAssertFalse(staleText.contains("OOM risk"), staleText)
-        XCTAssertFalse(staleText.contains("90 / 100 GB"), staleText)
+        XCTAssertFalse(staleText.contains("90/100 GB VRAM"), staleText)
     }
 
     func testPowerFallbackUsesPhysicalDeviceCountRatherThanTotalOrLogicalSlots() throws {

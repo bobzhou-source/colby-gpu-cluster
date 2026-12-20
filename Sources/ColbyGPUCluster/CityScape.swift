@@ -356,9 +356,6 @@ extension SiteState {
             guard let panes else { return "" }
             return ".units.\(panes.allocated).\(panes.total).\(fade ?? 0)"
         }
-        func parkingText(shown: Int) -> String? {
-            visitors.map { "Recent visitors: \(shown) shown of \($0) users" }
-        }
         static func measured(_ units: Units, local: Units, frontage: Bool, history: AllocationHistory?,
                              vacantSince: Date?, operational: Bool) -> Self {
             let day = history?.day.complete, week = history?.week.complete

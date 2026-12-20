@@ -4717,7 +4717,7 @@ enum CityWhyText {
     func queued(_ reason: String, _ id: String?) -> String { guard let id, let cue = data.queue[id] else { return reason }
       return reason + queueTargetText(cue, scape: scape) }
     switch target {
-    case let .plot(id), let .civicIsland(id): return plot(id).map { plotTooltipText($0, frame, band) }
+    case let .plot(id), let .civicIsland(id): return plot(id).map { plotTooltipText($0, frame) }
     case let .telemetryProp(prop, id): return plot(id).flatMap { telemetryPropText(prop, plot: $0, frame: frame) }
     case let .telemetryLink(jobID): return data.links.contains(where: { $0.jobID == jobID }) ? "Skybridge · Distributed job \(jobID)" : nil
     case let .agent(id): guard let agent = frame.agents.first(where: { $0.id == id }) else { return nil }
@@ -4784,134 +4784,119 @@ enum CityWhyText {
         return "\(title) · \(host) · \(r.name) · \(DurationText.compact(Int(r.end.timeIntervalSince(r.start))))" }
       if frame.directives.sites[plot.id]?.fortified == true { return "Scheduler hold · \(host) · \(plot.node.stateLabel)" }
       return "Reservation stanchions · \(host)" + targetedJobs(.reservation, at: plot.id, frame: frame)
-    case .ownPennant: return reading?.isOwn == true ? "Own job pennant · \(host)" + leaseText(reading) : nil } }
+    case .ownPennant:
+      guard let reading, reading.isOwn else { return nil }
+      return reading.leases.reduce("Own job pennant · \(host)") { $0 + "\n" + leaseLine($1) } } }
+  private static func leaseLine(_ lease: Signal.Lease) -> String {
+    let name = lease.jobLabel ?? lease.id
+    return [name, lease.purpose == name ? nil : lease.purpose, lease.owner, lease.state].compactMap { $0 }.joined(separator: " · ")
+  }
   private static func queueTargetText(_ cue: Signal.QueueCue, scape: CityScape) -> String { let arrival = start(cue)
     guard !cue.targetPlotIDs.isEmpty else { return arrival }
     var seen = Set<String>()
     let names = cue.targetPlotIDs.compactMap { id -> String? in guard let name = scape.plots.first(where: { $0.id == id })?.node.name, seen.insert(name).inserted else { return nil }
       return name }
     return (names.isEmpty ? "" : " · \(names.joined(separator: ", "))") + arrival }
-  static func allocationText(_ site: SiteState.Observation, node: ClusterNode, shown: Int) -> String {
-    let cpu = node.kind == .cpu, unit = cpu ? "Slurm CPU" : "GPU"
-    func timestamp(_ date: Date) -> String { date.formatted(date: .abbreviated, time: .standard) }
-    func hours(_ seconds: Int) -> String { String(format: "%.2f", Double(seconds) / 3600) }
-    var lines: [String] = []
-    if let units = site.economy.units {
-      let available = site.fortified || site.health != nil || site.occupancy == .reserved ? "unallocated" : "free"
-      lines.append("\(units.allocated) of \(units.total) \(cpu ? "CPUs" : "GPUs") allocated now · \(units.total - units.allocated) \(available) · site lights and motors \(site.economy.powered ? "on" : "off")")
-    } else { lines.append("Live allocation not available") }
-    if let jobs = site.activeJobs {
-      let users = site.activeUsers.map { " from \($0) " + ($0 == 1 ? "user" : "users") } ?? " · users not collected"
-      lines.append("\(jobs) active " + (jobs == 1 ? "job" : "jobs") + users)
-    } else { lines.append("Active jobs and users not collected") }
-    if let start = site.latestObservedStart { lines.append("Latest observed start: " + timestamp(start)) }
-    guard let history = node.allocationHistory else {
-      lines.append("Accounting history not collected")
-      return lines.joined(separator: "\n")
-    }
-    func window(_ w: AllocationHistory.Window, _ title: String) {
-      guard let complete = w.complete else {
-        lines.append(title + (w.status == .partial ? ": Accounting history incomplete" : ": Accounting history not collected"))
-        return
+  static func allocationText(_ site: SiteState.Observation, node: ClusterNode, rooms: Int, shown: Int, queue: String? = nil) -> String {
+    let history = node.allocationHistory
+    var facts: [String] = [], lines: [String] = []
+    if node.kind != .cpu, let units = site.economy.units { facts.append("\(units.allocated)/\(units.total) GPUs") }
+    if let jobs = site.activeJobs { facts.append("\(jobs) " + (jobs == 1 ? "job" : "jobs")) }
+    if let users = site.activeUsers { facts.append("\(users)u") }
+    facts.append("\(rooms) " + (rooms == 1 ? "room" : "rooms"))
+    if let visitors = site.economy.visitors, visitors > 0 { facts.append("\(shown)/\(visitors) cars") }
+    lines.append(facts.joined(separator: " · "))
+    func hours(_ seconds: Int) -> String { String(format: "%.1fh", Double(seconds) / 3600) }
+    func window(_ title: String, _ window: AllocationHistory.Window, tail: Bool = false) {
+      guard let w = window.complete else {
+        lines.append(title + (window.status == .partial ? " · partial" : " · no history")); return
       }
-      var facts: [String] = []
-      func add(_ value: Int?, _ label: String, format: (Int) -> String = { String($0) }) {
-        facts.append(value.map { "\(format($0)) \(label)" } ?? "\(label) not collected")
+      var row = title
+      if let jobs = w.jobs { row += " · \(jobs) " + (jobs == 1 ? "job" : "jobs") }
+      if let users = w.users { row += " · \(users)u" }
+      if let seconds = w.allocatedUnitSeconds { row += " · " + hours(seconds) }
+      if let seconds = w.idleSeconds { row += " · " + hours(seconds) + " idle" }
+      if tail, let seconds = w.idleTailSeconds, site.economy.verge != nil {
+        row += " · cont. idle " + (seconds >= AllocationHistory.weekSeconds ? "168h+" : hours(seconds))
       }
-      add(complete.jobs, "jobs"); add(complete.users, "users"); add(complete.starts, "starts")
-      add(complete.allocatedUnitSeconds, unit + "-hours", format: hours)
-      add(complete.idleSeconds, "hours with none allocated", format: hours)
-      lines.append(title + ": " + facts.joined(separator: " · "))
+      lines.append(row)
     }
-    window(history.day, "Last 24 hours"); window(history.week, "Last 7 days")
-    if let tail = history.week.complete?.idleTailSeconds, site.economy.verge != nil {
-      lines.append("Continuously unallocated: " + (tail >= AllocationHistory.weekSeconds ? "at least 7 days" : hours(tail) + " hours"))
+    if let history { window("24h", history.day); window("7d", history.week, tail: true) }
+    else { lines.append("No accounting history") }
+    if let queue { lines.append(queue) }
+    let last = [site.latestObservedStart, node.lastJobEnd, history?.lastAllocStartAt, history?.lastAllocEndAt].compactMap { $0 }.max()
+    if let last {
+      let clock = Calendar.current.dateComponents([.hour, .minute], from: last)
+      if let h = clock.hour, let m = clock.minute {
+        let stale = history.map { last > $0.asOf } == true
+        lines.append(String(format: "Last · %02d:%02d", h, m) + (stale ? " · accounting stale" : ""))
+      }
     }
-    if let text = site.economy.parkingText(shown: shown) { lines.append(text) }
-    lines.append("Last start: " + (history.lastAllocStartAt.map(timestamp) ?? "not collected") +
-                 " · last end: " + (history.lastAllocEndAt.map(timestamp) ?? "not collected"))
-    lines.append("Accounting through " + timestamp(history.asOf))
     return lines.joined(separator: "\n")
   }
-  private static func plotTooltipText(_ plot: CityPlot, _ frame: CityFrameState, _ band: ZoomBand) -> String {
-    let info = frame.directives, reading = info.telemetry[plot.id], site = info.sites[plot.id], node = plot.node
-    let blocker = info.telemetry.ledger.fullNodeBlocker(for: plot), activity = frame.activityText(for: plot.id, includesQueue: blocker == nil)
-    var lifecycle = blocker.map { "\n\($0.text)\n\(activity)" } ?? " · \(activity)"
-    lifecycle += " · " + SiteState.marks(plot, frame).text
-    let staged = info.telemetry.ledger.stagingDepth(plot.id)
-    if staged > 0 { lifecycle += " · \(staged) staged" }
-    if !plot.isCivic, reading?.activity.vramFraction != nil, let slot = frame.mood.slotTelemetry(plotID: plot.id) {
-      lifecycle += " · VRAM " + CityHUDModel.Meter(.vram, allocated: slot.memoryUsedMiB, total: slot.memoryTotalMiB).value }
-    if let site { if site.uncertain { lifecycle += " · Last known, status uncertain" }
-      if site.surfaceWear >= 0.10 { lifecycle += " · Wear \(Int((site.surfaceWear * 100).rounded()))%" }
-      lifecycle += "\n" + allocationText(site, node: node, shown: frame.vehicles.visitorsShown[node.name] ?? 0)
-      if site.parked.age >= 60 {
-        let held = site.occupancy == .allocated ? "Allocated" : "Reserved"
-        lifecycle += " · \(held) · \(Int(site.utilization * 100))% util · idle \(DurationText.compact(Int(site.parked.age)))"
+  private static func plotTooltipText(_ plot: CityPlot, _ frame: CityFrameState) -> String {
+    let node = plot.node, info = frame.directives, site = info.sites[plot.id] ?? .init()
+    let reading = info.telemetry[plot.id], ledger = info.telemetry.ledger
+    var header = node.name, hardware: [String] = []
+    if plot.isCivic {
+      if let units = site.economy.units ?? SiteFacts.units(node) { header += " · \(units.allocated)/\(units.total) CPUs" } else { header += " · CPU" }
+      if let chip = plot.facts.chip { header += " · \(chip.manufacturer) \(chip.classLabel)" }
+      if let pose = frame.sitePoses[plot.id] { hardware.append(pose.wreck > 0.5 ? "Crashed CPU site" : pose.powered ? "Floating CPU site" : "Docked CPU site") }
+      if let ram = plot.facts.memory, let total = ram.total, total > 0 {
+        let used = ram.allocated.map { String(format: "%.1f/", Double($0) / 1024) } ?? ""
+        hardware.append(used + String(format: "%.1f GB RAM", Double(total) / 1024))
+      }
+      if let load = plot.facts.hostTelemetry?.loadAverage { hardware.append(String(format: "Load %.1f", load)) }
+    } else {
+      header += " · GPU \(plot.gpuIndex)/\(plot.gpuCount) · "
+      switch plot.mode {
+      case .closed: header += node.stateLabel
+      case .unknown: header += "Unknown"
+      case .vacant: header += site.occupancy == .reserved || reading?.leases.isEmpty == false ? "Reserved" : "Vacant"
+      case .lit, .half: header += "Allocated · " + plot.bindingConfidence.label
+      }
+      if let reading, reading.isStale { hardware.append("GPU telemetry stale") }
+      else if let reading, let slot = reading.activity.slot {
+        if reading.isHostReading { hardware.append("Host") }
+        if let util = slot.utilizationPercent { hardware.append(String(format: "%.0f%% util", util)) }
+        if let temp = slot.temperatureCelsius { hardware.append(String(format: "%.0f°C", temp)) }
+        if let used = slot.memoryUsedMiB, let total = slot.memoryTotalMiB, total > 0 {
+          hardware.append(String(format: "%.0f/%.0f GB VRAM", used / 1024, total / 1024))
+        }
+        if let watts = slot.powerWattsPerDevice {
+          let limit = slot.limitWattsPerDevice.map { String(format: "/%.0f", $0) } ?? ""
+          hardware.append(String(format: "%.0f", watts) + limit + " W")
+        } else if let limit = slot.limitWattsPerDevice { hardware.append(String(format: "%.0f W limit", limit)) }
+        if reading.vramBand == .critical { hardware.append("OOM risk") }
+        if reading.isStalled { hardware.append("Stalled") }
       }
     }
-    if let host = plot.facts.hostTelemetry { lifecycle += " · " + host.summary }
-    let queue = info.telemetry.ledger
-    if let stop = queue.sharedStop(for: plot) { lifecycle += "\n" + stop }
-    if plot.isCivic { let allocated = plot.facts.cpu?.allocated.map(String.init) ?? "?", total = plot.facts.cpu?.total.map(String.init) ?? "?"
-      let state = plot.mode == .unknown ? "usage unknown" : node.stateLabel, era = SiteState.Era.label(for: node).map { " · \($0)" } ?? ""
-      var text = "\(node.name) · \(allocated)/\(total) cores · \(state)"
-      if let chip = plot.facts.chip { text += " · \(chip.manufacturer) \(chip.classLabel) · \(chip.microarchitecture)" }
-      if let mib = plot.facts.memory?.total, plot.facts.memory?.allocated == nil {
-        text += String(format: " · %.1f GiB RAM", Double(mib) / 1024)
-      } else { text += " · RAM " + CityHUDModel.Meter(.hostRAM, allocation: plot.facts.memory).value }
-      if let pose = frame.sitePoses[plot.id] { text += pose.wreck > 0.5 ? " · Crashed CPU site" : !pose.powered ? " · Docked CPU site" : String(format: " · Floating CPU site · Deck lift %.1f u · heat %.2f", pose.deckZ - pose.site.restingDeckZ, pose.theta) }
-      text += era
-      text += " · \(plot.capacity.stations) stations · \(plot.capacity.waitingPlaces) boarding places"
-      if band == .street { for job in CityRenderer.jobPlateLines(node: node) { text += " · \(job)" } }
-      return text + lifecycle + leaseText(reading) }
-    var text = plotName(plot)
-    if band == .street { let resource = plot.gres
-      text += " · " + CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1, gpuType: resource?.gpuType ?? node.gpuType, vramGB: resource?.vramGB ?? node.vramGB) }
-    if let job = node.jobs.first(where: { $0.state == "RUNNING" }) { if band == .street { text += " · Job \(job.id)" }
-      text += " · \(plot.bindingConfidence.label)"
-      if band == .province { text += " · \(node.jobs.count { $0.state == "RUNNING" }) running" }
-      text += " · \(job.name) · \(job.user)"
-      if let era = SiteState.Era.label(for: node) { text += " · \(era)" }
-      if let remaining = job.remainingSeconds { text += " · \(DurationText.compact(remaining)) left" } } else { switch plot.mode {
-      case .vacant:
-        text += site?.occupancy == .reserved || reading?.leases.isEmpty == false ? " · Reserved capacity" : " · Vacant"
-        if node.allocatedGPUCount > 0 { text += " · Estimated placement" }
-      case .lit, .half:
-        if let job = node.jobs.first { text += " · \(plot.bindingConfidence.label) · \(job.name) · \(job.state)" } else { text += " · Allocated · Host only, job unreported" }
-      case .closed: text += " · \(node.stateLabel)"; case .unknown: text += " · Usage unknown" } }
-    if let reading { if reading.isHostReading { text += " · Host telemetry" }
-      else if reading.utilizationPercent != nil || reading.temperatureCelsius != nil || reading.activity.vramFraction != nil || reading.powerWattsPerDevice != nil { text += " · Device #\(plot.gpuIndex - 1)" }
-      func metric(_ value: Double?, _ unit: String) { if let value, value.isFinite { text += " · \(value.formatted(.number.precision(.fractionLength(0))))\(unit)" } }
-      metric(reading.utilizationPercent, "% util")
-      metric(reading.temperatureCelsius, "°C")
-      if let vram = reading.activity.vramFraction { text += " · \(RouterText.percent(vram)) VRAM\(reading.vramBand == .critical ? " (OOM risk)" : "")" }
-      metric(reading.powerWattsPerDevice, " W/GPU")
-      if let slot = reading.activity.slot {
-        metric(slot.limitWattsPerDevice, " W/GPU limit")
-        text += " · " + slot.memoryThermometer
-      }
-      if reading.isStalled { text += " · Sustained low utilization" }
-      if reading.isStale { text += " · GPU telemetry stale" }
-      if let seconds = reading.freeingSoonSeconds { text += " · " + releaseText(seconds) }
-      else if let seconds = reading.tierSoonestFreeSeconds, seconds >= 0, seconds < 1_800 { let tier = GPUTier(rawValue: plot.gres?.profile ?? node.profile)?.shortLabel ?? node.gpuType
-        text += " · Next \(tier) wall limit ~\(DurationText.compact(seconds))" }
-      if let seconds = reading.routerReleaseSeconds, let rounded = Int(exactly: seconds.rounded(.up)), rounded >= 0 { text += " · Router tier release ~\(DurationText.compact(rounded))" }
-      if let quota = reading.routerQuotaReason { text += " · Router: \(quota)" } }
-    return text + lifecycle + leaseText(reading) }
-  private static func leaseText(_ reading: Signal.Plot?) -> String { guard let reading else { return "" }
-    var text = reading.isOwn ? " · Own" : ""
-    for lease in reading.leases { let label = "Lease: \(lease.jobLabel ?? lease.id)" + (lease.state.map { " (\($0))" } ?? "")
-      let purpose = lease.purpose.flatMap { $0 == lease.jobLabel ? nil : "Purpose: \($0)" }, owner = lease.owner.map { "Owner: \($0)" }
-      for part in [label, purpose, owner].compactMap({ $0 }) { text += " · \(part)" } }
-    return text } }
+    if site.uncertain { header += " · Last known" }
+    var lines = [header]
+    if !hardware.isEmpty { lines.append(hardware.joined(separator: " · ")) }
+    // Scheduler and lease labels are unbounded user input, not additional card rows.
+    func brief(_ label: String) -> String {
+      let single = label.prefix(49).split(whereSeparator: \.isNewline).joined(separator: " ")
+      return single.count > 48 ? String(single.prefix(47)) + "…" : single
+    }
+    if let lease = reading?.leases.first {
+      lines.append(brief(leaseLine(lease)))
+    } else if let job = node.jobs.first(where: { $0.state == "RUNNING" }) {
+      let remaining = job.remainingSeconds.map { " · \(DurationText.compact($0)) left" } ?? ""
+      lines.append(brief("\(job.name) · \(job.user)" + remaining))
+    }
+    let depth = ledger.depth(plot.id), shared = ledger.sharedStop(for: plot)?.rows ?? 0
+    var queue: [String] = []
+    if let blocker = ledger.fullNodeBlocker(for: plot) { queue.append("\(blocker.queued) (\(blocker.requested)g)") }
+    else if depth > 0 { queue.append(String(depth)) }
+    if shared > 0 { queue.append("\(shared) shared") }
+    let rooms = frame.occupiedRooms.count { $0.building.plotID == plot.id }
+    lines.append(allocationText(site, node: node, rooms: rooms, shown: frame.vehicles.visitorsShown[node.name] ?? 0,
+                                queue: queue.isEmpty ? nil : "Queue · " + queue.joined(separator: " · ")))
+    return lines.joined(separator: "\n")
+  }
+}
 extension CityRenderer {
-  nonisolated static func jobPlateLines(node: ClusterNode) -> [String] { let runningJobs = node.jobs.filter { $0.state == "RUNNING" }
-    var lines = runningJobs.prefix(2).map { job in
-      let elapsed = job.elapsedSeconds.map(DurationText.compact) ?? "0m", remaining = job.remainingSeconds.map { "\(DurationText.compact($0)) left" } ?? "no wall"
-      return "\(job.id) \(job.user) · \(elapsed) · \(remaining)" }
-    if runningJobs.count > lines.count { lines.append("+\(runningJobs.count - lines.count) more") }
-    return lines }
   nonisolated static func hardwareSignText(gpuIndex: Int, gpuCount: Int, gpuType: String, vramGB: Double) -> String {
     let hardware = vramGB > 0 ? "\(gpuType) · POP \(Int(vramGB)) GB" : "\(gpuType) · POP unknown"
     return gpuCount > 1 ? "GPU \(gpuIndex)/\(gpuCount) · \(hardware)" : hardware }
@@ -4992,19 +4977,34 @@ extension CityRenderer {
 
   func drawWhyBubble(context: inout CityInk, text: String, at anchor: CGPoint, size: CGSize, avoiding hud: [CGRect], opacity: Double = 1, pointer: Bool = false) {
     guard !text.isEmpty else { return }
-    let font = Self.labelFont(size: 10.5, weight: .medium), resolved = context.label(text, font, Paint.paper.color)
-    guard let plate = CityTooltipLayout.plate(anchoredAt: anchor, canvasSize: size, avoiding: hud, measure: { width in
-      let measured = resolved.measure(in: CGSize(width: width - 14, height: .infinity))
-      return .init(width: min(width, ceil(measured.width) + 14), height: max(22, ceil(measured.height) + 8))
-    }) else { return }
-    let layer = context.shaded(opacity), paper = Paint.ink.color.opacity(0.94)
-    layer.paint(Path(roundedRect: plate, cornerRadius: 3), paper)
+    let parts = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+    let title = context.label(String(parts[0]), Self.labelFont(size: 11, weight: .semibold), Paint.paper.color)
+    let body = parts.count > 1 ? context.label(String(parts[1]), Self.labelFont(size: 9.5, weight: .regular), Paint.paper.color) : nil
+    func measure(_ width: CGFloat) -> CGSize {
+      let limit = CGSize(width: width - 14, height: .infinity), top = title.measure(in: limit)
+      let detail = body?.measure(in: limit) ?? .zero, height = ceil(top.height) + 1
+      return CGSize(width: min(width, ceil(max(top.width, detail.width)) + 15),
+                    height: height + 8 + (body == nil ? 0 : ceil(detail.height) + 8))
+    }
+    guard let plate = CityTooltipLayout.plate(anchoredAt: anchor, canvasSize: size, avoiding: hud,
+                                             measure: measure) else { return }
+    let layer = context.shaded(opacity), paper = Paint.ink.color.opacity(0.96), rim = Paint.paper.color.opacity(0.28)
+    let outline = Path(roundedRect: plate, cornerRadius: 5)
+    layer.paint(outline, paper)
+    layer.outline(outline, rim, 0.5)
     if pointer, plate.maxY < anchor.y, anchor.y - plate.maxY <= 20 {
       let x = min(max(plate.minX + 7, anchor.x), plate.maxX - 7), y = plate.maxY, left = min(x - 4, anchor.x), bounds = region(left, y, max(x + 4, anchor.x) - left, anchor.y - y)
       if abs(x - anchor.x) <= 20, !hud.contains(where: { $0.intersects(bounds) }) { layer.pixels(paper) { tail in
           tail.addLines([xy(x - 4, y), xy(x + 4, y), anchor])
           tail.closeSubpath() } } }
-    layer.draw(resolved, in: plate.insetBy(dx: 7, dy: 4)) }
+    let inset = plate.insetBy(dx: 7, dy: 4)
+    let height = ceil(title.measure(in: CGSize(width: inset.width, height: .infinity)).height) + 1
+    layer.draw(title, in: region(inset.minX, inset.minY, inset.width, height))
+    if let body {
+      let y = inset.minY + height
+      layer.paint(Path(region(inset.minX, y + 3, inset.width, 1 / layer.displayScale)), rim)
+      layer.draw(body, in: region(inset.minX, y + 7, inset.width, inset.maxY - y - 7))
+    } }
   func drawSelectionOutline(context: inout CityInk, plot: CityPlot) {
     let pose = sitePoses[plot.id]
     let shear = pose.map { tiltShear($0, plot.middle) } ?? .identity
