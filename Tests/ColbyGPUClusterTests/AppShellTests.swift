@@ -7,11 +7,12 @@ import XCTest
 
 @MainActor
 final class AppShellTests: XCTestCase {
-    func testPassThreeSourceAndSimulationClockBudgets() throws {
+    func testArchitectureBudgetsAndPlainLanguageUI() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Sources/ColbyGPUCluster"),
                                                                  includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         XCTAssertEqual(files.count, 24)
+        let sign = try NSRegularExpression(pattern: #"\b(?:systemImage|systemName|systemSymbolName)\s*:|\.badge\s*\(|\bPlotMark\b|"[^"\n]*[\x{1F300}-\x{1FAFF}\x{2600}-\x{27BF}]"#)
         let clock = try NSRegularExpression(pattern: #"Date\(\)|timeIntervalSince"#)
         let declaration = try NSRegularExpression(pattern: #"\b(?:struct|enum|class|func)\s+(\w+)"#)
         let unique: Set<String> = ["SiteState", "BuildingUse", "buildingUse", "IsoProjection", "Body", "Crew", "Locomotion",
@@ -22,6 +23,7 @@ final class AppShellTests: XCTestCase {
         let uses = try files.reduce(0) { count, file in
             let source = try String(contentsOf: file, encoding: .utf8)
             let ns = source as NSString, range = NSRange(source.startIndex..., in: source)
+            XCTAssertNil(sign.firstMatch(in: source, range: range), "Use words instead of signs in \(file.lastPathComponent)")
             for match in declaration.matches(in: source, range: range) {
                 let name = ns.substring(with: match.range(at: 1))
                 if unique.contains(name) {
@@ -35,6 +37,16 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(Set(owners.keys), unique)
         XCTAssertLessThanOrEqual(uses, 64)
     }
+    func testEverySiteStateHasAnUnambiguousReading() {
+        let states = SiteState.Code.allCases
+        XCTAssertEqual(Set(states.map(\.mask)).count, states.count)
+        for state in states {
+            XCTAssertNotEqual(state.mask, 0)
+            XCTAssertTrue(state.scene.label.contains(where: \.isLetter))
+            XCTAssertTrue(state.scene.reading.contains(where: \.isLetter))
+        }
+    }
+
     func testSendableFetchClosureRecordsTrimmedHostThroughActor() async throws {
         let recorder = FetchHostRecorder()
         let fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot = { source in
@@ -373,10 +385,6 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(receivedHosts, ["ssh:a", "ssh:b"])
     }
 
-    func testWindowVisibilityDefaultsToVisible() {
-        XCTAssertTrue(EnvironmentValues().cityWindowVisible)
-    }
-
     func testWindowVisibilityEndsWhenTheViewLeavesItsWindow() {
         var visible = true
         let tracker = WindowVisibilityReader.Tracker()
@@ -478,16 +486,10 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(store.errorMessage, "No SSH host configured — set one in Settings.")
     }
 
-
     func testLaunchAtLoginKeepsToggleOnWhileApprovalIsPending() {
         XCTAssertTrue(LaunchAtLogin.isOn(.requiresApproval))
         XCTAssertTrue(LaunchAtLogin.isOn(.enabled))
         XCTAssertFalse(LaunchAtLogin.isOn(.notRegistered))
-    }
-
-    func testShellTimestampLabelsDistinguishFailuresFromSuccessfulUpdates() {
-        XCTAssertEqual(AppShellTimestampLabel.failurePrefix, "Failed ")
-        XCTAssertEqual(AppShellTimestampLabel.successPrefix, "Last updated ")
     }
 }
 
@@ -722,5 +724,163 @@ final class CityHUDModelTests: XCTestCase {
             buildings: [],
             hasCrane: false
         )
+    }
+}
+
+@MainActor
+final class ClusterTransportStateTests: XCTestCase {
+    private let page = ClusterSource.statusPage(url: "https://cluster.example/status.json")
+    private let observed = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testColdStartRestoresOnlyMatchingSnapshotAndKeepsItsOriginalAgeAcrossFailure() async throws {
+        let cache = temporaryCacheURL()
+        let good = fixture(node: "cached")
+        let first = ClusterStore(fetchSnapshot: { _ in good }, cacheURL: cache)
+        await first.refresh(source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page)?.nodes.first?.name, "cached")
+
+        let restored = ClusterStore(fetchSnapshot: { _ in throw URLError(.notConnectedToInternet) }, cacheURL: cache)
+        let attempt = restored.configureRefresh(RefreshConfiguration(source: page, enabled: false, interval: 30))
+        XCTAssertTrue(restored.isRefreshing)
+        await restored.settleCacheRestore()
+        XCTAssertTrue(restored.isCachedSnapshot)
+        XCTAssertEqual(restored.snapshot.nodes.first?.name, "cached")
+        XCTAssertEqual(restored.lastSuccessfulAt, observed)
+        XCTAssertEqual(restored.refreshState(at: observed), .stale)
+        await attempt?.value
+        XCTAssertNotNil(restored.errorMessage)
+        XCTAssertEqual(restored.snapshot.generatedAt, observed)
+        XCTAssertEqual(restored.refreshState(at: observed.addingTimeInterval(1_000)), .stale)
+
+        let other = ClusterSource.statusPage(url: "https://cluster.example/other.json")
+        await restored.refresh(source: other)
+        XCTAssertTrue(restored.snapshot.nodes.isEmpty)
+        XCTAssertNil(restored.lastSuccessfulAt)
+        XCTAssertEqual(restored.refreshState(at: observed), .unavailable)
+        XCTAssertNotNil(ClusterSnapshotCache.load(from: cache, source: page))
+    }
+
+    func testPartialSnapshotsAreStaleAndDoNotReplaceLastGoodCache() async throws {
+        let cache = temporaryCacheURL()
+        let good = fixture(node: "complete")
+        let partial = fixture(node: "partial", offset: 10, incomplete: ["snapshot.jobs"])
+        let store = ClusterStore(fetchSnapshot: { _ in good }, cacheURL: cache)
+        await store.refresh(source: page)
+        store.fetchSnapshot = { _ in partial }
+        await store.refresh(source: page)
+
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "partial")
+        XCTAssertEqual(store.refreshState(at: partial.generatedAt), .stale)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page)?.nodes.first?.name, "complete")
+
+        try Data("{broken".utf8).write(to: cache)
+        XCTAssertNil(ClusterSnapshotCache.load(from: cache, source: page))
+    }
+
+    func testSourceChangeHidesPreviousDataAndLateFetchCannotOverwriteSourceOrCache() async {
+        let cache = temporaryCacheURL()
+        let previous = fixture(node: "old", offset: 30)
+        let current = fixture(node: "new")
+        let gate = RefreshTestGate()
+        let entered = RefreshTestGate()
+        let page = page
+        let other = ClusterSource.localSnapshotFile(path: "/fixture/cluster-status.json")
+        let store = ClusterStore(fetchSnapshot: { source in
+            guard source == page else { return current }
+            await entered.open()
+            await gate.wait()
+            // Deliberately ignore cancellation, as a late process result can do.
+            return previous
+        }, cacheURL: cache)
+        let oldTask = store.configureRefresh(RefreshConfiguration(source: page, enabled: false, interval: 30))
+        await entered.wait()
+        store.configureRefresh(RefreshConfiguration(source: other, enabled: false, interval: 30))
+        XCTAssertTrue(store.snapshot.nodes.isEmpty)
+        XCTAssertEqual(store.activeSource, other)
+        await gate.open()
+        await oldTask?.value
+
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "new")
+        XCTAssertNil(ClusterSnapshotCache.load(from: cache, source: page))
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: other)?.nodes.first?.name, "new")
+    }
+
+    func testCacheRoundTripsMultiGRESAndTopologyFingerprint() throws {
+        let url = temporaryCacheURL()
+        let payload = """
+        {"schema":"colby-gpu-status/1","topology_fingerprint":"f00dbabe",
+         "generated_at":"2026-12-05T14:00:00Z",
+         "nodes":[{"name":"n16","state":"mixed","gpu_type":"A100","gpus_total":1,
+                   "gpus":[{"type":"A100","total":1,"used":1},
+                           {"type":"1g.20gb","total":4,"used":2},
+                           {"type":"B200","total":1,"used":null},
+                           {"type":"L4","total":1,"used":0}]}],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        ClusterSnapshotCache.save(snapshot, to: url, source: page)
+        let restored = try XCTUnwrap(ClusterSnapshotCache.load(from: url, source: page))
+        XCTAssertEqual(restored, snapshot)
+        XCTAssertEqual(restored.topologyFingerprint, "f00dbabe")
+        XCTAssertEqual(restored.nodes[0].gres.map(\.gpuType), ["A100", "L4", "B200", "1g.20gb"])
+        XCTAssertEqual(restored.nodes[0].gres.map(\.used), [1, 0, nil, 2])
+    }
+
+    func testVersionOneCacheIsDiscarded() throws {
+        let url = temporaryCacheURL()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fixture = """
+        {"version":1,"source":"\(page.identity)","snapshot":{
+          "generatedAt":0,"pending":[],"queuePublished":true,"incomplete":[],
+          "nodes":[{"name":"legacy","state":"idle","status":"idle","stateLabel":"Idle","jobs":[],
+                    "gres":[{"gpuType":"L4","profile":"l4","vramGB":24,"count":2,"used":0}]}]}}
+        """
+        try Data(fixture.utf8).write(to: url)
+        XCTAssertNil(ClusterSnapshotCache.load(from: url, source: page))
+    }
+
+    func testVersionTwoCacheRoundTripsCPUOnlySnapshot() throws {
+        let url = temporaryCacheURL()
+        let snapshot = try StatusFeedMapper.snapshot(from: Data("""
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "cpu_nodes":[{"name":"n3","state":"mixed","partitions":["normal"],"cpus_total":64,"cpus_alloc":32}],
+         "cpu_jobs":[{"id":"1","state":"PENDING","partition":"normal","gpus":0,"cpus":4,"mem_mb":4096}]}
+        """.utf8))
+        ClusterSnapshotCache.save(snapshot, to: url, source: page, fromHub: true)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(envelope["version"] as? Int, 2)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: page), snapshot)
+
+        var invalid = snapshot
+        invalid.cpuNodes[0].kind = .gpu
+        ClusterSnapshotCache.save(invalid, to: url, source: page, fromHub: true)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: page), snapshot)
+    }
+
+    private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {
+        ClusterSnapshot(generatedAt: observed.addingTimeInterval(offset), nodes: [ClusterNode(
+            name: node, gres: [GPUResource(gpuType: "L4", profile: "l4", vramGB: 24, count: 1, used: 0)],
+            state: "idle", status: .idle, stateLabel: "Idle", jobs: []
+        )], pending: [], incomplete: incomplete)
+    }
+
+    private func temporaryCacheURL() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir.appendingPathComponent("last-snapshot.json")
+    }
+}
+
+private actor RefreshTestGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if !opened { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
     }
 }

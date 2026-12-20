@@ -20,14 +20,14 @@ struct Tree: Sendable, Equatable { static let plotSizes: ClosedRange<CGFloat> = 
         return tier < 1 ? heights.lowerBound : tier >= 2 ? heights.upperBound : (heights.lowerBound + heights.upperBound) / 2 } }
 enum RoofFixture: Sendable, Equatable { case acUnit(dx: CGFloat, dy: CGFloat), antennaMast(height: CGFloat)
     case smokestack(dx: CGFloat, dy: CGFloat), radarDish(dx: CGFloat, dy: CGFloat) }
-struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSeed: Bool, facade: RGB, tiers: [Tier], revealStage: Int
+struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSeed: Bool, facade: RGB, tiers: [Tier]
     private(set) var h: CGFloat
     fileprivate(set) var fixtures: [RoofFixture]
     init(ox: CGFloat, oy: CGFloat, bw: CGFloat, bd: CGFloat, h: CGFloat, crackSeed: Bool, facade: RGB,
-         tiers: [Tier] = [.init(f0: 0, f1: 1, inset: 0)], fixtures: [RoofFixture] = [], revealStage: Int = 0) {
+         tiers: [Tier] = [.init(f0: 0, f1: 1, inset: 0)], fixtures: [RoofFixture] = []) {
         (self.ox, self.oy, self.bw, self.bd, self.h) = (ox, oy, bw, bd, h)
         (self.crackSeed, self.facade, self.tiers) = (crackSeed, facade, tiers)
-        (self.fixtures, self.revealStage) = (fixtures, revealStage) }
+        self.fixtures = fixtures }
     func footprint(at origin: CGPoint) -> CGRect { CGRect(x: origin.x + ox, y: origin.y + oy, width: bw, height: bd) }
     func withHeight(_ scale: CGFloat) -> Self { var building = self
         building.h *= scale
@@ -938,10 +938,17 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             (node: $0, capacity: SiteCapacity($0, slots: 1, resource: nil, fallback: style.size)) }
         let span = sites.lazy.map { $0.capacity.size.width }.max() ?? style.width
         let depth = sites.lazy.map { $0.capacity.size.height }.max() ?? style.depth
-        func grid(_ cols: Int) -> Grid { Grid(columns: cols, rows: 1, w: span, d: depth, gap: streetWidth * 2) }
-        var cols = min(6, (nodes.count + 1) / 2)
-        while cols > 2 && grid(cols).width > max(width, 70) { cols -= 1 }
-        let lot = grid(cols), y = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY
+        // Under inverse projection a change in height shifts BOTH ground axes by
+        // raySlope * dz. Reserve the whole bed-to-roof sweep, not just the deck.
+        let skirt = sites.lazy.map { CivicLandform.Kind($0.node.cpuHardware).skirt }.max() ?? 0
+        let shift = (LandingSite.highestZ - CanyonTerrain.riverbedZ) * IsoProjection.raySlope
+        let gap = ceil(shift + skirt + max(skirt, LandingSite.eastReach, LandingSite.southReach)) + streetWidth
+        // Minimize projected span, allowing the canyon to widen beyond the GPU
+        // blocks instead of forcing the enlarged lots into a two-column strip.
+        let lot = (1...min(6, nodes.count)).map { cols in
+            Grid(columns: cols, rows: (nodes.count + cols - 1) / cols, w: span, d: depth, gap: gap)
+        }.min { max(width, $0.width) + $0.depth < max(width, $1.width) + $1.depth }!
+        let y = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY
         let origin = CGPoint(x: firstBlockX + max(0, width - lot.width).rounded() / 2, y: y)
         for (index, siteSpec) in sites.enumerated() {
             let corner = lot.origin(index, in: origin), node = siteSpec.node, capacity = siteSpec.capacity
@@ -1059,8 +1066,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             let x = origin(i % style.columns, cellW, w, rng.next()), y = origin(i / style.columns, cellD, d, rng.next())
             let h = (style.low + rank * (style.high - style.low)) * buildingHeightScale
             let crack = rng.next() < 0.25, levels = tiers(for: h), facade = facades[Int(rng.next() * Double(facades.count))]
-            return BuildingSpec(ox: x, oy: y, bw: w, bd: d, h: h, crackSeed: crack, facade: facade, tiers: levels,
-                revealStage: CityDensity.revealStage(index: i, baseline: baselineBuildingCount, total: style.count)) }
+            return BuildingSpec(ox: x, oy: y, bw: w, bd: d, h: h, crackSeed: crack, facade: facade, tiers: levels) }
         let shortest = result.indices.min { result[$0].h < result[$1].h }
         let tallest = result.indices.max { result[$0].h < result[$1].h }
         for i in result.indices { let b = result[i], prefix = "\(id)-fixture-\(i)"
@@ -1436,10 +1442,13 @@ extension CityWorldAnchor { var cityFoot: CGPoint { CGPoint(x: x, y: y) }
     var cityProjected: CGPoint { IsoProjection.project(x, y, z) } }
 struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ, floatingDepth: CGFloat, powerAnchor: CityWorldAnchor, spill: CGPoint?
     var restingDeckZ: CGFloat { bedrockContactZ + CityVoxelProps.settledIslandDepth }
-    let activeDeckZ: CGFloat = 3.5
+    static let lift: CGFloat = 3.5, eastReach: CGFloat = 2.5, southReach: CGFloat = 2.1
+    static let highestZ = lift + 14
+    let skirt: CGFloat
     var contactPoint: CGPoint { CGPoint(x: footprint.minX + footprint.width * 0.70, y: footprint.minY + footprint.height * 0.70) }
     init(plot: CityPlot) {
         footprint = plot.footprint
+        skirt = plot.landform?.kind.skirt ?? 0
         bedrockContactZ = -18.5 + CGFloat(cityStableByteHash(plot.id) & 3) * 0.25
         floatingDepth = CityVoxelProps.floatingIslandDepth(for: plot)
         powerAnchor = CityWorldAnchor(x: plot.x + plot.w * 0.57, y: plot.y + plot.d + 1.15, z: bedrockContactZ)
@@ -1453,8 +1462,11 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         let rock = dx * dx + dy * dy < 0.82 + 0.17 * sin(point.x * 1.19 - point.y * 0.63), tx = point.x - powerAnchor.x, ty = point.y - powerAnchor.y
         let toeRadius = 1.35 + 0.19 * sin(point.x * 2.2), toe = tx * tx + ty * ty < toeRadius * toeRadius
         return rock || toe }
-    var sweptFootprint: CGRect { CGRect(x: footprint.minX, y: footprint.minY, width: footprint.width + 2.5, height: footprint.height + 2.1) }
-    var sweptBounds: CityWorldBox { sweptFootprint.cityBox(bedrockContactZ, activeDeckZ + 14) }
+    var sweptFootprint: CGRect {
+        CGRect(x: footprint.minX - skirt, y: footprint.minY - skirt,
+               width: footprint.width + skirt + max(skirt, Self.eastReach),
+               height: footprint.height + skirt + max(skirt, Self.southReach)) }
+    var sweptBounds: CityWorldBox { sweptFootprint.cityBox(bedrockContactZ, Self.highestZ) }
     /// Unit downslope direction for this island (W41 §7.1): stable per site, never random.
     var tiltAxis: SIMD2<Float> { let a = Float(footprint.minX * 0.37 + footprint.minY * 0.61 + bedrockContactZ * 3.1)
         return SIMD2(cos(a), sin(a)) }
@@ -1464,7 +1476,7 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
         guard plot.mode != .closed, plot.mode != .unknown, ruin == nil, !reclaimed else { return .grounded }
         return plot.facts.load }
     private func equilibrium(h: CGFloat, theta: CGFloat, wreck: CGFloat) -> SitePose {
-        SitePose(site: self, deckZ: restingDeckZ + (activeDeckZ - restingDeckZ) * h, h: h, theta: theta,
+        SitePose(site: self, deckZ: restingDeckZ + (Self.lift - restingDeckZ) * h, h: h, theta: theta,
                  wreck: wreck, tilt: tiltAxis * (0.03 * Float(wreck))) }
     func pose(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> SitePose {
         let t = target(for: plot, ruin: ruin, reclaimed: reclaimed)
@@ -1483,9 +1495,9 @@ struct SitePose: Equatable, Sendable { let site: LandingSite, deckZ: CGFloat, h:
     var burn: CGFloat = 0, drown: CGFloat = 0
     var powered: Bool { h > 0 && wreck < 0.5 }
     /// Lift fraction between the canyon rest and the slammed deck height.
-    var load: CGFloat { ((deckZ - site.restingDeckZ) / (site.activeDeckZ - site.restingDeckZ)).clamped(to: 0...1) }
+    var load: CGFloat { ((deckZ - site.restingDeckZ) / (LandingSite.lift - site.restingDeckZ)).clamped(to: 0...1) }
     var wreck8: Int { Int((wreck * 8).rounded()) }
-    var undersideZ: CGFloat { site.bedrockContactZ + (site.activeDeckZ - site.floatingDepth - site.bedrockContactZ) * load }
+    var undersideZ: CGFloat { site.bedrockContactZ + (LandingSite.lift - site.floatingDepth - site.bedrockContactZ) * load }
     var plane: DeckPlane { .init(center: site.footprint.cityCenter, z: deckZ, slope: tilt) }
     var islandBox: CityWorldBox { site.footprint.cityBox(undersideZ, deckZ) }
     var tetherSocket: CityWorldAnchor { let r = site.footprint

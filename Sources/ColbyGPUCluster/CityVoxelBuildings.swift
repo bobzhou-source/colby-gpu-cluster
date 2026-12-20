@@ -845,12 +845,15 @@ enum CityVoxelBuildings {
       Self.walk(design, building, height) { span, a, b in tiers.append(.init(span: span, bottom: a.bottom, halls: b.map { [hall(a), hall($0)] } ?? [hall(a)])) }
       (self.tiers, self.inventory) = (tiers, inventory)
       tierKey = tiers.map { "\($0.span.x),\($0.span.y),\($0.span.w),\($0.span.d),\($0.bottom),\($0.span.z)" }.joined(separator: ";") } }
-  static func plan(for plot: CityPlot, building: BuildingSpec, slot: Int, stage: Int, condition: BuildingPlan.Condition,
+  static func plan(for plot: CityPlot, building: BuildingSpec, slot: Int, condition: BuildingPlan.Condition,
                    era: SiteState.Era, host: Bool, previous: BuildingPlan? = nil) -> BuildingPlan {
     let id = BuildingID(plotID: plot.id, slot: slot), previous = previous.flatMap { $0.id == id ? $0 : nil }
     var design = previous?.pavilion?.design ?? Design(plot: plot, building: building, slot: slot)
     design.course = condition.course
-    let (height, complete) = CityRenderer.pavilionHeight(design, building, stage: stage, progress: condition.progress.map { Double($0) / 8 })
+    // Only a physical rebuild has a construction course. Scheduler progress
+    // changes the activity of an installed building, never its presence.
+    let complete = condition.progress == nil
+    let height = condition.progress.map { (design.height * max(1, Int($0)) + 4) / 8 } ?? design.height
     let assigned = condition.progress != nil ? SiteState.BuildingUse.building : SiteState.buildingUse(plot, slot: condition.remodel ? nil : slot)
     let ruin = condition.tier(slot), decay = condition.decay
     let look = BuildingPlan.Look(state: assigned, ruin: ruin, decay: decay, remodel: condition.remodel)
@@ -1586,20 +1589,17 @@ struct MasonryInventory: Sendable {
     if corner == nil { count += 1 }
     openings.append(.init(mass: mass, floor: floor, bay: bay, side: side, position: position, width: width, height: height, group: corner ?? UInt16(count))) } }
 struct BuildingPlan: Sendable {
-  struct PavilionIndex: Sendable { let stage: Int, slots: [SIMD2<Double>: Int]
+  struct PavilionIndex: Sendable { let slots: [SIMD2<Double>: Int]
     private let bounds: CGRect, district: CityDistrict, buildings: [BuildingSpec]
     func matches(_ plot: CityPlot) -> Bool { bounds == CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d) && district == CityAtlasLayout.kind(for: plot.node) && buildings == plot.buildings }
-    let eraHost, chimney: Int?
-    init(plot: CityPlot, stage: Int, previous: PavilionIndex? = nil) {
-      (self.stage, bounds, district, buildings) = (stage, .init(x: plot.x, y: plot.y, width: plot.w, height: plot.d), CityAtlasLayout.kind(for: plot.node), plot.buildings)
-      var slots = previous?.slots ?? Dictionary<SIMD2<Double>, Int>(minimumCapacity: plot.buildings.count), tallest: Int?, host: Int?
-      for (slot, building) in plot.buildings.enumerated() { if previous == nil { slots[.init(Double(building.ox), Double(building.oy))] = slot }
-        guard CityDensity.isRevealed(building.revealStage, at: stage) else { continue }
-        if tallest.map({ plot.buildings[$0].h < building.h }) ?? true { tallest = slot }
-        let count = max(1, building.tiers.count)
-        guard CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: count, stage: stage) >= count else { continue }
-        if host.map({ plot.buildings[$0].h < building.h }) ?? true { host = slot } }
-      (self.slots, eraHost, chimney) = (slots, host, tallest == host ? host : nil) }
+    let eraHost: Int?
+    init(plot: CityPlot) {
+      (bounds, district, buildings) = (plot.footprint, CityAtlasLayout.kind(for: plot.node), plot.buildings)
+      var slots = Dictionary<SIMD2<Double>, Int>(minimumCapacity: plot.buildings.count), tallest: Int?
+      for (slot, building) in plot.buildings.enumerated() {
+        slots[.init(Double(building.ox), Double(building.oy))] = slot
+        if tallest.map({ plot.buildings[$0].h < building.h }) ?? true { tallest = slot } }
+      (self.slots, eraHost) = (slots, tallest) }
     func slot(for building: BuildingSpec) -> Int? { slots[SIMD2(Double(building.ox), Double(building.oy))] } }
   private(set) var index: PavilionIndex?
   let id: BuildingID, rooms: [Room]
@@ -1690,19 +1690,20 @@ struct BuildingPlan: Sendable {
       if let current, current.pavilion?.complete == true { return count + current.rooms.count }
       let design = current?.pavilion?.design ?? Pavilion.Design(plot: plot, building: building, slot: slot)
       return count + Pavilion.Masonry.completedRoomCount(design: design, building: building) } }
-  static func plans(for plot: CityPlot, stage: Int, ruin: RuinTier?, reusing previous: [BuildingPlan] = [],
+  static func plans(for plot: CityPlot, ruin: RuinTier?, reusing previous: [BuildingPlan] = [],
                     condition: Condition? = nil, era: SiteState.Era = .idle) -> [BuildingPlan] {
     let condition = condition ?? .init(ruin: ruin)
     if plot.isCivic { return [CityVoxelCivic.plan(for: plot, condition: condition)] }
     let old = previous.first.flatMap { $0.id.plotID == plot.id && $0.index?.matches(plot) == true ? $0.index : nil }
-    let index = old.flatMap { $0.stage == stage ? $0 : nil } ?? PavilionIndex(plot: plot, stage: stage, previous: old)
+    let index = old ?? PavilionIndex(plot: plot)
     var plans: [BuildingPlan] = []
     plans.reserveCapacity(plot.buildings.count)
     var next = 0
-    for (slot, building) in plot.buildings.enumerated() where CityDensity.isRevealed(building.revealStage, at: stage) { while old != nil && next < previous.count && previous[next].id.slot < slot { next += 1 }
+    for (slot, building) in plot.buildings.enumerated() {
+      while old != nil && next < previous.count && previous[next].id.slot < slot { next += 1 }
       guard condition.court?.intersects(building.footprint(at: plot.footprint.origin)) != true else { continue }
       let existing = old != nil && next < previous.count && previous[next].id.slot == slot ? previous[next] : nil
-      var plan = Pavilion.plan(for: plot, building: building, slot: slot, stage: stage, condition: condition, era: era, host: index.eraHost == slot, previous: existing)
+      var plan = Pavilion.plan(for: plot, building: building, slot: slot, condition: condition, era: era, host: index.eraHost == slot, previous: existing)
       plan.index = index
       plans.append(plan) }
     return plans }

@@ -769,7 +769,7 @@ struct RouterView: View {
                             @ViewBuilder detail: () -> some View) -> some View {
         Button(action: toggle) {
             p.row(height, spacing: 6) {
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(p.tertiary).rotationEffect(.degrees(open ? 90 : 0))
+                p.caption(open ? "Hide" : "Show", tint: p.tertiary)
                 p.micro(title, p.secondary).layoutPriority(1)
                 detail()
             }
@@ -818,7 +818,7 @@ struct RouterView: View {
         return HStack(spacing: 6) {
             Text(query.cliLines(width: 58)).atlasMono(9.5).foregroundStyle(p.secondary).lineLimit(3).textSelection(.enabled).atlasCell()
             AtlasCopyButton(command: command, accessibilityTitle: "Copy acquire command", palette: p) { copied in
-                Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(p.text(11, weight: .medium))
+                Text(copied ? "Copied" : "Copy").font(p.text(11, weight: .medium))
                     .foregroundStyle(copied ? p.status(.idle) : p.primary).frame(width: 63, height: 24)
             }.id(command).help("Copy the command that acquires this lease")
         }.padding(.leading, 9).padding(.trailing, 4).padding(.vertical, 5).background(p.background, in: .rect(cornerRadius: 4))
@@ -855,8 +855,8 @@ struct RouterView: View {
         }
     }
     private func notice(_ text: String, retry: Bool = false) -> some View {
-        p.badge(retry ? .busy : .unknown, spacing: 8) {
-            p.caption(text, size: 11.5).lineLimit(2)
+        HStack(spacing: 8) {
+            p.caption(text, size: 11.5, tint: p.status(retry ? .busy : .unknown)).lineLimit(2)
             Spacer(minLength: 0)
             if retry { self.retry }
         }.padding(.horizontal, panelInset).frame(minHeight: 24)

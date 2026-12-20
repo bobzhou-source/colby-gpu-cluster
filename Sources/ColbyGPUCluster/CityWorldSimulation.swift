@@ -483,7 +483,7 @@ struct IslandMotion: Equatable, Sendable {
     mutating func admit(_ ordinal: UInt16, _ pose: SitePose, footprint: CGRect) {
         let s = pose.site
         ord.append(ordinal); z.append(Float(pose.deckZ)); vz.append(0); h.append(Float(pose.h)); hT.append(Float(pose.h))
-        zf.append(Float(s.activeDeckZ)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth)); wreckT.append(Float(pose.wreck))
+        zf.append(Float(LandingSite.lift)); rest.append(Float(s.restingDeckZ)); depth.append(Float(s.floatingDepth)); wreckT.append(Float(pose.wreck))
         area.append(Float(footprint.width * footprint.height)); axis.append(s.tiltAxis); theta.append(Float(pose.theta)); u.append(Float(pose.theta))
         gamma.append(0); dest.append(0); stock.append(0); wreck.append(Float(pose.wreck)); rig.append(0)
         splash.append(0); blast.append(0); dust.append(0); tilt.append(pose.tilt)
@@ -2524,7 +2524,7 @@ final class CityWorldSimulation {
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
         let civicLandform: CivicLandform.Identity?
-        let state: SiteState.BuildingUse, worksite: Bool, stage: Int, era: SiteState.Era, condition: BuildingPlan.Condition, cleared: Bool }
+        let state: SiteState.BuildingUse, worksite: Bool, era: SiteState.Era, condition: BuildingPlan.Condition, cleared: Bool }
     init(defaults: UserDefaults? = nil) { siteLedger = .init(defaults: defaults) }
     func interruptObservations() {
         siteLedger.interrupt()
@@ -2726,12 +2726,12 @@ final class CityWorldSimulation {
                 let input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
                     civic: p.isCivic ? p.civicArchetype : nil, civicLandform: p.isCivic ? p.civicLandform.identity : nil,
                     state: SiteState.buildingUse(p), worksite: p.hasStartingJob,
-                    stage: stages[id] ?? 0, era: sites[id]?.era ?? .idle, condition: condition,
+                    era: sites[id]?.era ?? .idle, condition: condition,
                     cleared: site?.life == .surveyed || (!p.isCivic && (decay.footingsOnly || (vacancies.contains(id) && condition.progress == nil && world?.craters[id] == nil))))
                 if cold, let ordinal { changed.insert(ordinal) }
                 guard planInputs[id] != input else { continue }
                 planInputs[id] = input
-                let next = input.cleared ? [] : BuildingPlan.plans(for: p, stage: input.stage, ruin: condition.ruin, reusing: plans[id] ?? [], condition: condition, era: input.era)
+                let next = input.cleared ? [] : BuildingPlan.plans(for: p, ruin: condition.ruin, reusing: plans[id] ?? [], condition: condition, era: input.era)
                 apply(id, next, ordinal) } }
         for id in deferredPlans.keys.sorted() { if let next = deferredPlans[id] { apply(id, next, world?.field.ordinal[id]) } }
         return changed }

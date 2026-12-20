@@ -1,0 +1,170 @@
+import SwiftUI
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class TrafficTests: XCTestCase {
+    private static let colbySnapshot = CityScenario.fixture(.colby, date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    private static let colby: CityScape = CityScape.build(snapshot: colbySnapshot)
+    private var control: CityTrafficControl { Self.colby.trafficControl }
+    func testShoulderObstacleClipsWideHullButNotNarrowHull() throws {
+        let shoulder = WorldSpace.Closures(footprints: [CGRect(x: 4, y: 0.8, width: 1, height: 1)])
+        let a = CGPoint.zero, b = CGPoint(x: 10, y: 0)
+        XCTAssertNil(shoulder.padded(by: 0.7).firstHit(a, b))
+        XCTAssertEqual(try XCTUnwrap(shoulder.padded(by: 1).firstHit(a, b)), 0.4, accuracy: 1e-6)
+        XCTAssertFalse(shoulder.blocks(a, b))
+    }
+
+    func testSustainedSingleStallDeficitAddsOnlyTheNeededDeckAndReverses() {
+        var garage = CityGarage()
+        garage.observePressure(demand: 101, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.openLevels, 2)
+        garage.observePressure(demand: 201, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.openLevels, 3)
+        XCTAssertEqual(garage.deckTexels(level: 2), 2 * CityGarage.levelHeight)
+        garage.observePressure(demand: 0, stalls: 100, seconds: 24 * 3600)
+        XCTAssertEqual(garage.levels, 1)
+        XCTAssertEqual(garage.phase, .open)
+    }
+
+    func testAdmissionLeavesOneSlotEvenForTrucks() {
+        let length: CGFloat = 9.6 // five 1.9 u slots
+        XCTAssertTrue(CityFleet.admits(length: length, occupancy: 2, weight: 2))
+        XCTAssertFalse(CityFleet.admits(length: length, occupancy: 3, weight: 2))
+        XCTAssertTrue(CityFleet.admits(length: length, occupancy: 3, weight: 1))
+        XCTAssertFalse(CityFleet.admits(length: length, occupancy: 4, weight: 1))
+    }
+
+    func testOverheadGarageLeavesPlantedVergesAndCoversParkedCommuters() throws {
+        let lot = try XCTUnwrap(Self.colby.parkingLots.first)
+        let plan = CityFleet.Network.Lot(id: lot.id, node: 0, stalls: lot.stalls, rect: lot.rect, aisle: lot.aisleEntrance)
+        var garage = CityGarage()
+        garage.observePressure(demand: 3 * Double(lot.stalls.count), stalls: lot.stalls.count, seconds: 86_400)
+        let rows = Array(repeating: Array(repeating: UInt8.zero, count: lot.stalls.count), count: garage.levels)
+        let deck = CityFleet.LotModel(lot: plan, garage: garage, rows: rows).deckBounds
+        for point in lot.treePositions + lot.lampPositions {
+            XCTAssertFalse(deck.footprint.contains(point), "The slab must not grow through a lamp or tree")
+        }
+        for stall in lot.stalls {
+            let car = CityVoxelVehicles.footprint(center: stall.center, heading: stall.heading, style: .serviceTruck)
+            XCTAssertTrue(deck.footprint.contains(car))
+            XCTAssertEqual(CityWorldBox.isBehind(car.cityBox(0, CityScale.Vehicle.serviceTruck.height), deck), true)
+        }
+    }
+    func testPhasesNeverGiveBothAxesGreenAndClearThroughAllRed() {
+        XCTAssertEqual(CityTrafficControl.cycle, 18.4, accuracy: 1e-9)
+        let offsets = Set(control.controls.map(\.phaseOffset))
+        XCTAssertGreaterThan(offsets.count, 1)
+        for item in control.controls where item.kind == .signal {
+            let arcs = Dictionary(grouping: item.approaches, by: { control.approaches[$0].direction.dx != 0 })
+            guard let ns = arcs[false]?.first, let ew = arcs[true]?.first else {
+                XCTFail("signal lacks a controlled axis")
+                continue
+            }
+            for time in [0.005, 6.999, 7.001, 8.599, 8.601, 9.199, 9.201, 16.199, 16.201, 17.799, 17.801, 18.399, 18.401] {
+                let date = Date(timeIntervalSinceReferenceDate: time - item.phaseOffset)
+                let north = control.aspect(forApproach: ns, at: date)
+                let east = control.aspect(forApproach: ew, at: date)
+                let station = time.truncatingRemainder(dividingBy: 18.4)
+                XCTAssertEqual(north, station < 7 ? .green : station < 8.6 ? .yellow : .red)
+                XCTAssertEqual(east, station < 9.2 ? .red : station < 16.2 ? .green : station < 17.8 ? .yellow : .red)
+            }
+        }
+    }
+
+    func testLocalLaneClearanceAndBridgeGrounding() {
+        let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
+        for role in [CityLocalStreetRole.block, .civic] {
+            let half = role.halfWidth
+            let lane = CityRoadNetwork.rightLaneOffset(half: half, marking: .street)
+            XCTAssertGreaterThan(lane - halfVehicle, 0.015, "opposing pickups must clear the safe swept-body margin")
+            XCTAssertLessThan(lane + halfVehicle, half, "a pickup must not ride the outer curb")
+        }
+        let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
+        let heading = CGVector(dx: 0, dy: 1)
+        let coat = RGB(r: 90, g: 100, b: 115)
+        let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .pickup,
+                                         .ambient(direction: heading, forward: true, brightness: 1)]
+        for kind in kinds {
+            let north = CityBridge.approachRamps[0], south = CityBridge.approachRamps[1]
+            let stations = [north.minY - 0.1, north.midY, north.maxY, deck.y, south.minY, south.midY, south.maxY + 0.1]
+            let heights = stations.map { y -> CGFloat in
+                let car = CityVehicle(id: "crossing", x: deck.x, y: y, kind: kind)
+                let z = CityBridge.shared.surfaceZ(at: car.worldPosition)
+                XCTAssertEqual(car.surfaceZ, z, accuracy: 0.000_01)
+                XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, z, accuracy: 0.000_01)
+                return car.surfaceZ
+            }
+            XCTAssertEqual(heights[0], 0)
+            XCTAssertGreaterThan(heights[1], 0)
+            XCTAssertGreaterThan(heights[2], heights[1])
+            XCTAssertGreaterThan(heights[3], heights[2])
+            XCTAssertGreaterThan(heights[3], heights[4])
+            XCTAssertGreaterThan(heights[4], heights[5])
+            XCTAssertGreaterThan(heights[5], 0)
+            XCTAssertEqual(heights[6], 0)
+        }
+        let passingFerry = CityVehicle(id: "ferry", x: deck.x, y: deck.y,
+                                       kind: .ferry(ahead: deck, behind: deck, station: 0.5))
+        XCTAssertEqual(passingFerry.surfaceZ, 0)
+    }
+
+    func testFullSurveyKeepsBuildingsAndStallsOffRoads() {
+        let city = Self.colby, roads = city.roadNetwork
+        let asphalt = roads.segments.filter { $0.isGrid && $0.visible(above: city.worldLayout.valley) }
+            .map { roads.asphaltRect(for: $0) }
+        XCTAssertFalse(asphalt.isEmpty)
+        var footprints = [CGRect]()
+        for plot in city.plots where !plot.isCivic {
+            for building in plot.buildings {
+                let rect = building.footprint(at: plot.footprint.origin)
+                XCTAssertTrue(plot.footprint.contains(rect), plot.id)
+                XCTAssertFalse(asphalt.contains { rect.intersects($0) }, plot.id)
+                XCTAssertFalse(footprints.contains { rect.intersects($0) }, plot.id)
+                footprints.append(rect)
+            }
+        }
+        XCTAssertFalse(footprints.isEmpty)
+        XCTAssertFalse(city.parkingLots.isEmpty)
+        for lot in city.parkingLots {
+            for stall in lot.stalls {
+                let vehicle = CityVoxelVehicles.footprint(center: stall.center, heading: stall.heading, style: .sedan)
+                XCTAssertTrue(lot.rect.contains(vehicle), lot.id)
+                XCTAssertFalse(footprints.contains { vehicle.intersects($0) }, lot.id)
+                XCTAssertFalse(asphalt.contains { vehicle.intersects($0) }, lot.id)
+            }
+        }
+    }
+
+    func testReservedParkingDoesNotClipSlabsOrOtherBays() {
+        let paths = SmallCity.paths, plan = paths.placement
+        let registered = paths.occupancy.footprints.filter { $0.tag == .parkedCar }.map(\.rect)
+        let reserved = plan.commuteSpots.values.flatMap { $0 } + Array(plan.fleetSpots.values)
+        XCTAssertFalse(reserved.isEmpty)
+        XCTAssertEqual(reserved.count, registered.count)
+        for (index, spot) in reserved.enumerated() {
+            XCTAssertTrue(registered.contains(spot.footprint))
+            XCTAssertFalse(SmallCity.scape.plots.contains { $0.footprint.intersects(spot.footprint) })
+            XCTAssertFalse(reserved.dropFirst(index + 1).contains { $0.footprint.intersects(spot.footprint) })
+            XCTAssertEqual(spot.surfaceZ, 0)
+        }
+    }
+
+    func testStreetFurnitureStandsWhollyOnOneSurfaceAndOffAsphalt() {
+        let paths = SmallCity.paths, plots = SmallCity.scape.plots
+        let roads: Set<WorldSpace.Statics.Tag> = [.road, .avenue, .parkingLot, .parkingDriveway]
+        let asphalt = paths.occupancy.footprints.filter { roads.contains($0.tag) }.map(\.rect)
+        XCTAssertFalse(paths.placement.props.isEmpty)
+        for prop in paths.placement.props {
+            let rect = prop.rotatedFootprintRect
+            XCTAssertFalse(asphalt.contains { $0.intersects(rect) }, "\(prop.kind) at \(rect)")
+            if let plot = plots.first(where: { $0.footprint.intersects(rect) }) {
+                XCTAssertFalse(plot.isCivic)
+                XCTAssertTrue(plot.footprint.cityInset(CityPlacementResolver.slabEdgeInset).contains(rect))
+                XCTAssertEqual(prop.z, CityPlacementResolver.slabZ)
+            } else {
+                XCTAssertEqual(prop.z, 0)
+            }
+        }
+    }
+}

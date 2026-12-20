@@ -1029,8 +1029,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     private static func benchmarkFrames(options: Options, camera: CityCamera, band: ZoomBand, paletteFrame: CityPaletteFrame,
         sample: (Double) -> (CityFrameState, Surface)) {
         func printStats(_ label: String, _ samples: [Double]) { let stats = CityRenderBenchmark.stats(samples)
-            print(String(format: "bench-frames: %@ n=%d median=%.2fms p95=%.2fms max=%.2fms",
-                label, samples.count, stats["p50"]!, stats["p95"]!, stats["max"]!)) }
+            let mean = stats["mean"]!
+            print(String(format: "bench-frames: %@ n=%d p50=%.2fms p95=%.2fms mean=%.2fms/frame max=%.2fms %.1f FPS",
+                label, samples.count, stats["p50"]!, stats["p95"]!, mean, stats["max"]!, 1000 / mean)) }
         var live: [Double] = [], base: [Double] = []
         live.reserveCapacity(options.benchFrames)
         base.reserveCapacity(options.benchFrames)

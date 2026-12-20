@@ -93,9 +93,6 @@ extension View {
     func row<Content: View>(_ height: CGFloat?, spacing: CGFloat = 8, inset: CGFloat = panelInset, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: spacing, content: content).padding(.horizontal, inset).frame(height: height)
     }
-    func badge<Content: View>(_ state: NodeStatus, spacing: CGFloat = 6, @ViewBuilder content: () -> Content) -> some View {
-        PlotMark(color: status(state)).beside(content(), spacing: spacing)
-    }
     func meter(_ fraction: Double?, _ tint: Color, own share: Double = 0) -> MeterBar {
         MeterBar(fraction: fraction ?? 0, tint: tint, track: track, ownFraction: share, ownTint: own)
     }
@@ -122,14 +119,6 @@ struct MeterBar: View {
                 if own > 0 { Rectangle().fill(ownTint).frame(width: proxy.size.width * own) }
             }
         }.frame(height: height).clipShape(.rect(cornerRadius: height / 2)).accessibilityHidden(true)
-    }
-}
-struct PlotMark: View {
-    let color: Color
-    var size: CGFloat = 6, hollow = false
-    var body: some View {
-        let mark = RoundedRectangle(cornerRadius: 1.5)
-        Group { if hollow { mark.strokeBorder(color, lineWidth: 1.2) } else { mark.fill(color) } }.frame(width: size, height: size).accessibilityHidden(true)
     }
 }
 extension GraphicsContext {
@@ -351,14 +340,14 @@ struct MenuBarPanel: View {
                     let text = label + (age.map { " · " + $0 } ?? "")
                     let help = stale ? warning + (age.map { " · \(AppShellTimestampLabel.successPrefix)\($0) ago" } ?? "") : text
                     let health: NodeStatus = store.errorMessage != nil ? .busy : stale ? .partial : .idle
-                    p.badge(health) { p.caption(text).lineLimit(1) }.help(help)
+                    p.caption(text, tint: p.status(health)).lineLimit(1).help(help)
                         .opacity(hidden ? 0 : 1).accessibilityHidden(hidden).allowsHitTesting(!hidden)
                         .accessibilityLabel(transport.map { $0 + (stale ? " · " + help : age.map { " · " + $0 } ?? "") } ?? help)
                 }
                 Button(action: refresh) {
                     Group {
-                        if refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise").font(.system(size: 14)) }
-                    }.foregroundStyle(p.secondary).frame(width: 28, height: 28)
+                        if refreshing { ProgressView().controlSize(.small) } else { Text("Refresh").font(p.text(11, weight: .medium)) }
+                    }.foregroundStyle(p.secondary).frame(width: 52, height: 28)
                 }.atlasButton(p).disabled(refreshing).accessibilityLabel(refreshing ? "Refreshing cluster state" : "Refresh cluster state").help("Refresh cluster state")
             }.padding(.leading, panelInset).padding(.trailing, panelInset - 5).frame(height: 37)
                 .above(p.insetRule).above(data.totals).background(p.surface).above(p.rule)
@@ -372,8 +361,8 @@ struct MenuBarPanel: View {
         if let title = entries.first {
             let failed = failure == nil ? "" : age(store.lastErrorAt, AppShellTimestampLabel.failurePrefix)
             let updated = stale ? age(store.lastSuccessfulAt, AppShellTimestampLabel.successPrefix) : ""
-            p.badge(failure == nil ? .partial : .busy) {
-                Text(title).font(p.text(11.5)).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 6) {
+                Text(title).font(p.text(11.5)).foregroundStyle(p.status(failure == nil ? .partial : .busy)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if entries.count > 1 { p.caption("+\(entries.count - 1) more").fixedSize() }
             }.padding(.horizontal, panelInset).frame(height: 25).above(p.rule).background(p.elevated)
@@ -394,11 +383,11 @@ struct MenuBarPanel: View {
     }
     private var footer: some View {
         HStack {
-            SettingsLink { Image(systemName: "gear").frame(width: 28, height: 28) }.accessibilityLabel("Settings").help("Settings")
+            SettingsLink { Text("Settings").frame(height: 28) }.help("Settings")
             Spacer()
             PanelSegments(values: PanelViewMode.allCases, p: p, label: "Panel view", selection: $preferences.mode, underline: true, title: \.title)
             Spacer()
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "power").frame(width: 28, height: 28) }.accessibilityLabel("Quit Colby GPU Cluster").help("Quit Colby GPU Cluster")
+            Button { NSApp.terminate(nil) } label: { Text("Quit").frame(height: 28) }.accessibilityLabel("Quit Colby GPU Cluster").help("Quit Colby GPU Cluster")
         }.atlasButton(p).font(.system(size: 13)).foregroundStyle(p.secondary).padding(.horizontal, panelInset - 5).frame(height: 36).background(p.surface)
     }
 }
@@ -517,8 +506,8 @@ struct MenuBarPanel: View {
         let fraction = denominator > 0 && available ? allocated.map { Double($0) / Double(denominator) } : nil
         let value = fraction == nil ? "—" : "\(allocated ?? 0)/\(denominator)\(cores ? "c" : "")"
         return Button { select(node) } label: {
-            p.badge(status, spacing: 8) {
-                Text(node.name).font(p.text(13, weight: .semibold)).atlasCell(43)
+            HStack(spacing: 8) {
+                Text(node.name).font(p.text(13, weight: .semibold)).foregroundStyle(p.status(status)).atlasCell(43)
                 p.caption(InspectorText.hardware(node), size: 12).atlasCell()
                 p.caption(own == nil ? "" : "you", tint: p.own).atlasCell(24, .trailing).accessibilityHidden(own == nil)
                 Group {
@@ -576,7 +565,7 @@ struct MenuBarPanel: View {
         let blocker = scope == .gpu ? blockers[job.id] : nil
         return VStack(alignment: .leading, spacing: 0) {
             p.row(entrance ? nil : 28, spacing: entrance ? 5 : 8, inset: entrance ? 0 : panelInset) {
-                if own, entrance { PlotMark(color: p.own, hollow: true) }
+                if own, entrance { p.caption("you", tint: p.own) }
                 p.ink(job.user, entrance ? 11 : 13, own ? .semibold : .medium, own ? p.own : p.primary)
                     .frame(width: entrance ? nil : 90, alignment: .leading).accessibilityLabel(own ? "\(job.user), your job" : job.user)
                 if entrance {
@@ -791,7 +780,7 @@ struct CityHUDView: View {
                 header(model)
                 if isStale {
                     let age = lastSuccessfulAt.map { GPUTelemetrySummaryView.ageText(sampledAt: $0, now: now, spaced: true) }
-                    p.badge(.partial, spacing: 5) { p.caption("Scheduler stale · \(age ?? "last update unknown")").lineLimit(1) }
+                    p.caption("Scheduler stale · \(age ?? "last update unknown")", tint: p.status(.partial)).lineLimit(1)
                 }
                 p.rule.above(VStack(spacing: 5) { ForEach(model.meters, content: meter) }, alignment: .leading, spacing: 7)
                 if let activity { p.caption(activity, tint: p.primary).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
@@ -811,7 +800,7 @@ struct CityHUDView: View {
     private func header(_ model: CityHUDModel) -> some View {
         let prefix = "Allocated · ", allocated = model.statusText.hasPrefix(prefix), detail = allocated ? String(model.statusText.dropFirst(prefix.count)) : model.statusText
         return VStack(alignment: .leading, spacing: 3) {
-            let close = Button(action: onDismiss) { Image(systemName: "xmark").font(.system(size: 13)).foregroundStyle(p.secondary).frame(width: 26, height: 26) }
+            let close = Button(action: onDismiss) { Text("Close").font(p.text(11)).foregroundStyle(p.secondary).frame(height: 26) }
             Text(model.nodeName).font(p.display(20)).layoutPriority(1).beside(p.caption(model.hardwareText, size: 12), alignment: .firstTextBaseline)
                 .lineLimit(1).beside(close.atlasButton(p).accessibilityLabel("Dismiss inspector").padding(.trailing, -4), spacing: 6, spacer: 0)
             HStack(spacing: 5) {
@@ -919,8 +908,7 @@ struct CityHUDView: View {
     }
     private func copy(_ command: String) -> some View {
         AtlasCopyButton(command: command, accessibilityTitle: "Copy status command", palette: p) { copied in
-            let icon = Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 13, weight: .regular))
-            Text(copied ? "Copied" : command).atlasMono(11).truncationMode(.middle).lineLimit(1).beside(icon, spacing: 7, spacer: 0)
+            Text(command).atlasMono(11).truncationMode(.middle).lineLimit(1).beside(p.caption(copied ? "Copied" : "Copy"), spacing: 7, spacer: 0)
                 .padding(.horizontal, 7).frame(height: 26).foregroundStyle(p.secondary)
         }.id(plot.id).background(p.elevated, in: .rect(cornerRadius: 4)).help(command)
     }

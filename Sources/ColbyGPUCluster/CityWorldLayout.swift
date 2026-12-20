@@ -75,8 +75,11 @@ struct CityWorldLayout: Sendable { enum Surface: Equatable, Sendable { case acti
   static func valleyBounds(plots civic: [CityPlot], ground: CGRect, gate: CGPoint?) -> CGRect? { guard !civic.isEmpty else { return nil }
     let sites = civic.reduce(CGRect.null) { $0.union($1.footprint) }, safe = ground.cityInset(3.5)
     let x = max(safe.minX, max(gate.map { $0.x + 2.8 } ?? sites.minX - 4, sites.minX - 4.5)), y = max(safe.minY, sites.minY - 2.6)
-    let right = min(safe.maxX, sites.maxX + 6), bottom = min(safe.maxY, sites.maxY + 5.5)
+    // The near banks clip at z=0. Leave the projected toe of a docked
+    // island inside the opening even at the deepest bedrock contact.
+    let right = min(safe.maxX, sites.maxX + nearBank + 6), bottom = min(safe.maxY, sites.maxY + nearBank + 5.5)
     return right > x && bottom > y ? CGRect(x: x, y: y, width: right - x, height: bottom - y) : nil }
+  static let nearBank = ceil(-CanyonTerrain.riverbedZ * IsoProjection.raySlope)
   private static let lampHalf = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
   static func lampFootprint(_ point: CGPoint) -> CGRect { point.citySquare(lampHalf) } }
 extension WorldSpace {
@@ -2132,6 +2135,10 @@ struct WorldField: Sendable {
   func columnTemperature(_ i: Int, air: Float) -> Float {
     air + 16 * columnHeat(i) + 6 * Curve.lg(LogByte.decode(fire[i]) / 8) }
   func snowCover(_ i: Int) -> Float { Curve.psi(LogByte.decode(snow[i]) / 1.5) }
+  func surfaceSnow(at point: CGPoint, grade: Grade) -> Double {
+    guard let i = index(point) else { return grade.snow }
+    return Double(snowCover(i))
+  }
   func ice(_ i: Int, air: Float) -> Float {
     Curve.ss(0.5, -2, columnTemperature(i, air: air)) * max(Float(water[i]) / 255, 0.6 * snowCover(i)) }
   func grip(_ i: Int, air: Float) -> Float {
@@ -3319,7 +3326,10 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     slab.size.height += 64
     if let rim = canyon?.rim { slab = slab.union(rim.cityBox(CanyonTerrain.riverbedZ, 0).projectedBounds) }
     projectedGroundBounds = slab.union(terrain.projectedBounds)
-    framedWorldBounds = projectedGroundBounds.union(framedPlots)
+    var content = framedPlots.union(river.boundingRect).union(bridgeTop.boundingRect)
+    if let rim = canyon?.rim { content = content.union(rim.cityBox(CanyonTerrain.riverbedZ, 0).projectedBounds) }
+    for lot in scape.parkingLots { content = content.union(lot.rect.citySurface().boundingRect) }
+    framedWorldBounds = content.union(airfield.bounds).union(meadow.citySurface().boundingRect)
     (propIndex, propShadowIndex) = (.init(bounds: placement.props.map(Self.propProjectedBounds)), .init(bounds: placement.props.map(Self.propShadowBounds))) }
   func matchesFramedScape(_ scape: CityScape) -> Bool { layoutID == scape.layoutID }
   func forestIndices(intersecting rect: CGRect) -> [Int] { forestIndex.indices(intersecting: rect) }
@@ -3530,8 +3540,12 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     for line in [CityBridge.approach, CityScape.riverPolygon()] {
       for (x, y) in line { bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0)) } }
     var ground = bounds.cityInset(-16)
-    let pivot = CityVoxelTitan.center(in: ground), home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
     let civic = plots.filter(\.isCivic)
+    if !civic.isEmpty {
+      ground.size.width += CityWorldLayout.nearBank
+      ground.size.height += CityWorldLayout.nearBank
+    }
+    let pivot = CityVoxelTitan.center(in: ground), home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
     if let rim = CityWorldLayout.valleyBounds(plots: civic, ground: ground, gate: nil) {
       ground.size.height += max(0, ceil(rim.maxY + 2 - CityVoxelGolemMeadow.footprint(center: home).minY)) }
     // A province without a canyon still needs room for the entire ward. On

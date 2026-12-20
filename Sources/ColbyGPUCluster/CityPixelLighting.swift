@@ -1152,7 +1152,7 @@ extension CityRenderer {
         if !destruction.fires.isEmpty {
             for plot in plan.lightPlots {
                 for spec in plot.buildings {
-                    let p = voxelPavilion(plot, spec, field.sample, densityStage(for: plot))
+                    let p = voxelPavilion(plot, spec, field.sample)
                     let glow = Float(p.activity.embers) / 255
                     guard glow > 0 else { continue }
                     let center = spec.footprint(at: plot.footprint.origin).cityCenter
@@ -1176,8 +1176,7 @@ extension CityRenderer {
                     if let light = CityWeatherFX.warmGlow(thermal: thermal, night: night, at: .init(x: p.x, y: p.y, z: z + 1.8)) { field.add(light) }
                 }
                 guard night > 0.02 || workLamps, !plot.isCivic, !power.brownout(plot.id), vacantLot(for: plot) == nil else { continue }
-                let stage = densityStage(for: plot)
-                for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
+                for building in visiblePavilions(for: plot) {
                     if detail.ground == .full {
                         let box = CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds
                         guard CityRenderPlan.lightBounds(for: box).intersects(plan.visibleRect) else { continue } }

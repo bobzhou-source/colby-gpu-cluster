@@ -861,9 +861,9 @@ struct AppSettingsView: View {
         let reload = reload
         TabView {
             Form { connection; refresh; startup; advanced }
-                .formStyle(.grouped).tabItem { Label("Connection", systemImage: "network") }
-            Form { appearance }.formStyle(.grouped).tabItem { Label("Appearance", systemImage: "paintpalette") }
-            Form { telemetry }.formStyle(.grouped).tabItem { Label("Telemetry", systemImage: "waveform.path.ecg") }
+                .formStyle(.grouped).tabItem { Text("Connection") }
+            Form { appearance }.formStyle(.grouped).tabItem { Text("Appearance") }
+            Form { telemetry }.formStyle(.grouped).tabItem { Text("Telemetry") }
         }
         .task(id: reload) {
             guard let reload else { return }

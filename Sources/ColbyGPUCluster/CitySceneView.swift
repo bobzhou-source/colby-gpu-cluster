@@ -64,14 +64,7 @@ enum CityDensity {
     static func isRevealed(_ revealStage: Int, at stage: Int) -> Bool { revealStage <= stage }
     static func revealStage(index: Int, baseline: Int, total: Int) -> Int { guard index >= baseline, total > baseline else { return 0 }
         let extras = total - baseline
-        return 1 + ((index - baseline) * stageCount) / extras }
-    static func visibleTierCount(revealStage: Int, tierCount: Int, stage: Int) -> Int { guard tierCount > 0 else { return 0 }
-        guard revealStage > 0 else { return tierCount }
-        guard stage >= revealStage else { return 0 }
-        let steps = min(tierCount - 1, stageCount - revealStage)
-        guard steps > 0 else { return tierCount }
-        let progressed = min(stage - revealStage, steps)
-        return 1 + (progressed * (tierCount - 1)) / steps } }
+        return 1 + ((index - baseline) * stageCount) / extras } }
 enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool? }
 /// The live simulation is transferred once into a serial consumer. Ingress,
@@ -407,7 +400,7 @@ struct CitySceneView: View {
     static func framedWorldBounds(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CGRect {
         if staticPaths.matchesFramedScape(scape) { return staticPaths.framedWorldBounds }
         return scape.plots.lazy.map(CitySceneStaticPaths.renderBounds)
-            .reduce(staticPaths.projectedGroundBounds) { $0.union($1) } } }
+            .reduce(staticPaths.framedWorldBounds) { $0.union($1) } } }
 
 private struct CityKey: View {
     private typealias Style = SiteState
@@ -488,7 +481,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var soundHovered = false
     @State private var readingGuide = false
 
-    private var worldBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
+    private var worldBounds: CGRect { layout?.paths.projectedGroundBounds ?? .null }
+    private var fitBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
     private var hasViewport: Bool { viewportSize.width > 0 && viewportSize.height > 0 }
     private enum SceneInput: Equatable { case live(ClusterSource), preview }
     private var source: SceneInput { preview == nil ? .live(store.activeSource ?? store.preferences.source) : .preview }
@@ -1345,7 +1339,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         consumeFocusCommand() }
     private func fitCameraIfNeeded() {
         guard let layout, !layout.scape.plots.isEmpty, hasViewport else { return }
-        let fit = CitySceneView.fitCamera(to: worldBounds, in: viewportSize)
+        let fit = CitySceneView.fitCamera(to: fitBounds, in: viewportSize)
         if fittedCamera == nil || fittedCamera == camera { camera = fit; updateBand() }
         fittedCamera = fit }
     private func reconcileSimulation(at date: Date, snapshot: ClusterSnapshot? = nil) {
@@ -1396,7 +1390,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         moveCamera(to: target, animated: !reduceMotion) }
     private func resetFromControl() {
         selectedPlotID = nil
-        let target = CitySceneView.fitCamera(to: worldBounds, in: viewportSize)
+        let target = CitySceneView.fitCamera(to: fitBounds, in: viewportSize)
         fittedCamera = target
         moveCamera(to: target, animated: !reduceMotion) }
     @ViewBuilder
@@ -1404,24 +1398,23 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let warning = palette.status(.partial)
         switch refreshState {
         case .unavailable where store.lastErrorAt != nil || store.lastSuccessfulAt != nil:
-            chip("No data", "Check connection, then retry from the menu bar", "exclamationmark.triangle", warning)
+            chip("No data", "Check connection, then retry from the menu bar", warning)
         case .refreshing where empty:
-            chip("Surveying", "Loading district data", "antenna.radiowave.left.and.right", palette.accent)
+            chip("Surveying", "Loading district data", palette.accent)
         default:
             // Build the chip with the scene, not on the first stale frame.
             let hidden = refreshState != .stale
             VStack(alignment: .leading, spacing: 2) {
-                chip("Last known", "Data may be outdated", "clock.arrow.circlepath", warning)
+                chip("Last known", "Data may be outdated", warning)
                 if let date = store.lastSuccessfulAt {
                     (Text(AppShellTimestampLabel.successPrefix) + Text(date, style: .relative))
                         .font(.caption2.monospaced())
                         .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2) }
             }.opacity(hidden ? 0 : 1)
                 .allowsHitTesting(!hidden).accessibilityHidden(hidden) } }
-    private func chip(_ title: String, _ detail: String, _ icon: String, _ tint: Color) -> some View {
+    private func chip(_ title: String, _ detail: String, _ tint: Color) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 9, weight: .semibold)).foregroundStyle(tint)
-            Text(title).font(palette.text(11, weight: .semibold))
+            Text(title).font(palette.text(11, weight: .semibold)).foregroundStyle(tint)
             palette.caption(detail, tint: palette.sceneForeground.opacity(0.72)).lineLimit(1) }
         .foregroundStyle(palette.sceneForeground).padding(.horizontal, 8).padding(.vertical, 5)
         .cityTab(palette, radius: 5).accessibilityElement(children: .combine) }
@@ -1430,17 +1423,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private var zoomControls: some View {
         let enabled = store.preferences.citySoundEnabled
         return VStack(spacing: 0) {
-            tabButton("plus", help: "Zoom in") { zoomFromControl(by: 1.4) }
+            tabButton("Zoom in", help: "Zoom in") { zoomFromControl(by: 1.4) }
             tabRule(width: 14, height: 0.5)
-            tabButton("minus", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
+            tabButton("Zoom out", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
             tabRule(width: 14, height: 0.5)
-            tabButton("viewfinder", help: "Fit city", action: resetFromControl)
+            tabButton("Fit city", help: "Fit city", action: resetFromControl)
             tabRule(width: 14, height: 0.5)
-            tabButton("book", help: "Reading the city") { readingGuide.toggle() }
+            tabButton("Guide", help: "Reading the city") { readingGuide.toggle() }
                 .popover(isPresented: $readingGuide, arrowEdge: .leading) { CityKey() }
             if isSceneLive {
                 tabRule(width: 14, height: 0.5)
-                tabButton(enabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                tabButton(enabled ? "Mute" : "Play sound",
                           help: enabled ? "Mute city sound" : "Play city sound", label: "City sound",
                           tint: palette.sceneForeground.opacity(soundHovered ? 1 : enabled ? 0.86 : 0.5)) {
                     store.preferences.citySoundEnabled.toggle()
@@ -1450,17 +1443,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             }
         }
         .cityTab(palette) }
-    private func tabButton(_ icon: String, help: String, label: String? = nil,
+    private func tabButton(_ title: String, help: String, label: String? = nil,
                            size: CGFloat = 10, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: size, weight: .medium))
+            Text(title).font(palette.text(size, weight: .medium))
                 .foregroundStyle(tint ?? palette.sceneForeground.opacity(0.86))
-                .frame(width: 24, height: 24).contentShape(Rectangle()) }
+                .frame(width: 64, height: 24).contentShape(Rectangle()) }
         .buttonStyle(.plain).help(help).accessibilityLabel(label ?? help) }
     private var routeChip: some View {
         let shown = store.preferences.dioramaShowsRoute, ink = palette.sceneForeground
         return HStack(spacing: 0) {
-            tabButton("scope", help: shown ? "Hide the Smart Router's route" : "Show the Smart Router's route",
+            tabButton(shown ? "Hide route" : "Route", help: shown ? "Hide the Smart Router's route" : "Show the Smart Router's route",
                       label: "Route overlay", size: 11, tint: shown ? CalmCityStyle.marigold.color : ink.opacity(0.6)) {
                 store.preferences.dioramaShowsRoute.toggle() }
             .accessibilityValue(shown ? "On" : "Off")
@@ -1469,8 +1462,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 Button(action: { openRouter() }) {
                     HStack(spacing: 5) {
                         Text(route.question).foregroundStyle(ink.opacity(0.72))
-                        Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(ink.opacity(0.5))
+                        Text("to").foregroundStyle(ink.opacity(0.72))
                         Text(route.pick).font(palette.text(11, weight: .semibold))
                         Text(route.finish).foregroundStyle(ink.opacity(0.72)) }
                     .font(palette.text(11)).foregroundStyle(ink).lineLimit(1)

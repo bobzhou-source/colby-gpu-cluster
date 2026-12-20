@@ -58,20 +58,12 @@ def short_version(package_dir: Path = PACKAGE_DIR) -> str:
 
 
 def build_release(package_dir: Path = PACKAGE_DIR) -> Path:
-    subprocess.run(
-        ["swift", "build", "-c", "release", "--package-path", str(package_dir)],
-        check=True,
-    )
+    # Keep release optimization but compile per file to bound peak compiler memory.
+    build = ["swift", "build", "-c", "release", "-Xswiftc", "-no-whole-module-optimization",
+             "--package-path", str(package_dir)]
+    subprocess.run(build, check=True)
     result = subprocess.run(
-        [
-            "swift",
-            "build",
-            "-c",
-            "release",
-            "--package-path",
-            str(package_dir),
-            "--show-bin-path",
-        ],
+        [*build, "--show-bin-path"],
         check=True,
         capture_output=True,
         text=True,

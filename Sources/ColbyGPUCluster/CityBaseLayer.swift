@@ -1071,16 +1071,33 @@ final class CityProvincePlate {
     struct PodiumInk: Equatable {
         let revision: Int
         private let paths: WorldField.Decals
+        private let islands: [Bool]
         init(_ field: WorldField) {
             revision = field.revision
-            paths = field.decals.filter { $0.key != 0 && !field.islandOrd[Int($0.key)] }
+            paths = field.decals
+            islands = field.islandOrd
         }
+        private func onPlate(_ ordinal: UInt16) -> Bool { ordinal != 0 && !islands[Int(ordinal)] }
         static func == (lhs: Self, rhs: Self) -> Bool {
             if lhs.revision == rhs.revision { return true }
-            guard lhs.paths.count == rhs.paths.count else { return false }
-            for (ordinal, values) in lhs.paths {
-                guard let other = rhs.paths[ordinal], other.count == values.count else { return false }
+            for (ordinal, values) in lhs.paths where lhs.onPlate(ordinal) {
+                guard let other = rhs.paths[ordinal], rhs.onPlate(ordinal), other.count == values.count else { return false }
                 for (ink, value) in values where other[ink]?.0 != value.0 { return false }
+            }
+            for ordinal in rhs.paths.keys where rhs.onPlate(ordinal) {
+                if lhs.paths[ordinal] == nil || !lhs.onPlate(ordinal) { return false }
+            }
+            return true
+        }
+    }
+    // Retain the snapshot's storage. Comparing only the inputs to lighting
+    // avoids rebuilding a per-plot dictionary on every frame, including cache hits.
+    struct LightPressure: Equatable {
+        let plots: [String: SiteState]
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.plots.count == rhs.plots.count else { return false }
+            for (id, a) in lhs.plots {
+                guard let b = rhs.plots[id], a.compute == b.compute, a.vram == b.vram, a.thermal == b.thermal else { return false }
             }
             return true
         }
@@ -1091,7 +1108,7 @@ final class CityProvincePlate {
         let scale: CGFloat, sample: CityPalette.Sample, grade: Grade, peak, flash: UInt8, snowEpoch: UInt32, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteState.Observation], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, shroud: Bool
         let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision: Int, podiumInk: PodiumInk, powerRevision: UInt64
-        let lightPressure: [String: SIMD3<Float>]
+        let lightPressure: LightPressure
         var visible: CGRect { CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size) }
         var overview: Bool {
             CityDetail(scale: camera.scale, display: scale).isCoarsest

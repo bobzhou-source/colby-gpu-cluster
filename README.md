@@ -61,7 +61,7 @@ git clone https://github.com/bobzhou-source/colby-gpu-cluster.git
 cd colby-gpu-cluster
 swift build
 swift run ColbyGPUCluster --preview   # opens the panel in a normal window
-swift test                             # 340+ unit tests
+swift test                             # fast model, layout and presentation checks
 ```
 
 To build a real `.app` bundle in `~/Applications`:
@@ -70,7 +70,8 @@ To build a real `.app` bundle in `~/Applications`:
 python3 install_app.py
 ```
 
-`install_app.py` is a small stdlib-only helper: it runs `swift build -c release`,
+`install_app.py` is a small stdlib-only helper: it builds an optimized release
+one Swift file at a time per compiler job to limit peak memory,
 stages a bundle with the icon, ad-hoc signs it, and installs it. It never
 launches the app and only writes to the output directory you give it
 (`--output-dir`, default `~/Applications`).
