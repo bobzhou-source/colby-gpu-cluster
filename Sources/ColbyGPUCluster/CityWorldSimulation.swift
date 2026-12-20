@@ -12,6 +12,7 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
     var compute: Float = 0, vram: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
     var busy: Float { get { compute } set { compute = newValue } }
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
+    static func recentDuty(_ node: ClusterNode) -> Double? { node.trend?.duty30m.flatMap { (0...1).contains($0) ? $0 : nil } }
     static func hardwareFault(_ node: ClusterNode) -> Double? { node.trend?.hwFault }
     static func incidentHistory(_ node: ClusterNode) -> Double? { node.trend?.faults2d }
     static func lastActive(_ n: ClusterNode) -> Date? { n.trend?.lastActiveAt }
@@ -2639,10 +2640,12 @@ final class CityWorldSimulation {
             if snap.generatedAt != old?.generatedAt { ingress?.observation = next }
             return }
         if nodes || owner { ownIDs = state.ownIDs }
-        if nodes || queues { let gpu = snap.gpuPending, cpu = snap.allCPUPending
+        if nodes || queues {
             if vitals != state.vitals { vitals = state.vitals }
-            if cpuPending != cpu { cpuPending = cpu }
-            if queues { crewPending = gpu + cpu }
+            if queues {
+                cpuPending = queue.cpu.map(\.job)
+                crewPending = queue.gpu.map(\.job) + cpuPending
+            }
             if nodes { (civicIDs, stages, eras) = (state.civicIDs, state.stages, state.eras) }
             reconcileTitan(snap, scape, date) }
         if nodes || sensor || moodChanged {
@@ -3031,22 +3034,35 @@ final class CityWorldSimulation {
             guard policy.permitsScaffoldWork(brownout: state.field.unpowered(p.id)) else { continue }
             let origin = CityVoxelBuildings.origin(plot: p, building: p.buildings[plan.id.slot])
             if !CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: nil).isEmpty { state.work(p.id) } } }
-    private func activities(_ masons: inout [CityActivityCitizen], _ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
+    private func activities(_ masons: inout [CityActivityCitizen], _ world: WalkableWorld, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, scape: CityScape, canyon: CanyonTerrain?, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
         typealias Art = CityRenderer
         typealias Buildings = CityVoxelBuildings
         var result: [CityActivityCitizen] = []
         let time = still ? 0 : d.world.beat, queue = d.telemetry.ledger
+        var afloat = Set<String>()
         for boat in queue.moorings(canyon: canyon, time: time, identity: identity, avoidance: d.hazards.current) {
-            if let id = boat.entry.primaryPlotID, d.power.economy(id).dark { continue }
+            afloat.insert(boat.entry.job.id)
             let p = boat.foot, foot = CityWorldAnchor(x: p.x - 0.32, y: p.y, z: p.z + 0.20)
             result.append(CityAgentSystem.stagedCitizen(boat.entry, at: foot, tangent: .init(dx: 1, dy: 0), afloat: true,
                 own: identity.isOwn(boat.entry.job.user), date: date)) }
-        for entry in queue.gpu where !entry.isHighway && (entry.position < 6 || identity.isOwn(entry.job.user)) {
-            guard let id = entry.primaryPlotID, let front = plan.telemetryFrontages[id] else { continue }
-            let v = front.tangent, anchor = front.worker, slot = entry.position
-            let shift = min(2.2, CGFloat((slot + 1) / 2) * 0.63) * (slot.isMultiple(of: 2) ? 1 : -1)
-            let foot = CityWorldAnchor(x: anchor.x + shift * v.dx, y: anchor.y + shift * v.dy, z: anchor.z)
-            result.append(CityAgentSystem.stagedCitizen(entry, at: foot, tangent: v, afloat: false, own: identity.isOwn(entry.job.user), date: date)) }
+        let plan = world.placement, stop = world.system.queueStop
+        let pitch = CGFloat(Locomotion.Kind.civilian.trait.radius) * 2
+        let columns = max(1, Int(ceil(sqrt(Double(queue.entries.count)))))
+        var shared = 0
+        for entry in [queue.gpu, queue.cpu].joined() where !afloat.contains(entry.job.id) {
+            let foot: CityWorldAnchor, tangent: CGVector
+            if let id = entry.primaryPlotID, let front = plan.telemetryFrontages[id] {
+                tangent = front.tangent
+                let anchor = front.worker, slot = entry.position
+                let shift = CGFloat((slot + 1) / 2) * pitch * (slot.isMultiple(of: 2) ? 1 : -1)
+                foot = .init(x: anchor.x + shift * tangent.dx, y: anchor.y + shift * tangent.dy, z: anchor.z)
+            } else {
+                let x = stop.x + CGFloat(shared % columns - columns / 2) * pitch, y = stop.y + CGFloat(shared / columns) * pitch
+                foot = .init(x: x, y: y, z: scape.groundZ(x: x, y: y)); tangent = .init(dx: 1, dy: 0)
+                shared += 1
+            }
+            result.append(CityAgentSystem.stagedCitizen(entry, at: foot, tangent: tangent, afloat: false, own: identity.isOwn(entry.job.user), date: date))
+        }
         // Rebuild in scape order when the sites, telemetry or installed plans change.
         // Reclamation, vacancies, life and power still vary within that interval.
         if activityIndices == nil {
@@ -3250,7 +3266,7 @@ final class CityWorldSimulation {
             reconcileCamps(&campground, scape.plots, date)
             agents.plans = worldState.motion.plans; agents.plans.begin(worldState.clock.step)
             var masons: [CityActivityCitizen] = []
-            let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
+            let activity = activities(&masons, world, d, policy, scape: scape, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
                 reduceMotion: still, scape: scape, sites: d.sites, campers: campground.memberIDs,
                 campSites: campCenters, relayOrders: relayOrders,
@@ -3266,7 +3282,7 @@ final class CityWorldSimulation {
                 pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
                 drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, busyPlotIDs: m.busyPlotIDs,
                 events: recentEvents, eventSerial: eventSerial, reduceMotion: still, celebrationPulse: d.celebrationPulse,
-                ruinTiers: d.ruinTiers, waitingByPlot: crewLedger.waitingByPlot, workerPace: crewLedger.workerPace, roster: campground,
+                ruinTiers: d.ruinTiers, workerPace: crewLedger.workerPace, roster: campground,
                 leisureIDs: leisure.residents(crewLedger.leisureIDs, campers: campground.memberIDs,
                     errands: crewLedger.errandIDs, drivers: crewLedger.drivers)),
                 stimuli: d.hazards, ferry: cars.ferry.portCall,
@@ -3282,13 +3298,9 @@ final class CityWorldSimulation {
             if presenting { d.publishStreet(worldState.snapshot(showcase: showcase)) } }
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
         // Catch-up still applies twilight, watch and chat state before the next step.
-        var people = agents.response(directives: d, date: date, still: still, presenting: presenting)
+        let people = agents.response(directives: d, date: date, still: still, presenting: presenting)
         CityFrameProfiler.stop(.agents, stepping)
         guard presenting else { return nil }
-        if d.sites.values.contains(where: { $0.economy.footfall < 1 }) {
-            people.removeAll { !d.power.admit($0) }
-            cars.limitToOpenFrontages(d.power)
-        }
         var framePlans = buildingPlans
         for (id, pose) in livePoses {
             let key = BuildingID(plotID: id, slot: 0)
@@ -3435,7 +3447,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   func activityText(for id: String, includesQueue: Bool = true) -> String { let rooms = occupiedRooms.count { $0.building.plotID == id }
     let queue = directives.telemetry.ledger
     var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
-    if includesQueue { text += " · \(queue.depth(id)) queued here" }
+    if includesQueue, queue.stagingDepth(id) > 0 { text += " · \(queue.stagingDepth(id)) queued here" }
     if let r = queue.reservations[id] {
       let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
       text += " · \(r.title): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
@@ -3747,26 +3759,21 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
          lastVerifiedAt: Date? = nil, verifiedIdle: Double = 0, uncertain: Bool = true, fortified: Bool = false, downFor: Double = 0) {
         (self.health, self.occupancy, self.uncertain, self.fortified) = (health, occupancy, uncertain, fortified)
         (self.lastConfirmedBusyAt, self.lastVerifiedAt) = (lastConfirmedBusyAt, lastVerifiedAt)
-        if occupancy == .free { axes[.jobless].seed(verifiedIdle) }
+        self.verifiedIdle = occupancy == .free ? verifiedIdle : 0
         if !fortified { axes[.down].seed(downFor) }
     }
-    // Economic vacancy is separate from outage damage and from machine load.
-    typealias Economy = CityStateStyle.Economy
-    var spare = Economy.none, reopening: Economy.Reopening?, work: Economy?
-    var economy: Economy {
-        guard let trade else { return .none }
-        return work ?? (occupancy == .free ? Economy(level: trade, vacant: Economy.slices) : spare)
+    // Local continuity is diagnostic only. It must never drive a finish, a
+    // building module, a lamp, or a count of people on the street.
+    var verifiedIdle = 0.0
+    var economy = CityStateStyle.Economy.none
+    struct Customer: Equatable, Sendable {
+        let id, jobID: String
     }
+    var customers = [Customer]()
+    var openingJob: String?, latestObservedStart: Date?
+    var arrivals = Set<String>()
+    var activeJobs, activeUsers: Int?
     var parked: DurationIntegrator { axes[.parked] }
-    var verifiedIdle: Double { occupancy == .free ? axes[.jobless].age : 0 }
-    var trade: CityStateStyle.Trade? {
-        guard !uncertain, !fortified, health == nil else { return nil }
-        switch occupancy {
-        case .allocated: return .open
-        case .free: return .init(seconds: verifiedIdle)
-        case .unknown, .reserved, .unavailable: return nil
-        }
-    }
     var downFor: Double { health == nil || fortified ? 0 : axes[.down].age }
     func duration(_ axis: LadderKit.Axis) -> DurationIntegrator { axes[axis] }
     mutating func updateDurations(node: ClusterNode, activity: SiteActivity, elapsed dt: Double, since: (Date) -> Double,
@@ -3793,7 +3800,6 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
         axes[.queue].step(x: waiting, dt: dt, wake: 300)
         advanceDeep(deep, node: node, dt: dt, held: held)
     }
-    var green: Double { occupancy == .free && health == nil && !fortified ? axes[.jobless].depth(tau: 1800) / log1p(672.0) : 0 }
     private var outageDepth: Double { axes[.down].depth(tau: 7200, delay: 7200) }
     var scorchTarget: UInt8 {
         UInt8(clamping: downFor > 7200 ? Int(200 * Curve.extend(outageDepth / log1p(5.0), headroom: 0.275)) : 0)
@@ -3806,23 +3812,15 @@ struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sen
             s <= 67 ? 0.1 + 0.15 * s / 67 : 0.25 + 0.20 * (s - 67) / 67
         return Wear(outage)
     }
-    // Quiet streets lose passing trade, not the roofs of healthy workshops.
-    var wear: Wear { max(Wear(axes[.jobless].depth(tau: 1800) / log1p(672.0)), structuralWear) }
-    var frontageWear: Wear { occupancy == .free || health != nil ? wear.voxelWear : 0 }
+    var green: Double { health?.dark == true && surfaceWear.footingsOnly ? min(1, outageDepth / log1p(672.0)) : 0 }
+    var wear: Wear { structuralWear }
     var surfaceWear: Wear { health == nil ? 0 : structuralWear.voxelWear }
 }
 final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
     private struct History: Codable, Equatable { var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
         var fortified: Bool?, down: Double?
-        // Only uninterrupted scheduler evidence can age unassigned floors.
-        // An allocation increase retains the age of the still-empty share.
-        var spareAge: Double?, spareBands: Int?
-        var former: SiteLifecycle.Economy {
-            if occupancy == .free { return .init(level: .init(seconds: idle), vacant: SiteLifecycle.Economy.slices) }
-            guard occupancy == .allocated, let age = spareAge, let bands = spareBands else { return .none }
-            return .init(level: .init(seconds: age), vacant: bands)
-        }
+        var lastHostAllocation: Date?
         mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date,
                               elapsed dt: Double, since: (Date) -> Double, jobEnd: Date?) {
             var outage = DurationIntegrator(age: down ?? 0)
@@ -3831,8 +3829,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             down = tier == nil ? nil : outage.age
             health = tier?.rawValue
             guard state != .unknown else { return }
-            // Old v1 records used idle for an outage. Never reinterpret that duration
-            // as greenery; actual returning tenants, by contrast, decay it over time.
+            // This interval is diagnostic only; verified accounting owns all finishes.
             let free = state == .free
             let freshVacancy = free && occupancy != .free
             var jobless = DurationIntegrator(age: freshVacancy || occupancy == .unavailable || tier != nil ? 0 : idle)
@@ -3857,10 +3854,16 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
     private var seeds: [String: (idle: Double, down: Double?)] = [:]
     private var durations: [Resource: DurationBank] = [:]
     private var writeEMA: [Resource: Double] = [:]
-    private var reopenings: [Resource: SiteLifecycle.Economy.Reopening] = [:]
+    private struct Census {
+        let stamp: Date, units: CityStateStyle.Economy.Units
+        let jobs: [ClusterJob], users: Int?
+        var openingJob: String?, latestStart: Date?
+        var arrivals = Set<String>()
+    }
+    private var connected: [String: Census] = [:]
     func inject(_ id: String, idle: Double = 0, down: Double? = nil) { seeds[id] = (idle, down) }
     init(defaults: UserDefaults? = nil, maximumGap: TimeInterval = 60) { (self.defaults, gap) = (defaults, maximumGap) }
-    func interrupt() { open.removeAll(keepingCapacity: true); reopenings.removeAll(keepingCapacity: true) }
+    func interrupt() { open.removeAll(keepingCapacity: true); connected.removeAll(keepingCapacity: true) }
     private func select(_ id: String) { guard source != id else { return }
         interrupt()
         if let defaults { let name = "city.site-history.v1." + Data(SHA256.hash(data: Data(id.utf8))).base64EncodedString()
@@ -3877,6 +3880,10 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         let s = o.snapshot, c = s.coverage, time = s.generatedAt, nodes = c?["nodes"]?.observedAt, jobs = c?["jobs"]?.observedAt
         let stamp = min(time, nodes ?? time, jobs ?? time), coverage = c?["reservations"], deadline = date.addingTimeInterval(5)
         let fresh = !s.hasMissingHubSchedulerData && current(time) && current(stamp) && (nodes ?? stamp) <= deadline && (jobs ?? stamp) <= deadline
+        // A missing jobs section hides the actors and counts, not an independently observed live allocation.
+        let nodeStamp = min(time, nodes ?? time)
+        let nodeFresh = !s.incomplete.contains("capacity.nodes") && (c == nil || c?["nodes"]?.isObserved == true)
+            && current(time) && current(nodeStamp) && (nodes ?? nodeStamp) <= deadline
         let gap = s.incomplete.contains("leases.leases") || coverage.map { $0.status != .complete || $0.observedAt.map(current) != true } == true
         let telemetry = o.telemetry.isEmpty ? s.telemetry ?? .empty : o.telemetry, measured = telemetry.freshness(at: date) == .fresh
         let leased = leases.protectedPlotIDs
@@ -3889,7 +3896,33 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
         let timedReservations = Set((s.reservations ?? []).map(\.name))
         let reserved = Set((s.reservationNodes ?? [:]).lazy.filter { !timedReservations.contains($0.key) }.flatMap(\.value))
         var hosts: [String: (tier: RuinTier?, planned: Bool)] = [:]
-        for n in [s.nodes, s.cpuNodes].joined() { hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance && !n.cityOutage) }
+        var census: [String: Census] = [:]
+        for n in [s.nodes, s.cpuNodes].joined() {
+            hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance && !n.cityOutage)
+            guard nodeFresh, n.status != .unknown, let units = SiteFacts.units(n) else { continue }
+            let stamp = nodeStamp
+            let active = fresh ? (scape.allocations.activeByHost[n.name] ?? []) : []
+            let users = active.contains { $0.user.isEmpty } ? nil : Set(active.lazy.map(\.user)).count
+            var sample = Census(stamp: stamp, units: units, jobs: active, users: users)
+            if let old = connected[n.name], stamp >= old.stamp, stamp <= old.stamp.addingTimeInterval(self.gap) {
+                sample.latestStart = old.latestStart
+                if stamp == old.stamp { sample.openingJob = old.openingJob; sample.arrivals = old.arrivals }
+                else if units.allocated > 0 {
+                    for job in active {
+                        guard !old.jobs.contains(where: { $0.id == job.id && $0.submittedAt == job.submittedAt && $0.startTime == job.startTime })
+                        else { continue }
+                        if let start = job.startTime {
+                            guard start >= old.stamp, start <= stamp else { continue }
+                            sample.latestStart = max(sample.latestStart ?? start, start)
+                        } else if old.units.allocated != 0 { continue }
+                        sample.arrivals.insert(job.id)
+                        if old.units.allocated == 0 && sample.openingJob == nil { sample.openingJob = job.id }
+                    }
+                }
+            }
+            census[n.name] = sample
+        }
+        connected = census
         func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?, slot: SlotTelemetry?) -> SiteLifecycle.Occupancy { let n = p.node
             if tier != nil || fortified { return tier?.dark == true ? .unavailable : .reserved }
             if p.facts.occupied { return .allocated }
@@ -3900,7 +3933,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
             guard p.gres?.used != nil, !n.gres.contains(where: { $0.profile == "mig" }) else { return .unknown }
             if jobEnd != nil, telemetry.isEmpty || measured, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
             guard slot?.isDeviceReading == true, let u = slot?.utilizationPercent else { return .unknown }
-            return (0...100).contains(u) ? .free : .unknown }
+            return u == 0 ? .free : .unknown }
         var result = [String: SiteLifecycle](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
         let calm = 1 - Curve.ss(0.08, 0.15, ClusterPressure.queue(s))
         func since(_ date: Date) -> Double { stamp.timeIntervalSince(date) }
@@ -3919,40 +3952,42 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                 let state = occupancy(p, tier, fortified: host.planned || scheduled, jobEnd: jobEnd, slot: slot)
                 uncertain = state == .unknown
                 if !uncertain && (elapsed != nil || row.verified != stamp) { next[id] = stamp }
-                let former = row.former
-                if state == .allocated {
-                    let fill = p.facts.scheduledFill
-                    let spare = fill > 0 ? SiteLifecycle.Economy.bands(1 - fill) : 0
-                    if former.vacant > spare && former.level != .open {
-                        reopenings[id] = .init(started: date, previous: former)
-                    }
-                    if spare > 0 {
-                        let prior = row.occupancy == .free ? row.idle : row.spareAge ?? 0
-                        row.spareAge = spare <= former.vacant ? prior + dt : 0
-                        row.spareBands = spare
-                    } else { row.spareAge = nil; row.spareBands = nil }
-                } else if state != .unknown {
-                    reopenings[id] = nil
-                    row.spareAge = nil; row.spareBands = nil
-                }
                 row.observe(state, tier, n, stamp, elapsed: dt, since: since, jobEnd: jobEnd)
                 if let seed = seeds[p.id] { (row.idle, row.down) = (state == .free ? seed.idle : 0, tier == nil ? nil : seed.down) }
                 row.fortified = host.planned ? true : nil }
+            if let sample = census[n.name], sample.units.allocated > 0, sample.stamp > (row.lastHostAllocation ?? .distantPast) {
+                row.lastHostAllocation = sample.stamp
+            }
             if row != old { (history[id], changed) = (row, true) }
             let tier = row.health.flatMap(RuinTier.init(rawValue:)), fortified = tier?.dark != true && (row.fortified == true || scheduled)
             var site = SiteLifecycle(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy,
                 lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified, uncertain: uncertain, fortified: fortified)
-            if !uncertain, site.occupancy == .allocated {
-                site.spare = row.former
-                if let job = reopenings[id] {
-                    if job.step(at: date) < SiteLifecycle.Economy.workSteps { site.reopening = job }
-                    else { reopenings[id] = nil }
+            // Missing samples may retain the previous verified reading; a positive
+            // device measurement explicitly contradicts an earlier free reading.
+            if site.uncertain, site.occupancy == .free, slot?.isDeviceReading == true,
+               let utilization = slot?.utilizationPercent, utilization > 0 { site.occupancy = .unknown }
+            if let current = census[n.name], current.stamp >= (row.verified ?? .distantPast) {
+                let primary = scape.allocations.plotIDsByHost[n.name]?.first == p.id
+                let local = p.isCivic ? current.units : .init(allocated: p.facts.occupied ? 1 : 0, total: 1)
+                site.economy = .measured(current.units, local: local, frontage: primary,
+                    history: n.allocationHistory, vacantSince: row.lastHostAllocation,
+                    operational: tier == nil && !fortified && site.occupancy != .reserved && !gap)
+                site.latestObservedStart = current.latestStart
+                if primary && site.economy.powered {
+                    site.openingJob = current.openingJob
+                    site.arrivals = current.arrivals
+                    site.customers = current.jobs.map { job in
+                        let key = "customer-\(p.id)-\(job.id)-\(String(describing: job.submittedAt))-\(String(describing: job.startTime))"
+                        return .init(id: key, jobID: job.id)
+                    }
+                }
+                if fresh, s.jobsScope != "owned_running_gpu", current.units.allocated == 0 || !current.jobs.isEmpty {
+                    site.activeJobs = current.jobs.count; site.activeUsers = current.users
                 }
             }
             let prior = durations[id]
             site.axes = prior ?? .zero
-            if row.occupancy == .free { site.axes[.jobless].seed(row.idle) }
-            else if !uncertain { site.axes[.jobless].step(x: 0, dt: dt, wake: 1800) }
+            if site.occupancy == .free { site.verifiedIdle = row.idle }
             if let down = row.down { site.axes[.down].seed(down) }
             else if !uncertain { site.axes[.down].step(x: 0, dt: dt, wake: 3600) }
             site.axes[.hazard] = world[p.id]?.hazard ?? .init()
@@ -3988,6 +4023,7 @@ struct AllocationLedger: Equatable, Sendable {
     struct Site: Equatable, Sendable { let jobs: [ClusterJob], mode: CityMode, binding: BindingConfidence
         var resource: GPUResource? }
     private(set) var byJobID: [String: [Allocation]] = [:], sites: [String: Site] = [:], plotIDsByHost: [String: [String]] = [:], jobs: [ClusterJob] = []
+    private(set) var activeByHost: [String: [ClusterJob]] = [:]
     func anchors(for jobID: String) -> [String] { byJobID[jobID]?.compactMap { $0.plotIDs.first } ?? [] }
     func primaryPlotID(for jobID: String) -> String? { byJobID[jobID]?.first { !$0.plotIDs.isEmpty }?.plotIDs.first }
     fileprivate func curbJobs(at id: String) -> Set<String> { Set((sites[id]?.jobs ?? []).lazy.filter { CityVehicleSystem.occupiesCurb($0) && primaryPlotID(for: $0.id) == id }.map(\.id)) }
@@ -3999,6 +4035,7 @@ struct AllocationLedger: Equatable, Sendable {
         } }
         jobs = unique.values.filter(\.holdsAllocation).sorted { $0.id < $1.id }
         for job in jobs { for host in hosts[job.id] ?? [] { assigned[host, default: []].append(job) } }
+        activeByHost = assigned
         for n in nodes { let ids = CityAtlasLayout.plotIDs(for: n), active = assigned[n.name] ?? []
             plotIDsByHost[n.name] = ids
             if n.kind == .cpu, let id = ids.first {
@@ -4015,8 +4052,34 @@ struct AllocationLedger: Equatable, Sendable {
         func matches(_ type: String?, _ i: Int) -> Bool { guard let type, !type.isEmpty else { return true }
             let g = n.gres[slots[i].group]
             return g.matches(type) || g.profile != "other" && g.profile != "mig" && GPUHardwareProfile.lookup(type).profile == g.profile }
+        // A sampled GPU index is useful only on a topology with a provable
+        // physical index space. Reject conflicting observations as a set;
+        // the ordinary aggregate allocator below still owns the exact count.
+        func validatedIndices() -> [Int: [Int]] {
+            guard n.gres.count == 1, n.gres[0].profile != "mig", let used = n.gres[0].used,
+                  used > 0, used <= slots.count else { return [:] }
+            var seen = Set<Int>(), result: [Int: [Int]] = [:]
+            for (j, job) in jobs.enumerated() {
+                if let existing = job.allocatedGPUs?[n.name] {
+                    for i in existing.compactMap(\.index) where !seen.insert(i).inserted { return [:] }
+                    continue
+                }
+                guard let indices = job.gpuIndices?[n.name] else { continue }
+                guard !indices.isEmpty, indices.count <= used,
+                      job.gpuRequests?.allSatisfy({ matches($0.type, 0) }) != false else { return [:] }
+                let hosts = SlurmParser.expandNodeList(job.nodeList)
+                guard hosts.contains(n.name), hosts.count == 1 ? job.requestedGPUCount == indices.count :
+                        (job.requestedGPUCount.map { $0 >= indices.count } == true) else { return [:] }
+                for i in indices where !slots.indices.contains(i) || !seen.insert(i).inserted { return [:] }
+                result[j] = indices
+            }
+            return seen.count <= used ? result : [:]
+        }
+        let sampled = validatedIndices()
         for (j, job) in jobs.enumerated() {
-            if let devices = job.allocatedGPUs?[n.name] { for d in devices {
+            if let indices = sampled[j] {
+                for i in indices { slots[i].owner = j; slots[i].physical = true; left[slots[i].group] -= 1 }
+            } else if let devices = job.allocatedGPUs?[n.name] { for d in devices {
                 if let i = d.index { guard ids.indices.contains(i), matches(d.type, i) else { continue }
                     if !slots[i].physical { left[slots[i].group] -= 1 }
                     slots[i] = Slot(group: slots[i].group, owner: slots[i].physical ? nil : j, physical: true)
@@ -4171,7 +4234,7 @@ struct ClusterState: Sendable {
                       clusterID: String, date: Date, tier: WeatherTier, previous: DeviceEvidence, leases: CityLeaseLedger,
                       queue: QueueLedger, world: [String: PlotState], fresh: GPUTelemetryFreshness, layoutChanged: Bool) -> Self {
         var state = Self(), mood = ClusterMood.Builder(count: scape.plots.count), score: Float = 0
-        state.vitals.pendingJobs = observation.snapshot.gpuPending.count
+        state.vitals.pendingJobs = queue.gpu.count
         let telemetry = observation.telemetry
         let cues = CityTelemetryDirectives.reduce(scape: scape, telemetry: telemetry, fresh: fresh, date: date,
                 observation: observation, identity: identity, leases: leases, queueLedger: queue) { emit in
@@ -4182,7 +4245,7 @@ struct ClusterState: Sendable {
                 state.signals.record(p, site)
                 CityWorldDirector.KaijuLure.consider(p, node, burn: site.axes[.burn], score: &score, best: &state.signals.thermal)
                 let wear = site.surfaceWear
-                if site.frontageWear > 0 { state.roads[id] = site.frontageWear }
+                if wear > 0 { state.roads[id] = wear }
                 if wear.shellLost { state.reclaimed.insert(id) }
                 if p.isClearedGPU(ruin: site.health, site: site) { state.vacancies.insert(id) }
                 if layoutChanged { state.eras[id] = CityRuntimeEra(node: p.node) }
@@ -4237,12 +4300,9 @@ struct QueueLedger: Equatable, Sendable {
     enum Size: Equatable, Sendable { case single, tandem, heavy, distributed }
     enum Wait: Equatable, Sendable { case arriving, boarding, moderate, starved, held, locked }
     struct Entry: Equatable, Sendable {
-        let job: PendingJob, plotIDs: [String], perimeter: [String], primaryHost: String?, position: Int, size: Size, isHighway, boarding: Bool
-        var scope: String { guard let primaryHost else { return isHighway ? "Works Gate" : "Target unavailable" }
-            if job.reqNodes?.isEmpty == false { return primaryHost }
-            return primaryHost + (job.schedNodes?.isEmpty == false ? " (scheduler forecast)" : job.reservation?.isEmpty == false ? " (reserved)" : " (eligible)")
-        }
-        var primaryPlotID: String? { plotIDs.first }
+        let job: PendingJob, plotIDs: [String], primaryHost: String?, position: Int, size: Size, isHighway, boarding: Bool
+        var scope: String { primaryHost ?? "Shared stop · \(job.partition ?? "unspecified partition")" }
+        var primaryPlotID: String? { primaryHost == nil ? nil : plotIDs.first }
         var trailers: Int { switch size { case .single: 0; case .tandem: 1; case .heavy, .distributed: 2 } }
         fileprivate static func held(_ key: String) -> Bool { key.hasPrefix("dependency") || key.hasPrefix("jobheld") }
         func wait(at date: Date) -> Wait { let reason = Self.reasonKey(job)
@@ -4269,6 +4329,23 @@ struct QueueLedger: Equatable, Sendable {
     private var blockers: [FullNodeBlocker] = []
     func fullNodeBlocker(for plot: CityPlot) -> FullNodeBlocker? { guard !plot.isCivic else { return nil }
         return blockers.first { $0.host == plot.node.name && ($0.profile == nil || $0.profile == plot.gres?.profile) } }
+    func sharedStop(for plot: CityPlot) -> String? {
+        let node = plot.node, resource = plot.gres
+        var rows = 0, typed = 0, generic = 0
+        for entry in (plot.isCivic ? cpu : gpu) where entry.primaryHost == nil {
+            if let partition = entry.job.partition, !node.partitions.isEmpty,
+               !node.partitions.contains(where: { $0.caseInsensitiveCompare(partition) == .orderedSame }) { continue }
+            rows += 1
+            if let resource {
+                let requested = Self.profiles(entry.job)
+                if requested.contains(resource.profile) { typed += 1 }
+                if requested.isEmpty { generic += 1 }
+            }
+        }
+        guard rows > 0 else { return nil }
+        let detail = resource.map { " · \(typed) requesting \($0.gpuType) · \(generic) unspecified" } ?? ""
+        return "Shared stop: \(rows) pending rows\(detail) · Not assigned here"
+    }
     private static func reservationHosts(_ s: ClusterSnapshot) -> [String: Set<String>] {
         var named = s.reservationNodes ?? [:]
         for r in s.reservations ?? [] where r.end > r.start { named[r.name, default: []].formUnion(r.nodes) }
@@ -4405,13 +4482,15 @@ struct QueueLedger: Equatable, Sendable {
                         release = seconds }
                     return (n.name, ids, release)
                 }.sorted { ($0.release, $0.host) < ($1.release, $1.host) } : []
-                // Every eligible host can take the job; only the first hosts carry its visible staging.
-                let viable = matches.count >= nodes ? matches : [], host = viable.first?.host
+                // Eligibility still informs the scheduler handoff. A forecast,
+                // reservation or singleton match does not place a waiting party.
+                let viable = matches.count >= nodes ? matches : []
+                let host = j.reqNodes?.count == 1 && nodes == 1 ? viable.first?.host : nil
                 let size: Size = nodes > 1 ? .distributed : count >= 4 ? .heavy : count >= 2 ? .tandem : .single
-                let plots = viable.flatMap(\.ids), perimeter = size == .distributed ? viable.prefix(nodes).map { $0.ids[0] } : []
+                let plots = viable.flatMap(\.ids)
                 let slot = host.map { ranks[$0, default: 0] } ?? (civic ? cpuRank : highway.count)
                 if civic && host == nil { cpuRank += 1 }
-                for m in viable.prefix(nodes) { ranks[m.host, default: 0] += 1 }
+                if let host { ranks[host, default: 0] += 1 }
                 let reason = Entry.reasonKey(j)
                 let canBoard = !Entry.held(reason) && !["reqnodenotavail", "partitiondown", "assocgrp", "assocmax", "qosgrp", "qosmax"].contains(where: reason.hasPrefix)
                 var boarding = false
@@ -4422,21 +4501,20 @@ struct QueueLedger: Equatable, Sendable {
                     if let start = (earliest.map { min($0, targetOpening ?? $0) } ?? targetOpening) {
                         boarding = start <= date
                         observe(start) } }
-                let entry = Entry(job: j, plotIDs: plots, perimeter: perimeter, primaryHost: host, position: slot, size: size, isHighway: !civic && !directed, boarding: boarding)
+                let entry = Entry(job: j, plotIDs: plots, primaryHost: host, position: slot, size: size, isHighway: !civic && host == nil, boarding: boarding)
                 entries[j.id] = entry
                 if civic {
                     cpu.append(entry)
                     if (entry.primaryPlotID.map { stagedDepths[$0, default: 0] } ?? slot) < 3 { cpuBoatEntries.append(entry) } }
-                else { gpu.append(entry); if !directed { highway.append(entry); highwaySlots += 1 + entry.trailers } }
+                else { gpu.append(entry); if entry.isHighway { highway.append(entry); highwaySlots += 1 + entry.trailers } }
                 if let id = entry.primaryPlotID {
                     if stagingLeads[id].map({ boarding && !$0.boarding }) != false { stagingLeads[id] = entry }
                     stagedDepths[id, default: 0] += 1
-                    if !civic && ((slot == 0 && size == .heavy) || size == .distributed) { convoys.append(entry) } }
-                let free = max(1, plots.count { allocations.sites[$0]?.mode == .vacant })
-                let pressure = Double(count) / Double(free)
-                for id in plots {
-                    depths[id, default: 0] += 1
-                    demand[id, default: .init()].pressure += pressure
+                    if !civic && slot == 0 && size == .heavy { convoys.append(entry) } }
+                for id in plots { depths[id, default: 0] += 1 }
+                if let id = entry.primaryPlotID {
+                    let free = max(1, plots.count { allocations.sites[$0]?.mode == .vacant })
+                    demand[id, default: .init()].pressure += Double(count) / Double(free)
                     if let date = j.submittedAt, date < (demand[id]?.oldest ?? .distantFuture) { demand[id]?.oldest = date }
                 }
                 if canBoard { candidates.formUnion(plots) } } }
@@ -4505,11 +4583,10 @@ struct CityTelemetryDirectives: Equatable, Sendable {
             } else if key.hasPrefix("reservation") || key.hasPrefix("begintime") {
                 kind = .reservation
                 if let entry = staging.entries[j.id] {
-                    targets.formUnion(entry.plotIDs)
-                    if let primary = entry.primaryPlotID { queueReservationPlotIDs.insert(primary) }
-                    queueReservationPlotIDs.formUnion(entry.perimeter) } } else {
+                    if let primary = entry.primaryPlotID { targets.insert(primary); queueReservationPlotIDs.insert(primary) }
+                } } else {
                 kind = .blocked
-                targets.formUnion(staging.entries[j.id]?.plotIDs ?? [])
+                if let primary = staging.entries[j.id]?.primaryPlotID { targets.insert(primary) }
                 if targets.isEmpty, !quota, !key.hasPrefix("reqnodenotavail"), !key.hasPrefix("partitiondown") { continue } }
             queue[j.id] = .init(kind: kind, targetPlotIDs: targets.sorted(), reason: j.reason, isQuota: quota, startEstimate: j.startEstimate)
         } }
@@ -4575,7 +4652,7 @@ struct SiteActivity: Equatable, Sendable {
         let facts = plot.facts, n = plot.node
         hostAllocation = facts.hostAllocation
         measuredCompute = slot?.utilizationPercent.flatMap { (0...100).contains($0) ? $0 / 100 : nil }
-        let duty = n.trend?.duty30m.flatMap { (0...1).contains($0) ? $0 : nil }
+        let duty = ClusterPressure.recentDuty(n)
         verifiedCompute = slot?.isDeviceReading == true ? measuredCompute ?? duty : duty
         demand = facts.mode == .closed ? 0 : measuredCompute ?? duty ?? facts.allocatedCompute ?? 0
         if plot.isCivic { memory = facts.ramFraction }

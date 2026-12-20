@@ -70,6 +70,21 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(ledger, AllocationLedger(snapshot: snapshot(Array(hosts.reversed()))))
     }
 
+    func testPublishedIndicesRequireMatchingTopologyAndUnambiguousCounts() throws {
+        var first = job("a", count: 2), other = job("b", count: 1)
+        first.gpuIndices = ["n1": [2, 6]]
+        other.gpuIndices = ["n1": [4]]
+        let pinned = AllocationLedger(snapshot: snapshot([node([first, other], used: 3)]))
+        XCTAssertEqual(pinned.byJobID[first.id]?.first?.deviceIndices, [2, 6])
+        XCTAssertEqual(pinned.byJobID[other.id]?.first?.deviceIndices, [4])
+        for bad in [[2, 4], [1, 1], [0, 8], [0], [0, 1, 2]] {
+            first.gpuIndices = ["n1": bad]
+            let unknown = AllocationLedger(snapshot: snapshot([node([first, other], used: 3)]))
+            XCTAssertEqual(unknown.sites.values.count { $0.mode == .lit }, 3)
+            XCTAssertEqual(unknown.byJobID[first.id]?.first?.deviceIndices, [])
+        }
+    }
+
     func testUnknownCapacityAndConflictingIndicesDoNotInventBindings() {
         let unknown = AllocationLedger(snapshot: snapshot([node([job("a")], used: nil)]))
         XCTAssertEqual(unknown.byJobID["a"]?.first?.binding, .hostOnly)
@@ -252,7 +267,7 @@ final class CityEconomyIntegrationTests: XCTestCase {
         let frame = world.frame(scape: scape, staticPaths: .init(scape: scape), date: now.addingTimeInterval(4),
                                 band: .city, reduceMotion: false)
         let free = scape.plots.filter { $0.mode == .vacant }.sorted { $0.gpuIndex < $1.gpuIndex }
-        XCTAssertEqual(free.compactMap { world.sites[$0.id]?.wear.band }, WearBand.allCases)
+        XCTAssertEqual(free.compactMap { world.sites[$0.id]?.wear.band }, Array(repeating: .maintained, count: free.count))
         for plot in free {
             XCTAssertTrue(plot.node.jobs.isEmpty)
             XCTAssertEqual(frame.runtimeEra(plotID: plot.id), .idle)

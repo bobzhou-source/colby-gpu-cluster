@@ -1733,22 +1733,13 @@ struct RoomEmissionMask: Hashable, Sendable {
     var bits: [UInt64] = [], tint = material.warm, boost = 0
     if powered, let plan, plan.operational || (plan.look.remodel && plan.scaffold != nil), !plan.rooms.isEmpty {
       let count = plan.rooms.count
-      if let pavilion = plan.pavilion {
-        let fill = min(1, max(0, busy))
-        var remaining = Int((Float(count) * fill).rounded(.up))
-        if remaining > 0 {
-          bits = Array(repeating: 0, count: (count + 63) / 64)
+      if plan.pavilion != nil {
+        let fill = min(1, max(0, busy)), lit = Int((Float(count) * fill).rounded(.up))
+        if lit > 0 {
+          bits = Array(repeating: UInt64.max, count: lit / 64)
+          if lit % 64 != 0 { bits.append((UInt64(1) << (lit % 64)) - 1) }
           tint = CityWindowLight.roomTint(busy: fill)
-          boost = 51 + Int((48 * fill).rounded())
-          // An odd stride permutes the power-of-two domain without sorting or repeating rooms.
-          let seed = Int(pavilion.design.seed), step = 13 + 2 * ((seed >> 4) & 15)
-          let domain = 1 << (Int.bitWidth - (count - 1).leadingZeroBitCount)
-          for rank in 0..<domain {
-            let i = (rank * step + seed) & (domain - 1)
-            guard i < count else { continue }
-            bits[i >> 6] |= 1 << (i & 63)
-            remaining -= 1
-            if remaining == 0 { break } } }
+          boost = 51 + Int((48 * fill).rounded()) }
       } else { for room in plan.rooms where occupied.contains(room.id) {
         if bits.isEmpty { bits = Array(repeating: 0, count: (count + 63) / 64) }
         bits[room.id.index >> 6] |= 1 << (room.id.index & 63) } } }

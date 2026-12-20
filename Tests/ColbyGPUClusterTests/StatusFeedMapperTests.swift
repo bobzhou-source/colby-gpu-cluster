@@ -18,6 +18,54 @@ final class StatusFeedMapperTests: XCTestCase {
 
     // MARK: - Fixture mapping
 
+    func testAllocationHistoryAndDeviceBindingsSurviveSnapshotCache() throws {
+        let data = Data(#"""
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-18T00:01:00Z",
+         "nodes":[{"name":"n1","state":"MIXED","gpu_type":"h200","gpus_total":4,"gpus_used":2,
+           "allocation_history":{"resource":"gpu","as_of":"2026-12-18T00:00:00Z","covered_from":"2026-12-11T00:00:00Z",
+             "last_alloc_start_at":"2026-12-17T23:15:00Z","last_alloc_end_at":null,
+             "windows":{"24h":{"status":"complete","covered_seconds":86400,"jobs":3,"users":2,"starts":2,
+                         "allocated_unit_seconds":7200,"idle_seconds":81900,"idle_tail_seconds":0,"eligible_seconds":null},
+                        "7d":{"status":"complete","covered_seconds":604800,"jobs":20,"users":null,"starts":17,
+                         "allocated_unit_seconds":null,"idle_seconds":111111,"idle_tail_seconds":0}}}},
+          {"name":"n2","state":"idle","gpus_total":1,"gpus_used":0}],
+         "cpu_nodes":[{"name":"c1","state":"idle","cpus_total":32,"cpus_alloc":0,
+           "allocation_history":{"resource":"cpu","as_of":"2026-12-18T00:00:00Z","covered_from":"2026-12-17T00:00:00Z",
+             "last_alloc_start_at":null,"last_alloc_end_at":"2026-12-17T12:00:00Z",
+             "windows":{"24h":{"status":"complete","covered_seconds":86400,"jobs":1,"users":1,"starts":1,
+                         "allocated_unit_seconds":14400,"idle_seconds":82800,"idle_tail_seconds":43200},
+                        "7d":{"status":"partial","covered_seconds":86400,"jobs":1,"users":1,"idle_seconds":82800}}}},
+          {"name":"c2","state":"idle","cpus_total":32,"cpus_alloc":0,
+           "allocation_history":{"resource":"cpu","as_of":"2026-12-18T00:00:00Z","covered_from":"2026-12-17T12:00:00Z",
+             "windows":{"24h":{"status":"partial","covered_seconds":43200,"users":0,"idle_seconds":0},
+                        "7d":{"status":"unavailable","covered_seconds":null,"idle_tail_seconds":0}}}}],
+         "jobs":[{"id":"42","nodes":["n1"],"user":"alice","state":"RUNNING","gpus":2,"gpu_indices":{"n1":[1,3]}}]}
+        """#.utf8)
+        let snapshot = try StatusFeedMapper.snapshot(from: data)
+        let host = try XCTUnwrap(snapshot.nodes.first { $0.name == "n1" })
+        let gpu = try XCTUnwrap(host.allocationHistory)
+        XCTAssertEqual(gpu.resource, .gpu)
+        XCTAssertEqual(gpu.day.complete?.jobs, 3); XCTAssertEqual(gpu.day.users, 2); XCTAssertEqual(gpu.day.starts, 2)
+        XCTAssertEqual(gpu.day.allocatedUnitSeconds, 7200); XCTAssertEqual(gpu.day.idleTailSeconds, 0)
+        XCTAssertEqual(gpu.week.complete?.idleSeconds, 111111); XCTAssertNil(gpu.week.users)
+        XCTAssertNil(gpu.week.allocatedUnitSeconds); XCTAssertNil(gpu.day.eligibleSeconds)
+        XCTAssertEqual(gpu.lastAllocStartAt, gpu.asOf - 2700); XCTAssertNil(gpu.lastAllocEndAt)
+        XCTAssertNil(snapshot.nodes.first { $0.name == "n2" }?.allocationHistory)
+        XCTAssertEqual(host.jobs.first?.gpuIndices?["n1"], [1, 3])
+        let cpu = try XCTUnwrap(snapshot.cpuNodes.first { $0.name == "c1" }?.allocationHistory)
+        XCTAssertEqual(cpu.resource, .cpu); XCTAssertEqual(cpu.day.complete?.idleTailSeconds, 43200)
+        XCTAssertEqual(cpu.lastAllocEndAt, cpu.asOf - 43200)
+        XCTAssertEqual(cpu.week.status, .partial); XCTAssertNil(cpu.week.complete); XCTAssertNil(cpu.week.idleSeconds)
+        let incomplete = try XCTUnwrap(snapshot.cpuNodes.first { $0.name == "c2" }?.allocationHistory)
+        XCTAssertEqual(incomplete.week.status, .unavailable); XCTAssertNil(incomplete.week.idleTailSeconds)
+        XCTAssertNil(incomplete.day.users); XCTAssertNil(incomplete.day.idleSeconds)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = ClusterSource.statusPage(url: "https://example.edu/status.json")
+        ClusterSnapshotCache.save(snapshot, to: url, source: source, fromHub: true)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: source), snapshot)
+    }
+
     func testLegacyFeedKeepsSnapshotBytesAndRoundTrips() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","nodes":[

@@ -3777,7 +3777,7 @@ extension Locomotion {
     if phase == .sweeping && b.kind == .hazmat { return false }
     let center = pos(b.plot == 0 ? f.center(c.target) : f.perimeterRects[Int(b.plot)].cityCenter, b.p.z)
     let hull = c.groundHull(1)
-    var best = Int.max, score: Float = 0, goal = b.p
+    var best = Int.max, score: Float = 0, goal = b.p, checkpoint = false
     for i in z.blueprint where removing ? f.sealed[i] > 0 && f.barrierRefs[i] == 1 : f.sealed[i] < 255 {
       let p = pos(f.center(i), b.p.z)
       var risk = 0
@@ -3786,7 +3786,11 @@ extension Locomotion {
           if distance(p, pos(threats.positions[j], p.z)) <= 6 { risk += 1 }
           return false } }
       let rank = Float(1 + risk) * (f.flags[i] & WorldField.walled != 0 && f.sealed[i] < 200 ? 2 : 1) / (1 + distance(b.p, p))
-      guard rank > score || rank == score && i < best else { continue }
+      // A reservation closes the road first. A nearer occupied frontage
+      // must not monopolize both builders while the gate remains open.
+      let gate = b.kind == .worker && f.flags[i] & WorldField.road != 0
+      guard gate != checkpoint ? gate : rank > score || rank == score && i < best else { continue }
+      if b.kind == .worker, !removing, !canBuild(i, f) { continue }
       // The outer diagonals clear both wall strips and leave room to wield a block.
       let outward = p - center, x: Float = outward.x < 0 ? -0.61 : 0.61, y: Float = outward.y < 0 ? -0.61 : 0.61
       for corner in 0..<4 {
@@ -3794,7 +3798,7 @@ extension Locomotion {
         guard removing || simd_dot(xy(outward), xy(shift)) >= 0,
               let q = dry(p + shift, f), b.kind != .worker || walkable(from: q, to: q, field: f),
               hull.map({ $0.push(q, radius: b.kind.trait.radius) == q }) != false else { continue }
-        (best, score, goal) = (i, rank, q)
+        (best, score, goal, checkpoint) = (i, rank, q, gate)
         break
       }
     }

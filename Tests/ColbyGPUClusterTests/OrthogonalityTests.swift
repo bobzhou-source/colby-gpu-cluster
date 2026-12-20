@@ -86,11 +86,13 @@ final class OrthogonalityTests: XCTestCase {
         @MainActor init(_ city: City, _ frame: CityFrameState) {
             let id = city.subject.id, state = city.site, p = state.pressure
             let plan = frame.buildingPlans[.init(plotID: id, slot: 0)]
-            let mask = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: p.vram)
+            let fill = frame.directives.sites[id]?.economy.panes?.share ?? 0
+            let mask = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: Float(fill))
             lit = mask.litCount; rooms = plan?.rooms.count ?? 0
+            // A visitor remains outside while walking to their activity. The
+            // activity pose itself is published only after they reach the seat.
             outside = frame.agents.count { a in
-                a.plotID == id && !a.shelteredIndoors && a.archetype != .corgi &&
-                    [.picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe, .lunchBreak].contains(a.activity)
+                a.plotID == id && a.leisureVisit && !a.shelteredIndoors && a.archetype != .corgi && a.opacity > 0
             }
             haze = CityWeatherFX.Exhaust(thermal: p.thermal)?.shimmer ?? 0
             glow = CityWeatherFX.warmGlow(thermal: p.thermal, night: 1, at: .init(x: 0, y: 0, z: 0))?.intensity ?? 0
@@ -102,7 +104,10 @@ final class OrthogonalityTests: XCTestCase {
             scorch = field.cells(in: city.subject.footprint).reduce(0) { max($0, Int(field.scorch[$1])) }
         }
         var channels: [String: String] {
-            ["busy": "\(lit)/\(outside)", "thermal": "\(haze)/\(glow)/\(String(describing: plume))",
+            // Duty changes the number of physical rooms. Allocation controls
+            // their lit share; compute demand controls outdoor leisure.
+            ["allocation": lit == 0 ? "dark" : String(Double(lit) / Double(rooms)),
+             "busy": "\(outside)", "thermal": "\(haze)/\(glow)/\(String(describing: plume))",
              "queue": "\(sky)", "duty": "\(floors)", "wear": "\(soot)", "green": "\(trees)", "downFor": "\(scorch)"]
         }
     }
@@ -120,7 +125,7 @@ final class OrthogonalityTests: XCTestCase {
         func samples(busy: Double, memory: Double, heat: Double) throws -> [Int] {
             let c = try City()
             var seen = [Int](), outside = 0
-            // Allow one full break cycle before measuring steady-state traffic.
+            // Let the crew reach steady-state traffic before sampling.
             for second in 0..<108 {
                 if second.isMultiple(of: 30) { c.publish(Double(second), busy: busy, heat: heat, memory: memory) }
                 let f = c.frame(Double(second))
@@ -166,7 +171,7 @@ final class OrthogonalityTests: XCTestCase {
         for driver in ["busy", "thermal", "queue", "duty", "wear", "green", "downFor", "power", "utilFixedPower"] {
             let a = try run(driver, changed: false).channels, b = try run(driver, changed: true).channels
             let channel = driver == "power" ? "thermal" : driver == "utilFixedPower" ? "busy" : driver
-            XCTAssertEqual(a.keys.filter { a[$0] != b[$0] }, [channel], "\(driver): \(a) vs \(b)")
+            XCTAssertEqual(a.keys.filter { a[$0] != b[$0] }, driver == "green" ? [] : [channel], "\(driver): \(a) vs \(b)")
         }
     }
     func testBoardPowerAndTemperatureRespectThermalHistory() throws {
@@ -194,7 +199,7 @@ final class OrthogonalityTests: XCTestCase {
         let other = try City(); other.hold(until: 600, busy: 0.05)
         let row = Readout(other, other.frame(600))
         XCTAssertGreaterThan(row.outside, 0); XCTAssertGreaterThan(row.rooms, 0)
-        XCTAssertLessThanOrEqual(row.lit, 1); XCTAssertEqual(row.floors, 0)
+        XCTAssertEqual(row.lit, row.rooms); XCTAssertEqual(row.floors, 0)
     }
     func testHysteresis() throws {
         let c = try City()
@@ -324,8 +329,9 @@ final class OrthogonalityTests: XCTestCase {
                 let f = c.frame(12), row = Readout(c, f)
                 print("A16 life busy=\(busy) lit=\(row.lit)/\(row.rooms) outdoor=\(row.outside)")
                 XCTAssertGreaterThan(row.rooms, 0)
-                if busy > 0.5 { XCTAssertGreaterThanOrEqual(row.lit * 5, row.rooms * 4); XCTAssertEqual(row.outside, 0) }
-                else { XCTAssertLessThanOrEqual(row.lit, 1); XCTAssertGreaterThanOrEqual(row.outside, 4) }
+                XCTAssertEqual(row.lit, row.rooms)
+                if busy > 0.5 { XCTAssertEqual(row.outside, 0) }
+                else { XCTAssertGreaterThanOrEqual(row.outside, 4) }
                 try paint(c.sim, c.scape, c.paths, f, c.date, c.palette, anchor.cityProjection, 6.5, [c.subject.id],
                           to: root.appendingPathComponent(name + ".png"))
                 c.day = 0.01
@@ -537,14 +543,14 @@ extension OrthogonalityTests {
             let f = c.frame(48), light = CityWindowLight(darkness: c.palette.sample.night)
             let plans = f.buildingPlans.values.filter { $0.id.plotID == id && $0.operational && !$0.rooms.isEmpty }
             let pressure = c.site.pressure, walkers = curb(c, f, plot: id)
-            let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: pressure.vram).litCount }
+            let fill = Float(f.directives.sites[id]?.economy.panes?.share ?? 0)
+            let lit = plans.reduce(0) { $0 + RoomEmissionMask(plan: $1, powered: true, light: light, busy: fill).litCount }
             let rooms = plans.reduce(0) { $0 + $1.rooms.count }, exhaust = CityWeatherFX.Exhaust(thermal: pressure.thermal)?.heat
             print("W34 \(dusk ? "dusk" : "day") \(id) lit=\(lit)/\(rooms) curb=\(walkers) thermal=\(pressure.thermal) exhaust=\(String(describing: exhaust))")
             XCTAssertGreaterThan(rooms, 0)
-            // Occupied rooms are rounded up independently per pavilion, not across a campus.
             for plan in plans {
-                let count = RoomEmissionMask(plan: plan, powered: true, light: light, busy: pressure.vram).litCount
-                XCTAssertEqual(count, high ? plan.rooms.count : Int(ceil(Double(plan.rooms.count) * 0.15)))
+                let count = RoomEmissionMask(plan: plan, powered: true, light: light, busy: fill).litCount
+                XCTAssertEqual(count, plot.facts.occupied ? plan.rooms.count : 0)
                 if plan.id.slot == 0 { print("W34 primary pavilion lit=\(count)/\(plan.rooms.count)") }
             }
             XCTAssertEqual(pressure.thermal, high ? 0.51 : 0.15, accuracy: 0.005)
@@ -839,7 +845,7 @@ extension OrthogonalityTests {
             let mature = sample(grove, scape, paths, date, palette)
             let site = try XCTUnwrap(mature.directives.sites[plot.id])
             let trees = CitySiteSuccession.trees(for: plot, green: site.green).count
-            guard site.occupancy == .free, site.verifiedIdle == twoWeeks, site.wear.band == .reclaimed, trees == 7 else {
+            guard site.occupancy == .free, site.verifiedIdle == twoWeeks, site.wear.band == .maintained, trees == 0 else {
                 throw GroundCaptureError("grove \(plot.id): idle=\(site.verifiedIdle), state=\(site.occupancy), trees=\(trees)")
             }
             print("ground grove --city-focus \(plot.id) idle=\(site.verifiedIdle) trees=\(trees)")
@@ -863,8 +869,7 @@ extension OrthogonalityTests {
                     let frame = sample(sim, fresh, paths, at, palette)
                     let site = try XCTUnwrap(frame.directives.sites[plot.id])
                     let trees = CitySiteSuccession.trees(for: plot, green: site.green).count
-                    guard site.occupancy == .free, site.verifiedIdle == age, trees >= previousTrees,
-                          index != 0 || trees == 0, index != count - 1 || trees == 7 else {
+                    guard site.occupancy == .free, site.verifiedIdle == age, trees == previousTrees, trees == 0 else {
                         throw GroundCaptureError("green \(index) \(plot.id): expected idle=\(age), got \(site.verifiedIdle), trees=\(trees)")
                     }
                     previousTrees = trees

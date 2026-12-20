@@ -282,7 +282,33 @@ enum StatusFeedMapper {
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
             schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]),
             cpuHardware: gres.isEmpty ? cpuHardware(entry["cpu_hardware"]) : nil,
-            hostTelemetry: hostTelemetry(entry, details: details))
+            hostTelemetry: hostTelemetry(entry, details: details),
+            allocationHistory: allocationHistory(entry["allocation_history"], resource: gres.isEmpty ? .cpu : .gpu))
+    }
+    private static func allocationHistory(_ raw: Any?, resource: NodeComputeKind) -> AllocationHistory? {
+        guard let row = raw as? [String: Any], string(row["resource"]) == resource.rawValue,
+              let stamp = ISO8601Parsing.date(row["as_of"]), let windows = row["windows"] as? [String: Any] else { return nil }
+        func date(_ key: String) -> Date? { ISO8601Parsing.date(row[key]).flatMap { $0 <= stamp ? $0 : nil } }
+        let from = date("covered_from")
+        func window(_ key: String, seconds: Int) -> AllocationHistory.Window {
+            guard let fields = windows[key] as? [String: Any],
+                  let name = string(fields["status"]), let status = SnapshotSectionCoverage.Status(rawValue: name)
+            else { return .init(status: .unavailable, coveredSeconds: nil) }
+            func metric(_ name: String) -> Int? { integer(fields[name]).nonNegative }
+            func duration(_ name: String) -> Int? { metric(name).flatMap { $0 <= seconds ? $0 : nil } }
+            let covered = duration("covered_seconds")
+            guard status == .complete, covered == seconds, let from, from.addingTimeInterval(Double(seconds)) <= stamp else {
+                return .init(status: status == .complete ? .partial : status, coveredSeconds: covered)
+            }
+            return .init(status: status, coveredSeconds: covered, jobs: metric("jobs"), users: metric("users"),
+                         starts: metric("starts"), allocatedUnitSeconds: metric("allocated_unit_seconds"),
+                         idleSeconds: duration("idle_seconds"), idleTailSeconds: duration("idle_tail_seconds"),
+                         eligibleSeconds: duration("eligible_seconds"))
+        }
+        return .init(resource: resource, asOf: stamp, coveredFrom: from,
+                     lastAllocStartAt: date("last_alloc_start_at"), lastAllocEndAt: date("last_alloc_end_at"),
+                     day: window("24h", seconds: AllocationHistory.daySeconds),
+                     week: window("7d", seconds: AllocationHistory.weekSeconds))
     }
     private static func hostTelemetry(_ entry: [String: Any], details: SnapshotSectionCoverage?) -> HostTelemetry? {
         guard details?.status != .unavailable else { return nil }
@@ -403,6 +429,11 @@ enum StatusFeedMapper {
             dependency: string(entry["dependency"]),
             reservation: string(entry["reservation"]),
             allocatedGPUs: allocatedGPUs(from: entry["allocated_gpus"]),
+            gpuIndices: (entry["gpu_indices"] as? [String: Any])?.compactMapValues { raw -> [Int]? in
+                guard let rows = raw as? [Any], !rows.isEmpty else { return nil }
+                let indices = rows.compactMap { integer($0).nonNegative }
+                return indices.count == rows.count && Set(indices).count == indices.count ? indices : nil
+            },
             startTime: state == "PENDING" ? nil : ISO8601Parsing.date(entry["start_time"]),
             startEstimate: ISO8601Parsing.date(entry["start_estimate"]) ?? (state == "PENDING"
                 ? ISO8601Parsing.date(entry["start_time"]) ?? ISO8601Parsing.date(entry["begin_time"]) : nil),

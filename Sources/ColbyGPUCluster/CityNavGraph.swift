@@ -378,6 +378,15 @@ struct CityPathGraph: Sendable {
         vehicleGrid.insert(vehicleEdges.count, CGRect.citySpan(a, b).cityInset(-half))
         vehicleEdges.append((a, b, half)) }
 
+    /// Walking routes can cross a road; a staffed post must leave the entire
+    /// driving envelope clear, including crosswalks, driveways and parking aisles.
+    func clearsVehicleLanes(at p: CGPoint, radius: CGFloat) -> Bool {
+        !vehicleGrid.visit(p, p, margin: radius) { i in
+            let edge = vehicleEdges[i]
+            return cityPointSegmentDistance(p, edge.a, edge.b) < edge.half + radius
+        }
+    }
+
     /// Distance to open foot edges, conservatively reduced by any nearby vehicle envelope.
     /// A finite `limit` asks only whether the required local clearance has been reached.
     func clearance(at p: CGPoint, upTo limit: CGFloat = .infinity) -> CGFloat {

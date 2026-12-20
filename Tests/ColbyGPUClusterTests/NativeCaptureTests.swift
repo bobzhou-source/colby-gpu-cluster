@@ -58,11 +58,12 @@ final class NativeCaptureTests: XCTestCase {
         let snapshot = CityScenario.vacantSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400))
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: snapshot)
         world.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false, observation: .init(snapshot: snapshot))
-        let expected: [String: (Double, WearBand)] = ["n8": (0.5, .weathered), "n2": (6, .overgrown), "n10": (24, .derelict), "n16": (168, .reclaimed)]
-        for (host, sample) in expected {
+        let expected = ["n8": 0.5, "n2": 6, "n10": 24, "n16": 168]
+        for (host, hours) in expected {
             let plot = try XCTUnwrap(scape.plots.first { $0.node.name == host })
-            XCTAssertEqual(world.sites[plot.id]?.verifiedIdle, sample.0 * 3600, host)
-            XCTAssertEqual(world.sites[plot.id]?.wear.band, sample.1, host)
+            XCTAssertEqual(world.sites[plot.id]?.verifiedIdle, hours * 3600, host)
+            XCTAssertEqual(world.sites[plot.id]?.green, 0, host)
+            XCTAssertEqual(world.sites[plot.id]?.wear.band, .maintained, host)
         }
     }
 
@@ -77,12 +78,14 @@ final class NativeCaptureTests: XCTestCase {
             let sites = try city.plots.map { try XCTUnwrap(sim.sites[$0.id]) }
             if scenario == "w32-green-continuum" {
                 XCTAssertEqual(sites.map(\.verifiedIdle), [1_800, 7_200, 21_600, 86_400, 604_800, 1_209_600])
-                XCTAssertTrue(sites.allSatisfy { $0.occupancy == .free && $0.green > 0 })
+                XCTAssertTrue(sites.allSatisfy { $0.occupancy == .free && $0.green == 0 && $0.surfaceWear == 0 })
                 continue
             }
             let frame = sim.frame(scape: city, staticPaths: .init(scape: city), date: now, band: .street, reduceMotion: false,
                                   moodOverride: sim.mood.withWeatherTier(.calm), sample: CityPalette.sample(t: 0.55))
-            XCTAssertTrue(sites.allSatisfy { $0.green == 0 })
+            for site in sites where site.green > 0 {
+                XCTAssertTrue(site.health?.dark == true && site.surfaceWear.footingsOnly)
+            }
             if scenario == "w32-down-curve" {
                 XCTAssertEqual(sites.map(\.downFor), [3_600, 21_600, 86_400])
                 XCTAssertEqual(frame.fantasy.yellowKing?.plotID, "n3")

@@ -61,10 +61,10 @@ enum CityVoxelCivic {
         return specs.enumerated().map { Door(mass: $0, centerX: $1.0, width: $1.1, height: $1.2, style: style) } }
     static let siloDoor = (width: 18, height: 34)
     static let sill = 5
-    static func storefront(_ type: CivicArchetype, mass index: Int) -> CityScale.ShopFront? {
+    static func storefront(_ type: CivicArchetype, mass index: Int? = nil) -> CityScale.ShopFront? {
         let geometry = layout(type)
-        guard let door = geometry.doorways.first(where: { $0.door.mass == index })?.door else { return nil }
-        let face = geometry.parts[index].s.maxY - inset
+        guard let door = geometry.doorways.first?.door, index == nil || door.mass == index else { return nil }
+        let face = geometry.parts[door.mass].s.maxY - inset
         return .init(x: door.centerX, y: geometry.pivot.y + Units.world(face + 2), z: Units.world(sill),
                      width: door.width, height: door.height)
     }
@@ -800,22 +800,22 @@ extension CityRenderer {
         let fill = liveRAM ? Int(((plot.facts.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
         let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()).clamped(to: 0...3) : 0
         let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
-        let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
+        let economy = power.economy(plot.id)
         func build() -> Voxels { .sculpt(Mason.works(form,group,fill:fill,heat:heat,cut:cut)) {
-            $0.tenancy(economy, detail: fine)
+            $0.tenancy(economy)
         } }
-        let surface = key + economy.finishKey(fine)
+        let surface = key + economy.key
         if shadow { return drawVoxelShadow(context: &context,key:key,at:at,modelKey:surface,build:build) }
         drawVoxel(context:&context,key:surface,at:at,build:build)
         if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
     }
     func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
         let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
-        let dark = power.economy(plot.id).dark
+        let dark = plot.facts.outage == nil && power.economy(plot.id).dark
         let color = dark ? CityStateStyle.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial
         let bands = active ? CityStateStyle.louvres(plot.facts.scheduledFill) : 0
         let glow = dark ? 0 : CityStateStyle.beacon(status, night: sample.night > 0.5)
-        let time = voxelFrame?.time ?? 0, turning = !dark && !reduceMotion && (active || status == .idle)
+        let time = voxelFrame?.time ?? 0, turning = power.economy(plot.id).powered && !reduceMotion && active
         let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
         let key = "landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(form.sockets.count)"
         drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
@@ -1134,14 +1134,14 @@ extension CityRenderer {
         var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
         look.foundry = Civic.Foundry(plot.node)
         let word = silo ? .zero : accretion, suffix = ".part.\(wing ?? type.halls.count)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
-        let economy = power.economy(plot.id), fine = voxelFrame?.detail.ground == .full
-        let key = look.key(type, silo: silo) + suffix + economy.finishKey(fine)
+        let economy = power.economy(plot.id)
+        let key = look.key(type, silo: silo) + suffix + economy.key
         func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, accretion: word)) { stack in
-            stack.tenancy(economy, detail: fine)
+            stack.tenancy(economy)
             if let top { let span = Units.texels(max(plot.w, plot.d))
                 stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) } } }
         if shadow { return drawVoxelShadow(context: &context, key: look.silhouetteKey(type, silo: silo) + suffix, at: at, modelKey: key, build: build) }
-        let lighting = civicLighting(plot, .init(darkness: sample.night), powered: powered, silo: silo, look: look)
+        let lighting = civicLighting(plot, .init(darkness: sample.night), powered: powered, look: look)
         let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
         drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
     /// Draws the cached hospital model at the site's building centre, turned to face its street. Lantern and canopy lights come from `gatherHospitalLights`.
@@ -1167,28 +1167,36 @@ extension CityRenderer {
                       surfaceZ: z, nearbyLights: false, build: H.fan)
         }
     }
-    private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, silo: Bool = false, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
-        guard powered, !power.economy(plot.id).dark, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
+    private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
+        guard powered, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
             return (.init(plan: nil, occupied: [], powered: warning > 0, light: light, material: .init(warning: warning)), lamps * Float(warning) / 8) }
+        guard power.economy(plot.id).powered else { return (.empty, 0) }
         let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state.acceptsOccupants
-        let plan = silo ? nil : buildingPlans[BuildingID(plotID: plot.id, slot: 0)]
-        return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
+        return (.init(plan: nil, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         let light = CityWindowLight(darkness: field.sample.night)
         guard light.isOn else { return }
         let density = Float(Units.groundTexelsPerWorldUnit)
         for plot in plan.lightPlots where plot.isCivic { let pose = sitePose(for: plot)
-            guard pose.powered, !power.economy(plot.id).dark else { continue }
+            let economy = self.power.economy(plot.id)
+            guard pose.powered, !economy.dark || ruinTier(for: plot) != nil else { continue }
             let load = Float(min(1, plot.facts.cpuFraction ?? 0))
-            if !field.directives.shroud { let tap = pose.site.powerAnchor
+            if economy.powered && !field.directives.shroud { let tap = pose.site.powerAnchor
                 field.emit(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount)) }
             let (mask, power) = civicLighting(plot, light, powered: pose.powered)
-            if mask.hasRooms, let rooms = buildingPlans[BuildingID(plotID: plot.id, slot: 0)] {
-                for room in rooms.apertures where mask.contains(room.room.index + 1) { let p = room.anchor
-                    field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), mask.material.warm, 56 / density, 0.13 * Float(light.amount)) } }
+            if power > 0, let share = economy.aperture, let rooms = buildingPlans[BuildingID(plotID: plot.id, slot: 0)] {
+                var remaining = Float(share) * Float(rooms.apertures.count)
+                for room in rooms.apertures {
+                    guard remaining > 0 else { break }
+                    let p = room.anchor
+                    field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), mask.material.warm, 56 / density,
+                               min(1, remaining) * 0.13 * Float(light.amount))
+                    remaining -= 1
+                }
+            }
             guard power > 0 else { continue }
             let pivot = Civic.siloPivot(plot.civicArchetype), base = SIMD3(Float(plot.x + pivot.x), Float(plot.y + pivot.y), Float(pose.deckZ)) * density
             for mount in Civic.siloLanternMounts(plot.civicArchetype) {

@@ -922,8 +922,17 @@ final class CityUnifiedPlacementTests: XCTestCase {
     private func settledVehicles(in world: World) -> CityVehicleFrame {
         let director = CityWorldSimulation()
         let date = world.snapshot.generatedAt
-        director.reconcile(scape: world.scape, date: date, reduceMotion: true, observation: .init(snapshot: world.snapshot))
-        return director.frame(scape: world.scape, staticPaths: world.paths, date: date, band: .city, reduceMotion: true).vehicles
+        var snapshot = world.snapshot
+        // Exercise real bay limits with more measured visitors than a curb can hold.
+        let day = AllocationHistory.Window(status: .complete, coveredSeconds: 86_400, jobs: 80, users: 80, starts: 80)
+        let week = AllocationHistory.Window(status: .partial, coveredSeconds: 86_400)
+        for i in snapshot.nodes.indices {
+            snapshot.nodes[i].allocationHistory = .init(resource: .gpu, asOf: date, coveredFrom: date - 86_400,
+                lastAllocStartAt: nil, lastAllocEndAt: nil, day: day, week: week)
+        }
+        let scape = world.scape.updatingActivity(from: snapshot)
+        director.reconcile(scape: scape, date: date, reduceMotion: true, observation: .init(snapshot: snapshot))
+        return director.frame(scape: scape, staticPaths: world.paths, date: date, band: .city, reduceMotion: true).vehicles
     }
 
     private func asphalt(_ world: World, includingParking: Bool = true) -> [CGRect] {
@@ -1096,7 +1105,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
 
             let vehicleFrame = settledVehicles(in: world)
             let settled = vehicleFrame.commuteByPlotID
-            XCTAssertFalse(settled.values.allSatisfy(\.isEmpty), "\(world.name) never showed a commuter")
+            XCTAssertTrue(settled.values.joined().contains { $0.id.hasPrefix("visitor-") }, "\(world.name) never showed a visitor")
             for (plotID, cars) in settled {
                 for car in cars {
                     XCTAssertTrue(car.parked, car.id)

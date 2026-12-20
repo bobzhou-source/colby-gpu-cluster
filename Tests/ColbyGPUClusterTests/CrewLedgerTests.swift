@@ -480,9 +480,7 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertEqual(landing.target(for: occupied, ruin: .abandoned).h, 0)
         let capacity = occupied.capacity
         XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 1), 4)
-        XCTAssertEqual(CityStateStyle.Progression.boarding.count(capacity, 25), 7)
         XCTAssertEqual(CityStateStyle.Progression.crew.count(capacity, 8, jobs: 99), capacity.stations)
-        XCTAssertEqual(CityStateStyle.Progression.boarding.count(capacity, 0), 0)
         let steps = (0...8).map { CityStateStyle.Progression.crew.count(capacity, $0) }
         XCTAssertEqual(steps, steps.sorted())
     }

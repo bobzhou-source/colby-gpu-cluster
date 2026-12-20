@@ -91,77 +91,45 @@ struct CityVoxelStack: Sendable {
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
     // Dress the authored panes, not a second wall. This runs on a geometry
     // cache miss, before rasterization; the original masonry and supports stay.
-    mutating func tenancy(_ economy: CityStateStyle.Economy, detail: Bool, ground: Bool = false) {
+    mutating func tenancy(_ economy: CityStateStyle.Economy, ground: Bool = false) {
         typealias Paint = CityStateStyle.Mill
-        typealias Kit = CityScale.Block
-        guard economy.vacant > 0, !boxes.isEmpty else { return }
-        let level = economy.level
-        if ground && (!economy.whole || level == .open) { return }
-        let whole = economy.whole
-        var sill = top, lintel = bottom
-        if !ground {
-            for b in boxes where b.material == .glass && b.emissionGroup > 0 && b.emissionGroup < RoomEmissionMask.transom {
-                sill = min(sill, b.low.z); lintel = max(lintel, b.high.z)
-            }
+        guard let units = economy.panes, !boxes.isEmpty else { return }
+        let fade = economy.fade ?? 0
+        if ground && fade == 0 { return }
+        func working(_ b: Box) -> Bool {
+            b.material == .glass && b.emissionGroup > 0 && b.emissionGroup < RoomEmissionMask.transom
         }
-        let span = max(1, lintel - sill)
-        let limit = lintel - span * Float(economy.vacant) / Float(CityStateStyle.Economy.slices)
-        let count = boxes.count
-        for i in 0..<count {
-            let b = boxes[i], group = b.emissionGroup
-            let pane = !ground && b.material == .glass && group > 0 && group < RoomEmissionMask.transom
-            let k = Int(group)
-            if !whole {
-                // Partition a one-storey building by actual bays instead of
-                // switching the entire storey off for a fractional allocation.
-                guard pane else { continue }
-                let spare = span < Float(CityScale.storeyTexels) ? (k * 7) % CityStateStyle.Economy.slices < economy.vacant : (b.high.z + b.low.z) / 2 >= limit
-                if !spare {
-                    if economy.recovering {
-                        boxes[i].color = Paint.amber; boxes[i].emission = Paint.shopGlow; boxes[i].emissionGroup = 0
-                    }
-                    continue
+        func area(_ b: Box) -> Float {
+            let size = b.high - b.low
+            return max(size.x, size.y) * size.z
+        }
+        // One contiguous fill across the authored glazing. Only the boundary
+        // pane can split. No per-room rounding, hashes or clock-driven lamps.
+        var remaining: Float = units.allocated == 0 ? 0 : .infinity
+        if !ground && units.allocated > 0 && units.allocated < units.total {
+            remaining = boxes.reduce(Float.zero) { $0 + (working($1) ? area($1) : 0) } * Float(units.share)
+        }
+        for i in boxes.indices {
+            var b = boxes[i]
+            if !ground && working(b) {
+                let size = area(b)
+                b.emissionGroup = 0
+                if remaining > 0 && remaining < size {
+                    var closed = b
+                    let axis = b.high.x - b.low.x >= b.high.y - b.low.y ? 0 : 1
+                    b.high[axis] = b.low[axis] + (b.high[axis] - b.low[axis]) * remaining / size
+                    closed.low[axis] = b.high[axis]
+                    closed.color = Paint.unlit; closed.emission = 0
+                    boxes.append(closed)
                 }
-            }
-            if !pane {
-                if level != .open { boxes[i].color = Paint.weather(b.color, by: level) }
-                if level.neglected {
-                    if b.material == .glass { boxes[i].material = .slate; boxes[i].color = Paint.unlit }
-                    boxes[i].emissionGroup = 0; boxes[i].emission = 0
-                }
-                continue
-            }
-            let on = level.windowLit(k)
-            boxes[i].color = on ? Paint.amber : Paint.unlit
-            boxes[i].emissionGroup = 0; boxes[i].emission = on ? Paint.shopGlow : 0
-            if !on { boxes[i].material = .slate }
-            let width = Int(b.high.x - b.low.x), depth = Int(b.high.y - b.low.y), h = Int(b.high.z - b.low.z)
-            guard level.neglected, h >= Kit.grass, min(width, depth) == 1 else { continue }
-            let along = width > depth, w = max(width, depth), z = Int(b.low.z)
-            let face = VoxelSpan(along, Int(along ? b.low.x : b.low.y), Int(along ? b.high.y : b.high.x))
-            if level.boarded && (level.overgrown || b.low.z - sill < Float(CityScale.storeyTexels)) {
-                let wood = k.isMultiple(of: 2) ? Paint.ply : Paint.plank
-                face.lay(&self, -1, z, w + 2, h, 2, .timber(wood), out: Kit.mesh)
-                if detail {
-                    for x in stride(from: Kit.grass, to: w, by: Kit.grass) {
-                        face.lay(&self, x, z, 1, h, 1, .timber(Paint.rust), out: Kit.mesh + 2)
-                    }
-                    face.lay(&self, -1, z + h / 3, w + 2, 2, 2, .timber(Paint.plank), out: Kit.mesh + 2)
-                }
-            }
-            if detail && k.isMultiple(of: 2) {
-                let drip = min(z - Int(bottom), h + k % Kit.panel)
-                face.lay(&self, w / 3, z - drip, 2, drip, 1, .timber(Paint.rust), out: Kit.mesh)
-            }
-            if level.overgrown && !k.isMultiple(of: 3) {
-                // Clumps overlap courses; no wall cut or deletion of the roof.
-                let root = max(Int(bottom), z - Kit.vinePitch), reach = z + h + Kit.vinePitch - root
-                let x = k.isMultiple(of: 2) ? w / 2 : -Kit.grass
-                face.lay(&self, x, root, Kit.grass, reach, Kit.grass, .init(Paint.thicket, .matte), out: Kit.grass)
-                for offset in stride(from: 0, to: reach, by: detail ? Kit.grass : Kit.vinePitch) {
-                    let n = (k + offset / Kit.grass) % 5, leaf = n < 2 ? Paint.reed : Paint.vine
-                    face.lay(&self, x - n, root + offset, Kit.grass + n * 2, detail ? Kit.grass : Kit.vinePitch,
-                             Kit.grass + n, .init(leaf, .matte), out: Kit.grass + 1)
+                b.color = remaining > 0 ? Paint.amber : Paint.unlit
+                b.emission = remaining > 0 ? Paint.shopGlow : 0
+                remaining -= size
+                boxes[i] = b
+            } else if fade > 0 && b.emission == 0 && b.emissionGroup == 0 {
+                switch b.material {
+                case .stone, .slate, .wood, .hardscape: boxes[i].color = Paint.weather(b.color, by: fade)
+                default: break
                 }
             }
         }
@@ -189,6 +157,15 @@ struct CityVoxelStack: Sendable {
         (bottom, top) = (min(bottom, low.z), max(top, high.z))
         boxes.append(Box(low: low, high: high, normal: unitNormal, color: color,
                          material: material, emission: emission, emissionGroup: emissionGroup, ao: ao)) }
+
+    /// Preserve measured coverage until rasterization, including shares smaller than one texel.
+    mutating func strip(_ start: Float, _ end: Float, _ y: Int, _ z: Int, _ depth: Int, _ height: Int,
+                        _ color: UInt32, _ material: CityVoxelMaterial, emission: UInt8 = 0) {
+        guard end > start, height > 0 else { return }
+        let low = SIMD3(start, Float(y), Float(z)), high = SIMD3(end, Float(y + depth), Float(z + height))
+        bottom = min(bottom, low.z); top = max(top, high.z)
+        boxes.append(.init(low: low, high: high, normal: nil, color: color, material: material,
+                           emission: emission, emissionGroup: 0, ao: 0)) }
 
     struct Course { let z, width, depth, height: Int
         let color: UInt32, material: CityVoxelMaterial, emission: UInt8, group: UInt16

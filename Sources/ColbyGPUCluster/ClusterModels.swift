@@ -84,6 +84,7 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var cpus, memoryMB: Int?
     var dependency: String?, reservation: String?
     var allocatedGPUs: [String: [AllocatedGPU]]? = nil
+    var gpuIndices: [String: [Int]]?
     var startTime: Date?, startEstimate: Date?
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
@@ -166,6 +167,20 @@ struct HostTelemetry: Hashable, Codable, Sendable {
         return pieces.joined(separator: " · ")
     }
 }
+/// Scheduler accounting belongs to the host, not to any particular GPU or core.
+struct AllocationHistory: Hashable, Codable, Sendable {
+    static let daySeconds = 86_400, weekSeconds = 604_800
+    struct Window: Hashable, Codable, Sendable {
+        let status: SnapshotSectionCoverage.Status
+        let coveredSeconds: Int?
+        var jobs, users, starts, allocatedUnitSeconds, idleSeconds, idleTailSeconds, eligibleSeconds: Int?
+        var complete: Self? { status == .complete ? self : nil }
+    }
+    let resource: NodeComputeKind
+    let asOf: Date, coveredFrom, lastAllocStartAt, lastAllocEndAt: Date?
+    let day, week: Window
+}
+
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
     let name: String
@@ -180,6 +195,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var trend: NodeTrend? = nil
     var cpuHardware: CPUHardware? = nil
     var hostTelemetry: HostTelemetry? = nil
+    var allocationHistory: AllocationHistory?
     var downSince: Date? { trend?.downSince }
     private var primaryGPU: GPUResource? { gres.first { $0.profile != "mig" } ?? gres.first }
     var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
@@ -245,7 +261,8 @@ extension ClusterNode {
             kind: values.optional(.kind) ?? .gpu, partitions: values.optional(.partitions) ?? [],
             lastBusyAt: values.optional(.lastBusyAt), lastJobEnd: values.optional(.lastJobEnd),
             schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource),
-            trend: values.optional(.trend), cpuHardware: values.optional(.cpuHardware), hostTelemetry: values.optional(.hostTelemetry)
+            trend: values.optional(.trend), cpuHardware: values.optional(.cpuHardware), hostTelemetry: values.optional(.hostTelemetry),
+            allocationHistory: values.optional(.allocationHistory)
         )
     }
 }

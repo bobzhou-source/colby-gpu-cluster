@@ -407,9 +407,13 @@ final class CityReactivityHitTests: XCTestCase {
         }
         XCTAssertFalse(frame.agents.contains { $0.pendingJobID == "q1" && $0.seatedCamper })
         XCTAssertTrue(frame.vehicles.queue.contains { $0.id == "commuter-q1" })
-        let commute = try XCTUnwrap(frame.vehicles.commuteByPlotID["n1-gpu1"]?.first)
-        let commuteText = try reason(.commuteCar(commute.id))
-        for part in ["n1", "94883", "alice"] { XCTAssertTrue(commuteText.contains(part), commuteText) }
+        let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" })
+        let text = try reason(.plot(plot.id))
+        XCTAssertTrue(text.contains("2 of 2 GPUs allocated"), text)
+        XCTAssertTrue(text.contains("1 active job from 1 user"), text)
+        XCTAssertTrue(text.contains("Accounting history not collected"), text)
+        XCTAssertEqual(frame.directives.sites.values.flatMap(\.customers).map(\.jobID), ["94883"])
+        XCTAssertFalse(frame.vehicles.commuteByPlotID.values.joined().contains { $0.parked && $0.kind != .pickup })
         let queueText = try reason(.queuedCar("commuter-q1"))
         XCTAssertTrue(queueText.contains("q1") && queueText.contains("Resources"), queueText)
         XCTAssertEqual(try reason(.campground(0)), "No crews laid off", "Queued jobs wait on the highway, not in the parks")
@@ -452,7 +456,7 @@ final class CityReactivityHitTests: XCTestCase {
             PendingJob(id: "43", user: "bob", name: "merge", reason: "Dependency", limitSeconds: nil,
                        dependency: "afterok:42"),
             PendingJob(id: "44", user: "carol", name: "workshop", reason: "Reservation", limitSeconds: nil,
-                       reservation: "workshop"),
+                       reservation: "workshop", reqNodes: ["n3"]),
         ]
         let snapshot = ClusterSnapshot(generatedAt: now, nodes: [gpu("n1", used: true), gpu("n2", used: true), gpu("n3", used: false)],
                                        pending: pending, reservationNodes: ["workshop": ["n3"]])

@@ -603,7 +603,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         if scenario.hasSuffix("-green-continuum") {
             let counts = scape.plots.map { CitySiteSuccession.trees(for: $0, green: director.sites[$0.id]?.green ?? 0).count }
             print("succession.trees", Dictionary(uniqueKeysWithValues: zip(scape.plots.map(\.id), counts)))
-            guard counts.count == 6, counts.prefix(3).allSatisfy({ $0 == 0 }), counts[3] >= 1, counts[4] >= 5, counts[5] == 7 else { throw ArgumentError("Invalid canopy: \(counts)") } }
+            guard counts.count == 6, counts.allSatisfy({ $0 == 0 }) else { throw ArgumentError("Idle site grew canopy: \(counts)") } }
         if scenario.hasSuffix("-camp-laidoff"), primaryCamp(director.campground).map(director.campground.count) != 6 { throw ArgumentError("Expected three tents") }
         if let focusNode = options.values["--city-focus"] ?? drill?.node {
             guard let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) else {

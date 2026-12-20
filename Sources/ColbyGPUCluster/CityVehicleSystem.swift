@@ -107,22 +107,7 @@ struct CityVehicleFrame: Sendable {
   var commuteByPlotID: [String: [CityVehicle]]
   var queue, ambient: [CityVehicle]
   let ferry: CityVehicle, recentDropoffs: [CityVehicleSystem.Dropoff]
-  mutating func limitToOpenFrontages(_ power: CityBlockPower) {
-    func absent(_ car: CityVehicle) -> Bool {
-      let frontage = power.street(car.worldPosition)
-      return frontage.footfall < 1 && !frontage.admits(cityStableByteHash(car.id))
-    }
-    ambient.removeAll(where: absent)
-    queue.removeAll(where: absent)
-    var i = commuteByPlotID.startIndex
-    while i != commuteByPlotID.endIndex {
-      let owner = power.economy(commuteByPlotID.keys[i])
-      commuteByPlotID.values[i].removeAll { car in
-        absent(car) || car.parked && owner.footfall < 1 && !owner.admits(cityStableByteHash(car.id))
-      }
-      commuteByPlotID.formIndex(after: &i)
-    }
-  }
+  var visitorsShown: [String: Int] = [:]
   mutating func conformToBridge(_ field: WorldField) {
     guard field.bridgeSag.contains(where: { $0 != 0 }) else { return }
     func seat(_ cars: inout [CityVehicle]) {
@@ -2962,8 +2947,11 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       for id in driverOrder ?? Array(drivers.keys) where drivers[lane: id]?.finished == false { drivers[lane: id]?.apply(graph) }
       if !changed { changed = trips.values.contains { $0.overflow } }
       lastClosures = graph.closures }
-    if reset || changed || queueChange != nil || placement.queueAnchors != anchors {
-      var reserved = crews.map(\.groundFootprint)
+    let needsParking = reset || changed || queueChange != nil || placement.queueAnchors != anchors
+    let hasVisitors = directives?.sites.values.contains { ($0.economy.visitors ?? 0) > 0 } == true
+    var reserved: [CGRect] = []
+    if needsParking || hasVisitors {
+      reserved = crews.map(\.groundFootprint)
       if let world {
         for foot in world.motion.planted { reserved.append(foot.citySquare(CGFloat(CityScale.footRadius))) }
         if !world.field.depot.isNull { reserved.append(world.field.depot) }
@@ -2972,6 +2960,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
           reserved.append(contentsOf: routes.shuttlePads.lazy.map { $0.citySquare(CityPathGraph.Depot.shuttlePadWidth / 2) })
         }
       }
+    }
+    if needsParking {
       placeQueue(placement.queueAnchors, scape: scape, graph: graph, reserved: reserved, reset: reset, date: date)
       assignSpots(graph, reserved: reserved, reset: reset) }
     let freeing = directives.map { $0.closing.subtracting($0.ruinTiers.keys) }
@@ -3090,7 +3080,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       if updated { trips[id] = t }
       let phase: CityVehicleAsset.Phase = t.overflow ? .overflow : t.parked ? .parked : t.phase == .leaving ? .departing : p == nil ? .queued : .driving
       ledger[t.id] = .init(id: t.id, jobID: t.jobID, plotID: t.plot, phase: phase, position: p, spot: spot)
-      guard let p, let spot else { continue }
+      // Preserve the trip and its crew handoff. Once parked, an ordinary
+      // commute is not an additional historic visitor.
+      guard let p, let spot, directives == nil || !t.parked || t.pickup else { continue }
       let pose = d?.presented(alpha), h = t.parked ? spot.heading : pose?.heading ?? spot.heading, kind: Car.Kind = t.pickup ? .pickup : .commute(t.color)
       commute[t.plot, default: []].append(.init(id: t.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy), kind: kind,
         voxelDirection: h, parked: t.parked, reasonText: t.reason, braking: (pose?.brake ?? 0) > 0, commuteStyleSeed: t.seed,
@@ -3109,9 +3101,37 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       traffic.append(car)
       ledger[car.id] = .init(id: car.id, jobID: nil, plotID: car.incidentPlot, phase: car.parked ? .parked : .driving, position: car.worldPosition, spot: nil)
     }
+    var shown: [String: Int] = [:]
+    if hasVisitors, let sites = directives?.sites {
+      var taken = Set<CityFootKey>()
+      for trip in trips.values where trip.pickup || !trip.parked {
+        if let spot = trip.spot { taken.insert(CityFootKey(spot.center)) }
+      }
+      reserved.append(contentsOf: staged.lazy.map(\.groundFootprint))
+      for block in scape.blocks {
+        guard let primary = block.plotIDs.first, let users = sites[primary]?.economy.visitors, users > 0 else { continue }
+        var count = 0
+        bays: for plot in block.plotIDs {
+          guard let spots = placement.commuteSpots[plot] else { continue }
+          for spot in spots {
+            guard !taken.contains(CityFootKey(spot.center)), graph.permits(spot.route),
+                  !reserved.contains(where: spot.footprint.intersects) else { continue }
+            taken.insert(CityFootKey(spot.center))
+            let id = "visitor-\(primary)-\(count)", p = spot.center, h = spot.heading
+            ledger[id] = .init(id: id, jobID: nil, plotID: plot, phase: .parked, position: p, spot: spot)
+            commute[plot, default: []].append(.init(id: id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
+              kind: .commute(cityRGB(Int(CityStateStyle.Pigment.work.enamel))), voxelDirection: h, parked: true,
+              reasonText: "\(block.node.name) · one of \(users) distinct users in the last 24 hours"))
+            count += 1
+            if count == users { break bays }
+          }
+        }
+        shown[block.node.name] = count
+      }
+    }
     return .init(assets: ledger, commuteByPlotID: commute, queue: staged, ambient: traffic,
       ferry: ferry ?? sampleFerry(date: world.map { Motion.date($0.beat) } ?? date, reduceMotion: reduceMotion, speedMultiplier: riverTempo),
-      recentDropoffs: recentDropoffs) }
+      recentDropoffs: recentDropoffs, visitorsShown: shown) }
   // Rank can change before the vehicles move. Keep both ends of each
   // shoulder tween reserved until the tail (including trailers) has cleared.
   var reservedHighwaySlots: Int {

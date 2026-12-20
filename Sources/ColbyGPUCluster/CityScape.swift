@@ -319,73 +319,52 @@ enum CityStateStyle {
         case shut, working, unattended, priority, waiting, hold, shelter, loading, survey, secured, repair
         case paused, cooling, service, closing, closed, dark, emergency, damaged, assembly, departure
     }
-    // An idle clock is never fed by utilization. One step per building, from
-    // its own verified share of spare capacity. Hardware geometry never changes.
-    enum Trade: Int, CaseIterable, Sendable {
-        case open, quiet, reduced, closed, abandoned
-        init(seconds: Double) {
-            let ages = LadderKit.ages
-            self = seconds >= ages[4] ? .abandoned : seconds >= ages[3] ? .closed : seconds >= ages[2] ? .reduced : seconds >= ages[1] ? .quiet : .open
-        }
-        var code: Code { switch self {
-        case .open: .idle; case .quiet: .tradeQuiet; case .reduced: .tradeReduced; case .closed: .tradeClosed; case .abandoned: .tradeAbandoned
-        } }
-        static let bays = 3
-        var openBays: Int { self == .open ? Self.bays : self == .quiet ? Self.bays - 1 : 0 }
-        var capacity: Double { self == .open ? 1 : self == .quiet ? 0.5 : 0 }
-        var boarded: Bool { self == .closed || self == .abandoned }
-        var overgrown: Bool { self == .abandoned }
-        var neglected: Bool { capacity == 0 }
-        var fade: Int { switch self { case .open: 0; case .quiet: 3; case .reduced: 6; case .closed: 8; case .abandoned: 10 } }
-        func windowLit(_ bay: Int) -> Bool { switch self {
-        case .open: true; case .quiet: bay.isMultiple(of: 2); case .reduced: bay.isMultiple(of: 8); case .closed, .abandoned: false
-        } }
-    }
+    /// One node owns the frontage, jobs and accounting. GPU plots share its
+    /// circuit but each contributes only its own pane; CPU halls share one bank.
     struct Economy: Equatable, Sendable {
-        // Sixteen vertical slices per mass, rounded down so genuinely occupied
-        // capacity never receives the idle treatment. No extra buildings.
-        static let slices = 16, workSteps = 8, shift = 48.0
-        static let none = Self(level: .open, vacant: 0)
-        let level: Trade, vacant: Int
-        var work = 0, returningFootfall: Double?
-        var recovering: Bool { work > 0 }
-        var whole: Bool { vacant == Self.slices }
-        var lot: Trade { whole ? level : .open }
-        var fenced: Bool { lot.boarded && !recovering }
-        var dark: Bool { lot.neglected && !recovering }
-        var footfall: Double { returningFootfall ?? (1 - Double(vacant) / Double(Self.slices) * (1 - level.capacity)) }
-        var key: String { vacant == 0 && !recovering ? "" : ".commerce.\(level.rawValue).\(vacant).\(work)" }
-        func finishKey(_ fine: Bool) -> String { level.neglected && fine ? key + ".fine" : key }
-        static func bands(_ share: Double) -> Int { Int((Double(slices) * min(1, max(0, share))).rounded(.down)) }
-        func admits(_ seed: Int) -> Bool { footfall == 1 || seed & (Self.slices - 1) < Self.bands(footfall) }
-        func liveLamp(_ i: Int) -> Bool { !dark || (!lot.boarded && i.isMultiple(of: 2)) }
-        struct Reopening: Equatable, Sendable {
-            let started: Date, previous: Economy
-            func step(at date: Date) -> Int { min(workSteps, Int(max(0, date.timeIntervalSince(started)) * Double(workSteps) / shift)) }
-            func progress(at date: Date, target: Economy) -> Economy {
-                let step = step(at: date)
-                guard step < workSteps else { return target }
-                let remaining = max(0, previous.vacant - target.vacant) * (workSteps - step) / workSteps
-                let traffic = previous.footfall + (target.footfall - previous.footfall) * Double(step) / Double(workSteps)
-                return .init(level: previous.level, vacant: target.vacant + remaining, work: step + 1, returningFootfall: traffic)
+        struct Units: Equatable, Sendable {
+            let allocated, total: Int
+            var share: Double { Double(allocated) / Double(total) }
+        }
+        static let none = Self()
+        var units, panes: Units?
+        var frontage = false
+        var boards, verge, fade: Double?
+        var visitors: Int?
+        var dark: Bool { units?.allocated == 0 }
+        var powered: Bool { (units?.allocated ?? 0) > 0 }
+        var aperture: Double? { frontage ? units?.share : nil }
+        var key: String {
+            guard let panes else { return "" }
+            return ".units.\(panes.allocated).\(panes.total).\(fade ?? 0)"
+        }
+        func parkingText(shown: Int) -> String? {
+            visitors.map { "Recent visitors: \(shown) shown of \($0) users" }
+        }
+        static func measured(_ units: Units, local: Units, frontage: Bool, history: AllocationHistory?,
+                             vacantSince: Date?, operational: Bool) -> Self {
+            let day = history?.day.complete, week = history?.week.complete
+            let vacant = operational && units.allocated == 0 && history.map { $0.asOf > (vacantSince ?? .distantPast) } == true
+            func share(_ seconds: Int?, _ length: Int) -> Double? {
+                seconds.map { min(1, max(0, Double($0) / Double(length))) }
             }
+            let working = units.allocated == 0 ? Units(allocated: 0, total: local.total) : local
+            return .init(units: units, panes: working, frontage: frontage && operational,
+                         boards: vacant ? share(day?.idleSeconds, AllocationHistory.daySeconds) : nil,
+                         verge: vacant ? share(week?.idleTailSeconds, AllocationHistory.weekSeconds) : nil,
+                         fade: operational ? share(week?.idleSeconds, AllocationHistory.weekSeconds) : nil,
+                         visitors: day?.users)
         }
     }
-    // Shared surface palette: weathering removes chroma and reflectance,
-    // while plywood, oxide and ivy occupy actual exposed faces.
     enum Mill {
-        static let amber: UInt32 = 0xffd78e, unlit: UInt32 = 0x1e2527, rust: UInt32 = 0x74452d, post: UInt32 = 0x433f37, wire: UInt32 = 0x897c6c
-        static let plank: UInt32 = 0xad8555, ply: UInt32 = 0x85603c, paper: UInt32 = 0xcac4a6, tar: UInt32 = 0x313234
-        static let thicket: UInt32 = 0x35452c, vine: UInt32 = 0x546536, reed: UInt32 = 0x888944, dry: UInt32 = 0xab925c
+        static let amber: UInt32 = 0xffd78e, unlit: UInt32 = 0x1e2527, ply: UInt32 = 0xad8555
+        static let thicket: UInt32 = 0x35452c, reed: UInt32 = 0x888944
         static let shopGlow: UInt8 = 196
-        static func weather(_ rgb: UInt32, by trade: Trade) -> UInt32 {
-            let amount = trade.fade
-            if amount == 0 { return rgb }
-            let r = Int(rgb >> 16 & 255), g = Int(rgb >> 8 & 255), b = Int(rgb & 255)
-            let value = (r + 2 * g + b) / 4
-            let gray = trade.overgrown ? value * 3 / 10 + 19 : trade.boarded ? value / 2 + 28 : value * 3 / 5 + 14
-            func blend(_ a: Int, _ b: Int) -> UInt32 { UInt32((a * (10 - amount) + b * amount) / 10) }
-            return blend(r, gray + 8) << 16 | blend(g, gray) << 8 | blend(b, gray - 10)
+        static func weather(_ rgb: UInt32, by amount: Double) -> UInt32 {
+            let r = Double(rgb >> 16 & 255), g = Double(rgb >> 8 & 255), b = Double(rgb & 255)
+            let gray = (r + 2 * g + b) / 4
+            func blend(_ c: Double) -> UInt32 { UInt32((c + (gray - c) * amount).rounded()) }
+            return blend(r) << 16 | blend(g) << 8 | blend(b)
         }
     }
     struct Scene: Sendable {
@@ -397,7 +376,7 @@ enum CityStateStyle {
         }
     }
     enum Code: Int, CaseIterable, Sendable {
-        case idle, tradeQuiet, tradeReduced, tradeClosed, tradeAbandoned, reopening, active, unknown, mine, other, unattributed, queued
+        case idle, reopening, active, unknown, mine, other, unattributed, queued
         case held, locked, boarding, upcoming, reserved, maintenance, stalled
         case stale, hot, limited, fault, draining, drained, down
         case failed, wreck, starting, ending, lease, partial
@@ -405,18 +384,10 @@ enum CityStateStyle {
         var mask: UInt64 { 1 << rawValue }
         var scene: Scene {
             switch self {
-            case .idle: .init(.available, .shut, "Idle · open for work",
-                "For an hour shops and public windows stay lit. Workshop occupancy still follows the scheduler.")
-            case .tradeQuiet: .init(.available, .shut, "Idle · slowing down",
-                "After an hour, half the lights and street activity remain. One shop bay shuts.")
-            case .tradeReduced: .init(.available, .shut, "Idle · struggling",
-                "Six hours without work: grates, litter, fading walls, empty streets and failing lamps.")
-            case .tradeClosed: .init(.available, .shut, "Idle · boarded up",
-                "After a day the lot is fenced, ground floors boarded and parking overgrown. Buildings stay intact.")
-            case .tradeAbandoned: .init(.available, .shut, "Idle · abandoned",
-                "After three days all windows go dark, roof plant stops and vines cover the standing buildings.")
+            case .idle: .init(.available, .shut, "Idle · no units allocated",
+                "Working windows and site lights are dark, motors stopped and shutters closed. Idle buildings stay intact.")
             case .reopening: .init(.work, .working, "Reopening",
-                "New work brings a repair crew. Lights and street life return floor by floor over 48 seconds.")
+                "The first arriving job opens the workshop. Shutters and lights follow live allocation immediately.")
             case .active: .init(.work, .working, "Allocated",
                 "Occupied rooms light up and crews arrive. Open loading bays follow scheduler fill, not measured utilization.")
             case .unknown: .init(.haze, .unattended, "Not reported",
@@ -428,7 +399,7 @@ enum CityStateStyle {
             case .unattributed: .init(.haze, .working, "Owner unknown",
                 "Occupied space without a confirmed owner looks like other allocated space. Hover for the attribution.")
             case .queued: .init(.queue, .waiting, "Queued",
-                "A waiting vehicle or supply boat heads for an eligible site. A job can be eligible at more than one location.")
+                "One waiting party per pending scheduler row. Only an explicitly required destination gets a local queue.")
             case .held: .init(.queue, .hold, "Held",
                 "A hold delays entry. Side rails stay up, and crates wait at the staging area.")
             case .locked: .init(.queue, .shelter, "Long queue",
@@ -519,7 +490,7 @@ enum CityStateStyle {
         static let order: [Code] = [.failed, .down, .fault, .wreck, .maintenance, .draining, .drained,
             .stale, .limited, .hot, .stalled, .stageError, .jobError, .starting, .ending, .reserved, .upcoming,
             .held, .locked, .boarding, .queued, .preparing, .closing, .relay, .lease, .completed, .cancelled,
-            .mine, .other, .unattributed, .running, .active, .partial, .reopening, .tradeAbandoned, .tradeClosed, .tradeReduced, .tradeQuiet, .idle, .unknown]
+            .mine, .other, .unattributed, .running, .active, .partial, .reopening, .idle, .unknown]
         mutating func add(_ code: Code) { bits |= code.mask }
 
         func contains(_ code: Code) -> Bool { bits & code.mask != 0 }
@@ -532,9 +503,9 @@ enum CityStateStyle {
         var result = Marks()
         let local = facts.localCode
         if local != .idle { result.add(local) }
-        else if let site, site.occupancy == .free, let trade = site.trade { result.add(trade.code) }
+        else if site?.occupancy == .free || site?.economy.dark == true && site?.occupancy != .reserved { result.add(.idle) }
         else if site?.occupancy != .reserved { result.add(.unknown) }
-        if let site, site.economy.recovering { result.add(.reopening) }
+        if site?.openingJob != nil { result.add(.reopening) }
         if let outage = facts.outage { result.add(outage) }
         if let p = frame.sitePoses[id], p.wreck > 0.5 { result.add(.wreck) }
         if site?.uncertain == true || sample?.isStale == true { result.add(.stale) }
@@ -551,7 +522,7 @@ enum CityStateStyle {
         else if facts.occupied { result.add(facts.jobs.isEmpty ? .unattributed : .other) }
         if plot.hasStartingJob { result.add(.starting) }
         if facts.jobs.contains(where: { $0.state == "COMPLETING" }) { result.add(.ending) }
-        if ledger.depth(id) > 0 { result.add(.ticket(ledger.stagingLeads[id].flatMap { lead in frame.observed.map { lead.wait(at: $0) } })) }
+        if ledger.stagingDepth(id) > 0 { result.add(.ticket(ledger.stagingLeads[id].flatMap { lead in frame.observed.map { lead.wait(at: $0) } })) }
         return result
     }
 
@@ -617,16 +588,20 @@ enum CityStateStyle {
               "Hardware sets the footprint. The longest wall limit scales height; rebuilds rise in eighths. The hoist cycles while crews work. Hover separates elapsed and remaining time."),
         .init(.activity, "Active crew", "Progression.crew",
               Progression.crew.precision),
-        .init(.activity, "Eligible jobs", "Progression.boarding",
-              Progression.boarding.precision),
+        .init(.activity, "Waiting parties", "QueueLedger",
+              "One party per pending row at the shared stop unless a single destination is required. Forecasts are not placements."),
         .init(.activity, "Vehicles and freight", "QueueLedger.Entry",
-              "A ticket can send a car, convoy or boat. Multi-host jobs need more trailer space. The inspector separates staged tickets from all eligible jobs."),
+              "A ticket can send a car, convoy or boat. Multi-host jobs need more trailer space. Only jobs that require one named host stage there."),
         .init(.activity, "Shuttles and ferries", "QueueLedger.moorings",
               "Passenger crossings serve floating sites. A ferry carries a party, not one job. Excursions, docking and traffic can all delay a crossing."),
-        .init(.activity, "Crowds and windows", "Census",
-              "Working hours, memory and daylight shift the balance of commuters, residents and lit rooms. Seats and transport limit the number visible."),
+        .init(.activity, "Windows and shutters", "SiteFacts.units",
+              "One working pane per GPU or Slurm CPU. Lit area and open frontage show the allocated share, rounded to visible pixels. GPU positions are anonymous unless confirmed."),
+        .init(.activity, "Customers and power", "AllocationLedger",
+              "One customer per distinct active job on the host, even across multiple GPUs. Site lamps and motors run when work is allocated. Small figures can overlap or disappear at distance."),
+        .init(.activity, "Boards, verge and finishes", "allocation_history.windows",
+              "When empty, plywood covers the share of the past day unallocated. The verge shows uninterrupted vacancy up to a week. Finishes lose colour by the past week's unallocated share. Incomplete measurements are hidden."),
         .init(.activity, "Couriers and scouts", "Census.queueParty",
-              "The city budgets \(Census.queueParty) visitors per pending job and one courier per two running jobs, rounded up. Routes and available people determine how many reach a gate."),
+              "Each waiting party stands for one pending job. Each customer at a workshop stands for one job assigned to that host."),
         .init(.activity, "Camps and packing", "Camps.reconcile",
               "Tents house displaced crews. A packing tent is leaving. Failed jobs separately add visitor demand in pairs over the last day. Count the residents in hover, not the tents."),
         .init(.activity, "Onlookers", "CityStateStyle.audienceLimit",
@@ -642,7 +617,9 @@ enum CityStateStyle {
         .init(.activity, "Shift fatigue", "DurationBank",
               "Sustained verified work under heat builds soot, steam and tired crews. Months of strain can still change a site; recovery takes time."),
         .init(.activity, "Wear and recovery", "SiteLifecycle",
-              "Cracks, scaffolding, fragments and repairs track accumulated wear, not a count of failed jobs. The hover gives the latest wear and verified idle duration."),
+              "Structural wear follows outages, not idle time. Hover for the latest wear."),
+        .init(.activity, "Recent visitors", "allocation_history.windows.24h.users",
+              "One parked visitor car per distinct scheduler user in the last day, limited to this host's legal bays. Hover for the number shown."),
         .init(.activity, "Cars and garage", "CityVehicleSystem",
               "Traffic follows commutes and freight. Added parking decks mean demand has outgrown the available stalls. These are simulated vehicles."),
         .init(.events, "Kaiju", "KaijuPatrol",
@@ -672,24 +649,21 @@ enum CityStateStyle {
     ]
 
     enum Progression: CaseIterable {
-        case crew, boarding
+        case crew
         var source: String {
             switch self {
             case .crew: "SiteFacts.cpu.allocated and holding jobs"
-            case .boarding: "QueueLedger.depth (eligible jobs, not exclusive assignments)"
             }
         }
         var precision: String {
             switch self {
             case .crew: "One per 3 allocated cores rounded up, plus one per holding job; limited by stations and available workers. One inspector at rest."
-            case .boarding: "ceil(2 ln(1 + eligible jobs)); limited by boarding places and available passengers."
             }
         }
 
         func count(_ capacity: SiteCapacity, _ amount: Int, jobs: Int = 0) -> Int {
             switch self {
             case .crew: min(capacity.stations, max(0, amount + 2) / 3 + jobs)
-            case .boarding: min(capacity.waitingPlaces, Int(ceil(2 * log1p(Double(max(0, amount))))))
             }
         }
     }
@@ -698,7 +672,6 @@ enum CityStateStyle {
     }
     static let inspection = Duty(role: .researcher, activity: .studyInspect, label: "Inspecting")
     static let service = Duty(role: .worker, activity: .workRepair, label: "Servicing")
-    static let waiting = Duty(role: .visitor, activity: .wait, label: "Waiting for")
 
     static let rail: UInt32 = 0xACB8B2, railBase: UInt32 = 0x52636C, railShoe: UInt32 = 0xAFB4A5, stringer: UInt32 = 0x7B8987
     static let wood: UInt32 = 0xB98F5F, hardwood: UInt32 = 0x624936, board: UInt32 = 0x749D8D
@@ -760,7 +733,21 @@ struct SiteFacts: Sendable {
     let hostAllocation, allocatedCompute: Double?
     let mode: CityMode
     var occupied: Bool { mode == .lit || mode == .half }
-    var scheduledFill: Double { max(allocatedCompute ?? 0, cpuSite ? ramFraction ?? 0 : 0) }
+    var scheduledFill: Double { allocatedCompute ?? 0 }
+    static func units(_ node: ClusterNode) -> CityStateStyle.Economy.Units? {
+        if node.kind == .cpu {
+            guard let total = node.cpu?.total, total > 0, let used = node.cpu?.allocated,
+                  (0...total).contains(used) else { return nil }
+            return .init(allocated: used, total: total)
+        }
+        var used = 0, total = 0
+        for g in node.gres {
+            guard g.profile != "mig", g.count > 0, g.count <= Int.max - total,
+                  let count = g.used, (0...g.count).contains(count) else { return nil }
+            total += g.count; used += count
+        }
+        return total > 0 ? .init(allocated: used, total: total) : nil
+    }
     var occupiedRAM: Double { occupied ? (cpuSite ? ramFraction ?? allocatedCompute : allocatedCompute) ?? 0 : 0 }
     private let cpuSite: Bool
     static func fraction(_ value: SchedulerAllocation?) -> Double? {
@@ -795,12 +782,7 @@ struct SiteFacts: Sendable {
             hostAllocation = cpuFraction
             allocatedCompute = cpuFraction
         } else {
-            var total = 0, used = 0, complete = true
-            for g in node.gres {
-                total += max(0, g.count)
-                if let u = g.used { used += max(0, u) } else { complete = false }
-            }
-            hostAllocation = complete && total > 0 ? min(1, Double(used) / Double(total)) : nil
+            hostAllocation = Self.units(node)?.share
             allocatedCompute = switch self.mode { case .lit: 1; case .half: 0.5; case .vacant: 0; default: nil }
         }
         let floor: CGFloat = held ? 1 / CGFloat(max(1, cpu?.total ?? 64)) : 0
@@ -1810,11 +1792,8 @@ enum CityScale {
     static let gateHeight = tapeHeightTexels + 4
     enum Block {
         static let curbReach: CGFloat = 3.5
-        static let panel = humanHeightTexels, mesh = max(2, panel / 7)
-        static let picket = panel + mesh, grass = panel / 4
-        static let vinePitch = storeyTexels / 3, apron = humanHeight / 2
-        static let crew = 2
-        static func customers(_ labor: Int) -> Int { min(CityStateStyle.Trade.bays, max(0, labor)) }
+        static let apron = humanHeight / 2, grass = humanHeightTexels / 4
+        static let shutterPitch = max(1, grass / 2)
     }
     struct ShopFront {
         let x, y, z: CGFloat, width, height: Int

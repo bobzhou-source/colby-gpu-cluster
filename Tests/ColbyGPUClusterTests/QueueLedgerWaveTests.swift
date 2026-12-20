@@ -67,7 +67,22 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(bridge.end.x, short.box.minX + CityScale.world(upper.x), accuracy: 1e-8)
     }
 
-    func testPerNodeConvoyLeavesOtherTiersOpenAndPlacesOwnerFourth() throws {
+    func testSharedStopCountsUniquePendingRowsWithoutAssigningThemToHosts() throws {
+        let row = pending("tier", type: "H200"), generic = pending("generic")
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200"), node("n16", "H200")],
+                                       pending: [row, generic, row])
+        let city = CityScape.build(snapshot: snapshot), queue = QueueLedger(snapshot: snapshot, scape: city, date: now)
+        XCTAssertEqual(queue.gpu.map(\.job.id), [row.id, generic.id])
+        for plot in city.plots {
+            XCTAssertEqual(queue.stagingDepth(plot.id), 0)
+            let notice = try XCTUnwrap(queue.sharedStop(for: plot))
+            XCTAssertTrue(notice.contains("2 pending rows"), notice)
+            XCTAssertTrue(notice.contains("1 requesting"), notice)
+            XCTAssertTrue(notice.contains("1 unspecified"), notice)
+        }
+    }
+
+    func testOnlyRequiredDestinationsUseLocalQueuePositions() throws {
         let running = ClusterJob(id: "active", user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 200, limitSeconds: 2_000,
                                  remainingSeconds: 1_800, nodeList: "n15", reason: "", gpuRequests: [.init(type: "H200", count: 2)])
         let jobs = [pending("heavy", count: 4, hosts: ["n15"], age: 2_000), pending("typed", count: 2, type: "H200", age: 400),
@@ -81,13 +96,13 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(n15.count(where: ledger.handoff), 2)
         XCTAssertEqual(ledger.depth(n18), 0)
         XCTAssertFalse(ledger.hasHandoffCandidate(n18))
-        XCTAssertEqual(ledger.highway.map(\.job.id), ["wild"])
-        XCTAssertEqual(ledger.entries["typed"]?.primaryHost, "n15")
-        XCTAssertEqual(ledger.entries["a100"]?.primaryHost, "n17")
-        XCTAssertEqual(ledger.entries["mine"]?.position, 3)
+        XCTAssertEqual(ledger.highway.map(\.job.id), ["typed", "wild", "a100"])
+        XCTAssertNil(ledger.entries["typed"]?.primaryHost)
+        XCTAssertNil(ledger.entries["a100"]?.primaryHost)
+        XCTAssertEqual(ledger.entries["mine"]?.position, 2)
         XCTAssertEqual(ledger.entries["old"]?.wait(at: now), .locked)
         XCTAssertEqual(ledger.entries["heavy"]?.wait(at: now), .boarding)
-        XCTAssertEqual(ledger.entries["typed"]?.wait(at: now), .boarding)
+        XCTAssertEqual(ledger.entries["typed"]?.wait(at: now), .moderate)
         XCTAssertEqual(ledger.entries["held"]?.wait(at: now), .held)
 
         var vehicles = CityVehicleSystem()
@@ -101,12 +116,12 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(tandem.staging?.trailers, 1)
         XCTAssertTrue(try XCTUnwrap(convoy.staging?.imminent))
         XCTAssertTrue(try XCTUnwrap(mine.staging?.own))
-        XCTAssertEqual(mine.staging?.position, 3)
+        XCTAssertEqual(mine.staging?.position, 2)
         XCTAssertNotEqual(mine.x, CityVehicleSystem.queueHead.x)
         XCTAssertFalse(convoy.groundFootprint.intersects(tandem.groundFootprint))
     }
 
-    func testTierQueueStagesAtEarliestHostButCanHandOffOnEither() throws {
+    func testTierQueueStaysSharedButCanHandOffOnEither() throws {
         func running(_ host: String, remaining: Int) -> ClusterJob {
             .init(id: host, user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 100, limitSeconds: 1_900,
                   remainingSeconds: remaining, nodeList: host, reason: "", gpuRequests: [.init(type: "H200", count: 4)])
@@ -121,8 +136,9 @@ final class QueueLedgerWaveTests: XCTestCase {
             let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
             let ledger = QueueLedger(snapshot: snapshot, scape: scape, date: now)
             let primary = try XCTUnwrap(scape.allocations.plotIDsByHost[expected]?.first)
-            XCTAssertEqual(ledger.gpu.compactMap(\.primaryHost), Array(repeating: expected, count: 4))
-            XCTAssertGreaterThanOrEqual(ledger.stagingDepth(primary), 4)
+            XCTAssertEqual(ledger.highway.map(\.job.id), pending.map(\.id))
+            XCTAssertTrue(ledger.gpu.allSatisfy { $0.primaryHost == nil && $0.primaryPlotID == nil })
+            XCTAssertEqual(ledger.stagingDepth(primary), 0)
             XCTAssertEqual(ledger.gpu.map(\.position), [0, 1, 2, 3])
             for site in scape.plots where site.node.name != "n17" {
                 XCTAssertEqual(ledger.depth(site.id), 4)
@@ -135,9 +151,9 @@ final class QueueLedgerWaveTests: XCTestCase {
                 vehicles.setQueue(ledger.gpu, own: owner, at: now, reduceMotion: true)
                 let staged = vehicles.frame(scape: scape, graph: paths.pathGraph, placement: paths.placement, date: now, reduceMotion: true, riverTempo: 1)
                 let ready = try XCTUnwrap(staged.queue.first)
-                XCTAssertEqual(ready.staging?.plotID, primary)
-                XCTAssertEqual(ready.staging?.wait, .boarding)
-                XCTAssertTrue(ready.queueLights(night: false, at: now, still: true).headlights)
+                XCTAssertNil(ready.staging?.plotID)
+                XCTAssertEqual(ready.staging?.wait, .locked)
+                XCTAssertFalse(ready.queueLights(night: false, at: now, still: true).headlights)
                 let job = ClusterJob(id: pending[0].id, user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 0, limitSeconds: 1_900,
                                      remainingSeconds: 1_900, nodeList: destination, reason: "", gpuRequests: [.init(type: "H200", count: 1)])
                 let after = ClusterSnapshot(generatedAt: now + 1, nodes: [node(destination, "H200", used: 1, jobs: [job])], pending: [])
@@ -230,11 +246,12 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(ledger.entries["req"]?.primaryHost, "n16")
         let n18 = try XCTUnwrap(scape.allocations.plotIDsByHost["n18"]?.first)
         XCTAssertEqual(ledger.depth(n18), 1)
-        XCTAssertEqual(ledger.entries["forecast"]?.perimeter.count, 2)
+        XCTAssertNil(ledger.entries["forecast"]?.primaryHost)
+        XCTAssertNil(ledger.entries["forecast"]?.primaryPlotID)
         for id in ["unknown", "planned", "drained", "wrong-tier", "too-large"] {
             XCTAssertEqual(ledger.entries[id]?.plotIDs, [], id)
         }
-        XCTAssertTrue(ledger.highway.isEmpty)
+        XCTAssertEqual(ledger.highway.map(\.job.id), ["forecast", "unknown", "planned", "drained", "wrong-tier", "too-large"])
     }
 
     func testCPUQueueUsesBothMatchingIslandsAndCapsPhysicalBoatsAtThree() throws {
@@ -264,9 +281,10 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertFalse(ledger.handoff(alternate))
         XCTAssertEqual(ledger.entries[waiting[0].id]?.plotIDs, [primary, alternate])
         XCTAssertEqual(ledger.stagingDepth(alternate), 0)
-        XCTAssertGreaterThanOrEqual(ledger.stagingDepth(primary), 4)
+        XCTAssertEqual(ledger.stagingDepth(primary), 0)
         let boats = ledger.moorings(canyon: paths.canyon, time: 0, identity: owner)
-        XCTAssertEqual(boats.map(\.entry.primaryPlotID), Array(repeating: primary, count: 3))
+        XCTAssertEqual(boats.count, 3)
+        XCTAssertTrue(boats.allSatisfy { $0.entry.primaryPlotID == nil })
         XCTAssertEqual(boats.map(\.entry.position), [0, 1, 2])
         XCTAssertEqual(Set(boats.map { CityFootKey($0.foot.cityFoot) }).count, 3)
     }
@@ -287,7 +305,8 @@ final class QueueLedgerWaveTests: XCTestCase {
         }
         let upcoming = stage(now)
         XCTAssertEqual(upcoming.entries["multi"]?.size, .distributed)
-        XCTAssertEqual(upcoming.entries["next"]?.position, 1)
+        XCTAssertNil(upcoming.entries["multi"]?.primaryHost)
+        XCTAssertEqual(upcoming.entries["next"]?.position, 0)
         XCTAssertEqual(upcoming.depth(a), 1)
         XCTAssertEqual(upcoming.depth(b), 2)
         XCTAssertEqual(upcoming.reservations[a]?.phase, .upcoming)
