@@ -216,6 +216,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private static let side: Int32 = 512, cell: Float = 2 * texels, reach: Float = 512 * texels
     private var cells = [[Int32]](repeating: [], count: 512 * 512)
     private var log: [(revision: UInt64, low: SIMD3<Float>, high: SIMD3<Float>)] = [], forgotten: UInt64 = 0, batch: [Extent] = []
+    /// Blows the simulation has struck and that have not come back as changes yet, and where such blows fell.
+    private var expected: [(id: InstanceID, edit: Edit)] = [], blows: [(revision: UInt64, low: SIMD3<Float>, high: SIMD3<Float>)] = []
     private var clock = 0
 
     public private(set) var revision: UInt64 = 0
@@ -333,15 +335,19 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { owners[r] = o; rows[id] = nil; owners[r] = nil; free.append(r); return }; (o.base, o.shape) = (s, s) }
         o.waiting = false; o.taken = o.latest; o.fuss = clock - o.takenAt < 900 ? min(6, o.fuss + 1) : 0; o.takenAt = clock; owners[r] = o; stand(id, r) }
     private func remove(_ id: InstanceID) { guard let r = rows.removeValue(forKey: id) else { return }; waiting.remove(id); lift(r); owners[r] = nil; free.append(r) }
-    private func edit(_ id: InstanceID, _ e: Edit) { guard let r = rows[id] else { return }; var o = owners[r]!
-        let mine = LocalEdit(e, in: o.latest), box: (low: SIMD3<Int>, high: SIMD3<Int>)
+    /// These edits, when they arrive, are the simulation's own.
+    public func expect(_ changes: [SceneChange]) { for case let .edit(id, e) in changes { expected.append((id, e)) }; if expected.count > 256 { expected.removeFirst(expected.count - 256) } }
+    public func struck(since r: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { blows.filter { $0.revision > r }.map { ($0.low, $0.high) } }
+    private func edit(_ id: InstanceID, _ blow: Edit) { guard let r = rows[id] else { return }; var o = owners[r]!
+        let mine = LocalEdit(blow, in: o.latest), box: (low: SIMD3<Int>, high: SIMD3<Int>)
         if let c = Cut(mine) { if o.cuts.contains(c) { return } // The app repeats a building's blows whenever it places it again.
             box = c.reach; if o.shape === o.base { o.shape = Shape(copy: o.base) }; o.shape.carve(c); o.cuts.append(c) }
         else { guard case .restore(let f) = mine, !o.cuts.isEmpty else { return }; box = Damage.union(o.cuts)
             if f >= 1 { o.cuts = []; o.shape = o.base } else { let z = o.base.floor(o.cuts, f), s = Shape(copy: o.base); for k in o.cuts.indices { o.cuts[k].floor = max(o.cuts[k].floor, z); s.carve(o.cuts[k]) }; o.shape = s } }
         owners[r] = o; (solids[r].view, solids[r].shape, solids[r].cut) = (o.shape.view, .passUnretained(o.shape), o.shape.cut)
         let low = pointwiseMax(box.low, o.base.frame.low), high = pointwiseMin(box.high, o.base.frame.high)
-        if low.x < high.x, low.y < high.y, low.z < high.z { batch.append(World.place(o.taken, SIMD3<Float>(low), SIMD3<Float>(high))) } }
+        if low.x < high.x, low.y < high.y, low.z < high.z { let e = World.place(o.taken, SIMD3<Float>(low), SIMD3<Float>(high)); batch.append(e)
+            if let k = expected.firstIndex(where: { $0.id == id && $0.edit == blow }) { expected.remove(at: k); blows.append((revision + 1, e.low / texels, e.high / texels)); if blows.count > 512 { blows.removeFirst(256) } } } }
     private func land(_ t: Terrain) { let old = terrain; terrain = t
         guard old.origin == t.origin, old.cell == t.cell, old.columns == t.columns, old.rows == t.rows else { for u in [old, t] where u.columns > 0 { batch.append(area(u, 0, 0, u.columns - 1, u.rows - 1)) }; return }
         var a = SIMD2(Int.max, Int.max), b = SIMD2(-1, -1); for k in t.surface.indices where t.surface[k] != old.surface[k] { let p = SIMD2(k % t.columns, k / t.columns); a = pointwiseMin(a, p); b = pointwiseMax(b, p) }

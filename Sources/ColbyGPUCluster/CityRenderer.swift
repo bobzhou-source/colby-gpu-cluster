@@ -4862,6 +4862,9 @@ enum CityWhyText {
       if frame.balloon.celebration > 0.5 { return "Balloon · flying the festival pennants" }
       return "Balloon · drifting with the wind"
     case .duck: return "Duck · drifting downriver"
+    case let .resident(host): guard let node = scape.blocks.first(where: { $0.node.name == host })?.node, let memory = node.memoryMB, let total = memory.total else { return nil }
+      func gb(_ mb: Int) -> Int { Int((Double(mb) / 1024).rounded()) }
+      return "Resident of \(host) · 1 of its \(gb(total)) GB of memory" + (memory.allocated.map { " · \(gb($0)) GB allocated" } ?? "")
     case .worksGate: guard let first = frame.cpuPending.first else { return "Works Gate · no CPU jobs queued" }
       let count = frame.cpuPending.count
       return "\(count) CPU \(count == 1 ? "job" : "jobs") queued · \(first.reason)"
@@ -5241,6 +5244,8 @@ enum CityHitTarget: Equatable {
   case commuteCar(String), queuedCar(String), picnic(String), activity(CityWorldDirector.ActivityKind)
   case civicIsland(String), telemetryProp(CityTelemetryProp, plotID: String), telemetryLink(String)
   case ferryPier, ferryTicketBooth, abyssMonolith, fantasy(CityFantasyKind), meteor(String)
+  /// One of the simulated people, by the host whose memory they stand for.
+  case resident(String)
   var plotID: String? { switch self {
     case let .plot(id), let .civicIsland(id): id
     default: nil } } }

@@ -31,6 +31,7 @@ import simd
             if step % 3 == 0 { let changes = feed.update(input(Double(step) / 30)); take(changes)
                 if step > 0 { for c in changes { switch c { case let .put(id, i) where i.solid: stirred["\(feed.kind(of: id).map { "\($0)" } ?? "?") put", default: 0] += 1; case let .move(id, _, _, _): stirred["\(feed.kind(of: id).map { "\($0)" } ?? "?") move", default: 0] += 1; default: break } } } }
             let t = ms { solids.tick(); world.step(.init(truth: truth)) }, changed = solids.dirty(since: last), n = changed.count; regions += n; last = solids.revision
+            for case let .edit(id, e) in world.events { XCTFail("the quiet city was damaged at step \(step): \(id) \(e)") }
             log.append((t, step, world.phases, changed.map { let d = $0.high - $0.low; return String(format: "%.0fx%.0f", d.x, d.y) }.joined(separator: " ")))
             if step == 0 { opening = t }; if step > 0, t > 10 { late += 1 }; if step > 30, t > 10 { over += 1 }
             if step > 60 { times.append(t); if t > slow.0 { slow = (t, world.phases, n) } } }
@@ -58,6 +59,11 @@ import simd
         for l in world.fullest(8) { print("  full \(l)") }
         for k in [2, 6, 12] where k < world.staff.count && world.staff[k].door >= 0 { let row = world.travel + world.staff[k].door * CrowdWorld.spotLimit, near = (0..<world.spotCount).filter { row[$0] < CrowdWorld.noWay && $0 != world.staff[k].door }
             print("  REACH machine \(k): door \(world.staff[k].door) at \(world.spots[world.staff[k].door].at), \(near.count) of \(world.spotCount) places in reach, room \(near.reduce(0) { $0 + Int(world.spots[$1].room) }), taken \(near.reduce(0) { $0 + Int(world.spots[$1].taken) })") }
+        // Five quiet minutes: nothing in the telemetry asks for damage, so not one block may go and nothing may lie about.
+        var wounds = 0, debris = 0; let quiet = ms { for step in 900..<9000 { if step % 3 == 0 { take(feed.update(input(Double(step) / 30))) }; solids.tick(); world.step(.init(truth: truth))
+            for case .edit in world.events { wounds += 1 }; if step % 30 == 0 { for i in 0..<world.store.rows where c.flags[i].contains(.alive) && c.kind[i] == .debris { debris += 1 } } } }
+        print("QUIET five minutes in \(quiet) ms: \(wounds) edits, \(debris) debris seen, \(world.population) people, \(world.residency().reduce(0) { $0 + $1.outside }) outside, \(Double(world.bytes) / 1e6) + \(Double(solids.bytes) / 1e6) MB")
+        XCTAssertEqual(wounds, 0); XCTAssertEqual(debris, 0)
         XCTAssertEqual(alive, wanted); XCTAssertEqual(walls, 0); XCTAssertEqual(wet, 0); XCTAssertEqual(over, 0, "steps over 10 ms after the first second"); XCTAssertGreaterThanOrEqual(lively, 0.7); XCTAssertLessThanOrEqual(small.values.max() ?? 0, 80)
     }
 }

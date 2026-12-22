@@ -38,7 +38,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
-        var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
+        var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report()
+        /// By row: home machine << 8 | generation. Renewed twice a second.
+        var homes: [UInt32] = [] }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
 
     // Only on `queue`.
@@ -101,6 +103,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// What the simulation was told and what lives in it. Waits for a step under way, so only for logs.
     public var census: String { queue.sync { let m = truth.machines, alive = (world as? CrowdWorld)?.population
         return "told of \(m.count) machines, \(m.reduce(0) { $0 + $1.residents }) residents, \(m.reduce(0) { $0 + $1.atWork }) at work; \(solids.count) solids; \(alive.map { "\($0) alive" } ?? "no world") after \(steps) steps" } }
+    /// Which machine, as a place in `truth.machines`, a person on screen belongs to. Nil for somebody new, gone or without a home.
+    public func home(row: Int, generation: UInt8) -> Int? { inbox.withLockUnchecked { b in guard row >= 0, row < b.homes.count, b.homes[row] & 255 == UInt32(generation) else { return nil }
+        let k = Int(b.homes[row] >> 8); return k < Int(Store.none) ? k : nil } }
     /// How long the city took to come alive.
     public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.first) } }
     /// Costs since the last call.
@@ -144,6 +149,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
         if due < now { let late = Int(((now - due) / Self.dt).rounded(.up)); due += Double(late) * Self.dt; inbox.withLockUnchecked { $0.report.dropped += late } }
+        if beats % 15 == 0, let w = world as? CrowdWorld { let c = w.store.columns, homes = (0..<w.store.rows).map { c.flags[$0].contains(.alive) ? UInt32(c.home[$0]) << 8 | c.generation[$0] & 255 : UInt32(Store.none) << 8 }; inbox.withLockUnchecked { $0.homes = homes } }
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
     }
@@ -164,7 +170,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// The step's own blows go into the list like any other change. The solid world takes them in before the next step.
     private func finish(_ world: any Simulation) {
         let blows = world.events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
-        if !blows.isEmpty { inbox.withLockUnchecked { $0.drawn += blows; $0.solid += blows } } }
+        if !blows.isEmpty { solids.expect(blows); inbox.withLockUnchecked { $0.drawn += blows; $0.solid += blows } } }
 }
 
 /// The surveyed ground of one city and what it was made of, tile by tile.
