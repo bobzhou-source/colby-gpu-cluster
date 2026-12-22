@@ -3089,7 +3089,7 @@ enum Parcels {
          palette: soot ? [0,0x302D2A,0x383431,0x403B39,0x4A4440,0x56504C,0x665D58,0x746963,0x847974] : heat == .cool ? VolumetricPlume.steam : heat == .warm ? VolumetricPlume.warm : VolumetricPlume.flame,
          rate: 0.39, heat: .init(heat == .ember ? 8 : 6, heat == .ember ? 4 : 2), pitch: 0.22, diffuse: heat == .cool) }
   /// Exhaust of one working machine, broad enough to count from the fitted view.
-  fileprivate static let stack = Spec(kind: .vapor, count: 7, reach: .init(6.5, 2.6, 1), radius: .init(0.42, 1.35),
+  fileprivate static let stack = Spec(kind: .vapor, count: 11, reach: .init(9, 3.4, 1), radius: .init(0.5, 1.9),
                                       palette: VolumetricPlume.steam, rate: 0.17, heat: .init(6, 2), pitch: 0.4, diffuse: true)
   fileprivate static let golemDust = Spec(kind: .motes, count: 32, reach: .init(2, 1.1, 5), radius: .init(0.22, 0.22),
                                           palette: VolumetricPlume.jade, rate: 0.29, heat: .init(7.5, 7.5), pitch: 0.31, diffuse: false)
@@ -3968,9 +3968,9 @@ extension CityRenderer {
         guard SiteState.buildingUse(plot) == .allocated, ruinTier(for: plot)?.dark != true, vacantLot(for: plot) == nil,
               let tower = visiblePavilions(for: plot).max(by: { $0.h < $1.h }) else { continue }
         top = pavilionRoof(plot, tower) }
-      let at = top.projected, bounds = region(at.x - 30, at.y - 62, 60, 68)
+      let at = top.projected, bounds = region(at.x - 40, at.y - 84, 80, 92)
       guard pass.visible.intersects(bounds) else { continue }
-      let seed = Parcels.seed("stack-" + plot.id), t = reduceMotion ? 0 : pass.time + 5 * Parcels.unit(seed), wind = pass.field.mood.wind, strength = 0.62 - 0.26 * pass.sample.night
+      let seed = Parcels.seed("stack-" + plot.id), t = reduceMotion ? 0 : pass.time + 5 * Parcels.unit(seed), wind = pass.field.mood.wind, strength = 0.85 - 0.30 * pass.sample.night
       queue.enqueue(.init("stack-\(plot.id)", top, box: top.footprint(1.2, 7), order: Iso.sortKey(x: top.x, y: top.y, z: top.z, plane: .trim), bounds: bounds)) {
         Parcels.stack.draw($0, at: top.xyz, t: t, wind: 0.25 + wind, strength: strength, seed: seed) } } }
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time
@@ -5133,7 +5133,7 @@ extension CityRenderer {
         guard canyon.depthClip.contains(anchor) else { continue } }
       let foot = pass.camera.apply(anchor)
       guard screen.contains(foot) else { continue }
-      let free = compact && plot.node.freeGPUCount > 0, broken = compact && Self.trouble(plot.node) != nil && plot.facts.outage != nil
+      let free = compact && plot.node.freeGPUCount > 0, broken = compact && Self.trouble(plot.node) != nil && !plot.node.jobs.contains { $0.state == "RUNNING" }
       guard let plate = Self.nameplate(.init(host: Self.tag(plot, compact: compact), scale: rasterScale, tone: free ? .open : broken ? .broken : .plain)) else { continue }
       let minimum = SiteState.compactNameScale, factor = minimum + (1 - minimum) * pass.opacity
       let size = CGSize(width: (plate.size.width * factor).rounded(), height: (plate.size.height * factor).rounded())
