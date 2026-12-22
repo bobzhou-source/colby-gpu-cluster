@@ -5336,7 +5336,7 @@ struct CityPulse: Equatable, Sendable {
 
   init(_ p: NodePulse, now: Date, identity: ClusterIdentity) {
     func fresh(_ text: String?, _ limit: TimeInterval) -> Bool { NodePulse.time(text).map { abs(now.timeIntervalSince($0)) <= limit } ?? false }
-    func mine(_ user: String?) -> Bool { user.map { !$0.isEmpty && ($0 == identity.clusterUsername || $0 == identity.localUsername) } ?? false }
+    func mine(_ user: String?) -> Bool { user.map(identity.isOwn) ?? false }
     func add(_ s: inout Share, _ mib: Double, _ user: String?) { let n = Int((mib / 1024).rounded()); if mine(user) { s.mine += n } else { s.others += n } }
     for (host, node) in p.nodes ?? [:] { // Three missed readings are too old to stand for the present.
       if let light = node.light, fresh(light.sampled_at, 3 * max(30, light.interval_s ?? 30)), let used = light.memory?.used_bytes { atWork[host] = Self.whole(bytes: used) } }
