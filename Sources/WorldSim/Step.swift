@@ -568,10 +568,10 @@ public final class CrowdWorld: Simulation {
     func alarm(at p: SIMD2<Float>, fear: Float, noise: Float) { mood.given[mood.cellOf(p)] += SIMD4(fear, noise, 0, 0) }
 
     /// A body on free ground about `at`. Tries a widening disc.
-    @discardableResult func spawn(_ kind: BodyKind, near at: SIMD3<Float>, spread: Float, room: Float = .infinity) -> BodyID? {
+    @discardableResult func spawn(_ kind: BodyKind, near at: SIMD3<Float>, spread: Float, room: Float = .infinity, again: Int = 0) -> BodyID? {
         let v = footing.view, clear: Int16 = kind == .kaiju || kind == .golem ? 390 : 90
         for t in 0..<(room < .infinity ? 6 : 64) {
-            let r = keyed.bits(store.rows &+ store.live << 20, UInt32(t), stepCount, .place), a = Keyed.unit(r) * 2 * .pi, far = Keyed.unit(r << 24).squareRoot() * spread * (1 + Float(t) / 16)
+            let r = keyed.bits(store.rows &+ store.live << 20, UInt32(t &+ again &* 64), stepCount, .place), a = Keyed.unit(r) * 2 * .pi, far = Keyed.unit(r << 24).squareRoot() * spread * (1 + Float(t) / 16)
             let p = SIMD2(at.x, at.y) + SIMD2(sin(a), cos(a)) * far, n = v.node(v.cellOf(p), at.z)
             if n >= 0, v.clear[n] >= clear, v.clearance(p, Float(v.z[n])).d >= Frame.room, room == .infinity || density.view.glance(p).x < room { return dress(store.spawn(kind, at: p, height: Float(v.z[n]))) }
         }

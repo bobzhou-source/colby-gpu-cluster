@@ -86,8 +86,6 @@ final class Sides {
         for (h, k) in rising { let n = max(0, h.gigabytes); add(h.job, k, h.mine, n, (sum + n) / hordeScale - sum / hordeScale); sum += n }
         sum = 0
         for s in waiting { let n = max(0, s.gigabytes); add(s.job, -1, s.mine, n, (sum + n) / campScale - sum / campScale); sum += n }
-        // Room for all of them from the start, or the last would wait for the first to walk off.
-        for g in groups.indices { groups[g].wide = max(groups[g].wide, 5 + Float(groups[g].want).squareRoot() * 0.4) }
         if groups.contains(where: { $0.want > 0 }) { isAwake = true }
     }
 
@@ -130,17 +128,17 @@ final class Sides {
             var misses = 0
             while groups[g].have < groups[g].want, left > 0, misses < (atOnce ? 64 : 12) {
                 left -= 1
-                if raise(w, g, like: nil) { groups[g].have += 1; if groups[g].isHorde { hordeCount += 1 } else { campCount += 1 } } else { misses += 1 }
+                if raise(w, g, like: nil, again: misses) { groups[g].have += 1; if groups[g].isHorde { hordeCount += 1 } else { campCount += 1 } } else { misses += 1 }
             }
         }
     }
 
-    /// One more of this group at its source. `like`: the fallen body it takes over from.
-    private func raise(_ w: CrowdWorld, _ g: Int, like old: Int?) -> Bool {
+    /// One more of this group at its source. `like`: the fallen body it takes over from. `again`: how often there was no room this step.
+    private func raise(_ w: CrowdWorld, _ g: Int, like old: Int?, again: Int = 0) -> Bool {
         guard let at = source(w, g) else { return false }
         let c = w.store.columns, r = w.keyed.bits(w.store.live, UInt32(g), w.stepCount, .turn), horde = groups[g].isHorde
         let kind = old.map { c.kind[$0] } ?? (horde ? (Keyed.unit(r) < 0.12 ? .runner : .zombie) : (r % 9 == 4 ? .heavy : .rifle))
-        guard let id = w.spawn(kind, near: at, spread: groups[g].wide, room: 5.5) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
+        guard let id = w.spawn(kind, near: at, spread: groups[g].wide, room: 5.5, again: again) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
         // Known to the fight at once: it may be told to go before anyone has looked round.
         let i = Int(id.index); join(c, i, g); w.life.greet(w.frame, i)
         if let old { c.look[i] = c.look[old] }
