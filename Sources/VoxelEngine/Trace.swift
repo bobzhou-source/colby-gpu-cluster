@@ -80,7 +80,7 @@ public final class EngineRenderer: VoxelRenderer {
     let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; public let crowd: CrowdSteps; private let answers: EngineQuery, volumes: VolumesPass, crowdPass: CrowdPass; var passes: [EnginePass] = []
     private let pipes: [String: MTLComputePipelineState], over: MTLRenderPipelineState, arena: FrameArena, builder = DispatchQueue(label: "voxel.lists", qos: .userInitiated), lock = NSLock()
     // The kept surface and its lit picture.
-    private var view: View?, rays, spare, layer: MTLBuffer?, picture: MTLTexture?, torus = SIMD2<Int>.zero, needs: [UInt8] = [], moverTiles: [SIMD2<Int>] = []
+    private var view: View?, rays, spare, layer: MTLBuffer?, picture, bolt: MTLTexture?, torus = SIMD2<Int>.zero, needs: [UInt8] = [], moverTiles: [SIMD2<Int>] = []
     // Lists: one for the whole world, one near the view. `settling` slots join the kept surface when lists that hold them arrive.
     private struct Lists { var wide, near: ViewBins?, cells: DirectionCells? }
     private var lists = Lists(), building = false, listedAt = -1.0; private nonisolated(unsafe) var arrived: (Lists, [Int: Double], Int)?
@@ -110,11 +110,13 @@ public final class EngineRenderer: VoxelRenderer {
 
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
+    /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
+    public var bakeLightning = false
     private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0
-    public func sleep() { (rays, spare, layer, picture, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep() }
+    public func sleep() { (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
-        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + (picture?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count)" }
     var isSettled: Bool { !building && described && !answers.isBusy && !waiting && lists.cells != nil }
@@ -161,12 +163,12 @@ public final class EngineRenderer: VoxelRenderer {
         else if let old = view, old.origin != v.origin { let a = old.from, b = old.to &- 1; tiles(v, v.from, v.to) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } }
             // What left the view is forgotten: it is traced afresh when it comes back.
             tiles(old, old.from, old.to) { t in if t.x < v.from.x >> 4 || t.y < v.from.y >> 4 || t.x > (v.to.x - 1) >> 4 || t.y > (v.to.y - 1) >> 4, !shares(t, v) { needs[at(t)] = 0 } } }
-        if picture == nil || picture!.width != torus.x / v.side || picture!.height != torus.y / v.side { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: torus.x / v.side, height: torus.y / v.side, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; picture = device.makeTexture(descriptor: d); flagAll(Need.light) }
+        if picture == nil || picture!.width != torus.x / v.side || picture!.height != torus.y / v.side { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: torus.x / v.side, height: torus.y / v.side, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; picture = device.makeTexture(descriptor: d); let w = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg16Float, width: d.width, height: d.height, mipmapped: false); w.usage = [.shaderRead, .shaderWrite]; w.storageMode = .private; bolt = device.makeTexture(descriptor: w); flagAll(Need.light) }
         if zoomedFrom == nil, time - turnedAt > 1 { spare = nil } // the second buffer is only for zooming
         view = v
         // 2. What did the world change?
         takeLists(v); let first = lists.wide == nil; if first { if building { builder.sync {} } else { rebuildLists(v, wait: true, patience: 0) }; takeLists(v) } // woken while the last lists were still being built: take those
-        let ch = world.changes; world.changes = World.Changes(); if ch.light || ch.ground || ch.ink { flagAll(Need.light) }; if ch.sun { flagAll(Need.sun | Need.light) }
+        let ch = world.changes; world.changes = World.Changes(); if ch.light || ch.ground || ch.ink || bakeLightning { flagAll(Need.light) }; if ch.sun { flagAll(Need.sun | Need.light) }
         for r in ch.inked { let seen = r.intersection(CGRect(x: CGFloat(v.low.x) - 1, y: CGFloat(v.low.y) - 1, width: CGFloat(v.high.x - v.low.x) + 2, height: CGFloat(v.high.y - v.low.y) + 2)); if !seen.isEmpty { let s = v.samples((SIMD2(Float(seen.minX), Float(seen.minY)), SIMD2(Float(seen.maxX), Float(seen.maxY)))); tiles(v, s.0, s.1) { needs[at($0)] |= Need.light } } }
         if ch.everything { flagAll(Need.trace | Need.sun | Need.light) }
         let covered = lists.near?.covers(v.low, v.high) == true, close = lists.near.map { $0.size <= v.sample * Float(v.side) * 60 && $0.size >= v.sample * Float(v.side) * 9 } ?? false, inner = (v.high - v.low) / 8
@@ -211,7 +213,7 @@ public final class EngineRenderer: VoxelRenderer {
         tally.traced += traced.count; tally.sunned += traced.count + sunned.count; tally.lit += lit.count; tally.movers += order.count
         // 6. Encode.
         volumes.plumes = world.plumes
-        var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, sharp); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
+        var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.drawn.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.drawn.shadowOpacity)
         if ground2 == nil || ch.ground { ground2 = (device.buffer(world.terrain.surface), device.buffer(world.terrain.paint)) }
@@ -230,11 +232,11 @@ public final class EngineRenderer: VoxelRenderer {
         let t = list(traced), sun = list(traced + sunned); pass("traceView", traced.count) { tiled($0, t) }; pass("traceSun", traced.count + sunned.count) { tiled($0, sun) }
         let changed = traced + bare, touched = list(changed), context = PassContext(commands: commands, frame: F, scene: scene.0, sceneOffset: scene.1, resources: resources, rays: rays!, layer: layer!, tiles: tb, tilesOffset: to, sky: world.sky, time: time, viewport: v.size / v.side, traced: touched.0, tracedOffset: touched.1, tracedCount: changed.count); if !changed.isEmpty { for p in passes { p.afterTrace(context) } }
         if !order.isEmpty { let t = list(order), a = block.put(run), b = block.put(movers); pass("traceMovers", order.count) { tiled($0, t); $0.setBuffer(layer, offset: 0, index: 5); $0.setBuffer(a.0, offset: a.1, index: 6); $0.setBuffer(b.0, offset: b.1, index: 7) } }
-        if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); world.table.values.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1) } }
+        if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; var sky = world.table.values; if !bakeLightning { sky[SkyTable.flashField].x = 0 }; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); sky.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1); e.setTexture(bolt, index: 2) } }
         let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = target; d.colorAttachments[0].loadAction = .load; d.colorAttachments[0].storeAction = .store
         func over(_ name: String, _ body: (MTLRenderCommandEncoder) -> Void) { let e = commands.render(name, d)!; body(e); e.endEncoding() }
         func lay(_ p: EnginePass) { over("\(type(of: p))") { p.overPicture(context, $0) } }
-        func drawPicture(_ e: MTLRenderCommandEncoder) { e.setRenderPipelineState(self.over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentTexture(picture, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
+        func drawPicture(_ e: MTLRenderCommandEncoder) { e.setRenderPipelineState(self.over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); var k = sharp; e.setFragmentBytes(&k, length: 4, index: 1); e.setFragmentTexture(picture, index: 0); e.setFragmentTexture(bolt, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
         // People stand over the lit picture and the water, under smoke and rain. Their poses are traced on their own, so no tile is retraced for them.
         var crowdMissing = false
         if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block); passes.dropFirst().forEach(lay) }

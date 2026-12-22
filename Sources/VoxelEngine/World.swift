@@ -101,7 +101,9 @@ final class World {
             case let .edit(id, e): edit(id, e)
             case let .lights(l): relamp(l)
             case let .sky(s): guard s != sky else { continue }; sky = s; let t = SkyTable(s), was = drawn
-                if t.looksDifferent(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings { table = t; drawn = s; drawn.shadow = was.shadow; changes.light = true }
+                let body = t.besidesFlash(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings
+                if body || t.values[SkyTable.flashField].x != table.values[SkyTable.flashField].x { table = t; drawn = s; drawn.shadow = was.shadow }
+                if body { changes.light = true } // a bolt alone is applied when the picture is shown
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
