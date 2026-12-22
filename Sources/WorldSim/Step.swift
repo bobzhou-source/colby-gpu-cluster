@@ -360,6 +360,7 @@ public final class CrowdWorld: Simulation {
         footing = known?.0 ?? Footing(low: low, high: high); footing.workers = all; seenRevision = solids.revision
         if known == nil { footing.bake(solids, from: streets) } else {
             for r in changed { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
+            // An island that moved touches nothing the walk could go on from, so it starts again from every known point.
             if !changed.isEmpty { _ = footing.extend(solids, from: streets) }
         }
         footing.workers = workers; let grounded = clock.now

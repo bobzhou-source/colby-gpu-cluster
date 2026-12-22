@@ -7,18 +7,20 @@ import VoxelEngine
 // The front names the format, the map and the streets it was made for, and how long the rest is; a checksum covers the rest.
 // Anything that does not fit is refused as a whole, and the world asks the bricks as if there were no file.
 
-struct SurveyWriter {
+public struct SurveyWriter {
     /// Raise it whenever the footing, the surface or the way they are measured changes.
-    static let version: UInt64 = 1, magic: UInt64 = 0x5956_5255_5343_4743
+    public static let version: UInt64 = 1
+    static let magic: UInt64 = 0x5956_5255_5343_4743
     private(set) var body = Data()
     init(reserve: Int) { body.reserveCapacity(reserve) }
 
     mutating func put<T: BitwiseCopyable>(_ p: UnsafePointer<T>, _ count: Int) { body.append(UnsafeRawBufferPointer(start: p, count: count * MemoryLayout<T>.stride).bindMemory(to: UInt8.self)) }
     mutating func put(_ v: Int) { withUnsafePointer(to: Int64(v)) { put($0, 1) } }
 
+    /// Where the streets are, not how high: islands rise and sink between two openings.
     static func key(_ low: SIMD2<Float>, _ high: SIMD2<Float>, _ streets: [SIMD3<Float>]) -> UInt64 {
         var h = fold(0x51, [low.x, low.y, high.x, high.y] as [Float], 16)
-        for s in streets { h = fold(h, [s.x, s.y, s.z] as [Float], 12) }
+        for s in streets { h = fold(h, [s.x, s.y] as [Float], 8) }
         return h ^ UInt64(streets.count)
     }
     static func sum(_ body: UnsafeRawBufferPointer) -> UInt64 { body.baseAddress.map { fold(0x5EED, $0, body.count) } ?? 0 }

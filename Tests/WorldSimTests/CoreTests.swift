@@ -291,6 +291,23 @@ final class CoreTests: XCTestCase {
         for _ in 0..<60 { first.step(SimInput(truth: truth(old, 2400))) }; XCTAssertFalse(first.survey().isEmpty)
     }
 
+    /// The file knows an island at one height, today it is at another, higher or lower.
+    func testAnIslandThatMovedSinceTheSurveyIsAsIfSurveyedToday() {
+        func city(_ z: Float) -> BoxWorld { let b = BoxWorld()
+            b.place(low: [44, 108, z - 1], high: [70, 142, z], material: .stone, instance: 3000); b.place(low: [50, 114, z], high: [56, 122, z + 4], material: .stone, instance: 3000); return b }
+        func make(_ box: BoxWorld, _ z: Float, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {
+            CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0], [46, 110, z]], seed: 41, capacity: 8000, survey: survey, changed: changed) }
+        let file = make(city(6), 6).survey()
+        for z: Float in [3, 8.5, 5.8] {
+            let whole = make(city(z), z), part = make(city(z), z, file, [([44, 108, min(z, 6) - 1], [70, 142, max(z, 6) + 4])]); XCTAssertTrue(part.recalled, "at \(z)")
+            let a = part.footing.view, b = whole.footing.view, base = whole.footing.base
+            XCTAssertEqual((0..<base).filter { a.z[$0] != b.z[$0] || a.clear[$0] != b.clear[$0] || a.back[$0] != b.back[$0] }.count, 0, "at \(z)")
+            var input = SimInput(truth: truth(BoxWorld(), 1200)); input.truth.machines.append(machine([44, 108, z], [70, 142, z + 10], 250))
+            for step in 0..<300 { part.step(input); whole.step(input); guard part.stateHash == whole.stateHash else { return XCTFail("differs from step \(step), island at \(z)") } }
+            XCTAssertGreaterThan(part.residency()[40].outside, 150, "at \(z)")
+        }
+    }
+
     /// A field that ends somewhere: the same ways as an endless one as far as it goes, none beyond, and less memory. After edits
     /// every way it still gives leads to the goal.
     func testAFieldThatEndsAgreesWithOneThatDoesNot() {
