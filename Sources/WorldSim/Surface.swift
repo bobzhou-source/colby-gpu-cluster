@@ -242,6 +242,29 @@ public final class Surface {
         run(solids)
     }
 
+    func save(_ w: inout SurveyWriter) {
+        for v in [columns, rows, sheets, droppedFloors] { w.put(v) }
+        w.put(directory, tiles * Self.floors); w.put(sheetTile, sheets); w.put(sheetRank, sheets)
+        w.put(floor, nodes); w.put(roof, nodes); w.put(water, nodes); w.put(fit, nodes); w.put(anchor, nodes); w.put(open, nodes * 3); w.put(near, nodes * 2)
+    }
+    /// False leaves a surface nobody may use.
+    func load(_ r: inout SurveyReader) -> Bool {
+        guard r.get() == columns, r.get() == rows, let count = r.get(), let dropped = r.get(), tiles...capacity ~= count else { return false }
+        sheets = count; droppedFloors = dropped
+        guard r.get(directory, tiles * Self.floors), r.get(sheetTile, sheets), r.get(sheetRank, sheets), r.get(floor, nodes), r.get(roof, nodes), r.get(water, nodes),
+              r.get(fit, nodes), r.get(anchor, nodes), r.get(open, nodes * 3), r.get(near, nodes * 2) else { return false }
+        // Every sheet belongs where the directory says, and the other way round.
+        for i in 0..<tiles * Self.floors where directory[i] != -1 { let s = Int(directory[i]); guard s >= 0, s < sheets, Int(sheetTile[s]) * Self.floors + Int(sheetRank[s]) == i else { return false } }
+        for s in 0..<sheets { guard sheetTile[s] >= 0, Int(sheetTile[s]) < tiles, sheetRank[s] < Self.floors, directory[Int(sheetTile[s]) * Self.floors + Int(sheetRank[s])] == s else { return false } }
+        rebuilds += 1
+        return true
+    }
+    /// Sample `regions` again, where the solids are not as they were when this surface was saved.
+    func resume(_ solids: any Solids, _ regions: [(low: SIMD3<Float>, high: SIMD3<Float>)]) {
+        waiting = regions; revision = solids.revision
+        while !waiting.isEmpty { update(solids, limit: 64) }
+    }
+
     /// Edits seen but not taken in yet, oldest first.
     private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
     var hasWaiting: Bool { !waiting.isEmpty }

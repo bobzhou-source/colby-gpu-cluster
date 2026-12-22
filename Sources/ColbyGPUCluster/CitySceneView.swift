@@ -1693,7 +1693,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case let .picnic(id): director.enqueue { $0.triggerCorgiJoy(plotID: id, at: date) }
         case let .plot(id), let .civicIsland(id): selectedPlotID = id
         case .commuteCar, .queuedCar, .tree, .duck, .worksGate, .activity, .fantasy, .meteor, .telemetryProp, .telemetryLink,
-             .ferryPier, .ferryTicketBooth, .abyssMonolith:
+             .ferryPier, .ferryTicketBooth, .abyssMonolith, .resident:
             break // Their click bubbles follow the painted entity.
         } }
     private func moveCamera(to target: CityCamera, animated: Bool) {
@@ -1779,19 +1779,23 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer? }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
-    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
+    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
     /// The people, on their own queue. Every change of the scene goes through here, so they stand on what is drawn.
     let life: SimDriver
     private var dressed = false, layout: UUID?
     /// A clock of one's own keeps time by hand, for captures.
+    /// Where the surveyed ground is kept.
+    static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
-        life = SimDriver(.init(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
+        var hooks = SimDriver.Hooks(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
-        }, automatic: clock == nil) }
+        }
+        hooks.cache = Self.ground
+        life = SimDriver(hooks, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
@@ -1804,7 +1808,8 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input))
         if layout != input.paths.agentLayoutID { layout = input.paths.agentLayoutID; life.settle(on: CityEngineFeed.ground(input)) }
-        box.withLockUnchecked { b in b.targets = targets
+        let hosts = input.scape.blocks.map(\.node.name) // in the order of `truth`
+        box.withLockUnchecked { b in b.targets = targets; b.hosts = hosts
             guard b.followed != nil else { return }
             for change in changes { switch change {
                 case let .put(id, now) where now.tag == b.followed!.tag && (b.followed!.part == nil || b.followed!.part!.id == id): carry(&b.followed!, id, now.position)
@@ -1814,7 +1819,12 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     /// The last thing picked. A click follows it.
     func touch(_ tag: UInt32, at: SIMD3<Float>) { box.withLockUnchecked { $0.touched = .init(tag: tag, at: at) } }
     func follow() { box.withLockUnchecked { $0.followed = $0.touched } }
-    var followed: SIMD3<Float>? { box.withLockUnchecked { $0.followed?.at } }
+    var followed: SIMD3<Float>? { let (f, world) = box.withLockUnchecked { ($0.followed, Unshared($0.world)) }
+        guard let f, let p = f.person else { return f?.at }
+        return world.value?.place(ofRow: p.row, generation: p.generation) } // gone indoors: the bubble goes too
+    /// Somebody of the simulated crowd was picked. Nil when they belong to no machine.
+    func person(_ row: Int, _ generation: UInt8, at: SIMD3<Float>) -> CityHitTarget? { guard let k = life.home(row: row, generation: generation) else { return nil }
+        return box.withLockUnchecked { b in guard k < b.hosts.count else { return nil }; b.touched = .init(tag: 0, at: at, person: (row, generation)); return .resident(b.hosts[k]) } }
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
@@ -1895,7 +1905,7 @@ extension EngineScene {
     private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
     private nonisolated static let warmth = 30.0
     private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
-        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp() }
+        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp(); feeder.life.save() } // Whoever takes a picture leaves the ground for the next to open.
         clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }
     func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { feeder.step(input); live(scene); apply(feeder.take()); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
@@ -1973,7 +1983,7 @@ extension EngineScene {
             print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
                 let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
                 return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
-        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
+        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine ground:", feeder.life.opening); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none"); print("engine clicks:", (world as? EngineRenderer)?.pickCheck(camera: scene.lens) ?? "none") }
         return picture.snapshot()
     }
 }
@@ -2060,7 +2070,9 @@ private struct EngineCity: NSViewRepresentable {
         func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)? {
             guard var scene, let stage else { return nil }
             scene.camera = view
-            // The same person or car keeps its tag, so that names it for as long as a bubble follows it.
+            // People first, from where they can be told apart; further out a click means the building behind them.
+            if scene.closeUp != nil, let hit = (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens), let who = feeder?.person(hit.row, hit.generation, at: hit.position) { return (who, "resident.\(hit.row).\(hit.generation)") }
+            // The same car keeps its tag, so that names it for as long as a bubble follows it.
             return stage.world.query.pick(location, camera: scene.lens).flatMap { hit in
                 feeder?.touch(hit.tag, at: hit.position)
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }

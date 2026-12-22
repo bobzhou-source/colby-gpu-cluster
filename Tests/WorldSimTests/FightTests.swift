@@ -120,7 +120,7 @@ final class MeleeTests: XCTestCase {
     /// Every head is counted in exactly one place at every step, whatever happens to it.
     func testTheCountsAlwaysAddUp() {
         let a = Arena(); for k in 0..<300 { a.put(.civilian, 40 + Float(k % 20), 40 + Float(k / 20)) }
-        a.step(1, [.soldiers(at: [36, 47, 0], facing: [1, 0], count: 8), .outbreak(at: [70, 47, 0], count: 240)])
+        a.step(1, [.soldiers(at: [36, 47, 0], facing: [1, 0], count: 8), .outbreak(at: [70, 47, 0], count: 400)])
         var most = 0
         a.step(3000) {
             let t = a.life.tally, alive = a.rows { Life.isPerson(self.kind(a, $0)) }.count
