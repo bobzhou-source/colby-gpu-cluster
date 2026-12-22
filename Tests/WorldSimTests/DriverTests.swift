@@ -1,7 +1,7 @@
 import XCTest
 import os
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 final class DriverTests: XCTestCase {
