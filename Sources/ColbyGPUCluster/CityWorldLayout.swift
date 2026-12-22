@@ -5494,7 +5494,7 @@ extension CityEngineFeed {
     for show in CityFantasyShowcase.allCases { c.play(colby, 0.8, show, seconds: 8, poses: .common) }
     close(c)
     for name in [CityScenario.Fixture.demo, .civic] { c = .init(); for t in timesOfDay { c.play(CityScenario.fixture(name, date: snapshot.generatedAt), t, seconds: 2, poses: .common) }; close(c) }
-    c = .init(); for t in timesOfDay { c.play(snapshot, t, seconds: 10, poses: .common) }; close(c, standing: true)
+    c = .init(); for t in timesOfDay { c.play(snapshot, t, seconds: 10, poses: .all) }; close(c, standing: true)
     return try list(models, torn: torn) }
   @MainActor static func writeModels(of snapshot: ClusterSnapshot, live: Bool, to url: URL) throws -> String { let list = try live ? liveModels(snapshot) : shippedModels(snapshot)
     try BoxList.write(list, to: url)
