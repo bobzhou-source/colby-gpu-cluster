@@ -179,6 +179,8 @@ public protocol VoxelRenderer: AnyObject {
     var costumes: [CrowdCostume] { get set }
     /// Laid over the terrain paint before lighting, wherever the visible surface is terrain. Setting it relights the ground.
     var ground: GroundInk? { get set }
+    /// Unpack the models a later `apply` will need, off the drawing thread. `all`: every one of them, before a first picture.
+    nonisolated func prepare(_ changes: [SceneChange], all: Bool)
     func apply(_ changes: [SceneChange])
     /// Colours are encoded sRGB in bgra8Unorm and blend in that space. The target is loaded, never cleared: the sky must already be in it.
     /// Only samples that found a surface are written, premultiplied over what is there; ink may follow in the same command buffer.
