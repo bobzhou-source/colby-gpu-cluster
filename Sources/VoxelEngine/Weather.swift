@@ -13,7 +13,7 @@ final class WeatherPass: EnginePass {
         enum Kind: UInt32 { case rain, snow, ash }
         /// Enough cells to cover the view and everything that falls into it from below its lower edge.
         init(_ kind: Kind, frame: FrameConstants, viewport: SIMD2<Int>) {
-            let side = Float(max(1, frame.origin.z)), pixel = frame.cam.z * side, spacing = max(kind == .rain ? 16 : 9, 9 / pixel) * pixel // at least so many device pixels, at least so much ground
+            let side = Float(max(1, frame.origin.z)), pixel = frame.cam.z * side, spacing = max(kind == .rain ? 16 : 12, 9 / pixel) * pixel // at least so many device pixels, at least so much ground
             let high: Float = kind == .rain ? 13 : kind == .snow ? 8 : 5, low = SIMD2(frame.cam.x, frame.cam.y) + SIMD2(Float(frame.origin.x), Float(frame.origin.y)) * frame.cam.z, span = SIMD2(Float(viewport.x), Float(viewport.y)) * pixel
             let lean = high * 2.5, a = ((low - SIMD2(lean, 0)) / spacing).rounded(.down), b = ((low + span + SIMD2(lean, high * 5.5 + lean)) / spacing).rounded(.up)
             grid = SIMD4(a.x, a.y, spacing, high); count = SIMD4(UInt32(b.x - a.x), UInt32(b.y - a.y), kind.rawValue, 41 + 7919 * kind.rawValue) }
@@ -28,7 +28,7 @@ final class WeatherPass: EnginePass {
 
     /// Mist on the water, the veil of a storm, and the wash of a lightning flash, each 0...1.
     static func haze(_ s: Sky) -> SIMD4<Float> {
-        let storm = min(1, max(s.rain, s.snowfall)), still = max(0, 1 - simd_length(s.wind) / 3)
+        let storm = min(1, max(s.rain, 2.5 * (s.snowfall - 0.6))), still = max(0, 1 - simd_length(s.wind) / 3)
         return SIMD4(min(1, 0.35 * storm + 0.35 * s.overcast * still), 0.07 * min(1, max(0, (s.overcast - 0.3) / 0.6)) + 0.12 * max(0, s.snowfall - 0.6), 0.16 * min(1, s.flash), 0) }
 
     func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {
