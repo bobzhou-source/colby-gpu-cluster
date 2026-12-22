@@ -147,8 +147,10 @@ enum CityVoxelProps {
     s.place((x + 3, y + 3, 0, w - 6, d - 6, 2, .stone(0x774F40)), (x + 2, y + 2, 2, w - 4, d - 4, soil - 4, .stone(0xB37957)),
           (x, y, soil - 2, w, d, 1, .stone(0x875749)), (x, y, soil - 1, w, d, 1, .stone(0xCF9774)), (x + 2, y + 2, soil, w - 4, d - 4, 1, Ink(0x554537, .meadow)))
     for (i, (x, y)) in [(-4, -2), (0, 1), (3, -3), (2, 4)].enumerated() { if wilted { s.place((0, 0, 1, 2, 2, 2, .leaf(0x786849)), (i % 2 == 0 ? 1 : -3, 0, 2, 3, 2, 1, .leaf(0x967B50)), x: x, y: y, z: soil) } else {
-        let h = 2 + (variant + i) % 4
-        s.place((-1, -1, 0, 3, 3, h, .leaf(0x577847)), (-2, -2, h / 2, 4, 4, 2, .leaf(0x749456)), (0, 0, h, 2, 2, 1, .leaf(i == variant ? 0xDB9A9E : 0x8EA269)), x: x, y: y, z: soil) } } } }
+        let h = 2 + (variant + i) % 4, bloom: UInt32 = i == variant % 4 ? 0xDB9A9E : i == (variant + 2) % 4 ? 0xE9C46A : 0xA7B96D
+        s.place((0, 0, 1, 1, 1, h, .leaf(0x3C6049)), (-2, -1, 1, 3, 3, max(1, h - 2), .leaf(0x4C714C)), (0, -2, h / 2 + 1, 3, 2, 2, .leaf(0x5E844C)), (-2, 0, h / 2 + 2, 2, 3, 1, .leaf(0x78974F)),
+                (-1, -1, h, 2, 2, 1, .leaf(0x93AB58)), (0, 0, h, 2, 1, 1, .leaf(bloom)), (i % 2 == 0 ? -2 : 1, 1, h - 1, 1, 1, 1, .leaf(bloom)), x: x, y: y, z: soil) } }
+    if !wilted { s.lay(.leaf(0x5E844C), (x, -3, soil - 3, 1, 3, 4), (-2 + variant, y + d - 1, soil - 4, 4, 1, 5)); s.lay(.leaf(0x78974F), (x, -2, soil - 5, 1, 1, 3), (-1 + variant, y + d - 1, soil - 1, 2, 1, 1)) } } }
   static func hydrant() -> Voxels { let red = Ink.metal(0xB65B4B), cap = Ink.metal(0xD08065)
     return .kit((-5, -5, 0, 10, 10, 2, .metal(0x79473F)), (-3, -3, 2, 6, 6, 5, red), (-4, -4, 6, 8, 8, 2, cap), (-3, -3, 8, 6, 6, 1, red), (-1, -1, 9, 2, 2, 1, bronze), (2, -2, 4, 2, 4, 3, red),
           (-2, 2, 4, 4, 2, 3, red), (4, -2, 4, 1, 4, 3, cap), (-2, 4, 4, 4, 1, 3, cap)) }
@@ -310,7 +312,7 @@ enum CityVoxelProps {
         if edge > 57 && hash % 37 < 3 + age { wreckBoulder(&bed, x: px, y: py, z: cap, size: 4 + hash % 6, seed: hash) }
       }
       if col == cols / 5 && row == rows * 9 / 10 || shape == 5 && (col, row) == (cols * 3 / 5, rows * 9 / 10) || shape == 5 && (col, row) == (cols * 9 / 10, rows / 3) {
-        fallenIslandTree(&s, x: px, y: py, z: cap, age: age) } }
+        CityVoxelTree.windthrow(&s, x: px, y: py, z: cap, age: age) } }
     // Fault the rock, not the water plane or the reserved dry court.
     for row in 0..<rows {
       let (y, d) = tileSpan(row, of: rows, length: depth), gap = 4 + Int(8 * erosion) + damage.noise(row) % 3
@@ -347,19 +349,6 @@ enum CityVoxelProps {
     s.place((x - r / 2, y - r / 3, z, r, r * 2 / 3, h, stone),
             (x - r / 3, y - r / 2, z + 1, r * 2 / 3, r, h - 2, stone),
             (x - r / 3 + seed % 3, y - r / 4, z + h, r / 2, r / 2, 2, seed % 3 == 0 ? .leaf(0x67744F) : Ink(0x6B6E79, .slate)))
-  }
-  private static func fallenIslandTree(_ s: inout Voxels, x: Int, y: Int, z: Int, age: Int) {
-    let bark = Ink.timber(0x504438), sapwood = Ink.timber(0xAE8A5D)
-    s.place((x - 6, y - 5, z - 2, 12, 10, 9, .stone(0x615644)), (x - 5, y - 2, z + 3, 9, 5, 9, bark),
-            (x - 4, y - 3, z + 11, 7, 6, 2, sapwood), (x - 9, y - 2, z + 1, 19, 3, 3, bark))
-    for i in 0..<9 { let u = x + i * 5, v = y - i, t = z + max(0, 8 + i - age * 2)
-      s.paint(u - 5, v - 4, t, 11, 8, 7 - i / 3, bark)
-      if i > 1 {
-        s.paint(u - 2, v - 7, t + 1, 3, 12, 2, sapwood)
-        if i % 2 == 0 || age > 1 { let leaf = Ink.leaf(i % 3 == 0 ? 0x7C8953 : 0x546545)
-          let reach = 7 + i - age
-          s.place((u - 7, v - reach, t, 16, reach * 2, 8, leaf), (u - 5, v - reach + 3, t + 8, 11, reach + 2, 5, .leaf(0x788753)))
-          s.paint(u + 1, v + 1, t + 6, 8, reach, 5, .leaf(0x414F38)) } } }
   }
   static func brokenIslandFountain(wear: Wear) -> Voxels { .sculpt { s in
     let erosion = Curve.ss(0, 0.90, wear), age = Int((4 * erosion).rounded()), radius = 42, dust = Ink.stone(0x7B7061), rim = Ink.stone(0xAEA089), cut = Ink.stone(0x4D443E)
@@ -1088,8 +1077,12 @@ struct CityTerrainField {
               let seed = Field.hash(cell, j, 89)
               guard seed % 5 == 0 else { continue }
               let gx = (cell - col + seed % min(3, i - cell)) * cellTexels + 2, gy = y + 2 + (seed >> 6) % 4
-              emit(gx, gy, top, 3, 3, .leaf(0x4F773F), depth: 2)
-              emit(gx + 3, gy, top + 2, 2, 3, .leaf(seed % 4 == 0 ? 0xCDC18C : 0x8CA85F), depth: 2)
+              // A tussock: a dark heart, blades of three heights and one in flower or seed.
+              emit(gx, gy, top, 4, 1, .leaf(0x4F773F), depth: 2)
+              emit(gx, gy + 1, top + 1, 1, 1 + seed / 5 % 2, .leaf(0x658E4A), depth: 1)
+              emit(gx + 2, gy, top + 1, 1, 3, .leaf(0x658E4A), depth: 1)
+              emit(gx + 4, gy + 1, top, 1, 2 + seed / 10 % 2, .leaf(0x8CA85F), depth: 1)
+              emit(gx + 2, gy, top + 4, 1, 1, .leaf(seed % 4 == 0 ? 0xCDC18C : 0x8CA85F), depth: 1)
               hi.z = max(hi.z, top + 5) } } } }
       guard hi.z > 0 else { return nil }
       let box = CityWorldBox(x: bounds.minX + CGFloat(lo.x) * pitch, y: bounds.minY + CGFloat(lo.y) * pitch,
@@ -1252,19 +1245,26 @@ extension CityRenderer {
     drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, snow: snow, build: model.build) }
   func drawVoxelTreeShadow(context: inout CityInk, tree: Tree, lollipop: Bool, z: CGFloat) { let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
     drawVoxelShadow(context: &context, key: model.rawValue, at: Iso.project(tree.x, tree.y, z), scale: model.scale(tree), build: model.build) } }
-enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel.poplar", birch = "tree.voxel.birch"
-  case oak = "tree.voxel.oak", cherry = "tree.voxel.cherry", giant = "tree.voxel.giant"
+/// Every plant with a stem comes from here: the woodland, the canyon's spruces and shrubs, saplings in the ruins and felled trunks.
+enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel.pine.spruce", veteran = "tree.voxel.pine.veteran"
+  case poplar = "tree.voxel.poplar", birch = "tree.voxel.birch", oak = "tree.voxel.oak", cherry = "tree.voxel.cherry", giant = "tree.voxel.giant"
   static func model(for t: Tree, lollipop: Bool = false) -> Self { if t.isGiant { return .giant }
     let key = t.speciesKey(lollipop: lollipop)
     if t.isBlooming(speciesKey: key) { return .cherry }
-    return (0...4).contains(key) ? .pine : (5...7).contains(key) ? .poplar : (8...10).contains(key) ? .birch : .oak }
+    return (0...4).contains(key) ? [.pine, .spruce, .veteran][t.form] : (5...7).contains(key) ? .poplar : (8...10).contains(key) ? .birch : .oak }
   private var profile: (height: Int, trunk: Int, crown: Int, side: CGFloat, top: CGFloat, bottom: CGFloat) { switch self {
-    case .pine: (178, 7, 48, 62, 186, 12); case .poplar: (183, 4, 22, 28, 187, 7)
+    case .pine, .spruce, .veteran: (178, 7, 48, 62, 186, 12); case .poplar: (183, 4, 22, 28, 187, 7)
     case .birch: (170, 4, 42, 57, 179, 7); case .cherry: (150, 7, 60, 80, 164, 12)
     case .oak: (156, 9, 70, 96, 182, 15)
     case .giant: (Scale.giantTreeHeightTexels, Scale.giantTreeTrunkRadiusTexels, 70, 96, 182 + CGFloat(giantCrownLift), 22) } }
   func windShear(gust: Double) -> CGFloat { CGFloat(0.025 + 0.14 * gust) * (self == .giant ? 0.30 : 1) }
   func scale(_ tree: Tree) -> CGFloat { self == .giant ? Scale.giantTreeScale : CGFloat(tree.standardHeightTexels) / CGFloat(profile.height) }
+  /// The same species grown to `height` world units.
+  func scale(height: CGFloat) -> CGFloat { height / Scale.world(profile.height) }
+  static func shrubScale(half: CGFloat) -> CGFloat { half / Scale.world(shrubHalf) }
+  /// The bay's ledges are narrow, so slim spruces fill them; a broad pine stands only among the tallest.
+  static func canyon(height: CGFloat, seed: Int) -> Self { height > 3.6 && seed.isMultiple(of: 4) ? .pine : .spruce }
+  static func quarter(_ seed: Int) -> Int { Int(UInt(bitPattern: seed) >> 3 & 3) * 4 }
   func height(_ tree: Tree) -> CGFloat { self == .giant ? Scale.giantTreeHeight : Scale.world(tree.standardHeightTexels) }
   func trunkRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.trunk) * scale(tree) }
   func canopyRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.crown) * scale(tree) }
@@ -1275,41 +1275,72 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
   func build(height: Float, foliage: Float, char: Float, bend: Float) -> Voxels {
     build().scorched(char: char, top: .infinity, density: foliage, canopy: Float(profile.height) * 0.27)
       .bent(hinge: Float(profile.height) * 0.12, angle: bend, flatten: height) }
+  /// A felled trunk: bark in long plates, a pale broken end and the stubs of its limbs.
   static func log(length: Int, char: Int) -> Voxels {
     .sculpt { s in
       let tint: UInt32 = [0x76523C, CityVoxelRuins.burntTimber, CityVoxelRuins.char, 0x1F1A1B][char]
-      s.box(0, -8, 1, length, 16, 14, tint, material: .wood)
-      s.box(length - 1, -6, 3, 2, 12, 10, CityVoxelRuins.splinter, material: .wood)
-      s.box(2, -5, 15, max(1, length - 4), 10, 2, tint, material: .wood) } }
+      let ridge: UInt32 = [0xA0714C, 0x7A5342, 0x4A4042, 0x332C2D][char], seam: UInt32 = [0x503A39, 0x43302C, 0x241F21, 0x141112][char]
+      s.lay(.timber(tint), (0, -8, 4, length, 16, 8), (0, -6, 1, length, 12, 14), (2, -4, 15, max(1, length - 4), 8, 2))
+      for (row, x) in pitches(0, length, 9).enumerated() { let run = min(8, length - x), n = noise(row, char, 3)
+        s.lay(.timber(ridge), (x, -4 + n % 7, 16, run, 2, 1), (x, 7, 5 + n % 4, run, 1, 2))
+        s.lay(.timber(seam), (x, -5 + n % 3 * 4, 14, run, 1, 2), (x, 7, 9 + n % 3, run, 1, 1)) }
+      for (i, x) in pitches(17, length - 6, 26).enumerated() { let side = i.isMultiple(of: 2) ? 1 : -1, reach = 2 + noise(i, char, 5) % 3
+        s.paint(x, side > 0 ? 7 : -7 - reach, 8, 4, reach, 4, .timber(tint)); s.paint(x + 1, side > 0 ? 7 + reach : -8 - reach, 9, 2, 1, 2, .timber(CityVoxelRuins.splinter)) }
+      s.lay(.timber(CityVoxelRuins.splinter), (length - 1, -6, 3, 2, 12, 10), (length, -3, 5, 3, 3, 5), (length, 2, 9, 2, 3, 2))
+      s.paint(length + 1, -4, 6, 1, 8, 4, .timber(seam)) } }
   func build() -> Voxels { .sculpt { s in let radius = profile.trunk
     for i in 0..<6 { let a = Double(i) * .pi / 3 + 0.32, reach = Double(radius * 2 + i % 4)
       limb(&s, (0, 0, radius + 4), (Int(cos(a) * reach), Int(sin(a) * reach), 1), radius / 2 + 1) }
-    let stem = self == .pine ? 148 : self == .poplar ? 149 : 123
-    limb(&s, (0, 0, 0), (2, -2, stem), radius)
-    if self == .pine { pine(&s) } else { crown(&s) } } }
+    if let habit { limb(&s, (0, 0, 0), (2, -2, habit.top), radius); conifer(&s, habit); return }
+    limb(&s, (0, 0, 0), (2, -2, self == .poplar ? 149 : 123), radius)
+    crown(&s) } }
   private typealias Point = (x: Int, y: Int, z: Int)
-  private func limb(_ s: inout Voxels, _ p: Point, _ q: Point, _ radius: Int) { let dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z, lateralSteps = (max(abs(dx), abs(dy)) + 1) / 2
-    let steps = max(1, lateralSteps, (abs(dz) + 2) / 3), bark: UInt32 = self == .birch ? 0xE5D9BF : self == .cherry ? 0x64404A : 0x79513D
-    let ridge: UInt32 = self == .birch ? 0xFFF0D2 : self == .cherry ? 0x935C54 : 0xAB7950, seam: UInt32 = self == .birch ? 0x54484A : 0x503A39
+  struct Bark: Sendable { let face, ridge, seam: UInt32
+    static let common = Bark(face: 0x79513D, ridge: 0xAB7950, seam: 0x503A39), birch = Bark(face: 0xE5D9BF, ridge: 0xFFF0D2, seam: 0x54484A), cherry = Bark(face: 0x64404A, ridge: 0x935C54, seam: 0x503A39)
+    static let dead = Bark(face: 0x504438, ridge: 0x7D6A55, seam: 0x352E2B) }
+  private func limb(_ s: inout Voxels, _ p: Point, _ q: Point, _ radius: Int) { Self.limb(&s, p, q, radius, self == .birch ? .birch : self == .cherry ? .cherry : .common, knots: self == .birch) }
+  private static func limb(_ s: inout Voxels, _ p: Point, _ q: Point, _ radius: Int, _ bark: Bark, knots: Bool = false) { let dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z, lateralSteps = (max(abs(dx), abs(dy)) + 1) / 2
+    let steps = max(1, lateralSteps, (abs(dz) + 2) / 3)
     for i in 0...steps { let r = max(1, radius - (radius - 1) * i / steps), x = p.x + dx * i / steps + (r > 2 ? (i / 4) % 2 : 0), y = p.y + dy * i / steps
       let z = p.z + dz * i / steps, cut = r / 3, h = min(8, 3 + r), base = max(0, z - (dz < 0 ? 1 : 0))
-      s.cross(x: x, y: y, z: base, span: 2 * r, thickness: 2 * (r - cut), height: h, color: bark, material: .wood)
-      if r > 2 { s.paint(x - 1, y + r - 1, base, 2, 1, h, .timber(ridge))
-        let knot = self == .birch && i % 3 == 0
-        s.paint(x + r - 1, y - r / 2, base, 1, knot ? r : 1, knot ? 2 : h, .timber(seam)) } } }
-  private func pine(_ s: inout Voxels) { let needles: [UInt32] = [0x294849, 0x365A4D, 0x476B50, 0x597E52, 0x759451, 0x96A95A]
-    for (tier, reach) in [44, 37, 29, 20].enumerated() { let count = 11 - tier, base = 71 + tier * 22
-      for i in 0..<count { let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.83, u = cos(a), v = sin(a), length = reach - (i * 7 + tier) % 6
-        let tone = 2 + (i + tier) % 2 + (tier > 1 ? 1 : 0), normal = XYZ(Float(u), Float(v), 1.1)
-        for offset in stride(from: 0, through: length, by: 4) {
-          let t = Double(offset) / Double(length), r = 3 + Int((1 - t) * 5 + sin(t * .pi) * 4), x = Int(u * Double(offset)), y = Int(v * Double(offset)), z = base + Int((1 - t) * 31) - (i * 3 % 5)
-          s.box(x - r, y - r, z - 6, 2 * r, 2 * r, 9, needles[tier / 2], material: .foliage, ao: 24)
-          s.facets((x - r, y - r, z, 2 * r, 2 * r, 8, .init(needles[tone], .foliage), normal), (x - r / 2, y - r / 2, z + 7, r, r, 3, .init(needles[tone + 1], .foliage), normal)) } } } }
+      s.cross(x: x, y: y, z: base, span: 2 * r, thickness: 2 * (r - cut), height: h, color: bark.face, material: .wood)
+      if r > 2 { s.paint(x - 1, y + r - 1, base, 2, 1, h, .timber(bark.ridge))
+        let knot = knots && i % 3 == 0
+        s.paint(x + r - 1, y - r / 2, base, 1, knot ? r : 1, knot ? 2 : h, .timber(bark.seam)) } } }
+  /// How a conifer grows: where its lowest boughs hang, how far they reach and sag, and one bough in how many has snapped.
+  private struct Habit { let whorls, boughs, reach, clear, top: Int, taper, sag: Double, snapped: Int }
+  private var habit: Habit? { switch self {
+    case .pine: Habit(whorls: 8, boughs: 7, reach: 47, clear: 58, top: 168, taper: 0.86, sag: 0.50, snapped: 11)
+    case .spruce: Habit(whorls: 10, boughs: 6, reach: 30, clear: 34, top: 171, taper: 0.80, sag: 0.62, snapped: 17)
+    case .veteran: Habit(whorls: 7, boughs: 6, reach: 46, clear: 74, top: 165, taper: 0.62, sag: 0.34, snapped: 5)
+    default: nil } }
+  // Blue enough that autumn and winter leave them green; see `needle` in Shade.metal.
+  private static let needles: [UInt32] = [0x213B40, 0x2B4B4A, 0x376052, 0x47765C, 0x5C8F6B, 0x7FAE84]
+  private func conifer(_ s: inout Voxels, _ g: Habit) { let seed = self == .pine ? 1 : self == .spruce ? 2 : 3
+    for tier in 0..<g.whorls { let t = Double(tier) / Double(g.whorls - 1), spread = Double(g.reach) * pow(1 - t * 0.93, g.taper), count = max(4, g.boughs - tier / 3)
+      let low = g.clear + Int(Double(g.top - 6 - g.clear) * pow(t, 0.94))
+      for i in 0..<count { let n = Self.noise(tier, i, seed), a = (Double(i) + Double(n % 9) * 0.05) * 2 * .pi / Double(count) + Double(tier) * 2.4
+        let length = spread * (0.74 + 0.26 * Double(n / 9 % 8) / 7), sag = length * g.sag, u = cos(a), v = sin(a)
+        func along(_ k: Double) -> Point { (Int(u * length * k), Int(v * length * k), low + Int(sag * (1 - pow(k, 1.5))) + (k > 0.88 ? 2 : 0) + n / 72 % 5) }
+        if tier < g.whorls - 2, n / 360 % g.snapped == 0 { limb(&s, (1, -1, along(0).z), along(0.42), 2); continue }
+        limb(&s, (1, -1, along(0).z), along(0.8), tier < g.whorls / 2 ? 3 : 2)
+        bough(&s, Int(length), (u, v), tone: tier * 2 / g.whorls, seed: n, at: along) } }
+    let tip = Self.needles
+    s.lay(.leaf(tip[3]), (-3, -5, g.top - 7, 9, 6, 6), (-1, -4, g.top - 1, 5, 4, 5)); s.lay(.leaf(tip[4]), (0, -3, g.top + 4, 3, 3, 6)) }
+  /// Needles in overlapping sprays, heaviest past the middle: dark and hanging beneath, light at the outer edge.
+  private func bough(_ s: inout Voxels, _ length: Int, _ way: (Double, Double), tone: Int, seed: Int, at along: (Double) -> Point) { let ink = Self.needles, normal = XYZ(Float(way.0), Float(way.1), 1.1)
+    for (k, offset) in pitches(length > 18 ? length / 4 : 2, length + 1, 5).enumerated() { let t = Double(offset) / Double(length), n = Self.noise(seed, k, 9), p = along(t)
+      let r = max(3, Int((2.5 + 5.5 * sin(.pi * min(1, 0.18 + t * 0.72))) * min(1, 0.45 + Double(length) / 50))), side = k.isMultiple(of: 2) ? 1.0 : -1.0
+      let x = p.x - Int(way.1 * side * Double(r) * 0.45), y = p.y + Int(way.0 * side * Double(r) * 0.45), hang = 2 + n % 4, lit = min(5, 2 + tone + (t > 0.55 ? 1 : 0) + (n / 4 % 5 == 0 ? 1 : 0))
+      s.box(x - r + 1, y - r + 1, p.z - hang, 2 * r - 2, 2 * r - 2, hang + 2, ink[n / 20 % 2], material: .foliage, ao: 28)
+      s.facets((x - r, y - r + n / 40 % 3, p.z + 1, 2 * r, 2 * r - 2, 4, .leaf(ink[lit - 1]), normal), (x - r + 2, y - r + 1, p.z + 4, 2 * r - 3, 2 * r - 3, 3, .leaf(ink[lit]), normal))
+      if t > 0.7 { s.box(x + Int(way.0 * 3) - 1, y + Int(way.1 * 3) - 1, p.z + 6, 3, 3, 2, ink[min(5, lit + 1)], material: .foliage, normal: normal) } } }
+  static func noise(_ a: Int, _ b: Int, _ c: Int) -> Int { Int(voxelHash(a, b, c) >> 9) }
   private func crown(_ s: inout Voxels) { let (palette, whorls): ([UInt32], [(Int, Int, Int, Int, Int)]) = switch self {
     case .cherry: ([0x79455F, 0xA85E78, 0xCB7888, 0xE5949A, 0xF6B2AD, 0xFFD6BC, 0xFFF0D2], [(7, 88, 35, 21, 21), (4, 113, 21, 24, 20), (1, 131, 0, 26, 20)])
-    case .birch: ([0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80], [(5, 77, 24, 16, 22), (4, 110, 19, 17, 23), (1, 144, 0, 21, 25)])
-    case .poplar: ([0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972], [(5, 68, 10, 10, 32), (4, 105, 9, 10, 35), (1, 144, 0, 13, 38)])
-    default: ([0x304C45, 0x3C6049, 0x4C714C, 0x5E844C, 0x78974F, 0x93AB58, 0xB6C36D], [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]) }
+    case .birch: ([0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80], [(6, 72, 25, 14, 18), (5, 93, 23, 15, 19), (4, 116, 17, 16, 20), (1, 145, 0, 20, 24)])
+    case .poplar: ([0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972], [(5, 62, 10, 9, 22), (5, 84, 11, 10, 23), (4, 107, 10, 10, 25), (3, 129, 7, 10, 27), (1, 150, 0, 11, 32)])
+    default: (Self.greens, [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]) }
     let crownLift = self == .giant ? giantCrownLift : 0
     for (tier, whorl) in whorls.enumerated() { let (count, base, reach, radius, height) = whorl, z = base + crownLift
       for i in 0..<count { let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.55, x = Int(cos(a) * Double(reach)), y = Int(sin(a) * Double(reach))
@@ -1317,18 +1348,53 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
         if reach > 0 { let fork = (x / 2, y / 2, z - 23), r = self == .giant ? 7 : self == .oak ? 5 : 3
           limb(&s, (1, -1, z - 41), fork, r)
           limb(&s, fork, center, r - 1) }
-        lobe(&s, center, radius, height, palette, tier * 23 + i) } } }
-  private func lobe(_ s: inout Voxels, _ center: Point, _ radius: Int, _ height: Int, _ palette: [UInt32], _ seed: Int) { let step = radius < 18 ? 3 : 4
+        Self.lobe(&s, center, radius, height, palette, tier * 23 + i, blossom: self == .cherry) } } }
+  static let greens: [UInt32] = [0x304C45, 0x3C6049, 0x4C714C, 0x5E844C, 0x78974F, 0x93AB58, 0xB6C36D]
+  /// A ragged dome of leaves. The same one crowns an oak and leafs a knee-high sapling, there with finer steps and no hidden underside.
+  private static func lobe(_ s: inout Voxels, _ center: Point, _ radius: Int, _ height: Int, _ palette: [UInt32], _ seed: Int, blossom: Bool = false) { let small = radius < 9, step = small ? 2 : radius < 18 ? 3 : 4
     for dy in stride(from: -radius, through: radius, by: step) { for dx in stride(from: -radius, through: radius, by: step) {
         let hash = (dx + 67) * 151 + (dy + 71) * 349 + seed * 281, noise = (hash * hash / 73) % 101
-        let u = Float(dx) / Float(radius), v = Float(dy) / Float(radius), depth = 1 - u * u - v * v + Float(noise - 50) * 0.002
+        let u = Float(dx) / Float(radius), v = Float(dy) / Float(radius), depth = 1 - u * u - v * v + Float(noise - 50) * (small ? 0.006 : 0.002)
         guard depth > 0 else { continue }
-        let t = depth.squareRoot(), h = max(2, Int(t * Float(height))), x = center.x + dx - step / 2, y = center.y + dy - step / 2, z = center.z + noise % 5 - 2
-        let tone = min(5, 2 + Int(t * 2.5) + (noise > 65 ? 1 : 0)), normal = XYZ(u, v, t * Float(radius) / Float(height))
+        let t = depth.squareRoot(), h = max(small ? 1 : 2, Int(t * Float(height))), x = center.x + dx - step / 2, y = center.y + dy - step / 2, z = center.z + noise % (small ? 3 : 5) - (small ? 1 : 2)
+        let tone = min(5, (small ? 1 : 2) + Int(t * 2.5) + (noise > 65 ? 1 : 0)), normal = XYZ(u, v, t * Float(radius) / Float(height))
+        if small { s.box(x, y, z - h / 2, step, step, h + 1, palette[tone], material: .foliage, normal: normal)
+          if t < 0.8 && noise % 3 == 0 { s.box(x, y, z - h / 2 - 1, step, step, 1, palette[0], material: .foliage) }
+          if noise > 77 { s.box(x, y, z + h - h / 2, 1, step, 1, palette[min(6, tone + 1)], material: .foliage, normal: normal) }
+          continue }
         s.box(x, y, z - h, step, step, h, palette[noise % 2], material: .foliage, normal: XYZ(u, v, -0.35), ao: 20)
         s.box(x, y, z, step, step, h, palette[tone], material: .foliage, normal: normal)
-        if noise > 77 || (self == .cherry && t > 0.76 && noise > 48) { let tip = self == .cherry ? 6 : min(6, tone + 1)
-          s.facets((x - 1, y, z + h - 1, step + 1, 2, 3, .init(palette[tip], .foliage), normal), (x + 1, y - 1, z + h, 2, step + 1, 2, .init(palette[tip], .foliage), normal)) } } } } }
+        if noise > 77 || (blossom && t > 0.76 && noise > 48) { let tip = blossom ? 6 : min(6, tone + 1)
+          s.facets((x - 1, y, z + h - 1, step + 1, 2, 3, .init(palette[tip], .foliage), normal), (x + 1, y - 1, z + h, 2, step + 1, 2, .init(palette[tip], .foliage), normal)) } } } }
+  /// A young broadleaf of height `h`: one bent stem, two or three forks, a clump of leaves on each.
+  static func sapling(_ s: inout Voxels, x: Int, y: Int, z: Int, size h: Int) { let n = noise(x, y, h), r = max(2, h / 5), lean = n % 3 - 1, thick = max(1, h / 14)
+    guard h > 3 else { s.lay(.leaf(greens[3]), (x, y, z, 1, 1, h), (x - 1, y, z + h - 1, 3, 1, 1)); return }
+    limb(&s, (x, y, z), (x + lean, y - lean, z + h - r), thick, .common)
+    for i in 0..<(h > 14 ? 3 : 2) { let a = Double(n % 7) + Double(i) * 2.3, reach = Double(h) * 0.24, from = z + h * (3 + i) / 9
+      let p = (x: x + Int((cos(a) * reach).rounded()), y: y + Int((sin(a) * reach).rounded()), z: from + max(2, h / 6))
+      limb(&s, (x, y, from), p, 1, .common); lobe(&s, p, r, r + 1, greens, n % 50 + i) }
+    lobe(&s, (x + lean, y - lean, z + h - r), r + 1, r + 1, greens, n % 50 + 7) }
+  static let shrubs = 3, shrubHalf = 16
+  /// Undergrowth: several stems from one root, leafed at the ends and open in the middle.
+  static func shrub(variant: Int) -> Voxels { .sculpt { s in let count = 5 + variant % 2
+    for i in 0..<count { let n = noise(i, variant, 11), a = Double(i) * 2 * .pi / Double(count) + Double(n % 10) * 0.07, reach = Double(6 + n / 10 % 5)
+      let p = (x: Int(cos(a) * reach), y: Int(sin(a) * reach), z: 5 + n / 50 % 4)
+      limb(&s, (0, 0, 0), p, 1, .common); lobe(&s, p, 5 + n / 200 % 3, 5, greens, variant * 9 + i) }
+    limb(&s, (0, 0, 0), (1, -1, 9), 1, .common); lobe(&s, (1, -1, 10), 6 - variant % 2, 5, greens, variant * 9 + 8) } }
+  /// Blown down with its roots in the air. With `age` it settles, drops its last leaves and greens over.
+  static func windthrow(_ s: inout Voxels, x: Int, y: Int, z: Int, age: Int) { let bark = Bark.dead, sapwood = Ink.timber(0xAE8A5D), dry: [UInt32] = [0x414F38, 0x546545, 0x66743F, 0x788753, 0x7C8953, 0x8E9660, 0xA39D66]
+    s.place((-5, -7, -2, 6, 14, 8, .stone(0x615644)), (-6, -5, 1, 5, 10, 12, .stone(0x574C3D)), (-4, -4, 9, 4, 8, 4, .stone(0x6B5F4B)), x: x, y: y, z: z)
+    for i in 0..<7 { let a = Double(i) * 0.9 - 0.4, reach = Double(9 + noise(i, 3, 17) % 5)
+      limb(&s, (x - 3, y, z + 6), (x - 6 - i % 3 * 2, y + Int(cos(a) * reach), max(z, z + 6 + Int(sin(a) * reach))), 2, bark) }
+    let rest = max(1, 7 - age * 2), end = (x: x + 44, y: y - 9, z: z + rest)
+    limb(&s, (x, y, z + 3), end, 6, bark)
+    s.lay(sapwood, (end.x, end.y - 1, end.z, 4, 2, 2), (end.x, end.y + 1, end.z + 1, 2, 1, 2))
+    for (i, u) in [13, 20, 27, 34, 40].enumerated() { let n = noise(i, 5, 19), side = i.isMultiple(of: 2) ? 1 : -1, root = (x: x + u, y: y - u / 5, z: z + 4 + rest * u / 44)
+      let reach = 7 + n % 6 - age, tip = (x: root.x + 5 + n % 4, y: root.y + side * reach, z: max(z + 1, root.z + (side < 0 ? 9 : 4) - age))
+      limb(&s, root, tip, 2, bark); s.paint(tip.x, tip.y, tip.z + 2, 1, 1, 2, sapwood)
+      if i > age { lobe(&s, tip, 7 - age, 5, dry, i * 5) } }
+    for i in 0..<(age * 3) { let u = 4 + i * 5; s.paint(x + u, y - u / 5 - 3 + i % 3, z + 9 + (rest - 7) * u / 44 - u / 14, 4, 3, 1, .leaf(i % 2 == 0 ? 0x737B4D : 0x657A42)) } }
+}
 extension CityVoxelProps {
   struct BridgeLayout: Sendable { let halfLength, halfWidth, parapet, foundation, pierCentre, pierHalf, cutwater, relief, band: Int
     var parapetEnd: Int { halfLength - 12 }  // Leave the dry abutment open at both street entries.
@@ -1472,10 +1538,11 @@ extension CityRenderer {
         part("deck", r.midY, r, c.water - 1.5, sink, bay.key) { Art.deck(bay) }
         for (side, y) in [r.minY + c.kind.rail / 2, r.maxY - c.kind.rail / 2].enumerated() { part("rail-\(side)", y, CGRect(x: r.minX, y: y - c.kind.rail / 2, width: r.width, height: c.kind.rail), sink, sink + 1.2, bay.key + ".rail") { Art.rail(bay) } } } } } }
 enum CityShoreline {
+  static let reedHeight: CGFloat = 0.95
   struct Feature: Sendable, Equatable { enum Kind: Sendable, Equatable { case boulder, reeds, lantern }
     let kind: Kind, x, y, z: CGFloat, variant: Int
     var radius: CGFloat { kind == .boulder ? 0.38 : kind == .reeds ? 0.3 : 0.5 }
-    var height: CGFloat { kind == .boulder ? 0.5 : kind == .reeds ? 0.95 : 0.9 }
+    var height: CGFloat { kind == .boulder ? 0.5 : kind == .reeds ? CityShoreline.reedHeight : 0.9 }
     var box: CityWorldBox { .around(x: x, y: y, radius: radius, z0: z, z1: z + height) } }
   static let bevelRun: CGFloat = 2, ferryDockClearance: CGFloat = 6, ferryApproach: ClosedRange<CGFloat> = 0.15...0.41
   /// Where the channel leaves the lagoon the bank is open water.
@@ -1541,13 +1608,15 @@ enum CityShoreline {
         let mossy = layer == layers - 1 || (layer == layers - 2 && n % 3 == 0)
         let ink = mossy ? Ink.leaf(moss[n % moss.count]) : .stone(layer == 0 ? 0x5A5E68 : granite[n % granite.count])
         s.paint(column + lean, -reach, z0, 1, 2 * reach, z1 - z0, ink) } } } }
-  private static let reedGreens: [UInt32] = [0x6F8F45, 0x86A052, 0x5D7A3D, 0x98A85A]
-  static func reeds(variant: Int) -> Voxels { .sculpt { s in s.paint(-6, -5, 0, 12, 10, 2, .leaf(0x4F6236))
-    let count = 11 + variant * 2
+  private static let reedGreens: [[UInt32]] = [[0x4C6B38, 0x6F8F45, 0x98A85A], [0x55753C, 0x86A052, 0xB0B86A], [0x3F5C33, 0x5D7A3D, 0x86A052], [0x66793F, 0x98A85A, 0xC2C07C]]
+  static func reeds(variant: Int) -> Voxels { .sculpt { s in s.lay(.leaf(0x3E5233), (-5, -3, 0, 9, 6, 2), (-3, -5, 0, 6, 9, 2)); s.lay(.leaf(0x4F6236), (-4, 0, 1, 5, 4, 2), (0, -4, 1, 5, 4, 2))
+    let count = 12 + variant * 2
     for index in 0..<count { let n = hash(index, variant, 7), x = n % 13 - 6, y = (n >> 4) % 11 - 5
-      let height = 18 + (n >> 8) % 16, color = reedGreens[(n >> 12) % reedGreens.count], bend = (n >> 14) % 3 - 1, knee = height * 2 / 3
-      s.lay(.leaf(color), (x, y, 1, 1, 1, knee), (x + bend, y, 1 + knee, 1, 1, height - knee))
-      if (n >> 16) % 3 == 0 { s.paint(x + bend, y, 1 + height - 1, 1, 1, 4, .leaf(0x7A4E2C)) } } } }
+      let height = 18 + (n >> 8) % 16, green = reedGreens[(n >> 12) % reedGreens.count], bend = (n >> 14) % 3 - 1, foot = height / 3, knee = height * 3 / 4
+      s.paint(x, y, 1, 1, 1, foot, .leaf(green[0])); s.paint(x, y, 1 + foot, 1, 1, knee - foot, .leaf(green[1])); s.paint(x + bend, y, 1 + knee, 1, 1, height - knee, .leaf(green[2]))
+      if (n >> 16) % 3 == 0 { s.paint(x + bend, y, height, 1, 1, 4, .leaf(0x7A4E2C)); s.paint(x + bend, y, height - 2, 2, 1, 4, .leaf(0x8F6238)) }
+      else if index % 3 == 0 { let way = x > 0 ? 1 : -1 // a blade that folds over
+        s.lay(.leaf(green[1]), (x + way, y, foot, 1, 1, height / 3), (x + 2 * way, y, foot + height / 3 - 1, 1, 1, 3)); s.paint(x + 3 * way, y, foot + height / 3 - 1, 1, 1, 2, .leaf(green[2])) } } } }
   static let lanternGlassZ = 22, lanternLightColor = Props.lanternLightColor
   fileprivate static let lanternSocket = XYZ(5.5, -4.5, Float(lanternGlassZ) + 2.5)
   private static let picnicKit: [Voxels.Block] = [.init(-10, 1, 1, 6, 4, 4, 0xA77B46, .wood), .init(-10, 1, 5, 6, 4, 1, 0x8C6236, .wood),
@@ -1977,7 +2046,7 @@ extension CityVoxelProps {
   static func rubble() -> Voxels { .kit((-8, -5, 0, 7, 6, 3, .stone(0x6E6467)), (0, -6, 0, 6, 5, 4, .stone(0x847E79)), (-4, 1, 0, 9, 5, 2, .stone(0x5C5455)), (-2, -2, 3, 5, 4, 2, .stone(0x928A80))) }
   static func collapsedFence() -> Voxels { .kit((-14, -1, 0, 28, 2, 2, .timber(0x6B5141)), (-12, -2, 2, 10, 2, 1, .timber(0x58483E)), (2, 0, 2, 9, 2, 1, .timber(0x58483E)), (-14, -1, 2, 2, 2, 8, .timber(0x6B5141))) }
   static func carcosaSign() -> Voxels { .kit((-1, -1, 0, 2, 2, 20, steel), (-8, -1, 20, 16, 2, 10, Ink(0xE8C547, .matte, 60)), (-6, -2, 23, 12, 1, 4, Ink(Tone.boardDark))) }
-  static func overgrowth() -> Voxels { .kit((-2, -2, 0, 4, 4, 14, .timber(0x5C4A36)), (-9, -9, 12, 18, 18, 10, .leaf(0x3F7A3A)), (-6, -6, 22, 12, 12, 6, .leaf(0x577847))) }
+  static func overgrowth() -> Voxels { .sculpt { CityVoxelTree.sapling(&$0, x: 0, y: 0, z: 0, size: 28) } }
   static func stringLights() -> Voxels { .sculpt { s in s.place((-12, -1, 0, 2, 2, 26, .timber(0x6B5141)), (10, -1, 0, 2, 2, 26, .timber(0x6B5141)))
     for x in pitches(-10, 10, 3) { s.paint(x, 0, 24 - (10 - abs(x)) / 3, 1, 1, 1, .glass(0xFFD27A, 160)) } } }
   static func festivalStage() -> Voxels {

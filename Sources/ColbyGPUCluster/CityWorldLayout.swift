@@ -4551,14 +4551,12 @@ extension CityEngineFeed {
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
   static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
     case .moss, .grass, .grassLight: .meadow
-    case .coniferDark, .conifer, .coniferTip, .coniferCap: .foliage
-    case .trunk: .wood
     default: .stone } }
   /// Snow lying on a stretch of land: the mean of nine readings of the field under it.
   private func snow(_ s: Step, on r: CGRect) -> UInt8 { let field = s.world.field, grade = s.r.atmosphere.grade; var sum = 0.0
     for j in 0..<3 { for i in 0..<3 { sum += field.surfaceSnow(at: .init(x: r.minX + r.width * (CGFloat(i) + 0.5) / 3, y: r.minY + r.height * (CGFloat(j) + 0.5) / 3), grade: grade) } }
     return UInt8((15 * min(1, sum / 9)).rounded()) }
-  /// Boulders, shrubs and pines on the canyon's ledges: a dozen shared models. Size, shape and moss differ from one to the next, so the bank does not repeat.
+  /// Boulders on the canyon's ledges, and the same conifers and shrubs as everywhere else between them. Size, shape, side and moss differ from one to the next, so the bank does not repeat.
   private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon else { return }; let art = bay.paint
     // Stand on the ground the engine is given: its cells do not line up with the painter's.
     let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
@@ -4570,17 +4568,14 @@ extension CityEngineFeed {
       return .solids(parts.flatMap { p -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
         let l = SIMD3(p.shift.x - p.half, p.shift.y - p.half, p.low) * u, h = SIMD3(p.shift.x + p.half, p.shift.y + p.half, p.high) * u
         return [(l, h, p.south), (SIMD3(h.x - 1, l.y, l.z), h, p.east), (SIMD3(l.x, l.y, h.z - 1), h, p.top)].map { ($0.0, $0.1, CityVoxelCivic.hex($0.2.pigment(.clear)), Self.material($0.2)) } }) }
-    for (n, g) in art.growths.enumerated() { let slim = g.height / g.width, name: String, size: CGFloat, parts: [Part]
+    for (n, g) in art.growths.enumerated() { let lying = snow(s, at: .init(x: g.foot.x, y: g.foot.y)), seed = CityVoxelTree.noise(Int(g.foot.x * 64), Int(g.foot.y * 64), 0)
+      func plant(_ key: String, _ scale: CGFloat, _ build: () -> CityVoxelStack) { place(.forest, "canyon.plant", n, model(key, build), foot(g.foot), yaw: CityVoxelTree.quarter(seed), scale: scale, snow: lying, casts: false, solid: true) }
       switch g.kind {
-      case .boulder(let moss): let step = min(5, max(1, (slim * 2).rounded())), h = Float(step / 2), a = 0.54 * h
-        (name, size) = ("boulder.\(Int(step)).\(moss)", 0.45)
-        parts = [(0.73, 0, a, .zero, moss ? .moss : .gravel, .basalt, .slate), (0.44, a, h, .init(-0.19, -0.12), moss ? .grassLight : .quartz, .slate, .gravel)]
-      case .shrub: (name, size) = ("shrub", 0.9)
-        parts = [(0.5, 0, 0.22, .zero, .coniferCap, .coniferDark, .conifer), (0.275, 0.22, 0.42, .zero, .coniferTip, .conifer, .conifer)]
-      case .pine: let step = min(8, max(5, (slim * 2).rounded())), h = Float(step / 2)
-        (name, size) = ("pine.\(Int(step))", 0.9)
-        parts = [(0.12, 0, 0.22 * h, .zero, .trunk, .trunk, .trunk)] + [(0.49, 0.20, 0.46), (0.37, 0.46, 0.73), (0.25, 0.73, 0.91), (0.13, 0.91, 1)].map { ($0.0, $0.1 * h, $0.2 * h, .zero, .coniferTip, .coniferDark, .conifer) } }
-      place(.terrain, "canyon", n, model("canyon.\(name)") { build(size, parts) }, foot(g.foot), scale: g.width / size, snow: snow(s, at: .init(x: g.foot.x, y: g.foot.y)), casts: false, solid: true) } }
+      case .boulder(let moss): let size: CGFloat = 0.45, step = min(5, max(1, (g.height / g.width * 2).rounded())), h = Float(step / 2), a = 0.54 * h
+        let parts: [Part] = [(0.73, 0, a, .zero, moss ? .moss : .gravel, .basalt, .slate), (0.44, a, h, .init(-0.19, -0.12), moss ? .grassLight : .quartz, .slate, .gravel)]
+        place(.terrain, "canyon", n, model("canyon.boulder.\(Int(step)).\(moss)") { build(size, parts) }, foot(g.foot), scale: g.width / size, snow: lying, casts: false, solid: true)
+      case .shrub: let v = seed % CityVoxelTree.shrubs; plant("tree.voxel.shrub.\(v)", CityVoxelTree.shrubScale(half: g.width / 2)) { CityVoxelTree.shrub(variant: v) }
+      case .pine: let species = CityVoxelTree.canyon(height: g.height, seed: seed); plant(species.rawValue, species.scale(height: g.height), species.build) } } }
   private func snow(_ s: Step, at p: CGPoint) -> UInt8 { UInt8((15 * min(1, s.world.field.surfaceSnow(at: p, grade: s.r.atmosphere.grade))).rounded()) }
   private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
       place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
@@ -4599,7 +4594,8 @@ extension CityEngineFeed {
         place(kind, name, index, model("\(species.rawValue).h\(h).f\(f).c\(c).b\(a)") { species.build(height: Float(h) / 5, foliage: Float(f) / 4, char: Float(c) / 3, bend: Float(a) * .pi / 18) }, p, yaw: yaw, scale: scale, solid: true, hit: hit)
         return } }
     let snow = field.index(own.worldFoot).map { UInt8(15 * field.snowCover($0)) } ?? 0
-    place(kind, name, index, model(species.rawValue, species.build), p, scale: scale, tilt: tilt, snow: snow, solid: true, hit: hit) }
+    // Quarter turns keep the voxels on the pixel grid and show four sides of one model.
+    place(kind, name, index, model(species.rawValue, species.build), p, yaw: CityVoxelTree.quarter(cityStableByteHash("\(own.x)-\(own.y)-turn")), scale: scale, tilt: tilt, snow: snow, solid: true, hit: hit) }
   /// Every specimen is its own cell: a burning grove redraws those trees and no other.
   private func forest(_ s: Step) { let paths = s.input.paths, bay = paths.canyon?.bay, roads = s.r.roadCondition, trees = paths.forest, fixtures = s.world.fixtures, key = ForestKey(s)
     func grow(_ i: Int) { let t = i < trees.count ? trees[i] : CityRenderer.riverIslandTrees[i - trees.count]
@@ -4734,13 +4730,8 @@ extension CityEngineFeed {
     lay("white", art.whiteTiles, 1) { _, tone in (CityVoxelCivic.hex(tone.pigment(.clear)), .matte) }
     lay("ice", art.iceTiles, (frost * 4).rounded() / 4) { i, _ in (i % 3 == 0 ? 0xE6F1F6 : 0xC9DEE8, .glass) } }
   /// Reeds at the river's edge. They stand still: the engine has no sway yet.
-  private func reeds() { let u = Float(CityScale.groundTexelsPerWorldUnit)
-    for (i, clump) in CityRenderer.engineReeds.enumerated() where !clump.stems.isEmpty { let o = at(clump.world, CityWaterline.surfaceZ)
-      place(.shore, "reeds", i, model("river.reeds.\(i)") { .solids(clump.stems.flatMap { stem -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
-        let p = (at(stem.point, CityWaterline.surfaceZ) - o) * u, h = Float(stem.height) * u, knee = h * 0.6, lean = SIMD3<Float>(1.5, 0.5, 0)
-        var parts: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] = [(p, p + .init(1.5, 1.5, knee), 0x548C74, .foliage), (p + lean + .init(0, 0, knee), p + lean + .init(1.5, 1.5, h), 0x6A9C78, .foliage)]
-        if stem.cattail { parts.append((p + lean + .init(-0.5, -0.5, h), p + lean + .init(2, 2, h + 9), 0x8A6A44, .wood)) }
-        return parts }) }, o, casts: false) } }
+  private func reeds() { for (i, clump) in CityRenderer.engineReeds.enumerated() { let v = i % 3
+      place(.shore, "reeds", i, model("shore.reeds.\(v)") { CityShoreline.reeds(variant: v) }, at(clump.world, CityWaterline.surfaceZ), yaw: CityVoxelTree.quarter(i * 8), scale: clump.height / CityShoreline.reedHeight, casts: false) } }
   private func bridge(_ s: Step) { typealias B = CityBridge
     let deck = B.deck, z = CityWaterline.surfaceZ, sag = s.world.field.bridgeSag.map { Int(($0 / 0.12).rounded()) }, bent = sag.contains { $0 != 0 }
     let pitch = Float(deck.height * CityScale.density(CityScale.bridgeScale)) / Float(max(1, sag.count))
