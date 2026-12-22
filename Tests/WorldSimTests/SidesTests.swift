@@ -20,13 +20,24 @@ final class SidesTests: XCTestCase {
     private func open(_ w: CrowdWorld, _ box: BoxWorld, _ t: Truth) -> [UInt32] {
         w.step(SimInput(truth: t)); return w.staff.indices.filter { w.staff[$0].door >= 0 }.map { UInt32($0) } }
 
+    /// Held jobs and nobody waiting: without soldiers nobody falls, and every one of them stands.
+    func testWithoutSoldiersEveryZombieStands() {
+        let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t)
+        t.held = [.init(job: 1, machine: doors[0], gigabytes: 160, mine: false), .init(job: 2, machine: doors[1], gigabytes: 40, mine: true)]
+        run(w, box, SimInput(truth: t), 60)
+        XCTAssertEqual(w.muster().zombies, .init(gigabytes: 200, perBody: 1, shown: 200, lying: 0, coming: 0)); XCTAssertEqual(w.muster().soldiers.shown, 0)
+        let other = BoxWorld(), v = world(other); var u = town(other); let gates = open(v, other, u)
+        u.held = [.init(job: 1, machine: gates[2], gigabytes: 80, mine: false)]
+        run(v, other, SimInput(truth: u), 300); XCTAssertEqual(infected(v), 80)
+    }
+
     func testTheNumbersHoldThroughEveryKillAndEveryRise() {
         let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), before = residents(w)
         t.held = [.init(job: 1, machine: doors[0], gigabytes: 160, mine: false), .init(job: 2, machine: doors[1], gigabytes: 40, mine: true)]
         t.waiting = [.init(job: 3, gigabytes: 120, mine: true)]
         let c = w.store.columns; var fallen: [UInt64: Int] = [:], lain: [Int] = [], short = 0, kills = 0, wrongPlace = 0
         run(w, box, SimInput(truth: t), 60)
-        // The fight is on from the start: some may lie already, and they count.
+        // With both sides there somebody may lie already; whoever lies counts.
         let early = w.muster(); XCTAssertEqual(early.zombies, .init(gigabytes: 200, perBody: 1, shown: 200, lying: early.zombies.lying, coming: 0))
         XCTAssertEqual(early.soldiers, .init(gigabytes: 120, perBody: 1, shown: 120, lying: early.soldiers.lying, coming: 0))
         run(w, box, SimInput(truth: t), 5400) { k in
@@ -90,7 +101,10 @@ final class SidesTests: XCTestCase {
     func testNothingMeasuredEmptiesBothSides() {
         let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), before = residents(w), quiet = t
         t.held = [.init(job: 1, machine: doors[2], gigabytes: 80, mine: false)]; t.waiting = [.init(job: 3, gigabytes: 50, mine: true)]
-        run(w, box, SimInput(truth: t), 300); XCTAssertEqual(infected(w) + w.muster().zombies.lying, 80); XCTAssertEqual(w.muster().zombies.shown, 80)
+        var short = 0; run(w, box, SimInput(truth: t), 60)
+        run(w, box, SimInput(truth: t), 240) { _ in let m = w.muster()
+            if m.zombies.shown != 80 || m.soldiers.shown != 50 || m.zombies.coming != 0 || m.soldiers.coming != 0 || self.infected(w) + m.zombies.lying != 80 { short += 1 } }
+        XCTAssertEqual(short, 0, "steps on which a side was not what was measured")
         w.step(SimInput(truth: quiet)); XCTAssertEqual(infected(w), 0); XCTAssertEqual(w.muster().zombies.shown, 0); XCTAssertEqual(w.muster().soldiers.shown, 0)
         var risen = 0; run(w, box, SimInput(truth: quiet), 1800) { _ in risen = max(risen, self.infected(w)) }
         XCTAssertEqual(risen, 0, "one of them got up again"); XCTAssertEqual(residents(w), before); XCTAssertEqual(w.population, before.reduce(0, +), "bodies left lying for ever")
