@@ -4826,9 +4826,9 @@ extension CityEngineFeed {
       if pose.powered { crystals(s, p, pose, body, falls)
         // The engine pours this water itself, so the old four-frame voxel sheet is not sent.
         if let fall, falls { let span = Double(Props.islandSpillHalfWidth(depth: body.d)) / Double(CityScale.density(CityScale.islandScale)), load = s.field.mood.cpuLoadByPlotID[id] ?? 0
-          let lip = at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ); plume("falls." + id, .spray, lip, at(fall.impact) - lip, span, span * 1.3, strength: 0.9, rate: 1 + 1.4 * load) } } }
+          let lip = at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ); plume("falls." + id, .spray, lip, at(fall.impact) - lip, span * 0.6, span * 0.8, strength: 0.9, rate: 1 + 1.4 * load) } } }
     if economy.powered, pose.powered, !s.frame.directives.shroud { let tap = pose.site.powerAnchor // The spring that feeds a running machine.
-      plume("spring." + id, .glow, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), .init(0, 0, 2.4), 1.2, 0, strength: 0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes, rate: 0.23, color: 0x5CE7B2) }
+      plume("spring." + id, .glow, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), .init(0, 0, 2.4), 0.8, 0, strength: 0.5 * (0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes), rate: 0.23, color: 0x5CE7B2) }
     guard let plan else { return }
     let word = AccretionWord(axes: s.field.directives.sites[id]?.axes ?? .zero), top = type.halls.max { $0.roofH < $1.roofH }
     for (i, mass) in plan.masses.enumerated() { switch mass.form {
