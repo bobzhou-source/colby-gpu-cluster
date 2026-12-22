@@ -1786,20 +1786,25 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:] }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightEffects(), walls = WallChunks() }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
     /// The people, on their own queue. Every change of the scene goes through here, so they stand on what is drawn.
     let life: SimDriver
     private var dressed = false, layout: UUID?
+    private let now: @Sendable () -> Double
     /// A clock of one's own keeps time by hand, for captures.
     /// Where the surveyed ground is kept.
     static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
-    init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
-        var hooks = SimDriver.Hooks(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
+    init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()), now = clock ?? { CACurrentMediaTime() }; (self.box, self.now) = (box, now)
+        var hooks = SimDriver.Hooks(now: now) { world, time, duration in
+            let events = world.events // valid until the next step
+            // No duration: a cut or a still city, and neither flashes.
+            if duration > 0, !events.isEmpty { box.withLockUnchecked { $0.fight.add(events, at: time) } }
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
-            crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
+            crowd.step(capacity: SimDriver.capacity, at: time, duration: duration) { rows in let n = world.writeCrowd(into: rows)
+                box.withLockUnchecked { $0.walls.dress(rows, n, events) }; return n }
         }
         hooks.cache = Self.ground
         life = SimDriver(hooks, automatic: clock == nil) }
@@ -1810,7 +1815,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         if restart { feed.reset() }
         let changes = feed.update(input), targets = feed.targets
         // New models are unpacked here, before the main thread meets them.
-        box.withLockUnchecked { $0.world }?.prepare(changes)
+        box.withLockUnchecked { b in b.walls.note(changes); return b.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input))
@@ -1836,7 +1841,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
             return .fighter(.init(job: b.jobs[c.job], host: c.machine.flatMap { $0 < b.hosts.count ? b.hosts[$0] : nil }, waits: c.machine == nil, gigabytes: c.gigabytes, perBody: c.perBody, mine: c.mine)) } }
         guard let k = life.home(row: row, generation: generation) else { return nil }
         return box.withLockUnchecked { b in guard k < b.hosts.count else { return nil }; b.touched = .init(tag: 0, at: at, person: (row, generation)); return .resident(b.hosts[k]) } }
-    func take() -> [SceneChange] { life.drain() }
+    func take() -> [SceneChange] { let changes = life.drain(), now = now(); return box.withLockUnchecked { $0.fight.lay(over: changes, at: now) } }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
     func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd, world: $0.world) } }
