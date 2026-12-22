@@ -1,5 +1,6 @@
 import CoreGraphics
 import os
+import QuartzCore
 import Foundation
 import SwiftUI
 import simd
