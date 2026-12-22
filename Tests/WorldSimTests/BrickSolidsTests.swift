@@ -108,14 +108,14 @@ final class BrickSolidsTests: XCTestCase {
         }
     }
 
-    /// Points spread through a capsule, `shrink` thinner than asked.
-    private func filling(_ foot: SIMD3<Float>, _ r: Float, _ h: Float, _ shrink: Float) -> [SIMD3<Float>] {
-        var out: [SIMD3<Float>] = []; let s = r - shrink, n = 7
-        for z in 0...16 { let c = r + (h - 2 * r) * Float(z) / 16
-            for a in 0..<16 { for k in 0...n { let t = Float(k) / Float(n) * .pi - .pi / 2, w = Float(a) * .pi / 8; out.append(foot + SIMD3(0, 0, c) + SIMD3(cos(w) * cos(t), sin(w) * cos(t), sin(t)) * s) } }
-            out.append(foot + SIMD3(0, 0, c)) }
-        return out
-    }
+    /// Distance from a body's upright middle line to the nearest voxel there is, voxel by voxel, in each thing's own frame. The land is flat at zero and below everyone here.
+    private func nearest(_ b: Brute, _ foot: SIMD3<Float>, _ r: Float, _ h: Float) -> Float {
+        var best = Float.infinity
+        for t in b.things.values { let unit = t.i.scale / 36, a = Brute.local(foot + SIMD3(0, 0, r), t.i), top = a.z + max(0, h - 2 * r) / unit, reach = r / unit + 1
+            for z in Int((a.z - reach).rounded(.down))...Int(top + reach) { for y in Int((a.y - reach).rounded(.down))...Int((a.y + reach).rounded(.down)) { for x in Int((a.x - reach).rounded(.down))...Int((a.x + reach).rounded(.down)) {
+                let v = SIMD3(Float(x), Float(y), Float(z)); guard t.boxes.contains(where: { all($0.low .<= v) && all($0.high .> v) }), t.cuts.allSatisfy({ Brute.outside(v + 0.5, $0, t.i) > 0 }) else { continue }
+                let d = SIMD3(max(v.x - a.x, a.x - v.x - 1, 0), max(v.y - a.y, a.y - v.y - 1, 0), max(v.z - top, a.z - v.z - 1, 0)); best = min(best, simd_length(d) * unit) } } } }
+        return best }
 
     func testABodyIsPushedOutOrIsFreeAlready() {
         var pushed = 0, stuck = 0, free = 0
@@ -123,10 +123,9 @@ final class BrickSolidsTests: XCTestCase {
             let things = b.things.values.sorted { $0.i.model < $1.i.model }
             // Around the things themselves: most of an empty square tells nothing.
             for n in 0..<160 { let p = things[n % things.count].i.position * SIMD3(1, 1, 0) + d.point(1.6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
-                func blocked(_ foot: SIMD3<Float>, _ shrink: Float) -> Bool { filling(foot, r, h, shrink).contains { let s = b.at($0); return s.solid && s.sure } }
-                guard let q = w.depenetrate(p, radius: r, height: h) else { free += 1; XCTAssertFalse(blocked(p, 0.01), "seed \(seed): \(p) was called free"); continue }
-                XCTAssertTrue(filling(p, r, h, -0.004).contains { b.at($0).solid }, "seed \(seed): pushed out of nothing at \(p)")
-                pushed += 1; if blocked(q, 0.02) { stuck += 1 }
+                guard let q = w.depenetrate(p, radius: r, height: h) else { free += 1; XCTAssertGreaterThan(nearest(b, p, r, h), r - 0.002, "seed \(seed): \(p) was called free"); continue }
+                XCTAssertLessThan(nearest(b, p, r, h), r + 0.001, "seed \(seed): pushed out of nothing at \(p)")
+                pushed += 1; if nearest(b, q, r, h) < r - 0.003 { stuck += 1 }
             }
         }
         print("depenetrate: \(pushed) pushed, \(stuck) still in a wall afterwards, \(free) free")
