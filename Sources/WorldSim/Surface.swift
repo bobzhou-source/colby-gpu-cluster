@@ -229,17 +229,23 @@ public final class Surface {
         run(solids)
     }
 
-    /// Take in every edit since the last call. Returns false when nothing changed.
-    @discardableResult public func update(_ solids: any Solids) -> Bool {
-        guard solids.revision != revision else { for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }; return false }
+    /// Edits seen but not taken in yet, oldest first.
+    private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
+    var hasWaiting: Bool { !waiting.isEmpty }
+    func isBehind(_ solids: any Solids) -> Bool { solids.revision != revision || !waiting.isEmpty }
+
+    /// Take in the edits since the last call, at most `limit` of them. Returns false when nothing changed.
+    @discardableResult public func update(_ solids: any Solids, limit most: Int = .max) -> Bool {
+        if solids.revision != revision { waiting += solids.dirty(since: revision); revision = solids.revision }
+        guard !waiting.isEmpty else { for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }; return false }
         let limit = SIMD2(Float(width), Float(depth))
-        for r in solids.dirty(since: revision) {
+        for r in waiting.prefix(most) {
             // One cell more on each side: an edit on a cell's rim may round into its neighbour.
             let a = simd_clamp((SIMD2(r.low.x, r.low.y) - SIMD2(low.x, low.y)) / Self.cell - 1, .zero - 2, limit + 2)
             let b = simd_clamp((SIMD2(r.high.x, r.high.y) - SIMD2(low.x, low.y)) / Self.cell + 1, .zero - 2, limit + 2)
             mark(.sample, Int(a.x.rounded(.down)), Int(a.y.rounded(.down)), Int(b.x.rounded(.down)), Int(b.y.rounded(.down)))
         }
-        revision = solids.revision
+        waiting.removeFirst(min(waiting.count, most))
         run(solids)
         return true
     }

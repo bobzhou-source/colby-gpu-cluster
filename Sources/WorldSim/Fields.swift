@@ -117,7 +117,7 @@ public final class Fields: Pathing {
     }
     /// Nothing to build, repair or take in as of the last refresh.
     public var isSettled: Bool {
-        if stage != .idle || repairs < planes.count { return false }
+        if stage != .idle || repairs < planes.count || surface.hasWaiting { return false }
         for i in planes.indices where planes[i].asked != 0 || wanted[i].load(ordering: .relaxed) != 0 { return false }
         return true
     }
@@ -278,8 +278,8 @@ public final class Fields: Pathing {
                 repairs += 1; continue
             }
             let next = waiting()
-            if solids.revision != surface.revision, !tookIn || next < 0 {
-                surface.update(solids); portals.update()
+            if surface.isBehind(solids), !tookIn || next < 0 {
+                surface.update(solids, limit: 8); portals.update()
                 for i in planes.indices { doubtful[i] = table[i] == nil ? 0 : 1 }
                 repairs = 0; tookIn = true
                 // A sampled cell costs about as much as ten visited ones.

@@ -207,7 +207,7 @@ final class SquadTests: XCTestCase {
         a.step(1500) {
             var busy = [UInt16: (Int, Int)]()
             for i in a.standing(.rifle, .heavy) { let m = a.life.minds[i]; var b = busy[m.squad] ?? (0, 0); b.0 += 1; if m.act == .reload { b.1 += 1; reloads += 1 }; busy[m.squad] = b }
-            for (_, b) in busy where b.0 == 6 { XCTAssertLessThanOrEqual(b.1, 3) }
+            for (_, b) in busy where b.0 >= 6 { XCTAssertLessThanOrEqual(b.1, 4) }
         }
         XCTAssertGreaterThan(reloads, 100)
     }

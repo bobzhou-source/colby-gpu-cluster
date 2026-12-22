@@ -194,7 +194,8 @@ final class Life {
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
         minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none
-        minds[i].rest = UInt16(600 + draw(f, i, 1) % 300)
+        // The bitten do not lie for long.
+        minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
         // The blow that killed carries on through the body.
         c.velocity[i] = push * 1.6; c.lift[i] = simd_length(push) * 0.6
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
@@ -225,8 +226,16 @@ final class Life {
             let i = Int(busy[k])
             guard c.flags[i].contains(.alive), minds[i].generation == c.generation[i], minds[i].act == .dead else { continue }
             if minds[i].rest > 0 { minds[i].rest -= 1; continue }
-            if c.home[i] == Store.none { tally.removed += 1; w.remove(f.id(i)); continue }
             if minds[i].doll != Store.none { continue }      // Still tumbling.
+            if c.infection[i] > 0, !f.traits[Int(c.kind[i].rawValue)].infected {
+                // Died of it, or with it: they get up on the other side.
+                tally.turned += 1; let own = minds[i].side, g = c.generation[i]
+                c.kind[i] = .zombie; c.infection[i] = 255; c.health[i] = 255
+                c.flags[i].remove([.limp, .ordered, .holding]); c.posture[i] = .rising; c.timer[i] = 18
+                minds[i] = Mind(); minds[i].generation = g; minds[i].side = own; minds[i].turned = 1
+                f.settle(i); continue
+            }
+            if c.home[i] == Store.none { tally.removed += 1; w.remove(f.id(i)); continue }
             tally.recovered += 1
             c.kind[i] = .civilian; c.health[i] = 255; c.infection[i] = 0; c.fear[i] = 0
             c.flags[i].remove([.limp, .ordered, .holding]); c.posture[i] = .rising; c.timer[i] = 18

@@ -150,9 +150,10 @@ extension Life {
         f.along(a, a + way * reach, 0.35) { k in
             guard clear, k != i, c.posture[k] != .dead, side(f, k) == mine else { return }
             let d = c.place[k] - a, t = simd_dot(d, way)
-            guard t > 0, t < reach else { return }
+            // Someone at one's elbow is already beside the muzzle.
+            guard t > -0.3, t < reach else { return }
             let off = abs(d.x * way.y - d.y * way.x)
-            if off < 0.2 + 2 * spread * t, c.height[k] + tall(k, c) > from.z + ahead.z * t - 0.12 - spread * t { clear = false }
+            if off < 0.2 + 2 * spread * max(0, t), c.height[k] + tall(k, c) > from.z + ahead.z * t - 0.12 - spread * t { clear = false }
         }
         return clear
     }

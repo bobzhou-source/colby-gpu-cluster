@@ -15,6 +15,9 @@ final class Footing {
     private let upperTiles: Int
     private var upperUsed = 0
     private let raw: UnsafeMutablePointer<Int16>, queue: UnsafeMutablePointer<Int32>
+    /// For the ways back: the roomy cell nearest in each cell's own column, scratch for one column, the span of columns that changed by row.
+    private let nearestRow: UnsafeMutablePointer<Int16>, column, rowLow, rowHigh: UnsafeMutablePointer<Int32>
+    private var farthest = 0
 
     struct View: @unchecked Sendable {
         let low: SIMD2<Float>, width, depth, base, tilesAcross: Int
@@ -70,10 +73,13 @@ final class Footing {
         view.back.initialize(repeating: .zero, count: base); view.upper.initialize(repeating: -1, count: tiles)
         raw = .allocate(capacity: nodes); raw.initialize(repeating: -64, count: nodes)
         queue = .allocate(capacity: nodes); queue.initialize(repeating: 0, count: nodes)
+        nearestRow = .allocate(capacity: base); nearestRow.initialize(repeating: -2, count: base)
+        column = .allocate(capacity: depth); rowLow = .allocate(capacity: depth); rowHigh = .allocate(capacity: depth)
+        column.initialize(repeating: 0, count: depth); rowLow.initialize(repeating: 0, count: depth); rowHigh.initialize(repeating: 0, count: depth)
     }
-    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate() }
+    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
 
-    var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 2 }
+    var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 4 + depth * 12 }
 
     /// Walk outward from `seeds` over the whole map.
     func bake(_ solids: any Solids, from seeds: [SIMD3<Float>]) {
@@ -83,8 +89,8 @@ final class Footing {
         measure(0, 0, width - 1, depth - 1); homeward(); revision += 1
     }
 
-    /// Look again at a region the bricks changed in. Call `homeward` once after the last region of a step.
-    func rebake(_ solids: any Solids, low a: SIMD2<Float>, high b: SIMD2<Float>) {
+    /// Look again at a region the bricks changed in. Answers which region may stand differently now.
+    @discardableResult func rebake(_ solids: any Solids, low a: SIMD2<Float>, high b: SIMD2<Float>) -> (low: SIMD2<Float>, high: SIMD2<Float>) {
         let c0 = view.cellOf(a - 0.75), c1 = view.cellOf(b + 0.75)
         let x0 = c0 % width, y0 = c0 / width, x1 = c1 % width, y1 = c1 / width
         for y in y0...y1 { for x in x0...x1 {
@@ -102,7 +108,8 @@ final class Footing {
         for y in y0...y1 { border(x0 - 1, y); border(x1 + 1, y) }
         let grown = flood(solids, count)
         measure(max(0, min(x0, grown.0) - 9), max(0, min(y0, grown.1) - 9), min(width - 1, max(x1, grown.2) + 9), min(depth - 1, max(y1, grown.3) + 9))
-        revision += 1
+        homeward(max(0, min(x0, grown.0) - 9), min(width - 1, max(x1, grown.2) + 9)); revision += 1
+        return (low + SIMD2(Float(min(x0, grown.0)), Float(min(y0, grown.1))) * Self.cell, low + SIMD2(Float(max(x1, grown.2) + 1), Float(max(y1, grown.3) + 1)) * Self.cell)
     }
 
     private func drop(_ n: Int) { view.z[n] = -.infinity; view.clear[n] = -64; raw[n] = -64 }
@@ -186,29 +193,53 @@ final class Footing {
         for y in stride(from: y1, through: y0, by: -1) { for x in stride(from: x1, through: x0, by: -1) { relax(x, y, -1, first: false) } }
     }
 
-    /// For every cell nobody can stand in, the direction of the nearest one where they can.
+    /// For every cell nobody can stand in, the direction of the nearest one with room to stand; of equals, the one that comes first.
+    /// Each column knows its own nearest such cell, and a row chooses between columns, so an edit concerns few columns and few rows.
     func homeward() {
-        let nearest = queue     // Free between floods.
-        for c in 0..<base { nearest[c] = view.clear[c] > 80 ? Int32(c) : -1 }
-        func pass(_ ys: StrideThrough<Int>, _ xs: StrideThrough<Int>, _ s: Int) {
-            for y in ys { for x in xs {
-                let c = y * width + x; var best = nearest[c], d = Int.max
-                if best >= 0 { let b = Int(best); d = (b % width - x) * (b % width - x) + (b / width - y) * (b / width - y) }
-                for (dx, dy) in [(-s, 0), (0, -s), (-s, -s), (s, -s)] {
-                    let u = x + dx, v = y + dy; guard u >= 0, v >= 0, u < width, v < depth else { continue }
-                    let o = nearest[v * width + u]; guard o >= 0 else { continue }
-                    let b = Int(o), e = (b % width - x) * (b % width - x) + (b / width - y) * (b / width - y)
-                    if e < d { d = e; best = o }
-                }
-                nearest[c] = best
-            } }
+        for x in 0..<width { climb(x) }
+        for c in 0..<base { point(c) }
+    }
+
+    /// The same answer after an edit that touched columns `x0...x1`.
+    private func homeward(_ x0: Int, _ x1: Int) {
+        rowLow.update(repeating: Int32.max, count: depth); rowHigh.update(repeating: -1, count: depth)
+        for x in x0...x1 { climb(x) }
+        // Whoever is concerned went, or will go, to one of these columns, and nobody goes further than `farthest`.
+        let far = farthest
+        for y in 0..<depth where rowHigh[y] >= 0 {
+            for x in max(0, Int(rowLow[y]) - far)...min(width - 1, Int(rowHigh[y]) + far) { point(y * width + x) }
         }
-        pass(stride(from: 0, through: depth - 1, by: 1), stride(from: 0, through: width - 1, by: 1), 1)
-        pass(stride(from: depth - 1, through: 0, by: -1), stride(from: width - 1, through: 0, by: -1), -1)
-        for c in 0..<base { let b = Int(nearest[c])
-            guard b >= 0, b != c else { view.back[c] = .zero; continue }
-            let v = simd_normalize(SIMD2(Float(b % width - c % width), Float(b / width - c / width))) * 127
-            view.back[c] = SIMD2(Int8(v.x), Int8(v.y)) }
+    }
+
+    /// The nearest roomy cell of the same column for each cell of it, and which rows see a change.
+    private func climb(_ x: Int) {
+        var last = -1
+        for y in 0..<depth { if view.clear[y * width + x] > 80 { last = y }; column[y] = Int32(last) }
+        last = -1
+        for y in stride(from: depth - 1, through: 0, by: -1) {
+            let c = y * width + x; if view.clear[c] > 80 { last = y }
+            let above = Int(column[y])
+            let best = above < 0 ? last : (last < 0 || y - above <= last - y ? above : last)
+            if nearestRow[c] != Int16(best) { nearestRow[c] = Int16(best); rowLow[y] = min(rowLow[y], Int32(x)); rowHigh[y] = max(rowHigh[y], Int32(x)) }
+        }
+    }
+
+    private func point(_ c: Int) {
+        let x = c % width, y = c / width, line = y * width; var best = -1, d = Int.max, k = 0
+        @inline(__always) func look(_ u: Int) {
+            guard u >= 0, u < width else { return }
+            let v = Int(nearestRow[line + u]); guard v >= 0 else { return }
+            let e = k * k + (v - y) * (v - y), h = v * width + u
+            if e < d || (e == d && h < best) { d = e; best = h }
+        }
+        while k < width, k * k <= d {
+            look(x - k); if k > 0 { look(x + k) }
+            k += 1
+        }
+        guard best >= 0, best != c else { view.back[c] = .zero; return }
+        farthest = max(farthest, Int(Float(d).squareRoot()) + 1)
+        let v = simd_normalize(SIMD2(Float(best % width - x), Float(best / width - y))) * 127
+        view.back[c] = SIMD2(Int8(v.x), Int8(v.y))
     }
 }
 
@@ -304,8 +335,16 @@ final class MoodField {
     var bytes: Int { width * depth * 52 }
 
     func survey(_ footing: Footing) {
-        open.update(repeating: 0, count: width * depth)
-        for c in 0..<footing.base where footing.view.z[c] > -.infinity { open[c / footing.width / 4 * width + c % footing.width / 4] += 1 / 16 }
+        survey(footing, low: footing.low, high: footing.low + SIMD2(Float(footing.width), Float(footing.depth)) * Footing.cell)
+    }
+    /// How open the cells of one region are now.
+    func survey(_ footing: Footing, low a: SIMD2<Float>, high b: SIMD2<Float>) {
+        let p = cellOf(a - 4), q = cellOf(b + 4), z = footing.view.z
+        for y in p / width...q / width { for x in p % width...q % width {
+            var n: Float = 0
+            for v in y * 4..<min(footing.depth, y * 4 + 4) { for u in x * 4..<min(footing.width, x * 4 + 4) where z[v * footing.width + u] > -.infinity { n += 1 / 16 } }
+            open[y * width + x] = n
+        } }
     }
 
     @inline(__always) func cellOf(_ p: SIMD2<Float>) -> Int {

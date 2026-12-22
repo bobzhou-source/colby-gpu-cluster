@@ -1,5 +1,5 @@
 // The crowd trial: times the simulation and films it from above, one pixel per person.
-//   crowd-trial bench [day|battle|fight|siege|bridge|giant|field] [bodies] [threads]
+//   crowd-trial bench [day|battle|fight|siege|bridge|giant|field|edits] [bodies] [threads]
 //   crowd-trial look <scene> second | stuck <scene> seconds | map <scene> second | lanes second ... | hash steps
 //   crowd-trial movie day|outbreak|bridge|giant|siege out.mp4 [seconds]
 //   crowd-trial frames <scene> outdir second second ...
@@ -31,8 +31,9 @@ final class Scene {
     static let sources: [SIMD3<Float>] = [[40, 23, 0], [158, 45, 0], [158, 230, 0], [40, 206, 0]]
 
     init(_ name: String, bodies: Int? = nil, threads: Int = 1) {
-        self.name = name; box = BoxWorld(open: name == "siege" || name == "fight")
+        self.name = name; box = BoxWorld(open: ["siege", "fight", "squad"].contains(name))
         var streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
+        if name == "squad" { for k in 0..<5 { let y = 44.4 + Float(k) * 2.3; box.place(low: [61, y, -1], high: [61.35, y + 1.6, 0.4], material: .stone, instance: 9); box.place(low: [75, y + 0.6, -1], high: [75.35, y + 1.9, 0.4], material: .wood, instance: 10) } }
         if name == "siege" { Self.rampart(box); streets = [[40, 23, 0], [40, 80, 0]] }
         world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: max(24_000, (bodies ?? 0) * 11 / 10), threads: threads)
         switch name {
@@ -65,6 +66,12 @@ final class Scene {
                     (0, .soldiers(at: [100, 76, 0], facing: [0, -1], count: 360)), (0, .soldiers(at: [78, 72, 0], facing: [1, -0.6], count: 120)), (0, .soldiers(at: [122, 72, 0], facing: [-1, -0.6], count: 120))]
             for x: Float in [30, 65, 100, 135, 170] { cues.append((60, .outbreak(at: [x, 16, 0], count: all / 5))) }
             cues.append((1500, .kaiju(target: 0)))
+        case "squad":       // Eight behind low walls against ten across fourteen units.
+            for k in 0..<18 {
+                let ours = k < 8, id = world.store.spawn(k % 9 == 4 ? .heavy : .rifle, at: ours ? [60 - Float(k % 2) * 0.6, 46.4 + Float(k) * 0.95] : [76.4 + Float(k % 2) * 0.6, 45 + Float(k - 8) * 1.05], height: 0)!, i = Int(id.index)
+                world.store.columns.look[i] = UInt16(k * 911); world.store.columns.yaw[i] = ours ? 0 : 32768
+                if !ours { world.life.greet(world.frame, i); world.life.minds[i].side = 2 }
+            }
         case "fight":       // 100 armed and 200 infected, 500 bystanders, 200 rounds in the air and 300 pieces falling or fallen.
             world.addSpot([20, 50, 0]); world.addSpot([180, 50, 0]); world.addSpot([100, 20, 0])
             for k in 0..<(500) { _ = world.spawn(.civilian, near: [k % 2 == 0 ? 60 : 130, 60, 0], spread: 25) }
@@ -83,6 +90,9 @@ final class Scene {
     }
     /// A wall 200 long and three thick, 1.8 high, with stairs behind it and one breach in the middle.
     private static func rampart(_ box: BoxWorld) {
+        // A gatehouse stands over the breach.
+        for x: Float in [93, 104] { box.place(low: [x, 60, 1.8], high: [x + 3, 63, 5], material: .stone, instance: 3003) }
+        box.place(low: [96, 60, 3.6], high: [104, 63, 5], material: .stone, instance: 3003)
         box.place(low: [0, 60, -1], high: [96, 63, 1.8], material: .stone, instance: 3000); box.place(low: [104, 60, -1], high: [200, 63, 1.8], material: .stone, instance: 3001)
         for x: Float in [20, 45, 70, 126, 151, 176] { for i in 0..<9 { box.place(low: [x, 63 + Float(i) * 0.7, -1], high: [x + 4, 63.7 + Float(i) * 0.7, 1.8 - Float(i + 1) * 0.18], material: .stone, instance: 3002) } }
     }
@@ -115,11 +125,11 @@ final class Scene {
 func f0(_ v: Double) -> String { String(format: "%.1f", v) }
 func bench(_ name: String, bodies: Int?, threads: Int) {
     let scene = Scene(name, bodies: bodies, threads: threads), w = scene.world, clock = ContinuousClock()
-    for _ in 0..<150 { scene.step() }
+    for _ in 0..<150 { scene.step(); scene.settle() }
     if name == "fight" { for _ in 0..<150 { scene.step(); scene.settle() } }
     if name == "siege" { for _ in 0..<1050 { scene.step(); scene.settle() } }
-    if name == "battle" { var n = 0; while w.population < (bodies ?? 20_000) * 199 / 200, n < 3000 { scene.step(); n += 1 } }      // Until all have come up.
-    while w.pathsBuilding { scene.step() }
+    if name == "battle" { var n = 0; while w.population < (bodies ?? 20_000) * 199 / 200, n < 3000 { scene.step(); scene.settle(); n += 1 } }      // Until all have come up.
+    while w.pathsBuilding { scene.step(); scene.settle() }
     w.timed = true
     var total: [Double] = [], own: [Double] = [], work: [Double] = [], by: [[Double]] = Array(repeating: [], count: 9)
     let before = counters()
@@ -350,11 +360,19 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
 pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 let a = CommandLine.arguments
 switch a.count > 1 ? a[1] : "" {
-case "bench": a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
+case "film": try film(a[2], a[3], Array(a[4...]))
+case "still": still(a[2], a[3], Array(a[4...]))
+case "bench": a.count > 2 && a[2] == "edits" ? benchEdits() : a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
 case "look": look(a[2], seconds: Int(a[3])!)
 case "hash":        // The full load on 1, 2 and 4 threads: every step's hash must agree.
     let runs = [1, 1, 2, 4].map { t in let s = Scene("battle", threads: t); return (0..<Int(a[2])!).map { _ in s.step(); return s.world.stateHash } }
     for (r, t) in zip(runs, [1, 1, 2, 4]) { print("\(t) threads: first difference", zip(r, runs[0]).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? "none", "last hash", r.last!) }
+case "air":         // How many people a giant has off the ground at once.
+    let scene = Scene(a[2]), c = scene.world.store.columns; var most = 0, sum = 0, n = 0
+    for t in 0..<Int(a[3])! * 30 { scene.step(); scene.settle(); guard !scene.world.life.giants.isEmpty else { continue }
+        let up = (0..<scene.world.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.kind[$1].rawValue < 10 && (c.flags[$1].contains(.airborne) || scene.world.life.minds[$1].doll != Store.none) ? 1 : 0) }
+        most = max(most, up); sum += up; n += 1; if t % 150 == 0 { print("air: \(t / 30) s, \(up) up, most so far \(most)") } }
+    print("air: most \(most) at once, mean \(sum / max(1, n)), \(scene.world.life.tally)")
 case "stuck": stuck(a[2], seconds: Int(a[3])!)
 case "lanes": lanes(seconds: a[2...].compactMap(Int.init))
 case "map": map(a[2], seconds: Int(a[3])!)

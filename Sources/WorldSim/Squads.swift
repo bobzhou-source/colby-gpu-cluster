@@ -1,7 +1,7 @@
 import simd
 import VoxelEngine
 
-/// Up to six who fight together: 48 bytes without gaps. Everything they do follows from where they belong, where the threat
+/// Up to eight who fight together: 48 bytes without gaps. Everything they do follows from where they belong, where the threat
 /// is, how close it is, and who of them is reloading.
 struct Squad {
     /// Where they were told to stand, where they stand now, which way they expect trouble, and the sum used to find their middle.
@@ -13,7 +13,7 @@ struct Squad {
 }
 
 extension Life {
-    static let squadSize: UInt16 = 6
+    static let squadSize: UInt16 = 8
 
     func command(_ f: Frame) {
         let c = f.c

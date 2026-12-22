@@ -327,6 +327,7 @@ public final class CrowdWorld: Simulation {
     private(set) var spotCount = 0
     private var impulseCount = 0, refuges = SIMD4<UInt16>.zero
     private(set) var stepCount: UInt64 = 0
+    private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
     private var seenRevision: UInt64, posed = false, truth = Truth(), settled = false
     private var residents: [Int] = [], sieges: [Siege] = []
     /// An outbreak still pouring out of its source.
@@ -336,7 +337,7 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 46, squares = 6, homes = 4096, impulseLimit = 32, chunk = 256, pathWork = 30_000
+    static let spotLimit = 46, squares = 6, homes = 4096, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
@@ -371,9 +372,17 @@ public final class CrowdWorld: Simulation {
             phases[keyPath: slot] = Double(d.components.attoseconds) * 1e-15
         }
         if solids.revision != seenRevision {
-            for r in solids.dirty(since: seenRevision) { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
-            footing.homeward()
-            seenRevision = solids.revision; mood.survey(footing); streams.survey(footing)
+            waiting += solids.dirty(since: seenRevision); seenRevision = solids.revision
+        }
+        if !waiting.isEmpty {
+            // A collapse is taken in over several steps, first come first served.
+            for r in waiting.prefix(Self.editLimit) {
+                let a = SIMD2(r.low.x, r.low.y), b = SIMD2(r.high.x, r.high.y)
+                // Opening a wall may let new ground behind it be reached, so the region that changed can be larger than the edit.
+                let grown = footing.rebake(solids, low: a, high: b)
+                mood.survey(footing, low: grown.low, high: grown.high); streams.survey(footing, low: grown.low, high: grown.high)
+            }
+            waiting.removeFirst(min(waiting.count, Self.editLimit))
         }
         paths.refresh(solids, work: Self.pathWork)
         lap(\.paths)
@@ -664,7 +673,7 @@ public final class CrowdWorld: Simulation {
     /// After a long absence the day has simply gone on: walkers are further along or elsewhere, and theatre is over.
     public func wake(after seconds: Double, input: SimInput) {
         guard seconds > 0.5 else { return }
-        if seconds > 60 { play(.calm) }
+        if seconds > 60 { play(.calm) } else { life.wake(frame) }
         stepCount += UInt64(min(seconds, 1e9) * 30)
         let f = frame, c = f.c, room = Frame.room
         for i in 0..<f.rows where c.flags[i].contains(.alive) {

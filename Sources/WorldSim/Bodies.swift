@@ -110,10 +110,22 @@ extension Life {
     private func lay(_ f: Frame, _ i: Int, _ hip: SIMD3<Float>) {
         let c = f.c
         c.height[i] = f.solids.support(hip).z; minds[i].doll = Store.none
-        guard minds[i].act != .dead else { return }
+        guard minds[i].act != .dead else {
+            // Not half inside a wall, where there is ground to lie on.
+            var p = c.place[i]
+            for _ in 0..<6 { let (d, away) = f.ground.clearance(p, c.height[i]); if d >= Frame.room { break }; p += away * (Frame.room + 0.02 - d) }
+            if f.ground.node(f.ground.cellOf(p), c.height[i]) >= 0, f.ground.clearance(p, c.height[i]).d >= Frame.bare { c.place[i] = p }
+            return
+        }
         minds[i].act = .none; c.flags[i].remove(.limp); if !Self.isArmed(c.kind[i]) { c.flags[i].remove(.ordered) }
         c.posture[i] = .down; c.timer[i] = UInt16(30 + draw(f, i, 9) % 60)
         f.settle(i)
+    }
+
+    /// Time has passed unseen: whatever was in the air has landed.
+    func wake(_ f: Frame) {
+        roundCount = 0
+        while dollCount > 0 { lay(f, Int(dolls[0].row), joints[3]); drop(0) }
     }
 
     /// The last doll takes the place of one that is done.

@@ -71,7 +71,7 @@ final class CoreTests: XCTestCase {
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 if box.isSolid(p + [0, 0, 0.3]) { inside += 1 }
-                if c.flags[i].contains(.airborne) { flights += 1; continue }
+                if c.flags[i].contains(.airborne) || w.life.minds[i].doll != Store.none { flights += 1; continue }
                 if c.flags[i].contains(.stray) { continue }
                 if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1 }
             }
@@ -179,6 +179,29 @@ final class CoreTests: XCTestCase {
                   b.kind == p.kind.rawValue, b.posture == p.posture.rawValue else { return XCTFail("\(b) for \(p)") }
         }
         XCTAssertEqual(buffer[count].generation, 77, "wrote past the rows in use")
+    }
+
+    /// Sixty edits anywhere, each repaired locally: every cell's way back must be the one a sweep over the whole map finds.
+    func testARepairedWayBackEqualsAWholeSweep() {
+        let box = BoxWorld(), footing = Footing(low: BoxWorld.low, high: BoxWorld.high), draw = Keyed(seed: 3)
+        footing.bake(box, from: [[40, 23, 0], [40, 230, 0]])
+        var moved = 0
+        for k in 0..<60 {
+            let u = draw.unit(k, 0, 0, .place), v = draw.unit(k, 1, 0, .place), n = Int(draw.bits(k, 2, 0, .place) % 40), plot = box.plots[n]
+            let p = SIMD3(plot.low.x + u * (plot.high.x - plot.low.x), plot.low.y + v * (plot.high.y - plot.low.y), 0.9), r = 0.6 + 3 * draw.unit(k, 3, 0, .place)
+            if k % 7 == 6 { box.apply(.restore(fraction: 1), to: UInt64(n)) } else if k % 5 == 4 { box.place(low: [p.x - r, plot.low.y - 2, -1], high: [p.x + r, plot.low.y - 1, 2], material: .stone, instance: 5000 + UInt64(k)) }
+            else { box.apply(.sphere(center: p, radius: r, char: false), to: UInt64(n)) }
+            let e = box.dirty(since: box.revision - 1)[0]
+            footing.rebake(box, low: [e.low.x, e.low.y], high: [e.high.x, e.high.y])
+            let local = (0..<footing.base).map { footing.view.back[$0] }
+            footing.homeward()
+            let whole = (0..<footing.base).map { footing.view.back[$0] }
+            if local != whole { return XCTFail("edit \(k): \(zip(local, whole).filter { $0 != $1 }.count) cells differ") }
+            moved += zip(whole, whole.dropFirst()).filter { $0 != $1 }.count
+        }
+        XCTAssertGreaterThan(moved, 0)
+        let t = ContinuousClock(), a = t.now; for k in 0..<100 { let p = box.plots[k % 40]; footing.rebake(box, low: [p.low.x + 3, p.low.y - 0.5], high: [p.low.x + 4, p.low.y + 0.5]) }
+        print("line: one region taken in by the footing in \((t.now - a) / 100)")
     }
 
     func testWakingIsPlausibleAndRepeatable() {

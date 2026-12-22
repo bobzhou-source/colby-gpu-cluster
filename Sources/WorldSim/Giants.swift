@@ -8,6 +8,8 @@ struct Giant {
     /// 0 left, 1 right; progress of the swing 0...1; which is off the ground.
     var side = 0, swing: Float = 1, heading: SIMD2<Float>
     var spot: Int, mood = Mood.walk, clock = 0, rest = 0, stuck = 0, walked: Float = 0
+    /// Where it stood some steps ago: a giant that gets nowhere breaks what is in front of it.
+    var mark = SIMD2<Float>.zero, tries = 0
     subscript(_ k: Int) -> SIMD3<Float> { get { k == 0 ? foot.0 : foot.1 } set { if k == 0 { foot.0 = newValue } else { foot.1 = newValue } } }
 }
 
@@ -58,7 +60,7 @@ extension Life {
         let p = g.to, at = SIMD2(p.x, p.y)
         // The golem treads carefully: it is on the city's side.
         let gentle = kind == .golem
-        w.impulse(at: p, radius: gentle ? 2.5 : 5.5, strength: gentle ? 1.5 : 6); w.note(.step(at: p, mass: mass))
+        w.impulse(at: p, radius: gentle ? 2.5 : 7, strength: gentle ? 1.5 : 8); w.note(.step(at: p, mass: mass))
         f.grid.near(at, 1) { j in
             guard f.traits[Int(f.c.kind[j].rawValue)].mass < 100, f.c.posture[j] != .dead, abs(f.c.height[j] - p.z) < 1, simd_distance(f.c.place[j], at) < 0.9, !gentle || side(f, j) == 1 else { return true }
             hurt(f, w, j, 200, push: .zero); return true
@@ -75,6 +77,8 @@ extension Life {
         let streets = f.solids.water(at: p) == nil ? f.paths.heading(from: [p.x, p.y, z], goal: w.spots[g.spot].goal, size: .person) : nil
         let aim = streets.flatMap { $0 == .zero ? nil : $0 } ?? straight
         g.heading = simd_normalize(g.heading * 0.35 + aim * 0.65 + SIMD2(1e-5, 0))
+        g.tries += 1
+        if g.tries >= 5 { if simd_distance(p, g.mark) < 3.5, kind == .kaiju { smash(f, w, SIMD3(p.x, p.y, z), aim) }; g.mark = p; g.tries = 0 }
         let stand = g[1 - g.side], out: Float = g.side == 0 ? 1 : -1
         // Off the streets there is no way round to look for: what stands there is walked over or broken.
         for t in [0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1] as [Float] where abs(t) < 0.4 || streets != nil {
