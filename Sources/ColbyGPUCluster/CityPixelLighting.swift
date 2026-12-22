@@ -425,6 +425,8 @@ final class CityVoxelCache {
     final class Stamp { let image: CGImage
         var byteCost: Int { image.bytesPerRow * image.height }
         fileprivate var slot: Int?
+        private static let serial = OSAllocatedUnfairLock(initialState: UInt64(0))
+        let id = serial.withLock { $0 += 1; return $0 }
         let silhouette: CGRect
         private let rgba: UnsafeRawPointer? // Owned by the image's provider.
         init(image: CGImage, anchor: CGPoint, stride: Int, rgba: UnsafeRawPointer? = nil) {
@@ -452,7 +454,7 @@ final class CityVoxelCache {
         fileprivate func draw(in context: CityInk, rect: CGRect) {
             // Models are sampled finer than the screen. Average those samples; dropping them turns windows into speckle.
             let pixels = rect.width * hypot(context.transform.a, context.transform.b) * context.displayScale
-            context.draw(image, in: rect, interpolation: CGFloat(image.width) > pixels * 1.1 ? .medium : .none) } }
+            context.draw(image, source: id, in: rect, interpolation: CGFloat(image.width) > pixels * 1.1 ? .medium : .none) } }
     private struct GeometryKey: Hashable { let name: String, angle, stride: Int, scale: Float }
     private struct ImageKey: Hashable {
         let geometry: GeometryKey, time: Int, lights: [CityPixelLight], scale: Float
@@ -618,6 +620,7 @@ final class CityVoxelCache {
     struct Deck { let surface: Stamp, cast: Stamp? }
     private struct WaterKey: Hashable { let geometry: GeometryKey, sun: CityLighting.GeometryKey, rise: Int }
     private var decks = CostCache<String, CityVoxelStack>(byteLimit: 32 << 20, countLimit: 128)
+    private var deckHeights = CostCache<String, ClosedRange<Float>>(byteLimit: 1 << 20, countLimit: 1024)
     private var water = CostCache<WaterKey, Stamp>(byteLimit: 16 << 20, countLimit: 256)
     private static func haze(_ datum: Int?, _ sky: CityPixelLighting.Sky, _ stride: Int, _ scale: Float) -> (Float, Float, SIMD3<Float>)? {
         datum.map { value in
@@ -630,16 +633,23 @@ final class CityVoxelCache {
                      at origin: CGPoint, z: CGFloat, spill: [CityPixelLight], cast: Bool) -> Deck {
         let pitch = CityScale.islandScale, stride = frame.stride(for: pitch), scale = Float(pitch)
         let model = GeometryKey(name: name, angle: 0, stride: stride, scale: scale)
-        let stack: CityVoxelStack
-        if let hit = decks.value(for: name) { stack = hit }
-        else {
-            stack = build()
+        // A whole bay of sculpted islands outgrows this cache. Only a missing raster or cast may ask for the voxels.
+        var sculpted: CityVoxelStack?
+        func sculpt() -> CityVoxelStack {
+            if let sculpted { return sculpted }
+            let stack = decks.value(for: name) ?? build()
             decks.insert(stack, for: name, cost: stack.byteCost)
-        }
+            sculpted = stack
+            return stack }
+        func heights() -> ClosedRange<Float> {
+            if let hit = deckHeights.value(for: name) { return hit }
+            let range = sculpt().heightRange
+            deckHeights.insert(range, for: name, cost: 128)
+            return range }
         let offset = CityVoxelStack.heroLightOffset, elevation = z + offset.worldZ
         let pivot = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y - offset.worldZ * IsoProjection.fz)
         let local: [CityPixelLight] = frame.lightQuery(at: pivot, surfaceZ: elevation, around: nil).map {
-            let h = stack.heightRange, unit = scale / Float(CityScale.groundTexelsPerWorldUnit)
+            let h = heights(), unit = scale / Float(CityScale.groundTexelsPerWorldUnit)
             return frame.lights($0, extent: min(CityVoxelFrame.maximumReceiverExtent, 1.8 * scale),
                                 zRange: (h.lowerBound * unit)...(h.upperBound * unit))
         } ?? []
@@ -655,14 +665,14 @@ final class CityVoxelCache {
         else {
             let tile: CityVoxelBuffer
             if let hit = geometry.value(for: model) { tile = hit }
-            else { tile = stack.rasterize(angle: 0, stride: stride, modelScale: scale); store(tile, model) }
+            else { tile = sculpt().rasterize(angle: 0, stride: stride, modelScale: scale); store(tile, model) }
             let (image, rgba) = CityPixelLighting.shade(tile, sky: sky, lights: lights, grade: key.grade,
                 flash: key.flash, snow: 0, scale: scale, emission: .empty, smoke: key.smoke, fog: Self.haze(fog, sky, stride, scale))
             surface = Stamp(image: image, anchor: tile.anchor, stride: stride, rgba: rgba)
             remember(surface, key)
         }
         var shadow = cast ? water.value(for: shadowKey) : nil
-        if cast, shadow == nil, let (image, anchor) = stack.shadow(lighting: sun, stride: stride, elevation: rise, layer: .waterCast) {
+        if cast, shadow == nil, let (image, anchor) = sculpt().shadow(lighting: sun, stride: stride, elevation: rise, layer: .waterCast) {
             let tile = Stamp(image: image, anchor: anchor, stride: stride)
             water.insert(tile, for: shadowKey, cost: tile.byteCost)
             shadow = tile
