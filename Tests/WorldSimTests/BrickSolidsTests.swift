@@ -1,0 +1,232 @@
+import Metal
+import XCTest
+import simd
+@testable import VoxelEngine
+@testable import WorldSim
+
+/// Everything `SolidWorld` answers, checked against a slow reading of the contract that shares no code with it.
+final class BrickSolidsTests: XCTestCase {
+    /// Boxes, instances and blows taken literally: a point is solid when the voxel it falls in is in a box and in no blow.
+    private struct Brute {
+        struct Thing { var i: Instance, boxes: [Box], cuts: [Edit] = [] }
+        var things: [InstanceID: Thing] = [:], ground: Float = 0, half: Float = 12
+        static func local(_ p: SIMD3<Float>, _ i: Instance) -> SIMD3<Float> {
+            let d = p - i.position, a = -Float(i.yaw) * .pi / 8, z = d.z - d.x * i.tilt.x - d.y * i.tilt.y
+            return SIMD3(cos(a) * d.x - sin(a) * d.y, sin(a) * d.x + cos(a) * d.y, z) * 36 / i.scale
+        }
+        /// Below zero inside the blow, measured at a voxel's centre.
+        static func outside(_ v: SIMD3<Float>, _ e: Edit, _ i: Instance) -> Float {
+            switch e {
+            case let .sphere(c, r, _): return simd_distance(v, local(c, i)) - r * 36 / i.scale
+            case let .box(low, high, _):
+                let h = (high - low) * 18 / i.scale, d = v - local((low + high) / 2, i), a = Float(i.yaw) * .pi / 8
+                return max(abs(cos(a) * d.x - sin(a) * d.y) - h.x, abs(sin(a) * d.x + cos(a) * d.y) - h.y, abs(d.z) - h.z)
+            case .restore: return 1
+            }
+        }
+        /// The instance and material at a point; nil in `sure` where rounding may decide.
+        func at(_ p: SIMD3<Float>) -> (id: InstanceID?, solid: Bool, material: Material, sure: Bool) {
+            if max(abs(p.x), abs(p.y)) < half, p.z < ground { return (nil, true, .meadow, ground - p.z > 0.001) }
+            var sure = abs(p.z - ground) > 0.001, found: (InstanceID, Material)?
+            for (id, t) in things.sorted(by: { $0.key < $1.key }) {
+                let q = Self.local(p, t.i), v = SIMD3(q.x.rounded(.down), q.y.rounded(.down), q.z.rounded(.down)), f = q - v
+                let edge = min(f.min(), 1 - f.max()) < 0.02
+                func here(_ v: SIMD3<Float>) -> Material? { t.boxes.last { all($0.low .<= v) && all($0.high .> v) }?.material }
+                if edge, (-1...1).contains(where: { dz in (-1...1).contains { dy in (-1...1).contains { dx in here(v + SIMD3(Float(dx), Float(dy), Float(dz))) != nil } } }) { sure = false }
+                guard let m = here(v) else { continue }
+                let cut = t.cuts.map { Self.outside(v + 0.5, $0, t.i) }.min() ?? 1
+                if abs(cut) < 0.02 { sure = false }
+                if cut > 0, found == nil { found = (id, m) }
+            }
+            return (found?.0, found != nil, found?.1 ?? .matte, sure)
+        }
+    }
+
+    private struct Dice { var s: UInt64
+        mutating func next(_ a: Float, _ b: Float) -> Float { s = s &* 6364136223846793005 &+ 1442695040888963407; let x = (s ^ s >> 33) &* 0xff51afd7ed558ccd; return a + (b - a) * Float((x ^ x >> 33) >> 40) / 16_777_216 }
+        mutating func pick(_ n: Int) -> Int { min(n - 1, Int(next(0, Float(n)))) }
+        mutating func point(_ r: Float, _ z0: Float, _ z1: Float) -> SIMD3<Float> { SIMD3(next(-r, r), next(-r, r), next(z0, z1)) }
+    }
+
+    private func land(_ half: Float) -> SceneChange { let n = Int(half) * 2
+        return .terrain(origin: SIMD2(-half, -half), cell: 1, columns: n, heights: .init(repeating: 0, count: n * n), paint: .init(repeating: 7 << 24, count: n * n), water: .init(repeating: -9999, count: n * n)) }
+
+    /// A crowded square: every yaw, some leaning, some large, some small, a third of them shot at.
+    private func scene(_ seed: UInt64, things n: Int = 14, blows: Bool = true) -> (SolidWorld, Brute, Dice, [SceneChange]) {
+        var d = Dice(s: seed), brute = Brute(), list = [land(12)]; let world = SolidWorld(bake: nil)
+        for k in 0..<n {
+            var boxes: [Box] = []
+            for _ in 0..<(1 + d.pick(5)) {
+                let low = SIMD3(Float(d.pick(60) - 40), Float(d.pick(60) - 40), Float(d.pick(30) - 2)), size = SIMD3(Float(1 + d.pick(40)), Float(1 + d.pick(40)), Float(1 + d.pick(60)))
+                boxes.append(Box(low: low, high: low + size, color: 0x808080, material: Material.allCases[d.pick(9)]))
+            }
+            var i = Instance(model: "m\(k)", position: d.point(5, -0.3, 1), yaw: UInt8(k % 16), scale: k % 4 == 1 ? 1.7 : k % 4 == 2 ? 0.6 : 1)
+            if k % 3 == 0 { i.tilt = SIMD2(d.next(-0.3, 0.3), d.next(-0.3, 0.3)) }
+            let id = InstanceID(100 + k); brute.things[id] = .init(i: i, boxes: boxes)
+            list += [.define(i.model, boxes), .put(id, i)]
+            if blows, k % 3 != 2 { for _ in 0..<3 {
+                let c = i.position + d.point(1, 0, 1.4), r = d.next(0.1, 0.7), e: Edit = d.pick(2) == 0 ? .sphere(center: c, radius: r, char: true) : .box(low: c - SIMD3(r, r * 0.4, r * 0.8), high: c + SIMD3(r, r * 0.4, r * 0.8), char: false)
+                brute.things[id]!.cuts.append(e); list.append(.edit(id, e))
+            } }
+        }
+        world.apply(list); return (world, brute, d, list)
+    }
+
+    func testEveryPointIsSolidExactlyWhenItsVoxelIs() {
+        for seed in 1...12 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed), sure = 0, solid = 0
+            for _ in 0..<6000 { let p = d.point(7, -0.5, 3.5), want = b.at(p); guard want.sure else { continue }
+                sure += 1; if want.solid { solid += 1 }
+                XCTAssertEqual(w.isSolid(p), want.solid, "seed \(seed) at \(p), \(String(describing: want.id))") }
+            XCTAssertGreaterThan(sure, 4000); XCTAssertGreaterThan(solid, 400)
+        }
+    }
+
+    func testSupportIsTheFirstSolidBelow() {
+        for seed in 21...28 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed), checked = 0
+            for _ in 0..<250 { let p = d.point(7, 0.2, 3.5); var q = p; while !b.at(q).solid { q.z -= 0.003 }
+                let got = w.support(p); if b.at(q - SIMD3(0, 0, 0.004)).sure { checked += 1; XCTAssertEqual(got.z, q.z, accuracy: 0.012, "seed \(seed) under \(p)") } }
+            XCTAssertGreaterThan(checked, 150)
+        }
+    }
+
+    func testALineStopsAtTheFirstVoxelInItsWay() {
+        for seed in 41...48 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed), hits = 0, free = 0
+            for _ in 0..<250 { let p = d.point(7, 0.1, 3), q = d.point(7, -0.4, 3), n = Int(simd_distance(p, q) / 0.004) + 1
+                let first = (0...n).first { b.at(p + (q - p) * (Float($0) / Float(n))).solid }.map { Float($0) / Float(n) }, got = w.trace(from: p, to: q)
+                guard let got else { free += 1
+                    // Between two samples of a corner rounding may decide; a real wall is met by many.
+                    if let first { XCTAssertFalse((1...4).allSatisfy { let s = b.at(p + (q - p) * min(1, first + Float($0) / Float(n))); return s.solid && s.sure }, "seed \(seed): passed through a solid from \(p) to \(q)") }
+                    continue }
+                hits += 1; let t = simd_distance(p, got.point) / simd_distance(p, q)
+                if let first { XCTAssertLessThan(t, first + 0.004, "seed \(seed): went too far from \(p) to \(q)") }
+                guard t > 0 else { continue }
+                XCTAssertEqual(simd_length(got.normal), 1, accuracy: 1e-3); XCTAssertLessThanOrEqual(simd_dot(got.normal, q - p), 1e-3, "the surface faces away")
+                let inside = b.at(got.point - got.normal * 0.0015 + simd_normalize(q - p) * 0.0005)
+                if inside.sure { XCTAssertTrue(inside.solid, "seed \(seed): stopped in the open at \(got.point)"); if inside.solid { XCTAssertEqual(got.material, inside.material); XCTAssertEqual(got.instance, inside.id ?? .max) } }
+            }
+            XCTAssertGreaterThan(hits, 60); XCTAssertGreaterThan(free, 5)
+        }
+    }
+
+    /// Points spread through a capsule, `shrink` thinner than asked.
+    private func filling(_ foot: SIMD3<Float>, _ r: Float, _ h: Float, _ shrink: Float) -> [SIMD3<Float>] {
+        var out: [SIMD3<Float>] = []; let s = r - shrink, n = 7
+        for z in 0...16 { let c = r + (h - 2 * r) * Float(z) / 16
+            for a in 0..<16 { for k in 0...n { let t = Float(k) / Float(n) * .pi - .pi / 2, w = Float(a) * .pi / 8; out.append(foot + SIMD3(0, 0, c) + SIMD3(cos(w) * cos(t), sin(w) * cos(t), sin(t)) * s) } }
+            out.append(foot + SIMD3(0, 0, c)) }
+        return out
+    }
+
+    func testABodyIsPushedOutOrIsFreeAlready() {
+        var pushed = 0, stuck = 0, free = 0
+        for seed in 61...70 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed, things: 6)
+            for _ in 0..<120 { let p = d.point(6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
+                func blocked(_ foot: SIMD3<Float>, _ shrink: Float) -> Bool { filling(foot, r, h, shrink).contains { let s = b.at($0); return s.solid && s.sure } }
+                guard let q = w.depenetrate(p, radius: r, height: h) else { free += 1; XCTAssertFalse(blocked(p, 0.01), "seed \(seed): \(p) was called free"); continue }
+                XCTAssertTrue(filling(p, r, h, -0.004).contains { b.at($0).solid }, "seed \(seed): pushed out of nothing at \(p)")
+                pushed += 1; if blocked(q, 0.02) { stuck += 1 }
+            }
+        }
+        print("depenetrate: \(pushed) pushed, \(stuck) still in a wall afterwards, \(free) free")
+        XCTAssertGreaterThan(pushed, 300); XCTAssertGreaterThan(free, 100); XCTAssertLessThan(stuck, pushed / 50 + 1)
+    }
+
+    func testWaterEndsAtTheShoreAndUnderADeck() {
+        let w = SolidWorld(bake: nil), n = 10, wet = (0..<n * n).map { $0 % n < 5 }
+        w.apply([.terrain(origin: SIMD2(0, 0), cell: 1, columns: n, heights: wet.map { $0 ? -2 : 0 }, paint: .init(repeating: 0, count: n * n), water: wet.map { $0 ? -0.25 : -9999 }),
+                 .define("pier", [Box(low: SIMD3(0, 0, -40), high: SIMD3(36, 36, 9), color: 0, material: .wood)]), .put(1, Instance(model: "pier", position: SIMD3(2, 2, 0)))])
+        XCTAssertEqual(w.water(at: SIMD2(1.5, 1.5)) ?? 9, -0.25, accuracy: 1e-4); XCTAssertNil(w.water(at: SIMD2(7.5, 1.5))); XCTAssertNil(w.water(at: SIMD2(2.5, 2.5))); XCTAssertNil(w.water(at: SIMD2(40, 1)))
+    }
+
+    // MARK: Changes
+
+    /// Whatever may answer differently lies in a region reported dirty, and equal things stay independent.
+    func testChangesAreReportedWhereTheyHappenAndTwinsStayWhole() {
+        var (w, _, d, _) = scene(81), last = w.revision
+        let twin = [Box(low: SIMD3(-20, -20, 0), high: SIMD3(20, 20, 80), color: 0, material: .stone)]
+        func difference(_ what: String, _ change: [SceneChange]) { let points = (0..<20_000).map { _ in d.point(9, -0.4, 4) }, before = points.map(w.isSolid); w.apply(change)
+            let regions = w.dirty(since: last); XCTAssertGreaterThan(w.revision, last, what); last = w.revision; var changed = 0
+            for (p, was) in zip(points, before) where w.isSolid(p) != was { changed += 1; XCTAssertTrue(regions.contains { all($0.low - 1e-3 .<= p) && all($0.high + 1e-3 .>= p) }, "\(what) changed \(p) in silence") }
+            XCTAssertGreaterThan(changed, 0, what) }
+        difference("put", [.define("twin", twin), .put(1, Instance(model: "twin", position: SIMD3(7, 7, 0), yaw: 1)), .put(2, Instance(model: "twin", position: SIMD3(-7, 7, 0), yaw: 1))])
+        difference("edit", [.edit(1, .sphere(center: SIMD3(7, 7, 1), radius: 0.5, char: true))])
+        XCTAssertFalse(w.isSolid(SIMD3(7, 7, 1))); XCTAssertTrue(w.isSolid(SIMD3(-7, 7, 1)), "a blow went through to the twin")
+        for _ in 0..<20 { w.tick() }
+        difference("move", [.move(1, to: SIMD3(7, -7, 0), yaw: 5, duration: 0.1)]); XCTAssertFalse(w.isSolid(SIMD3(7, -7, 1)), "the hole stayed behind")
+        difference("restore", [.edit(1, .restore(fraction: 1))]); XCTAssertTrue(w.isSolid(SIMD3(7, -7, 1)))
+        difference("remove", [.remove(1)])
+        XCTAssertTrue(w.dirty(since: w.revision).isEmpty)
+    }
+
+    /// Hours of small changes must neither lose a region nor grow the log.
+    func testForgottenChangesDirtyEverything() { let w = SolidWorld(bake: nil); w.apply([land(12), .define("b", [Box(low: SIMD3(0, 0, 0), high: SIMD3(9, 9, 9), color: 0, material: .stone)])])
+        let old = w.revision; for k in 0..<3000 { w.apply([.put(UInt64(k), Instance(model: "b", position: SIMD3(Float(k % 20) - 10, 0, 0)))]) }
+        XCTAssertTrue(w.dirty(since: old).contains { $0.low.x <= -500 && $0.high.x >= 500 }); XCTAssertLessThan(w.dirty(since: old).count, 1100) }
+
+    /// The renderer's own answers come from the bricks it draws. Both must agree, blows and partial repairs included.
+    func testThePictureAndTheSimulationShareEveryHole() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw XCTSkip("no Metal device") }
+        let engine = try EngineRenderer(device: device, store: XCTUnwrap(BrickPool(device: device, bake: nil, cache: nil, megabytes: 24)), library: EngineRenderer.library(on: device))
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 128, height: 128, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; let target = device.makeTexture(descriptor: d)!
+        let camera = Camera(scale: 1, translation: CGSize(width: -200, height: 0), viewport: CGSize(width: 64, height: 64), displayScale: 2); var time = 0.0
+        func settle() { engine.world.finishEdits(); for _ in 0..<600 { time += 0.1; let c = queue.makeCommandBuffer()!; let r = engine.render(into: target, camera: camera, time: time, budget: 100, commands: c); c.commit(); c.waitUntilCompleted()
+            if !r.refining, engine.isSettled, !engine.world.bodies.contains(where: \.moving) { return }; usleep(1000) }; XCTFail(engine.unsettled) }
+        var (w, _, dice, list) = scene(91)
+        func same(_ what: String) { settle(); var solid = 0, wrong = 0
+            for _ in 0..<30_000 { let p = dice.point(7, -0.2, 3.5), a = w.isSolid(p), b = engine.query.isSolid(p); if a { solid += 1 }
+                // Two roundings of one float may differ on a voxel's very face.
+                if a != b, Set([-1, 1].flatMap { s in [SIMD3<Float>(s, 0, 0), SIMD3(0, s, 0), SIMD3(0, 0, s)].map { w.isSolid(p + $0 * 1e-4) } }).count == 1 { wrong += 1 } }
+            XCTAssertEqual(wrong, 0, what); XCTAssertGreaterThan(solid, 1000, what) }
+        engine.apply(list); same("as built")
+        list = [.edit(100, .sphere(center: SIMD3(0, 0, 1), radius: 3, char: true)), .edit(101, .box(low: SIMD3(-3, -3, 0), high: SIMD3(3, 3, 1), char: false))]; w.apply(list); engine.apply(list); same("after a blow")
+        list = [.edit(100, .restore(fraction: 0.5)), .edit(103, .restore(fraction: 0.4))]; w.apply(list); engine.apply(list); same("half repaired")
+        list = [.edit(100, .restore(fraction: 1))]; w.apply(list); engine.apply(list); same("repaired")
+    }
+
+    // MARK: A city of bricks
+
+    /// The box city as models: one per instance, in its own voxels.
+    static func city(_ box: BoxWorld) -> [SceneChange] {
+        var list: [SceneChange] = [], columns = 200, heights: [Float] = [], water: [Float] = []; columns = 200
+        for y in 0..<250 { for _ in 0..<columns { let g = BoxWorld.ground(1, Float(y) + 0.5); heights.append(g); water.append(g < BoxWorld.waterLevel ? BoxWorld.waterLevel : -9999) } }
+        list.append(.terrain(origin: .zero, cell: 1, columns: columns, heights: heights, paint: .init(repeating: 7 << 24, count: heights.count), water: water))
+        for (id, all) in Dictionary(grouping: box.boxes, by: \.instance).sorted(by: { $0.key < $1.key }) {
+            let o = all.reduce(all[0].low) { simd_min($0, $1.low) }
+            list += [.define("c\(id)", all.map { b in Box(low: ((b.low - o) * 36).rounded(.toNearestOrEven), high: ((b.high - o) * 36).rounded(.toNearestOrEven), color: 0x808080, material: b.material) }), .put(id, Instance(model: "c\(id)", position: o))]
+        }
+        return list
+    }
+    private func truth(_ box: BoxWorld, _ people: Int) -> Truth { var t = Truth()
+        t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: people / 40, atWork: 0, low: p.low, high: p.high) }; return t }
+
+    func testTheSameInputGivesTheSameHistoryThroughBricks() {
+        let box = BoxWorld(), scene = Self.city(box), base = truth(box, 2000)
+        func run(_ threads: Int) -> [UInt64] {
+            let solid = SolidWorld(bake: nil); solid.apply(scene)
+            let w = CrowdWorld(solids: solid, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 6000, threads: threads)
+            return (0..<600).map { step in solid.tick(); var input = SimInput(truth: base)
+                if step == 60 { input.cues = [.outbreak(at: [40, 23, 0], count: 600)] }
+                if step == 200 { solid.apply([.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true))]) }
+                if step == 300 { solid.apply([.move(12, to: [84, 49, 0], yaw: 0, duration: 1)]) }
+                w.step(input)
+                if step % 60 == 59 { let c = w.store.columns; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.airborne) && !c.flags[i].contains(.stray) {
+                    XCTAssertFalse(solid.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.3]), "row \(i) stands in a wall at step \(step)") } }
+                return w.stateHash } }
+        let one = run(1); XCTAssertEqual(Set(one).count, one.count, "the world stood still")
+        for n in [2, 4] { XCTAssertNil(zip(one, run(n)).enumerated().first { $0.element.0 != $0.element.1 }?.offset, "first differing step on \(n) threads") }
+    }
+
+    /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.
+    func testAHoleTheSimulationMakesIsAWay() {
+        let solid = SolidWorld(bake: nil), scene = Self.city(BoxWorld()); solid.apply(scene)
+        solid.apply([.define("wall", [Box(low: .zero, high: SIMD3(216, 36, 108), color: 0, material: .stone)]), .put(5000, Instance(model: "wall", position: SIMD3(77, 120, 0)))])
+        let paths = Fields(surface: Surface(low: [0, 0, -4], high: [200, 250, 40])); paths.surface.rebuildAll(solid); paths.refresh(solid, work: .max)
+        let goal = paths.goal([[80, 158, 0]]), from = SIMD3<Float>(80, 92, 0)
+        _ = paths.heading(from: from, goal: goal, size: .person); paths.refresh(solid, work: .max)
+        XCTAssertNil(paths.heading(from: from, goal: goal, size: .person), "a shut bridge has no way")
+        solid.apply([.edit(5000, .box(low: SIMD3(79, 119, 0), high: SIMD3(81, 122, 2), char: true))])
+        for _ in 0..<4 { paths.refresh(solid, work: .max); _ = paths.heading(from: from, goal: goal, size: .person) }
+        guard let h = paths.heading(from: from, goal: goal, size: .person) else { return XCTFail("the hole is no way") }
+        XCTAssertGreaterThan(h.y, 0.3)
+    }
+}

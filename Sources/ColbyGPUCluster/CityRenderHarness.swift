@@ -1053,9 +1053,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                             plate: plate, size: options.size, scale: options.renderScale, theme: options.theme) }
             let opening = scene(first, surface, 0)
             guard let stage = EngineStage.capture, stage.image(opening.0, opening.1) != nil else { return }
-            var feed: [Double] = [], cpu: [Double] = [], gpu: [Double] = []
+            var feed: [Double] = [], life: [Double] = [], cpu: [Double] = [], gpu: [Double] = []
             for step in 1...options.benchFrames { let (state, surface) = sample(Double(step) / 12), next = scene(state, surface, Double(step) / 12)
-                if let cost = stage.bench(next.0, next.1) { feed.append(cost.feed); cpu.append(cost.cpu); gpu.append(cost.gpu) } }
+                if let cost = stage.bench(next.0, next.1) { feed.append(cost.feed); life.append(cost.life); cpu.append(cost.cpu); gpu.append(cost.gpu) } }
             if let passes = EngineStage.passes { print("bench-engine: gpu per step:", passes) }
             // Then half a second of zooming in and half a second of rest, at display rate.
             var zoom: [Double] = [], settle: [Double] = [], frames = 0
@@ -1065,7 +1065,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 if i < 30 { zoom.append(cost.gpu) } else { settle.append(cost.gpu); if !cost.finished { frames += 1 } } }
             printStats("engine zoom gpu", zoom); printStats("engine after zoom gpu", settle); print("bench-engine: finished \(frames) frames after the zoom ended")
             if let passes = EngineStage.passes { print("bench-engine: gpu per zoom frame:", passes) }
-            printStats("engine feed", feed); printStats("engine main thread", cpu); printStats("engine gpu", gpu)
+            printStats("engine feed", feed); printStats("engine people (2 or 3 steps)", life); printStats("engine main thread", cpu); printStats("engine gpu", gpu)
             print(String(format: "bench-engine: %.1f MB of Metal memory", Double(stage.engine.queue.device.currentAllocatedSize) / 1_048_576)) }
             return }
         var live: [Double] = [], base: [Double] = []
