@@ -1776,7 +1776,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     typealias Target = (target: CityHitTarget, id: String)
     private struct Box { var changes: [SceneChange] = [], targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed? }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
-    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? }
+    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
     private let feed = CityEngineFeed(), box = OSAllocatedUnfairLock(uncheckedState: Box())
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; if b.restart { b.changes = [] }; return b.restart }
