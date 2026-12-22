@@ -5291,6 +5291,15 @@ extension CityEngineFeed {
       let load = node.kind == .cpu ? SiteFacts.fraction(node.cpu) : SiteFacts.units(node)?.share
       return .init(id: UInt32(truncatingIfNeeded: id(block.id)), site: site(node, plots.map(\.mode)), load: Float(load ?? 0), residents: residents, atWork: min(residents, whole(node.memoryMB?.allocated)),
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
+  /// Everything the simulation is told, read from the same published state as the picture.
+  static func truth(_ i: Input) -> Truth { var t = Truth()
+    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion); return t }
+  /// The land people walk: the whole terrain, entered from the middle of every street and from the rim of every island.
+  static func ground(_ i: Input) -> CityGround { let b = i.paths.terrain.bounds, network = i.scape.roadNetwork
+    var streets = network.segments.filter { $0.isGrid && $0.visible(above: i.paths.canyon?.bay) }.map { at(network.asphaltRect(for: $0).cityCenter.x, network.asphaltRect(for: $0).cityCenter.y, 0) }
+    for p in i.scape.sortedPlots { guard p.isCivic, let plane = i.frame.sitePoses[p.id]?.plane else { continue }
+      let r = p.footprint.cityInset(0.9); for u in 0...2 { for v in 0...2 where u != 1 || v != 1 { let q = CGPoint(x: r.minX + r.width * CGFloat(u) / 2, y: r.minY + r.height * CGFloat(v) / 2); streets.append(at(q.x, q.y, plane.height(q))) } } }
+    return .init(low: .init(Float(b.minX), Float(b.minY)), high: .init(Float(b.maxX), Float(b.maxY)), streets: streets) }
   /// The same facts the buildings are drawn from: an outage first, then what every slot of the host reports.
   static func site(_ node: ClusterNode, _ modes: [SiteState.Mode]) -> Truth.Site {
     if let outage = SiteFacts(node).outage { return outage == .down || outage == .failed ? .down : .closed }

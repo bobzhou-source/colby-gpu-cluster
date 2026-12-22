@@ -133,11 +133,7 @@ final class World {
         lamps = next; changes.lamps = true }
 
     // MARK: Damage
-    private func edit(_ id: InstanceID, _ e: Edit) { guard let n = index[id] else { return }; let i = bodies[n].instance, a = Float(i.yaw & 15) * .pi / 8, c = cos(a), s = sin(a)
-        func local(_ p: SIMD3<Float>) -> SIMD3<Float> { var q = (p - i.position) * texels; q.z -= simd_dot(q.xy, i.tilt); return SIMD3(c * q.x + s * q.y, c * q.y - s * q.x, q.z) / i.scale }
-        let mine: LocalEdit = switch e { case let .sphere(centre, radius, char): .sphere(centre: local(centre), radius: radius * texels / i.scale, char: char)
-            case let .box(low, high, char): .box(centre: local((low + high) / 2), half: (high - low) / 2 * texels / i.scale, yaw: -a, char: char)
-            case let .restore(f): .restore(fraction: f) }
+    private func edit(_ id: InstanceID, _ e: Edit) { guard let n = index[id] else { return }; let mine = LocalEdit(e, in: bodies[n].instance)
         bodies[n].busy += 1; let store = store
         // Edits of one instance follow each other: each starts from the number the last one made.
         let first = bodies[n].number

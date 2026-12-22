@@ -1,0 +1,70 @@
+import XCTest
+import os
+import simd
+import VoxelEngine
+@testable import WorldSim
+
+final class DriverTests: XCTestCase {
+    /// A world that only counts, and takes as long as it is told to.
+    private final class Dummy: Simulation {
+        var steps = 0, woken: [Double] = [], cues = 0, takes = 0.0, blows: [SimEvent] = []
+        var focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, details: [BodyDetail] = [], events: [SimEvent] = [], stateHash: UInt64 = 0
+        func step(_ input: SimInput) { steps += 1; cues += input.cues.count; events = blows; blows = []; if takes > 0 { Thread.sleep(forTimeInterval: takes) } }
+        func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R { body(.init(start: nil, count: 0)) }
+        func wake(after seconds: Double, input: SimInput) { woken.append(seconds); step(input) }
+    }
+    private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
+        init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
+            h.make = { [unowned self] _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
+            driver.post(Self.scene, whole: true); driver.settle(on: .init(low: .zero, high: SIMD2(8, 8), streets: [])) }
+        static let scene: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: 8, heights: .init(repeating: 0, count: 64), paint: .init(repeating: 0, count: 64), water: .init(repeating: -9999, count: 64)),
+            .define("block", [Box(low: .zero, high: SIMD3(72, 72, 72), color: 0, material: .stone)]), .put(1, Instance(model: "block", position: SIMD3(1, 1, 0))), .put(2, Instance(model: "block", position: SIMD3(5, 5, 0)))]
+    }
+
+    func testNothingStepsWhileNobodyLooks() {
+        let b = Bench(); for _ in 0..<50 { b.time += 0.05; b.driver.beat() }; XCTAssertEqual(b.world.steps, 0)
+        b.driver.play(.calm); b.driver.show(); b.driver.beat(); XCTAssertEqual(b.world.steps, 1); XCTAssertEqual(b.shown.last?.duration, 0, "the first picture is a cut")
+        for _ in 0..<30 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 31); XCTAssertEqual(b.world.cues, 1, "a cue is played once")
+        XCTAssertTrue(zip(b.shown, b.shown.dropFirst()).allSatisfy { abs($1.time - $0.time - SimDriver.dt) < 1e-6 && abs($1.duration - SimDriver.dt) < 1e-6 }, "even steps")
+        b.driver.hide(); let n = b.world.steps; for _ in 0..<500 { b.time += 0.05; b.driver.beat() }; XCTAssertEqual(b.world.steps, n, "steps while hidden")
+        b.driver.show(); b.driver.show(); b.driver.beat(); XCTAssertEqual(b.world.woken.count, 1); XCTAssertEqual(b.world.woken[0], 25, accuracy: 1e-6); XCTAssertEqual(b.shown.last?.duration, 0)
+        b.time += SimDriver.dt; b.driver.beat(); XCTAssertEqual(b.world.woken.count, 1)
+    }
+
+    func testASlowMomentIsNotFollowedByARush() {
+        let b = Bench(); b.driver.show(); b.driver.beat(); b.time += 3; b.driver.beat(); XCTAssertEqual(b.world.steps, 3)
+        for _ in 0..<10 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 13); XCTAssertGreaterThan(b.driver.report().dropped, 80)
+        XCTAssertTrue(zip(b.shown, b.shown.dropFirst()).allSatisfy { $1.time > $0.time })
+    }
+
+    func testReducedMotionStandsStill() {
+        let b = Bench(); var t = Truth(); t.reduceMotion = true; b.driver.tell(t); b.driver.show(); for _ in 0..<60 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 1)
+        t.night = 1; b.driver.tell(t); for _ in 0..<60 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 2); XCTAssertTrue(b.shown.allSatisfy { $0.duration == 0 })
+    }
+
+    /// The drawn world and the solid one read one list: the same blows, in the same order, each once.
+    func testTheSimulationsBlowsReachBothWorldsInOrder() {
+        let b = Bench(), hole = SIMD3<Float>(2, 2, 1); b.driver.show(); b.driver.beat(); XCTAssertEqual(b.driver.drain().count, 4); XCTAssertTrue(b.solids.isSolid(hole))
+        b.world.blows = [.edit(1, .sphere(center: hole, radius: 0.5, char: true))]; b.time += SimDriver.dt; b.driver.beat()
+        b.driver.post([.edit(1, .restore(fraction: 1)), .sky(Sky())]); b.time += SimDriver.dt; b.driver.beat()
+        let drawn = b.driver.drain(); XCTAssertEqual(drawn.count, 3); if case .edit(1, .sphere) = drawn[0], case .edit(1, .restore) = drawn[1] {} else { XCTFail("\(drawn)") }
+        XCTAssertTrue(b.solids.isSolid(hole), "blow, then repair")
+        b.world.blows = [.edit(1, .sphere(center: hole, radius: 0.5, char: true))]; b.time += SimDriver.dt; b.driver.beat(); XCTAssertTrue(b.solids.isSolid(hole)); b.time += SimDriver.dt; b.driver.beat(); XCTAssertFalse(b.solids.isSolid(hole))
+        XCTAssertEqual(b.driver.drain().count, 1); XCTAssertTrue(b.driver.drain().isEmpty)
+    }
+
+    /// The app forgets what it sent when the popover closes. What is gone since then must go from both worlds.
+    func testAFreshStartLeavesNoGhosts() {
+        let b = Bench(); b.driver.show(); b.driver.beat(); _ = b.driver.drain(); XCTAssertTrue(b.solids.isSolid(SIMD3(6, 6, 1)))
+        b.driver.post(Bench.scene.dropLast(), whole: true); b.time += SimDriver.dt; b.driver.beat()
+        XCTAssertFalse(b.solids.isSolid(SIMD3(6, 6, 1))); XCTAssertTrue(b.solids.isSolid(SIMD3(2, 2, 1))); XCTAssertEqual(b.driver.drain().filter { if case .remove(2) = $0 { true } else { false } }.count, 1)
+    }
+
+    /// A step that takes a tenth of a second must not hold up whoever draws.
+    func testASlowStepNeverHoldsUpAFrame() {
+        let b = Bench(automatic: true); b.world.takes = 0.1; b.driver.show(); let end = ProcessInfo.processInfo.systemUptime + 1.2; var worst = 0.0, frames = 0
+        while ProcessInfo.processInfo.systemUptime < end { let t = ProcessInfo.processInfo.systemUptime; b.driver.post([.sky(Sky())]); _ = b.driver.drain(); b.driver.tell(Truth()); b.driver.look(at: nil); worst = max(worst, ProcessInfo.processInfo.systemUptime - t); frames += 1; usleep(2000) }
+        b.driver.hide(); usleep(250_000); let n = b.world.steps; usleep(200_000)
+        print("driver: \(n) slow steps, \(frames) frames, worst wait \(worst * 1000) ms"); XCTAssertGreaterThan(n, 4); XCTAssertEqual(b.world.steps, n); XCTAssertLessThan(worst, 0.05)
+    }
+}
