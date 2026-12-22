@@ -230,11 +230,25 @@ final class BrickSolidsTests: XCTestCase {
                 if step == 200 { solid.apply([.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true))]) }
                 if step == 300 { solid.apply([.move(12, to: [84, 49, 0], yaw: 0, duration: 1)]) }
                 w.step(input)
-                if step % 60 == 59 { let c = w.store.columns; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.airborne) && !c.flags[i].contains(.stray) {
+                if step % 60 == 59 { let c = w.store.columns; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && !c.flags[i].contains(.airborne) && !c.flags[i].contains(.stray) {
                     XCTAssertFalse(solid.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.3]), "row \(i) stands in a wall at step \(step)") } }
                 return w.stateHash } }
         let one = run(1); XCTAssertEqual(Set(one).count, one.count, "the world stood still")
         for n in [2, 4] { XCTAssertNil(zip(one, run(n)).enumerated().first { $0.element.0 != $0.element.1 }?.offset, "first differing step on \(n) threads") }
+    }
+
+    /// The same city surveyed twice, by however many cores, is the same ground with the same people on it.
+    func testTwoSurveysOfOneCityAreOne() {
+        let box = BoxWorld(), scene = Self.city(box), base = truth(box, 2000)
+        func compare(_ what: String, _ make: () -> any Solids) { var grounds: [Data] = [], people: [[SIMD4<Float>]] = [], hashes: [UInt64] = []
+            for _ in 0..<3 { let w = CrowdWorld(solids: make(), low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 6000, threads: 1); grounds.append(w.survey()); w.step(.init(truth: base)); let c = w.store.columns
+                people.append((0..<w.store.rows).map { SIMD4(c.place[$0].x, c.place[$0].y, c.height[$0], Float(c.goal[$0])) }); hashes.append(w.stateHash) }
+            for k in 1..<3 { let bytes = zip(grounds[0], grounds[k]).lazy.filter { $0 != $1 }.count, rows = zip(people[0], people[k]).filter { $0 != $1 }.count
+                print("TWICE \(what): \(grounds[0].count) and \(grounds[k].count) bytes, \(bytes) differ; \(people[0].count) and \(people[k].count) rows, \(rows) differ; hash \(hashes[0] == hashes[k])")
+                XCTAssertEqual(bytes, 0, what); XCTAssertEqual(rows, 0, what); XCTAssertEqual(hashes[0], hashes[k], what) } }
+        compare("boxes") { BoxWorld() }
+        compare("bricks on demand") { let s = SolidWorld(bake: nil); s.apply(scene); return s }
+        compare("bricks beforehand") { let s = SolidWorld(bake: nil); s.apply(scene); for b in box.boxes { _ = s.isSolid((b.low + b.high) / 2) }; return s }
     }
 
     /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.

@@ -74,11 +74,11 @@ final class DriverTests: XCTestCase {
             d.settle(on: .init(low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41)); d.show()
             for _ in 0..<120 { d.beat(); log.time += SimDriver.dt }; d.save(); return (log.hashes, d.report().recalled) }
         let fresh = open(city, nil), first = open(city, folder), second = open(city, folder); XCTAssertFalse(first.recalled); XCTAssertTrue(second.recalled)
-        XCTAssertEqual(fresh.hashes, first.hashes); XCTAssertEqual(fresh.hashes, second.hashes, "the kept ground is another ground")
+        XCTAssertTrue(fresh.hashes == first.hashes, "two fresh surveys differ"); XCTAssertTrue(fresh.hashes == second.hashes, "the kept ground is another ground")
         let changed = city + [.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true)), .remove(12)], anew = open(changed, nil), again = open(changed, folder)
-        XCTAssertTrue(again.recalled); XCTAssertEqual(anew.hashes, again.hashes, "a change since the file was written was missed"); XCTAssertNotEqual(anew.hashes, fresh.hashes)
+        XCTAssertTrue(again.recalled); XCTAssertTrue(anew.hashes == again.hashes, "a change since the file was written was missed"); XCTAssertTrue(anew.hashes != fresh.hashes)
         for f in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { var d = try Data(contentsOf: f); d[d.count / 2] ^= 255; try d.write(to: f) }
-        let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertEqual(torn.hashes, fresh.hashes)
+        let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
     /// A step that takes a tenth of a second must not hold up whoever draws.
