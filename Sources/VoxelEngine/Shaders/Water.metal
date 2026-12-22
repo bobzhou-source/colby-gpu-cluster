@@ -35,23 +35,28 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   bool river = r.s * RISE > -8 * TEXELS; if (river) tone = shore < 1 ? 5 : shore < 2 ? 4 : shore < 3.4 ? 2 : 1;
   const float freeze[6] = {0.82, 0.82, 0.82, 0.82, 0.85, 0.92}, sink[6] = {0, 0, 0.3, 0.62, 0.62, 0.5};
   float3 c = mix(fxRGB(fxTones[tone]), fxRGB(fxCold[tone]), freeze[tone] * air.y), deep = mix(fxRGB(fxTones[1]), fxRGB(fxCold[1]), 0.82 * air.y);
-  if (tone == 5) c = mix(c, bed / 255, 0.18); c = mix(c, deep, sink[tone] * air.x);
+  c = mix(c, deep, sink[tone] * air.x);
   c = mix(c, float3(dot(c, float3(0.3, 0.55, 0.15))) * float3(0.86, 1, 1.08), 0.12 * air.w); // cloud takes the turquoise out
-  c *= light; float3 m = mirrored / 255; bool found = r.b != 0;
+  // Light on a surface is scale * paint + lift, and the lift (moonlight, rain haze) is most of what one sees at night. White and the bed are two points on that line.
+  int2 land = clamp(fxLand(at, S), int2(0), int2(S.landSize.xy) - 1); float3 paint = min(fxRGB(S.paint[land.y * int(S.landSize.x) + land.x]), 0.9), lit = bed / 255, scale = max(0.0, (light - lit) / (1 - paint));
+  scale = mix(scale, lit / max(0.05, paint), smoothstep(0.9, 0.99, light)); // bright days clip white; there is no lift then, so the bed alone tells
+  c = clamp(lit + (c - paint) * scale, 0.0, 1.0); if (tone == 5) c = mix(c, lit, 0.18); float3 m = mirrored / 255; bool found = r.b != 0;
   float gloss = found ? 0.36 * (tone == 5 ? 0.35 : tone == 4 ? 0.6 : 1) * (1 - 0.35 * air.z) : 0.03, row = floor(pp.y / max(0.9, fxPitch(F)));
   if (found && fmod(abs(row), 4.0) < 1) gloss *= 0.65; // ripple rows break the mirror
   float shade = max(c.r, max(c.g, c.b)) - max(m.r, max(m.g, m.b)); if (found && shade > 0) gloss *= 1 - 0.5 * min(1.0, shade * 2.5); // a dark cliff only dims the water, it does not stripe it
   float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.75, gloss + (found ? air.x * over * 0.8 : 0)); // after dark a lit window is brighter than the water around it
   float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
 
-struct FxWaterV { float4 at [[position]]; uint calm [[flat]]; }; // calm: nothing solid near enough to foam
+struct FxWaterV { float4 at [[position]]; uint calm [[flat]], moving [[flat]]; }; // calm: nothing solid near enough to foam. moving: something that moves stands above on screen
 static inline int fxFoam(float pitch, float breath) { return max(1, int(round((0.26 + 0.09 * breath) * 11 / pitch))); }
 // One quad per tile of samples; dry tiles vanish here, so land costs nothing.
 vertex FxWaterV fxWaterVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const uint* kinds [[buffer(6)]]) {
   int side = F.origin.z; int2 low = F.origin.xy >> 4, high = (F.origin.xy + int2(A.view.xy) * side - 1) >> 4; int wide = high.x - low.x + 1; int2 T = low + int2(int(i) % wide, int(i) / wide); uint2 all = F.size.xy >> 4, t = uint2(T) % all;
-  if (kinds[t.y * uint(F.origin.w) + t.x] == 0) return { float4(-2, -2, 0, 1), 0 };
-  uint calm = float(fxFoam(fxPitch(F), 1) + 1) * fxPitch(F) / F.cam.z < 16; for (int y = -1; y <= 1 && calm; y++) for (int x = -1; x <= 1; x++) { uint2 q = uint2(T + int2(x, y) + int2(all)) % all; uint k = q.y * uint(F.origin.w) + q.x; if (kinds[k] != 2 || tiles[k] != 0) calm = 0; }
-  return { fxClip(float2((T + int2(v & 1, v >> 1)) * 16 - F.origin.xy) / float(side), A), calm }; }
+  if (kinds[t.y * uint(F.origin.w) + t.x] == 0) return { float4(-2, -2, 0, 1), 0, 0 };
+  int near = int(ceil(float(fxFoam(fxPitch(F), 1) + 1) * fxPitch(F) / F.cam.z / 16)); uint calm = near <= 3;
+  for (int y = -near; y <= near && calm; y++) for (int x = -near; x <= near; x++) { uint2 q = uint2(T + int2(x, y) + int2(all)) % all; uint k = q.y * uint(F.origin.w) + q.x; if (kinds[k] != 2 || tiles[k] != 0) { calm = 0; break; } }
+  uint moving = 0; for (int y = 0; y < 8 && !moving; y++) for (int x = -1; x <= 1; x++) { uint2 q = uint2(T + int2(x, -y) + int2(all)) % all; if (tiles[q.y * uint(F.origin.w) + q.x]) { moving = 1; break; } }
+  return { fxClip(float2((T + int2(v & 1, v >> 1)) * 16 - F.origin.xy) / float(side), A), calm, moving }; }
 static inline Ray fxRay(float2 cell, constant Frame& F, device const Ray* kept, device const Ray* layer, device const ushort* tiles) { // the ray through the middle of an art pixel; clamped to the view's own torus
   return seenAt(uint2(max(0.0, floor((fxPoint(cell + 0.5, F) - F.cam.xy) / F.cam.z))), F, kept, layer, tiles); }
 
@@ -59,7 +64,7 @@ static inline Ray fxRay(float2 cell, constant Frame& F, device const Ray* kept, 
 fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device atomic_uint& seen [[buffer(6)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (!(r.info & WATER)) { discard_fragment(); return 0; } float open = 1;
   if (all((uint2(in.at.xy) & 3) == 0)) atomic_store_explicit(&seen, 1, memory_order_relaxed); // the CPU learns that there is water in view
-  if (F.origin.z == 2) open = (1 + float(bool(seenAt(P + uint2(1, 0), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + uint2(0, 1), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + 1, F, kept, layer, tiles).info & WATER))) / 4;
+  if (F.origin.z == 2 && !in.calm) open = (1 + float(bool(seenAt(P + uint2(1, 0), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + uint2(0, 1), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + 1, F, kept, layer, tiles).info & WATER))) / 4;
   if (open < 0.5) { discard_fragment(); return 0; }
   int2 cell = fxCell(in.at.xy, F); float pitch = fxPitch(F), t = A.clock.x; float2 p = fxPoint(float2(cell) + 0.5, F), at = groundOf(p) + r.s, w = at / TEXELS; float3 light = min(1.1, fxLight(A, float3(0, 0, 1)));
   float4 ink = 0; // premultiplied
@@ -72,6 +77,13 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
       float z = q.s * RISE; if (n && !(fxRay(float2(cell - way[i] * (far + 3)), F, kept, layer, tiles).info & WATER)) break; // a puddle between two stones does not foam
       if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
   if (touch) { float a = (touch == 2 && pitch < 2 ? 0.62 : reach > 1 ? 0.24 : 0.12) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
+
+  // The kept mirror knows only what stands still. A mover is mirrored here: the reflected ray climbs straight up the screen, so walk up until it meets one.
+  if (in.moving) { float step_ = max(1.0, ceil(1.6 / (pitch * 1.0))), sway = round(fxSway(floor(p.y / max(0.9, pitch))) * 11 / pitch);
+    for (int i = 1; i <= 28; i++) { float up = float(i) * step_, s = r.s + up * pitch / 13.6 * TEXELS; float2 q = fxPoint(float2(cell) + 0.5 + float2(sway, -up), F); uint2 Q = uint2(max(0.0, floor((q - F.cam.xy) / F.cam.z))); if (up * pitch / F.cam.z > 112 || Q.y < 16) break;
+      uint2 tq = (Q >> 4) % (F.size.xy >> 4); if (!tiles[tq.y * uint(F.origin.w) + tq.x]) continue; Ray m = seenAt(Q, F, kept, layer, tiles); if (!isVoxel(m) || abs(m.s - s) > (step_ * pitch / 13.6 + 0.35) * TEXELS) continue;
+      Ray k = kept[rayAt(Q, F)]; if (k.info == m.info && k.a == m.a) continue; // it stands still, and is mirrored already
+      float a = 0.34; ink = float4(min(1.0, fxRGB(m.a) * light) * a, a) + ink * (1 - a); break; } }
 
   // A ripple is a family of three level lines that widens as it settles, never one stray dash. Families travel in wind lanes; most of the water stays glassy.
   float breeze = saturate(length(A.weather.xy) * 0.25 + A.weather.z * 0.35), unit = pitch * max(1.0, round(0.5 / pitch)), tall = 14 * unit, wide = 34 * unit, rowAt = floor(p.y / tall), shove = fxUnit(fxHash(int2(0, int(rowAt)), 3)).x * wide; int2 c = int2(floor((p.x + shove) / wide), rowAt);

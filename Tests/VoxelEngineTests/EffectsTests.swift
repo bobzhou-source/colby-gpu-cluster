@@ -18,10 +18,11 @@ final class EffectsTests: XCTestCase {
 
     private enum Ground { case land, bay, walled }
     /// Every sample sees flat ground at height 0; `.bay` floods it, `.walled` puts something solid far in front of the left half.
+    /// `boat` stands a red wall in the water, 16 samples square, as a mover in the side layer.
     /// `lattice` is the art pixel in target pixels, 0 for smooth.
     /// Projected units per target pixel: open water needs a wide view to hold a group of ripples.
     private func pixel(_ ground: Ground) -> Float { ground == .bay ? 3 : 0.5 }
-    private func draw(_ ground: Ground = .land, sky: Sky = Sky(), plumes: [Plume] = [], time: Double = 100, lattice: Float = 0) throws -> [UInt32] {
+    private func draw(_ ground: Ground = .land, sky: Sky = Sky(), plumes: [Plume] = [], time: Double = 100, lattice: Float = 0, boat: Bool = false) throws -> [UInt32] {
         let n = Self.side, pixel = pixel(ground), cells = 64, cell: Float = 360
         var frame = FrameConstants(); frame.cam = SIMD4(250 - Float(n) * pixel / 2, 100, pixel, lattice * pixel); frame.origin = SIMD4(0, 0, 1, Int32(n / 16)); frame.size = SIMD4(UInt32(n), UInt32(n), 1, 1); frame.bins = SIMD4(0, 0, 1e-5, 0)
         var rays = [Ray](repeating: Ray(a: 0, b: 0, s: 0, info: 0x8000_0000 | (ground == .bay ? 0x4000_0000 : 0)), count: n * n)
@@ -31,14 +32,19 @@ final class EffectsTests: XCTestCase {
         let land = try buffer(surface), none = try buffer([UInt32](repeating: 0, count: 64)), z = none.gpuAddress
         var table = SceneTable(slots: z, models: z, grid: z, bricks: z, attrs: z, indices: z, viewStart: z, viewList: z, viewNear: z, sunStart: z, sunList: z, mirrorStart: z, mirrorList: z, lampStart: z, lamps: z, lit: z, ground: land.gpuAddress, paint: z)
         table.land = SIMD4(-200 * 36, -200 * 36, 1 / cell, 0); table.landSize = SIMD4(UInt32(cells), UInt32(cells), 0, 0)
-        let scene = try buffer([table]), kept = try buffer(rays), tiles = try buffer([UInt16](repeating: 0, count: n * n / 256)), all = (0..<n * n / 256).map { SIMD2(UInt32($0 % (n / 16)), UInt32($0 / (n / 16))) }
+        let scene = try buffer([table]), kept = try buffer(rays), (layer, table2) = try mover(boat, over: rays, pixel: pixel), tiles = try buffer(table2), side = try buffer(layer), all = (0..<n * n / 256).map { SIMD2(UInt32($0 % (n / 16)), UInt32($0 / (n / 16))) }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: n, height: n, mipmapped: false); d.usage = .renderTarget; d.storageMode = .shared
         let target = try XCTUnwrap(device.makeTexture(descriptor: d)), commands = try XCTUnwrap(queue.makeCommandBuffer())
-        let context = PassContext(commands: commands, frame: frame, scene: scene, sceneOffset: 0, resources: [land, none], rays: kept, layer: kept, tiles: tiles, tilesOffset: 0, sky: sky, time: time, viewport: SIMD2(n, n), traced: try buffer(all), tracedOffset: 0, tracedCount: all.count)
+        let context = PassContext(commands: commands, frame: frame, scene: scene, sceneOffset: 0, resources: [land, none], rays: kept, layer: side, tiles: tiles, tilesOffset: 0, sky: sky, time: time, viewport: SIMD2(n, n), traced: try buffer(all), tracedOffset: 0, tracedCount: all.count)
         volumes.plumes = plumes; let passes: [EnginePass] = [water, volumes, weather]; for p in passes { p.afterTrace(context) }
         let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = target; r.colorAttachments[0].loadAction = .clear; r.colorAttachments[0].clearColor = MTLClearColor(red: 0.2, green: 0.4, blue: 0.4, alpha: 1); r.colorAttachments[0].storeAction = .store
         let e = try XCTUnwrap(commands.makeRenderCommandEncoder(descriptor: r)); for p in passes { p.overPicture(context, e) }; e.endEncoding(); commands.commit(); commands.waitUntilCompleted(); XCTAssertNil(commands.error)
         var out = [UInt32](repeating: 0, count: n * n); out.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: n * 4, from: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0) }; return out }
+
+    /// One tile of the side layer: a wall whose foot is the tile's lower edge, facing the viewer, so depth grows with height.
+    private func mover(_ on: Bool, over rays: [Ray], pixel: Float) -> ([Ray], [UInt16]) { let n = Self.side; var table = [UInt16](repeating: 0, count: n * n / 256); guard on else { return ([Ray](repeating: Ray(), count: 256), table) }
+        table[2 * n / 16 + 3] = 1
+        return ((0..<256).map { Ray(a: 0xFF0000, b: 0xFFFF, s: Float(16 - $0 / 16) * pixel / 6.8 * 36, info: 0x8000_0001) }, table) }
 
     private var storm: Sky { var s = Sky(); s.rain = 1; s.overcast = 1; s.wind = SIMD2(2, 1); return s }
     /// World point on the ground under the middle of the view.
@@ -63,6 +69,13 @@ final class EffectsTests: XCTestCase {
         XCTAssertFalse(changed(try draw(.land), try draw(.land, plumes: [left])).isEmpty, "visible in the open")
         XCTAssertEqual(try draw(.walled, plumes: [left]), bare)
         XCTAssertEqual(changed(bare, try draw(.walled, plumes: [right])), changed(try draw(.land), try draw(.land, plumes: [right]))) }
+
+    func testAMoverIsMirroredInTheWaterBelowIt() throws {
+        // The kept mirror was made before anything moved, so a boat's reflection has to follow the boat every frame.
+        func red(_ p: UInt32) -> Int { Int(p >> 16 & 255) }
+        let n = Self.side, calm = try draw(.bay), boat = try draw(.bay, boat: true); var below = 0, beside = 0
+        for y in 49..<60 { for x in 51..<61 where red(boat[y * n + x]) > red(calm[y * n + x]) + 30 { below += 1 }; for x in 0..<30 where boat[y * n + x] != calm[y * n + x] { beside += 1 } }
+        XCTAssertGreaterThan(below, 90, "of 110 pixels under the boat"); XCTAssertEqual(beside, 0) }
 
     func testRainStaysInFrontOfNothingNearer() throws {
         let hit = changed(try draw(.walled), try draw(.walled, sky: { var s = Sky(); s.rain = 1; return s }()))

@@ -123,15 +123,15 @@ final class VolumesPass: EnginePass {
                 add(foot + SIMD3(cos(phi) * d, sin(phi) * d, p.radius.y * 2.6 * u * (1 - u)), p.radius.y * (0.16 + 0.26 * u), 1.0 * (1 - u), 4.2 - 2 * u) }
         case .spray:
             quad.body.y = 4; quad.body.z = 0.2
-            for i in 0..<20 { let u = age(i), phi = Float(i) * 2.39996 + seed, d = (0.45 + 0.18 * Float(i % 4)) * u, high = 4 * u * (1 - u) * (0.55 + 0.11 * Float(i % 5)), spread = max(abs(p.reach.x), abs(p.reach.y))
-                add(p.base + SIMD3(cos(phi) * d * spread, sin(phi) * d * spread, p.reach.z * high) + gust(u) * 0.4, p.radius.x + (p.radius.y - p.radius.x) * u, 1.1 * min(1, (1 - u) * 3), 4.4 - 2 * u) }
+            for i in 0..<26 { let u = age(i), phi = Float(i) * 2.39996 + seed, d = (0.45 + 0.18 * Float(i % 4)) * u, high = 4 * u * (1 - u) * (0.55 + 0.11 * Float(i % 5)), spread = max(abs(p.reach.x), abs(p.reach.y))
+                add(p.base + SIMD3(cos(phi) * d * spread, sin(phi) * d * spread, p.reach.z * high) + gust(u) * 0.4, (p.radius.x + (p.radius.y - p.radius.x) * u) * 1.25, 1.3 * min(1, (1 - u) * 3), 5 - 2 * u) }
         case .dust:
             quad.run.z = 1; quad.body.y = 4; quad.body.z = 0.3; let spread = max(abs(p.reach.x), abs(p.reach.y))
-            for i in 0..<18 { let u = age(i), phi = Float(i) * 2.39996 + seed, grit = sin(phi * 6.8), d = (0.16 + 0.84 * u.squareRoot()) * spread * (0.6 + 0.4 * grit), fade = min(1, u * 14) * pow(1 - u, 0.78)
+            for i in 0..<22 { let u = age(i), phi = Float(i) / 22 * 2 * .pi + seed, grit = sin(phi * 6.8), d = (0.16 + 0.84 * u.squareRoot()) * spread * (0.88 + 0.12 * grit), fade = min(1, u * 14) * pow(1 - u, 0.78)
                 add(p.base + SIMD3(cos(phi) * d, sin(phi) * d, max(0.4, p.reach.z) * u * (0.65 + 0.44 * grit)) + gust(u) * 0.8, (p.radius.x + (p.radius.y - p.radius.x) * ease(u)) * (1 + 0.2 * grit), 1.3 * fade, 0) }
         case .glow where p.radius.y <= 0:
             quad.body.z = 0.1
-            for i in 0..<26 { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi; add(p.base + SIMD3(cos(phi) * p.reach.x, sin(phi * 3) * p.reach.y, p.reach.z * u) + SIMD3(sin(swirl), cos(swirl * 1.37), 0) * 0.35 + gust(u) * 0.3, max(0.05, p.radius.x) * sin(.pi * u), 1, i % 3 == 0 ? 5 : 3 - u) }
+            for i in 0..<26 { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi; add(p.base + SIMD3(cos(phi) * p.reach.x, sin(phi * 3) * p.reach.y, p.reach.z * u) + SIMD3(sin(swirl), cos(swirl * 1.37), 0) * 0.35 + gust(u) * 0.3, max(0.05, p.radius.x) * (i % 3 == 0 ? 1.5 : 0.9) * sin(.pi * u), 1, i % 3 == 0 ? 5 : 3 - u) }
         case .glow where burst:
             let u = p.age; quad.body.y = 4
             for i in 0..<22 { let phi = Float(i) * 2.39996 + seed, d = (0.2 + 0.8 * u.squareRoot()) * max(0.3, simd_length(p.reach)); add(p.base + SIMD3(cos(phi) * d, sin(phi) * d, 0.6 * d * (1 - u) * Float(i % 3)), p.radius.x + (p.radius.y - p.radius.x) * u, 1.3 * (1 - u), 5 - 3.5 * u) }
