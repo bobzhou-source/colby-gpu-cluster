@@ -144,10 +144,14 @@ final class Footing {
         guard s > height - Self.step, s < height + Self.step - 0.001 else { return nil }
         if let level = solids.water(at: p), level - s > Self.wade { return nil }
         let foot = SIMD3(p.x, p.y, s + 0.3)
-        guard solids.depenetrate(foot, radius: 0.1, height: 0.4) == nil else { return nil }
+        guard solids.press(on: foot, radius: 0.1, height: 0.4) == nil else { return nil }
         // One wide probe gives the distance to the wall: how far it is pushed is how much it overlapped.
         var d: Float = 4
-        if let out = solids.depenetrate(foot, radius: 0.42, height: 0.84) { d = 0.42 - simd_length(SIMD2(out.x, out.y) - p) }
+        if let way = solids.press(on: foot, radius: 0.42, height: 0.84) {
+            // The deepest push tells the nearest wall. One that points up or down hides whatever stands beside.
+            if abs(way.z) < 0.01 { d = 0.42 - simd_length(SIMD2(way.x, way.y)) }
+            else if let out = solids.depenetrate(foot, radius: 0.42, height: 0.84) { d = 0.42 - simd_length(SIMD2(out.x, out.y) - p) }
+        }
         var n = cell
         if view.z[cell] > -.infinity {
             let x = cell % width, y = cell / width, t = (y >> 4) * view.tilesAcross + (x >> 4)

@@ -73,10 +73,16 @@ public protocol Solids: WorldQuery {
     func trace(from a: SIMD3<Float>, to b: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>, material: Material, instance: InstanceID)?
     /// Push a capsule out of solids; nil when it is free already.
     func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>?
+    /// One look: the way out of whatever presses deepest on the capsule, or nil when it is free. It may not free the body.
+    func press(on foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>?
     func water(at p: SIMD2<Float>) -> Float?
     /// Rises with every edit; `dirty` lists the regions changed since `revision`.
     var revision: UInt64 { get }
     func dirty(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]
+}
+
+public extension Solids {
+    func press(on foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? { depenetrate(foot, radius: radius, height: height).map { $0 - foot } }
 }
 
 /// Changed only between steps. `heading` is asked from several threads at once while nothing else is called.
