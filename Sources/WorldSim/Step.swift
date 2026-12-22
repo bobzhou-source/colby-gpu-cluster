@@ -161,7 +161,18 @@ extension Frame {
 
     @inline(__always) func heading(_ i: Int, _ p: SIMD2<Float>, _ z: Float) -> SIMD2<Float>? {
         let k = Int(c.goal[i]); guard k < spotCount else { return nil }
-        return paths.heading(from: [p.x, p.y, z], goal: spots[k].goal, size: .person)
+        return way(p, z, spots[k].goal)
+    }
+    /// The way as someone in the open part of the street would take it. Beside a wall the fields hold a body to a line of cells;
+    /// a crowd keeps off walls by itself and needs only the direction.
+    @inline(__always) func way(_ p: SIMD2<Float>, _ z: Float, _ goal: GoalID) -> SIMD2<Float>? {
+        let wall = ground.clearance(p, z)
+        if wall.d < 0.9 {
+            let q = p + wall.away * (0.9 - wall.d)
+            // From out there the way may lead round this very wall; then only the exact answer will do.
+            if let h = paths.heading(from: [q.x, q.y, z], goal: goal, size: .person), h != .zero, simd_dot(h, wall.away) > -0.15 { return h }
+        }
+        return paths.heading(from: [p.x, p.y, z], goal: goal, size: .person)
     }
 
     /// The healthy: errands, pauses, and running when fear outgrows nerve.
@@ -207,10 +218,11 @@ extension Frame {
             flags.insert(.lingering); c.timer[i] = pause(i, g)
             return (.zero, 0)
         }
-        guard let h = heading(i, p, z), h != .zero else {
+        guard let h = heading(i, p, z) else {       // No way there: think of another place, though not on every turn.
             if (step &+ UInt64(i)) & 60 == 0 { errand(i, p, g) }
             return (.zero, 0)
         }
+        if h == .zero { return (.zero, 0) }         // The way is still being worked out.
         // Word of people coming the other way makes everyone keep right well before they meet, and leaves room at a street's mouth.
         let s4 = streams.here(p)
         let ours = max(0, h.x) * s4.x + max(0, -h.x) * s4.y + max(0, h.y) * s4.z + max(0, -h.y) * s4.w
@@ -308,7 +320,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    private let grid: SpatialGrid, density: DensityField, mood: MoodField, streams: MoodField, paths: any Pathing
+    private let grid: SpatialGrid, density: DensityField, mood: MoodField, streams: MoodField, paths: Fields
     private let traits: UnsafeMutablePointer<Trait>, impulses: UnsafeMutablePointer<Impulse>, spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>, travel: UnsafeMutablePointer<Float>, doors, breaks: UnsafeMutablePointer<UInt16>
     private var impulseCount = 0, spotCount = 0, refuges = SIMD4<UInt16>.zero
@@ -322,13 +334,14 @@ public final class CrowdWorld: Simulation {
     public private(set) var events: [SimEvent] = [], details: [BodyDetail] = []
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 46, squares = 6, homes = 4096, impulseLimit = 32, chunk = 256, pathWork = 9000
+    static let spotLimit = 46, squares = 6, homes = 4096, impulseLimit = 32, chunk = 256, pathWork = 30_000
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         footing = Footing(low: low, high: high); footing.bake(solids, from: streets); seenRevision = solids.revision
-        grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams); paths = FloodPaths(footing)
+        grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams); paths = Fields(surface: Surface(low: [low.x, low.y, -4], high: [high.x, high.y, 40]))
+        paths.surface.rebuildAll(solids); paths.refresh(solids, work: .max)
         traits = .allocate(capacity: 256); for k in 0..<256 { (traits + k).initialize(to: BodyKind(rawValue: UInt8(k)).map(Trait.of) ?? Trait()) }
         impulses = .allocate(capacity: Self.impulseLimit); spots = .allocate(capacity: Self.spotLimit); poses = .allocate(capacity: capacity)
         travel = .allocate(capacity: Self.spotLimit * Self.spotLimit); travel.initialize(repeating: 0, count: Self.spotLimit * Self.spotLimit)
@@ -340,9 +353,9 @@ public final class CrowdWorld: Simulation {
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); doors.deallocate(); breaks.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + ((paths as? FloodPaths)?.bytes ?? 0) + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + store.capacity * 16 }
     public var population: Int { store.live }
-    public var pathsBuilding: Bool { (paths as? FloodPaths)?.building ?? false }
+    public var pathsBuilding: Bool { !paths.isSettled }
 
     // MARK: Step
 
@@ -363,6 +376,7 @@ public final class CrowdWorld: Simulation {
         take(input)
         grid.build(store.columns, rows: store.rows)
         lap(\.grid)
+        if stepCount % 300 == 150 { paths.weigh(grid) }     // Whole crowds go to the squares, so their ways bend around jams.
         splat()
         lap(\.density)
         if stepCount % 3 == 0 { mood.spread(workers); streams.spread(workers); if stepCount % 15 == 0 { survey() } }
@@ -381,13 +395,13 @@ public final class CrowdWorld: Simulation {
     /// All pairs come round every few seconds, so errands bend around jams and broken roads.
     private func stroll(_ turn: Int) {
         guard spotCount > 1 else { return }
-        let a = turn / spotCount % spotCount, b = turn % spotCount, v = footing.view, d = density.view
+        let a = turn / spotCount % spotCount, b = turn % spotCount, v = footing.view, d = density.view, f = frame
         guard a != b else { return }
         var p = SIMD2(spots[a].at.x, spots[a].at.y), z = spots[a].at.z, cost: Float = 0
         let end = SIMD2(spots[b].at.x, spots[b].at.y)
-        for _ in 0..<600 {
+        for _ in 0..<400 {
             if simd_distance_squared(p, end) < 4 { break }
-            guard let h = paths.heading(from: [p.x, p.y, z], goal: spots[b].goal, size: .person), h != .zero else { cost += simd_distance(p, end) + 20; break }
+            guard let h = f.way(p, z, spots[b].goal), h != .zero else { cost += simd_distance(p, end) + 20; break }
             p += h; let n = v.node(v.cellOf(p), z); if n >= 0 { z = Float(v.z[n]) }
             let press = max(0, d.glance(p).x - 2.5); cost += 1 + 0.4 * press * press
         }
@@ -470,7 +484,7 @@ public final class CrowdWorld: Simulation {
 
     /// One person per gigabyte: each machine's people appear, or leave, as its memory says.
     private func house(_ machines: [Truth.Machine]) {
-        if spotCount == 0, !machines.isEmpty { layOut(machines) }
+        if spotCount == 0, !machines.isEmpty { layOut(machines); paths.refresh(solids, work: .max) }
         let c = store.columns
         while residents.count < machines.count { residents.append(0) }
         for (k, m) in machines.enumerated() where k < Self.homes {
@@ -523,7 +537,7 @@ public final class CrowdWorld: Simulation {
     func addSpot(_ p: SIMD3<Float>, along: SIMD2<Float> = .zero, half: Float = 0, square: Bool = false) {
         guard spotCount < Self.spotLimit else { return }
         for k in 0..<spotCount { let d = simd_distance(spots[k].at, p); travel[k * Self.spotLimit + spotCount] = d; travel[spotCount * Self.spotLimit + k] = d }
-        (spots + spotCount).initialize(to: Spot(goal: paths.goal([p]), at: p, along: along, half: half, square: square)); spotCount += 1
+        (spots + spotCount).initialize(to: Spot(goal: paths.goal([p], crowded: square, measured: false), at: p, along: along, half: half, square: square)); paths.prepare(spots[spotCount].goal, .person); spotCount += 1
     }
 
     private func play(_ cue: Cue) {
@@ -590,7 +604,8 @@ public final class CrowdWorld: Simulation {
             let i = Int(giants[k].id.index), t = traits[Int(c.kind[i].rawValue)]
             var p = c.place[i]; let z = c.height[i], s = spots[giants[k].spot]
             if simd_distance(p, [s.at.x, s.at.y]) < 6 { giants[k].spot = busiest(awayFrom: p); continue }
-            var way = paths.heading(from: [p.x, p.y, z], goal: s.goal, size: .giant) ?? .zero
+            // Streets are narrower than a giant's own size class allows; until it can break its way it takes people's streets.
+            var way = paths.heading(from: [p.x, p.y, z], goal: s.goal, size: .person) ?? .zero
             let wall = v.clearance(p, z); if wall.d < 1.7 { way += wall.away * (1.7 - wall.d) }
             let u = c.velocity[i] + (way * t.pace - c.velocity[i]) * 0.1; c.velocity[i] = u
             p += u * Frame.dt; if v.clearance(p, z).d > 1 { c.place[i] = p; let n = v.node(v.cellOf(p), z); if n >= 0 { c.height[i] = Float(v.z[n]) } }

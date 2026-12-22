@@ -1,8 +1,8 @@
 import simd
 import VoxelEngine
 
-// The ground a crowd stands on, the way to a goal, and the fields that carry density and mood.
-// Everything shares one lattice of half-unit cells.
+// How far a body is from the nearest wall, and the fields that carry density and mood. Ways to goals are in Fields.swift.
+// Everything here shares one lattice of half-unit cells.
 
 /// Where a person can stand: walkable cells with their height and the distance to the nearest wall or drop,
 /// found by walking outward from known ground, so roofs and sealed rooms never appear. Two storeys per cell.
@@ -41,16 +41,6 @@ final class Footing {
             return abs(Float(z[n]) - height) <= Footing.step ? n : -1
         }
         @inline(__always) func center(_ cell: Int) -> SIMD2<Float> { low + (SIMD2(Float(cell % width), Float(cell / width)) + 0.5) * Footing.cell }
-
-        /// The four nodes about `p` and their weights. Missing nodes are -1.
-        @inline(__always) func corners(_ p: SIMD2<Float>, _ height: Float) -> (SIMD4<Int32>, SIMD4<Float>) {
-            var q = (p - low) * (1 / Footing.cell) - 0.5
-            q = simd_clamp(q, .zero, SIMD2(Float(width) - 1.001, Float(depth) - 1.001))
-            let whole = simd_int(q), x = Int(whole.x), y = Int(whole.y), f = q - simd_float(whole), c = y &* width &+ x
-            let w = SIMD4((1 - f.x) * (1 - f.y), f.x * (1 - f.y), (1 - f.x) * f.y, f.x * f.y)
-            if upper[(y >> 4) * tilesAcross + (x >> 4)] == -1 { return (SIMD4(Int32(c), Int32(c + 1), Int32(c + width), Int32(c + width + 1)), w) }
-            return (SIMD4(Int32(node(c, height)), Int32(node(c + 1, height)), Int32(node(c + width, height)), Int32(node(c + width + 1, height))), w)
-        }
 
         /// Distance to the nearest wall and the direction away from it.
         @inline(__always) func clearance(_ p: SIMD2<Float>, _ height: Float) -> (d: Float, away: SIMD2<Float>) {
@@ -221,173 +211,6 @@ final class Footing {
             view.back[c] = SIMD2(Int8(v.x), Int8(v.y)) }
     }
 }
-
-/// One flow field per goal: an arrival-time front spreads from the goal and each cell keeps the direction it came from.
-/// Stands in until the portal paths arrive.
-final class FloodPaths: Pathing {
-    private struct Field { var points: [SIMD3<Float>], ways: UnsafeMutablePointer<SIMD2<Int8>>?, giant: UnsafeMutablePointer<SIMD2<Int8>>?, wantsGiant = false }
-    /// Fields for giants are few and reused, oldest first, so ordering one allocates nothing.
-    private var giantBuffers: [UnsafeMutablePointer<SIMD2<Int8>>] = [], giantTurn = 0
-    private let footing: Footing, ground: Footing.View
-    private var fields: [Field?] = [], pending: [(slot: Int, giant: Bool)] = [], built = -1
-    // The front in progress: arrival times, and rings of cells due at about the same time.
-    private let time: UnsafeMutablePointer<Float>, next, previous: UnsafeMutablePointer<Int32>, rings: UnsafeMutablePointer<Int32>
-    private var ring = 0, waiting = 0, active: (slot: Int, giant: Bool)?
-    /// The finished directions by slot, person then giant, for `heading` to read without touching a reference count.
-    private let table: UnsafeMutablePointer<UnsafeMutablePointer<SIMD2<Int8>>?>
-    private static let limit = 256, ringCount = 64, ringWidth: Float = 0.25, noWay = SIMD2<Int8>(-128, -128)
-
-    init(_ footing: Footing) {
-        self.footing = footing; ground = footing.view
-        time = .allocate(capacity: footing.nodes); next = .allocate(capacity: footing.nodes); previous = .allocate(capacity: footing.nodes)
-        rings = .allocate(capacity: Self.ringCount)
-        table = .allocate(capacity: Self.limit * 2); table.initialize(repeating: nil, count: Self.limit * 2)
-        time.initialize(repeating: .infinity, count: footing.nodes); next.initialize(repeating: -1, count: footing.nodes)
-        previous.initialize(repeating: -2, count: footing.nodes); rings.initialize(repeating: -1, count: Self.ringCount)
-        for _ in 0..<4 { giantBuffers.append(blank()) }
-        fields.reserveCapacity(Self.limit); pending.reserveCapacity(Self.limit * 2)
-    }
-    deinit { for f in fields { f?.ways?.deallocate() }; for b in giantBuffers { b.deallocate() }; time.deallocate(); next.deallocate(); previous.deallocate(); rings.deallocate(); table.deallocate() }
-
-    var bytes: Int { footing.nodes * 12 + fields.reduce(0) { $0 + ($1?.ways == nil ? 0 : footing.nodes * 2) } + giantBuffers.count * footing.nodes * 2 }
-    var building: Bool { active != nil || !pending.isEmpty }
-
-    private func blank() -> UnsafeMutablePointer<SIMD2<Int8>> { let p = UnsafeMutablePointer<SIMD2<Int8>>.allocate(capacity: footing.nodes); p.initialize(repeating: Self.noWay, count: footing.nodes); return p }
-
-    func goal(_ points: [SIMD3<Float>]) -> GoalID {
-        let slot = fields.firstIndex { $0 == nil } ?? { fields.append(nil); return fields.count - 1 }()
-        precondition(slot < Self.limit, "too many goals at once")
-        fields[slot] = Field(points: points, ways: blank(), giant: nil); table[slot * 2] = fields[slot]!.ways; pending.append((slot, false))
-        return GoalID(raw: UInt32(slot))
-    }
-
-    func release(_ goal: GoalID) {
-        let s = Int(goal.raw); guard s < fields.count, let f = fields[s] else { return }
-        f.ways?.deallocate(); fields[s] = nil; table[s * 2] = nil; table[s * 2 + 1] = nil; pending.removeAll { $0.slot == s }
-        if active?.slot == s { active = nil }
-    }
-
-    func heading(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> SIMD2<Float>? {
-        let s = Int(goal.raw); guard s < Self.limit else { return nil }
-        guard let ways = table[s * 2 + (size == .giant ? 1 : 0)] else {
-            // Giants are few and asked for one at a time, so a first question may order the field.
-            if size == .giant, s < fields.count { fields[s]?.wantsGiant = true }
-            return nil
-        }
-        let (n, w) = ground.corners([p.x, p.y], p.z)
-        var x: Float = 0, y: Float = 0, found = false
-        @inline(__always) func take(_ n: Int32, _ w: Float) {
-            guard n >= 0 else { return }
-            let v = ways[Int(n)]; if v.x == -128 { return }
-            found = true; x += Float(v.x) * w; y += Float(v.y) * w
-        }
-        take(n.x, w.x); take(n.y, w.y); take(n.z, w.z); take(n.w, w.w)
-        guard found else { return nil }
-        let l = (x * x + y * y).squareRoot(); return l > 6 ? SIMD2(x, y) * (1 / l) : .zero
-    }
-
-    func refresh(_ solids: any Solids, work: Int) {
-        if built != footing.revision {
-            built = footing.revision; active = nil; pending.removeAll(keepingCapacity: true)
-            for s in fields.indices where fields[s] != nil { pending.append((s, false)); if fields[s]!.giant != nil { pending.append((s, true)) } }
-        }
-        for s in fields.indices where fields[s]?.wantsGiant == true { orderGiant(s) }
-        var left = work
-        while left > 0 {
-            if active == nil { if pending.isEmpty { return }; begin(pending.removeFirst()); left -= 2000 }
-            advance(&left)
-        }
-    }
-
-    private func orderGiant(_ s: Int) {
-        let b = giantBuffers[giantTurn]; giantTurn = (giantTurn + 1) % giantBuffers.count
-        for o in fields.indices where fields[o]?.giant == b {
-            fields[o]!.giant = nil; table[o * 2 + 1] = nil; pending.removeAll { $0.slot == o && $0.giant }
-            if let a = active, a.slot == o, a.giant { active = nil }
-        }
-        b.update(repeating: Self.noWay, count: footing.nodes)
-        fields[s]!.wantsGiant = false; fields[s]!.giant = b; table[s * 2 + 1] = b; pending.append((s, true))
-    }
-
-    private func begin(_ job: (slot: Int, giant: Bool)) {
-        active = job
-        time.update(repeating: .infinity, count: footing.nodes); previous.update(repeating: -2, count: footing.nodes)
-        rings.update(repeating: -1, count: Self.ringCount); ring = 0; waiting = 0
-        let v = footing.view, ways = job.giant ? fields[job.slot]!.giant! : fields[job.slot]!.ways!
-        for p in fields[job.slot]!.points {
-            var n = v.node(v.cellOf([p.x, p.y]), p.z)
-            if n < 0 || (job.giant && v.clear[n] < 400) { n = openCell(near: p, job.giant ? 400 : 90) }
-            if n >= 0 { time[n] = 0; ways[n] = .zero; push(n) }
-        }
-    }
-
-    private func openCell(near p: SIMD3<Float>, _ clear: Int16) -> Int {
-        let v = footing.view, c = v.cellOf([p.x, p.y]), x = c % v.width, y = c / v.width
-        for r in 1..<40 { for dy in -r...r { for dx in -r...r where max(abs(dx), abs(dy)) == r {
-            let a = x + dx, b = y + dy; guard a >= 0, b >= 0, a < v.width, b < v.depth else { continue }
-            let n = v.node(b * v.width + a, p.z); if n >= 0, v.clear[n] >= clear { return n }
-        } } }
-        return -1
-    }
-
-    @inline(__always) private func push(_ n: Int) {
-        let r = Int(time[n] / Self.ringWidth) & (Self.ringCount - 1), first = rings[r]
-        next[n] = first; if first >= 0 { previous[Int(first)] = Int32(n) }
-        previous[n] = -10 - Int32(r); rings[r] = Int32(n); waiting += 1     // -10 and below: head of ring r.
-    }
-    @inline(__always) private func pull(_ n: Int) {
-        let p = previous[n], q = next[n]
-        if p <= -10 { rings[Int(-10 - p)] = q; if q >= 0 { previous[Int(q)] = p } } else { next[Int(p)] = q; if q >= 0 { previous[Int(q)] = p } }
-        previous[n] = -2; waiting -= 1
-    }
-
-    private func advance(_ left: inout Int) {
-        guard let job = active else { return }
-        let v = footing.view, w = v.width, ways = job.giant ? fields[job.slot]!.giant! : fields[job.slot]!.ways!
-        let narrow: Int16 = job.giant ? 390 : 60, comfortable: Float = job.giant ? 2.4 : 0.9
-        while left > 0 {
-            guard waiting > 0 else { active = nil; return }
-            while rings[ring] < 0 { ring = (ring + 1) & (Self.ringCount - 1) }
-            let n = Int(rings[ring]); pull(n); left -= 1
-            let c = n < v.base ? n : footing.cell(of: n), h = Float(v.z[n]), x = c % w, y = c / w
-            let e = x + 1 < w ? near(c + 1, h, v) : -1, o = x > 0 ? near(c - 1, h, v) : -1
-            let s = y + 1 < v.depth ? near(c + w, h, v) : -1, u = y > 0 ? near(c - w, h, v) : -1
-            let te = e < 0 ? .infinity : time[e], to = o < 0 ? .infinity : time[o], ts = s < 0 ? .infinity : time[s], tu = u < 0 ? .infinity : time[u]
-            let t = time[n]
-            if t > 0 {      // The way down the front, from the earlier neighbour on each axis.
-                let gx = min(te, to) < t ? (te < to ? t - te : to - t) : 0, gy = min(ts, tu) < t ? (ts < tu ? t - ts : tu - t) : 0
-                let g = SIMD2(gx, gy), l = simd_length(g)
-                if l > 0 { ways[n] = SIMD2(Int8(g.x / l * 127), Int8(g.y / l * 127)) }
-            }
-            for m in [e, o, s, u] as InlineFour where m >= 0 && time[m] > t && v.clear[m] >= narrow { reach(m, v, comfortable) }
-        }
-    }
-
-    @inline(__always) private func near(_ cell: Int, _ h: Float, _ v: Footing.View) -> Int { abs(Float(v.z[cell]) - h) <= Footing.step ? cell : v.node(cell, h) }
-
-    @inline(__always) private func reach(_ m: Int, _ v: Footing.View, _ comfortable: Float) {
-        let c = m < v.base ? m : footing.cell(of: m), h = Float(v.z[m]), w = v.width, x = c % w, y = c / w
-        var a = Float.infinity, b = Float.infinity
-        if x + 1 < w { let i = near(c + 1, h, v); if i >= 0 { a = time[i] } }
-        if x > 0 { let i = near(c - 1, h, v); if i >= 0 { a = min(a, time[i]) } }
-        if y + 1 < v.depth { let i = near(c + w, h, v); if i >= 0 { b = time[i] } }
-        if y > 0 { let i = near(c - w, h, v); if i >= 0 { b = min(b, time[i]) } }
-        // Walking close to a wall costs more, so routes keep to the open.
-        let room = Float(v.clear[m]) * (1 / 256), cost = Footing.cell * (1 + 0.8 * max(0, 1 - room / comfortable))
-        let d = a - b
-        let t = abs(d) < cost ? (a + b + (2 * cost * cost - d * d).squareRoot()) / 2 : min(a, b) + cost
-        if t < time[m] - 1e-4 { if previous[m] != -2 { pull(m) }; time[m] = t; push(m) }
-    }
-}
-
-/// Four integers without an array.
-private struct InlineFour: ExpressibleByArrayLiteral, Sequence, IteratorProtocol {
-    var v = SIMD4<Int>.zero, i = 0
-    @inline(__always) init(arrayLiteral e: Int...) { for k in 0..<4 { v[k] = e[k] } }
-    @inline(__always) mutating func next() -> Int? { guard i < 4 else { return nil }; i += 1; return v[i - 1] }
-}
-
-extension Footing { func cell(of node: Int) -> Int { place(node) } }
 
 /// Density and momentum of the crowd on the lattice: (people per square unit, momentum x, momentum y, infected per square unit).
 /// Each body is spread over nine cells by a smooth kernel, so the lattice itself leaves no trace in the motion.

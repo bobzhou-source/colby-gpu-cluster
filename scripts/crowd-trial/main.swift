@@ -101,11 +101,12 @@ func bench(_ name: String, bodies: Int?, threads: Int) {
 func benchField() {
     let scene = Scene("day"), w = scene.world
     while w.pathsBuilding || w.population < 9000 { scene.step() }
-    let footing = w.footing, paths = FloodPaths(footing)
+    let paths = Fields(surface: Surface(low: [0, 0, -4], high: [200, 250, 40]))
+    paths.surface.rebuildAll(scene.box); paths.refresh(scene.box, work: .max)
     var whole: [Double] = [], slices: [Double] = [], count = 0
     for k in 0..<20 {
-        let g = paths.goal([[Float(8 + 9 * k % 180), 23, 0]]); var sum = 0.0
-        while paths.building { let t = spent(); paths.refresh(scene.box, work: CrowdWorld.pathWork); let d = spent() - t; slices.append(d); sum += d; count += 1 }
+        let g = paths.goal([[Float(8 + 9 * k % 180), 23, 0]]); paths.prepare(g, .person); var sum = 0.0
+        while !paths.isReady(g, .person) { let t = spent(); paths.refresh(scene.box, work: CrowdWorld.pathWork); let d = spent() - t; slices.append(d); sum += d; count += 1 }
         whole.append(sum); paths.release(g)
     }
     print(String(format: "field: whole city %.2f ms over %.1f steps, per step median %.2f worst %.2f ms | load %.1f", whole.at(0.5), Double(count) / 20, slices.at(0.5), slices.max()!, loadNow()))
