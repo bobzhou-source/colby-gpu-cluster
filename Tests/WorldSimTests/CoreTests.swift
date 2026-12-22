@@ -253,6 +253,44 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testAWorldFromASurveyIsTheWorldThatAskedEverything() {
+        let streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
+        func make(_ box: BoxWorld, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {
+            CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: 8000, survey: survey, changed: changed) }
+        func history(_ w: CrowdWorld, _ box: BoxWorld) -> [UInt64] {
+            var input = SimInput(truth: truth(box, 2400), cues: [.outbreak(at: [40, 23, 0], count: 300)])
+            return (0..<240).map { _ in w.step(input); input.cues = []; return w.stateHash } }
+        let old = BoxWorld(), first = make(old), file = first.survey(); XCTAssertFalse(first.recalled)
+        // Nothing changed: not one question.
+        final class Mute: Solids, @unchecked Sendable { let box: BoxWorld; var asked = 0; init(_ b: BoxWorld) { box = b }
+            func isSolid(_ p: SIMD3<Float>) -> Bool { asked += 1; return box.isSolid(p) }
+            func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { asked += 1; return box.support(p) }
+            func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)? { nil }
+            func trace(from a: SIMD3<Float>, to b: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>, material: Material, instance: InstanceID)? { asked += 1; return box.trace(from: a, to: b) }
+            func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? { asked += 1; return box.depenetrate(foot, radius: radius, height: height) }
+            func water(at p: SIMD2<Float>) -> Float? { asked += 1; return box.water(at: p) }
+            var revision: UInt64 { box.revision }
+            func dirty(since r: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { box.dirty(since: r) } }
+        let mute = Mute(BoxWorld()), quiet = CrowdWorld(solids: mute, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: 8000, survey: file)
+        XCTAssertTrue(quiet.recalled); XCTAssertEqual(mute.asked, 0)
+        let again = make(old, file); XCTAssertEqual(history(again, old), history(first, old))
+        print("survey: \(file.count / 1024) KB; asked everything in \(first.opening), recalled in \(again.opening)")
+        // Two houses opened, a wall across a street, a second storey: the new city asked whole, and the old file with what changed.
+        let new = BoxWorld(), since = new.revision
+        new.apply(.sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true), to: BoxWorld.twoStoreyID); new.apply(.box(low: [12, 3, 0], high: [16, 22, 3], char: false), to: 0)
+        new.place(low: [38, 50, 0], high: [42, 52, 3], material: .stone, instance: 6000); new.place(low: [44, 108, 5], high: [70, 142, 6], material: .stone, instance: 6001)
+        let whole = make(new), part = make(new, file, new.dirty(since: since))
+        XCTAssertTrue(part.recalled); XCTAssertEqual(history(part, new), history(whole, new))
+        XCTAssertNotEqual(history(make(new, file), new).last, history(make(new), new).last, "the changes made no difference")
+        // Damaged, cut off, for other streets, or no survey at all: ask, and be right.
+        var bent = file; bent[file.count / 2] ^= 4
+        for bad in [bent, file.prefix(file.count / 3), file.prefix(20), Data(), file + [0]] { XCTAssertFalse(make(old, Data(bad)).recalled) }
+        XCTAssertFalse(CrowdWorld(solids: old, low: BoxWorld.low, high: BoxWorld.high, streets: [streets[0]], seed: 41, capacity: 8000, survey: file).recalled)
+        // While an edit waits the ground on file would be the old one.
+        old.apply(.box(low: [12, 3, 0], high: [16, 22, 3], char: false), to: 0); XCTAssertTrue(first.survey().isEmpty)
+        for _ in 0..<60 { first.step(SimInput(truth: truth(old, 2400))) }; XCTAssertFalse(first.survey().isEmpty)
+    }
+
     /// A field that ends somewhere: the same ways as an endless one as far as it goes, none beyond, and less memory. After edits
     /// every way it still gives leads to the goal.
     func testAFieldThatEndsAgreesWithOneThatDoesNot() {
