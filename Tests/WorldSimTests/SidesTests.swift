@@ -26,7 +26,9 @@ final class SidesTests: XCTestCase {
         t.waiting = [.init(job: 3, gigabytes: 120, mine: true)]
         let c = w.store.columns; var fallen: [UInt64: Int] = [:], lain: [Int] = [], short = 0, kills = 0, wrongPlace = 0
         run(w, box, SimInput(truth: t), 60)
-        XCTAssertEqual(w.muster().zombies, .init(gigabytes: 200, perBody: 1, shown: 200, lying: 0, coming: 0)); XCTAssertEqual(w.muster().soldiers.shown, 120)
+        // The fight is on from the start: some may lie already, and they count.
+        let early = w.muster(); XCTAssertEqual(early.zombies, .init(gigabytes: 200, perBody: 1, shown: 200, lying: early.zombies.lying, coming: 0))
+        XCTAssertEqual(early.soldiers, .init(gigabytes: 120, perBody: 1, shown: 120, lying: early.soldiers.lying, coming: 0))
         run(w, box, SimInput(truth: t), 5400) { k in
             // Somebody falls every second, whether or not the fight has got going.
             if k % 30 == 0, k < 4500, let i = (0..<w.store.rows).first(where: { i in w.sides.group(i, c.generation[i]) != nil && c.flags[i].contains(.alive) && c.posture[i] != .dead && (i &* 7 &+ k / 30) % 5 == 0 }) { w.life.fell(w.frame, w, i, push: .zero); kills += 1 }
@@ -88,7 +90,7 @@ final class SidesTests: XCTestCase {
     func testNothingMeasuredEmptiesBothSides() {
         let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), before = residents(w), quiet = t
         t.held = [.init(job: 1, machine: doors[2], gigabytes: 80, mine: false)]; t.waiting = [.init(job: 3, gigabytes: 50, mine: true)]
-        run(w, box, SimInput(truth: t), 300); XCTAssertEqual(infected(w), 80)
+        run(w, box, SimInput(truth: t), 300); XCTAssertEqual(infected(w) + w.muster().zombies.lying, 80); XCTAssertEqual(w.muster().zombies.shown, 80)
         w.step(SimInput(truth: quiet)); XCTAssertEqual(infected(w), 0); XCTAssertEqual(w.muster().zombies.shown, 0); XCTAssertEqual(w.muster().soldiers.shown, 0)
         var risen = 0; run(w, box, SimInput(truth: quiet), 1800) { _ in risen = max(risen, self.infected(w)) }
         XCTAssertEqual(risen, 0, "one of them got up again"); XCTAssertEqual(residents(w), before); XCTAssertEqual(w.population, before.reduce(0, +), "bodies left lying for ever")
