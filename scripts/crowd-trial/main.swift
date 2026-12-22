@@ -198,6 +198,27 @@ func look(_ name: String, seconds: Int) {
         100 * Double(back) / Double(max(1, moves)), size.at(0.5), simd_length(phase) / max(1, walkers), 1 / max(1, walkers).squareRoot(), paces.at(0.1), paces.at(0.5), paces.at(0.9)))
 }
 
+/// The fullest 8 x 8 units and who is in them.
+func fullest(_ name: String, seconds: Int) {
+    let scene = Scene(name), w = scene.world, c = w.store.columns, f = w.footing.view
+    for _ in 0..<seconds * 30 { scene.step() }
+    struct Cell { var all = 0, resting = 0, walking = 0, still = 0, home = 0, ground = 0.0, goals: [Int: Int] = [:] }
+    var cells: [SIMD2<Int32>: Cell] = [:]
+    for n in 0..<f.base where f.z[n] > -.infinity { cells[simd_int(f.center(n) / 8), default: Cell()].ground += 0.25 }
+    for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
+        let k = simd_int(c.place[i] / 8); cells[k, default: Cell()].all += 1; cells[k]!.goals[Int(c.goal[i]), default: 0] += 1
+        if c.flags[i].contains(.lingering) { cells[k]!.resting += 1 } else { cells[k]!.walking += 1; if simd_length(c.velocity[i]) < 0.15 { cells[k]!.still += 1 } }
+        if c.seat[i] == Seat.homeward { cells[k]!.home += 1 }
+    }
+    var across = 0, walkers = 0
+    for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && !c.flags[i].contains(.lingering) && Int(c.goal[i]) < w.spotCount { walkers += 1; if (c.place[i].y < 125) != (w.spots[Int(c.goal[i])].at.y < 125) { across += 1 } }
+    print("\(across) of \(walkers) walkers are bound for the other side of the bay")
+    print("\(name) after \(seconds) s; places:", (0..<w.spotCount).filter { w.spots[$0].home < 0 }.map { "\($0):\(w.spots[$0].taken)/\(w.spots[$0].room) of \(Int(w.spots[$0].area))" }.joined(separator: " "))
+    for (k, v) in cells.sorted(by: { ($0.value.all, $0.key.x, $0.key.y) > ($1.value.all, $1.key.x, $1.key.y) }).prefix(14) {
+        print("  at \(k.x * 8),\(k.y * 8): \(v.all) on \(Int(v.ground)) units; resting \(v.resting), walking \(v.walking) (\(v.still) stuck, \(v.home) homeward); goals", v.goals.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(4).map { "\($0.key):\($0.value)" }.joined(separator: " "))
+    }
+}
+
 /// People per square unit of walkable ground, by ten-unit tile; the two busiest streets of numbers say where it jams.
 func map(_ name: String, seconds: Int) {
     let scene = Scene(name), w = scene.world, c = w.store.columns, f = w.footing.view
@@ -373,6 +394,7 @@ case "air":         // How many people a giant has off the ground at once.
         let up = (0..<scene.world.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.kind[$1].rawValue < 10 && (c.flags[$1].contains(.airborne) || scene.world.life.minds[$1].doll != Store.none) ? 1 : 0) }
         most = max(most, up); sum += up; n += 1; if t % 150 == 0 { print("air: \(t / 30) s, \(up) up, most so far \(most)") } }
     print("air: most \(most) at once, mean \(sum / max(1, n)), \(scene.world.life.tally)")
+case "fullest": fullest(a[2], seconds: Int(a[3])!)
 case "stuck": stuck(a[2], seconds: Int(a[3])!)
 case "lanes": lanes(seconds: a[2...].compactMap(Int.init))
 case "map": map(a[2], seconds: Int(a[3])!)

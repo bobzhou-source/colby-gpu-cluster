@@ -64,6 +64,7 @@ final class Footing {
 
     init(low: SIMD2<Float>, high: SIMD2<Float>, upperTiles: Int = 128) {
         self.low = low; self.upperTiles = upperTiles
+        tileCell = .allocate(capacity: upperTiles); tileCell.initialize(repeating: 0, count: upperTiles)
         width = Int(((high.x - low.x) / Self.cell).rounded(.up)); depth = Int(((high.y - low.y) / Self.cell).rounded(.up))
         base = width * depth; nodes = base + upperTiles * 256
         let across = (width + 15) / 16, tiles = across * ((depth + 15) / 16)
@@ -77,7 +78,7 @@ final class Footing {
         column = .allocate(capacity: depth); rowLow = .allocate(capacity: depth); rowHigh = .allocate(capacity: depth)
         column.initialize(repeating: 0, count: depth); rowLow.initialize(repeating: 0, count: depth); rowHigh.initialize(repeating: 0, count: depth)
     }
-    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
+    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
 
     var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 4 + depth * 12 }
 
@@ -87,6 +88,17 @@ final class Footing {
         for s in seeds { let c = view.cellOf([s.x, s.y]); if view.node(c, s.z) < 0, let n = settle(c, s.z, solids) { queue[count] = Int32(n); count += 1 } }
         flood(solids, count)
         measure(0, 0, width - 1, depth - 1); homeward(); revision += 1
+    }
+
+    /// Ground the first walk could not reach, such as an island that came or moved later. Answers which region is new, if any.
+    func extend(_ solids: any Solids, from seeds: [SIMD3<Float>]) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
+        var count = 0
+        for s in seeds { let c = view.cellOf([s.x, s.y]); if view.node(c, s.z) < 0, let n = settle(c, s.z, solids) { queue[count] = Int32(n); count += 1 } }
+        guard count > 0 else { return nil }
+        let grown = flood(solids, count)
+        measure(max(0, grown.0 - 9), max(0, grown.1 - 9), min(width - 1, grown.2 + 9), min(depth - 1, grown.3 + 9))
+        homeward(max(0, grown.0 - 9), min(width - 1, grown.2 + 9)); revision += 1
+        return (low + SIMD2(Float(grown.0), Float(grown.1)) * Self.cell, low + SIMD2(Float(grown.2 + 1), Float(grown.3 + 1)) * Self.cell)
     }
 
     /// Look again at a region the bricks changed in. Answers which region may stand differently now.
@@ -122,9 +134,9 @@ final class Footing {
     private func place(_ node: Int) -> Int {    // The lattice cell of any node.
         if node < base { return node }
         let t = (node - base) / 256, i = (node - base) % 256
-        return tileCell[t] + (i >> 4) * width + (i & 15)
+        return Int(tileCell[t]) + (i >> 4) * width + (i & 15)
     }
-    private var tileCell: [Int] = []
+    private let tileCell: UnsafeMutablePointer<Int32>
 
     /// Try to stand in `cell` near `height`; adds the node when the ground, water and headroom allow it.
     private func settle(_ cell: Int, _ height: Float, _ solids: any Solids) -> Int? {
@@ -141,8 +153,7 @@ final class Footing {
             let x = cell % width, y = cell / width, t = (y >> 4) * view.tilesAcross + (x >> 4)
             if view.upper[t] < 0 {
                 guard upperUsed < upperTiles else { return nil }
-                view.upper[t] = Int32(base + upperUsed * 256); upperUsed += 1
-                tileCell.append((y & ~15) * width + (x & ~15))
+                view.upper[t] = Int32(base + upperUsed * 256); tileCell[upperUsed] = Int32((y & ~15) * width + (x & ~15)); upperUsed += 1
                 for v in max(0, (y >> 4) - 1)...min((depth - 1) >> 4, (y >> 4) + 1) { for u in max(0, (x >> 4) - 1)...min((width - 1) >> 4, (x >> 4) + 1)
                     where view.upper[v * view.tilesAcross + u] == -1 { view.upper[v * view.tilesAcross + u] = -2 } }
             }
@@ -241,6 +252,19 @@ final class Footing {
         let v = simd_normalize(SIMD2(Float(best % width - x), Float(best / width - y))) * 127
         view.back[c] = SIMD2(Int8(v.x), Int8(v.y))
     }
+}
+
+extension Footing {
+    /// The lattice cell of any node, for a phase to read.
+    struct Cells: @unchecked Sendable {
+        let base, width: Int, tiles: UnsafeMutablePointer<Int32>
+        @inline(__always) subscript(_ n: Int) -> Int {
+            if n < base { return n }
+            let i = n - base; return Int(tiles[i >> 8]) + ((i & 255) >> 4) * width + (i & 15)
+        }
+    }
+    var cells: Cells { Cells(base: base, width: width, tiles: tileCell) }
+    func cell(of node: Int) -> Int { place(node) }
 }
 
 /// Density and momentum of the crowd on the lattice: (people per square unit, momentum x, momentum y, infected per square unit).

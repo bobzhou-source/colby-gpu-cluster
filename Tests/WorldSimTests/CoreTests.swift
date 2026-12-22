@@ -204,6 +204,139 @@ final class CoreTests: XCTestCase {
         print("line: one region taken in by the footing in \((t.now - a) / 100)")
     }
 
+    /// Fields may be made before the surface is filled. Every tile then has to be labelled, not only those edited later.
+    func testWaysAreKnownWhenTheGroundIsFilledLate() {
+        let box = BoxWorld(), late = Fields(surface: Surface(low: [0, 0, -4], high: [200, 250, 40]))
+        late.surface.rebuildAll(box); late.refresh(box, work: .max)
+        let south = SIMD3<Float>(80, 92, 0), north = SIMD3<Float>(80, 158, 0)
+        XCTAssertTrue(late.portals.connected(south, north, .person))
+        box.place(low: [77, 120, 0], high: [83, 122, 3], material: .stone, instance: 5000); late.refresh(box, work: .max)
+        XCTAssertFalse(late.portals.connected(south, north, .person)); XCTAssertTrue(late.portals.connected(south, [40, 45, 0], .person))
+        let first = Surface(low: [0, 0, -4], high: [200, 250, 40]); first.rebuildAll(box); let fresh = Fields(surface: first)
+        for size in SizeClass.allCases { XCTAssertEqual(late.portals.regionCount(size), fresh.portals.regionCount(size)); XCTAssertEqual(late.portals.doorCount(size), fresh.portals.doorCount(size)) }
+        XCTAssertTrue(sameIslands(late, fresh))
+    }
+    private func sameIslands(_ a: Fields, _ b: Fields) -> Bool {
+        for size in SizeClass.allCases {
+            var there: [Int32: Int32] = [:], back: [Int32: Int32] = [:]
+            for n in 0..<min(a.surface.nodes, b.surface.nodes) where a.surface.sheetTile[n >> 8] == b.surface.sheetTile[n >> 8] && a.surface.sheetRank[n >> 8] == b.surface.sheetRank[n >> 8] {
+                let i = a.portals.island(n, size), j = b.portals.island(n, size)
+                if there[i, default: j] != j || back[j, default: i] != i { return false }
+                there[i] = j; back[j] = i
+            }
+        }
+        return true
+    }
+
+    // MARK: The day
+
+    /// Everyone by machine, and those outside who stand in a solid or on nothing.
+    private func census(_ w: CrowdWorld, _ box: BoxWorld) -> (homes: [Int: Int], outside: Int, bad: Int) {
+        let c = w.store.columns; var homes: [Int: Int] = [:], bad = 0, outside = 0
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+            homes[Int(c.home[i]), default: 0] += 1; if c.posture[i] == .working { continue }
+            let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i]); outside += 1
+            if c.flags[i].isDisjoint(with: [.airborne, .stray]), box.isSolid(p + [0, 0, 0.35]) || abs(box.support(p + [0, 0, 0.35]).z - p.z) > 0.36 { bad += 1 }
+        }
+        return (homes, outside, bad)
+    }
+    private func machine(_ low: SIMD3<Float>, _ high: SIMD3<Float>, _ people: Int, atWork: Int = 0) -> Truth.Machine { .init(id: 1, site: .busy, load: 0.5, residents: people, atWork: atWork, low: low, high: high) }
+    /// The fullest 8 x 8 units, and how much of the town has somebody in the same or the next 16 x 16.
+    private func spread(_ w: CrowdWorld) -> (most: Int, alive: Double) {
+        let c = w.store.columns, v = w.footing.view; var small: [SIMD2<Int32>: Int] = [:], large = Set<SIMD2<Int32>>(), streets: [SIMD2<Int32>: Int] = [:]
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working { small[simd_int(c.place[i] / 8), default: 0] += 1; large.insert(simd_int(c.place[i] / 16)) }
+        for n in 0..<v.base where v.z[n] > -.infinity { streets[simd_int(v.center(n) / 16), default: 0] += 1 }
+        let walked = streets.filter { $0.value >= 64 }.keys      // Sixteen square units of ground or more.
+        let near = walked.filter { t in (-1...1).contains { y in (-1...1).contains { x in large.contains(t &+ [Int32(x), Int32(y)]) } } }
+        return (small.values.max() ?? 0, Double(near.count) / Double(walked.count))
+    }
+
+    func testTheCityIsAliveEverywhereAndCrowdedNowhere() {
+        let box = BoxWorld(), w = world(box, capacity: 12_000), c = w.store.columns; var input = SimInput(truth: truth(box, 9000))
+        for k in input.truth.machines.indices { input.truth.machines[k].atWork = k % 4 == 0 ? 60 : 20 }
+        w.step(input)
+        let doors = (0..<w.spotCount).filter { w.spots[$0].home >= 0 }.map { w.spots[$0].at }
+        let atDoors = (0..<w.store.rows).filter { i in c.flags[i].contains(.alive) && c.posture[i] != .working && doors.contains { simd_distance($0, [c.place[i].x, c.place[i].y, c.height[i]]) < 2 } }.count
+        XCTAssertLessThan(atDoors, 180, "people start at the doors")
+        for step in 1...3600 {
+            w.step(input); guard step % 300 == 0 else { continue }
+            let (most, alive) = spread(w), r = w.residency()
+            // About one to a unit where people meet or cross the one bridge; never a crush.
+            XCTAssertLessThanOrEqual(most, 80, "too many in 8 x 8 after \(step / 30) s"); XCTAssertGreaterThanOrEqual(alive, 0.7)
+            XCTAssertEqual(r.reduce(0) { $0 + $1.outside + $1.inside }, 9000)
+            if step == 900 || step == 3600 { print("day after \(step / 30) s: at most \(most) in 8 x 8, \(Int(alive * 100))% of the town alive, \(r.reduce(0) { $0 + $1.outside }) outside, \(r.reduce(0) { $0 + $1.waiting }) without room, \(atDoors) began at a door") }
+        }
+        XCTAssertEqual(census(w, box).bad, 0)
+    }
+
+    func testExactlyAsManyAreAtWorkAsTheMachineSays() {
+        let box = BoxWorld(), w = world(box); var input = SimInput(truth: truth(box, 2000)), faces: [Int: Set<Int>] = [:]
+        for k in input.truth.machines.indices { input.truth.machines[k].atWork = k % 50 }
+        let c = w.store.columns
+        for _ in 0..<5400 {
+            w.step(input); let r = w.residency()
+            for (k, m) in input.truth.machines.enumerated() where r[k].inside != m.atWork { return XCTFail("machine \(k): \(r[k].inside) inside for \(m.atWork)") }
+            for i in 0..<w.store.rows where c.posture[i] == .working { faces[Int(c.home[i]), default: []].insert(i) }
+        }
+        let relieved = faces.reduce(0) { $0 + $1.value.count - input.truth.machines[$1.key].atWork }
+        print("shifts: \(relieved) people relieved somebody at work within three minutes")
+        XCTAssertGreaterThan(relieved, 20, "always the same people at work")
+        w.withCrowd { XCTAssertEqual($0.filter { $0.generation != 0 }.count, 2000 - input.truth.machines.reduce(0) { $0 + $1.atWork }) }
+        input.truth.machines[7].atWork = 40; input.truth.machines[35].atWork = 0
+        for _ in 0..<5400 { w.step(input) }
+        XCTAssertEqual(w.residency()[7].inside, 40); XCTAssertEqual(w.residency()[7].residents, 50); XCTAssertEqual(w.residency()[35].inside, 0)
+    }
+
+    func testIslandersStayOnTheirIslandAndWhoeverHasNoRoomStaysIn() {
+        // One far below the city, known from a point on it; one nobody mentioned, high over the bay.
+        let box = BoxWorld()
+        box.place(low: [206, 60, -17.5], high: [234, 92, -16.75], material: .stone, instance: 3000)
+        box.place(low: [210, 64, -16.75], high: [230, 80, -10], material: .stone, instance: 3000)
+        box.place(low: [44, 108, 5], high: [70, 142, 6], material: .stone, instance: 3001)
+        let w = CrowdWorld(solids: box, low: BoxWorld.low, high: [240, 250], streets: [[40, 23, 0], [40, 230, 0], [207, 61, -16.75]], seed: 41, capacity: 8000), c = w.store.columns
+        var input = SimInput(truth: truth(box, 1200))
+        input.truth.machines += [machine([206, 60, -16.75], [234, 92, -5], 1400, atWork: 100), machine([44, 108, 6], [70, 142, 20], 300)]
+        w.step(input)
+        func check(_ when: String) {
+            let (homes, _, bad) = census(w, box), r = w.residency()
+            for (k, m) in input.truth.machines.enumerated() { XCTAssertEqual(homes[k, default: 0], m.residents, "machine \(k) \(when)") }
+            XCTAssertEqual(bad, 0, when); XCTAssertGreaterThan(r[40].outside, 200, when); XCTAssertGreaterThan(r[41].outside, 200, when)
+            XCTAssertEqual(r[40].inside, 100 + r[40].waiting, when); XCTAssertGreaterThan(r[40].waiting, 0, "there cannot be room for all \(when)")
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] >= 40 && c.home[i] < 42 && c.posture[i] != .working {
+                XCTAssertLessThan(abs(c.height[i] - (c.home[i] == 40 ? -16.75 : 6)), 0.4, "left the island \(when)")
+            }
+            print("islands \(when): \(r[40]) \(r[41])")
+        }
+        check("at first")
+        let was = (0..<w.store.rows).map { c.place[$0] }
+        for _ in 0..<900 { w.step(input) }
+        check("after half a minute")
+        for home: UInt16 in [40, 41] {
+            XCTAssertGreaterThan((0..<was.count).filter { c.home[$0] == home && c.posture[$0] != .working && simd_distance(was[$0], c.place[$0]) > 2 }.count, 40, "nobody walks on island \(home)")
+        }
+        w.wake(after: 4000, input: input); check("after an hour away")
+    }
+
+    func testAPlotBuiltInOnAllSidesStillHasItsPeople() {
+        let box = BoxWorld(), w = world(box); var input = SimInput(truth: Truth())
+        input.truth.machines = [machine([12, 8, 0], [30, 17, 0], 300)]       // Inside the solid house on plot 0.
+        XCTAssertTrue(box.isSolid([21, 12, 1])); w.step(input)
+        let (homes, outside, bad) = census(w, box); XCTAssertEqual(homes[0], 300); XCTAssertEqual(outside, 300); XCTAssertEqual(bad, 0)
+    }
+
+    func testPeopleGoDownWithTheirIsland() {
+        let box = BoxWorld(); func deck(_ z: Float) { box.place(low: [44, 108, z - 1], high: [70, 142, z], material: .stone, instance: 3000) }
+        deck(6)
+        let w = world(box), c = w.store.columns; var input = SimInput(truth: Truth()); input.truth.machines = [machine([44, 108, 6], [70, 142, 16], 300, atWork: 20)]
+        for _ in 0..<60 { w.step(input) }
+        box.apply(.box(low: [44, 108, 5], high: [70, 142, 6], char: false), to: 3000); deck(3)
+        input.truth.machines = [machine([44, 108, 3], [70, 142, 13], 320, atWork: 20)]
+        for _ in 0..<900 { w.step(input) }
+        let (homes, outside, bad) = census(w, box); XCTAssertEqual(homes[0], 320); XCTAssertEqual(outside, 300); XCTAssertEqual(bad, 0)
+        XCTAssertEqual((0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && abs(c.height[$0] - 3) > 0.4 }.count, 0, "someone stayed behind")
+        XCTAssertGreaterThan((0..<w.spotCount).filter { w.spots[$0].room > 0 }.count, 0)
+    }
+
     func testWakingIsPlausibleAndRepeatable() {
         func wake(_ seconds: Double) -> (UInt64, Int) {
             let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns

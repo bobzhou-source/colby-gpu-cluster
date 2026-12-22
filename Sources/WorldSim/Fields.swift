@@ -267,6 +267,9 @@ public final class Fields: Pathing {
 
     public func refresh(_ solids: any Solids, work: Int) {
         var used = 0
+        if portals.isStale {        // The whole surface was sampled after these fields were made.
+            portals.rebuild(); for i in planes.indices where table[i] != nil { ask(i) }
+        }
         for i in planes.indices where wanted[i].load(ordering: .relaxed) != 0 {
             wanted[i].store(0, ordering: .relaxed)
             if slots[i / 3].alive { ask(i) }
