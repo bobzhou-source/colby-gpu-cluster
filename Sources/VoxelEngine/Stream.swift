@@ -63,7 +63,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private enum Source { case building([Slab]), ready(BakedModel) }
     /// What a number stands for: a model as authored, or (with `base`) one instance's damaged copy of it.
     private final class Unit: @unchecked Sendable { let hash: ContentHash, frame: Frame3, base: Unit?; var source: Source
-        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false
+        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0
         var held: [Slab]?, solid: Solid?, askedSolid = false, stale = false
         var cuts: [Cut] = [], patches = [[Int32: Patch]](repeating: [:], count: 6), dirty: (low: SIMD3<Int>, high: SIMD3<Int>)?
         init(_ h: ContentHash, _ f: Frame3, _ s: Source, base: Unit? = nil) { (hash, frame, source, self.base) = (h, f, s, base) } }
@@ -77,6 +77,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
     private var counted = (at: -1, bytes: 0)
     private(set) var evicted = 0, refused = 0
+    /// Models asked for a level the pool could not hold. The picture is as sharp as it can be until something leaves.
+    var stalled: Int { locked { units.values.filter { $0.gaveUp != 0 && !$0.idle }.count } }
     private static let recordCount = 16384, solidLimit = 16 << 20
 
     /// `cache` keeps models built while running; nil keeps them in memory only.
@@ -181,8 +183,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
 
     /// The unit's own entry for a level, sharing the authored one where no brick differs. Gate held.
     @discardableResult private func fetch(_ u: Unit, _ k: Int, hold: Bool = false) -> Bool {
-        if u.entries[k] != nil { return true }
-        guard let base = u.base else { load(u, k, hold: hold); return u.entries[k] != nil }
+        if u.entries[k] != nil { u.gaveUp &= ~(1 << UInt8(k)); return true }
+        guard let base = u.base else { load(u, k, hold: hold); if u.entries[k] == nil { u.gaveUp |= 1 << UInt8(k) }; return u.entries[k] != nil }
         if base.entries[k] == nil { load(base, k, hold: hold) }
         guard u.refs > 0, u.entries[k] == nil, let e = base.entries[k] else { return u.entries[k] != nil }
         return compose(u, k, e) }
