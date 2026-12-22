@@ -157,3 +157,8 @@ Residents are whole gigabytes of memory; memory nobody reported is zero people.
 - CityVoxelCivic.swift: `works`, `signal`, `engineCivicMask`. CityPixelLighting.swift: `engineLamps`, `enginePools`. CityWeatherFX.swift: `engineSeason`.
 - CityBaseLayer.swift: `CanyonArtwork.solids` and `tone(at:)` record what the painter lays.
 - One keyword each: `courseHeight` (CityVoxelBuildings), `bodyScale` (CityVoxelActors).
+
+## How this list was checked
+Every function in the seven drawing files that enqueues, stamps or paints was listed by script and looked up here. The names left over are
+helpers inside rows above, not kinds of their own: `local` (`pavilionLights`), `stamp` (`drawTelemetryRoof`), `support` (`enqueueBridgeDeck`),
+`draw` (`enqueueVoxelWaterfront`), `staticShadows` (cast shadows, now the engine's), `decal` (the shared stamp call), and `make`, `build`, `cached` (model builders).
