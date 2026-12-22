@@ -396,10 +396,13 @@ public final class Fields: Pathing {
             stage = .border; cursor = 0; orphanCount = visited.count
             for g in planes[plane].goals where known[Int(g)] == epoch { source(Int(g)) }
         }
+        // Finding out how far a cell was means walking its whole way back. Those cells count too, four for one, or one repair in a
+        // large city would take many times its share of a step.
+        @inline(__always) func charged(_ work: () -> Void) { let met = visited.count; work(); used += 1 + (visited.count - met) / 4 }
         if stage == .border {
-            while cursor < orphanCount, used < limit {
-                let n = Int(visited.base[cursor]); cursor += 1; used += 1
-                if way[n] == Way.arrived { continue }
+            while cursor < orphanCount, used < limit { charged {
+                let n = Int(visited.base[cursor]); cursor += 1
+                if way[n] == Way.arrived { return }
                 var mask = surface.open[n * 3 + c]
                 let toll = price(n, c, crowd)
                 while mask != 0 {
@@ -410,12 +413,21 @@ public final class Fields: Pathing {
                     if sum < distance[n] || (sum == distance[n] && Self.rank(n, d) < Self.rank(n, Int(way[n]) - 1)) { distance[n] = sum; way[n] = UInt8(d) + 1 }
                 }
                 if distance[n] < Self.far { seeds.push(distance[n], Int32(n)) }
-            }
-            if cursor < orphanCount { return used }
-            for k in 0..<recheck.count { let n = Int(recheck.base[k]), t = length(n, c, crowd); if t < Self.far { seeds.push(t, Int32(n)) } }
+            } }
+            // Then the cells that kept their way but lie beside a change.
+            while cursor >= orphanCount, cursor < orphanCount + recheck.count, used < limit { charged {
+                let n = Int(recheck.base[cursor - orphanCount]); cursor += 1
+                let t = length(n, c, crowd); if t < Self.far { seeds.push(t, Int32(n)) }
+            } }
+            if cursor < orphanCount + recheck.count { return used }
             stage = .settle
         }
-        used += whole ? settle(limit - used, c, crowd) { [distance] n in distance[n] } : settle(limit - used, c, crowd) { [self] n in length(n, c, crowd) }
+        if whole { return used + settle(limit - used, c, crowd) { [distance] n in distance[n] } }
+        while stage == .settle, used < limit {
+            let met = visited.count
+            used += settle(min(256, limit - used), c, crowd) { [self] n in length(n, c, crowd) }
+            used += (visited.count - met) / 4
+        }
         return used
     }
 
