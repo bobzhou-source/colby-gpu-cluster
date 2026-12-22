@@ -5471,8 +5471,15 @@ extension CityEngineFeed {
   /// Which poses a list takes: every one, or those of people and vehicles worn for more than one frame.
   enum Poses { case all, common }
   static let timesOfDay = [0.5, 0.3, 0.8, 0.95]
+  /// Midsummer and midwinter: ice only lies in the cold.
+  static let seasons = [190.0, 354.0]
   /// Models by name. One name must mean one thing inside a city; `torn` holds those that did not.
   struct Collected { var models: [ModelID: [VoxelEngine.Box]] = [:], torn: Set<ModelID> = []
+    /// One city by day and night, summer and winter, and what its bridges leave behind when a bay falls: no ordinary run shows that.
+    @MainActor mutating func playYear(_ snapshot: ClusterSnapshot) {
+      for day in seasons { CityPalette.$pinnedDayOfYear.withValue(day) { for t in timesOfDay { play(snapshot, t, seconds: 10, poses: .all) } } }
+      let field = Town(snapshot).input(0).frame.directives.world.field
+      for c in field.valley?.crossings ?? [] { for i in 0..<c.count { let bay = CityCrossingArt.Bay(c, i); models[bay.key + ".stub"] = CityCrossingArt.stub(bay).engineBoxes() } } }
     @MainActor mutating func play(_ snapshot: ClusterSnapshot, _ t: Double, _ show: CityFantasyShowcase? = nil, seconds: Int, poses: Poses) { let town = Town(snapshot, t: t), feed = CityEngineFeed()
       var young: [ModelID: [VoxelEngine.Box]] = [:]
       func keep(_ id: ModelID, _ boxes: [VoxelEngine.Box]) { if let old = models[id], old != boxes { torn.insert(id) }; models[id] = boxes }
@@ -5480,13 +5487,13 @@ extension CityEngineFeed {
         for id in Array(young.keys) where feed.isWorn(id) { keep(id, young.removeValue(forKey: id)!) }
         for c in changes { if case let .define(id, boxes) = c, !boxes.isEmpty {
           if poses == .all || !feed.isPose(id) { keep(id, boxes) } else if !id.hasPrefix("wreck.") { young[id] = boxes } } } } } }
-  /// What a cold open of this snapshot defines in its first ten seconds, at four times of day.
+  /// What a cold open of this snapshot defines in its first ten seconds, at four times of day in summer and winter.
   @MainActor static func liveModels(_ snapshot: ClusterSnapshot) throws -> ModelList { var all = Collected()
-    for t in timesOfDay { all.play(snapshot, t, seconds: 10, poses: .all) }
+    all.playYear(snapshot)
     return try list(all.models, torn: all.torn) }
   /// What ships with the app: everything the fixture cities and showcases share, and this snapshot's own buildings and ground. Any other city is baked when it is met.
   @MainActor static func shippedModels(_ snapshot: ClusterSnapshot) throws -> ModelList {
-    let own = ["pavilion", "terrain", "shell", "ruin", "island", "plot", "civic", "hospital"], colby = CityScenario.fixture(.colby, date: snapshot.generatedAt)
+    let own = ["pavilion", "terrain", "shell", "ruin", "island", "plot", "civic", "hospital", "channel", "crossing"], colby = CityScenario.fixture(.colby, date: snapshot.generatedAt)
     var models: [ModelID: [VoxelEngine.Box]] = [:], torn: Set<ModelID> = []
     func close(_ c: Collected, standing: Bool = false) { torn.formUnion(c.torn)
       // Two cities may use one name for different ground. The bake finds models by content, so it takes both.
@@ -5496,7 +5503,7 @@ extension CityEngineFeed {
     for show in CityFantasyShowcase.allCases { c.play(colby, 0.8, show, seconds: 8, poses: .common) }
     close(c)
     for name in [CityScenario.Fixture.demo, .civic] { c = .init(); for t in timesOfDay { c.play(CityScenario.fixture(name, date: snapshot.generatedAt), t, seconds: 2, poses: .common) }; close(c) }
-    c = .init(); for t in timesOfDay { c.play(snapshot, t, seconds: 10, poses: .all) }; close(c, standing: true)
+    c = .init(); c.playYear(snapshot); close(c, standing: true)
     return try list(models, torn: torn) }
   @MainActor static func writeModels(of snapshot: ClusterSnapshot, live: Bool, to url: URL) throws -> String { let list = try live ? liveModels(snapshot) : shippedModels(snapshot)
     try BoxList.write(list, to: url)

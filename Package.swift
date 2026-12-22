@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+// The app is large: compiled file by file, or the compiler needs more memory than a small Mac has. The engine and the simulation
+// are compiled whole. Their inner loops call small functions across files, which otherwise stay calls and allocate.
+let perFile: [SwiftSetting] = [.unsafeFlags(["-no-whole-module-optimization"], .when(configuration: .release))]
+
 let package = Package(
     name: "ColbyGPUCluster",
     platforms: [
@@ -26,13 +30,15 @@ let package = Package(
             name: "ColbyGPUCluster",
             dependencies: ["VoxelEngine", "WorldSim"],
             path: "Sources/ColbyGPUCluster",
-            resources: [.copy("Scenarios")]
+            resources: [.copy("Scenarios")],
+            swiftSettings: perFile
         ),
         .testTarget(
             name: "ColbyGPUClusterTests",
             dependencies: ["ColbyGPUCluster", "VoxelEngine"],
             path: "Tests/ColbyGPUClusterTests",
-            resources: [.copy("Resources")]
+            resources: [.copy("Resources")],
+            swiftSettings: perFile
         ),
     ]
 )
