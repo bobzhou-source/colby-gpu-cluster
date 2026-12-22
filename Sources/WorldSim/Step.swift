@@ -229,6 +229,8 @@ extension Frame {
             if l < 0.45 || (l < 2 && c.timer[i] > 4) { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }
             // Straight across once it is in sight.
             if l < 20, open(p, z, to: q) { direct = to / l }
+            // In the middle of the place and no way through to the seat: here will do.
+            else if simd_length_squared(d) < 2.2, abs(z - s.at.z) < 1 { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }
         } else {
             let close = 1 + 22 * ease * ease
             if simd_length_squared(d) < close * close, abs(z - s.at.z) < 1 { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }

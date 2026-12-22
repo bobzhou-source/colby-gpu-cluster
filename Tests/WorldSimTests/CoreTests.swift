@@ -424,6 +424,7 @@ final class CoreTests: XCTestCase {
             }
             _ = step
         }
+        print("decks: longest hold-up \(longest / 30) s")
         XCTAssertEqual(lost, 0, "sent where there is no way"); XCTAssertLessThan(longest, 450, "held up for \(longest / 30) s")
         XCTAssertGreaterThan(w.residency()[40].outside, 100); XCTAssertGreaterThan(w.residency()[41].outside, 100)
     }
