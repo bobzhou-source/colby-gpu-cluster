@@ -192,7 +192,8 @@ public final class EngineRenderer: VoxelRenderer {
             unsharp = shortOfLevel(v, lean, low, casts) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
         if !chosen { unsharp = shortOfLevel(v, lean, low, casts) }
-        if chosen || unsharp || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) }, frame: world.frame) }
+        let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
+        if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
         phase("levels")
         for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
             // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
