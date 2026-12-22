@@ -4996,7 +4996,7 @@ extension CityEngineFeed {
       plume(bad ? "sigh." + id : "puff." + id, .smoke, Self.at(p.x + p.w * 0.82, p.y + p.d * 0.84, z + 0.35), .init(0, 0, bad ? 3.1 : 2.1), bad ? 0.95 : 0.75, bad ? 1.65 : 1.45, strength: (s.still ? 0.72 : min(1, t * 12) * (1 - t)) * 0.9, rate: 0, color: bad ? 0xFA694D : 0xF5F7E0, age: t) } }
     guard !p.isCivic else { return }
     if let t = phase(s.frame.arrivalsByPlot[id], CityWorldSimulation.arrivalDuration, 0.35) { let q = at(.init(x: p.x + p.w / 2, y: p.y + p.d + 0.3), slab)
-      if !s.field.policy.wet { plume("arrival.dust." + id, .dust, q, .init(0, 0, 0.7), 0.3, Double(p.w) / 3, strength: 0.7 * (1 - t), rate: 0, age: t) }
+      if !s.field.policy.wet { plume("arrival.dust." + id, .dust, q, Self.at(p.w / 3, 0.4, 0.7), 0.2, 0.5, strength: 0.7 * (1 - t), rate: 0, age: t) }
       plume("arrival.flare." + id, .glow, q, .init(0, 0, 1.4), 0.5, 0.2, strength: 0.8 * sin(.pi * t), rate: 0, color: 0xFFD78E) }
     if s.night > 0.3, !s.field.policy.wet, p.facts.jobs.isEmpty, p.node.totalGPUCount > 0, p.node.freeGPUCount == p.node.totalGPUCount, r.vacantLot(for: p) == nil {
       for (i, f) in CityWorldDirector.fireflies(plotID: id, anchor: p.footprint.cityCenter.cityPair, count: 2, beat: s.frame.beat, reduceMotion: s.still).enumerated() { spark("firefly." + id, i, Self.at(f.x, f.y, f.z), 0xF6FFA2, texels: 2, opacity: f.opacity) } }
@@ -5031,7 +5031,7 @@ extension CityEngineFeed {
       let pressure = max(haze, train * (0.3 + 0.7 * site.utilization) * (1 + 1.5 * site.deep.pulse))
       plume("train." + id, .smoke, roof, .init(0, 0, Float(2.8 * (1 + 0.48 * burn))), 0.22, 0.76, strength: 0.41 * pressure, rate: 0.18, color: 0x6B4A3C)
       plume("mist." + id, .steam, roof, .init(0, 0, 1.44), 0.08, 0.35, strength: mist * 0.45, rate: 1 / 2.4, color: 0xDCEEFF)
-      if arc > 0 { plume("fault." + id, .spray, roof, .init(0, 0, 0.9), 0.08, 0.45, strength: arc, rate: 4, color: 0x9FD8FF) }
+      if arc > 0 { plume("fault." + id, .spray, roof, .init(0.45, 0.45, 0.9), 0.08, 0.03, strength: arc, rate: 4, color: 0x9FD8FF) }
       if haze > 0 { let seat = roof + .init(0, 0, 0.5), color: UInt32 = stress > 0.5 ? 0xFF3B30 : 0xFFB020; motion.append { [unowned self] s in let blink = s.still ? 1 : 0.65 + 0.35 * sin(2 * .pi * s.time * (1 + 0.3 * burn) / 1.2)
         spark("burn.lamp." + id, seat, color, texels: 6, opacity: haze * (blink * 8).rounded() / 8) } } }
     if let e = CityWeatherFX.Exhaust(thermal: s.world.plots[id]?.thermal ?? 0) { for b in r.visiblePavilions(for: p) { let v = r.voxelPavilion(p, b, s.input.sample)
@@ -5257,13 +5257,13 @@ extension CityEngineFeed {
     for (i, p) in w.parcels.enumerated() { let c: UInt32 = switch p.kind { case .water: 0xE9FFFC; case .decon: 0xBFFFFF; case .ember: 0xFFB037; case .debris: 0x62656A; case .blood: p.ink }
       spark("parcel.\(p.src).\(p.t0).\(p.cell)", i, p.position(now), c, texels: p.kind == .debris ? 4 : 3, glow: p.kind == .ember ? 255 : 0) }
     for (i, p) in w.landed.enumerated() where p.kind == .water || p.kind == .decon { let t = Curve.unit((now - Double(p.land)) / 2)
-      if t < 1 { plume("splash", i, w.field.heat[Int(p.cell)] > 0 ? .steam : .spray, p.position(Double(p.land)), .init(0, 0, 0.8), 0.16, 0.78, strength: 0.8 * (1 - t), rate: 0, color: p.kind == .decon ? 0x8CFFFF : 0, age: t) } }
+      if t < 1 { plume("splash", i, w.field.heat[Int(p.cell)] > 0 ? .steam : .spray, p.position(Double(p.land)), .init(0.62, 0.62, 0.8), 0.13, 0.35, strength: 0.8 * (1 - t), rate: 0, color: p.kind == .decon ? 0x8CFFFF : 0, age: t) } }
     for b in w.blasts { let age = max(0, b.age + Float(WorldClock.dt) * Float(w.alpha - 1)), t = Double(b.r / max(0.01, b.rMax))
-      plume("blast", Int(b.id), .dust, b.o, .init(0, 0, 0.6), Double(b.r) * 0.85, Double(b.r), strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t)); plume("blast.flash", Int(b.id), .glow, b.o, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(b.e * 0.35)), rate: 0, color: b.heat > 0.7 ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35))) }
+      plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t)); plume("blast.flash", Int(b.id), .glow, b.o, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(b.e * 0.35)), rate: 0, color: b.heat > 0.7 ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35))) }
     for (i, e) in w.motion.events.enumerated() where e.kind != .turn { let age = (Double(w.step - e.step) + w.alpha) * WorldClock.dt, heavy = e.kind == .blast, splash = e.kind == .splash, shot = e.kind == .rifle || heavy || e.kind == .miss, length = splash ? 0.76 : heavy ? 0.54 : 0.35
       guard (0..<length).contains(age) else { continue }
       if shot, age < 0.14, !s.still { beam("tracer.\(i)", e.from, e.to, 0.03, heavy ? 0.08 : 0.05, 0xFFE87A, 1); plume("muzzle", i, .glow, e.from, simd_normalize(e.to - e.from + .init(0, 0, 1e-4)) * (heavy ? 1.15 : 0.72), 0.12, 0.3, strength: 1 - age / 0.14, rate: 0, color: 0xFF6B1A, age: age / 0.14) }
-      plume("contact", i, splash ? .spray : e.kind == .miss || e.kind == .breach ? .dust : .smoke, e.to, .init(0, 0, splash ? 1.5 : 0.65), 0.1, splash ? 1.6 : heavy ? 1.2 : 0.55, strength: 1 - age / length, rate: 0, color: heavy ? 0xFF8F32 : 0, age: age / length) } }
+      plume("contact", i, splash ? .spray : e.kind == .miss || e.kind == .breach ? .dust : .smoke, e.to, splash ? .init(1.6, 1.6, 1.5) : heavy ? .init(1.2, 1.2, 0.65) : .init(0.55, 0.55, 0.65), 0.1, 0.38, strength: 1 - age / length, rate: 0, color: heavy ? 0xFF8F32 : 0, age: age / length) } }
 }
 private extension CGPoint { func cityAnchor(_ z: CGFloat) -> CityWorldAnchor { .init(x: x, y: y, z: z) } }
 
