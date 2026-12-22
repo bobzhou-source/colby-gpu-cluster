@@ -15,8 +15,10 @@ struct Frame {
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
     /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
     let travel: UnsafeMutablePointer<Float>
-    /// By machine: the place at its door, the square its people take their break in.
-    let doors, breaks: UnsafeMutablePointer<UInt16>
+    /// The free nodes of each place, `mostCells` apart, and the storeys they lie on.
+    let cells: UnsafeMutablePointer<Int32>, cellOfNode: Footing.Cells
+    /// Where the living are thickest: the infected far from any scent go there, round walls and through breaches.
+    let prey: GoalID?
 }
 
 /// How a kind of body moves. Units and seconds.
@@ -36,27 +38,24 @@ struct Trait {
     static let reach: Float = 0.5
 }
 
-/// A place people go: its goal, where it is, how frightening it is there now and how many people are about.
-/// At a door people line up along the front; in a square they stand about in knots.
-struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float = 0, crowd: Float = 0, along = SIMD2<Float>.zero, half: Float = 0, square = false }
 
 extension Frame {
-    /// Bites and exact contacts. Reads its neighbours' places and kinds, which nobody writes in this phase, and writes only its own row.
+    /// Exact contacts. Reads its neighbours' places, postures and kinds, which nobody writes in this phase, and writes only its own row.
     @inline(__always) func touch(_ i: Int) {
         let flags = c.flags[i]
-        guard flags.contains(.alive), flags.isDisjoint(with: [.airborne, .stray]) else { return }
+        guard flags.contains(.alive), flags.isDisjoint(with: [.airborne, .stray, .limp]) else { return }
         let p = c.place[i], mine = traits[Int(c.kind[i].rawValue)]
         guard mine.mass < 100 else { return }
         let here = density.cells[density.locate(p).0]
         // Someone of the other side can only be in reach where the field holds both.
         let close = here.w > 0.02 && here.x - here.w > 0.02
         guard close || flags.contains(.fighting) else { return }
-        let z = c.height[i], me = c.generation[i], reach = Trait.reach
+        let z = c.height[i], reach = Trait.reach
         var push = SIMD2<Float>.zero, foes = 0
         grid.near(p, reach) { j in
             guard j != i else { return true }
             let away = p - c.place[j], d2 = simd_length_squared(away)
-            guard d2 < reach * reach, abs(c.height[j] - z) < 0.6 else { return true }
+            guard d2 < reach * reach, abs(c.height[j] - z) < 0.6, c.posture[j] != .dead else { return true }
             let theirs = traits[Int(c.kind[j].rawValue)]
             if theirs.infected != mine.infected { foes += 1 }
             let room = mine.radius + theirs.radius
@@ -70,10 +69,6 @@ extension Frame {
         if l > 0.08 { push *= 0.08 / l }
         c.push[i] = SIMD2(Float16(push.x), Float16(push.y))
         if foes > 0 { c.flags[i].insert(.fighting) } else { c.flags[i].remove(.fighting) }
-        if foes > 0, !mine.infected, c.infection[i] == 0 {
-            let odds: Float = (c.kind[i] == .civilian || c.kind[i] == .worker ? 0.03 : 0.003) * Float(min(foes, 3))
-            if keyed.unit(i, me, step, .bite) < odds { c.infection[i] = 1 }
-        }
     }
 
     /// Two bodies on the same spot part along a direction both agree on.
@@ -164,7 +159,7 @@ extension Frame {
     /// Where bodies in the camera's window should be drawn so that nobody overlaps. Never written back: it depends only on
     /// the present places, so it moves as smoothly as they do and the history does not know it exists.
     func spread(_ i: Int) -> SIMD2<Float> {
-        guard c.flags[i].isDisjoint(with: [.airborne, .stray]) else { return .zero }
+        guard c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) else { return .zero }
         let p = c.place[i], z = c.height[i], r = traits[Int(c.kind[i].rawValue)].radius
         var push = SIMD2<Float>.zero
         grid.near(p, 0.28) { j in
