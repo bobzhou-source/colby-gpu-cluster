@@ -9,10 +9,10 @@ struct SkyTable {                           // Lighting.swift fills this, in thi
   float4 mist, air;                         // haze; night, overcast
 };
 struct GroundPaint { float4 map; };          // projected origin of the ink texture, texels per unit, 1 = present
-struct Surface { float3 albedo; uint material; float3 n; float ao, rim, glow; bool lens; };
+struct Surface { float3 albedo; uint material; float3 n; float ao, rim, glow; bool lens; bool bare; }; // bare: lying snow is already in the colour
 
 constant float3 RESPONSE[9] = { {1.00, 0.08, 0.065}, {0.93, 0.09, 0.085}, {0.96, 0.07, 0.060}, {1.10, 0.28, 0.035}, {1.18, 0.24, 0.040}, {0.99, 0.16, 0.065}, {1.05, 0.05, 0.090}, {1.05, 0.025, 0}, {0.93, 0.07, 0} }; // diffuse, glint, dither
-constant uint GLASS = 3, FOLIAGE = 6, MEADOW = 7;
+constant uint STONE = 1, GLASS = 3, FOLIAGE = 6, MEADOW = 7;
 
 static inline float ramp(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 static inline int bayer16(int2 c) { return int((0x5D7F91B36E4CA280ul >> ulong(((c.y & 3) * 4 + (c.x & 3)) * 4)) & 15ul); }
@@ -44,7 +44,7 @@ static float3 shade(Surface m, constant SkyTable& sky, float snow, float scale, 
   float ao = m.ao / 255, rim = m.rim / (255 * max(1.0, scale)), local = snow / 15, pulse = m.glow * (m.lens ? 1 : 0.28 + 0.72 * sky.energy.z);
   if (m.material == MEADOW || m.material == FOLIAGE) { float value = (base.x + 2 * base.y + base.z) * 0.25, needle = ramp(-22, 6, base.z - base.x) * sky.bloom.w * 0.86;
     base = (base * sky.leaf.w + sky.leaf.xyz * value + sky.bloom.xyz) * (1 - needle) + base * needle;
-    float rest = local < 1 ? max(0.0, (sky.weather.y - local) / (1 - local)) : 0; base = mix(base, sky.snowPlant.xyz, rest * up * cover); }
+    float rest = local < 1 && !m.bare ? max(0.0, (sky.weather.y - local) / (1 - local)) : 0; base = mix(base, sky.snowPlant.xyz, rest * up * cover); }
   float angle = max(0.0, dot(m.n, sky.sun.xyz)), direct = angle * direct0 * k.x, tone = sky.energy.x * (0.15 + 0.85 * ((1 + m.n.z) * 0.5)) + direct - 0.28 * ao;
   float grain = (float(((cell.y & 1) * 3) ^ ((cell.x & 1) * 2)) - 1.5) * k.z * (0.7 + 0.3 * ao), rank = clamp(tone * 6 + (k.z == 0 ? 0 : 0.5 + grain), 0.0, 6.0);
   float3 c;
@@ -75,14 +75,19 @@ static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { int2 c = cell
 kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
                        constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]],
                        uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
-  constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel);
+  constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel), crisp(filter::nearest, address::clamp_to_zero, coord::pixel);
   uint side = uint(F.origin.z); if (l.x * side >= 16 || l.y * side >= 16) return;
-  uint2 P = tiles[g.x] * 16 + l.xy * side; float4 sum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
+  uint2 P = tiles[g.x] * 16 + l.xy * side;
+  // Ink is painted at the pitch of the display: every ray of a pixel takes the one texel under its middle. Only while a zoom stretches or squeezes it is it blended.
+  float2 middle = (float2(P) + 0.5 * float(side)) * F.cam.z + F.cam.xy; float pitch = G.map.z * F.cam.z * float(side); bool fits = pitch > 0.99 && pitch < 1.5;
+  float4 sum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
   for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
     if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint paint = S.paint[t.y * int(S.landSize.x) + t.x];
-      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false}; if (G.map.w > 0 && !(h.info & WATER)) { float4 over = ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; }
+      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, G.map.w > 0};
+      // Ink carries its own season and snow, so what it covers no longer answers like the meadow below.
+      if (G.map.w > 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));
