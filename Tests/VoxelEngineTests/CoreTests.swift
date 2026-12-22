@@ -122,8 +122,8 @@ final class CoreTests: XCTestCase {
     func testCrowdShowsOnOpenGroundAndHidesBehindATower() throws { let g = try gear()
         for scale in [0.3, 0.6, 2.55] as [CGFloat] { let r = try crowded(g, scale: scale), empty = r.picture, traced = r.engine.tally.traced
             stand(r, 4.5, 0.5); finish(r); let k = scale * 2, foot = Extent(low: SIMD3(4.5, 0.5, 11 / 64) * texels, high: SIMD3(4.5, 0.5, 11 / 64) * texels).projected.low, x = CGFloat(foot.x) * k + r.camera.translation.width * 2, y = CGFloat(foot.y) * k + r.camera.translation.height * 2
-            let seen = r.picture.indices.filter { r.picture[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody on open ground at \(scale)")
-            let red = seen.filter { let c = r.picture[$0], (cr, cg) = (Int(c >> 16 & 255), Int(c >> 8 & 255)); return cr > cg * 2 }; XCTAssertFalse(red.isEmpty, "no red coat at \(scale)")
+            let shown = r.picture, seen = shown.indices.filter { shown[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody on open ground at \(scale)")
+            let red = seen.filter { let c = shown[$0], (cr, cg) = (Int(c >> 16 & 255), Int(c >> 8 & 255)); return cr > cg * 2 }; XCTAssertFalse(red.isEmpty, "no red coat at \(scale)")
             for i in seen { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 9 * k + 3); XCTAssertEqual(CGFloat(i / 320), y - 2 * k, accuracy: 7 * k + 3) }
             stand(r, 0.5, 0.5); finish(r); XCTAssertEqual(zip(r.picture, empty).filter { $0 != $1 }.count, 0, "drawn through the tower at \(scale)")
             XCTAssertEqual(r.engine.tally.traced, traced, "the crowd traced tiles at \(scale)") } }
