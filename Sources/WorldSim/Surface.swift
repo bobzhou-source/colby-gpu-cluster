@@ -74,7 +74,11 @@ public final class Surface {
     private let rects: UnsafeMutablePointer<SIMD4<UInt8>>
     private var marked: [[Int32]] = Array(repeating: [], count: phases)
 
-    public init(low: SIMD3<Float>, high: SIMD3<Float>, rules: [BodyRule] = [.person, .vehicle, .giant]) {
+    /// How far down each tile is searched for floors: `low.z`, and less near `deep` points.
+    private let bottom: UnsafeMutablePointer<Float>
+
+    /// `deep`: places known to lie below `low.z`, such as sunken islands. Only the tiles about them are searched that far.
+    public init(low: SIMD3<Float>, high: SIMD3<Float>, rules: [BodyRule] = [.person, .vehicle, .giant], deep: [SIMD3<Float>] = []) {
         precondition(rules.count == 3 && high.x > low.x && high.y > low.y && high.z > low.z && max(abs(low.z), abs(high.z)) < 500)
         (self.low, self.high) = (low, high)
         let unit = Self.cell * Float(Self.side)
@@ -87,13 +91,18 @@ public final class Surface {
         floor = Self.reserve(n); roof = Self.reserve(n); water = Self.reserve(n); fit = Self.reserve(n); anchor = Self.reserve(n)
         open = Self.reserve(n * 3); near = Self.reserve(n * 2); touched = Self.reserve(n)
         rects = Self.reserve(tiles * Self.phases)
+        bottom = .allocate(capacity: tiles); bottom.initialize(repeating: low.z, count: tiles)
         for i in 0..<tiles * Self.floors { directory[i] = -1 }
         for i in 0..<tiles * Self.phases { rects[i] = [255, 255, 0, 0] }
+        for t in 0..<tiles {
+            let mid = SIMD2(low.x, low.y) + (SIMD2(Float(t % columns), Float(t / columns)) + 0.5) * unit
+            for p in deep where simd_distance(mid, SIMD2(p.x, p.y)) < 24 { bottom[t] = min(bottom[t], p.z - 4) }
+        }
         for t in 0..<tiles { _ = sheet(t, 0) }
     }
 
     deinit {
-        rules.deallocate(); directory.deallocate(); sheetTile.deallocate(); sheetRank.deallocate(); floor.deallocate(); roof.deallocate()
+        bottom.deallocate(); rules.deallocate(); directory.deallocate(); sheetTile.deallocate(); sheetRank.deallocate(); floor.deallocate(); roof.deallocate()
         water.deallocate(); fit.deallocate(); anchor.deallocate(); open.deallocate(); near.deallocate(); touched.deallocate(); rects.deallocate()
     }
 
@@ -233,17 +242,23 @@ public final class Surface {
         run(solids)
     }
 
-    /// Take in every edit since the last call. Returns false when nothing changed.
-    @discardableResult public func update(_ solids: any Solids) -> Bool {
-        guard solids.revision != revision else { for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }; return false }
+    /// Edits seen but not taken in yet, oldest first.
+    private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
+    var hasWaiting: Bool { !waiting.isEmpty }
+    func isBehind(_ solids: any Solids) -> Bool { solids.revision != revision || !waiting.isEmpty }
+
+    /// Take in the edits since the last call, at most `limit` of them. Returns false when nothing changed.
+    @discardableResult public func update(_ solids: any Solids, limit most: Int = .max) -> Bool {
+        if solids.revision != revision { waiting += solids.dirty(since: revision); revision = solids.revision }
+        guard !waiting.isEmpty else { for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }; return false }
         let limit = SIMD2(Float(width), Float(depth))
-        for r in solids.dirty(since: revision) {
+        for r in waiting.prefix(most) {
             // One cell more on each side: an edit on a cell's rim may round into its neighbour.
             let a = simd_clamp((SIMD2(r.low.x, r.low.y) - SIMD2(low.x, low.y)) / Self.cell - 1, .zero - 2, limit + 2)
             let b = simd_clamp((SIMD2(r.high.x, r.high.y) - SIMD2(low.x, low.y)) / Self.cell + 1, .zero - 2, limit + 2)
             mark(.sample, Int(a.x.rounded(.down)), Int(a.y.rounded(.down)), Int(b.x.rounded(.down)), Int(b.y.rounded(.down)))
         }
-        revision = solids.revision
+        waiting.removeFirst(min(waiting.count, most))
         run(solids)
         return true
     }
@@ -302,16 +317,16 @@ public final class Surface {
 
     /// Find the floors of one column from the sky down.
     private func sample(_ solids: any Solids, _ tile: Int, _ x: Int, _ y: Int) {
-        let p = middle(x, y), least: Float = 0.5
+        let p = middle(x, y), deepest = bottom[tile], least: Float = 0.5
         var found = (SIMD8<Float>(repeating: 0), SIMD8<Float>(repeating: 0)), count = 0
         var from = high.z, ceiling = Float(500)
         while count < 8 {
             let z = solids.support([p.x, p.y, from]).z
-            guard z > low.z else { break }
+            guard z > deepest else { break }
             if ceiling - z >= least { found.0[count] = z; found.1[count] = ceiling; count += 1 }
             var q = z - least / 2
-            while q > low.z, solids.isSolid([p.x, p.y, q]) { q -= least }
-            guard q > low.z else { break }
+            while q > deepest, solids.isSolid([p.x, p.y, q]) { q -= least }
+            guard q > deepest else { break }
             ceiling = solids.trace(from: [p.x, p.y, q], to: [p.x, p.y, z])?.point.z ?? z
             from = q
         }
