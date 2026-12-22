@@ -836,6 +836,8 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
         clearCourt: frame.fantasy.yellowKing?.plotID == plot.id, hitSink: hitSink)
     }
     enqueueVoxelBridge(queue: &queue, visibleRect: visible)
+    enqueueCrossings(queue: &queue, visibleRect: visible) { queue, entity, model, at, z, scale in
+      pass.sprites.put(&queue, entity, model, at: at, z: z, scale: scale, nearby: false, casts: false) }
     enqueueShoreline(queue: &queue, visibleRect: visible, lighting: lighting)
     // Keep bodies interleaved with their scenery at the existing insertion points: depth ties use queue order.
     let bodies = pass.bodies
@@ -962,6 +964,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     voxelFrame.worldTransform = context.transform
     hitSink?.beginFrame(camera: camera, nearBank: canyon?.depthClip)
     river(&context, pass)
+    ducks(&context, pass, in: visible.padded(6, 3))
     drawCampgroundClearings(&context, pass)
     drawMedicalPavement(&context, pass)
     drawConduits(&context, pass, trench: true)
@@ -984,6 +987,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
         casts.drawGround(in: &pavement)
       } else { staticShadows(&ink, shadows: casts) }
       if let canyon {
+        drawCurrent(context: &ink, canyon: canyon, visible: visible, sample: sample, scale: camera.scale, time: fxTime)
         drawBayGlints(context: &ink, canyon: canyon, visible: visible, sample: sample, scale: camera.scale, time: fxTime, wind: mood.wind)
         drawCanyonReceivers(context: &ink, canyon: canyon, plan: plan, lighting: lighting) } }
     if frame.directives.shroud { Weather.drawShroud(in: context, ground: staticPaths.ground, visible: visible, sky: voxelFrame.sky, time: fxTime) }
@@ -2305,7 +2309,7 @@ extension CityRenderer {
   func drawBayGlints(context: inout CityInk, canyon: CanyonTerrain, visible: CGRect, sample: CityPalette.Sample, scale: CGFloat, time: Double, wind: Double) {
     guard visible.intersects(canyon.paint.waterBounds) else { return }
     let pitch = 3 * pow(2, max(0, ceil(log2(0.62 / max(scale, 0.01))))), rim = canyon.rim, unit = max(0.5, 1 / max(0.01, scale * context.displayScale))
-    let window = Iso.groundWindow(visible.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)).intersection(rim), clock = reduceMotion ? 0 : time
+    let window = Iso.groundWindow(visible.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)).union(Iso.groundWindow(visible)).intersection(rim), clock = reduceMotion ? 0 : time
     guard !window.isNull, pitch.isFinite else { return }
     var faint = Path(), bright = Path()
     let columns = Int(((window.minX - rim.minX) / pitch).rounded(.down))...Int(((window.maxX - rim.minX) / pitch).rounded(.up))
@@ -2318,8 +2322,8 @@ extension CityRenderer {
       guard phase < 0.62, swell > 0.42, lane > 0.35 else { continue }
       let x = rim.minX + (CGFloat(column) + CGFloat((hash >> 20) & 255) / 255) * pitch + CGFloat(phase * (0.5 + wind)) * pitch * 0.3
       let point = CGPoint(x: x, y: rim.minY + (CGFloat(row) + CGFloat((hash >> 28) & 255) / 255) * pitch)
-      guard canyon.waterSurface(at: point) != nil else { continue }
-      let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(3 + (hash >> 36) & 3) * (swell > 0.8 ? 1.4 : 1)
+      guard let level = canyon.waterSurface(at: point) else { continue }
+      let foot = Iso.project(point.x, point.y, level), run = unit * CGFloat(3 + (hash >> 36) & 3) * (swell > 0.8 ? 1.4 : 1)
       let origin = xy((foot.x / unit).rounded() * unit, (foot.y / unit).rounded() * unit)
       // A ripple is a short family of lines that widens as it settles, never one stray dash.
       for line in 0..<3 { let reach = run * [1.3, 0.8, 0.45][line], drift = CGFloat((hash >> (UInt64(line) * 5)) & 7) - 3.5
@@ -2328,6 +2332,20 @@ extension CityRenderer {
     let ink = nightified(cityRGB(0xE9FFF6), sample: sample, attenuation: 0.5)
     context.paint(faint, ink.opacity(0.17 - 0.07 * sample.night))
     context.paint(bright, ink.opacity(0.34 - 0.16 * sample.night)) }
+  /// Foam carried down the channel. It is what shows which way the water runs.
+  func drawCurrent(context: inout CityInk, canyon: CanyonTerrain, visible: CGRect, sample: CityPalette.Sample, scale: CGFloat, time: Double) {
+    guard let channel = canyon.bay.channel else { return }
+    let clock = reduceMotion ? 0 : time, unit = max(CityPixelGrid.texel * 2, 1 / max(0.01, scale * context.displayScale)), grid = CityPixelGrid(pitch: unit), brink = channel.length - CityChannel.rapidsLength
+    var slow = Path(), fast = Path()
+    for n in 0..<Int(channel.length * 2.2) { let seed = UInt64(n) &* 0x9E37_79B9_7F4A_7C15, home = CGFloat(seed >> 48) / 65_536, rapid = n % 5 < 3
+      let from = rapid ? brink - 4 : 6, run = rapid ? channel.length - brink : brink - 6, speed = rapid ? 5.5 : 1.8, t = Motion.cycle(Double(home) * Double(run) + clock * speed, period: Double(run))
+      let l = from + CGFloat(t), across = (CGFloat(seed >> 32 & 0xFFFF) / 65_536 - 0.5) * 2 * (CityChannel.clearHalf + 0.6), p = channel.point(along: l, across: across), q = channel.point(along: l + (rapid ? 1.3 : 0.8), across: across)
+      guard canyon.bay.crossing(at: p) == nil, let z = canyon.waterSurface(at: p), let end = canyon.waterSurface(at: q) else { continue }
+      let a = Iso.project(p, z), b = Iso.project(q, end)
+      guard visible.contains(a) else { continue }
+      if rapid { grid.addLine(&fast, from: a, to: b) } else { grid.addLine(&slow, from: a, to: b) } }
+    let ink = nightified(cityRGB(0xF2FFFB), sample: sample, attenuation: 0.55)
+    context.paint(slow, ink.opacity(0.34)); context.paint(fast, ink.opacity(0.7)) }
   func drawCanyonReceivers(context: inout CityInk, canyon: CanyonTerrain, plan: CityRenderPlan, lighting: CityLighting.Sample) {
     guard lighting.shadowOpacity > 0, plan.visibleRect.intersects(canyon.paint.waterBounds) else { return }
     // The bay's outline is a long path to clip against, while the islands and the sun hold still between polls.
@@ -3131,8 +3149,8 @@ extension CityRenderer {
     if let cthulhu = f.cthulhu {
       let site = cthulhu.site, eyeZ = cthulhu.elevation + Units.world(48) * Eldritch.cthulhuScale
       if seen(site.x, site.y, eyeZ) { field.add(.world(world(site.x + Units.world(10) * Eldritch.cthulhuScale, site.y - Units.world(2) * Eldritch.cthulhuScale, eyeZ), 0x9FFFE0, Float(Units.world(12) * Eldritch.cthulhuScale), 2.6 * Float(CitySkyOmens.phi(cthulhu.abyss))), castsPool: false) }
-      for p in cthulhu.tentacles where seen(p.x, p.y, 1) {
-        field.add(.world(world(p.x, p.y, 0.6), 0x53BDA7, 2.1, Float(0.32 * CitySkyOmens.phi(cthulhu.abyss / 0.6))))
+      for p in cthulhu.tentacles where seen(p.point.x, p.point.y, p.z) {
+        field.add(.world(world(p.point.x, p.point.y, p.z + 1.1), 0x53BDA7, 2.1, Float(0.32 * Double(p.rise) * CitySkyOmens.phi(cthulhu.abyss / 0.6))))
       }
     }
     if let king = f.yellowKing, seen(king.x, king.y, king.floor) { let sign = king.court.point(13, 0)
@@ -3298,18 +3316,18 @@ extension CityRenderer {
       let pose = cthulhu.pose(still: reduceMotion), beat = pose.phase, z = pose.foot.z, at = pose.foot, presence = CitySkyOmens.phi(cthulhu.abyss / 0.1)
       let stirring = false
       let surge = CitySkyOmens.phi(log1p(cthulhu.abyss / 0.2))
-      for (i, p) in cthulhu.tentacles.enumerated() {
-        let foot = Anchor3D(p, CityWaterline.surfaceZ), v = (i * 2 + 1) % 3, b = (beat + i) & 3
-        let scale = CGFloat(2.1 + 5.3 * surge - 0.6 * CitySkyOmens.phi(cthulhu.flinch))
+      for (i, limb) in cthulhu.tentacles.enumerated() where limb.rise > 0.02 { let p = limb.point
+        let foot = Anchor3D(p, limb.z), v = (i * 2 + 1) % 3, b = (beat + i) & 3
+        let scale = CGFloat(2.1 + 5.3 * surge - 0.6 * CitySkyOmens.phi(cthulhu.flinch)) * limb.rise, inBay = staticPaths.canyon?.bay.contains(p) == true
         guard visible.intersects(foot.footprint(5, 8).projectedBounds) else { continue }
         let model = Model("abyss.river.\(v).\(b)") { Eldritch.riverTendril(variant: v, beat: b) }
         let stack = CityStackLibrary.shared.model(model.key, build: model.build)
         let box = stack.worldBox(at: p, z: foot.z, scale: scale)
         let wave = Anchor3D(p, foot.z + 0.03)
-        queue.enqueue(.init("abyss-brine-\(i)", wave, box: wave.footprint(4, 1))) { ctx in
+        queue.enqueue(.init("abyss-brine-\(i)", wave, box: wave.footprint(4, 1))) { [self] ctx in
           let t = Motion.cycle(clock * (0.48 + 0.04 * Double(i)) + Double(i) * 0.39, period: 1)
           var water = ctx.shaded(presence)
-          water.clip(to: CityShoreline.wetSurface, style: FillStyle(eoFill: true))
+          if inBay, let canyon = staticPaths.canyon { water.clip(to: canyon.opening) } else { water.clip(to: CityShoreline.wetSurface, style: FillStyle(eoFill: true)) }
           let radius = Iso.s * scale * 0.22
           for u in [t, (t + 0.5).truncatingRemainder(dividingBy: 1)] {
             let r = radius * (0.86 + u)
@@ -4093,7 +4111,7 @@ extension CityRenderer {
         var ctx = ink
         if canyon && island == nil { painter.clipCanyonDepth(&ctx) }
         if frame.afloat, frame.id.hasPrefix("combat-") {
-          let water = canyon ? CanyonTerrain.waterZ : Water.surfaceZ
+          let water = canyon ? staticPaths.canyon!.level(at: center) : Water.surfaceZ
           if frame.z <= water { let line = Iso.project(center, water).y
             ctx.clip(to: Path(region(bounds.minX, bounds.minY, bounds.width, max(0, line - bounds.minY)))) } }
         if painter.shadowLighting != nil { return painter.drawVoxelActor(actor, key: poseKey, context: &ctx, at: foot, beat: beat, surfaceZ: floorZ, lift: lift) }
@@ -4395,8 +4413,7 @@ extension CityRenderer {
     if ufo.beam > 0.07 { disturbed(ufo.worldCenter, period: 1.62, size: 4.9, strength: Double(ufo.beam)) }
     if let abyss = frame.fantasy.cthulhu, let contact = abyss.water {
       disturbed(contact, period: 2.65, size: 10.8, strength: 0.62 + 0.35 * abyss.rise, clock: abyss.clock) }
-    drawRiverReeds(context, pass)
-    ducks(&water, pass, in: visible) }
+    drawRiverReeds(context, pass) }
   private func glints(_ context: inout CanvasInk, time: TimeInterval, visible: CGRect, sample: Day) {
     let grid = Grid.detail
     var shimmer = Path(), sparks = Path()
@@ -4436,13 +4453,13 @@ extension CityRenderer {
     if !stems.isEmpty { context.paint(stems, reed) }
     if !heads.isEmpty { context.paint(heads, cattail) } }
   private func ducks(_ context: inout CanvasInk, _ pass: Pass, in visibleRect: CGRect) {
-    let z = Water.surfaceZ, unit = CityRiverLife.unit
+    let unit = CityRiverLife.unit
     let wakeColor = RGB.mix(Paint.water, Paint.paper, 0.5).color, duckSize = Units.Watercraft.duck, tail = duckSize.length / 2
     let detail = pass.field.detail
     guard detail.style(height: duckSize.height) != .hidden else { return }
     for (duck, pose) in pass.frame.wildlife.ducks.enumerated() {
-      let world = pose.center, run = pose.run, bob = pose.bob
-      guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
+      let world = pose.center, run = pose.run, bob = pose.bob, z = pose.z
+      guard !CityRiverLife.isNearBridge(x: world.x, y: world.y), staticPaths.canyon?.bay.crossing(at: world) == nil else { continue }
       let point = Iso.project(world.x, world.y, z)
       guard visibleRect.contains(point) else { continue }
       if detail.style(height: duckSize.height, seed: duck) == .mark {
