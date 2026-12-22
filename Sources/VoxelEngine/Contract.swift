@@ -33,6 +33,10 @@ public struct Instance: Sendable, Equatable {
     /// Colour the lit glass of this instance takes; nil keeps each pane's own colour.
     public var glow: UInt32?
     public var castsShadow = true, solid = true
+    /// Ink the model's silhouette with one dark texel. Off for slabs, decals and pads.
+    public var outline = true
+    /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
+    public var flat = false
     /// What a click on this instance selects. Opaque to the engine.
     public var tag: UInt32 = 0
     public init(model: ModelID, position: SIMD3<Float>, yaw: UInt8 = 0, scale: Float = 1) {
@@ -47,10 +51,25 @@ public struct Light: Sendable, Equatable {
         (self.position, self.color, self.radius, self.intensity, self.beam) = (position, color, radius, intensity, beam) }
 }
 
-/// Everything the sky decides. The app fills it from its palette; the engine never invents weather.
+/// Everything the sky decides. The app fills it from its palette; the engine never invents weather. 0...1 unless noted.
 public struct Sky: Sendable, Equatable {
-    public var sun = SIMD3<Float>(0, 0, 1), sunColor = SIMD3<Float>(1, 1, 1), ambient = SIMD3<Float>(0.4, 0.4, 0.4), mist = SIMD3<Float>(0.8, 0.85, 0.9)
-    public var night: Float = 0, snow: Float = 0, wet: Float = 0, overcast: Float = 0, flash: Float = 0, shadowOpacity: Float = 0.3
+    /// Unit vector toward the sun or moon, for shading.
+    public var sun = SIMD3<Float>(0, 0, 1)
+    /// How far a shadow reaches across the ground per unit of height. Drawn shadows are longer than `sun` alone would give.
+    public var shadow = SIMD2<Float>.zero, shadowOpacity: Float = 0.3
+    /// Strengths from the app's CityLighting.Sample; `local` scales every lamp.
+    public var ambient: Float = 0.54, direct: Float = 1, local: Float = 0.12
+    /// The horizon's colour, 0...255, how strongly it tints the scene, and the colour of haze and empty reflections.
+    public var horizon = SIMD3<Float>(244, 236, 219), tint: Float = 0, mist = SIMD3<Float>(185, 201, 198)
+    public var night: Float = 0, overcast: Float = 0, wet: Float = 0, snow: Float = 0, chill: Float = 0, dread: Float = 0
+    /// Lightning, 0...1.
+    public var flash: Float = 0
+    /// Autumn, dormant and blossom shares of the vegetation.
+    public var season = SIMD3<Float>.zero
+    /// Strength of the lamps' pools on flat ground.
+    public var pools: Float = 0
+    /// Haze buries everything below roof height.
+    public var shroud = false
     public var wind = SIMD2<Float>.zero, rain: Float = 0, snowfall: Float = 0, ash: Float = 0
     /// Whether buildings receive the sun shadows of other buildings, or only the ground does.
     public var shadowsOnBuildings = true
@@ -79,6 +98,7 @@ public struct Plume: Sendable, Equatable {
 
 /// The only way the world changes. An empty list means nothing moved and no frame is due.
 public enum SceneChange: Sendable {
+    /// Defining again replaces the model. An empty list frees it; instances that still name it disappear.
     case define(ModelID, [Box])
     case put(InstanceID, Instance)
     /// Arrive at `to` when `duration` has passed; the GPU moves it at display rate in between.
@@ -88,7 +108,7 @@ public enum SceneChange: Sendable {
     case lights([Light])
     case sky(Sky)
     case plumes([Plume])
-    /// Ground heights in world units, row-major from `origin`, with one paint colour per cell.
+    /// Ground heights in world units, row-major from `origin`. Paint is unlit: material raw value << 24 | rgb. Water is the surface height; below -1000 is dry.
     case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
 }
 
