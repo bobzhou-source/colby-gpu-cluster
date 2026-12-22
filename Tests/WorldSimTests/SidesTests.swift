@@ -52,6 +52,38 @@ final class SidesTests: XCTestCase {
         let far = rows.map { simd_distance(c.place[$0], [camp.x, camp.y]) }.max()!; XCTAssertLessThan(far, 25, "strayed from the camp")
     }
 
+    /// While jobs are held the soldiers come up around the horde, in the open and on its side of the water, and the fight is on at once.
+    func testSoldiersGatherAroundTheHeldMachinesAndFightAtOnce() {
+        let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), c = w.store.columns
+        t.held = [.init(job: 1, machine: doors[6], gigabytes: 200, mine: false)]; t.waiting = [.init(job: 3, gigabytes: 160, mine: true)]
+        let door = w.spots[w.staff[Int(doors[6])].door].at; var first = -1, busy = Set<Int>(), places: [Int: SIMD2<Float>] = [:]
+        run(w, box, SimInput(truth: t), 600) { k in
+            for i in 0..<w.store.rows where w.sides.group(i, c.generation[i]) != nil && Life.isArmed(c.kind[i]) {
+                if places[i] == nil { places[i] = c.place[i] }
+                if w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(c.kind[i]).magazine { busy.insert(i) } }
+            if first < 0, w.events.contains(where: { if case .shot = $0 { true } else { false } }) { first = k }
+        }
+        XCTAssertEqual(w.muster().soldiers.shown, 160); XCTAssertEqual(w.muster().zombies.shown, 200)
+        XCTAssertGreaterThanOrEqual(w.sides.posts.count, 3); XCTAssertLessThan(first, 240); XCTAssertGreaterThanOrEqual(first, 0); XCTAssertGreaterThanOrEqual(busy.count, 40)
+        for p in w.sides.posts { XCTAssertGreaterThanOrEqual(simd_distance(p, door), 25); XCTAssertLessThanOrEqual(simd_distance(p, door), 40.5); XCTAssertNil(box.water(at: [p.x, p.y]))
+            XCTAssertNil(box.trace(from: p + SIMD3(0, 0, 0.6), to: p + SIMD3(0, 0, 20)), "under a roof"); XCTAssertEqual(p.y < 125, door.y < 125, "across the water") }
+        XCTAssertTrue(places.values.allSatisfy { p in w.sides.posts.contains { simd_distance(SIMD2($0.x, $0.y), p) < 13 } })
+        print("POSTS \(w.sides.posts.count), first shot after \(Double(first) / 30) s, \(busy.count) of 160 fired or took cover within 20 s, \(w.life.tally)")
+    }
+
+    /// Jobs were held while nobody looked: the soldiers are there when the city is seen again. Seen going on, they walk.
+    func testWhoeverLooksAgainFindsTheFight() {
+        for away in [20.0, 0] {
+            let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), c = w.store.columns
+            t.waiting = [.init(job: 3, gigabytes: 90, mine: true)]; run(w, box, SimInput(truth: t), 200)
+            t.held = [.init(job: 1, machine: doors[6], gigabytes: 60, mine: false)]
+            let door = w.spots[w.staff[Int(doors[6])].door].at; if away > 0 { w.wake(after: away, input: SimInput(truth: t)) }
+            run(w, box, SimInput(truth: t), 60)
+            let near = (0..<w.store.rows).filter { w.sides.group($0, c.generation[$0]) != nil && Life.isArmed(c.kind[$0]) && simd_distance(c.place[$0], [door.x, door.y]) < 50 }.count
+            XCTAssertEqual(w.muster().soldiers.shown, 90); XCTAssertEqual(near, away > 0 ? 90 : 0)
+        }
+    }
+
     /// The hub fell silent: nothing is known, so nobody stands for anything. The people of the town stay.
     func testNothingMeasuredEmptiesBothSides() {
         let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t), before = residents(w), quiet = t

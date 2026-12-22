@@ -659,6 +659,7 @@ public final class CrowdWorld: Simulation {
     public func wake(after seconds: Double, input: SimInput) {
         guard seconds > 0.5 else { return }
         if seconds > 60 { play(.calm) } else { life.wake(frame) }
+        sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)
         let f = frame, c = f.c, room = Frame.room
         for i in 0..<f.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {

@@ -63,9 +63,12 @@ import simd
                 if m.zombies.gigabytes != z || m.soldiers.gigabytes != s || m.zombies.shown + m.zombies.coming != z / m.zombies.perBody || m.soldiers.shown + m.soldiers.coming != s / m.soldiers.perBody || t > 15 && m.zombies.coming + m.soldiers.coming > 0 {
                     wrong += 1; if wrong < 5 { print("BATTLE wrong at \(t): \(m), measured \(z) and \(s)") } } } }
         if pulse != nil, let w = crowd { // The soldiers have some way to go. The film begins where the first shots fall.
-            var first: SIMD3<Float>?, near: [SIMD3<Float>] = []
-            while from < 240, near.count < 12 { from += 1.0 / 30; advance(to: from)
+            var first: SIMD3<Float>?, near: [SIMD3<Float>] = [], busy = Set<Int>(), told = false
+            while from < 240, near.count < 12 || from < 25.1 { from += 1.0 / 30; advance(to: from)
                 for case let .shot(a, b, _) in w.events { near.append((a + b) / 2) }
+                // Rows are not used again within this while: whoever falls lies there for longer than it lasts, or is counted once more.
+                for i in 0..<w.store.rows where Life.isArmed(w.store.columns.kind[i]) && w.store.columns.flags[i].contains(.alive) && (w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(w.store.columns.kind[i]).magazine) { busy.insert(i) }
+                if !told, from >= 25 { told = true; print("BATTLE after 20 s: \(busy.count) soldiers have fired or taken cover, \(near.count) shots, \(w.sides.posts.count) posts, \(w.life.tally)") }
                 if first == nil, let p = near.first { first = p; print(String(format: "BATTLE first shot after %.1f s at %.0f, %.0f", from - 5, p.x, p.y)) }
                 if Int(from * 30) % 900 == 0, let m = life.muster { print("BATTLE at \(Int(from)) s: \(m), camp \(w.sides.camp ?? .zero)") } }
             XCTAssertNotNil(first, "nobody met anybody"); if let p = near.last { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
