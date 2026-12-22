@@ -33,6 +33,10 @@ public struct Instance: Sendable, Equatable {
     /// Colour the lit glass of this instance takes; nil keeps each pane's own colour.
     public var glow: UInt32?
     public var castsShadow = true, solid = true
+    /// Ink the model's silhouette with one dark texel. Off for slabs, decals and pads.
+    public var outline = true
+    /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
+    public var flat = false
     /// What a click on this instance selects. Opaque to the engine.
     public var tag: UInt32 = 0
     public init(model: ModelID, position: SIMD3<Float>, yaw: UInt8 = 0, scale: Float = 1) {
@@ -94,6 +98,7 @@ public struct Plume: Sendable, Equatable {
 
 /// The only way the world changes. An empty list means nothing moved and no frame is due.
 public enum SceneChange: Sendable {
+    /// Defining again replaces the model. An empty list frees it; instances that still name it disappear.
     case define(ModelID, [Box])
     case put(InstanceID, Instance)
     /// Arrive at `to` when `duration` has passed; the GPU moves it at display rate in between.
