@@ -226,6 +226,8 @@ final class Footing {
 /// Stands in until the portal paths arrive.
 final class FloodPaths: Pathing {
     private struct Field { var points: [SIMD3<Float>], ways: UnsafeMutablePointer<SIMD2<Int8>>?, giant: UnsafeMutablePointer<SIMD2<Int8>>?, wantsGiant = false }
+    /// Fields for giants are few and reused, oldest first, so ordering one allocates nothing.
+    private var giantBuffers: [UnsafeMutablePointer<SIMD2<Int8>>] = [], giantTurn = 0
     private let footing: Footing, ground: Footing.View
     private var fields: [Field?] = [], pending: [(slot: Int, giant: Bool)] = [], built = -1
     // The front in progress: arrival times, and rings of cells due at about the same time.
@@ -242,10 +244,12 @@ final class FloodPaths: Pathing {
         table = .allocate(capacity: Self.limit * 2); table.initialize(repeating: nil, count: Self.limit * 2)
         time.initialize(repeating: .infinity, count: footing.nodes); next.initialize(repeating: -1, count: footing.nodes)
         previous.initialize(repeating: -2, count: footing.nodes); rings.initialize(repeating: -1, count: Self.ringCount)
+        for _ in 0..<4 { giantBuffers.append(blank()) }
+        fields.reserveCapacity(Self.limit); pending.reserveCapacity(Self.limit * 2)
     }
-    deinit { for f in fields { f?.ways?.deallocate(); f?.giant?.deallocate() }; time.deallocate(); next.deallocate(); previous.deallocate(); rings.deallocate(); table.deallocate() }
+    deinit { for f in fields { f?.ways?.deallocate() }; for b in giantBuffers { b.deallocate() }; time.deallocate(); next.deallocate(); previous.deallocate(); rings.deallocate(); table.deallocate() }
 
-    var bytes: Int { footing.nodes * 12 + fields.reduce(0) { $0 + ($1?.ways == nil ? 0 : footing.nodes * 2) + ($1?.giant == nil ? 0 : footing.nodes * 2) } }
+    var bytes: Int { footing.nodes * 12 + fields.reduce(0) { $0 + ($1?.ways == nil ? 0 : footing.nodes * 2) } + giantBuffers.count * footing.nodes * 2 }
     var building: Bool { active != nil || !pending.isEmpty }
 
     private func blank() -> UnsafeMutablePointer<SIMD2<Int8>> { let p = UnsafeMutablePointer<SIMD2<Int8>>.allocate(capacity: footing.nodes); p.initialize(repeating: Self.noWay, count: footing.nodes); return p }
@@ -259,7 +263,7 @@ final class FloodPaths: Pathing {
 
     func release(_ goal: GoalID) {
         let s = Int(goal.raw); guard s < fields.count, let f = fields[s] else { return }
-        f.ways?.deallocate(); f.giant?.deallocate(); fields[s] = nil; table[s * 2] = nil; table[s * 2 + 1] = nil; pending.removeAll { $0.slot == s }
+        f.ways?.deallocate(); fields[s] = nil; table[s * 2] = nil; table[s * 2 + 1] = nil; pending.removeAll { $0.slot == s }
         if active?.slot == s { active = nil }
     }
 
@@ -287,12 +291,22 @@ final class FloodPaths: Pathing {
             built = footing.revision; active = nil; pending.removeAll(keepingCapacity: true)
             for s in fields.indices where fields[s] != nil { pending.append((s, false)); if fields[s]!.giant != nil { pending.append((s, true)) } }
         }
-        for s in fields.indices where fields[s]?.wantsGiant == true { fields[s]!.wantsGiant = false; fields[s]!.giant = blank(); table[s * 2 + 1] = fields[s]!.giant; pending.append((s, true)) }
+        for s in fields.indices where fields[s]?.wantsGiant == true { orderGiant(s) }
         var left = work
         while left > 0 {
             if active == nil { if pending.isEmpty { return }; begin(pending.removeFirst()); left -= 2000 }
             advance(&left)
         }
+    }
+
+    private func orderGiant(_ s: Int) {
+        let b = giantBuffers[giantTurn]; giantTurn = (giantTurn + 1) % giantBuffers.count
+        for o in fields.indices where fields[o]?.giant == b {
+            fields[o]!.giant = nil; table[o * 2 + 1] = nil; pending.removeAll { $0.slot == o && $0.giant }
+            if let a = active, a.slot == o, a.giant { active = nil }
+        }
+        b.update(repeating: Self.noWay, count: footing.nodes)
+        fields[s]!.wantsGiant = false; fields[s]!.giant = b; table[s * 2 + 1] = b; pending.append((s, true))
     }
 
     private func begin(_ job: (slot: Int, giant: Bool)) {

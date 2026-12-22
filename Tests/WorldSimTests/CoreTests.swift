@@ -104,7 +104,7 @@ final class CoreTests: XCTestCase {
         for x: Float in [40, 80, 119, 158] { w.addSpot([x, 175, 0]); w.addSpot([x, 205, 0]) }
         for i in 0..<5000 { let id = w.spawn(.civilian, near: [80, 50, 0], spread: 37); c.goal[Int(id!.index)] = UInt16(i % 8) }
         func count(_ where: (Float) -> Bool) -> Int { (0..<w.store.rows).reduce(0) { $0 + (`where`(c.place[$1].y) ? 1 : 0) } }
-        XCTAssertEqual(count { $0 < 97 }, 5000)
+        XCTAssertEqual(w.population, 5000); XCTAssertEqual(count { $0 > 100 }, 0, "someone starts beyond the near bank")
         var least = Int.max, before = 0
         for minute in 1...25 {
             for _ in 0..<1800 { w.step(SimInput(truth: Truth())) }

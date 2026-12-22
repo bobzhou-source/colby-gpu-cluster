@@ -418,8 +418,8 @@ public final class CrowdWorld: Simulation {
                 if feeding {
                     let m = mood.cellOf(p), w = SIMD2(Float(c.wish[i].x), Float(c.wish[i].y)) * (1 / 4096)
                     coming[m] += SIMD4(max(0, w.x), max(0, -w.x), max(0, w.y), max(0, -w.y))
-                    if t.infected { given[m] += SIMD4(0.5, 0, 1, 0) } else {
-                        let scared = c.posture[i] == .running ? Float(c.fear[i]) * (0.05 / 255) : 0
+                    if t.infected { given[m] += SIMD4(0.9, 0, 1, 0) } else {
+                        let scared = c.posture[i] == .running ? Float(c.fear[i]) * (0.11 / 255) : 0
                         given[m] += SIMD4(scared, scared, 0, 1)
                     }
                 }
@@ -602,6 +602,7 @@ public final class CrowdWorld: Simulation {
 
     // MARK: Output
 
+    func crowding(_ p: SIMD2<Float>) -> Float { density.view.glance(p).x }
     /// Distance to every body within `r` of a row's body. For checks and pictures.
     func neighbours(of i: Int, within r: Float, _ visit: (Float) -> Void) {
         let c = store.columns, p = c.place[i]

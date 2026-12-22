@@ -1,6 +1,6 @@
 // The crowd trial: times the simulation and films it from above, one pixel per person.
 //   crowd-trial bench [day|battle|bridge|giant|field] [bodies] [threads]
-//   crowd-trial look <scene> second
+//   crowd-trial look <scene> second | stuck <scene> seconds | map <scene> second | lanes second ... | hash steps
 //   crowd-trial movie day|outbreak|bridge|giant out.mp4 [seconds]
 //   crowd-trial frames <scene> outdir second second ...
 // Built by scripts/crowd-trial/build.sh.
@@ -32,10 +32,10 @@ final class Scene {
 
     init(_ name: String, bodies: Int? = nil, threads: Int = 1) {
         self.name = name
-        world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: threads)
+        world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: max(24_000, (bodies ?? 0) * 11 / 10), threads: threads)
         switch name {
         case "day": people(bodies ?? 9000)
-        case "outbreak": people(9000); cues = Self.sources.map { (1650, .outbreak(at: $0, count: (bodies ?? 10_000) / 4)) }
+        case "outbreak": people(9000); cues = [(1560, .outbreak(at: Self.sources[0], count: (bodies ?? 10_000) * 7 / 10)), (1900, .outbreak(at: Self.sources[2], count: (bodies ?? 10_000) * 3 / 10))]
         case "battle":
             let all = bodies ?? 20_000; people(all * 9 / 20)
             world.step(input)
@@ -54,7 +54,7 @@ final class Scene {
                 guard let id = world.spawn(.civilian, near: i % 2 == 0 ? [40, 2, 0] : [40, 94, 0], spread: 28) else { continue }
                 world.store.columns.goal[Int(id.index)] = UInt16(1 - i % 2)
             }
-        case "giant": people(bodies ?? 9000); cues = [(60, .kaiju(target: 3))]
+        case "giant": people(bodies ?? 9000); cues = [(1500, .kaiju(target: 3))]
         default: fatalError("unknown scene \(name)")
         }
     }
@@ -77,6 +77,8 @@ final class Scene {
 func bench(_ name: String, bodies: Int?, threads: Int) {
     let scene = Scene(name, bodies: bodies, threads: threads), w = scene.world, clock = ContinuousClock()
     for _ in 0..<150 { scene.step() }
+    if name == "battle" { var n = 0; while w.population < (bodies ?? 20_000) * 199 / 200, n < 3000 { scene.step(); n += 1 } }      // Until all have come up.
+    while w.pathsBuilding { scene.step() }
     w.timed = true
     var total: [Double] = [], own: [Double] = [], by: [[Double]] = Array(repeating: [], count: 7)
     let before = counters()
@@ -160,7 +162,7 @@ func stuck(_ name: String, seconds: Int) {
         for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
             let p = c.place[i]
             if c.flags[i].contains(.lingering) || simd_distance(p, mark[i]) > 0.5 { mark[i] = p; since[i] = t }
-            worst = max(worst, t - since[i]); if t - since[i] > limit { over.insert(i) }
+            worst = max(worst, t - since[i]); if t - since[i] > limit, over.insert(i).inserted, over.count < 6 { print("  held at", p, "goal", c.goal[i], "clear", w.footing.view.clearance(p, c.height[i]), "press", w.crowding(p), "t", t / 30) }
             let s = p.y < 8 ? 1 : (p.y > 88 ? 2 : 0); if s != 0 { if side[i] != 0, side[i] != s { passes += 1 }; side[i] = s }
         }
         if t % 3600 == 0 { inside = (0..<w.store.rows).filter { c.place[$0].y > 8 && c.place[$0].y < 88 && abs(c.place[$0].x - 40) < 2 }.count
@@ -252,7 +254,7 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.0, kCVPixelBufferHeightKey as String: size.1])
     writer.add(track); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 1500 : 30) { scene.step() }
+    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 1500 : name == "giant" ? 1560 : name == "bridge" ? 1500 : 30) { scene.step() }
     for f in 0..<seconds * 30 {
         try autoreleasepool {
             scene.step()
@@ -277,10 +279,15 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     print("\(path) \(seconds) s, \(scene.world.population) bodies at the end, status \(writer.status.rawValue)")
 }
 
+// Ask for the fast cores, as the app's simulation thread will.
+pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 let a = CommandLine.arguments
 switch a.count > 1 ? a[1] : "" {
 case "bench": a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
 case "look": look(a[2], seconds: Int(a[3])!)
+case "hash":        // The full load on 1, 2 and 4 threads: every step's hash must agree.
+    let runs = [1, 1, 2, 4].map { t in let s = Scene("battle", threads: t); return (0..<Int(a[2])!).map { _ in s.step(); return s.world.stateHash } }
+    for (r, t) in zip(runs, [1, 1, 2, 4]) { print("\(t) threads: first difference", zip(r, runs[0]).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? "none", "last hash", r.last!) }
 case "stuck": stuck(a[2], seconds: Int(a[3])!)
 case "lanes": lanes(seconds: a[2...].compactMap(Int.init))
 case "map": map(a[2], seconds: Int(a[3])!)
