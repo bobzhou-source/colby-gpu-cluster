@@ -55,6 +55,17 @@ struct Cut: Equatable {
             if burnt { painted[s.at] = true } } }
 }
 
+/// A condition that can also be tried, which NSCondition cannot.
+private final class PoolGate: @unchecked Sendable {
+    private let mutex = UnsafeMutablePointer<pthread_mutex_t>.allocate(capacity: 1), condition = UnsafeMutablePointer<pthread_cond_t>.allocate(capacity: 1)
+    init() { pthread_mutex_init(mutex, nil); pthread_cond_init(condition, nil) }
+    deinit { pthread_cond_destroy(condition); pthread_mutex_destroy(mutex); condition.deallocate(); mutex.deallocate() }
+    func lock() { pthread_mutex_lock(mutex) }
+    func tryLock() -> Bool { pthread_mutex_trylock(mutex) == 0 }
+    func unlock() { pthread_mutex_unlock(mutex) }
+    func wait() { pthread_cond_wait(condition, mutex) }
+    func broadcast() { pthread_cond_broadcast(condition) }
+}
 /// Fixed GPU memory for the bricks of every model. Coarse levels stay, fine ones come and go with the view,
 /// and a damaged instance owns only the bricks a blow has changed.
 final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is guarded by `gate`
@@ -73,7 +84,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private struct Solid { var grid: [UInt32], masks: [UInt32], used: Int; var bytes: Int { (grid.count + masks.count) * 4 } }
 
     let models, grid, bricks, attrs, indices: MTLBuffer, limit: Int
-    private let gate = NSCondition(), shipped: BakeFile?, cache: URL?, capacity: [Int], coarse = DispatchQueue(label: "voxel.coarse", qos: .userInitiated)
+    private let gate = PoolGate(), shipped: BakeFile?, cache: URL?, capacity: [Int], coarse = DispatchQueue(label: "voxel.coarse", qos: .userInitiated)
     private var free: [[Range<Int>]] = [], records: [Int] = [], live: [ObjectIdentifier: Entry] = [:]
     private var units: [Int: Unit] = [:], ids: [ModelID: Int] = [:], contents: [ContentHash: Unit] = [:], nextNumber = 0
     private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, mostWorkers = 3, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
@@ -318,7 +329,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
 
     /// Without `waits`, skipped when a loader holds the pool just then. Nothing leaves meanwhile, because blocks only come to rest as this counts frames, and what is still wanted is asked for again next frame.
-    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { if waits { gate.lock() } else if !gate.try() { return }; defer { gate.unlock() }; do {
+    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { if waits { gate.lock() } else if !gate.tryLock() { return }; defer { gate.unlock() }; do {
         wake(); if now > frame { frame = now; refusedAsks = [] } // blocks come to rest as frames pass
         queue.removeAll(keepingCapacity: true)
         for (i, list) in [shown, wanted].enumerated() { for w in list { guard let u = units[w.number], w.level >= 0, w.level <= Bricks.coarsest else { continue }; u.idle = false; (u.base ?? u).placed = frame

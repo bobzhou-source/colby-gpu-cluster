@@ -256,7 +256,6 @@ public final class EngineRenderer: VoxelRenderer {
             for t in list { let k = ring(t); if k < last { out.append(t) } else if k == last, spare > 0 { spare -= 1; out.append(t) } }
             return out }
         let traced = nearest(work, room), sunned = nearest(sunOnly, max(0, room - traced.count))
-        if work.count > room { work.sort { away($0) < away($1) } }; let traced = Array(work.prefix(room)), left = max(0, room - traced.count); if sunOnly.count > left { sunOnly.sort { away($0) < away($1) } }; let sunned = Array(sunOnly.prefix(left))
         for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~Need.sun | Need.light }
         // Outlines read their neighbours, so a retraced tile relights the ring around it. A mover's tiles already reach that far beyond it.
         var ring = [Bool](repeating: false, count: needs.count); for t in traced { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] where inView(t &+ d) { ring[at(t &+ d)] = true } }
