@@ -109,6 +109,7 @@ public final class EngineRenderer: VoxelRenderer {
         guard let store = BrickPool(device: device, bake: .bundled(), cache: cache, megabytes: 90) else { throw CocoaError(.fileReadNoSuchFile) }
         try self.init(device: device, store: store, library: library) }
 
+    public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
     private var clock = 0.0, lastScale: CGFloat?, lastSide: Int?, turnedAt = -1.0
     public func sleep() { (rays, spare, layer, picture, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep() }
