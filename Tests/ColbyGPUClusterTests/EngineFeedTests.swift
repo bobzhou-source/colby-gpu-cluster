@@ -53,13 +53,14 @@ struct FeedReplay {
 
     private func run(_ name: String, _ snapshot: ClusterSnapshot, t: Double = 0.5, seconds: Double = 60, show: CityFantasyShowcase? = nil) {
         let city = City(snapshot, t: t), feed = CityEngineFeed(), steps = Int(seconds * 12), clock = ContinuousClock()
-        var replay = FeedReplay(), times: [Double] = [], sizes: [Int] = [], counts: [Int] = [], first = 0.0, firstBytes = 0, last: CityEngineFeed.Input?, tally: [String: Int] = [:]
+        var replay = FeedReplay(), times: [Double] = [], sizes: [Int] = [], counts: [Int] = [], first = 0.0, firstBytes = 0, last: CityEngineFeed.Input?, tally: [String: Int] = [:], puts: [String: Int] = [:]
         for i in 0...steps { let input = city.input(Double(i) / 12, show: show); last = input
             var changes: [SceneChange] = []
             let took = clock.measure { changes = feed.update(input) }, ms = Double(took.components.attoseconds) / 1e15 + Double(took.components.seconds) * 1000, bytes = FeedReplay.bytes(changes)
             replay.apply(changes)
             if i == 0 { (first, firstBytes) = (ms, bytes) } else { times.append(ms); sizes.append(bytes); counts.append(changes.count)
-                for c in changes { let k = switch c { case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"; case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" }; tally[k, default: 0] += 1 } } }
+                for c in changes { let k = switch c { case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"; case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" }; tally[k, default: 0] += 1
+                    if case let .put(id, _) = c, let kind = feed.kind(of: id) { puts["\(kind)", default: 0] += 1 } } } }
         let again = feed.update(last!)
         XCTAssertTrue(again.isEmpty, "\(name): the same input twice gave \(again.count) changes")
         var fresh = FeedReplay(); let whole = CityEngineFeed(); fresh.apply(whole.update(last!))
@@ -79,6 +80,8 @@ struct FeedReplay {
           ms per step: median \(String(format: "%.3f p95 %.3f worst %.3f", pick(times, 0.5), pick(times, 0.95), times.max()!))
           changes per step: median \(pick(counts.map(Double.init), 0.5)) p95 \(pick(counts.map(Double.init), 0.95)); bytes: median \(pick(sizes.map(Double.init), 0.5)) p95 \(pick(sizes.map(Double.init), 0.95)) worst \(sizes.max()!)
           by change: \(tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+          parts (ms per run x runs): \(feed.spent.sorted { $0.value.seconds > $1.value.seconds }.map { "\($0.key) \(String(format: "%.3f", $0.value.seconds * 1000 / Double($0.value.runs)))x\($0.value.runs)" }.joined(separator: ", "))
+          puts by kind: \(puts.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
         """) }
 
     func testColbyMinute() { run("colby day", CityScenario.fixture(.colby, date: SmallCity.now)) }

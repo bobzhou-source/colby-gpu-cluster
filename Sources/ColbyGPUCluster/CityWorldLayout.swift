@@ -4225,6 +4225,9 @@ final class CityEngineFeed {
   /// Two placements in one step claimed the same id. Always a bug; the audit asserts zero.
   private(set) var collisions: [String] = []
   private(set) var modelsBuilt = 0
+  /// Seconds spent per part, and how often it was rebuilt. For the audit.
+  private(set) var spent: [String: (seconds: Double, runs: Int)] = [:]
+  private func timed<T>(_ part: String, _ body: () -> T) -> T { let t = DispatchTime.now().uptimeNanoseconds; defer { spent[part, default: (0, 0)].seconds += Double(DispatchTime.now().uptimeNanoseconds - t) * 1e-9; spent[part]!.runs += 1 }; return body() }
   private var slots: [InstanceID: Slot] = [:], members: [Cell: [InstanceID]] = [:], fresh: [InstanceID] = []
   private var cell = Cell.ground, turn: UInt32 = 0, out: [SceneChange] = []
   private var models: [ModelID: Known] = [:], lampGroups: [String: [UInt16]] = [:], posed: [ModelID: UInt32] = [:]
@@ -4254,23 +4257,23 @@ final class CityEngineFeed {
       layout = input.paths.agentLayoutID
       (plotKey, isleKey, streetKey, forestKey, plan, land) = (nil, nil, nil, nil, nil, nil)
       stillStep = .min }
-    let s = step(input), world = s.world
+    let s = timed("setup") { step(input) }, world = s.world
     if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t); build(.ground) { ground(s) } }
-    let forest = ForestKey(s); if forestKey != forest { forestKey = forest; build(.forest) { self.forest(s) } }
-    let street = StreetKey(s); if streetKey != street { streetKey = street; build(.street) { self.street(s) }; build(.water) { waterside(s) }; build(.bridge) { bridge(s) } }
-    let plots = PlotKey(s), plotsChanged = plotKey != plots
-    if plotsChanged { plotKey = plots; plotMotion.removeAll(); capture(.plots) { build(.plots) { for p in input.scape.sortedPlots where !p.isCivic { plot(s, p) } } } }
+    let forest = ForestKey(s); if forestKey != forest { forestKey = forest; timed("forest") { build(.forest) { self.forest(s) } } }
+    let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s) }; build(.bridge) { bridge(s) } } }
+    let plots = PlotKey(s), plotsChanged = timed("key") { plotKey != plots }
+    if plotsChanged { plotKey = plots; plotMotion.removeAll(); timed("plots") { capture(.plots) { build(.plots) { for p in input.scape.sortedPlots where !p.isCivic { plot(s, p) } } } } }
     let isles = IsleKey(s, plots)
-    if isleKey != isles { isleKey = isles; isleMotion.removeAll(); capture(.isles) { build(.isles) { for p in input.scape.sortedPlots where p.isCivic { isle(s, p) } } } }
-    build(.moving) { for move in plotMotion { move(s) }; for move in isleMotion { move(s) }; moving(s) }
-    build(.cast) { cast(s) }
+    if isleKey != isles { isleKey = isles; isleMotion.removeAll(); timed("isles") { capture(.isles) { build(.isles) { for p in input.scape.sortedPlots where p.isCivic { isle(s, p) } } } } }
+    build(.moving) { timed("gear") { for move in plotMotion { move(s) }; for move in isleMotion { move(s) } }; timed("moving") { moving(s) } }
+    timed("cast") { build(.cast) { cast(s) } }
     plumes += fixed[.plots] ?? []; plumes += fixed[.isles] ?? []
     // Lamps that stand still are gathered on world ticks; the rest every step. Same rules as the painter: gatherLights.
     let p = wholePlan(input)
     if plotsChanged || stillStep != world.step { stillStep = world.step
-      let quiet = voxelFrame(input), r = renderer(input, quiet)
-      r.gatherLights(into: quiet, plan: p, frame: input.frame, date: input.date, stationary: true); still = quiet.engineLamps }
-    s.r.gatherLights(into: s.field, plan: p, frame: input.frame, date: input.date, stationary: false)
+      timed("still lights") { let quiet = voxelFrame(input), r = renderer(input, quiet)
+        r.gatherLights(into: quiet, plan: p, frame: input.frame, date: input.date, stationary: true); still = quiet.engineLamps } }
+    timed("lights") { s.r.gatherLights(into: s.field, plan: p, frame: input.frame, date: input.date, stationary: false) }
     let lamps = (still + s.field.engineLamps).map(Self.light)
     if lamps != lights { lights = lamps; out.append(.lights(lamps)) }
     let now = Self.sky(s); if now != sky { sky = now; out.append(.sky(now)) }
@@ -4360,7 +4363,7 @@ final class CityEngineFeed {
   /// Poses keep arriving for as long as people walk. Past this many, the ones nobody has worn for a while go.
   private static let poseLimit = 1024, poseIdle: UInt32 = 120
   private func pose(_ key: String, _ build: () -> CityVoxelStack) -> ModelID { let id = model(key, build); posed[id] = turn; return id }
-  private func retirePoses() { guard posed.count > Self.poseLimit else { return }
+  private func retirePoses() { guard !out.isEmpty, posed.count > Self.poseLimit else { return }
     let spare = posed.filter { turn &- $0.value > Self.poseIdle }.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.prefix(posed.count - Self.poseLimit)
     for (id, _) in spare { posed[id] = nil; models[id] = nil; out.append(.define(id, [])) } }
 
