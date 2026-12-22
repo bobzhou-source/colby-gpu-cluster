@@ -257,8 +257,8 @@ struct IslandRelic: Equatable, Sendable {
     let razed: Set<Int>
     var rect: CGRect { center.citySquare(radius) }
     static let height: CGFloat = 9
-    init(plot: CityPlot, order: Int) {
-        let form = plot.civicLandform, w = form.w, d = form.d, type = plot.civicArchetype
+    init(plot: CityPlot) {
+        let form = plot.civicLandform, order = plot.breakOrder, w = form.w, d = form.d, type = plot.civicArchetype
         let halls = (type.halls + [type.silo]).map { $0.footprint.cityInset(-0.35) }
         var found: (CGPoint, CGFloat)?
         search: for r in [CGFloat(2.7), 2.2, 1.7, 1.2, 0.9] {
@@ -811,6 +811,8 @@ struct CityPlot: Identifiable, Sendable {
     var civicLandform: CivicLandform { landform! }
     var mode: SiteState.Mode { facts.mode }
     fileprivate(set) var buildings: [BuildingSpec]
+    /// Which way this machine's island breaks when it dies.
+    fileprivate(set) var breakOrder = 0
     let hasCrane: Bool, trees: [Tree], shops: [ShopSpec], isOODCivic, isDebugCivic: Bool
     init(node: ClusterNode, bindingConfidence: BindingConfidence = .hostOnly, gres: GPUResource? = nil,
          gpuIndex: Int, gpuCount: Int, plotID: String? = nil, x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat,
@@ -1191,7 +1193,6 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                                                         dy: fixtureOffset(prefix, "y", roof.bd / 2 - inset))) } }
 struct CityScape: Sendable { let layoutID = UUID()
     private(set) var observationID = UUID()
-    let islandBreaks: [String: Int]
     private(set) var plots, sortedPlots: [CityPlot], allocations: AllocationLedger
     private let drawOrder: [Int]
     func groundZ(x: CGFloat, y: CGFloat) -> CGFloat { worldLayout.podiumContains(CGPoint(x: x, y: y)) ? CityScale.plotSlabHeight : 0.05 }
@@ -1215,13 +1216,13 @@ struct CityScape: Sendable { let layoutID = UUID()
     private let entryPaths: [String: CityLine]
     fileprivate init(plots: [CityPlot], blocks: [CityBlock], allocations: AllocationLedger, streets: (gpu: [CityLine], civic: [CityLine]),
                      grid: CityAtlasLayout.RoadGrid, worksGate: CGPoint?) {
-        (self.plots, self.blocks, self.allocations, self.worksGate) = (plots, blocks, allocations, worksGate)
         // Machines of one model break differently. Their order within the model picks the break, so no two neighbours repeat.
-        var seen: [CivicLandform.Kind: Int] = [:]
-        islandBreaks = Dictionary(uniqueKeysWithValues: plots.lazy.filter(\.isCivic).sorted { ClusterNode.nameOrder($0.node, $1.node) }.map { plot in
-            let kind = plot.civicLandform.kind, order = seen[kind, default: 0]
+        var plots = plots, seen: [CivicLandform.Kind: Int] = [:]
+        for i in plots.indices.filter({ plots[$0].isCivic }).sorted(by: { ClusterNode.nameOrder(plots[$0].node, plots[$1].node) }) {
+            let kind = plots[i].civicLandform.kind, order = seen[kind, default: 0]
             seen[kind] = order + 1
-            return (plot.id, order + CivicLandform.Kind.allCases.firstIndex(of: kind)! * 2) })
+            plots[i].breakOrder = order + CivicLandform.Kind.allCases.firstIndex(of: kind)! * 2 }
+        (self.plots, self.blocks, self.allocations, self.worksGate) = (plots, blocks, allocations, worksGate)
         let depths = plots.lazy.map { IsoProjection.sortKey(x: $0.x, y: $0.y) }
         let order = depths.indices.sorted { depths[$0] < depths[$1] }
         (drawOrder, sortedPlots) = (order, order.map { plots[$0] })
@@ -2056,8 +2057,9 @@ enum CityScale {
     enum Vehicle: String, CaseIterable { case sedan, taxi, van, serviceTruck
         private var extent: Extent {
             switch self {
-            case .sedan, .taxi:
-                Extent(voxels(metres: 4.5), voxels(metres: 1.9), voxels(metres: 1.6) + (self == .taxi ? 4 : 0))
+            // The hulls are sculpted for these exact sizes. Fitting them to real metres squashed the cars.
+            case .sedan: Extent(76, 32, 24)
+            case .taxi: Extent(76, 32, 28)
             case .van, .serviceTruck:
                 Extent(voxels(metres: self == .van ? 6 : 6.125), voxels(metres: 2.48), voxels(metres: 2.26)) } }
         static let maximumTurningRadius = serviceTruck.turningRadius

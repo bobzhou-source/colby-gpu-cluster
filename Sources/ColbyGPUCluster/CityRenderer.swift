@@ -1340,7 +1340,7 @@ extension CityRenderer {
       return context.translated(offset.shifted(0, -slabZ * Iso.fz)) }
     func box(_ r: CGRect, height: CGFloat) -> WorldBox { .init(x: plot.x + r.minX, y: plot.y + r.minY, w: r.width, d: r.height, z0: slabZ, z1: slabZ + height) }
     func localTree(_ tree: Tree) -> Tree { Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size) }
-    let relic = crashed && !decay.footingsOnly ? IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0) : nil
+    let relic = crashed && !decay.footingsOnly ? IslandRelic(plot: plot) : nil
     func paintRelic(_ context: inout CityInk, _ relic: IslandRelic, cast: Bool) {
       let kind = plot.civicLandform.kind, key = "island.relic.\(kind.rawValue).\(relic.order).\(Units.texels(relic.radius))", at = relic.center.cityProjection
       if cast { return caster.drawVoxelShadow(context: &context, key: key, at: at) { Civic.relic(kind, relic) } }
@@ -1368,7 +1368,7 @@ extension CityRenderer {
         field.drawPools(context: &lit, receiver: deck) { ink in
           // The island receiver already includes the deck transform.
           var receiver = ink.translated(offset.shifted(0, -slabZ * Iso.fz))
-          for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true { switch mass.form {
+          for (index, mass) in civic.masses.enumerated() where !mass.footprint.isNull { switch mass.form {
             case .shell, .rubble:
               for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed || ruinTier(for: plot) == nil) }
             case .intact, .scaffold:
@@ -1390,7 +1390,7 @@ extension CityRenderer {
         var body = deckContext(receiver)
         Stack.withHeroLightOriginOffset(offset, worldZ: slabZ) { paint(&body) }
         finish?(&body, &world) } }
-    for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true {
+    for (index, mass) in civic.masses.enumerated() {
       switch mass.form {
       case .shell, .rubble:
         enqueueRuin(&queue, civic.id, footprint: mass.footprint, floorZ: slabZ, walls: mass.solids, cold: crashed || ruinTier(for: plot) == nil, visible: visible, target: target, part: index, transform: deckShear)
@@ -2294,7 +2294,7 @@ extension CityRenderer {
       let pivot = Iso.project(plot.middle, z)
       casts.append((cast, pivot)); reach = reach.union(Iso.bounds(cast.silhouette, at: pivot, scale: scale)) }
     guard !casts.isEmpty else { return }
-    context.still(casts.map { Cast(source: $0.stamp.id, x: $0.pivot.x, y: $0.pivot.y, opacity: alpha) }, covering: reach.intersection(canyon.paint.waterBounds)) { ink in
+    context.still([AnyHashable(scape.layoutID)] + casts.map { AnyHashable(Cast(source: $0.stamp.id, x: $0.pivot.x, y: $0.pivot.y, opacity: alpha)) }, covering: reach.intersection(canyon.paint.waterBounds)) { ink in
       let water = ink.clipped(canyon.paint.water).shaded(alpha)
       for (stamp, pivot) in casts { stamp.draw(in: water, at: pivot, scale: scale, frame: voxelFrame) } } }
   private static let chasmMistBanks: [(x: Double, y: CGFloat, pace: Double, scale: CGFloat, flip: Bool)] = (0..<9).map { index in
@@ -2398,9 +2398,10 @@ extension CityRenderer {
     let dimensions = "\(w).\(d).\(variant).k\(kind.rawValue).\(form.banks).\(form.modules)"
     if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, wear = power.wear(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded())
-      let relic = IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0)
-      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water).b\(relic.order)") {
-        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form, relic: relic) }
+      // The floor breaks away only once the halls that stood on it are gone.
+      let relic = IslandRelic(plot: plot), fallen = pose.wreck > 0.5
+      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water).b\(relic.order).\(fallen)") {
+        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form, relic: relic, fallen: fallen) }
       return (wreck, w, d, variant, .idle, 0) }
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
     let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
@@ -2409,7 +2410,7 @@ extension CityRenderer {
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded()))
     // One container on the quay for every busy core.
-    let freight = kind == .pier ? min(16, plot.facts.cpu?.allocated ?? 0) : 0
+    let freight = kind == .pier ? max(0, plot.facts.cpu?.allocated ?? 0) : 0
     let economy = power.economy(plot.id)
     let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water).q\(freight)" + economy.key) {
       Stack.sculpt(Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era,

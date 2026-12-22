@@ -258,11 +258,11 @@ enum CityVoxelProps {
     IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight).forEachCrystal(count: count, visit) }
   static let crashedIslandCourtRadius: CGFloat = 3.5
   static func crashedIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype,
-                            wear: Wear, waterZ: Int, landform: CivicLandform? = nil, relic: IslandRelic? = nil) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+                            wear: Wear, waterZ: Int, landform: CivicLandform? = nil, relic: IslandRelic? = nil, fallen: Bool = false) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
     let erosion = Curve.ss(0, 0.90, wear), age = Int((4 * erosion).rounded()), x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = CityScale.density(Scale.islandScale)
     let cols = max(1, width / 10), rows = max(1, depth / 7), court = CGPoint.zero.citySquare(crashedIslandCourtRadius * density)
     let courtMargin = court.cityInset(-10)
-    let supports = CityVoxelCivic.massFootprints(archetype).enumerated().filter { relic?.razed.contains($0.offset) != true }.map(\.element).map {
+    let supports = CityVoxelCivic.massFootprints(archetype).enumerated().filter { !fallen || relic?.razed.contains($0.offset) != true }.map(\.element).map {
       CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density) }
       + (relic.map { [$0.rect.cityInset(-0.5)] } ?? []).map { CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density) }
     let shape = relic.map { $0.order % 8 }

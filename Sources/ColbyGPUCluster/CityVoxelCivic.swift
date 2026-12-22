@@ -134,9 +134,11 @@ enum CityVoxelCivic {
         let cut = condition.progress.map { Units.texels(type.maxHeight * CGFloat($0) / 8) }
         let collapsed = StructuralDamage.collapsed(ruin, condition.decay, crashed: condition.crashed)
         let halls = type.halls, all = halls + [type.silo], landform = plot.civicLandform
+        let relic = condition.crashed && !condition.decay.footingsOnly ? IslandRelic(plot: plot) : nil
         var masses: [BuildingPlan.Mass] = all.indices.map { i in
             let mass = all[i], rect = mass.footprint.offsetBy(dx: plot.x, dy: plot.y)
             let part: BuildingPlan.CivicPart = i == halls.count ? .silo : .hall(i)
+            if relic?.razed.contains(i) == true { return .init(form: .rubble, footprint: .null, solids: [], civicPart: part) }
             if let damaged = condition.damagedMass(rect, z: z, height: Units.texels(mass.h),
                 entrance: model.doorways.first { $0.door.mass == i }.map { plot.x + $0.door.centerX } ?? rect.midX,
                 tier: ruin, part: part) { return damaged }
@@ -162,6 +164,8 @@ enum CityVoxelCivic {
                 : cut != nil ? .scaffold(top) : .intact(top)
             masses.append(.init(form: state, footprint: rect, solids: boxes, civicPart: .landmark(group)))
         }
+        // The relic stands on no floor of its own: drawn as one piece, solid to anyone who walks into it.
+        if let relic { masses.append(.init(form: .rubble, footprint: .null, solids: [relic.rect.offsetBy(dx: plot.x, dy: plot.y).cityBox(z, z + IslandRelic.height / 3)])) }
         let solids = masses.flatMap(\.solids), bounds = BuildingPlan.envelope(solids)
         let top = Units.texels((bounds?.maxZ ?? z) - z)
         let form: BuildingPlan.Form = solids.isEmpty ? .rubble : collapsed ? .shell(ruin ?? .collapsed, top) : cut != nil ? .scaffold(top) : .intact(top)
