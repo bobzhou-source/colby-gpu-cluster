@@ -1898,6 +1898,20 @@ extension EngineScene {
     /// The popover closed. Keep nothing that can be made again.
     func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep(); populated = false }
 
+    /// Milliseconds one simulation step costs once everything has loaded: telling the feed, the main thread, and the GPU. Nil: no target.
+    func bench(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> (feed: Double, cpu: Double, gpu: Double)? {
+        let (w, h) = scene.pixels
+        if benched == nil { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            (d.usage, d.storageMode) = ([.renderTarget, .shaderRead, .shaderWrite], .private); benched = engine.queue.device.makeTexture(descriptor: d) }
+        guard let target = benched, let commands = engine.queue.makeCommandBuffer() else { return nil }
+        let start = CACurrentMediaTime(), changes = feed.update(input), told = CACurrentMediaTime()
+        apply(changes)
+        _ = draw(scene, into: target, time: scene.frame.beat, budget: 6, commands)
+        commands.commit()
+        let drawn = CACurrentMediaTime()
+        commands.waitUntilCompleted()
+        return ((told - start) * 1000, (drawn - told) * 1000, (commands.gpuEndTime - commands.gpuStartTime) * 1000) }
+    private var benched: MTLTexture?
     /// Milliseconds a capture may spend per pass: enough to finish every tile.
     private static let unhurried = 10_000.0
     /// One finished picture, for captures.
