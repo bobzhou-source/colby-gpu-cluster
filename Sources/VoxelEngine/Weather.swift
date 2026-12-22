@@ -29,7 +29,7 @@ final class WeatherPass: EnginePass {
     /// Mist on the water, the veil of a storm, and the wash of a lightning flash, each 0...1.
     static func haze(_ s: Sky) -> SIMD4<Float> {
         let storm = min(1, max(s.rain, s.snowfall)), still = max(0, 1 - simd_length(s.wind) / 3)
-        return SIMD4(min(1, 0.35 * storm + 0.35 * s.overcast * still + 0.3 * s.night * still), 0.07 * min(1, max(0, (s.overcast - 0.3) / 0.6)) + 0.12 * max(0, s.snowfall - 0.6), 0.16 * min(1, s.flash), 0) }
+        return SIMD4(min(1, 0.35 * storm + 0.35 * s.overcast * still), 0.07 * min(1, max(0, (s.overcast - 0.3) / 0.6)) + 0.12 * max(0, s.snowfall - 0.6), 0.16 * min(1, s.flash), 0) }
 
     func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {
         let s = c.sky; var amount = Self.haze(s)

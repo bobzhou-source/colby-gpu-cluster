@@ -13,12 +13,17 @@ static inline float fxStep(float a, float b, float x) { float t = saturate((x - 
 
 // Rows of ripple shift what the water mirrors sideways, so an edge never reflects as a straight line.
 static inline float fxSway(float row) { return 0.09 * sin(row * 0.9 + 1.3 * sin(row * 0.37)) + 0.05 * sin(row * 0.31); }
-kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* traced [[buffer(3)]],
-                     uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
-  uint2 P = traced[g.x] * 16 + l.xy; uint k = rayAt(P, F); Ray h = rays[k]; if (h.b != 0 || !(h.info & WATER)) return;
+// Finds what each water sample mirrors, and notes per tile whether it holds water: 0 none, 1 some, 2 nothing else.
+kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* traced [[buffer(3)]], device uint* kinds [[buffer(4)]], threadgroup atomic_uint& count [[threadgroup(0)]],
+                     uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]], uint n [[thread_index_in_threadgroup]]) {
+  uint2 T = traced[g.x], P = T * 16 + l.xy; uint k = rayAt(P, F); Ray h = rays[k];
+  if (n == 0) atomic_store_explicit(&count, 0, memory_order_relaxed); threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (h.info & WATER) atomic_fetch_add_explicit(&count, 1, memory_order_relaxed); threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (n == 0) { uint c = atomic_load_explicit(&count, memory_order_relaxed); uint2 t = T % (F.size.xy >> 4); kinds[t.y * uint(F.origin.w) + t.x] = c == 0 ? 0 : c == 256 ? 2 : 1; }
+  if (h.b != 0 || !(h.info & WATER)) return;
   float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE);
-  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; Ray m = {0, 0, 0, 0}; Found f = alongMirror(p + float3(shift, -shift, 0.5), F, S); if (f.brick) m = describe(f, S);
-  rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
+  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; Found f = alongMirror(p + float3(shift, -shift, 0.5), F, S); if (!f.brick) return;
+  Ray m = describe(f, S); rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x35536B, 0x35536B, 0x35536B, 0x5F86A0, 0xB9CBD8};
@@ -39,13 +44,19 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.75, gloss + (found ? air.x * over * 0.8 : 0)); // after dark a lit window is brighter than the water around it
   float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
 
-struct FxScreen { float4 at [[position]]; };
-vertex FxScreen fxScreenVertex(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
+struct FxWaterV { float4 at [[position]]; uint calm [[flat]]; }; // calm: nothing solid near enough to foam
+static inline int fxFoam(float pitch, float breath) { return max(1, int(round((0.26 + 0.09 * breath) * 11 / pitch))); }
+// One quad per tile of samples; dry tiles vanish here, so land costs nothing.
+vertex FxWaterV fxWaterVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const uint* kinds [[buffer(6)]]) {
+  int side = F.origin.z; int2 low = F.origin.xy >> 4, high = (F.origin.xy + int2(A.view.xy) * side - 1) >> 4; int wide = high.x - low.x + 1; int2 T = low + int2(int(i) % wide, int(i) / wide); uint2 all = F.size.xy >> 4, t = uint2(T) % all;
+  if (kinds[t.y * uint(F.origin.w) + t.x] == 0) return { float4(-2, -2, 0, 1), 0 };
+  uint calm = float(fxFoam(fxPitch(F), 1) + 1) * fxPitch(F) / F.cam.z < 16; for (int y = -1; y <= 1 && calm; y++) for (int x = -1; x <= 1; x++) { uint2 q = uint2(T + int2(x, y) + int2(all)) % all; uint k = q.y * uint(F.origin.w) + q.x; if (kinds[k] != 2 || tiles[k] != 0) calm = 0; }
+  return { fxClip(float2((T + int2(v & 1, v >> 1)) * 16 - F.origin.xy) / float(side), A), calm }; }
 static inline Ray fxRay(float2 cell, constant Frame& F, device const Ray* kept, device const Ray* layer, device const ushort* tiles) { // the ray through the middle of an art pixel; clamped to the view's own torus
   return seenAt(uint2(max(0.0, floor((fxPoint(cell + 0.5, F) - F.cam.xy) / F.cam.z))), F, kept, layer, tiles); }
 
 // Ripples come in slow groups with still water between them. Each is one short level dash that opens, drifts and closes over some seconds.
-fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device atomic_uint& seen [[buffer(6)]]) {
+fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device atomic_uint& seen [[buffer(6)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (!(r.info & WATER)) { discard_fragment(); return 0; } float open = 1;
   if (all((uint2(in.at.xy) & 3) == 0)) atomic_store_explicit(&seen, 1, memory_order_relaxed); // the CPU learns that there is water in view
   if (F.origin.z == 2) open = (1 + float(bool(seenAt(P + uint2(1, 0), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + uint2(0, 1), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + 1, F, kept, layer, tiles).info & WATER))) / 4;
@@ -54,8 +65,8 @@ fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[bu
   float4 ink = 0; // premultiplied
 
   // Foam: where anything solid stands in the water, or the bank meets it. The line breathes; it does not blink.
-  float lap = sin(w.x * 0.41 + w.y * 0.31) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = max(1, int(round((0.26 + 0.09 * sin(t * 0.7 + lap * 2)) * 11 / pitch))); int touch = 0;
-  if (lap > (reach > 1 ? -0.5 : 0.45)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
+  float lap = sin(w.x * 0.41 + w.y * 0.31) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = fxFoam(pitch, sin(t * 0.7 + lap * 2)); int touch = 0;
+  if (!in.calm && lap > (reach > 1 ? -0.5 : 0.45)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
     for (int i = 0; i < 5 && touch < 2; i++) for (int n = 1; n >= 0; n--) { int far = n ? reach : max(1, reach / 2); if (n == 0 && far == reach) { touch = max(touch, touch ? 2 : 0); break; }
       int2 c = cell + way[i] * int2(far, max(1, far * 6 / 10)); Ray q = fxRay(float2(c), F, kept, layer, tiles); if (q.info & WATER || q.s < -1e8) { if (n) break; continue; }
       float z = q.s * RISE; if (n && !(fxRay(float2(cell - way[i] * (far + 3)), F, kept, layer, tiles).info & WATER)) break; // a puddle between two stones does not foam
