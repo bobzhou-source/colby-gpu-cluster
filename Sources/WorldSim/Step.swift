@@ -636,7 +636,7 @@ public final class CrowdWorld: Simulation {
             }
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
             put(i, CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
-                             posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks : 0))
+                             posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0))
         } }
         if timed { phases.poses = Double((clock.now - start).components.attoseconds) * 1e-15 }
     }

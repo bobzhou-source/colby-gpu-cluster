@@ -31,7 +31,7 @@ extension Life {
         }
         for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none { enlist(f, Int(armed[k])) }
         for s in 0..<squadCount where squads[s].count > 0 && (Int(f.step) + s) % 10 == 0 { decide(f, s, sides) }
-        for k in 0..<armedCount { obey(f, Int(armed[k])) }
+        for k in 0..<armedCount { let i = Int(armed[k]); if minds[i].has(Mind.lame), (f.step &+ UInt64(i)) & 7 == 0 { callForHelp(f, i) }; obey(f, i) }
     }
 
     /// Joins the nearest squad with room, or starts one.
@@ -123,8 +123,10 @@ extension Life {
         let to = minds[i].post - p, l = simd_length(to)
         // An arm's length off is near enough until it is time to move again.
         if l > (c.wish[i] == .zero ? 0.45 : 0.15), !waits, minds[i].act == .none {
-            order(f, i, to / l * min(q.bound > 0 ? 2 : 1.4, l * 4)); minds[i].stoop = 0
-            if target(f, i) == nil || q.bound > 0 { c.posture[i] = .running; if target(f, i) == nil { f.turn(i, to, 0.3) } }
+            // A bad leg: one long step, one short.
+            let lame = minds[i].has(Mind.lame), pace: Float = lame ? (c.stride[i] < 0x8000 ? 0.95 : 0.4) : (q.bound > 0 ? 2 : 1.4)
+            order(f, i, to / l * min(pace, l * 4)); minds[i].stoop = 0
+            if target(f, i) == nil || q.bound > 0 { c.posture[i] = lame ? .walking : .running; if target(f, i) == nil { f.turn(i, to, 0.3) } }
         } else {
             order(f, i, .zero)
             if c.posture[i] == .running || c.posture[i] == .walking { c.posture[i] = .standing }
@@ -165,5 +167,48 @@ extension Life {
             if v > best + 0.15, isFree(f, c.place[i], p, z) { best = v; cover = shield; minds[i].post = p }
         }
         minds[i].cover = cover
+    }
+
+    // MARK: Nobody is left behind
+
+    /// Badly hurt with the horde close by: the nearest comrade who is on his feet takes hold and pulls him away from it, behind
+    /// something solid if there is anything.
+    private func callForHelp(_ f: Frame, _ i: Int) {
+        let c = f.c, s = Int(minds[i].squad), p = c.place[i], z = c.height[i]
+        guard s < squadCount, c.health[i] < 170, !minds[i].has(Mind.helped), minds[i].act == .none || minds[i].act == .stagger, squads[s].threat < 14,
+              c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]), c.infection[i] == 0 else { return }
+        var best = -1, near: Float = 1.8
+        f.grid.near(p, 1.8) { k in
+            guard k != i, Self.isArmed(c.kind[k]), minds[k].side == minds[i].side, minds[k].generation == c.generation[k], minds[k].act == .none, !minds[k].has(Mind.lame),
+                  c.flags[k].isDisjoint(with: [.airborne, .stray, .limp]), c.posture[k] != .down, c.posture[k] != .rising else { return true }
+            let d = simd_distance(p, c.place[k]); if d < near { near = d; best = k }
+            return true
+        }
+        guard best >= 0 else { return }
+        var to: SIMD2<Float>?, worth: Float = 0
+        for k in 0..<12 {
+            let a = Float(k) * .pi / 6, way = SIMD2(cos(a), sin(a)); var v = -simd_dot(way, squads[s].front)
+            guard v > 0.3 else { continue }
+            let q = p + way * 3.4; guard isFree(f, p, q, z) else { continue }
+            if f.solids.trace(from: [q.x, q.y, z + 0.24], to: SIMD3(q.x, q.y, z + 0.24) + SIMD3(squads[s].front.x, squads[s].front.y, 0) * 1.6) != nil { v += 1 }
+            if v > worth { worth = v; to = q }
+        }
+        guard let to else { return }
+        watch(f, i, best); watch(f, best, i); minds[best].post = to; minds[i].stoop = 0; minds[best].stoop = 0; minds[best].burst = 0
+        begin(f, best, .dragging, 150); begin(f, i, .dragged, 0); minds[i].marks |= Mind.helped; tally.dragged += 1
+    }
+    /// Whether the one who pulls still does.
+    func helper(_ f: Frame, _ i: Int) -> Bool { target(f, i).map { minds[$0].act == .dragging && Int(minds[$0].target) == i } ?? false }
+    /// On his own again: he stays where he lies and goes on from there.
+    func release(_ f: Frame, _ i: Int) { minds[i].act = .none; minds[i].target = -1; minds[i].post = f.c.place[i]; order(f, i, .zero); f.c.posture[i] = .rising; f.c.timer[i] = 18 }
+
+    /// Backwards, bent over the one he has hold of.
+    func drag(_ f: Frame, _ i: Int, _ done: Bool) {
+        let c = f.c
+        guard let j = target(f, i), minds[j].act == .dragged, Int(minds[j].target) == i else { minds[i].act = .none; minds[i].target = -1; return }
+        let p = c.place[i], to = minds[i].post - p, far = simd_length(to), rope = p - c.place[j], l = simd_length(rope)
+        if done || far < 0.35 || l > 1.9 { minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
+        order(f, i, l > 0.7 ? .zero : to / far * 0.75); c.posture[i] = .walking; if l > 0.05 { f.turn(i, -rope, 0.4) }
+        order(f, j, l > 0.4 ? rope / l * min(1.1, (l - 0.4) * 5) : .zero); c.posture[j] = .pinned; if l > 0.05 { f.turn(j, rope, 0.3) }
     }
 }

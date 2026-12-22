@@ -18,7 +18,8 @@ public enum BodyKind: UInt8, Sendable, CaseIterable {
 public enum SizeClass: UInt8, Sendable, CaseIterable { case person, vehicle, giant }
 
 public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, striking, staggered, grabbed, down, rising, climbing, wading, seated, working, dead
-    /// Without a leg to stand on, pulling itself along by the arms. Pulled down and held there, still struggling.
+    /// Without a leg to stand on, pulling itself along by the arms. On the ground against its will: held down and struggling
+    /// (`phase` runs), or dragged away by a comrade (`phase` stands still).
     case crawling, pinned }
 
 /// What did the hurting.
