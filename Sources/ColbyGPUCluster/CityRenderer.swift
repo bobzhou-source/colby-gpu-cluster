@@ -803,8 +803,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
           stamp.paint(in: ctx, z: titanZ, center: nil, lights: lights, nearby: true, pick: pick) { part.model.stack } } }
       let body = layer(titan.body, after: titan.legs.map { layer($0.far) }), paint = titan.legs.map { layer($0.near, after: body) } ?? body
       queue.enqueue(.init("titan-ward", hit.anchor, box: titanBox, bounds: titanBounds)) { ctx in
-        if paintTitan { paint(&ctx)
-          titan.drawPupils(context: &ctx, at: titanAnchor, target: gaze, wake: titanWake, reduceMotion: reduceMotion) }
+        if paintTitan { paint(&ctx) }
         guard let wink else { return }
         let head = titan.headSocket(at: titanAnchor)
         drawTitanFallingLeaves(context: &ctx, from: Titan.shoulderCanopy(at: titanAnchor, wake: titanWake, winking: true, angle: angle), progress: wink, sample: sample)

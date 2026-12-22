@@ -389,7 +389,7 @@ enum CityVoxelProps {
     case .survey: (0x8E908C, 0x5E6470, 0x494F5A)
     case .pier: (0x86BCA6, 0x3B5A52, 0x2F4A44)
     case .mesa: (0x6B4535, 0x7A4A35, 0x4E3428)
-    case .crag: (0x57495A, 0x5A4C60, 0x3A3244)
+    case .crag: (0x7B6C7E, 0x786880, 0x564A60)
     } }
   /// Merge equal spans horizontally. The fine plate and the coarser keel share the same
   /// profile; neither is a texture stretched over the old rectangular lawn.

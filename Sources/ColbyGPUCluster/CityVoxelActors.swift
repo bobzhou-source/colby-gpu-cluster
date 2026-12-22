@@ -1211,15 +1211,6 @@ struct CityVoxelTitan {
   static func shoulderCanopy(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> CGPoint { point(.init(46, 2, shoulderZ(pose(wake, winking)) + 17), at: anchor, angle: angle) }
   static func shoulderPerches(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> [CGPoint] { let shoulder = shoulderZ(pose(wake, winking))
     return [point(SIMD3(-42, -14, shoulder + 19), at: anchor, angle: angle), point(SIMD3(36, -9, shoulder + 17), at: anchor, angle: angle)] }
-  func drawPupils(context: inout CityInk, at anchor: CGPoint, target: CGPoint?, wake: Double, reduceMotion: Bool) {
-    let normal = turned(.init(0, 1, 0)); guard awake, normal.x + normal.y > 0.1 else { return }
-    let grid = CityPixelGrid.detail, crisp = FillStyle(antialiased: false)
-    let width = 3 * grid.pitch, height = grid.snap(0.65 + 0.23 * CGFloat(lidStage))
-    for side in [-1, 1] where side > 0 || !wink { let center = Self.point(eye(side) &+ SIMD3(0, 0, 1), at: anchor, angle: yaw), shift = CityTitanGaze.pupilOffset(from: center, toward: target, wake: wake, reduceMotion: reduceMotion)
-      let iris = grid.rect(center.x + shift.x - width / 2, center.y + shift.y - 0.65, width, height)
-      context.fill(Path(iris), with: .color(Color(red: 0.25, green: 0.16, blue: 0.17)), style: crisp)
-      let glint = CGRect(origin: iris.origin, size: CGSize(width: grid.pitch, height: grid.pitch))
-      context.fill(Path(glint), with: .color(Color(red: 1, green: 0.95, blue: 0.73)), style: crisp) } }
   var lights: [CityPixelLight] { func light(_ p: Texel, _ color: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { CityPixelLight(position: turned(p), color: color, radius: radius, intensity: power) }
     let heart = light(heartSocket &+ SIMD3(0, 6, 0), rune, 20 + 7 * load, 0.18 + 0.80 * load)
     guard awake else { return [heart] }
@@ -1254,10 +1245,19 @@ struct CityVoxelTitan {
   private func face(_ c: inout Carving) { let x = -8, y = chinY, z = head
     c.stack.joint(.init(x - 17, y - 33, z - 15, 34, 34, 33, 0x737984, .stone), .init(x - 14, y - 24, z - 19, 28, 27, 10, 0x9DA4A1, .stone))
     c.rock(x, y - 17, z + 16, 20, 19, 8, 0x9FA6A0, moss: 15)
-    for side in [-1, 1] { let u = eye(side).x, closed = !awake || (side < 0 && wink)
-      c.stack.joint(.init(u - 8, y - 2, z - 6, 16, 5, 13, 0x252935), .init(u - 9, y - 4, z + 6, 18, 12, 6, 0xBDBBB0, .stone), .init(u - 7, y - 4, z - 10, 14, 10, 5, 0x889393, .stone))
-      c.stack.box(u - 6, y + 3, z - 1, 12, 2, closed ? 2 : lidStage + 3, closed ? 0xC98337 : 0xFFA02A, emission: closed ? 120 : max(glow, 190))
-      if !closed { c.stack.box(u - 3, y + 5, z, 6, 1, lidStage, 0xFFF59C, emission: 255) } }
+    // TEMP variants
+    let brow: UInt32 = 0xBDBBB0
+    switch ProcessInfo.processInfo.environment["CGC_EYES"] ?? "B" {
+    case "A":
+      c.stack.joint(.init(x - 17, y - 2, z - 4, 34, 4, 8, 0x3A3F4B), .init(x - 18, y - 4, z + 4, 36, 11, 7, brow, .stone))
+    case "C":
+      c.stack.joint(.init(x - 17, y - 2, z - 5, 34, 4, 10, 0x2C303B), .init(x - 18, y - 4, z + 5, 36, 11, 6, brow, .stone))
+      c.stack.box(x - 13, y + 2, z - 1, 26, 2, awake ? 4 : 2, awake ? 0xFFB44A : 0xD9913F, material: .glass, emission: awake ? 220 : 130)
+    default:
+      c.stack.joint(.init(x - 17, y - 2, z - 6, 34, 4, 12, 0x2C303B), .init(x - 18, y - 4, z + 6, 36, 11, 6, brow, .stone))
+      for side in [-1, 1] { let u = eye(side).x, shut = side < 0 && wink
+        c.stack.box(u - 4, y + 2, z - 4, 8, 2, shut ? 2 : awake ? 9 : 5, awake ? 0xFFB44A : 0xD9913F, material: .glass, emission: awake ? 220 : 130) }
+    }
     c.stack.joint(.init(x - 3, y + 1, z - 9, 6, 8, 17, 0xA9ADA6, .stone), .init(x - 8, y + 3, z - 14, 16, 2, 2, 0x363E4E))
     c.glyph(x, y + 1, z + 15, rune, glow) }
   private struct Carving { var stack = Voxels()
