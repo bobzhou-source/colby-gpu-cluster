@@ -4212,12 +4212,14 @@ final class CityEngineFeed {
   struct Input { let scape: CityScape, paths: CitySceneStaticPaths, frame: CityFrameState, sample: CityPalette.Sample
     var stages: [String: Int] = [:], date: Date, reduceMotion = false
     /// Seconds until the next publication. Movers arrive exactly then.
-    var interval: Float = 1.0 / 12 }
+    var interval: Float = 1.0 / 12
+    /// Device pixels per projected unit, and what is on screen. Small moving parts only move where they can be seen.
+    var density: CGFloat = 8, window: CGRect? = nil }
   enum Kind: UInt8, CaseIterable, Sendable { case terrain, forest, plotTree, podium, building, fittings, ruin, vacantLot, scaffold, roofGear, storefront, verge
     case island, islandHall, islandGear, relic, lamp, signal, furniture, plaza, cafe, festival, parking, camp, hospital, cluster, bridge, waterfront, shore
     case telemetry, skybridge, leisure, landingPad, compound, cordon, person, vehicle, wreck, boat, aircraft, giant, creature, meteor, spark }
   /// Owners of instances. A cell is rebuilt as a whole; whatever it no longer places is removed.
-  enum Cell: Hashable { case ground, forest, street, bridge, water, plots, isles, moving, cast }
+  enum Cell: Hashable { case ground, tree(Int), street, bridge, water, plot(Int), isle(Int), gear(Int), moving, cast }
   private struct Slot { var instance: Instance, kind: Kind, cell: Cell, turn: UInt32, edits: [Edit] }
   private struct Known { var stamp: UInt32, outline: Bool }
 
@@ -4232,18 +4234,24 @@ final class CityEngineFeed {
   private var cell = Cell.ground, turn: UInt32 = 0, out: [SceneChange] = []
   private var models: [ModelID: Known] = [:], lampGroups: [String: [UInt16]] = [:], posed: [ModelID: UInt32] = [:]
   private var lights: [Light]?, sky: Sky?, plumes: [Plume] = [], sent: [Plume]?
-  private var still: [CityPixelLight] = [], stillStep = Int.min
+  private var still: [CityPixelLight] = []
   private var land: SceneChange?
   private var plan: (layout: UUID, observation: UUID, plan: CityRenderPlan)?
-  private var plotKey: PlotKey?, isleKey: IsleKey?, streetKey: StreetKey?, forestKey: ForestKey?, layout: UUID?
-  private var plotMotion: [(Step) -> Void] = [], isleMotion: [(Step) -> Void] = [], fixed: [Cell: [Plume]] = [:]
+  private var cityKey: CityKey?, plotKeys: [Int: PlotKey] = [:], isleKeys: [Int: IsleKey] = [:], stillKey: StillKey?, streetKey: StreetKey?, forestKey: ForestKey?, layout: UUID?
+  private var touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
+  /// What turns, blinks or waves on one plot, and the plumes that rise from it until it is rebuilt.
+  private var gear: [Int: Gear] = [:], fixed: [Cell: [Plume]] = [:], motion: [(Step) -> Void] = []
+  private struct Gear { let bounds: CGRect, moves: [(Step) -> Void]; var resting = false }
   private var interval: Float = 0
 
   /// Everything one step reads.
-  struct Step { let input: Input, r: CityRenderer, field: CityVoxelFrame
+  struct Step { let input: Input, field: CityVoxelFrame; var r: CityRenderer
     var frame: CityFrameState { input.frame }
     var world: WorldSnapshot { input.frame.directives.world }
-    var time: Double { field.time }
+    /// Set while a part is out of sight: it then rests in one fixed pose.
+    var clock: Double? = nil
+    var time: Double { clock ?? field.time }
+    var detail: CityDetail { .init(scale: input.density, display: 1) }
     var night: Double { input.sample.night }
     var still: Bool { input.reduceMotion }
     var wind: Double { field.mood.wind } }
@@ -4255,22 +4263,36 @@ final class CityEngineFeed {
     out.removeAll(keepingCapacity: true); plumes.removeAll(keepingCapacity: true)
     if layout != input.paths.agentLayoutID { // A new city plan shares nothing with the old one.
       layout = input.paths.agentLayoutID
-      (plotKey, isleKey, streetKey, forestKey, plan, land) = (nil, nil, nil, nil, nil, nil)
-      stillStep = .min }
-    let s = timed("setup") { step(input) }, world = s.world
+      (cityKey, stillKey, streetKey, forestKey, plan, land) = (nil, nil, nil, nil, nil, nil)
+      let plots = input.scape.plots
+      propHosts = input.paths.placement.props.map { prop in prop.z < CityScale.plotSlabHeight ? nil : plots.first { !$0.isCivic && $0.footprint.contains(CGPoint(x: prop.x, y: prop.y)) }?.id }
+      for c in members.keys { build(c) {} }
+      members.removeAll(); gear.removeAll(); fixed.removeAll(); plotKeys.removeAll(); isleKeys.removeAll(); touched.removeAll() }
+    let s = timed("setup") { step(input) }, world = s.world, plots = input.scape.sortedPlots
     if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t); build(.ground) { ground(s) } }
-    let forest = ForestKey(s); if forestKey != forest { forestKey = forest; timed("forest") { build(.forest) { self.forest(s) } } }
+    timed("forest") { forest(s) }
     let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s) }; build(.bridge) { bridge(s) } } }
-    let plots = PlotKey(s), plotsChanged = timed("key") { plotKey != plots }
-    if plotsChanged { plotKey = plots; plotMotion.removeAll(); timed("plots") { capture(.plots) { build(.plots) { for p in input.scape.sortedPlots where !p.isCivic { plot(s, p) } } } } }
-    let isles = IsleKey(s, plots)
-    if isleKey != isles { isleKey = isles; isleMotion.removeAll(); timed("isles") { capture(.isles) { build(.isles) { for p in input.scape.sortedPlots where p.isCivic { isle(s, p) } } } } }
-    build(.moving) { timed("gear") { for move in plotMotion { move(s) }; for move in isleMotion { move(s) } }; timed("moving") { moving(s) } }
+    // A site is rebuilt when something it shows has changed, and only that site.
+    let city = CityKey(s), cityChanged = cityKey != city; cityKey = city
+    var changed = cityChanged
+    timed("sites") { for (i, p) in plots.enumerated() {
+      if p.isCivic { let pose = Self.settle(s.r.sitePose(for: p)), key = IsleKey(s, p, pose)
+        guard cityChanged || isleKeys[i] != key else { continue }
+        isleKeys[i] = key; changed = true
+        var here = s; here.r.sitePoses[p.id] = pose
+        site(i, p) { build(.isle(i)) { isle(here, p) } }
+      } else { let key = PlotKey(s, p)
+        guard cityChanged || plotKeys[i] != key else { continue }
+        plotKeys[i] = key; changed = true
+        site(i, p) { build(.plot(i)) { plot(s, p); exhausts(s, p) } } } } }
+    timed("gear") { turn(s, plots.count) }
+    timed("moving") { build(.moving) { moving(s) } }
     timed("cast") { build(.cast) { cast(s) } }
-    plumes += fixed[.plots] ?? []; plumes += fixed[.isles] ?? []
+    for i in plots.indices { if let all = fixed[.gear(i)] { plumes += all } }
     // Lamps that stand still are gathered on world ticks; the rest every step. Same rules as the painter: gatherLights.
     let p = wholePlan(input)
-    if plotsChanged || stillStep != world.step { stillStep = world.step
+    let quietKey = StillKey(s)
+    if changed || stillKey != quietKey { stillKey = quietKey
       timed("still lights") { let quiet = voxelFrame(input), r = renderer(input, quiet)
         r.gatherLights(into: quiet, plan: p, frame: input.frame, date: input.date, stationary: true); still = quiet.engineLamps } }
     timed("lights") { s.r.gatherLights(into: s.field, plan: p, frame: input.frame, date: input.date, stationary: false) }
@@ -4282,16 +4304,18 @@ final class CityEngineFeed {
     return out }
   /// The present scene from nothing, for an engine that was put to sleep.
   func reset() { slots.removeAll(); members.removeAll(); models.removeAll(); posed.removeAll(); targets.removeAll()
-    (layout, lights, sky, sent) = (nil, nil, nil, nil) }
+    members = [:]; gear = [:]; fixed = [:]; (layout, lights, sky, sent) = (nil, nil, nil, nil) }
   func count(_ kind: Kind) -> Int { slots.values.reduce(0) { $0 + ($1.kind == kind ? 1 : 0) } }
   func kind(of id: InstanceID) -> Kind? { slots[id]?.kind }
+  /// Pose models come and go with the crowd; everything else is worth baking.
+  func isPose(_ id: ModelID) -> Bool { posed[id] != nil }
 
   private func voxelFrame(_ i: Input) -> CityVoxelFrame { // Street scale: the engine owns level of detail, so nothing is thinned here.
     .init(sample: i.sample, frame: i.frame, time: i.reduceMotion ? 0 : i.frame.beat, flash: i.frame.lightningFlash(reduceMotion: i.reduceMotion),
           cameraScale: 4, interacting: false, displayScale: 2, preparing: true) }
   private func renderer(_ i: Input, _ field: CityVoxelFrame) -> CityRenderer {
     CityRenderer(scape: i.scape, staticPaths: i.paths, reduceMotion: i.reduceMotion, densityStages: i.stages).configured(i.frame, field) }
-  private func step(_ i: Input) -> Step { let f = voxelFrame(i); return .init(input: i, r: renderer(i, f), field: f) }
+  private func step(_ i: Input) -> Step { let f = voxelFrame(i); return .init(input: i, field: f, r: renderer(i, f)) }
   private func wholePlan(_ i: Input) -> CityRenderPlan {
     if let plan, plan.layout == i.paths.agentLayoutID, plan.observation == i.scape.observationID { return plan.plan }
     let view = i.paths.projectedGroundBounds.insetBy(dx: -600, dy: -600)
@@ -4306,8 +4330,23 @@ final class CityEngineFeed {
     if old.count != fresh.count || old != fresh {
       for id in old where slots[id]?.cell == c && slots[id]?.turn != turn { slots[id] = nil; out.append(.remove(id)) } }
     members[c] = fresh }
-  /// Plumes placed by a cell that is not rebuilt every step stay until it is.
-  private func capture(_ c: Cell, _ body: () -> Void) { let before = plumes; plumes = []; body(); fixed[c] = plumes; plumes = before }
+  /// Rebuild one site. Its plumes stay as they are, and its moving parts keep turning, until the next rebuild.
+  private func site(_ i: Int, _ p: CityPlot, _ body: () -> Void) { let before = plumes; plumes = []; motion = []
+    body()
+    fixed[.gear(i)] = plumes; plumes = before
+    gear[i] = motion.isEmpty ? nil : .init(bounds: p.footprint.cityBox(-30, 30).projectedBounds, moves: motion)
+    if motion.isEmpty { build(.gear(i)) {} } }
+  /// Small parts turn where they can be seen. Elsewhere they are placed once, at rest, and cost nothing.
+  private func turn(_ s: Step, _ count: Int) { let fine = !s.detail.isCoarsest
+    for i in 0..<count { guard let g = gear[i] else { continue }
+      let seen = fine && s.input.window?.intersects(g.bounds) != false
+      if !seen, g.resting { continue }
+      var now = s; if !seen { now.clock = 0 }
+      gear[i]!.resting = !seen
+      build(.gear(i)) { for move in g.moves { move(now) } } } }
+  /// Heat and lift drift by a hair every tick. In sixty-fourths they change when the picture does.
+  private static func settle(_ p: SitePose) -> SitePose { func q(_ v: CGFloat) -> CGFloat { (v * 64).rounded() / 64 }
+    return .init(site: p.site, deckZ: p.deckZ, h: p.h > 0 ? max(1 / 64, q(p.h)) : 0, theta: q(p.theta), wreck: p.wreck, tilt: p.tilt, burn: q(p.burn), drown: q(p.drown)) }
   /// FNV-1a: the same thing keeps the same id across launches, which Swift's Hasher would not.
   static func id(_ name: String, _ index: Int = 0) -> InstanceID { var h: UInt64 = 0xcbf29ce484222325
     for b in name.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
@@ -4361,7 +4400,7 @@ final class CityEngineFeed {
     return name }
   private func model(_ m: CityRenderer.Model) -> ModelID { model(m.key, m.build) }
   /// Poses keep arriving for as long as people walk. Past this many, the ones nobody has worn for a while go.
-  private static let poseLimit = 1024, poseIdle: UInt32 = 120
+  private static let poseLimit = 1024, poseIdle: UInt32 = 36
   private func pose(_ key: String, _ build: () -> CityVoxelStack) -> ModelID { let id = model(key, build); posed[id] = turn; return id }
   private func retirePoses() { guard !out.isEmpty, posed.count > Self.poseLimit else { return }
     let spare = posed.filter { turn &- $0.value > Self.poseIdle }.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.prefix(posed.count - Self.poseLimit)
@@ -4412,22 +4451,39 @@ extension CityEngineFeed {
     return .init(CityWindowLight(darkness: n).bucket, min(8, Int((s.field.localIntensity * 8).rounded())),
                  (n >= CityRenderer.cafeCandleNight ? 1 : 0) | (n >= CityRenderer.fountainGlowNight ? 2 : 0) | (n > 0.25 ? 4 : 0) | (n > 0.5 ? 8 : 0) | (s.field.policy.scaffoldWorkLampsOn ? 16 : 0),
                  s.field.policy.wet ? 1 : 0) }
-  struct ForestKey: Equatable { let layout, roads: UUID?, snow: UInt32, step: Int
-    init(_ s: Step) { layout = s.input.paths.agentLayoutID; roads = s.r.roadCondition?.id; snow = s.world.field.snowEpoch
-      step = s.world.fixtures.active.isEmpty && s.world.fires.isEmpty ? 0 : s.world.step } }
+  struct ForestKey: Equatable { let layout, roads: UUID?, snow: UInt32
+    init(_ s: Step) { layout = s.input.paths.agentLayoutID; roads = s.r.roadCondition?.id; snow = s.world.field.snowEpoch } }
   /// Lamps, posts and furniture: re-read on world ticks, when power, damage and signals may change.
   struct StreetKey: Equatable { let step: Int, dusk: SIMD4<Int>, layout: UUID
     init(_ s: Step) { step = s.world.step; dusk = CityEngineFeed.dusk(s); layout = s.input.paths.agentLayoutID } }
-  /// The painter's own list of what a building's look reads (CityProvincePlate.Key), without its camera.
-  struct PlotKey: Equatable { let observation: UUID, dusk: SIMD4<Int>, stages: [String: Int], sites: [String: SiteState.Observation], telemetry: CityTelemetryDirectives
-    let court: CityCarcosaCourt?, structure: Int, power: UInt64, snow: UInt32, burning: Int, warning: Int
+  /// What every building reads (CityProvincePlate.Key without its camera). Rarely changes.
+  struct CityKey: Equatable { let observation: UUID, dusk: SIMD4<Int>, court: CityCarcosaCourt?, structure: Int, power: UInt64, snow: UInt32, shroud: Bool
     init(_ s: Step) { let w = s.world, d = s.frame.directives
-      (observation, dusk, stages, sites, telemetry) = (s.input.scape.observationID, CityEngineFeed.dusk(s), s.input.stages, s.r.power.sites, d.telemetry)
-      (court, structure, power, snow) = (d.fantasy.yellowKing?.court, w.structureRevision, s.r.power.revision, w.field.snowEpoch)
-      burning = w.fires.isEmpty && w.damagePlots.isEmpty && w.craters.isEmpty ? 0 : w.step
-      warning = d.ruinTiers.values.contains(.quarantined) ? Int(s.r.ruinTime * 5) : 0 } }
-  struct IsleKey: Equatable { let plots: PlotKey, poses: [String: SitePose]
-    init(_ s: Step, _ plots: PlotKey) { self.plots = plots; poses = s.frame.sitePoses } }
+      (observation, dusk, court, structure, power, snow, shroud) = (s.input.scape.observationID, CityEngineFeed.dusk(s), d.fantasy.yellowKing?.court, w.structureRevision, s.r.power.revision, w.field.snowEpoch, d.shroud) } }
+  /// What one GPU plot reads of its own.
+  struct PlotKey: Equatable { let site: SiteState.Observation?, block: CityTelemetryDirectives.Plot?, stage, warning, crater: Int, soot: UInt8, thermal: Float, weather: [SIMD2<Float>], integrity: [Float], breaches: [[Breach]], hot: Bool, wind: Int
+    init(_ s: Step, _ p: CityPlot) { let id = p.id, w = s.world, state = w.plots[id]
+      (site, block, stage) = (s.r.power.sites[id], s.r.telemetry?[id], s.input.stages[id] ?? 0)
+      warning = s.r.ruinTier(for: p) == .quarantined ? s.r.ruinWarning(for: p) : 0; crater = w.craters[id] == nil ? 0 : 1
+      (soot, thermal, hot) = (state?.soot ?? 0, state?.thermal ?? 0, s.field.mood.nodesByPlotID[id]?.isHot == true); wind = Int((s.wind * 16).rounded())
+      var weather: [SIMD2<Float>] = [], integrity: [Float] = [], breaches: [[Breach]] = []
+      if w.damagePlots.contains(id) || soot > 0 || !w.fires.isEmpty { for slot in p.buildings.indices { let b = BuildingID(plotID: id, slot: slot), air = w.field.structureWeather(b), hurt = w.building(b)
+        weather.append(.init(Float(air.0), Float(air.1))); integrity.append(hurt?.integrity ?? 1); breaches.append(hurt?.breaches ?? []) } }
+      (self.weather, self.integrity, self.breaches) = (weather, integrity, breaches) } }
+  /// What one CPU island reads of its own.
+  struct IsleKey: Equatable { let site: SiteState.Observation?, block: CityTelemetryDirectives.Plot?, pose: SitePose, warning: Int, failing: SIMD2<Int>, load: Double, runes, wind: Int
+    init(_ s: Step, _ p: CityPlot, _ pose: SitePose) { let id = p.id, f = s.r.power.failure(id)
+      (site, block, self.pose) = (s.r.power.sites[id], s.r.telemetry?[id], pose); warning = s.r.ruinTier(for: p) == .quarantined ? s.r.ruinWarning(for: p) : 0
+      failing = f.map { .init(1, $0.arc ? 1 : 0) } ?? .zero; load = s.field.mood.cpuLoadByPlotID[id] ?? 0; runes = Int((s.frame.fantasy.golem.runes * 32).rounded()); wind = Int((s.wind * 16).rounded()) } }
+  /// Lamps that stand still: which are out, what the signals show, and any arc or fire that makes them flicker.
+  struct StillKey: Equatable { let sample: CityPalette.Sample, lamp: Double, unrest: Int, out: UInt64, signals: UInt64, thermal: Float, roads: UUID?, festival: [String: Double], party: Double
+    init(_ s: Step) { let w = s.world, scape = s.input.scape; var h: UInt64 = 0
+      for l in scape.lamps { h = h &* 31 &+ (s.r.power.lampOut(CGPoint(city: l)) ? 1 : 2) }
+      out = h; h = 0; lamp = s.field.policy.headlightLamp
+      if lamp > 0 { for post in s.input.paths.placement.trafficSignals { h = h &* 31 &+ CityEngineFeed.id("\(scape.trafficControl.aspect(forApproach: post.approach, at: s.input.date))") } }
+      signals = h; sample = s.input.sample; roads = s.r.roadCondition?.id
+      unrest = w.fires.isEmpty && w.fixtures.arcs.isEmpty && w.fixtures.active.isEmpty ? 0 : w.step
+      thermal = s.night > 0 ? scape.plots.reduce(0) { $0 * 1.7 + (w.plots[$1.id]?.thermal ?? 0) } : 0; (festival, party) = (s.frame.festivalLights, s.frame.directives.celebrationPulse) } }
 }
 
 // MARK: Site: ground, water, forest, street
@@ -4461,10 +4517,19 @@ extension CityEngineFeed {
         return } }
     let snow = field.index(own.worldFoot).map { UInt8(15 * field.snowCover($0)) } ?? 0
     place(kind, name, index, model(species.rawValue, species.build), p, scale: scale, tilt: tilt, snow: snow, solid: true, hit: hit) }
-  private func forest(_ s: Step) { let paths = s.input.paths, bay = paths.canyon?.bay, roads = s.r.roadCondition
-    for (i, t) in (paths.forest + CityRenderer.riverIslandTrees).enumerated() {
-      guard bay?.isWithin(1.5, of: t.worldFoot) != true, roads?.permitsProp(t.worldFoot.citySquare(CityVoxelTree.model(for: t).trunkRadius(t))) != false else { continue }
-      tree(s, .forest, "forest", i, t, at: at(t.worldFoot, paths.forestSurfaceZ(t))) } }
+  /// Every specimen is its own cell: a burning grove redraws those trees and no other.
+  private func forest(_ s: Step) { let paths = s.input.paths, bay = paths.canyon?.bay, roads = s.r.roadCondition, trees = paths.forest, fixtures = s.world.fixtures, key = ForestKey(s)
+    func grow(_ i: Int) { let t = i < trees.count ? trees[i] : CityRenderer.riverIslandTrees[i - trees.count]
+      build(.tree(i)) { guard bay?.isWithin(1.5, of: t.worldFoot) != true, roads?.permitsProp(t.worldFoot.citySquare(CityVoxelTree.model(for: t).trunkRadius(t))) != false else { return }
+        tree(s, .forest, "forest", i, t, at: at(t.worldFoot, paths.forestSurfaceZ(t))) } }
+    if forestKey != key { if forestKey?.layout != key.layout { specimens.removeAll(); for (i, t) in trees.enumerated() { if let f = fixtures.fixture(at: t.worldFoot) { specimens[f] = i } } }
+      forestKey = key; touched = Set(fixtures.active)
+      for i in 0..<(trees.count + CityRenderer.riverIslandTrees.count) { grow(i) }
+      return }
+    // The last tick of a fire still counts, so trees that just went quiet are read once more.
+    let now = Set(fixtures.active); guard !now.isEmpty || !touched.isEmpty else { return }
+    for f in now.union(touched).sorted() { if let i = specimens[Int(f)] { grow(i) } }
+    touched = now }
   private func street(_ s: Step) { let scape = s.input.scape, paths = s.input.paths, bay = paths.canyon?.bay, roads = s.r.roadCondition, control = scape.trafficControl
     for (i, l) in scape.lamps.enumerated() where !s.r.isCivicRoadPoint(l, chasm: bay) { let p = CGPoint(city: l)
       guard let lamp = s.r.engineLantern(at: p, lighting: s.field.lighting) else { continue }
@@ -4476,11 +4541,10 @@ extension CityEngineFeed {
       place(.signal, "signal.arm", i, model("prop.signal.arm.\(n).\(aspect).\(left)") { CityVoxelProps.signalArm(armTexels: n, aspect: aspect).reflectingY(left) }, at(post.position), yaw: post.angleStep) }
     for (i, post) in paths.placement.stopSigns.enumerated() where stands(post.position, post.footprint, post.approach) {
       place(.signal, "stop", i, model("prop.stop", CityVoxelProps.stopSign), at(post.position), yaw: post.angleStep, solid: true) }
-    let king = s.frame.fantasy.yellowKing?.footprint
+    let king = s.frame.fantasy.yellowKing?.footprint, razed = Set(scape.plots.lazy.filter { s.r.vacantLot(for: $0) != nil }.map(\.id))
     for (i, prop) in paths.placement.props.enumerated() where !s.r.isCivicRoadPoint((prop.x, prop.y), chasm: bay) {
       guard roads?.permitsProp(prop.rotatedFootprintRect, attachedTo: prop.roadAnchor) != false, king?.intersects(prop.rotatedFootprintRect) != true else { continue }
-      if prop.z >= CityScale.plotSlabHeight, let host = scape.plots.first(where: { !$0.isCivic && prop.x >= $0.x && prop.x < $0.x + $0.w && prop.y >= $0.y && prop.y < $0.y + $0.d }),
-         s.r.power.wear(for: host.id).shellLost || s.r.vacantLot(for: host) != nil { continue }
+      if let host = propHosts[i], s.r.power.wear(for: host).shellLost || razed.contains(host) { continue }
       place(.furniture, "prop", i, model(s.r.engineFurniture(prop)), Self.at(prop.x, prop.y, prop.z), yaw: prop.angleStep, solid: true) }
     if let gate = scape.worksGate { place(.furniture, "works-gate", model("works-gate", CityRenderer.worksGate), at(gate), solid: true, hit: .worksGate) }
     for lot in s.world.fleet?.lotModels() ?? [] { place(.parking, "lot." + lot.lot.id, model(lot.cacheKey, lot.build), at(lot.anchor), solid: true) }
@@ -4654,25 +4718,25 @@ extension CityEngineFeed {
     _ = heat
     if working { let coolers = roof.mounts.filter { $0.kind == .cooler }.map { origin.offset(texels: $0.point &+ .init(0, 0, 15)) }
       let lens = roof.mounts.filter { $0.kind == .cooler }.map { origin.offset(texels: $0.point &+ .init(7, 10, 5)) }, lamp = at(origin.offset(texels: .init(v.design.diodeX, v.design.d + 10, v.design.diodeZ)))
-      if !coolers.isEmpty || diode != nil { plotMotion.append { [unowned self] s in let phase = B.fanPhase(time: s.time, utilization: 1, running: running)
+      if !coolers.isEmpty || diode != nil { motion.append { [unowned self] s in let phase = B.fanPhase(time: s.time, utilization: 1, running: running)
         for (i, c) in coolers.enumerated() { place(.roofGear, "rotor." + name, i, model("roof.cooler.rotors.\(phase)") { B.coolerRotors(phase: phase) }, at(c), casts: false) }
         let beat = s.time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + Double(seed % 251) / 251 * 11, lit = activity.isStalled ? 0.42 : s.still ? 0.72 : 0.48 + 0.44 * sin(beat), level = (lit * 4).rounded() / 4
         if let diode { spark("diode." + name, lamp, diode, texels: 5, opacity: max(0.28, level)) }
         if running { for (i, c) in lens.enumerated() { spark("lens." + name, i, at(c), SiteState.Pigment.work.enamel, texels: 3, opacity: level) } } } } }
     for (i, m) in roof.mounts.filter({ $0.kind == .radar }).enumerated() { let a = origin.offset(texels: .init(m.point.x, m.point.y, m.point.z + B.radarPedestalHeight)), powerless = !economy.powered || dark || stalled
-      plotMotion.append { [unowned self] s in let heading: CGFloat
+      motion.append { [unowned self] s in let heading: CGFloat
         if !powerless, let f = s.field.directives.focalGroundPoint { heading = atan2(f.y - a.y, f.x - a.x) }
         else { let turn = powerless || s.still ? 0 : Motion.cycle(s.time, period: 9) / 9; heading = 2 * .pi * (CGFloat(turn) + CGFloat(seed % 17) / 17) }
         place(.roofGear, "radar." + name, i, model("roof.radar.head", B.radarHead), at(a), yaw: CityVoxelStack.angleStep(heading: heading)) } }
     guard v.telemetryRoof, let block = r.telemetry?[id] else { return }
     let phase = Double(cityStableByteHash(id) & 31) / 8
-    if block.freeingSoonSeconds != nil, let m = roof.point(for: .beacon) { let a = at(origin.offset(texels: m)); plotMotion.append { [unowned self] s in
+    if block.freeingSoonSeconds != nil, let m = roof.point(for: .beacon) { let a = at(origin.offset(texels: m)); motion.append { [unowned self] s in
       let glow: UInt8 = s.still || Motion.wave(s.time, hz: 4 / (2 * .pi), phase: phase) > -0.2 ? 235 : 145
       place(.telemetry, "beacon." + name, model("telemetry.beacon.\(glow)") { CityVoxelProps.releaseBeacon(emission: glow) }, a, hit: .telemetryProp(.releaseBeacon, plotID: id)) } }
-    if block.isOwn, let m = roof.point(for: .pennant) { pennant("pennant." + name, id, at(origin.offset(texels: m)), stalled: block.isStalled, into: \.plotMotion) } }
-  private func pennant(_ name: String, _ id: String, _ p: SIMD3<Float>, tilt: SIMD2<Float> = .zero, stalled: Bool, into list: ReferenceWritableKeyPath<CityEngineFeed, [(Step) -> Void]>) {
+    if block.isOwn, let m = roof.point(for: .pennant) { pennant("pennant." + name, id, at(origin.offset(texels: m)), stalled: block.isStalled) } }
+  private func pennant(_ name: String, _ id: String, _ p: SIMD3<Float>, tilt: SIMD2<Float> = .zero, stalled: Bool) {
     let seed = Double(cityStableByteHash(id) & 31) / 8
-    self[keyPath: list].append { [unowned self] s in let wave = s.still || stalled ? 0 : Int(floor(s.time * (3.5 + s.wind * 2) + seed)) & 7
+    motion.append { [unowned self] s in let wave = s.still || stalled ? 0 : Int(floor(s.time * (3.5 + s.wind * 2) + seed)) & 7
       place(.telemetry, name, model("telemetry.own-pennant.\(wave)") { CityVoxelProps.ownJobPennant(phase: wave) }, p, tilt: tilt, hit: .telemetryProp(.ownPennant, plotID: id)) } }
 
   /// The vent of a scheduler outage: warm vapour, or a small flame on one dark ruin in five, and an abandoned roof's ribbon.
@@ -4682,14 +4746,14 @@ extension CityEngineFeed {
     else { mouth = foot.offset(texels: tier == .collapsed ? B.collapse(design: d, height: v.height).ashMouth : B.warningVent(design: d, building: b, height: v.height, complete: v.complete, layout: v.complete ? s.r.engineRoof(p, b, v) : nil)) }
     if tier.dark && seed % 5 == 0 { fire(s, "vent." + name, at(mouth), size: 0.46 + Double(seed % 7) * 0.065, strength: 0.68) }
     else if !tier.dark || seed % 3 == 0 { vapor(s, "vent." + name, at(mouth), rise: 1.6 + Double(seed % 9) * 0.16, strength: 0.38, .smoke, color: 0x997D74) }
-    if tier == .abandoned { plotMotion.append { [unowned self] s in let phase = (Int((s.still ? 0 : s.r.ruinTime) * (3 + 4 * s.wind)) &+ Int(mouth.x + mouth.y)) & 3
+    if tier == .abandoned { motion.append { [unowned self] s in let phase = (Int((s.still ? 0 : s.r.ruinTime) * (3 + 4 * s.wind)) &+ Int(mouth.x + mouth.y)) & 3
       place(.roofGear, "ribbon." + name, model("ruin.ribbon.\(phase)") { CityVoxelRuins.ribbon(phase: phase) }, at(mouth), casts: false) } } }
 
   private func scaffold(_ s: Step, _ p: CityPlot, _ b: BuildingSpec, _ site: CityVoxelBuildings.Scaffold, _ dark: Bool, _ name: String) { typealias Props = CityVoxelProps
     let origin = CityVoxelBuildings.origin(plot: p, building: b), slab = CityScale.plotSlabHeight, lamp = site.lamp, lit = s.field.policy.scaffoldWorkLampsOn && !dark
     let yaw = switch site.design.scaffoldFace { case .front: 0; case .right: 12; case .back: 8; case .left: 4 }
     place(.scaffold, "site.lamp." + name, model(lit ? "scaffold:lamp-lit" : "scaffold:lamp") { CityRenderer.scaffoldLamp(lit: lit) }, at(site.worldPoint(origin: origin, lamp.x, lamp.y), CityScale.world(CityScale.plotSlabHeightTexels + lamp.z)), yaw: yaw)
-    if let parked = CityRenderer.scaffoldLift(for: site, origin: origin, time: 0, reduceMotion: true, working: false) { plotMotion.append { [unowned self] s in
+    if let parked = CityRenderer.scaffoldLift(for: site, origin: origin, time: 0, reduceMotion: true, working: false) { motion.append { [unowned self] s in
       let ridden = s.frame.agents.lazy.compactMap(\.scaffoldLift).first { $0.shaft == parked.shaft }, lift = ridden ?? parked, height = lift.cableHeight - Props.hoistHeadroom
       if height > 0 { place(.scaffold, "site.cables." + name, model("scaffold:cables:\(lift.width):\(height)") { Props.scaffoldCables(width: lift.width, height: height) }, at(lift.foot) + .init(0, 0, Float(CityScale.world(Props.hoistHeadroom))), yaw: lift.angle) }
       if ridden == nil { cradle(s, "site.cradle." + name, .scaffold, lift, rider: nil) } } }
@@ -4733,7 +4797,7 @@ extension CityEngineFeed {
           let top = deck(v.x, v.y, fan.height * scale); rotor("vent.rotor." + id, i, top, tilt, scale, on: on) } }
       if pose.powered { crystals(s, p, pose, body, falls)
         if let fall, falls { let load = s.field.mood.cpuLoadByPlotID[id] ?? 0, span = Props.islandSpillHalfWidth(depth: body.d), drop = fall.dropTexels
-          isleMotion.append { [unowned self] s in let phase = s.still ? 0 : Int((s.time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
+          motion.append { [unowned self] s in let phase = s.still ? 0 : Int((s.time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
             place(.island, "falls." + id, model("island.waterfall.\(span).\(drop).\(phase)") { Props.islandWaterfall(halfWidth: span, drop: drop, phase: phase) }, at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ), scale: CityScale.islandScale, casts: false) }
           plume("falls." + id, .spray, at(fall.impact), .init(0, 0, 1.2), 0.5, 1.1, strength: 0.6, rate: 1) } } }
     if economy.powered, pose.powered, !s.frame.directives.shroud { let tap = pose.site.powerAnchor // The spring that feeds a running machine.
@@ -4745,7 +4809,7 @@ extension CityEngineFeed {
       case .intact, .scaffold: hall(s, p, pose, i, mass, plan.look, word, economy, put, deck) } }
     if working, let failure = r.power.failure(id), let top { let a = deck(top.footprint.midX, top.footprint.midY, top.roofH)
       put(.telemetry, "service", 0, model("roof.service.\(failure.arc)") { CityVoxelRuins.serviceBeacon(arc: failure.arc) }, a, solid: false) }
-    if working, r.telemetry?[id]?.isOwn == true, wear < 0.10 { let c = Civic.siloPivot(type); pennant("pennant." + id, id, deck(c.x, c.y, type.silo.roofH - 0.12), tilt: tilt, stalled: false, into: \.isleMotion) }
+    if working, r.telemetry?[id]?.isOwn == true, wear < 0.10 { let c = Civic.siloPivot(type); pennant("pennant." + id, id, deck(c.x, c.y, type.silo.roofH - 0.12), tilt: tilt, stalled: false) }
     let court = CityRenderer.civicCourt(plot: p, snapshot: s.world, crashed: crashed, wear: wear)
     for (i, t) in court.trees.enumerated() { tree(s, .plotTree, "isle.tree." + id, i, t, at: deck(t.x - p.x, t.y - p.y), formal: t.y >= p.y + 12, tilt: tilt, local: Tree(x: t.x - p.x, y: t.y - p.y, size: t.size)) }
     if crashed, !wear.footingsOnly { let relic = IslandRelic(plot: p), c = relic.center
@@ -4753,7 +4817,7 @@ extension CityEngineFeed {
     let heart = CityRenderer.civicFountainCenter, spout = deck(heart.x, heart.y)
     if let broken = court.fountain, s.frame.fantasy.yellowKing?.plotID != id, !economy.dark {
       if crashed || s.world.craters[id] != nil { put(.plaza, "fountain", 0, model(broken), spout) }
-      else { let load = working ? Curve.unit(s.field.mood.cpuLoadByPlotID[id] ?? 0) : 0; isleMotion.append { [unowned self] s in
+      else { let load = working ? Curve.unit(s.field.mood.cpuLoadByPlotID[id] ?? 0) : 0; motion.append { [unowned self] s in
         let f = CityRenderer.engineFountainFrame(beat: s.time, speed: 0.35 + 2.15 * load, phase: 0, still: s.still)
         place(.plaza, "fountain." + id, model(CityRenderer.engineFountain(f, lit: s.night >= CityRenderer.fountainGlowNight, pressure: Int((load * 2).rounded()), water: load > 0)), spout, tilt: tilt, solid: true) } }
     } else if working, type == .workshop, wear < 0.10, !economy.dark { let c = Civic.workshopRackSpot; put(.islandGear, "rack", 0, model("prop.server-rack", Props.serverRack), deck(c.x, c.y))
@@ -4787,9 +4851,9 @@ extension CityEngineFeed {
     let dark = p.facts.outage == nil && economy.dark, color = dark ? SiteState.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial, bands = active ? SiteState.louvres(p.facts.scheduledFill) : 0
     let glow = dark ? 0 : SiteState.beacon(status, night: s.night > 0.5), towers = form.sockets.count, turning = economy.powered && active, load = min(1, p.facts.cpuFraction ?? 0)
     let m = model("landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(towers)") { CityVoxelCivic.signal(kind, color, glow, towers: towers, bands: bands) }
-    isleMotion.append { [unowned self] s in place(.telemetry, "signal." + p.id, m, q, yaw: kind == .crag ? 2 * (turning && !s.still ? Int(s.time / (6 - 4 * load)) & 7 : 1) : 0, tilt: pose.tilt, hit: .civicIsland(p.id))
+    motion.append { [unowned self] s in place(.telemetry, "signal." + p.id, m, q, yaw: kind == .crag ? 2 * (turning && !s.still ? Int(s.time / (6 - 4 * load)) & 7 : 1) : 0, tilt: pose.tilt, hit: .civicIsland(p.id))
       if kind == .pier, active, !s.still { let a = Double(Int(s.time) & 7) * .pi / 4, z = Float(CityScale.world(CityScale.PierLens.beam)); beam("lens." + p.id, q + .init(0, 0, z), q + .init(Float(3.6 * cos(a)), Float(3.6 * sin(a)), z), 0.08, 0.4, 0xFFE9A8, 0.35) } } }
-  private func rotor(_ name: String, _ i: Int, _ q: SIMD3<Float>, _ tilt: SIMD2<Float>, _ scale: CGFloat, on: Bool) { isleMotion.append { [unowned self] s in
+  private func rotor(_ name: String, _ i: Int, _ q: SIMD3<Float>, _ tilt: SIMD2<Float>, _ scale: CGFloat, on: Bool) { motion.append { [unowned self] s in
     let run = on && !s.still, phase = run ? (CityVoxelBuildings.fanPhase(time: s.time, utilization: 1, running: true) + i) & 3 : 0
     place(.islandGear, name, i, model("roof.cooler.rotors.\(phase)") { CityVoxelBuildings.coolerRotors(phase: phase) }, q, scale: scale, tilt: tilt, casts: false) } }
   /// Crates ride from silo to hall while the machine runs; a still belt is a stopped machine.
@@ -4800,7 +4864,7 @@ extension CityEngineFeed {
     guard limit > start else { return }
     rope("belt." + id, spot(start), spot(limit), 0x454D61)
     guard powered else { return }
-    isleMotion.append { [unowned self] s in let offset = !running || s.still ? 0 : (s.time * 0.6).truncatingRemainder(dividingBy: 1.2)
+    motion.append { [unowned self] s in let offset = !running || s.still ? 0 : (s.time * 0.6).truncatingRemainder(dividingBy: 1.2)
       for (i, u) in stride(from: start + offset, to: limit, by: 1.2).enumerated() { spark("crate." + id, i, spot(u) + .init(0, 0, 0.1), 0xB8864B, texels: 6, glow: 0) } } }
   private func crystals(_ s: Step, _ p: CityPlot, _ pose: SitePose, _ body: (model: CityRenderer.Model, w: Int, d: Int, variant: Int, era: SiteState.Era, rock: Int), _ falls: Bool) {
     let fill = Double(Curve.psi(Float(3 * pose.h))) * (0.16 + 0.62 * Double(pose.load) + 0.22 * Double(pose.theta)), u = CityScale.density(CityScale.islandScale), c = p.footprint.cityCenter; var i = 0
@@ -4821,13 +4885,13 @@ extension CityEngineFeed {
     for (i, hall) in halls.enumerated() { for side in 0..<2 { let q = deck(hall.x + hall.w * (side == 0 ? 0.3 : 0.7), hall.y + hall.d * 0.5, hall.roofH + 0.15); rotor("fan." + id, i * 2 + side, q, pose.tilt, 0.7, on: running) }
       let lamp = running ? 0.35 + 0.65 * s.night : 0; if lamp > 0.02 { spark("hall.lamp." + id, i, deck(hall.x + hall.w / 2, hall.y + hall.d + 0.5, 2.2), 0xFFB547, texels: 4, opacity: min(1, 0.4 + (lamp * 8).rounded() / 8)) } }
     let burn = Double(pose.burn), r = p.footprint, embers = Int((4 * max(0, burn - 0.7)).rounded()), arcs = Int((2 * max(0, burn - 1.4)).rounded())
-    if embers + arcs > 0 { isleMotion.append { [unowned self] s in let t = s.time
+    if embers + arcs > 0 { motion.append { [unowned self] s in let t = s.time
       for k in 0..<embers { let fall = (t * (1.5 + Double(k % 4) * 0.4) + Double(k) * 0.37).truncatingRemainder(dividingBy: 1)
         spark("ember." + id, k, Self.at(r.minX + r.width * CGFloat(k * 41 % 83) / 83, r.midY, pose.undersideZ - CGFloat(fall) * 3), k % 2 == 0 ? 0xFF6A2B : 0xFFB547, texels: 5, opacity: 0.9 * (1 - fall)) }
       for k in 0..<arcs where s.still || (Int(t * 9) + k) % 3 == 0 { let q = halls[k % max(1, halls.count)]; spark("arc." + id, k, deck(q.x + q.w / 2, q.y, q.roofH + 0.4), 0x9FE8FF, texels: 5) } } }
     guard plan != nil, pose.wreck < 0.5 else { return }
     let health = Int((h * 8).rounded()).clamped(to: 0...8), silo = type.silo, q = deck(silo.x + silo.w / 2, silo.y + silo.d / 2, silo.roofH)
-    isleMotion.append { [unowned self] s in let flash = s.still || (s.time * (0.4 + 0.6 * (1 - h))).truncatingRemainder(dividingBy: 1) < 0.25
+    motion.append { [unowned self] s in let flash = s.still || (s.time * (0.4 + 0.6 * (1 - h))).truncatingRemainder(dividingBy: 1) < 0.25
       place(.telemetry, "lift.lamp." + id, model("lift.lamp.\(health).\(flash)") { CityVoxelProps.liftLantern(health: health, flashing: flash) }, q, tilt: pose.tilt, casts: false) } }
 }
 
@@ -4911,6 +4975,17 @@ extension CityEngineFeed {
         place(.telemetry, "stall." + id, model(r.engineFixture(.init("stall.barricade.\(on)") { B.repairBarrier(beacon: on) }, at: foot.cityFoot)), at(foot), yaw: CityVehicleHeading(direction: site.tangent).angle, solid: true) } }
     guard r.vacantLot(for: p) == nil, !r.rebuilding(id), tier?.dark != true, let tower = r.eraHost(for: p) ?? r.visiblePavilions(for: p).first else { return }
     let roof = at(r.engineRoofAnchor(p, tower))
+    if s.frame.kaiju.strike != nil || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200, p.mode == .lit, !s.frame.directives.shroud, !r.power.brownout(id), reading?.isStalled != true, r.eraHost(for: p) != nil {
+      let k = s.frame.kaiju, lock = k.strike != nil && p.footprint.cityCenter.cityDistance(.init(x: k.x, y: k.y)) < 31, a = CityWorldDirector.searchlightAngle(plotID: id, beat: time).radians
+      if lock || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200 { beam("searchlight." + id, 0, roof, lock ? Self.at(k.x, k.y, CityScale.kaijuAimZ) : roof + .init(Float(cos(a) * 14), Float(sin(a) * 14), 6), s) } }
+    guard !r.power.brownout(id), let node = s.field.mood.nodesByPlotID[id] else { return }
+    let failure = r.power.failure(id); _ = node
+    if let failure { place(.telemetry, "roof.service." + id, model("roof.service.\(failure.arc)") { CityVoxelRuins.serviceBeacon(arc: failure.arc) }, roof, opacity: failure.strength, casts: false) } }
+  /// Smoke that a plot's own measurements feed, steady between changes.
+  private func exhausts(_ s: Step, _ p: CityPlot) { typealias B = CityVoxelBuildings
+    let r = s.r, id = p.id, tier = r.ruinTier(for: p)
+    guard r.vacantLot(for: p) == nil, !r.rebuilding(id), tier?.dark != true, let tower = r.eraHost(for: p) ?? r.visiblePavilions(for: p).first else { return }
+    let roof = at(r.engineRoofAnchor(p, tower))
     if let site = s.frame.directives.sites[id] { let burn = site.depth(.burn), train = Curve.ss(0, 1, site.depth(.train)), mist = Curve.ss(0, 1, site.depth(.throttle)), arc = Curve.ss(0, 1, site.depth(.fault))
       let haze = Curve.ss(0, 0.7, burn), stress = BurnoutFittings.exhaust(depth: burn); var hosted = false
       if burn >= 0.5 { let word = AccretionWord(axes: site.axes)
@@ -4925,19 +5000,15 @@ extension CityEngineFeed {
       plume("train." + id, .smoke, roof, .init(0, 0, Float(2.8 * (1 + 0.48 * burn))), 0.22, 0.76, strength: 0.41 * pressure, rate: 0.18, color: 0x6B4A3C)
       plume("mist." + id, .steam, roof, .init(0, 0, 1.44), 0.08, 0.35, strength: mist * 0.45, rate: 1 / 2.4, color: 0xDCEEFF)
       if arc > 0 { plume("fault." + id, .spray, roof, .init(0, 0, 0.9), 0.08, 0.45, strength: arc, rate: 4, color: 0x9FD8FF) }
-      if haze > 0 { let blink = s.still ? 1 : 0.65 + 0.35 * sin(2 * .pi * time * (1 + 0.3 * burn) / 1.2); spark("burn.lamp." + id, roof + .init(0, 0, 0.5), stress > 0.5 ? 0xFF3B30 : 0xFFB020, texels: 6, opacity: haze * (blink * 8).rounded() / 8) } }
+      if haze > 0 { let seat = roof + .init(0, 0, 0.5), color: UInt32 = stress > 0.5 ? 0xFF3B30 : 0xFFB020; motion.append { [unowned self] s in let blink = s.still ? 1 : 0.65 + 0.35 * sin(2 * .pi * s.time * (1 + 0.3 * burn) / 1.2)
+        spark("burn.lamp." + id, seat, color, texels: 6, opacity: haze * (blink * 8).rounded() / 8) } } }
     if let e = CityWeatherFX.Exhaust(thermal: s.world.plots[id]?.thermal ?? 0) { for b in r.visiblePavilions(for: p) { let v = r.voxelPavilion(p, b, s.input.sample)
       guard v.separateFittings, v.activity.state != .drained, let vent = r.engineRoof(p, b, v).point(for: .chimney) else { continue }
       let a = at(CityWorldAnchor(x: p.x + b.ox, y: p.y + b.oy, z: 0).offset(texels: vent)), n = "heat.\(id).\(v.design.slot)" // Steam, warm and ember shares are measured heat.
       vapor(s, n, 0, a, rise: e.rise, strength: e.strength * (1 - e.warmMix), rate: e.rate); vapor(s, n, 1, a, rise: e.rise, strength: e.strength * (e.warmMix - e.emberMix), rate: e.rate, .smoke, color: 0xC49279); vapor(s, n, 2, a, rise: e.rise, strength: e.strength * e.emberMix, rate: e.rate, .fire) } }
-    if s.frame.kaiju.strike != nil || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200, p.mode == .lit, !s.frame.directives.shroud, !r.power.brownout(id), reading?.isStalled != true, r.eraHost(for: p) != nil {
-      let k = s.frame.kaiju, lock = k.strike != nil && p.footprint.cityCenter.cityDistance(.init(x: k.x, y: k.y)) < 31, a = CityWorldDirector.searchlightAngle(plotID: id, beat: time).radians
-      if lock || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200 { beam("searchlight." + id, 0, roof, lock ? Self.at(k.x, k.y, CityScale.kaijuAimZ) : roof + .init(Float(cos(a) * 14), Float(sin(a) * 14), 6), s) } }
-    guard !r.power.brownout(id), let node = s.field.mood.nodesByPlotID[id] else { return }
-    let failure = r.power.failure(id), hot = tier == nil && node.isHot
-    if let failure { place(.telemetry, "roof.event." + id, model("roof.service.\(failure.arc)") { CityVoxelRuins.serviceBeacon(arc: failure.arc) }, roof, opacity: failure.strength, casts: false) }
-    else if hot { place(.roofGear, "roof.event." + id, model("roof.cooler", CityRenderer.coolingStack), roof, casts: false)
-      if node.hasDome { plume("dome." + id, .glow, roof, .init(0, 0, 2), 1.6, 0.6, strength: 0.4, rate: 2, color: 0x9FD8FF) } } }
+    guard tier == nil, !r.power.brownout(id), r.power.failure(id) == nil, let node = s.field.mood.nodesByPlotID[id], node.isHot else { return }
+    place(.roofGear, "roof.event." + id, model("roof.cooler", CityRenderer.coolingStack), roof, casts: false)
+    if node.hasDome { plume("dome." + id, .glow, roof, .init(0, 0, 2), 1.6, 0.6, strength: 0.4, rate: 2, color: 0x9FD8FF) } }
   private func exhaust(_ s: Step, _ name: String, _ i: Int, _ p: SIMD3<Float>, _ size: Double, _ strength: Double) { let lean = (s.wind * 16).rounded() / 16, z = (size * 32).rounded() / 32
     plume(name, i, .smoke, p + .init(0, 0, Float(0.74 * z)), Self.at(1.7 * lean * z, -0.94 * lean * z, 5.1 * z), 0.55 * z, 1.07 * z, strength: strength, rate: 0.18, color: 0x555967) }
 
@@ -5005,9 +5076,9 @@ extension CityEngineFeed {
 
   /// One model per pose, not per limb. A walk is a few dozen whole-texel poses that everyone in the same clothes shares,
   /// so a person costs one instance and one put per step taken; limbs would cost six of each and joints the art does not have.
-  private func people(_ s: Step) { let policy = s.field.policy
+  private func people(_ s: Step) { let policy = s.field.policy, far = s.detail.person != .full // Too small for legs to show: one pose per outfit.
     for a in s.frame.agents where a.activity != .watercraft && !a.shelteredIndoors && a.opacity > 0 && !(a.seatedCamper && a.state == .sit && !policy.campersOutside) {
-      let actor = CityVoxelActors(agent: a, field: s.field, reduceMotion: s.still), hit = CityHitTarget.agent(a.id), name = "agent." + a.id
+      let actor = CityVoxelActors(agent: a, field: s.field, reduceMotion: s.still || far), hit = CityHitTarget.agent(a.id), name = "agent." + a.id
       if let lift = a.scaffoldLift { cradle(s, name, .person, lift, rider: actor, hit: hit); continue }
       let p = at(a.pose.foot), scale = actor.bodyScale
       if a.care?.pose == .stretcherLie { place(.person, name + ".stretcher", model("triage.stretcher") { CityVoxelProps.stretcher() }, p, yaw: actor.angle + 4) }
