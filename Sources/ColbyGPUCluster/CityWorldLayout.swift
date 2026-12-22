@@ -5357,8 +5357,10 @@ extension CityEngineFeed {
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
     (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion); return t }
-  /// The land people walk: the whole terrain, entered from the middle of every street and from the rim of every island.
-  static func ground(_ i: Input) -> SimGround { let b = i.paths.terrain.bounds, network = i.scape.roadNetwork
+  /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
+  static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
+    let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)
+    let b = town.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -8, dy: -8).intersection(i.paths.terrain.bounds)
     var streets = network.segments.filter { $0.isGrid && $0.visible(above: i.paths.canyon?.bay) }.map { at(network.asphaltRect(for: $0).cityCenter.x, network.asphaltRect(for: $0).cityCenter.y, 0) }
     for p in i.scape.sortedPlots { guard p.isCivic, let plane = i.frame.sitePoses[p.id]?.plane else { continue }
       let r = p.footprint.cityInset(0.9); for u in 0...2 { for v in 0...2 where u != 1 || v != 1 { let q = CGPoint(x: r.minX + r.width * CGFloat(u) / 2, y: r.minY + r.height * CGFloat(v) / 2); streets.append(at(q.x, q.y, plane.height(q))) } } }
