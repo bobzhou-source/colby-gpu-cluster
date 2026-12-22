@@ -65,14 +65,14 @@ enum LocalEdit { case sphere(centre: SIMD3<Float>, radius: Float, char: Bool), b
 
 /// Everything a pass may read. Bind `frame` at buffer(0) and `scene` at buffer(1), then call `use` so the pointers inside are resident.
 struct PassContext {
-    let commands: MTLCommandBuffer, frame: FrameConstants, scene: MTLBuffer, resources: [MTLResource]
+    let commands: MTLCommandBuffer, frame: FrameConstants, scene: MTLBuffer, sceneOffset: Int, resources: [MTLResource]
     /// Kept rays, the movers' side layer and the tile table: the arguments of seenAt.
-    let rays, layer, tiles: MTLBuffer
+    let rays, layer, tiles: MTLBuffer, tilesOffset: Int
     let sky: Sky, time: Double
     /// Target size in device pixels. The ray torus is larger than the view.
     let viewport: SIMD2<Int>
     /// Tiles whose kept rays changed this frame, absolute tile coordinates.
-    let traced: MTLBuffer, tracedCount: Int
+    let traced: MTLBuffer, tracedOffset: Int, tracedCount: Int
     func use(_ e: MTLComputeCommandEncoder) { e.useResources(resources, usage: .read) }
     func use(_ e: MTLRenderCommandEncoder) { e.useResources(resources, usage: .read, stages: [.vertex, .fragment]) }
 }
