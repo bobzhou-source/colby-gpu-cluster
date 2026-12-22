@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import simd
 
 /// Equal records are kept once and counted. Numbers start at 0 and stay the same while a record lives; memory is reserved whole and touched on use,
@@ -37,6 +38,8 @@ final class Pool {
 final class Quarry {
     static let own: UInt32 = 10
     /// 8 slices, then base material | (first skin + 1) << 8. A skin: 8 slices of voxels made of another material, then that | (next skin + 1) << 8.
+    /// Held while records come and go. Reading needs no lock: a record moves nowhere, and a shape is shown to readers only when it is whole.
+    let gate = NSLock(); var built = 0
     let bricks = Pool(width: 9, room: 1 << 21), skins = Pool(width: 9, room: 1 << 20), cubes = Pool(width: 32, room: 1 << 19)
     var bytes: Int { bricks.bytes + skins.bytes + cubes.bytes }
     typealias Skin = (voxels: Mask, material: UInt8)
@@ -70,24 +73,33 @@ final class Quarry {
 }
 
 /// Where voxels are and what they are made of, for one model or one damaged copy of it. No paint.
-final class Shape {
+/// Its place and size are known at once. Its bricks are cut when somebody first asks about one, from whichever thread that is.
+final class Shape: @unchecked Sendable { // `source` and the bricks change only under the quarry's gate, or while nobody asks
     /// The raw pointers a question needs. Valid as long as the shape lives and is not edited.
     struct View { var top: UnsafeMutablePointer<UInt32>, cubes: UnsafeMutablePointer<UInt32>, bricks, skins: UnsafeMutablePointer<UInt64>, origin, dims, across: SIMD3<Int32> }
     static let own = Quarry.own
-    let frame: Frame3, view: View
-    private let quarry: Quarry, count: Int
-    var bytes: Int { count * 4 }
+    let frame: Frame3, view: View, cut: UnsafeMutablePointer<Atomic<Bool>>
+    /// What tells this solid from another, whatever its colours.
+    let key: UInt64
+    private let quarry: Quarry, count: Int, slabs: () -> [Slab]
+    private var damaged = false
+    var bytes: Int { count * 4 + 160 }
 
-    private init(_ f: Frame3, _ q: Quarry) { (frame, quarry) = (f, q); let d = SIMD3<Int32>(truncatingIfNeeded: f.dims(0)), a = (d &+ 3) &>> 2; count = max(1, Int(a.x) * Int(a.y) * Int(a.z))
-        let top = UnsafeMutablePointer<UInt32>.allocate(capacity: count); top.initialize(repeating: 0, count: count)
+    init(_ f: Frame3, key: UInt64, _ q: Quarry, _ slabs: @escaping () -> [Slab]) { (frame, self.key, quarry, self.slabs) = (f, key, q, slabs); let d = SIMD3<Int32>(truncatingIfNeeded: f.dims(0)), a = (d &+ 3) &>> 2; count = max(1, Int(a.x) * Int(a.y) * Int(a.z))
+        let top = UnsafeMutablePointer<UInt32>.allocate(capacity: count); top.initialize(repeating: 0, count: count); cut = .allocate(capacity: 1); cut.initialize(to: Atomic(false))
         view = View(top: top, cubes: UnsafeMutableRawPointer(q.cubes.words).assumingMemoryBound(to: UInt32.self), bricks: q.bricks.words, skins: q.skins.words, origin: SIMD3<Int32>(truncatingIfNeeded: f.origin), dims: d, across: a) }
     /// A copy that may be damaged. It shares everything until then.
-    convenience init(copy s: Shape) { self.init(s.frame, s.quarry); for i in 0..<count { view.top[i] = s.view.top[i]; quarry.holdCube(view.top[i]) } }
-    deinit { for i in 0..<count { quarry.dropCube(view.top[i]) }; view.top.deallocate() }
+    convenience init(copy s: Shape) { s.ready(); self.init(s.frame, key: s.key, s.quarry, s.slabs); quarry.gate.withLock { for i in 0..<count { view.top[i] = s.view.top[i]; quarry.holdCube(view.top[i]) } }; damaged = true; cut.pointee.store(true, ordering: .releasing) }
+    deinit { empty(); view.top.deallocate(); cut.deinitialize(count: 1); cut.deallocate() }
+    private func empty() { quarry.gate.withLock { for i in 0..<count { quarry.dropCube(view.top[i]); view.top[i] = 0 } } }
+    /// Give the bricks back until somebody asks again. Not while anybody asks, and never for a damaged copy.
+    func forget() { guard !damaged, cut.pointee.load(ordering: .relaxed) else { return }; cut.pointee.store(false, ordering: .relaxed); empty() }
+    @inline(__always) func ready() { if !cut.pointee.load(ordering: .acquiring) { build() } }
+    @inline(never) private func build() { quarry.gate.withLock { guard !cut.pointee.load(ordering: .relaxed) else { return }; fill(slabs()); quarry.built += 1; cut.pointee.store(true, ordering: .releasing) } }
 
     /// Later slabs win, as in the picture.
-    convenience init(_ slabs: [Slab], _ q: Quarry) {
-        self.init(Frame3(slabs), q); let d = frame.dims(0), o = frame.origin, cells = d.x * d.y * d.z
+    private func fill(_ slabs: [Slab]) {
+        let q = quarry, d = frame.dims(0), o = frame.origin, cells = d.x * d.y * d.z
         // -1 empty, -2 - m full of material m, else a block of 512 bytes: 0 empty, m + 1 solid.
         var ref = [Int32](repeating: -1, count: cells), bytes: [UInt8] = []
         for s in slabs {
@@ -117,6 +129,7 @@ final class Shape {
 
     /// Take a cut's voxels out. `gone` counts them by height above the frame's origin.
     func carve(_ c: Cut, gone: UnsafeMutablePointer<Int>? = nil) {
+        ready(); quarry.gate.lock(); defer { quarry.gate.unlock() }
         let r = c.reach, o = frame.origin, d = frame.dims(0), size = d &* 8
         let y0 = max(r.low.y - o.y, 0), y1 = min(r.high.y - o.y, size.y), z0 = max(max(r.low.z, c.floor) - o.z, 0), z1 = min(r.high.z - o.z, size.z)
         guard y0 < y1, z0 < z1 else { return }
@@ -177,17 +190,23 @@ extension LocalEdit {
 /// `apply` and `tick` are called between steps. In between any number of threads may ask.
 public final class SolidWorld: WorldQuery, @unchecked Sendable {
     /// What a question reads; no references, so asking never touches a retain count.
-    private struct Solid { var view: Shape.View, pivot: SIMD3<Float>, cos, sin, scale: Float, tilt: SIMD2<Float>, low, high: SIMD3<Float>, rect: SIMD4<Int32>, id: InstanceID
+    private struct Solid { var view: Shape.View, shape: Unmanaged<Shape>, cut: UnsafeMutablePointer<Atomic<Bool>>, pivot: SIMD3<Float>, cos, sin, scale: Float, tilt: SIMD2<Float>, low, high: SIMD3<Float>, rect: SIMD4<Int32>, id: InstanceID
         @inline(__always) func local(_ q: SIMD3<Float>) -> SIMD3<Float> { var d = q - pivot; d.z -= d.x * tilt.x + d.y * tilt.y
             return SIMD3(cos * d.x + sin * d.y, cos * d.y - sin * d.x, d.z) / scale - SIMD3<Float>(view.origin) }
+        @inline(__always) func has(_ c: SIMD3<Int32>) -> Bool { ready(); return view.has(c) }
+        @inline(__always) func ready() { if !cut.pointee.load(ordering: .acquiring) { shape._withUnsafeGuaranteedRef { $0.ready() } } }
         @inline(__always) func turned(_ v: SIMD2<Float>) -> SIMD2<Float> { SIMD2(cos * v.x - sin * v.y, sin * v.x + cos * v.y) } }
-    private final class Model { var slabs: [Slab]?, shape: Shape?; init(_ s: [Slab]?) { slabs = s } }
+    /// A model as told: its boxes if no file has them, else the name of its content there.
+    private final class Model { let frame: Frame3, key: UInt64, slabs: [Slab]?, content: ContentHash; var shape: Shape?
+        init(_ s: [Slab], _ bake: BakeFile?) { frame = Frame3(s); content = ContentHash(s); slabs = bake?.model(content) == nil ? s : nil
+            // Only shape and material count, so a building with other windows lit is still the same solid.
+            var h = ContentHash(); for b in s { for v in [b.low, b.high] { h.mix(UInt64(UInt16(bitPattern: v.x)) | UInt64(UInt16(bitPattern: v.y)) << 16 | UInt64(UInt16(bitPattern: v.z)) << 32) }; h.mix(b.paint >> 24 & 15) }; key = h.a ^ h.b &* 0x9E37_79B9_7F4A_7C15 } }
     private struct Owner { var latest: Instance, taken: Instance, base, shape: Shape, cuts: [Cut] = [], changed = -1000, takenAt = -1000, waiting = false, fuss = 0
         /// Steps it must rest before its next change counts.
         var patience: Int { min(600, SolidWorld.patience << fuss) } }
 
     private var solids: UnsafeMutablePointer<Solid>, capacity = 1024, used = 0, owners: [Owner?] = [], free: [Int] = [], rows: [InstanceID: Int] = [:], waiting: Set<InstanceID> = []
-    private var models: [ModelID: Model] = [:], shapes: [ContentHash: Weak] = [:], terrain = Terrain()
+    private var models: [ModelID: Model] = [:], shapes: [UInt64: Weak] = [:], terrain = Terrain()
     private struct Weak { weak var shape: Shape? }
     private let bake: BakeFile?, quarry = Quarry()
     // 2-unit cells over the simulation's whole range, +-512 units.
@@ -216,7 +235,32 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     var ledger: String { let slabs = models.values.reduce(0) { $0 + ($1.slabs?.count ?? 0) } * MemoryLayout<Slab>.stride
         let restless = owners.compactMap { $0 }.filter { $0.fuss > 0 }.sorted { ($1.fuss, $0.latest.model) < ($0.fuss, $1.latest.model) }.prefix(8).map { "\($0.latest.model.prefix(40)) x\($0.fuss)" }
         func mb(_ n: Int) -> String { String(format: "%.1f MB", Double(n) / 1e6) }
-        return "\(models.count) models, slabs \(mb(slabs)); \(quarry.bricks.live) bricks \(mb(quarry.bricks.bytes)), \(quarry.skins.live) skins \(mb(quarry.skins.bytes)), \(quarry.cubes.live) cubes \(mb(quarry.cubes.bytes)); fussy \(restless)" }
+        return "\(models.count) models, slabs \(mb(slabs)); \(quarry.bricks.live) bricks \(mb(quarry.bricks.bytes)), \(quarry.built) shapes cut so far, \(quarry.skins.live) skins \(mb(quarry.skins.bytes)), \(quarry.cubes.live) cubes \(mb(quarry.cubes.bytes)); fussy \(restless)" }
+
+    /// Give back every brick nobody will ask about soon: after a survey of the whole city hardly any is needed again.
+    public func rest() { for m in models.values { m.shape?.forget() }; for case let o? in owners { o.base.forget(); o.shape.forget() } }
+
+    // MARK: Fingerprints
+
+    /// Tiles of 8 x 8 units over the simulation's whole range. Two worlds whose number for a tile is the same answer every question there alike.
+    public static let tiles = 128, tile: Float = 8
+    public func fingerprints() -> [UInt64] { var out = [UInt64](repeating: 0, count: Self.tiles * Self.tiles)
+        for case let o? in owners { let i = o.taken; var h = ContentHash(); h.mix(o.base.key); h.mix(UInt64(i.yaw & 15)); for v in [i.position.x, i.position.y, i.position.z, i.scale, i.tilt.x, i.tilt.y] { h.mix(UInt64((v + 0).bitPattern)) }
+            for c in o.cuts { for v in [c.centre.x, c.centre.y, c.centre.z, c.half.x, c.half.y, c.half.z, c.turn?.x ?? 2, c.turn?.y ?? 2] { h.mix(UInt64(v.bitPattern)) }; h.mix(UInt64(bitPattern: Int64(c.floor))) }
+            let f = o.base.frame, e = World.place(i, SIMD3<Float>(f.low), SIMD3<Float>(f.high)), a = Self.tile(at: e.low.xy / texels - 0.05), b = Self.tile(at: e.high.xy / texels + 0.05), one = h.a ^ h.b
+            for y in a.y...b.y { for x in a.x...b.x { out[y * Self.tiles + x] &+= one } } }
+        // Equal things may stand in any order, but land is told by where it lies.
+        for y in 0..<terrain.rows { for x in 0..<terrain.columns { let g = terrain.surface[y * terrain.columns + x], p = terrain.origin / texels + (SIMD2(Float(x), Float(y)) + 0.5) * terrain.cell / texels, t = Self.tile(at: p), k = t.y * Self.tiles + t.x
+            out[k] = (out[k] ^ (UInt64(g.x.bitPattern) << 32 | UInt64(g.y.bitPattern))) &* 0x9E37_79B9_7F4A_7C15 } }
+        return out }
+    private static func tile(at p: SIMD2<Float>) -> SIMD2<Int> { let q = (p + 512) / tile; return SIMD2(max(0, min(tiles - 1, Int(q.x.rounded(.down)))), max(0, min(tiles - 1, Int(q.y.rounded(.down))))) }
+    /// Where two lists of fingerprints differ, as few regions; nil when they cannot be compared.
+    public static func changes(_ a: [UInt64], _ b: [UInt64]) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]? { guard a.count == tiles * tiles, b.count == a.count else { return nil }
+        var out: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
+        for y in 0..<tiles { var x = 0; while x < tiles { guard a[y * tiles + x] != b[y * tiles + x] else { x += 1; continue }; let from = x; while x < tiles, a[y * tiles + x] != b[y * tiles + x] { x += 1 }
+            let low = SIMD3(Float(from) * tile - 512, Float(y) * tile - 512, -512), high = SIMD3(Float(x) * tile - 512, Float(y + 1) * tile - 512, 512)
+            if let k = out.lastIndex(where: { $0.low.x == low.x && $0.high.x == high.x && $0.high.y == low.y }) { out[k].high.y = high.y } else { out.append((low, high)) } } }
+        return out }
 
     // MARK: Changes
 
@@ -241,18 +285,15 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     /// counts at once; after that a thing must rest, half a second at first and twice as long each time, or have moved further than a small step.
     private static let patience = 15, drift: Float = 0.25
 
-    private func slabs(_ boxes: [Box]?, _ id: ModelID) -> [Slab]? { if let boxes { return boxes.compactMap(Slab.init) }; return bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs() }
+    private func model(_ boxes: [Box]?, _ id: ModelID) -> Model? { let s = boxes.map { $0.compactMap(Slab.init) } ?? bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs(); return s.flatMap { $0.isEmpty ? nil : Model($0, bake) } }
     private func define(_ id: ModelID, _ boxes: [Box]) {
         if boxes.isEmpty { guard models.removeValue(forKey: id) != nil else { return }; for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id { remove(k) }; return }
-        let known = models[id] != nil; models[id] = Model(slabs(boxes, id))
+        let known = models[id] != nil; models[id] = model(boxes, id)
         if known { for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id && owners[r]!.cuts.isEmpty { change(k, r, owners[r]!.latest) } } }
-    /// Only shape and material count, so a building with other windows lit is still the same solid.
     private func shape(_ id: ModelID) -> Shape? {
-        if models[id] == nil { models[id] = Model(slabs(nil, id)) }
+        if models[id] == nil { models[id] = model(nil, id) }
         guard let m = models[id] else { return nil }; if let s = m.shape { return s }
-        guard let slabs = m.slabs, !slabs.isEmpty else { return nil }
-        var key = ContentHash(); for s in slabs { for v in [s.low, s.high] { key.mix(UInt64(UInt16(bitPattern: v.x)) | UInt64(UInt16(bitPattern: v.y)) << 16 | UInt64(UInt16(bitPattern: v.z)) << 32) }; key.mix(s.paint >> 24 & 15) }
-        let s = shapes[key]?.shape ?? Shape(slabs, quarry); shapes[key] = Weak(shape: s); m.shape = s; m.slabs = nil; return s }
+        let s = shapes[m.key]?.shape ?? { let own = m.slabs, file = bake, content = m.content; return Shape(m.frame, key: m.key, quarry) { own ?? file?.model(content)?.slabs.slabs() ?? [] } }(); shapes[m.key] = Weak(shape: s); m.shape = s; return s }
 
     private func put(_ id: InstanceID, _ i: Instance) {
         guard let r = rows[id] else { guard i.solid, let s = shape(i.model) else { return }
@@ -280,7 +321,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             box = c.reach; if o.shape === o.base { o.shape = Shape(copy: o.base) }; o.shape.carve(c); o.cuts.append(c) }
         else { guard case .restore(let f) = mine, !o.cuts.isEmpty else { return }; box = Damage.union(o.cuts)
             if f >= 1 { o.cuts = []; o.shape = o.base } else { let z = o.base.floor(o.cuts, f), s = Shape(copy: o.base); for k in o.cuts.indices { o.cuts[k].floor = max(o.cuts[k].floor, z); s.carve(o.cuts[k]) }; o.shape = s } }
-        owners[r] = o; solids[r].view = o.shape.view
+        owners[r] = o; (solids[r].view, solids[r].shape, solids[r].cut) = (o.shape.view, .passUnretained(o.shape), o.shape.cut)
         let low = pointwiseMax(box.low, o.base.frame.low), high = pointwiseMin(box.high, o.base.frame.high)
         if low.x < high.x, low.y < high.y, low.z < high.z { batch.append(World.place(o.taken, SIMD3<Float>(low), SIMD3<Float>(high))) } }
     private func land(_ t: Terrain) { let old = terrain; terrain = t
@@ -292,7 +333,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private func stand(_ id: InstanceID, _ r: Int) { let o = owners[r]!, i = o.taken, a = Float(i.yaw & 15) * .pi / 8, f = o.base.frame, e = World.place(i, SIMD3<Float>(f.low), SIMD3<Float>(f.high))
         func at(_ v: Float) -> Int32 { Int32(max(0, min(Float(Self.side - 1), ((v + Self.reach) / Self.cell).rounded(.down)))) }
         let rect = SIMD4(at(e.low.x), at(e.low.y), at(e.high.x), at(e.high.y))
-        (solids + r).initialize(to: Solid(view: o.shape.view, pivot: i.position * texels, cos: cos(a), sin: sin(a), scale: i.scale, tilt: i.tilt, low: e.low, high: e.high, rect: rect, id: id))
+        (solids + r).initialize(to: Solid(view: o.shape.view, shape: .passUnretained(o.shape), cut: o.shape.cut, pivot: i.position * texels, cos: cos(a), sin: sin(a), scale: i.scale, tilt: i.tilt, low: e.low, high: e.high, rect: rect, id: id))
         for y in rect.y...rect.w { for x in rect.x...rect.z { cells[Int(y * Self.side + x)].append(Int32(r)) } }
         batch.append(e) }
     private func lift(_ r: Int) { let s = solids[r]; for y in s.rect.y...s.rect.w { for x in s.rect.x...s.rect.z { cells[Int(y * Self.side + x)].removeAll { $0 == Int32(r) } } }
@@ -319,13 +360,13 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     @inline(__always) private static func down(_ v: SIMD3<Float>) -> SIMD3<Int32> { SIMD3<Int32>(v.rounded(.down)) }
 
     public func isSolid(_ p: SIMD3<Float>) -> Bool { let q = p * texels; if let g = terrain.height(q.xy), q.z < g.x { return true }
-        var hit = false; near(q.xy) { s in if q.z >= s.pointee.low.z, q.z <= s.pointee.high.z, s.pointee.view.has(Self.down(s.pointee.local(q))) { hit = true }; return hit }; return hit }
+        var hit = false; near(q.xy) { s in if q.z >= s.pointee.low.z, q.z <= s.pointee.high.z, s.pointee.has(Self.down(s.pointee.local(q))) { hit = true }; return hit }; return hit }
 
     /// Inside a solid the answer is `p.z` itself.
     public func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { let q = p * texels
         var best = terrain.height(q.xy).map { min($0.x, q.z) } ?? -.infinity, who: InstanceID?
         near(q.xy) { s in guard s.pointee.low.z <= q.z, s.pointee.high.z > best else { return false }
-            let l = s.pointee.local(q), v = s.pointee.view, c = Self.down(SIMD3(l.x, l.y, min(l.z, 1e6)))
+            s.pointee.ready(); let l = s.pointee.local(q), v = s.pointee.view, c = Self.down(SIMD3(l.x, l.y, min(l.z, 1e6)))
             guard c.x >= 0, c.y >= 0, c.x >> 3 < v.dims.x, c.y >> 3 < v.dims.y, c.z >= 0 else { return false }
             var z = min(c.z, v.dims.z * 8 - 1); let bit = UInt64((c.y & 7) * 8 + (c.x & 7))
             while z >= 0 { let id = v.word(c.x >> 3, c.y >> 3, z >> 3); if id == 0 { z = (z >> 3) * 8 - 1; continue }
@@ -340,7 +381,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     public func water(at p: SIMD2<Float>) -> Float? { let q = p * texels
         guard let g = terrain.height(q), g.y > g.x else { return nil }
         let at = SIMD3(q, g.y - 0.5); var dry = false
-        near(q) { s in if at.z >= s.pointee.low.z, at.z <= s.pointee.high.z, s.pointee.view.has(Self.down(s.pointee.local(at))) { dry = true }; return dry }
+        near(q) { s in if at.z >= s.pointee.low.z, at.z <= s.pointee.high.z, s.pointee.has(Self.down(s.pointee.local(at))) { dry = true }; return dry }
         return dry ? nil : g.y / texels }
 
     /// The simulation points at nothing.
@@ -371,7 +412,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         var t: Float = 0, out = min(1, limit), axis = -1; let far = SIMD3<Float>(size)
         for k in 0..<3 { if abs(r[k]) < 1e-7 { if a[k] < 0 || a[k] >= far[k] { return nil }; continue }
             var u = -a[k] / r[k], w = (far[k] - a[k]) / r[k]; if u > w { swap(&u, &w) }; if u > t { t = u; axis = k }; out = min(out, w); if t > out { return nil } }
-        var c = down(a + r * t); for k in 0..<3 { c[k] = min(max(c[k], 0), size[k] - 1) }
+        s.pointee.ready(); var c = down(a + r * t); for k in 0..<3 { c[k] = min(max(c[k], 0), size[k] - 1) }
         if axis >= 0 { c[axis] = r[axis] > 0 ? 0 : size[axis] - 1 }
         /// Leave the box of voxels lo ..< lo + n through its nearest face.
         @inline(__always) func leave(_ lo: SIMD3<Int32>, _ n: Int32) { var next = Float.infinity, k = 0
@@ -426,7 +467,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private static func press(_ s: UnsafePointer<Solid>, _ p: SIMD3<Float>, _ z0: Float, _ z1: Float, _ r: Float, _ least: Float) -> (depth: Float, push: SIMD3<Float>)? {
         let k = s.pointee.scale, v = s.pointee.view, a = s.pointee.local(SIMD3(p.xy, z0)), top = a.z + (z1 - z0) / k, R = r / k, size = v.dims &* 8
         let lo = pointwiseMax(down(a - R), .zero), hi = pointwiseMin(down(SIMD3(a.x, a.y, top) + R), size &- 1); guard lo.x <= hi.x, lo.y <= hi.y, lo.z <= hi.z else { return nil }
-        var best = (r - least) / k; guard best > 0 else { return nil }; best *= best
+        var best = (r - least) / k; guard best > 0 else { return nil }; best *= best; s.pointee.ready()
         var away = SIMD3<Float>.zero, found = false
         @inline(__always) func gap(_ x: Float, _ lo: Float, _ n: Float) -> Float { x < lo ? x - lo : x > lo + n ? x - lo - n : 0 }
         @inline(__always) func rise(_ lo: Float, _ n: Float) -> Float { lo + n < a.z ? a.z - lo - n : lo > top ? top - lo : 0 }

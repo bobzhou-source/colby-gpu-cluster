@@ -26,12 +26,16 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         public var calendar: @Sendable () -> Double
         /// A finished step: show it from `time` on, blended over `duration` seconds; zero is a cut. On the simulation's queue.
         public var show: @Sendable (_ world: any Simulation, _ time: Double, _ duration: Double) -> Void
-        public var make: @Sendable (any Solids, SimGround) -> any Simulation = { CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2) }
+/// A world on these solids. With a survey only `changed` need be asked about again.
+        public var make: @Sendable (_ solids: any Solids, _ ground: SimGround, _ survey: Data?, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)]) -> any Simulation = {
+            CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2, survey: $2, changed: $3) }
+        /// Folder for the surveyed ground, so that the next launch need not walk the city again. Nil: none is kept.
+        public var cache: URL?
         public init(now: @escaping @Sendable () -> Double, calendar: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) * 1e-9 },
                     show: @escaping @Sendable (any Simulation, Double, Double) -> Void) { (self.now, self.calendar, self.show) = (now, calendar, show) }
     }
     /// What the last second or so cost, in milliseconds.
-    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, built = 0.0, bytes = 0, solidBytes = 0, population = 0 }
+    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
@@ -40,6 +44,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     // Only on `queue`.
     private let solids: SolidWorld
     private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0, steps = 0
+    /// What the ground on disk is made of, and whether ours is newer.
+    private var kept: [UInt64] = [], unsaved = false
+    private static let disk = DispatchQueue(label: "world.survey", qos: .utility)
 
     /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
     public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic, burst: automatic ? 2 : 100_000) }
@@ -85,13 +92,15 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// It is not. A step under way is finished; no other begins.
     public func hide() { let now = hooks.calendar()
         guard inbox.withLockUnchecked({ b in guard b.visible else { return false }; b.visible = false; b.left = now; return true }), automatic else { return }
-        queue.async { [self] in guard !inbox.withLockUnchecked({ $0.visible }) else { return }; timer?.cancel(); timer = nil } }
+        queue.async { [self] in guard !inbox.withLockUnchecked({ $0.visible }) else { return }; timer?.cancel(); timer = nil; keep() } }
 
     /// What the simulation was told and what lives in it. Waits for a step under way, so only for logs.
     public var census: String { queue.sync { let m = truth.machines, alive = (world as? CrowdWorld)?.population
         return "told of \(m.count) machines, \(m.reduce(0) { $0 + $1.residents }) residents, \(m.reduce(0) { $0 + $1.atWork }) at work; \(solids.count) solids; \(alive.map { "\($0) alive" } ?? "no world") after \(steps) steps" } }
+    /// How long the city took to come alive.
+    public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.first) } }
     /// Costs since the last call.
-    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(built: b.report.built, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
+    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(told: b.report.told, built: b.report.built, first: b.report.first, recalled: b.report.recalled, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
 
     // MARK: The beat
 
@@ -104,11 +113,16 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             // Until there is a world to act in, cues wait.
             defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = [] } }
             return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left) }) else { return }
-        solids.apply(mail.changes)
+        let begun = hooks.now(); solids.apply(mail.changes); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
         if let g = mail.ground, g != ground, !solids.isEmpty { let start = hooks.now()
-            ground = g; world = hooks.make(solids, g); cut = true
-            let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms } }
+            ground = g; let prints = hooks.cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(hooks.cache, g)
+            // A city that is mostly another one is surveyed afresh.
+            let changed = old.flatMap { SolidWorld.changes($0.prints, prints) }.flatMap { c in c.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) } < 0.3 * (g.high.x - g.low.x) * (g.high.y - g.low.y) ? c : nil }
+            world = hooks.make(solids, g, changed == nil ? nil : old?.survey, changed ?? []); cut = true
+            solids.rest() // The survey asked about every brick of the city; from here on only a few are.
+            let recalled = (world as? CrowdWorld)?.recalled ?? false; kept = recalled ? old?.prints ?? [] : []; unsaved = !recalled || changed?.isEmpty == false
+            let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
         world.focus = mail.focus
         var input = SimInput(truth: truth, cues: mail.cues)
@@ -122,13 +136,44 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             steps += 1; solids.tick(); world.step(input); input.cues = []; finish(world)
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
-            let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
+            let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
         if due < now { let late = Int(((now - due) / Self.dt).rounded(.up)); due += Double(late) * Self.dt; inbox.withLockUnchecked { $0.report.dropped += late } }
-        beats += 1
+        beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
     }
+    /// Write the ground down if it is news. On `queue`, between steps; the disk has its own.
+    private func keep() { guard let cache = hooks.cache, let g = ground, let w = world as? CrowdWorld else { return }
+        let prints = solids.fingerprints(); guard unsaved || prints != kept else { return }
+        let survey = w.survey(); guard !survey.isEmpty else { return } // Still taking in a change; the next time will do.
+        (kept, unsaved) = (prints, false); Self.disk.async { SurveyFile(prints: prints, survey: survey).write(cache, g) } }
+    /// For tools: write it now, and wait until it is there.
+    public func save() { queue.sync { keep() }; Self.disk.sync {} }
     /// The step's own blows go into the list like any other change. The solid world takes them in before the next step.
     private func finish(_ world: any Simulation) {
         let blows = world.events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
         if !blows.isEmpty { inbox.withLockUnchecked { $0.drawn += blows; $0.solid += blows } } }
+}
+
+/// The surveyed ground of one city and what it was made of, tile by tile.
+struct SurveyFile {
+    var prints: [UInt64], survey: Data
+    /// Raise it whenever the same solids would get other fingerprints.
+    private static let magic: UInt64 = 0x4D53_4743, version: UInt64 = 1
+    private static var front: [UInt64] { [magic, version, SurveyWriter.version, UInt64(SolidWorld.tiles * SolidWorld.tiles)] }
+    private static func name(_ g: SimGround) -> String { var h: UInt64 = 0xcbf2_9ce4_8422_2325; func mix(_ v: Float) { h = (h ^ UInt64(v.bitPattern)) &* 0x100_0000_01b3 }
+        for v in [g.low, g.high] { mix(v.x); mix(v.y) }; for s in g.streets { mix(s.x); mix(s.y) }; return String(h, radix: 16) + ".ground" }
+
+    static func read(_ folder: URL?, _ g: SimGround) -> SurveyFile? {
+        guard let folder, let d = try? Data(contentsOf: folder.appendingPathComponent(name(g)), options: .mappedIfSafe) else { return nil }
+        let n = SolidWorld.tiles * SolidWorld.tiles, head = front.count + n; guard d.count > head * 8 else { return nil }
+        let words = d.withUnsafeBytes { p in (0..<head).map { p.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self) } }
+        guard Array(words[..<front.count]) == front else { return nil }
+        return .init(prints: Array(words[front.count...]), survey: d.subdata(in: head * 8..<d.count)) }
+    func write(_ folder: URL, _ g: SimGround) { let files = FileManager.default
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        var d = (Self.front + prints).withUnsafeBytes { Data($0) }; d.append(survey); try? d.write(to: folder.appendingPathComponent(Self.name(g)), options: .atomic)
+        // Another plan of the city leaves its own file. Three are plenty.
+        let old = ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []).filter { $0.pathExtension == "ground" }
+            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }.sorted { $0.1 > $1.1 }
+        for (u, _) in old.dropFirst(3) { try? files.removeItem(at: u) } }
 }

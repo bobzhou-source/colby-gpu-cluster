@@ -159,6 +159,18 @@ final class BrickSolidsTests: XCTestCase {
         XCTAssertTrue(w.dirty(since: w.revision).isEmpty)
     }
 
+    /// Tiles with the same fingerprint must answer alike, and bricks given back must come again the same, also when many ask at once.
+    func testFingerprintsTellEveryDifferenceAndBricksComeBack() {
+        let (w, _, dice, list) = scene(83); var d = dice; let points = (0..<30_000).map { _ in d.point(7, -0.4, 3.5) }, before = points.map(w.isSolid), prints = w.fingerprints(); w.rest()
+        nonisolated(unsafe) var again = [Bool](repeating: false, count: points.count); again.withUnsafeMutableBufferPointer { out in nonisolated(unsafe) let out = out; DispatchQueue.concurrentPerform(iterations: 64) { k in for i in stride(from: k, to: points.count, by: 64) { out[i] = w.isSolid(points[i]) } } }
+        XCTAssertEqual(before, again)
+        let other = SolidWorld(bake: nil); other.apply(list); XCTAssertEqual(other.fingerprints(), prints, "the same city has other fingerprints")
+        for (k, change) in [SceneChange.edit(100, .sphere(center: SIMD3(0, 0, 1), radius: 1, char: true)), .remove(103), .move(105, to: SIMD3(4, 4, 0), yaw: 3, duration: 0)].enumerated() {
+            let one = SolidWorld(bake: nil); one.apply(list + [change]); let regions = SolidWorld.changes(prints, one.fingerprints())!; XCTAssertFalse(regions.isEmpty)
+            for (p, was) in zip(points, before) where one.isSolid(p) != was { XCTAssertTrue(regions.contains { all($0.low .<= p) && all($0.high .>= p) }, "change \(k) at \(p) goes unnoticed") } }
+        XCTAssertNil(SolidWorld.changes([], prints))
+    }
+
     /// Hours of small changes must neither lose a region nor grow the log.
     func testForgottenChangesDirtyEverything() { let w = SolidWorld(bake: nil); w.apply([land(12), .define("b", [Box(low: SIMD3(0, 0, 0), high: SIMD3(9, 9, 9), color: 0, material: .stone)])])
         let old = w.revision; for k in 0..<3000 { w.apply([.put(UInt64(k), Instance(model: "b", position: SIMD3(Float(k % 20) - 10, 0, 0)))]) }

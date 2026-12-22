@@ -16,7 +16,12 @@ import simd
         let feed = CityEngineFeed(), solids = SolidWorld(), clock = ContinuousClock()
         func ms(_ body: () -> Void) -> Double { let d = clock.measure(body); return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) * 1e-15 }
         let first = input(0), scene = feed.update(first), told = ms { solids.apply(scene) }, ground = CityEngineFeed.ground(first), truth = CityEngineFeed.truth(first)
-        var made: CrowdWorld!; let built = ms { made = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 1) }; let world = made!
+        var made: CrowdWorld!; let built = ms { made = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2) }; let world = made!
+        // The second opening of the same city: scene, fingerprints, and the ground from memory instead of from the bricks.
+        var recalled: CrowdWorld!; let kept = world.survey(), twin = SolidWorld(), retold = ms { twin.apply(scene) }; var alike = false; let compared = ms { alike = twin.fingerprints() == solids.fingerprints() }
+        let rebuilt = ms { recalled = CrowdWorld(solids: twin, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2, survey: kept, changed: []) }, restarted = ms { recalled.step(.init(truth: truth)) }
+        print("OPENING scene \(told) ms, ground \(built) ms \(world.opening); again: scene \(retold) ms, fingerprints alike \(alike) in \(compared) ms, ground \(rebuilt) ms recalled \(recalled.recalled), first step \(restarted) ms; survey \(Double(kept.count) / 1e6) MB")
+        XCTAssertTrue(alike); XCTAssertTrue(recalled.recalled); recalled = nil; solids.rest()
         let wanted = truth.machines.reduce(0) { $0 + $1.residents }; var times: [Double] = [], regions = 0, last = solids.revision
         world.timed = true; var slow = (0.0, CrowdWorld.Phases(), 0), opening = 0.0, late = 0, log: [(ms: Double, step: Int, phases: CrowdWorld.Phases, areas: String)] = [], stirred: [String: Int] = [:]
         for step in 0..<900 {
