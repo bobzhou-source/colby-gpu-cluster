@@ -10,7 +10,9 @@ static inline bool trySlot(uint id, device const Scene& S, float3 o, float3 d, f
   best.slot = id; return true; }
 // View rays: a voxel level with the ground covers it, and where two instances share a surface the later one wins, whatever order the lists hold them in.
 constant float SAME = 0.02;
-static inline void lookAt(uint id, device const Scene& S, float3 o, thread Found& best) { Found f = best; f.t = best.t + SAME;
+// Voxels of a coarse level lie on a grid of their own and stick out past the model. Only rays through its true box may find it: that box decides what is drawn again when it changes.
+static inline bool passesBox(device const Slot& I, float3 o, float3 d) { float3 lo = (I.low.xyz - o) / d, hi = (I.high.xyz - o) / d, a = min(lo, hi), b = max(lo, hi); return max(a.x, max(a.y, a.z)) <= min(b.x, min(b.y, b.z)) + 0.01; }
+static inline void lookAt(uint id, device const Scene& S, float3 o, thread Found& best) { if (!passesBox(S.slots[id], o, float3(-1, -1, -RISE))) return; Found f = best; f.t = best.t + SAME;
   if (trySlot(id, S, o, float3(-1, -1, -RISE), -1e9, f) && (best.brick == 0 || f.t < best.t - SAME || id > best.slot)) best = f; }
 static inline bool crossesBox(device const Slot& I, float3 p, float3 d, float limit) {
   float3 lo = (I.low.xyz - p) / d, hi = (I.high.xyz - p) / d, a = min(lo, hi), b = max(lo, hi);
@@ -56,8 +58,8 @@ static inline GroundHit groundAlong(float2 g, device const Scene& S) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
       if (low * RISE <= top + 0.04) {
         float entry = s * RISE; bool fromSide = !(above || i == 0);
+        if (fromSide) return {-1e9, 0}; // the land's outer edge: its own voxels draw that cliff
         if (entry < h.x - 0.04 && entry < 0) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
-        if (fromSide) return {-1e9, 0};
         return {min(s, top / RISE), 0}; }
       above = true;
     } else above = false;
