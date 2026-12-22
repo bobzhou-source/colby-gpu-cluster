@@ -123,6 +123,26 @@ struct FeedReplay {
         XCTAssertEqual(site(up, [.vacant, .vacant]), .free); XCTAssertEqual(site(up, [.unknown, .unknown]), .unknown)
         XCTAssertEqual(site(node("DRAINED", .drain, used: 0, memory: nil), [.closed, .closed]), .closed)
         XCTAssertEqual(site(node("DOWN", .drain, used: 0, memory: nil), [.closed, .closed]), .down) }
+    /// Who is a zombie, who stands at the gate, and what is simply not known.
+    func testPulseCountsOnlyWhatItMeasured() throws { let json = """
+        {"pulse":{"generated_at":"2026-12-22T06:32:57+00:00","nodes":{
+          "n1":{"light":{"sampled_at":"2026-12-22T06:32:54+00:00","interval_s":30,"memory":{"total_bytes":1099511627776,"used_bytes":214748364800}}},
+          "n2":{"light":{"sampled_at":"2026-12-22T06:02:54+00:00","interval_s":30,"memory":{"total_bytes":1099511627776,"used_bytes":214748364800}}},"n3":{}},
+         "jobs":[{"job_id":"1","user":"bob","verdict":"idle","held":{"nodes":["n1"],"memory_mib":20480}},{"job_id":"2","user":"eve","verdict":"idle","held":{"nodes":["n1","n2"],"memory_mib":8192}},
+                 {"job_id":"3","user":"eve","verdict":"resting","held":{"nodes":["n1"],"memory_mib":99999}},{"job_id":"4","user":"eve","verdict":"unknown","held":{"nodes":["n1"],"memory_mib":99999}}],
+         "scheduler":{"observed_at":"2026-12-22T06:32:49+00:00","pending":{"by_reason":{"Resources":{"jobs":12,"memory_mib":393216,"memory_unknown_jobs":1},"Priority":{"jobs":4,"memory_mib":98304,"memory_unknown_jobs":0},"JobArrayTaskLimit":{"jobs":302,"memory_mib":2473984}},
+           "jobs":[{"user":"bob","reason":"Priority","memory_mib":32768},{"user":"bob","reason":"BeginTime","memory_mib":32768}]},
+          "ended":{"jobs":[{"job_id":"9","user":"bob","state":"OUT_OF_MEMORY","ended_at":"2026-12-22T06:32:20+00:00","nodes":["n1"]},{"job_id":"8","user":"eve","state":"FAILED","ended_at":"2026-12-22T06:20:20+00:00","nodes":["n1"]},{"job_id":"7","user":"eve","state":"COMPLETED","ended_at":"2026-12-22T06:32:20+00:00","nodes":["n1"]}]}}}}
+        """
+        let raw = try NodePulse.read(Data(json.utf8)), me = ClusterIdentity(clusterUsername: "bob", localUsername: ""), now = NodePulse.time("2026-12-22T06:33:00Z")!, p = CityPulse(raw, now: now, identity: me)
+        XCTAssertEqual(p.atWork, ["n1": 200], "an old or missing reading is no reading")
+        XCTAssertEqual(p.zombies, ["n1": .init(mine: 20, others: 4), "n2": .init(mine: 0, others: 4)])
+        XCTAssertEqual(p.soldiers, .init(mine: 32, others: 448)); XCTAssertEqual(p.unmeasured, 1)
+        XCTAssertEqual(p.crashes.map(\.job), ["9"]); XCTAssertEqual(p.crashes.first?.outOfMemory, true); XCTAssertEqual(p.crashes.first?.mine, true)
+        let late = CityPulse(raw, now: now + 3600, identity: me)
+        XCTAssertNil(late.soldiers); XCTAssertTrue(late.zombies.isEmpty && late.atWork.isEmpty && late.crashes.isEmpty)
+        let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: SmallCity.now)), machines = CityEngineFeed.truth(scape, pulse: late)
+        XCTAssertTrue(machines.allSatisfy { $0.atWork == 0 && [.unknown, .down, .closed].contains($0.site) }) }
     func testResidentsAreMeasuredGigabytes() { let snapshot = CityScenario.fixture(.colby, date: SmallCity.now), machines = CityEngineFeed.truth(CityScape.build(snapshot: snapshot))
         let nodes = snapshot.nodes + snapshot.cpuNodes, expected = nodes.reduce(0) { $0 + Int((Double($1.memoryMB?.total ?? 0) / 1024).rounded()) }
         XCTAssertEqual(machines.reduce(0) { $0 + $1.residents }, expected); XCTAssertEqual(Set(machines.map(\.id)).count, machines.count)

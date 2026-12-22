@@ -5293,3 +5293,69 @@ extension CityEngineFeed {
     if modes.allSatisfy({ $0 == .vacant }) { return .free }
     return modes.allSatisfy { $0 == .lit } ? .busy : .partial }
 }
+
+// MARK: Node pulse
+/// The part of the hub's `/v1/pulse` that the city shows. Everything is optional on the wire: what is missing stays missing.
+struct NodePulse: Decodable, Sendable {
+  struct Memory: Decodable, Sendable { let total_bytes, used_bytes: Double? }
+  struct Light: Decodable, Sendable { let sampled_at: String?, interval_s: Double?, memory: Memory? }
+  struct Node: Decodable, Sendable { let light: Light? }
+  struct Held: Decodable, Sendable { let nodes: [String]?, memory_mib: Double? }
+  struct Job: Decodable, Sendable { let job_id: String, user, verdict: String?, held: Held? }
+  struct Reason: Decodable, Sendable { let jobs: Int?, memory_mib: Double?, memory_unknown_jobs: Int? }
+  struct Waiting: Decodable, Sendable { let user, reason: String?, memory_mib: Double? }
+  struct Pending: Decodable, Sendable { let by_reason: [String: Reason]?, jobs: [Waiting]? }
+  struct Ended: Decodable, Sendable { let job_id: String, user, state, ended_at: String?, nodes: [String]? }
+  struct EndedList: Decodable, Sendable { let jobs: [Ended]? }
+  struct Scheduler: Decodable, Sendable { let observed_at: String?, pending: Pending?, ended: EndedList? }
+  let generated_at: String?, nodes: [String: Node]?, scheduler: Scheduler?, jobs: [Job]?
+  /// The hub sends the pulse bare in one place and under a `pulse` key in another.
+  static func read(_ data: Data) throws -> NodePulse { struct Wrapped: Decodable { let pulse: NodePulse? }
+    if let inner = try JSONDecoder().decode(Wrapped.self, from: data).pulse { return inner }
+    return try JSONDecoder().decode(NodePulse.self, from: data) }
+  static func time(_ text: String?) -> Date? { text.flatMap { try? Date($0, strategy: .iso8601) } }
+}
+/// What the pulse says about people and trouble. One figure stands for one gigabyte.
+struct CityPulse: Equatable, Sendable {
+  struct Share: Equatable, Sendable { var mine = 0, others = 0; var all: Int { mine + others } }
+  struct Crash: Equatable, Sendable { let job: String, mine: Bool, outOfMemory: Bool, hosts: [String], at: Date }
+  /// Memory in use by host. A host without a fresh reading is absent: unknown is not zero.
+  var atWork: [String: Int] = [:]
+  /// Gigabytes held by jobs that measurably use nothing. Never resting, unknown or crashed ones.
+  var zombies: [String: Share] = [:]
+  /// Gigabytes asked for by jobs that wait for room, or nil when the queue was not read lately.
+  /// Jobs held back by their owner, an array limit or a clock are not at the gate.
+  var soldiers: Share?
+  /// Requests for room that named no memory; they cannot be counted in gigabytes.
+  var unmeasured = 0
+  /// Ends to show once each. The caller remembers which it has shown.
+  var crashes: [Crash] = []
+  static let room: Set<String> = ["Resources", "Priority"], burst: TimeInterval = 120
+  private static let ends: Set<String> = ["FAILED", "OUT_OF_MEMORY", "NODE_FAIL"]
+  static func whole(bytes: Double) -> Int { Int((bytes / 1_073_741_824).rounded()) }
+
+  init(_ p: NodePulse, now: Date, identity: ClusterIdentity) {
+    func fresh(_ text: String?, _ limit: TimeInterval) -> Bool { NodePulse.time(text).map { abs(now.timeIntervalSince($0)) <= limit } ?? false }
+    func mine(_ user: String?) -> Bool { user.map { !$0.isEmpty && ($0 == identity.clusterUsername || $0 == identity.localUsername) } ?? false }
+    func add(_ s: inout Share, _ mib: Double, _ user: String?) { let n = Int((mib / 1024).rounded()); if mine(user) { s.mine += n } else { s.others += n } }
+    for (host, node) in p.nodes ?? [:] { // Three missed readings are too old to stand for the present.
+      if let light = node.light, fresh(light.sampled_at, 3 * max(30, light.interval_s ?? 30)), let used = light.memory?.used_bytes { atWork[host] = Self.whole(bytes: used) } }
+    if fresh(p.generated_at, 180) { for job in p.jobs ?? [] where job.verdict == "idle" { guard let held = job.held, let hosts = held.nodes, !hosts.isEmpty, let mib = held.memory_mib else { continue }
+      for host in hosts { add(&zombies[host, default: .init()], mib / Double(hosts.count), job.user) } } }
+    if let s = p.scheduler, fresh(s.observed_at, 180) {
+      if let pending = s.pending, let reasons = pending.by_reason { // Totals are complete; the job list may be cut short, so it only tells whose they are.
+        let total = Self.room.reduce(0.0) { $0 + (reasons[$1]?.memory_mib ?? 0) }
+        let own = (pending.jobs ?? []).reduce(0.0) { $0 + ($1.reason.map(Self.room.contains) == true && mine($1.user) ? $1.memory_mib ?? 0 : 0) }
+        soldiers = .init(mine: Int((own / 1024).rounded()), others: Int((max(0, total - own) / 1024).rounded()))
+        unmeasured = Self.room.reduce(0) { $0 + (reasons[$1]?.memory_unknown_jobs ?? 0) } }
+      for e in s.ended?.jobs ?? [] { guard let word = e.state?.split(separator: " ").first.map(String.init), Self.ends.contains(word), let at = NodePulse.time(e.ended_at), (0..<Self.burst).contains(now.timeIntervalSince(at)) else { continue }
+        crashes.append(.init(job: e.job_id, mine: mine(e.user), outOfMemory: word == "OUT_OF_MEMORY", hosts: e.nodes ?? [], at: at)) } } }
+}
+extension CityEngineFeed {
+  /// Machines with measured memory in use. A host the pulse cannot vouch for is unknown, unless the scheduler already calls it down or closed.
+  static func truth(_ scape: CityScape, poses: [String: SitePose] = [:], pulse: CityPulse) -> [Truth.Machine] {
+    zip(scape.blocks, truth(scape, poses: poses)).map { block, machine in var m = machine
+      if let used = pulse.atWork[block.node.name] { m.atWork = min(m.residents, used) }
+      else { m.atWork = 0; if m.site != .down && m.site != .closed { m.site = .unknown } }
+      return m } }
+}
