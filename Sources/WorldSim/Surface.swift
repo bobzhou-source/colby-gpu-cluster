@@ -50,6 +50,7 @@ public final class Surface {
     /// Floor and ceiling in 1/64 unit, water over the floor in 1/16 unit.
     let floor, roof: UnsafeMutablePointer<Int16>, water: UnsafeMutablePointer<UInt8>
     /// Bits 0-2: a body of that class fits. Bits 3-4: person, vehicle have room all round. Bit 5: the ground is even across the cell.
+    /// Bits 6-7: person, vehicle have room, every way is open and all neighbours lie on this sheet, so where exactly one stands is no matter.
     let fit: UnsafeMutablePointer<UInt8>
     /// Where in the cell a person stands, in `shiftStep` from the middle, 4 bits each.
     let anchor: UnsafeMutablePointer<UInt8>
@@ -134,6 +135,11 @@ public final class Surface {
         let columns: Int, group: Int
 
         @inline(__always) func across(_ n: Int, _ d: Int) -> Int {
+            plain(n) ? n + Way.dx(d) + Way.dy(d) << 4 : around(n, d) }
+        /// All neighbours lie on the same sheet, as for most cells of a street.
+        @inline(__always) func plain(_ n: Int) -> Bool {
+            (n + 1) & 14 != 0 && (n >> 4 + 1) & 14 != 0 && near[n << 1 | group] == UInt16(sheetRank[n >> 8]) * 0x5555 }
+        @inline(__always) func around(_ n: Int, _ d: Int) -> Int {
             let s = n >> 8, x = (n & 15) + Way.dx(d), y = ((n >> 4) & 15) + Way.dy(d)
             let rank = Int(near[n << 1 | group] >> UInt16(d * 2)) & 3
             if (x | y) & ~15 == 0, rank == Int(sheetRank[s]) { return s << 8 | y << 4 | x }
@@ -334,7 +340,7 @@ public final class Surface {
     private func measure(_ solids: any Solids, _ x: Int, _ y: Int) {
         let p = middle(x, y)
         for r in 0..<Self.floors {
-            let n = node(x, y, rank: r); if n < 0 { emptied(x, y, r, bits: 0b111011); continue }
+            let n = node(x, y, rank: r); if n < 0 { emptied(x, y, r, bits: 0b1111_1011); continue }
             let z = Float(floor[n]) / Self.scale, room = Float(roof[n]) / Self.scale - z, wet = Float(water[n]) / 16
             var bits: UInt8 = 0, at: UInt8 = 0
             if [SIMD2<Float>(-0.2, -0.2), [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]].allSatisfy({ level(solids, p + $0, z, z, rules[1].step) != nil }) { bits = 32 }
@@ -503,6 +509,11 @@ public final class Surface {
         for r in 0..<Self.floors {
             let s = directory[at + r]; if s < 0 { break }
             let n = Int(s) << 8 | (y & 15) << 4 | (x & 15)
+            if classes.lowerBound == 0, floor[n] != Self.nothing {
+                let same = near[n << 1] == UInt16(r) * 0x5555
+                for c in 0..<2 { let bit: UInt8 = 64 << UInt8(c)
+                    fit[n] = same && open[n * 3 + c] == 255 && fit[n] >> UInt8(3 + c) & 1 != 0 ? fit[n] | bit : fit[n] & ~bit }
+            }
             for c in classes where touched[n] >> UInt8(c) & 1 != 0 {
                 changed[c].append(Int32(n) | (touched[n] >> UInt8(4 + c) & 1 != 0 ? Self.moved : 0))
                 touched[n] &= ~(0x11 << UInt8(c))

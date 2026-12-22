@@ -169,23 +169,28 @@ public final class Fields: Pathing {
         let own = surface.own(p, size), n = own >= 0 ? own : surface.stand(p, size)
         guard n >= 0 else { return nil }
         let w = Self.read(ways, n)
-        if w == Way.none { return doubtful[i] != 0 ? .zero : nil }
-        if w == Way.arrived { return .zero }
-        let c = Int(size.rawValue), d = Int(w) - 1, mask = surface.open[n * 3 + c]
-        guard mask >> UInt8(d) & 1 != 0 else { return .zero }
-        let m = surface.across(n, d, giant: c == 2)
+        let c = Int(size.rawValue), d = Int(w) &- 1
+        if UInt(bitPattern: d) > 7 { return w == Way.arrived || doubtful[i] != 0 ? .zero : nil }
         // With room on every side the exact place in the cell does not matter: keep it, and lean into the next turn.
-        if c < 2, own >= 0, mask & surface.open[m * 3 + c] == 255, (surface.fit[n] & surface.fit[m]) >> UInt8(3 + c) & 1 != 0 {
-            let e = Int(Self.read(ways, m)) - 1
-            return leans[e < 0 || e > 7 ? d * 9 : d << 3 | e]
+        if c < 2, own >= 0, surface.fit[n] >> UInt8(6 + c) & 1 != 0 {
+            let inside = (n &+ 1) & 14 != 0 && (n >> 4 &+ 1) & 14 != 0
+            let m = inside ? n &+ Way.dx(d) &+ Way.dy(d) << 4 : surface.across(n, d, giant: false)
+            if surface.fit[m] >> UInt8(6 + c) & 1 != 0 { let e = Int(Self.read(ways, m)) &- 1; return leans[UInt(bitPattern: e) > 7 ? d &* 9 : d << 3 | e] }
         }
+        guard surface.open[n * 3 + c] >> UInt8(d) & 1 != 0 else { return .zero }
+        let m = surface.across(n, d, giant: c == 2)
         // Tight: hold to the line between the two standing places, which was tested for this body.
-        let a = surface.spot(n, person: c == 0), b = surface.spot(m, person: c == 0), ab = b - a, q = SIMD2(p.x, p.y)
-        let along = simd_normalize(ab), near = a + ab * max(0, min(1, simd_dot(q - a, ab) / simd_length_squared(ab)))
-        let off = near - q, gap = simd_length(off)
-        guard gap > 1e-4 else { return along }
-        let g = min(1, gap / 0.06), v = along * (1 - g) + off * (g / gap)
-        let l = simd_length(v)
+        let a = surface.spot(n, person: c == 0), q = SIMD2(p.x, p.y) - a
+        var along = leans[d * 9], length: Float = d & 1 == 0 ? Surface.cell : Surface.cell * 1.41421356
+        if c == 0, surface.anchor[n] | surface.anchor[m] != 0 {
+            let ab = surface.spot(m, person: true) - a
+            length = simd_length(ab); along = ab / length
+        }
+        let off = along * max(0, min(length, simd_dot(q, along))) - q, square = simd_length_squared(off)
+        if square < 1e-8 { return along }
+        let gap = square.squareRoot()
+        if gap >= 0.06 { return off / gap }
+        let v = along * (1 - gap / 0.06) + off / 0.06, l = simd_length(v)
         return l > 1e-4 ? v / l : along
     }
 
@@ -397,10 +402,13 @@ public final class Fields: Pathing {
             front = t
             guard distance[n] == t else { continue }
             used += 1
+            let plain = steps.plain(n)
             var mask = open[n * 3 + c]
             while mask != 0 {
                 let d = mask.trailingZeroBitCount; mask &= mask - 1
-                let m = steps.across(n, d), old = length(m), sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet)
+                let m = plain ? n + Way.dx(d) + Way.dy(d) << 4 : steps.around(n, d), old = length(m)
+                if old < t + Way.cost(d) { continue }
+                let sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet)
                 if sum < old { distance[m] = sum; way[m] = UInt8(d ^ 4) + 1; ring.push(sum, Int32(m)) }
                 else if sum == old, way[m] != Way.arrived, Self.rank(m, d ^ 4) < Self.rank(m, Int(way[m]) - 1) { way[m] = UInt8(d ^ 4) + 1 }
             }

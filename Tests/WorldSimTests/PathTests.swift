@@ -352,6 +352,84 @@ final class PathTests: XCTestCase {
         XCTAssertLessThan(simd_distance(p, b), 1); XCTAssertEqual(inCrowd, 0)
     }
 
+    // MARK: Streets
+
+    /// A grid of two-way streets 25 apart; the outer junctions have a stub from outside and a bay stands on every lane.
+    private static func streets(_ n: Int) -> StreetPlan {
+        var lanes: [StreetPlan.Lane] = [], zebras: [StreetPlan.Crossing] = [], bays: [StreetPlan.Bay] = []
+        func road(_ a: Int, _ b: Int, _ p: SIMD3<Float>, _ q: SIMD3<Float>, _ rank: UInt8) {
+            let u = simd_normalize(q - p), side = SIMD3(-u.y, u.x, 0) * 0.9
+            lanes.append(.init(from: Int32(a), to: Int32(b), start: p + u * 3 + side, end: q - u * 3 + side, rank: rank))
+            lanes.append(.init(from: Int32(b), to: Int32(a), start: q - u * 3 - side, end: p + u * 3 - side, rank: rank))
+        }
+        for y in 0..<n { for x in 0..<n { let p = SIMD3(Float(x), Float(y), 0) * 25
+            if x + 1 < n { road(y * n + x, y * n + x + 1, p, p + [25, 0, 0], y == n / 2 ? 2 : 0) }
+            if y + 1 < n { road(y * n + x, y * n + n + x, p, p + [0, 25, 0], 1) }
+        } }
+        for l in stride(from: 0, to: lanes.count, by: 2) {
+            if l % 6 == 0 { zebras.append(.init(lanes: [Int32(l), Int32(l + 1)], stations: [lanes[l].length + 0.8, -0.8])) }
+            if l % 10 == 0 { zebras.append(.init(lanes: [Int32(l), Int32(l + 1)], stations: [14, lanes[l].length - 14])) }
+            for k in 0..<2 { let v = lanes[l + k], d = (v.end - v.start) / v.length
+                bays.append(.init(lane: Int32(l + k), station: 9, place: v.start + d * 9 + SIMD3(d.y, -d.x, 0) * 1.2, yaw: atan2(d.y, d.x), length: 3)) }
+        }
+        return StreetPlan(junctions: n * n, lanes: lanes, crossings: zebras, bays: bays)
+    }
+
+    func testTrafficNeverClashesAndNobodyWaitsForEver() {
+        let t = Lanes(plan: Self.streets(5)), bays = t.plan.bays.count
+        var dice = Dice(state: 4), rows: [Int32] = [], trips = 0, longest: Int32 = 0, onStripes = 0
+        for b in stride(from: 0, to: bays, by: 2) { rows.append(t.add(length: b % 6 == 0 ? 2.6 : 2.1, width: 0.9, bay: Int32(b))!) }
+        var still = Array(repeating: 0, count: rows.count), last = rows.map { t.pose($0)!.place }
+        for step in 0..<40_000 {
+            for (k, i) in rows.enumerated() {
+                if t.cars[Int(i)].place == .bay, dice.below(60) == 0 { if t.park(i, in: Int32(dice.below(bays))) { trips += 1; t.setEmergency(i, dice.below(12) == 0) } }
+                let c = t.cars[Int(i)], p = t.pose(i)!.place
+                if simd_distance(p, last[k]) > 0.6 { return XCTFail("car \(i) jumped \(simd_distance(p, last[k])) at step \(step): \(c)") }
+                still[k] = c.place != .bay && p == last[k] ? still[k] + 1 : 0; last[k] = p; longest = max(longest, Int32(still[k]))
+            }
+            for z in t.plan.crossings.indices { t.people(at: Int32(z), waiting: (step / 90 + z) % 3 == 0 ? 6 : 0, on: 0) }
+            let before = rows.map { t.pose($0)!.place }
+            t.step(1 / 30)
+            // By eye, not by the traffic's own book-keeping: does a car roll over stripes people were told to use?
+            for (z, zebra) in t.plan.crossings.enumerated() where t.mayWalk(Int32(z)) { for (l, s) in zip(zebra.lanes, zebra.stations) {
+                let lane = t.plan.lanes[Int(l)], u = (lane.end - lane.start) / lane.length, middle = lane.start + u * s
+                for (k, i) in rows.enumerated() where t.cars[Int(i)].place != .bay {
+                    let (p, d) = t.pose(i)!, off = p - middle, on = abs(simd_dot(off, u)) < 0.44 + t.cars[Int(i)].length / 2
+                    if p != before[k], on, simd_length(off - u * simd_dot(off, u)) < 0.6, abs(d.x * u.x + d.y * u.y) > 0.9 { onStripes += 1 } } } }
+            if t.clashes > 0 { return XCTFail("clash at step \(step)") }
+            // On a lane nobody overlaps.
+            if step % 7 == 0 { for l in t.plan.lanes.indices { let on = t.cars.filter { $0.place == .lane && $0.lane == Int32(l) }.sorted { $0.station < $1.station }
+                for (a, b) in zip(on, on.dropFirst()) where b.station - a.station < (a.length + b.length) / 2 - 0.01 { return XCTFail("overlap on lane \(l) at \(step): \(a) \(b)") } } }
+        }
+        print("PATHS traffic: \(rows.count) cars, \(trips) trips in 40,000 steps, longest stand \(longest) steps, \(onStripes) car steps on stripes in use")
+        XCTAssertGreaterThan(trips, 1500); XCTAssertLessThan(longest, 1800); XCTAssertEqual(onStripes, 0)
+    }
+
+    func testAnEmergencyGoesFirstAndAShutLaneIsLeftOut() {
+        // Two cars reach one crossing together, from a boulevard and a side street.
+        func race(urgent: Bool) -> Int {
+            let plan = StreetPlan(junctions: 5, lanes: [
+                .init(from: 0, to: 4, start: [0, 0, 0], end: [20, 0, 0], rank: 2), .init(from: 1, to: 4, start: [23, -23, 0], end: [23, -3, 0]),
+                .init(from: 4, to: 2, start: [26, 0, 0], end: [46, 0, 0], rank: 2), .init(from: 4, to: 3, start: [23, 3, 0], end: [23, 23, 0])])
+            let t = Lanes(plan: plan), a = t.add(length: 2.1, width: 0.9, entering: 0)!, b = t.add(length: 2.1, width: 0.9, entering: 1)!
+            XCTAssertTrue(t.send(a, to: 2)); XCTAssertTrue(t.send(b, to: 3)); t.setEmergency(b, urgent)
+            if urgent { t.setEmergency(a, false) }
+            for _ in 0..<600 { t.step(1 / 30); if t.cars[Int(a)].place == .turn { return 0 }; if t.cars[Int(b)].place == .turn { return 1 } }
+            return -1
+        }
+        XCTAssertEqual(race(urgent: false), 0); XCTAssertEqual(race(urgent: true), 1)
+        let t = Lanes(plan: Self.streets(3))
+        XCTAssertTrue(t.connected(0, 10))
+        for l in t.plan.lanes.indices where t.plan.lanes[l].to == t.plan.lanes[10].from { t.shut(Int32(l), true) }
+        XCTAssertFalse(t.connected(0, 10))
+        for l in t.plan.lanes.indices { t.shut(Int32(l), false) }
+        XCTAssertTrue(t.connected(0, 10))
+        // One bay, one owner.
+        let a = t.add(length: 2.1, width: 0.9, bay: 0)!, b = t.add(length: 2.1, width: 0.9, bay: 3)!
+        XCTAssertTrue(t.park(a, in: 6)); XCTAssertFalse(t.park(b, in: 6)); XCTAssertNil(t.add(length: 2, width: 0.9, bay: 6))
+        t.remove(a); XCTAssertTrue(t.park(b, in: 6))
+    }
+
     // MARK: Bench
 
     func testBench() throws {
@@ -361,6 +439,7 @@ final class PathTests: XCTestCase {
             for _ in 0..<runs { let a = DispatchTime.now().uptimeNanoseconds; f(); t.append(Double(DispatchTime.now().uptimeNanoseconds - a) / 1e6) }
             t.sort(); return String(format: "median %.3f ms, best %.3f, worst %.3f", t[runs / 2], t[0], t[runs - 1])
         }
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
         var load = [0.0, 0, 0]; getloadavg(&load, 3); print("BENCH load \(load)")
         let w = BoxWorld()
         print("BENCH city surface:", ms(5) { _ = Self.surface(w, low: [0, 0, -4], high: [200, 250, 40]) })
@@ -387,6 +466,11 @@ final class PathTests: XCTestCase {
         var bodies = (0..<20_000).map { _ in (s.position(of: street[dice.below(street.count)], size: .person), homes[dice.below(50)]) }
         func ask() -> SIMD2<Float> { var sum = SIMD2<Float>.zero; for (p, g) in bodies { sum += f.heading(from: p, goal: g, size: .person) ?? .zero }; return sum }
         var sink = SIMD2<Float>.zero
+        let airy = bodies.filter { let n = s.own($0.0, .person); return s.open[n * 3] == 255 && s.fit[n] & 8 != 0 }.count
+        print("BENCH bodies with room all round: \(airy) of 20,000")
+        let calls = { () -> Int in var stats = malloc_statistics_t(); malloc_zone_statistics(nil, &stats); return Int(stats.blocks_in_use) }
+        let blocks = calls(); for i in 0..<20 { f.move(far, to: [[Float(60 + i % 9), 199, 0]]); f.refresh(w, work: 20_000); _ = ask() }
+        print("BENCH heap blocks kept after 20 warm steps: \(calls() - blocks)")
         print("BENCH 20,000 lookups, any order, 50 goals:", ms(31) { sink += ask() })
         bodies.sort { (Int($0.0.y), Int($0.0.x)) < (Int($1.0.y), Int($1.0.x)) }
         print("BENCH 20,000 lookups, sorted, 50 goals:", ms(31) { sink += ask() })
