@@ -1077,8 +1077,12 @@ struct CityTerrainField {
               let seed = Field.hash(cell, j, 89)
               guard seed % 5 == 0 else { continue }
               let gx = (cell - col + seed % min(3, i - cell)) * cellTexels + 2, gy = y + 2 + (seed >> 6) % 4
-              emit(gx, gy, top, 3, 3, .leaf(0x4F773F), depth: 2)
-              emit(gx + 3, gy, top + 2, 2, 3, .leaf(seed % 4 == 0 ? 0xCDC18C : 0x8CA85F), depth: 2)
+              // A tussock: a dark heart, blades of three heights and one in flower or seed.
+              emit(gx, gy, top, 4, 1, .leaf(0x4F773F), depth: 2)
+              emit(gx, gy + 1, top + 1, 1, 1 + seed / 5 % 2, .leaf(0x658E4A), depth: 1)
+              emit(gx + 2, gy, top + 1, 1, 3, .leaf(0x658E4A), depth: 1)
+              emit(gx + 4, gy + 1, top, 1, 2 + seed / 10 % 2, .leaf(0x8CA85F), depth: 1)
+              emit(gx + 2, gy, top + 4, 1, 1, .leaf(seed % 4 == 0 ? 0xCDC18C : 0x8CA85F), depth: 1)
               hi.z = max(hi.z, top + 5) } } } }
       guard hi.z > 0 else { return nil }
       let box = CityWorldBox(x: bounds.minX + CGFloat(lo.x) * pitch, y: bounds.minY + CGFloat(lo.y) * pitch,
@@ -1280,7 +1284,7 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel
       for (row, x) in pitches(0, length, 9).enumerated() { let run = min(8, length - x), n = noise(row, char, 3)
         s.lay(.timber(ridge), (x, -4 + n % 7, 16, run, 2, 1), (x, 7, 5 + n % 4, run, 1, 2))
         s.lay(.timber(seam), (x, -5 + n % 3 * 4, 14, run, 1, 2), (x, 7, 9 + n % 3, run, 1, 1)) }
-      for (i, x) in pitches(17, length - 6, 26).enumerated() { let side = i.isMultiple(of: 2) ? 1 : -1, reach = 5 + noise(i, char, 5) % 5
+      for (i, x) in pitches(17, length - 6, 26).enumerated() { let side = i.isMultiple(of: 2) ? 1 : -1, reach = 2 + noise(i, char, 5) % 3
         s.paint(x, side > 0 ? 7 : -7 - reach, 8, 4, reach, 4, .timber(tint)); s.paint(x + 1, side > 0 ? 7 + reach : -8 - reach, 9, 2, 1, 2, .timber(CityVoxelRuins.splinter)) }
       s.lay(.timber(CityVoxelRuins.splinter), (length - 1, -6, 3, 2, 12, 10), (length, -3, 5, 3, 3, 5), (length, 2, 9, 2, 3, 2))
       s.paint(length + 1, -4, 6, 1, 8, 4, .timber(seam)) } }
@@ -1308,7 +1312,7 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel
   private var habit: Habit? { switch self {
     case .pine: Habit(whorls: 8, boughs: 7, reach: 47, clear: 58, top: 168, taper: 0.86, sag: 0.50, snapped: 11)
     case .spruce: Habit(whorls: 10, boughs: 6, reach: 30, clear: 34, top: 171, taper: 0.80, sag: 0.62, snapped: 17)
-    case .veteran: Habit(whorls: 6, boughs: 6, reach: 48, clear: 78, top: 164, taper: 0.55, sag: 0.24, snapped: 4)
+    case .veteran: Habit(whorls: 7, boughs: 6, reach: 46, clear: 74, top: 165, taper: 0.62, sag: 0.34, snapped: 5)
     default: nil } }
   // Blue enough that autumn and winter leave them green; see `needle` in Shade.metal.
   private static let needles: [UInt32] = [0x213B40, 0x2B4B4A, 0x376052, 0x47765C, 0x5C8F6B, 0x7FAE84]
@@ -1334,8 +1338,8 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel
   static func noise(_ a: Int, _ b: Int, _ c: Int) -> Int { Int(voxelHash(a, b, c) >> 9) }
   private func crown(_ s: inout Voxels) { let (palette, whorls): ([UInt32], [(Int, Int, Int, Int, Int)]) = switch self {
     case .cherry: ([0x79455F, 0xA85E78, 0xCB7888, 0xE5949A, 0xF6B2AD, 0xFFD6BC, 0xFFF0D2], [(7, 88, 35, 21, 21), (4, 113, 21, 24, 20), (1, 131, 0, 26, 20)])
-    case .birch: ([0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80], [(5, 77, 24, 16, 22), (4, 110, 19, 17, 23), (1, 144, 0, 21, 25)])
-    case .poplar: ([0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972], [(5, 68, 10, 10, 32), (4, 105, 9, 10, 35), (1, 144, 0, 13, 38)])
+    case .birch: ([0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80], [(6, 72, 25, 14, 18), (5, 93, 23, 15, 19), (4, 116, 17, 16, 20), (1, 145, 0, 20, 24)])
+    case .poplar: ([0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972], [(5, 62, 10, 9, 22), (5, 84, 11, 10, 23), (4, 107, 10, 10, 25), (3, 129, 7, 10, 27), (1, 150, 0, 11, 32)])
     default: (Self.greens, [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]) }
     let crownLift = self == .giant ? giantCrownLift : 0
     for (tier, whorl) in whorls.enumerated() { let (count, base, reach, radius, height) = whorl, z = base + crownLift
@@ -1460,10 +1464,11 @@ extension CityVoxelProps {
     for socket in Bridge.lampSockets { s.add(lantern, at: SIMD3(socket.x - Float(deck.midX), socket.y - Float(deck.midY), Float(Bridge.lampBaseZ - water)) * density, reversed: false) } } }
   static let parapetTopTexels = 10 }
 enum CityShoreline {
+  static let reedHeight: CGFloat = 0.95
   struct Feature: Sendable, Equatable { enum Kind: Sendable, Equatable { case boulder, reeds, lantern }
     let kind: Kind, x, y, z: CGFloat, variant: Int
     var radius: CGFloat { kind == .boulder ? 0.38 : kind == .reeds ? 0.3 : 0.5 }
-    var height: CGFloat { kind == .boulder ? 0.5 : kind == .reeds ? 0.95 : 0.9 }
+    var height: CGFloat { kind == .boulder ? 0.5 : kind == .reeds ? CityShoreline.reedHeight : 0.9 }
     var box: CityWorldBox { .around(x: x, y: y, radius: radius, z0: z, z1: z + height) } }
   static let bevelRun: CGFloat = 2, ferryDockClearance: CGFloat = 6, ferryApproach: ClosedRange<CGFloat> = 0.15...0.41
   static func isClear(x: CGFloat, y: CGFloat, radius r: CGFloat) -> Bool { let dock = CityVehicleSystem.ferryDock, p = CGPoint(x: x, y: y)
