@@ -58,6 +58,7 @@ private extension CityPlot {
   var middle: CGPoint { xy(x + w / 2, y + d / 2) }
 }
 import CoreVideo
+import Metal
 
 // A pool keeps the uploadable backing alive until both our callback and
 // WindowServer release it. Never overwrite a frame a layer is still reading.
@@ -84,18 +85,28 @@ final class CityLayerImage: @unchecked Sendable {
   }
   private let buffer: CVPixelBuffer
   let contents: IOSurface
-  init?(size: CGSize, scale: CGFloat, pool: Pool, paint: (CGContext) -> Void) {
+  /// Unpainted. A recycled buffer still holds an old picture, so whoever asks must fill every pixel.
+  init?(width: Int, height: Int, pool: Pool) {
+    guard width > 0, height > 0, let buffer = pool.acquire(width, height),
+          let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return nil }
+    self.buffer = buffer
+    self.contents = surface
+  }
+  /// The same pixels as a render target. No copy.
+  func texture(_ device: MTLDevice) -> MTLTexture? {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer), mipmapped: false)
+    d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
+    return device.makeTexture(descriptor: d, iosurface: contents, plane: 0)
+  }
+  convenience init?(size: CGSize, scale: CGFloat, pool: Pool, paint: (CGContext) -> Void) {
     let w = Int(ceil(size.width * scale)), h = Int(ceil(size.height * scale))
-    guard w > 0, h > 0, let buffer = pool.acquire(w, h),
-          let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(),
-          CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+    self.init(width: w, height: h, pool: pool)
+    guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let base = CVPixelBufferGetBaseAddress(buffer),
           let raw = CGContext(data: base, width: w, height: h, bitsPerComponent: 8,
               bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
               bitmapInfo: Self.format) else { return nil }
-    self.buffer = buffer
-    self.contents = surface
     raw.clear(CGRect(x: 0, y: 0, width: w, height: h))
     paint(raw)
     raw.flush()

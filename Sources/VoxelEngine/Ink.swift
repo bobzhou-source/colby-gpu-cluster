@@ -39,6 +39,15 @@ public struct InkPen {
         (self.t, self.opacity, self.blend, self.clip) = (t, opacity, blend, clip) }
 }
 
+/// Shader sources travel with the package and are compiled here; macOS keeps the result, so only the first launch pays for it.
+public enum EngineShaders {
+    /// `name` is a file in Shaders, without its extension. Slow the first time: call it off the main thread.
+    public static func library(_ name: String, on device: MTLDevice) throws -> MTLLibrary {
+        guard let url = Bundle.module.url(forResource: name, withExtension: "metal", subdirectory: "Shaders") else { throw CocoaError(.fileNoSuchFile) }
+        let options = MTLCompileOptions(); options.languageVersion = .version3_0
+        return try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: options) }
+}
+
 /// One picture of ink. It costs a single quad per frame; drawing happens only in `InkRenderer.redraw`.
 public final class InkLayer {
     public fileprivate(set) var texture: MTLTexture?
