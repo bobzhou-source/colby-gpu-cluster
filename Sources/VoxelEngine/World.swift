@@ -50,7 +50,24 @@ struct Body { var id: InstanceID, instance: Instance, number: Int, slot: Int, wa
     /// Private model after damage, and edits still being worked on.
     var damaged = false, busy = 0
     /// Out of sight until its model is built, because the view was opening when it came.
-    var veiled = false }
+    var veiled = false
+    /// Its level must be looked up again.
+    var due = false
+    /// The lists in use hold it, but it is still drawn as a mover until its tiles can take it over.
+    var listed = false }
+/// A chore that may not take longer than its share of a frame.
+struct Share { private let end: UInt64
+    /// Nil: as long as it takes.
+    init(_ milliseconds: Double?) { end = milliseconds.map { DispatchTime.now().uptimeNanoseconds + UInt64($0 * 1e6) } ?? .max }
+    var isEndless: Bool { end == .max }
+    var isSpent: Bool { end != .max && DispatchTime.now().uptimeNanoseconds >= end } }
+/// Where the camera looks: chores begin there and work outwards.
+struct Focus { let middle: SIMD2<Float>, reach: Float
+    /// Places of `boxes` from the nearest to the farthest, in 64 steps, which is much cheaper than sorting.
+    func order(_ boxes: some Collection<Extent>) -> [Int] { var rings = [UInt8](), start = [Int](repeating: 0, count: 65); rings.reserveCapacity(boxes.count)
+        for b in boxes { let r = b.projected, d = simd_max(simd_max(r.low - middle, middle - r.high), .zero), k = Int(min(63, simd_length(d) / reach * 32)); rings.append(UInt8(k)); start[k + 1] += 1 }
+        for k in 1...64 { start[k] += start[k - 1] }
+        var out = [Int](repeating: 0, count: rings.count); for (n, k) in rings.enumerated() { out[start[Int(k)]] = n; start[Int(k)] += 1 }; return out } }
 
 /// The scene as last described by SceneChange. Used by one thread; `Query` reads a locked copy.
 final class World {
@@ -90,7 +107,10 @@ final class World {
         slots[b.slot] = Slot(pivot: SIMD4(i.position * texels, i.scale), rot: SIMD4(snap(cos(a)), snap(sin(a)), i.tilt.x, i.tilt.y), low: SIMD4(b.box.low, 0), high: SIMD4(b.box.high, i.opacity > 0 ? Float(b.record) : 0),
                              wear: SIMD4(UInt32(min(15, i.snow)) | flags << 8, UInt32(at.lowerBound), UInt32(words.count), i.glow.map { $0 & 0xFFFFFF | 1 << 24 } ?? 0)) }
     private func snap(_ x: Float) -> Float { abs(x) < 1e-6 ? 0 : x }
-    private func measure(_ n: Int) { let r = store.bounds(bodies[n].number); bodies[n].box = Self.place(bodies[n].instance, r.low, r.high) }
+    private var sizes: [Int: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:] // asking the store may mean waiting for a loader
+    private func size(_ number: Int) -> (low: SIMD3<Float>, high: SIMD3<Float>) { if let s = sizes[number] { return s }; let s = store.bounds(number); sizes[number] = s; return s }
+    private func release(_ number: Int) { sizes[number] = nil; store.release(number) }
+    private func measure(_ n: Int) { let r = size(bodies[n].number); bodies[n].box = Self.place(bodies[n].instance, r.low, r.high) }
 
     // MARK: Changes
     private let preparing = NSLock()
@@ -106,10 +126,10 @@ final class World {
             if let n = work.value.1.define(id, boxes) { preparing.withLock { prepared[id] = n } } } } }
     func apply(_ list: [SceneChange], at time: Double) { now = time
         for c in list { switch c {
-            case let .define(id, boxes): if boxes.isEmpty { if let n = numbers.removeValue(forKey: id) { for b in bodies where b.instance.model == id { remove(b.id) }; store.release(n) } }
-                else { let ready = preparing.withLock { prepared.removeValue(forKey: id) }, old = numbers[id]; numbers[id] = ready ?? store.define(id, boxes)
+            case let .define(id, boxes): if boxes.isEmpty { if let n = numbers.removeValue(forKey: id) { for b in bodies where b.instance.model == id { remove(b.id) }; release(n) } }
+                else { let ready = preparing.withLock { prepared.removeValue(forKey: id) }, old = numbers[id]; numbers[id] = ready ?? store.define(id, boxes); if let n = numbers[id] { sizes[n] = nil }
                     // Only a model that was there before can already stand somewhere.
-                    if let old { for n in bodies.indices where bodies[n].instance.model == id && !bodies[n].damaged { mark(n); bodies[n].number = numbers[id]!; refresh(n) }; if old != numbers[id] { store.release(old) } } }
+                    if let old { for n in bodies.indices where bodies[n].instance.model == id && !bodies[n].damaged { mark(n); bodies[n].number = numbers[id]!; refresh(n) }; if old != numbers[id] { release(old) } } }
             case let .put(id, i): put(id, i)
             case let .move(id, to, yaw, duration): move(id, to, yaw, Double(duration))
             case let .remove(id): remove(id)
@@ -139,17 +159,17 @@ final class World {
         let old = bodies[n].instance; guard old != i else { return }
         if old.model == i.model, old.position == i.position || bodies[n].duration > 0, old.yaw == i.yaw || bodies[n].duration > 0, old.scale == i.scale, old.tilt == i.tilt, old.solid == i.solid, old.castsShadow == i.castsShadow, (old.opacity > 0) == (i.opacity > 0) {
             var next = i; if bodies[n].duration > 0 { next.position = old.position; next.yaw = old.yaw }; bodies[n].instance = next; write(n); if !bodies[n].moving { changes.relit.append(bodies[n].box) }; return }
-        if !bodies[n].moving { unsettle(n) }
+        if !bodies[n].moving || bodies[n].listed { unsettle(n) }
         var next = i; if bodies[n].duration > 0, old.model != i.model { next.position = old.position }
         bodies[n].instance = next; if old.model != i.model || !bodies[n].damaged { bodies[n].number = model; bodies[n].damaged = false; bodies[n].shown = -1 }
         bodies[n].settledAt = now; measure(n); write(n) }
     /// Take a settled body out of the kept surface: its old slot goes empty and it carries on as a mover in a new one.
-    private func unsettle(_ n: Int) { changes.traced.append(bodies[n].box); retire(bodies[n].slot); litAt[bodies[n].slot] = nil; bodies[n].slot = takeSlot(); bodies[n].moving = true; changes.bodies = true; bodies[n].settledAt = now }
+    private func unsettle(_ n: Int) { changes.traced.append(bodies[n].box); retire(bodies[n].slot); litAt[bodies[n].slot] = nil; bodies[n].slot = takeSlot(); bodies[n].moving = true; bodies[n].listed = false; changes.bodies = true; bodies[n].settledAt = now }
     private func move(_ id: InstanceID, _ to: SIMD3<Float>, _ yaw: UInt8, _ duration: Double) { guard let n = index[id] else { return }
-        if !bodies[n].moving { if bodies[n].instance.position == to && bodies[n].instance.yaw == yaw { return }; unsettle(n) }
+        if !bodies[n].moving || bodies[n].listed { if bodies[n].instance.position == to && bodies[n].instance.yaw == yaw { return }; unsettle(n) }
         bodies[n].instance.yaw = yaw; bodies[n].from = bodies[n].instance.position; bodies[n].to = to; bodies[n].start = now; bodies[n].duration = max(duration, 1e-6); bodies[n].settledAt = now + duration }
     private func remove(_ id: InstanceID) { guard let n = index.removeValue(forKey: id) else { return }; let b = bodies[n]
-        if !b.moving { changes.traced.append(b.box) }; changes.bodies = true; if b.damaged { store.release(b.number) }; retire(b.slot); litAt[b.slot] = nil
+        if !b.moving || b.listed { changes.traced.append(b.box) }; changes.bodies = true; if b.damaged { release(b.number) }; retire(b.slot); litAt[b.slot] = nil
         let last = bodies.removeLast(); if n < bodies.count { bodies[n] = last; index[last.id] = n } }
     private func relamp(_ list: [Light]) { let next = list.map { l -> Lamp in let yaw = l.beam.map { Float($0) * (2 * .pi / 256) }
             return Lamp(point: SIMD4(l.position, l.radius) * texels, colour: SIMD4(Float(l.color >> 16 & 255), Float(l.color >> 8 & 255), Float(l.color & 255), l.intensity), beam: SIMD4(yaw.map { cos($0) } ?? 0, yaw.map { sin($0) } ?? 0, 0.53, yaw == nil ? 0 : 1)) }
@@ -169,7 +189,7 @@ final class World {
     func finishEdits() { smithy.sync {} }
     private func collect() { let list = done.withLock { defer { finished = [] }; return finished }
         for f in list { guard let n = index[f.id] else { store.release(f.number); continue }; let old = bodies[n]
-            bodies[n].number = f.number; bodies[n].damaged = true; bodies[n].busy -= 1; changes.bodies = true; bodies[n].shown = -1; if old.damaged, old.number != f.number { store.release(old.number) }
+            bodies[n].number = f.number; bodies[n].damaged = true; bodies[n].busy -= 1; changes.bodies = true; bodies[n].shown = -1; if old.damaged, old.number != f.number { release(old.number) }
             if !(f.low.x > f.high.x), !bodies[n].moving { changes.traced.append(Self.place(bodies[n].instance, f.low, f.high)) } }
         if !list.isEmpty { smithy.async { [self] in for f in list where chain[f.id] == f.number { chain[f.id] = nil } } } }
 
@@ -185,13 +205,17 @@ final class World {
             bodies[n].instance.position = u == 1 ? b.to : p; bodies[n].box.low += d; bodies[n].box.high += d; if u == 1 { bodies[n].duration = 0; bodies[n].settledAt = time; measure(n) }
             let s = b.slot; slots[s].pivot = SIMD4(bodies[n].instance.position * texels, b.instance.scale); slots[s].low = SIMD4(bodies[n].box.low, 0); slots[s].high = SIMD4(bodies[n].box.high, slots[s].high.w); if u == 1 { write(n) } } }
     /// Movers that have stood still long enough to join the kept surface.
-    func resting(_ patience: Double) -> [Int] { bodies.indices.filter { bodies[$0].moving && bodies[$0].duration == 0 && now - bodies[$0].settledAt >= patience } }
+    func resting(_ patience: Double) -> [Int] { bodies.indices.filter { bodies[$0].moving && !bodies[$0].listed && bodies[$0].duration == 0 && now - bodies[$0].settledAt >= patience } }
     func beginLists() -> Int { listsBegun += 1; return listsBegun }
-    /// New lists are in use. Their joining bodies become part of the kept surface, unless they moved on meanwhile: then the slot those lists name is given up.
+    /// New lists are in use. Their joining bodies may become part of the kept surface (`join`), unless they moved on meanwhile: then the slot those lists name is given up.
     func settle(_ joining: [Int: Double], lists: Int) { listsInUse = lists; guard !joining.isEmpty else { return }; changes.bodies = true
         for n in bodies.indices where bodies[n].moving { guard let since = joining[bodies[n].slot] else { continue }
-            if bodies[n].duration == 0, bodies[n].settledAt == since { bodies[n].moving = false; changes.traced.append(bodies[n].box) }
+            if bodies[n].duration == 0, bodies[n].settledAt == since { bodies[n].listed = true }
             else { let old = bodies[n].slot; retire(old); litAt[old] = nil; bodies[n].slot = takeSlot(); write(n) } } }
+    /// Bodies the lists hold that still have to join the kept surface.
+    var joining: [Int] { bodies.indices.filter { bodies[$0].listed } }
+    /// From now on this body is seen only in the kept surface: its tiles must be traced in this very frame, or it would be missing.
+    func join(_ n: Int) { bodies[n].listed = false; bodies[n].moving = false; changes.bodies = true }
     /// Choose levels and take what the store has. Changed pictures are marked for tracing.
     /// When the wanted set does not fit, the smaller half of whoever is still finest steps one coarser, so neighbours stay within a level and nobody is left on the stand-in while a middle level would fit.
     /// The plan is worked out on its own queue, because asking the store what fits takes milliseconds. Until it arrives the last one holds.
@@ -215,32 +239,34 @@ final class World {
                 for i in 0..<n { want[at[i].0] = finest + 1 } }
             var levels = asked; for (n, l) in want { levels[n] = UInt8(l) }
             handover.withLock { made = Plan(asked: asked, levels: levels, tight: spins > 0, at: DispatchTime.now().uptimeNanoseconds) } } }
-    /// `waits`: hold on for the plan, so that the same scene always gives the same picture.
-    /// False when the store was busy: nothing has changed then, try again next frame.
-    func show(_ level: (Body) -> Int, waits: Bool) -> Bool {
+    /// Bodies whose level is still to be looked up. Until then they keep the bricks they have.
+    private(set) var due = 0
+    /// Ask for every body's level anew. The answers are taken by `take`. `waits`: hold on for the plan, so that the same scene always gives the same picture.
+    func choose(_ level: (Body) -> Int, waits: Bool) {
         if planning, let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false }
         let count = (bodies.max { $0.number < $1.number }?.number ?? 0) + 1
-        var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count), wants = [UInt8](repeating: 0, count: bodies.count)
-        for n in bodies.indices { let r = bodies[n].box.projected, k = bodies[n].number, l = UInt8(level(bodies[n])); wants[n] = l
+        var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count)
+        for n in bodies.indices { let r = bodies[n].box.projected, k = bodies[n].number, l = UInt8(level(bodies[n])); bodies[n].due = true
             asked[k] = min(asked[k], l); area[k] = max(area[k], max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y)) }
         // The plan depends only on what is asked for, and slowly on what has been built since.
         let age = Double(DispatchTime.now().uptimeNanoseconds - plan.at) / 1e9
         if !planning, store.load > 0.6 || plan.tight, waits || age > 0.25, asked != plan.asked || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
         if waits, planning { planner.sync {}; if let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false } }
-        return take(Array(bodies.indices)) { within(wants[$0], bodies[$0].number) } }
+        due = bodies.count }
     private func within(_ want: UInt8, _ k: Int) -> Int { Int(plan.tight && k < plan.levels.count && plan.levels[k] != Self.any ? max(want, plan.levels[k]) : want) }
     private var plannedFor = -1
     var opening = false
-    /// Bodies that came or changed since the last full choice, at the level others of their model have.
-    func showNew(_ level: (Body) -> Int) { _ = take(bodies.indices.filter { bodies[$0].shown < 0 }) { within(UInt8(level(bodies[$0])), bodies[$0].number) } }
-    private func take(_ who: [Int], _ want: (Int) -> Int) -> Bool { let asked = who.map { (number: bodies[$0].number, level: want($0)) }
-        guard let found = store.resolve(asked) else { return false }
-        for (i, n) in who.enumerated() { let r = found[i]; bodies[n].wanted = asked[i].level
-            if opening || bodies[n].veiled { bodies[n].veiled = store.isBuilding(bodies[n].number)
-                if bodies[n].veiled { bodies[n].shown = asked[i].level; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; continue } }
-            if r.record != bodies[n].record || r.level != bodies[n].shown { bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
-                if !bodies[n].moving { changes.traced.append(bodies[n].box) } } }
-        return true }
+    /// Look up the levels that are due, and those of bodies that came or changed since: new ones first, then from the middle outwards, for as long as `share` lasts.
+    func take(_ level: (Body) -> Int, _ focus: Focus, _ share: Share) {
+        var who = bodies.indices.filter { bodies[$0].due || bodies[$0].shown < 0 }; due = who.count; guard due > 0 else { return }
+        if !share.isEndless, who.count > 256 { let fresh = who.filter { bodies[$0].shown < 0 }, rest = who.filter { bodies[$0].shown >= 0 }; who = fresh + focus.order(rest.lazy.map { self.bodies[$0].box }).map { rest[$0] } }
+        var at = 0; while at < who.count { let some = who[at..<min(who.count, at + 256)], asked = some.map { (number: bodies[$0].number, level: within(UInt8(level(bodies[$0])), bodies[$0].number)) }
+            guard let found = store.resolve(asked) else { return } // a loader is at it: next frame
+            for (n, (want, r)) in zip(some, zip(asked, found)) { bodies[n].wanted = want.level; bodies[n].due = false
+                if opening || bodies[n].veiled { bodies[n].veiled = r.building; if r.building { bodies[n].shown = want.level; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; continue } }
+                if r.record != bodies[n].record || r.level != bodies[n].shown { bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
+                    if !bodies[n].moving { changes.traced.append(bodies[n].box) } } }
+            at += some.count; due = who.count - at; if share.isSpent { return } } }
 }
 /// A store answers from any thread, which its protocol does not say.
 private struct Unchecked<T>: @unchecked Sendable { let value: T; init(_ v: T) { value = v } }

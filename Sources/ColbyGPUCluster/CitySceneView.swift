@@ -2204,7 +2204,11 @@ private struct EngineCity: NSViewRepresentable {
     struct Costs { var pulse = 0.0, apply = 0.0, drawable = 0.0, draw = 0.0, world = 0.0, changes = 0, phases: [(name: String, ms: Double)] = []; var total: Double { pulse + apply + drawable + draw } }
     private var worst: [(cost: Costs, late: Double, at: Double)] = [], defined = 0
     private let born = CACurrentMediaTime()
-    func frame(_ c: Costs, late: Double) { worst.append((c, late, CACurrentMediaTime() - born)); worst.sort { $0.cost.total > $1.cost.total }; if worst.count > 3 { worst.removeLast() } }
+    func frame(_ c: Costs, late: Double) { worst.append((c, late, CACurrentMediaTime() - born)); worst.sort { $0.cost.total > $1.cost.total }; if worst.count > 3 { worst.removeLast() }
+        if c.total > 12 || c.changes >= 60 { print("engine: turn", line(c, late: late, at: CACurrentMediaTime() - born)) } }
+    private func line(_ c: Costs, late: Double, at: Double) -> String {
+        String(format: "%.1f ms at %.1f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f (%@); %.0f ms after the one before",
+               c.total, at, c.pulse, c.apply, c.changes, c.drawable, c.draw, c.world, c.phases.filter { $0.ms > 1 }.map { String(format: "%@ %.1f", $0.name, $0.ms) }.joined(separator: ", "), late) }
     /// Steps that held at least one change of a kind: a sky or a lamp list in every step relights far more than a walker does.
     func count(_ changes: [SceneChange]) { steps += 1
         for kind in Set(changes.map { change in switch change {
@@ -2225,8 +2229,7 @@ private struct EngineCity: NSViewRepresentable {
         print(String(format: "engine: %d frames, cpu p50 %.2f max %.2f ms, gpu p50 %.2f max %.2f ms, sky %d tags %d redraws, process %.1f%% of a core",
                      cpu.count, mid(cpu), cpu.max() ?? 0, mid(gpu), gpu.max() ?? 0, redraws.sky, redraws.tags, (used - last) / (now - at) * 100))
         print("engine: of \(steps) steps, with", kinds.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
-        for w in worst { print(String(format: "engine: worst turn %.1f ms at %.0f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f (%@); %.0f ms after the one before",
-                                       w.cost.total, w.at, w.cost.pulse, w.cost.apply, w.cost.changes, w.cost.drawable, w.cost.draw, w.cost.world, w.cost.phases.filter { $0.ms > 1 }.map { String(format: "%@ %.1f", $0.name, $0.ms) }.joined(separator: ", "), w.late)) }
+        for w in worst { print("engine: worst turn", line(w.cost, late: w.late, at: w.at)) }
         if let passes = EngineStage.passes, !passes.isEmpty { print("engine: gpu per frame:", passes) }
         fflush(stdout)
         steps = 0; kinds.removeAll(); cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)

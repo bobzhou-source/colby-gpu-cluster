@@ -87,7 +87,11 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private let gate = PoolGate(), shipped: BakeFile?, cache: URL?, capacity: [Int], coarse = DispatchQueue(label: "voxel.coarse", qos: .userInitiated)
     private var free: [[Range<Int>]] = [], records: [Int] = [], live: [ObjectIdentifier: Entry] = [:]
     private var units: [Int: Unit] = [:], ids: [ModelID: Int] = [:], contents: [ContentHash: Unit] = [:], nextNumber = 0
-    private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, mostWorkers = 3, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
+    /// What every frame asks. A lock of its own, held for a moment only, so that no loader can keep the drawing thread waiting.
+    private let posted = OSAllocatedUnfairLock(initialState: (version: 0, used: 0))
+    private var changes = 0 { didSet { let n = changes; posted.withLock { $0.version = n } } }
+    private var used = 0 { didSet { let n = used; posted.withLock { $0.used = n } } }
+    private var frame = 0, queue: [(Unit, Int)] = [], workers = 0, mostWorkers = 3, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0
     private var heldBytes = 0, memory = 0, memoryAt = -1
     private var waiting: [Unit] = [], building = 0, missed: [Miss] = [], missedAt: [ContentHash: Int] = [:], finished = 0, told = 0
     /// A model the shipped store lacked. `order` counts finished builds; both stay nil for one that came from the cache of an earlier run.
@@ -101,8 +105,11 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     func isBuilding(_ number: Int) -> Bool { locked { guard let u = units[number], case .building = (u.base ?? u).source else { return false }; return true } }
     func hurry(_ on: Bool) { locked { mostWorkers = on ? max(3, ProcessInfo.processInfo.activeProcessorCount - 2) : 3 } }
     nonisolated(unsafe) var waits = true // set before the first frame
-    var load: Float { locked { Float(used) / Float(limit) } }
-    func hasGivenUp(_ number: Int, _ level: Int) -> Bool { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; return (u.outOfReach | (u.base?.outOfReach ?? 0)) >> UInt8(level) & 1 != 0 } }
+    var load: Float { Float(posted.withLock { $0.used }) / Float(limit) }
+    func hasGivenUp(_ number: Int, _ level: Int) -> Bool { locked { isOut(number, level) } }
+    func haveGivenUp(_ asked: [(number: Int, level: Int)]) -> [Bool]? { guard enter() else { return nil }; defer { gate.unlock() }; return asked.map { isOut($0.number, $0.level) } }
+    private func isOut(_ number: Int, _ level: Int) -> Bool { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; return (u.outOfReach | (u.base?.outOfReach ?? 0)) >> UInt8(level) & 1 != 0 }
+    private func enter() -> Bool { if waits { gate.lock(); return true }; return gate.tryLock() }
     private static let recordCount = 16384, solidLimit = 16 << 20
 
     /// `cache` keeps models built while running; nil keeps them in memory only.
@@ -274,7 +281,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     // MARK: BrickStore
 
     var residentBytes: Int { locked { if memoryAt != memory { var n = 0; for u in contents.values { n += (u.held?.count ?? 0) * MemoryLayout<Slab>.stride; switch u.source { case .building(let s): n += s.count * MemoryLayout<Slab>.stride; case .ready(let m): n += m.levels.reduce(m.slabs.memory) { $0 + $1.memory } } }; for u in units.values where u.base != nil { for p in u.patches { for q in p.values { n += 160 + q.paints.count * 8 } } }; heldBytes = n; memoryAt = memory }; return used + models.length + solidBytes + heldBytes } }
-    var version: Int { locked { changes } }
+    var version: Int { posted.withLock { $0.version } }
 
     func define(_ id: ModelID, _ boxes: [Box]?) -> Int? {
         let slabs = boxes.map { $0.compactMap(Slab.init) }
@@ -309,8 +316,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     var brickCapacity: Int { capacity[1] }
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { find(number, level) } }
     /// Thousands of answers for one turn at the lock. Nil when a loader holds it and `waits` is off: ask again next frame.
-    func resolve(_ asked: [(number: Int, level: Int)]) -> [(record: Int, level: Int)]? { if waits { gate.lock() } else if !gate.tryLock() { return nil }
-        defer { gate.unlock() }; return asked.map { find($0.number, $0.level) } }
+    func resolve(_ asked: [(number: Int, level: Int)]) -> [(record: Int, level: Int, building: Bool)]? { guard enter() else { return nil }; defer { gate.unlock() }
+        return asked.map { let r = find($0.number, $0.level); var building = false; if let u = units[$0.number], case .building = (u.base ?? u).source { building = true }; return (r.record, r.level, building) } }
     private func find(_ number: Int, _ level: Int) -> (record: Int, level: Int) { guard let u = units[number] else { return (0, Bricks.coarsest) }
         wake(); u.idle = false; u.base?.idle = false; if u.entries[5] == nil { settle(u) }
         let l = min(max(level, 0), Bricks.coarsest)
@@ -333,8 +340,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
             if let b = u.base, !u.patches[level].isEmpty, seen.insert(ObjectIdentifier(u)).inserted, case .ready(let m) = b.source { sum[0] += Int(m.levels[level].shape.cells); sum[1] += u.patches[level].count; for p in u.patches[level].values { sum[2] += p.paints.count } } }
         return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
 
-    /// Without `waits`, skipped when a loader holds the pool just then. Nothing leaves meanwhile, because blocks only come to rest as this counts frames, and what is still wanted is asked for again next frame.
-    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { if waits { gate.lock() } else if !gate.tryLock() { return }; defer { gate.unlock() }; do {
+    /// Nothing leaves between calls, because blocks only come to rest as this counts frames.
+    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { locked {
         wake(); if now > frame { frame = now; refusedAsks = [] } // blocks come to rest as frames pass
         queue.removeAll(keepingCapacity: true)
         for (i, list) in [shown, wanted].enumerated() { for w in list { guard let u = units[w.number], w.level >= 0, w.level <= Bricks.coarsest else { continue }; u.idle = false; (u.base ?? u).placed = frame

@@ -41,6 +41,22 @@ final class CoreTests: XCTestCase {
             var now = town().filter { if case .put(20, _) = $0 { return false }; return true }; for i in 0..<6 { now.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 2, 5.5, 0), yaw: 4))) }
             try assertFresh(r, g, now, "move, remove and pan at \(scale)"); XCTAssertNotEqual(r.picture, before) } }
 
+    /// Chores spread over many frames end in the same picture, and no frame on the way misses a body that stands still.
+    func testChoresSpreadOverFramesLeaveNoHoleAndNoTrace() throws { let g = try gear()
+        func post(_ i: Int, _ off: Float) -> Instance { Instance(model: "post", position: SIMD3(Float(i % 30) * 0.7 - 10 + off, Float(i / 30) * 0.7 - 10, 0)) }
+        let posts = (0..<900).map { SceneChange.put(UInt64(1000 + $0), post($0, 0)) }
+        for scale in [0.6, 2.55] as [CGFloat] { let r = try Rig(g, town() + posts, scale: scale); r.settle(); let before = r.picture; r.engine.blocks = false; r.engine.chore = 0; var spread = 0, worst = 0
+            func unlike(_ a: [UInt32], _ b: [UInt32]) -> Int { zip(a, b).filter { p, q in (0..<3).contains { abs(Int(p >> ($0 * 8) & 255) - Int(q >> ($0 * 8) & 255)) > 48 } }.count }
+            func step() { r.frame(0.1); if r.engine.world.due > 0 || r.engine.unsettled.contains("unmarked 0") == false { spread += 1 } }
+            // A hair's breadth: they all leave the kept picture and join it again, and it must look the same all along.
+            r.engine.apply((0..<900).map { .move(UInt64(1000 + $0), to: post($0, 0.0005).position, yaw: 0, duration: 0.05) })
+            var frames = 0; repeat { step(); worst = max(worst, unlike(before, r.picture)); frames += 1; usleep(500) } while frames < 2000 && (frames < 5 || !r.engine.isSettled || r.engine.world.bodies.contains(where: \.moving))
+            print("spread at \(scale): \(spread) of \(frames) frames had work left, at most \(worst) pixels unlike the still picture"); XCTAssertGreaterThan(spread, 5); XCTAssertLessThan(worst, 450)
+            // Then real changes, on the way while the view pans.
+            r.engine.apply((0..<300).map { .move(UInt64(1000 + $0), to: post($0, 0.3).position, yaw: 0, duration: 0) } + (300..<600).map { .remove(UInt64(1000 + $0)) }); for _ in 0..<12 { r.camera.translation.width -= 3; r.camera.translation.height += 2; step() }
+            let now = town() + (0..<300).map { .put(UInt64(1000 + $0), post($0, 0.3)) } + (600..<900).map { .put(UInt64(1000 + $0), post($0, 0.0005)) }
+            try assertFresh(r, g, now, "spread chores at \(scale)") } }
+
     func testDamageChangesPictureAndSolidityTogether() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let before = r.picture, hole = SIMD3<Float>(3.4, 3.1, 4)
         XCTAssertTrue(r.engine.query.isSolid(hole)); let blow = SceneChange.edit(2, .sphere(center: hole, radius: 0.6, char: false)); r.engine.apply([blow]); r.engine.world.finishEdits(); r.settle()
         XCTAssertFalse(r.engine.query.isSolid(hole)); XCTAssertTrue(r.engine.query.isSolid(hole - SIMD3(0, 0, 0.7))); XCTAssertNotEqual(r.picture, before); try assertFresh(r, g, town() + [blow], "damage") }
