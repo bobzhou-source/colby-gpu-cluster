@@ -302,7 +302,8 @@ extension Frame {
 ///
 /// Phases that run on several threads are cut into the same pieces for any thread count, and each piece writes only its own.
 public final class CrowdWorld: Simulation {
-    public struct Phases { public var paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, fight = 0.0, life = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
+    /// `ground`: edits taken in by the footing; `homes`: residents and lost places; `paths`: the surface and its fields.
+    public struct Phases { public var ground = 0.0, homes = 0.0, assign = 0.0, stroll = 0.0, cells = 0, paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, fight = 0.0, life = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
     /// Milliseconds spent by phase in the last step; filled only when `timed`.
     public private(set) var phases = Phases()
     public var timed = false
@@ -384,9 +385,11 @@ public final class CrowdWorld: Simulation {
             }
             waiting.removeFirst(min(waiting.count, Self.editLimit)); groundMoved = true
         }
+        lap(\.ground)
         paths.refresh(solids, work: Self.pathWork)
-        lap(\.paths)
+        lap(\.paths); if timed { phases.cells = paths.surface.sampledCells }
         take(input)
+        lap(\.homes)
         grid.build(store.columns, rows: store.rows)
         lap(\.grid)
         splat()
@@ -403,7 +406,9 @@ public final class CrowdWorld: Simulation {
         life.after(self)
         lap(\.life)
         assign()
+        lap(\.assign)
         for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
+        lap(\.stroll)
         impulseCount = 0; stepCount += 1
     }
 

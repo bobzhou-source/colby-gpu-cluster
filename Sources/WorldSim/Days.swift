@@ -55,6 +55,25 @@ extension CrowdWorld {
         return out
     }
 
+    /// The fullest 8 x 8 units and what the people in them are about. For checks.
+    func fullest(_ most: Int) -> [String] {
+        struct Cell { var all = 0, resting = 0, stuck = 0, homeward = 0, ground: Float = 0, low = Float.infinity, high = -Float.infinity, goals: [Int: Int] = [:] }
+        let c = store.columns, f = footing.view; var cells: [SIMD2<Int32>: Cell] = [:]
+        for n in 0..<f.base where f.z[n] > -.infinity { cells[simd_int((f.center(n) / 8).rounded(.down)), default: Cell()].ground += 0.25 }
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
+            let k = simd_int((c.place[i] / 8).rounded(.down)); var e = cells[k, default: Cell()]
+            e.all += 1; e.low = min(e.low, c.height[i]); e.high = max(e.high, c.height[i]); e.goals[Int(c.goal[i]), default: 0] += 1
+            if c.flags[i].contains(.lingering) { e.resting += 1 } else if simd_length(c.velocity[i]) < 0.15 { e.stuck += 1 }
+            if c.seat[i] == Seat.homeward { e.homeward += 1 }
+            cells[k] = e
+        }
+        return cells.sorted { ($0.value.all, $0.key.x, $0.key.y) > ($1.value.all, $1.key.x, $1.key.y) }.prefix(most).map { k, e in
+            let goals = e.goals.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(4).map { g, n in
+                g < spotCount ? "\(spots[g].home >= 0 ? "door" : "place") \(g) at \(Int(spots[g].at.x)),\(Int(spots[g].at.y)) (\(spots[g].taken)/\(spots[g].room)): \(n)" : "none: \(n)" }
+            return "\(k.x * 8),\(k.y * 8) z \(e.low)...\(e.high): \(e.all) on \(Int(e.ground)) units, resting \(e.resting), stuck \(e.stuck), homeward \(e.homeward); \(goals.joined(separator: "; "))"
+        }
+    }
+
     // MARK: Who lives here
 
     /// One person per gigabyte: each machine's people appear, or leave, as its memory says.
