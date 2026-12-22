@@ -1597,3 +1597,9 @@ enum CityVoxelRuins {
         let w = 6 + Int(seed % 6)
         stack.box(x, y, z, w, 5, 3, 0x70635C, material: .stone, ao: 35)
         stack.paint(x + 1, y + 1, z + 3, w - 3, 3, 2, .stone(0xA29A85)) } }
+// One-line doors to the private mason for CityEngineFeed.
+extension CityVoxelCivic {
+    static func works(_ form: CivicLandform, _ group: CivicLandform.Group, fill: Int, heat: Int, cut: Int?) -> CityVoxelStack { Mason.works(form, group, fill: fill, heat: heat, cut: cut) }
+    static func signal(_ kind: CivicLandform.Kind, _ color: UInt32, _ glow: UInt8, towers: Int, bands: Int) -> CityVoxelStack { Mason.signal(kind, color, glow, towers: towers, bands: bands) }
+}
+extension CityRenderer { func engineCivicMask(_ p: CityPlot, night: Double, powered: Bool, look: CityVoxelCivic.Look? = nil) -> RoomEmissionMask { civicLighting(p, .init(darkness: night), powered: powered, look: look).mask } }

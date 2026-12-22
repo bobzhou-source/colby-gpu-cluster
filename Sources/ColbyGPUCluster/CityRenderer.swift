@@ -1752,10 +1752,7 @@ extension CityRenderer {
     case .front: 0; case .right: 12
     case .back: 8; case .left: 4 }
     let brownout = power.brownout(plot.id), lit = field.policy.scaffoldWorkLampsOn && !brownout
-    drawVoxel(context: &context, key: lit ? "scaffold:lamp-lit" : "scaffold:lamp", at: lampFoot, angle: lampAngle, surfaceZ: lampZ) { var stack = Stack()
-      stack.box(-3, -2, -3, 6, 3, 6, 0x53535b, material: .metal)
-      stack.box(-2, 1, -2, 4, 1, 4, lit ? 0xffd18b : 0x9b8e75, material: .glass, emission: lit ? 255 : 0)
-      return stack }
+    drawVoxel(context: &context, key: lit ? "scaffold:lamp-lit" : "scaffold:lamp", at: lampFoot, angle: lampAngle, surfaceZ: lampZ) { Self.scaffoldLamp(lit: lit) }
     if let parked = Self.scaffoldLift(for: site, origin: origin, time: 0, reduceMotion: true, working: false) {
       let occupied = field.occupiedHoists[parked.shaft], lift = occupied ?? parked, foot = lift.foot, height = lift.cableHeight - Props.hoistHeadroom
       if height > 0 { let z = foot.z + Units.world(Props.hoistHeadroom)
@@ -2457,28 +2454,7 @@ extension CityRenderer {
         }
       }
       let pad = CivicArchetype.shuttleLanding(on: plot.footprint)
-      decal(context, "deck.freight-lift", Iso.project(pad, surfaceZ), z: surfaceZ) {
-        var lift = Stack(silhouetteInk: false)
-        let r = Units.texels(1.3), side = r * 2
-        lift.box(-r, -r, -1, side, side, 2, 0x303A46, material: .metal)
-        for x in [-r + 2, 1] {
-          lift.box(x, -r + 2, 1, r - 3, side - 4, 1, 0x677380, material: .metal)
-          for y in stride(from: 6 - r, to: r - 3, by: 5) {
-            lift.box(x + 2, y, 2, r - 7, 1, 1, 0x505C66, material: .metal)
-          }
-        }
-        for s in [-1, 1] {
-          let edge = s < 0 ? -r : r - 2
-          for i in stride(from: 4 - r, to: r - 5, by: 7) {
-            lift.box(i, edge, 1, 4, 2, 2, 0xE7B348)
-            lift.box(edge, i, 1, 2, 4, 2, 0xE7B348)
-          }
-          for t in [-1, 1] {
-            lift.box(s * (r - 2) - 1, t * (r - 2) - 1, 1, 3, 3, 3, 0xFFE18B, material: .glass, emission: 170)
-          }
-        }
-        return lift
-      }
+      decal(context, "deck.freight-lift", Iso.project(pad, surfaceZ), z: surfaceZ) { Self.freightLift() }
     }
     let fan = Units.flightDeckFan
     if pose.wreck8 < 4, !plot.civicLandform.vents.isEmpty, voxelFrame?.detail.visible(fan.width * Iso.s * Units.flightDeckFanScale) == true {
@@ -2490,12 +2466,7 @@ extension CityRenderer {
         let x = plot.x + vent.x, y = plot.y + vent.y
         let point = Iso.project(x, y, surfaceZ)
         let rotor = running ? (phase + i) & 3 : 0
-        decal(context, "deck.vent", point, z: surfaceZ, scale: Units.flightDeckFanScale) {
-          var stack = Stack()
-          stack.box(-fan.lengthTexels / 2, -fan.widthTexels / 2, -1, fan.lengthTexels, fan.widthTexels, fan.heightTexels, 0x9BA39E, material: .metal)
-          stack.box(-13, -7, 1, 26, 14, 1, 0x34454B, material: .metal)
-          for side in [-14, 13] { stack.box(side, -5, 1, 1, 10, 1, 0xDAB778, material: .metal) }
-          return stack }
+        decal(context, "deck.vent", point, z: surfaceZ, scale: Units.flightDeckFanScale) { Self.deckVent() }
         let z = surfaceZ + fan.height * Units.flightDeckFanScale
         decal(context, "roof.cooler.rotors.\(rotor)", Iso.project(x, y, z), z: z, scale: Units.flightDeckFanScale) { Buildings.coolerRotors(phase: rotor) }
       } }
@@ -2632,11 +2603,7 @@ extension CityRenderer {
   private func enqueueWorksEntrance(_ gate: CGPoint, _ gateBox: WorldBox, _ pass: Pass, into queue: inout DrawQueue) {
     let camera = pass.camera, detail = pass.opacity, sample = pass.sample, visibleRect = pass.visible, x = gate.x, y = gate.y, p = Iso.project(x, y), bounds = region(p.x - 32, p.y - 40, 75, 50)
     guard visibleRect.intersects(bounds) else { return }
-    let build = { var stack = Stack()
-      for pier in CityPlacementResolver.worksGatePiers(gate: .zero) {
-        stack.box(Units.texels(pier.minX), Units.texels(pier.minY), 0, Units.texels(pier.width), Units.texels(pier.height), Units.texels(2.6), 0xAA7158) }
-      stack.box(Units.texels(-1.6), Units.texels(-0.25), Units.texels(2.6), Units.texels(3.2), Units.texels(0.5), Units.texels(0.4), 0x454D61)
-      return stack }
+    let build = { Self.worksGate() }
     let sign = Iso.project(x, gateBox.maxY, 2.8)
     let gateHitBounds = detail == 0 ? gateBox.projectedBounds : gateBox.projectedBounds.union(sign.centered(44 / camera.scale, 14 / camera.scale))
     let entity = Entity("works-gate", .init(gate), box: gateBox, bounds: bounds, visual: gateHitBounds, target: .worksGate, radius: 5)
@@ -3234,18 +3201,7 @@ extension CityRenderer {
     enqueueIncidents(pass, into: &queue)
     // The crop imprint outlives the UFO and its scouts.
     if let crop = f.cropCircle, crop.opacity > 0.02, seen(crop.center.x, crop.center.y) {
-      ground.append { context in decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) {
-        var s = Stack(baseZ: 1)
-        let cell = 3
-        for x in stride(from: -54, to: 54, by: cell) { for y in stride(from: -54, to: 54, by: cell) {
-            let cx = x + 1, cy = y + 1, r2 = cx * cx + cy * cy, inner = (11 * 11..<19 * 19).contains(r2) || (27 * 27..<36 * 36).contains(r2)
-            guard inner || (43 * 43..<54 * 54).contains(r2) else { continue }
-            let dark: UInt32 = inner ? 0x646C42 : 0x545F37
-            s.box(x, y, 0, cell, cell, 1, dark, material: .foliage)
-            let grain = ((x / cell * 13) ^ (y / cell * 7)) & 7, straw: UInt32 = grain < 3 ? 0xA69C69 : 0x7E8050
-            if abs(cx) > abs(cy) { s.box(x + grain % cell, y, 0, 1, cell, 1, straw, material: .foliage) } else { s.box(x, y + grain % cell, 0, cell, 1, 1, straw, material: .foliage) } }
-        }
-        return s } } }
+      ground.append { context in decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) { Self.cropCircle() } } }
     if let visit = f.alien {
       for (index, scout) in visit.scouts.enumerated() where scout.opacity > 0.02 && seen(scout.x, scout.y) {
         let beat = Int((scout.phase * 4).rounded(.down)) & 3, scanning = scout.emote != nil, key = Fantasy.scoutKey(beat: beat, walking: scout.walking, scanning: scanning)
@@ -3426,17 +3382,7 @@ extension CityRenderer {
         let box = field.barrierPoleBox(i), bounds = box.projectedBounds.padded(42, 42)
         guard pass.visible.intersects(bounds) else { continue }
         let h = Units.texels(box.maxZ - box.minZ), w = Units.texels(box.maxX - box.minX)
-        let model = Model("cordon.pole") { .sculpt { s in
-          let r = w / 2 + 2, rail: UInt32 = 0x53616D
-          for side in [-1, 1] { for leg in [-1, 1] { s.box(r * side - 1, r * leg - 1, 0, 3, 3, h - 13, rail, material: .metal) }
-            for i in 0..<3 { s.box(-14 + i * 9, side * 12 - 3, 0, 8, 7, i == 1 ? 9 : 6, 0xB39B70) } }
-          for z in stride(from: 12, to: h - 20, by: 19) { s.box(-r, -r, z, 2 * r, 2 * r, 2, rail, material: .metal)
-            for i in 0..<9 { let u = 2 * r * i / 8 - r
-              s.box(u, r, z + 2 * i, 2, 2, 4, 0x8B999B, material: .metal); s.box(r, -u, z + 2 * i, 2, 2, 4, 0x83949B, material: .metal) } }
-          s.joint(.init(7, 5, 0, 12, 10, 14, 0x5F6A56, .metal), .init(9, 15, 6, 8, 1, 5, 0x263340), .init(-19, -3, h - 16, 38, 6, 4, rail, .metal))
-          for i in -1...1 { let x = i * 15 - 6, y = abs(i) * 3, z = h - 13 - abs(i)
-            s.joint(.init(x, y - 5, z, 13, 10, 12, 0x394455, .metal), .init(x - 1, y - 4, z + 11, 15, 12, 2, 0x8C999E, .metal))
-            for j in 0..<3 { s.box(x + 1, y + 3 + j, z + 1 + j * 3, 11, 3, 3, Frame.floodlightColor, material: .glass, emission: 235) } } } }
+        let model = Model("cordon.pole") { Self.cordonPole(height: h, width: w) }
         pass.sprites.put(&queue, .init("cordon.\(i).pole", at, box: box, bounds: bounds), model, nearby: false, casts: at.z == 0)
         let gain = 0.82 * pass.sample.night
         guard gain > 0.01 else { continue }
@@ -3454,10 +3400,7 @@ extension CityRenderer {
       let car = CityVehicle(id: crash.id, x: p.x, y: p.y, kind: .ambient(direction: heading, forward: true, brightness: 0))
       let box = CityVoxelVehicles.depthBox(for: car), at = Anchor3D(p, car.surfaceZ)
       guard let entity = bodies.clipped("wreck.\(i)", at, box: box, coverage: box.projectedBounds.padded(10, 30)) else { continue }
-      let paint = CityVoxelVehicles.appearance(for: car), wreck = Model("wreck.\(paint.cacheKey).\(hauling)") { .sculpt(paint.build()) { s in
-        s.carve(x: 12, y: -18, z: 8, w: 32, d: 36, h: 28, char: 0x493831)
-        s.carve(x: 18, y: -6, z: 12, w: 26, d: 24, h: 25)
-        if hauling { s.box(nose - 4, -2, 8, 11, 4, 4, 0x9EA4AD, material: .metal) } } }
+      let paint = CityVoxelVehicles.appearance(for: car), wreck = Model("wreck.\(paint.cacheKey).\(hauling)") { Self.wreck(of: paint.build(), hauling: hauling, nose: nose) }
       pass.sprites.put(&queue, entity, wreck, angle: car.voxelHeading.angle, scale: Units.Vehicle.scale)
       if !hauling { enqueueSmoke(queue: &queue, id: crash.id, x: p.x + 0.5, y: p.y + 0.2, z: at.z + 0.36, period: 1.8, phase: pass.time, sample: pass.sample) } } }
 }
@@ -3519,22 +3462,7 @@ private extension CityRenderer {
       queue.enqueue(.init("compound.canopy", at, box: canopy.box)) { ctx in
         var roof = ctx
         roof.clip(to: canopy.top, style: .init(antialiased: false))
-        drawVoxel(context: &roof, key: "compound.awning.\(w).\(d).\(depth).\(horizontal)", at: at.projected, surfaceZ: at.z) {
-          var sheet = Stack()
-          sheet.box(-w / 2, -d / 2, 0, w, d, depth - 2, 0x485569, material: .metal)
-          let run = horizontal ? w : d, span = horizontal ? d : w, rib = Units.texels(0.48)
-          for i in stride(from: 0, to: run, by: rib) {
-            let edge = min(rib, run - i), offset = i - run / 2
-            sheet.box(horizontal ? offset : -span / 2, horizontal ? -span / 2 : offset, depth - 2,
-                      horizontal ? edge : span, horizontal ? span : edge, 1, 0x788C97, material: .metal)
-            sheet.box(horizontal ? offset : -span / 2, horizontal ? -span / 2 : offset, depth - 1,
-                      horizontal ? 2 : span, horizontal ? span : 2, 1, 0xA3B0AC, material: .metal) }
-          let rail = Units.texels(0.11)
-          for side in [-span / 2, span / 2 - rail] {
-            sheet.box(horizontal ? -run / 2 : side, horizontal ? side : -run / 2, depth - 1,
-                      horizontal ? run : rail, horizontal ? rail : run, 1, 0x34495F, material: .metal)
-          }
-          return sheet }
+        drawVoxel(context: &roof, key: "compound.awning.\(w).\(d).\(depth).\(horizontal)", at: at.projected, surfaceZ: at.z) { Self.compoundAwning(w, d, depth: depth, horizontal: horizontal) }
         var fascia = ctx
         fascia.clip(to: canopy.top, style: .init(antialiased: false), options: .inverse)
         fascia.paint(canopy.underside, FX.color(0x333B47)) }
@@ -3547,12 +3475,7 @@ private extension CityRenderer {
         let post = Anchor3D(edge), box = post.footprint(0.15, Units.world(height))
         queue.enqueue(.init("compound.post.\(i)", post, box: box)) { ctx in
           let top = Iso.project(edge.x, edge.y, box.maxZ)
-          drawVoxel(context: &ctx, key: "compound.column.\(height)", at: post.projected, surfaceZ: 0) {
-            var column = Stack(silhouetteInk: false)
-            column.box(-4, -4, 0, 8, 8, 8, 0x404D5C, material: .metal)
-            column.box(-2, -2, 8, 4, 4, height - 8, 0x94A7AF, material: .metal)
-            column.box(-3, -3, height - 8, 6, 6, 5, 0xEFC05A, material: .metal)
-            return column }
+          drawVoxel(context: &ctx, key: "compound.column.\(height)", at: post.projected, surfaceZ: 0) { Self.compoundColumn(height: height) }
           let pulse = 0.76 + 0.24 * Motion.wave(world.beat, hz: 0.4 + 1.6 * c.commit)
           ctx.pixels(FX.color(hex).opacity((0.35 + 0.65 * c.commit) * pulse)) { $0.spark(top, 8) }
         }
@@ -3845,10 +3768,7 @@ extension CityRenderer {
     for boat in ledger.moorings(canyon: staticPaths.canyon, time: time, identity: frame.identity, avoidance: frame.directives.hazards.current) {
         let at = boat.foot, box = boat.hull.cityBox(at.z, at.z + Units.Watercraft.rowboat.height), own = boat.own
         guard plan.visibleRect.intersects(box.projectedBounds.padded(8, 12)) else { continue }
-        let model = Model(own ? "queue.supply.gold" : "queue.supply") { .sculpt(CityVoxelWatercraft.rowboatHull()) { s in
-          Props.packedCrate(&s, x: 1, y: -4, z: 2, size: 8)
-          if own { s.box(-9, 0, 3, 1, 1, 11, 0x724F32); s.box(-8, 0, 11, 5, 1, 3, SiteState.Enamel.owner) }
-        } }
+        let model = Model(own ? "queue.supply.gold" : "queue.supply") { Self.supplyBoat(own: own) }
         sprites.masked(&queue, "supply-\(boat.entry.job.id)", at, box: box, target: .worksGate, model: model,
           scale: CityVoxelWatercraft.scale, nearby: false, casts: false, radius: 4, before: at.z < Water.surfaceZ - 1 ? clipCanyonDepth : nil) }
     for plot in plan.visiblePlots { guard let site = frontages[plot.id] else { continue }
@@ -4516,12 +4436,7 @@ extension CityRenderer {
     let payload = Anchor3D(event.x + cos(azimuth) * 0.65, event.y + sin(azimuth) * 0.65, foot.z + (crown.z - foot.z) * stage)
     let alpha = strength * min(1, stage * 12, (1 - stage) * 12)
     guard alpha > 0.015 else { return }
-    decal(context.shaded(alpha), "ufo.tractor.crystal", payload.projected, z: payload.z, angle: bearing(azimuth), scale: Units.tractorCrystalScale) {
-      Stack.sculpt { s in
-        s.box(-9, -9, -4, 18, 18, 7, 0x426660, material: .metal)
-        s.box(-7, -7, 3, 14, 14, 6, 0x39C8A9, material: .glass, emission: 178)
-        s.box(-5, -5, 9, 10, 10, 6, 0x8CFFCC, material: .glass, emission: 239)
-        s.box(-2, -2, 15, 4, 4, 3, 0xF5FFCE, emission: 255) } } }
+    decal(context.shaded(alpha), "ufo.tractor.crystal", payload.projected, z: payload.z, angle: bearing(azimuth), scale: Units.tractorCrystalScale) { Self.tractorCrystal() } }
   private func saucerLights(_ context: inout CanvasInk, event: Director.UFOEvent, beat: Double, sample: Day) {
     let phase = Aerial.ufoFrame(at: beat, reduceMotion: reduceMotion), origin = Iso.project(event.x, event.y, event.altitude)
     decal(context, "ufo-voxel-beacons-\(phase)", origin, z: event.altitude, scale: Aerial.ufoScale) { Aerial.ufoBeacons(frame: phase) }
@@ -5427,3 +5342,121 @@ private struct MinHeap { var storage: [Int] = []
       storage.swapAt(parent, best)
       parent = best }
     return first } }
+// MARK: - Builders shared with CityEngineFeed
+extension CityRenderer {
+  // Art first drawn inline above; the feed names the same boxes instead of copying them.
+  static func worksGate() -> CityVoxelStack { var stack = Stack()
+      for pier in CityPlacementResolver.worksGatePiers(gate: .zero) {
+        stack.box(Units.texels(pier.minX), Units.texels(pier.minY), 0, Units.texels(pier.width), Units.texels(pier.height), Units.texels(2.6), 0xAA7158) }
+      stack.box(Units.texels(-1.6), Units.texels(-0.25), Units.texels(2.6), Units.texels(3.2), Units.texels(0.5), Units.texels(0.4), 0x454D61)
+      return stack }
+  static func scaffoldLamp(lit: Bool) -> CityVoxelStack { var stack = Stack()
+      stack.box(-3, -2, -3, 6, 3, 6, 0x53535b, material: .metal)
+      stack.box(-2, 1, -2, 4, 1, 4, lit ? 0xffd18b : 0x9b8e75, material: .glass, emission: lit ? 255 : 0)
+      return stack }
+  static func freightLift() -> CityVoxelStack {
+        var lift = Stack(silhouetteInk: false)
+        let r = Units.texels(1.3), side = r * 2
+        lift.box(-r, -r, -1, side, side, 2, 0x303A46, material: .metal)
+        for x in [-r + 2, 1] {
+          lift.box(x, -r + 2, 1, r - 3, side - 4, 1, 0x677380, material: .metal)
+          for y in stride(from: 6 - r, to: r - 3, by: 5) {
+            lift.box(x + 2, y, 2, r - 7, 1, 1, 0x505C66, material: .metal)
+          }
+        }
+        for s in [-1, 1] {
+          let edge = s < 0 ? -r : r - 2
+          for i in stride(from: 4 - r, to: r - 5, by: 7) {
+            lift.box(i, edge, 1, 4, 2, 2, 0xE7B348)
+            lift.box(edge, i, 1, 2, 4, 2, 0xE7B348)
+          }
+          for t in [-1, 1] {
+            lift.box(s * (r - 2) - 1, t * (r - 2) - 1, 1, 3, 3, 3, 0xFFE18B, material: .glass, emission: 170)
+          }
+        }
+        return lift }
+  static func deckVent() -> CityVoxelStack { let fan = Units.flightDeckFan
+         
+          var stack = Stack()
+          stack.box(-fan.lengthTexels / 2, -fan.widthTexels / 2, -1, fan.lengthTexels, fan.widthTexels, fan.heightTexels, 0x9BA39E, material: .metal)
+          stack.box(-13, -7, 1, 26, 14, 1, 0x34454B, material: .metal)
+          for side in [-14, 13] { stack.box(side, -5, 1, 1, 10, 1, 0xDAB778, material: .metal) }
+          return stack }
+  static func cordonPole(height h: Int, width w: Int) -> CityVoxelStack { .sculpt { s in
+          let r = w / 2 + 2, rail: UInt32 = 0x53616D
+          for side in [-1, 1] { for leg in [-1, 1] { s.box(r * side - 1, r * leg - 1, 0, 3, 3, h - 13, rail, material: .metal) }
+            for i in 0..<3 { s.box(-14 + i * 9, side * 12 - 3, 0, 8, 7, i == 1 ? 9 : 6, 0xB39B70) } }
+          for z in stride(from: 12, to: h - 20, by: 19) { s.box(-r, -r, z, 2 * r, 2 * r, 2, rail, material: .metal)
+            for i in 0..<9 { let u = 2 * r * i / 8 - r
+              s.box(u, r, z + 2 * i, 2, 2, 4, 0x8B999B, material: .metal); s.box(r, -u, z + 2 * i, 2, 2, 4, 0x83949B, material: .metal) } }
+          s.joint(.init(7, 5, 0, 12, 10, 14, 0x5F6A56, .metal), .init(9, 15, 6, 8, 1, 5, 0x263340), .init(-19, -3, h - 16, 38, 6, 4, rail, .metal))
+          for i in -1...1 { let x = i * 15 - 6, y = abs(i) * 3, z = h - 13 - abs(i)
+            s.joint(.init(x, y - 5, z, 13, 10, 12, 0x394455, .metal), .init(x - 1, y - 4, z + 11, 15, 12, 2, 0x8C999E, .metal))
+            for j in 0..<3 { s.box(x + 1, y + 3 + j, z + 1 + j * 3, 11, 3, 3, Frame.floodlightColor, material: .glass, emission: 235) } } } }
+  static func supplyBoat(own: Bool) -> CityVoxelStack { .sculpt(CityVoxelWatercraft.rowboatHull()) { s in
+          Props.packedCrate(&s, x: 1, y: -4, z: 2, size: 8)
+          if own { s.box(-9, 0, 3, 1, 1, 11, 0x724F32); s.box(-8, 0, 11, 5, 1, 3, SiteState.Enamel.owner) }
+        } }
+  static func wreck(of body: CityVoxelStack, hauling: Bool, nose: Int) -> CityVoxelStack { .sculpt(body) { s in
+        s.carve(x: 12, y: -18, z: 8, w: 32, d: 36, h: 28, char: 0x493831)
+        s.carve(x: 18, y: -6, z: 12, w: 26, d: 24, h: 25)
+        if hauling { s.box(nose - 4, -2, 8, 11, 4, 4, 0x9EA4AD, material: .metal) } } }
+  static func compoundAwning(_ w: Int, _ d: Int, depth: Int, horizontal: Bool) -> CityVoxelStack {
+          var sheet = Stack()
+          sheet.box(-w / 2, -d / 2, 0, w, d, depth - 2, 0x485569, material: .metal)
+          let run = horizontal ? w : d, span = horizontal ? d : w, rib = Units.texels(0.48)
+          for i in stride(from: 0, to: run, by: rib) {
+            let edge = min(rib, run - i), offset = i - run / 2
+            sheet.box(horizontal ? offset : -span / 2, horizontal ? -span / 2 : offset, depth - 2,
+                      horizontal ? edge : span, horizontal ? span : edge, 1, 0x788C97, material: .metal)
+            sheet.box(horizontal ? offset : -span / 2, horizontal ? -span / 2 : offset, depth - 1,
+                      horizontal ? 2 : span, horizontal ? span : 2, 1, 0xA3B0AC, material: .metal) }
+          let rail = Units.texels(0.11)
+          for side in [-span / 2, span / 2 - rail] {
+            sheet.box(horizontal ? -run / 2 : side, horizontal ? side : -run / 2, depth - 1,
+                      horizontal ? run : rail, horizontal ? rail : run, 1, 0x34495F, material: .metal)
+          }
+          return sheet }
+  static func compoundColumn(height: Int) -> CityVoxelStack {
+            var column = Stack(silhouetteInk: false)
+            column.box(-4, -4, 0, 8, 8, 8, 0x404D5C, material: .metal)
+            column.box(-2, -2, 8, 4, 4, height - 8, 0x94A7AF, material: .metal)
+            column.box(-3, -3, height - 8, 6, 6, 5, 0xEFC05A, material: .metal)
+            return column }
+  static func cropCircle() -> CityVoxelStack {
+        var s = Stack(baseZ: 1)
+        let cell = 3
+        for x in stride(from: -54, to: 54, by: cell) { for y in stride(from: -54, to: 54, by: cell) {
+            let cx = x + 1, cy = y + 1, r2 = cx * cx + cy * cy, inner = (11 * 11..<19 * 19).contains(r2) || (27 * 27..<36 * 36).contains(r2)
+            guard inner || (43 * 43..<54 * 54).contains(r2) else { continue }
+            let dark: UInt32 = inner ? 0x646C42 : 0x545F37
+            s.box(x, y, 0, cell, cell, 1, dark, material: .foliage)
+            let grain = ((x / cell * 13) ^ (y / cell * 7)) & 7, straw: UInt32 = grain < 3 ? 0xA69C69 : 0x7E8050
+            if abs(cx) > abs(cy) { s.box(x + grain % cell, y, 0, 1, cell, 1, straw, material: .foliage) } else { s.box(x, y + grain % cell, 0, cell, 1, 1, straw, material: .foliage) } }
+        }
+        return s }
+  static func tractorCrystal() -> CityVoxelStack {
+      Stack.sculpt { s in
+        s.box(-9, -9, -4, 18, 18, 7, 0x426660, material: .metal)
+        s.box(-7, -7, 3, 14, 14, 6, 0x39C8A9, material: .glass, emission: 178)
+        s.box(-5, -5, 9, 10, 10, 6, 0x8CFFCC, material: .glass, emission: 239)
+        s.box(-2, -2, 15, 4, 4, 3, 0xF5FFCE, emission: 255) } }
+  // One-line doors to private helpers, so there is one owner per rule.
+  func engineIsland(_ p: CityPlot, _ pose: SitePose, waterfall: Bool) -> (model: Model, w: Int, d: Int, variant: Int, era: SiteState.Era, rock: Int) { let r = islandRecipe(p, pose, waterfall: waterfall); return (.init(r.model.key, r.model.build), r.w, r.d, r.variant, r.era, r.rock) }
+  func engineLantern(at p: CGPoint, lighting: CityLighting.Sample, baseZ: Float = 0) -> (model: Model, angle: Int)? { lantern(at: p, lighting: lighting, baseZ: baseZ).map { ($0.model, $0.angle) } }
+  func engineRoof(_ p: CityPlot, _ b: BuildingSpec, _ v: VoxelPavilion) -> CityVoxelBuildings.RoofLayout { voxelRoofLayout(p, b, v) }
+  func enginePavilion(_ p: CityPlot, _ b: BuildingSpec, _ v: VoxelPavilion) -> CityVoxelStack { pavilionStack(p, b, v) }
+  func engineRoofAnchor(_ p: CityPlot, _ b: BuildingSpec) -> CityWorldAnchor { pavilionRoof(p, b) }
+  func enginePlotTrees(_ p: CityPlot, stage: Int, court: CGRect?, _ visit: (Tree) -> Void) { forEachPlotTree(p, stage: stage, court: court, visit) }
+  func engineFixture(_ m: Model, at p: CGPoint) -> Model { damagedFixture(m, at: p) }
+  func engineFurniture(_ p: CityPlacementPlan.Prop) -> Model { furniture(p) }
+  func engineCafes(_ visit: (Int, CGPoint, [CGPoint], CGFloat) -> Void) { cafes(in: .infinite, lift: 0, visit: visit) }
+  func enginePlazas(_ plots: [CityPlot], court: CGRect?, _ visit: (Int, PlazaFixture, CityWorldAnchor) -> Void) { plazaFixtures(in: .infinite, plots: plots, court: court) { i, f, at, _ in visit(i, f, at) } }
+  func engineFestivals(_ plots: [CityPlot], _ strengths: [String: Double], night: Double, _ visit: (CityPlot, Double) -> Void) { festivals(plots, strengths, night: night, visit) }
+  func engineSurfaceZ(_ p: CityPlot) -> CGFloat { surfaceZ(p) }
+  static func engineFountain(_ frame: Int, lit: Bool = false, pressure: Int = 2, water: Bool = true) -> Model { fountain(frame, lit: lit, pressure: pressure, water: water) }
+  static func engineFountainFrame(beat: Double, speed: Double, phase: Double, still: Bool) -> Int { fountainFrame(beat: beat, speed: speed, phase: phase, reduceMotion: still) }
+  static func engineCart(_ frame: Int, bounce: Int, lit: Bool) -> Model { cart(frame, bounce: bounce, lit: lit) }
+  static func engineLandingPad(radius: CGFloat, rescue: Bool) -> Model { landingPad(radius: radius, rescue: rescue) }
+  static var engineBridge: [CityVoxelStack] { bridgeSections }
+}
