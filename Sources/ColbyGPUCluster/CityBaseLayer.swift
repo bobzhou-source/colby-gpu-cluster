@@ -676,7 +676,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         // Shallows glow because the sun reaches the sand. After dark only a running machine may light the water around it.
         let deep = CanyonArtwork.Tone.waterDeep.pigment(grade)
         let palette = CanyonArtwork.Tone.allCases.map { tone -> Color in
-            let sunk = switch tone { case .waterShallows, .foam, .whitewater: 0.78; case .waterShelf, .waterJade: 0.62; case .waterMid: 0.3; default: 0.0 }
+            let sunk = switch tone { case .waterShallows, .foam, .whitewater: 0.5; case .waterShelf, .waterJade: 0.62; case .waterMid: 0.3; default: 0.0 }
             return material(.mix(tone.pigment(grade), deep, sunk * sample.night)) }
         fill(canyon.opening, palette[CanyonArtwork.Tone.basalt.rawValue])
         clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } }

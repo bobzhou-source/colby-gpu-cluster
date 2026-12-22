@@ -3088,6 +3088,9 @@ enum Parcels {
     Spec(kind: .vapor, count: 5, reach: .init(1.7, 0.8, 1), radius: .init(0.11, 0.29),
          palette: soot ? [0,0x302D2A,0x383431,0x403B39,0x4A4440,0x56504C,0x665D58,0x746963,0x847974] : heat == .cool ? VolumetricPlume.steam : heat == .warm ? VolumetricPlume.warm : VolumetricPlume.flame,
          rate: 0.39, heat: .init(heat == .ember ? 8 : 6, heat == .ember ? 4 : 2), pitch: 0.22, diffuse: heat == .cool) }
+  /// Exhaust of one working machine, broad enough to count from the fitted view.
+  fileprivate static let stack = Spec(kind: .vapor, count: 7, reach: .init(6.5, 2.6, 1), radius: .init(0.42, 1.35),
+                                      palette: VolumetricPlume.steam, rate: 0.17, heat: .init(6, 2), pitch: 0.4, diffuse: true)
   fileprivate static let golemDust = Spec(kind: .motes, count: 32, reach: .init(2, 1.1, 5), radius: .init(0.22, 0.22),
                                           palette: VolumetricPlume.jade, rate: 0.29, heat: .init(7.5, 7.5), pitch: 0.31, diffuse: false)
   fileprivate static func contact(splash: Bool, heavy: Bool) -> Spec {
@@ -3954,7 +3957,24 @@ extension CityRenderer {
             drawVoxel(context: &ink, key: actor.key, at: foot.projected, angle: actor.angle, surfaceZ: foot.z, build: actor.build) }
           if sync > 0 { decal(ctx, "\(key).tray.\(sync)", part.start.projected, z: part.start.z) { part.conduitTray(syncBucket: sync) } }
           decal(ctx, "\(key).vault", part.start.projected, z: part.start.z) { part.stack(front: true, light: light) } } } } }
+  /// One plume per busy GPU or CPU machine, straight from the scheduler. Counting plumes counts working hardware.
+  private func enqueueStacks(_ pass: Pass, into queue: inout DrawQueue) {
+    for plot in pass.plan.visiblePlots {
+      let top: Anchor3D
+      if plot.isCivic { let pose = sitePose(for: plot), silo = plot.civicArchetype.silo
+        guard pose.powered, power.economy(plot.id).powered, plot.facts.load.h > 0 else { continue }
+        top = .init(plot.x + silo.footprint.midX, plot.y + silo.footprint.midY, pose.deckZ + silo.roofH)
+      } else {
+        guard SiteState.buildingUse(plot) == .allocated, ruinTier(for: plot)?.dark != true, vacantLot(for: plot) == nil,
+              let tower = visiblePavilions(for: plot).max(by: { $0.h < $1.h }) else { continue }
+        top = pavilionRoof(plot, tower) }
+      let at = top.projected, bounds = region(at.x - 30, at.y - 62, 60, 68)
+      guard pass.visible.intersects(bounds) else { continue }
+      let seed = Parcels.seed("stack-" + plot.id), t = reduceMotion ? 0 : pass.time + 5 * Parcels.unit(seed), wind = pass.field.mood.wind, strength = 0.62 - 0.26 * pass.sample.night
+      queue.enqueue(.init("stack-\(plot.id)", top, box: top.footprint(1.2, 7), order: Iso.sortKey(x: top.x, y: top.y, z: top.z, plane: .trim), bounds: bounds)) {
+        Parcels.stack.draw($0, at: top.xyz, t: t, wind: 0.25 + wind, strength: strength, seed: seed) } } }
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time
+    enqueueStacks(pass, into: &queue)
     for plot in pass.plan.visiblePlots where !plot.isCivic {
       let tier = ruinTier(for: plot), reading = telemetry?[plot.id], stalled = tier == nil && reading?.isStalled == true
       if stalled {
@@ -5049,19 +5069,22 @@ extension CityRenderer {
         x += side + SlipLayout.markGap }
       context.draw(row.text, at: xy(x, origin.y + row.y), anchor: .topLeading) } }
   static func labelFont(size: CGFloat = 10, weight: NSFont.Weight) -> NSFont { .monospacedDigitSystemFont(ofSize: size, weight: weight) }
-  private struct NameKey: Hashable { let host: String, scale: CGFloat, open: Bool }
+  private struct NameKey: Hashable { let host: String, scale: CGFloat, tone: Tone
+    enum Tone { case plain, open, broken
+      var ink: Color { switch self { case .plain: Paint.ink.color; case .open: cityRGB(0x0E5A45).color; case .broken: cityRGB(0x8A2230).color } }
+      var paper: Color { switch self { case .plain: Paint.paper.color; case .open: cityRGB(0xC9F2DE).color; case .broken: cityRGB(0xFBD9D3).color } } } }
   private struct Nameplate { let image: CGImage, size: CGSize }
   private static let nameplates = CityRasterLocal<CityVoxelCache.CostCache<NameKey, Nameplate>> { .init(byteLimit: 4 << 20, countLimit: 512) }
   private static func nameplate(_ key: NameKey) -> Nameplate? {
     if let cached = nameplates.value.value(for: key) { return cached }
-    let font = NSFont.systemFont(ofSize: 10, weight: .semibold), ink = NSColor(key.open ? cityRGB(0x0E5A45).color : Paint.ink.color)
+    let font = NSFont.systemFont(ofSize: 10, weight: .semibold), ink = NSColor(key.tone.ink)
     let line = CTLineCreateWithAttributedString(NSAttributedString(string: key.host, attributes: [.font: font, .foregroundColor: ink]))
     let left: CGFloat = 5
     let width = ceil(CTLineGetTypographicBounds(line, nil, nil, nil)) + left + 5, size = CGSize(width: width, height: 17), pixels = Int(width * key.scale), height = Int(size.height * key.scale)
     guard pixels <= 2048, let canvas = CGContext(data: nil, width: pixels, height: height, bitsPerComponent: 8,
       bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     canvas.scaleBy(x: key.scale, y: key.scale)
-    canvas.setFillColor(NSColor(key.open ? cityRGB(0xC9F2DE).color : Paint.paper.color).withAlphaComponent(0.94).cgColor)
+    canvas.setFillColor(NSColor(key.tone.paper).withAlphaComponent(0.94).cgColor)
     canvas.setStrokeColor(ink.withAlphaComponent(0.3).cgColor)
     canvas.setLineWidth(0.5)
     canvas.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: size).cityInset(0.5), cornerWidth: 3, cornerHeight: 3, transform: nil))
@@ -5073,10 +5096,16 @@ extension CityRenderer {
     let plate = Nameplate(image: bitmap, size: size)
     nameplates.value.insert(plate, for: key, cost: bitmap.bytesPerRow * bitmap.height)
     return plate }
-  /// From afar a GPU machine's tag answers the first question in words; closer in, the buildings do.
+  /// The scheduler's reason a machine takes no work, in plain words.
+  private static func trouble(_ node: ClusterNode) -> String? {
+    guard !node.acceptsAllocations else { return nil }
+    let label = node.stateLabel.lowercased()
+    return label.isEmpty || label.hasPrefix("drain") ? "closed" : label }
+  /// From afar a tag answers the first question in words; closer in, the buildings do.
   private static func tag(_ plot: CityPlot, compact: Bool) -> String { let node = plot.node, free = node.freeGPUCount
-    guard compact, !plot.isCivic else { return node.name }
-    return free > 0 ? "\(node.name)  \(free) free" : node.acceptsAllocations ? node.name : "\(node.name)  closed" }
+    guard compact else { return node.name }
+    if let trouble = trouble(node) { return "\(node.name)  \(trouble)" }
+    return free > 0 && !plot.isCivic ? "\(node.name)  \(free) free" : node.name }
   private func drawLabels(_ overlay: CanvasInk, _ pass: Pass, avoiding exclusionRects: [CGRect]) { let scale = pass.camera.scale, viewport = pass.visible
     let compact = pass.opacity < 0.5
     let screen = region(0, 0, viewport.width * scale, viewport.height * scale).cityInset(5), rasterScale = max(1, overlay.displayScale.rounded(.up))
@@ -5084,13 +5113,19 @@ extension CityRenderer {
     var reserved = exclusionRects
     reserved.reserveCapacity(reserved.count + pass.plan.visiblePlots.count)
 
-    // Machines with room are placed first, so a neighbour's tag never hides the answer to "what is free?".
-    let plots = pass.plan.visiblePlots, ranked = plots.filter { $0.node.freeGPUCount > 0 } + plots.filter { $0.node.freeGPUCount == 0 }
-    for plot in ranked {
-      // From afar an unlit ruin already says "free"; its name returns on hover or on the way in.
-      if compact && (plot.gpuIndex > 1 || plot.isCivic && plot.facts.load.h <= 0) { continue }
-      let z = surfaceZ(plot)
-      let corner = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d)
+    // A tag must sit on or beside its own machine: "2 free" over a neighbour's block is a wrong answer.
+    let grounds = Dictionary(grouping: pass.plan.visiblePlots, by: { $0.isCivic ? $0.id : $0.node.name }).mapValues { plots -> Path in
+      let lot = plots.reduce(CGRect.null) { $0.union($1.footprint) }, z = surfaceZ(plots[0])
+      return cityClosedPath(IsoProjection.corners(lot, z: z).map { pass.camera.apply($0) }) }
+    func rank(_ plot: CityPlot) -> Int { plot.node.freeGPUCount > 0 ? 0 : Self.trouble(plot.node) != nil ? 1 : plot.isCivic ? 3 : 2 }
+    let plots = pass.plan.visiblePlots.filter { plot in
+      guard compact else { return true }
+      // From afar a cold ruin already says "free"; its name returns on hover or on the way in. A broken machine must speak up.
+      return plot.gpuIndex == 1 && (!plot.isCivic || plot.facts.load.h > 0 || Self.trouble(plot.node) != nil) }
+    for (_, plot) in plots.enumerated().sorted(by: { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }) {
+      let z = surfaceZ(plot), own = plot.isCivic ? plot.id : plot.node.name
+      let lot = compact && !plot.isCivic ? pass.plan.visiblePlots.lazy.filter { !$0.isCivic && $0.node.name == plot.node.name }.reduce(CGRect.null) { $0.union($1.footprint) } : plot.footprint
+      let corner = CGPoint(x: lot.maxX, y: lot.maxY)
       var anchor = Iso.project(corner, sitePoses[plot.id]?.plane.height(corner) ?? z)
       if plot.isCivic, z < 0, let canyon = staticPaths.canyon, !canyon.depthClip.contains(anchor) {
         // Moorings can sit well below the near rim; never put their label on the meadow.
@@ -5098,17 +5133,24 @@ extension CityRenderer {
         guard canyon.depthClip.contains(anchor) else { continue } }
       let foot = pass.camera.apply(anchor)
       guard screen.contains(foot) else { continue }
-      guard let plate = Self.nameplate(.init(host: Self.tag(plot, compact: compact), scale: rasterScale, open: compact && plot.node.freeGPUCount > 0)) else { continue }
+      let free = compact && plot.node.freeGPUCount > 0, broken = compact && Self.trouble(plot.node) != nil && plot.facts.outage != nil
+      guard let plate = Self.nameplate(.init(host: Self.tag(plot, compact: compact), scale: rasterScale, tone: free ? .open : broken ? .broken : .plain)) else { continue }
       let minimum = SiteState.compactNameScale, factor = minimum + (1 - minimum) * pass.opacity
       let size = CGSize(width: (plate.size.width * factor).rounded(), height: (plate.size.height * factor).rounded())
-      let origin = xy((foot.x - size.width * 0.5).rounded(), (foot.y + 2).rounded()), home = CGRect(origin: origin, size: size)
-      // A free machine always gets its tag, moved aside if it must; the others yield.
-      let step = size.height + 4, side = size.width * 0.6
-      let shifts: [CGSize] = compact && plot.node.freeGPUCount > 0
-        ? [.zero, .init(width: 0, height: step), .init(width: -side, height: 0), .init(width: side, height: 0), .init(width: 0, height: -step), .init(width: -side, height: step), .init(width: side, height: step), .init(width: 0, height: 2 * step)] : [.zero]
-      guard let frame = shifts.lazy.map({ home.offsetBy(dx: $0.width.rounded(), dy: $0.height.rounded()) })
-        .first(where: { spot in screen.contains(spot) && !reserved.contains { $0.intersects(spot) } }) else { continue }
-      reserved.append(frame.padded(6, 3))
+      func spot(_ dx: CGFloat, _ dy: CGFloat) -> CGRect { region((foot.x - size.width * 0.5 + dx).rounded(), (foot.y + dy).rounded(), size.width, size.height) }
+      var best: CGRect?
+      if !compact { best = spot(0, 2) } else {
+        let ground = grounds[own], others = grounds.filter { $0.key != own }.values, step = size.height * 0.75
+        var score = CGFloat.infinity
+        for row in -5...2 { for column in -2...2 {
+          let frame = spot(CGFloat(column) * size.width * 0.35, CGFloat(row) * step), middle = frame.cityCenter
+          guard screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
+          let ends = [middle, CGPoint(x: frame.minX, y: middle.y), CGPoint(x: frame.maxX, y: middle.y)]
+          let astray = CGFloat(ends.count { p in others.contains { $0.contains(p) } }), home = CGFloat(ends.count { ground?.contains($0) == true })
+          let cost = astray * 60 - home * 14 + abs(CGFloat(column)) * 5 + abs(CGFloat(row) + 1) * 4
+          if cost < score { (best, score) = (frame, cost) } } } }
+      guard let frame = best, screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
+      reserved.append(frame.padded(compact ? 3 : 6, compact ? 2 : 3))
       layer.draw(plate.image, in: frame, interpolation: compact ? .low : .none) } }
 
   func drawWhyBubble(context: inout CityInk, text: String, at anchor: CGPoint, size: CGSize, avoiding hud: [CGRect], opacity: Double = 1, pointer: Bool = false) {
