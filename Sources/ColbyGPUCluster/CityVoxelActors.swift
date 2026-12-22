@@ -1181,7 +1181,7 @@ struct CityVoxelTitan {
   private var head: Int { shoulder + 30 }
   private var chinY: Int { 22 - rise }
   private var core: Int { shoulder - 16 }
-  private var glow: UInt8 { UInt8(54 + rise * 42 + lidStage * 4) }
+  private var glow: UInt8 { UInt8(82 + rise * 36 + lidStage * 4) }
   private var rune: UInt32 { braced ? 0x9DFF83 : awake ? 0x63E5DD : 0xD08B51 }
   init(wake: Double, load: Double, winking: Bool, beat: Double, reduceMotion: Bool, yaw: Int = CityVoxelTitan.angle, gait: Gait = .rest, step: Int = 0, braced: Bool = false) {
     (rise, wink, self.load, self.yaw, self.braced) = (gait == .rest ? Self.pose(wake, winking) : 4, winking, Float(load), yaw, braced || gait == .kneel)
@@ -1229,34 +1229,34 @@ struct CityVoxelTitan {
   private func leg(_ c: inout Carving, _ side: Int) { let x = side * 24, step = side * (stride ?? 0), h = step > 0 ? 10 : 0
     let y = stride == nil ? 24 - 6 * side : 3 + step * 19, knee = 22 + rise * 2 + h
     if stride == nil { for (u, v, r) in [(47, -32, 17), (61, -21, 13), (70, -9, 8), (75, 1, 5), (62, 14, 6)] { c.rock(side * u, v, r - 1, r, r - 1, r, 0x747685) } }
-    c.stack.joint(.init(x - 10, y / 2 - 14, h + 9, 20, 21, knee, 0x454956), .init(x - 12, -19 + y / 4, knee, 24, 22, core - knee - 9, 0x515662))
+    c.stack.joint(.init(x - 10, y / 2 - 14, h + 9, 20, 21, knee, 0x3A3E49), .init(x - 12, -19 + y / 4, knee, 24, 22, core - knee - 9, 0x515662))
     c.rocks((x, y, h + 9, 16, 19, 10, 0x737C83), (x, y / 2 + 4, knee, 15, 15, 13, 0x959C9D))
     for i in -1...1 { c.stack.box(x + 9 * i - 4, y + 8, h, 8, 16 - abs(i) * 3, 10, 0xA7A69C, material: .stone) } }
   private func torso(_ c: inout Carving) {
-    c.rocks((0, -9, core - 24, 33, 18, 13, 0x555962), (0, -8, core, 24, 19, 28, 0x474E5B), (-5, -7, shoulder + 10, 17, 14, 15, 0x383E49))
+    c.rocks((0, -9, core - 24, 33, 18, 13, 0x555962), (0, -8, core, 24, 19, 28, 0x3E4450), (-5, -7, shoulder + 10, 17, 14, 15, 0x2E333D))
     for side in [-1, 1] { for i in 0..<3 { let x = side * (12 + i * 4)
       c.rock(x, -4, core - 11 + i * 11, 13 + i * 3, 22, 10, i == 2 ? 0x979E9D : 0x737C85) } }
-    let p = heartSocket; c.glyph(p.x, p.y, p.z, rune, glow) }
+    let p = heartSocket; c.glyph(p.x, p.y, p.z, rune, glow, reach: 3) }
   private func shoulder(_ c: inout Carving, _ side: Int) { let x = side * 46, z = shoulder
     c.rock(x, -7, z - 5, 19, 20, 17, 0x5B636D)
     c.stack.box(x - 21, -24, z, 42, 34, 8, 0x989D9C, material: .stone)
-    c.rock(x - 3 * side, -7, z + 9, 21, 20, 10, 0xAFAFA5, moss: 19)
+    c.rock(x - 3 * side, -7, z + 9, 21, 20, 10, 0xAFAFA5, moss: 22)
     for i in -2...2 { let u = x + i * 7, y = i == -1 || i == 2 ? -26 : 10, h = 14 + abs(i * 17 + side * 4) % 23
       c.stack.box(u, y, z + 11 - h, 3, 4, h, 0x426343, material: .foliage); c.lichen(u, y + 2, z + 13 - h)
       c.flower(u, -4, z + 19 - i * i, i + 4 + side) } }
   private func arm(_ c: inout Carving, _ side: Int) { let x = side * 57, y = -side * 13 * (stride ?? 0), z = shoulder - 31
     let waving = stride == nil && wink && side == -1, hand = x + side * (waving ? 20 + wave * 7 : 3), palm = z + (waving ? 33 : -19), reach = y + (stride == nil && braced ? 26 : 17)
-    c.rocks((x - 5 * side, y / 2 - 5, z + 12, 11, 12, 19, 0x707887), (x, y, z, 11, 12, 11, 0x414454))
+    c.rocks((x - 5 * side, y / 2 - 5, z + 12, 11, 12, 19, 0x707887), (x, y, z, 11, 12, 11, 0x353846))
     c.rock((x + hand) / 2, reach - 10, (palm + z) / 2, 13, 14, waving ? 21 : 15, 0x899391, moss: 9)
     c.stack.box(hand - 12, reach - 11, palm - 9, 24, 22, 20, 0x666E77, material: .stone)
     for i in -1...1 { c.stack.box(hand + 8 * i - 3, reach + 4, palm - 11, 7, 11, waving ? 35 - abs(i) * 6 : 17, 0xAAA99E, material: .stone) }
     c.rock(hand - side * 12, reach + 4, palm + 4, 6, 8, 9, 0x889099); c.glyph(hand, reach + 15, palm, rune, glow) }
   private func face(_ c: inout Carving) { let x = -8, y = chinY, z = head
     c.stack.joint(.init(x - 17, y - 33, z - 15, 34, 34, 33, 0x737984, .stone), .init(x - 14, y - 24, z - 19, 28, 27, 10, 0x9DA4A1, .stone))
-    c.rock(x, y - 17, z + 16, 20, 19, 8, 0x9FA6A0, moss: 13)
+    c.rock(x, y - 17, z + 16, 20, 19, 8, 0x9FA6A0, moss: 15)
     for side in [-1, 1] { let u = eye(side).x, closed = !awake || (side < 0 && wink)
       c.stack.joint(.init(u - 8, y - 2, z - 6, 16, 5, 13, 0x252935), .init(u - 9, y - 4, z + 6, 18, 12, 6, 0xBDBBB0, .stone), .init(u - 7, y - 4, z - 10, 14, 10, 5, 0x889393, .stone))
-      c.stack.box(u - 5, y + 3, z - 1, 10, 2, closed ? 1 : lidStage + 2, closed ? 0x996F3F : 0xFF9B24, emission: glow)
+      c.stack.box(u - 6, y + 3, z - 1, 12, 2, closed ? 2 : lidStage + 3, closed ? 0xC98337 : 0xFFA02A, emission: closed ? 120 : max(glow, 190))
       if !closed { c.stack.box(u - 3, y + 5, z, 6, 1, lidStage, 0xFFF59C, emission: 255) } }
     c.stack.joint(.init(x - 3, y + 1, z - 9, 6, 8, 17, 0xA9ADA6, .stone), .init(x - 8, y + 3, z - 14, 16, 2, 2, 0x363E4E))
     c.glyph(x, y + 1, z + 15, rune, glow) }
@@ -1286,7 +1286,7 @@ struct CityVoxelTitan {
             if moss >= 12 && (i + bloomX) % 3 == 0 && j == ny / 2 + hash % 3 { flower(x0 + w / 2, y0 + d / 2, top + 1, hash) } else if hash % 13 == 0 { fern(x0, y0, top + 1) }
           } else if rx >= 10 && hash % 11 == 0 { let grain: UInt32 = hash % 2 == 0 ? 0x787B8C : 0xBAB7B8
             stack.box(x0, y0, top, min(2, w), 1, 1, grain, material: .stone, normal: facet) } } } }
-    mutating func glyph(_ x: Int, _ y: Int, _ z: Int, _ color: UInt32, _ glow: UInt8) { for i in -2...2 { let d = 2 - abs(i)
+    mutating func glyph(_ x: Int, _ y: Int, _ z: Int, _ color: UInt32, _ glow: UInt8, reach: Int = 2) { for i in -reach...reach { let d = reach - abs(i)
         stack.joint(.init(x - d - 1, y - 5, z + i * 2, d * 2 + 3, 6, 2, 0x525469, .slate), .init(x - d, y + 1, z + i * 2, 1, 1, 2, color, glow: glow))
         if d > 0 { stack.box(x + d, y + 1, z + i * 2, 1, 1, 2, color, emission: glow) } } }
     mutating func lichen(_ x: Int, _ y: Int, _ z: Int) { for (dx, dz, w, h) in [(-5, -4, 3, 2), (-3, -2, 5, 3), (0, 1, 4, 3), (3, 4, 2, 3), (-1, 5, 1, 1), (4, -1, 2, 2)] {

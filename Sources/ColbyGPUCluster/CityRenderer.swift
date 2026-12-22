@@ -2188,11 +2188,13 @@ extension CityRenderer {
       guard canyon.waterSurface(at: point) != nil else { continue }
       let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(3 + (hash >> 36) & 3) * (swell > 0.8 ? 1.4 : 1)
       let origin = xy((foot.x / unit).rounded() * unit, (foot.y / unit).rounded() * unit)
-      faint.addRect(region(origin.x - run, origin.y, run * 2, unit))
-      if swell > 0.8 { bright.addRect(region(origin.x - run * 0.4, origin.y - unit, run, unit)) } } }
+      // A ripple is a short family of lines that widens as it settles, never one stray dash.
+      for line in 0..<3 { let reach = run * [1.3, 0.8, 0.45][line], drift = CGFloat((hash >> (UInt64(line) * 5)) & 7) - 3.5
+        faint.addRect(region((origin.x - reach + drift * unit).rounded(.down), origin.y - CGFloat(line) * 3 * unit, reach * 2, unit)) }
+      if swell > 0.86 { bright.addRect(region(origin.x - run * 0.3, origin.y - 3 * unit, run * 0.6, unit)) } } }
     let ink = nightified(cityRGB(0xE9FFF6), sample: sample, attenuation: 0.5)
-    context.paint(faint, ink.opacity(0.30 - 0.12 * sample.night))
-    context.paint(bright, ink.opacity(0.62 - 0.30 * sample.night)) }
+    context.paint(faint, ink.opacity(0.17 - 0.07 * sample.night))
+    context.paint(bright, ink.opacity(0.34 - 0.16 * sample.night)) }
   func drawCanyonReceivers(context: inout CityInk, canyon: CanyonTerrain, plan: CityRenderPlan, lighting: CityLighting.Sample) {
     guard lighting.shadowOpacity > 0, plan.visibleRect.intersects(canyon.paint.waterBounds) else { return }
     var water = context.clipped(canyon.paint.water).shaded(lighting.shadowOpacity * 0.5)
