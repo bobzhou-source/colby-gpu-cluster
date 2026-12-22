@@ -63,9 +63,9 @@ def short_version(package_dir: Path = PACKAGE_DIR) -> str:
 
 
 def build_release(package_dir: Path = PACKAGE_DIR) -> Path:
-    # Keep release optimization but compile per file to bound peak compiler memory.
+    # Package.swift says which modules compile per file to bound peak compiler memory. A flag here would reach all of them.
     build = ["swift", "build", "--build-system", "native", "-c", "release", "--jobs", "2",
-             "-Xswiftc", "-no-whole-module-optimization", "--package-path", str(package_dir)]
+             "--package-path", str(package_dir)]
     subprocess.run(build, check=True)
     result = subprocess.run(
         [*build, "--show-bin-path"],
