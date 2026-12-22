@@ -5549,41 +5549,49 @@ extension CityEngineFeed {
 }
 
 // MARK: The look of a fight
-/// Muzzle flashes, tracers and dust, laid over the city's own plumes for a moment. Picture only: nothing here reaches the city.
-struct FightEffects {
-  private struct Burst { let plume: Plume, born, life: Double }
-  /// A siege fires faster than anyone can see, so a step shows a sample of it.
-  static let limit = 72, perStep = 10, firstID: UInt64 = 0xF16A << 40
-  private var bursts: [Burst] = [], city: [Plume] = [], next: UInt64 = 0, showing = false
-  private mutating func add(_ kind: Plume.Kind, _ at: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Float, _ r1: Float, _ strength: Float = 1, color: UInt32 = 0, beam: Bool = false, born: Double, life: Double) {
-    guard bursts.count < Self.limit else { return }
-    next = (next + 1) % 4096
-    bursts.append(.init(plume: .init(id: Self.firstID + next, kind: kind, base: at, reach: reach, radius: .init(r0, r1), strength: strength, rate: 1, color: color, age: beam ? -1 : 0), born: born, life: life)) }
-  /// `time`: when the step these happened in is drawn.
-  mutating func add(_ events: [SimEvent], at time: Double) {
-    let shots = events.reduce(0) { if case .shot = $1 { $0 + 1 } else { $0 } }, every = max(1, (shots + Self.perStep - 1) / Self.perStep); var n = 0
+/// What a fight leaves to see. The simulation says who was hit and what broke; the engine draws what follows. Nothing here reaches the city.
+struct FightMarks {
+  /// Where somebody last bled on the ground, by row.
+  private var trails: [Int: (generation: UInt8, at: SIMD3<Float>)] = [:]
+  /// Vehicles, machines and masonry do not bleed.
+  private static func bleeds(_ kind: UInt8) -> Bool { kind <= BodyKind.medic.rawValue || kind == BodyKind.kaiju.rawValue }
+  private static func isSick(_ kind: UInt8) -> Bool { [BodyKind.zombie, .runner, .kaiju].contains { $0.rawValue == kind } }
+  /// `rows`: the crowd after the step these happened in.
+  mutating func bursts(_ events: [SimEvent], _ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int) -> [Burst] {
+    var out: [Burst] = []; let up = SIMD3<Float>(0, 0, 1)
+    func row(_ id: BodyID) -> CrowdBody? { let i = Int(id.index); guard i < count, rows[i].generation == UInt8(truncatingIfNeeded: id.generation) else { return nil }; return rows[i] }
+    func blood(_ b: CrowdBody) -> Int { Int(b.flags >> 8 & 15) }
+    func place(_ b: CrowdBody) -> SIMD3<Float> { .init(Float(b.x), Float(b.y), Float(b.z)) / 64 }
+    // Fire is a charred hole with a hard blow or burnt people beside it. A hard blow alone is falling masonry or a giant's foot.
+    var blows: [(at: SIMD3<Float>, force: Float)] = [], burnt: [SIMD3<Float>] = [], fires: [SIMD3<Float>] = []
+    for e in events { switch e { case let .strike(at, force) where force >= 2: blows.append((at, force)); case let .wound(_, at, _, _, .blast): burnt.append(at); default: break } }
+    func blast(_ at: SIMD3<Float>, _ force: Float) { guard !fires.contains(where: { simd_distance($0, at) < 3 }) else { return }; fires.append(at); out.append(.init(.blast, at: at, force: force)) }
+    for case let .edit(_, .sphere(center, radius, true)) in events { if let b = blows.first(where: { simd_distance($0.at, center) < radius + 2 }) { blast(center, max(b.force, radius * 2)) } }
+    for b in blows where burnt.contains(where: { simd_distance($0, b.at) < 4 }) { blast(b.at, b.force) }
     for e in events { switch e {
-      case let .shot(from, to, hit): n += 1
-        guard n % every == 0 else { continue }
-        add(.glow, from, .init(repeating: 0.05), 0.15, 0.06, color: 0xFFC75A, born: time, life: 0.13)
-        add(.glow, from, to - from, 0.05, 0.035, color: 0xFFE9A0, beam: true, born: time, life: 0.13)
-        if hit { add(.dust, to, .init(0.3, 0.3, 0.35), 0.07, 0.16, born: time, life: 0.35) }
+      case let .wound(id, at, along, force, cause): let b = row(id); if let b, !Self.bleeds(b.kind) { continue }
+        // Whoever is gone already: teeth and claws hurt people, all else mostly hits the sick.
+        out.append(.init(.spray, at: at, along: along, force: cause == .blast || cause == .crush ? force * 1.4 : force, dark: b.map { Self.isSick($0.kind) } ?? (cause != .bite && cause != .claw)))
+      case let .severed(id, _, at, velocity): let b = row(id); if let b, !Self.bleeds(b.kind) { continue }
+        out.append(.init(.stump, at: at, along: velocity, dark: b.map { Self.isSick($0.kind) } ?? true))
+      case let .shot(from, to, _): out.append(.init(.shot, at: from, along: to - from))
+      case let .casing(at, velocity): out.append(.init(.casing, at: at, along: velocity))
+      case let .impact(at, normal, along, stuff): let kind: Burst.Kind = switch stuff { case .stone: .stone; case .wood: .wood; case .metal: .metal; case .glass: .glass; case .soil: .soil; case .water: .water }
+        out.append(.init(kind, at: at, along: along, normal: normal))
+      case let .splash(at): out.append(.init(.water, at: at))
       // Bites and blows between bodies are too small to raise dust.
-      case let .strike(at, force) where force > 0.5: let r = min(1.6, 0.35 + 0.18 * force)
-        add(.dust, at, .init(r, r, r * 0.8), 0.12, 0.35 * r, born: time, life: 0.55)
-      case let .edit(_, .sphere(center, radius, _)): add(.dust, center, .init(radius * 1.6, radius * 1.6, 0.5), 0.08, 0.2, 0.9, born: time, life: 0.4)
-      case let .edit(_, .box(low, high, _)): let r = min(1.8, simd_reduce_max(high - low) * 0.7)
-        add(.dust, (low + high) / 2, .init(r, r, 0.6), 0.15, 0.4 * r, born: time, life: 0.6)
-      default: break } } }
-  /// The changes as they came, or with the fight added to the city's plumes while there is one, and once more without it when it ends.
-  mutating func lay(over changes: [SceneChange], at now: Double) -> [SceneChange] {
-    for case let .plumes(all) in changes { city = all }
-    bursts.removeAll { now - $0.born >= $0.life }
-    let live = bursts.compactMap { b -> Plume? in let u = Float((now - b.born) / b.life); guard u >= 0 else { return nil }
-      var p = b.plume; if p.age >= 0 { p.age = u } else { p.strength *= 1 - 0.6 * u }; return p }
-    guard showing || !live.isEmpty else { return changes }
-    showing = !live.isEmpty
-    return changes.filter { if case .plumes = $0 { false } else { true } } + [.plumes(city + live)] }
+      case let .strike(at, force) where force > 0.5 && !fires.contains(where: { simd_distance($0, at) < 3 }): out.append(.init(.dust, at: at, force: 0.4 + 0.16 * force))
+      case let .edit(_, .sphere(center, radius, _)) where !fires.contains(where: { simd_distance($0, center) < 3 }): out.append(.init(.dust, at: center, force: radius))
+      case let .edit(_, .box(low, high, _)): out.append(.init(.dust, at: (low + high) / 2, force: simd_reduce_max(high - low) * 0.5))
+      case let .fell(id): if let b = row(id), Self.bleeds(b.kind), blood(b) >= 2 { out.append(.init(.pool, at: place(b) + up * 0.1, force: 0.5 + Float(blood(b)) / 15, dark: Self.isSick(b.kind))) }
+      default: break } }
+    // Crawlers paint the ground behind them; the badly hurt drip.
+    for i in 0..<count where rows[i].flags >> 8 & 15 > 0 && rows[i].generation != 0 { let b = rows[i], crawls = b.posture == Posture.crawling.rawValue
+      guard crawls || blood(b) >= 6 && (b.posture == Posture.walking.rawValue || b.posture == Posture.running.rawValue), Self.bleeds(b.kind) else { continue }
+      let at = place(b) + up * 0.1; guard let last = trails[i], last.generation == b.generation else { trails[i] = (b.generation, at); continue }
+      let gone = simd_distance(last.at, at); guard gone >= (crawls ? 0.18 : 0.7) else { continue }; trails[i] = (b.generation, at)
+      if gone < 1.5 { out.append(crawls ? .init(.smear, at: last.at, along: at - last.at, dark: Self.isSick(b.kind)) : .init(.drip, at: at + up * 0.2, dark: Self.isSick(b.kind))) } }
+    return out }
 }
 /// Pieces of wall among the crowd's rows. The simulation says how long a piece is; the building it was cut from says what colour.
 struct WallChunks {
@@ -5635,18 +5643,20 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     default: let r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255; guard g > r, g > b else { return c }
       let v = g * 7 / 10; return (v * 45 / 100) << 16 | (v * 60 / 100) << 8 | v } }
   private init() { typealias Figure = CityVoxelActors
-    var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = []
+    var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, _ builds: [[Figure]]) {
       let frames = builds.map { $0.map { f -> ModelID in let id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key
-        if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth
+        if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth; joints[id] = f.cuts
+          if postures.contains(.dead) { boxes.removeAll { Figure.stains.contains($0.color) } }
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
           models.append(.define(id, boxes)) }
         return id } }
-      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
+      for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
+        if sick { c.blood = Burst.black.0 }; for id in frames.joined() { c.joints[id] = joints[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
@@ -5659,20 +5669,20 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       all([.staggered, .rising]) { [.init(crowd: $0.role, .cower, seed: $0.seed)] }
       all([.seated]) { [.init(crowd: $0.role, .sit, seed: $0.seed)] }
       all([.working, .striking]) { c in cycle(4) { .init(crowd: c.role, .workRepair, seed: c.seed, frame: $0, of: 4) } }
-      all([.down, .dead]) { [.init(crowd: $0.role, .idle, seed: $0.seed, remains: .fresh)] } }
+      all([.down, .dead, .crawling, .pinned]) { [.init(crowd: $0.role, .idle, seed: $0.seed, remains: .fresh)] } }
     wear([.dog], [.standing, .seated], [0, 1].map { [.init(crowd: .corgi, .sit, seed: $0)] })
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     let ill = [0, 3, 5, 10]
     wear([.zombie, .runner], [.standing], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
-    wear([.zombie, .runner], [.down, .dead, .rising], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
+    wear([.zombie, .runner], [.down, .dead, .rising, .crawling, .pinned], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }
       all([.aiming, .striking, .working]) { v in cycle(duty == .fire ? 2 : 1) { .init(crowd: .worker, duty == .fire ? .work : .idle, seed: v, frame: $0, of: 2, duty: duty, hazmat: suit, aiming: duty == .fire) } }
       all([.walking, .wading, .climbing]) { v in cycle(8) { .init(crowd: .worker, .walk, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.running]) { v in cycle(8) { .init(crowd: .worker, .sprintPanic, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
-      all([.down, .dead]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
+      all([.down, .dead, .crawling, .pinned]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
     // Broken masonry in the wall's colour, but for its raw edge and a bent bar.
     let pieces = Self.chunks.enumerated().map { i, side -> [ModelID] in let id = "crowd.chunk.\(i)", h = side * Float(CityScale.groundTexelsPerWorldUnit) / 2, raw: UInt32 = 0x6B655C
       func part(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: UInt32, _ m: VoxelEngine.Material = .stone) -> VoxelEngine.Box { .init(low: (a * h).rounded(.down), high: (b * h).rounded(.up), color: c, material: m) }
@@ -5681,5 +5691,6 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       if i > 1 { boxes.append(part([0.9, -0.1, 0.25], [1.35, -0.02, 0.33], 0x4A4F58, .metal)) }
       models.append(.define(id, boxes)); return [id] }
     for p in [Posture.standing, .dead] { costumes.append(.init(kind: BodyKind.debris.rawValue, posture: p.rawValue, frames: pieces, cloth: Self.walls.map { SIMD2($0, $0) })) }
+    costumes.append(.tornOff(kind: BodyKind.limb.rawValue))
     (self.models, self.costumes) = (models, costumes) }
 }

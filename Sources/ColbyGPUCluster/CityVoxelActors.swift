@@ -381,6 +381,10 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     if state == .sit { return seatTop.map { $0 + 1 } ?? Scale.humanSittingHeightTexels - 15 }
     return Scale.humanHeightTexels - 15 + bob + jump - (infected ? 1 : 0) }
   private var headZ: Int { waist + joints.neck - (state == .huddleWalk ? 2 : 0) }
+  /// Belt, neck and lean of the chest, where a body can come apart. Somebody lying has no belt height.
+  var cuts: SIMD3<Float>? { role == .corgi ? nil : remains != nil ? [-1, 7, 0] : [Float(waist), Float(headZ), Float(lean)] }
+  /// The dark patch under the fallen. The crowd bleeds for itself.
+  static let stains: Set<UInt32> = [0x202E20, 0x61232B, shade(0x202E20), shade(0x61232B)]
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
   // Biological mutation changes a body; a uniform, prop or camera band never does.
