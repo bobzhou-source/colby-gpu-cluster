@@ -1048,7 +1048,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         if CityEngine.chosen { MainActor.assumeIsolated {
             // The camera stands still and the city lives: twelve steps a second, as in the app.
             let (first, surface) = sample(0), plate = CityGroundPlate.render(surface.request(at: camera, palette: paletteFrame, state: first))
-            func scene(_ state: CityFrameState, _ surface: Surface, _ elapsed: Double) -> (EngineScene, CityEngineFeed.Input) {
+            @MainActor func scene(_ state: CityFrameState, _ surface: Surface, _ elapsed: Double) -> (EngineScene, CityEngineFeed.Input) {
                 engineScene(surface.renderer, date: options.date + elapsed, frame: state, sample: paletteFrame.sample, camera: camera, band: band,
                             plate: plate, size: options.size, scale: options.renderScale, theme: options.theme) }
             let opening = scene(first, surface, 0)

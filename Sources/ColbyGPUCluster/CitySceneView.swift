@@ -1776,7 +1776,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     typealias Target = (target: CityHitTarget, id: String)
     private struct Box { var changes: [SceneChange] = [], targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed? }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
-    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? }
+    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
     private let feed = CityEngineFeed(), box = OSAllocatedUnfairLock(uncheckedState: Box())
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; if b.restart { b.changes = [] }; return b.restart }
@@ -1881,11 +1881,13 @@ extension EngineScene {
         worldChanged = false
         // Setting the ground lights it again, so only for a new picture. None yet: keep the last.
         if let plate = scene.ground, let picture = plate.display, picture !== paved, let texture = picture.texture(engine.queue.device) {
+            let area = plate.changed.flatMap { $0.since === paved ? $0.area : nil }
             paved = picture
             // The engine reads one texel per display pixel, at its middle. Its pixels count from (-4096, -4096), so a painted edge must not fall on a middle.
             func snap(_ x: CGFloat) -> CGFloat { ((x + 4096) * plate.pixelScale).rounded() / plate.pixelScale - 4096 }
             let corner = plate.projectedRect.origin
-            world.ground = .init(texture: texture, origin: .init(x: snap(corner.x), y: snap(corner.y)), texelsPerUnit: plate.pixelScale) }
+            world.ground = .init(texture: texture, origin: .init(x: snap(corner.x), y: snap(corner.y)), texelsPerUnit: plate.pixelScale)
+            world.ground!.changed = area }
         // A refused picture keeps no key, so the next frame tries again.
         if skyKey != sky { skyKey = paint(self.sky, scene.drawSky) ? sky : nil }
         if tagKey != tags { tagKey = paint(self.tags, scene.drawTags) ? tags : nil }
@@ -1921,7 +1923,7 @@ extension EngineScene {
         var report = draw(scene, into: target, time: time, budget: Self.unhurried, commands)
         commands.commit(); commands.waitUntilCompleted()
         // Bricks load in the background, so keep asking until nothing is on its way: a capture shows the finished surface, not a coarse one.
-        let start = CACurrentMediaTime(), limit = start + 20
+        let start = CACurrentMediaTime(), limit = start + 60
         // `--city-frame-log`: how unfinished the picture still looked on the way, against the final one.
         var marks = CommandLine.arguments.contains("--city-frame-log") ? [0.0, 50, 100, 200, 400, 800, 1600] : [], seen: [(ms: Double, pixels: Data)] = []
         func look() { let ms = (CACurrentMediaTime() - start) * 1000
@@ -1931,7 +1933,7 @@ extension EngineScene {
         look()
         while report.refining {
             guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else {
-                FileHandle.standardError.write(Data("city engine: the picture was still loading after 20 s; no capture\n".utf8))
+                FileHandle.standardError.write(Data("city engine: the picture was still loading after 60 s; no capture\n".utf8))
                 return nil }
             Thread.sleep(forTimeInterval: 0.004)
             report = draw(scene, into: target, time: time, budget: Self.unhurried, more)
