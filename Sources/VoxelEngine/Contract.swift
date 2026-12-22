@@ -143,6 +143,8 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
+    /// True while people on screen are still plain blocks because their figures are not traced yet. Nothing to wait for but in a still picture.
+    public var dressing = false
     /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
     public var moving = false
     /// What the main thread did, in order. Empty unless a `PassClock` runs.
@@ -177,6 +179,8 @@ public protocol VoxelRenderer: AnyObject {
     var costumes: [CrowdCostume] { get set }
     /// Laid over the terrain paint before lighting, wherever the visible surface is terrain. Setting it relights the ground.
     var ground: GroundInk? { get set }
+    /// Unpack the models a later `apply` will need, off the drawing thread. `all`: every one of them, before a first picture.
+    nonisolated func prepare(_ changes: [SceneChange], all: Bool)
     func apply(_ changes: [SceneChange])
     /// Colours are encoded sRGB in bgra8Unorm and blend in that space. The target is loaded, never cleared: the sky must already be in it.
     /// Only samples that found a surface are written, premultiplied over what is there; ink may follow in the same command buffer.
