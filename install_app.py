@@ -97,8 +97,10 @@ def install_app(
         executable = macos_dir / APP_NAME
         shutil.copy2(binary, executable)
         executable.chmod(0o755)
-        bundle = binary.parent / "ColbyGPUCluster_ColbyGPUCluster.bundle"
-        shutil.copytree(bundle, resources_dir / bundle.name)
+        # The app's own resources and the engine's baked models and shaders. A missing one must stop the install.
+        for module in ("ColbyGPUCluster", "VoxelEngine"):
+            bundle = binary.parent / f"ColbyGPUCluster_{module}.bundle"
+            shutil.copytree(bundle, resources_dir / bundle.name)
         (staged_app / "Contents" / "PkgInfo").write_text("APPL????", encoding="ascii")
 
         version = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
