@@ -84,10 +84,11 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
   for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
-    if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint paint = S.paint[t.y * int(S.landSize.x) + t.x];
-      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, G.map.w > 0};
-      // Ink carries its own season and snow, so what it covers no longer answers like the meadow below.
-      if (G.map.w > 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
+    if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint face = h.info & 7;
+      uint paint = face ? h.a : S.paint[t.y * int(S.landSize.x) + t.x];
+      // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
+      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
+      if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));

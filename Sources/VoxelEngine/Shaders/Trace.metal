@@ -37,25 +37,41 @@ Ray describe(Found f, device const Scene& S) {
   return {a.x, a.y | (a.y == 0 ? FACE_NORMAL : 0), -f.t, f.slot << 3 | f.face}; }
 
 // ---- Ground: a height field met along the view ray ----
-// Land entered from its open side, below the surface, is a cut cliff. Its own voxels draw that, so there is no ground there.
-static inline float groundAlong(float2 g, device const Scene& S) {
-  float cell = 1 / S.land.z, s = S.land.w / RISE, stop = s - 20 * TEXELS; bool above = true; int2 n = int2(S.landSize.xy); if (n.x == 0) return -1e9;
+// A side met below z = 0 is rock. face 1 is the +x side, 2 the +y side; 0 is a top, or a miss when s is -1e9.
+struct GroundHit { float s; uint face; };
+// The old painter's bands. The band is the first seam at or above the hit, in world units. Anything below -16 uses the -16 pigment.
+static inline uint cliffColour(float worldZ, uint face) {
+  if (worldZ > -1.0 / TEXELS) return (7u << 24) | 0x6C7F50u; // one texel of sod where the wall meets z = 0
+  int band = 0; if (worldZ > -16) { float seams[11] = {-16, -14, -12, -10, -9, -7.5, -6, -4.5, -3, -1.5, 0};
+    for (int i = 1; i < 11; i++) { if (seams[i] >= worldZ) { band = i; break; } } }
+  uint x = 0x6F6F72u, y = 0x595F69u;
+  if (band == 0) x = y = 0x4B6765u;
+  else if (band == 2 || band == 6 || band == 10) { x = 0x595F69u; y = 0x49505Cu; }
+  else if (band == 3 || band == 8) { x = 0x8B8D71u; y = 0x8B7C63u; }
+  return (1u << 24) | (face == 1 ? x : y); } // stone
+static inline GroundHit groundAlong(float2 g, device const Scene& S) {
+  float cell = 1 / S.land.z, s = S.land.w / RISE, stop = s - 20 * TEXELS; bool above = true; int2 n = int2(S.landSize.xy); if (n.x == 0) return {-1e9, 0};
   float2 q = (g + s - S.land.xy) * S.land.z; int2 c = int2(floor(q));
   for (int i = 0; i < 200 && s > stop; i++) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
-      if (low * RISE <= top + 0.04) return above || i == 0 ? min(s, top / RISE) : -1e9;
+      if (low * RISE <= top + 0.04) {
+        float entry = s * RISE; bool fromSide = !(above || i == 0);
+        if (entry < h.x - 0.04 && entry < 0) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
+        if (fromSide) return {-1e9, 0};
+        return {min(s, top / RISE), 0}; }
       above = true;
     } else above = false;
     float2 rest = q - float2(c); float run = min(rest.x, rest.y) + 1e-4; q -= run; s -= run * cell; c = int2(floor(q)); }
-  return -1e9; }
+  return {-1e9, 0}; }
 
 static inline bool binOf(float2 p, constant Frame& F, thread uint& k) { int2 c = int2(floor((p - F.bins.xy) * F.bins.z)); if (any(c < 0) || c.x >= int(F.size.z) || c.y >= int(F.size.w)) return false; k = c.y * F.size.z + c.x; return true; }
 static inline Ray look(float2 pp, constant Frame& F, device const Scene& S) {
-  float3 o = float3(groundOf(pp), 0); float g = groundAlong(o.xy, S); Found best = {-g, 0, 0, 0, 0}; uint k;
+  float3 o = float3(groundOf(pp), 0); GroundHit g = groundAlong(o.xy, S); Found best = {-g.s, 0, 0, 0, 0}; uint k;
   if (binOf(pp, F, k)) for (uint i = S.viewStart[k]; i < S.viewStart[k + 1]; i++) { if (-S.viewNear[i] > best.t + SAME) break; lookAt(S.viewList[i], S, o, best); }
   if (best.brick) return describe(best, S);
-  uint water = 0; if (g > -1e8) { int2 c = clamp(int2((o.xy + g - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
-  return {0, 0, g, water}; }
+  if (g.face != 0) return {cliffColour(g.s * RISE / TEXELS, g.face), 0, g.s, g.face};
+  uint water = 0; if (g.s > -1e8) { int2 c = clamp(int2((o.xy + g.s - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
+  return {0, 0, g.s, water}; }
 
 // Which side a face shows the viewer, in world axes.
 static inline float3 faceNormal(uint face, float2 r) { if (face == 3) return float3(0, 0, 1);
