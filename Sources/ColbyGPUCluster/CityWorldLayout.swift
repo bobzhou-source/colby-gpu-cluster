@@ -4238,7 +4238,7 @@ final class CityEngineFeed {
   private var land: SceneChange?
   private var plan: (layout: UUID, observation: UUID, plan: CityRenderPlan)?
   private var cityKey: CityKey?, plotKeys: [Int: PlotKey] = [:], isleKeys: [Int: IsleKey] = [:], stillKey: StillKey?, streetKey: StreetKey?, forestKey: ForestKey?, layout: UUID?
-  private var plotTick = SIMD2(-1, -1), touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
+  private var groundSnow: UInt32?, plotTick = SIMD2(-1, -1), touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
   /// What turns, blinks or waves on one plot, and the plumes that rise from it until it is rebuilt.
   private var gear: [Int: Gear] = [:], fixed: [Cell: [Plume]] = [:], motion: [(Step) -> Void] = []
   private struct Gear { let bounds: CGRect, moves: [(Step) -> Void]; var resting = false }
@@ -4263,13 +4263,14 @@ final class CityEngineFeed {
     out.removeAll(keepingCapacity: true); plumes.removeAll(keepingCapacity: true)
     if layout != input.paths.agentLayoutID { // A new city plan shares nothing with the old one.
       layout = input.paths.agentLayoutID
-      (cityKey, stillKey, streetKey, forestKey, plan, land) = (nil, nil, nil, nil, nil, nil)
+      (cityKey, stillKey, streetKey, forestKey, plan, land, groundSnow) = (nil, nil, nil, nil, nil, nil, nil)
       let plots = input.scape.plots
       propHosts = input.paths.placement.props.map { prop in prop.z < CityScale.plotSlabHeight ? nil : plots.first { !$0.isCivic && $0.footprint.contains(CGPoint(x: prop.x, y: prop.y)) }?.id }
       for c in members.keys { build(c) {} }
       members.removeAll(); gear.removeAll(); fixed.removeAll(); plotKeys.removeAll(); isleKeys.removeAll(); touched.removeAll() }
     let s = timed("setup") { step(input) }, world = s.world, plots = input.scape.sortedPlots
-    if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t); build(.ground) { ground(s) } }
+    if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t) }
+    if groundSnow != world.field.snowEpoch { groundSnow = world.field.snowEpoch; build(.ground) { ground(s) } }
     timed("forest") { forest(s) }
     let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s) }; build(.bridge) { bridge(s) } } }
     // A site is rebuilt when something it shows has changed, and only that site.
@@ -4522,6 +4523,10 @@ extension CityEngineFeed {
     case .coniferDark, .conifer, .coniferTip, .coniferCap: .foliage
     case .trunk: .wood
     default: .stone } }
+  /// Snow lying on a stretch of land: the mean of nine readings of the field under it.
+  private func snow(_ s: Step, on r: CGRect) -> UInt8 { let field = s.world.field, grade = s.r.atmosphere.grade; var sum = 0.0
+    for j in 0..<3 { for i in 0..<3 { sum += field.surfaceSnow(at: .init(x: r.minX + r.width * (CGFloat(i) + 0.5) / 3, y: r.minY + r.height * (CGFloat(j) + 0.5) / 3), grade: grade) } }
+    return UInt8((15 * min(1, sum / 9)).rounded()) }
   /// Canyon walls, boulders and pines, sixteen units of bay to a model.
   private func canyon(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
     var tiles: [SIMD2<Int>: [CanyonArtwork.Solid]] = [:]; let side: Float = 16, u = Float(CityScale.groundTexelsPerWorldUnit)
@@ -4529,9 +4534,9 @@ extension CityEngineFeed {
     for (n, k) in tiles.keys.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }).enumerated() { let all = tiles[k]!, o = SIMD3(Float(k.x) * side, Float(k.y) * side, 0)
       var h: UInt64 = 0xcbf29ce484222325 // The shore follows the machines, so the name follows the shape.
       for b in all { for v in [b.low.x, b.low.y, b.low.z, b.high.x, b.high.y, b.high.z] { h = (h ^ UInt64(v.bitPattern)) &* 0x100000001b3 }; h = (h ^ UInt64(b.tone.rawValue)) &* 0x100000001b3 }
-      place(.terrain, "canyon", n, model("canyon.\(String(h, radix: 36))") { .solids(all.map { (($0.low - o) * u, ($0.high - o) * u, CityVoxelCivic.hex($0.tone.pigment(.clear)), Self.material($0.tone)) }) }, o, casts: false, solid: true) } }
+      place(.terrain, "canyon", n, model("canyon.\(String(h, radix: 36))") { .solids(all.map { (($0.low - o) * u, ($0.high - o) * u, CityVoxelCivic.hex($0.tone.pigment(.clear)), Self.material($0.tone)) }) }, o, snow: snow(s, on: .init(x: CGFloat(o.x), y: CGFloat(o.y), width: CGFloat(side), height: CGFloat(side))), casts: false, solid: true) } }
   private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
-      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
+      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, snow: snow(s, on: c.box.footprint), casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
   private func tree(_ s: Step, _ kind: Kind, _ name: String, _ index: Int, _ t: Tree, at p: SIMD3<Float>, formal: Bool = false, tilt: SIMD2<Float> = .zero, local: Tree? = nil) {
     let own = local ?? t, species = CityVoxelTree.model(for: own, lollipop: formal), scale = species.scale(own), field = s.world.field, fixtures = s.world.fixtures
