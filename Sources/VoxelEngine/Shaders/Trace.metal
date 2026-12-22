@@ -81,7 +81,8 @@ static inline Ray look(float2 pp, constant Frame& F, device const Scene& S) {
   float3 o = float3(groundOf(pp), 0); float g = groundAlong(o.xy, S); Found best = {-g, 0, 0, 0, 0}; uint k;
   if (binOf(pp, F, k)) for (uint i = S.viewStart[k]; i < S.viewStart[k + 1]; i++) { if (-S.viewNear[i] > best.t) break; trySlot(S.viewList[i], S, o, float3(-1, -1, -RISE), -1e9, best); }
   if (best.brick) return describe(best, S);
-  return {0, 0, g, 0}; }
+  uint water = 0; if (g > -1e8) { int2 c = clamp(int2((o.xy + g - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
+  return {0, 0, g, water}; }
 
 // Which side a face shows the viewer, in world axes.
 static inline float3 faceNormal(uint face, float2 r) { if (face == 3) return float3(0, 0, 1);
