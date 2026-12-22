@@ -46,6 +46,10 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0, steps = 0
     /// What the ground on disk is made of, and whether ours is newer.
     private var kept: [UInt64] = [], unsaved = false
+    /// Changes whose bricks are being cut elsewhere, so that no step has to. They keep their order; the picture has them already.
+    private var held: [SceneChange] = []
+    private let cutting = OSAllocatedUnfairLock(initialState: false)
+    private static let masons = DispatchQueue(label: "world.bricks", qos: .userInitiated)
     private static let disk = DispatchQueue(label: "world.survey", qos: .utility)
 
     /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
@@ -115,7 +119,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             // Until there is a world to act in, cues wait.
             defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = [] } }
             return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left) }) else { return }
-        let begun = hooks.now(); solids.apply(mail.changes); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
+        let begun = hooks.now(); take(mail.changes); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
         if let g = mail.ground, g != ground, !solids.isEmpty { let start = hooks.now()
             ground = g; let prints = hooks.cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(hooks.cache, g)
@@ -143,6 +147,13 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
     }
+    /// Hand changes to the solids, once the bricks around them are there.
+    private func take(_ news: [SceneChange]) {
+        held += news; guard !held.isEmpty else { return }
+        if world != nil, automatic { if cutting.withLock({ $0 }) { return }
+            let todo = solids.uncut(about: held)
+            if !todo.isEmpty { cutting.withLock { $0 = true }; Self.masons.async { [cutting] in for u in todo { u.cut() }; cutting.withLock { $0 = false } }; return } }
+        solids.apply(held); held = [] }
     /// Write the ground down if it is news. On `queue`, between steps; the disk has its own.
     private func keep() { guard let cache = hooks.cache, let g = ground, let w = world as? CrowdWorld else { return }
         let prints = solids.fingerprints(); guard unsaved || prints != kept else { return }

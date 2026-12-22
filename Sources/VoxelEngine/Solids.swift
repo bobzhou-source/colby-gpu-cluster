@@ -94,33 +94,36 @@ final class Shape: @unchecked Sendable { // `source` and the bricks change only 
     private func empty() { quarry.gate.withLock { for i in 0..<count { quarry.dropCube(view.top[i]); view.top[i] = 0 } } }
     /// Give the bricks back until somebody asks again. Not while anybody asks, and never for a damaged copy.
     func forget() { guard !damaged, cut.pointee.load(ordering: .relaxed) else { return }; cut.pointee.store(false, ordering: .relaxed); empty() }
+    var isCut: Bool { cut.pointee.load(ordering: .acquiring) }
     @inline(__always) func ready() { if !cut.pointee.load(ordering: .acquiring) { build() } }
     @inline(never) private func build() { quarry.gate.withLock { guard !cut.pointee.load(ordering: .relaxed) else { return }; fill(slabs()); quarry.built += 1; cut.pointee.store(true, ordering: .releasing) } }
 
     /// Later slabs win, as in the picture.
     private func fill(_ slabs: [Slab]) {
         let q = quarry, d = frame.dims(0), o = frame.origin, cells = d.x * d.y * d.z
-        // -1 empty, -2 - m full of material m, else a block of 512 bytes: 0 empty, m + 1 solid.
-        var ref = [Int32](repeating: -1, count: cells), bytes: [UInt8] = []
+        // -1 empty, -2 - m full of material m, else a record of 72 words: eight slices for each of the nine materials, no voxel in two of them.
+        var ref = [Int32](repeating: -1, count: cells), records: [UInt64] = [], has: [UInt16] = []
         for s in slabs {
-            let lo = SIMD3<Int>(truncatingIfNeeded: s.low) &- o, hi = SIMD3<Int>(truncatingIfNeeded: s.high) &- o, m = UInt8(s.paint >> 24 & 15)
+            let lo = SIMD3<Int>(truncatingIfNeeded: s.low) &- o, hi = SIMD3<Int>(truncatingIfNeeded: s.high) &- o, m = Int(s.paint >> 24 & 15)
             guard lo.x < hi.x, lo.y < hi.y, lo.z < hi.z else { continue }
             for bz in lo.z >> 3...(hi.z - 1) >> 3 { for by in lo.y >> 3...(hi.y - 1) >> 3 { for bx in lo.x >> 3...(hi.x - 1) >> 3 {
                 let i = (bz * d.y + by) * d.x + bx, b = SIMD3(bx, by, bz) &* 8
-                let a = SIMD3(max(lo.x - b.x, 0), max(lo.y - b.y, 0), max(lo.z - b.z, 0)), e = SIMD3(min(hi.x - b.x, 8), min(hi.y - b.y, 8), min(hi.z - b.z, 8))
-                if a == .zero, e == SIMD3(repeating: 8) {
-                    if ref[i] < 0 { ref[i] = -2 - Int32(m) } else { let at = Int(ref[i]) * 512; for k in at..<at + 512 { bytes[k] = m + 1 } }
-                    continue }
-                if ref[i] < 0 { if ref[i] == -2 - Int32(m) { continue }
-                    let was = ref[i] == -1 ? 0 : UInt8(-1 - ref[i]); ref[i] = Int32(bytes.count / 512); bytes.append(contentsOf: repeatElement(was, count: 512)) }
-                let at = Int(ref[i]) * 512
-                bytes.withUnsafeMutableBufferPointer { p in for z in a.z..<e.z { for y in a.y..<e.y { let row = at + (z * 8 + y) * 8; for x in a.x..<e.x { p[row + x] = m + 1 } } } }
+                let a = SIMD3(max(lo.x - b.x, 0), max(lo.y - b.y, 0), max(lo.z - b.z, 0)), e = SIMD3(min(hi.x - b.x, 8), min(hi.y - b.y, 8), min(hi.z - b.z, 8)), whole = a == .zero && e == SIMD3(repeating: 8)
+                if ref[i] < 0 { if whole { ref[i] = -2 - Int32(m); continue }; if ref[i] == -2 - Int32(m) { continue }
+                    let was = Int(-2 - ref[i]); ref[i] = Int32(has.count); has.append(was < 0 ? 0 : 1 << UInt16(was)); records.append(contentsOf: repeatElement(0, count: 72))
+                    if was >= 0 { for z in 0..<8 { records[records.count - 72 + was * 8 + z] = .max } } }
+                // The same rectangle in every slice it reaches: one row of x, repeated along y.
+                let row = (UInt64(1) << UInt64(e.x - a.x) - 1) << UInt64(a.x); var area: UInt64 = 0; for y in a.y..<e.y { area |= row << UInt64(y * 8) }
+                let at = Int(ref[i]) * 72, others = has[Int(ref[i])] & ~(1 << UInt16(m)); has[Int(ref[i])] |= 1 << UInt16(m)
+                records.withUnsafeMutableBufferPointer { p in for z in a.z..<e.z { var k = others; while k != 0 { p[at + k.trailingZeroBitCount * 8 + z] &= ~area; k &= k - 1 }; p[at + m * 8 + z] |= area } }
             } } } }
         func brick(_ i: Int) -> UInt32 { if ref[i] < 0 { return ref[i] == -1 ? 0 : UInt32(-1 - ref[i]) }
-            let at = Int(ref[i]) * 512
-            return bytes.withUnsafeBufferPointer { p in var masks = [Mask](repeating: .zero, count: 10), count = [Int](repeating: 0, count: 10), all = Mask.zero
-                for z in 0..<8 { for k in 0..<64 { let v = Int(p[at + z * 64 + k]); if v != 0 { count[v] += 1; masks[v][z] |= 1 << UInt64(k); all[z] |= 1 << UInt64(k) } } }
-                let base = (1...9).max { count[$0] < count[$1] }!; return q.brick(all, UInt8(base - 1), (1...9).filter { $0 != base && count[$0] > 0 }.map { (masks[$0], UInt8($0 - 1)) }) } }
+            let at = Int(ref[i]) * 72
+            return records.withUnsafeBufferPointer { p in var all = Mask.zero, base = 0, most = 0, others: [Quarry.Skin] = []
+                func slices(_ m: Int) -> Mask { var v = Mask.zero; for z in 0..<8 { v[z] = p[at + m * 8 + z] }; return v }
+                var k = has[Int(ref[i])]; while k != 0 { let m = k.trailingZeroBitCount, v = slices(m); k &= k - 1; all |= v; var n = 0; for z in 0..<8 { n += v[z].nonzeroBitCount }; if n > most { (base, most) = (m, n) } }
+                k = has[Int(ref[i])] & ~(1 << UInt16(base)); while k != 0 { let m = k.trailingZeroBitCount, v = slices(m); k &= k - 1; if v != .zero { others.append((v, UInt8(m))) } }
+                return q.brick(all, UInt8(base), others) } }
         let a = SIMD3<Int>(truncatingIfNeeded: view.across)
         withUnsafeTemporaryAllocation(byteCount: 256, alignment: 8) { raw in let w = raw.bindMemory(to: UInt32.self).baseAddress!
             for z in 0..<a.z { for y in 0..<a.y { for x in 0..<a.x {
@@ -239,6 +242,21 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     /// Give back every brick nobody will ask about soon: after a survey of the whole city hardly any is needed again.
     public func rest() { for m in models.values { m.shape?.forget() }; for case let o? in owners { o.base.forget(); o.shape.forget() } }
+
+    /// Every shape about the things these changes name, still uncut. Whoever looks at the ground there again will ask about all of them.
+    public func uncut(about changes: [SceneChange]) -> [Uncut] { var out: [Uncut] = [], seen = Set<ObjectIdentifier>()
+        func add(_ s: Shape?) { if let s, !s.isCut, seen.insert(ObjectIdentifier(s)).inserted { out.append(Uncut(shape: s)) } }
+        func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - 3 * texels), Self.slot(low.y - 3 * texels)), b = SIMD2(Self.slot(high.x + 3 * texels), Self.slot(high.y + 3 * texels))
+            for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
+        func place(_ i: Instance) { guard i.solid, let s = shape(i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
+        for c in changes { switch c {
+            case let .put(id, i): if let r = rows[id] { let o = owners[r]!.latest; if o.model == i.model, o.position == i.position, o.yaw == i.yaw, o.scale == i.scale, o.tilt == i.tilt { continue }; about(solids[r].low, solids[r].high) }; place(i)
+            case let .move(id, to, yaw, _): if let r = rows[id] { about(solids[r].low, solids[r].high); var i = owners[r]!.latest; i.position = to; i.yaw = yaw; place(i) }
+            case let .remove(id), let .edit(id, _): if let r = rows[id] { about(solids[r].low, solids[r].high) }
+            default: break } }
+        return out }
+    /// Bricks to be cut on whatever thread has time, while the simulation goes on asking.
+    public struct Uncut: Sendable { let shape: Shape; public func cut() { shape.ready() } }
 
     // MARK: Fingerprints
 
