@@ -4865,6 +4865,7 @@ enum CityWhyText {
     case let .resident(host): guard let node = scape.blocks.first(where: { $0.node.name == host })?.node, let memory = node.memoryMB, let total = memory.total else { return nil }
       func gb(_ mb: Int) -> Int { Int((Double(mb) / 1024).rounded()) }
       return "Resident of \(host) · 1 of its \(gb(total)) GB of memory" + (memory.allocated.map { " · \(gb($0)) GB allocated" } ?? "")
+    case let .fighter(f): return f.text
     case .worksGate: guard let first = frame.cpuPending.first else { return "Works Gate · no CPU jobs queued" }
       let count = frame.cpuPending.count
       return "\(count) CPU \(count == 1 ? "job" : "jobs") queued · \(first.reason)"
@@ -5259,6 +5260,12 @@ enum CityHitTarget: Equatable {
   case ferryPier, ferryTicketBooth, abyssMonolith, fantasy(CityFantasyKind), meteor(String)
   /// One of the simulated people, by the host whose memory they stand for.
   case resident(String)
+  /// A zombie or a soldier, by the job whose gigabytes they stand for.
+  case fighter(Fighter)
+  struct Fighter: Equatable { let job, host: String?, waits: Bool, gigabytes, perBody: Int, mine: Bool
+    var text: String { let whose = mine ? "your job" : "somebody else's job", name = job.map { "\(whose) \($0)" } ?? "jobs the hub did not name"
+      return (waits ? "Soldier · \(name) \(job == nil ? "wait" : "waits") for \(gigabytes) GB" : "Zombie · \(name) holds \(gigabytes) GB\(host.map { " on \($0)" } ?? "") and does not use it")
+        + (perBody > 1 ? " · one figure for \(perBody) GB" : " · one figure for each GB") } }
   var plotID: String? { switch self {
     case let .plot(id), let .civicIsland(id): id
     default: nil } } }

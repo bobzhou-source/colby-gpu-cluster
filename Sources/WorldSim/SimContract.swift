@@ -29,7 +29,19 @@ public struct Truth: Sendable, Equatable {
             (self.id, self.site, self.load, self.low, self.high) = (id, site, load, low, high)
             (self.residents, self.atWork) = (residents, atWork) }
     }
+    /// Memory a job holds on a machine and does nothing with: a zombie for every gigabyte. Only what was measured as idle.
+    public struct Held: Sendable, Equatable { public var job: UInt64, machine: UInt32, gigabytes: Int, mine: Bool
+        public init(job: UInt64, machine: UInt32, gigabytes: Int, mine: Bool) { (self.job, self.machine, self.gigabytes, self.mine) = (job, machine, gigabytes, mine) } }
+    /// Memory a job is waiting for because there is no room or others come first: a soldier for every gigabyte.
+    public struct Waiting: Sendable, Equatable { public var job: UInt64, gigabytes: Int, mine: Bool
+        public init(job: UInt64, gigabytes: Int, mine: Bool) { (self.job, self.gigabytes, self.mine) = (job, gigabytes, mine) } }
+    /// A job that ended badly. Each is acted on once, however long it stays listed.
+    public struct Ended: Sendable, Equatable { public enum Kind: UInt8, Sendable { case outOfMemory, crash, timeout }
+        public var job: UInt64, machine: UInt32, kind: Kind
+        public init(job: UInt64, machine: UInt32, kind: Kind) { (self.job, self.machine, self.kind) = (job, machine, kind) } }
     public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, reduceMotion = false
+    /// Empty when nothing fresh was measured: never a guess.
+    public var held: [Held] = [], waiting: [Waiting] = [], ended: [Ended] = []
     public init() {}
 }
 
