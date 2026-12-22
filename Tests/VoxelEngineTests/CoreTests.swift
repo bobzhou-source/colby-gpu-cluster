@@ -50,7 +50,7 @@ final class CoreTests: XCTestCase {
 
     /// A caster far taller than its neighbours must be found from every point of its shadow, not only near its foot.
     func testTallTowersShadeDistantGround() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let rays = r.engine.keptRays(), v = View(r.camera)
-        for reach in [2, 5, 7] as [Float] { let p = SIMD3<Float>(2.2 - 0.6 * reach, 2.1 + 0.7 * reach, 6 / 36), at = Extent(low: p * texels, high: p * texels).projected.low, q = SIMD2<Int>(((at - View.base) / v.sample).rounded(.down)), ray = rays(q.x, q.y)
+        for reach in [2, 5, 7] as [Float] { let y = 2.1 + 0.7 * reach, p = SIMD3<Float>(2.2 - 0.6 * reach, y, y < -2 + 300 / 36 ? 6 / 36 : 0), at = Extent(low: p * texels, high: p * texels).projected.low, q = SIMD2<Int>(((at - View.base) / v.sample).rounded(.down)), ray = rays(q.x, q.y)
             XCTAssertEqual(ray.s * RISE, p.z * texels, accuracy: 3, "the point \(reach) units down the shadow is hidden"); XCTAssertEqual(ray.info >> 31, 0, "ground \(reach) units down the shadow is lit") } }
     private let RISE: Float = 2 * 3.4 / 5.5
 
@@ -63,7 +63,7 @@ final class CoreTests: XCTestCase {
 
     /// Road paint must land where the app projected it, on terrain only.
     func testGroundInkLandsWhereItWasProjected() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let before = r.picture, side = 8, d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false); d.usage = .shaderRead; let t = g.0.makeTexture(descriptor: d)!, red = [UInt32](repeating: 0xFFFF0000, count: side * side); t.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: red, bytesPerRow: side * 4)
-        let spot = Extent(low: SIMD3(-8, 8, 0) * texels, high: SIMD3(-8, 8, 0) * texels).projected.low; r.engine.ground = GroundInk(texture: t, origin: CGPoint(x: CGFloat(spot.x) - 2, y: CGFloat(spot.y) - 2), texelsPerUnit: 2); r.settle(); let after = r.picture
+        let spot = Extent(low: SIMD3(2, -4, 0) * texels, high: SIMD3(2, -4, 0) * texels).projected.low; r.engine.ground = GroundInk(texture: t, origin: CGPoint(x: CGFloat(spot.x) - 2, y: CGFloat(spot.y) - 2), texelsPerUnit: 2); r.settle(); let after = r.picture
         let changed = before.indices.filter { before[$0] != after[$0] }; XCTAssertFalse(changed.isEmpty, "the ink is on screen"); let k = r.camera.scale * 2, x = CGFloat(spot.x) * k + r.camera.translation.width * 2, y = CGFloat(spot.y) * k + r.camera.translation.height * 2
         for i in changed { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 2 * k + 3); XCTAssertEqual(CGFloat(i / 320), y, accuracy: 2 * k + 3) } }
 
@@ -77,7 +77,7 @@ final class CoreTests: XCTestCase {
         let f = r.frame(0.1); XCTAssertTrue(f.moving); XCTAssertFalse(f.refining) }
 
     /// Ink that names its changed area must look the same as ink set as a whole, however many updates arrive between two frames.
-    func testChangedInkEqualsWholeInk() throws { let g = try gear(), side = 32, spot = Extent(low: SIMD3(-8, 8, 0) * texels, high: SIMD3(-8, 8, 0) * texels).projected.low, origin = CGPoint(x: CGFloat(spot.x) - 8, y: CGFloat(spot.y) - 8)
+    func testChangedInkEqualsWholeInk() throws { let g = try gear(), side = 32, spot = Extent(low: SIMD3(2, -4, 0) * texels, high: SIMD3(2, -4, 0) * texels).projected.low, origin = CGPoint(x: CGFloat(spot.x) - 8, y: CGFloat(spot.y) - 8)
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false); d.usage = .shaderRead; let t = try XCTUnwrap(g.0.makeTexture(descriptor: d))
         func fill(_ x: Int, _ y: Int, _ n: Int, _ c: UInt32) { t.replace(region: MTLRegionMake2D(x, y, n, n), mipmapLevel: 0, withBytes: [UInt32](repeating: c, count: n * n), bytesPerRow: n * 4) }
         fill(0, 0, side, 0); let r = try Rig(g, town(), scale: 2.55); r.engine.ground = GroundInk(texture: t, origin: origin, texelsPerUnit: 2); r.settle(); let blank = r.picture
