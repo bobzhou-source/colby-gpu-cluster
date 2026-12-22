@@ -28,6 +28,7 @@ enum Tile { static let side = 16 }
 /// `number` is the model's index from `define`; level 0 has one voxel per texel, each level halves it, 5 is the coarsest and always resident.
 protocol BrickStore: AnyObject {
     /// Buffers bound through Scene: ModelRecord, grid words, 136-byte bricks, attributes, 16-bit palette indices.
+    /// Record 0 is an empty model (dims 0): instances that vanish point there at once.
     var models: MTLBuffer { get }
     var grid: MTLBuffer { get }
     var bricks: MTLBuffer { get }
@@ -64,21 +65,24 @@ enum LocalEdit { case sphere(centre: SIMD3<Float>, radius: Float, char: Bool), b
 
 /// Everything a pass may read. Bind `frame` at buffer(0) and `scene` at buffer(1), then call `use` so the pointers inside are resident.
 struct PassContext {
-    let commands: MTLCommandBuffer, frame: FrameConstants, scene: MTLBuffer, resources: [MTLResource]
+    let commands: MTLCommandBuffer, frame: FrameConstants, scene: MTLBuffer, sceneOffset: Int, resources: [MTLResource]
     /// Kept rays, the movers' side layer and the tile table: the arguments of seenAt.
-    let rays, layer, tiles: MTLBuffer
+    let rays, layer, tiles: MTLBuffer, tilesOffset: Int
     let sky: Sky, time: Double
+    /// Target size in device pixels. The ray torus is larger than the view.
+    let viewport: SIMD2<Int>
     /// Tiles whose kept rays changed this frame, absolute tile coordinates.
-    let traced: MTLBuffer, tracedCount: Int
+    let traced: MTLBuffer, tracedOffset: Int, tracedCount: Int
     func use(_ e: MTLComputeCommandEncoder) { e.useResources(resources, usage: .read) }
     func use(_ e: MTLRenderCommandEncoder) { e.useResources(resources, usage: .read, stages: [.vertex, .fragment]) }
 }
 protocol EnginePass: AnyObject {
     /// After primary rays and sun, before lighting: may rewrite kept rays of `traced` tiles (water stores what it mirrors here).
     func afterTrace(_ c: PassContext)
-    /// After the kept picture is in `target`: draw translucent things, tested against seenAt(...).s. Runs every frame that `isMoving`.
-    func overPicture(_ c: PassContext, target: MTLTexture)
+    /// The lit picture is already in the target of `encoder`: draw translucent things over it, tested against seenAt(...).s.
+    /// Called for every frame that is drawn. One encoder is shared by all passes, so leave no state behind that others must undo.
+    func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder)
     /// True while this pass alone needs a new frame. False must mean no GPU work at all.
     var isMoving: Bool { get }
 }
-extension EnginePass { func afterTrace(_ c: PassContext) {}; func overPicture(_ c: PassContext, target: MTLTexture) {} }
+extension EnginePass { func afterTrace(_ c: PassContext) {}; func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {} }
