@@ -95,7 +95,9 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
-      if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
+      if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; Surface seen = {rgbOf(r.a), min((r.a >> 24) & 15, 8u), float3(0, 0, 1), 0, 0, 0, false, true}; if (slotOf(r)) { seen = surfaceOf(r, S, sky); seen.ao = 0; } // slot 0 is the canyon wall
+        if (slotOf(r) && (r.info & 7) == 3) seen.n = 0; // a mirrored ray climbs, so it meets undersides, never tops: no sun, half the sky
+        back = shade(seen, sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));
         c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); }
       ksum += flashFactor(float3(0, 0, 1), 0); }

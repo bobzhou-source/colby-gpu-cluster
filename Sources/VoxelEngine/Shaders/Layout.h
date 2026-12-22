@@ -103,7 +103,8 @@ inline float2 projectWorld(float3 texels) { float3 a = texels / TEXELS; return f
 
 // ---- Brick lookup (Trace.metal). d points away from p; distances are in units of d ----
 bool sunReaches(float3 p, constant Frame& F, device const Scene& S);          // p already lifted off its surface
-Found alongMirror(float3 p, constant Frame& F, device const Scene& S);        // from water up along (-1, -1, RISE)
+Found alongMirror(float3 p, float limit, constant Frame& F, device const Scene& S); // from water up along (-1, -1, RISE)
+Ray rockAlongMirror(float3 p, float limit, device const Scene& S);            // the canyon wall the same ray meets first: b 0 = none, and then a face = something else shuts the view
 Ray describe(Found f, device const Scene& S);                                 // a, b, face and slot of what was found
 
 // ---- Water.metal (Effects). Called by lighting for ground samples with WATER set; colours 0...255 ----

@@ -12,7 +12,9 @@ static float fxShore(float2 texels, device const Scene& S) { const float reach[6
 static inline float fxStep(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 
 // Rows of ripple shift what the water mirrors sideways, so an edge never reflects as a straight line.
-static inline float fxSway(float row) { return 0.09 * sin(row * 0.9 + 1.3 * sin(row * 0.37)) + 0.05 * sin(row * 0.31); }
+static inline float fxSway(float row) { return 0.16 * sin(row * 0.9 + 1.3 * sin(row * 0.37)) + 0.10 * sin(row * 0.31); }
+// A reflection weakens with the height of what it shows, and is lost in the ripples above this. The city stands higher over the bay than that.
+constant float MIRRORED = 11 * TEXELS;
 // Finds what each water sample mirrors, and notes per tile whether it holds water: 0 none, 1 some, 2 nothing else.
 kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* traced [[buffer(3)]], device uint* kinds [[buffer(4)]], threadgroup atomic_uint& count [[threadgroup(0)]],
                      uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]], uint n [[thread_index_in_threadgroup]]) {
@@ -22,8 +24,10 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   if (n == 0) { uint c = atomic_load_explicit(&count, memory_order_relaxed); uint2 t = T % (F.size.xy >> 4); kinds[t.y * uint(F.origin.w) + t.x] = c == 0 ? 0 : c == 256 ? 2 : 1; }
   if (h.b != 0 || !(h.info & WATER)) return;
   float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE);
-  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; Found f = alongMirror(p + float3(shift, -shift, 0.5), F, S); if (!f.brick) return;
-  Ray m = describe(f, S); rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
+  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; float3 from = p + float3(shift, -shift, 0.5); Found f = alongMirror(from, MIRRORED / RISE, F, S); Ray m = rockAlongMirror(from, f.t, S);
+  if (m.b == 0) { if (m.info || !f.brick) return; m = describe(f, S); } 
+  uint near = uint(round(15 * saturate(1 + m.s * RISE / MIRRORED))); if (near == 0) return; // kept where a voxel has its hollows, which nobody sees in water
+  rays[k] = { (m.a & 0x0FFFFFFF) | near << 28, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
@@ -41,10 +45,12 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   int2 land = clamp(fxLand(at, S), int2(0), int2(S.landSize.xy) - 1); float3 paint = min(fxRGB(S.paint[land.y * int(S.landSize.x) + land.x]), 0.9), lit = bed / 255, scale = max(0.0, (light - lit) / (1 - paint));
   scale = mix(scale, lit / max(0.05, paint), smoothstep(0.9, 0.99, light)); // bright days clip white; there is no lift then, so the bed alone tells
   c = clamp(lit + (c - paint) * scale, 0.0, 1.0); if (tone == 5) c = mix(c, lit, 0.18); float3 m = mirrored / 255; bool found = r.b != 0;
-  float gloss = found ? 0.36 * (tone == 5 ? 0.35 : tone == 4 ? 0.6 : 1) * (1 - 0.35 * air.z) : 0.03, row = floor(pp.y / max(0.9, fxPitch(F)));
-  if (found && fmod(abs(row), 4.0) < 1) gloss *= 0.65; // ripple rows break the mirror
+  // Half a mirror at the waterline, less with height and towards the shallows, so nothing ends in an edge. Ripples break it into dashes, more of them the higher it reaches.
+  float pitch = max(0.9, fxPitch(F)), row = floor(pp.y / pitch), near = float(r.a >> 28) / 15, still = near * smoothstep(0.0, 4.0, shore + 0.6 * bar);
+  float4 dash = fxUnit(fxHash(int2(int(floor(pp.x / (5 * pitch) + 7 * fxUnit(fxHash(int2(0, int(row)), 5)).x)), int(row)), 23));
+  float gloss = found ? 0.2 * still * (1 - 0.35 * air.z) * (dash.x < 0.8 * (1 - still) + 0.1 ? 0.2 : 1) : 0.03;
   float shade = max(c.r, max(c.g, c.b)) - max(m.r, max(m.g, m.b)); if (found && shade > 0) gloss *= 1 - 0.5 * min(1.0, shade * 2.5); // a dark cliff only dims the water, it does not stripe it
-  float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.75, gloss + (found ? air.x * over * 0.8 : 0)); // after dark a lit window is brighter than the water around it
+  float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.4, gloss * (1 + (found ? air.x * over * 2.5 : 0))); // after dark a lit window is brighter than the water around it
   float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
 
 struct FxWaterV { float4 at [[position]]; uint calm [[flat]], moving [[flat]]; }; // calm: nothing solid near enough to foam. moving: something that moves stands above on screen
