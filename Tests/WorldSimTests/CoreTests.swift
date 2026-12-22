@@ -165,6 +165,22 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(zip(look(footing), whole).filter { $0 != $1 }.count, 0)
     }
 
+    func testTheRenderersBufferGetsTheSameCrowdAndNoGhosts() {
+        let box = BoxWorld(), w = world(box, threads: 4), base = truth(box, 2000)
+        // Left over from some earlier step: every row claims to be alive.
+        var buffer = Array(repeating: CrowdBody(x: 1, y: 2, z: 3, generation: 77), count: w.store.capacity)
+        for step in 0..<300 {
+            w.step(eventful(step, box, base)); if step == 250 { var fewer = base; fewer.machines[2].residents = 5; w.step(SimInput(truth: fewer)) } }
+        w.focus = ([20, 10], [70, 60])
+        let count = buffer.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }, poses = w.withCrowd { Array($0) }
+        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population)
+        for (b, p) in zip(buffer, poses) where b.generation != 0 || p.generation != 0 {
+            guard (b.x, b.y, b.z, b.generation) == (p.x, p.y, p.z, p.generation), (b.yaw, b.phase, b.look, b.health) == (p.yaw, p.phase, p.look, p.health),
+                  b.kind == p.kind.rawValue, b.posture == p.posture.rawValue else { return XCTFail("\(b) for \(p)") }
+        }
+        XCTAssertEqual(buffer[count].generation, 77, "wrote past the rows in use")
+    }
+
     func testWakingIsPlausibleAndRepeatable() {
         func wake(_ seconds: Double) -> (UInt64, Int) {
             let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns
@@ -184,8 +200,9 @@ final class CoreTests: XCTestCase {
     func testAWarmStepAllocatesNothing() throws {
         let box = BoxWorld(), w = world(box); var input = SimInput(truth: truth(box, 3600), cues: [.outbreak(at: [40, 23, 0], count: 800), .kaiju(target: 5)])
         w.step(input); input.cues = []
+        let buffer = UnsafeMutableBufferPointer<CrowdBody>.allocate(capacity: w.store.capacity); defer { buffer.deallocate() }
         for _ in 0..<900 { w.step(input); w.withCrowd { _ in } }
-        let count = try Allocations.count { for _ in 0..<300 { w.step(input); w.withCrowd { _ in } } }
+        let count = try Allocations.count { for _ in 0..<300 { w.step(input); w.withCrowd { _ in }; _ = w.writeCrowd(into: buffer) } }
         XCTAssertEqual(count, 0)
         XCTAssertGreaterThan(try Allocations.count { _ = [UInt8](repeating: 1, count: 4096).withUnsafeBufferPointer { $0.baseAddress.hashValue } }, 0, "the counter does not count")
     }
