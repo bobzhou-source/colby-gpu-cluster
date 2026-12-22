@@ -897,9 +897,27 @@ struct CityTerrainField {
     (self.canyon, river, self.island) = (canyon, occupancy.polygons.first { $0.tag == .river }, island.isEmpty ? nil : .init(points: island.map(CGPoint.init(city:)), tag: .terrain))
     if let river { grid.flatten(river, skirt: 2.5) }
     grid.shape(hills: hills, urban: urban)
-    (self.grid, chunks) = (grid, grid.makeChunks() + Self.cutFaces(bounds))
+    (self.grid, openings, chunks) = (grid, Self.openings(grid), grid.makeChunks() + Self.cutFaces(bounds))
     let screens = chunks.map(\.screenBounds)
     (projectedBounds, index) = (screens.reduce(CGRect.null) { $0.union($1) }, .init(bounds: screens, cellSize: 85)) }
+  /// What the lowest course of a hill is turfed with.
+  static let turf: UInt32 = 0x6E994D
+  private static let apron: CGFloat = 14, apronCells = 4
+  /// Distance to the nearest hill, sampled every two units, with a margin so that the edge of the land is not taken for one.
+  private let openings: (columns: Int, rows: Int, far: [CGFloat])
+  private static func openings(_ grid: Grid) -> (columns: Int, rows: Int, far: [CGFloat]) { let n = apronCells, margin = 5
+    let columns = (grid.columns + n - 1) / n + 2 * margin, rows = (grid.rows + n - 1) / n + 2 * margin
+    var far = [CGFloat](repeating: .greatestFiniteMagnitude, count: columns * rows)
+    for j in 0..<grid.rows { for i in 0..<grid.columns where grid.heights[j * grid.columns + i] > 0 { far[(j / n + margin) * columns + i / n + margin] = 0 } }
+    cityChamfer(&far, columns, rows)
+    return (columns, rows, far) }
+  /// 0 at the foot of a hill, 1 out on the open meadow. Paint fades by it, so the two never meet in a line.
+  func openness(_ x: CGFloat, _ y: CGFloat) -> CGFloat { let side = Self.pitch * CGFloat(Self.apronCells), u = (x - grid.bounds.minX) / side + 4.5, v = (y - grid.bounds.minY) / side + 4.5
+    let i = Int(u.rounded(.down)), j = Int(v.rounded(.down)), (columns, rows, far) = openings
+    guard i >= 0, j >= 0, i + 1 < columns, j + 1 < rows else { return 1 }
+    let a = u - CGFloat(i), b = v - CGFloat(j), k = j * columns + i
+    let distance = (far[k] * (1 - a) + far[k + 1] * a) * (1 - b) + (far[k + columns] * (1 - a) + far[k + columns + 1] * a) * b
+    return Curve.ease(min(1, max(0, distance) * side / Self.apron)) }
   func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat { let point = CGPoint(x: x, y: y)
     if let canyon, let bed = canyon.bedrockZ(at: point) { return max(bed, canyon.level(at: point)) }
     if river?.contains(point) == true, island?.contains(point) != true { return Water.surfaceZ }
@@ -1030,7 +1048,7 @@ struct CityTerrainField {
     private func height(_ i: Int, _ j: Int) -> Int { i >= 0 && i < columns && j >= 0 && j < rows ? Int(heights[j * columns + i]) : 0 }
     private func floor(_ i: Int, _ j: Int, top: Int) -> Int { min(top, height(i + 1, j), height(i, j + 1)) }
     private typealias Cap = Voxels.Paint
-    private static let meadow = Ink(0x6E994D, .meadow), grass = Ink(0x65904B, .meadow)
+    private static let meadow = Ink(Field.turf, .meadow), grass = Ink(0x65904B, .meadow)
     private static let alpine: [Cap] = [Ink(0x778772, .slate), Ink(0x81907D, .slate), .leaf(0x648246)], granite: [Cap] = [.stone(0x9DA7AB), .stone(0xA5AFAB), Ink(0x949DA5, .slate)]
     private static let snow: [Cap] = [0xD8E5E6, 0xEDF1E9, 0xDEE6E7], sediment: [Cap] = [.stone(0x9B7250), .stone(0x815A40), .stone(0xA47754)]
     private static let claySeam = Cap.stone(0x665038)

@@ -1732,7 +1732,7 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
         let floor = water - CityChannel.depth, over = offset - CityChannel.clearHalf - 0.6
         guard over > 0 else { return floor }
         let grain = sin(p.x * 1.21 + 1.4 * sin(p.y * 0.83)) + 0.8 * sin(p.y * 1.63 - p.x * 0.47), cut = -water
-        if cut < 1.6 { return grain > 1.25 ? water + 0.25 : floor }
+        if cut < 1.6 { return floor }
         // Each ledge is as wide as the grain lets it be, so the walls step back unevenly.
         let climb = cut * min(1, over / (1.2 + min(CityChannel.shelf, cut * 0.45))) + 0.9 * grain
         return climb < 0.5 ? (grain > 0.9 ? water + 0.5 : floor) : min(-0.75, ((water + climb) * 2).rounded() / 2) }
