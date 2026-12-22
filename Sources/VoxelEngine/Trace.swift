@@ -197,7 +197,7 @@ public final class EngineRenderer: VoxelRenderer {
         if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || world.hasPlan() { chosen = true; world.show(level, waits: blocks); levelsFor = (v, version, world.bodies.count) }
         else if world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { world.showNew(level) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
-        let short = shortOfLevel(v, lean, low, casts); unsharp = short > 0 || world.isPlanning
+        let (short, blocky) = shortOfLevel(v, lean, low, casts); unsharp = short || world.isPlanning
         let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
         if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
         phase("levels")
@@ -275,15 +275,17 @@ public final class EngineRenderer: VoxelRenderer {
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
         report.dressing = crowdMissing
         report.refining = waiting || mending || sunMoved || unsharp
-        report.unfinished = min(1, Float(all.count { needs[at($0)] != 0 }) / Float(max(1, all.count)) + short / max(1e-6, (v.high.x - v.low.x) * (v.high.y - v.low.y)))
+        report.unfinished = Float(all.count { needs[at($0)] != 0 || blocky.contains(at($0)) }) / Float(max(1, all.count))
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
-    /// Projected area of the bodies whose picture or shadow is in view but whose store has not reached the level it was asked for. A level the pool has no room for does not count: the picture is as sharp as it can be.
-    private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> Float { var sum: Float = 0
-        for n in world.bodies.indices where world.bodies[n].shown != world.bodies[n].wanted && !store.hasGivenUp(world.bodies[n].number, world.bodies[n].wanted) {
-            for part in world.bodies[n].box.shaded(casts ? lean : .zero, floor: low) { let r = part.projected, w = min(r.high.x, v.high.x) - max(r.low.x, v.low.x), h = min(r.high.y, v.high.y) - max(r.low.y, v.low.y); if w > 0, h > 0 { sum += max(w * h, v.sample * v.sample) } } }
-        return sum }
+    /// Is a body whose picture or shadow is in view not at the level it was asked for? A level the pool has no room for does not count: the picture is as sharp as it can be.
+    /// The tiles are those where it shows: one level short is only a little soft, two or more are blocks.
+    private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> (Bool, blocky: Set<Int>) { var short = false, blocky = Set<Int>()
+        for b in world.bodies where b.shown != b.wanted && !store.hasGivenUp(b.number, b.wanted) {
+            if !short { short = b.box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } }
+            if b.shown > b.wanted + 1 { let r = v.samples(b.box.projected); tiles(v, r.0, r.1) { blocky.insert(at($0)) } } }
+        return (short, blocky) }
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
     private func stampTexels(_ v: View) -> Float { if v.lattice > 0 { return v.lattice * 36 / 5.5 }; let texel = 1 / (v.texelsPerSample * Float(v.side)), face = texel; return max(2, min(16, (0.36 / max(0.001, face * 3.4 / 5.5)).rounded(.down)), texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1) }
     private func sortLamps(_ b: ViewBins) -> (MTLBuffer, MTLBuffer, ObjectIdentifier) {

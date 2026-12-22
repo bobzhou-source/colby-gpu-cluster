@@ -143,7 +143,7 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
-    /// Roughly how much of the view that is, 0...1. In a living city something small is always on its way.
+    /// How much of the view is still missing or blocky, 0...1. In a living city something small is always on its way.
     public var unfinished: Float = 0
     /// True while people on screen are still plain blocks because their figures are not traced yet. Nothing to wait for but in a still picture.
     public var dressing = false

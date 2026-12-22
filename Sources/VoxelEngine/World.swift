@@ -95,10 +95,13 @@ final class World {
     private nonisolated(unsafe) var prepared: [ModelID: Int] = [:], seen: Set<ModelID> = [] // both guarded by `preparing`
     /// Unpack the models in `list` on the caller's thread, before `apply` gets the same list on the drawing thread. A model that replaces one on screen is left to `apply`,
     /// unless nothing is on screen yet (`all`).
-    func prepare(_ list: [SceneChange], all: Bool) { for case let .define(id, boxes) in list {
-        if boxes.isEmpty { preparing.withLock { _ = seen.remove(id) }; continue }
-        guard preparing.withLock({ seen.insert(id).inserted }) || all else { continue }
-        if let n = store.define(id, boxes) { preparing.withLock { prepared[id] = n } } } }
+    func prepare(_ list: [SceneChange], all: Bool) { var fresh: [(id: ModelID, boxes: [Box])] = []
+        for case let .define(id, boxes) in list {
+            if boxes.isEmpty { preparing.withLock { _ = seen.remove(id) }; continue }
+            if preparing.withLock({ seen.insert(id).inserted }) || all { fresh.append((id, boxes)) } }
+        let work = Unchecked((fresh, store)), n = fresh.count, some = min(n, 4)
+        DispatchQueue.concurrentPerform(iterations: some) { [self] k in for i in stride(from: k, to: n, by: some) { let (id, boxes) = work.value.0[i]
+            if let n = work.value.1.define(id, boxes) { preparing.withLock { prepared[id] = n } } } } }
     func apply(_ list: [SceneChange], at time: Double) { now = time
         for c in list { switch c {
             case let .define(id, boxes): if boxes.isEmpty { if let n = numbers.removeValue(forKey: id) { for b in bodies where b.instance.model == id { remove(b.id) }; store.release(n) } }

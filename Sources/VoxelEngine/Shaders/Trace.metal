@@ -56,8 +56,8 @@ static inline GroundHit groundAlong(float2 g, device const Scene& S) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
       if (low * RISE <= top + 0.04) {
         float entry = s * RISE; bool fromSide = !(above || i == 0);
+        if (fromSide) return {-1e9, 0}; // the land's outer edge: its own voxels draw that cliff
         if (entry < h.x - 0.04 && entry < 0) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
-        if (fromSide) return {-1e9, 0};
         return {min(s, top / RISE), 0}; }
       above = true;
     } else above = false;
