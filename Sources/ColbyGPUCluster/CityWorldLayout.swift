@@ -4238,7 +4238,7 @@ final class CityEngineFeed {
   private var land: SceneChange?
   private var plan: (layout: UUID, observation: UUID, plan: CityRenderPlan)?
   private var cityKey: CityKey?, plotKeys: [Int: PlotKey] = [:], isleKeys: [Int: IsleKey] = [:], stillKey: StillKey?, streetKey: StreetKey?, forestKey: ForestKey?, layout: UUID?
-  private var touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
+  private var plotTick = SIMD2(-1, -1), touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
   /// What turns, blinks or waves on one plot, and the plumes that rise from it until it is rebuilt.
   private var gear: [Int: Gear] = [:], fixed: [Cell: [Plume]] = [:], motion: [(Step) -> Void] = []
   private struct Gear { let bounds: CGRect, moves: [(Step) -> Void]; var resting = false }
@@ -4275,13 +4275,15 @@ final class CityEngineFeed {
     // A site is rebuilt when something it shows has changed, and only that site.
     let city = CityKey(s), cityChanged = cityKey != city; cityKey = city
     var changed = cityChanged
+    // A plot's facts move on world ticks. Between them only a warning light steps faster.
+    let tick = SIMD2(world.step, input.frame.directives.ruinTiers.values.contains(.quarantined) ? Int(s.r.ruinTime * 5) : 0), asked = tick != plotTick || cityChanged; plotTick = tick
     timed("sites") { for (i, p) in plots.enumerated() {
       if p.isCivic { let pose = Self.settle(s.r.sitePose(for: p)), key = IsleKey(s, p, pose)
         guard cityChanged || isleKeys[i] != key else { continue }
-        isleKeys[i] = key; changed = true
+        isleKeys[i] = key // Islands bring no standing lamps of their own: gatherCivicLights runs every step.
         var here = s; here.r.sitePoses[p.id] = pose
         site(i, p) { build(.isle(i)) { isle(here, p) } }
-      } else { let key = PlotKey(s, p)
+      } else if asked { let key = PlotKey(s, p)
         guard cityChanged || plotKeys[i] != key else { continue }
         plotKeys[i] = key; changed = true
         site(i, p) { build(.plot(i)) { plot(s, p); exhausts(s, p) } } } } }
@@ -4293,10 +4295,9 @@ final class CityEngineFeed {
     let p = wholePlan(input)
     let quietKey = StillKey(s)
     if changed || stillKey != quietKey { stillKey = quietKey
-      timed("still lights") { let quiet = voxelFrame(input), r = renderer(input, quiet)
-        r.gatherLights(into: quiet, plan: p, frame: input.frame, date: input.date, stationary: true); still = quiet.engineLamps } }
-    timed("lights") { s.r.gatherLights(into: s.field, plan: p, frame: input.frame, date: input.date, stationary: false) }
-    let lamps = (still + s.field.engineLamps).map(Self.light)
+      timed("still lights") { still = lamps(input, p, stationary: true) } }
+    let live = timed("lights") { self.lamps(input, p, stationary: false) }
+    let lamps = (still + live).map(Self.light)
     if lamps != lights { lights = lamps; out.append(.lights(lamps)) }
     let now = Self.sky(s); if now != sky { sky = now; out.append(.sky(now)) }
     if plumes != sent { sent = plumes; out.append(.plumes(plumes)) }
@@ -4310,9 +4311,21 @@ final class CityEngineFeed {
   /// Pose models come and go with the crowd; everything else is worth baking.
   func isPose(_ id: ModelID) -> Bool { posed[id] != nil }
 
-  private func voxelFrame(_ i: Input) -> CityVoxelFrame { // Street scale: the engine owns level of detail, so nothing is thinned here.
-    .init(sample: i.sample, frame: i.frame, time: i.reduceMotion ? 0 : i.frame.beat, flash: i.frame.lightningFlash(reduceMotion: i.reduceMotion),
-          cameraScale: 4, interacting: false, displayScale: 2, preparing: true) }
+  /// The painter lights the fitted view with every second street lamp and no signals or headlamps, and the street with all of them.
+  /// Here the extra lamps grow in as the camera comes closer, so zooming never switches a set.
+  static func closeness(_ density: CGFloat) -> Float { Float((Curve.ss(1.2, 3, Double(density)) * 8).rounded() / 8) }
+  private func lamps(_ i: Input, _ plan: CityRenderPlan, stationary: Bool) -> [CityPixelLight] {
+    func gather(_ density: CGFloat) -> [CityPixelLight] { let f = voxelFrame(i, density: density)
+      renderer(i, f).gatherLights(into: f, plan: plan, frame: i.frame, date: i.date, stationary: stationary); return f.engineLamps }
+    let near = Self.closeness(i.density)
+    if near == 0 { return gather(1) }
+    let all = gather(8); if near == 1 { return all }
+    var far: [CityPixelLight: Int] = [:]; for l in gather(1) { far[l, default: 0] += 1 }
+    return all.map { l in if let n = far[l], n > 0 { far[l] = n - 1; return l }
+      return .init(position: l.position, color: l.color, radius: l.radius, intensity: l.intensity * near, beamHeading: l.beamHeading, coneSlope: l.coneSlope) } }
+  /// At street scale by default: the engine owns level of detail, so no object is thinned here.
+  private func voxelFrame(_ i: Input, density: CGFloat = 8) -> CityVoxelFrame { .init(sample: i.sample, frame: i.frame, time: i.reduceMotion ? 0 : i.frame.beat, flash: i.frame.lightningFlash(reduceMotion: i.reduceMotion),
+          cameraScale: density, interacting: false, displayScale: 1, preparing: true) }
   private func renderer(_ i: Input, _ field: CityVoxelFrame) -> CityRenderer {
     CityRenderer(scape: i.scape, staticPaths: i.paths, reduceMotion: i.reduceMotion, densityStages: i.stages).configured(i.frame, field) }
   private func step(_ i: Input) -> Step { let f = voxelFrame(i); return .init(input: i, field: f, r: renderer(i, f)) }
@@ -4476,12 +4489,12 @@ extension CityEngineFeed {
       (site, block, self.pose) = (s.r.power.sites[id], s.r.telemetry?[id], pose); warning = s.r.ruinTier(for: p) == .quarantined ? s.r.ruinWarning(for: p) : 0
       failing = f.map { .init(1, $0.arc ? 1 : 0) } ?? .zero; load = s.field.mood.cpuLoadByPlotID[id] ?? 0; runes = Int((s.frame.fantasy.golem.runes * 32).rounded()); wind = Int((s.wind * 16).rounded()) } }
   /// Lamps that stand still: which are out, what the signals show, and any arc or fire that makes them flicker.
-  struct StillKey: Equatable { let sample: CityPalette.Sample, lamp: Double, unrest: Int, out: UInt64, signals: UInt64, thermal: Float, roads: UUID?, festival: [String: Double], party: Double
+  struct StillKey: Equatable { let sample: CityPalette.Sample, near: Float, lamp: Double, unrest: Int, out: UInt64, signals: UInt64, thermal: Float, roads: UUID?, festival: [String: Double], party: Double
     init(_ s: Step) { let w = s.world, scape = s.input.scape; var h: UInt64 = 0
       for l in scape.lamps { h = h &* 31 &+ (s.r.power.lampOut(CGPoint(city: l)) ? 1 : 2) }
       out = h; h = 0; lamp = s.field.policy.headlightLamp
       if lamp > 0 { for post in s.input.paths.placement.trafficSignals { h = h &* 31 &+ CityEngineFeed.id("\(scape.trafficControl.aspect(forApproach: post.approach, at: s.input.date))") } }
-      signals = h; sample = s.input.sample; roads = s.r.roadCondition?.id
+      signals = h; sample = s.input.sample; near = CityEngineFeed.closeness(s.input.density); roads = s.r.roadCondition?.id
       unrest = w.fires.isEmpty && w.fixtures.arcs.isEmpty && w.fixtures.active.isEmpty ? 0 : w.step
       thermal = s.night > 0 ? scape.plots.reduce(0) { $0 * 1.7 + (w.plots[$1.id]?.thermal ?? 0) } : 0; (festival, party) = (s.frame.festivalLights, s.frame.directives.celebrationPulse) } }
 }
@@ -4493,13 +4506,27 @@ extension CityEngineFeed {
     let t = paths.terrain, b = t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up))
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
-    let grass = pigment(.meadow, CityVoxelCivic.hex(CalmCityStyle.ground)), rock = pigment(.stone, 0x777680), bed = pigment(.stone, 0x6E7568)
+    let grass = pigment(.meadow, CityVoxelCivic.hex(CalmCityStyle.ground)), bed = pigment(.stone, 0x6E7568)
+    func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
-      if let floor = t.canyon?.bedrockZ(at: p) { heights.append(Float(floor)); paint.append(rock); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
+      if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) { heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
       heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
-  private func ground(_ s: Step) { for (i, c) in s.input.paths.terrain.chunks.enumerated() {
+  static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
+    case .moss, .grass, .grassLight: .meadow
+    case .coniferDark, .conifer, .coniferTip, .coniferCap: .foliage
+    case .trunk: .wood
+    default: .stone } }
+  /// Canyon walls, boulders and pines, sixteen units of bay to a model.
+  private func canyon(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
+    var tiles: [SIMD2<Int>: [CanyonArtwork.Solid]] = [:]; let side: Float = 16, u = Float(CityScale.groundTexelsPerWorldUnit)
+    for b in art.solids { tiles[.init(Int((b.low.x / side).rounded(.down)), Int((b.low.y / side).rounded(.down))), default: []].append(b) }
+    for (n, k) in tiles.keys.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }).enumerated() { let all = tiles[k]!, o = SIMD3(Float(k.x) * side, Float(k.y) * side, 0)
+      var h: UInt64 = 0xcbf29ce484222325 // The shore follows the machines, so the name follows the shape.
+      for b in all { for v in [b.low.x, b.low.y, b.low.z, b.high.x, b.high.y, b.high.z] { h = (h ^ UInt64(v.bitPattern)) &* 0x100000001b3 }; h = (h ^ UInt64(b.tone.rawValue)) &* 0x100000001b3 }
+      place(.terrain, "canyon", n, model("canyon.\(String(h, radix: 36))") { .solids(all.map { (($0.low - o) * u, ($0.high - o) * u, CityVoxelCivic.hex($0.tone.pigment(.clear)), Self.material($0.tone)) }) }, o, casts: false, solid: true) } }
+  private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
       place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
   private func tree(_ s: Step, _ kind: Kind, _ name: String, _ index: Int, _ t: Tree, at p: SIMD3<Float>, formal: Bool = false, tilt: SIMD2<Float> = .zero, local: Tree? = nil) {
@@ -4725,7 +4752,7 @@ extension CityEngineFeed {
         if running { for (i, c) in lens.enumerated() { spark("lens." + name, i, at(c), SiteState.Pigment.work.enamel, texels: 3, opacity: level) } } } } }
     for (i, m) in roof.mounts.filter({ $0.kind == .radar }).enumerated() { let a = origin.offset(texels: .init(m.point.x, m.point.y, m.point.z + B.radarPedestalHeight)), powerless = !economy.powered || dark || stalled
       motion.append { [unowned self] s in let heading: CGFloat
-        if !powerless, let f = s.field.directives.focalGroundPoint { heading = atan2(f.y - a.y, f.x - a.x) }
+        if !powerless, s.clock == nil, let f = s.field.directives.focalGroundPoint { heading = atan2(f.y - a.y, f.x - a.x) }
         else { let turn = powerless || s.still ? 0 : Motion.cycle(s.time, period: 9) / 9; heading = 2 * .pi * (CGFloat(turn) + CGFloat(seed % 17) / 17) }
         place(.roofGear, "radar." + name, i, model("roof.radar.head", B.radarHead), at(a), yaw: CityVoxelStack.angleStep(heading: heading)) } }
     guard v.telemetryRoof, let block = r.telemetry?[id] else { return }
@@ -4746,7 +4773,7 @@ extension CityEngineFeed {
     else { mouth = foot.offset(texels: tier == .collapsed ? B.collapse(design: d, height: v.height).ashMouth : B.warningVent(design: d, building: b, height: v.height, complete: v.complete, layout: v.complete ? s.r.engineRoof(p, b, v) : nil)) }
     if tier.dark && seed % 5 == 0 { fire(s, "vent." + name, at(mouth), size: 0.46 + Double(seed % 7) * 0.065, strength: 0.68) }
     else if !tier.dark || seed % 3 == 0 { vapor(s, "vent." + name, at(mouth), rise: 1.6 + Double(seed % 9) * 0.16, strength: 0.38, .smoke, color: 0x997D74) }
-    if tier == .abandoned { motion.append { [unowned self] s in let phase = (Int((s.still ? 0 : s.r.ruinTime) * (3 + 4 * s.wind)) &+ Int(mouth.x + mouth.y)) & 3
+    if tier == .abandoned { motion.append { [unowned self] s in let phase = (Int((s.still ? 0 : s.time) * (3 + 4 * s.wind)) &+ Int(mouth.x + mouth.y)) & 3
       place(.roofGear, "ribbon." + name, model("ruin.ribbon.\(phase)") { CityVoxelRuins.ribbon(phase: phase) }, at(mouth), casts: false) } } }
 
   private func scaffold(_ s: Step, _ p: CityPlot, _ b: BuildingSpec, _ site: CityVoxelBuildings.Scaffold, _ dark: Bool, _ name: String) { typealias Props = CityVoxelProps
@@ -4796,12 +4823,11 @@ extension CityEngineFeed {
         for (i, v) in form.vents.enumerated() { put(.islandGear, "vent", i, model("deck.vent", CityRenderer.deckVent), deck(v.x, v.y), scale: scale, casts: false)
           let top = deck(v.x, v.y, fan.height * scale); rotor("vent.rotor." + id, i, top, tilt, scale, on: on) } }
       if pose.powered { crystals(s, p, pose, body, falls)
-        if let fall, falls { let load = s.field.mood.cpuLoadByPlotID[id] ?? 0, span = Props.islandSpillHalfWidth(depth: body.d), drop = fall.dropTexels
-          motion.append { [unowned self] s in let phase = s.still ? 0 : Int((s.time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
-            place(.island, "falls." + id, model("island.waterfall.\(span).\(drop).\(phase)") { Props.islandWaterfall(halfWidth: span, drop: drop, phase: phase) }, at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ), scale: CityScale.islandScale, casts: false) }
-          plume("falls." + id, .spray, at(fall.impact), .init(0, 0, 1.2), 0.5, 1.1, strength: 0.6, rate: 1) } } }
+        // The engine pours this water itself, so the old four-frame voxel sheet is not sent.
+        if let fall, falls { let span = Double(Props.islandSpillHalfWidth(depth: body.d)) / Double(CityScale.density(CityScale.islandScale)), load = s.field.mood.cpuLoadByPlotID[id] ?? 0
+          let lip = at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ); plume("falls." + id, .spray, lip, at(fall.impact) - lip, span, span * 1.3, strength: 0.9, rate: 1 + 1.4 * load) } } }
     if economy.powered, pose.powered, !s.frame.directives.shroud { let tap = pose.site.powerAnchor // The spring that feeds a running machine.
-      plume("spring." + id, .glow, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), .init(0, 0, 2.4), 1.2, 0.3, strength: 0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes, rate: 0.23, color: 0x5CE7B2) }
+      plume("spring." + id, .glow, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), .init(0, 0, 2.4), 1.2, 0, strength: 0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes, rate: 0.23, color: 0x5CE7B2) }
     guard let plan else { return }
     let word = AccretionWord(axes: s.field.directives.sites[id]?.axes ?? .zero), top = type.halls.max { $0.roofH < $1.roofH }
     for (i, mass) in plan.masses.enumerated() { switch mass.form {
@@ -5192,8 +5218,8 @@ extension CityEngineFeed {
     if g.restoration > 0.025, let o = g.location, let site = g.recoverySite, let p = s.input.scape.plots.first(where: { $0.footprint.contains(site) }) { let z = s.r.engineSurfaceZ(p)
       for i in 0..<7 { let a = CGFloat(i) * 2.39996, d = CGFloat(17 + i % 3 * 5) / 10, q = CGPoint(x: o.x + d * cos(a), y: o.y + d * sin(a)); if p.footprint.contains(q) { fern(i + 12, at(q, z), g.restoration, CityScale.scorchedFernScale, g.restoration) } } }
     guard !s.frame.directives.shroud else { return }
-    plume("golem.dust", .dust, spot(.init(x: 1.6, y: 6.5)), .init(0, 0, 5), 7, 9, strength: 0.48 + 0.52 * g.bloom, rate: 0.29, color: 0x39D9AB)
-    let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { plume("golem.aura", .glow, titan, Self.at(0, 0, CityScale.titanHeight * 0.4), Double(CityScale.titanRadius) * 0.4, Double(CityScale.titanRadius) * 0.3, strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
+    plume("golem.dust", .glow, spot(.init(x: 1.6, y: 6.5)), .init(0, 0, 5), 8, 0, strength: 0.48 + 0.52 * g.bloom, rate: 0.29, color: 0x39D9AB)
+    let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { plume("golem.aura", .glow, titan, Self.at(0, 0, CityScale.titanHeight * 0.4), Double(CityScale.titanRadius) * 0.4, 0, strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
 
   private func crews(_ s: Step) { let w = s.world, beat = s.still ? 0 : w.beat, field = w.field
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }

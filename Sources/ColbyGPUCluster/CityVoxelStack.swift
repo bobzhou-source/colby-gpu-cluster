@@ -565,9 +565,10 @@ extension CityVoxelStack {
     /// dims them in quarters, which an on/off bit per group cannot say.
     /// `dropping` leaves out glass at that height: the engine's water replaces painted sheets.
     func engineBoxes(lamps: RoomEmissionMask = .empty, dropping sheet: ClosedRange<Float>? = nil) -> [VoxelEngine.Box] {
+        let source = boxes.count > 20_000 ? joined().boxes : boxes
         var out: [VoxelEngine.Box] = []
-        out.reserveCapacity(boxes.count)
-        for b in boxes {
+        out.reserveCapacity(source.count)
+        for b in source {
             if let sheet, b.material == .glass, b.emission == 0, sheet.contains(b.low.z), sheet.contains(b.high.z) { continue }
             let group = Int(b.emissionGroup)
             out.append(.init(low: b.low, high: b.high, normal: b.normal,
@@ -576,4 +577,27 @@ extension CityVoxelStack {
                              emission: group == 0 ? b.emission : lamps.emission(group, maximum: b.emission), ao: b.ao)) }
         return out }
     var drawsOutline: Bool { silhouetteInk }
+    /// The same solid in fewer boxes: neighbours along x with one style become one. The crag island lays its strata cell by
+    /// cell and has 354,000 boxes. An earlier box may be painted later only if nothing laid in between overlaps it.
+    func joined() -> Self {
+        struct Edge: Hashable { let at, y0, y1, z0, z1: Float, color: UInt32, kind: UInt64, normal: SIMD3<Float>? }
+        func edge(_ b: Box, _ x: Float) -> Edge { .init(at: x, y0: b.low.y, y1: b.high.y, z0: b.low.z, z1: b.high.z, color: b.color,
+            kind: UInt64(b.material.rawValue) << 32 | UInt64(b.emission) << 24 | UInt64(b.ao) << 16 | UInt64(b.emissionGroup), normal: b.normal) }
+        var out: [Box] = [], gone: [Bool] = [], ends: [Edge: Int] = [:]
+        out.reserveCapacity(boxes.count); gone.reserveCapacity(boxes.count)
+        for var b in boxes {
+            if let i = ends[edge(b, b.low.x)], !gone[i], out.count - i <= 256 { let a = out[i]
+                if !(i + 1..<out.count).contains(where: { !gone[$0] && all(out[$0].low .< a.high) && all(out[$0].high .> a.low) }) { gone[i] = true; b.low.x = a.low.x } }
+            ends[edge(b, b.high.x)] = out.count
+            out.append(b); gone.append(false) }
+        var result = self
+        result.boxes = zip(out, gone).filter { !$0.1 }.map(\.0)
+        return result }
+    var boxCount: Int { boxes.count }
+    /// Solids measured in fractions of a texel, which `box` cannot take.
+    static func solids(_ all: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)]) -> Self {
+        var s = Self(silhouetteInk: false)
+        s.boxes = all.map { .init(low: $0.low, high: $0.high, normal: nil, color: $0.color, material: $0.material, emission: 0, emissionGroup: 0, ao: 0) }
+        for b in s.boxes { s.bottom = min(s.bottom, b.low.z); s.top = max(s.top, b.high.z) }
+        return s }
 }

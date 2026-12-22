@@ -921,6 +921,13 @@ struct CanyonArtwork: Sendable {
         }
     }
     let layers: [(tone: Tone, path: Path)], water: Path, waterBounds: CGRect, lightTerrain: CityPixelLighting.SurfaceField
+    /// The same courses, boulders and pines as solids, in the order they were laid, for the voxel engine.
+    struct Solid { let low, high: SIMD3<Float>, tone: Tone }
+    private(set) var solids: [Solid] = []
+    private var floor: [Tone] = [], east: CityCellAxis, south: CityCellAxis
+    /// What the ground is made of here, under the water too.
+    func tone(at p: CGPoint) -> Tone { let i = east.cell(p.x), j = south.cell(p.y)
+        return i >= 0 && j >= 0 && i < east.count && j < south.count ? floor[j * east.count + i] : .slate }
     // A paint layer and its lighting receivers share one quarter-height and palette key.
     private struct Stamp { let tone: Tone
         var path = Path(), receivers: [CityPixelLighting.Surface] = []
@@ -930,6 +937,10 @@ struct CanyonArtwork: Sendable {
     init(grid: CanyonGrid, opening: Path, sites: [LandingSite]) {
         let east = grid.east, south = grid.south, columns = east.count, rows = south.count, dx = east.pitch, dy = south.pitch, waterline = CanyonTerrain.waterZ
         var stamps: [Int: Stamp] = [:], surface = Path(), occluders = Path()
+        var built: [Solid] = [], floor = [Tone](repeating: .slate, count: columns * rows)
+        let skin = CityScale.world(1)
+        func solid(_ x0: CGFloat, _ y0: CGFloat, _ z0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ z1: CGFloat, _ tone: Tone) {
+            built.append(.init(low: .init(Float(x0), Float(y0), Float(z0)), high: .init(Float(x1), Float(y1), Float(z1)), tone: tone)) }
         // Path subtraction is superlinear. Only faces whose projection can cross the river may join it.
         let bin: CGFloat = 16
         var riverBins = Set<SIMD2<Int>>()
@@ -974,10 +985,12 @@ struct CanyonArtwork: Sendable {
                 let a = CityWorldAnchor(x: ax, y: ay, z: top), b = CityWorldAnchor(x: bx, y: by, z: top)
                 let c = CityWorldAnchor(x: bx, y: by, z: bottom), d = CityWorldAnchor(x: ax, y: ay, z: bottom)
                 addFace(east ? [b, a, d, c] : [a, b, c, d], at: top, tone: color)
+                solid(x, y, bottom, east ? x + skin : ex, east ? ey : y + skin, top, color)
                 if rim {
                     // Extend the sod across the full edge, supported by the
                     // attached course. Only horizontal surfaces grow moss.
                     addFace(ground(x, y, east ? reach : dx, east ? dy : reach, top), at: top, tone: .moss)
+                    solid(x, y, top - skin, east ? x + skin : ex, east ? ey : y + skin, top, .moss)
                 }
                 bottom = top
                 if top >= high { break }
@@ -1006,6 +1019,7 @@ struct CanyonArtwork: Sendable {
                 guard h < 0 else { continue }
                 let tone = category(i, j, h), wet = h < waterline, z = wet ? waterline : h
                 while start < columns, grid.elevation(start, j) == h, category(start, j, h) == tone { start += 1 }
+                for k in i..<start { floor[j * columns + k] = wet ? .damp : tone }
                 addFace(ground(east.position(i), y, CGFloat(start - i) * dx, dy, z), at: z, tone: tone, wet: wet) }
             // Include the upstream neighbours of the first row and column. A
             // drop from the street into the canyon exposes the same rock as
@@ -1047,7 +1061,10 @@ struct CanyonArtwork: Sendable {
             let layer = high - CanyonTerrain.riverbedZ
             addFace(cap, at: layer, tone: colors.top, lit: terrain)
             addFace([cap[2], cap[1], foot(cap[1]), foot(cap[2])], at: layer, tone: colors.east, lit: terrain)
-            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: layer, tone: colors.south, lit: terrain) }
+            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: layer, tone: colors.south, lit: terrain)
+            solid(x - half, y - half, low, x + half, y + half, high, colors.south)
+            solid(x + half - skin, y - half, low, x + half, y + half, high, colors.east)
+            solid(x - half, y - half, high - skin, x + half, y + half, high, colors.top) }
         func rock(_ x: CGFloat, _ y: CGFloat, at z: CGFloat, width: CGFloat, height: CGFloat, seed: Int) { let moss = seed.isMultiple(of: 4), shoulder = z + height * 0.54
             block(x, y, width * 0.73, z, shoulder, colors: (moss ? .moss : .gravel, .basalt, .slate), terrain: true)
             block(x - width * 0.19, y - width * 0.12, width * 0.44, shoulder, z + height, colors: (moss ? .grassLight : .quartz, .slate, .gravel), terrain: true) }
@@ -1076,6 +1093,7 @@ struct CanyonArtwork: Sendable {
                     block(x, y, half * 0.55, h + 0.20, h + 0.38, colors: (.coniferTip, .conifer, .conifer)) } } }
         let sorted = stamps.sorted { $0.key < $1.key }
         layers = sorted.map { ($0.value.tone, $0.value.path) }
+        (solids, self.floor, self.east, self.south) = (built, floor, east, south)
         lightTerrain = CityPixelLighting.SurfaceField(sorted.flatMap { $0.value.receivers })
         water = surface.intersection(opening).subtracting(occluders)
         waterBounds = water.boundingRect } }
