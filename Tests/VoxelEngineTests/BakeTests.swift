@@ -152,9 +152,10 @@ final class BakeTests: XCTestCase {
     func testEvictionKeepsTheCapTheLastParentAndWhatIsOnScreen() throws {
         let p = try pool(megabytes: 2); var numbers: [Int] = []; for i in 0..<24 { numbers.append(try XCTUnwrap(p.define("m\(i)", house(UInt64(i + 1), size: 90)))) }
         var frame = 0; bring(p, numbers[0], 0, &frame); let kept = p.resolve(numbers[0], 0).record
-        for round in 0..<3 { for n in numbers.dropFirst() { let end = Date(timeIntervalSinceNow: 0.2)
+        for round in 0..<3 { for n in numbers.dropFirst() { let end = Date(timeIntervalSinceNow: 30)
             repeat { frame += 1; p.keep(shown: [(numbers[0], 0)], wanted: [(numbers[0], 0), (n, round % 2)], frame: frame); usleep(300)
-                for m in numbers { XCTAssertNotEqual(p.resolve(m, 5).record, 0, "a model lost its last parent") } } while p.resolve(n, round % 2).level != round % 2 && Date() < end } }
+                for m in numbers { XCTAssertNotEqual(p.resolve(m, 5).record, 0, "a model lost its last parent") } } while p.resolve(n, round % 2).level != round % 2 && Date() < end 
+            XCTAssertEqual(p.resolve(n, round % 2).level, round % 2, "never arrived") } }
         XCTAssertGreaterThan(p.evicted, 0); XCTAssertEqual(p.resolve(numbers[0], 0).record, kept); assertShows(p, numbers[0], blocks(house(1, size: 90))[0])
         for m in numbers { XCTAssertEqual(p.resolve(m, 5).level, 5) } }
 
