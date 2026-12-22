@@ -23,9 +23,11 @@ public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, 
 public struct Truth: Sendable, Equatable {
     public enum Site: UInt8, Sendable { case busy, partial, free, closed, down, unknown }
     public struct Machine: Sendable, Equatable {
-        public var id: UInt32, site: Site, load: Float, residents: Int, low, high: SIMD3<Float>
-        public init(id: UInt32, site: Site, load: Float, residents: Int, low: SIMD3<Float>, high: SIMD3<Float>) {
-            (self.id, self.site, self.load, self.residents, self.low, self.high) = (id, site, load, residents, low, high) }
+        /// `residents` is the machine's memory in whole gigabytes: one person each. `atWork` is the part in use.
+        public var id: UInt32, site: Site, load: Float, residents, atWork: Int, low, high: SIMD3<Float>
+        public init(id: UInt32, site: Site, load: Float, residents: Int, atWork: Int, low: SIMD3<Float>, high: SIMD3<Float>) {
+            (self.id, self.site, self.load, self.low, self.high) = (id, site, load, low, high)
+            (self.residents, self.atWork) = (residents, atWork) }
     }
     public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, reduceMotion = false
     public init() {}
@@ -40,13 +42,22 @@ public enum Cue: Sendable, Equatable {
 public struct SimInput: Sendable { public var truth: Truth, cues: [Cue]
     public init(truth: Truth, cues: [Cue] = []) { (self.truth, self.cues) = (truth, cues) } }
 
-/// One body as the view needs it after a step.
-public struct BodyPose: Sendable, Equatable {
-    public var id: BodyID, kind: BodyKind, posture: Posture, position: SIMD3<Float>, yaw: Float, phase: Float, health: Float
-    /// Ragdoll points when down, else empty.
-    public var points: [SIMD3<Float>] = []
-    public init(id: BodyID, kind: BodyKind, posture: Posture, position: SIMD3<Float>, yaw: Float, phase: Float = 0, health: Float = 1) {
-        (self.id, self.kind, self.posture, self.position, self.yaw, self.phase, self.health) = (id, kind, posture, position, yaw, phase, health) }
+/// One body of the crowd as the GPU reads it: 16 bytes, one buffer per step, interpolated by row and generation.
+public struct CrowdPose: Sendable, Equatable {
+    /// World position in 1/64 unit; z likewise.
+    public var x, y, z: Int16
+    public var yaw, phase: UInt8
+    public var kind: BodyKind, posture: Posture
+    /// Clothing and build, fixed for a body's whole life.
+    public var look: UInt16
+    public var health, generation: UInt8
+    public var reserved: UInt16 = 0
+}
+
+/// Extra detail for the few bodies near the camera or fighting in view.
+public struct BodyDetail: Sendable, Equatable {
+    public var id: BodyID, aim: SIMD3<Float>?, points: [SIMD3<Float>]
+    public init(id: BodyID, aim: SIMD3<Float>? = nil, points: [SIMD3<Float>] = []) { (self.id, self.aim, self.points) = (id, aim, points) }
 }
 
 /// Things that happened during a step, for pictures, sound and tooltips.
@@ -79,7 +90,11 @@ public struct GoalID: Hashable, Sendable { public let raw: UInt32; public init(r
 public protocol Simulation: AnyObject {
     /// Advance one fixed step of 1/30 s.
     func step(_ input: SimInput)
-    var poses: [BodyPose] { get }
+    /// Every live body, by row. Valid until the next step.
+    func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R
+    /// Where to spend detail: the camera's ground window. It may change what is drawn, never what happens.
+    var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { get set }
+    var details: [BodyDetail] { get }
     var events: [SimEvent] { get }
     /// Equal for equal histories; the determinism tests compare it every step.
     var stateHash: UInt64 { get }
