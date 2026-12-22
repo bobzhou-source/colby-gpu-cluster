@@ -36,7 +36,7 @@ public struct Truth: Sendable, Equatable {
 /// Theatre the app may start. Never derived from, and never written back to, a machine's real state.
 public enum Cue: Sendable, Equatable {
     case outbreak(at: SIMD3<Float>, count: Int), kaiju(target: UInt32), fire(at: SIMD3<Float>), crash(at: SIMD3<Float>)
-    case saucer(at: SIMD3<Float>), calm
+    case saucer(at: SIMD3<Float>), soldiers(at: SIMD3<Float>, facing: SIMD2<Float>, count: Int), calm
 }
 
 public struct SimInput: Sendable { public var truth: Truth, cues: [Cue]

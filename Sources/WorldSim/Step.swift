@@ -7,7 +7,7 @@ extension Frame {
         var flags = c.flags[i]
         guard flags.contains(.alive) else { return }
         var trait = traits[Int(c.kind[i].rawValue)]
-        if trait.mass > 100 { return }
+        if trait.mass > 100 || flags.contains(.limp) { return }
         if impulseCount > 0, !flags.contains(.airborne), thrown(i, trait) { return }
         if flags.contains(.airborne) { return fly(i) }
         if flags.contains(.stray) { return stray(i) }
@@ -24,11 +24,11 @@ extension Frame {
             if c.infection[i] == 0 || trait.infected {
                 if c.timer[i] > 0 { c.timer[i] -= 1 } else if posture == .down { posture = .rising; c.timer[i] = 18 } else { posture = .standing }
             }
-        } else if (step &+ UInt64(i)) & (Self.think - 1) != 0 {      // Not its turn to think.
+        } else if flags.contains(.ordered) || (step &+ UInt64(i)) & (Self.think - 1) != 0 {      // Not its turn to think.
             let w = c.wish[i]
             if w != .zero {
                 let u = SIMD2(Float(w.x), Float(w.y)) * (1 / 4096); speed = simd_length(u); way = u * (1 / speed)
-                if posture == .standing, flags.isDisjoint(with: [.holding, .lingering]) { posture = .walking }
+                if posture == .standing, flags.contains(.ordered) || flags.isDisjoint(with: [.holding, .lingering]) { posture = .walking }
             }
         } else if trait.infected {
             (way, speed) = hunt(i, p, z, trait, vigour)
@@ -108,8 +108,8 @@ extension Frame {
         if n >= 0 { let h = Float(ground.z[n]); c.height[i] = z + max(-0.06, min(0.06, h - z)) }
         c.place[i] = q; c.velocity[i] = u
         let pace = simd_length(u)
-        if pace > 0.12 { turn(i, u, 0.25); c.stride[i] &+= UInt16(min(8000, pace * dt * 65536 / 0.75)) }
-        if posture == .walking, pace < 0.08 { posture = .standing }
+        if pace > 0.12 { if !flags.contains(.ordered) { turn(i, u, 0.25) }; c.stride[i] &+= UInt16(min(8000, pace * dt * 65536 / 0.75)) }
+        if posture == .walking, pace < 0.08, !flags.contains(.ordered) { posture = .standing }
         c.posture[i] = posture; c.flags[i] = flags
     }
 
@@ -150,7 +150,9 @@ extension Frame {
         let m = mood.at(p), g = c.generation[i]
         var way = SIMD2(m.dx.w, m.dy.w) / max(1e-20, m.value.w) + SIMD2(m.dx.y, m.dy.y) * 0.3
         var l = simd_length(way)
-        if m.value.w < 1e-12 || l < 1e-3 { way = heading(i, p, z) ?? .zero; l = simd_length(way) }
+        // Scent seeps through thin walls. Far from prey, or held up at a wall, they take the way the living are thickest.
+        let lost = m.value.w < 0.3 || l < 1e-3 || simd_length_squared(c.velocity[i]) < 0.04 && ground.clear[ground.cellOf(p)] < 300
+        if lost, let prey, let h = self.way(p, z, prey), h != .zero { way = h; l = 1 }
         guard l > 1e-4 else { return (.zero, 0) }
         way /= l
         let sway = drift(i, g) * 0.8
@@ -307,35 +309,38 @@ extension Frame {
 
 /// The simulation: one table of bodies, stepped in a fixed order of phases.
 ///
-///     edits -> paths -> input -> grid -> density -> moods -> giants -> touch -> move -> events
+///     edits -> paths -> input -> grid -> density -> moods -> fight -> touch -> move -> falling -> events
 ///
 /// Phases that run on several threads are cut into the same pieces for any thread count, and each piece writes only its own.
 public final class CrowdWorld: Simulation {
-    public struct Phases { public var paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
+    public struct Phases { public var paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, fight = 0.0, life = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
     /// Milliseconds spent by phase in the last step; filled only when `timed`.
     public private(set) var phases = Phases()
     public var timed = false
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    private let grid: SpatialGrid, density: DensityField, mood: MoodField, streams: MoodField, paths: Fields
-    private let traits: UnsafeMutablePointer<Trait>, impulses: UnsafeMutablePointer<Impulse>, spots: UnsafeMutablePointer<Spot>
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life
+    private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
+    let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>, travel: UnsafeMutablePointer<Float>, doors, breaks: UnsafeMutablePointer<UInt16>
-    private var impulseCount = 0, spotCount = 0, refuges = SIMD4<UInt16>.zero
+    private(set) var spotCount = 0
+    private var impulseCount = 0, refuges = SIMD4<UInt16>.zero
     private(set) var stepCount: UInt64 = 0
     private var seenRevision: UInt64, posed = false, truth = Truth(), settled = false
-    private var residents: [Int] = [], giants: [Giant] = [], sieges: [Siege] = []
-    private struct Giant { var id: BodyID, spot: Int, stride: Float, left: Bool }
+    private var residents: [Int] = [], sieges: [Siege] = []
     /// An outbreak still pouring out of its source.
     private struct Siege { var at: SIMD3<Float>, left: Int }
 
-    public private(set) var events: [SimEvent] = [], details: [BodyDetail] = []
+    public internal(set) var events: [SimEvent] = []
+    public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
     static let spotLimit = 46, squares = 6, homes = 4096, impulseLimit = 32, chunk = 256, pathWork = 30_000
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
+        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         footing = Footing(low: low, high: high); footing.bake(solids, from: streets); seenRevision = solids.revision
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams); paths = Fields(surface: Surface(low: [low.x, low.y, -4], high: [high.x, high.y, 40]))
@@ -346,12 +351,12 @@ public final class CrowdWorld: Simulation {
         doors = .allocate(capacity: Self.homes); breaks = .allocate(capacity: Self.homes)
         doors.initialize(repeating: Store.none, count: Self.homes); breaks.initialize(repeating: Store.none, count: Self.homes)
         poses.initialize(repeating: CrowdPose(x: 0, y: 0, z: 0, yaw: 0, phase: 0, kind: .civilian, posture: .dead, look: 0, health: 0, generation: 0), count: capacity)
-        events.reserveCapacity(256); giants.reserveCapacity(8); sieges.reserveCapacity(8)
+        events.reserveCapacity(256); sieges.reserveCapacity(8)
     }
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); doors.deallocate(); breaks.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + store.capacity * 16 }
     public var population: Int { store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
@@ -379,12 +384,15 @@ public final class CrowdWorld: Simulation {
         lap(\.density)
         if stepCount % 3 == 0 { mood.spread(workers); streams.spread(workers); if stepCount % 15 == 0 { survey() } }
         lap(\.moods)
-        walkGiants()
+        life.before(self)
+        lap(\.fight)
         let f = frame, n = (f.rows + Self.chunk - 1) / Self.chunk
         workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.touch(i) } }
         lap(\.touch)
         workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.move(i) } }
         lap(\.move)
+        life.after(self)
+        lap(\.life)
         for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
         impulseCount = 0; stepCount += 1
     }
@@ -406,9 +414,9 @@ public final class CrowdWorld: Simulation {
         travel[a * Self.spotLimit + b] = cost
     }
 
-    private var frame: Frame {
+    var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, doors: doors, breaks: breaks)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, doors: doors, breaks: breaks, prey: life.prey)
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.
@@ -423,7 +431,7 @@ public final class CrowdWorld: Simulation {
         func lay(_ s: Int) {
             for k in Int(g.starts[s * binsPerStrip * g.width])..<Int(g.starts[min(g.depth, (s + 1) * binsPerStrip) * g.width]) {
                 let i = Int(g.order[k]), flags = c.flags[i]
-                if flags.contains(.airborne) { continue }
+                if !flags.isDisjoint(with: [.airborne, .limp]) { continue }
                 let p = c.place[i], v = Frame.bearing(c, i), t = traits[Int(c.kind[i].rawValue)]
                 if t.mass > 100 { continue }
                 d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0))
@@ -439,14 +447,7 @@ public final class CrowdWorld: Simulation {
         }
         workers.run((strips + 1) / 2) { lay($0 * 2) }
         workers.run(strips / 2) { lay($0 * 2 + 1) }
-        // A giant fills its space, so the crowd parts for it by the same law.
-        for g in giants { let i = Int(g.id.index), p = c.place[i], v = c.velocity[i], r = 5
-            let (m, _) = d.locate(p), x = m % d.width, y = m / d.width
-            for b in max(0, y - r)...min(d.depth - 1, y + r) { for a in max(0, x - r)...min(d.width - 1, x + r) {
-                let q = d.low + (SIMD2(Float(a), Float(b)) + 0.5) * Footing.cell, s = max(0, 1 - simd_distance_squared(q, p) / 6)
-                d.cells[b * d.width + a] += SIMD4(1, v.x, v.y, 0) * (5 * s * s)
-            } }
-        }
+        life.shadow(d, c)
     }
 
     /// How frightening each place is, and the four calmest as refuges.
@@ -543,13 +544,19 @@ public final class CrowdWorld: Simulation {
         case let .outbreak(at, count): sieges.append(Siege(at: at, left: count))
         case let .kaiju(target):
             let door = Int(target) < Self.homes && doors[Int(target)] != Store.none ? Int(doors[Int(target)]) : 0
-            guard spotCount > 0, let id = spawn(.kaiju, near: spots[door].at, spread: 6) else { return }
-            giants.append(Giant(id: id, spot: busiest(awayFrom: store.columns.place[Int(id.index)]), stride: 0, left: false))
+            if spotCount > 0 { life.awaken(self, .kaiju, near: spots[door].at) }
         case let .fire(at), let .crash(at), let .saucer(at):
             let m = mood.cellOf([at.x, at.y]); mood.given[m] += SIMD4(30, 40, 0, 0); events.append(.strike(at: at, force: 1))
+        case let .soldiers(at, facing, count):
+            let front = simd_length(facing) > 1e-3 ? simd_normalize(facing) : SIMD2(1, 0), side = SIMD2(-front.y, front.x), across = max(1, Int(Float(count * 4).squareRoot()))
+            for k in 0..<count {
+                let q = SIMD2(at.x, at.y) + side * (Float(k % across) - Float(across - 1) / 2) * 0.62 - front * Float(k / across) * 0.75
+                guard let id = spawn(k % 9 == 4 ? .heavy : .rifle, near: [q.x, q.y, at.z], spread: 0.3) else { continue }
+                store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int(atan2(front.y, front.x) * (32768 / .pi)))
+            }
         case .calm:
+            life.calm(frame, self)
             sieges.removeAll(keepingCapacity: true)
-            for g in giants { remove(g.id) }; giants.removeAll(keepingCapacity: true)
             let c = store.columns
             // The dream ends: visitors vanish, the city's own people are themselves again.
             for i in 0..<store.rows where c.flags[i].contains(.alive) {
@@ -559,7 +566,11 @@ public final class CrowdWorld: Simulation {
         }
     }
 
-    private func remove(_ id: BodyID) { if store.contains(id) { store.remove(id); if events.count < 200 { events.append(.gone(id)) } } }
+    func remove(_ id: BodyID) { if store.contains(id) { store.remove(id); note(.gone(id)) } }
+    /// Pictures and sounds may be dropped in a busy step; damage never is.
+    func note(_ e: SimEvent) { if case .edit = e { events.append(e) } else if events.count < 200 { events.append(e) } }
+    /// Something frightening or loud happened here.
+    func alarm(at p: SIMD2<Float>, fear: Float, noise: Float) { mood.given[mood.cellOf(p)] += SIMD4(fear, noise, 0, 0) }
 
     /// A body on free ground about `at`. Tries a widening disc.
     @discardableResult func spawn(_ kind: BodyKind, near at: SIMD3<Float>, spread: Float, room: Float = .infinity) -> BodyID? {
@@ -587,36 +598,6 @@ public final class CrowdWorld: Simulation {
         guard impulseCount < Self.impulseLimit else { return }
         (impulses + impulseCount).initialize(to: Impulse(center: [p.x, p.y], radius: radius, strength: strength, height: p.z)); impulseCount += 1
         mood.given[mood.cellOf([p.x, p.y])] += SIMD4(300, 80, 0, 0)
-    }
-
-    /// Giants go where the people are.
-    private func busiest(awayFrom p: SIMD2<Float>) -> Int {
-        var best = 0, worth: Float = -1
-        for k in 0..<spotCount { let d = simd_distance(p, [spots[k].at.x, spots[k].at.y]), w = spots[k].crowd / (20 + d); if d > 12, w > worth { worth = w; best = k } }
-        return best
-    }
-
-    private func walkGiants() {
-        let c = store.columns, v = footing.view
-        for k in giants.indices {
-            let i = Int(giants[k].id.index), t = traits[Int(c.kind[i].rawValue)]
-            var p = c.place[i]; let z = c.height[i], s = spots[giants[k].spot]
-            if simd_distance(p, [s.at.x, s.at.y]) < 6 { giants[k].spot = busiest(awayFrom: p); continue }
-            // Streets are narrower than a giant's own size class allows; until it can break its way it takes people's streets.
-            var way = paths.heading(from: [p.x, p.y, z], goal: s.goal, size: .person) ?? .zero
-            let wall = v.clearance(p, z); if wall.d < 1.7 { way += wall.away * (1.7 - wall.d) }
-            let u = c.velocity[i] + (way * t.pace - c.velocity[i]) * 0.1; c.velocity[i] = u
-            p += u * Frame.dt; if v.clearance(p, z).d > 1 { c.place[i] = p; let n = v.node(v.cellOf(p), z); if n >= 0 { c.height[i] = Float(v.z[n]) } }
-            let l = simd_length(u); if l > 0.1 { frame.turn(i, u, 0.1) }
-            // A foot comes down every 2.6 units, beside the line of travel.
-            giants[k].stride += l * Frame.dt; c.stride[i] = UInt16(truncatingIfNeeded: Int(giants[k].stride / 5.2 * 65536)); c.posture[i] = .walking
-            if giants[k].stride - (giants[k].left ? 2.6 : 0) >= 2.6 || giants[k].stride >= 5.2 {
-                if giants[k].stride >= 5.2 { giants[k].stride -= 5.2 }
-                giants[k].left.toggle()
-                let side = SIMD2(-u.y, u.x) / max(l, 0.1) * (giants[k].left ? 0.9 : -0.9), foot = c.place[i] + side + u / max(l, 0.1) * 0.8
-                impulse(at: [foot.x, foot.y, z], radius: 5.5, strength: 6); events.append(.step(at: [foot.x, foot.y, z], mass: t.mass))
-            }
-        }
     }
 
     // MARK: Output
@@ -661,6 +642,7 @@ public final class CrowdWorld: Simulation {
         h = fold(h, c.health, n); h = fold(h, c.fear, n); h = fold(h, c.infection, n)
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
+        h = life.fold(h, rows: n)
         return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 

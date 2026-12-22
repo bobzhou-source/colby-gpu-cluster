@@ -1,7 +1,7 @@
 // The crowd trial: times the simulation and films it from above, one pixel per person.
-//   crowd-trial bench [day|battle|bridge|giant|field] [bodies] [threads]
+//   crowd-trial bench [day|battle|fight|siege|bridge|giant|field] [bodies] [threads]
 //   crowd-trial look <scene> second | stuck <scene> seconds | map <scene> second | lanes second ... | hash steps
-//   crowd-trial movie day|outbreak|bridge|giant out.mp4 [seconds]
+//   crowd-trial movie day|outbreak|bridge|giant|siege out.mp4 [seconds]
 //   crowd-trial frames <scene> outdir second second ...
 // Built by scripts/crowd-trial/build.sh.
 import AVFoundation
@@ -25,14 +25,16 @@ extension Array where Element == Double {
 }
 
 final class Scene {
-    let box = BoxWorld(), world: CrowdWorld, name: String
+    let box: BoxWorld, world: CrowdWorld, name: String
     var input = SimInput(truth: Truth()), cues: [(step: Int, cue: Cue)] = []
     private var n = 0
     static let sources: [SIMD3<Float>] = [[40, 23, 0], [158, 45, 0], [158, 230, 0], [40, 206, 0]]
 
     init(_ name: String, bodies: Int? = nil, threads: Int = 1) {
-        self.name = name
-        world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: max(24_000, (bodies ?? 0) * 11 / 10), threads: threads)
+        self.name = name; box = BoxWorld(open: name == "siege" || name == "fight")
+        var streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
+        if name == "siege" { Self.rampart(box); streets = [[40, 23, 0], [40, 80, 0]] }
+        world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: max(24_000, (bodies ?? 0) * 11 / 10), threads: threads)
         switch name {
         case "day": people(bodies ?? 9000)
         case "outbreak": people(9000); let all = bodies ?? 10_000
@@ -56,6 +58,17 @@ final class Scene {
                 world.store.columns.goal[Int(id.index)] = UInt16(1 - i % 2)
             }
         case "giant": people(bodies ?? 9000); cues = [(1500, .kaiju(target: 12))]
+        case "siege":       // A thousand hold a wall with one breach against ten thousand, and a giant comes through.
+            let all = bodies ?? 10_000
+            world.addSpot([60, 30, 0]); world.addSpot([158, 86, 0]); world.addSpot([40, 86, 0])
+            cues = [(0, .soldiers(at: [50, 61.9, 1.8], facing: [0, -1], count: 200)), (0, .soldiers(at: [150, 61.9, 1.8], facing: [0, -1], count: 200)),
+                    (0, .soldiers(at: [100, 76, 0], facing: [0, -1], count: 360)), (0, .soldiers(at: [78, 72, 0], facing: [1, -0.6], count: 120)), (0, .soldiers(at: [122, 72, 0], facing: [-1, -0.6], count: 120))]
+            for x: Float in [30, 65, 100, 135, 170] { cues.append((60, .outbreak(at: [x, 16, 0], count: all / 5))) }
+            cues.append((1500, .kaiju(target: 0)))
+        case "fight":       // 100 armed and 200 infected, 500 bystanders, 200 rounds in the air and 300 pieces falling or fallen.
+            world.addSpot([20, 50, 0]); world.addSpot([180, 50, 0]); world.addSpot([100, 20, 0])
+            for k in 0..<(500) { _ = world.spawn(.civilian, near: [k % 2 == 0 ? 60 : 130, 60, 0], spread: 25) }
+            cues = [(0, .soldiers(at: [90, 50, 0], facing: [1, 0], count: 100)), (0, .outbreak(at: [112, 50, 0], count: 200))]
         default: fatalError("unknown scene \(name)")
         }
     }
@@ -68,34 +81,64 @@ final class Scene {
         guard let id = world.spawn(.rifle, near: at, spread: 14) else { return }
         world.store.columns.flags[Int(id.index)].insert(.holding)
     }
-    func step() {
-        input.cues = cues.filter { $0.step == n }.map(\.cue); world.step(input); n += 1
+    /// A wall 200 long and three thick, 1.8 high, with stairs behind it and one breach in the middle.
+    private static func rampart(_ box: BoxWorld) {
+        box.place(low: [0, 60, -1], high: [96, 63, 1.8], material: .stone, instance: 3000); box.place(low: [104, 60, -1], high: [200, 63, 1.8], material: .stone, instance: 3001)
+        for x: Float in [20, 45, 70, 126, 151, 176] { for i in 0..<9 { box.place(low: [x, 63 + Float(i) * 0.7, -1], high: [x + 4, 63.7 + Float(i) * 0.7, 1.8 - Float(i + 1) * 0.18], material: .stone, instance: 3002) } }
     }
+    /// Keeps the load of the "fight" scene at its stated size.
+    private func top() {
+        let l = world.life, f = world.frame, c = world.store.columns
+        if n < 40 { for k in 0..<8 { let x = 95 + Float((n * 8 + k) % 40) * 0.8, y = 38 + Float((n * 8 + k) / 40) * 3; l.shed(f, world, .max, [x, y, 6], [x + 0.5, y + 0.5, 6.5]) } }
+        if n % 30 == 0 { let horde = world.infected; if horde < 200 { cues.append((n, .outbreak(at: [112, 50, 0], count: 200 - horde))) } }
+        guard l.armedCount > 0 else { return }
+        var k = 0
+        while l.roundCount < 200 {
+            let i = Int(l.armed[(n * 7 + k) % l.armedCount]), a = Keyed.unit(Keyed.mix(UInt64(n * 1000 + k))) * 2 * .pi; k += 1
+            l.rounds[l.roundCount] = Round(x: c.place[i].x, y: c.place[i].y, z: c.height[i] + 0.7, vx: cos(a) * Arm.speed, vy: sin(a) * Arm.speed, vz: 0, owner: Int32(i), generation: c.generation[i], force: 1, life: 14, damage: 100, side: 0, fresh: 1)
+            l.roundCount += 1
+        }
+    }
+    func step() {
+        input.cues = cues.filter { $0.step == n }.map(\.cue)
+        if name == "fight" { top(); input.cues = cues.filter { $0.step == n }.map(\.cue) }
+        world.step(input); n += 1
+        for case let .edit(id, e) in world.events { edits.append((id, e)) }
+    }
+    /// Damage reaches the bricks between steps, outside the time measured.
+    private var edits: [(InstanceID, Edit)] = []
+    func settle() { for (id, e) in edits { box.apply(e, to: id) }; edits.removeAll(keepingCapacity: true) }
 }
 
 // MARK: Bench
 
+func f0(_ v: Double) -> String { String(format: "%.1f", v) }
 func bench(_ name: String, bodies: Int?, threads: Int) {
     let scene = Scene(name, bodies: bodies, threads: threads), w = scene.world, clock = ContinuousClock()
     for _ in 0..<150 { scene.step() }
+    if name == "fight" { for _ in 0..<150 { scene.step(); scene.settle() } }
+    if name == "siege" { for _ in 0..<1050 { scene.step(); scene.settle() } }
     if name == "battle" { var n = 0; while w.population < (bodies ?? 20_000) * 199 / 200, n < 3000 { scene.step(); n += 1 } }      // Until all have come up.
     while w.pathsBuilding { scene.step() }
     w.timed = true
-    var total: [Double] = [], own: [Double] = [], work: [Double] = [], by: [[Double]] = Array(repeating: [], count: 7)
+    var total: [Double] = [], own: [Double] = [], work: [Double] = [], by: [[Double]] = Array(repeating: [], count: 9)
     let before = counters()
     for _ in 0..<600 {
         let done = counters().x, start = clock.now, cpu = spent()
         scene.step(); w.withCrowd { _ in }
+        defer { scene.settle() }
         total.append(milliseconds(clock.now - start)); own.append(spent() - cpu); work.append((counters().x - done) / 1e6)
-        let p = w.phases; for (k, v) in [p.paths, p.grid, p.density, p.moods, p.touch, p.move, p.poses].enumerated() { by[k].append(v) }
+        let p = w.phases; for (k, v) in [p.paths, p.grid, p.density, p.moods, p.fight, p.touch, p.move, p.life, p.poses].enumerated() { by[k].append(v) }
+        if total.last! > 12 { print("  slow step: \(f0(total.last!)) ms, own \(f0(own.last!))", p) }
     }
     let used = counters() - before, share = used.w / used.y
     print(String(format: "  %.1f M instructions a step, %.0f%% of cycles on fast cores; there %.2f ms a step at 3.2 GHz", used.x / 6e8, share * 100, used.w / used.z * used.x / 600 / 3.2e6))
     print(String(format: "  instructions in one step: median %.1f M, worst %.1f M", work.at(0.5), work.max()!))
     let f = { (v: Double) in String(format: "%.2f", v) }
     print("\(name) bodies \(w.population) threads \(threads): median \(f(total.at(0.5))) p95 \(f(total.at(0.95))) p99 \(f(total.at(0.99))) worst \(f(total.max()!)) ms, cpu median \(f(own.at(0.5))) p99 \(f(own.at(0.99))) worst \(f(own.max()!)) | "
-          + zip(["paths", "grid", "density", "moods", "touch", "move", "poses"], by).map { "\($0) \(f($1.at(0.5)))" }.joined(separator: " ")
+          + zip(["paths", "grid", "density", "moods", "fight", "touch", "move", "life", "poses"], by).map { "\($0) \(f($1.at(0.5)))" }.joined(separator: " ")
           + " | \(w.bytes / 1024 / 1024) MB, \(Columns.rowBytes + 4) B a row + 16 for the GPU | load \(f(loadNow()))")
+    if name == "fight" || name == "battle" || name == "siege" { print("  \(w.life.tally), rounds \(w.life.roundCount), pieces \(w.life.chunkCount), dolls \(w.life.dollCount), squads \(w.life.squadCount)") }
 }
 
 func benchField() {
@@ -195,7 +238,13 @@ struct Canvas {
 
     static func city(_ box: BoxWorld) -> Canvas {
         var c = Canvas(px: Array(repeating: 0, count: w * h))
-        for y in 0..<h { for x in 0..<w {
+        c.paint(box, 0..<w, 0..<h)
+        return c
+    }
+    /// Ground and walls of one part, as they are now.
+    mutating func paint(_ box: BoxWorld, _ xs: Range<Int>, _ ys: Range<Int>) {
+        let w = Self.w, k = Self.k, rgb = Self.rgb
+        for y in ys { for x in xs {
             let p = SIMD2((Float(x) + 0.5) / Float(k), (Float(y) + 0.5) / Float(k)), z = box.support([p.x, p.y, 30]).z
             var v: UInt32
             if box.water(at: p) != nil, z < -0.2 { v = rgb(24, 46, 66) }
@@ -204,15 +253,15 @@ struct Canvas {
             else { let s = min(30, Int(z * 2)); v = rgb(70 + s, 74 + s, 88 + s) }
             // A dark south-east edge gives the roofs height.
             if z > 0.6, box.support([p.x + 0.4, p.y + 0.4, 30]).z < z - 0.5 { v = rgb(52, 55, 68) }
-            c.px[y * w + x] = v
+            px[y * w + x] = v
         } }
-        return c
     }
 
     mutating func draw(_ world: CrowdWorld) {
         world.withCrowd { bodies in
             for b in bodies where b.generation != 0 {
                 let z = Float(b.z) / 64, x = Int(Float(b.x) / 64 * Float(Self.k)), y = Int(Float(b.y) / 64 * Float(Self.k))
+                if b.kind == .debris { let r = max(1, Int(b.look) * Self.k / 128); for dy in -r..<r { for dx in -r..<r { put(x + dx, y + dy, Self.rgb(150, 140, 126)) } }; continue }
                 if b.kind == .kaiju {
                     for dy in -6...6 { for dx in -6...6 where dx * dx + dy * dy <= 38 { put(x + dx, y + dy, dx * dx + dy * dy < 16 ? Self.rgb(255, 150, 70) : Self.rgb(190, 84, 40)) } }
                     continue
@@ -222,13 +271,21 @@ struct Canvas {
                 switch b.kind {
                 case .zombie: c = Self.rgb(96 + lit, 190 + lit, 70)
                 case .runner: c = Self.rgb(190, 255, 60)
-                case .rifle: c = Self.rgb(110, 170, 255)
+                case .rifle, .heavy: c = Self.rgb(110, 170, 255)
                 default: c = [Self.rgb(236, 214, 178), Self.rgb(226, 170, 120), Self.rgb(206, 200, 214), Self.rgb(238, 232, 220)][Int(b.look >> 5 & 3)]
                     if b.posture == .running { c = Self.rgb(255, 120 + lit, 96) }
                 }
                 if b.posture == .down { c = Self.rgb(150, 60, 70) }
+                if b.posture == .dead { c = b.kind == .zombie || b.kind == .runner ? Self.rgb(58, 84, 48) : Self.rgb(120, 40, 48) }
                 if z > 1, b.posture == .down { put(x, y, Self.rgb(14, 14, 18)); put(x, y - Int(z * 3), Self.rgb(255, 240, 160)) } else { put(x, y, c) }
             }
+        }
+    }
+    /// Tracers of the rounds fired in this step.
+    mutating func trace(_ events: [SimEvent]) {
+        for case let .shot(a, b, hit) in events {
+            let d = b - a, n = max(1, Int(simd_length(d) * Float(Self.k)))
+            for t in 0...n { let p = a + d * (Float(t) / Float(n)); put(Int(p.x * Float(Self.k)), Int(p.y * Float(Self.k)), hit && t == n ? Self.rgb(255, 255, 255) : Self.rgb(255, 214, 110)) }
         }
     }
     @inline(__always) private mutating func put(_ x: Int, _ y: Int, _ c: UInt32) { if x >= 0, y >= 0, x < Self.w, y < Self.h { px[y * Self.w + x] = c } }
@@ -248,7 +305,8 @@ func save(_ image: CGImage, _ path: String) {
 }
 
 func movie(_ name: String, _ path: String, seconds: Int) throws {
-    let scene = Scene(name), city = Canvas.city(scene.box), url = URL(fileURLWithPath: path), scale = 2
+    let scene = Scene(name), url = URL(fileURLWithPath: path), scale = 2
+    var city = Canvas.city(scene.box), seen = scene.box.revision
     try? FileManager.default.removeItem(at: url)
     let writer = try AVAssetWriter(outputURL: url, fileType: .mp4), size = (Canvas.w * scale, Canvas.h * scale)
     let track = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.0, AVVideoHeightKey: size.1,
@@ -256,11 +314,16 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.0, kCVPixelBufferHeightKey as String: size.1])
     writer.add(track); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 2250 : name == "giant" ? 1560 : name == "bridge" ? 4500 : 30) { scene.step() }
+    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 2250 : name == "giant" ? 1560 : name == "bridge" ? 4500 : 30) { scene.step(); scene.settle() }
     for f in 0..<seconds * 30 {
         try autoreleasepool {
-            scene.step()
-            var c = city; c.draw(scene.world)
+            scene.step(); scene.settle()
+            for r in scene.box.revision == seen ? [] : scene.box.dirty(since: seen) {
+                let k = Float(Canvas.k), x = Int(max(0, r.low.x * k - 4))..<Int(min(Float(Canvas.w), r.high.x * k + 4)), y = Int(max(0, r.low.y * k - 4))..<Int(min(Float(Canvas.h), r.high.y * k + 4))
+                city.paint(scene.box, x, y)
+            }
+            seen = scene.box.revision
+            var c = city; c.trace(scene.world.events); c.draw(scene.world)
             while !track.isReadyForMoreMediaData { usleep(1000) }
             var out: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, feed.pixelBufferPool!, &out)
             let b = out!; CVPixelBufferLockBaseAddress(b, [])
@@ -295,10 +358,10 @@ case "lanes": lanes(seconds: a[2...].compactMap(Int.init))
 case "map": map(a[2], seconds: Int(a[3])!)
 case "movie": try movie(a[2], a[3], seconds: a.count > 4 ? Int(a[4])! : 25)
 case "frames":
-    let scene = Scene(a[2]), city = Canvas.city(scene.box); var n = 0
-    for s in a[4...].compactMap(Int.init) { while n < s * 30 { scene.step(); n += 1 }
-        var c = city; c.draw(scene.world); save(c.image(), "\(a[3])/\(a[2])-\(s).png")
+    let scene = Scene(a[2]); var n = 0
+    for s in a[4...].compactMap(Int.init) { while n < s * 30 { scene.step(); scene.settle(); n += 1 }
+        var c = Canvas.city(scene.box); c.trace(scene.world.events); c.draw(scene.world); save(c.image(), "\(a[3])/\(a[2])-\(s).png")
         var k: [BodyKind: Int] = [:], run = 0, down = 0; scene.world.withCrowd { for b in $0 where b.generation != 0 { k[b.kind, default: 0] += 1; run += b.posture == .running ? 1 : 0; down += b.posture == .down ? 1 : 0 } }
-        print(s, "s", k, "running", run, "down", down) }
+        print(s, "s", k, "running", run, "down", down, scene.world.life.tally) }
 default: print("usage: crowd-trial bench|look|movie|frames ...")
 }

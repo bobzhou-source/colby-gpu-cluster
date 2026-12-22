@@ -13,6 +13,10 @@ struct Flags: OptionSet {
     static let holding = Flags(rawValue: 16)
     /// Has reached its goal and lingers there.
     static let lingering = Flags(rawValue: 32)
+    /// Its wish, posture and facing come from the fight; it still moves by the crowd's law.
+    static let ordered = Flags(rawValue: 64)
+    /// Lies dead or flies as a ragdoll: `Life` carries it, the crowd leaves it alone.
+    static let limp = Flags(rawValue: 128)
 }
 
 /// The columns of the body table: plain pointers, so a phase copies this struct and touches no reference count.

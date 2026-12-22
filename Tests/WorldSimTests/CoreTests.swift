@@ -192,7 +192,7 @@ final class CoreTests: XCTestCase {
 }
 
 /// Counts heap allocations made by the calling thread, through the hook malloc offers to profilers.
-private enum Allocations {
+enum Allocations {
     typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
     nonisolated(unsafe) static var made = 0, thread = pthread_self()
 
