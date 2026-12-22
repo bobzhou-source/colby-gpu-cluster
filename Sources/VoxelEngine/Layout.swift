@@ -76,9 +76,10 @@ struct PassContext {
 protocol EnginePass: AnyObject {
     /// After primary rays and sun, before lighting: may rewrite kept rays of `traced` tiles (water stores what it mirrors here).
     func afterTrace(_ c: PassContext)
-    /// After the kept picture is in `target`: draw translucent things, tested against seenAt(...).s. Runs every frame that `isMoving`.
-    func overPicture(_ c: PassContext, target: MTLTexture)
+    /// The lit picture is already in the target of `encoder`: draw translucent things over it, tested against seenAt(...).s.
+    /// Called for every frame that is drawn. One encoder is shared by all passes, so leave no state behind that others must undo.
+    func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder)
     /// True while this pass alone needs a new frame. False must mean no GPU work at all.
     var isMoving: Bool { get }
 }
-extension EnginePass { func afterTrace(_ c: PassContext) {}; func overPicture(_ c: PassContext, target: MTLTexture) {} }
+extension EnginePass { func afterTrace(_ c: PassContext) {}; func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {} }

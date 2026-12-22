@@ -69,8 +69,12 @@ public enum Edit: Sendable, Equatable {
 public struct Plume: Sendable, Equatable {
     public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow }
     public var id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float
-    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float) {
-        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate) = (id, kind, base, reach, radius, strength, rate) }
+    /// 0 takes the kind's own colours.
+    public var color: UInt32 = 0
+    /// 0...1 is a single burst at that age, such as an impact; negative loops at `rate`.
+    public var age: Float = -1
+    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1) {
+        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age) = (id, kind, base, reach, radius, strength, rate, color, age) }
 }
 
 /// The only way the world changes. An empty list means nothing moved and no frame is due.
