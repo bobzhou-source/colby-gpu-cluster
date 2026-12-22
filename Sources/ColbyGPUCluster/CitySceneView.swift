@@ -1967,6 +1967,7 @@ extension EngineScene {
             print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
                 let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
                 return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
+        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
         return picture.snapshot()
     }
 }

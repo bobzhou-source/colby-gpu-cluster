@@ -53,6 +53,8 @@ public final class CrowdSteps: @unchecked Sendable {
     func isMoving(_ time: Double) -> Bool { lock.withLock { !waiting.isEmpty || to.map { time < $0.start + $0.duration } ?? false } }
     /// Buffers the GPU still reads live on in its own references.
     func sleep() { lock.withLock { (spare, waiting, from, to, made) = ([], [], nil, nil, 0) } }
+    /// Steps handed over since launch.
+    var taken: Int { lock.withLock { count } }
     var bytes: Int { lock.withLock { (spare + waiting + [from, to].compactMap { $0 }).reduce(0) { $0 + $1.buffer.length } } }
 }
 
@@ -146,6 +148,18 @@ final class CrowdPass {
         for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
         if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer); e.endEncoding(); return missing }
+
+    /// What became of the newest step on its way to the picture. The GPU must be idle.
+    func census(_ v: View?, _ world: World, _ ray: (Int, Int) -> Ray) -> String {
+        let defined = poses.filter { world.modelNumber($0.id) != nil }.count, resident = poses.filter { p in world.modelNumber(p.id).map { world.store.resolve($0, 0).record != 0 } ?? false }.count, sheets = poses.filter { $0.sheet.offset != .max }.count
+        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced"
+        guard let step = steps.held() else { return "no step; \(looks)" }; defer { steps.finished(nil, step) }
+        var living = 0, dressed = 0, seen = 0, hidden = 0, grounded = 0, off: [Float] = [], bins: [SIMD2<Int>: Int] = [:]
+        for b in step.rows where b.generation != 0 { living += 1; guard pose(b) != nil else { continue }; dressed += 1; let at = Self.place(b); bins[SIMD2(Int(at.x / texels / 8), Int(at.y / texels / 8)), default: 0] += 1
+            guard let v else { continue }; let q = SIMD2<Int>(((Extent(low: at, high: at).projected.low - View.base) / v.sample).rounded(.down)); guard all(q .>= v.origin), all(q .< v.origin &+ v.size) else { continue }
+            seen += 1; let z = ray(q.x, q.y).s * (2 * 3.4 / 5.5); if z > at.z + 8 { hidden += 1 } else if z > at.z - 8 { grounded += 1 } else { off.append(at.z - z) } }
+        let most = bins.max { ($0.value, $1.key.x, $1.key.y) < ($1.value, $0.key.x, $0.key.y) }.map { "\($0.value) about \($0.key.x * 8 + 4),\($0.key.y * 8 + 4)" } ?? "none"
+        return "step \(step.serial) of \(steps.taken): \(step.count) rows, \(living) living, \(dressed) dressed; \(looks); in view \(seen): \(grounded) on the surface drawn there, \(hidden) behind something, \(off.count) above it\(off.max().map { " by up to \($0 / texels) units" } ?? ""); last draw \(tally.drawn) rows; densest \(most)" }
 
     /// The nearest body whose picture covers a point, given how near the scene itself is there (texels along the view ray).
     func pick(_ at: SIMD2<Float>, pixel: Float, behind s: Float) -> (row: Int, generation: UInt8)? { guard let step = steps.held() else { return nil }; defer { steps.finished(nil, step) }
