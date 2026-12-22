@@ -22,7 +22,7 @@ constant uint FACE_NORMAL = 0xFFFF;         // normal field: use the face in inf
 
 struct Frame {                              // constants of one view, buffer(0) in every engine shader
   float4 cam;                               // projected x, y of sample (0, 0); projected units per sample; lattice cell for hard pixels, 0 = smooth
-  float4 bins;                              // projected origin of the view bins, 1 / bin size
+  float4 bins;                              // projected origin of the view bins, 1 / bin size; w = lightning strength applied when the picture is shown
   float4 sunRay;                            // toward the sun, per unit of height; w = 1 when there are shadows
   float4 sunCells;                          // ground origin of the direction cells, cell size, cells per side
   int4 origin;                              // absolute sample at the view's top left; z = samples per device pixel side; w = tiles per row of the torus

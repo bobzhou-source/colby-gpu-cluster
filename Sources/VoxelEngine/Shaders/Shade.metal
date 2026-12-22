@@ -38,6 +38,8 @@ static inline float3 lampPool(float3 c, float3 p, device const Lamp* lamps, uint
     c += (255 - c) * L.colour.xyz / 255 * (f * toe * (2 - toe) * cover); }
   return c; }
 
+// How far a bolt lifts one sample, apart from the strength. An upward face is about 0.30.
+static inline float flashFactor(float3 n, float rim) { float f = max(0.0, dot(n, normalize(float3(0.38, -0.47, 0.80)))); return 0.045 + 0.32 * f + rim * (0.30 + 0.41 * f); }
 // cell: art-pixel coordinate for the ordered grain. averaged: a coarse level, where each texel must clip its glow before it is averaged.
 static float3 shade(Surface m, constant SkyTable& sky, float snow, float scale, int2 cell, float3 p, device const Lamp* lamps, uint2 run, float sunlit, bool averaged) {
   float3 k = RESPONSE[m.material], base = m.albedo; float up = ramp(0.35, 0.75, m.n.z), cover = m.material == FOLIAGE ? 0.42 : 1, direct0 = sky.energy.y * sunlit, wet = sky.energy.w;
@@ -54,7 +56,8 @@ static float3 shade(Surface m, constant SkyTable& sky, float snow, float scale, 
     if (rim > 0) { c = mix(c, sky.ink.xyz, rim * (0.64 - 0.23 * angle)); c += max(0.0, sky.edge.xyz - c) * (rim * angle * direct0 * k.y); }
     if (wet > 0) c += max(0.0, float3(139, 204, 246) - c) * (wet * max(0.0, m.n.z) * (1 - ao) * k.y * (0.32 + 1.85 * rim)); }
   c += lampLight(p, m.n, base, lamps, run, sky.energy.z);
-  if (sky.weather.x > 0) { float f = max(0.0, dot(m.n, normalize(float3(0.38, -0.47, 0.80)))); c += max(0.0, float3(220, 241, 255) - c) * (sky.weather.x * (0.045 + 0.32 * f + rim * (0.30 + 0.41 * f))); }
+  // The product passes weather.x as 0 and lifts the shown picture instead. A non-zero value bakes the bolt here, which is how the difference is measured.
+  if (sky.weather.x > 0) c += max(0.0, float3(220, 241, 255) - c) * (sky.weather.x * flashFactor(m.n, rim));
   if (pulse > 0) { float3 glow = base * 1.04 + float3(51, 46, 37); if (averaged) glow = min(glow, 255.0); c += max(0.0, glow - c) * pulse; }
   return clamp(c, 0.0, 255.0); }
 static inline float3 haze(float3 c, float height, int2 cell, constant SkyTable& sky) { if (sky.weather.z == 0) return c;
@@ -73,14 +76,14 @@ static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { int2 c = cell
 
 // One 16x16 tile of samples: light each, then average. Averaging comes last, in encoded space, so towers do not sparkle.
 kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
-                       constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]],
+                       constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]], texture2d<float, access::write> bolt [[texture(2)]],
                        uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
   constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel), crisp(filter::nearest, address::clamp_to_zero, coord::pixel);
   uint side = uint(F.origin.z); if (l.x * side >= 16 || l.y * side >= 16) return;
   uint2 P = tiles[g.x] * 16 + l.xy * side;
   // Ink is painted at the pitch of the display: every ray of a pixel takes the one texel under its middle. Only while a zoom stretches or squeezes it is it blended.
   float2 middle = (float2(P) + 0.5 * float(side)) * F.cam.z + F.cam.xy; float pitch = G.map.z * F.cam.z * float(side); bool fits = pitch > 0.99 && pitch < 1.5;
-  float4 sum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
+  float4 sum = 0; float ksum = 0, ssum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
   for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
@@ -90,9 +93,11 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
+      ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));
-        c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); } }
+        c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); }
+      ksum += flashFactor(float3(0, 0, 1), 0); }
     else { uint id = slotOf(h); device const Slot& I = S.slots[id]; Surface m = surfaceOf(h, S, sky); uint flags = I.wear.x >> 8; float scale = max(1.0, I.pivot.w);
       // The outline and the folds of a model, read from the neighbouring art pixels.
       Ray e[4] = { seenAt(nextCell(q, int2(-1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, -1), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, 1), F), F, rays, layer, table) };
@@ -101,11 +106,15 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       float fold = 0; if (same[0] && same[1]) fold = max(fold, e[0].s + e[1].s - 2 * h.s); if (same[2] && same[3]) fold = max(fold, e[2].s + e[3].s - 2 * h.s); fold *= RISE / F.look.z;
       if (fold > 0.6) m.ao = max(m.ao, (fold > 5 ? 88 : fold > 2.5 ? 65 : fold > 1.2 ? 42 : 24) / scale);
       c = shade(m, sky, float(I.wear.x & 15), scale, cell, p, S.lamps, run, onBuildings && !sunny ? 0 : 1, S.models[uint(I.high.w)].origin.w > 1);
-      if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) c = mix(c, F.ink.xyz, shadowed); } }
+      if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = mix(c, F.ink.xyz, shadowed); ssum += shadowed; } }
+      ksum += flashFactor(m.n, m.rim / (255 * max(1.0, scale))); }
     sum += float4(haze(c, p.z, cell, sky), 255); }
-  picture.write(sum / (255 * float(side * side)), uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side)); }
+  uint2 at = uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side); float n = float(side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
 
 struct Screen { float4 at [[position]]; };
 vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
-fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], texture2d<float> picture [[texture(0)]]) {
-  uint2 p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z); return picture.read(p % uint2(picture.get_width(), picture.get_height())); }
+fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], texture2d<float> picture [[texture(0)]], texture2d<float> bolt [[texture(1)]]) {
+  uint2 n = uint2(picture.get_width(), picture.get_height()); uint2 p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z) % n; float4 pix = picture.read(p); float2 bs = bolt.read(p).rg; float lift = F.bins.w * bs.r;
+  // A bolt baked into the shade lands before the shadow mix. After the mix the same lift is too bright by lift * shadow * (flash - ink).
+  if (lift > 0) { float3 c = pix.rgb * 255, flash = float3(220, 241, 255); c += max(float3(0), flash - c) * lift; c -= lift * bs.g * (flash - F.ink.xyz); pix.rgb = max(c, 0) / 255; }
+  return pix; }
