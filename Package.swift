@@ -15,7 +15,8 @@ let package = Package(
         .target(
             name: "VoxelEngine",
             path: "Sources/VoxelEngine",
-            resources: [.copy("Resources")]
+            // Shader sources are copied, not compiled: this must build on a Mac without the Metal toolchain.
+            resources: [.copy("Resources"), .copy("Shaders")]
         ),
         .testTarget(name: "VoxelEngineTests", dependencies: ["VoxelEngine"], path: "Tests/VoxelEngineTests"),
         .executableTarget(
