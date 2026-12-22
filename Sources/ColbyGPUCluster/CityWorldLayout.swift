@@ -4535,7 +4535,7 @@ extension CityEngineFeed {
     for j in 0..<3 { for i in 0..<3 { sum += field.surfaceSnow(at: .init(x: r.minX + r.width * (CGFloat(i) + 0.5) / 3, y: r.minY + r.height * (CGFloat(j) + 0.5) / 3), grade: grade) } }
     return UInt8((15 * min(1, sum / 9)).rounded()) }
   /// Boulders, shrubs and pines on the canyon's ledges: a dozen shared models. Size, shape and moss differ from one to the next, so the bank does not repeat.
-  private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon, let art = bay.paint else { return }
+  private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon else { return }; let art = bay.paint
     // Stand on the ground the engine is given: its cells do not line up with the painter's.
     let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
     func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }

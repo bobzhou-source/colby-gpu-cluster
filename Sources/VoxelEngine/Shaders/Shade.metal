@@ -109,7 +109,7 @@ struct Screen { float4 at [[position]]; };
 vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
 fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], texture2d<float> picture [[texture(0)]]) {
   uint2 p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z); uint2 n = uint2(picture.get_width(), picture.get_height()); float4 c = picture.read(p % n);
-  // Averaging four rays softens windows and trim. Give that contrast back, never beyond the brightest and darkest neighbour. Off while zooming (one ray).
-  if (F.origin.z < 2 || c.a < 1) return c; float4 low = c, high = c, sum = 0;
+  // Averaging four rays softens windows and trim. Give that contrast back, never beyond the brightest and darkest neighbour. Grows in after a zoom.
+  if (F.bins.w == 0 || c.a < 1) return c; float4 low = c, high = c, sum = 0;
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { if (!x && !y) continue; float4 e = picture.read(uint2(int2(p + n) + int2(x, y)) % n); if (e.a < 1) return c; low = min(low, e); high = max(high, e); sum += e; }
-  return clamp(c + (c - sum / 8) * 0.5, low, high); }
+  return clamp(c + (c - sum / 8) * F.bins.w, low, high); }
