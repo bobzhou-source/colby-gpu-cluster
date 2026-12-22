@@ -4511,7 +4511,7 @@ extension CityEngineFeed {
 
 // MARK: Site: ground, water, forest, street
 extension CityEngineFeed {
-  /// Heights under the voxel hills, which are models of their own: street level, river bed and canyon floor.
+  /// Heights under the voxel hills, which are models of their own: street level, river bed and the canyon with its ledges. The engine lays the rock courses on the steps.
   static func terrain(_ paths: CitySceneStaticPaths) -> SceneChange {
     let t = paths.terrain, b = t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up))
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
@@ -4520,7 +4520,8 @@ extension CityEngineFeed {
     let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
-      if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) { heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
+      if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
+        heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
       heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
@@ -4533,14 +4534,30 @@ extension CityEngineFeed {
   private func snow(_ s: Step, on r: CGRect) -> UInt8 { let field = s.world.field, grade = s.r.atmosphere.grade; var sum = 0.0
     for j in 0..<3 { for i in 0..<3 { sum += field.surfaceSnow(at: .init(x: r.minX + r.width * (CGFloat(i) + 0.5) / 3, y: r.minY + r.height * (CGFloat(j) + 0.5) / 3), grade: grade) } }
     return UInt8((15 * min(1, sum / 9)).rounded()) }
-  /// Canyon walls, boulders and pines, sixteen units of bay to a model.
-  private func canyon(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
-    var tiles: [SIMD2<Int>: [CanyonArtwork.Solid]] = [:]; let side: Float = 16, u = Float(CityScale.groundTexelsPerWorldUnit)
-    for b in art.solids { tiles[.init(Int((b.low.x / side).rounded(.down)), Int((b.low.y / side).rounded(.down))), default: []].append(b) }
-    for (n, k) in tiles.keys.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }).enumerated() { let all = tiles[k]!, o = SIMD3(Float(k.x) * side, Float(k.y) * side, 0)
-      var h: UInt64 = 0xcbf29ce484222325 // The shore follows the machines, so the name follows the shape.
-      for b in all { for v in [b.low.x, b.low.y, b.low.z, b.high.x, b.high.y, b.high.z] { h = (h ^ UInt64(v.bitPattern)) &* 0x100000001b3 }; h = (h ^ UInt64(b.tone.rawValue)) &* 0x100000001b3 }
-      place(.terrain, "canyon", n, model("canyon.\(String(h, radix: 36))") { .solids(all.map { (($0.low - o) * u, ($0.high - o) * u, CityVoxelCivic.hex($0.tone.pigment(.clear)), Self.material($0.tone)) }) }, o, snow: snow(s, on: .init(x: CGFloat(o.x), y: CGFloat(o.y), width: CGFloat(side), height: CGFloat(side))), casts: false, solid: true) } }
+  /// Boulders, shrubs and pines on the canyon's ledges: a dozen shared models. Size, shape and moss differ from one to the next, so the bank does not repeat.
+  private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon, let art = bay.paint else { return }
+    // Stand on the ground the engine is given: its cells do not line up with the painter's.
+    let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
+    func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }
+      return at(.init(x: p.x, y: p.y), max(CanyonTerrain.waterZ, min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
+    typealias Part = (half: Float, low: Float, high: Float, shift: SIMD2<Float>, top: CanyonArtwork.Tone, east: CanyonArtwork.Tone, south: CanyonArtwork.Tone)
+    // Proportions are the painter's, in units of the model's own width.
+    func build(_ width: CGFloat, _ parts: [Part]) -> CityVoxelStack { let u = Float(width * CityScale.groundTexelsPerWorldUnit)
+      return .solids(parts.flatMap { p -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
+        let l = SIMD3(p.shift.x - p.half, p.shift.y - p.half, p.low) * u, h = SIMD3(p.shift.x + p.half, p.shift.y + p.half, p.high) * u
+        return [(l, h, p.south), (SIMD3(h.x - 1, l.y, l.z), h, p.east), (SIMD3(l.x, l.y, h.z - 1), h, p.top)].map { ($0.0, $0.1, CityVoxelCivic.hex($0.2.pigment(.clear)), Self.material($0.2)) } }) }
+    for (n, g) in art.growths.enumerated() { let slim = g.height / g.width, name: String, size: CGFloat, parts: [Part]
+      switch g.kind {
+      case .boulder(let moss): let step = min(5, max(1, (slim * 2).rounded())), h = Float(step / 2), a = 0.54 * h
+        (name, size) = ("boulder.\(Int(step)).\(moss)", 0.45)
+        parts = [(0.73, 0, a, .zero, moss ? .moss : .gravel, .basalt, .slate), (0.44, a, h, .init(-0.19, -0.12), moss ? .grassLight : .quartz, .slate, .gravel)]
+      case .shrub: (name, size) = ("shrub", 0.9)
+        parts = [(0.5, 0, 0.22, .zero, .coniferCap, .coniferDark, .conifer), (0.275, 0.22, 0.42, .zero, .coniferTip, .conifer, .conifer)]
+      case .pine: let step = min(8, max(5, (slim * 2).rounded())), h = Float(step / 2)
+        (name, size) = ("pine.\(Int(step))", 0.9)
+        parts = [(0.12, 0, 0.22 * h, .zero, .trunk, .trunk, .trunk)] + [(0.49, 0.20, 0.46), (0.37, 0.46, 0.73), (0.25, 0.73, 0.91), (0.13, 0.91, 1)].map { ($0.0, $0.1 * h, $0.2 * h, .zero, .coniferTip, .coniferDark, .conifer) } }
+      place(.terrain, "canyon", n, model("canyon.\(name)") { build(size, parts) }, foot(g.foot), scale: g.width / size, snow: snow(s, at: .init(x: g.foot.x, y: g.foot.y)), casts: false, solid: true) } }
+  private func snow(_ s: Step, at p: CGPoint) -> UInt8 { UInt8((15 * min(1, s.world.field.surfaceSnow(at: p, grade: s.r.atmosphere.grade))).rounded()) }
   private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
       place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, snow: snow(s, on: c.box.footprint), casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
