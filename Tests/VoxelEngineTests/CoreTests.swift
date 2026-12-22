@@ -51,11 +51,12 @@ final class CoreTests: XCTestCase {
     /// A caster far taller than its neighbours must be found from every point of its shadow, not only near its foot.
     func testTallTowersShadeDistantGround() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let rays = r.engine.keptRays(), v = View(r.camera)
         for reach in [2, 5, 7] as [Float] { let p = SIMD3<Float>(2.2 - 0.6 * reach, 2.1 + 0.7 * reach, 6 / 36), at = Extent(low: p * texels, high: p * texels).projected.low, q = SIMD2<Int>(((at - View.base) / v.sample).rounded(.down)), ray = rays(q.x, q.y)
-            guard abs(ray.s * RISE - p.z * texels) < 3 else { continue }; XCTAssertEqual(ray.info >> 31, 0, "ground \(reach) units down the shadow is lit") } }
+            XCTAssertEqual(ray.s * RISE, p.z * texels, accuracy: 3, "the point \(reach) units down the shadow is hidden"); XCTAssertEqual(ray.info >> 31, 0, "ground \(reach) units down the shadow is lit") } }
     private let RISE: Float = 2 * 3.4 / 5.5
 
-    func testPickAnswersWithWhatThePixelShows() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let top = Extent(low: SIMD3(80, 80, 400), high: SIMD3(80, 80, 400)).projected.low
-        let point = CGPoint(x: CGFloat(top.x) * r.camera.scale + r.camera.translation.width, y: CGFloat(top.y) * r.camera.scale + r.camera.translation.height); guard point.y > 0, point.x > 0 else { return XCTFail("the tower's roof is off screen: \(point)") }
+    func testPickAnswersWithWhatThePixelShows() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55), top = Extent(low: SIMD3(80, 80, 400), high: SIMD3(80, 80, 400)).projected.low
+        r.camera.translation = CGSize(width: 80 - CGFloat(top.x) * 2.55, height: 50 - CGFloat(top.y) * 2.55); r.settle()
+        let point = CGPoint(x: CGFloat(top.x) * r.camera.scale + r.camera.translation.width, y: CGFloat(top.y) * r.camera.scale + r.camera.translation.height)
         XCTAssertEqual(r.engine.query.pick(point, camera: r.camera)?.tag, 77); XCTAssertEqual(r.engine.query.support(SIMD3(-1, -1, 3)).instance, 1) }
 
     func testNothingChangedDrawsNothingNew() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let p = r.picture, f = r.frame(); XCTAssertEqual(f.tracedPixels, 0); XCTAssertFalse(f.refining); XCTAssertEqual(r.picture, p) }
