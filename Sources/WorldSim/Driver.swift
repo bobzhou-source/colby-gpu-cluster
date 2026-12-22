@@ -39,8 +39,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     private let solids: SolidWorld
     private var world: (any Simulation)?, ground: CityGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0
 
-    public convenience init(_ hooks: Hooks) { self.init(hooks, solids: SolidWorld(), automatic: true) }
-    /// Without `automatic` nothing happens until `beat` is called.
+    /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
+    public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic) }
     init(_ hooks: Hooks, solids: SolidWorld, automatic: Bool) { (self.hooks, self.solids, self.automatic) = (hooks, solids, automatic) }
     deinit { timer?.cancel() }
 
@@ -89,6 +89,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     // MARK: The beat
 
+    /// Without `automatic`: take every step up to now, and return when they are done.
+    public func catchUp() { queue.sync { beat() } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
         typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: CityGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?)
@@ -109,7 +111,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         // With reduced motion everyone stands still; only news moves them.
         if truth.reduceMotion, !cut, !told, mail.cues.isEmpty { return }
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
-        for _ in 0..<2 where due <= now + 0.004 { let start = hooks.now()
+        for _ in 0..<(automatic ? 2 : 100_000) { guard due <= now + 0.004 else { break } 
+            let start = hooks.now()
             solids.tick(); world.step(input); input.cues = []; finish(world)
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt

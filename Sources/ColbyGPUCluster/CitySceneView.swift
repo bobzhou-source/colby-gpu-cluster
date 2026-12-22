@@ -4,6 +4,7 @@ import os
 import QuartzCore
 import SwiftUI
 import VoxelEngine
+import WorldSim
 
 enum CityBubbleTiming {
     static let lifetime: TimeInterval = 4, fadeDuration: TimeInterval = 0.5
@@ -1774,18 +1775,31 @@ final class CityEngine: @unchecked Sendable { // immutable
 /// a publication the view never shows still leaves its changes here, so the engine misses nothing.
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var changes: [SceneChange] = [], targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed? }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps? }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
-    private let feed = CityEngineFeed(), box = OSAllocatedUnfairLock(uncheckedState: Box())
+    private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
+    /// The people, on their own queue. Every change of the scene goes through here, so they stand on what is drawn.
+    let life: SimDriver
+    private var dressed = false, layout: UUID?
+    /// A clock of one's own keeps time by hand, for captures.
+    init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
+        life = SimDriver(.init(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
+            guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
+            world.withCrowd { rows in _ = crowd.step(capacity: max(rows.count, 12_000), at: time, duration: duration) { out in
+                rows.withMemoryRebound(to: CrowdBody.self) { _ = out.update(fromContentsOf: $0) }; return rows.count } }
+        }, automatic: clock == nil) }
+    /// Where the people are drawn.
+    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; box.withLockUnchecked { [crowd = world.crowd] in $0.crowd = crowd } }
     func step(_ input: CityEngineFeed.Input) {
-        let restart = box.withLockUnchecked { b in defer { b.restart = false }; if b.restart { b.changes = [] }; return b.restart }
+        let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset() }
         let changes = feed.update(input), targets = feed.targets
-        box.withLockUnchecked { b in
-            // The view asked for a fresh start meanwhile: these belong to the scene it dropped.
-            guard !b.restart else { return }
-            b.changes += changes; b.targets = targets
+        if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }
+        life.post(changes, whole: restart)
+        life.tell(CityEngineFeed.truth(input))
+        if layout != input.paths.agentLayoutID { layout = input.paths.agentLayoutID; life.settle(on: CityEngineFeed.ground(input)) }
+        box.withLockUnchecked { b in b.targets = targets
             guard b.followed != nil else { return }
             for change in changes { switch change {
                 case let .put(id, now) where now.tag == b.followed!.tag && (b.followed!.part == nil || b.followed!.part!.id == id): carry(&b.followed!, id, now.position)
@@ -1796,10 +1810,10 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     func touch(_ tag: UInt32, at: SIMD3<Float>) { box.withLockUnchecked { $0.touched = .init(tag: tag, at: at) } }
     func follow() { box.withLockUnchecked { $0.followed = $0.touched } }
     var followed: SIMD3<Float>? { box.withLockUnchecked { $0.followed?.at } }
-    func take() -> [SceneChange] { box.withLockUnchecked { b in defer { b.changes = [] }; return b.restart ? [] : b.changes } }
+    func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
-    func restart() { box.withLockUnchecked { $0 = Box(restart: true) } }
+    func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd) } }
 }
 /// What one engine frame shows. The view and the harness fill in the same thing.
 @MainActor struct EngineScene {
@@ -1815,6 +1829,9 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     struct Tip: Equatable { let text: String, at: CGPoint, opacity: Double, pointer: Bool, avoiding: [CGRect] }
     var renderer: CityRenderer { CityRenderer(scape: scape, staticPaths: paths, reduceMotion: still, densityStages: stages, isInteracting: interacting) }
     var lens: Camera { .init(scale: camera.scale, translation: camera.translation, viewport: viewport, displayScale: scale) }
+    /// The ground in view from where single people can be told apart; there the simulation keeps them from standing in each other.
+    var closeUp: (low: SIMD2<Float>, high: SIMD2<Float>)? { guard camera.scale * scale >= 3 else { return nil }
+        let r = IsoProjection.groundWindow(CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)); return (.init(Float(r.minX), Float(r.minY)), .init(Float(r.maxX), Float(r.maxY))) }
     var pixels: (w: Int, h: Int) { (Int(ceil(viewport.width * scale)), Int(ceil(viewport.height * scale))) }
 
     /// Everything the sky's picture depends on. Clouds step by whole points and stars eight times a second, so most frames match the last.
@@ -1865,9 +1882,14 @@ extension EngineScene {
     private var worldChanged = false, paved: CityLayerImage?
     /// The harness draws on the main thread and may wait for the shaders.
     static let capture = CityEngine().flatMap { EngineStage($0) }
-    private lazy var feed = CityEngineFeed()
-    /// Captures step the world themselves, one frame at a time.
-    func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { apply(feed.update(input)); return image(scene, time: scene.frame.beat) }
+    /// Captures step the world themselves, one frame at a time, and find the city's day already under way.
+    private let clock = OSAllocatedUnfairLock(initialState: 0.0)
+    private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
+    private static let warmth = 30.0
+    private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
+        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp() }
+        clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }
+    func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { feeder.step(input); live(scene); apply(feeder.take()); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
     func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true; populated = true } }
     private(set) var populated = false
@@ -1900,19 +1922,20 @@ extension EngineScene {
     /// The popover closed. Keep nothing that can be made again.
     func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep(); populated = false }
 
-    /// Milliseconds one simulation step costs once everything has loaded: telling the feed, the main thread, and the GPU. Nil: no target.
-    func bench(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> (feed: Double, cpu: Double, gpu: Double)? {
+    /// Milliseconds one publication costs once everything has loaded: telling the feed, the people's steps since the last, the main thread, and the GPU. Nil: no target.
+    func bench(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> (feed: Double, life: Double, cpu: Double, gpu: Double)? {
         let (w, h) = scene.pixels
         if benched == nil { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
             (d.usage, d.storageMode) = ([.renderTarget, .shaderRead, .shaderWrite], .private); benched = engine.queue.device.makeTexture(descriptor: d) }
         guard let target = benched, let commands = engine.queue.makeCommandBuffer() else { return nil }
-        let start = CACurrentMediaTime(), changes = feed.update(input), told = CACurrentMediaTime()
-        apply(changes)
+        let start = CACurrentMediaTime(); feeder.step(input)
+        let told = CACurrentMediaTime(); live(scene)
+        let lived = CACurrentMediaTime(); apply(feeder.take())
         _ = draw(scene, into: target, time: scene.frame.beat, budget: 6, commands)
         commands.commit()
         let drawn = CACurrentMediaTime()
         commands.waitUntilCompleted()
-        return ((told - start) * 1000, (drawn - told) * 1000, (commands.gpuEndTime - commands.gpuStartTime) * 1000) }
+        return ((told - start) * 1000, (lived - told) * 1000, (drawn - lived) * 1000, (commands.gpuEndTime - commands.gpuStartTime) * 1000) }
     private var benched: MTLTexture?
     /// Milliseconds a capture may spend per pass: enough to finish every tile.
     private static let unhurried = 10_000.0
@@ -1983,6 +2006,7 @@ private struct EngineCity: NSViewRepresentable {
                 guard let engine = await CityEngine.ready, let self else { return }
                 self.metal.device = engine.queue.device
                 self.stage = EngineStage(engine)
+                if let stage = self.stage { self.feeder?.populate(stage.world) }
                 self.touch()
             }
         }
@@ -1998,7 +2022,8 @@ private struct EngineCity: NSViewRepresentable {
         override func layout() { super.layout(); resize() }
         override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); resize() }
         func update(_ city: EngineCity) {
-            (boundary, feeder) = (city.boundary, city.feeder)
+            boundary = city.boundary
+            if feeder !== city.feeder { feeder?.life.hide(); feeder = city.feeder; if let stage { city.feeder.populate(stage.world) } }
             (scene, pulse, period, gliding) = (city.scene, city.live ? city.pulse : nil, city.cadence, city.gliding)
             rig = city.rig; rig?.surface = self
             if live != city.live { live = city.live; live ? wake() : rest() }
@@ -2010,9 +2035,10 @@ private struct EngineCity: NSViewRepresentable {
             let display = displayLink(target: self, selector: #selector(refresh(_:)))
             display.add(to: .main, forMode: .common)
             (link, due) = (display, 0)
+            feeder?.life.show()
         }
         /// Closed: no link, no buffers, no work. The layer keeps the last picture, so opening again starts from it.
-        private func rest() { link?.invalidate(); link = nil; tracking = nil; stage?.sleep(); feeder?.restart() }
+        private func rest() { link?.invalidate(); link = nil; tracking = nil; feeder?.life.hide(); stage?.sleep(); feeder?.restart() }
         func stop() { rest(); pulse = nil; scene = nil; live = false }
         private func touch() { dirty = true }
         func follow(_ camera: CityCamera) { tracking = camera; touch() }
@@ -2034,7 +2060,8 @@ private struct EngineCity: NSViewRepresentable {
         }
         @objc private func refresh(_ link: CADisplayLink) {
             // Fully covered by other windows, or on another desktop: nothing to show, so nothing to do.
-            guard window?.occlusionState.contains(.visible) == true else { moving = 0; if link.preferredFrameRateRange.preferred != 1 { link.preferredFrameRateRange = .init(minimum: 1, maximum: 2, preferred: 1) }; return }
+            guard window?.occlusionState.contains(.visible) == true else { moving = 0; feeder?.life.hide(); if link.preferredFrameRateRange.preferred != 1 { link.preferredFrameRateRange = .init(minimum: 1, maximum: 2, preferred: 1) }; return }
+            feeder?.life.show()
             let tick = link.targetTimestamp, publish = tick + 0.0005 >= due
             if publish { due += period; if due <= tick { due = tick + period } }
             pulse?(publish, FrameTime(target: tick, mediaNow: CACurrentMediaTime(), wallNow: .now))
@@ -2047,6 +2074,7 @@ private struct EngineCity: NSViewRepresentable {
             guard live, var scene, let stage, inFlight < 2, bounds.width > 0 else { return }
             scene.camera = rig?.target ?? tracking ?? scene.camera
             (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
+            feeder?.life.look(at: scene.closeUp)
             tracking = nil
             let changes = feeder?.take() ?? []
             if !changes.isEmpty { log?.count(changes); stage.apply(changes); dirty = true }

@@ -5099,38 +5099,15 @@ extension CityEngineFeed {
       blocks.append(span.bounds)
       func sync(_ id: String) -> Int { AccretionWord(axes: s.field.directives.sites[id]?.axes ?? .zero).bucket(.sync) }
       let tray = max(sync(l.sourcePlotID), sync(l.destinationPlotID)), name = "link.\(l.jobID).\(l.sourcePlotID).\(l.destinationPlotID)", hit = CityHitTarget.telemetryLink(l.jobID), n = max(1, Int(ceil(span.length / 18)))
-      let stalled = data[l.sourcePlotID]?.isStalled == true || data[l.destinationPlotID]?.isStalled == true, go = !s.still && !stalled, use = max(data[l.sourcePlotID]?.activity.measuredCompute ?? 0, data[l.destinationPlotID]?.activity.measuredCompute ?? 0)
-      let crew = stalled ? 0 : min(span.length > 7 ? 2 : 1, s.frame.activeCrewByPlot[l.sourcePlotID, default: 0] + s.frame.activeCrewByPlot[l.destinationPlotID, default: 0]), seed = cityStableByteHash(l.jobID), start = Double(seed & 31) / 32, speed = 1.25 + 1.05 * use
       for i in 0..<n { let part = n == 1 ? span : span.section(i, of: n), key = "skybridge.\(part.alongX).\(part.run).\(part.drop).\(light.bucket)", q = at(part.start)
         place(.skybridge, name + ".back", i, model(key) { part.stack(front: false, light: light) }, q, solid: true, hit: hit); place(.skybridge, name + ".front", i, model(key + ".vault") { part.stack(front: true, light: light) }, q, hit: hit)
-        if tray > 0 { place(.skybridge, name + ".tray", i, model(key + ".tray.\(tray)") { part.conduitTray(syncBucket: tray) }, q) } }
-      let yaw = CityVoxelStack.angleStep(heading: atan2(span.end.y - span.start.y, span.end.x - span.start.x))
-      for w in 0..<crew { let t = Motion.cycle(go ? s.time * speed / (2 * Double(span.length)) + start + Double(w) * 0.5 : 0.18 + Double(w) * 0.48, period: 1), u = CGFloat(min(1 - 0.000_001, 1 - abs(2 * t - 1))), rate = min(speed / Double(CityFootfall.cycleLength(.walk, seed: seed &+ w)), CityFootfall.maxCyclesPerSecond)
-        let actor = CityVoxelActors(role: .worker, state: go ? .walk : .wait, angle: (yaw + (t >= 0.5 ? 8 : 0)) & 15, seed: seed &+ w, phase: start + Double(w), field: s.field, reduceMotion: !go, gaitPhase: s.time * rate + start + Double(w) * 0.5), i = min(n - 1, Int(u * CGFloat(n))), part = n == 1 ? span : span.section(i, of: n)
-        place(.person, name + ".worker", w, pose(actor.key, actor.build), at(part.foot(u * CGFloat(n) - CGFloat(i), lane: w == 0 ? -5 : 5)), yaw: actor.angle) } } }
+        if tray > 0 { place(.skybridge, name + ".tray", i, model(key + ".tray.\(tray)") { part.conduitTray(syncBucket: tray) }, q) } } } }
 }
 
-// MARK: Cast: people, vehicles, giants and combat
+// MARK: Cast: vehicles, giants, crews and what they do
 // Read straight from the published frame and kept apart from the site above, so another simulation can take its place.
 extension CityEngineFeed {
-  private func cast(_ s: Step) { people(s); vehicles(s); leisure(s); giants(s); crews(s); if !s.frame.directives.shroud { combat(s) } }
-
-  /// One model per pose, not per limb. A walk is a few dozen whole-texel poses that everyone in the same clothes shares,
-  /// so a person costs one instance and one put per step taken; limbs would cost six of each and joints the art does not have.
-  private func people(_ s: Step) { let policy = s.field.policy, far = s.detail.person != .full // Too small for legs to show: one pose per outfit.
-    for a in s.frame.agents where a.activity != .watercraft && !a.shelteredIndoors && a.opacity > 0 && !(a.seatedCamper && a.state == .sit && !policy.campersOutside) {
-      let actor = CityVoxelActors(agent: a, field: s.field, reduceMotion: s.still || far), hit = CityHitTarget.agent(a.id), name = "agent." + a.id
-      if let lift = a.scaffoldLift { cradle(s, name, .person, lift, rider: actor, hit: hit); continue }
-      let p = at(a.pose.foot), scale = actor.bodyScale
-      if a.care?.pose == .stretcherLie { place(.person, name + ".stretcher", model("triage.stretcher") { CityVoxelProps.stretcher() }, p, yaw: actor.angle + 4) }
-      var key = actor.key, build = actor.build
-      if let lean = a.tilt, abs(lean) > 7 { // Thrown bodies turned on screen; here they lean by whole steps of fifteen degrees along whichever side faces right.
-        let n = Int((lean / 15).rounded()), side = CityVoxelStack.rotated(.init(1, 0, 0), angle: actor.angle), across = side.x - side.y, along = CityVoxelStack.rotated(.init(0, 1, 0), angle: actor.angle), other = along.x - along.y, axis = abs(across) >= abs(other) ? 0 : 1, sign: Float = (axis == 0 ? across : other) < 0 ? -1 : 1
-        let whole = build; key += ":lean\(n).\(axis).\(sign < 0)"; build = { whole().bent(hinge: 0, angle: Float(n) * sign * .pi / 12, axis: axis) } }
-      place(.person, name, pose(key, build), p, yaw: actor.angle, scale: scale, opacity: a.opacity, casts: a.tilt == nil, hit: hit)
-      if case let .mutation(t, strain)? = a.effect, t < 1 { plume(name + ".change", .glow, p, .init(0, 0, 0.9), 0.2, 0.9, strength: 0.8 * (1 - t), rate: 0, color: strain == .outbreak ? 0x64D028 : strain == .abyssal ? 0x367764 : 0xAC6334, age: t) }
-      else if a.strain == .outbreak, a.state == .shambleZombie, a.appearanceSeed % 4 == 0 { plume(name + ".spores", .smoke, p, .init(0.3, 0.1, 0.9), 0.2, 0.45, strength: 0.35, rate: 0.36, color: 0x94A954) }
-      if a.remains == nil, a.tilt == nil, a.archetype != .corgi, s.frame.atmosphere.chill > 0.05 { plume(name + ".breath", .steam, p + .init(0, 0, Float(actor.height * 0.83)), .init(0, 0, Float(0.18 + 0.42 * s.frame.atmosphere.chill)), 0.03, 0.1, strength: s.frame.atmosphere.chill * 0.4, rate: 0.62) } } }
+  private func cast(_ s: Step) { vehicles(s); leisure(s); giants(s); crews(s); if !s.frame.directives.shroud { combat(s) } }
 
   /// One model per look: paint, cargo and which lamps are on. Wheels never turned in the old art either.
   private func car(_ s: Step, _ c: CityVehicle, _ hit: CityHitTarget?) { let on = c.queueLights(night: s.field.policy.headlightLamp > 0, at: Motion.date(s.frame.beat), still: s.still)
@@ -5154,24 +5131,15 @@ extension CityEngineFeed {
 
   private func leisure(_ s: Step) { typealias Props = CityVoxelProps; typealias Extent = CityScale.Prop
     guard s.frame.policy.lawnLeisureOpacity > 0 else { return }
-    let fade = s.frame.policy.lawnLeisureOpacity, time = s.time, r = s.r, paths = s.input.paths; var players: [String: [CityAgentFrame]] = [:]
-    for a in s.frame.agents where !a.shelteredIndoors && a.opacity > 0 { if let id = a.plotID, a.activity == .kite || a.activity == .dogWalk || a.activity == .ballGame { players[id, default: []].append(a) } }
+    let fade = s.frame.policy.lawnLeisureOpacity, r = s.r, paths = s.input.paths
     for p in s.input.scape.sortedPlots where !p.isCivic && p.mode != .closed && r.vacantLot(for: p) == nil && r.ruinTier(for: p)?.dark != true && !r.power.wear(for: p.id).shellLost {
       guard let c = paths.placement.activities[p.id], !r.ruinClearsLeisure(at: .init(x: c.x, y: c.y)), paths.worldLayout.surface(for: c.footprint, condition: r.roadCondition) == (c.z > 0 ? .activePlaza : .dryMeadowAboveValley) else { continue }
-      let here = players[p.id] ?? [], q = Self.at(c.x, c.y, c.z), id = p.id
+      let q = Self.at(c.x, c.y, c.z), id = p.id
       func prop(_ name: String, _ key: String, _ at: SIMD3<Float>, yaw: Int = 0, hit: CityHitTarget? = nil, _ build: () -> CityVoxelStack) { place(.leisure, name + "." + id, model(key, build), at, yaw: yaw, opacity: fade, hit: hit) }
       func off(_ d: CGPoint) -> SIMD3<Float> { q + .init(Float(d.x), Float(d.y), 0) }
       switch c.kind {
       case .picnic: prop("blanket", "prop.picnic.blanket.voxel", q, hit: .picnic(id), Props.picnicBlanket); prop("basket", "prop.picnic.basket.voxel", q + .init(0, 0, Float(Extent.picnicBlanket.height)), yaw: 1, hit: .picnic(id), Props.picnicBasket)
-      case .kite: guard s.field.policy.kitesFlying, let who = here.first(where: { $0.activity == .kite }) else { continue }
-        let wind = 0.65 + 1.6 * s.wind, hz = wind / (2 * .pi), seed = Double(cityStableByteHash("\(id)-kite") & 7), x = c.x + 1.6 + 1.1 * CGFloat(Motion.wave(time, hz: 0.8 * hz, phase: seed)), z = c.z + 4.6 + 0.4 * CGFloat(Motion.wave(time, hz: 1.7 * hz, phase: seed)), n = Int(time * 5 * wind) & 3
-        prop("kite", "prop.kite.voxel.\(n)", Self.at(x, c.y - 0.6, z - CityScale.world(Props.kiteTailTexels) - Extent.kite.height / 2), yaw: 14, hit: .activity(c.kind)) { Props.kite(frame: n) }
-        rope("kite.string." + id, Self.at(who.x, who.y + CityScale.world(4), who.z + CityScale.humanHeight * 0.46), Self.at(x, c.y - 0.6, z), 0x282C3E)
-      case .dogWalk: guard let dog = here.first(where: { $0.archetype == .corgi }), let owner = here.first(where: { $0.id == dog.partnerID }) else { continue }
-        let a = CGFloat(dog.angle ?? 0) * .pi / 8, u = CityScale.world(1); rope("leash." + id, Self.at(owner.x, owner.y, owner.z + CityScale.humanHeight * 0.55), Self.at(dog.x + cos(a) * 2 * u, dog.y + sin(a) * 2 * u, dog.z + 3 * u), 0x282C3E)
-      case .ballGame: guard here.count == 2 else { continue }
-        let cycle = Motion.cycle(time * 0.55, period: 1), t = s.still ? 0.5 : CGFloat(1 - abs(2 * cycle - 1)), (w, e) = here[0].x < here[1].x ? (here[0], here[1]) : (here[1], here[0])
-        prop("ball", "prop.playball", Self.at(w.x + t * (e.x - w.x), w.y + t * (e.y - w.y), c.z + 0.36 + 5 * t * (1 - t) - Extent.playBall.height / 2), hit: .activity(c.kind), Props.playBall)
+      case .kite, .dogWalk, .ballGame: continue // Played by people, and those come from the simulation now.
       case .gardening: prop("can", "prop.wateringcan", off(CityRenderer.wateringCanOffset), yaw: 1, Props.wateringCan); prop("bed", "prop.gardenbed", off(CityRenderer.gardenBedOffset), hit: .activity(c.kind), Props.gardenBed) } } }
 
   /// Giants are already jointed in the art: a few large parts that are cheaper to move than to rebuild.
@@ -5248,7 +5216,6 @@ extension CityEngineFeed {
         continue }
       let spin = c.phase == .idle ? Curve.ss(0.15, 0.55, c.commit) : 1, m = CityVoxelHelicopter(fire: c.role == .fire, beat: beat * spin, still: s.still, hover: c.deployed)
       place(.aircraft, c.id, pose(m.key, m.sculpt), p, yaw: yaw, scale: CityVoxelHelicopter.scale)
-      for b in w.motion.bodies where b.slot == c.slot && b.winching { rope("winch.\(c.id).\(b.member)", p, w.winchPoint(b, c, air), 0x282B36, 0xE2C691) }
       if c.role == .military, c.deployed, let aim = air.gunAim ?? c.thermal { let lens = m.socket(13, 0, 4, at: c.position(w.alpha).cityAnchor(c.height(w.alpha)), angle: yaw); beam("cone." + c.id, at(lens), at(aim), 0.05, 1.1, 0xFCFFD1, 0.39 * (0.35 + 0.65 * s.night)) } }
     for (i, base) in field.barrierBases { let c = field.center(i), mask = field.barrierMask(i), ring = field.perimeterRects[Int(field.barrierOwner[i] ?? 0)]
       for axis in 0..<2 { guard let (lo, hi) = field.barrierStrip(mask, axis: axis) else { continue }
@@ -5271,7 +5238,7 @@ extension CityEngineFeed {
       if t < 1 { plume("splash", i, w.field.heat[Int(p.cell)] > 0 ? .steam : .spray, p.position(Double(p.land)), .init(0.62, 0.62, 0.8), 0.13, 0.35, strength: 0.8 * (1 - t), rate: 0, color: p.kind == .decon ? 0x8CFFFF : 0, age: t) } }
     for b in w.blasts { let age = max(0, b.age + Float(WorldClock.dt) * Float(w.alpha - 1)), t = Double(b.r / max(0.01, b.rMax))
       plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t)); plume("blast.flash", Int(b.id), .glow, b.o, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(b.e * 0.35)), rate: 0, color: b.heat > 0.7 ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35))) }
-    for (i, e) in w.motion.events.enumerated() where e.kind != .turn { let age = (Double(w.step - e.step) + w.alpha) * WorldClock.dt, heavy = e.kind == .blast, splash = e.kind == .splash, shot = e.kind == .rifle || heavy || e.kind == .miss, length = splash ? 0.76 : heavy ? 0.54 : 0.35
+    for (i, e) in w.motion.events.enumerated() where e.kind == .blast || e.kind == .breach || e.kind == .splash { let age = (Double(w.step - e.step) + w.alpha) * WorldClock.dt, heavy = e.kind == .blast, splash = e.kind == .splash, shot = e.kind == .rifle || heavy || e.kind == .miss, length = splash ? 0.76 : heavy ? 0.54 : 0.35
       guard (0..<length).contains(age) else { continue }
       if shot, age < 0.14, !s.still { beam("tracer.\(i)", e.from, e.to, 0.03, heavy ? 0.08 : 0.05, 0xFFE87A, 1); plume("muzzle", i, .glow, e.from, simd_normalize(e.to - e.from + .init(0, 0, 1e-4)) * (heavy ? 1.15 : 0.72), 0.12, 0.3, strength: 1 - age / 0.14, rate: 0, color: 0xFF6B1A, age: age / 0.14) }
       plume("contact", i, splash ? .spray : e.kind == .miss || e.kind == .breach ? .dust : .smoke, e.to, splash ? .init(1.6, 1.6, 1.5) : heavy ? .init(1.2, 1.2, 0.65) : .init(0.55, 0.55, 0.65), 0.1, 0.38, strength: 1 - age / length, rate: 0, color: heavy ? 0xFF8F32 : 0, age: age / length) } }
@@ -5373,4 +5340,49 @@ extension CityEngineFeed {
       if let used = pulse.atWork[block.node.name] { m.atWork = min(m.residents, used) }
       else { m.atWork = 0; if m.site != .down && m.site != .closed { m.site = .unknown } }
       return m } }
+}
+
+// MARK: The crowd's clothes
+/// The figures the simulated crowd is drawn with: ordinary models the engine keeps, and which of them a body wears in each posture.
+/// Few cuts and many dyes: what sets people apart is their colours, and every pose on screen costs the engine a sheet.
+struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
+  static let shared = CityWardrobe()
+  private init() { typealias Figure = CityVoxelActors
+    var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = []
+    let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
+    let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
+    func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, _ builds: [[Figure]]) {
+      let frames = builds.map { $0.map { f -> ModelID in let id = "crowd." + f.key
+        if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth
+          if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
+          models.append(.define(id, boxes)) }
+        return id } }
+      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : [])) } } }
+    func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
+    // Everyone keeps their cut in every posture, so the lists below are in one order.
+    typealias Cut = (role: AgentArchetype, seed: Int)
+    let town: [Cut] = [(.visitor, 0), (.researcher, 1), (.visitor, 3), (.visitor, 6), (.researcher, 11), (.visitor, 13)], crew: [Cut] = [(.worker, 0), (.worker, 5)]
+    for (kinds, cuts, dyed) in [([.civilian], town, true), ([.worker], crew, false)] as [([BodyKind], [Cut], Bool)] {
+      func all(_ postures: [Posture], _ make: (Cut) -> [Figure]) { wear(kinds, postures, dyed: dyed, cuts.map(make)) }
+      all([.standing, .aiming, .grabbed]) { [.init(crowd: $0.role, .wait, seed: $0.seed)] }
+      all([.walking, .wading, .climbing]) { c in cycle(8) { .init(crowd: c.role, .walk, seed: c.seed, frame: $0, of: 8) } }
+      all([.running]) { c in cycle(8) { .init(crowd: c.role, .sprintPanic, seed: c.seed, frame: $0, of: 8) } }
+      all([.staggered, .rising]) { [.init(crowd: $0.role, .cower, seed: $0.seed)] }
+      all([.seated]) { [.init(crowd: $0.role, .sit, seed: $0.seed)] }
+      all([.working, .striking]) { c in cycle(4) { .init(crowd: c.role, .workRepair, seed: c.seed, frame: $0, of: 4) } }
+      all([.down, .dead]) { [.init(crowd: $0.role, .idle, seed: $0.seed, remains: .fresh)] } }
+    wear([.dog], [.standing, .seated], [0, 1].map { [.init(crowd: .corgi, .sit, seed: $0)] })
+    wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
+    let ill = [0, 3, 5, 10]
+    wear([.zombie, .runner], [.standing], ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
+    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.down, .dead, .rising], ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
+    for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
+      func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, [2, 7].map(make)) }
+      all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }
+      all([.aiming, .striking, .working]) { v in cycle(duty == .fire ? 2 : 1) { .init(crowd: .worker, duty == .fire ? .work : .idle, seed: v, frame: $0, of: 2, duty: duty, hazmat: suit, aiming: duty == .fire) } }
+      all([.walking, .wading, .climbing]) { v in cycle(8) { .init(crowd: .worker, .walk, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
+      all([.running]) { v in cycle(8) { .init(crowd: .worker, .sprintPanic, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
+      all([.down, .dead]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
+    (self.models, self.costumes) = (models, costumes) }
 }
