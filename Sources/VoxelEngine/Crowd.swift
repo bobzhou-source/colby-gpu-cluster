@@ -153,7 +153,7 @@ final class CrowdPass {
     /// What became of the newest step on its way to the picture. The GPU must be idle.
     func census(_ v: View?, _ world: World, _ ray: (Int, Int) -> Ray) -> String {
         let defined = poses.filter { world.modelNumber($0.id) != nil }.count, resident = poses.filter { p in world.modelNumber(p.id).map { world.store.resolve($0, 0).record != 0 } ?? false }.count, sheets = poses.filter { $0.sheet.offset != .max }.count
-        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced in \(used * 8 >> 20) MB"
+        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced in \((used * 8) >> 20) MB"
         guard let step = steps.held() else { return "no step; \(looks)" }; defer { steps.finished(nil, step) }
         var living = 0, dressed = 0, seen = 0, hidden = 0, grounded = 0, off: [Float] = [], bins: [SIMD2<Int>: Int] = [:]
         for b in step.rows where b.generation != 0 { living += 1; guard pose(b) != nil else { continue }; dressed += 1; let at = Self.place(b); bins[SIMD2(Int(at.x / texels / 8), Int(at.y / texels / 8)), default: 0] += 1
