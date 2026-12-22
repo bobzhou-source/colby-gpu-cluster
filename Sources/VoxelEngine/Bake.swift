@@ -174,17 +174,23 @@ final class BakeFile: @unchecked Sendable { // immutable once open
         _ = try assemble([], [(hash, m.frame, parts)], to: url) }
     /// Names and models must be sorted by hash.
     private static func assemble(_ names: [(ContentHash, ContentHash)], _ models: [(hash: ContentHash, frame: Frame3, parts: [Part])], to url: URL) throws -> Int {
-        let bodyAt = BakeFormat.header + names.count * nameSize + models.count * modelSize; var body = Data(), places = [[(Int, Int, UInt64)]](repeating: .init(repeating: (0, 0, 0), count: 7), count: models.count)
-        for k in [5, 4, 3, 2, 1, 0, 6] { for i in models.indices { let d = models[i].parts[k].data; places[i][k] = (bodyAt + body.count, d.count, d.withUnsafeBytes { ContentHash(bytes: $0).a }); body.append(d) } }
+        var end = BakeFormat.header + names.count * nameSize + models.count * modelSize, places = [[(Int, Int, UInt64)]](repeating: .init(repeating: (0, 0, 0), count: 7), count: models.count)
+        for k in [5, 4, 3, 2, 1, 0, 6] { for i in models.indices { let d = models[i].parts[k].data; places[i][k] = (end, d.count, d.withUnsafeBytes { ContentHash(bytes: $0).a }); end += d.count } }
         var out = Data(); func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v) { out.append(contentsOf: $0) } }
         put(UInt32(models.count)); put(UInt32(names.count)); for _ in 0..<3 { put(UInt64(0)) }
         let place = Dictionary(uniqueKeysWithValues: models.enumerated().map { ($1.hash, UInt32($0)) })
         for n in names { put(n.0.a); put(n.0.b); put(place[n.1]!); put(UInt32(0)) }
         for i in models.indices { put(models[i].hash.a); put(models[i].hash.b); let f = models[i].frame; for v in [f.low, f.high] { for k in 0..<3 { put(Int32(v[k])) } }
             for k in 0..<7 { let (o, n, sum) = places[i][k], s = models[i].parts[k].shape; put(UInt64(o)); put(UInt64(n)); put(sum); let shape: [UInt32] = [s.cells, s.bricks, s.palette, s.paints, s.raw, 0]; for v in shape { put(v) } } }
-        let directory = out, sum = directory.withUnsafeBytes { ContentHash(bytes: $0).a }, length = 32 + directory.count + body.count; out = Data()
-        put(BakeFormat.magic); put(BakeFormat.file); put(BakeFormat.builder); put(UInt64(length)); put(sum)
-        try (out + directory + body).write(to: url, options: .atomic); return length }
+        let directory = out, sum = directory.withUnsafeBytes { ContentHash(bytes: $0).a }; out = Data()
+        put(BakeFormat.magic); put(BakeFormat.file); put(BakeFormat.builder); put(UInt64(end)); put(sum)
+        // Straight to a file beside the target, which it replaces only when whole: a city's bricks need not be in memory twice.
+        let part = url.appendingPathExtension("part-\(UUID().uuidString)"); guard FileManager.default.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        do { let file = try FileHandle(forWritingTo: part); defer { try? file.close() }
+            try file.write(contentsOf: out + directory); for k in [5, 4, 3, 2, 1, 0, 6] { for m in models { try file.write(contentsOf: m.parts[k].data) } }
+            guard rename(part.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch { try? FileManager.default.removeItem(at: part); throw error }
+        return end }
 
     /// The bake that ships with the app. Looks where the installed app, the build folder and a test bundle keep it;
     /// Bundle.module is not used because it stops the process when the bundle is not beside the executable.

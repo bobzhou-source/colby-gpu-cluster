@@ -274,12 +274,25 @@ enum Bricks {
         var l = Level(slabs, origin: f.origin, dims: f.dims(0)), out: [Block] = []
         for k in 0..<levels { out.append(Block(l, origin: f.origin &>> SIMD3(repeating: k), level: k)); if k < coarsest { l = l.halved() } }
         return out }
-    /// A stand-in for the coarsest level, straight from the slabs: rough paint, right place and size, in microseconds.
+    /// A stand-in for the coarsest level, straight from the slabs. A slab smaller than a cell covers only its share of it:
+    /// a window pane must not light the whole cell, and the bar in front of it must not put the pane out.
     static func rough(_ slabs: [Slab], _ f: Frame3) -> Block {
-        var small: [Slab] = slabs; let half: Int = 16
-        for i in small.indices { for k in 0..<3 { let a = (Int(small[i].low[k]) + half) >> 5, b = (Int(small[i].high[k]) + half) >> 5
-            // a slab under half a cell thick still holds the cell its middle is in
-            let m = (Int(small[i].low[k]) + Int(small[i].high[k])) >> 6
-            small[i].low[k] = Int16(a < b ? a : m); small[i].high[k] = Int16(a < b ? b : m + 1) } }
-        return Block(Level(small, origin: f.origin &>> SIMD3(repeating: 5), dims: f.dims(5)), origin: f.origin &>> SIMD3(repeating: 5), level: 5) }
+        struct Cell { var color = SIMD3<Float>.zero, glow: Float = 0, most: Float = 0, paint: Paint = 0 }
+        let origin = f.origin &>> SIMD3(repeating: 5), dims = f.dims(5), size = dims &* 8; var cells = [Cell](repeating: Cell(), count: size.x * size.y * size.z)
+        for s in slabs { var lo = SIMD3<Int>.zero, hi = lo, part = SIMD3<Float>.zero
+            for k in 0..<3 { let a = Int(s.low[k]), b = Int(s.high[k]), low = (a + 16) >> 5, high = (b + 16) >> 5
+                // a slab under half a cell thick still holds the cell its middle is in
+                (lo[k], hi[k]) = low < high ? (low - origin[k], high - origin[k]) : (((a + b) >> 6) - origin[k], ((a + b) >> 6) + 1 - origin[k])
+                part[k] = min(1, Float(b - a) / 32) }
+            // its two longer sides are the face that is seen
+            let share = max(part.x * part.y, part.y * part.z, part.x * part.z), color = SIMD3(Float(s.paint >> 16 & 255), Float(s.paint >> 8 & 255), Float(s.paint & 255)), glow = Float(s.paint >> 48 & 255)
+            for z in lo.z..<hi.z { for y in lo.y..<hi.y { for x in lo.x..<hi.x { let i = (z * size.y + y) * size.x + x; var c = cells[i]
+                c.color = c.paint == 0 ? color : c.color + (color - c.color) * share; c.glow += (glow - c.glow) * share; c.most *= 1 - share
+                if c.paint == 0 || share >= c.most { c.paint = s.paint; c.most = share }
+                cells[i] = c } } } }
+        var l = Level(dims)
+        for z in 0..<size.z { for y in 0..<size.y { for x in 0..<size.x { let c = cells[(z * size.y + y) * size.x + x]; if c.paint == 0 { continue }
+            let rgb = SIMD3<UInt64>(c.color.rounded(.toNearestOrAwayFromZero)), at = l.materialize(l.index(x >> 3, y >> 3, z >> 3)) + ((z & 7) * 8 + (y & 7)) * 8 + (x & 7)
+            l.cells[at] = c.paint & 0xFF00_FFFF_FF00_0000 | rgb.x << 16 | rgb.y << 8 | rgb.z | Paint(c.glow.rounded()) << 48 } } }
+        return Block(l, origin: origin, level: 5) }
 }

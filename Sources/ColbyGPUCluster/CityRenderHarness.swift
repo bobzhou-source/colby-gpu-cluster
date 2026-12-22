@@ -40,7 +40,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 sample: sample, fantasyShowcase: fantasy) }
         init(_ args: [String], command: String) throws {
             let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy", "hospital", "ambulance"]
-                .map { "--city-focus-" + $0 } + ["--city-healthy", "--engine"])
+                .map { "--city-focus-" + $0 } + ["--city-healthy", "--engine", "--city-frame-log"])
             var params = [String: String](), iterator = args.makeIterator()
             while let key = iterator.next() { guard key.hasPrefix("--"), !switches.contains(key) else { continue }
                 guard let value = iterator.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
@@ -932,7 +932,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 band: ZoomBand(scale: camera.scale), grade: state.atmosphere.grade, snowEpoch: field.snowEpoch,
                 content: bounds, roadConditionID: roads?.id, sunPeak: state.atmosphere.sunPeak)
             return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
-                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CityEngine.chosen ? nil : CitySnowSnapshot(field), unlit: CityEngine.chosen) }
+                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CitySnowSnapshot(field), unlit: CityEngine.chosen) }
         fileprivate func updateRequest(at camera: CityCamera, palette: CityPaletteFrame, state: CityFrameState, replacing plate: CityBaseFrame?) -> CityGroundPlateRequest? {
             let desired = request(at: camera, palette: palette, state: state)
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
@@ -946,11 +946,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     /// The same frame through the engine, finished to full detail.
     private static func engineImage(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample, camera: CityCamera, band: ZoomBand,
                                     plate: CityBaseFrame?, size: CGSize, scale: CGFloat, theme: AppTheme) -> CGImage? {
-        MainActor.assumeIsolated {
-            EngineStage.capture?.image(EngineScene(frame: frame, date: date, colors: .init(key: CityPixelLighting.Sky.epoch(sample), sample: sample), skySample: sample,
+        MainActor.assumeIsolated { let (scene, input) = engineScene(renderer, date: date, frame: frame, sample: sample, camera: camera, band: band, plate: plate, size: size, scale: scale, theme: theme)
+            return EngineStage.capture?.image(scene, input) } }
+    @MainActor private static func engineScene(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample, camera: CityCamera, band: ZoomBand,
+                                               plate: CityBaseFrame?, size: CGSize, scale: CGFloat, theme: AppTheme) -> (EngineScene, CityEngineFeed.Input) {
+        (EngineScene(frame: frame, date: date, colors: .init(key: CityPixelLighting.Sky.epoch(sample), sample: sample), skySample: sample,
                 stages: renderer.densityStages, scape: renderer.scape, paths: renderer.staticPaths, palette: theme.palette, ground: plate, camera: camera, band: band,
                 viewport: size, scale: scale, still: renderer.reduceMotion, interacting: renderer.isInteracting),
-                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion)) } }
+                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion,
+                      density: camera.scale * scale, window: CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size))) }
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
@@ -1041,6 +1045,20 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let mean = stats["mean"]!
             print(String(format: "bench-frames: %@ n=%d p50=%.2fms p95=%.2fms mean=%.2fms/frame max=%.2fms %.1f FPS",
                 label, samples.count, stats["p50"]!, stats["p95"]!, mean, stats["max"]!, 1000 / mean)) }
+        if CityEngine.chosen { MainActor.assumeIsolated {
+            // The camera stands still and the city lives: twelve steps a second, as in the app.
+            let (first, surface) = sample(0), plate = CityGroundPlate.render(surface.request(at: camera, palette: paletteFrame, state: first))
+            @MainActor func scene(_ state: CityFrameState, _ surface: Surface, _ elapsed: Double) -> (EngineScene, CityEngineFeed.Input) {
+                engineScene(surface.renderer, date: options.date + elapsed, frame: state, sample: paletteFrame.sample, camera: camera, band: band,
+                            plate: plate, size: options.size, scale: options.renderScale, theme: options.theme) }
+            let opening = scene(first, surface, 0)
+            guard let stage = EngineStage.capture, stage.image(opening.0, opening.1) != nil else { return }
+            var feed: [Double] = [], cpu: [Double] = [], gpu: [Double] = []
+            for step in 1...options.benchFrames { let (state, surface) = sample(Double(step) / 12), next = scene(state, surface, Double(step) / 12)
+                if let cost = stage.bench(next.0, next.1) { feed.append(cost.feed); cpu.append(cost.cpu); gpu.append(cost.gpu) } }
+            printStats("engine feed", feed); printStats("engine main thread", cpu); printStats("engine gpu", gpu)
+            print(String(format: "bench-engine: %.1f MB of Metal memory", Double(stage.engine.queue.device.currentAllocatedSize) / 1_048_576)) }
+            return }
         var live: [Double] = [], base: [Double] = []
         live.reserveCapacity(options.benchFrames)
         base.reserveCapacity(options.benchFrames)
