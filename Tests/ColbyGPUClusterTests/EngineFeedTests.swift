@@ -138,7 +138,7 @@ struct FeedReplay {
         XCTAssertEqual(p.atWork, ["n1": 200], "an old or missing reading is no reading")
         XCTAssertEqual(p.zombies, ["n1": .init(mine: 20, others: 4), "n2": .init(mine: 0, others: 4)])
         XCTAssertEqual(p.soldiers, .init(mine: 32, others: 448)); XCTAssertEqual(p.unmeasured, 1)
-        XCTAssertEqual(p.crashes.map(\.job), ["9"]); XCTAssertEqual(p.crashes.first?.outOfMemory, true); XCTAssertEqual(p.crashes.first?.mine, true)
+        XCTAssertEqual(p.crashes.map(\.job), ["9"]); XCTAssertEqual(p.crashes.first?.end, .outOfMemory); XCTAssertEqual(p.crashes.first?.mine, true)
         let late = CityPulse(raw, now: now + 3600, identity: me)
         XCTAssertNil(late.soldiers); XCTAssertTrue(late.zombies.isEmpty && late.atWork.isEmpty && late.crashes.isEmpty)
         let scape = CityScape.build(snapshot: CityScenario.fixture(.colby, date: SmallCity.now)), machines = CityEngineFeed.truth(scape, pulse: late)

@@ -5324,7 +5324,8 @@ struct NodePulse: Decodable, Sendable {
 /// What the pulse says about people and trouble. One figure stands for one gigabyte.
 struct CityPulse: Equatable, Sendable {
   struct Share: Equatable, Sendable { var mine = 0, others = 0; var all: Int { mine + others } }
-  struct Crash: Equatable, Sendable { let job: String, mine: Bool, outOfMemory: Bool, hosts: [String], at: Date }
+  enum End: String, Sendable { case failed = "FAILED", outOfMemory = "OUT_OF_MEMORY", nodeFailed = "NODE_FAIL", timedOut = "TIMEOUT" }
+  struct Crash: Equatable, Sendable { let job: String, mine: Bool, end: End, hosts: [String], at: Date }
   /// Memory in use by host. A host without a fresh reading is absent: unknown is not zero.
   var atWork: [String: Int] = [:]
   /// Gigabytes held by jobs that measurably use nothing. Never resting, unknown or crashed ones.
@@ -5337,7 +5338,6 @@ struct CityPulse: Equatable, Sendable {
   /// Ends to show once each. The caller remembers which it has shown.
   var crashes: [Crash] = []
   static let room: Set<String> = ["Resources", "Priority"], burst: TimeInterval = 120
-  private static let ends: Set<String> = ["FAILED", "OUT_OF_MEMORY", "NODE_FAIL"]
   static func whole(bytes: Double) -> Int { Int((bytes / 1_073_741_824).rounded()) }
 
   init(_ p: NodePulse, now: Date, identity: ClusterIdentity) {
@@ -5354,8 +5354,8 @@ struct CityPulse: Equatable, Sendable {
         let own = (pending.jobs ?? []).reduce(0.0) { $0 + ($1.reason.map(Self.room.contains) == true && mine($1.user) ? $1.memory_mib ?? 0 : 0) }
         soldiers = .init(mine: Int((own / 1024).rounded()), others: Int((max(0, total - own) / 1024).rounded()))
         unmeasured = Self.room.reduce(0) { $0 + (reasons[$1]?.memory_unknown_jobs ?? 0) } }
-      for e in s.ended?.jobs ?? [] { guard let word = e.state?.split(separator: " ").first.map(String.init), Self.ends.contains(word), let at = NodePulse.time(e.ended_at), (0..<Self.burst).contains(now.timeIntervalSince(at)) else { continue }
-        crashes.append(.init(job: e.job_id, mine: mine(e.user), outOfMemory: word == "OUT_OF_MEMORY", hosts: e.nodes ?? [], at: at)) } } }
+      for e in s.ended?.jobs ?? [] { guard let end = e.state?.split(separator: " ").first.flatMap({ End(rawValue: String($0)) }), let at = NodePulse.time(e.ended_at), (0..<Self.burst).contains(now.timeIntervalSince(at)) else { continue }
+        crashes.append(.init(job: e.job_id, mine: mine(e.user), end: end, hosts: e.nodes ?? [], at: at)) } } }
 }
 extension CityEngineFeed {
   /// Machines with measured memory in use. A host the pulse cannot vouch for is unknown, unless the scheduler already calls it down or closed.
