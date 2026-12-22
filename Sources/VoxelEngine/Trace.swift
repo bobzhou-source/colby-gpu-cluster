@@ -212,14 +212,17 @@ public final class EngineRenderer: VoxelRenderer {
         if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan() { chosen = true; world.show(level, waits: blocks); levelsFor = (v, version, world.bodies.count) }
         else if world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { world.showNew(level) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
+        phase("choice of levels")
         let (short, blocky) = shortOfLevel(v, lean, low, casts); unsharp = short || world.isPlanning
+        phase("shortfall")
         let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
         if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
-        phase("levels")
+        phase("keep")
         for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
             // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
             for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where e.high.z > world.terrain.sea && world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light) } }
         for e in ch.relit { flag(v, e, Need.light) }; world.changes.traced = []
+        phase("changed tiles")
         // 4. Movers: the tiles that show or shade one now, and those that did a frame ago.
         var slotTable = [UInt16](repeating: 0, count: needs.count), order: [SIMD2<Int>] = [], latest: [UInt32] = [], pairs: [(tile: Int, slot: UInt32)] = [], run: [UInt32] = [0], movers: [UInt32] = []
         for n in world.bodies.indices where world.bodies[n].moving && world.bodies[n].record > 0 && world.bodies[n].instance.opacity > 0 { let e = world.bodies[n].box, slot = UInt32(world.bodies[n].slot), shades = casts && world.bodies[n].instance.castsShadow
@@ -228,6 +231,7 @@ public final class EngineRenderer: VoxelRenderer {
         if !order.isEmpty { run = [UInt32](repeating: 0, count: order.count + 1); for p in pairs { run[p.tile + 1] += 1 }; for k in 0..<order.count { run[k + 1] += run[k] }; var next = run; movers = [UInt32](repeating: 0, count: pairs.count); for p in pairs { movers[Int(next[p.tile])] = p.slot; next[p.tile] += 1 } }
         let first16 = SIMD2(v.from.x >> 4, v.from.y >> 4), last16 = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4); func inView(_ t: SIMD2<Int>) -> Bool { t.x >= first16.x && t.y >= first16.y && t.x <= last16.x && t.y <= last16.y }
         let stale = moverTiles.filter { inView($0) && slotTable[at($0)] == 0 }; for t in stale { needs[at(t)] |= Need.light }; moverTiles = order
+        phase("mover tiles")
         // 5. Choose tiles: empty ones first, then what changed, nearest the middle first, as many as the budget allows.
         // While the zoom moves every tile is lit anew each frame, so two of its four rays must do. The first frame at rest lights them all.
         let thin = v.side == 2 && turning; if thinned, !thin { flagAll(Need.light) }; thinned = thin

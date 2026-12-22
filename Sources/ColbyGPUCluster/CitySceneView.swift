@@ -2172,6 +2172,7 @@ private struct EngineCity: NSViewRepresentable {
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
             // Finished, so the next frame is the first one shown. If something never finishes, show what there is.
+            if !revealed, stage.populated { log?.mark(String(format: "frame %.1f%% unfinished", report.unfinished * 100), since: opened) }
             if !revealed, stage.populated, report.unfinished < 0.005 && stage.isInked || start - opened > Self.patience { log?.opening(since: opened, unfinished: report.unfinished); reveal(); moving = tick + 0.05 }
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
