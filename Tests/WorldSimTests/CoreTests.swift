@@ -181,6 +181,30 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(buffer[count].generation, 77, "wrote past the rows in use")
     }
 
+    /// Fields may be made before the surface is filled. Every tile then has to be labelled, not only those edited later.
+    func testWaysAreKnownWhenTheGroundIsFilledLate() {
+        let box = BoxWorld(), late = Fields(surface: Surface(low: [0, 0, -4], high: [200, 250, 40]))
+        late.surface.rebuildAll(box); late.refresh(box, work: .max)
+        let south = SIMD3<Float>(80, 92, 0), north = SIMD3<Float>(80, 158, 0)
+        XCTAssertTrue(late.portals.connected(south, north, .person))
+        box.place(low: [77, 120, 0], high: [83, 122, 3], material: .stone, instance: 5000); late.refresh(box, work: .max)
+        XCTAssertFalse(late.portals.connected(south, north, .person)); XCTAssertTrue(late.portals.connected(south, [40, 45, 0], .person))
+        let first = Surface(low: [0, 0, -4], high: [200, 250, 40]); first.rebuildAll(box); let fresh = Fields(surface: first)
+        for size in SizeClass.allCases { XCTAssertEqual(late.portals.regionCount(size), fresh.portals.regionCount(size)); XCTAssertEqual(late.portals.doorCount(size), fresh.portals.doorCount(size)) }
+        XCTAssertTrue(sameIslands(late, fresh))
+    }
+    private func sameIslands(_ a: Fields, _ b: Fields) -> Bool {
+        for size in SizeClass.allCases {
+            var there: [Int32: Int32] = [:], back: [Int32: Int32] = [:]
+            for n in 0..<min(a.surface.nodes, b.surface.nodes) where a.surface.sheetTile[n >> 8] == b.surface.sheetTile[n >> 8] && a.surface.sheetRank[n >> 8] == b.surface.sheetRank[n >> 8] {
+                let i = a.portals.island(n, size), j = b.portals.island(n, size)
+                if there[i, default: j] != j || back[j, default: i] != i { return false }
+                there[i] = j; back[j] = i
+            }
+        }
+        return true
+    }
+
     func testWakingIsPlausibleAndRepeatable() {
         func wake(_ seconds: Double) -> (UInt64, Int) {
             let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns
