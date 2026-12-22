@@ -163,7 +163,7 @@ struct CitySnowSnapshot: Sendable {
         let n = Self.samples, width = w * n, height = h * n
         let plow = plowing(request, width: width, height: height)
         func pigment(_ hex: Int) -> SIMD3<Float> {
-            let c = sky.surface(cityRGB(hex))
+            let raw = cityRGB(hex), c = request.unlit ? raw : sky.surface(raw)
             return SIMD3(Float(c.r), Float(c.g), Float(c.b)) }
         let bright = pigment(0xCDDCF5), shade = pigment(0x8EA5CC)
         // Wind lays drifts in long ridges. Light their slope toward the sun, in the same
@@ -173,7 +173,9 @@ struct CitySnowSnapshot: Sendable {
             let bend = 2.1 * sin(along * 0.11) + 1.3 * sin(along * 0.043 + across * 0.09)
             let swell = 0.5 + 0.5 * sin(along * 0.061 - across * 0.037 + 1.7)
             return sin((across + 1.6 * bend) * 0.21 + 0.8 * sin(along * 0.09)) * (0.4 + 0.6 * swell) + 0.16 * sin((across - bend) * 0.61 + along * 0.13) * swell }
-        let unit = Float(cell) / Float(n), sunX = sky.orbit.x, sunY = sky.orbit.y
+        let unit = Float(cell) / Float(n)
+        // The engine's ground may not follow the hour, so its drifts keep the relief of an early afternoon.
+        let sunX: Float = request.unlit ? 0.55 : sky.orbit.x, sunY: Float = request.unlit ? -0.35 : sky.orbit.y
         let slush = pigment(0x86939E), wet = pigment(0x343C46)
         let field = snow.indices.map { i in SIMD2(Curve.psi(LogByte.decode(snow[i]) / 1.5), Curve.ss(36, 145, Float(water[i]))) }
         var data = Data(count: width * height * 4)
@@ -215,7 +217,7 @@ struct CitySnowSnapshot: Sendable {
 struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, staticPaths: CitySceneStaticPaths, sample: CityPalette.Sample, key: CityBaseRenderKey, cameraScale: CGFloat
     var roadCondition: CityRoadCondition?
     var snow: CitySnowSnapshot?
-    /// Paint alone, for the engine: it lights the ground itself, and draws water, snow and the canyon.
+    /// Paint and lying snow alone, for the engine: it lights the ground itself, and draws water and the canyon.
     var unlit = false
     var hospitalSites: [CityHospitalSite] { staticPaths.hospitalSites } }
 
@@ -346,7 +348,7 @@ enum CityGroundPlate { static let maxBands = 4
             return frame
         }
         let source = blit()
-        let snow = (request.unlit ? nil : request.snow).flatMap { field -> CGImage? in
+        let snow = request.snow.flatMap { field -> CGImage? in
             if let prior, let image = prior.snow, prior.key.hasSameLayout(as: request.key),
                prior.key.sameLight(as: request.key),
                prior.key.roadConditionID == request.key.roadConditionID { return image }
@@ -605,7 +607,6 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         drawRoadNetwork()
         drawCityDetail()
         drawHospitalAprons()
-        if request.unlit { return }
         if let snow, let field = request.snow {
             context.saveGState()
             context.clip(to: paths.ground)
@@ -617,7 +618,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()
         }
-        if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
+        if !request.unlit, let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
     private func drawHospitalAprons() {
         let slab = paving(0xA9A396), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
         for site in request.hospitalSites {

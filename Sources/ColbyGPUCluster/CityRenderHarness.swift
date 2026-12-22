@@ -932,7 +932,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 band: ZoomBand(scale: camera.scale), grade: state.atmosphere.grade, snowEpoch: field.snowEpoch,
                 content: bounds, roadConditionID: roads?.id, sunPeak: state.atmosphere.sunPeak)
             return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
-                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CityEngine.chosen ? nil : CitySnowSnapshot(field), unlit: CityEngine.chosen) }
+                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CitySnowSnapshot(field), unlit: CityEngine.chosen) }
         fileprivate func updateRequest(at camera: CityCamera, palette: CityPaletteFrame, state: CityFrameState, replacing plate: CityBaseFrame?) -> CityGroundPlateRequest? {
             let desired = request(at: camera, palette: palette, state: state)
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
@@ -950,7 +950,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             EngineStage.capture?.image(EngineScene(frame: frame, date: date, colors: .init(key: CityPixelLighting.Sky.epoch(sample), sample: sample), skySample: sample,
                 stages: renderer.densityStages, scape: renderer.scape, paths: renderer.staticPaths, palette: theme.palette, ground: plate, camera: camera, band: band,
                 viewport: size, scale: scale, still: renderer.reduceMotion, interacting: renderer.isInteracting),
-                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion)) } }
+                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion,
+                      density: camera.scale * scale, window: CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size))) } }
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,

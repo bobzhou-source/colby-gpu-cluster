@@ -627,8 +627,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let crop = Crop(pose, viewport, zooming ? 0.04 : 0.20, scale: displayScale)
         let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: crop.size,
             displayScale: displayScale, paletteBucket: CityEngine.chosen ? 0 : world.palette.key, camera: crop.camera, band: band,
-            // The engine's ground is unlit paint: neither the hour nor the snow repaints it.
-            grade: world.frame.atmosphere.grade, snowEpoch: CityEngine.chosen ? 0 : world.frame.directives.world.field.snowEpoch,
+            // The engine's ground is unlit paint, so the hour never repaints it. Snow is paint too.
+            grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
             content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id,
             sunPeak: CityEngine.chosen ? 1 : world.frame.atmosphere.sunPeak)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: pose, viewport: viewport)
@@ -1299,13 +1299,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
         navigation.crowdLOD.update(camera, viewportSize, display: displayScale, dt: date.timeIntervalSince(publication?.date ?? date))
-        director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder] world in
+        director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
+                           lens = listener, viewport = viewportSize, density = displayScale] world in
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
                                             reduceMotion: reduceMotion, preview: choice, lod: CityEngine.chosen ? nil : lod)
             if CityEngine.chosen {
                 feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
-                                  date: date, reduceMotion: reduceMotion, interval: Float(cadence))) }
+                                  date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
+                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport))) }
             return next
         } deliver: { result in
             guard isSceneLive, pendingWorld == nil, self.layout?.paths.agentLayoutID == layout.paths.agentLayoutID else { return }
@@ -1384,7 +1386,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, frame: CityFrameState, background: Bool = false) {
         let key = demand.key, request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
                                              sample: CityPalette.sample(for: key.paletteBucket), key: key, cameraScale: demand.scale,
-                                             roadCondition: frame.roadCondition, snow: CityEngine.chosen ? nil : CitySnowSnapshot(frame.directives.world.field), unlit: CityEngine.chosen)
+                                             roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field), unlit: CityEngine.chosen)
         let prior = background ? nil : baseCoordinator.frame
         baseCoordinator.request(key: key, delay: demand.delay, background: background) {
             CityGroundPlate.render(request, reusing: prior, live: true)
@@ -2003,7 +2005,7 @@ private struct EngineCity: NSViewRepresentable {
             (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
             tracking = nil
             let changes = feeder?.take() ?? []
-            if !changes.isEmpty { stage.apply(changes); dirty = true }
+            if !changes.isEmpty { log?.count(changes); stage.apply(changes); dirty = true }
             guard dirty && stage.isStale(scene) || tick < moving, let drawable = metal.nextDrawable(), let commands = stage.engine.queue.makeCommandBuffer() else { dirty = false; return }
             let start = CACurrentMediaTime(), report = stage.draw(scene, into: drawable.texture, time: tick, budget: 6, commands)
             // Coarse tiles are on screen: come back next refresh and finish them.
@@ -2029,7 +2031,12 @@ private struct EngineCity: NSViewRepresentable {
     private var cpu: [Double] = [], gpu: [Double] = [], timer: Timer?, last = EngineLog.used(), at = CACurrentMediaTime()
     private weak var stage: EngineStage?
     init() { timer = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.report() } } }
-    private var firstPicture = 0.0
+    private var firstPicture = 0.0, kinds: [String: Int] = [:], steps = 0
+    /// Steps that held at least one change of a kind: a sky or a lamp list in every step relights far more than a walker does.
+    func count(_ changes: [SceneChange]) { steps += 1
+        for kind in Set(changes.map { change in switch change {
+            case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"
+            case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" } }) { kinds[kind, default: 0] += 1 } }
     /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
     func opening(since start: CFTimeInterval, sharp: Bool) { let ms = (CACurrentMediaTime() - start) * 1000
         if firstPicture == 0 { firstPicture = ms }
@@ -2042,8 +2049,9 @@ private struct EngineCity: NSViewRepresentable {
         func mid(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
         print(String(format: "engine: %d frames, cpu p50 %.2f max %.2f ms, gpu p50 %.2f max %.2f ms, sky %d tags %d redraws, process %.1f%% of a core",
                      cpu.count, mid(cpu), cpu.max() ?? 0, mid(gpu), gpu.max() ?? 0, redraws.sky, redraws.tags, (used - last) / (now - at) * 100))
+        print("engine: of \(steps) steps, with", kinds.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
         fflush(stdout)
-        cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)
+        steps = 0; kinds.removeAll(); cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)
     }
 }
 /// The part of the gesture state a surface needs, without knowing the scene's own types.
