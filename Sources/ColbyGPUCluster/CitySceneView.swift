@@ -1977,7 +1977,8 @@ private struct EngineCity: NSViewRepresentable {
             metal.pixelFormat = .bgra8Unorm
             metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
             metal.isOpaque = true
-            metal.maximumDrawableCount = 2
+            // One on screen, two on their way. With fewer, asking for the next one blocks the main thread.
+            metal.maximumDrawableCount = 3
             metal.magnificationFilter = .nearest
             Task { [weak self] in
                 guard let engine = await CityEngine.ready, let self else { return }

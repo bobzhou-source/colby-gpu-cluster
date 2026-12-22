@@ -177,7 +177,7 @@ public final class EngineRenderer: VoxelRenderer {
         // At fit the pixel holds two samples so the edge can be read; that sample is not a reason to keep a sub-pixel brick. One level finer than this changed nothing in the fit pictures.
         var chosen = false; let low = world.terrain.lowest, lean = world.drawn.shadow, casts = world.drawn.shadowOpacity > 0
         let pad = SIMD2<Float>(repeating: 32 * v.sample), key = (v, store.version, world.bodies.count); if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != key.1 || levelsFor!.2 != key.2 || ch.settled || !ch.traced.isEmpty || world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { levelsFor = key; chosen = true
-            world.show { b in let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)) + (v.side == 2 ? 1 : 0); return min(5, max(0, l + (seen ? 0 : 2))) }
+            world.show { b in let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)); return min(5, max(0, l + (seen ? 0 : 2))) }
             // Is anything whose picture or shadow is in view not yet at its level?
             unsharp = shortOfLevel(v, lean, low, casts) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
