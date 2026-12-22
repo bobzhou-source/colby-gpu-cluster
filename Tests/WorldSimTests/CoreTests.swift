@@ -228,6 +228,42 @@ final class CoreTests: XCTestCase {
         return true
     }
 
+    /// A field that ends somewhere: the same ways as an endless one as far as it goes, none beyond, and less memory. After edits
+    /// every way it still gives leads to the goal.
+    func testAFieldThatEndsAgreesWithOneThatDoesNot() {
+        let box = BoxWorld(), surface = Surface(low: [0, 0, -4], high: [200, 250, 40]); surface.rebuildAll(box)
+        let f = Fields(surface: surface), bare = f.bytes, at = SIMD3<Float>(40, 45, 0)
+        let short = f.goal([at], crowded: false, measured: false, reach: 60); f.prepare(short, .person); f.refresh(box, work: .max); let small = f.bytes - bare
+        let long = f.goal([at], crowded: false, measured: false); f.prepare(long, .person); f.refresh(box, work: .max); let large = f.bytes - bare - small
+        func places(_ check: (SIMD3<Float>, Float) -> Void) {
+            for n in stride(from: 0, to: surface.nodes, by: 7) where surface.floor[n] != Surface.nothing && surface.fits(n, .person) {
+                let p = surface.position(of: n, size: .person); if let d = f.distance(from: p, goal: long, size: .person) { check(p, d) }
+            }
+        }
+        var near = 0, far = 0
+        places { p, d in
+            if d < 58 { near += 1; XCTAssertEqual(f.heading(from: p, goal: short, size: .person), f.heading(from: p, goal: long, size: .person)); XCTAssertEqual(f.distance(from: p, goal: short, size: .person), d) }
+            if d > 63 { far += 1; XCTAssertNil(f.heading(from: p, goal: short, size: .person)) }
+        }
+        XCTAssertGreaterThan(near, 500); XCTAssertGreaterThan(far, 2000); XCTAssertLessThan(small * 3, large)
+        print("fields: \(small / 1024) KB with an end at 60, \(large / 1024) KB without")
+        // Shut the street beside the goal, open a house, give both back.
+        for edit in 0..<4 {
+            switch edit {
+            case 0: box.place(low: [38, 50, 0], high: [42, 52, 3], material: .stone, instance: 6000)
+            case 1: box.apply(.box(low: [12, 24, 0], high: [16, 44, 3], char: false), to: 5)
+            case 2: box.apply(.box(low: [38, 50, 0], high: [42, 52, 3], char: false), to: 6000)
+            default: box.apply(.restore(fraction: 1), to: 5) }
+            repeat { f.refresh(box, work: 5000) } while !f.isSettled || box.revision != surface.revision
+            var agree = 0
+            places { p, d in
+                guard let mine = f.distance(from: p, goal: short, size: .person) else { return }
+                XCTAssertGreaterThanOrEqual(mine, d - 0.01, "a way shorter than the shortest after edit \(edit)"); if mine <= d + 0.01 { agree += 1 }
+            }
+            XCTAssertGreaterThan(agree, 400, "after edit \(edit)")
+        }
+    }
+
     // MARK: The day
 
     /// Everyone by machine, and those outside who stand in a solid or on nothing.

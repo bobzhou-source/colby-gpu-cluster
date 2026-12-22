@@ -223,7 +223,7 @@ extension CrowdWorld {
                 continue
             }
             let r = keyed.bits(i, c.generation[i], stepCount, .errand), door = staff[k].door
-            if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28 {
+            if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28, f.way(c.place[i], c.height[i], spots[door].goal) != nil {
                 c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
             }
             choose(i, r)
@@ -233,7 +233,7 @@ extension CrowdWorld {
             let door = SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y)
             for reach: Float in [30, 80, .infinity] {
                 for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.kind[i] == .civilian && c.infection[i] == 0 {
-                    guard c.seat[i] != Seat.homeward, c.posture[i] != .working, c.posture[i] != .running, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), simd_distance(c.place[i], door) < reach else { continue }
+                    guard c.seat[i] != Seat.homeward, c.posture[i] != .working, c.posture[i] != .running, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), simd_distance(c.place[i], door) < reach, frame.way(c.place[i], c.height[i], spots[staff[k].door].goal) != nil else { continue }
                     c.goal[i] = UInt16(staff[k].door); c.seat[i] = Seat.homeward; c.flags[i].remove(.lingering); c.timer[i] = 0; staff[k].coming += 1
                 }
             }
@@ -323,7 +323,7 @@ extension CrowdWorld {
         // A door for each machine while there are enough. The rest share the nearest one they can walk to from their own ground.
         for k in staff.indices {
             guard let at = entrance(k, machines[k]) else { continue }
-            if spotCount < Self.doorLimit { staff[k].door = spotCount; addSpot(at); spots[spotCount - 1].home = Int32(k); continue }
+            if spotCount < Self.doorLimit { staff[k].door = spotCount; addSpot(at, reach: Self.walk); spots[spotCount - 1].home = Int32(k); continue }
             staff[k].door = (0..<spotCount).filter { paths.portals.connected(at, spots[$0].at, .person) }.min { simd_distance(spots[$0].at, at) < simd_distance(spots[$1].at, at) } ?? -1
         }
         let doorCount = spotCount; firstPlace = doorCount; guard doorCount > 0 else { return }
@@ -348,7 +348,7 @@ extension CrowdWorld {
             let at = ground[best].at
             for g in ground.indices { ground[g].near = min(ground[g].near, simd_distance(ground[g].at, at)) }
             guard fill(spotCount, at, &owned) else { continue }
-            addSpot(at); of.append(q); quarters[q].area += spots[spotCount - 1].area
+            addSpot(at, reach: Self.walk); of.append(q); quarters[q].area += spots[spotCount - 1].area
         }
         // As thinly as the ground allows, and never more than one to a unit.
         for s in doorCount..<spotCount {

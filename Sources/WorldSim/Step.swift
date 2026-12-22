@@ -336,7 +336,7 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 96, doorLimit = 56, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
+    static let spotLimit = 96, doorLimit = 56, walk: Float = 160, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
@@ -497,11 +497,11 @@ public final class CrowdWorld: Simulation {
         sieges.removeAll { $0.left <= 0 }
     }
 
-    func addSpot(_ p: SIMD3<Float>) {
+    func addSpot(_ p: SIMD3<Float>, reach: Float = .infinity) {
         guard spotCount < Self.spotLimit else { return }
         for k in 0..<spotCount { let d = simd_distance(spots[k].at, p); travel[k * Self.spotLimit + spotCount] = d; travel[spotCount * Self.spotLimit + k] = d }
         // `fill` may have been here before.
-        spots[spotCount].goal = paths.goal([p]); spots[spotCount].at = p; paths.prepare(spots[spotCount].goal, .person); spotCount += 1
+        spots[spotCount].goal = paths.goal([p], crowded: false, measured: false, reach: reach); spots[spotCount].at = p; paths.prepare(spots[spotCount].goal, .person); spotCount += 1
     }
 
     func survey(low: SIMD2<Float>, high: SIMD2<Float>) { mood.survey(footing, low: low, high: high); streams.survey(footing, low: low, high: high) }
