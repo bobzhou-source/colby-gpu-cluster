@@ -97,7 +97,8 @@ final class PathTests: XCTestCase {
             spans.sort { $0.0 < $1.0 }
             var merged: [(Float, Float)] = []
             for s in spans { if let l = merged.last, s.0 - l.1 < 0.5 { merged[merged.count - 1].1 = max(l.1, s.1) } else { merged.append(s) } }
-            return merged.indices.map { (merged[$0].1, $0 + 1 < merged.count ? merged[$0 + 1].0 : 500) }
+            // Heights count to 1/64 unit, as everything the simulation stores.
+            return merged.indices.map { ((merged[$0].1 * 64).rounded() / 64, $0 + 1 < merged.count ? (merged[$0 + 1].0 * 64).rounded(.down) / 64 : 500) }
         }
 
         init(_ y: Yard, _ size: SizeClass) {
@@ -141,7 +142,9 @@ final class PathTests: XCTestCase {
                     for m in at[v * n + u] { let b = places[m]
                         guard facing(k, v * n + u) == b.z, facing(m, a.y * n + a.x) == a.z, abs(a.z - b.z) <= rule.step else { continue }
                         let z = max(a.z, b.z)
-                        if size != .giant, ![0.25, 0.5, 0.75].allSatisfy({ fits(a.stand + (b.stand - a.stand) * Float($0), z) }) { continue }
+                        if size != .giant, ![0.25, 0.5, 0.75].allSatisfy({ (t: Float) in
+                            let q = a.stand + (b.stand - a.stand) * t, ground = y.support([q.x, q.y, z + 0.3]).z
+                            return fits(q, z) && ground >= z - rule.step - 0.02 && ground <= min(a.z, b.z) + rule.step + 0.02 }) { continue }
                         ways[k].append(m); ways[m].append(k)
                     } } }
             for k in places.indices where patch[k] < 0 {
@@ -163,7 +166,8 @@ final class PathTests: XCTestCase {
                 var there: [Int32: Int] = [:], back: [Int: Int32] = [:]
                 for (k, n) in nodes.enumerated() {
                     let i = portals.island(n, size)
-                    if i < 0 || there[i, default: b.patch[k]] != b.patch[k] || back[b.patch[k], default: i] != i { wrong += 1 }
+                    if i < 0 || there[i, default: b.patch[k]] != b.patch[k] || back[b.patch[k], default: i] != i { wrong += 1
+                        if wrong < 4 { print("DEBUG world", seed, size, b.places[k], "node", n, "island", i, "patch", b.patch[k], "patch size", b.patch.filter { $0 == b.patch[k] }.count, "expected", back[b.patch[k]] ?? -9, "fit", n < 0 ? 0 : s.fit[n], "open", n < 0 ? 0 : s.open[n*3+Int(size.rawValue)], "floors", (0..<4).map { let m = s.node(b.places[k].x, b.places[k].y, rank: $0); return m < 0 ? -99 : Float(s.floor[m]) / 64 }, "ways", b.ways[k].map { b.places[$0] }) } }
                     there[i] = b.patch[k]; back[b.patch[k]] = i
                 }
                 // And the route itself, for a few pairs.
@@ -188,20 +192,25 @@ final class PathTests: XCTestCase {
     /// Walk by the field alone and touch nothing. A body here has no contact solver to help it.
     private func walk(_ y: Yard, _ f: Fields, _ goal: GoalID, _ size: SizeClass, from start: Int, _ deepest: inout Float) -> Bool {
         let rule: BodyRule = [.person, .vehicle, .giant][Int(size.rawValue)], stride: Float = size == .giant ? 0.1 : 0.05
+        // Feet are a quarter of a unit across: they bridge a crack.
+        func ground(_ p: SIMD3<Float>) -> Float {
+            let feet: [SIMD3<Float>] = [.zero, [0.12, 0, 0], [-0.12, 0, 0], [0, 0.12, 0], [0, -0.12, 0]]
+            return feet.map { y.support(p + $0).z }.max()! }
         var p = f.surface.position(of: start, size: size)
         for _ in 0..<4000 {
-            guard let h = f.heading(from: p, goal: goal, size: size) else { return false }
-            if h == .zero { return true }
+            guard let h = f.heading(from: p, goal: goal, size: size) else { print("DEBUG nil at", p, "from", last); return false }
+            if h == .zero { return f.distance(from: p, goal: goal, size: size) == 0 }; last = p; turns = (turns.1, turns.2, h)
             p.x += h.x * stride; p.y += h.y * stride
             let n = f.surface.under(p); if n < 0 { return false }
-            p.z = size == .giant ? Float(f.surface.floor[n]) / 64 : y.support([p.x, p.y, p.z + rule.over + 0.05]).z
+            p.z = size == .giant ? Float(f.surface.floor[n]) / 64 : ground([p.x, p.y, p.z + rule.over + 0.05])
             guard size != .giant else { if !f.surface.fits(n, size) { return false }; continue }
             var slack: Float = 0.001
             while slack < 0.2, !y.free([p.x, p.y, p.z + rule.over], rule.radius, rule.height - rule.over, slack: slack) { slack += 0.01 }
             deepest = max(deepest, slack - 0.001)
         }
-        return false
+        print("DEBUG stuck at", p, turns); return false
     }
+    private var last = SIMD3<Float>.zero, turns = (SIMD2<Float>.zero, SIMD2<Float>.zero, SIMD2<Float>.zero)
 
     func testEveryDirectionLeadsToTheGoalWithoutEnteringASolid() {
         var deepest: Float = 0, walks = 0, lost = 0, refused = 0
@@ -215,7 +224,7 @@ final class PathTests: XCTestCase {
                 f.prepare(goal, size); f.refresh(y, work: .max)
                 for _ in 0..<12 {
                     let n = nodes[dice.below(nodes.count)], there = f.portals.island(n, size) == f.portals.island(end, size)
-                    if there { walks += 1; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1 } }
+                    if there { walks += 1; let was = deepest; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1; if lost < 12 { print("DEBUG lost", seed, size, s.position(of: n, size: size), "to", s.position(of: end, size: size)) } }; if deepest > was { print("DEBUG deeper", deepest, seed, size, s.position(of: n, size: size)) } }
                     else { refused += 1; XCTAssertNil(f.heading(from: s.position(of: n, size: size), goal: goal, size: size)) }
                 }
             }
@@ -265,9 +274,28 @@ final class PathTests: XCTestCase {
                 for (k, points) in goals.enumerated() { let g = fresh.goal(points)
                     for size in SizeClass.allCases { fresh.prepare(g, size) }
                     fresh.refresh(y, work: .max)
+                    for size in SizeClass.allCases { if let d = fault(fresh, g, size) ?? fault(f, ids[k], size) { return XCTFail("world \(seed) round \(round): \(d)") } }
                     for size in SizeClass.allCases { if let d = fieldDifference(f, ids[k], fresh, g, size) { return XCTFail("world \(seed) round \(round): \(d)") } } }
             }
         }
+    }
+
+    /// Every way is the best one by the distances the ways themselves add up to, and ways are open from both ends.
+    private func fault(_ f: Fields, _ g: GoalID, _ size: SizeClass) -> String? {
+        let s = f.surface, w = f.ways(g, size), c = Int(size.rawValue)
+        func far(_ n: Int) -> Int32 { var n = n, sum: Int32 = 0
+            while w(n) != Way.arrived { if w(n) == 0 || sum > 1 << 20 { return .max }
+                sum += Way.cost(Int(w(n)) - 1) + (s.water[n] == 0 ? 0 : Way.wet); n = s.across(n, Int(w(n)) - 1, giant: c == 2) }
+            return sum }
+        for n in 0..<s.nodes where s.open[n * 3 + c] != 0 {
+            for d in 0..<8 where s.open[n * 3 + c] >> UInt8(d) & 1 != 0 {
+                let m = s.across(n, d, giant: c == 2)
+                if s.open[m * 3 + c] >> UInt8(d ^ 4) & 1 == 0 || s.across(m, d ^ 4, giant: c == 2) != n { return "\(size) one-way street at \(s.column(n)) \(d)" }
+                let a = far(n), b = far(m)
+                if b != .max, a > b + Way.cost(d) + (s.water[n] == 0 ? 0 : Way.wet) { return "\(size) longer than need be at \(s.column(n)): \(a), \(b) next door" }
+            }
+        }
+        return nil
     }
 
     // MARK: The city
@@ -316,7 +344,8 @@ final class PathTests: XCTestCase {
         XCTAssertGreaterThan(long, short + 5)
         var p = a, inCrowd = 0
         for _ in 0..<6000 { guard let h = f.heading(from: p, goal: goal, size: .person), h != .zero else { break }; p += [h.x * 0.05, h.y * 0.05, 0]
-            if p.x > 118, p.x < 121.6, p.y > 21, p.y < 24.9 { inCrowd += 1 } }
+            // The corner at 122, 25 is on every way round, so its bin does not count.
+            if p.x > 118, p.x < 121, p.y > 21, p.y < 24.9 { inCrowd += 1 } }
         XCTAssertLessThan(simd_distance(p, b), 1); XCTAssertEqual(inCrowd, 0)
     }
 

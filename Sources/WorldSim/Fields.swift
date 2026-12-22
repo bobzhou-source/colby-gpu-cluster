@@ -31,7 +31,7 @@ public final class Fields: Pathing {
     private var spareWays: [UnsafeMutablePointer<UInt8>] = [], spareLengths: [UnsafeMutablePointer<UInt16>] = [], spareCrowds: [UnsafeMutablePointer<UInt8>] = []
 
     // Scratch for the one field being worked on.
-    private let distance: UnsafeMutablePointer<Int32>, way: UnsafeMutablePointer<UInt8>, known: UnsafeMutablePointer<UInt32>
+    private let distance, before: UnsafeMutablePointer<Int32>, way: UnsafeMutablePointer<UInt8>, known: UnsafeMutablePointer<UInt32>
     private let calm, crowdNow: UnsafeMutablePointer<UInt8>
     private var epoch: UInt32 = 0, visited = Pile(), trail = Pile(), recheck = Pile()
     private var stage = Stage.idle, plane = 0, cursor = 0, orphanCount = 0, whole = false
@@ -49,7 +49,7 @@ public final class Fields: Pathing {
         generations = Surface.reserve(Self.slots); doubtful = Surface.reserve(Self.slots * 3)
         wanted = .allocate(capacity: Self.slots * 3)
         for i in 0..<Self.slots * 3 { (wanted + i).initialize(to: Atomic(0)) }
-        distance = Surface.reserve(n); way = Surface.reserve(n); known = Surface.reserve(n); calm = Surface.reserve(n); crowdNow = Surface.reserve(n)
+        distance = Surface.reserve(n); before = Surface.reserve(n); way = Surface.reserve(n); known = Surface.reserve(n); calm = Surface.reserve(n); crowdNow = Surface.reserve(n)
     }
 
     deinit {
@@ -58,7 +58,7 @@ public final class Fields: Pathing {
         for p in spareWays { p.deallocate() }; for p in spareLengths { p.deallocate() }; for p in spareCrowds { p.deallocate() }
         table.deallocate(); lengths.deallocate(); generations.deallocate(); doubtful.deallocate()
         wanted.deinitialize(count: Self.slots * 3); wanted.deallocate()
-        distance.deallocate(); way.deallocate(); known.deallocate(); calm.deallocate(); crowdNow.deallocate()
+        distance.deallocate(); before.deallocate(); way.deallocate(); known.deallocate(); calm.deallocate(); crowdNow.deallocate()
         visited.free(); trail.free(); recheck.free(); ring.free(); seeds.free()
     }
 
@@ -146,7 +146,7 @@ public final class Fields: Pathing {
     /// Bytes held: fields, scratch, portals and the surface.
     public var bytes: Int {
         let n = surface.nodes
-        var b = surface.bytes + portals.bytes + n * (4 + 1 + 4 + 1 + 1) + Self.slots * 3 * 20
+        var b = surface.bytes + portals.bytes + n * (4 + 4 + 1 + 4 + 1 + 1) + Self.slots * 3 * 20
         for i in planes.indices {
             if table[i] != nil { b += n / 2 }; if lengths[i] != nil { b += n * 2 }; if planes[i].crowd != nil { b += n } }
         return b + (spareWays.count * n / 2) + spareLengths.count * n * 2 + spareCrowds.count * n + visited.bytes + trail.bytes + recheck.bytes + ring.bytes + seeds.bytes
@@ -162,7 +162,7 @@ public final class Fields: Pathing {
             if wanted[i].load(ordering: .relaxed) == 0 { wanted[i].store(1, ordering: .relaxed) }
             return .zero
         }
-        let n = surface.stand(p, size)
+        let own = surface.own(p, size), n = own >= 0 ? own : surface.stand(p, size)
         guard n >= 0 else { return nil }
         let w = Self.read(ways, n)
         if w == Way.none { return doubtful[i] != 0 ? .zero : nil }
@@ -171,7 +171,7 @@ public final class Fields: Pathing {
         guard mask >> UInt8(d) & 1 != 0 else { return .zero }
         let m = surface.across(n, d, giant: c == 2)
         // With room on every side the exact place in the cell does not matter: keep it, and lean into the next turn.
-        if c < 2, mask & surface.open[m * 3 + c] == 255, surface.fit[n] & surface.fit[m] >> UInt8(3 + c) & 1 != 0 {
+        if c < 2, own >= 0, mask & surface.open[m * 3 + c] == 255, (surface.fit[n] & surface.fit[m]) >> UInt8(3 + c) & 1 != 0 {
             let e = Int(Self.read(ways, m)) - 1
             let v = Self.unit(d); if e < 0 || e > 7 { return v }
             let u = v + Self.unit(e)
@@ -352,7 +352,8 @@ public final class Fields: Pathing {
         return used
     }
 
-    /// Distance of a cell the repair has not met: follow its way until something known, and remember all of it.
+    /// Distance of a cell the repair has not met: follow its way until something known, and remember all of it. It is the old
+    /// distance even where the way leads through cells already brought nearer; the news reaches this cell in its turn.
     @inline(__always) private func length(_ n: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
         known[n] == epoch ? distance[n] : follow(n, c, crowd) }
 
@@ -363,15 +364,15 @@ public final class Fields: Pathing {
         while known[n] != epoch {
             let w = Self.read(ways, n)
             known[n] = epoch; way[n] = w; visited.push(Int32(n))
-            if w == Way.none { distance[n] = Self.far; break }
-            if w == Way.arrived { distance[n] = 0; break }
+            if w == Way.none { before[n] = Self.far; distance[n] = Self.far; break }
+            if w == Way.arrived { before[n] = 0; distance[n] = 0; break }
             trail.push(Int32(n)); n = surface.across(n, Int(w) - 1, giant: c == 2)
         }
-        sum = distance[n]
+        sum = before[n]
         while trail.count > 0 {
             trail.count -= 1
             let m = Int(trail.base[trail.count])
-            sum = min(Self.far, sum + Way.cost(Int(way[m]) - 1) + extra(m, crowd)); distance[m] = sum
+            sum = min(Self.far, sum + Way.cost(Int(way[m]) - 1) + extra(m, crowd)); before[m] = sum; distance[m] = sum
         }
         return sum
     }

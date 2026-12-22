@@ -47,7 +47,7 @@ public final class Surface {
     let directory, sheetTile: UnsafeMutablePointer<Int32>, sheetRank: UnsafeMutablePointer<UInt8>
     /// Floor and ceiling in 1/64 unit, water over the floor in 1/16 unit.
     let floor, roof: UnsafeMutablePointer<Int16>, water: UnsafeMutablePointer<UInt8>
-    /// Bits 0-2: a body of that class fits. Bits 3-4: person, vehicle have room all round.
+    /// Bits 0-2: a body of that class fits. Bits 3-4: person, vehicle have room all round. Bit 5: the ground is even across the cell.
     let fit: UnsafeMutablePointer<UInt8>
     /// Where in the cell a person stands, in 1/8 unit from the middle, 4 bits each.
     let anchor: UnsafeMutablePointer<UInt8>
@@ -167,11 +167,15 @@ public final class Surface {
         return best
     }
 
-    /// The node a body at `p` belongs to: its own cell, else the closest one within `reach` cells where it fits.
-    @inline(__always) func stand(_ p: SIMD3<Float>, _ size: SizeClass) -> Int {
+    @inline(__always) func own(_ p: SIMD3<Float>, _ size: SizeClass) -> Int {
         let n = under(p)
-        if n >= 0, fits(n, size) { return n }
-        return stand(near: p, size, reach: size == .giant ? 6 : 2, rise: size == .giant ? 6 : 1)
+        return n >= 0 && fits(n, size) && abs(Float(floor[n]) * (1 / Self.scale) - p.z) <= rules[Int(size.rawValue)].step + 0.05 ? n : -1 }
+
+    /// The node a body at `p` belongs to: its own cell, else the closest one within `reach` cells where it fits.
+    /// A cell whose floor is more than a step above or below is another place, such as the top of the crate one stands beside.
+    @inline(__always) func stand(_ p: SIMD3<Float>, _ size: SizeClass) -> Int {
+        let n = own(p, size)
+        return n >= 0 ? n : stand(near: p, size, reach: size == .giant ? 6 : 2, rise: size == .giant ? 6 : 1)
     }
 
     func stand(near p: SIMD3<Float>, _ size: SizeClass, reach: Int, rise: Float) -> Int {
@@ -190,7 +194,9 @@ public final class Surface {
                         guard fits(n, size) else { continue }
                         let dz = Float(floor[n]) / Self.scale - p.z
                         guard abs(dz) <= rise else { continue }
-                        let d = spot(n, person: size == .person) - SIMD2(p.x, p.y), s = simd_length_squared(d) + dz * dz
+                        let d = spot(n, person: size == .person) - SIMD2(p.x, p.y)
+                        // Beyond a step up or down only a body in the air or off its floor belongs there.
+                        let far = max(0, abs(dz) - rules[Int(size.rawValue)].step), s = simd_length_squared(d) + 16 * far * far
                         if s < score { score = s; best = n }
                     }
                 }
@@ -308,18 +314,25 @@ public final class Surface {
     @inline(__always) private func clear(_ solids: any Solids, _ p: SIMD2<Float>, _ z: Float, _ r: Float, _ rule: BodyRule) -> Bool {
         solids.depenetrate([p.x, p.y, z + rule.over], radius: r, height: max(0.1, rule.height - rule.over)) == nil }
 
+    /// Is there ground at `p` that one step reaches from both heights?
+    @inline(__always) private func level(_ solids: any Solids, _ p: SIMD2<Float>, _ a: Float, _ b: Float, _ step: Float) -> Bool {
+        let z = solids.support([p.x, p.y, max(a, b) + 0.3]).z
+        return z >= max(a, b) - step - 0.02 && z <= min(a, b) + step + 0.02
+    }
+
     /// People and vehicles ask the solids whether they fit. People may stand off the middle of a cell, so a narrow door is found
     /// wherever it lies on the lattice.
     private func measure(_ solids: any Solids, _ x: Int, _ y: Int) {
         let p = middle(x, y)
         for r in 0..<Self.floors {
-            let n = node(x, y, rank: r); if n < 0 { emptied(x, y, r, bits: 0b11011); continue }
+            let n = node(x, y, rank: r); if n < 0 { emptied(x, y, r, bits: 0b111011); continue }
             let z = Float(floor[n]) / Self.scale, room = Float(roof[n]) / Self.scale - z, wet = Float(water[n]) / 16
             var bits: UInt8 = 0, at: UInt8 = 0
+            if [SIMD2<Float>(-0.2, -0.2), [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]].allSatisfy({ level(solids, p + $0, z, z, rules[1].step) }) { bits = 32 }
             for c in 0..<2 {
                 let rule = rules[c]
                 guard room >= rule.height, wet <= rule.wade else { continue }
-                if clear(solids, p, z, rule.radius + 0.36, rule) { bits |= 9 << UInt8(c); continue }
+                if clear(solids, p, z, rule.radius + 0.36, rule) { bits |= (bits & 32 != 0 ? 9 : 1) << UInt8(c); continue }
                 if clear(solids, p, z, rule.radius, rule) { bits |= 1 << UInt8(c); continue }
                 guard c == 0 else { continue }
                 for k in 0..<24 {
@@ -390,7 +403,7 @@ public final class Surface {
                 guard m >= 0, facing(m, x, y, giant: giant) == n else { continue }
                 ranks = ranks & ~(3 << UInt16(d * 2)) | UInt16(sheetRank[m >> 8]) << UInt16(d * 2)
                 let rise = Float(abs(Int32(floor[n]) - Int32(floor[m]))) / Self.scale
-                for c in classes where fit[n] & fit[m] >> UInt8(c) & 1 != 0 && rise <= rules[c].step {
+                for c in classes where (fit[n] & fit[m]) >> UInt8(c) & 1 != 0 && rise <= rules[c].step {
                     guard giant || sweep(solids, n, m, c) else { continue }
                     withUnsafeMutableBytes(of: &bits) { $0[c] |= 1 << UInt8(d) }
                 }
@@ -409,14 +422,18 @@ public final class Surface {
         if giant { open[n * 3 + 2] = 0; near[n << 1 | 1] = 0 } else { open[n * 3] = 0; open[n * 3 + 1] = 0; near[n << 1] = 0 }
     }
 
-    /// Nothing solid on the way between two standing places.
+    /// Nothing solid on the way between two standing places, and ground under it.
     private func sweep(_ solids: any Solids, _ a: Int, _ b: Int, _ c: Int) -> Bool {
-        let rise = abs(Int32(floor[a]) - Int32(floor[b]))
-        if (fit[a] & fit[b]) >> UInt8(3 + c) & 1 != 0, rise <= 4, c == 1 || (anchor[a] | anchor[b]) == 0 { return true }
-        let p = spot(a, person: c == 0), q = spot(b, person: c == 0), z = Float(max(floor[a], floor[b])) / Self.scale
+        let p = spot(a, person: c == 0), q = spot(b, person: c == 0)
+        let za = Float(floor[a]) / Self.scale, zb = Float(floor[b]) / Self.scale, z = max(za, zb)
         // Ordered ends, so both sides of a way get the same answer to the last bit.
         let (s, e) = (p.y, p.x) < (q.y, q.x) ? (p, q) : (q, p)
-        for t: Float in [0.5, 0.25, 0.75] where !clear(solids, s + (e - s) * t, z, rules[c].radius, rules[c]) { return false }
+        // Room all round both ends covers the way between them when it is level.
+        let roomy = floor[a] == floor[b] && (fit[a] & fit[b]) >> UInt8(3 + c) & 1 != 0
+        for t: Float in [0.5, 0.25, 0.75] {
+            let q = s + (e - s) * t
+            guard level(solids, q, za, zb, rules[c].step), roomy || clear(solids, q, z, rules[c].radius, rules[c]) else { return false }
+        }
         return true
     }
 
