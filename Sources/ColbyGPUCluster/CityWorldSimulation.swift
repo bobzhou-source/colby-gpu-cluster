@@ -2519,7 +2519,6 @@ final class CityWorldSimulation {
     private var salute: Director.KaijuSalute?
     private var lastRipple: Date?
     private var lure: Director.KaijuLure?
-    private var titanWatchPoint: CGPoint?
     private typealias Strike = (pose: KaijuPose, route: [CityPathGraph.Edge]?)
     private struct StrikeKey: Equatable, Sendable {
         let layout: UUID, plot: String?, showcase: Bool, clearance: Int, barriers: Int
@@ -2859,10 +2858,6 @@ final class CityWorldSimulation {
         }.max() ?? 0)
         let target = Self.titanWakeTarget(cpuFraction: cpu), reason = totals.map { "Guarding \($0.allocated)/\($0.total) CPU cores" } ?? "Resting over the CPU valley"
         (titanLoad, titanReason) = (cpu, reason + (cpuPending.isEmpty ? "" : " · \(cpuPending.count) CPU jobs queued"))
-        var best: (point: CGPoint, rank: (Double, Int))?
-        for p in scape.plots where p.isCivic { let rank = (p.facts.cpuFraction ?? 0, p.facts.cpu?.allocated ?? 0)
-            if rank.0 > 0, rank > (best?.rank ?? (0, 0)) { best = (p.footprint.cityCenter, rank) } }
-        titanWatchPoint = best?.point
         if target != titanWakeTarget { wakeSignal = .init(from: wakeSignal.sample(at: date, over: Self.titanWakeEase), to: target, start: date) } }
     private func strike(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ showcase: Bool,
                         state: WorldState) -> (pose: KaijuPose, route: [CityPathGraph.Edge]?)? {
@@ -3382,7 +3377,7 @@ final class CityWorldSimulation {
                             riverTempo: vitals.riverTempo, takeoff: &takeoff),
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,
             titanWake: wake, titanLoad: titanLoad,
-            titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
+            titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
             arrivalsByPlot: arrivals, lightningFlashOverride: flash, festivalLights: festivalPlots) }
         if displaying { worldState.clock.coalesceDisplayGap(to: date) }
@@ -3499,7 +3494,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   var wildlife = CityWildlife()
   let roadCondition: CityRoadCondition?, rowboat: CityPathGraph.Watercraft.RowboatPose?, campground: LaborLedger.Camps, campfireStokes: [Int: Date]
   let ferryHorn: Date?, cpuPending: [PendingJob]
-  let titanWake, titanLoad: Double, titanReasonText: String, titanWatchPoint: CGPoint?, directives: CityWorldDirectives
+  let titanWake, titanLoad: Double, titanReasonText: String, directives: CityWorldDirectives
   var beat: Double { directives.world.beat }
   var atmosphere: CityAtmosphere { directives.world.sky.atmosphere }
   var kaiju: CityWorldDirector.KaijuPose { directives.kaiju }
