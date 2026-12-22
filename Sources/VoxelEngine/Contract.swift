@@ -145,6 +145,8 @@ public struct FrameReport: Sendable {
     public var refining = false
     /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
     public var moving = false
+    /// What the main thread did, in order. Empty unless a `PassClock` runs.
+    public var phases: [(name: String, ms: Double)] = []
     public init() {}
 }
 

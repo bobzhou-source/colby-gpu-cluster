@@ -91,10 +91,20 @@ final class World {
     private func measure(_ n: Int) { let r = store.bounds(bodies[n].number); bodies[n].box = Self.place(bodies[n].instance, r.low, r.high) }
 
     // MARK: Changes
+    private let preparing = NSLock()
+    private nonisolated(unsafe) var prepared: [ModelID: Int] = [:], seen: Set<ModelID> = [] // both guarded by `preparing`
+    /// Unpack the models in `list` on the caller's thread, before `apply` gets the same list on the drawing thread. A model that replaces one on screen is left to `apply`,
+    /// unless nothing is on screen yet (`all`).
+    func prepare(_ list: [SceneChange], all: Bool) { for case let .define(id, boxes) in list {
+        if boxes.isEmpty { preparing.withLock { _ = seen.remove(id) }; continue }
+        guard preparing.withLock({ seen.insert(id).inserted }) || all else { continue }
+        if let n = store.define(id, boxes) { preparing.withLock { prepared[id] = n } } } }
     func apply(_ list: [SceneChange], at time: Double) { now = time
         for c in list { switch c {
             case let .define(id, boxes): if boxes.isEmpty { if let n = numbers.removeValue(forKey: id) { for b in bodies where b.instance.model == id { remove(b.id) }; store.release(n) } }
-                else { let old = numbers[id]; numbers[id] = store.define(id, boxes); for n in bodies.indices where bodies[n].instance.model == id && !bodies[n].damaged { mark(n); bodies[n].number = numbers[id]!; refresh(n) }; if let old, old != numbers[id] { store.release(old) } }
+                else { let ready = preparing.withLock { prepared.removeValue(forKey: id) }, old = numbers[id]; numbers[id] = ready ?? store.define(id, boxes)
+                    // Only a model that was there before can already stand somewhere.
+                    if let old { for n in bodies.indices where bodies[n].instance.model == id && !bodies[n].damaged { mark(n); bodies[n].number = numbers[id]!; refresh(n) }; if old != numbers[id] { store.release(old) } } }
             case let .put(id, i): put(id, i)
             case let .move(id, to, yaw, duration): move(id, to, yaw, Double(duration))
             case let .remove(id): remove(id)
@@ -179,26 +189,26 @@ final class World {
             else { let old = bodies[n].slot; retire(old); litAt[old] = nil; bodies[n].slot = takeSlot(); write(n) } } }
     /// Choose levels and take what the store has. Changed pictures are marked for tracing.
     /// When the wanted set does not fit, the smaller half of whoever is still finest steps one coarser, so neighbours stay within a level and nobody is left on the stand-in while a middle level would fit.
+    private var planned: (asked: [Int: Int], plan: [Int: Int], at: Double)?
     func show(_ level: (Body) -> Int) {
         struct Plan { var n, number, want: Int; var area: Float }
         var plan: [Plan] = []; plan.reserveCapacity(bodies.count)
         for n in bodies.indices { let b = bodies[n], r = b.box.projected
             plan.append(Plan(n: n, number: b.number, want: level(b), area: max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y))) }
-        let cap = store.brickCapacity * 9 / 10
-        if cap > 0, !plan.isEmpty {
-            var area = [Int: Float](), want = [Int: Int]()
-            for p in plan { area[p.number] = max(area[p.number] ?? 0, p.area); want[p.number] = min(want[p.number] ?? 5, p.want) }
-            let counts = store.brickCounts(Array(want.keys))
-            func cost() -> Int { var n = 0; for (num, w) in want { n += counts[num]?[w] ?? 0 }; return n }
+        var area = [Int: Float](), want = [Int: Int]()
+        for p in plan { area[p.number] = max(area[p.number] ?? 0, p.area); want[p.number] = min(want[p.number] ?? 5, p.want) }
+        // Levels arrive many times a second while a view loads, but the plan depends only on what is asked for, and slowly on what has been built since.
+        let asked = want
+        if let last = planned, last.asked == asked, now - last.at < 0.5 { want = last.plan } else {
             var spins = 0
             // Half of whoever is still at the finest level, the smaller half, steps one coarser. Neighbours stay within one level of each other, and a small model is never sent to the stand-in while a large one is still at the finest.
-            while cost() > cap, spins < 64 {
+            while spins < 64, store.fill(want) > 0.9 {
                 spins += 1; let finest = want.values.min() ?? 5; if finest >= 5 { break }
                 var at = want.compactMap { (num, w) -> (Int, Float)? in w == finest ? (num, area[num] ?? 0) : nil }
-                guard !at.isEmpty else { break }
                 at.sort { $0.1 < $1.1 }; let n = max(1, at.count / 2)
                 for i in 0..<n { want[at[i].0] = finest + 1 } }
-            for i in plan.indices { plan[i].want = max(plan[i].want, want[plan[i].number] ?? plan[i].want) } }
+            planned = (asked, want, now) }
+        for i in plan.indices { plan[i].want = max(plan[i].want, want[plan[i].number] ?? plan[i].want) }
         for p in plan { bodies[p.n].wanted = p.want; let r = store.resolve(bodies[p.n].number, p.want)
             if r.record != bodies[p.n].record || r.level != bodies[p.n].shown { let first = bodies[p.n].record == 0; bodies[p.n].record = r.record; bodies[p.n].shown = r.level; slots[bodies[p.n].slot].high.w = bodies[p.n].instance.opacity > 0 ? Float(r.record) : 0
                 if !bodies[p.n].moving || first { if !bodies[p.n].moving { changes.traced.append(bodies[p.n].box) } } } } }

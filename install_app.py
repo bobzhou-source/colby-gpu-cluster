@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import plistlib
 import shutil
@@ -15,6 +16,10 @@ from pathlib import Path
 APP_NAME = "Colby GPU Cluster"
 BUNDLE_ID = "edu.colby.gpu-cluster.community"
 PACKAGE_DIR = Path(__file__).resolve().parent
+BAKE = PACKAGE_DIR / "scripts" / "bake_engine.sh"
+# What the app last saw of the cluster. The store must hold every model this city needs.
+LAST_SNAPSHOT = Path.home() / "Library" / "Caches" / BUNDLE_ID / "last-snapshot.json"
+STORE_LIMIT = 60_000_000
 
 
 def build_icns(png_path: Path, out_dir: Path) -> Path | None:
@@ -75,16 +80,54 @@ def build_release(package_dir: Path = PACKAGE_DIR) -> Path:
     return binary
 
 
+def bake_store(binary: Path, bundle: Path, snapshot: Path | None = None) -> None:
+    """Bake the engine's models into its resource bundle, from the very binary that will ask for them.
+
+    The binary lists its own models, so the store cannot fall behind the code. Raises when the store
+    lacks a model that opening the live city needs.
+    """
+    source = snapshot or LAST_SNAPSHOT
+    # Kept beside the binary: the next bake copies every model that has not changed.
+    store = binary.parent / "city.bricks"
+    with tempfile.TemporaryDirectory(prefix="colby-gpu-cluster-models-") as temp_dir:
+        shipped, live = Path(temp_dir) / "ship.boxes", Path(temp_dir) / "live.boxes"
+        scene: list[str] = []
+        if source.is_file():
+            record = json.loads(source.read_text(encoding="utf-8"))
+            plain = Path(temp_dir) / "snapshot.json"
+            # The app's own cache wraps the snapshot with its version and source.
+            plain.write_text(json.dumps(record.get("snapshot", record)), encoding="utf-8")
+            scene = ["--city-scenario", str(plain)]
+        elif snapshot is not None:
+            raise FileNotFoundError(f"No cluster snapshot at {snapshot}")
+        subprocess.run([str(binary), "--engine-models", str(shipped), *scene], check=True)
+        lists = [str(shipped)]
+        if scene:
+            subprocess.run([str(binary), "--engine-live-models", str(live), *scene], check=True)
+            lists.append(str(live))
+        else:
+            print(f"No cluster snapshot at {source}: the first open will build this city's models itself.")
+        subprocess.run([str(BAKE), "-o", str(store), *lists], check=True)
+        baked = bundle / "Resources" / store.name
+        shutil.copy2(store, baked)
+        # Read back what will ship, with the names of any missing models on failure.
+        subprocess.run([str(BAKE), "--check", "-o", str(baked), *lists], check=True)
+    if (size := baked.stat().st_size) > STORE_LIMIT:
+        print(f"The model store is {size / 1e6:.1f} MB, over the {STORE_LIMIT / 1e6:.0f} MB it should stay under.")
+
+
 def install_app(
     *,
     output_dir: Path | None = None,
     binary: Path | None = None,
     bundle_id: str = BUNDLE_ID,
+    snapshot: Path | None = None,
 ) -> Path:
     output_dir = output_dir or Path.home() / "Applications"
     output_dir.mkdir(parents=True, exist_ok=True)
     if binary is None:
         binary = build_release()
+    bake_store(binary, binary.parent / "ColbyGPUCluster_VoxelEngine.bundle", snapshot)
     app_path = output_dir / f"{APP_NAME}.app"
 
     with tempfile.TemporaryDirectory(prefix="colby-gpu-cluster-") as temp_dir:
@@ -145,12 +188,14 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--bundle-id", default=BUNDLE_ID)
     parser.add_argument("--binary", type=Path, help="package an existing release binary")
+    parser.add_argument("--snapshot", type=Path, help="cluster snapshot whose city must open from the store (default: the last one the app saw)")
     args = parser.parse_args()
 
     app_path = install_app(
         output_dir=args.output_dir,
         binary=args.binary,
         bundle_id=args.bundle_id,
+        snapshot=args.snapshot,
     )
     print(app_path)
     return os.EX_OK
