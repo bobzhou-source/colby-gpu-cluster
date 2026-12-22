@@ -212,6 +212,7 @@ extension Frame {
             // The city's own ask where to go next, and `assign` answers at the end of the step; visitors please themselves.
             if resident { ask(i); posture = .standing; return (.zero, 0) }
             wander(i, p, g)
+            guard Int(c.goal[i]) < spotCount else { posture = .standing; return (.zero, 0) }        // There is nowhere to go.
         }
         // Patience: whoever has stood in a jam for too long thinks of somewhere else to go.
         // The same count makes them turn sideways, long before.
