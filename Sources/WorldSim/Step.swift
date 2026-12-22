@@ -348,7 +348,7 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
+    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 12_000, editLimit = 8
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable. `survey` comes from an earlier
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
