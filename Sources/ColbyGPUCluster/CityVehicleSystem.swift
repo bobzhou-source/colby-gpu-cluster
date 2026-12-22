@@ -69,11 +69,12 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
   static func roadStyle(forHash hash: Int) -> CityScale.Vehicle { let i = (hash & Int.max) % 10
     return i < 5 ? .sedan : i < 7 ? .taxi : i < 9 ? .van : .serviceTruck }
   var trailerLength: CGFloat { CGFloat(staging?.trailers ?? 0) * Self.trailerPitch }
-  static let trailerPitch = CityScale.world(90)
+  static let trailerPitch = CityScale.world(90) * CityScale.Vehicle.scale
   var roadHull: (length: CGFloat, width: CGFloat, height: CGFloat) {
     if isAmbulance {
       typealias Bar = CityVoxelVehicles.AmbulanceBar
-      return (CityScale.world(Bar.lengthTexels), CityScale.world(Bar.widthTexels), CityScale.world(Bar.socketZ + 3))
+      let scale = CityScale.Vehicle.scale
+      return (Bar.length, CityScale.world(Bar.widthTexels) * scale, CityScale.world(Bar.socketZ + 3) * scale)
     }
     let style = roadStyle
     return (style.length, style.width, response == nil ? style.height : CityScale.Vehicle.responseHeight(fire: response == .fire))
@@ -140,7 +141,11 @@ struct CityParkingSpot: Equatable, Sendable { enum Target: Equatable, Sendable {
 /// The garage has one animated frontier. A barricade refuses new reservations, not departures or committed arrivals.
 struct CityGarage: Sendable {
   enum Phase: String, Sendable { case open, raising, draining, lowering }
-  static let levelHeight = 32, buildSeconds = 30.0, rampGrade = 0.08
+  /// Decks clear the tallest parked body; ramps clear the widest.
+  static let bodyHeight = Int((CityScale.Vehicle.serviceTruck.height * CityScale.groundTexelsPerWorldUnit).rounded(.up))
+  static let slabDepth = 2, levelHeight = bodyHeight + slabDepth + 1
+  static let rampWidth = Int((CityScale.Vehicle.serviceTruck.width * CityScale.groundTexelsPerWorldUnit).rounded(.up)) + 4
+  static let buildSeconds = 30.0, rampGrade = 0.08
   private(set) var levels = 1, phase: Phase = .open, progress = 1.0
   private(set) var pressure = DurationIntegrator()
   var openLevels: Int { phase == .open ? levels : levels - 1 }
@@ -194,7 +199,8 @@ struct CityGarage: Sendable {
 /// W43 civilian vehicle state. People, including freight couriers, remain in the world labor ledger.
 struct CityFleet: Sendable {
   static let shiftSeconds = 1_800.0, dockSeconds = 40.0, portalSeconds = 2.0
-  static let headway: CGFloat = 1.9
+  /// Lane capacity unit for admission. Bumper spacing is `Kind.headway`, and hull checks have the last word.
+  static let laneSlot: CGFloat = 1.9
   static func carCount(population: Int) -> Int {
     // ceil(3N/16), in integers so exact multiples never round to an extra car.
     let n = max(0, population)
@@ -203,11 +209,13 @@ struct CityFleet: Sendable {
   static func truckCount(ioBytesPerSecond: Double) -> Int { 2 + Int(ceil(4 * log1p(max(0, ioBytesPerSecond) / 200_000_000))) }
   static func dispatchRate(band: Double, pulse: Double) -> Double { band * (1 + 2 * pulse) / 90 }
   static func berthCount(depth: Double) -> Int { 1 + Int(max(0, depth)) }
-  static func admits(length: CGFloat, occupancy: Int, weight: Int) -> Bool { occupancy + weight <= Int(length / headway) - 1 }
+  static func admits(length: CGFloat, occupancy: Int, weight: Int) -> Bool { occupancy + weight <= Int(length / laneSlot) - 1 }
 
   enum Kind: Int, Sendable {
     case car, truck
     var weight: Int { self == .truck ? 2 : 1 }
+    var style: CityScale.Vehicle { self == .truck ? .serviceTruck : .sedan }
+    func headway(following lead: Kind) -> CGFloat { (style.length + lead.style.length) / 2 + 0.18 }
     var cruise: CGFloat { self == .truck ? 5 : 7 }
   }
   /// Each case is a distinct destination node in the lane layer, even when stalls share an aisle entrance.
@@ -325,6 +333,8 @@ struct CityFleet: Sendable {
     // A negative first-edge station is the remaining merge from a shoulder berth.
     var approach: CGPoint?
     var home: Sink?
+    /// Paint that stays with the car on the road and in its stall.
+    fileprivate var coat: Int { owner % CityVoxelVehicles.town.count }
     fileprivate func display(at point: CGPoint, heading: CGVector? = nil) -> CityVehicle {
       let truck = kind == .truck, onRoad = heading != nil
       let moving: Bool = if case .lane = place { onRoad } else { false }
@@ -332,7 +342,7 @@ struct CityFleet: Sendable {
       return CityVehicle(id: host, x: point.x, y: point.y, alongX: abs(heading.dx) >= abs(heading.dy),
         kind: onRoad ? .ambient(direction: heading, forward: true, brightness: 1) : .queued(carColorRGB(for: host)),
         parked: !moving, reasonText: onRoad ? (truck ? "Freight truck" : "Commute car") : "Waiting at highway portal",
-        braking: moving && speed == 0, commuteStyleSeed: truck ? nil : owner % 6 * 10,
+        braking: moving && speed == 0, commuteStyleSeed: truck ? nil : coat * 10,
         paintRow: truck ? .freightTruck : nil, loaded: onRoad && loaded)
     }
   }
@@ -638,7 +648,7 @@ struct CityFleet: Sendable {
     if case .parked(.stall) = v.place { return nil }
     guard let pose = groundPose(v, alpha: 1) else { return nil }
     return .init(center: pose.point, heading: CityVehicleHeading(direction: pose.heading).direction,
-                 style: v.kind == .truck ? .serviceTruck : .sedan)
+                 style: v.kind.style)
   }
   // The parallel through lane intentionally has a narrower margin on the
   // bridge. Reserve half of its spare width per side, never shrink a hull.
@@ -718,11 +728,12 @@ struct CityFleet: Sendable {
     // within each lane. Dictionary iteration cannot decide right of way.
     for (lead, _) in roadIDs.members {
       guard case let .lane(edge) = vehicles[lead]?.place, let lane = lanes[edge], lane.ids.first == lead else { continue }
-      var limit = network.links[edge].length
+      var leader: (station: CGFloat, kind: Kind)?
       for id in lane.ids {
         guard var v = vehicles[id] else { continue }
         v.previous = v.station
         v.handoff = nil
+        let limit = leader.map { $0.station - v.kind.headway(following: $0.kind) } ?? network.links[edge].length
         let end = min(limit, v.station + v.kind.cruise * dt)
         while v.station < end {
           let last = v.station
@@ -735,7 +746,7 @@ struct CityFleet: Sendable {
         }
         v.speed = (v.station - v.previous) / dt
         v.stationary = v.speed == 0 ? v.stationary + dt : 0
-        limit = v.station - Self.headway * CGFloat(v.kind.weight)
+        leader = (v.station, v.kind)
         vehicles[id] = v
       }
     }
@@ -760,7 +771,7 @@ struct CityFleet: Sendable {
     guard let edge = nextEdge(from: node, to: goal, weight: v.kind.weight), !emergencyEdges.contains(edge) else { return }
     let weight = lanes[edge]?.weight ?? 0
     guard Self.admits(length: network.links[edge].length, occupancy: weight, weight: v.kind.weight) else { return }
-    if let tail = lanes[edge]?.ids.last, let leader = vehicles[tail], leader.station < Self.headway * CGFloat(leader.kind.weight) { return }
+    if let tail = lanes[edge]?.ids.last, let leader = vehicles[tail], leader.station < v.kind.headway(following: leader.kind) { return }
     if v.place == .offmap {
       guard seconds >= portalReady[node, default: 0] else { return }
       // A dispatched job owns the merge from the first shoulder berth to
@@ -941,7 +952,7 @@ extension CityFleet.Network {
       var line = Array(Set(junctions.lazy.filter { cityPointSegmentDistance($0, segment.a, segment.b) < 0.0001 }.map(node)))
       for point in access where cityPointSegmentDistance(point, segment.a, segment.b) < 0.0001 {
         let s = station(point)
-        if s > 0 && s < length && !line.contains(where: { abs(station(points[$0]) - s) < 3 * CityFleet.headway }) { line.append(node(point)) }
+        if s > 0 && s < length && !line.contains(where: { abs(station(points[$0]) - s) < 3 * CityFleet.laneSlot }) { line.append(node(point)) }
       }
       line.sort { station(points[$0]) < station(points[$1]) }
       let offset = CityRoadNetwork.rightLaneOffset(half: segment.half, marking: segment.marking)
@@ -1009,6 +1020,7 @@ extension CityFleet {
   /// Renderer snapshot. Animate the top deck in texels; reuse one cached sculpt
   /// per whole lot, keyed by the packed per-stall row occupancy.
   struct LotModel: Sendable {
+    /// Rows hold 0 for an empty stall, 1 for a freight truck, 2 + coat for a commuter's car.
     let lot: Network.Lot, garage: CityGarage, rows: [[UInt8]]
     var anchor: CGPoint { lot.rect.cityCenter }
     // Lamps and trees occupy the two planted verges, not the parking bays.
@@ -1019,14 +1031,14 @@ extension CityFleet {
       let base = garage.levels > 1 ? garage.deckTexels(level: 1) : 0
       let margin = lot.stalls.first.map { max(0, $0.rect.minY - lot.rect.minY) } ?? 0
       let slab = lot.rect.insetBy(dx: 0, dy: margin)
-      return slab.cityBox(CityScale.world(base), CityScale.world(top + (garage.phase == .open ? 25 : 50)))
+      return slab.cityBox(CityScale.world(base), CityScale.world(top + (garage.phase == .open ? CityGarage.bodyHeight : 50)))
     }
     var cacheKey: String {
       var key = "fleet-lot.\(lot.id).\(garage.phase.rawValue).\(garage.deckTexels(level: garage.levels - 1))"
       key.reserveCapacity(key.utf8.count + rows.count * (lot.stalls.count + 1))
       for row in rows {
         key.append(".")
-        for state in row { key.append(state == 0 ? "0" : state == 1 ? "1" : "2") }
+        for state in row { key.append(String(state)) }
       }
       return key
     }
@@ -1046,24 +1058,24 @@ extension CityFleet {
           let rampLength = Int(Double(z - below) / CityGarage.rampGrade)
           // Opposite halves of the drive aisle carry successive ramp flights.
           // Keep both stall rows supported all the way to the end wall.
-          let rampY = y0 + depth / 2 + (level.isMultiple(of: 2) ? -40 : 2)
-          let start = x0 + width - rampLength
+          let ramp = CityGarage.rampWidth, rampY = y0 + depth / 2 + (level.isMultiple(of: 2) ? -ramp - 2 : 2)
+          let start = x0 + width - rampLength, thickness = CityGarage.slabDepth, underside = z - thickness
           for x in stride(from: 0, to: rampLength, by: 12) {
             let h = Int(Double(x) * CityGarage.rampGrade)
-            stack.box(start + x, rampY, below + h, min(12, rampLength - x), 38, 2, deck)
+            stack.box(start + x, rampY, below + h, min(12, rampLength - x), ramp, thickness, deck)
           }
           if level < garage.openLevels || garage.phase == .draining || z - below >= CityGarage.levelHeight / 3 {
             // Open the slab over the ramp rather than burying it under a solid roof.
             let cut = max(x0, start)
-            stack.box(x0, y0, z - 2, width, rampY - y0, 2, deck)
-            if cut > x0 { stack.box(x0, rampY, z - 2, cut - x0, 38, 2, deck) }
-            stack.box(x0, rampY + 38, z - 2, width, y0 + depth - rampY - 38, 2, deck)
+            stack.box(x0, y0, underside, width, rampY - y0, thickness, deck)
+            if cut > x0 { stack.box(x0, rampY, underside, cut - x0, ramp, thickness, deck) }
+            stack.box(x0, rampY + ramp, underside, width, y0 + depth - rampY - ramp, thickness, deck)
             stack.box(cut, rampY - 2, z, x0 + width - cut, 2, 2, stripe)
-            stack.box(cut, rampY + 38, z, x0 + width - cut, 2, 2, stripe)
+            stack.box(cut, rampY + ramp, z, x0 + width - cut, 2, 2, stripe)
             for y in [y0, y0 + depth - 5] {
               func pier(_ x: Int) {
-                stack.box(x, y, below, 5, 5, z - below - 2, 0x656973)
-                stack.box(x, y, z - 7, 5, 5, 5, 0xD1CCBB)
+                stack.box(x, y, below, 5, 5, underside - below, 0x656973)
+                stack.box(x, y, underside - 5, 5, 5, 5, 0xD1CCBB)
               }
               pier(x0 + 4); pier(x0 + width - 9)
               for (i, stall) in lot.stalls.enumerated() where stall.center.y < p.y && i.isMultiple(of: 2) {
@@ -1080,11 +1092,11 @@ extension CityFleet {
               for x in stride(from: x0, to: x0 + width - 3, by: 52) { stack.box(x, y, z, 3, 3, 12, 0x727577) }
             }
             stack.box(x0, y0, z, 3, depth, 12, 0x858B91)
-            for (end, span) in [(y0, rampY - y0), (rampY + 38, y0 + depth - rampY - 38)] {
+            for (end, span) in [(y0, rampY - y0), (rampY + ramp, y0 + depth - rampY - ramp)] {
               stack.box(x0 + width - 3, end, z, 3, span, 12, 0x858B91)
               stack.box(x0 + width - 3, end, z + 12, 3, span, 2, paint)
             }
-            for y in [rampY - 4, rampY + 38] {
+            for y in [rampY - 4, rampY + ramp] {
               stack.box(x0 + width - 4, y, z, 4, 4, 14, stripe)
               stack.box(x0 + width - 4, y, z + 14, 4, 4, 3, 0xFFAC52, material: .glass, emission: 165)
             }
@@ -1095,18 +1107,9 @@ extension CityFleet {
           }
         }
         for (i, vehicle) in rows[level].enumerated() where vehicle > 0 {
-          let stall = lot.stalls[i], x = texels(stall.center.x - p.x), y = texels(stall.center.y - p.y)
-          let truck = vehicle == 2, color = truck ? RoadStyle.freightTruck.paint : Self.coats[i % Self.coats.count]
-          let horizontal = abs(stall.heading.dx) > abs(stall.heading.dy)
-          func part(_ forward: Int, _ lateral: Int, _ height: Int, _ length: Int, _ width: Int, _ tall: Int, _ color: UInt32) {
-            stack.box(x + (horizontal ? forward : lateral), y + (horizontal ? lateral : forward), z + height,
-                      horizontal ? length : width, horizontal ? width : length, tall, color)
-          }
-          part(-31, -14, 1, 62, 28, 9, 0x303139)
-          part(-37, -15, 9, 74, 30, 6, color)
-          part(truck ? 4 : -17, -12, 15, truck ? 27 : 36, 24, 8, 0x41616D)
-          part(truck ? 4 : -16, -11, 23, truck ? 25 : 34, 22, 2, color)
-          if truck { part(-34, -13, 15, 35, 26, 3, 0x9F7652) }
+          let stall = lot.stalls[i], along = abs(stall.heading.dx) > abs(stall.heading.dy)
+          let body = Self.bodies[Int(vehicle) - 1], at = SIMD3(Float(texels(stall.center.x - p.x)), Float(texels(stall.center.y - p.y)), Float(z))
+          stack.add(along ? body.nose : body.turned, at: at, reversed: (along ? stall.heading.dx : stall.heading.dy) < 0)
         }
       }
       if garage.phase != .open {
@@ -1124,7 +1127,14 @@ extension CityFleet {
       }
       return stack
     }
-    private static let coats: [UInt32] = [0x508B8C, 0xB85E51, 0xC49B4F, 0xD4CCBA, 0x65799E, 0x6A8262]
+    /// The road models themselves at road scale, so parking never swaps, resizes or repaints a vehicle.
+    private static let bodies: [(nose: CityVoxelStack, turned: CityVoxelStack)] = ([nil] + CityVoxelVehicles.town.indices.map(Optional.some)).map { coat in
+      let car = CityVehicle(id: "", x: 0, y: 0, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 0),
+                            commuteStyleSeed: coat.map { $0 * 10 }, paintRow: coat == nil ? .freightTruck : nil)
+      var body = CityVoxelVehicles.appearance(for: car).build()
+      body.magnify(by: Float(CityScale.Vehicle.scale))
+      return (body, body.quarterTurned())
+    }
   }
 
   mutating func replayParking(elapsed: Double, population: Int) {
@@ -1139,7 +1149,7 @@ extension CityFleet {
       Array(repeating: Array(repeating: UInt8.zero, count: network.lots[i].stalls.count), count: garages[i].levels)
     }
     for v in vehicles.values {
-      if case let .parked(.stall(lot, level, index)) = v.place { rows[lot][level][index] = UInt8(v.kind.rawValue + 1) }
+      if case let .parked(.stall(lot, level, index)) = v.place { rows[lot][level][index] = v.kind == .truck ? 1 : UInt8(2 + v.coat) }
     }
     return network.lots.indices.compactMap { i in
       let garage = garages[i]
@@ -1224,7 +1234,7 @@ enum CityParkingGeometry { private typealias Road = CityRoadNetwork
       return true }
     let rows = Dictionary(grouping: blocks.filter { $0.district != .civic }, by: { $0.bounds.y })
     for (y, row) in rows.sorted(by: { $0.key < $1.key }) { guard let edge = row.max(by: { $0.bounds.x + $0.bounds.w < $1.bounds.x + $1.bounds.w }) else { continue }
-      let roadX = edge.bounds.x + edge.bounds.w + 3, h = row.map { $0.bounds.d }.max() ?? 0
+      let roadX = edge.bounds.x + edge.bounds.w + CityRoad.crossStreetVerge, h = row.map { $0.bounds.d }.max() ?? 0
       guard h >= height, let street = roads.first(where: { $0.kind == .crossStreet && $0.points[0].0 == roadX && $0.points[0].1 < y && $0.points[1].1 > y }) else { continue }
       let half = street.halfWidth, x = roadX + half + Road.sidewalkWidth(forHalf: half) + 1.5, w = min(34, max(21, 17 + h * 0.36))
       let west = CGRect(x: x, y: y + (h - height) / 2, width: min(w, bounds.maxX - x), height: height)
@@ -1254,10 +1264,9 @@ enum CityParkingGeometry { private typealias Road = CityRoadNetwork
     let reserved = network.crosswalks.map { $0.band.cityInset(-0.45) } + network.intersections.map { $0.conflictBox.cityInset(-1) } + lots.map { $0.drivewayRect.cityInset(-0.9) }
     let approach = routes.withBridgeApproach
     var result: [CityParkingSpot] = [], paths = routes
-    for s in network.segments where s.layer == .city && s.hasSidewalks && s.half >= 2.5 {
-      let lane = Road.rightLaneBounds(half: s.half, marking: s.marking), curb = s.half - truck.width / 2 - 0.22
-      guard curb - truck.width / 2 >= lane.upperBound + 0.07 else { continue }
-      let mid = (lane.lowerBound + lane.upperBound) / 2, point = s.point(along:offset:), walk = s.half + Road.landingOffset
+    for s in network.segments where s.layer == .city && s.hasSidewalks {
+      guard let curb = s.parkingOffset else { continue }
+      let mid = Road.rightLaneOffset(half: s.half, marking: s.marking), point = s.point(along:offset:), walk = s.half + Road.landingOffset
       for side: CGFloat in [-1, 1] { let d = s.isHorizontal ? side : -side, h = s.isHorizontal ? CGVector(dx: d, dy: 0) : CGVector(dx: 0, dy: d)
         for t in stride(from: s.range.lowerBound + reach, through: s.range.upperBound - reach, by: pitch) {
           let box = CGRect.citySpan(point(t - reach, side * (mid - radius)), point(t + reach, side * s.half)), access = point(t - d * pull, 0)
@@ -2657,14 +2666,14 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     return scape.roadNetwork.segments.compactMap { r -> (Int, CGFloat, QueueFront)? in
       guard r.layer == .city, r.isGrid, r.hasSidewalks, r.gap(to: b) >= r.half - 0.01 else { return nil }
       let gap = r.gap(to: b), side: CGFloat = r.cross(b.cityCenter) > r.cross(r.a) ? 1 : -1
-      guard gap <= r.verge + 4, r.half * 2 >= truck.width + 2 else { return nil }
+      guard gap <= r.verge + 4, let curb = r.parkingOffset else { return nil }
       let lo = max(r.range.lowerBound + r.verge + 0.7, r.station(b.origin) + 0.3)
       let hi = min(r.range.upperBound - r.verge - 0.7, r.station(b.cityEnd) - 0.3)
       guard hi - lo >= truck.length else { return nil }
       let sign = r.isHorizontal ? side : -side, axis = CGVector(dx: r.isHorizontal ? sign : 0, dy: r.isHorizontal ? 0 : sign)
       // Prefer the two camera-facing shoulders; towers hide a queue staged behind them.
       let rank = (side < 0 ? 0 : 2) + (r.isHorizontal ? 0 : 1)
-      return (rank, gap, QueueFront(head: r.point(along: sign > 0 ? hi : lo, offset: side * (r.half - truck.width / 2 - 0.08)),
+      return (rank, gap, QueueFront(head: r.point(along: sign > 0 ? hi : lo, offset: side * curb),
         axis: axis, length: hi - lo))
     }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
   private mutating func assignSpots(_ graph: CityPathGraph, reserved: [CGRect], reset: Bool) { guard changed || reset else { return }
@@ -3257,6 +3266,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   struct AmbulanceBar: Equatable, Sendable {
     static let redRGB: UInt32 = 0xFF3B30, blueRGB: UInt32 = 0x3A7BFF, whiteRGB: UInt32 = 0xF5F1E6
     static let lengthTexels = 126, widthTexels = 42, cabTexels = 32, roofTexels = 45
+    static let length = CityScale.world(lengthTexels) * CityScale.Vehicle.scale
     static let socketX = lengthTexels / 2 - cabTexels - 4, socketZ = roofTexels + 2
     static let dark = Self(red: false, blue: false, white: false, responding: 0, night: 0)
     let red, blue, white: Bool
@@ -3272,7 +3282,8 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     return .init(red: false, blue: false, white: standby && (reduceMotion || Motion.cycle(seconds, period: 4) < 0.15),
                  responding: 0, night: night)
   }
-  private static let town: [UInt32] = [0x508b8c, 0xb85e51, 0xc49b4f, 0xd4ccba, 0x65799e, 0x6a8262], marigold: UInt32 = 0xE1A42B
+  fileprivate static let town: [UInt32] = [0x508b8c, 0xb85e51, 0xc49b4f, 0xd4ccba, 0x65799e, 0x6a8262]
+  private static let marigold: UInt32 = 0xE1A42B
   static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? { guard night > 0.25 else { return nil }
     let p = CityVoxelWatercraft.ferryLanternPoint(ferry)
     return .world(.init(Float(p.x), Float(p.y), Float(p.z)), CityVoxelWatercraft.ferryLanternColor, 4.2, 1.25) }
@@ -3301,7 +3312,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   static func forEachLight(for car: CityVehicle, headlightsOn: Bool, hazardOn: Bool = false, lamp: Float = 1, _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void) {
     let bar = car.isAmbulance ? car.lightBar : .dark
     guard car.canRunLights, headlightsOn || hazardOn || car.braking || car.response == .fire || bar.lit else { return }
-    let s = car.roadStyle, h = car.voxelHeading, d = h.direction, scale = Float(unit), surface = Float(car.surfaceZ), power: Float
+    let s = car.roadStyle, h = car.voxelHeading, d = h.direction, scale = Float(unit / CityScale.Vehicle.scale), surface = Float(car.surfaceZ), power: Float
     // Lamps sit in the sprite's lens sockets; beams follow the true heading, not the 16-step sprite yaw.
     let yaw = car.beamYaw, ahead = CityPixelLight.beamHeading(yaw: yaw), behind = (ahead + CityPixelLight.beamSteps / 2) & (CityPixelLight.beamSteps - 1)
     if case let .ambient(_,_,brightness) = car.kind { power = 0.55 + 0.45 * Float(brightness) } else { power = 1 }

@@ -81,7 +81,8 @@ final class CityMobilityGraphTests: XCTestCase {
         let from = CGPoint(x: x, y: y - 4), to = CGPoint(x: x, y: y + 4)
         let south = try XCTUnwrap(graph.path(centerline: [from, to]))
         let north = try XCTUnwrap(graph.path(centerline: [to, from]))
-        let joined = try XCTUnwrap(graph.path(centerline: [CGPoint(x: x, y: y - 1), to]))
+        let separation = trafficHeadway(.taxi, .van) + 0.10
+        let joined = try XCTUnwrap(graph.path(centerline: [CGPoint(x: x, y: from.y + separation), to]))
         let down = try XCTUnwrap(south.edges.first)
         let up = try XCTUnwrap(north.edges.first)
         XCTAssertEqual(down.start.x, CityRoadNetwork.commuteLaneEntry.x, accuracy: 1e-8)
@@ -106,6 +107,13 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertEqual(limits[0].gap, c.station - a.station - trafficHeadway(c.style, a.style), accuracy: 1e-8)
         XCTAssertEqual(limits[1].gap, .infinity)
         XCTAssertEqual(limits[2].gap, .infinity)
+
+        let tight = try XCTUnwrap(graph.path(centerline: [CGPoint(x: x, y: from.y + separation - 0.2), to]))
+        cars[2] = .init(path: tight, style: .taxi, cruise: 4, start: start)
+        let bumper = rules.limits(["a", "b", "c"], &cars, state: &reservations, nearby: WorldSpace(cars.map(\.position)),
+                                  pedestrians: [], at: start, dt: 1 / 30)[0]
+        XCTAssertEqual(bumper.gap, 0)
+        XCTAssertEqual(bumper.speed, 0)
     }
     private var scape: CityScape { SmallCity.scape }
     private var graph: CityPathGraph { SmallCity.paths.pathGraph }

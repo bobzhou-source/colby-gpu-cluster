@@ -283,6 +283,15 @@ struct CityVoxelStack: Sendable {
         guard reflect else { return self }
         return .sculpt(self) { s in s.boxes = boxes.map { $0.transformed(sign: SIMD3(1, -1, 1)) } } }
 
+    /// Turn the model's +x nose to +y, keeping every box axis-aligned.
+    func quarterTurned() -> Self {
+        .sculpt(self) { s in s.boxes = boxes.map { box in
+            var turned = box
+            turned.low = SIMD3(-box.high.y, box.low.x, box.low.z)
+            turned.high = SIMD3(-box.low.y, box.high.x, box.high.z)
+            turned.normal = box.normal.map { SIMD3(-$0.y, $0.x, $0.z) }
+            return turned } } }
+
     /// Rebase coarse-authored geometry onto the native texel grid before
     /// composing it with an actor. Bounds can be rescaled in place.
     mutating func magnify(by factor: Float) {

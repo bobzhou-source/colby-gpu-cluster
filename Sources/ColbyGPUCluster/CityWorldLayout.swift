@@ -2488,9 +2488,25 @@ struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySce
 }
 struct CityRoad: Sendable { enum Kind: Sendable, Equatable { case boulevard, crossStreet, connector }
   let points: CityLine, halfWidth: CGFloat, kind: Kind
-  static let boulevardHalfWidth: CGFloat = 3, civicSouthHalfWidth: CGFloat = 1.8, crossStreetHalfWidth: CGFloat = 2 }
+  private static let body = CityScale.Vehicle.serviceTruck.width, lane = CityRoadNetwork.travelLaneWidth
+  /// Clear asphalt between a parked body and the kerb, and between it and the through lane.
+  private static let curbGap: CGFloat = 0.22, parkingGap: CGFloat = 0.07
+  /// The narrowest road with a through lane and a kerb bay on each side.
+  static let curbsideHalfWidth = CityRoadNetwork.boulevardPaintHalfWidth + lane + parkingGap + body + curbGap
+  /// The bridge carries a through lane, the dispatch queue beside it and a walkway.
+  private static let bridgeHalfWidth = CityRoadNetwork.bridgeQueueOffset + body / 2 + CityBridge.walkwayWidth + 0.03
+  /// Boulevards run onto the bridge at one width, on whole texels.
+  static let boulevardHalfWidth = (max(curbsideHalfWidth, bridgeHalfWidth) * CityScale.groundTexelsPerWorldUnit).rounded(.up) / CityScale.groundTexelsPerWorldUnit
+  static let civicSouthHalfWidth = lane + 0.27, crossStreetHalfWidth = lane + 0.47
+  static let boulevardVerge = boulevardHalfWidth + CityScale.sidewalkWidth, crossStreetVerge = crossStreetHalfWidth + CityScale.sidewalkWidth
+  static func parkingOffset(half: CGFloat, marking: CityRoadNetwork.Marking) -> CGFloat? {
+    let offset = half - body / 2 - curbGap, lane = CityRoadNetwork.rightLaneBounds(half: half, marking: marking)
+    return offset - body / 2 >= lane.upperBound + parkingGap ? offset : nil
+  } }
 enum CityLocalStreetRole: Sendable, Equatable { case block, civic
-  var halfWidth: CGFloat { 0.99 } }
+  /// Two opposing trucks pass with a sliver of asphalt either side of each body.
+  static let width = 2 * CityScale.Vehicle.serviceTruck.width + 0.092
+  var halfWidth: CGFloat { Self.width / 2 } }
 struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFloat) -> CGFloat { half >= 1.5 ? CityScale.sidewalkWidth : 0.6 }
   static let curbWidth: CGFloat = 0.14, crosswalkDepth: CGFloat = 0.9, crosswalkSetback: CGFloat = 0.6, landingOffset: CGFloat = 0.33, crosswalkMinimumHalfWidth: CGFloat = 1.5
   enum Marking: Sendable, Hashable { case boulevard, street }
@@ -2505,6 +2521,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
     func visible(above valley: CityBay?) -> Bool { valley == nil || layer != .civic }
     var sidewalk: CGFloat { CityRoadNetwork.sidewalkWidth(forHalf: half) }
     var verge: CGFloat { half + sidewalk }
+    var parkingOffset: CGFloat? { CityRoad.parkingOffset(half: half, marking: marking) }
     func gap(to rect: CGRect) -> CGFloat { max(cross(rect.origin) - cross(a), cross(a) - cross(rect.cityEnd)) }
     func slice(_ p: CGPoint, _ q: CGPoint) -> Segment { .init(a: p, b: q, half: half, marking: marking, layer: layer, hasSidewalks: hasSidewalks) }
     fileprivate func distance(_ p: CGPoint) -> CGFloat { cityPointSegmentDistance(p, a, b) }
@@ -2528,15 +2545,13 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
   static let empty = CityRoadNetwork()
   private init() { (segments, intersections, crosswalks) = ([], [], []) }
   init(avenue: CityLine, arterials: [CityRoad], localStreets: [CityLine], localStreetRoles: [CityLocalStreetRole]) {
-    // Bucket axis-aligned spans as they enter; emit each road class in first-seen paint order.
-    struct Key: Hashable { let horizontal: Bool, fixed, half: Int64, marking: Marking, layer: Layer, sidewalks: Bool
-      func point(_ u: CGFloat) -> CGPoint { let v = CGFloat(fixed) / 1000
-        return horizontal ? .init(x: u, y: v) : .init(x: v, y: u) } }
-    func quantize(_ v: CGFloat) -> Int64 { Int64((v * 1000).rounded()) }
+    // Keep the exact layout coordinates: snapping only the cross axis disconnects endpoints.
+    struct Key: Hashable { let horizontal: Bool, fixed, half: CGFloat, marking: Marking, layer: Layer, sidewalks: Bool
+      func point(_ u: CGFloat) -> CGPoint { horizontal ? .init(x: u, y: fixed) : .init(x: fixed, y: u) } }
     var order: [Key] = [], groups: [Key: CityLine] = [:], diagonal: [Segment] = []
     func append(_ line: CityLine, _ half: CGFloat, _ marking: Marking, _ layer: Layer, _ walks: Bool) { for (a, b) in line.cityEdges where a != b { let horizontal = a.1 == b.1
         if horizontal || a.0 == b.0 {
-          let key = Key(horizontal: horizontal, fixed: quantize(horizontal ? a.1 : a.0), half: quantize(half), marking: marking, layer: layer, sidewalks: walks)
+          let key = Key(horizontal: horizontal, fixed: horizontal ? a.1 : a.0, half: half, marking: marking, layer: layer, sidewalks: walks)
           let (u, v) = horizontal ? (a.0, b.0) : (a.1, b.1)
           if groups[key] == nil { order.append(key) }
           groups[key, default: []].append((min(u, v), max(u, v)))
@@ -2554,7 +2569,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
       let first = segments.count
       for (lo, hi) in groups[key]! { if segments.count > first, let old = segments.last, lo <= old.station(old.b) + 1e-6 {
           if hi > old.station(old.b) { segments[segments.count - 1] = old.slice(old.a, key.point(hi)) }
-        } else { segments.append(.init(a: key.point(lo), b: key.point(hi), half: CGFloat(key.half) / 1000, marking: key.marking, layer: key.layer, hasSidewalks: key.sidewalks)) } }
+        } else { segments.append(.init(a: key.point(lo), b: key.point(hi), half: key.half, marking: key.marking, layer: key.layer, hasSidewalks: key.sidewalks)) } }
     }
     segments.append(contentsOf: diagonal)
     var intersections: [Intersection] = [], intersectionIndex: [Int64: Int] = [:], crosswalks: [Crosswalk] = [], crosswalkKeys = Set<Int64>()
@@ -2589,7 +2604,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
     return puddles }
   static let boulevardPaintHalfWidth: CGFloat = 0.22
   private static let streetPaintHalfWidth: CGFloat = 0.05
-  static let travelLaneWidth: CGFloat = 1.53, countryTurnaround: CGFloat = 2.0, bridgeThroughOffset = boulevardPaintHalfWidth + CityScale.Vehicle.serviceTruck.width / 2 + 0.05
+  static let travelLaneWidth = CityScale.Vehicle.serviceTruck.width + 0.35, countryTurnaround: CGFloat = 2.0, bridgeThroughOffset = boulevardPaintHalfWidth + CityScale.Vehicle.serviceTruck.width / 2 + 0.05
   static let bridgeQueueOffset = bridgeThroughOffset + CityScale.Vehicle.serviceTruck.width + 0.04, commuteEntry = CGPoint(x: CityBridge.centerX, y: CityBridge.join.y - 8)
   static var commuteLaneEntry: CGPoint { .init(x: commuteEntry.x - bridgeThroughOffset, y: commuteEntry.y) }
   static func rightLaneBounds(half: CGFloat, marking: Marking) -> ClosedRange<CGFloat> {
@@ -3049,7 +3064,7 @@ enum CityPlacementResolver { static let slabZ: CGFloat = CityWorldDirector.plotS
     let asphalt = Index(bounds: occupancy.footprints.compactMap { $0.tag == .road || $0.tag == .avenue ? $0.rect : nil }, cellSize: 8)
     var signals: [Signal] = [], stops: [Stop] = []
     for item in control.controls where item.kind == .signal { let center = item.intersection.point
-      for index in item.approaches { let approach = control.approaches[index], r = approach.right, lane = (0.08 + approach.roadHalf - 0.1) / 2
+      for index in item.approaches { let approach = control.approaches[index], r = approach.right, lane = approach.laneOffset
         func mount(_ p: CGPoint, _ side: CGFloat) -> Signal? { guard fits(p, Signal.footHalf) else { return nil }
           let reach = side * ((p.x - center.x) * r.dx + (p.y - center.y) * r.dy - lane), arm = 2 * Int((reach * CityScale.groundTexelsPerWorldUnit / 2).rounded())
           let post = Signal(approach: index, position: p, armDirection: r.cityScaled(-side), armLength: CityScale.world(arm), leftMounted: side < 0)
@@ -3490,7 +3505,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
             strip(curb * 0.42, &batch.curbLip)
             axis.joints(start(road.sidewalk), end(road.sidewalk), &batch.sidewalkJoints) }
           if !wear.shellLost { strip(0, &batch.asphalt) }
-          if wear < 0.25, road.half >= 1 { axis.markings(gaps, &batch) }
+          if wear < 0.25, road.half >= CityRoadNetwork.crosswalkMinimumHalfWidth { axis.markings(gaps, &batch) }
           if wear > 0 { axis.wear(wear, &batch) } }
         append(to: &paint[style, default: RoadPaint()]) }
       guard cursor < count, spans[cursor].road == index else { emit(road.a, road.b, 0)

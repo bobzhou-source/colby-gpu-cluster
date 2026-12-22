@@ -289,9 +289,11 @@ struct CityHospitalSite: Equatable, Sendable {
     fileprivate static func apronBayU(_ k: Int) -> CGFloat { -9.6 + 2.6 * CGFloat(k) }
     /// Apron stalls back in toward the building; bays beyond the apron park along the frontage curb lane, away from the triage side.
     private static func bayLocal(_ k: Int, curbDepth: CGFloat) -> (u: CGFloat, v: CGFloat, stall: (CGFloat, CGFloat, CGFloat, CGFloat)) {
-        if k < baseBays { let u = apronBayU(k); return (u, 4.9, (u - 1.3, u + 1.3, 0.2, 5.4)) }
+        // Stretchers change hands just behind the parked ambulance's rear doors.
+        let transfer = CityVoxelVehicles.AmbulanceBar.length / 2 + 0.35
+        if k < baseBays { let u = apronBayU(k); return (u, 2.8 + transfer, (u - 1.3, u + 1.3, 0.2, 5.4)) }
         let u = -13.9 - 5.4 * CGFloat(k - baseBays)
-        return (u + 2.3, curbDepth, (u - 2.6, u + 2.6, curbDepth - 1.3, curbDepth + 1.3)) }
+        return (u + transfer, curbDepth, (u - 2.6, u + 2.6, curbDepth - 1.3, curbDepth + 1.3)) }
     func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint { Self.local(center, along, street, u, v) }
     var buildingCenter: CGPoint { building.cityCenter }
     /// Red-cross lantern centre (world units, z above the lot's ground) on the canopy-side roof corner.
