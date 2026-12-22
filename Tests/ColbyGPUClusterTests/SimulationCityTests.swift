@@ -30,7 +30,7 @@ import simd
             if let w = solids.water(at: c.place[i]), w - p.z > Footing.wade + 0.05 { wet += 1 }
             if abs(solids.support(p + [0, 0, 0.35]).z - p.z) > 0.36 { air += 1 } }
         times.sort(); let short = truth.machines.enumerated().filter { homes[$0.offset, default: 0] < $0.element.residents }.map { "\($0.offset):\(homes[$0.offset, default: 0])/\($0.element.residents) z \($0.element.low.z)" }
-        let v = world.footing.view, standing = (0..<v.nodes).filter { v.z[$0] > -.infinity }.count
+        let v = world.footing.view, standing = (0..<world.footing.nodes).filter { v.z[$0] > -.infinity }.count
         print("""
         CITY live \(live != nil), \(solids.count) solids, told \(told) ms, built \(built) ms, land \(ground.low) \(ground.high), \(ground.streets.count) streets, \(standing) places to stand
           people \(alive) of \(wanted), \(moving) moving; in walls \(walls), in water \(wet), off the ground \(air); short: \(short)
