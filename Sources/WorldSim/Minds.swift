@@ -7,7 +7,9 @@ enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, s
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
     /// Where a soldier belongs. `turned`: already counted among the turned. `cover`: something solid shields the crouching.
-    var post = SIMD2<Float>.zero, turned: UInt8 = 0, cover: UInt8 = 0, spare: UInt16 = 0
+    var post = SIMD2<Float>.zero, turned: UInt8 = 0, cover: UInt8 = 0
+    /// Bits 0-5 lost parts, bits 8-11 how bloody: what the picture gets as it is.
+    var marks: UInt16 = 0
     var generation: UInt32 = 0, target: Int32 = -1, targetGeneration: UInt32 = 0
     /// Steps left lying down; squad slot; ragdoll slot.
     var rest: UInt16 = 0, squad = Store.none, doll = Store.none
