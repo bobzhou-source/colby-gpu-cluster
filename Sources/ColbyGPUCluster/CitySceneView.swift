@@ -2019,7 +2019,8 @@ private struct EngineCity: NSViewRepresentable {
             Task { [weak self] in
                 guard let engine = await CityEngine.ready, let self else { return }
                 self.metal.device = engine.queue.device
-                self.stage = EngineStage(engine)
+                self.stage = EngineStage(engine); self.stage?.world.blocks = false
+                self.log?.mark("shaders and stage", since: self.opened)
                 if let stage = self.stage { self.feeder?.populate(stage.world) }
                 self.touch()
             }
@@ -2106,7 +2107,7 @@ private struct EngineCity: NSViewRepresentable {
             guard !settingUp else { return }
             let changes = feeder?.take() ?? []
             // The whole city at once: thousands of models, unpacked before the main thread puts them in place.
-            if !stage.populated, !changes.isEmpty { settingUp = true
+            if !stage.populated, !changes.isEmpty { settingUp = true; log?.mark("city described", since: opened)
                 let world = Unshared(stage.world), session = opened
                 Task.detached(priority: .userInitiated) { [weak self] in
                     world.value.prepare(changes, all: true)
@@ -2114,7 +2115,7 @@ private struct EngineCity: NSViewRepresentable {
                         self.settingUp = false
                         // Closed meanwhile: the next opening starts afresh.
                         guard self.live, self.opened == session else { return }
-                        self.log?.count(changes); stage.apply(changes); self.touch() } }
+                        self.log?.mark("models unpacked", since: session); self.log?.count(changes); stage.apply(changes); self.log?.mark("placed", since: session); self.touch() } }
                 return }
             if !changes.isEmpty { log?.count(changes); let begun = CACurrentMediaTime()
                 stage.apply(changes); dirty = true
@@ -2127,7 +2128,7 @@ private struct EngineCity: NSViewRepresentable {
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
             // Finished, so the next frame is the first one shown. If something never finishes, show what there is.
-            if !revealed, stage.populated, !report.refining || start - opened > Self.patience { log?.opening(since: opened, sharp: !report.refining); reveal(); moving = tick + 0.05 }
+            if !revealed, stage.populated, report.unfinished < 0.005 || start - opened > Self.patience { log?.opening(since: opened, unfinished: report.unfinished); reveal(); moving = tick + 0.05 }
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
             if let drawable { commands.present(drawable) }
@@ -2161,8 +2162,11 @@ private struct EngineCity: NSViewRepresentable {
             case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"
             case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" } }) { kinds[kind, default: 0] += 1 } }
     /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
-    func opening(since start: CFTimeInterval, sharp: Bool) { let ms = (CACurrentMediaTime() - start) * 1000
-        print(String(format: "engine: first picture after %.0f ms, %@", ms, sharp ? "finished" : "NOT finished")); fflush(stdout) }
+    func opening(since start: CFTimeInterval, unfinished: Float) { mark("finished picture", since: start)
+        print(String(format: "engine: first picture after %.0f ms, %.2f%% of it unfinished;", (CACurrentMediaTime() - start) * 1000, unfinished * 100), marks.joined(separator: ", ")); fflush(stdout); marks = [] }
+    private var marks: [String] = []
+    /// How far an opening has come.
+    func mark(_ name: String, since start: CFTimeInterval) { if start > 0 { marks.append(String(format: "%@ %.0f ms", name, (CACurrentMediaTime() - start) * 1000)) } }
     func add(cpu: Double, gpu: Double, _ stage: EngineStage?) { self.cpu.append(cpu); self.gpu.append(gpu); self.stage = stage }
     private static func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u)
         return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }

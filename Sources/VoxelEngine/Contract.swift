@@ -143,6 +143,8 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
+    /// Roughly how much of the view that is, 0...1. In a living city something small is always on its way.
+    public var unfinished: Float = 0
     /// True while people on screen are still plain blocks because their figures are not traced yet. Nothing to wait for but in a still picture.
     public var dressing = false
     /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
@@ -182,6 +184,8 @@ public protocol VoxelRenderer: AnyObject {
     /// Unpack the models a later `apply` will need, off the drawing thread. `all`: every one of them, before a first picture.
     nonisolated func prepare(_ changes: [SceneChange], all: Bool)
     func apply(_ changes: [SceneChange])
+    /// Whether a frame may hold the calling thread until its lists and levels are worked out. True suits still pictures; a view on the main thread turns it off.
+    var blocks: Bool { get set }
     /// Colours are encoded sRGB in bgra8Unorm and blend in that space. The target is loaded, never cleared: the sky must already be in it.
     /// Only samples that found a surface are written, premultiplied over what is there; ink may follow in the same command buffer.
     /// Draw into `target` within `budget` milliseconds of GPU time. Never leaves a hole: unfinished tiles keep a coarser surface.
