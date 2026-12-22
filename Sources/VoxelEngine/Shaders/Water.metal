@@ -28,10 +28,10 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
 float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air) {
-  int2 cell = cellOf(P, F) / (F.cam.w > 0 ? 1 : F.origin.z); float2 pp = projectedOf(P, F), at = groundOf(pp) + r.s, w = at / TEXELS; float dither = fxBayer(cell) - 0.5;
-  float bar = 0.77 * sin(w.x * 0.153 + 1.6 * sin(w.y * 0.084)) + 0.6 * sin(w.y * 0.2 - w.x * 0.059), shore = fxShore(at, S), depth = shore + bar + dither * 0.3; uint tone;
+  float2 pp = projectedOf(P, F), at = groundOf(pp) + r.s, w = at / TEXELS;
+  float bar = 0.77 * sin(w.x * 0.153 + 1.6 * sin(w.y * 0.084)) + 0.6 * sin(w.y * 0.2 - w.x * 0.059), shore = fxShore(at, S), depth = shore + bar; uint tone;
   if (depth < 1.36) tone = 5; else if (depth < 3.7) tone = 4; else if (depth < 7.6) tone = 3;
-  else { float2 q = w * 0.0506; float basin = sin(q.x + 1.7 * sin(q.y * 0.9)) + 0.8 * sin(q.y * 1.7 - q.x * 0.6) + 0.35 * sin((w.x + w.y) * 0.22) + dither * 0.1; tone = basin > 0.75 ? 0 : basin > -0.25 ? 1 : 2; }
+  else { float2 q = w * 0.0506; float basin = sin(q.x + 1.7 * sin(q.y * 0.9)) + 0.8 * sin(q.y * 1.7 - q.x * 0.6) + 0.35 * sin((w.x + w.y) * 0.22); tone = basin > 0.75 ? 0 : basin > -0.25 ? 1 : 2; }
   bool river = r.s * RISE > -8 * TEXELS; if (river) tone = shore < 1 ? 5 : shore < 2 ? 4 : shore < 3.4 ? 2 : 1;
   const float freeze[6] = {0.82, 0.82, 0.82, 0.82, 0.85, 0.92}, sink[6] = {0, 0, 0.3, 0.62, 0.62, 0.5};
   float3 c = mix(fxRGB(fxTones[tone]), fxRGB(fxCold[tone]), freeze[tone] * air.y), deep = mix(fxRGB(fxTones[1]), fxRGB(fxCold[1]), 0.82 * air.y);
@@ -66,12 +66,12 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
 
   // Foam: where anything solid stands in the water, or the bank meets it. The line breathes; it does not blink.
   float lap = sin(w.x * 0.41 + w.y * 0.31) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = fxFoam(pitch, sin(t * 0.7 + lap * 2)); int touch = 0;
-  if (!in.calm && lap > (reach > 1 ? -0.5 : 0.45)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
+  if (!in.calm && lap > (reach > 1 ? -0.5 : 0.75)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
     for (int i = 0; i < 5 && touch < 2; i++) for (int n = 1; n >= 0; n--) { int far = n ? reach : max(1, reach / 2); if (n == 0 && far == reach) { touch = max(touch, touch ? 2 : 0); break; }
       int2 c = cell + way[i] * int2(far, max(1, far * 6 / 10)); Ray q = fxRay(float2(c), F, kept, layer, tiles); if (q.info & WATER || q.s < -1e8) { if (n) break; continue; }
       float z = q.s * RISE; if (n && !(fxRay(float2(cell - way[i] * (far + 3)), F, kept, layer, tiles).info & WATER)) break; // a puddle between two stones does not foam
       if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
-  if (touch) { float a = (touch == 2 ? 0.62 : reach > 1 ? 0.24 : 0.36) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
+  if (touch) { float a = (touch == 2 ? 0.62 : reach > 1 ? 0.24 : 0.3) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
 
   float breeze = saturate(length(A.weather.xy) * 0.25 + A.weather.z * 0.35), tall = max(5 * pitch, 4.4), wide = max(20 * pitch, 40.0); float rowAt = floor(p.y / tall); float shove = fxUnit(fxHash(int2(0, int(rowAt)), 3)).x * wide; int2 c = int2(floor((p.x + shove) / wide), rowAt);
   float4 h = fxUnit(fxHash(c, 11)); float beat = t * (0.16 + 0.10 * h.x) + h.y * 16, u = fract(beat); h = fxUnit(fxHash(c, 101 + uint(int(floor(beat)) & 0xFFFF)));
