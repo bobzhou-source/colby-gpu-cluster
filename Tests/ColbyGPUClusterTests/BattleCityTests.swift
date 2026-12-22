@@ -53,11 +53,11 @@ import simd
         for (k, gigabytes) in Self.waiting.enumerated() { let b = blocks[0].footprint
             life.play(.soldiers(at: [Float(b.midX) + 17, Float(b.maxY) + 3 + Float(k - 1) * 6, 0], facing: [-1, 0], count: gigabytes)) } }
 
-        var edits = 0, steps: [Double] = [], slow: [String] = [], given = 0, struck = 0, from = 5.0, mid = near, wrong = 0; _ = life.report()
+        var edits = 0, steps: [Double] = [], slow: [(Double, String)] = [], given = 0, struck = 0, from = 5.0, mid = near, wrong = 0; _ = life.report()
         let crowd = Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld; crowd?.timed = true
         // The driver's own report runs on the clock turned by hand, so the time is taken here: one step with its bricks and its rows for the GPU.
         func advance(to t: Double) { clock.withLock { $0 = t }; let began = CACurrentMediaTime(); life.catchUp(); let ms = (CACurrentMediaTime() - began) * 1000; steps.append(ms)
-            if ms > 8 { slow.append(String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")") }; given = 0; struck = 0
+            if ms > 8 { slow.append((ms, String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")")) }; given = 0; struck = 0
             // Whatever the fight does, both sides are what the pulse says.
             if let pulse, let m = life.muster { let z = pulse.held.reduce(0) { $0 + $1.gigabytes }, s = pulse.waiting.reduce(0) { $0 + $1.gigabytes }
                 if m.zombies.gigabytes != z || m.soldiers.gigabytes != s || m.zombies.shown + m.zombies.coming != z / m.zombies.perBody || m.soldiers.shown + m.soldiers.coming != s / m.soldiers.perBody || t > 15 && m.zombies.coming + m.soldiers.coming > 0 {
@@ -97,7 +97,7 @@ import simd
         let end = life.report()
         print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; one step with bricks and rows, two threads: median %.2f p95 %.2f worst %.2f ms",
                      people, end.population, edits, seconds, steps[steps.count / 2], steps[steps.count * 95 / 100], steps.last!))
-        print("BATTLE steps over 8 ms: \(slow.count) of \(steps.count)"); for l in slow.prefix(12) { print("BATTLE slow " + l) }
+        print("BATTLE steps over 8 ms: \(slow.count) of \(steps.count)"); for l in slow.sorted(by: { $0.0 > $1.0 }).prefix(12) { print("BATTLE slow " + l.1) }
         if pulse == nil { XCTAssertGreaterThan(end.population, people) }; XCTAssertEqual(wrong, 0, "steps on which a side was not what the pulse says")
     }
 

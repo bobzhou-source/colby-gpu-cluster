@@ -86,6 +86,8 @@ final class Sides {
         for (h, k) in rising { let n = max(0, h.gigabytes); add(h.job, k, h.mine, n, (sum + n) / hordeScale - sum / hordeScale); sum += n }
         sum = 0
         for s in waiting { let n = max(0, s.gigabytes); add(s.job, -1, s.mine, n, (sum + n) / campScale - sum / campScale); sum += n }
+        // Room for all of them from the start, or the last would wait for the first to walk off.
+        for g in groups.indices { groups[g].wide = max(groups[g].wide, 5 + Float(groups[g].want).squareRoot() * 0.4) }
         if groups.contains(where: { $0.want > 0 }) { isAwake = true }
     }
 
