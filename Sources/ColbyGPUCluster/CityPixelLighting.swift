@@ -1226,3 +1226,5 @@ extension CityRenderer {
         let dx = CGFloat(geometry.shadowXQuarterUnits) * height / 40, dy = CGFloat(geometry.shadowYQuarterUnits) * height / 40
         return CGPoint(x: p.x + (dx - dy) * IsoProjection.s, y: p.y + (dx + dy) * IsoProjection.fy) }
     static let shadowInk = Color(red: 16 / 255, green: 17 / 255, blue: 38 / 255) }
+// One-line doors for CityEngineFeed: every lamp gathered so far, and how strongly lamps pool on flat ground.
+extension CityVoxelFrame { var engineLamps: [CityPixelLight] { queried.sources }; var enginePools: Double { poolGain } }

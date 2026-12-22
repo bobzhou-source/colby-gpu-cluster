@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxelEngine
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -389,6 +390,49 @@ final class CityCameraTests: XCTestCase {
         XCTAssertEqual(camera.scale, fitted.scale)
         XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
         XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
+    }
+
+    /// The engine draws the sky and the tags with the very calls Quartz gets. Nothing a reader could notice may differ.
+    @MainActor func testEngineInkMatchesQuartzForSkyTagsAndTooltip() throws {
+        let engine = try XCTUnwrap(CityEngine(), "needs an Apple GPU"), ink = try InkRenderer(queue: engine.queue, library: engine.ink)
+        let scape = SmallCity.scape, paths = CitySceneStaticPaths(scape: scape), size = CGSize(width: 460, height: 440), scale: CGFloat = 2
+        let fit = CitySceneView.fitCamera(to: CitySceneView.framedWorldBounds(scape: scape, staticPaths: paths), in: size)
+        var close = fit; close.zoom(by: 9, anchor: CGPoint(x: 230, y: 220))
+        for (hour, camera) in [(0.5, fit), (0.95, fit), (0.5, close)] {
+            let sample = CityPalette.sample(t: hour)
+            let scene = EngineScene(frame: SmallCity.frame, date: SmallCity.now, colors: .init(key: Int(hour * 96), sample: sample), skySample: sample, stages: [:], scape: scape, paths: paths,
+                                    palette: AppTheme.graphite.palette, camera: camera, band: ZoomBand(scale: camera.scale), viewport: size, scale: scale, selected: scape.plots.first?.id,
+                                    tip: .init(text: "n1 · GPU 1/2 · Allocated\n17% util · 52°C", at: CGPoint(x: 210, y: 180), opacity: 1, pointer: true, avoiding: []))
+            for (name, draw) in [("sky", scene.drawSky), ("tags", scene.drawTags)] as [(String, (inout CityInk) -> Void)] {
+                let quartz = try XCTUnwrap(CityInk.layer(size: size, scale: scale, pool: .init(), draw)?.snapshot()?.dataProvider?.data as Data?)
+                let layer = InkLayer(), w = Int(size.width * scale), h = Int(size.height * scale)
+                try ink.redraw(layer, width: w, height: h, scale: scale) { CityInk.engine($0, display: scale, draw) }
+                let picture = try XCTUnwrap(CityLayerImage(width: w, height: h, pool: .init())), commands = try XCTUnwrap(engine.queue.makeCommandBuffer())
+                ink.composite(layer, in: CGRect(x: 0, y: 0, width: w, height: h), into: try XCTUnwrap(picture.texture(engine.queue.device)), commands,
+                              clearing: .init(red: 0, green: 0, blue: 0, alpha: 0))
+                commands.commit(); commands.waitUntilCompleted()
+                let metal = try XCTUnwrap(picture.snapshot()?.dataProvider?.data as Data?)
+                XCTAssertEqual(metal.count, quartz.count)
+                var worst = 0, painted = 0
+                for i in quartz.indices { worst = max(worst, abs(Int(quartz[i]) - Int(metal[i]))); if quartz[i] != 0 { painted += 1 } }
+                XCTAssertGreaterThan(painted, 1_000, "\(name) at \(hour) drew nothing")
+                XCTAssertLessThanOrEqual(worst, 6, "\(name) at \(hour), scale \(camera.scale)") } }
+    }
+
+    /// Ground paint for the engine carries no light of its own, and light never repaints it.
+    @MainActor func testUnlitGroundIsTheSameAtNoonAndMidnight() throws {
+        let scape = SmallCity.scape, paths = CitySceneStaticPaths(scape: scape), size = CGSize(width: 300, height: 280)
+        let camera = CitySceneView.fitCamera(to: CitySceneView.framedWorldBounds(scape: scape, staticPaths: paths), in: size)
+        func plate(_ hour: Double, unlit: Bool) throws -> Data {
+            let key = CityBaseRenderKey.make(geometrySignature: "small", viewport: size, displayScale: 2, paletteBucket: 0, camera: camera, band: ZoomBand(scale: camera.scale),
+                                             content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+            var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: CityPalette.sample(t: hour), key: key, cameraScale: camera.scale)
+            request.unlit = unlit
+            let made = try XCTUnwrap(CityGroundPlate.render(request))
+            XCTAssertEqual(made.display != nil, unlit, "the engine needs a surface it can read without a copy")
+            return try XCTUnwrap(made.image.dataProvider?.data as Data?) }
+        XCTAssertEqual(try plate(0.5, unlit: true), try plate(0.0, unlit: true))
+        XCTAssertNotEqual(try plate(0.5, unlit: false), try plate(0.0, unlit: false))
     }
 
     private func transformedRect(_ rect: CGRect, by camera: CityCamera) -> CGRect {

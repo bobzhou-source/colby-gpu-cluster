@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import simd
+import VoxelEngine
 
 enum CityVoxelMaterial: UInt8, Hashable, Sendable { case matte, stone, wood, glass, metal, slate, foliage, meadow, hardscape }
 
@@ -554,3 +555,25 @@ extension CityVoxelStack {
     var groundFootHalfExtent: CGFloat { var half: Float = 0
         for box in boxes where box.low.z == 0 { half = max(half, abs(box.low.x), abs(box.high.x), abs(box.low.y), abs(box.high.y)) }
         return CGFloat(half) / CityScale.groundTexelsPerWorldUnit } }
+
+// MARK: - Export to VoxelEngine
+extension CityVoxelStack {
+    /// Lamp groups this model carries, ascending. Empty for almost every model.
+    var emissionGroups: [UInt16] { Set(boxes.lazy.map(\.emissionGroup)).subtracting([0]).sorted() }
+    /// The model as engine boxes, in authored order: where faces coincide the later box still wins.
+    /// Lamps are settled here with the rule the stamp shader used. One building mixes several lamp colours and
+    /// dims them in quarters, which an on/off bit per group cannot say.
+    /// `dropping` leaves out glass at that height: the engine's water replaces painted sheets.
+    func engineBoxes(lamps: RoomEmissionMask = .empty, dropping sheet: ClosedRange<Float>? = nil) -> [VoxelEngine.Box] {
+        var out: [VoxelEngine.Box] = []
+        out.reserveCapacity(boxes.count)
+        for b in boxes {
+            if let sheet, b.material == .glass, b.emission == 0, sheet.contains(b.low.z), sheet.contains(b.high.z) { continue }
+            let group = Int(b.emissionGroup)
+            out.append(.init(low: b.low, high: b.high, normal: b.normal,
+                             color: group == 0 ? b.color : lamps.color(group, reflective: b.color),
+                             material: VoxelEngine.Material(rawValue: b.material.rawValue)!,
+                             emission: group == 0 ? b.emission : lamps.emission(group, maximum: b.emission), ao: b.ao)) }
+        return out }
+    var drawsOutline: Bool { silhouetteInk }
+}
