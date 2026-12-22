@@ -257,6 +257,7 @@ public final class EngineRenderer: VoxelRenderer {
         // A level the pool has given up on is as sharp as the picture can be. Counting it keeps refining true forever.
         let stuck = (store as? BrickPool)?.stalled ?? 0
         report.refining = waiting || mending || sunMoved || (unsharp && stuck == 0)
+        report.dressing = crowdMissing
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 

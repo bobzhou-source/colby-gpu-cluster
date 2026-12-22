@@ -143,6 +143,8 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
+    /// True while people on screen are still plain blocks because their figures are not traced yet. Nothing to wait for but in a still picture.
+    public var dressing = false
     /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
     public var moving = false
     public init() {}

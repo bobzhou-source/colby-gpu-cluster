@@ -1956,7 +1956,7 @@ extension EngineScene {
             marks.removeAll { $0 <= ms }
             if let data = picture.snapshot()?.dataProvider?.data as Data? { seen.append((ms, data)) } }
         look()
-        while report.refining {
+        while report.refining || report.dressing && CACurrentMediaTime() < start + 8 {
             guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else {
                 FileHandle.standardError.write(Data("city engine: the picture was still loading after 60 s; no capture\n".utf8))
                 return nil }
