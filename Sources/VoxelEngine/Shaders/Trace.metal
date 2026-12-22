@@ -1,40 +1,9 @@
 #include "Layout.h"
 // Finding surfaces: view rays, sun rays, movers, zoom. Every kernel works on listed 16x16 tiles, one threadgroup per tile.
 
-// ---- Walking bricks ----
-static inline bool walkBrick(device const Brick& b, float3 o, float3 d, float3 inv, float t0, float t1, int3 stepv, thread int3& cell, thread float& hit, thread uint& face) {
-  int3 c = clamp(int3(floor(o + d * t0)), 0, 7);
-  float3 next = (select(float3(c), float3(c + 1), stepv > 0) - o) * inv, delta = abs(inv); float t = t0;
-  for (int i = 0; i < 24; i++) {
-    if ((b.occupied[c.z * 2 + (c.y >> 2)] >> uint((c.y & 3) * 8 + c.x)) & 1) { cell = c; hit = t; return true; }
-    if (next.x < next.y && next.x < next.z) { t = next.x; next.x += delta.x; c.x += stepv.x; face = 1; if (uint(c.x) > 7) return false; }
-    else if (next.y < next.z) { t = next.y; next.y += delta.y; c.y += stepv.y; face = 2; if (uint(c.y) > 7) return false; }
-    else { t = next.z; next.z += delta.z; c.z += stepv.z; face = 3; if (uint(c.z) > 7) return false; }
-    if (t > t1) return false; }
-  return false; }
-
-// o and d in voxels of the model: the first solid voxel with t in (tmin, tmax).
-static inline bool walkModel(device const Model& m, device const Scene& S, float3 o, float3 d, float tmin, float tmax, thread Found& f) {
-  int3 n = int3(m.dims.xyz); if (n.x == 0) return false;
-  d = select(d, float3(1e-7), abs(d) < 1e-7); float3 inv = 1 / d, a = -o * inv, b = (float3(n) * 8 - o) * inv, lo = min(a, b), hi = max(a, b);
-  float t0 = max(max(lo.x, lo.y), max(lo.z, tmin)), t1 = min(min(hi.x, hi.y), min(hi.z, tmax)); if (t0 >= t1) return false;
-  uint face = lo.x >= lo.y && lo.x >= lo.z ? 1 : lo.y >= lo.z ? 2 : 3;
-  int3 stepv = select(int3(-1), int3(1), d > 0), c = clamp(int3(floor((o + d * t0) / 8)), 0, n - 1);
-  float3 next = (select(float3(c), float3(c + 1), stepv > 0) * 8 - o) * inv, delta = abs(inv) * 8; float t = t0;
-  for (int i = 0; i < 512; i++) {
-    uint id = S.grid[m.dims.w + uint((c.z * n.y + c.y) * n.x + c.x)]; float exit = min(next.x, min(next.y, next.z));
-    if (id != 0) { if (id > 1) id += m.base.x - 2; int3 cell; float hit;
-      if (walkBrick(S.bricks[id], o - float3(c * 8), d, inv, t, min(exit, t1), stepv, cell, hit, face)) { f.t = hit; f.brick = id; f.face = face; f.cell = cell; return true; } }
-    if (exit >= t1) return false;
-    if (next.x < next.y && next.x < next.z) { t = next.x; next.x += delta.x; c.x += stepv.x; face = 1; if (uint(c.x) >= uint(n.x)) return false; }
-    else if (next.y < next.z) { t = next.y; next.y += delta.y; c.y += stepv.y; face = 2; if (uint(c.y) >= uint(n.y)) return false; }
-    else { t = next.z; next.z += delta.z; c.z += stepv.z; face = 3; if (uint(c.z) >= uint(n.z)) return false; } }
-  return false; }
+// ---- Walking bricks: walkBrick is in Layout.h ----
 
 // ---- Instances ----
-static inline float3 turnBack(float3 v, float2 r) { return float3(r.x * v.x + r.y * v.y, r.x * v.y - r.y * v.x, v.z); }
-// rot.zw is the slope of a tilted deck. Height changes linearly across the ground, so a ray stays straight in the model.
-static inline float3 toModel(float3 v, float4 r) { return turnBack(float3(v.xy, v.z - dot(r.zw, v.xy)), r.xy); }
 static inline bool trySlot(uint id, device const Scene& S, float3 o, float3 d, float tmin, thread Found& best) {
   device const Slot& I = S.slots[id]; device const Model& m = S.models[uint(I.high.w)]; float voxel = I.pivot.w * m.origin.w;
   if (!walkModel(m, S, toModel(o - I.pivot.xyz, I.rot) / voxel - m.origin.xyz, toModel(d, I.rot) / voxel, tmin, best.t, best)) return false;
