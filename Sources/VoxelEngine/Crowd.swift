@@ -72,8 +72,8 @@ final class CrowdPass {
     private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState
     private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 16), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
-    /// 8 bytes a cell. A pose takes about 100 KB where every texel shows, less further out.
-    private static let room = 12 << 20, tracesPerFrame = 12
+    /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
+    private static let room = 20 << 20, tracesPerFrame = 12
     private(set) var tally = (drawn: 0, traced: 0)
 
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device; steps = CrowdSteps(device)
@@ -99,8 +99,9 @@ final class CrowdPass {
     /// Models the brick store must keep at full detail for the poses on screen.
     var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && $0.level != 0 }.map { ($0.number, 0) } }
 
-    private func pose(_ b: CrowdBody) -> Int? { let o = Int(outfit[Int(b.kind) * 16 + Int(min(b.posture, 15))]); guard o > 0, b.generation != 0, b.flags & 1 == 0 else { return nil }
-        let e = entries[o - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + Int(b.phase) * Int(f.y) >> 8]) }
+    /// Which model a body wears now. The shader picks by the same arithmetic.
+    func pose(_ b: CrowdBody) -> Int? { let o = Int(outfit[Int(b.kind) * 16 + Int(min(b.posture, 15))]); guard o > 0, b.generation != 0, b.flags & 1 == 0 else { return nil }
+        let e = entries[o - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (Int(b.phase) * Int(f.y)) >> 8]) }
     private static func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) * (texels / 64) }
 
     /// Trace the poses this frame needs and does not have. Returns whether any is still missing.
@@ -152,7 +153,7 @@ final class CrowdPass {
     /// What became of the newest step on its way to the picture. The GPU must be idle.
     func census(_ v: View?, _ world: World, _ ray: (Int, Int) -> Ray) -> String {
         let defined = poses.filter { world.modelNumber($0.id) != nil }.count, resident = poses.filter { p in world.modelNumber(p.id).map { world.store.resolve($0, 0).record != 0 } ?? false }.count, sheets = poses.filter { $0.sheet.offset != .max }.count
-        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced"
+        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced in \(used * 8 >> 20) MB"
         guard let step = steps.held() else { return "no step; \(looks)" }; defer { steps.finished(nil, step) }
         var living = 0, dressed = 0, seen = 0, hidden = 0, grounded = 0, off: [Float] = [], bins: [SIMD2<Int>: Int] = [:]
         for b in step.rows where b.generation != 0 { living += 1; guard pose(b) != nil else { continue }; dressed += 1; let at = Self.place(b); bins[SIMD2(Int(at.x / texels / 8), Int(at.y / texels / 8)), default: 0] += 1

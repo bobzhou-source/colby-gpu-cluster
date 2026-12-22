@@ -185,6 +185,14 @@ final class BrickSolidsTests: XCTestCase {
         list = [.edit(100, .restore(fraction: 1))]; w.apply(list); engine.apply(list); same("repaired")
     }
 
+    /// The frames prepared for walkers must be the ones the shader will look for: each of a cycle in its turn.
+    func testEveryFrameOfAWalkIsPrepared() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let pass = try CrowdPass(device: device, library: EngineRenderer.library(on: device), format: EngineRenderer.format)
+        pass.costumes = [.init(kind: 0, posture: 0, frames: [["stand"]], cloth: []), .init(kind: 0, posture: 1, frames: [(0..<8).map { "walk\($0)" }], cloth: [])]
+        XCTAssertEqual((0..<256).map { pass.pose(CrowdBody(phase: UInt8($0), posture: 1, generation: 1)) }, (0..<256).map { 1 + $0 * 8 / 256 })
+    }
+
     // MARK: A city of bricks
 
     /// The box city as models: one per instance, in its own voxels.
