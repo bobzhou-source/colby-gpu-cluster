@@ -120,7 +120,9 @@ final class BrickSolidsTests: XCTestCase {
     func testABodyIsPushedOutOrIsFreeAlready() {
         var pushed = 0, stuck = 0, free = 0
         for seed in 61...70 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed, things: 6)
-            for _ in 0..<120 { let p = d.point(6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
+            let things = b.things.values.sorted { $0.i.model < $1.i.model }
+            // Around the things themselves: most of an empty square tells nothing.
+            for n in 0..<160 { let p = things[n % things.count].i.position * SIMD3(1, 1, 0) + d.point(1.6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
                 func blocked(_ foot: SIMD3<Float>, _ shrink: Float) -> Bool { filling(foot, r, h, shrink).contains { let s = b.at($0); return s.solid && s.sure } }
                 guard let q = w.depenetrate(p, radius: r, height: h) else { free += 1; XCTAssertFalse(blocked(p, 0.01), "seed \(seed): \(p) was called free"); continue }
                 XCTAssertTrue(filling(p, r, h, -0.004).contains { b.at($0).solid }, "seed \(seed): pushed out of nothing at \(p)")
@@ -181,6 +183,14 @@ final class BrickSolidsTests: XCTestCase {
         list = [.edit(100, .sphere(center: SIMD3(0, 0, 1), radius: 3, char: true)), .edit(101, .box(low: SIMD3(-3, -3, 0), high: SIMD3(3, 3, 1), char: false))]; w.apply(list); engine.apply(list); same("after a blow")
         list = [.edit(100, .restore(fraction: 0.5)), .edit(103, .restore(fraction: 0.4))]; w.apply(list); engine.apply(list); same("half repaired")
         list = [.edit(100, .restore(fraction: 1))]; w.apply(list); engine.apply(list); same("repaired")
+    }
+
+    /// The frames prepared for walkers must be the ones the shader will look for: each of a cycle in its turn.
+    func testEveryFrameOfAWalkIsPrepared() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no Metal device") }
+        let pass = try CrowdPass(device: device, library: EngineRenderer.library(on: device), format: EngineRenderer.format)
+        pass.costumes = [.init(kind: 0, posture: 0, frames: [["stand"]], cloth: []), .init(kind: 0, posture: 1, frames: [(0..<8).map { "walk\($0)" }], cloth: [])]
+        XCTAssertEqual((0..<256).map { pass.pose(CrowdBody(phase: UInt8($0), posture: 1, generation: 1)) }, (0..<256).map { 1 + $0 * 8 / 256 })
     }
 
     // MARK: A city of bricks

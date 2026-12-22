@@ -133,7 +133,9 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             return SIMD3(cos * d.x + sin * d.y, cos * d.y - sin * d.x, d.z) / scale - SIMD3<Float>(view.origin) }
         @inline(__always) func turned(_ v: SIMD2<Float>) -> SIMD2<Float> { SIMD2(cos * v.x - sin * v.y, sin * v.x + cos * v.y) } }
     private final class Model { var slabs: [Slab]?, shape: Shape?; init(_ s: [Slab]?) { slabs = s } }
-    private struct Owner { var latest: Instance, taken: Instance, base, shape: Shape, cuts: [Cut] = [], changed = -1000, takenAt = -1000, waiting = false }
+    private struct Owner { var latest: Instance, taken: Instance, base, shape: Shape, cuts: [Cut] = [], changed = -1000, takenAt = -1000, waiting = false, fuss = 0
+        /// Steps it must rest before its next change counts.
+        var patience: Int { min(600, SolidWorld.patience << fuss) } }
 
     private var solids: UnsafeMutablePointer<Solid>, capacity = 1024, used = 0, owners: [Owner?] = [], free: [Int] = [], rows: [InstanceID: Int] = [:], waiting: Set<InstanceID> = []
     private var models: [ModelID: Model] = [:], shapes: [ContentHash: Weak] = [:], terrain = Terrain()
@@ -161,6 +163,14 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         for case let o? in owners { for s in [o.base, o.shape] where seen.insert(ObjectIdentifier(s)).inserted { n += s.bytes } }
         return n }
 
+    /// Where the memory is, and which instances changed the ground most often. For tests.
+    var ledger: String { var slabs = 0, grids = 0, masks = 0, n = 0, seen = Set<ObjectIdentifier>(), big: [(Int, ModelID)] = []
+        func count(_ s: Shape, _ id: ModelID) { if seen.insert(ObjectIdentifier(s)).inserted { n += 1; grids += s.cells * 4; masks += s.bytes - s.cells * 4; big.append((s.bytes, id)) } }
+        for (id, m) in models { slabs += (m.slabs?.count ?? 0) * MemoryLayout<Slab>.stride; if let s = m.shape { count(s, id) } }
+        for case let o? in owners { count(o.base, o.latest.model); count(o.shape, o.latest.model + " (cut)") }
+        let restless = owners.compactMap { $0 }.filter { $0.fuss > 0 }.sorted { ($1.fuss, $0.latest.model) < ($0.fuss, $1.latest.model) }.prefix(8).map { "\($0.latest.model.prefix(40)) x\($0.fuss)" }
+        return "\(models.count) models, slabs \(slabs / 1_000_000) MB; \(n) shapes, grids \(grids / 1_000_000) MB, masks \(masks / 1_000_000) MB; largest \(big.sorted { $0.0 > $1.0 }.prefix(8).map { "\($0.1.prefix(40)) \($0.0 / 1000) KB" }); fussy \(restless)" }
+
     // MARK: Changes
 
     public func apply(_ changes: [SceneChange]) {
@@ -178,10 +188,10 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     /// One simulation step has passed.
     public func tick() { clock += 1; guard !waiting.isEmpty else { return }
         for id in waiting.sorted() { guard let r = rows[id] else { waiting.remove(id); continue }; let o = owners[r]!
-            if clock - o.changed >= Self.patience || clock - o.takenAt >= Self.patience && simd_distance(o.latest.position, o.taken.position) > Self.drift { take(id, r) } }
+            if clock - o.changed >= o.patience || clock - o.takenAt >= Self.patience && simd_distance(o.latest.position, o.taken.position) > Self.drift { take(id, r) } }
         note() }
-    /// A fountain or a rising deck changes many times a second, and every change would rebuild the paths around it. The first change
-    /// counts at once; after that a thing must rest for half a second, or have moved further than a small step.
+    /// A fountain or a rising deck changes many times a minute, and every change would rebuild the paths around it. The first change
+    /// counts at once; after that a thing must rest, half a second at first and twice as long each time, or have moved further than a small step.
     private static let patience = 15, drift: Float = 0.25
 
     private func slabs(_ boxes: [Box]?, _ id: ModelID) -> [Slab]? { if let boxes { return boxes.compactMap(Slab.init) }; return bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs() }
@@ -210,12 +220,12 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         if i.model != o.latest.model { owners[r]!.cuts = []; }
         let same = next === o.base && (o.cuts.isEmpty || i.model == o.latest.model) && i.position == o.taken.position && i.yaw & 15 == o.taken.yaw & 15 && i.scale == o.taken.scale && i.tilt == o.taken.tilt
         if same { owners[r]!.waiting = false; waiting.remove(id); owners[r]!.taken = i; return }
-        let calm = clock - o.changed >= Self.patience; owners[r]!.changed = clock
+        let calm = clock - o.changed >= o.patience; owners[r]!.changed = clock
         if calm { take(id, r) } else { owners[r]!.waiting = true; waiting.insert(id) } }
     /// Make the newest place and model count.
     private func take(_ id: InstanceID, _ r: Int) { waiting.remove(id); lift(r); var o = owners[r]!
         if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { owners[r] = o; rows[id] = nil; owners[r] = nil; free.append(r); return }; (o.base, o.shape) = (s, s) }
-        o.waiting = false; o.taken = o.latest; o.takenAt = clock; owners[r] = o; stand(id, r) }
+        o.waiting = false; o.taken = o.latest; o.fuss = clock - o.takenAt < 900 ? min(6, o.fuss + 1) : 0; o.takenAt = clock; owners[r] = o; stand(id, r) }
     private func remove(_ id: InstanceID) { guard let r = rows.removeValue(forKey: id) else { return }; waiting.remove(id); lift(r); owners[r] = nil; free.append(r) }
     private func edit(_ id: InstanceID, _ e: Edit) { guard let r = rows[id] else { return }; var o = owners[r]!
         let mine = LocalEdit(e, in: o.latest), box: (low: SIMD3<Int>, high: SIMD3<Int>)

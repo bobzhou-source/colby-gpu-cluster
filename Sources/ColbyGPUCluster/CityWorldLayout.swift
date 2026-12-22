@@ -3272,7 +3272,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
       around: town.isNull ? land.cityCenter : town.cityCenter, excluding: [titanZone, meadow, deck])
     var reserved = [deck] + (chasm?.rects ?? []) + (chasm?.crossings.map(\.natureClearance) ?? []) + [habitat.reserve].compactMap { $0 }
     // Nothing tall stands between the viewer and the white water.
-    if let channel = chasm?.channel { for l in stride(from: channel.length - CityChannel.rapidsLength, to: channel.length, by: 5) { for side: CGFloat in [-1, 1] {
+    if let channel = chasm?.channel { for l in stride(from: channel.brink, to: channel.foot, by: 5) { for side: CGFloat in [-1, 1] {
       reserved.append(channel.point(along: l, across: side * (CityChannel.clearHalf + 8)).citySquare(5)) } } }
     reserved.appendParking(scape.parkingLots)
     let selected = CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: reserved + [meadow, titanZone])
@@ -4238,7 +4238,9 @@ final class CityEngineFeed {
     /// Seconds until the next publication. Movers arrive exactly then.
     var interval: Float = 1.0 / 12
     /// Device pixels per projected unit, and what is on screen. Small moving parts only move where they can be seen.
-    var density: CGFloat = 8, window: CGRect? = nil }
+    var density: CGFloat = 8, window: CGRect? = nil
+    /// Measured memory, idle holders and the queue. Nil: this hub tells nothing, or the scene is a preview.
+    var pulse: CityPulse? = nil }
   enum Kind: UInt8, CaseIterable, Sendable { case terrain, forest, plotTree, podium, building, fittings, ruin, vacantLot, scaffold, roofGear, storefront, verge
     case island, islandHall, islandGear, relic, lamp, signal, furniture, plaza, cafe, festival, parking, camp, hospital, cluster, bridge, waterfront, shore
     case telemetry, skybridge, leisure, landingPad, compound, cordon, person, vehicle, wreck, boat, aircraft, giant, creature, meteor, spark }
@@ -4335,6 +4337,8 @@ final class CityEngineFeed {
   func kind(of id: InstanceID) -> Kind? { slots[id]?.kind }
   /// Pose models come and go with the crowd; everything else is worth baking.
   func isPose(_ id: ModelID) -> Bool { posed[id] != nil }
+  /// Was this pose worn in the step just taken?
+  func isWorn(_ id: ModelID) -> Bool { posed[id] == turn }
 
   /// The painter lights the fitted view with every second street lamp and no signals or headlamps, and the street with all of them.
   /// Here the extra lamps grow in as the camera comes closer, so zooming never switches a set.
@@ -4716,11 +4720,11 @@ extension CityEngineFeed {
           return Edit.sphere(center: Self.at(r.minX + r.width * CGFloat(h >> 56) / 256, side, z + CGFloat(h >> 40 & 255) / 512), radius: 0.35 + 0.12 * Float(hurt), char: true) }
         place(.bridge, name + ".deck", i, model(bay.key) { Art.deck(bay) }, Self.at(r.minX, r.midY, z), scale: Art.scale, solid: true, edits: bites)
         for (side, y) in [r.minY + c.kind.rail / 2, r.maxY - c.kind.rail / 2].enumerated() { place(.bridge, name + ".rail", i * 2 + side, model(bay.key + ".rail") { Art.rail(bay) }, Self.at(r.minX, y, z), scale: Art.scale, solid: true, edits: bites) } } } }
-  /// Spray over the rapids; it thickens with the wind and turns to frost smoke in the cold.
+  /// Spray over the rapids; low scraps that lean with the wind.
   private func rapids(_ s: Step) { guard let channel = s.input.paths.canyon?.bay.channel, channel.risers.count > 4 else { return }
-    let wind = Float(s.wind), cold = s.r.atmosphere.grade.chill
-    for (i, k) in stride(from: 4, to: channel.risers.count, by: 3).enumerated() { let p = channel.point(along: channel.risers[k] + 1, across: i % 2 == 0 ? 2.5 : -3), z = channel.levels[k + 1]
-      plume("rapids.spray", i, .spray, at(p, z), .init(0.4 + wind, 0.4, 1.5), 1.1, 2.6, strength: 0.42 + 0.2 * cold, rate: 0.55) } }
+    let wind = Float(s.wind), strength = 0.3 * (1 - 0.8 * s.night) // the engine lights spray by its own white, which glows after dark
+    for (i, k) in stride(from: 4, to: channel.risers.count, by: 2).enumerated() { let p = channel.point(along: channel.risers[k] + 0.8, across: [3, -5, 0.5, 6, -2][i % 5]), z = channel.levels[k + 1]
+      plume("rapids.spray", i, .spray, at(p, z), .init(0.3 + wind, 0.3, 0.9), 0.35, 0.8, strength: strength, rate: 0.7) } }
   /// White water on the channel's falls, and in the cold the ice along its still edges.
   private func froth(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
     let grade = s.r.atmosphere.grade, frost = max(Double(grade.snow), Double(Curve.ss(0.35, 0.9, Double(grade.chill)))), u = Float(CityScale.groundTexelsPerWorldUnit)
@@ -5352,9 +5356,11 @@ extension CityEngineFeed {
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
-    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion); return t }
-  /// The land people walk: the whole terrain, entered from the middle of every street and from the rim of every island.
-  static func ground(_ i: Input) -> SimGround { let b = i.paths.terrain.bounds, network = i.scape.roadNetwork
+    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion); return t }
+  /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
+  static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
+    let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)
+    let b = town.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -8, dy: -8).intersection(i.paths.terrain.bounds)
     var streets = network.segments.filter { $0.isGrid && $0.visible(above: i.paths.canyon?.bay) }.map { at(network.asphaltRect(for: $0).cityCenter.x, network.asphaltRect(for: $0).cityCenter.y, 0) }
     for p in i.scape.sortedPlots { guard p.isCivic, let plane = i.frame.sitePoses[p.id]?.plane else { continue }
       let r = p.footprint.cityInset(0.9); for u in 0...2 { for v in 0...2 where u != 1 || v != 1 { let q = CGPoint(x: r.minX + r.width * CGFloat(u) / 2, y: r.minY + r.height * CGFloat(v) / 2); streets.append(at(q.x, q.y, plane.height(q))) } } }
@@ -5425,13 +5431,81 @@ struct CityPulse: Equatable, Sendable {
       for e in s.ended?.jobs ?? [] { guard let end = e.state?.split(separator: " ").first.flatMap({ End(rawValue: String($0)) }), let at = NodePulse.time(e.ended_at), (0..<Self.burst).contains(now.timeIntervalSince(at)) else { continue }
         crashes.append(.init(job: e.job_id, mine: mine(e.user), end: end, hosts: e.nodes ?? [], at: at)) } } }
 }
+/// Asks the hub for the pulse while a live city is on screen. The hub reads its machines every 30 seconds.
+@MainActor final class PulseWatch { static let shared = PulseWatch()
+  private var latest: NodePulse?, path: String?, known: (pulse: CityPulse, at: Date, identity: ClusterIdentity)?
+  func follow(_ socket: String?, live: Bool) async { guard live, let socket else { return }
+    if path != socket { (path, latest, known) = (socket, nil, nil) }
+    while !Task.isCancelled {
+      // A failed request keeps the last answer: its own time stamps say when it is too old.
+      if let next = try? await HubSocketClient().pulse(socketPath: socket), !Task.isCancelled { (latest, known) = (next, nil) }
+      do { try await Task.sleep(for: .seconds(30)) } catch { return } } }
+  /// Ages are judged again every five seconds, not at every step.
+  func reading(at date: Date, identity: ClusterIdentity) -> CityPulse? { guard let latest else { return nil }
+    if let known, known.identity == identity, (0..<5).contains(date.timeIntervalSince(known.at)) { return known.pulse }
+    let next = CityPulse(latest, now: date, identity: identity); known = (next, date, identity); return next } }
 extension CityEngineFeed {
   /// Machines with measured memory in use. A host the pulse cannot vouch for is unknown, unless the scheduler already calls it down or closed.
-  static func truth(_ scape: CityScape, poses: [String: SitePose] = [:], pulse: CityPulse) -> [Truth.Machine] {
-    zip(scape.blocks, truth(scape, poses: poses)).map { block, machine in var m = machine
+  static func truth(_ scape: CityScape, poses: [String: SitePose] = [:], pulse: CityPulse?) -> [Truth.Machine] {
+    guard let pulse else { return truth(scape, poses: poses) }
+    return zip(scape.blocks, truth(scape, poses: poses)).map { block, machine in var m = machine
       if let used = pulse.atWork[block.node.name] { m.atWork = min(m.residents, used) }
       else { m.atWork = 0; if m.site != .down && m.site != .closed { m.site = .unknown } }
       return m } }
+}
+
+// MARK: Lists of models for the baked store
+extension CityEngineFeed {
+  /// A city played without a window: one snapshot at one time of day.
+  @MainActor struct Town { let scape: CityScape, paths: CitySceneStaticPaths, sim = CityWorldSimulation(), start: Date, t: Double, density: CGFloat, window: CGRect?
+    init(_ snapshot: ClusterSnapshot, t: Double = 0.5, density: CGFloat = 8, block: Bool = false) { start = snapshot.generatedAt; self.t = t; self.density = density
+      scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape)
+      // One popover at street zoom, over the busiest part of town.
+      let middle = scape.plots.first { $0.mode == .lit }?.footprint.cityCenter.cityProjection ?? .zero; window = block ? CGRect(x: middle.x - 88, y: middle.y - 85, width: 177, height: 170) : nil
+      sim.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
+    func input(_ seconds: Double, still: Bool = false, show: CityFantasyShowcase? = nil) -> Input {
+      let date = start + seconds, sample = CityPalette.frame(date: date, demo: false, dayFraction: t).sample
+      let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: still, sample: sample, fantasyShowcase: show, demo: true)
+      return .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: sim.stages, date: date, reduceMotion: still, density: density, window: window) } }
+  typealias ModelList = [(name: String, boxes: [VoxelEngine.Box])]
+  /// Which poses a list takes: every one, or those of people and vehicles worn for more than one frame.
+  enum Poses { case all, common }
+  static let timesOfDay = [0.5, 0.3, 0.8, 0.95]
+  /// Models by name. One name must mean one thing inside a city; `torn` holds those that did not.
+  struct Collected { var models: [ModelID: [VoxelEngine.Box]] = [:], torn: Set<ModelID> = []
+    @MainActor mutating func play(_ snapshot: ClusterSnapshot, _ t: Double, _ show: CityFantasyShowcase? = nil, seconds: Int, poses: Poses) { let town = Town(snapshot, t: t), feed = CityEngineFeed()
+      var young: [ModelID: [VoxelEngine.Box]] = [:]
+      func keep(_ id: ModelID, _ boxes: [VoxelEngine.Box]) { if let old = models[id], old != boxes { torn.insert(id) }; models[id] = boxes }
+      for i in 0...(seconds * 12) { let changes = feed.update(town.input(Double(i) / 12, show: show))
+        for id in Array(young.keys) where feed.isWorn(id) { keep(id, young.removeValue(forKey: id)!) }
+        for c in changes { if case let .define(id, boxes) = c, !boxes.isEmpty {
+          if poses == .all || !feed.isPose(id) { keep(id, boxes) } else if !id.hasPrefix("wreck.") { young[id] = boxes } } } } } }
+  /// What a cold open of this snapshot defines in its first ten seconds, at four times of day.
+  @MainActor static func liveModels(_ snapshot: ClusterSnapshot) throws -> ModelList { var all = Collected()
+    for t in timesOfDay { all.play(snapshot, t, seconds: 10, poses: .all) }
+    return try list(all.models, torn: all.torn) }
+  /// What ships with the app: everything the fixture cities and showcases share, and this snapshot's own buildings and ground. Any other city is baked when it is met.
+  @MainActor static func shippedModels(_ snapshot: ClusterSnapshot) throws -> ModelList {
+    let own = ["pavilion", "terrain", "shell", "ruin", "island", "plot", "civic", "hospital"], colby = CityScenario.fixture(.colby, date: snapshot.generatedAt)
+    var models: [ModelID: [VoxelEngine.Box]] = [:], torn: Set<ModelID> = []
+    func close(_ c: Collected, standing: Bool = false) { torn.formUnion(c.torn)
+      // Two cities may use one name for different ground. The bake finds models by content, so it takes both.
+      for (id, boxes) in c.models where standing || !own.contains(where: id.hasPrefix) { if let old = models[id], old != boxes { models["\(id)#\(models.count)"] = boxes } else { models[id] = boxes } } }
+    var c = Collected()
+    for t in timesOfDay { c.play(colby, t, seconds: 10, poses: .common) }
+    for show in CityFantasyShowcase.allCases { c.play(colby, 0.8, show, seconds: 8, poses: .common) }
+    close(c)
+    for name in [CityScenario.Fixture.demo, .civic] { c = .init(); for t in timesOfDay { c.play(CityScenario.fixture(name, date: snapshot.generatedAt), t, seconds: 2, poses: .common) }; close(c) }
+    c = .init(); for t in timesOfDay { c.play(snapshot, t, seconds: 10, poses: .all) }; close(c, standing: true)
+    return try list(models, torn: torn) }
+  @MainActor static func writeModels(of snapshot: ClusterSnapshot, live: Bool, to url: URL) throws -> String { let list = try live ? liveModels(snapshot) : shippedModels(snapshot)
+    try BoxList.write(list, to: url)
+    return "\(list.count) models, \(list.reduce(0) { $0 + $1.boxes.count }) boxes, wrote \(url.path)" }
+  struct TornNames: LocalizedError { let names: [ModelID]; var errorDescription: String? { "\(names.count) names mean different boxes in one city: \(names.prefix(12).joined(separator: ", "))" } }
+  private static func list(_ models: [ModelID: [VoxelEngine.Box]], torn: Set<ModelID>) throws -> ModelList { var models = models
+    guard torn.isEmpty else { throw TornNames(names: torn.sorted()) }
+    for case let .define(id, boxes) in CityWardrobe.shared.models { models[id] = boxes } // the simulated crowd
+    return models.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
 }
 
 // MARK: The crowd's clothes

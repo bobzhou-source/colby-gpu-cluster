@@ -996,7 +996,10 @@ struct CityPathGraph: Sendable {
             landings.append(CGPoint(x: deck.minX - 0.6, y: y))
             _ = chain(stride(from: deck.maxX + 0.6, to: CityBridge.centerX - 2, by: 3).map { CGPoint(x: $0, y: y) }, kind: .park) }
         if landings.count == 2 { let a = landings[0], b = landings[1], n = max(2, Int(a.cityDistance(b) / 3))
-            _ = chain((0...n).map { let t = CGFloat($0) / CGFloat(n); return CGPoint(x: a.x + (b.x - a.x) * t - 5 * sin(.pi * t), y: a.y + (b.y - a.y) * t) }, kind: .park) } }
+            _ = chain((0...n).map { let t = CGFloat($0) / CGFloat(n); return CGPoint(x: a.x + (b.x - a.x) * t - 5 * sin(.pi * t), y: a.y + (b.y - a.y) * t) }, kind: .park)
+            // A wider round through the meadow, where people camp once the avenue is full.
+            let out = CGPoint(x: a.x - 14, y: a.y + 4), back = CGPoint(x: b.x - 14, y: b.y - 2)
+            for (p, q) in [(a, out), (out, back), (back, b)] { let n = max(2, Int(p.cityDistance(q) / 3)); _ = chain((0...n).map { blend(p, q, CGFloat($0) / CGFloat(n)) }, kind: .park) } } }
     private mutating func layWaterfront() { guard let hub = transitHub else { return }
         let roots = component(hub)
         var stations: [CityFootKey: Int] = [:]

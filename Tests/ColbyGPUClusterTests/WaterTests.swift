@@ -17,6 +17,7 @@ import XCTest
             return canyon.waterSurface(at: p) != nil || !canyon.bay.contains(p) && river.contains(p) && !island.contains(p) ? .greatestFiniteMagnitude : 0 }
         cityChamfer(&clear, columns, rows)
         return (area, columns, clear.map { $0 * Self.pitch }) }
+    private func clear(_ map: (area: CGRect, columns: Int, clear: [CGFloat]), _ p: CGPoint) -> CGFloat { map.clear[Int((p.y - map.area.minY) / Self.pitch) * map.columns + Int((p.x - map.area.minX) / Self.pitch)] }
     private func reaches(_ map: (area: CGRect, columns: Int, clear: [CGFloat]), from a: CGPoint, to b: CGPoint, radius: CGFloat) -> Bool {
         func cell(_ p: CGPoint) -> Int { Int((p.y - map.area.minY) / Self.pitch) * map.columns + Int((p.x - map.area.minX) / Self.pitch) }
         var seen = Set([cell(a)]), stack = [cell(a)]
@@ -27,13 +28,16 @@ import XCTest
 
     func testTheWidestWaderSwimsFromTheRiverToTheBay() throws {
         let canyon = try canyon, channel = try XCTUnwrap(canyon.bay.channel), map = depths(canyon)
-        let river = CGPoint(city: CityScape.riverPoint(0.5, lateral: 0)), bay = canyon.waterway.point(canyon.waterway.length)
-        XCTAssertNil(canyon.bay.pool(canyon.bay.east.cell(bay.x), canyon.bay.south.cell(bay.y)), "the lane ends in the bay proper")
+        let river = CGPoint(city: CityScape.riverPoint(0.5, lateral: 0)), end = channel.stations.last!.point
+        func place(_ k: Int) -> CGPoint { CGPoint(x: map.area.minX + (CGFloat(k % map.columns) + 0.5) * Self.pitch, y: map.area.minY + (CGFloat(k / map.columns) + 0.5) * Self.pitch) }
+        // The widest open place on the far side of the bay, well beyond the channel's own mouth.
+        let bay = place(try XCTUnwrap(map.clear.indices.filter { place($0).cityDistance(end) > 150 && canyon.level(at: place($0)) == CanyonTerrain.waterZ && canyon.bay.contains(place($0)) }.max { map.clear[$0] < map.clear[$1] }))
+        let lane = canyon.waterway.point(canyon.waterway.length)
+        XCTAssertGreaterThan(lane.cityDistance(end), 20, "boats and ducks get out onto the bay")
         XCTAssertTrue(reaches(map, from: river, to: bay, radius: 0))
-        // Past the city bridge, which spans less than his width, the kaiju has room all the way.
-        let widest = map.clear.indices.filter { map.clear[$0] > CityChannel.clearHalf }
-        XCTAssertFalse(widest.isEmpty)
-        XCTAssertTrue(reaches(map, from: channel.stations[0].point, to: bay, radius: CityChannel.clearHalf - Self.pitch))
+        // Past the city bridge, which spans less than his width, the kaiju has room all the way. Half a sample more than his radius: distances run between the middles of samples.
+        let lagoon = try XCTUnwrap(channel.stations.filter { $0.along < 30 }.max { a, b in clear(map, a.point) < clear(map, b.point) }).point
+        XCTAssertTrue(reaches(map, from: lagoon, to: bay, radius: CityChannel.clearHalf + Self.pitch / 2))
     }
 
     func testTheWaterRunsDownhillInStepsASwimmerCanTake() throws {
@@ -64,7 +68,7 @@ import XCTest
 
     func testTentaclesMaySurfaceInAllThreeWatersButNeverBeforeAMachine() throws {
         let canyon = try canyon, way = canyon.waterway
-        for reach in CityWaterway.Reach.allCases { let all = try XCTUnwrap(way.berths[reach], "\(reach)"); XCTAssertGreaterThan(all.count, 5, "\(reach)")
+        for reach in CityWaterway.Reach.allCases { let all = try XCTUnwrap(way.berths[reach], "\(reach)"); XCTAssertGreaterThan(all.count, 30, "\(reach)")
             for berth in all { let p = berth.point
                 XCTAssertEqual(canyon.waterline(at: p), berth.z)
                 XCTAssertFalse(canyon.landingSites.values.contains { $0.sweptFootprint.contains(p) }, "\(p)") } }

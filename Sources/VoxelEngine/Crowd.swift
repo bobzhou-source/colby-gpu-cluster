@@ -53,6 +53,8 @@ public final class CrowdSteps: @unchecked Sendable {
     func isMoving(_ time: Double) -> Bool { lock.withLock { !waiting.isEmpty || to.map { time < $0.start + $0.duration } ?? false } }
     /// Buffers the GPU still reads live on in its own references.
     func sleep() { lock.withLock { (spare, waiting, from, to, made) = ([], [], nil, nil, 0) } }
+    /// Steps handed over since launch.
+    var taken: Int { lock.withLock { count } }
     var bytes: Int { lock.withLock { (spare + waiting + [from, to].compactMap { $0 }).reduce(0) { $0 + $1.buffer.length } } }
 }
 
@@ -70,8 +72,8 @@ final class CrowdPass {
     private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState
     private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 16), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
-    /// 8 bytes a cell. A pose takes about 100 KB where every texel shows, less further out.
-    private static let room = 12 << 20, tracesPerFrame = 12
+    /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
+    private static let room = 20 << 20, tracesPerFrame = 12
     private(set) var tally = (drawn: 0, traced: 0)
 
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device; steps = CrowdSteps(device)
@@ -95,10 +97,11 @@ final class CrowdPass {
     func sleep() { steps.sleep(); sheets = nil; depth = nil; lay() }
     var bytes: Int { steps.bytes + (sheets?.length ?? 0) }
     /// Models the brick store must keep at full detail for the poses on screen.
-    var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.number >= 0 && $0.level != 0 }.map { ($0.number, 0) } }
+    var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && $0.level != 0 }.map { ($0.number, 0) } }
 
-    private func pose(_ b: CrowdBody) -> Int? { let o = Int(outfit[Int(b.kind) * 16 + Int(min(b.posture, 15))]); guard o > 0, b.generation != 0, b.flags & 1 == 0 else { return nil }
-        let e = entries[o - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + Int(b.phase) * Int(f.y) >> 8]) }
+    /// Which model a body wears now. The shader picks by the same arithmetic.
+    func pose(_ b: CrowdBody) -> Int? { let o = Int(outfit[Int(b.kind) * 16 + Int(min(b.posture, 15))]); guard o > 0, b.generation != 0, b.flags & 1 == 0 else { return nil }
+        let e = entries[o - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (Int(b.phase) * Int(f.y)) >> 8]) }
     private static func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) * (texels / 64) }
 
     /// Trace the poses this frame needs and does not have. Returns whether any is still missing.
@@ -113,7 +116,7 @@ final class CrowdPass {
         var orders: [Order] = [], missing = false
         for i in poses.indices where poses[i].wantedAt == latest {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
-            guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = true; continue }
+            guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if orders.count == Self.tracesPerFrame { missing = true; break }
             let b = world.store.bounds(n), span = SIMD2(max(abs(b.low.x), abs(b.high.x)), max(abs(b.low.y), abs(b.high.y))), reach = hypot(span.x, span.y) * Float(2).squareRoot(), side = Int((reach * 5.5 / texels / cell).rounded(.up)) + 1
             let up = Int(((reach * 3.4 + max(0, b.high.z) * 5.5) / texels / cell).rounded(.up)) + 1, down = Int(((reach * 3.4 - min(0, b.low.z) * 5.5) / texels / cell).rounded(.up)) + 1, w = side * 2 + 1, h = up + down + 1, cells = w * h * 16
@@ -122,7 +125,7 @@ final class CrowdPass {
                     // Start over with what is on screen now. If that alone is too much, the rest stays flat.
                     if poses.contains(where: { $0.sheet.offset != .max && $0.wantedAt != latest }) { clear(); orders = []; missing = true; break }; continue }
                 poses[i].sheet = Sheet(offset: UInt32(used), size: UInt32(w | h << 16), foot: UInt32(side | up << 16), height: b.high.z); used += cells }
-            poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0 { missing = true } }
+            poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } }
         if !orders.isEmpty { if sheets == nil { sheets = device.makeBuffer(length: Self.room, options: .storageModePrivate) }; tally.traced += orders.count
             let e = c.commands.compute("crowd poses")!; e.setComputePipelineState(tracing); c.use(e); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(sheets, offset: 0, index: 2)
             for var o in orders { e.setBytes(&o, length: MemoryLayout<Order>.stride, index: 3); e.dispatchThreads(MTLSize(width: Int(o.size & 0xFFFF), height: Int(o.size >> 16), depth: 16), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)) }; e.endEncoding() }
@@ -146,6 +149,18 @@ final class CrowdPass {
         for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
         if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer); e.endEncoding(); return missing }
+
+    /// What became of the newest step on its way to the picture. The GPU must be idle.
+    func census(_ v: View?, _ world: World, _ ray: (Int, Int) -> Ray) -> String {
+        let defined = poses.filter { world.modelNumber($0.id) != nil }.count, resident = poses.filter { p in world.modelNumber(p.id).map { world.store.resolve($0, 0).record != 0 } ?? false }.count, sheets = poses.filter { $0.sheet.offset != .max }.count
+        let looks = "\(costumes.count) costumes, \(poses.count) poses: \(defined) defined, \(resident) resident, \(sheets) traced in \((used * 8) >> 20) MB"
+        guard let step = steps.held() else { return "no step; \(looks)" }; defer { steps.finished(nil, step) }
+        var living = 0, dressed = 0, seen = 0, hidden = 0, grounded = 0, off: [Float] = [], bins: [SIMD2<Int>: Int] = [:]
+        for b in step.rows where b.generation != 0 { living += 1; guard pose(b) != nil else { continue }; dressed += 1; let at = Self.place(b); bins[SIMD2(Int(at.x / texels / 8), Int(at.y / texels / 8)), default: 0] += 1
+            guard let v else { continue }; let q = SIMD2<Int>(((Extent(low: at, high: at).projected.low - View.base) / v.sample).rounded(.down)); guard all(q .>= v.origin), all(q .< v.origin &+ v.size) else { continue }
+            seen += 1; let z = ray(q.x, q.y).s * (2 * 3.4 / 5.5); if z > at.z + 8 { hidden += 1 } else if z > at.z - 8 { grounded += 1 } else { off.append(at.z - z) } }
+        let most = bins.max { ($0.value, $1.key.x, $1.key.y) < ($1.value, $0.key.x, $0.key.y) }.map { "\($0.value) about \($0.key.x * 8 + 4),\($0.key.y * 8 + 4)" } ?? "none"
+        return "step \(step.serial) of \(steps.taken): \(step.count) rows, \(living) living, \(dressed) dressed; \(looks); in view \(seen): \(grounded) on the surface drawn there, \(hidden) behind something, \(off.count) above it\(off.max().map { " by up to \($0 / texels) units" } ?? ""); last draw \(tally.drawn) rows; densest \(most)" }
 
     /// The nearest body whose picture covers a point, given how near the scene itself is there (texels along the view ray).
     func pick(_ at: SIMD2<Float>, pixel: Float, behind s: Float) -> (row: Int, generation: UInt8)? { guard let step = steps.held() else { return nil }; defer { steps.finished(nil, step) }

@@ -35,15 +35,16 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
-    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool
+    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool, burst: Int
 
     // Only on `queue`.
     private let solids: SolidWorld
-    private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0
+    private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0, steps = 0
 
     /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
-    public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic) }
-    init(_ hooks: Hooks, solids: SolidWorld, automatic: Bool) { (self.hooks, self.solids, self.automatic) = (hooks, solids, automatic) }
+    public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic, burst: automatic ? 2 : 100_000) }
+    /// `burst`: steps one beat may take before the rest is dropped.
+    init(_ hooks: Hooks, solids: SolidWorld, automatic: Bool, burst: Int = 2) { (self.hooks, self.solids, self.automatic, self.burst) = (hooks, solids, automatic, burst) }
     deinit { timer?.cancel() }
 
     // MARK: The scene
@@ -86,6 +87,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         guard inbox.withLockUnchecked({ b in guard b.visible else { return false }; b.visible = false; b.left = now; return true }), automatic else { return }
         queue.async { [self] in guard !inbox.withLockUnchecked({ $0.visible }) else { return }; timer?.cancel(); timer = nil } }
 
+    /// What the simulation was told and what lives in it. Waits for a step under way, so only for logs.
+    public var census: String { queue.sync { let m = truth.machines, alive = (world as? CrowdWorld)?.population
+        return "told of \(m.count) machines, \(m.reduce(0) { $0 + $1.residents }) residents, \(m.reduce(0) { $0 + $1.atWork }) at work; \(solids.count) solids; \(alive.map { "\($0) alive" } ?? "no world") after \(steps) steps" } }
     /// Costs since the last call.
     public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(built: b.report.built, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
 
@@ -113,9 +117,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         // With reduced motion everyone stands still; only news moves them.
         if truth.reduceMotion, !cut, !told, mail.cues.isEmpty { return }
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
-        for _ in 0..<(automatic ? 2 : 100_000) { guard due <= now + 0.004 else { break } 
+        for _ in 0..<burst { guard due <= now + 0.004 else { break } 
             let start = hooks.now()
-            solids.tick(); world.step(input); input.cues = []; finish(world)
+            steps += 1; solids.tick(); world.step(input); input.cues = []; finish(world)
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
