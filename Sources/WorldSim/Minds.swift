@@ -249,7 +249,7 @@ final class Life {
         roundCount = 0; squadCount = 0; cutCount = 0; collapse.clear(); dollCount = 0; chunkCount = 0; freshCount = 0
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) {
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working {
             if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
             f.c.flags[i].remove([.ordered, .limp]); f.c.health[i] = 255
             let g = f.c.generation[i]; minds[i] = Mind(); minds[i].generation = g; minds[i].post = f.c.place[i]; minds[i].magazine = Arm.of(f.c.kind[i]).magazine

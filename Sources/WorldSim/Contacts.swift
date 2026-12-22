@@ -15,8 +15,8 @@ struct Frame {
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
     /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
     let travel: UnsafeMutablePointer<Float>
-    /// By machine: the place at its door, the square its people take their break in.
-    let doors, breaks: UnsafeMutablePointer<UInt16>
+    /// The free nodes of each place, `mostCells` apart, and the storeys they lie on.
+    let cells: UnsafeMutablePointer<Int32>, cellOfNode: Footing.Cells
     /// Where the living are thickest: the infected far from any scent go there, round walls and through breaches.
     let prey: GoalID?
 }
@@ -38,9 +38,6 @@ struct Trait {
     static let reach: Float = 0.5
 }
 
-/// A place people go: its goal, where it is, how frightening it is there now and how many people are about.
-/// At a door people line up along the front; in a square they stand about in knots.
-struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float = 0, crowd: Float = 0, along = SIMD2<Float>.zero, half: Float = 0, square = false }
 
 extension Frame {
     /// Exact contacts. Reads its neighbours' places, postures and kinds, which nobody writes in this phase, and writes only its own row.

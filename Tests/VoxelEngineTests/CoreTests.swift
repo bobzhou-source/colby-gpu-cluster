@@ -105,4 +105,33 @@ final class CoreTests: XCTestCase {
     func testSwiftAndMetalAgreeOnLayout() throws { let g = try gear(), source = try ShaderSource.world() + "\nkernel void sizes(device uint* o [[buffer(0)]]) { o[0] = sizeof(Ray); o[1] = sizeof(Frame); o[2] = sizeof(Slot); o[3] = sizeof(Model); o[4] = sizeof(Brick); o[5] = sizeof(Lamp); o[6] = sizeof(Scene); o[7] = sizeof(SkyTable); }"
         let p = try g.0.makeComputePipelineState(function: XCTUnwrap(g.0.makeLibrary(source: source, options: nil).makeFunction(name: "sizes"))), out = g.0.makeBuffer(length: 32)!, c = g.1.makeCommandBuffer()!, e = c.makeComputeCommandEncoder()!; e.setComputePipelineState(p); e.setBuffer(out, offset: 0, index: 0); e.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e.endEncoding(); c.commit(); c.waitUntilCompleted()
         let s = out.contents().assumingMemoryBound(to: UInt32.self); XCTAssertEqual((0..<8).map { Int(s[$0]) }, [MemoryLayout<Ray>.stride, MemoryLayout<FrameConstants>.stride, MemoryLayout<Slot>.stride, MemoryLayout<ModelRecord>.stride, 136, MemoryLayout<Lamp>.stride, MemoryLayout<SceneTable>.stride, SkyTable(Sky()).values.count * 16]) }
+
+    // MARK: The crowd
+
+    /// One person of 40 texels, coat and trousers in the key colours, on the town's slab.
+    private func crowded(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), scale: CGFloat) throws -> Rig {
+        let man = [Box(low: SIMD3(-4, -3, 0), high: SIMD3(4, 3, 18), color: CrowdCostume.trousers, material: .matte), Box(low: SIMD3(-5, -4, 18), high: SIMD3(5, 4, 40), color: CrowdCostume.coat, material: .matte)]
+        let r = try Rig(g, town() + [.define("man", man)], scale: scale); r.engine.costumes = [CrowdCostume(kind: 1, posture: 0, frames: [["man"]], cloth: [SIMD2(0xD02020, 0x2020D0)])]; r.settle(); r.time = 100; return r }
+    private func stand(_ r: Rig, _ x: Float, _ y: Float, generation: UInt8 = 1, duration: Double = 0, file: StaticString = #filePath, line: UInt = #line) {
+        let body = CrowdBody(x: Int16(x * 64), y: Int16(y * 64), z: 11, kind: 1, generation: generation)
+        XCTAssertTrue(r.engine.crowd.step(capacity: 4, at: r.time, duration: duration) { $0[0] = body; return 1 }, "no buffer was free", file: file, line: line) }
+    /// Draw until every pose on screen is traced.
+    private func finish(_ r: Rig, file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<300 { if !r.frame(0).moving { return }; usleep(1000) }; XCTFail("the crowd never came to rest", file: file, line: line) }
+
+    /// A body shows on open ground, near its feet and nowhere else, and not at all behind a tower. Neither traces a tile.
+    func testCrowdShowsOnOpenGroundAndHidesBehindATower() throws { let g = try gear()
+        for scale in [0.3, 0.6, 2.55] as [CGFloat] { let r = try crowded(g, scale: scale), empty = r.picture, traced = r.engine.tally.traced
+            stand(r, 4.5, 0.5); finish(r); let k = scale * 2, foot = Extent(low: SIMD3(4.5, 0.5, 11 / 64) * texels, high: SIMD3(4.5, 0.5, 11 / 64) * texels).projected.low, x = CGFloat(foot.x) * k + r.camera.translation.width * 2, y = CGFloat(foot.y) * k + r.camera.translation.height * 2
+            let seen = r.picture.indices.filter { r.picture[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody on open ground at \(scale)")
+            let red = seen.filter { let c = r.picture[$0], (cr, cg) = (Int(c >> 16 & 255), Int(c >> 8 & 255)); return cr > cg * 2 }; XCTAssertFalse(red.isEmpty, "no red coat at \(scale)")
+            for i in seen { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 9 * k + 3); XCTAssertEqual(CGFloat(i / 320), y - 2 * k, accuracy: 7 * k + 3) }
+            stand(r, 0.5, 0.5); finish(r); XCTAssertEqual(zip(r.picture, empty).filter { $0 != $1 }.count, 0, "drawn through the tower at \(scale)")
+            XCTAssertEqual(r.engine.tally.traced, traced, "the crowd traced tiles at \(scale)") } }
+
+    /// Halfway between two steps a body stands in the middle. A row that changed hands does not travel from its previous owner.
+    func testCrowdBlendsOnlyWithinOneGeneration() throws { let g = try gear(), scale: CGFloat = 2.55
+        func still(_ y: Float) throws -> [UInt32] { let r = try crowded(g, scale: scale); stand(r, 4.5, y); finish(r); return r.picture }
+        let middle = try still(-0.5), end = try still(-1.5); XCTAssertNotEqual(middle, end)
+        for (next, wanted, what) in [(1 as UInt8, middle, "the same body stands halfway"), (2, end, "a new body is where it is")] { let r = try crowded(g, scale: scale); stand(r, 4.5, 0.5); finish(r)
+            stand(r, 4.5, -1.5, generation: next, duration: 1); r.frame(0.5); XCTAssertEqual(zip(r.picture, wanted).filter { $0 != $1 }.count, 0, what) } }
 }

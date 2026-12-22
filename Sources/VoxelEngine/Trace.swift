@@ -108,11 +108,15 @@ public final class EngineRenderer: VoxelRenderer {
         guard let store = BrickPool(device: device, bake: .bundled(), cache: cache, megabytes: 90) else { throw CocoaError(.fileReadNoSuchFile) }
         try self.init(device: device, store: store, library: library) }
 
+    /// For logs: how many people arrived, are dressed, and stand where they can be seen. Call it when the GPU has finished.
+    public var crowdCensus: String { rays == nil ? "nothing drawn yet" : crowdPass.census(view, world, keptRays()) }
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
+    /// Do the slow part of `apply` for new models on another thread first. `all`: nothing is on screen yet.
+    public nonisolated func prepare(_ changes: [SceneChange], all: Bool = false) { world.prepare(changes, all: all) }
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
-    private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0
+    private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0, thinned = false
     public func sleep() { (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
@@ -149,7 +153,9 @@ public final class EngineRenderer: VoxelRenderer {
 
     // MARK: Frame
     public func render(into target: MTLTexture, camera: Camera, time: Double, budget: Double, commands: MTLCommandBuffer) -> FrameReport {
-        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport()
+        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport(), since = begin
+        func phase(_ name: String) { guard PassClock.shared != nil else { return }; let t = DispatchTime.now().uptimeNanoseconds; report.phases.append((name, Double(t - since) / 1e6)); since = t }
+        phase("step")
         if turning { turnedAt = time }; lastScale = camera.scale
         // Sharpening waits for the zoom to end and then grows in, so that it neither shimmers nor pops.
         let rest = Float(min(1, max(0, (time - turnedAt - 0.1) / 0.3))), sharp = v.side == 2 ? 0.5 * rest * rest * (3 - 2 * rest) : 0
@@ -176,6 +182,7 @@ public final class EngineRenderer: VoxelRenderer {
         if !building { let resting = world.resting(Self.patience).count
             if ch.settled || resting > 64 || resting > 0 && time - listedAt > 1 || world.isCrowdedOut || !covered || !close || lists.near?.covers(v.low - inner, v.high + inner) != true || lists.cells?.lean != world.drawn.shadow { rebuildLists(v, wait: false) } }
         let bins = covered ? lists.near! : lists.wide!, cells = lists.cells!
+        phase("lists")
         // 3. Levels: one voxel per sample in view, two steps coarser where only the shadow matters.
         // At fit the pixel holds two samples so the edge can be read; that sample is not a reason to keep a sub-pixel brick. One level finer than this changed nothing in the fit pictures.
         var chosen = false; let low = world.terrain.lowest, lean = world.drawn.shadow, casts = world.drawn.shadowOpacity > 0
@@ -185,7 +192,9 @@ public final class EngineRenderer: VoxelRenderer {
             unsharp = shortOfLevel(v, lean, low, casts) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
         if !chosen { unsharp = shortOfLevel(v, lean, low, casts) }
-        if chosen || unsharp || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) }, frame: world.frame) }
+        let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
+        if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
+        phase("levels")
         for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
             // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
             for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where e.high.z > world.terrain.sea && world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light) } }
@@ -199,6 +208,8 @@ public final class EngineRenderer: VoxelRenderer {
         let first16 = SIMD2(v.from.x >> 4, v.from.y >> 4), last16 = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4); func inView(_ t: SIMD2<Int>) -> Bool { t.x >= first16.x && t.y >= first16.y && t.x <= last16.x && t.y <= last16.y }
         let stale = moverTiles.filter { inView($0) && slotTable[at($0)] == 0 }; for t in stale { needs[at(t)] |= Need.light }; moverTiles = order
         // 5. Choose tiles: empty ones first, then what changed, nearest the middle first, as many as the budget allows.
+        // While the zoom moves every tile is lit anew each frame, so two of its four rays must do. The first frame at rest lights them all.
+        let thin = v.side == 2 && turning; if thinned, !thin { flagAll(Need.light) }; thinned = thin
         var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
         tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { work.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
         func away(_ t: SIMD2<Int>) -> Int { let d = t &- middle; return d.x * d.x + d.y * d.y }
@@ -211,6 +222,7 @@ public final class EngineRenderer: VoxelRenderer {
         var ring = [Bool](repeating: false, count: needs.count); for t in traced { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] where inView(t &+ d) { ring[at(t &+ d)] = true } }
         for t in all { let i = at(t); if needs[i] & Need.light != 0 || slotTable[i] != 0 || ring[i] || zoomedFrom != nil { lit.append(t); needs[i] &= ~Need.light } }
         tally.traced += traced.count; tally.sunned += traced.count + sunned.count; tally.lit += lit.count; tally.movers += order.count
+        phase("tiles")
         // 6. Encode.
         volumes.plumes = world.plumes
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
@@ -232,7 +244,7 @@ public final class EngineRenderer: VoxelRenderer {
         let t = list(traced), sun = list(traced + sunned); pass("traceView", traced.count) { tiled($0, t) }; pass("traceSun", traced.count + sunned.count) { tiled($0, sun) }
         let changed = traced + bare, touched = list(changed), context = PassContext(commands: commands, frame: F, scene: scene.0, sceneOffset: scene.1, resources: resources, rays: rays!, layer: layer!, tiles: tb, tilesOffset: to, sky: world.sky, time: time, viewport: v.size / v.side, traced: touched.0, tracedOffset: touched.1, tracedCount: changed.count); if !changed.isEmpty { for p in passes { p.afterTrace(context) } }
         if !order.isEmpty { let t = list(order), a = block.put(run), b = block.put(movers); pass("traceMovers", order.count) { tiled($0, t); $0.setBuffer(layer, offset: 0, index: 5); $0.setBuffer(a.0, offset: a.1, index: 6); $0.setBuffer(b.0, offset: b.1, index: 7) } }
-        if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; var sky = world.table.values; if !bakeLightning { sky[SkyTable.flashField].x = 0 }; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); sky.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1); e.setTexture(bolt, index: 2) } }
+        if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; var sky = world.table.values; if !bakeLightning { sky[SkyTable.flashField].x = 0 }; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); sky.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1); e.setTexture(bolt, index: 2); var half: UInt32 = thin ? 1 : 0; e.setBytes(&half, length: 4, index: 9) } }
         let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = target; d.colorAttachments[0].loadAction = .load; d.colorAttachments[0].storeAction = .store
         func over(_ name: String, _ body: (MTLRenderCommandEncoder) -> Void) { let e = commands.render(name, d)!; body(e); e.endEncoding() }
         func lay(_ p: EnginePass) { over("\(type(of: p))") { p.overPicture(context, $0) } }
@@ -244,23 +256,24 @@ public final class EngineRenderer: VoxelRenderer {
         else { over("picture") { e in drawPicture(e); passes[0].overPicture(context, e) }
             crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block)
             over("air") { e in for p in passes.dropFirst() { p.overPicture(context, e) } } }
+        phase("encode")
         // 7. Learn what a tile costs, so the next frame can keep its budget.
         let tileCount = traced.count + sunned.count / 2, arena = arena; commands.addCompletedHandler { [weak self] c in arena.give(block); guard let self else { return }; let ms = (c.gpuEndTime - c.gpuStartTime) * 1000; self.lock.withLock { self.lastGPU = ms; if tileCount > 64 { let each = max(0.0005, (ms - self.fixed) / Double(tileCount)); self.perTile = min(0.05, max(each, self.perTile * 0.85 + each * 0.15)) } else { self.fixed = min(12, max(0.3, self.fixed * 0.8 + (ms - Double(tileCount) * self.perTile) * 0.2)) } } }
         // The table for questions about solidity follows on its own thread; movers are refreshed four times a second.
         if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies, world.frame % 15 == 0 { described = false }
         if !described { described = answers.describe(world, on: builder) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
+        phase("answers")
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
-        // A level the pool has given up on is as sharp as the picture can be. Counting it keeps refining true forever.
-        let stuck = (store as? BrickPool)?.stalled ?? 0
-        report.refining = waiting || mending || sunMoved || (unsharp && stuck == 0)
+        report.dressing = crowdMissing
+        report.refining = waiting || mending || sunMoved || unsharp
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
-    /// A body whose picture or shadow is in view but whose store has not reached the level it was asked for.
+    /// A body whose picture or shadow is in view but whose store has not reached the level it was asked for. A level the pool has no room for does not count: the picture is as sharp as it can be.
     private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> Bool {
-        world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted else { return false }
+        world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted, !store.hasGivenUp(world.bodies[n].number, world.bodies[n].wanted) else { return false }
             return world.bodies[n].box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } } }
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
     private func stampTexels(_ v: View) -> Float { if v.lattice > 0 { return v.lattice * 36 / 5.5 }; let texel = 1 / (v.texelsPerSample * Float(v.side)), face = texel; return max(2, min(16, (0.36 / max(0.001, face * 3.4 / 5.5)).rounded(.down)), texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1) }

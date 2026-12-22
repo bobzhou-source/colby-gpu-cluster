@@ -2335,10 +2335,10 @@ extension CityRenderer {
   /// Foam carried down the channel. It is what shows which way the water runs.
   func drawCurrent(context: inout CityInk, canyon: CanyonTerrain, visible: CGRect, sample: CityPalette.Sample, scale: CGFloat, time: Double) {
     guard let channel = canyon.bay.channel else { return }
-    let clock = reduceMotion ? 0 : time, unit = max(CityPixelGrid.texel * 2, 1 / max(0.01, scale * context.displayScale)), grid = CityPixelGrid(pitch: unit), brink = channel.length - CityChannel.rapidsLength
+    let clock = reduceMotion ? 0 : time, unit = max(CityPixelGrid.texel * 2, 1 / max(0.01, scale * context.displayScale)), grid = CityPixelGrid(pitch: unit), brink = channel.brink
     var slow = Path(), fast = Path()
     for n in 0..<Int(channel.length * 2.2) { let seed = UInt64(n) &* 0x9E37_79B9_7F4A_7C15, home = CGFloat(seed >> 48) / 65_536, rapid = n % 5 < 3
-      let from = rapid ? brink - 4 : 6, run = rapid ? channel.length - brink : brink - 6, speed = rapid ? 5.5 : 1.8, t = Motion.cycle(Double(home) * Double(run) + clock * speed, period: Double(run))
+      let from = rapid ? brink - 4 : 6, run = rapid ? channel.foot - brink : brink - 6, speed = rapid ? 5.5 : 1.8, t = Motion.cycle(Double(home) * Double(run) + clock * speed, period: Double(run))
       let l = from + CGFloat(t), across = (CGFloat(seed >> 32 & 0xFFFF) / 65_536 - 0.5) * 2 * (CityChannel.clearHalf + 0.6), p = channel.point(along: l, across: across), q = channel.point(along: l + (rapid ? 1.3 : 0.8), across: across)
       guard canyon.bay.crossing(at: p) == nil, let z = canyon.waterSurface(at: p), let end = canyon.waterSurface(at: q) else { continue }
       let a = Iso.project(p, z), b = Iso.project(q, end)

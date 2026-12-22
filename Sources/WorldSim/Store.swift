@@ -34,12 +34,14 @@ struct Columns: @unchecked Sendable {
     /// Heading and stride on a 65,536-step circle.
     let yaw, stride: UnsafeMutablePointer<UInt16>
     let look: UnsafeMutablePointer<UInt16>
+    /// Its number at the place it is at or bound for, or one of `Seat`.
+    let seat: UnsafeMutablePointer<UInt16>
     /// Slot of the few bodies with a fight, a ragdoll or a load to remember; `Store.none` for everyone else.
     let detail: UnsafeMutablePointer<UInt16>
     let kind: UnsafeMutablePointer<BodyKind>, posture: UnsafeMutablePointer<Posture>, flags: UnsafeMutablePointer<Flags>
     let health, fear, infection: UnsafeMutablePointer<UInt8>
 
-    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 4 + 7 * 2 + 6
+    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 4 + 8 * 2 + 6
 }
 
 /// Every body in the world, by row. Rows are reused in a fixed order; a row's generation rises each time.
@@ -65,7 +67,7 @@ final class Store {
         columns = Columns(place: column(SIMD2<Float>.self), height: column(Float.self), velocity: column(SIMD2<Float>.self),
                           lift: column(Float.self), push: column(SIMD2<Float16>.self), wish: column(SIMD2<Int16>.self), generation: column(UInt32.self),
                           goal: column(UInt16.self), home: column(UInt16.self), timer: column(UInt16.self), yaw: column(UInt16.self),
-                          stride: column(UInt16.self), look: column(UInt16.self), detail: column(UInt16.self),
+                          stride: column(UInt16.self), look: column(UInt16.self), seat: column(UInt16.self), detail: column(UInt16.self),
                           kind: column(BodyKind.self), posture: column(Posture.self), flags: column(Flags.self),
                           health: column(UInt8.self), fear: column(UInt8.self), infection: column(UInt8.self))
         free = .allocate(capacity: capacity)
@@ -80,7 +82,7 @@ final class Store {
         if freeCount > 0 { freeCount -= 1; row = Int(free[freeCount]) } else if rows < capacity { row = rows; rows += 1 } else { return nil }
         let c = columns
         c.place[row] = place; c.height[row] = height; c.velocity[row] = .zero; c.lift[row] = 0; c.push[row] = .zero; c.wish[row] = .zero
-        c.goal[row] = Self.none; c.home[row] = Self.none; c.timer[row] = 0; c.yaw[row] = 0; c.stride[row] = 0; c.look[row] = 0
+        c.goal[row] = Self.none; c.home[row] = Self.none; c.timer[row] = 0; c.yaw[row] = 0; c.stride[row] = 0; c.look[row] = 0; c.seat[row] = Seat.none
         c.detail[row] = Self.none; c.kind[row] = kind; c.posture[row] = .standing; c.flags[row] = .alive
         c.health[row] = 255; c.fear[row] = 0; c.infection[row] = 0
         live += 1
@@ -109,7 +111,7 @@ final class Store {
     var bytes: Int { capacity * (Columns.rowBytes + 4) }
 }
 
-/// Bodies by one-unit bin, rebuilt every step by counting sort: rows stay in order within a bin.
+/// Bodies by one-unit bin, rebuilt every step by counting sort, without those inside buildings: rows stay in order within a bin.
 final class SpatialGrid {
     let origin: SIMD2<Float>, width, depth: Int
     let starts, order: UnsafeMutablePointer<Int32>
@@ -130,10 +132,10 @@ final class SpatialGrid {
         @inline(__always) func bin(_ i: Int) -> Int { let q = simd_int(simd_clamp(c.place[i] - origin, .zero, top)); return Int(q.y) &* width &+ Int(q.x) }
         starts.update(repeating: 0, count: bins + 2)
         // Counting two slots ahead leaves `starts` correct once the rows are dealt out.
-        for i in 0..<rows where c.flags[i].contains(.alive) { starts[bin(i) &+ 2] &+= 1 }
+        for i in 0..<rows where c.flags[i].contains(.alive) && c.posture[i] != .working { starts[bin(i) &+ 2] &+= 1 }
         var sum: Int32 = 0
         for k in 2..<(bins + 2) { sum &+= starts[k]; starts[k] = sum }
-        for i in 0..<rows where c.flags[i].contains(.alive) {
+        for i in 0..<rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
             let k = bin(i) &+ 1
             order[Int(starts[k])] = Int32(truncatingIfNeeded: i); starts[k] &+= 1
         }

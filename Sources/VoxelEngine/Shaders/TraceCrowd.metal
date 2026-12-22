@@ -27,6 +27,7 @@ static inline CrowdSpot crowdSpot(uint i, constant CrowdView& C, device const Cr
   CrowdSpot o; o.here = false; CrowdBody b = now[i]; uint k = outfit[uint(b.kind) * 16 + min(uint(b.posture), 15u)]; if (b.generation == 0 || (b.flags & 1) || k == 0) return o;
   float3 p = float3(b.x, b.y, b.z); if (C.step.x < 1 && i < C.counts.x) { CrowdBody a = before[i]; if (a.generation == b.generation) p = mix(float3(a.x, a.y, a.z), p, C.step.x); }
   uint4 e = entries[k - 1]; uint2 f = builds[e.x + (uint(b.look) >> 8) % e.y]; o.pose = f.x + (uint(b.phase) * f.y >> 8); o.cloth = cloth[e.z + (uint(b.look) & 255) % e.w];
+  if (poses[o.pose].offset == ~0u && poses[f.x].offset != ~0u) o.pose = f.x; // not traced yet: the first pose of its cycle is nearer the truth than a block
   o.foot = p * (TEXELS / 64); o.height = max(poses[o.pose].height, 4.0); o.here = true; return o; }
 static inline float2 crowdPixel(float2 pp, constant Frame& F) { return ((pp - F.cam.xy) / F.cam.z - float2(F.origin.xy)) / float(F.origin.z); }
 static inline float4 crowdClip(float2 q, constant CrowdView& C) { return float4(q.x / C.target.x * 2 - 1, 1 - q.y / C.target.y * 2, 0.5, 1); }

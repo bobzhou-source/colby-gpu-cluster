@@ -142,7 +142,7 @@ final class BakeTests: XCTestCase {
         let hurt = [offset(m.levels[0]), offset(m.levels[5]), offset(m.slabs)], p = try open(hurt), n = try XCTUnwrap(p.define("a", boxes)); bring(p, n, 0, &frame); assertShows(p, n, want[0])
         XCTAssertNil(try open(hurt).define("a", nil))
         let q = try open([offset(m.levels[0]), offset(m.slabs)]), k = try XCTUnwrap(q.define("a", nil)); bring(q, k, 1, &frame)
-        for _ in 0..<20 { frame += 1; q.keep(shown: [], wanted: [(k, 0)], frame: frame); usleep(1000) }; XCTAssertEqual(q.resolve(k, 0).level, 1) }
+        for _ in 0..<20 { frame += 1; q.keep(shown: [], wanted: [(k, 0)], frame: frame); usleep(1000) }; XCTAssertEqual(q.resolve(k, 0).level, 1); XCTAssertTrue(q.hasGivenUp(k, 0)); XCTAssertFalse(q.hasGivenUp(k, 1)) }
 
     func testAModelBuiltWhileRunningIsKeptForTheNextLaunch() throws {
         let dir = try scratch(), boxes = house(5); var frame = 0
@@ -177,6 +177,33 @@ final class BakeTests: XCTestCase {
                 let end = Date(timeIntervalSinceNow: share <= 1 ? 30 : 0.3); repeat { frame += 1; p.keep(shown: [], wanted: ns.map { ($0, 0) }, frame: frame); usleep(500) } while ns.contains { p.resolve($0, 0).level != 0 } && Date() < end
                 let all = ns.allSatisfy { p.resolve($0, 0).level == 0 }; if share <= 0.9 { XCTAssertTrue(all, "\(list[0].0) x\(count), \(share)"); held += 1 }; if share > 1 { XCTAssertFalse(all, "\(list[0].0) x\(count), \(share)"); refused += 1 } }
             XCTAssertGreaterThan(held, 0, list[0].0); XCTAssertGreaterThan(refused, 0, list[0].0) } }
+
+    /// A hollow giant that lacks grid must not keep out models that need little of it.
+    func testOneModelWithoutRoomDoesNotBlockTheOthers() throws {
+        let p = try pool(megabytes: 1), huge = try XCTUnwrap(p.define("huge", [box(0, 0, 0, 1, 1, 1, 1), box(210, 210, 300, 1, 1, 1, 2)])), hold = try XCTUnwrap(p.define("hold", [box(0, 0, 0, 1, 1, 1, 3), box(200, 200, 150, 1, 1, 1, 4)])), other = try XCTUnwrap(p.define("other", house(4))); var frame = 0
+        bring(p, hold, 0, &frame)
+        until("the other model") { frame += 1; p.keep(shown: [(hold, 0)], wanted: [(huge, 0), (other, 0)], frame: frame); return p.resolve(other, 0).level == 0 }
+        XCTAssertEqual(p.resolve(hold, 0).level, 0); XCTAssertNotEqual(p.resolve(huge, 0).level, 0); XCTAssertTrue(p.hasGivenUp(huge, 0)) }
+
+    /// A picture waits for what is late and not for what cannot come.
+    func testOnlyALevelThatCannotComeCountsAsGivenUp() throws {
+        let p = try pool(megabytes: 1), slow = try XCTUnwrap(p.define("slow", rubble(7))); var frame = 0
+        while p.misses[0].order == nil { frame += 1; p.keep(shown: [], wanted: [(slow, 0)], frame: frame); let given = p.hasGivenUp(slow, 0); if p.misses[0].order == nil { XCTAssertFalse(given, "still being built") }; usleep(500) }
+        bring(p, slow, 0, &frame); XCTAssertEqual(p.stalled, 0)
+        let huge = try XCTUnwrap(p.define("huge", [box(0, 0, 0, 1, 1, 1, 1), box(600, 600, 600, 1, 1, 1, 2)]))
+        until("no room") { frame += 1; p.keep(shown: [], wanted: [(huge, 0)], frame: frame); return p.hasGivenUp(huge, 0) }; XCTAssertFalse(p.hasGivenUp(huge, 5)); XCTAssertFalse(p.hasGivenUp(slow, 0)) }
+
+    func testLargeModelsOnScreenAreBuiltBeforeSmallAndUnseenOnes() throws {
+        let p = try pool(megabytes: 64); var small: [Int] = []; for i in 0..<40 { small.append(try XCTUnwrap(p.define("small\(i)", rubble(UInt64(i + 1))))) }
+        let seen = try XCTUnwrap(p.define("seen", rubble(99))), tower = try XCTUnwrap(p.define("tower", house(3, size: 180))); p.keep(shown: [(seen, 5), (tower, 5)], wanted: [], frame: 1)
+        until("all built") { p.misses.allSatisfy { $0.order != nil } }; func place(_ n: String) -> Int { p.misses.first { $0.name == n }!.order! }
+        XCTAssertEqual(p.misses.count, 42); XCTAssertLessThan(place("tower"), 20); XCTAssertLessThan(place("seen"), 20) }
+
+    func testOnlyModelsTheStoreLacksAreNamed() throws {
+        let dir = try scratch(), url = dir.appendingPathComponent("f"), cache = dir.appendingPathComponent("cache"); _ = try BakeFile.write([("a", house(1)), ("b", house(2))], to: url); let store = try XCTUnwrap(BakeFile(url))
+        let list = [("a", house(1)), ("b", house(3)), ("elsewhere", house(2))].map { m in BoxList.Entry(name: m.0, count: m.1.count) { m.1 } }; XCTAssertEqual(store.missing(list), ["b"], "content decides, not names")
+        for run in 0..<2 { let p = try pool(store, cache: cache); for m in list { _ = p.define(m.name, m.boxes()) }; XCTAssertEqual(p.misses.map(\.name), ["b"])
+            if run == 0 { until("built") { p.misses[0].order != nil } } else { XCTAssertNil(p.misses[0].order, "the cache had it, yet the store still lacks it") } } }
 
     func testBricksOfARecentFrameAreNotReused() throws {
         let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)

@@ -14,12 +14,12 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 |---|---|---|---|---|---|---|---|
 | Hills and cut cliff faces | `compose.stationary` | M `terrain.*` chunk keys | chunk origin | no | Plan | `ground` | sent |
 | Street level, river bed, canyon floor | `CityGroundPlatePainter` | heights 0.5 u | grid | no | Plan | `terrain` | sent |
-| Canyon boulders, conifers, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.boulder.*`; plants are the woodland's `tree.voxel.pine*` and `tree.voxel.shrub.0-2` | world | no | Plan | `canyon` | sent; seen in renders |
+| Canyon rock courses, sod rim, boulders, conifers, shrubs | `CanyonArtwork` (CityBaseLayer) | terrain heights (the engine lays the rock courses on the steps); M `canyon.boulder.*`; plants are the woodland's `tree.voxel.pine*` and `tree.voxel.shrub.0-2` | ledge | no | Plan | `terrain`, `canyon` | sent; seen in renders |
 | Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; seen in renders |
 | Canyon and river water, foam, shelves, glints | `drawRiver`, `river`, `glints`, `drawBayGlints`, `drawCanyonReceivers` | terrain water | cell | Clock | Plan | `terrain` | effect |
 | Fields, roads, kerbs, parking marks, hospital apron, river stones, lilies | `drawFieldParcels`, `drawRoadNetwork`, `drawParkingBays`, `drawHospitalAprons`, `drawCityDetail` | | | no | Plan | | ink |
 | Snow cover, drifts, ploughed lanes, slush | `CitySnowSnapshot` | | cell | World | World | | ink (Host paints it again) |
-| Snow on models | `drawVoxel(snow:)` | instance `snow` | | World | World | per instance | sent |
+| Snow on models | `drawVoxel(snow:)` | instance `snow` | | World | World | per instance, not on hills: the engine snows those itself | sent |
 | Woodland and river-island trees | `enqueueStaticWorld.enqueueTree`, `drawVoxelTree` | M species | planted spot | wind shear | World fixtures | `forest`, `tree` | sent; sway is a gap: no shear in the contract |
 | Burnt, bent, felled trees and logs | `drawVoxelTree` | V `<species>.h.f.c.b`, `log.*` | same | World | World | `tree` | sent |
 | Plot trees, succession trees, island trees | `forEachPlotTree`, `treeCasts`, `part("tree")` | M species | plot | as above | Snap | `tree` | sent |
@@ -127,12 +127,12 @@ signal, building, fire or the hour changes. The fitted view uses the painter's f
 ## Measured (release build, 60 simulated seconds at 12 steps a second, replay equal to a fresh scene in every run)
 | Scene | Instances | First scene | Step median / p95 | of which cast |
 |---|---|---|---|---|
-| Colby, fitted | 4,960 | 227 ms | 2.1 / 7.5 ms | 1.3 ms |
-| Demo, fitted | 7,391 | 77 ms | 1.5 / 3.8 ms | 1.0 ms |
-| Colby, one street in view | 4,960 | 226 ms | 2.5 / 7.7 ms | 1.5 ms |
-| Colby, all gear turning | 4,943 | 239 ms | 4.1 / 9.2 ms | 1.6 ms |
-| Live snapshot, all gear turning | 5,130 | 310 ms | 3.6 / 4.3 ms | 2.0 ms |
-A held frame gives an empty list. Pictures against the old renderer, detail engine/old: fitted day 1.04, fitted night 0.98, wrecks 1.18, golem 0.92.
+| Colby, fitted | 9,283 | 280 ms | 0.6 / 5.9 ms | not split out |
+| Demo, fitted | 6,943 | 81 ms | 0.7 / 2.8 ms | not split out |
+| Live snapshot, all gear turning | 9,310 | 373 ms | 1.4 / 2.2 ms | not split out |
+A held frame gives an empty list. Pictures against the old renderer, detail engine/old, with sharpening on: fitted night 1.14, wrecks 1.68.
+Model lists: `--engine-models OUT.boxes --city-scenario SNAPSHOT.json` (to ship) and `--engine-live-models` (a cold open of that snapshot).
+Pulse: `PulseWatch` asks the hub every 30 s while a live city is on screen. People at work use it; zombies, soldiers and crashes are read but not shown.
 
 ## Damage: edit or authored
 | Case | How | Why |
@@ -167,7 +167,7 @@ Priority; crashes, memory kills, node failures and timeouts burst once. A host w
 - CityRenderer.swift: eleven inline models moved, not copied, into named builders (`worksGate`, `scaffoldLamp`, `freightLift`, `deckVent`, `cordonPole`,
   `supplyBoat`, `wreck`, `compoundAwning`, `compoundColumn`, `cropCircle`, `tractorCrystal`), and one-line `engine*` forwarders.
 - CityVoxelCivic.swift: `works`, `signal`, `engineCivicMask`. CityPixelLighting.swift: `engineLamps`, `enginePools`. CityWeatherFX.swift: `engineSeason`.
-- CityBaseLayer.swift: `CanyonArtwork.solids` and `tone(at:)` record what the painter lays.
+- CityBaseLayer.swift: `CanyonArtwork.growths` and `tone(at:)` record what the painter lays.
 - One keyword each: `courseHeight` (CityVoxelBuildings), `bodyScale` (CityVoxelActors).
 
 ## How this list was checked

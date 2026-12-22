@@ -547,6 +547,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 CitySceneDataIngress(store: store, isLive: live, hub: { hubInputs }) {
                     ingestSnapshot($0, at: .now)
                 } onSignals: { reconcileSimulation(at: .now) } } }
+        .task(id: live && preview == nil && CityEngine.chosen ? routerSocketPath : nil) { await PulseWatch.shared.follow(routerSocketPath, live: live && preview == nil && CityEngine.chosen) }
         .task(id: live ? preview?.choice : nil) { guard live, let preview, preview.choice != .shroud else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(preview.pollingInterval)) } catch { break }
@@ -1308,6 +1309,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let opening = publication?.frame.directives.world.step ?? 0
         navigation.crowdLOD.update(camera, viewportSize, display: displayScale, dt: date.timeIntervalSince(publication?.date ?? date))
         director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
+                           pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
@@ -1315,7 +1317,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if CityEngine.chosen {
                 feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
-                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport))) }
+                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse)) }
             return next
         } deliver: { result in
             guard isSceneLive, pendingWorld == nil, self.layout?.paths.agentLayoutID == layout.paths.agentLayoutID else { return }
@@ -1773,9 +1775,11 @@ final class CityEngine: @unchecked Sendable { // immutable
 }
 /// Turns each published step into changes for the engine. Fed on the simulation's lane, emptied on the drawing thread:
 /// a publication the view never shows still leaves its changes here, so the engine misses nothing.
+/// Hands a value to another thread that uses only its thread-safe part.
+struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps? }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer? }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
@@ -1789,11 +1793,13 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
         }, automatic: clock == nil) }
     /// Where the people are drawn.
-    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; box.withLockUnchecked { [crowd = world.crowd] in $0.crowd = crowd } }
+    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset() }
         let changes = feed.update(input), targets = feed.targets
+        // New models are unpacked here, before the main thread meets them.
+        box.withLockUnchecked { $0.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input))
@@ -1812,7 +1818,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
-    func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd) } }
+    func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd, world: $0.world) } }
 }
 /// What one engine frame shows. The view and the harness fill in the same thing.
 @MainActor struct EngineScene {
@@ -1956,7 +1962,7 @@ extension EngineScene {
             marks.removeAll { $0 <= ms }
             if let data = picture.snapshot()?.dataProvider?.data as Data? { seen.append((ms, data)) } }
         look()
-        while report.refining {
+        while report.refining || report.dressing && CACurrentMediaTime() < start + 8 {
             guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else {
                 FileHandle.standardError.write(Data("city engine: the picture was still loading after 60 s; no capture\n".utf8))
                 return nil }
@@ -1967,6 +1973,7 @@ extension EngineScene {
             print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
                 let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
                 return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
+        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
         return picture.snapshot()
     }
 }
@@ -2080,7 +2087,7 @@ private struct EngineCity: NSViewRepresentable {
             let quick = !revealed && stage != nil || gliding || tracking != nil || tick < moving || rig?.isBusy == true, rate = quick ? 60 : Float(max(1, 1 / period))
             if link.preferredFrameRateRange.preferred != rate { link.preferredFrameRateRange = .init(minimum: min(rate, 30), maximum: quick ? 120 : rate, preferred: rate) }
         }
-        private var last: CFTimeInterval = 0
+        private var last: CFTimeInterval = 0, settingUp = false
         /// Same size as the layer, never shown.
         private func hidden(_ engine: CityEngine) -> MTLTexture? { let size = metal.drawableSize, w = Int(size.width), h = Int(size.height)
             if let backstage, backstage.width == w, backstage.height == h { return backstage }
@@ -2096,7 +2103,19 @@ private struct EngineCity: NSViewRepresentable {
             (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
             feeder?.life.look(at: scene.closeUp)
             tracking = nil
+            guard !settingUp else { return }
             let changes = feeder?.take() ?? []
+            // The whole city at once: thousands of models, unpacked before the main thread puts them in place.
+            if !stage.populated, !changes.isEmpty { settingUp = true
+                let world = Unshared(stage.world), session = opened
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    world.value.prepare(changes, all: true)
+                    await MainActor.run { guard let self else { return }
+                        self.settingUp = false
+                        // Closed meanwhile: the next opening starts afresh.
+                        guard self.live, self.opened == session else { return }
+                        self.log?.count(changes); stage.apply(changes); self.touch() } }
+                return }
             if !changes.isEmpty { log?.count(changes); let begun = CACurrentMediaTime()
                 stage.apply(changes); dirty = true
                 costs.apply = (CACurrentMediaTime() - begun) * 1000; costs.changes = changes.count }
@@ -2114,7 +2133,7 @@ private struct EngineCity: NSViewRepresentable {
             if let drawable { commands.present(drawable) }
             inFlight += 1
             let cpu = (CACurrentMediaTime() - start) * 1000
-            (costs.draw, costs.world) = (cpu, report.cpuMilliseconds)
+            (costs.draw, costs.world, costs.phases) = (cpu, report.cpuMilliseconds, report.phases)
             commands.addCompletedHandler { [weak self] done in
                 let gpu = (done.gpuEndTime - done.gpuStartTime) * 1000
                 Task { @MainActor in guard let self else { return }; self.inFlight -= 1; self.log?.add(cpu: cpu, gpu: gpu, self.stage) } }
@@ -2132,7 +2151,7 @@ private struct EngineCity: NSViewRepresentable {
     init() { timer = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.report() } } }
     private var kinds: [String: Int] = [:], steps = 0
     /// Milliseconds one turn of the display link spent on the main thread, by part.
-    struct Costs { var pulse = 0.0, apply = 0.0, drawable = 0.0, draw = 0.0, world = 0.0, changes = 0; var total: Double { pulse + apply + drawable + draw } }
+    struct Costs { var pulse = 0.0, apply = 0.0, drawable = 0.0, draw = 0.0, world = 0.0, changes = 0, phases: [(name: String, ms: Double)] = []; var total: Double { pulse + apply + drawable + draw } }
     private var worst: [(cost: Costs, late: Double, at: Double)] = [], defined = 0
     private let born = CACurrentMediaTime()
     func frame(_ c: Costs, late: Double) { worst.append((c, late, CACurrentMediaTime() - born)); worst.sort { $0.cost.total > $1.cost.total }; if worst.count > 3 { worst.removeLast() } }
@@ -2153,8 +2172,8 @@ private struct EngineCity: NSViewRepresentable {
         print(String(format: "engine: %d frames, cpu p50 %.2f max %.2f ms, gpu p50 %.2f max %.2f ms, sky %d tags %d redraws, process %.1f%% of a core",
                      cpu.count, mid(cpu), cpu.max() ?? 0, mid(gpu), gpu.max() ?? 0, redraws.sky, redraws.tags, (used - last) / (now - at) * 100))
         print("engine: of \(steps) steps, with", kinds.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
-        for w in worst { print(String(format: "engine: worst turn %.1f ms at %.0f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f; %.0f ms after the one before",
-                                       w.cost.total, w.at, w.cost.pulse, w.cost.apply, w.cost.changes, w.cost.drawable, w.cost.draw, w.cost.world, w.late)) }
+        for w in worst { print(String(format: "engine: worst turn %.1f ms at %.0f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f (%@); %.0f ms after the one before",
+                                       w.cost.total, w.at, w.cost.pulse, w.cost.apply, w.cost.changes, w.cost.drawable, w.cost.draw, w.cost.world, w.cost.phases.filter { $0.ms > 1 }.map { String(format: "%@ %.1f", $0.name, $0.ms) }.joined(separator: ", "), w.late)) }
         if let passes = EngineStage.passes, !passes.isEmpty { print("engine: gpu per frame:", passes) }
         fflush(stdout)
         steps = 0; kinds.removeAll(); cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)
