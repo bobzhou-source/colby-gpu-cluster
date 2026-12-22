@@ -23,8 +23,8 @@ import simd
         let blocks = Self.idle.compactMap { job in scape.blocks.first { $0.node.name == job.node } }
         XCTAssertEqual(blocks.count, Self.idle.count)
 
-        // The view: the first idle machine and the street in front of it.
-        let f = blocks[0].footprint, mid = CGPoint(x: f.midX, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom: CGFloat = 5
+        // The view: the street in front of the first idle machine, wide enough for both sides.
+        let f = blocks[0].footprint, mid = CGPoint(x: f.midX + 8, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom: CGFloat = 2.6
         let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
         let sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
@@ -45,22 +45,29 @@ import simd
         // Theatre, from the invented jobs and nothing else.
         for (job, block) in zip(Self.idle, blocks) { let b = block.footprint; life.play(.outbreak(at: [Float(b.midX), Float(b.maxY) + 3, 0], count: job.gigabytes)) }
         for (k, gigabytes) in Self.waiting.enumerated() { let b = blocks[0].footprint
-            life.play(.soldiers(at: [Float(b.maxX) + 14, Float(b.maxY) + 3 + Float(k - 1) * 7, 0], facing: [-1, 0], count: gigabytes)) }
+            life.play(.soldiers(at: [Float(b.midX) + 17, Float(b.maxY) + 3 + Float(k - 1) * 6, 0], facing: [-1, 0], count: gigabytes)) }
 
         let film = try Film(out.appendingPathComponent("city-battle-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
-        var edits = 0, steps: [Double] = []; _ = life.report()
+        var edits = 0, steps: [Double] = [], slow: [String] = [], given = 0, struck = 0; _ = life.report()
+        let crowd = Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld; crowd?.timed = true
         for n in 0..<Int(seconds * 15) { let t = 5 + Double(n) / 15; try autoreleasepool {
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
-            for half in 1...2 { clock.withLock { $0 = t + Double(half) / 30 }; life.catchUp(); let r = life.report(); if r.steps > 0 { steps.append(r.worst) } }
-            let changes = feeder.take(); for case .edit in changes { edits += 1 }
+            // The driver's own report runs on the clock turned by hand, so the time is taken here: one step with its bricks and its rows for the GPU.
+            for half in 1...2 { clock.withLock { $0 = t + Double(half) / 30 }; let began = CACurrentMediaTime(); life.catchUp(); let ms = (CACurrentMediaTime() - began) * 1000; steps.append(ms)
+                if ms > 8 { slow.append(String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")") }; given = 0; struck = 0 }
+            let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
             stage.apply(changes)
             let picture = try XCTUnwrap(stage.image(scene, time: t + 2.0 / 30)), marked = Self.stamped(picture)
             try film.add(marked)
-            if n % 150 == 75 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("city-battle-\(Int(t)).png")) } } }
+            if n % 75 == 0, let w = crowd { let c = w.store.columns
+                let armed = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && Life.isArmed(c.kind[$0]) && c.posture[$0] != .dead }, middle = armed.reduce(SIMD2<Float>.zero) { $0 + c.place[$1] } / Float(max(1, armed.count))
+                print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
+            if n % 75 == 60 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("city-battle-\(Int(t)).png")) } } }
         steps.sort()
         let end = life.report()
-        print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; slowest step of each beat median %.2f p95 %.2f worst %.2f ms",
+        print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; one step with bricks and rows, two threads: median %.2f p95 %.2f worst %.2f ms",
                      people, end.population, edits, seconds, steps[steps.count / 2], steps[steps.count * 95 / 100], steps.last!))
+        print("BATTLE steps over 8 ms: \(slow.count) of \(steps.count)"); for l in slow.prefix(12) { print("BATTLE slow " + l) }
         XCTAssertGreaterThan(end.population, people)
     }
 
