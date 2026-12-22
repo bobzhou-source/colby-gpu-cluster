@@ -223,7 +223,11 @@ public final class Surface {
 
     // MARK: Building
 
+    /// How often everything was sampled anew. Whoever keeps something derived from the surface starts over when it rises.
+    private(set) var rebuilds = 0
+
     public func rebuildAll(_ solids: any Solids) {
+        rebuilds += 1
         for t in 0..<tiles { mark(.sample, tile: t) }
         revision = solids.revision
         run(solids)
