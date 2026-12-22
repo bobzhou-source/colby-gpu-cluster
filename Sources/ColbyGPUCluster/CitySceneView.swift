@@ -1794,11 +1794,15 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     let life: SimDriver
     private var dressed = false, layout: UUID?
     /// A clock of one's own keeps time by hand, for captures.
+    /// Where the surveyed ground is kept.
+    static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
-        life = SimDriver(.init(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
+        var hooks = SimDriver.Hooks(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
-        }, automatic: clock == nil) }
+        }
+        hooks.cache = Self.ground
+        life = SimDriver(hooks, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
@@ -1924,7 +1928,7 @@ extension EngineScene {
     private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
     private nonisolated static let warmth = 30.0
     private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
-        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp() }
+        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp(); feeder.life.save() } // Whoever takes a picture leaves the ground for the next to open.
         clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }
     func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { feeder.step(input); live(scene); apply(feeder.take()); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
@@ -2004,7 +2008,7 @@ extension EngineScene {
             print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
                 let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
                 return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
-        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
+        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine ground:", feeder.life.opening); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
         return picture.snapshot()
     }
 }

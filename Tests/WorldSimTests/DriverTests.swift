@@ -1,7 +1,7 @@
 import XCTest
 import os
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 final class DriverTests: XCTestCase {
@@ -16,7 +16,7 @@ final class DriverTests: XCTestCase {
     }
     private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
         init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
-            h.make = { [unowned self] _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
+            h.make = { [unowned self] _, _, _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
             driver.post(Self.scene, whole: true); driver.settle(on: .init(low: .zero, high: SIMD2(8, 8), streets: [])) }
         static let scene: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: 8, heights: .init(repeating: 0, count: 64), paint: .init(repeating: 0, count: 64), water: .init(repeating: -9999, count: 64)),
             .define("block", [Box(low: .zero, high: SIMD3(72, 72, 72), color: 0, material: .stone)]), .put(1, Instance(model: "block", position: SIMD3(1, 1, 0))), .put(2, Instance(model: "block", position: SIMD3(5, 5, 0)))]
@@ -59,6 +59,26 @@ final class DriverTests: XCTestCase {
         let b = Bench(); b.driver.show(); b.driver.beat(); _ = b.driver.drain(); XCTAssertTrue(b.solids.isSolid(SIMD3(6, 6, 1)))
         b.driver.post(Bench.scene.dropLast(), whole: true); b.time += SimDriver.dt; b.driver.beat()
         XCTAssertFalse(b.solids.isSolid(SIMD3(6, 6, 1))); XCTAssertTrue(b.solids.isSolid(SIMD3(2, 2, 1))); XCTAssertEqual(b.driver.drain().filter { if case .remove(2) = $0 { true } else { false } }.count, 1)
+    }
+
+    /// The second opening of the same city reads its ground from disk, and a city changed meanwhile comes out as if surveyed afresh.
+    func testTheGroundIsKeptForTheNextOpening() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ground-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: folder) }
+        let box = BoxWorld(), city = BrickSolidsTests.city(box); var truth = Truth()
+        truth.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
+        /// Hashes over four seconds, and whether the file served.
+        func open(_ scene: [SceneChange], _ cache: URL?) -> (hashes: [UInt64], recalled: Bool) {
+            final class Log: @unchecked Sendable { var time = 0.0, hashes: [UInt64] = [] }; let log = Log()
+            var h = SimDriver.Hooks(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.hashes.append(w.stateHash) }); h.cache = cache
+            let d = SimDriver(h, solids: SolidWorld(bake: nil), automatic: false); d.post(scene, whole: true); d.tell(truth)
+            d.settle(on: .init(low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41)); d.show()
+            for _ in 0..<120 { d.beat(); log.time += SimDriver.dt }; d.save(); return (log.hashes, d.report().recalled) }
+        let fresh = open(city, nil), first = open(city, folder), second = open(city, folder); XCTAssertFalse(first.recalled); XCTAssertTrue(second.recalled)
+        XCTAssertTrue(fresh.hashes == first.hashes, "two fresh surveys differ"); XCTAssertTrue(fresh.hashes == second.hashes, "the kept ground is another ground")
+        let changed = city + [.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true)), .remove(12)], anew = open(changed, nil), again = open(changed, folder)
+        XCTAssertTrue(again.recalled); XCTAssertTrue(again.hashes != fresh.hashes, "a change since the file was written was missed"); XCTAssertEqual(anew.hashes.count, again.hashes.count) // testAChangedCityFromTheFileIsTheFreshOne compares the ground.
+        for f in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { var d = try Data(contentsOf: f); d[d.count / 2] ^= 255; try d.write(to: f) }
+        let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
     /// A step that takes a tenth of a second must not hold up whoever draws.

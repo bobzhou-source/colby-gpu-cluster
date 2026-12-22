@@ -82,6 +82,24 @@ final class Footing {
 
     var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 4 + depth * 12 }
 
+    func save(_ w: inout SurveyWriter) {
+        let used = base + upperUsed * 256, tiles = view.tilesAcross * ((depth + 15) / 16)
+        for v in [width, depth, upperTiles, upperUsed, farthest] { w.put(v) }
+        w.put(view.z, used); w.put(view.clear, used); w.put(raw, used); w.put(view.back, base); w.put(nearestRow, base); w.put(view.upper, tiles); w.put(tileCell, upperUsed)
+    }
+    /// False leaves a footing nobody may use.
+    func load(_ r: inout SurveyReader) -> Bool {
+        let tiles = view.tilesAcross * ((depth + 15) / 16)
+        guard r.get() == width, r.get() == depth, r.get() == upperTiles, let more = r.get(), let far = r.get(), 0...upperTiles ~= more, far >= 0, far <= width + depth else { return false }
+        let used = base + more * 256
+        guard r.get(view.z, used), r.get(view.clear, used), r.get(raw, used), r.get(view.back, base), r.get(nearestRow, base), r.get(view.upper, tiles), r.get(tileCell, more) else { return false }
+        for t in 0..<tiles { let u = Int(view.upper[t]); guard u == -1 || u == -2 || (u >= base && u + 256 <= used && (u - base) % 256 == 0) else { return false } }
+        for i in 0..<more where tileCell[i] < 0 || Int(tileCell[i]) >= base { return false }
+        for c in 0..<base where nearestRow[c] < -2 || Int(nearestRow[c]) >= depth { return false }
+        upperUsed = more; farthest = far; revision += 1
+        return true
+    }
+
     /// Walk outward from `seeds` over the whole map.
     func bake(_ solids: any Solids, from seeds: [SIMD3<Float>]) {
         var count = 0

@@ -55,6 +55,25 @@ extension CrowdWorld {
         return out
     }
 
+    /// The fullest 8 x 8 units and what the people in them are about. For checks.
+    func fullest(_ most: Int) -> [String] {
+        struct Cell { var all = 0, resting = 0, stuck = 0, homeward = 0, ground: Float = 0, low = Float.infinity, high = -Float.infinity, goals: [Int: Int] = [:] }
+        let c = store.columns, f = footing.view; var cells: [SIMD2<Int32>: Cell] = [:]
+        for n in 0..<f.base where f.z[n] > -.infinity { cells[simd_int((f.center(n) / 8).rounded(.down)), default: Cell()].ground += 0.25 }
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
+            let k = simd_int((c.place[i] / 8).rounded(.down)); var e = cells[k, default: Cell()]
+            e.all += 1; e.low = min(e.low, c.height[i]); e.high = max(e.high, c.height[i]); e.goals[Int(c.goal[i]), default: 0] += 1
+            if c.flags[i].contains(.lingering) { e.resting += 1 } else if simd_length(c.velocity[i]) < 0.15 { e.stuck += 1 }
+            if c.seat[i] == Seat.homeward { e.homeward += 1 }
+            cells[k] = e
+        }
+        return cells.sorted { ($0.value.all, $0.key.x, $0.key.y) > ($1.value.all, $1.key.x, $1.key.y) }.prefix(most).map { k, e in
+            let goals = e.goals.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(4).map { g, n in
+                g < spotCount ? "\(spots[g].home >= 0 ? "door" : "place") \(g) at \(Int(spots[g].at.x)),\(Int(spots[g].at.y)) (\(spots[g].taken)/\(spots[g].room)): \(n)" : "none: \(n)" }
+            return "\(k.x * 8),\(k.y * 8) z \(e.low)...\(e.high): \(e.all) on \(Int(e.ground)) units, resting \(e.resting), stuck \(e.stuck), homeward \(e.homeward); \(goals.joined(separator: "; "))"
+        }
+    }
+
     // MARK: Who lives here
 
     /// One person per gigabyte: each machine's people appear, or leave, as its memory says.
@@ -204,7 +223,7 @@ extension CrowdWorld {
                 continue
             }
             let r = keyed.bits(i, c.generation[i], stepCount, .errand), door = staff[k].door
-            if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28 {
+            if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28, f.way(c.place[i], c.height[i], spots[door].goal) != nil {
                 c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
             }
             choose(i, r)
@@ -214,13 +233,16 @@ extension CrowdWorld {
             let door = SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y)
             for reach: Float in [30, 80, .infinity] {
                 for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.kind[i] == .civilian && c.infection[i] == 0 {
-                    guard c.seat[i] != Seat.homeward, c.posture[i] != .working, c.posture[i] != .running, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), simd_distance(c.place[i], door) < reach else { continue }
+                    guard c.seat[i] != Seat.homeward, c.posture[i] != .working, c.posture[i] != .running, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), simd_distance(c.place[i], door) < reach, frame.way(c.place[i], c.height[i], spots[staff[k].door].goal) != nil else { continue }
                     c.goal[i] = UInt16(staff[k].door); c.seat[i] = Seat.homeward; c.flags[i].remove(.lingering); c.timer[i] = 0; staff[k].coming += 1
                 }
             }
         }
         // More inside than at work: they leave one by one.
-        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 { _ = relieve(k) }
+        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 && stepCount >= staff[k].again {
+            // The city is full: look again in a second.
+            if !relieve(k) { staff[k].again = stepCount + 30 }
+        }
     }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
@@ -240,7 +262,9 @@ extension CrowdWorld {
         var best = -1, worth = Float.infinity, draw = r
         func look(_ j: Int, _ luck: Float) {
             let s = spots[j]; guard s.taken < s.room, row[j] < Self.noWay else { return }
-            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room)); if v < worth { worth = v; best = j }
+            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room))
+            // Only where there is a way from where they stand.
+            if v < worth, f.way(c.place[i], c.height[i], s.goal) != nil { worth = v; best = j }
         }
         for _ in 0..<12 where firstPlace < spotCount { draw = Keyed.mix(draw); let j = drawn(draw); if j != from { look(j, Keyed.unit(draw >> 8)) } }
         if best < 0 { for j in 0..<spotCount { look(j, 0.5) } }
@@ -304,7 +328,7 @@ extension CrowdWorld {
         // A door for each machine while there are enough. The rest share the nearest one they can walk to from their own ground.
         for k in staff.indices {
             guard let at = entrance(k, machines[k]) else { continue }
-            if spotCount < Self.doorLimit { staff[k].door = spotCount; addSpot(at); spots[spotCount - 1].home = Int32(k); continue }
+            if spotCount < Self.doorLimit { staff[k].door = spotCount; addSpot(at, reach: Self.walk); spots[spotCount - 1].home = Int32(k); continue }
             staff[k].door = (0..<spotCount).filter { paths.portals.connected(at, spots[$0].at, .person) }.min { simd_distance(spots[$0].at, at) < simd_distance(spots[$1].at, at) } ?? -1
         }
         let doorCount = spotCount; firstPlace = doorCount; guard doorCount > 0 else { return }
@@ -329,7 +353,7 @@ extension CrowdWorld {
             let at = ground[best].at
             for g in ground.indices { ground[g].near = min(ground[g].near, simd_distance(ground[g].at, at)) }
             guard fill(spotCount, at, &owned) else { continue }
-            addSpot(at); of.append(q); quarters[q].area += spots[spotCount - 1].area
+            addSpot(at, reach: Self.walk); of.append(q); quarters[q].area += spots[spotCount - 1].area
         }
         // As thinly as the ground allows, and never more than one to a unit.
         for s in doorCount..<spotCount {

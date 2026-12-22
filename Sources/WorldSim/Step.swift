@@ -1,3 +1,4 @@
+import Foundation
 import simd
 import VoxelEngine
 
@@ -228,6 +229,8 @@ extension Frame {
             if l < 0.45 || (l < 2 && c.timer[i] > 4) { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }
             // Straight across once it is in sight.
             if l < 20, open(p, z, to: q) { direct = to / l }
+            // In the middle of the place and no way through to the seat: here will do.
+            else if simd_length_squared(d) < 2.2, abs(z - s.at.z) < 1 { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }
         } else {
             let close = 1 + 22 * ease * ease
             if simd_length_squared(d) < close * close, abs(z - s.at.z) < 1 { flags.insert(.lingering); c.timer[i] = pause(i, g); return (.zero, 0) }
@@ -266,9 +269,11 @@ extension Frame {
         guard l != i, c.home[l] == c.home[i], c.home[i] != Store.none, c.flags[l].contains(.alive), c.kind[l] == .civilian else { return i }
         return UInt64(i & 3) <= keyed.bits(l, c.generation[l], 0, .side) % 4 ? l : i
     }
+    /// The nearest place one can walk to from here. The nearest of all may lie on the next island.
     func nearestSpot(_ i: Int) -> Int {
-        let p = c.place[i]; var from = 0, nearest = Float.infinity
-        for k in 0..<spotCount { let rise = (spots[k].at.z - c.height[i]) * 4, d = simd_distance_squared(SIMD2(spots[k].at.x, spots[k].at.y), p) + rise * rise; if d < nearest { nearest = d; from = k } }
+        let p = c.place[i], z = c.height[i]; var from = 0, nearest = Float.infinity
+        for k in 0..<spotCount { let rise = (spots[k].at.z - z) * 4, d = simd_distance_squared(SIMD2(spots[k].at.x, spots[k].at.y), p) + rise * rise
+            if d < nearest, way(p, z, spots[k].goal) != nil { nearest = d; from = k } }
         return from
     }
 
@@ -302,10 +307,18 @@ extension Frame {
 ///
 /// Phases that run on several threads are cut into the same pieces for any thread count, and each piece writes only its own.
 public final class CrowdWorld: Simulation {
-    public struct Phases { public var paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, fight = 0.0, life = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
+    /// `ground`: edits taken in by the footing; `homes`: residents and lost places; `paths`: the surface and its fields.
+    public struct Phases { public var ground = 0.0, homes = 0.0, assign = 0.0, stroll = 0.0, cells = 0, paths = 0.0, grid = 0.0, density = 0.0, moods = 0.0, fight = 0.0, life = 0.0, touch = 0.0, move = 0.0, poses = 0.0 }
     /// Milliseconds spent by phase in the last step; filled only when `timed`.
     public private(set) var phases = Phases()
     public var timed = false
+    /// Milliseconds the opening took: walking the ground, surveying the surface, joining it up.
+    public let opening: (ground: Double, surface: Double, portals: Double)
+    /// The ground came from a survey instead of from the solids.
+    public let recalled: Bool
+    let streetPoints: [SIMD3<Float>], bounds: SIMD2<Float>
+    var isTakingIn: Bool { !waiting.isEmpty || solids.revision != seenRevision || paths.surface.isBehind(solids) }
+    private static func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) * 1e-15 }
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
@@ -316,7 +329,7 @@ public final class CrowdWorld: Simulation {
     /// Between places, by `spotLimit`; the free nodes of each place; rows with nothing to do.
     let travel: UnsafeMutablePointer<Float>, cells, asking: UnsafeMutablePointer<Int32>
     /// A machine's people as last counted: in the building, on their way in; who came out last, who is next, who is first.
-    struct Staff { var residents = 0, atWork = 0, door = -1, inside = 0, coming = 0, turn = -1, next = -1, first = -1 }
+    struct Staff { var residents = 0, atWork = 0, door = -1, inside = 0, coming = 0, turn = -1, next = -1, first = -1, again: UInt64 = 0 }
     var staff: [Staff] = []
     /// Doors come first in `spots`, resting places from here on.
     var firstPlace = 0
@@ -335,16 +348,31 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 96, doorLimit = 56, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
+    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
 
-    /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
-    public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
+    /// `streets` are points known to be on the ground: everywhere reachable from them is walkable. `survey` comes from an earlier
+    /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
+    public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1,
+                survey: Data? = nil, changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) {
         life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
-        footing = Footing(low: low, high: high); footing.bake(solids, from: streets); seenRevision = solids.revision
+        let clock = ContinuousClock(), start = clock.now
+        func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
+        let known = survey.flatMap { Self.recall($0, low: low, high: high, streets: streets, surface: blank) }
+        streetPoints = streets; bounds = high; recalled = known != nil
+        footing = known?.0 ?? Footing(low: low, high: high); seenRevision = solids.revision
+        if known == nil { footing.bake(solids, from: streets) } else {
+            for r in changed { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
+            // An island that moved touches nothing the walk could go on from, so it starts again from every known point.
+            if !changed.isEmpty { _ = footing.extend(solids, from: streets) }
+        }
+        let grounded = clock.now
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
-        let surface = Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 })
-        surface.rebuildAll(solids); paths = Fields(surface: surface)
+        let surface = known?.1 ?? blank()
+        if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
+        let surfaced = clock.now
+        paths = Fields(surface: surface)
+        opening = (Self.ms(grounded - start), Self.ms(surfaced - grounded), Self.ms(clock.now - surfaced))
         traits = .allocate(capacity: 256); for k in 0..<256 { (traits + k).initialize(to: BodyKind(rawValue: UInt8(k)).map(Trait.of) ?? Trait()) }
         impulses = .allocate(capacity: Self.impulseLimit); spots = .allocate(capacity: Self.spotLimit); poses = .allocate(capacity: capacity)
         travel = .allocate(capacity: Self.spotLimit * Self.spotLimit); travel.initialize(repeating: 0, count: Self.spotLimit * Self.spotLimit)
@@ -384,14 +412,16 @@ public final class CrowdWorld: Simulation {
             }
             waiting.removeFirst(min(waiting.count, Self.editLimit)); groundMoved = true
         }
+        lap(\.ground)
         paths.refresh(solids, work: Self.pathWork)
-        lap(\.paths)
+        lap(\.paths); if timed { phases.cells = paths.surface.sampledCells }
         take(input)
+        lap(\.homes)
         grid.build(store.columns, rows: store.rows)
         lap(\.grid)
         splat()
         lap(\.density)
-        if stepCount % 3 == 0 { mood.spread(workers); streams.spread(workers); if stepCount % 15 == 0 { survey() } }
+        if stepCount % 3 == 0 { mood.spread(workers); streams.spread(workers); if stepCount % 15 == 0 { judgePlaces() } }
         lap(\.moods)
         life.before(self)
         lap(\.fight)
@@ -403,7 +433,9 @@ public final class CrowdWorld: Simulation {
         life.after(self)
         lap(\.life)
         assign()
+        lap(\.assign)
         for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
+        lap(\.stroll)
         impulseCount = 0; stepCount += 1
     }
 
@@ -462,7 +494,7 @@ public final class CrowdWorld: Simulation {
     }
 
     /// How frightening each place is, and the four calmest as refuges.
-    private func survey() {
+    private func judgePlaces() {
         guard spotCount > 0 else { return }
         let m = mood.view
         for k in 0..<spotCount { let v = m.at([spots[k].at.x, spots[k].at.y]).value; spots[k].fear = v.x + v.z; spots[k].crowd = v.w }
@@ -492,11 +524,11 @@ public final class CrowdWorld: Simulation {
         sieges.removeAll { $0.left <= 0 }
     }
 
-    func addSpot(_ p: SIMD3<Float>) {
+    func addSpot(_ p: SIMD3<Float>, reach: Float = .infinity) {
         guard spotCount < Self.spotLimit else { return }
         for k in 0..<spotCount { let d = simd_distance(spots[k].at, p); travel[k * Self.spotLimit + spotCount] = d; travel[spotCount * Self.spotLimit + k] = d }
         // `fill` may have been here before.
-        spots[spotCount].goal = paths.goal([p]); spots[spotCount].at = p; paths.prepare(spots[spotCount].goal, .person); spotCount += 1
+        spots[spotCount].goal = paths.goal([p], crowded: false, measured: false, reach: reach); spots[spotCount].at = p; paths.prepare(spots[spotCount].goal, .person); spotCount += 1
     }
 
     func survey(low: SIMD2<Float>, high: SIMD2<Float>) { mood.survey(footing, low: low, high: high); streams.survey(footing, low: low, high: high) }

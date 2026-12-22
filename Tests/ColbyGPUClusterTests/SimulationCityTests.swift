@@ -16,12 +16,19 @@ import simd
         let feed = CityEngineFeed(), solids = SolidWorld(), clock = ContinuousClock()
         func ms(_ body: () -> Void) -> Double { let d = clock.measure(body); return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) * 1e-15 }
         let first = input(0), scene = feed.update(first), told = ms { solids.apply(scene) }, ground = CityEngineFeed.ground(first), truth = CityEngineFeed.truth(first)
-        var made: CrowdWorld!; let built = ms { made = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 1) }; let world = made!
+        var made: CrowdWorld!; let built = ms { made = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2) }; let world = made!
+        // The second opening of the same city: scene, fingerprints, and the ground from memory instead of from the bricks.
+        var recalled: CrowdWorld!; let kept = world.survey(), twin = SolidWorld(), retold = ms { twin.apply(scene) }; var alike = false; let compared = ms { alike = twin.fingerprints() == solids.fingerprints() }
+        let rebuilt = ms { recalled = CrowdWorld(solids: twin, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2, survey: kept, changed: []) }, restarted = ms { recalled.step(.init(truth: truth)) }
+        print("OPENING scene \(told) ms, ground \(built) ms \(world.opening); again: scene \(retold) ms, fingerprints alike \(alike) in \(compared) ms, ground \(rebuilt) ms recalled \(recalled.recalled), first step \(restarted) ms; survey \(Double(kept.count) / 1e6) MB")
+        XCTAssertTrue(alike); XCTAssertTrue(recalled.recalled); recalled = nil; solids.rest()
         let wanted = truth.machines.reduce(0) { $0 + $1.residents }; var times: [Double] = [], regions = 0, last = solids.revision
-        world.timed = true; var slow = (0.0, CrowdWorld.Phases(), 0), opening = 0.0, late = 0
+        world.timed = true; var slow = (0.0, CrowdWorld.Phases(), 0), opening = 0.0, late = 0, log: [(ms: Double, step: Int, phases: CrowdWorld.Phases, areas: String)] = [], stirred: [String: Int] = [:]
         for step in 0..<900 {
-            if step % 3 == 0 { solids.apply(feed.update(input(Double(step) / 30))) }
-            let t = ms { solids.tick(); world.step(.init(truth: truth)) }, n = solids.dirty(since: last).count; regions += n; last = solids.revision
+            if step % 3 == 0 { let changes = feed.update(input(Double(step) / 30)); solids.apply(changes)
+                if step > 0 { for c in changes { switch c { case let .put(id, i) where i.solid: stirred["\(feed.kind(of: id).map { "\($0)" } ?? "?") put", default: 0] += 1; case let .move(id, _, _, _): stirred["\(feed.kind(of: id).map { "\($0)" } ?? "?") move", default: 0] += 1; default: break } } } }
+            let t = ms { solids.tick(); world.step(.init(truth: truth)) }, changed = solids.dirty(since: last), n = changed.count; regions += n; last = solids.revision
+            log.append((t, step, world.phases, changed.map { let d = $0.high - $0.low; return String(format: "%.0fx%.0f", d.x, d.y) }.joined(separator: " ")))
             if step == 0 { opening = t }; if step > 0, t > 10 { late += 1 }
             if step > 60 { times.append(t); if t > slow.0 { slow = (t, world.phases, n) } } }
         let c = world.store.columns; var walls = 0, wet = 0, air = 0, alive = 0, small: [SIMD2<Int32>: Int] = [:], large = Set<SIMD2<Int32>>(), worst: [SIMD3<Float>] = [], moving = 0
@@ -42,7 +49,12 @@ import simd
           first step \(opening) ms, \(late) later ones over 10 ms; step ms median \(times[times.count / 2]) p95 \(times[times.count * 95 / 100]) worst \(times.last!) (\(slow.1), \(slow.2) regions); \(regions) dirty regions in 30 s
           MB: world \(Double(world.bytes) / 1e6), solids \(Double(solids.bytes) / 1e6); restless \(solids.restless); walls at \(worst.prefix(5))
           \(solids.ledger)
+          stirred in 30 s: \(stirred.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(12).map { "\($0.key) \($0.value)" })
         """)
+        for l in log.dropFirst().sorted(by: { $0.ms > $1.ms }).prefix(10) { print("  slow \(String(format: "%.1f", l.ms)) ms, step \(l.step), regions [\(l.areas)]: \(l.phases)") }
+        for l in world.fullest(8) { print("  full \(l)") }
+        for k in [2, 6, 12] where k < world.staff.count && world.staff[k].door >= 0 { let row = world.travel + world.staff[k].door * CrowdWorld.spotLimit, near = (0..<world.spotCount).filter { row[$0] < CrowdWorld.noWay && $0 != world.staff[k].door }
+            print("  REACH machine \(k): door \(world.staff[k].door) at \(world.spots[world.staff[k].door].at), \(near.count) of \(world.spotCount) places in reach, room \(near.reduce(0) { $0 + Int(world.spots[$1].room) }), taken \(near.reduce(0) { $0 + Int(world.spots[$1].taken) })") }
         XCTAssertEqual(alive, wanted); XCTAssertEqual(walls, 0); XCTAssertEqual(wet, 0); XCTAssertGreaterThanOrEqual(lively, 0.7); XCTAssertLessThanOrEqual(small.values.max() ?? 0, 80)
     }
 }
