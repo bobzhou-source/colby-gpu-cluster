@@ -6,9 +6,12 @@ struct Tree: Sendable, Equatable { static let plotSizes: ClosedRange<CGFloat> = 
     let x, y, size: CGFloat
     fileprivate(set) var revealStage: Int
     private let naturalSpeciesKey: Int, canBloom: Bool
+    /// Which of a species' growth forms stands here, 0...2. The oldest is the rarest.
+    let form: Int
     init(x: CGFloat, y: CGFloat, size: CGFloat, revealStage: Int = 0, prefersPine: Bool = false) {
         (self.x, self.y, self.size, self.revealStage) = (x, y, size, revealStage)
-        naturalSpeciesKey = prefersPine ? 0 : Int(UInt(bitPattern: cityStableByteHash("\(x)-\(y)-species")) % 20)
+        let roll = Int(UInt(bitPattern: cityStableByteHash("\(x)-\(y)-species")) % 100)
+        (naturalSpeciesKey, form) = (prefersPine ? 0 : roll % 20, roll / 20 / 2)
         canBloom = !prefersPine && size < 4 && UInt(bitPattern: cityStableByteHash("\(x)-\(y)-blossom")) % 4 == 0 }
     var isGiant: Bool { size >= 10 }
     func speciesKey(lollipop: Bool) -> Int { lollipop ? 19 : naturalSpeciesKey }

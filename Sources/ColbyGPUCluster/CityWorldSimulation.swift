@@ -3665,7 +3665,7 @@ enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHe
             let inside = px >= x && px < x + a && py >= y && py < y + b
             let z = inside && !down ? slabTop + 1 : 1, green = sprouts[roll(4)], width = 4 + roll(3), depth = 3 + roll(4)
             if i < growth.moss { CityGround.clump(&s, w - 1 - px - 5, d - 1 - py - 4, z, 10, 8, sunken ? verge[i % 4] : 0xA5A178, tuft: 0) }
-            if i < growth.saplings { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + i % 4) }
+            if i < growth.saplings { CityVoxelTree.sapling(&s, x: px, y: py, z: z, size: 10 + i % 4) }
             guard i < growth.weeds else { continue }
             CityGround.clump(&s, px - width / 2, py - depth / 2, z, width, depth, green, tuft: (sunken ? 2 : 0) + roll(2 + age))
             if age > 0, i % 4 == 1 { s.paint(px, py, z + 4, 2, 2, 1, .leaf(i % 3 == 1 ? 0xDABA66 : 0xC4A0AF)) } }
@@ -3686,7 +3686,7 @@ enum CitySiteSuccession { static let scale = CityScale.successionScale, vacantHe
             if edge < width / 7 && (civic || meadow > 0 && Float(roll(4)) < 3 * meadow) { continue }
             let tint = moss[wear.footingsOnly && edge < width / 5 ? 3 : roll(3)]
             CityGround.clump(&stack, x, y, 0, a, b, tint, tuft: i % 2 == 0 ? Int(Float(3 + roll(4)) * spread) : 0)
-            if wear.shellLost && i % 11 == 0 && edge > 7 { Ruins.sapling(&stack, x: x + a / 2, y: y + b / 2, z: 0, size: 9 + roll(8)) }
+            if wear.shellLost && i % 11 == 0 && edge > 7 { CityVoxelTree.sapling(&stack, x: x + a / 2, y: y + b / 2, z: 0, size: 9 + roll(8)) }
             if wear >= 0.25 && !wear.footingsOnly && i % 5 == 0 && edge > 3 { Ruins.rubbleChip(&stack, x: x + 1, y: y + 1, z: 0, seed: seed &+ UInt32(i)) } }
         if wear.footingsOnly {
             for (i, r) in foundations.enumerated() { Ruins.footings(&stack, x: Int(r.minX), y: Int(r.minY), w: Int(r.width), d: Int(r.height), z: 0, unit: 1, seed: seed &+ UInt32(i) &* 829) }

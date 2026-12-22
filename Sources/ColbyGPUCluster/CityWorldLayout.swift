@@ -4556,7 +4556,8 @@ extension CityEngineFeed {
         place(kind, name, index, model("\(species.rawValue).h\(h).f\(f).c\(c).b\(a)") { species.build(height: Float(h) / 5, foliage: Float(f) / 4, char: Float(c) / 3, bend: Float(a) * .pi / 18) }, p, yaw: yaw, scale: scale, solid: true, hit: hit)
         return } }
     let snow = field.index(own.worldFoot).map { UInt8(15 * field.snowCover($0)) } ?? 0
-    place(kind, name, index, model(species.rawValue, species.build), p, scale: scale, tilt: tilt, snow: snow, solid: true, hit: hit) }
+    // Quarter turns keep the voxels on the pixel grid and show four sides of one model.
+    place(kind, name, index, model(species.rawValue, species.build), p, yaw: CityVoxelTree.quarter(cityStableByteHash("\(own.x)-\(own.y)-turn")), scale: scale, tilt: tilt, snow: snow, solid: true, hit: hit) }
   /// Every specimen is its own cell: a burning grove redraws those trees and no other.
   private func forest(_ s: Step) { let paths = s.input.paths, bay = paths.canyon?.bay, roads = s.r.roadCondition, trees = paths.forest, fixtures = s.world.fixtures, key = ForestKey(s)
     func grow(_ i: Int) { let t = i < trees.count ? trees[i] : CityRenderer.riverIslandTrees[i - trees.count]
