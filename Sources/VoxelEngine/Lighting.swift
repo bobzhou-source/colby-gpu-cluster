@@ -53,7 +53,7 @@ struct SkyTable {
                 SIMD4(SIMD3<Float>(1.45, 0.88, 0.38) * fall + SIMD3<Float>(1.08, 1, 0.76) * dormant, retained),
                 SIMD4(Self.blossom * spring, 1 - retained),
                 SIMD4(sky.ambient, sky.direct, sky.local, sky.wet),
-                SIMD4(sky.flash, sky.snow, sky.shroud ? 1 : 0, sky.pools / max(0.01, sky.local)),
+                SIMD4(sky.flash, sky.snow, sky.shroud ? 1 : 0, sky.pools),
                 SIMD4(sky.mist, 0), SIMD4(sky.night, sky.overcast, 0, 0)]
         values = out
     }
