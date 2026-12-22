@@ -88,6 +88,10 @@ struct FeedReplay {
           puts by kind: \(puts.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
         """) }
 
+    /// Not committed: what Feed sends for the live city, for Core's own tool.
+    func testRecordForCore() throws { let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))
+        for (name, t) in [("live-day", 0.5), ("live-night", 0.95)] { let city = City(snapshot, t: t, density: 0.5), feed = CityEngineFeed(); var out = Recording()
+            for i in 0...240 { out.write(Double(i) / 12, feed.update(city.input(Double(i) / 12))) }; try out.data.write(to: URL(fileURLWithPath: "/tmp/cgc-gpu-proto/engine/\(name).feed")); print("RECORDED", name, out.data.count) } }
     func testColbyMinute() { run("colby day", CityScenario.fixture(.colby, date: SmallCity.now)) }
     /// The fitted popover on a Retina screen: about 0.5 points per projected unit.
     func testFittedViewMinute() { run("colby fit", CityScenario.fixture(.colby, date: SmallCity.now), density: 0.5); run("demo fit", CityScenario.fixture(.demo, date: SmallCity.now), density: 0.5) }

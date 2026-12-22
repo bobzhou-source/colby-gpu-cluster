@@ -1,40 +1,9 @@
 #include "Layout.h"
 // Finding surfaces: view rays, sun rays, movers, zoom. Every kernel works on listed 16x16 tiles, one threadgroup per tile.
 
-// ---- Walking bricks ----
-static inline bool walkBrick(device const Brick& b, float3 o, float3 d, float3 inv, float t0, float t1, int3 stepv, thread int3& cell, thread float& hit, thread uint& face) {
-  int3 c = clamp(int3(floor(o + d * t0)), 0, 7);
-  float3 next = (select(float3(c), float3(c + 1), stepv > 0) - o) * inv, delta = abs(inv); float t = t0;
-  for (int i = 0; i < 24; i++) {
-    if ((b.occupied[c.z * 2 + (c.y >> 2)] >> uint((c.y & 3) * 8 + c.x)) & 1) { cell = c; hit = t; return true; }
-    if (next.x < next.y && next.x < next.z) { t = next.x; next.x += delta.x; c.x += stepv.x; face = 1; if (uint(c.x) > 7) return false; }
-    else if (next.y < next.z) { t = next.y; next.y += delta.y; c.y += stepv.y; face = 2; if (uint(c.y) > 7) return false; }
-    else { t = next.z; next.z += delta.z; c.z += stepv.z; face = 3; if (uint(c.z) > 7) return false; }
-    if (t > t1) return false; }
-  return false; }
-
-// o and d in voxels of the model: the first solid voxel with t in (tmin, tmax).
-static inline bool walkModel(device const Model& m, device const Scene& S, float3 o, float3 d, float tmin, float tmax, thread Found& f) {
-  int3 n = int3(m.dims.xyz); if (n.x == 0) return false;
-  d = select(d, float3(1e-7), abs(d) < 1e-7); float3 inv = 1 / d, a = -o * inv, b = (float3(n) * 8 - o) * inv, lo = min(a, b), hi = max(a, b);
-  float t0 = max(max(lo.x, lo.y), max(lo.z, tmin)), t1 = min(min(hi.x, hi.y), min(hi.z, tmax)); if (t0 >= t1) return false;
-  uint face = lo.x >= lo.y && lo.x >= lo.z ? 1 : lo.y >= lo.z ? 2 : 3;
-  int3 stepv = select(int3(-1), int3(1), d > 0), c = clamp(int3(floor((o + d * t0) / 8)), 0, n - 1);
-  float3 next = (select(float3(c), float3(c + 1), stepv > 0) * 8 - o) * inv, delta = abs(inv) * 8; float t = t0;
-  for (int i = 0; i < 512; i++) {
-    uint id = S.grid[m.dims.w + uint((c.z * n.y + c.y) * n.x + c.x)]; float exit = min(next.x, min(next.y, next.z));
-    if (id != 0) { if (id > 1) id += m.base.x - 2; int3 cell; float hit;
-      if (walkBrick(S.bricks[id], o - float3(c * 8), d, inv, t, min(exit, t1), stepv, cell, hit, face)) { f.t = hit; f.brick = id; f.face = face; f.cell = cell; return true; } }
-    if (exit >= t1) return false;
-    if (next.x < next.y && next.x < next.z) { t = next.x; next.x += delta.x; c.x += stepv.x; face = 1; if (uint(c.x) >= uint(n.x)) return false; }
-    else if (next.y < next.z) { t = next.y; next.y += delta.y; c.y += stepv.y; face = 2; if (uint(c.y) >= uint(n.y)) return false; }
-    else { t = next.z; next.z += delta.z; c.z += stepv.z; face = 3; if (uint(c.z) >= uint(n.z)) return false; } }
-  return false; }
+// ---- Walking bricks: walkBrick is in Layout.h ----
 
 // ---- Instances ----
-static inline float3 turnBack(float3 v, float2 r) { return float3(r.x * v.x + r.y * v.y, r.x * v.y - r.y * v.x, v.z); }
-// rot.zw is the slope of a tilted deck. Height changes linearly across the ground, so a ray stays straight in the model.
-static inline float3 toModel(float3 v, float4 r) { return turnBack(float3(v.xy, v.z - dot(r.zw, v.xy)), r.xy); }
 static inline bool trySlot(uint id, device const Scene& S, float3 o, float3 d, float tmin, thread Found& best) {
   device const Slot& I = S.slots[id]; device const Model& m = S.models[uint(I.high.w)]; float voxel = I.pivot.w * m.origin.w;
   if (!walkModel(m, S, toModel(o - I.pivot.xyz, I.rot) / voxel - m.origin.xyz, toModel(d, I.rot) / voxel, tmin, best.t, best)) return false;
@@ -68,25 +37,41 @@ Ray describe(Found f, device const Scene& S) {
   return {a.x, a.y | (a.y == 0 ? FACE_NORMAL : 0), -f.t, f.slot << 3 | f.face}; }
 
 // ---- Ground: a height field met along the view ray ----
-// Land entered from its open side, below the surface, is a cut cliff. Its own voxels draw that, so there is no ground there.
-static inline float groundAlong(float2 g, device const Scene& S) {
-  float cell = 1 / S.land.z, s = S.land.w / RISE, stop = s - 20 * TEXELS; bool above = true; int2 n = int2(S.landSize.xy); if (n.x == 0) return -1e9;
+// A side met below z = 0 is rock. face 1 is the +x side, 2 the +y side; 0 is a top, or a miss when s is -1e9.
+struct GroundHit { float s; uint face; };
+// The old painter's bands. The band is the first seam at or above the hit, in world units. Anything below -16 uses the -16 pigment.
+static inline uint cliffColour(float worldZ, uint face) {
+  if (worldZ > -1.0 / TEXELS) return (7u << 24) | 0x6C7F50u; // one texel of sod where the wall meets z = 0
+  int band = 0; if (worldZ > -16) { float seams[11] = {-16, -14, -12, -10, -9, -7.5, -6, -4.5, -3, -1.5, 0};
+    for (int i = 1; i < 11; i++) { if (seams[i] >= worldZ) { band = i; break; } } }
+  uint x = 0x6F6F72u, y = 0x595F69u;
+  if (band == 0) x = y = 0x4B6765u;
+  else if (band == 2 || band == 6 || band == 10) { x = 0x595F69u; y = 0x49505Cu; }
+  else if (band == 3 || band == 8) { x = 0x8B8D71u; y = 0x8B7C63u; }
+  return (1u << 24) | (face == 1 ? x : y); } // stone
+static inline GroundHit groundAlong(float2 g, device const Scene& S) {
+  float cell = 1 / S.land.z, s = S.land.w / RISE, stop = s - 20 * TEXELS; bool above = true; int2 n = int2(S.landSize.xy); if (n.x == 0) return {-1e9, 0};
   float2 q = (g + s - S.land.xy) * S.land.z; int2 c = int2(floor(q));
   for (int i = 0; i < 200 && s > stop; i++) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
-      if (low * RISE <= top + 0.04) return above || i == 0 ? min(s, top / RISE) : -1e9;
+      if (low * RISE <= top + 0.04) {
+        float entry = s * RISE; bool fromSide = !(above || i == 0);
+        if (entry < h.x - 0.04 && entry < 0) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
+        if (fromSide) return {-1e9, 0};
+        return {min(s, top / RISE), 0}; }
       above = true;
     } else above = false;
     float2 rest = q - float2(c); float run = min(rest.x, rest.y) + 1e-4; q -= run; s -= run * cell; c = int2(floor(q)); }
-  return -1e9; }
+  return {-1e9, 0}; }
 
 static inline bool binOf(float2 p, constant Frame& F, thread uint& k) { int2 c = int2(floor((p - F.bins.xy) * F.bins.z)); if (any(c < 0) || c.x >= int(F.size.z) || c.y >= int(F.size.w)) return false; k = c.y * F.size.z + c.x; return true; }
 static inline Ray look(float2 pp, constant Frame& F, device const Scene& S) {
-  float3 o = float3(groundOf(pp), 0); float g = groundAlong(o.xy, S); Found best = {-g, 0, 0, 0, 0}; uint k;
+  float3 o = float3(groundOf(pp), 0); GroundHit g = groundAlong(o.xy, S); Found best = {-g.s, 0, 0, 0, 0}; uint k;
   if (binOf(pp, F, k)) for (uint i = S.viewStart[k]; i < S.viewStart[k + 1]; i++) { if (-S.viewNear[i] > best.t + SAME) break; lookAt(S.viewList[i], S, o, best); }
   if (best.brick) return describe(best, S);
-  uint water = 0; if (g > -1e8) { int2 c = clamp(int2((o.xy + g - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
-  return {0, 0, g, water}; }
+  if (g.face != 0) return {cliffColour(g.s * RISE / TEXELS, g.face), 0, g.s, g.face};
+  uint water = 0; if (g.s > -1e8) { int2 c = clamp(int2((o.xy + g.s - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
+  return {0, 0, g.s, water}; }
 
 // Which side a face shows the viewer, in world axes.
 static inline float3 faceNormal(uint face, float2 r) { if (face == 3) return float3(0, 0, 1);
