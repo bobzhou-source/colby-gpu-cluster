@@ -8,18 +8,20 @@ struct Impulse { var center: SIMD2<Float>, radius, strength, height: Float }
 struct Frame {
     static let dt: Float = 1 / 30, gravity: Float = 4.2
     let c: Columns, rows: Int, step: UInt64, keyed: Keyed
-    let ground: Footing.View, grid: SpatialGrid.View, density: DensityField.View, mood: MoodField.View
+    let ground: Footing.View, grid: SpatialGrid.View, density: DensityField.View, mood: MoodField.View, streams: MoodField.View
     let traits: UnsafeMutablePointer<Trait>
     let impulses: UnsafeMutablePointer<Impulse>, impulseCount: Int
     let paths: any Pathing, solids: any Solids
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
     /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
     let travel: UnsafeMutablePointer<Float>
+    /// By machine: the place at its door, the square its people take their break in.
+    let doors, breaks: UnsafeMutablePointer<UInt16>
 }
 
 /// How a kind of body moves. Units and seconds.
 struct Trait {
-    var pace: Float = 0.8, run: Float = 2.2, radius: Float = 0.28, mass: Float = 1, ease: Float = 0.3, infected = false
+    var pace: Float = 0.8, run: Float = 2.2, radius: Float = 0.14, mass: Float = 1, ease: Float = 0.3, infected = false
     static func of(_ k: BodyKind) -> Trait {
         switch k {
         case .zombie: Trait(pace: 0.75, run: 1.35, ease: 0.45, infected: true)
@@ -31,11 +33,12 @@ struct Trait {
         default: Trait()
         }
     }
-    static let reach: Float = 0.62
+    static let reach: Float = 0.5
 }
 
 /// A place people go: its goal, where it is, and how frightening it is there now.
-struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float }
+/// At a door people line up along the front; in a square they stand about in knots.
+struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float = 0, along = SIMD2<Float>.zero, half: Float = 0, square = false }
 
 extension Frame {
     /// Bites and exact contacts. Reads its neighbours' places and kinds, which nobody writes in this phase, and writes only its own row.
@@ -137,7 +140,7 @@ extension Frame {
         c.flags[i].insert(.stray)
     }
     /// Distance kept from walls, and the least that still counts as standing free.
-    static let room: Float = 0.3, bare: Float = 0.22
+    static let room: Float = 0.27, bare: Float = 0.22
 
     /// Off the walkable surface: swim or walk straight back, over whatever is in the way.
     func stray(_ i: Int) {
@@ -164,14 +167,14 @@ extension Frame {
         guard c.flags[i].isDisjoint(with: [.airborne, .stray]) else { return .zero }
         let p = c.place[i], z = c.height[i], r = traits[Int(c.kind[i].rawValue)].radius
         var push = SIMD2<Float>.zero
-        grid.near(p, 0.56) { j in
+        grid.near(p, 0.28) { j in
             guard j != i, abs(c.height[j] - z) < 0.6 else { return true }
-            let away = p - c.place[j], d2 = simd_length_squared(away), room = r + min(0.28, traits[Int(c.kind[j].rawValue)].radius)
+            let away = p - c.place[j], d2 = simd_length_squared(away), room = r + min(0.14, traits[Int(c.kind[j].rawValue)].radius)
             if d2 < room * room { let d = d2.squareRoot(); push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * 0.5) }
             return true
         }
         let l = simd_length(push)
-        if l > 0.2 { push *= 0.2 / l }
+        if l > 0.14 { push *= 0.14 / l }
         return ground.clearance(p + push, z).d >= Self.bare ? push : .zero
     }
 }

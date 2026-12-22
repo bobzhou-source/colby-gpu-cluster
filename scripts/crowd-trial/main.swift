@@ -35,7 +35,7 @@ final class Scene {
         world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: threads)
         switch name {
         case "day": people(bodies ?? 9000)
-        case "outbreak": people(9000); cues = Self.sources.map { (90, .outbreak(at: $0, count: (bodies ?? 10_000) / 4)) }
+        case "outbreak": people(9000); cues = Self.sources.map { (1650, .outbreak(at: $0, count: (bodies ?? 10_000) / 4)) }
         case "battle":
             let all = bodies ?? 20_000; people(all * 9 / 20)
             world.step(input)
@@ -252,7 +252,7 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.0, kCVPixelBufferHeightKey as String: size.1])
     writer.add(track); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-    for _ in 0..<(name == "day" ? 300 : 30) { scene.step() }
+    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 1500 : 30) { scene.step() }
     for f in 0..<seconds * 30 {
         try autoreleasepool {
             scene.step()

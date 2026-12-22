@@ -450,9 +450,13 @@ final class MoodField {
     /// How open a cell is, 0...1. Moods pass between cells as freely as the narrower of the two.
     private let open: UnsafeMutablePointer<Float>
     /// Share handed to neighbours and share lost, each spread (ten a second).
-    static let spread = SIMD4<Float>(0.17, 0.22, 0.03, 0.22), fade = SIMD4<Float>(0.05, 0.10, 0.006, 0.012)
+    private let spread: SIMD4<Float>, fade: SIMD4<Float>
+    static let moods = (spread: SIMD4<Float>(0.17, 0.22, 0.03, 0.22), fade: SIMD4<Float>(0.05, 0.10, 0.006, 0.012))
+    /// The same machine carries word of who is coming: people heading (+x, -x, +y, -y), known some eight units away.
+    static let streams = (spread: SIMD4<Float>(repeating: 0.22), fade: SIMD4<Float>(repeating: 0.05))
 
-    init(_ footing: Footing) {
+    init(_ footing: Footing, _ rates: (spread: SIMD4<Float>, fade: SIMD4<Float>) = MoodField.moods) {
+        (spread, fade) = rates
         low = footing.low; width = (footing.width + 3) / 4; depth = (footing.depth + 3) / 4
         let n = width * depth
         now = .allocate(capacity: n); then = .allocate(capacity: n); given = .allocate(capacity: n); open = .allocate(capacity: n)
@@ -473,7 +477,7 @@ final class MoodField {
     }
 
     func spread(_ workers: Workers) {
-        let now = now, then = then, given = given, open = open, width = width, depth = depth
+        let now = now, then = then, given = given, open = open, width = width, depth = depth, spread = spread, keep = 1 - fade
         workers.run((depth + 15) / 16) { part in
             for y in part * 16..<min(depth, part * 16 + 16) { for x in 0..<width {
                 let c = y * width + x, o = open[c]
@@ -483,7 +487,7 @@ final class MoodField {
                 if x + 1 < width { flow += (now[c + 1] - here) * min(o, open[c + 1]) }
                 if y > 0 { flow += (now[c - width] - here) * min(o, open[c - width]) }
                 if y + 1 < depth { flow += (now[c + width] - here) * min(o, open[c + width]) }
-                then[c] = (here + flow / max(o, 0.25) * 0.8 * Self.spread + given[c]) * (1 - Self.fade)
+                then[c] = (here + flow / max(o, 0.25) * 0.8 * spread + given[c]) * keep
                 given[c] = .zero
             } }
         }
