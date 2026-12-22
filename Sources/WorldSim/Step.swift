@@ -322,7 +322,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -354,7 +354,7 @@ public final class CrowdWorld: Simulation {
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1,
                 survey: Data? = nil, changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) {
-        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
+        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision); sides = Sides(capacity: capacity)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         let clock = ContinuousClock(), start = clock.now
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
@@ -385,7 +385,7 @@ public final class CrowdWorld: Simulation {
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); cells.deallocate(); asking.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + store.capacity * 16 }
     public var population: Int { store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
@@ -515,6 +515,7 @@ public final class CrowdWorld: Simulation {
         if !settled || input.truth.machines != truth.machines || groundMoved { house(input.truth.machines) }
         truth = input.truth
         for cue in input.cues { play(cue) }
+        sides.tend(self, truth)
         for k in sieges.indices {
             // They come up only where there is room, so a source pours as fast as its streets drain.
             for _ in 0..<min(40, sieges[k].left) where spawn(keyed.unit(sieges[k].left, 0, stepCount, .turn) < 0.12 ? .runner : .zombie, near: sieges[k].at, spread: 12, room: 5.5) != nil {
@@ -567,10 +568,10 @@ public final class CrowdWorld: Simulation {
     func alarm(at p: SIMD2<Float>, fear: Float, noise: Float) { mood.given[mood.cellOf(p)] += SIMD4(fear, noise, 0, 0) }
 
     /// A body on free ground about `at`. Tries a widening disc.
-    @discardableResult func spawn(_ kind: BodyKind, near at: SIMD3<Float>, spread: Float, room: Float = .infinity) -> BodyID? {
+    @discardableResult func spawn(_ kind: BodyKind, near at: SIMD3<Float>, spread: Float, room: Float = .infinity, again: Int = 0) -> BodyID? {
         let v = footing.view, clear: Int16 = kind == .kaiju || kind == .golem ? 390 : 90
         for t in 0..<(room < .infinity ? 6 : 64) {
-            let r = keyed.bits(store.rows &+ store.live << 20, UInt32(t), stepCount, .place), a = Keyed.unit(r) * 2 * .pi, far = Keyed.unit(r << 24).squareRoot() * spread * (1 + Float(t) / 16)
+            let r = keyed.bits(store.rows &+ store.live << 20, UInt32(t &+ again &* 64), stepCount, .place), a = Keyed.unit(r) * 2 * .pi, far = Keyed.unit(r << 24).squareRoot() * spread * (1 + Float(t) / 16)
             let p = SIMD2(at.x, at.y) + SIMD2(sin(a), cos(a)) * far, n = v.node(v.cellOf(p), at.z)
             if n >= 0, v.clear[n] >= clear, v.clearance(p, Float(v.z[n])).d >= Frame.room, room == .infinity || density.view.glance(p).x < room { return dress(store.spawn(kind, at: p, height: Float(v.z[n]))) }
         }
@@ -650,7 +651,7 @@ public final class CrowdWorld: Simulation {
         h = fold(h, c.health, n); h = fold(h, c.fear, n); h = fold(h, c.infection, n)
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
-        h = life.fold(h, rows: n)
+        h = sides.fold(life.fold(h, rows: n), rows: n)
         return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 

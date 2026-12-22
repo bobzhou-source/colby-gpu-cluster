@@ -5363,7 +5363,8 @@ extension CityEngineFeed {
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
-    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion); return t }
+    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion)
+    if let pulse = i.pulse { fight(&t, i.scape, pulse) }; return t }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
   static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
     let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)
@@ -5390,7 +5391,7 @@ struct NodePulse: Decodable, Sendable {
   struct Held: Decodable, Sendable { let nodes: [String]?, memory_mib: Double? }
   struct Job: Decodable, Sendable { let job_id: String, user, verdict: String?, held: Held? }
   struct Reason: Decodable, Sendable { let jobs: Int?, memory_mib: Double?, memory_unknown_jobs: Int? }
-  struct Waiting: Decodable, Sendable { let user, reason: String?, memory_mib: Double? }
+  struct Waiting: Decodable, Sendable { let job_id, user, reason: String?, memory_mib: Double? }
   struct Pending: Decodable, Sendable { let by_reason: [String: Reason]?, jobs: [Waiting]? }
   struct Ended: Decodable, Sendable { let job_id: String, user, state, ended_at: String?, nodes: [String]? }
   struct EndedList: Decodable, Sendable { let jobs: [Ended]? }
@@ -5404,16 +5405,18 @@ struct NodePulse: Decodable, Sendable {
 }
 /// What the pulse says about people and trouble. One figure stands for one gigabyte.
 struct CityPulse: Equatable, Sendable {
-  struct Share: Equatable, Sendable { var mine = 0, others = 0; var all: Int { mine + others } }
+  /// What one job holds on one host, or asks for. Without a `job` it is what the hub counted but did not list.
+  struct Holding: Equatable, Sendable { let job: String, host: String, gigabytes: Int, mine: Bool }
+  struct Request: Equatable, Sendable { let job: String?, gigabytes: Int, mine: Bool }
   enum End: String, Sendable { case failed = "FAILED", outOfMemory = "OUT_OF_MEMORY", nodeFailed = "NODE_FAIL", timedOut = "TIMEOUT" }
   struct Crash: Equatable, Sendable { let job: String, mine: Bool, end: End, hosts: [String], at: Date }
   /// Memory in use by host. A host without a fresh reading is absent: unknown is not zero.
   var atWork: [String: Int] = [:]
   /// Gigabytes held by jobs that measurably use nothing. Never resting, unknown or crashed ones.
-  var zombies: [String: Share] = [:]
-  /// Gigabytes asked for by jobs that wait for room, or nil when the queue was not read lately.
+  var held: [Holding] = []
+  /// Gigabytes asked for by jobs that wait for room. None when the queue was not read lately.
   /// Jobs held back by their owner, an array limit or a clock are not at the gate.
-  var soldiers: Share?
+  var waiting: [Request] = []
   /// Requests for room that named no memory; they cannot be counted in gigabytes.
   var unmeasured = 0
   /// Ends to show once each. The caller remembers which it has shown.
@@ -5424,16 +5427,17 @@ struct CityPulse: Equatable, Sendable {
   init(_ p: NodePulse, now: Date, identity: ClusterIdentity) {
     func fresh(_ text: String?, _ limit: TimeInterval) -> Bool { NodePulse.time(text).map { abs(now.timeIntervalSince($0)) <= limit } ?? false }
     func mine(_ user: String?) -> Bool { user.map(identity.isOwn) ?? false }
-    func add(_ s: inout Share, _ mib: Double, _ user: String?) { let n = Int((mib / 1024).rounded()); if mine(user) { s.mine += n } else { s.others += n } }
+    func whole(_ mib: Double) -> Int { Int((mib / 1024).rounded()) }
     for (host, node) in p.nodes ?? [:] { // Three missed readings are too old to stand for the present.
       if let light = node.light, fresh(light.sampled_at, 3 * max(30, light.interval_s ?? 30)), let used = light.memory?.used_bytes { atWork[host] = Self.whole(bytes: used) } }
-    if fresh(p.generated_at, 180) { for job in p.jobs ?? [] where job.verdict == "idle" { guard let held = job.held, let hosts = held.nodes, !hosts.isEmpty, let mib = held.memory_mib else { continue }
-      for host in hosts { add(&zombies[host, default: .init()], mib / Double(hosts.count), job.user) } } }
+    if fresh(p.generated_at, 180) { for job in p.jobs ?? [] where job.verdict == "idle" { guard let part = job.held, let hosts = part.nodes, !hosts.isEmpty, let mib = part.memory_mib else { continue }
+      let all = whole(mib) // Shared out so that the hosts' parts add up to it.
+      for (k, host) in hosts.enumerated() { let n = all * (k + 1) / hosts.count - all * k / hosts.count; if n > 0 { held.append(.init(job: job.job_id, host: host, gigabytes: n, mine: mine(job.user))) } } } }
     if let s = p.scheduler, fresh(s.observed_at, 180) {
-      if let pending = s.pending, let reasons = pending.by_reason { // Totals are complete; the job list may be cut short, so it only tells whose they are.
-        let total = Self.room.reduce(0.0) { $0 + (reasons[$1]?.memory_mib ?? 0) }
-        let own = (pending.jobs ?? []).reduce(0.0) { $0 + ($1.reason.map(Self.room.contains) == true && mine($1.user) ? $1.memory_mib ?? 0 : 0) }
-        soldiers = .init(mine: Int((own / 1024).rounded()), others: Int((max(0, total - own) / 1024).rounded()))
+      if let pending = s.pending, let reasons = pending.by_reason { // Totals are complete; the job list may be cut short. What it leaves out has no name.
+        for j in pending.jobs ?? [] where j.reason.map(Self.room.contains) == true { let n = whole(j.memory_mib ?? 0); if n > 0 { waiting.append(.init(job: j.job_id, gigabytes: n, mine: mine(j.user))) } }
+        let rest = whole(Self.room.reduce(0.0) { $0 + (reasons[$1]?.memory_mib ?? 0) }) - waiting.reduce(0) { $0 + $1.gigabytes }
+        if rest > 0 { waiting.append(.init(job: nil, gigabytes: rest, mine: false)) }
         unmeasured = Self.room.reduce(0) { $0 + (reasons[$1]?.memory_unknown_jobs ?? 0) } }
       for e in s.ended?.jobs ?? [] { guard let end = e.state?.split(separator: " ").first.flatMap({ End(rawValue: String($0)) }), let at = NodePulse.time(e.ended_at), (0..<Self.burst).contains(now.timeIntervalSince(at)) else { continue }
         crashes.append(.init(job: e.job_id, mine: mine(e.user), end: end, hosts: e.nodes ?? [], at: at)) } } }
@@ -5459,6 +5463,14 @@ extension CityEngineFeed {
       if let used = pulse.atWork[block.node.name] { m.atWork = min(m.residents, used) }
       else { m.atWork = 0; if m.site != .down && m.site != .closed { m.site = .unknown } }
       return m } }
+  /// Who fights: idle jobs' memory at its machine, waiting jobs' memory at the edge of town, and jobs that ended badly.
+  static func fight(_ t: inout Truth, _ scape: CityScape, _ pulse: CityPulse) {
+    let place = Dictionary(scape.blocks.map { ($0.node.name, UInt32(truncatingIfNeeded: id($0.id))) }, uniquingKeysWith: { a, _ in a })
+    t.held = pulse.held.compactMap { h in place[h.host].map { .init(job: job(h.job), machine: $0, gigabytes: h.gigabytes, mine: h.mine) } }
+    t.waiting = pulse.waiting.map { .init(job: job($0.job), gigabytes: $0.gigabytes, mine: $0.mine) }
+    t.ended = pulse.crashes.compactMap { c in c.hosts.lazy.compactMap { place[$0] }.first.map { .init(job: job(c.job), machine: $0, kind: c.end == .outOfMemory ? .outOfMemory : c.end == .timedOut ? .timeout : .crash) } } }
+  /// Job names are text, such as 107561_[3-14]; the simulation knows them by number.
+  static func job(_ name: String?) -> UInt64 { id(name ?? "") }
 }
 
 // MARK: Lists of models for the baked store
@@ -5608,12 +5620,13 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   private static let chunks: [Float] = [0.5, 1, 1.5, 2, 3, 4.5]
   static func chunkSize(_ side: Float) -> Int { chunks.indices.min { abs(chunks[$0] - side) < abs(chunks[$1] - side) }! }
   /// Soldiers in the crowd wear navy under a white helmet. Olive is close to what the sick wear, and from above both were one green mass.
-  /// The sick keep what they wore, torn and dirty, so their pale green skin stands out from it. By build.
-  private static func sickCloth(_ c: UInt32, _ build: Int) -> UInt32 { switch c {
-    case 0x485543, 0x474255: [0x7A4038, 0x55607A, 0x8A7450, 0x5E4A66][build % 4]
-    case 0x778355, 0x555942: [0x5C2B27, 0x3E4760, 0x6A5636, 0x46354E][build % 4]
-    case 0x393F36, 0x343B35: 0x3A3436
-    case 0xB7D778, 0xCADF90: 0xC4EC7C
+  /// The sick are green from head to hem, with blood on them, and nobody in town wears green: that is what tells them apart in a street.
+  private static func sickCloth(_ c: UInt32) -> UInt32 { switch c {
+    case 0x485543: 0x5F8A3A
+    case 0x474255, 0x555942: 0x4F7440
+    case 0x778355: 0x9A2A26
+    case 0x393F36, 0x343B35: 0x2F3A2A
+    case 0xB7D778, 0xCADF90, 0x91A461: 0xBDF55A
     default: c } }
   private static func guardCloth(_ c: UInt32) -> UInt32 { switch c {
     case 0x2B392C: return 0xBFC9D8
@@ -5623,17 +5636,17 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       let v = g * 7 / 10; return (v * 45 / 100) << 16 | (v * 60 / 100) << 8 | v } }
   private init() { typealias Figure = CityVoxelActors
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = []
-    let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
+    let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, _ builds: [[Figure]]) {
-      let frames = builds.enumerated().map { build, all in all.map { f -> ModelID in let id = (armed ? "crowd.guard." : sick ? "crowd.sick\(build)." : "crowd.") + f.key
+      let frames = builds.map { $0.map { f -> ModelID in let id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
-          if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color, build) } }
+          if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
           models.append(.define(id, boxes)) }
         return id } }
-      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x9CC45A, 0x3A3436)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
+      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x2F3A2A)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)

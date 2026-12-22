@@ -76,7 +76,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private let gate = NSCondition(), shipped: BakeFile?, cache: URL?, capacity: [Int], coarse = DispatchQueue(label: "voxel.coarse", qos: .userInitiated)
     private var free: [[Range<Int>]] = [], records: [Int] = [], live: [ObjectIdentifier: Entry] = [:]
     private var units: [Int: Unit] = [:], ids: [ModelID: Int] = [:], contents: [ContentHash: Unit] = [:], nextNumber = 0
-    private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
+    private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, mostWorkers = 3, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
     private var heldBytes = 0, memory = 0, memoryAt = -1
     private var waiting: [Unit] = [], building = 0, missed: [Miss] = [], missedAt: [ContentHash: Int] = [:], finished = 0, told = 0
     /// A model the shipped store lacked. `order` counts finished builds; both stay nil for one that came from the cache of an earlier run.
@@ -87,6 +87,9 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// Models asked for a level the pool could not hold. The picture is as sharp as it can be until something leaves.
     var stalled: Int { locked { units.values.filter { $0.outOfReach != 0 && !$0.idle }.count } }
     /// This level will not come while things stay as they are: no room, or damaged in the store. One still being built is only late.
+    func isBuilding(_ number: Int) -> Bool { locked { guard let u = units[number], case .building = (u.base ?? u).source else { return false }; return true } }
+    func hurry(_ on: Bool) { locked { mostWorkers = on ? max(3, ProcessInfo.processInfo.activeProcessorCount - 2) : 3 } }
+    var load: Float { locked { Float(used) / Float(limit) } }
     func hasGivenUp(_ number: Int, _ level: Int) -> Bool { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; return (u.outOfReach | (u.base?.outOfReach ?? 0)) >> UInt8(level) & 1 != 0 } }
     private static let recordCount = 16384, solidLimit = 16 << 20
 
@@ -213,18 +216,21 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard let r = reserve([e.runs[0].count, n, paints, 0], k) else { u.gaveUp |= 1 << UInt8(k); return false }
         let g = gridWords + r.runs[0].lowerBound; memcpy(g, gridWords + e.runs[0].lowerBound, e.runs[0].count * 4)
         var b = r.runs[1].lowerBound, a = r.runs[2].lowerBound
+        // Bricks are numbered from 2 upwards from the record's base; 0 is empty and 1 is solid. New bricks may lie below the authored ones, so count from whichever comes first.
+        let base = n > 0 ? min(from.base.x, UInt32(b)) : from.base.x, shift = from.base.x - base
+        if shift > 0 { for i in 0..<e.runs[0].count where g[i] >= 2 { g[i] += shift } }
         for (cell, p) in list { if p.occupied == .zero { g[Int(cell)] = 0; continue }; if p.isBuried { g[Int(cell)] = 1; continue }
             let w = brickWords + b * Block.words
             for z in 0..<8 { (w[z * 2], w[z * 2 + 1]) = (UInt32(truncatingIfNeeded: p.occupied[z]), UInt32(p.occupied[z] >> 32)); (w[16 + z * 2], w[17 + z * 2]) = (UInt32(truncatingIfNeeded: p.open[z]), UInt32(p.open[z] >> 32)) }
             w[32] = UInt32(a); w[33] = 2; p.paints.withUnsafeBufferPointer { if let q = $0.baseAddress { memcpy(attrWords + a, q, $0.count * 8) } }
-            g[Int(cell)] = UInt32(b) &- from.base.x &+ 2; b += 1; a += p.paints.count }
-        var m = from; m.dims.w = UInt32(r.runs[0].lowerBound); modelRecords[r.record] = m
+            g[Int(cell)] = UInt32(b) - base + 2; b += 1; a += p.paints.count }
+        var m = from; m.base.x = base; m.dims.w = UInt32(r.runs[0].lowerBound); modelRecords[r.record] = m
         attach(announce(r.runs, r.record, k, base: e), u); return true }
     /// The coarsest level never waits for a frame. Gate held throughout, so it takes only what a few microseconds can bring.
     private func settle(_ u: Unit) { if !fetch(u, Bricks.coarsest, hold: true), u.broken >> 5 & 1 == 0, !owed.contains(where: { $0 === u }) { owed.append(u) } }
     private func wake() { guard asleep else { return }; asleep = false; for b in [grid, bricks, attrs, indices, models] { b.setPurgeableState(.nonVolatile) }; clear() }
 
-    private func startWorkers() { while workers < 3, queue.count > workers { workers += 1; DispatchQueue.global(qos: .userInitiated).async { self.work() } } }
+    private func startWorkers() { while workers < mostWorkers, queue.count > workers { workers += 1; DispatchQueue.global(qos: .userInitiated).async { self.work() } } }
     private func work() { gate.lock(); defer { workers -= 1; gate.broadcast(); gate.unlock() }
         while let (u, k) = queue.popLast() { if u.refs > 0 { fetch(u, k) } } }
 
