@@ -4296,7 +4296,7 @@ final class CityEngineFeed {
     if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t) }
     if groundSnow != world.field.snowEpoch { groundSnow = world.field.snowEpoch; build(.ground) { ground(s) } }
     timed("forest") { forest(s) }
-    let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s); ice(s) }; build(.bridge) { bridge(s); crossings(s) } } }
+    let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s); froth(s) }; build(.bridge) { bridge(s); crossings(s) } } }
     // A site is rebuilt when something it shows has changed, and only that site.
     let city = CityKey(s), cityChanged = cityKey != city; cityKey = city
     var changed = cityChanged
@@ -4382,9 +4382,11 @@ final class CityEngineFeed {
       var now = s; if !seen { now.clock = 0 }
       gear[i]!.resting = !seen
       build(.gear(i)) { for move in g.moves { move(now) } } } }
-  /// Heat and lift drift by a hair every tick. In sixty-fourths they change when the picture does.
+  /// Heat and lift drift by a hair every tick, and a floating deck never quite stops: its tilt fades past a billionth.
+  /// Sixty-fourths of heat, quarter texels of height and 1/4096 of slope change when the picture does.
   private static func settle(_ p: SitePose) -> SitePose { func q(_ v: CGFloat) -> CGFloat { (v * 64).rounded() / 64 }
-    return .init(site: p.site, deckZ: p.deckZ, h: p.h > 0 ? max(1 / 64, q(p.h)) : 0, theta: q(p.theta), wreck: p.wreck, tilt: p.tilt, burn: q(p.burn), drown: q(p.drown)) }
+    let tilt = (p.tilt * 4096).rounded(.toNearestOrEven) / 4096
+    return .init(site: p.site, deckZ: (p.deckZ * 144).rounded() / 144, h: p.h > 0 ? max(1 / 64, q(p.h)) : 0, theta: q(p.theta), wreck: p.wreck, tilt: tilt, burn: q(p.burn), drown: q(p.drown)) }
   /// FNV-1a: the same thing keeps the same id across launches, which Swift's Hasher would not.
   static func id(_ name: String, _ index: Int = 0) -> InstanceID { var h: UInt64 = 0xcbf29ce484222325
     for b in name.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
@@ -4533,7 +4535,7 @@ extension CityEngineFeed {
 
 // MARK: Site: ground, water, forest, street
 extension CityEngineFeed {
-  /// Heights under the voxel hills, which are models of their own: street level, river bed and canyon floor.
+  /// Heights under the voxel hills, which are models of their own: street level, river bed and the canyon with its ledges. The engine lays the rock courses on the steps.
   static func terrain(_ paths: CitySceneStaticPaths) -> SceneChange {
     let t = paths.terrain, b = t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up))
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
@@ -4542,7 +4544,8 @@ extension CityEngineFeed {
     let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
-      if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) { heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
+      if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
+        heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
       heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
@@ -4555,14 +4558,30 @@ extension CityEngineFeed {
   private func snow(_ s: Step, on r: CGRect) -> UInt8 { let field = s.world.field, grade = s.r.atmosphere.grade; var sum = 0.0
     for j in 0..<3 { for i in 0..<3 { sum += field.surfaceSnow(at: .init(x: r.minX + r.width * (CGFloat(i) + 0.5) / 3, y: r.minY + r.height * (CGFloat(j) + 0.5) / 3), grade: grade) } }
     return UInt8((15 * min(1, sum / 9)).rounded()) }
-  /// Canyon walls, boulders and pines, sixteen units of bay to a model.
-  private func canyon(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
-    var tiles: [SIMD2<Int>: [CanyonArtwork.Solid]] = [:]; let side: Float = 16, u = Float(CityScale.groundTexelsPerWorldUnit)
-    for b in art.solids { tiles[.init(Int((b.low.x / side).rounded(.down)), Int((b.low.y / side).rounded(.down))), default: []].append(b) }
-    for (n, k) in tiles.keys.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }).enumerated() { let all = tiles[k]!, o = SIMD3(Float(k.x) * side, Float(k.y) * side, 0)
-      var h: UInt64 = 0xcbf29ce484222325 // The shore follows the machines, so the name follows the shape.
-      for b in all { for v in [b.low.x, b.low.y, b.low.z, b.high.x, b.high.y, b.high.z] { h = (h ^ UInt64(v.bitPattern)) &* 0x100000001b3 }; h = (h ^ UInt64(b.tone.rawValue)) &* 0x100000001b3 }
-      place(.terrain, "canyon", n, model("canyon.\(String(h, radix: 36))") { .solids(all.map { (($0.low - o) * u, ($0.high - o) * u, CityVoxelCivic.hex($0.tone.pigment(.clear)), Self.material($0.tone)) }) }, o, snow: snow(s, on: .init(x: CGFloat(o.x), y: CGFloat(o.y), width: CGFloat(side), height: CGFloat(side))), casts: false, solid: true) } }
+  /// Boulders, shrubs and pines on the canyon's ledges: a dozen shared models. Size, shape and moss differ from one to the next, so the bank does not repeat.
+  private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon else { return }; let art = bay.paint
+    // Stand on the ground the engine is given: its cells do not line up with the painter's.
+    let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
+    func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }
+      return at(.init(x: p.x, y: p.y), max(bay.level(at: .init(x: p.x, y: p.y)), min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
+    typealias Part = (half: Float, low: Float, high: Float, shift: SIMD2<Float>, top: CanyonArtwork.Tone, east: CanyonArtwork.Tone, south: CanyonArtwork.Tone)
+    // Proportions are the painter's, in units of the model's own width.
+    func build(_ width: CGFloat, _ parts: [Part]) -> CityVoxelStack { let u = Float(width * CityScale.groundTexelsPerWorldUnit)
+      return .solids(parts.flatMap { p -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
+        let l = SIMD3(p.shift.x - p.half, p.shift.y - p.half, p.low) * u, h = SIMD3(p.shift.x + p.half, p.shift.y + p.half, p.high) * u
+        return [(l, h, p.south), (SIMD3(h.x - 1, l.y, l.z), h, p.east), (SIMD3(l.x, l.y, h.z - 1), h, p.top)].map { ($0.0, $0.1, CityVoxelCivic.hex($0.2.pigment(.clear)), Self.material($0.2)) } }) }
+    for (n, g) in art.growths.enumerated() { let slim = g.height / g.width, name: String, size: CGFloat, parts: [Part]
+      switch g.kind {
+      case .boulder(let moss): let step = min(5, max(1, (slim * 2).rounded())), h = Float(step / 2), a = 0.54 * h
+        (name, size) = ("boulder.\(Int(step)).\(moss)", 0.45)
+        parts = [(0.73, 0, a, .zero, moss ? .moss : .gravel, .basalt, .slate), (0.44, a, h, .init(-0.19, -0.12), moss ? .grassLight : .quartz, .slate, .gravel)]
+      case .shrub: (name, size) = ("shrub", 0.9)
+        parts = [(0.5, 0, 0.22, .zero, .coniferCap, .coniferDark, .conifer), (0.275, 0.22, 0.42, .zero, .coniferTip, .conifer, .conifer)]
+      case .pine: let step = min(8, max(5, (slim * 2).rounded())), h = Float(step / 2)
+        (name, size) = ("pine.\(Int(step))", 0.9)
+        parts = [(0.12, 0, 0.22 * h, .zero, .trunk, .trunk, .trunk)] + [(0.49, 0.20, 0.46), (0.37, 0.46, 0.73), (0.25, 0.73, 0.91), (0.13, 0.91, 1)].map { ($0.0, $0.1 * h, $0.2 * h, .zero, .coniferTip, .coniferDark, .conifer) } }
+      place(.terrain, "canyon", n, model("canyon.\(name)") { build(size, parts) }, foot(g.foot), scale: g.width / size, snow: snow(s, at: .init(x: g.foot.x, y: g.foot.y)), casts: false, solid: true) } }
+  private func snow(_ s: Step, at p: CGPoint) -> UInt8 { UInt8((15 * min(1, s.world.field.surfaceSnow(at: p, grade: s.r.atmosphere.grade))).rounded()) }
   private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
       place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, snow: snow(s, on: c.box.footprint), casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
@@ -4620,7 +4639,26 @@ extension CityEngineFeed {
       for (k, p) in patrons.enumerated() { let yaw = CityVehicleHeading(direction: .init(dx: table.x - p.x, dy: table.y - p.y)).angle
         place(.cafe, "cafe.seat", i * 2 + k, model("prop.bistro.chair.seat", CityVoxelProps.bistroChairSeat), at(p, z), yaw: yaw, solid: true)
         place(.cafe, "cafe.back", i * 2 + k, model("prop.bistro.chair.back", CityVoxelProps.bistroChairBack), at(p, z), yaw: yaw) } }
-    pads(s); camps(s) }
+    pads(s); camps(s); cables(s)
+    for arc in s.world.fixtures.arcs { let e = s.world.fixtures.entries[arc.fixture] // A broken lamp spits for the tick it arcs.
+      if let head = s.r.lampFixture(at: e.point, baseZ: Float(e.z))?.head { spark("lamp.arc", arc.fixture, head, 0xCFE8FF, texels: 5) } } }
+  /// Links between machines that share a fabric. Each hangs as one model, sagging as it is damaged; a buried one lies in the street.
+  private func cables(_ s: Step) { let scape = s.input.scape, u = Float(CityScale.groundTexelsPerWorldUnit)
+    func riser(_ p: CityPlot) -> SIMD3<Float>? { guard !p.isCivic, let b = s.r.eraHost(for: p) ?? s.r.visiblePavilions(for: p).first else { return nil }
+      return at(s.r.engineRoofAnchor(p, b)) + .init(0, 0, 0.48) }
+    for (i, edge) in s.world.field.conduits.enumerated() { let p = scape.plots[edge.a], q = scape.plots[edge.b], length = Float(p.footprint.cityCenter.cityDistance(q.footprint.cityCenter)), life = Float(edge.integrity.x)
+      guard Curve.ss(-0.1, 0.3, life) > 0 else { continue }
+      var line: [SIMD3<Float>] = []
+      if length > 40 { line = (edge.trench ?? []).map { at($0, 0.02) } }
+      else if let a = riser(p), let b = riser(q) { let sag = 0.04 * length + Structure.spanSag((life * 8).rounded() / 8)
+        line = (0...16).map { let k = Float($0) / 16; return a + (b - a) * k - .init(0, 0, 4 * sag * k * (1 - k)) } }
+      guard let first = line.first, line.count > 1 else { continue }
+      let glow: UInt8 = UInt8(min(255, 60 + 150 * edge.conductance * Double(Curve.ss(-0.1, 0.3, life)))) / 32 * 32
+      var key = "cable.\(edge.fabric).\(glow)"; for v in line { let w = ((v - first) * u).rounded(.toNearestOrEven); key += ".\(Int(w.x)),\(Int(w.y)),\(Int(w.z))" }
+      place(.telemetry, "cable", i, model(key) { var boxes: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] = [], lamps: [SIMD3<Float>] = []
+        for (a, b) in zip(line, line.dropFirst()) { let n = max(1, Int((simd_distance(a, b) * u / 3).rounded(.up)))
+          for k in 0..<n { let c = ((a + (b - a) * (Float(k) / Float(n)) - first) * u).rounded(.down); boxes.append((c - 1, c + 2, k.isMultiple(of: 2) ? 0x243348 : 0x7690A2, .metal)); if (boxes.count - 1).isMultiple(of: 36) { lamps.append(c) } } }
+        return .sculpt(.solids(boxes)) { s in for c in lamps { s.box(Int(c.x) - 2, Int(c.y) - 2, Int(c.z) - 2, 5, 5, 5, edge.fabric ? 0xFFCE65 : 0x6FEAFF, material: .glass, emission: glow) } } }, first, casts: false) } }
   private func pads(_ s: Step) { let field = s.world.field
     for (i, c) in s.world.crews.enumerated() where c.role != .ufo { guard let home = c.air?.home else { continue }
       let width = c.role == .shuttle ? CityPathGraph.Depot.shuttlePadWidth : CityPathGraph.Depot.padWidth
@@ -4630,7 +4668,9 @@ extension CityEngineFeed {
     let box = site.canopy.box, b = box.footprint, horizontal = abs(first.heading.dx) > abs(first.heading.dy)
     let w = CityScale.texels(b.width), d = CityScale.texels(b.height), depth = CityScale.texels(box.maxZ - box.minZ), height = CityScale.texels(box.minZ) + 3
     place(.compound, "compound.roof", model("compound.awning.\(w).\(d).\(depth).\(horizontal)") { CityRenderer.compoundAwning(w, d, depth: depth, horizontal: horizontal) }, at(b.cityCenter, box.minZ), solid: true)
-    for i in site.berths.indices { place(.compound, "compound.post", i, model("compound.column.\(height)") { CityRenderer.compoundColumn(height: height) }, at(site.canopyPost(i)), solid: true) } }
+    for i in site.berths.indices { place(.compound, "compound.post", i, model("compound.column.\(height)") { CityRenderer.compoundColumn(height: height) }, at(site.canopyPost(i)), solid: true)
+      let c = s.world.crews[i], lamp: UInt32 = c.role == .fire ? 0xEE4852 : c.role == .military ? 0x9BB16E : 0xFFD36B // How ready this crew is.
+      spark("compound.lamp", i, at(site.canopyPost(i), box.maxZ), lamp, texels: 6, opacity: 0.35 + 0.65 * c.commit) } }
   private func camps(_ s: Step) { typealias Layout = CityCampgroundLayout; typealias Props = CityVoxelProps
     let paths = s.input.paths
     s.r.visitCamps(in: .infinite) { index, camp in let state = s.r.campState(index, camp, s.frame, s.input.date), yaw = camp.headingStep
@@ -4657,6 +4697,7 @@ extension CityEngineFeed {
           place(.camp, "camp.\(index).belt.\(amount.kit.rawValue)", i, model("belt-\(amount.kit.rawValue)") { recipe.model }, at(p, z), yaw: yaw, opacity: amount.fraction(i), solid: true, hit: .campground(index)) } }
       _ = t; t = paths.terrain } }
   private func waterside(_ s: Step) { typealias Port = CityVoxelWaterfront
+    reeds()
     let step = min(8, Int((s.field.localIntensity * 8).rounded())), lit = s.night > 0.25
     for (i, f) in CityShoreline.features.enumerated() { let v = f.variant
       let m = switch f.kind { case .boulder: model("shore.boulder.\(v)") { CityShoreline.boulder(variant: v) }
@@ -4684,13 +4725,22 @@ extension CityEngineFeed {
     let wind = Float(s.wind), cold = s.r.atmosphere.grade.chill
     for (i, k) in stride(from: 4, to: channel.risers.count, by: 3).enumerated() { let p = channel.point(along: channel.risers[k] + 1, across: i % 2 == 0 ? 2.5 : -3), z = channel.levels[k + 1]
       plume("rapids.spray", i, .spray, at(p, z), .init(0.4 + wind, 0.4, 1.5), 1.1, 2.6, strength: 0.42 + 0.2 * cold, rate: 0.55) } }
-  /// Ice along the channel's still edges and on its falls, by how cold it is.
-  private func ice(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
-    let grade = s.r.atmosphere.grade, frost = max(Double(grade.snow), Double(Curve.ss(0.35, 0.9, Double(grade.chill)))), step = (frost * 4).rounded() / 4
-    guard step > 0 else { return }
-    let u = Float(CityScale.groundTexelsPerWorldUnit)
-    for (n, (k, all)) in art.iceTiles.enumerated() { let o = SIMD3(Float(k.x), Float(k.y), 0) * CanyonArtwork.tile
-      place(.shore, "ice", n, model("channel.ice.\(k.x).\(k.y).\(all.count)") { .solids(all.enumerated().map { i, b in ((b.low - o) * u, (b.high - o) * u, i % 3 == 0 ? 0xE6F1F6 : 0xC9DEE8, .glass) }) }, o, opacity: step, casts: false) } }
+  /// White water on the channel's falls, and in the cold the ice along its still edges.
+  private func froth(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
+    let grade = s.r.atmosphere.grade, frost = max(Double(grade.snow), Double(Curve.ss(0.35, 0.9, Double(grade.chill)))), u = Float(CityScale.groundTexelsPerWorldUnit)
+    func lay(_ name: String, _ tiles: CanyonArtwork.Tiles, _ opacity: Double, _ paint: (Int, CanyonArtwork.Tone) -> (UInt32, CityVoxelMaterial)) { guard opacity > 0 else { return }
+      for (n, (k, all)) in tiles.enumerated() { let o = SIMD3(Float(k.x), Float(k.y), 0) * CanyonArtwork.tile
+        place(.shore, name, n, model("channel.\(name).\(k.x).\(k.y).\(all.count)") { .solids(all.enumerated().map { i, b in let (color, material) = paint(i, b.tone); return ((b.low - o) * u, (b.high - o) * u, color, material) }) }, o, opacity: opacity, casts: false) } }
+    lay("white", art.whiteTiles, 1) { _, tone in (CityVoxelCivic.hex(tone.pigment(.clear)), .matte) }
+    lay("ice", art.iceTiles, (frost * 4).rounded() / 4) { i, _ in (i % 3 == 0 ? 0xE6F1F6 : 0xC9DEE8, .glass) } }
+  /// Reeds at the river's edge. They stand still: the engine has no sway yet.
+  private func reeds() { let u = Float(CityScale.groundTexelsPerWorldUnit)
+    for (i, clump) in CityRenderer.engineReeds.enumerated() where !clump.stems.isEmpty { let o = at(clump.world, CityWaterline.surfaceZ)
+      place(.shore, "reeds", i, model("river.reeds.\(i)") { .solids(clump.stems.flatMap { stem -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
+        let p = (at(stem.point, CityWaterline.surfaceZ) - o) * u, h = Float(stem.height) * u, knee = h * 0.6, lean = SIMD3<Float>(1.5, 0.5, 0)
+        var parts: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] = [(p, p + .init(1.5, 1.5, knee), 0x548C74, .foliage), (p + lean + .init(0, 0, knee), p + lean + .init(1.5, 1.5, h), 0x6A9C78, .foliage)]
+        if stem.cattail { parts.append((p + lean + .init(-0.5, -0.5, h), p + lean + .init(2, 2, h + 9), 0x8A6A44, .wood)) }
+        return parts }) }, o, casts: false) } }
   private func bridge(_ s: Step) { typealias B = CityBridge
     let deck = B.deck, z = CityWaterline.surfaceZ, sag = s.world.field.bridgeSag.map { Int(($0 / 0.12).rounded()) }, bent = sag.contains { $0 != 0 }
     let pitch = Float(deck.height * CityScale.density(CityScale.bridgeScale)) / Float(max(1, sag.count))
@@ -5115,7 +5165,7 @@ extension CityEngineFeed {
       place(.boat, "supply." + boat.entry.job.id, model(own ? "queue.supply.gold" : "queue.supply") { CityRenderer.supplyBoat(own: own) }, at(boat.foot), scale: CityVoxelWatercraft.scale, casts: false, hit: .worksGate) }
     for p in s.input.scape.sortedPlots { guard let site = s.input.paths.placement.telemetryFrontages[p.id] else { continue }
       let id = p.id, lead = ledger.stagingLeads[id], booking = ledger.reservations[id], wait = lead?.wait(at: date), boarding = wait == .boarding, freeing = (boarding || data[id]?.freeingSoonSeconds != nil) && r.ruinTier(for: p)?.dark != true
-      let fortified = frame.directives.sites[id]?.fortified == true, reserved = fortified || booking != nil || !boarding && queued.contains(id), yaw = CityVehicleHeading(direction: site.tangent).angle, plane = frame.sitePoses[id]?.plane
+      let fortified = frame.directives.sites[id]?.fortified == true, reserved = fortified || booking != nil || !boarding && queued.contains(id), yaw = CityVehicleHeading(direction: site.tangent).angle, plane = frame.sitePoses[id].map { Self.settle($0).plane }
       guard freeing || reserved || lead != nil else { continue }
       func prop(_ slot: String, _ kind: CityTelemetryProp, _ key: String, _ a: CityWorldAnchor, yaw: Int = 0, _ build: () -> CityVoxelStack) {
         place(.telemetry, slot + "." + id, model("telemetry." + key, build), Self.at(a.x, a.y, plane?.height(a.cityFoot) ?? a.z), yaw: yaw, tilt: plane?.slope ?? .zero, solid: true, hit: .telemetryProp(kind, plotID: id)) }
@@ -5239,7 +5289,10 @@ extension CityEngineFeed {
         beam("ufo.beam", Self.at(u.x, u.y, top), Self.at(u.x, u.y, z), Double(Air.beamRadius) * 0.55, Double(Air.beamRadius), CityVoxelCivic.hex(u.tint.pigment), Double(u.beam) * 0.5)
         place(.giant, "ufo.crystal", model("ufo.tractor.crystal", CityRenderer.tractorCrystal), Self.at(u.x + cos(a) * 0.65, u.y + sin(a) * 0.65, z + (top - z) * t), yaw: CityVoxelStack.angleStep(heading: a), scale: CityScale.tractorCrystalScale, opacity: Double(u.beam) * min(1, t * 12, (1 - t) * 12), casts: false) } }
     if frame.policy.balloonsFlying { let b = frame.balloon, a = CityRenderer.balloonAnchor(model: b, bounds: s.input.paths.groundWorldBounds), phase = Air.balloonFrame(at: frame.beat, burner: b.burner, reduceMotion: s.still)
-      place(.giant, "balloon", model("balloon-voxel-\(phase)") { Air.balloon(frame: phase) }, at(a), scale: Air.scale, hit: .balloon) }
+      place(.giant, "balloon", model("balloon-voxel-\(phase)") { Air.balloon(frame: phase) }, at(a), scale: Air.scale, hit: .balloon)
+      if b.celebration > 0.01 { let basket = at(a) + .init(0, 0, Float(Air.world(12))) // Festival pennants trail behind the basket.
+        for (i, c) in [0xD0563E, 0xE4AA46, 0x548C74, 0x9690B0, 0x467998].enumerated() { let k = Double(i) + 0.5, flutter = Motion.wave(s.time, hz: 2.1 * (1 + b.wind) / (2 * .pi), phase: k * 0.9) * 0.15
+          spark("balloon.pennant", i, basket + Self.at(-0.45 * k, 0.45 * k, flutter - 0.2 * k), UInt32(c), texels: 10, opacity: b.celebration, glow: 0) } } }
     func bird(_ name: String, _ i: Int, _ b: CityWildlife.Bird, _ key: String, _ scale: CGFloat, _ build: () -> CityVoxelStack) { place(.creature, name, i, model(key, build), at(b.pose.foot), yaw: b.pose.angle, scale: scale, opacity: b.opacity, casts: false) }
     for (i, b) in frame.wildlife.flock.enumerated() { bird("swift", i, b, F.dragonSwiftKey(beat: b.beat), F.dragonSwiftScale) { F.dragonSwift(beat: b.beat) } }
     for (t, i, b) in frame.wildlife.flushed { bird("flushed.\(t)", i, b, "kaiju.wood-bird.\(b.beat)", CityScale.woodBirdScale) { Gulls.woodBird(beat: b.beat) } }

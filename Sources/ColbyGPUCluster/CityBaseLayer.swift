@@ -972,11 +972,14 @@ struct CanyonArtwork: Sendable {
         }
     }
     let layers: [(tone: Tone, path: Path)], water: Path, waterBounds: CGRect, lightTerrain: CityPixelLighting.SurfaceField
-    /// The same courses, boulders and pines as solids, in the order they were laid, for the voxel engine.
+    /// What stands on the ledges, for the voxel engine. The rock itself is its ground.
+    struct Growth { enum Kind { case boulder(moss: Bool), shrub, pine }
+        let kind: Kind, foot: CityWorldAnchor, width, height: CGFloat }
+    private(set) var growths: [Growth] = []
+    /// White water and ice of the channel, by square of ground. The engine's own water is one smooth sheet per pool.
     struct Solid { let low, high: SIMD3<Float>, tone: Tone }
-    private(set) var solids: [Solid] = []
-    /// What the cold adds to the channel: plates along its banks and icicles on its falls.
-    private(set) var iceTiles: [(key: SIMD2<Int>, solids: [Solid])] = [], iceSheet = Path()
+    typealias Tiles = [(key: SIMD2<Int>, solids: [Solid])]
+    private(set) var whiteTiles: Tiles = [], iceTiles: Tiles = [], iceSheet = Path()
     static let tile: Float = 16
     private var floor: [Tone] = [], east: CityCellAxis, south: CityCellAxis
     /// What the ground is made of here, under the water too.
@@ -994,10 +997,10 @@ struct CanyonArtwork: Sendable {
         /// The top of whatever stands here: meadow, rock or water.
         func top(_ i: Int, _ j: Int) -> CGFloat { bay.water(i, j).map { max($0, bay.holds(i, j) ? grid.elevation(i, j) : $0) } ?? 0 }
         var stamps: [Int: Stamp] = [:], surface = Path(), occluders = Path()
-        var built: [Solid] = [], ice: [Solid] = [], floor = [Tone](repeating: .slate, count: columns * rows)
-        let skin = CityScale.world(1)
+        var growths: [Growth] = [], floor = [Tone](repeating: .slate, count: columns * rows)
+        var white: [Solid] = [], ice: [Solid] = []
         func solid(_ x0: CGFloat, _ y0: CGFloat, _ z0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ z1: CGFloat, _ tone: Tone) {
-            built.append(.init(low: .init(Float(x0), Float(y0), Float(z0)), high: .init(Float(x1), Float(y1), Float(z1)), tone: tone)) }
+            white.append(.init(low: .init(Float(x0), Float(y0), Float(z0)), high: .init(Float(x1), Float(y1), Float(z1)), tone: tone)) }
         // Path subtraction is superlinear. Only faces whose projection can cross the river may join it.
         let bin: CGFloat = 16
         var riverBins = Set<SIMD2<Int>>()
@@ -1042,12 +1045,10 @@ struct CanyonArtwork: Sendable {
                 let a = CityWorldAnchor(x: ax, y: ay, z: top), b = CityWorldAnchor(x: bx, y: by, z: top)
                 let c = CityWorldAnchor(x: bx, y: by, z: bottom), d = CityWorldAnchor(x: ax, y: ay, z: bottom)
                 addFace(east ? [b, a, d, c] : [a, b, c, d], at: top, tone: color)
-                solid(x, y, bottom, east ? x + skin : ex, east ? ey : y + skin, top, color)
                 if rim {
                     // Extend the sod across the full edge, supported by the
                     // attached course. Only horizontal surfaces grow moss.
                     addFace(ground(x, y, east ? reach : dx, east ? dy : reach, top), at: top, tone: .moss)
-                    solid(x, y, top - skin, east ? x + skin : ex, east ? ey : y + skin, top, .moss)
                 }
                 bottom = top
                 if top >= high { break }
@@ -1152,14 +1153,13 @@ struct CanyonArtwork: Sendable {
             let layer = high - CanyonTerrain.riverbedZ
             addFace(cap, at: layer, tone: colors.top, lit: terrain)
             addFace([cap[2], cap[1], foot(cap[1]), foot(cap[2])], at: layer, tone: colors.east, lit: terrain)
-            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: layer, tone: colors.south, lit: terrain)
-            solid(x - half, y - half, low, x + half, y + half, high, colors.south)
-            solid(x + half - skin, y - half, low, x + half, y + half, high, colors.east)
-            solid(x - half, y - half, high - skin, x + half, y + half, high, colors.top) }
+            addFace([cap[3], cap[2], foot(cap[2]), foot(cap[3])], at: layer, tone: colors.south, lit: terrain) }
         func rock(_ x: CGFloat, _ y: CGFloat, at z: CGFloat, width: CGFloat, height: CGFloat, seed: Int) { let moss = seed.isMultiple(of: 4), shoulder = z + height * 0.54
+            growths.append(.init(kind: .boulder(moss: moss), foot: .init(x: x, y: y, z: z), width: width, height: height))
             block(x, y, width * 0.73, z, shoulder, colors: (moss ? .moss : .gravel, .basalt, .slate), terrain: true)
             block(x - width * 0.19, y - width * 0.12, width * 0.44, shoulder, z + height, colors: (moss ? .grassLight : .quartz, .slate, .gravel), terrain: true) }
         func pine(_ x: CGFloat, _ y: CGFloat, at z: CGFloat, height: CGFloat, width: CGFloat) {
+            growths.append(.init(kind: .pine, foot: .init(x: x, y: y, z: z), width: width, height: height))
             block(x, y, width * 0.12, z, z + height * 0.22, colors: (.trunk, .trunk, .trunk))
             let tiers: [(radius: CGFloat, low: CGFloat, high: CGFloat)] = [
                 (0.49, 0.20, 0.46), (0.37, 0.46, 0.73), (0.25, 0.73, 0.91), (0.13, 0.91, 1),]
@@ -1186,13 +1186,15 @@ struct CanyonArtwork: Sendable {
                     rock(x, y, at: h, width: 0.31 + CGFloat(seed % 6) * 0.076, height: 0.31 + CGFloat(seed % 4) * 0.13, seed: seed)
                 } else {
                     let half = 0.26 + CGFloat(seed % 5) * 0.1
+                    growths.append(.init(kind: .shrub, foot: .init(x: x, y: y, z: h), width: half * 2, height: 0.38))
                     block(x, y, half, h, h + 0.20, colors: (.coniferCap, .coniferDark, .conifer))
                     block(x, y, half * 0.55, h + 0.20, h + 0.38, colors: (.coniferTip, .conifer, .conifer)) } } }
         let sorted = stamps.sorted { $0.key < $1.key }
         layers = sorted.map { ($0.value.tone, $0.value.path) }
-        (solids, self.floor, self.east, self.south) = (built, floor, east, south)
-        iceTiles = Dictionary(grouping: ice) { SIMD2(Int(($0.low.x / Self.tile).rounded(.down)), Int(($0.low.y / Self.tile).rounded(.down))) }
-            .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }.map { ($0.key, $0.value) }
+        (self.growths, self.floor, self.east, self.south) = (growths, floor, east, south)
+        func tiled(_ all: [Solid]) -> Tiles { Dictionary(grouping: all) { SIMD2(Int(($0.low.x / Self.tile).rounded(.down)), Int(($0.low.y / Self.tile).rounded(.down))) }
+            .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }.map { ($0.key, $0.value) } }
+        (whiteTiles, iceTiles) = (tiled(white), tiled(ice))
         lightTerrain = CityPixelLighting.SurfaceField(sorted.flatMap { $0.value.receivers })
         water = surface.intersection(opening).subtracting(occluders)
         waterBounds = water.boundingRect } }

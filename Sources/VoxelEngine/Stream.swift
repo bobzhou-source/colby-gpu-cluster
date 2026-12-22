@@ -63,7 +63,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private enum Source { case building([Slab]), ready(BakedModel) }
     /// What a number stands for: a model as authored, or (with `base`) one instance's damaged copy of it.
     private final class Unit: @unchecked Sendable { let hash: ContentHash, frame: Frame3, base: Unit?; var source: Source
-        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false
+        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0
         var held: [Slab]?, solid: Solid?, askedSolid = false, stale = false
         var cuts: [Cut] = [], patches = [[Int32: Patch]](repeating: [:], count: 6), dirty: (low: SIMD3<Int>, high: SIMD3<Int>)?
         init(_ h: ContentHash, _ f: Frame3, _ s: Source, base: Unit? = nil) { (hash, frame, source, self.base) = (h, f, s, base) } }
@@ -75,8 +75,10 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private var free: [[Range<Int>]] = [], records: [Int] = [], live: [ObjectIdentifier: Entry] = [:]
     private var units: [Int: Unit] = [:], ids: [ModelID: Int] = [:], contents: [ContentHash: Unit] = [:], nextNumber = 0
     private var frame = 0, changes = 0, queue: [(Unit, Int)] = [], workers = 0, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0, used = 0
-    private var counted = (at: -1, bytes: 0)
+    private var heldBytes = 0, memory = 0, memoryAt = -1
     private(set) var evicted = 0, refused = 0
+    /// Models asked for a level the pool could not hold. The picture is as sharp as it can be until something leaves.
+    var stalled: Int { locked { units.values.filter { $0.gaveUp != 0 && !$0.idle }.count } }
     private static let recordCount = 16384, solidLimit = 16 << 20
 
     /// `cache` keeps models built while running; nil keeps them in memory only.
@@ -124,10 +126,13 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// A picture up to three frames old may still be drawn from it.
     private func rested(_ e: Entry) -> Bool { e.stamp < frame - 3 && e.dependents == 0 }
     private func isPinned(_ e: Entry) -> Bool { e.level == Bricks.coarsest && e.users.contains { !$0.idle } }
-    private func drop(_ e: Entry) { for u in e.users { u.entries[e.level] = nil }; e.users = []; for k in 0..<4 { give(k, e.runs[k]) }; records.append(e.record); live[ObjectIdentifier(e)] = nil; if let b = e.base { b.dependents -= 1 } }
+    private func drop(_ e: Entry) { refusedAsk = [0, 0, 0, 0]; for u in e.users { u.entries[e.level] = nil }; e.users = []; for k in 0..<4 { give(k, e.runs[k]) }; records.append(e.record); live[ObjectIdentifier(e)] = nil; if let b = e.base { b.dependents -= 1 } }
     /// Room for one block; the longest unseen blocks make way. Nil when everything left is on screen or the last parent of something.
+    private var refusedAsk = [Int](repeating: 0, count: 4)
     private func reserve(_ ask: [Int]) -> (runs: [Range<Int>], record: Int)? {
         for k in 0..<4 where ask[k] > capacity[k] { refused += 1; return nil }
+        // A size that failed still fails until something is dropped. Searching again walks every live entry on the caller's thread.
+        if (0..<4).contains(where: { ask[$0] >= refusedAsk[$0] && refusedAsk[$0] > 0 }) { refused += 1; return nil }
         var leaving: [Entry]?
         while true {
             if let record = records.last { var got: [Range<Int>] = []
@@ -135,7 +140,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
                 if got.count == 4 { records.removeLast(); return (got, record) }
                 for (k, r) in got.enumerated() { give(k, r) } }
             if leaving == nil { leaving = live.values.filter { rested($0) && !isPinned($0) }.sorted { $0.stamp > $1.stamp } }
-            guard let old = leaving!.popLast() else { refused += 1; return nil }
+            guard let old = leaving!.popLast() else { refused += 1; for k in 0..<4 { refusedAsk[k] = max(refusedAsk[k], ask[k]) }; return nil }
             if !old.users.isEmpty { evicted += 1; changes += 1 }; drop(old) } }
     private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; changes += 1 }
     private func detach(_ u: Unit, _ k: Int) { guard let e = u.entries[k] else { return }; e.users.removeAll { $0 === u }; u.entries[k] = nil; changes += 1 }
@@ -177,12 +182,12 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// The file is damaged here: build this model again from its slabs, or do without the level if those are gone too.
     private func repair(_ u: Unit, _ k: Int) {
         guard case .ready(let m) = u.source else { return }
-        if let slabs = u.held ?? m.slabs.slabs() { u.source = .building(slabs); build(u) } else { u.broken |= 1 << UInt8(k) } }
+        if let slabs = u.held ?? m.slabs.slabs() { u.source = .building(slabs); memory += 1; build(u) } else { u.broken |= 1 << UInt8(k) } }
 
     /// The unit's own entry for a level, sharing the authored one where no brick differs. Gate held.
     @discardableResult private func fetch(_ u: Unit, _ k: Int, hold: Bool = false) -> Bool {
-        if u.entries[k] != nil { return true }
-        guard let base = u.base else { load(u, k, hold: hold); return u.entries[k] != nil }
+        if u.entries[k] != nil { u.gaveUp &= ~(1 << UInt8(k)); return true }
+        guard let base = u.base else { load(u, k, hold: hold); if u.entries[k] == nil { u.gaveUp |= 1 << UInt8(k) }; return u.entries[k] != nil }
         if base.entries[k] == nil { load(base, k, hold: hold) }
         guard u.refs > 0, u.entries[k] == nil, let e = base.entries[k] else { return u.entries[k] != nil }
         return compose(u, k, e) }
@@ -214,7 +219,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard case .building(let slabs)? = locked({ u.refs > 0 ? u.source : nil }) else { return }
         var model = BakedModel(slabs)
         if let cache { let file = cache.appendingPathComponent(Self.name(u.hash)); if (try? BakeFile.write(u.hash, model, to: file)) != nil, let kept = BakeFile(file)?.model(u.hash) { model = kept } } // mapped, so it leaves our memory
-        locked { u.source = .ready(model); guard u.refs > 0, !asleep else { return }
+        locked { u.source = .ready(model); memory += 1; guard u.refs > 0, !asleep else { return }
             // the rough stand-in stays until the true coarse level is in place
             let rough = u.entries[5]; u.entries[5] = nil; load(u, 5, hold: true)
             if u.entries[5] == nil { u.entries[5] = rough; owed.append(u) } else if let rough { rough.users.removeAll { $0 === u } }
@@ -224,10 +229,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
 
     // MARK: BrickStore
 
-    var residentBytes: Int { locked { if counted.at == changes { return counted.bytes }; var n = used + models.length + solidBytes
-        for u in contents.values { n += (u.held?.count ?? 0) * MemoryLayout<Slab>.stride; switch u.source { case .building(let s): n += s.count * MemoryLayout<Slab>.stride; case .ready(let m): n += m.levels.reduce(m.slabs.memory) { $0 + $1.memory } } }
-        for u in units.values where u.base != nil { for p in u.patches { for q in p.values { n += 160 + q.paints.count * 8 } } }
-        counted = (changes, n); return n } }
+    var residentBytes: Int { locked { if memoryAt != memory { var n = 0; for u in contents.values { n += (u.held?.count ?? 0) * MemoryLayout<Slab>.stride; switch u.source { case .building(let s): n += s.count * MemoryLayout<Slab>.stride; case .ready(let m): n += m.levels.reduce(m.slabs.memory) { $0 + $1.memory } } }; for u in units.values where u.base != nil { for p in u.patches { for q in p.values { n += 160 + q.paints.count * 8 } } }; heldBytes = n; memoryAt = memory }; return used + models.length + solidBytes + heldBytes } }
     var version: Int { locked { changes } }
 
     func define(_ id: ModelID, _ boxes: [Box]?) -> Int? {
@@ -248,11 +250,18 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         if let n = ids[id] { if let old = units.updateValue(u, forKey: n) { leave(old) }; return n }
         nextNumber += 1; ids[id] = nextNumber; units[nextNumber] = u; return nextNumber }
     private func leave(_ u: Unit) { u.refs -= 1; guard u.refs == 0 else { return }
-        for k in 0..<6 { detach(u, k) }; if u.base == nil { contents[u.hash] = nil; if let s = u.solid { solidBytes -= s.bytes; u.solid = nil } }
+        for k in 0..<6 { detach(u, k) }; if u.base == nil { contents[u.hash] = nil; memory += 1; if let s = u.solid { solidBytes -= s.bytes; u.solid = nil } }
         if let b = u.base { if !units.values.contains(where: { $0.base === b && $0 !== u }) { b.held = nil }; leave(b) } }
 
     func bounds(_ number: Int) -> (low: SIMD3<Float>, high: SIMD3<Float>) { locked { guard let f = units[number]?.frame else { return (.zero, .zero) }; return (SIMD3<Float>(f.low), SIMD3<Float>(f.high)) } }
 
+    private func brickRow(_ u: Unit) -> [Int] {
+        switch u.source {
+        case .ready(let m): return (0..<Bricks.levels).map { Int(m.levels[$0].shape.bricks) }
+        case .building: return (0..<Bricks.levels).map { let d = u.frame.dims($0); return max(1, d.x * d.y + d.y * d.z + d.x * d.z) } } }
+    func bricks(_ number: Int, level: Int) -> Int { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return 0 }; return brickRow(u)[level] } }
+    func brickCounts(_ numbers: [Int]) -> [Int: [Int]] { locked { var out: [Int: [Int]] = [:]; for n in numbers where out[n] == nil { out[n] = units[n].map { self.brickRow($0) } ?? [Int](repeating: 0, count: Bricks.levels) }; return out } }
+    var brickCapacity: Int { capacity[1] }
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { guard let u = units[number] else { return (0, Bricks.coarsest) }
         wake(); u.idle = false; u.base?.idle = false; if u.entries[5] == nil { settle(u) }
         let l = min(max(level, 0), Bricks.coarsest)
@@ -262,6 +271,18 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         if k == 6 { k = l - 1; while k >= 0, u.entries[k] == nil { k -= 1 } }
         guard k >= 0, let e = u.entries[k] else { return (0, Bricks.coarsest) }
         e.stamp = max(e.stamp, frame); return (e.record, k) } }
+
+    /// How full the pool would be with these levels loaded, 1 = its fullest buffer has no room left. Far views run out of palette
+    /// and close ones of grid long before bricks, so a plan must ask for all four. Coarsest levels stay and are always counted.
+    func fill(_ want: [Int: Int]) -> Float { locked {
+        var sum = [0, 0, 0, 0], seen = Set<ObjectIdentifier>(), levels: [ObjectIdentifier: UInt8] = [:]
+        func add(_ u: Unit, _ k: Int) { let id = ObjectIdentifier(u); guard levels[id, default: 0] & 1 << UInt8(k) == 0 else { return }; levels[id, default: 0] |= 1 << UInt8(k)
+            if case .ready(let m) = u.source { let a = ask(m.levels[k].shape); for i in 0..<4 { sum[i] += a[i] } } }
+        for u in contents.values where !u.idle { add(u, Bricks.coarsest) }
+        for (n, level) in want { guard let u = units[n], level >= 0, level < Bricks.levels else { continue }; add(u.base ?? u, level)
+            // a damaged copy has a grid of its own and the bricks a blow has changed
+            if let b = u.base, !u.patches[level].isEmpty, seen.insert(ObjectIdentifier(u)).inserted, case .ready(let m) = b.source { sum[0] += Int(m.levels[level].shape.cells); sum[1] += u.patches[level].count; for p in u.patches[level].values { sum[2] += p.paints.count } } }
+        return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
 
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { locked {
         wake(); frame = max(frame, now); queue.removeAll(keepingCapacity: true)
@@ -279,7 +300,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     func sleep() { locked { guard !asleep else { return }
         repeat { queue = []; if writers > 0 || workers > 0 { gate.wait() } } while writers > 0 || workers > 0
         asleep = true; owed = []
-        for u in units.values { u.entries = .init(repeating: nil, count: 6) }; for u in contents.values { u.entries = .init(repeating: nil, count: 6); u.solid = nil; u.askedSolid = false; u.held = nil }
+        for u in units.values { u.entries = .init(repeating: nil, count: 6) }; for u in contents.values { u.entries = .init(repeating: nil, count: 6); u.solid = nil; u.askedSolid = false; u.held = nil; memory += 1 }
         for e in live.values { e.users = [] }; live = [:]; used = 0; solidBytes = 0; changes += 1
         for b in [grid, bricks, attrs, indices, models] { b.setPurgeableState(.empty) } } }
 
@@ -314,7 +335,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         else { guard case .restore(let fraction) = edit else { preconditionFailure() }; box = Damage.union(cuts)
             patches = [:]; if fraction >= 1 { cuts = [] } else { let z = Damage.floor(slabs, base.frame, cuts, box, fraction); for i in cuts.indices { cuts[i].floor = max(cuts[i].floor, z) }; Damage.carve(slabs, base.frame, [], cuts, box, &patches) } }
         let low = pointwiseMax(box.low, base.frame.low), high = pointwiseMin(box.high, base.frame.high), nothing = low.x >= high.x || low.y >= high.y || low.z >= high.z
-        return locked { wake(); let u = Unit(base.hash, base.frame, base.source, base: base); u.refs = 1; u.cuts = cuts; u.patches = old.patches; u.patches[0] = patches; if base.held == nil { base.held = slabs }
+        return locked { wake(); let u = Unit(base.hash, base.frame, base.source, base: base); u.refs = 1; u.cuts = cuts; u.patches = old.patches; u.patches[0] = patches; memory += 1; if base.held == nil { base.held = slabs }
             for k in 1..<6 { if let e = old.entries[k] { attach(e, u) } }
             if nothing { u.dirty = old.dirty } else if let d = old.dirty { u.dirty = (pointwiseMin(d.low, low), pointwiseMax(d.high, high)) } else { u.dirty = (low, high) }
             if cuts.isEmpty { u.dirty = nil; for k in 0..<6 { u.patches[k] = [:]; detach(u, k); if let e = base.entries[k] { attach(e, u) } } }
@@ -328,7 +349,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard let (dirty, base, slabs, model, before) = locked({ () -> ((SIMD3<Int>, SIMD3<Int>), Unit, [Slab]?, BakedModel, [[Int32: Patch]])? in
             guard u.refs > 0, let d = u.dirty, let b = u.base, case .ready(let m) = b.source else { return nil }; return (d, b, b.held, m, u.patches) }) else { return }
         guard let source = slabs ?? model.slabs.slabs(), let patches = Damage.coarser(source, model, u.cuts, dirty, before) else { return }
-        locked { guard u.refs > 0 else { return }; u.patches = patches; u.dirty = nil; guard !asleep else { return }
+        locked { guard u.refs > 0 else { return }; u.patches = patches; memory += 1; u.dirty = nil; guard !asleep else { return }
             for k in 1..<6 where u.entries[k] != nil || k == Bricks.coarsest {
                 if k == Bricks.coarsest, base.entries[k] == nil { load(base, k, hold: true) }
                 guard let e = base.entries[k] else { detach(u, k); continue }
