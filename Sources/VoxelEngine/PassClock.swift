@@ -42,6 +42,6 @@ extension MTLCommandBuffer {
 private extension PassClock {
     func attach(_ s: MTLComputePassSampleBufferAttachmentDescriptor, _ at: Int) { (s.sampleBuffer, s.startOfEncoderSampleIndex, s.endOfEncoderSampleIndex) = (samples, at, at + 1) }
     func attach(_ s: MTLRenderPassSampleBufferAttachmentDescriptor, _ at: Int) {
-        (s.sampleBuffer, s.startOfVertexSampleIndex, s.endOfVertexSampleIndex) = (samples, at, MTLCounterDontSample)
-        (s.startOfFragmentSampleIndex, s.endOfFragmentSampleIndex) = (MTLCounterDontSample, at + 1) }
+        (s.sampleBuffer, s.startOfVertexSampleIndex, s.endOfVertexSampleIndex) = (samples, MTLCounterDontSample, MTLCounterDontSample)
+        (s.startOfFragmentSampleIndex, s.endOfFragmentSampleIndex) = (at, at + 1) }
 }

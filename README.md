@@ -72,6 +72,8 @@ python3 install_app.py
 
 `install_app.py` is a small stdlib-only helper: it builds an optimized release
 one Swift file at a time per compiler job to limit peak memory,
+bakes the city's voxel models so the first picture is sharp at once (it stops if
+a model of the cluster you last saw is missing; `--snapshot` picks another one),
 stages a bundle with the icon, ad-hoc signs it, and installs it. It never
 launches the app and only writes to the output directory you give it
 (`--output-dir`, default `~/Applications`).

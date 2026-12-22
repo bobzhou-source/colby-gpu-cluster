@@ -143,6 +143,9 @@ final class BakeFile: @unchecked Sendable { // immutable once open
                 parts.append(Packed(source: .file(self, offset: Int(offset), size: Int(size), sum: p.loadUnaligned(fromByteOffset: e + 16, as: UInt64.self)), shape: .init(cells: u(0), bricks: u(1), palette: u(2), paints: u(3), raw: u(4)))) }
             return BakedModel(frame: Frame3(low: SIMD3(int(0), int(1), int(2)), high: SIMD3(int(3), int(4), int(5))), levels: Array(parts[0..<6]), slabs: parts[6]) } }
 
+    /// Names from `list` whose content is not in here. Names are not enough: a model keeps its name when its boxes change.
+    func missing(_ list: [BoxList.Entry]) -> [String] { list.filter { model(ContentHash($0.boxes().compactMap(Slab.init))) == nil }.map(\.name) }
+
     struct Report { var models = 0, built = 0, bytes = 0, levelBytes = [Int](repeating: 0, count: 7), gpuBytes = [Int](repeating: 0, count: 6), milliseconds: [Double] = [] }
     static func write(_ list: [(name: String, boxes: [Box])], to url: URL, previous: BakeFile? = nil) throws -> Report {
         try write(list.map { m in BoxList.Entry(name: m.name, count: m.boxes.count) { m.boxes } }, to: url, previous: previous) }
@@ -216,7 +219,7 @@ final class BakeFile: @unchecked Sendable { // immutable once open
 
 /// Models as the app hands them to scripts/bake_engine.sh, little-endian: count 8, then per model name length 8, boxes 8, name, boxes of 64 bytes:
 /// low 3 x float @0, high @16, normal @32, 1 @48 when there is no normal, colour 4 @52, material 1 @56, emission 1 @57, group 2 @58, ao 1 @60.
-enum BoxList {
+public enum BoxList {
     /// A model of a list whose boxes are read only when asked for.
     struct Entry: Sendable { let name: String, count: Int, boxes: @Sendable () -> [Box] }
     static func read(_ url: URL) -> [(name: String, boxes: [Box])]? { open(url)?.map { ($0.name, $0.boxes()) } }
@@ -236,7 +239,7 @@ enum BoxList {
         // same order as an Optional in memory: 0 means there is one
         return Box(low: f(0), high: f(16), normal: p[o + 48] == 0 ? f(32) : nil, color: p.loadUnaligned(fromByteOffset: o + 52, as: UInt32.self), material: Material(rawValue: p[o + 56])!,
                    emission: p[o + 57], emissionGroup: p.loadUnaligned(fromByteOffset: o + 58, as: UInt16.self), ao: p[o + 60]) }
-    static func write(_ list: [(name: String, boxes: [Box])], to url: URL) throws { var d = Data(); func put<T>(_ v: T) { withUnsafeBytes(of: v) { d.append(contentsOf: $0) } }
+    public static func write(_ list: [(name: String, boxes: [Box])], to url: URL) throws { var d = Data(); func put<T>(_ v: T) { withUnsafeBytes(of: v) { d.append(contentsOf: $0) } }
         put(list.count)
         for m in list { put(m.name.utf8.count); put(m.boxes.count); d.append(contentsOf: Array(m.name.utf8))
             for b in m.boxes { for v in [b.low, b.high, b.normal ?? .zero] { put(v.x); put(v.y); put(v.z); put(Float(0)) }; put(UInt32(b.normal == nil ? 1 : 0)); put(b.color); put(b.material.rawValue); put(b.emission); put(b.emissionGroup); put(b.ao); put(UInt8(0)); put(UInt16(0)) } }
