@@ -1,3 +1,4 @@
+import Foundation
 import simd
 import VoxelEngine
 
@@ -15,10 +16,11 @@ public struct BodyRule: Sendable, Equatable {
 
 /// The eight ways out of a cell, counter-clockwise from +x. Even ones are straight, odd ones diagonal; `d ^ 4` is the way back.
 enum Way {
-    static let arrived: UInt8 = 8, none: UInt8 = 255
+    static let none: UInt8 = 0, arrived: UInt8 = 9
     static let straight: Int32 = 5, diagonal: Int32 = 7, wet: Int32 = 5
-    @inline(__always) static func dx(_ d: Int) -> Int { Int((0b00_10_10_10_01_00_00_00 as UInt16) >> UInt16(d * 2) & 3) == 0 ? ((d == 2 || d == 6) ? 0 : 1) : ((d == 2 || d == 6) ? 0 : -1) }
-    @inline(__always) static func dy(_ d: Int) -> Int { d == 0 || d == 4 ? 0 : (d < 4 ? 1 : -1) }
+    // One hexadecimal digit for each way: the step plus one.
+    @inline(__always) static func dx(_ d: Int) -> Int { Int((0x2100_0122 as UInt32) >> UInt32(d * 4) & 15) - 1 }
+    @inline(__always) static func dy(_ d: Int) -> Int { Int((0x0001_2221 as UInt32) >> UInt32(d * 4) & 15) - 1 }
     @inline(__always) static func cost(_ d: Int) -> Int32 { d & 1 == 0 ? straight : diagonal }
 }
 
@@ -30,6 +32,8 @@ public final class Surface {
     public static let cell: Float = 0.5
     static let side = 16, floors = 4, scale: Float = 64
     static let nothing = Int16.min
+    /// How much lower or higher the ground may be where a person stands off the middle of the cell.
+    static let level: Float = 0.15
 
     public let low: SIMD3<Float>, high: SIMD3<Float>
     let columns, rows, tiles, width, depth, capacity: Int
@@ -54,9 +58,11 @@ public final class Surface {
     private let touched: UnsafeMutablePointer<UInt8>
 
     /// Nodes whose ways changed in the last update, by class. Consumers read them before the next one.
+    /// `Surface.moved` is set where the floor or a neighbour is another one than before, not merely a way open or shut.
+    static let moved: Int32 = 1 << 30
     private(set) var changed: [[Int32]] = [[], [], []]
     /// Tiles whose columns were sampled again in the last update.
-    public private(set) var rebuiltTiles = 0
+    public private(set) var rebuiltTiles = 0, sampledCells = 0
 
     private enum Phase: Int { case sample, fitSmall, straightSmall, diagonalSmall, fitGiant, straightGiant, diagonalGiant }
     private static let phases = 7
@@ -246,12 +252,13 @@ public final class Surface {
 
     private func run(_ solids: any Solids) {
         for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }
-        rebuiltTiles = marked[0].count
+        rebuiltTiles = marked[0].count; sampledCells = 0
         let small = Int((max(rules[0].radius, rules[1].radius) / Self.cell + 1).rounded(.up))
         let large = Int((rules[2].radius / Self.cell).rounded(.up))
         // The giants' first phase grows from the same samples.
         for i in 0..<marked[0].count {
             let t = Int(marked[0][i]), r = rects[t], ox = (t % columns) << 4, oy = (t / columns) << 4
+            sampledCells += (Int(r.z) - Int(r.x) + 1) * (Int(r.w) - Int(r.y) + 1)
             mark(.fitGiant, ox + Int(r.x) - large, oy + Int(r.y) - large, ox + Int(r.z) + large, oy + Int(r.w) + large)
         }
         each(.sample, then: .fitSmall, grow: small) { t, x, y in sample(solids, t, x, y) }
@@ -287,13 +294,13 @@ public final class Surface {
             if i < 0 {
                 let s = directory[tile * Self.floors + r]; if s < 0 { break }
                 let n = Int(s) << 8 | (y & 15) << 4 | (x & 15)
-                if floor[n] != Self.nothing { floor[n] = Self.nothing; roof[n] = Self.nothing; water[n] = 0; touched[n] = 7 }
+                if floor[n] != Self.nothing { floor[n] = Self.nothing; roof[n] = Self.nothing; water[n] = 0; touched[n] = 0x77 }
                 continue
             }
             let n = sheet(tile, r) << 8 | (y & 15) << 4 | (x & 15)
             let f = Int16((found.0[i] * Self.scale).rounded()), c = Int16(min(32000, (found.1[i] * Self.scale).rounded(.down)))
             let wet = UInt8(max(0, min(255, (((level ?? -500) - found.0[i]) * 16).rounded(.up))))
-            if floor[n] == Self.nothing || abs(Int32(floor[n]) - Int32(f)) > 16 || (wet == 0) != (water[n] == 0) { touched[n] = 7 }
+            if floor[n] == Self.nothing || abs(Int32(floor[n]) - Int32(f)) > 16 || (wet == 0) != (water[n] == 0) { touched[n] = 0x77 }
             floor[n] = f; roof[n] = c; water[n] = wet
         }
     }
@@ -316,8 +323,8 @@ public final class Surface {
                 if clear(solids, p, z, rule.radius, rule) { bits |= 1 << UInt8(c); continue }
                 guard c == 0 else { continue }
                 for k in 0..<24 {
-                    let a = Self.tries[k]
-                    if clear(solids, p + Self.shift(a), z, rule.radius, rule) { bits |= 1; at = a; break }
+                    let a = Self.tries[k], q = p + Self.shift(a)
+                    if clear(solids, q, z, rule.radius, rule), abs(solids.support([q.x, q.y, z + rule.over]).z - z) <= Self.level { bits |= 1; at = a; break }
                 }
             }
             if (bits ^ fit[n]) & 3 != 0 { touched[n] |= 3 }
@@ -388,7 +395,7 @@ public final class Surface {
                     withUnsafeMutableBytes(of: &bits) { $0[c] |= 1 << UInt8(d) }
                 }
             }
-            if ranks != near[n << 1 | group] { near[n << 1 | group] = ranks; touched[n] |= mine }
+            if ranks != near[n << 1 | group] { near[n << 1 | group] = ranks; touched[n] |= mine | mine << 4 }
             for c in classes {
                 let b = withUnsafeBytes(of: bits) { $0[c] }, at = n * 3 + c
                 if b != open[at] & 0x55 { touched[n] |= 1 << UInt8(c); open[at] = open[at] & 0xAA | b }
@@ -405,10 +412,10 @@ public final class Surface {
     /// Nothing solid on the way between two standing places.
     private func sweep(_ solids: any Solids, _ a: Int, _ b: Int, _ c: Int) -> Bool {
         let rise = abs(Int32(floor[a]) - Int32(floor[b]))
-        if (fit[a] | fit[b]) >> UInt8(3 + c) & 1 != 0, rise <= 4, c == 1 || (anchor[a] | anchor[b]) == 0 { return true }
+        if (fit[a] & fit[b]) >> UInt8(3 + c) & 1 != 0, rise <= 4, c == 1 || (anchor[a] | anchor[b]) == 0 { return true }
         let p = spot(a, person: c == 0), q = spot(b, person: c == 0), z = Float(max(floor[a], floor[b])) / Self.scale
         // Ordered ends, so both sides of a way get the same answer to the last bit.
-        let (s, e) = a < b ? (p, q) : (q, p)
+        let (s, e) = (p.y, p.x) < (q.y, q.x) ? (p, q) : (q, p)
         for t: Float in [0.5, 0.25, 0.75] where !clear(solids, s + (e - s) * t, z, rules[c].radius, rules[c]) { return false }
         return true
     }
@@ -421,7 +428,7 @@ public final class Surface {
             if n < 0 {
                 let s = directory[((y >> 4) * columns + (x >> 4)) * Self.floors + r]; if s < 0 { break }
                 let m = Int(s) << 8 | (y & 15) << 4 | (x & 15)
-                for c in classes where touched[m] >> UInt8(c) & 1 != 0 { changed[c].append(Int32(m)); touched[m] &= ~(1 << UInt8(c)) }
+                for c in classes where touched[m] >> UInt8(c) & 1 != 0 { note(m, c) }
                 continue
             }
             var ranks = near[n << 1 | group], masks: (UInt8, UInt8, UInt8) = (0, 0, 0)
@@ -439,14 +446,17 @@ public final class Surface {
                     withUnsafeMutableBytes(of: &masks) { $0[c] |= 1 << UInt8(d) }
                 }
             }
-            let moved = ranks != near[n << 1 | group]
-            near[n << 1 | group] = ranks
+            if ranks != near[n << 1 | group] { near[n << 1 | group] = ranks; touched[n] |= giant ? 0x44 : 0x33 }
             for c in classes {
                 let at = n * 3 + c, b = open[at] & 0x55 | withUnsafeBytes(of: masks) { $0[c] }
-                if b != open[at] || moved || touched[n] >> UInt8(c) & 1 != 0 {
-                    open[at] = b; touched[n] &= ~(1 << UInt8(c)); changed[c].append(Int32(n)) }
+                if b != open[at] || touched[n] >> UInt8(c) & 1 != 0 { open[at] = b; note(n, c) }
             }
         }
+    }
+
+    private func note(_ n: Int, _ c: Int) {
+        changed[c].append(Int32(n) | (touched[n] >> UInt8(4 + c) & 1 != 0 ? Self.moved : 0))
+        touched[n] &= ~(0x11 << UInt8(c))
     }
 
     // MARK: Comparison
