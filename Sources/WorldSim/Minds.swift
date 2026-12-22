@@ -202,7 +202,7 @@ final class Life {
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
         // Struck hard one reels; the living also flinch from less.
-        if minds[i].act != .held, damage >= 40 || living && damage >= 20 { letGo(f, i); begin(f, i, .stagger, damage >= 40 ? 8 : 4); order(f, i, .zero); c.posture[i] = .staggered }
+        if minds[i].act != .held, damage >= (living ? 20 : 30) { letGo(f, i); begin(f, i, .stagger, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4); order(f, i, .zero); c.posture[i] = .staggered }
     }
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.

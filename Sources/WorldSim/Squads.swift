@@ -177,8 +177,8 @@ extension Life {
         let c = f.c, s = Int(minds[i].squad), p = c.place[i], z = c.height[i]
         guard s < squadCount, c.health[i] < 170, !minds[i].has(Mind.helped), minds[i].act == .none || minds[i].act == .stagger, squads[s].threat < 14,
               c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]), c.infection[i] == 0 else { return }
-        var best = -1, near: Float = 1.8
-        f.grid.near(p, 1.8) { k in
+        var best = -1, near: Float = 2.5
+        f.grid.near(p, 2.5) { k in
             guard k != i, Self.isArmed(c.kind[k]), minds[k].side == minds[i].side, minds[k].generation == c.generation[k], minds[k].act == .none, !minds[k].has(Mind.lame),
                   c.flags[k].isDisjoint(with: [.airborne, .stray, .limp]), c.posture[k] != .down, c.posture[k] != .rising else { return true }
             let d = simd_distance(p, c.place[k]); if d < near { near = d; best = k }
@@ -207,7 +207,7 @@ extension Life {
         let c = f.c
         guard let j = target(f, i), minds[j].act == .dragged, Int(minds[j].target) == i else { minds[i].act = .none; minds[i].target = -1; return }
         let p = c.place[i], to = minds[i].post - p, far = simd_length(to), rope = p - c.place[j], l = simd_length(rope)
-        if done || far < 0.35 || l > 1.9 { minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
+        if done || far < 0.35 || l > 2.8 { minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
         order(f, i, l > 0.7 ? .zero : to / far * 0.75); c.posture[i] = .walking; if l > 0.05 { f.turn(i, -rope, 0.4) }
         order(f, j, l > 0.4 ? rope / l * min(1.1, (l - 0.4) * 5) : .zero); c.posture[j] = .pinned; if l > 0.05 { f.turn(j, rope, 0.3) }
     }

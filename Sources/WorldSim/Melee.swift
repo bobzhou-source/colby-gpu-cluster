@@ -5,8 +5,9 @@ import VoxelEngine
 extension Life {
     /// Steps from raising the arms to contact, after a miss or a blow, from grip to bite, and lying in wait before turning.
     static let windup = 10, recovery = 15, bite = 24
-    /// Of a hundred who are bitten while one holds them, how many go to the ground.
-    static let falling: UInt64 = 55
+    /// Of a hundred who are bitten while one holds them, how many go to the ground; what a bite does to them there; of a hundred
+    /// tries, how many shake one pair of hands off.
+    static let falling: UInt64 = 85, teeth = 80, freed = 22
     static let arm: Float = 0.5, hold: Float = 0.62
 
     func melee(_ f: Frame, _ w: CrowdWorld) {
@@ -93,7 +94,7 @@ extension Life {
         // Those who stand for a gigabyte turn nobody and are not turned: their number is measured.
         if f.c.infection[j] == 0, w.sides.group(i, f.c.generation[i]) == nil, w.sides.group(j, f.c.generation[j]) == nil { f.c.infection[j] = 1 }
         let to = f.c.place[j] - f.c.place[i], far = simd_length(to), z = f.c.height[j] + (minds[j].has(Mind.pinned) ? 0.14 : 0.48)
-        hurt(f, w, j, 45, push: .zero, .bite, at: SIMD3(f.c.place[j].x, f.c.place[j].y, z), along: far > 0.01 ? SIMD3(to.x, to.y, 0) / far : [0, 0, -1])
+        hurt(f, w, j, minds[j].has(Mind.pinned) ? Self.teeth : 45, push: .zero, .bite, at: SIMD3(f.c.place[j].x, f.c.place[j].y, z), along: far > 0.01 ? SIMD3(to.x, to.y, 0) / far : [0, 0, -1])
         minds[i].bleed(3)
         guard f.c.posture[j] != .dead, minds[j].act == .held else { letGo(f, i); begin(f, i, .recover, Self.recovery * 2); return }
         // Down they go together, and it does not let go again by itself.
@@ -108,7 +109,7 @@ extension Life {
         c.posture[i] = down ? .pinned : .grabbed; order(f, i, .zero); c.stride[i] &+= 2600
         if minds[i].grip == 0 { rise(f, i, 5); return }
         guard (f.step &+ UInt64(i)) % 10 == 0 else { return }
-        let odds = (Self.isArmed(c.kind[i]) ? 45 : 22) / (Int(minds[i].grip) * (down ? 2 : 1))
+        let odds = Self.freed / (Int(minds[i].grip) * (down ? 2 : 1))
         guard draw(f, i, 5) % 100 < UInt64(odds) else { return }
         f.grid.near(c.place[i], Self.hold) { k in
             guard minds[k].act == .grabbing, Int(minds[k].target) == i, minds[k].targetGeneration == c.generation[i] else { return true }
