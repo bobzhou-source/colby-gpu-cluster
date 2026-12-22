@@ -4264,7 +4264,7 @@ final class CityEngineFeed {
   private var land: SceneChange?
   private var plan: (layout: UUID, observation: UUID, plan: CityRenderPlan)?
   private var cityKey: CityKey?, plotKeys: [Int: PlotKey] = [:], isleKeys: [Int: IsleKey] = [:], stillKey: StillKey?, streetKey: StreetKey?, forestKey: ForestKey?, layout: UUID?
-  private var groundSnow: UInt32?, plotTick = SIMD2(-1, -1), touched: Set<UInt16> = [], specimens: [Int: Int] = [:], propHosts: [String?] = []
+  private var groundSnow: UInt32?, plotTick = SIMD2(-1, -1), touched: Set<UInt16> = [], specimens: [Int: Int] = [:], rooted: [Cell: [Int]] = [:], wounds: [Int: UInt64] = [:], propHosts: [String?] = []
   /// What turns, blinks or waves on one plot, and the plumes that rise from it until it is rebuilt.
   private var gear: [Int: Gear] = [:], fixed: [Cell: [Plume]] = [:], motion: [(Step) -> Void] = []
   private struct Gear { let bounds: CGRect, moves: [(Step) -> Void]; var resting = false }
@@ -4293,7 +4293,7 @@ final class CityEngineFeed {
       let plots = input.scape.plots
       propHosts = input.paths.placement.props.map { prop in prop.z < CityScale.plotSlabHeight ? nil : plots.first { !$0.isCivic && $0.footprint.contains(CGPoint(x: prop.x, y: prop.y)) }?.id }
       for c in members.keys { build(c) {} }
-      members.removeAll(); gear.removeAll(); fixed.removeAll(); plotKeys.removeAll(); isleKeys.removeAll(); touched.removeAll() }
+      members.removeAll(); gear.removeAll(); fixed.removeAll(); plotKeys.removeAll(); isleKeys.removeAll(); touched.removeAll(); rooted.removeAll(); wounds.removeAll() }
     let s = timed("setup") { step(input) }, world = s.world, plots = input.scape.sortedPlots
     if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t) }
     if groundSnow != world.field.snowEpoch { groundSnow = world.field.snowEpoch; build(.ground) { ground(s) } }
@@ -4311,9 +4311,10 @@ final class CityEngineFeed {
         var here = s; here.r.sitePoses[p.id] = pose
         site(i, p) { build(.isle(i)) { isle(here, p) } }
       } else if asked { let key = PlotKey(s, p)
-        guard cityChanged || plotKeys[i] != key else { continue }
-        plotKeys[i] = key; changed = true
-        site(i, p) { build(.plot(i)) { plot(s, p); exhausts(s, p) } } } } }
+        guard cityChanged || plotKeys[i] != key || wounds[i] != wound(s, i) else { continue }
+        plotKeys[i] = key; changed = true; rooted[.plot(i)] = nil
+        site(i, p) { build(.plot(i)) { plot(s, p); exhausts(s, p) } }
+        wounds[i] = wound(s, i) } } }
     timed("gear") { turn(s, plots.count) }
     timed("moving") { build(.moving) { moving(s) } }
     timed("cast") { build(.cast) { cast(s) } }
@@ -4373,6 +4374,10 @@ final class CityEngineFeed {
       for id in old where slots[id]?.cell == c && slots[id]?.turn != turn { slots[id] = nil; out.append(.remove(id)) } }
     members[c] = fresh }
   /// Rebuild one site. Its plumes stay as they are, and its moving parts keep turning, until the next rebuild.
+  /// How the trees that stand on a plot are doing. They burn and fall on their own, with nothing wrong with the building.
+  private func wound(_ s: Step, _ plot: Int) -> UInt64 { let f = s.world.fixtures; var h: UInt64 = 0xcbf29ce484222325
+    for i in rooted[.plot(plot)] ?? [] { for v in [Float(f.x[i]).bitPattern, Float(f.w[i]).bitPattern, UInt32(s.world.field.burnt[f.entries[i].cell])] { h = (h ^ UInt64(v)) &* 0x100000001b3 } }
+    return h }
   private func site(_ i: Int, _ p: CityPlot, _ body: () -> Void) { let before = plumes; plumes = []; motion = []
     body()
     fixed[.gear(i)] = plumes; plumes = before
@@ -4589,6 +4594,7 @@ extension CityEngineFeed {
     let hit = CityHitTarget.tree(x: t.x, y: t.y, z: CGFloat(p.z) + species.height(own) / 2, bloomingCherry: own.isBlooming(speciesKey: own.speciesKey(lollipop: formal)))
     // The painter looks a specimen up where it was planted; island trees were asked for in deck coordinates and never matched.
     if tilt == .zero, local == nil, let i = fixtures.fixture(at: t.worldFoot), fixtures.entries[i].kind == .tree {
+      if kind == .plotTree { rooted[cell, default: []].append(i) }
       let e = fixtures.entries[i], x = Float(fixtures.x[i]), b = Float(field.burnt[e.cell]) / 255, down = fixtures.w[i]
       if x != 1 || b > 0 || down > 0 {
         let h = Int((5 * Structure.treeHeight(x)).rounded()), f = Int((4 * Structure.foliage(x, char: b)).rounded()), c = Int((3 * b).rounded()), a = Int((3 * Curve.ss(0.6, 0, x)).rounded())
