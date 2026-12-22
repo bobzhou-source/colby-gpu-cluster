@@ -128,7 +128,7 @@ final class Picture {
         var coat: SIMD3<Float>, legs: SIMD3<Float>, skin = SIMD3<Float>(0.86, 0.66, 0.5)
         if horde { coat = SIMD3(0.36, 0.5, 0.24) + lit; legs = [0.25, 0.3, 0.2]; skin = [0.56, 0.78, 0.36] }
         else if armed { coat = m.side == 2 ? SIMD3(0.62, 0.22, 0.18) : SIMD3(0.2, 0.36, 0.68); legs = coat * 0.6; if kind == .heavy { coat *= 0.75 } }
-        else { coat = [SIMD3(0.92, 0.84, 0.7), SIMD3(0.88, 0.62, 0.42), SIMD3(0.8, 0.78, 0.84)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
+        else { coat = [SIMD3(0.96, 0.9, 0.8), SIMD3(0.95, 0.62, 0.2), SIMD3(0.9, 0.42, 0.5)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
         if posture == .dead { coat *= 0.6; skin *= 0.7 }
         let f = world.frame.facing(i), a = SIMD3(f.x, f.y, 0), s = SIMD3(f.y, -f.x, 0), up = SIMD3<Float>(0, 0, 1)
         dim([p.x, p.y, world.solids.support([p.x, p.y, p.z + 0.3]).z], 0.17)
@@ -151,6 +151,8 @@ final class Picture {
             box(head + up * 0.045 - SIMD3(0.075, 0.075, 0), head + up * 0.045 + SIMD3(0.075, 0.075, 0.045), coat * 0.7)
             let reload = m.act == .reload, grip = neck - up * (reload ? 0.12 : 0.02) + a * 0.12, tip = grip + a * 0.24 + up * (reload ? 0.14 : 0) - (posture == .aiming || reload ? .zero : up * 0.12)
             limb(neck + s * 0.09 - up * 0.03, grip, 0.03, coat); limb(neck - s * 0.09 - up * 0.03, grip + a * 0.1, 0.03, coat); limb(grip - a * 0.08, tip, 0.02, [0.09, 0.09, 0.11])
+        } else if posture == .running, !horde {     // Arms up: whoever has no weapon and runs is not part of the fight.
+            for k: Float in [-1, 1] { limb(neck + s * 0.1 * k - up * 0.03, neck + s * 0.15 * k + a * swing * k + up * 0.2, 0.032, skin) }
         } else {
             let out: Float = posture == .striking ? 0.24 : (horde ? 0.16 : 0.02), fall: Float = posture == .striking ? 0.02 : (horde ? 0.1 : 0.2)
             limb(neck + s * 0.1 - up * 0.03, neck + s * 0.1 + a * (out + swing) - up * fall, 0.03, skin); limb(neck - s * 0.1 - up * 0.03, neck - s * 0.1 + a * (out - swing) - up * fall, 0.03, skin)
@@ -218,6 +220,9 @@ func still(_ name: String, _ folder: String, _ cuts: [String]) {
         let v = cut.split(separator: ":").map { Float($0)! }, p = Picture(Shot(at: [v[1], v[2], 0], zoom: v[3]))
         while t < Int(v[0] * 30) { scene.step(); scene.settle(); t += 1; if t > Int(v[0] * 30) - 4 { p.draw(scene.world, scene.box) } }
         p.draw(scene.world, scene.box); save(p.image(), "\(folder)/\(name)-\(Int(v[0]))-\(Int(v[3])).png")
+        let c = scene.world.store.columns, folk = (0..<scene.world.store.rows).filter { c.flags[$0].contains(.alive) && c.kind[$0] == .civilian }
+        var how: [String: Int] = [:], fears: [Double] = []; for i in folk { how["\(c.posture[i])", default: 0] += 1; fears.append(Double(c.fear[i])) }
+        print("civilians: \(folk.count) \(how.sorted { $0.key < $1.key }), fear median \(fears.at(0.5)), beyond the wall \(folk.filter { c.place[$0].y < 60 }.count), y median \(folk.map { Double(c.place[$0].y) }.at(0.5)), goals \((0..<scene.world.spotCount).map { k in folk.filter { Int(c.goal[$0]) == k }.count }), spot fear \((0..<scene.world.spotCount).map { scene.world.spots[$0].fear })")
         print("still: \(v[0]) s, \(scene.world.life.tally), chunks \(scene.world.life.chunkCount), giants", scene.world.life.giants.map { $0[0] })
     }
 }

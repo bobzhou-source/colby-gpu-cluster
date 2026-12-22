@@ -274,6 +274,17 @@ final class BrickSolidsTests: XCTestCase {
             XCTAssertEqual(odd, 0, what); XCTAssertEqual(f.count, g.count, what); XCTAssertEqual(off, 0, what); XCTAssertEqual(r, t, what) }
     }
 
+    /// BRICK_BENCH=1: what a step costs on bricks against the same city as plain boxes.
+    func testBenchBricksAgainstBoxes() throws {
+        guard ProcessInfo.processInfo.environment["BRICK_BENCH"] != nil else { throw XCTSkip("set BRICK_BENCH=1") }
+        let box = BoxWorld(), base = truth(box, 9000), bricks = SolidWorld(bake: nil); bricks.apply(Self.city(box)); let clock = ContinuousClock()
+        for (what, solids) in [("boxes", box as any Solids), ("bricks", bricks as any Solids), ("boxes again", BoxWorld() as any Solids)] {
+            let w = CrowdWorld(solids: solids, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 12_000, threads: 1); var t: [Double] = []
+            for step in 0..<960 { var input = SimInput(truth: base); if step == 480 { input.cues = [.outbreak(at: [40, 23, 0], count: 2000)] }; let d = clock.measure { w.step(input) }; if step >= 60 { t.append(Double(d.components.attoseconds) * 1e-15) } }
+            func say(_ a: ArraySlice<Double>) -> String { let v = a.sorted(); return String(format: "median %.2f p95 %.2f worst %.2f", v[v.count / 2], v[v.count * 95 / 100], v.last!) }
+            print("BRICKBENCH \(what): \(w.population) people; quiet \(say(t[..<420])) ms; with an outbreak \(say(t[420...])) ms; survey \(w.opening)") }
+    }
+
     /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.
     func testAHoleTheSimulationMakesIsAWay() {
         let solid = SolidWorld(bake: nil), scene = Self.city(BoxWorld()); solid.apply(scene)
