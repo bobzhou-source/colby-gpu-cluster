@@ -255,6 +255,13 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
 
     func bounds(_ number: Int) -> (low: SIMD3<Float>, high: SIMD3<Float>) { locked { guard let f = units[number]?.frame else { return (.zero, .zero) }; return (SIMD3<Float>(f.low), SIMD3<Float>(f.high)) } }
 
+    private func brickRow(_ u: Unit) -> [Int] {
+        switch u.source {
+        case .ready(let m): return (0..<Bricks.levels).map { Int(m.levels[$0].shape.bricks) }
+        case .building: return (0..<Bricks.levels).map { let d = u.frame.dims($0); return max(1, d.x * d.y + d.y * d.z + d.x * d.z) } } }
+    func bricks(_ number: Int, level: Int) -> Int { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return 0 }; return brickRow(u)[level] } }
+    func brickCounts(_ numbers: [Int]) -> [Int: [Int]] { locked { var out: [Int: [Int]] = [:]; for n in numbers where out[n] == nil { out[n] = units[n].map { self.brickRow($0) } ?? [Int](repeating: 0, count: Bricks.levels) }; return out } }
+    var brickCapacity: Int { capacity[1] }
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { guard let u = units[number] else { return (0, Bricks.coarsest) }
         wake(); u.idle = false; u.base?.idle = false; if u.entries[5] == nil { settle(u) }
         let l = min(max(level, 0), Bricks.coarsest)

@@ -48,6 +48,12 @@ protocol BrickStore: AnyObject {
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int)
     /// Called once per frame: what is on screen, and what the view would like, most urgent first. Loads in the background.
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame: Int)
+    /// Bricks one level occupies. 0 when the model is not defined.
+    func bricks(_ number: Int, level: Int) -> Int
+    /// Six level sizes for each number, read under one lock. Missing numbers are all zeros.
+    func brickCounts(_ numbers: [Int]) -> [Int: [Int]]
+    /// Brick slots this pool was sized for. The level planner stays inside it.
+    var brickCapacity: Int { get }
 
     /// Copy-on-write damage. Returns the private model that replaces `number` for this one instance, and the touched box in level-0 voxels.
     /// Runs off the drawing thread; the old bricks stay valid until the new number is used.

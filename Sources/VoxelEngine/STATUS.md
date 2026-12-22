@@ -13,7 +13,8 @@ Branch `engine-core`, worktree `/tmp/cgc-e-core`. Contract: `Contract.swift`. Me
 
 ## Open
 - People as ordinary instances cost too much at fit: 162 walkers take 3 to 4.3 ms of GPU time. The crowd path is meant to replace them.
-- A full relight at fit (lightning) takes about 8 ms, with single frames above 16 ms.
+- A lightning flash sets `changes.light` and relights every tile. Not retimed this pass.
+- Fit no longer asks for a sub-pixel brick, and when the wanted set does not fit the pool the smaller models step one coarser together. Measured on `city.bricks` (8,058 models, 130 MB pool, 369,924 brick budget): level 0 of everything is 5,459,728 bricks; after the planner, 362,052 bricks, the 1,008 largest models at level 2 and the rest at level 3, none left at level 5. The 256 MB file is the same models, not a reason to grow the pool.
 - Ground damage: only instances can be damaged. Ink must be dropped where the ground is no longer the original.
 - Crowds: `CrowdBody` is defined; step buffers, pose sheets, the shadow mask and picking are not written. The experiment is `/tmp/cgc-gpu-proto/engine/Crowd.metal`.
 - `Instance.opacity` only switches between shown and hidden.
