@@ -109,7 +109,7 @@ final class PathTests: XCTestCase {
             var columns: [[(z: Float, roof: Float)]] = []
             for j in 0..<n { for i in 0..<n { columns.append(Self.floors(y, middle(i, j))) } }
             var shifts: [SIMD2<Float>] = []
-            for j in -2...2 { for i in -2...2 where i != 0 || j != 0 { shifts.append(SIMD2(Float(i) * 0.125, Float(j) * 0.125)) } }
+            for j in -2...2 { for i in -2...2 where i != 0 || j != 0 { shifts.append(SIMD2(Float(i) * Surface.shiftStep, Float(j) * Surface.shiftStep)) } }
             shifts.sort { a, b in
                 let u = simd_length_squared(a), v = simd_length_squared(b)
                 return u != v ? u < v : (a.y != b.y ? a.y < b.y : a.x < b.x) }
@@ -142,9 +142,9 @@ final class PathTests: XCTestCase {
                     for m in at[v * n + u] { let b = places[m]
                         guard facing(k, v * n + u) == b.z, facing(m, a.y * n + a.x) == a.z, abs(a.z - b.z) <= rule.step else { continue }
                         let z = max(a.z, b.z)
-                        if size != .giant, ![0.25, 0.5, 0.75].allSatisfy({ (t: Float) in
+                        if size != .giant, !stride(from: 0.125, to: 1, by: 0.125).allSatisfy({ (t: Float) in
                             let q = a.stand + (b.stand - a.stand) * t, ground = y.support([q.x, q.y, z + 0.3]).z
-                            return fits(q, z) && ground >= z - rule.step - 0.02 && ground <= min(a.z, b.z) + rule.step + 0.02 }) { continue }
+                            return fits(q, ground) && ground >= z - rule.step - 0.02 && ground <= min(a.z, b.z) + rule.step + 0.02 }) { continue }
                         ways[k].append(m); ways[m].append(k)
                     } } }
             for k in places.indices where patch[k] < 0 {
@@ -192,21 +192,24 @@ final class PathTests: XCTestCase {
     /// Walk by the field alone and touch nothing. A body here has no contact solver to help it.
     private func walk(_ y: Yard, _ f: Fields, _ goal: GoalID, _ size: SizeClass, from start: Int, _ deepest: inout Float) -> Bool {
         let rule: BodyRule = [.person, .vehicle, .giant][Int(size.rawValue)], stride: Float = size == .giant ? 0.1 : 0.05
-        // Feet are a quarter of a unit across: they bridge a crack.
+        // The ground under the middle carries the body; only over a crack do the feet, a quarter of a unit across, hold it up.
         func ground(_ p: SIMD3<Float>) -> Float {
             let feet: [SIMD3<Float>] = [.zero, [0.12, 0, 0], [-0.12, 0, 0], [0, 0.12, 0], [0, -0.12, 0]]
+            let under = y.support(p).z
+            if under >= p.z - 2 * rule.over - 0.05 { return under }
             return feet.map { y.support(p + $0).z }.max()! }
         var p = f.surface.position(of: start, size: size)
         for _ in 0..<4000 {
             guard let h = f.heading(from: p, goal: goal, size: size) else { print("DEBUG nil at", p, "from", last); return false }
             if h == .zero { return f.distance(from: p, goal: goal, size: size) == 0 }; last = p; turns = (turns.1, turns.2, h)
             p.x += h.x * stride; p.y += h.y * stride
-            let n = f.surface.under(p); if n < 0 { return false }
-            p.z = size == .giant ? Float(f.surface.floor[n]) / 64 : ground([p.x, p.y, p.z + rule.over + 0.05])
-            guard size != .giant else { if !f.surface.fits(n, size) { return false }; continue }
+            if size == .giant { // Too tall for the capsule test: he must stay on cells where his boots fit.
+                let n = f.surface.own(p, size); if n < 0 { return false }
+                p.z = Float(f.surface.floor[n]) / 64; continue }
+            p.z = ground([p.x, p.y, p.z + rule.over + 0.05])
             var slack: Float = 0.001
             while slack < 0.2, !y.free([p.x, p.y, p.z + rule.over], rule.radius, rule.height - rule.over, slack: slack) { slack += 0.01 }
-            deepest = max(deepest, slack - 0.001)
+            if slack - 0.001 > deepest { deepest = slack - 0.001; print("DEBUG touch", deepest, p, turns, last) }
         }
         print("DEBUG stuck at", p, turns); return false
     }
