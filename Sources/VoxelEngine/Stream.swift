@@ -263,6 +263,18 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard k >= 0, let e = u.entries[k] else { return (0, Bricks.coarsest) }
         e.stamp = max(e.stamp, frame); return (e.record, k) } }
 
+    /// How full the pool would be with these levels loaded, 1 = its fullest buffer has no room left. Far views run out of palette
+    /// and close ones of grid long before bricks, so a plan must ask for all four. Coarsest levels stay and are always counted.
+    func fill(_ want: [Int: Int]) -> Float { locked {
+        var sum = [0, 0, 0, 0], seen = Set<ObjectIdentifier>(), levels: [ObjectIdentifier: UInt8] = [:]
+        func add(_ u: Unit, _ k: Int) { let id = ObjectIdentifier(u); guard levels[id, default: 0] & 1 << UInt8(k) == 0 else { return }; levels[id, default: 0] |= 1 << UInt8(k)
+            if case .ready(let m) = u.source { let a = ask(m.levels[k].shape); for i in 0..<4 { sum[i] += a[i] } } }
+        for u in contents.values where !u.idle { add(u, Bricks.coarsest) }
+        for (n, level) in want { guard let u = units[n], level >= 0, level < Bricks.levels else { continue }; add(u.base ?? u, level)
+            // a damaged copy has a grid of its own and the bricks a blow has changed
+            if let b = u.base, !u.patches[level].isEmpty, seen.insert(ObjectIdentifier(u)).inserted, case .ready(let m) = b.source { sum[0] += Int(m.levels[level].shape.cells); sum[1] += u.patches[level].count; for p in u.patches[level].values { sum[2] += p.paints.count } } }
+        return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
+
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { locked {
         wake(); frame = max(frame, now); queue.removeAll(keepingCapacity: true)
         for (i, list) in [shown, wanted].enumerated() { for w in list { guard let u = units[w.number], w.level >= 0, w.level <= Bricks.coarsest else { continue }; u.idle = false
