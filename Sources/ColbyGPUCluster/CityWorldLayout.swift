@@ -4397,7 +4397,7 @@ final class CityEngineFeed {
     if travelled > 0 || was.yaw != next.yaw { out.append(.move(id, to: at, yaw: next.yaw, duration: interval)) } }
 
   // MARK: Models
-  private func model(_ key: String, lamps: RoomEmissionMask? = nil, dropping sheet: ClosedRange<Float>? = nil, _ build: () -> CityVoxelStack) -> ModelID {
+  private func model(_ key: String, lamps: RoomEmissionMask? = nil, dropping sheet: ClosedRange<Float>? = nil, only: Bool = false, _ build: () -> CityVoxelStack) -> ModelID {
     if lamps == nil, models[key] != nil { return key }
     var stack: CityVoxelStack?, name = key
     if let lamps { // Only lamps the model really has may tell two versions of it apart.
@@ -4409,7 +4409,7 @@ final class CityEngineFeed {
       if models[name] != nil { return name } }
     let s = stack ?? build()
     models[name] = .init(stamp: turn, outline: s.drawsOutline); modelsBuilt += 1
-    out.append(.define(name, s.engineBoxes(lamps: lamps ?? .empty, dropping: sheet)))
+    out.append(.define(name, s.engineBoxes(lamps: lamps ?? .empty, sheet: sheet, only: only)))
     return name }
   private func model(_ m: CityRenderer.Model) -> ModelID { model(m.key, m.build) }
   /// Poses keep arriving for as long as people walk. Past this many, the ones nobody has worn for a while go.
@@ -4454,6 +4454,9 @@ final class CityEngineFeed {
     let z = Float(size), lean = (s.wind * 16).rounded() / 16
     plume(name, index * 2, .fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength: strength, rate: 1)
     plume(name, index * 2 + 1, .smoke, p + .init(0, 0, 0.74 * z), Self.at(1.7 * lean * size, -0.94 * lean * size, 5.1 * size), 0.55 * size, 1.07 * size, strength: strength * 0.8, rate: 0.18) }
+  /// Loose lights of one size, drifting up within `reach` on every side of `p`.
+  private func motes(_ name: String, _ p: SIMD3<Float>, size: Double, over reach: SIMD3<Float>, strength: Double, rate: Double, color: UInt32) {
+    plume(name, .glow, p, reach, size, 0, strength: strength, rate: rate, color: color) }
   private func beam(_ name: String, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ r0: Double, _ r1: Double, _ color: UInt32, _ strength: Double) {
     plume(name, .glow, a, b - a, r0, r1, strength: strength, rate: 0, color: color) }
 }
@@ -4806,9 +4809,11 @@ extension CityEngineFeed {
     func put(_ kind: Kind, _ name: String, _ i: Int, _ m: ModelID, _ q: SIMD3<Float>, yaw: Int = 0, scale: CGFloat = 1, snow: UInt8 = 0, solid: Bool = true, casts: Bool = true, flat: Bool = false) {
       place(kind, "\(name).\(id)", i, m, q, yaw: yaw, scale: scale, tilt: tilt, snow: snow, casts: casts, solid: solid, flat: flat, hit: hit) }
     let fall = pose.waterfall, falls = (fall?.dropTexels ?? 0) > 0, body = r.engineIsland(p, pose, waterfall: falls), middle = at(p.footprint.cityCenter, pose.deckZ)
-    // The engine floods what lies below the bay, so a wreck brings no painted sheet of its own.
+    // The dark water standing in a wreck's own hollows stays level while the deck tilts, a hair above the bay so the two never fight.
     let sheet = Float(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded())
-    put(.island, "island", 0, model(body.model.key, dropping: pose.wreck8 >= 4 ? (sheet - 1.5)...(sheet + 1.5) : nil, body.model.build), middle, scale: CityScale.islandScale, flat: true)
+    let level = (sheet - 1.5)...(sheet + 1.5), sunk = pose.wreck8 >= 4
+    put(.island, "island", 0, model(body.model.key, dropping: sunk ? level : nil, body.model.build), middle, scale: CityScale.islandScale, flat: true)
+    if sunk { place(.island, "pool." + id, model(body.model.key + ".pool", dropping: level, only: true, body.model.build), at(p.footprint.cityCenter, CanyonTerrain.waterZ + 0.01 - CGFloat(sheet) * CityScale.pitch(CityScale.islandScale)), scale: CityScale.islandScale, casts: false, hit: hit) }
     let site = r.power.sites[id]
     if !crashed, plan != nil, site?.health != nil || site?.idleDestroyed == true, wear > 0 { typealias Lot = CitySiteSuccession
       let v = cityStableByteHash(id) & 3, w = CityScale.texels(p.w / Lot.scale), d = CityScale.texels(p.d / Lot.scale), layout = wear.footingsOnly ? type : nil
@@ -4828,7 +4833,7 @@ extension CityEngineFeed {
         if let fall, falls { let span = Double(Props.islandSpillHalfWidth(depth: body.d)) / Double(CityScale.density(CityScale.islandScale)), load = s.field.mood.cpuLoadByPlotID[id] ?? 0
           let lip = at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ); plume("falls." + id, .spray, lip, at(fall.impact) - lip, span * 0.6, span * 0.8, strength: 0.9, rate: 1 + 1.4 * load) } } }
     if economy.powered, pose.powered, !s.frame.directives.shroud { let tap = pose.site.powerAnchor // The spring that feeds a running machine.
-      plume("spring." + id, .glow, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), .init(0, 0, 2.4), 0.8, 0, strength: 0.5 * (0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes), rate: 0.23, color: 0x5CE7B2) }
+      motes("spring." + id, Self.at(tap.x, tap.y, CanyonTerrain.waterZ), size: 0.1, over: .init(1.1, 1.1, 2.4), strength: 0.32 + 0.24 * Double(pose.load) + 0.26 * s.frame.fantasy.golem.runes, rate: 0.23, color: 0x5CE7B2) }
     guard let plan else { return }
     let word = AccretionWord(axes: s.field.directives.sites[id]?.axes ?? .zero), top = type.halls.max { $0.roofH < $1.roofH }
     for (i, mass) in plan.masses.enumerated() { switch mass.form {
@@ -5219,8 +5224,9 @@ extension CityEngineFeed {
     if g.restoration > 0.025, let o = g.location, let site = g.recoverySite, let p = s.input.scape.plots.first(where: { $0.footprint.contains(site) }) { let z = s.r.engineSurfaceZ(p)
       for i in 0..<7 { let a = CGFloat(i) * 2.39996, d = CGFloat(17 + i % 3 * 5) / 10, q = CGPoint(x: o.x + d * cos(a), y: o.y + d * sin(a)); if p.footprint.contains(q) { fern(i + 12, at(q, z), g.restoration, CityScale.scorchedFernScale, g.restoration) } } }
     guard !s.frame.directives.shroud else { return }
-    plume("golem.dust", .glow, spot(.init(x: 1.6, y: 6.5)), .init(0, 0, 5), 8, 0, strength: 0.48 + 0.52 * g.bloom, rate: 0.29, color: 0x39D9AB)
-    let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { plume("golem.aura", .glow, titan, Self.at(0, 0, CityScale.titanHeight * 0.4), Double(CityScale.titanRadius) * 0.4, 0, strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
+    motes("golem.dust", spot(.init(x: 1.6, y: 6.5)), size: 0.22, over: Self.at(10.5, 4.2, 5), strength: 0.48 + 0.52 * g.bloom, rate: 0.29, color: 0x39D9AB)
+    let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { let r = CityScale.titanRadius * 0.45
+      motes("golem.aura", titan, size: 0.18, over: Self.at(r, r, CityScale.titanHeight * 0.36), strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
 
   private func crews(_ s: Step) { let w = s.world, beat = s.still ? 0 : w.beat, field = w.field
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }

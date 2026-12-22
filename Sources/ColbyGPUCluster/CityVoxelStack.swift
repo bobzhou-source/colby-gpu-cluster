@@ -563,13 +563,13 @@ extension CityVoxelStack {
     /// The model as engine boxes, in authored order: where faces coincide the later box still wins.
     /// Lamps are settled here with the rule the stamp shader used. One building mixes several lamp colours and
     /// dims them in quarters, which an on/off bit per group cannot say.
-    /// `dropping` leaves out glass at that height: the engine's water replaces painted sheets.
-    func engineBoxes(lamps: RoomEmissionMask = .empty, dropping sheet: ClosedRange<Float>? = nil) -> [VoxelEngine.Box] {
+    /// `sheet` is the height of water painted in glass: left out, or with `only` the one thing kept.
+    func engineBoxes(lamps: RoomEmissionMask = .empty, sheet: ClosedRange<Float>? = nil, only: Bool = false) -> [VoxelEngine.Box] {
         let source = boxes.count > 20_000 ? joined().boxes : boxes
         var out: [VoxelEngine.Box] = []
         out.reserveCapacity(source.count)
         for b in source {
-            if let sheet, b.material == .glass, b.emission == 0, sheet.contains(b.low.z), sheet.contains(b.high.z) { continue }
+            if let sheet, (b.material == .glass && b.emission == 0 && sheet.contains(b.low.z) && sheet.contains(b.high.z)) != only { continue }
             let group = Int(b.emissionGroup)
             out.append(.init(low: b.low, high: b.high, normal: b.normal,
                              color: group == 0 ? b.color : lamps.color(group, reflective: b.color),
