@@ -91,6 +91,7 @@ public final class Surface {
         floor = Self.reserve(n); roof = Self.reserve(n); water = Self.reserve(n); fit = Self.reserve(n); anchor = Self.reserve(n)
         open = Self.reserve(n * 3); near = Self.reserve(n * 2); touched = Self.reserve(n)
         rects = Self.reserve(tiles * Self.phases)
+        answers = .allocate(capacity: Self.batch * 256); answers.initialize(repeating: Answer(), count: Self.batch * 256)
         bottom = .allocate(capacity: tiles); bottom.initialize(repeating: low.z, count: tiles)
         for i in 0..<tiles * Self.floors { directory[i] = -1 }
         for i in 0..<tiles * Self.phases { rects[i] = [255, 255, 0, 0] }
@@ -102,7 +103,7 @@ public final class Surface {
     }
 
     deinit {
-        bottom.deallocate(); rules.deallocate(); directory.deallocate(); sheetTile.deallocate(); sheetRank.deallocate(); floor.deallocate(); roof.deallocate()
+        answers.deallocate(); bottom.deallocate(); rules.deallocate(); directory.deallocate(); sheetTile.deallocate(); sheetRank.deallocate(); floor.deallocate(); roof.deallocate()
         water.deallocate(); fit.deallocate(); anchor.deallocate(); open.deallocate(); near.deallocate(); touched.deallocate(); rects.deallocate()
     }
 
@@ -242,6 +243,29 @@ public final class Surface {
         run(solids)
     }
 
+    func save(_ w: inout SurveyWriter) {
+        for v in [columns, rows, sheets, droppedFloors] { w.put(v) }
+        w.put(directory, tiles * Self.floors); w.put(sheetTile, sheets); w.put(sheetRank, sheets)
+        w.put(floor, nodes); w.put(roof, nodes); w.put(water, nodes); w.put(fit, nodes); w.put(anchor, nodes); w.put(open, nodes * 3); w.put(near, nodes * 2)
+    }
+    /// False leaves a surface nobody may use.
+    func load(_ r: inout SurveyReader) -> Bool {
+        guard r.get() == columns, r.get() == rows, let count = r.get(), let dropped = r.get(), tiles...capacity ~= count else { return false }
+        sheets = count; droppedFloors = dropped
+        guard r.get(directory, tiles * Self.floors), r.get(sheetTile, sheets), r.get(sheetRank, sheets), r.get(floor, nodes), r.get(roof, nodes), r.get(water, nodes),
+              r.get(fit, nodes), r.get(anchor, nodes), r.get(open, nodes * 3), r.get(near, nodes * 2) else { return false }
+        // Every sheet belongs where the directory says, and the other way round.
+        for i in 0..<tiles * Self.floors where directory[i] != -1 { let s = Int(directory[i]); guard s >= 0, s < sheets, Int(sheetTile[s]) * Self.floors + Int(sheetRank[s]) == i else { return false } }
+        for s in 0..<sheets { guard sheetTile[s] >= 0, Int(sheetTile[s]) < tiles, sheetRank[s] < Self.floors, directory[Int(sheetTile[s]) * Self.floors + Int(sheetRank[s])] == s else { return false } }
+        rebuilds += 1
+        return true
+    }
+    /// Sample `regions` again, where the solids are not as they were when this surface was saved.
+    func resume(_ solids: any Solids, _ regions: [(low: SIMD3<Float>, high: SIMD3<Float>)]) {
+        waiting = regions; revision = solids.revision
+        while !waiting.isEmpty { update(solids, limit: 64) }
+    }
+
     /// Edits seen but not taken in yet, oldest first.
     private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
     var hasWaiting: Bool { !waiting.isEmpty }
@@ -302,21 +326,52 @@ public final class Surface {
             sampledCells += (Int(r.z) - Int(r.x) + 1) * (Int(r.w) - Int(r.y) + 1)
             mark(.fitGiant, ox + Int(r.x) - large, oy + Int(r.y) - large, ox + Int(r.z) + large, oy + Int(r.w) + large)
         }
-        each(.sample, then: .fitSmall, grow: small) { t, x, y in sample(solids, t, x, y) }
-        each(.fitSmall, then: .straightSmall, grow: 1) { _, x, y in measure(solids, x, y) }
-        each(.straightSmall, then: .diagonalSmall, grow: 1) { _, x, y in link(solids, x, y, giant: false) }
-        each(.diagonalSmall, then: .reportSmall, grow: 1) { _, x, y in corner(solids, x, y, giant: false) }
+        each(.sample, then: .fitSmall, grow: small, ask: { t, x, y, out in look(solids, t, x, y, &out) }, write: { t, x, y, a in store(t, x, y, a) })
+        // Whether a body fits is written to the cell itself and nowhere else.
+        each(.fitSmall, then: .straightSmall, grow: 1, ask: { _, x, y, _ in measure(solids, x, y) }, write: { _, _, _, _ in })
+        each(.straightSmall, then: .diagonalSmall, grow: 1, ask: { _, x, y, out in link(solids, x, y, giant: false, &out) }, write: { _, x, y, a in tie(x, y, 0, a, giant: false) })
+        each(.diagonalSmall, then: .reportSmall, grow: 1, ask: { _, x, y, out in corner(solids, x, y, giant: false, &out) }, write: { _, x, y, a in tie(x, y, 1, a, giant: false) })
         each(.reportSmall, then: nil, grow: 0) { _, x, y in report(x, y, 0..<2) }
         each(.fitGiant, then: .straightGiant, grow: 1) { _, x, y in measureGiant(x, y) }
-        each(.straightGiant, then: .diagonalGiant, grow: 1) { _, x, y in link(solids, x, y, giant: true) }
-        each(.diagonalGiant, then: .reportGiant, grow: 1) { _, x, y in corner(solids, x, y, giant: true) }
+        each(.straightGiant, then: .diagonalGiant, grow: 1) { _, x, y in var a = Answer(); link(solids, x, y, giant: true, &a); tie(x, y, 0, a, giant: true) }
+        each(.diagonalGiant, then: .reportGiant, grow: 1) { _, x, y in var a = Answer(); corner(solids, x, y, giant: true, &a); tie(x, y, 1, a, giant: true) }
         each(.reportGiant, then: nil, grow: 0) { _, x, y in report(x, y, 2..<3) }
     }
 
     private func middle(_ x: Int, _ y: Int) -> SIMD2<Float> { SIMD2(low.x, low.y) + (SIMD2(Float(x), Float(y)) + 0.5) * Self.cell }
 
+    // Asking the bricks takes nearly all the time, and any number of threads may ask. So the answers for a batch of tiles are
+    // gathered side by side, and then written down one by one in the order of the tiles, whatever the number of threads.
+
+    /// Threads to ask with; one when nil.
+    var workers: Workers?
+    /// What one cell's questions came to: floors, ceilings and water of a column, or the ways to two neighbours.
+    private struct Answer { var low = SIMD8<Float>.zero, high = SIMD8<Float>.zero, water: Float = -500, count: Int32 = 0
+        var to = (SIMD4<Int32>(repeating: -1), SIMD4<Int32>(repeating: -1)), ways = (SIMD4<UInt8>.zero, SIMD4<UInt8>.zero), asked = (false, false) }
+    private static let batch = 32
+    private let answers: UnsafeMutablePointer<Answer>
+
+    /// `each`, with the questions apart from the writing.
+    private func each(_ phase: Phase, then next: Phase?, grow: Int, ask: (Int, Int, Int, inout Answer) -> Void, write: (Int, Int, Int, Answer) -> Void) {
+        let total = marked[phase.rawValue].count; var from = 0
+        while from < total {
+            let n = min(Self.batch, total - from), first = from
+            func one(_ k: Int) {
+                let t = Int(marked[phase.rawValue][first + k]), r = rects[phase.rawValue * tiles + t], ox = (t % columns) << 4, oy = (t / columns) << 4
+                for y in Int(r.y)...Int(r.w) { for x in Int(r.x)...Int(r.z) { ask(t, ox + x, oy + y, &answers[k << 8 | y << 4 | x]) } }
+            }
+            if let workers { workers.run(n, one) } else { for k in 0..<n { one(k) } }
+            for k in 0..<n {
+                let t = Int(marked[phase.rawValue][first + k]), r = rects[phase.rawValue * tiles + t], ox = (t % columns) << 4, oy = (t / columns) << 4
+                for y in Int(r.y)...Int(r.w) { for x in Int(r.x)...Int(r.z) { write(t, ox + x, oy + y, answers[k << 8 | y << 4 | x]) } }
+            }
+            from += n
+        }
+        each(phase, then: next, grow: grow) { _, _, _ in }
+    }
+
     /// Find the floors of one column from the sky down.
-    private func sample(_ solids: any Solids, _ tile: Int, _ x: Int, _ y: Int) {
+    private func look(_ solids: any Solids, _ tile: Int, _ x: Int, _ y: Int, _ out: inout Answer) {
         let p = middle(x, y), deepest = bottom[tile], least: Float = 0.5
         var found = (SIMD8<Float>(repeating: 0), SIMD8<Float>(repeating: 0)), count = 0
         var from = high.z, ceiling = Float(500)
@@ -330,8 +385,12 @@ public final class Surface {
             ceiling = solids.trace(from: [p.x, p.y, q], to: [p.x, p.y, z])?.point.z ?? z
             from = q
         }
+        out.low = found.0; out.high = found.1; out.count = Int32(count); out.water = solids.water(at: p) ?? -500
+    }
+
+    private func store(_ tile: Int, _ x: Int, _ y: Int, _ answer: Answer) {
+        let count = Int(answer.count), found = (answer.low, answer.high), level = answer.water
         if count > Self.floors { droppedFloors += count - Self.floors }
-        let level = solids.water(at: p)
         for r in 0..<Self.floors {
             let i = count - 1 - r
             if i < 0 {
@@ -342,7 +401,7 @@ public final class Surface {
             }
             let n = sheet(tile, r) << 8 | (y & 15) << 4 | (x & 15)
             let f = Int16((found.0[i] * Self.scale).rounded()), c = Int16(min(32000, (found.1[i] * Self.scale).rounded(.down)))
-            let wet = UInt8(max(0, min(255, (((level ?? -500) - found.0[i]) * 16).rounded(.up))))
+            let wet = UInt8(max(0, min(255, ((level - found.0[i]) * 16).rounded(.up))))
             if floor[n] == Self.nothing || abs(Int32(floor[n]) - Int32(f)) > 16 || (wet == 0) != (water[n] == 0) { touched[n] = 0x77 }
             floor[n] = f; roof[n] = c; water[n] = wet
         }
@@ -429,7 +488,8 @@ public final class Surface {
     }
 
     /// Open or shut the straight ways from this column to its neighbours at +x and +y, from both ends at once.
-    private func link(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool) {
+    private func link(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool, _ out: inout Answer) {
+        out.asked = (false, false)
         for d in stride(from: 0, to: 4, by: 2) {
             let nx = x + Way.dx(d), ny = y + Way.dy(d)
             guard nx < width, ny < depth else { continue }
@@ -440,12 +500,13 @@ public final class Surface {
                 guard m >= 0, facing(m, x, y, giant: giant) == n else { continue }
                 to[r] = Int32(m); ways[r] = passable(solids, n, m, giant: giant)
             }
-            join(x, y, nx, ny, d, to, ways, giant: giant)
+            if d < 2 { out.to.0 = to; out.ways.0 = ways; out.asked.0 = true } else { out.to.1 = to; out.ways.1 = ways; out.asked.1 = true }
         }
     }
 
     /// Diagonals towards +y. One is open only when both ways round its corner are, so nobody cuts through a wall's edge.
-    private func corner(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool) {
+    private func corner(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool, _ out: inout Answer) {
+        out.asked = (false, false)
         let classes = giant ? 2..<3 : 0..<2
         for d in stride(from: 1, to: 4, by: 2) {
             let nx = x + Way.dx(d), ny = y + Way.dy(d), e = d + 1
@@ -464,8 +525,14 @@ public final class Surface {
                 }
                 if ways[r] != 0 { ways[r] &= passable(solids, n, Int(to[r]), giant: giant) }
             }
-            join(x, y, nx, ny, d, to, ways, giant: giant)
+            if d < 2 { out.to.0 = to; out.ways.0 = ways; out.asked.0 = true } else { out.to.1 = to; out.ways.1 = ways; out.asked.1 = true }
         }
+    }
+
+    /// Write down what `link` (`first` 0) or `corner` (1) found out.
+    private func tie(_ x: Int, _ y: Int, _ first: Int, _ a: Answer, giant: Bool) {
+        if a.asked.0 { join(x, y, x + Way.dx(first), y + Way.dy(first), first, a.to.0, a.ways.0, giant: giant) }
+        if a.asked.1 { join(x, y, x + Way.dx(first + 2), y + Way.dy(first + 2), first + 2, a.to.1, a.ways.1, giant: giant) }
     }
 
     /// Write one way of every floor in a column, and the same way back, noting what differs from before.
