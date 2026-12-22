@@ -1786,8 +1786,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
         life = SimDriver(.init(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
-            world.withCrowd { rows in _ = crowd.step(capacity: max(rows.count, 12_000), at: time, duration: duration) { out in
-                rows.withMemoryRebound(to: CrowdBody.self) { _ = out.update(fromContentsOf: $0) }; return rows.count } }
+            crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
         }, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; box.withLockUnchecked { [crowd = world.crowd] in $0.crowd = crowd } }

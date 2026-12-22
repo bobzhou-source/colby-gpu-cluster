@@ -17,6 +17,8 @@ public struct CityGround: Sendable, Equatable {
 /// Every method may be called from any thread and returns at once: only the step itself takes time, and it has its own queue.
 public final class SimDriver: @unchecked Sendable { // `inbox` is behind its lock; everything marked so belongs to `queue`
     public static let dt = 1.0 / 30
+    /// Rows the crowd may use.
+    public static let capacity = 24_000
     public struct Hooks: Sendable {
         /// The clock frames are drawn by.
         public var now: @Sendable () -> Double
@@ -24,7 +26,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         public var calendar: @Sendable () -> Double
         /// A finished step: show it from `time` on, blended over `duration` seconds; zero is a cut. On the simulation's queue.
         public var show: @Sendable (_ world: any Simulation, _ time: Double, _ duration: Double) -> Void
-        public var make: @Sendable (any Solids, CityGround) -> any Simulation = { CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, threads: 2) }
+        public var make: @Sendable (any Solids, CityGround) -> any Simulation = { CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2) }
         public init(now: @escaping @Sendable () -> Double, calendar: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) * 1e-9 },
                     show: @escaping @Sendable (any Simulation, Double, Double) -> Void) { (self.now, self.calendar, self.show) = (now, calendar, show) }
     }

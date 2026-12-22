@@ -11,6 +11,7 @@ final class DriverTests: XCTestCase {
         var focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, details: [BodyDetail] = [], events: [SimEvent] = [], stateHash: UInt64 = 0
         func step(_ input: SimInput) { steps += 1; cues += input.cues.count; events = blows; blows = []; if takes > 0 { Thread.sleep(forTimeInterval: takes) } }
         func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R { body(.init(start: nil, count: 0)) }
+        func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int { 0 }
         func wake(after seconds: Double, input: SimInput) { woken.append(seconds); step(input) }
     }
     private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
