@@ -32,6 +32,8 @@ public final class Fields: Pathing {
 
     // Scratch for the one field being worked on.
     private let distance, before: UnsafeMutablePointer<Int32>, way: UnsafeMutablePointer<UInt8>, known: UnsafeMutablePointer<UInt32>
+    /// Between one way and the next: the direction for each of the 64 pairs.
+    private let leans: UnsafeMutablePointer<SIMD2<Float>>
     private let calm, crowdNow: UnsafeMutablePointer<UInt8>
     private var epoch: UInt32 = 0, visited = Pile(), trail = Pile(), recheck = Pile()
     private var stage = Stage.idle, plane = 0, cursor = 0, orphanCount = 0, whole = false
@@ -49,6 +51,8 @@ public final class Fields: Pathing {
         generations = Surface.reserve(Self.slots); doubtful = Surface.reserve(Self.slots * 3)
         wanted = .allocate(capacity: Self.slots * 3)
         for i in 0..<Self.slots * 3 { (wanted + i).initialize(to: Atomic(0)) }
+        leans = Surface.reserve(64)
+        for d in 0..<8 { for e in 0..<8 { let u = Self.unit(d) + Self.unit(e); leans[d << 3 | e] = simd_length(u) > 0.1 ? simd_normalize(u) : Self.unit(d) } }
         distance = Surface.reserve(n); before = Surface.reserve(n); way = Surface.reserve(n); known = Surface.reserve(n); calm = Surface.reserve(n); crowdNow = Surface.reserve(n)
     }
 
@@ -58,7 +62,7 @@ public final class Fields: Pathing {
         for p in spareWays { p.deallocate() }; for p in spareLengths { p.deallocate() }; for p in spareCrowds { p.deallocate() }
         table.deallocate(); lengths.deallocate(); generations.deallocate(); doubtful.deallocate()
         wanted.deinitialize(count: Self.slots * 3); wanted.deallocate()
-        distance.deallocate(); before.deallocate(); way.deallocate(); known.deallocate(); calm.deallocate(); crowdNow.deallocate()
+        leans.deallocate(); distance.deallocate(); before.deallocate(); way.deallocate(); known.deallocate(); calm.deallocate(); crowdNow.deallocate()
         visited.free(); trail.free(); recheck.free(); ring.free(); seeds.free()
     }
 
@@ -173,9 +177,7 @@ public final class Fields: Pathing {
         // With room on every side the exact place in the cell does not matter: keep it, and lean into the next turn.
         if c < 2, own >= 0, mask & surface.open[m * 3 + c] == 255, (surface.fit[n] & surface.fit[m]) >> UInt8(3 + c) & 1 != 0 {
             let e = Int(Self.read(ways, m)) - 1
-            let v = Self.unit(d); if e < 0 || e > 7 { return v }
-            let u = v + Self.unit(e)
-            return u * (1 / simd_length(u))
+            return leans[e < 0 || e > 7 ? d * 9 : d << 3 | e]
         }
         // Tight: hold to the line between the two standing places, which was tested for this body.
         let a = surface.spot(n, person: c == 0), b = surface.spot(m, person: c == 0), ab = b - a, q = SIMD2(p.x, p.y)
@@ -380,8 +382,10 @@ public final class Fields: Pathing {
     /// Spread outwards from the seeds, nearest first. Whole numbers and a fixed rule for ties make the result independent of the
     /// order, so a repaired field equals a new one bit for bit.
     @inline(__always) private func settle(_ limit: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>, _ length: (Int) -> Int32) -> Int {
-        let giant = c == 2, surface = surface, open = surface.open, distance = distance, way = way
-        var used = 0
+        // Everything the loop touches is copied out of the object: checked access to a class costs more than the work itself.
+        let steps = surface.steps(giant: c == 2), open = surface.open, water = surface.water, distance = distance, way = way
+        var used = 0, ring = ring, seeds = seeds, front = front
+        defer { self.ring = ring; self.seeds = seeds; self.front = front }
         while used < limit {
             var n = 0, t = Self.far
             if ring.bits != 0 { t = front + ring.gap(from: front) }
@@ -396,7 +400,7 @@ public final class Fields: Pathing {
             var mask = open[n * 3 + c]
             while mask != 0 {
                 let d = mask.trailingZeroBitCount; mask &= mask - 1
-                let m = surface.across(n, d, giant: giant), old = length(m), sum = t + Way.cost(d) + extra(m, crowd)
+                let m = steps.across(n, d), old = length(m), sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet)
                 if sum < old { distance[m] = sum; way[m] = UInt8(d ^ 4) + 1; ring.push(sum, Int32(m)) }
                 else if sum == old, way[m] != Way.arrived, Self.rank(m, d ^ 4) < Self.rank(m, Int(way[m]) - 1) { way[m] = UInt8(d ^ 4) + 1 }
             }

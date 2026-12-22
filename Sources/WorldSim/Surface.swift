@@ -66,8 +66,8 @@ public final class Surface {
     /// Tiles whose columns were sampled again in the last update.
     public private(set) var rebuiltTiles = 0, sampledCells = 0
 
-    private enum Phase: Int { case sample, fitSmall, straightSmall, diagonalSmall, fitGiant, straightGiant, diagonalGiant }
-    private static let phases = 7
+    private enum Phase: Int { case sample, fitSmall, straightSmall, diagonalSmall, reportSmall, fitGiant, straightGiant, diagonalGiant, reportGiant }
+    private static let phases = 9
     private let rects: UnsafeMutablePointer<SIMD4<UInt8>>
     private var marked: [[Int32]] = Array(repeating: [], count: phases)
 
@@ -128,14 +128,23 @@ public final class Surface {
         return ((t - row * columns) << 4 | n & 15, row << 4 | (n >> 4) & 15)
     }
 
-    /// The node across way `d`. Only asked of ways that are open or being judged.
-    @inline(__always) func across(_ n: Int, _ d: Int, giant: Bool) -> Int {
-        let s = n >> 8, x = (n & 15) + Way.dx(d), y = ((n >> 4) & 15) + Way.dy(d)
-        let rank = Int(near[n << 1 | (giant ? 1 : 0)] >> UInt16(d * 2)) & 3
-        if (x | y) & ~15 == 0, rank == Int(sheetRank[s]) { return s << 8 | y << 4 | x }
-        let t = Int(sheetTile[s]) + (x >> 4) + (y >> 4) * columns
-        return Int(directory[t * Self.floors + rank]) << 8 | (y & 15) << 4 | (x & 15)
+    /// What it takes to step from node to node, for loops that keep it in registers.
+    struct Steps {
+        let directory, sheetTile: UnsafeMutablePointer<Int32>, sheetRank: UnsafeMutablePointer<UInt8>, near: UnsafeMutablePointer<UInt16>
+        let columns: Int, group: Int
+
+        @inline(__always) func across(_ n: Int, _ d: Int) -> Int {
+            let s = n >> 8, x = (n & 15) + Way.dx(d), y = ((n >> 4) & 15) + Way.dy(d)
+            let rank = Int(near[n << 1 | group] >> UInt16(d * 2)) & 3
+            if (x | y) & ~15 == 0, rank == Int(sheetRank[s]) { return s << 8 | y << 4 | x }
+            let t = Int(sheetTile[s]) + (x >> 4) + (y >> 4) * columns
+            return Int(directory[t * Surface.floors + rank]) << 8 | (y & 15) << 4 | (x & 15)
+        }
     }
+    @inline(__always) func steps(giant: Bool) -> Steps {
+        Steps(directory: directory, sheetTile: sheetTile, sheetRank: sheetRank, near: near, columns: columns, group: giant ? 1 : 0) }
+    /// The node across way `d`. Only asked of ways that are open or being judged.
+    @inline(__always) func across(_ n: Int, _ d: Int, giant: Bool) -> Int { steps(giant: giant).across(n, d) }
 
     /// Where a body of this class stands in the cell.
     @inline(__always) func spot(_ n: Int, person: Bool) -> SIMD2<Float> {
@@ -268,10 +277,12 @@ public final class Surface {
         each(.sample, then: .fitSmall, grow: small) { t, x, y in sample(solids, t, x, y) }
         each(.fitSmall, then: .straightSmall, grow: 1) { _, x, y in measure(solids, x, y) }
         each(.straightSmall, then: .diagonalSmall, grow: 1) { _, x, y in link(solids, x, y, giant: false) }
-        each(.diagonalSmall, then: nil, grow: 0) { _, x, y in corner(solids, x, y, giant: false) }
+        each(.diagonalSmall, then: .reportSmall, grow: 1) { _, x, y in corner(solids, x, y, giant: false) }
+        each(.reportSmall, then: nil, grow: 0) { _, x, y in report(x, y, 0..<2) }
         each(.fitGiant, then: .straightGiant, grow: 1) { _, x, y in measureGiant(x, y) }
         each(.straightGiant, then: .diagonalGiant, grow: 1) { _, x, y in link(solids, x, y, giant: true) }
-        each(.diagonalGiant, then: nil, grow: 0) { _, x, y in corner(solids, x, y, giant: true) }
+        each(.diagonalGiant, then: .reportGiant, grow: 1) { _, x, y in corner(solids, x, y, giant: true) }
+        each(.reportGiant, then: nil, grow: 0) { _, x, y in report(x, y, 2..<3) }
     }
 
     private func middle(_ x: Int, _ y: Int) -> SIMD2<Float> { SIMD2(low.x, low.y) + (SIMD2(Float(x), Float(y)) + 0.5) * Self.cell }
@@ -389,91 +400,114 @@ public final class Surface {
         return best
     }
 
+    /// Open or shut the straight ways from this column to its neighbours at +x and +y, from both ends at once.
     private func link(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool) {
-        let classes = giant ? 2..<3 : 0..<2, group = giant ? 1 : 0, mine: UInt8 = giant ? 4 : 3
-        for r in 0..<Self.floors {
-            let n = node(x, y, rank: r)
-            if n < 0 { closed(x, y, r, giant: giant); continue }
-            var ranks = near[n << 1 | group], bits: (UInt8, UInt8, UInt8) = (0, 0, 0)
-            for d in stride(from: 0, to: 8, by: 2) {
-                let nx = x + Way.dx(d), ny = y + Way.dy(d)
+        for d in stride(from: 0, to: 4, by: 2) {
+            let nx = x + Way.dx(d), ny = y + Way.dy(d)
+            guard nx < width, ny < depth else { continue }
+            var to = SIMD4<Int32>(repeating: -1), ways = SIMD4<UInt8>.zero
+            for r in 0..<Self.floors {
+                let n = node(x, y, rank: r); if n < 0 { break }
                 let m = facing(n, nx, ny, giant: giant)
                 guard m >= 0, facing(m, x, y, giant: giant) == n else { continue }
-                ranks = ranks & ~(3 << UInt16(d * 2)) | UInt16(sheetRank[m >> 8]) << UInt16(d * 2)
-                let rise = Float(abs(Int32(floor[n]) - Int32(floor[m]))) / Self.scale
-                for c in classes where (fit[n] & fit[m]) >> UInt8(c) & 1 != 0 && rise <= rules[c].step {
-                    guard giant || sweep(solids, n, m, c) else { continue }
-                    withUnsafeMutableBytes(of: &bits) { $0[c] |= 1 << UInt8(d) }
-                }
+                to[r] = Int32(m); ways[r] = passable(solids, n, m, giant: giant)
             }
-            if ranks != near[n << 1 | group] { near[n << 1 | group] = ranks; touched[n] |= mine | mine << 4 }
-            for c in classes {
-                let b = withUnsafeBytes(of: bits) { $0[c] }, at = n * 3 + c
-                if b != open[at] & 0x55 { touched[n] |= 1 << UInt8(c); open[at] = open[at] & 0xAA | b }
-            }
+            join(x, y, nx, ny, d, to, ways, giant: giant)
         }
     }
 
-    private func closed(_ x: Int, _ y: Int, _ r: Int, giant: Bool) {
-        let s = directory[((y >> 4) * columns + (x >> 4)) * Self.floors + r]; guard s >= 0 else { return }
-        let n = Int(s) << 8 | (y & 15) << 4 | (x & 15)
-        if giant { open[n * 3 + 2] = 0; near[n << 1 | 1] = 0 } else { open[n * 3] = 0; open[n * 3 + 1] = 0; near[n << 1] = 0 }
-    }
-
-    /// Nothing solid on the way between two standing places, and ground under it.
-    private func sweep(_ solids: any Solids, _ a: Int, _ b: Int, _ c: Int) -> Bool {
-        let p = spot(a, person: c == 0), q = spot(b, person: c == 0)
-        let za = Float(floor[a]) / Self.scale, zb = Float(floor[b]) / Self.scale
-        // Ordered ends, so both sides of a way get the same answer to the last bit.
-        let (s, e) = (p.y, p.x) < (q.y, q.x) ? (p, q) : (q, p)
-        // Room all round both ends covers the way between them when it is level.
-        let roomy = floor[a] == floor[b] && (fit[a] & fit[b]) >> UInt8(3 + c) & 1 != 0
-        for k in 0..<7 {
-            // Halves, quarters, then eighths, so a wall is met early.
-            let t = Float(0x7531_624 >> (4 * k) & 15) / 8, q = s + (e - s) * t
-            // Tested at the height the body will have there: a kerb it clears from above may stop it from below.
-            guard let z = level(solids, q, za, zb, rules[c].step), (roomy && abs(z - za) < 0.01) || clear(solids, q, z, rules[c].radius, rules[c]) else { return false }
-        }
-        return true
-    }
-
-    /// A diagonal is open only when both ways round its corner are, so nobody cuts through a wall's edge.
+    /// Diagonals towards +y. One is open only when both ways round its corner are, so nobody cuts through a wall's edge.
     private func corner(_ solids: any Solids, _ x: Int, _ y: Int, giant: Bool) {
-        let classes = giant ? 2..<3 : 0..<2, group = giant ? 1 : 0
-        for r in 0..<Self.floors {
-            let n = node(x, y, rank: r)
-            if n < 0 {
-                let s = directory[((y >> 4) * columns + (x >> 4)) * Self.floors + r]; if s < 0 { break }
-                let m = Int(s) << 8 | (y & 15) << 4 | (x & 15)
-                for c in classes where touched[m] >> UInt8(c) & 1 != 0 { note(m, c) }
-                continue
-            }
-            var ranks = near[n << 1 | group], masks: (UInt8, UInt8, UInt8) = (0, 0, 0)
-            for d in stride(from: 1, to: 8, by: 2) {
-                let e = (d + 1) & 7
-                var both: UInt8 = 0
-                for c in classes { let o = open[n * 3 + c]; if o >> UInt8(d - 1) & 1 != 0, o >> UInt8(e) & 1 != 0 { both |= 1 << UInt8(c) } }
-                guard both != 0 else { continue }
-                let a = across(n, d - 1, giant: giant), b = across(n, e, giant: giant)
-                for c in classes where both >> UInt8(c) & 1 != 0 {
+        let classes = giant ? 2..<3 : 0..<2
+        for d in stride(from: 1, to: 4, by: 2) {
+            let nx = x + Way.dx(d), ny = y + Way.dy(d), e = d + 1
+            guard nx >= 0, nx < width, ny < depth else { continue }
+            var to = SIMD4<Int32>(repeating: -1), ways = SIMD4<UInt8>.zero
+            for r in 0..<Self.floors {
+                let n = node(x, y, rank: r); if n < 0 { break }
+                for c in classes {
+                    let o = open[n * 3 + c]
+                    guard o >> UInt8(d - 1) & 1 != 0, o >> UInt8(e) & 1 != 0 else { continue }
+                    let a = across(n, d - 1, giant: giant), b = across(n, e, giant: giant)
                     guard open[a * 3 + c] >> UInt8(e) & 1 != 0, open[b * 3 + c] >> UInt8(d - 1) & 1 != 0 else { continue }
                     let m = across(a, e, giant: giant)
-                    guard m == across(b, d - 1, giant: giant), abs(Int32(floor[n]) - Int32(floor[m])) <= Int32(rules[c].step * Self.scale), giant || sweep(solids, n, m, c) else { continue }
-                    ranks = ranks & ~(3 << UInt16(d * 2)) | UInt16(sheetRank[m >> 8]) << UInt16(d * 2)
-                    withUnsafeMutableBytes(of: &masks) { $0[c] |= 1 << UInt8(d) }
+                    guard m == across(b, d - 1, giant: giant) else { continue }
+                    to[r] = Int32(m); ways[r] |= 1 << UInt8(c)
                 }
+                if ways[r] != 0 { ways[r] &= passable(solids, n, Int(to[r]), giant: giant) }
             }
-            if ranks != near[n << 1 | group] { near[n << 1 | group] = ranks; touched[n] |= giant ? 0x44 : 0x33 }
-            for c in classes {
-                let at = n * 3 + c, b = open[at] & 0x55 | withUnsafeBytes(of: masks) { $0[c] }
-                if b != open[at] || touched[n] >> UInt8(c) & 1 != 0 { open[at] = b; note(n, c) }
-            }
+            join(x, y, nx, ny, d, to, ways, giant: giant)
         }
     }
 
-    private func note(_ n: Int, _ c: Int) {
-        changed[c].append(Int32(n) | (touched[n] >> UInt8(4 + c) & 1 != 0 ? Self.moved : 0))
-        touched[n] &= ~(0x11 << UInt8(c))
+    /// Write one way of every floor in a column, and the same way back, noting what differs from before.
+    private func join(_ x: Int, _ y: Int, _ nx: Int, _ ny: Int, _ d: Int, _ to: SIMD4<Int32>, _ ways: SIMD4<UInt8>, giant: Bool) {
+        let here = ((y >> 4) * columns + (x >> 4)) * Self.floors, there = ((ny >> 4) * columns + (nx >> 4)) * Self.floors
+        let from = (y & 15) << 4 | (x & 15), other = (ny & 15) << 4 | (nx & 15)
+        var back = SIMD4<Int32>(repeating: -1), returns = SIMD4<UInt8>.zero
+        for r in 0..<Self.floors {
+            if to[r] >= 0 { let k = Int(sheetRank[Int(to[r]) >> 8]); back[k] = Int32(r); returns[k] = ways[r] }
+            let s = directory[here + r]
+            if s >= 0 { set(Int(s) << 8 | from, d, to[r] < 0 ? -1 : Int(sheetRank[Int(to[r]) >> 8]), ways[r], giant: giant) }
+        }
+        for r in 0..<Self.floors { let s = directory[there + r]; if s >= 0 { set(Int(s) << 8 | other, d ^ 4, Int(back[r]), returns[r], giant: giant) } }
+    }
+
+    private func set(_ n: Int, _ d: Int, _ rank: Int, _ ways: UInt8, giant: Bool) {
+        let at = n << 1 | (giant ? 1 : 0), bit: UInt8 = 1 << UInt8(d)
+        if rank >= 0 {
+            let r = near[at] & ~(3 << UInt16(d * 2)) | UInt16(rank) << UInt16(d * 2)
+            if r != near[at] { near[at] = r; touched[n] |= giant ? 0x44 : 0x33 }
+        }
+        for c in giant ? 2..<3 : 0..<2 {
+            let was = open[n * 3 + c], now = ways >> UInt8(c) & 1 != 0 ? was | bit : was & ~bit
+            if now != was { open[n * 3 + c] = now; touched[n] |= 1 << UInt8(c) }
+        }
+    }
+
+    /// The classes that can go straight from one standing place to the other: a step they can take, ground under it, nothing in the way.
+    private func passable(_ solids: any Solids, _ a: Int, _ b: Int, giant: Bool) -> UInt8 {
+        let rise = Float(abs(Int32(floor[a]) - Int32(floor[b]))) / Self.scale, both = fit[a] & fit[b]
+        if giant { return both & 4 != 0 && rise <= rules[2].step ? 4 : 0 }
+        var ways: UInt8 = 0
+        for c in 0..<2 where both >> UInt8(c) & 1 != 0 && rise <= rules[c].step { ways |= 1 << UInt8(c) }
+        guard ways != 0 else { return 0 }
+        let middle = anchor[a] | anchor[b] == 0
+        if ways & 1 != 0, !middle, sweep(solids, a, b, 1, person: true, roomy: 0) == 0 { ways &= ~1 }
+        let rest = middle ? ways : ways & 2
+        return rest == 0 ? ways : ways & ~rest | sweep(solids, a, b, rest, roomy: floor[a] == floor[b] ? both >> 3 : 0)
+    }
+
+    /// Both classes share the ground they are tested on.
+    private func sweep(_ solids: any Solids, _ a: Int, _ b: Int, _ asked: UInt8, person: Bool = false, roomy: UInt8) -> UInt8 {
+        var ways = asked
+        let p = spot(a, person: person), q = spot(b, person: person), za = Float(floor[a]) / Self.scale, zb = Float(floor[b]) / Self.scale
+        // Ordered ends, so both sides of a way get the same answer to the last bit.
+        let (s, e) = (p.y, p.x) < (q.y, q.x) ? (p, q) : (q, p), top = max(za, zb), bottom = min(za, zb)
+        for k in 0..<7 {
+            // Halves, quarters, then eighths, so a wall is met early.
+            let t = Float(0x7531_624 >> (4 * k) & 15) / 8, at = s + (e - s) * t, z = solids.support([at.x, at.y, top + 0.3]).z
+            for c in 0..<2 where ways >> UInt8(c) & 1 != 0 {
+                let rule = rules[c]
+                // Tested at the height the body will have there: a kerb it clears from above may stop it from below.
+                if z < top - rule.step - 0.02 || z > bottom + rule.step + 0.02
+                    || !(roomy >> UInt8(c) & 1 != 0 && abs(z - za) < 0.01) && !clear(solids, at, z, rule.radius, rule) { ways &= ~(1 << UInt8(c)) }
+            }
+            if ways == 0 { return 0 }
+        }
+        return ways
+    }
+
+    private func report(_ x: Int, _ y: Int, _ classes: Range<Int>) {
+        let at = ((y >> 4) * columns + (x >> 4)) * Self.floors
+        for r in 0..<Self.floors {
+            let s = directory[at + r]; if s < 0 { break }
+            let n = Int(s) << 8 | (y & 15) << 4 | (x & 15)
+            for c in classes where touched[n] >> UInt8(c) & 1 != 0 {
+                changed[c].append(Int32(n) | (touched[n] >> UInt8(4 + c) & 1 != 0 ? Self.moved : 0))
+                touched[n] &= ~(0x11 << UInt8(c))
+            }
+        }
     }
 
     // MARK: Comparison
