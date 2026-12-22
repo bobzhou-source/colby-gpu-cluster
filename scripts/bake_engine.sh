@@ -10,12 +10,12 @@ if [ "${1:-}" = -o ]; then out=${2:?-o needs a path}; shift 2; fi
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cat > "$work/main.swift" <<'SWIFT'
 import Foundation
-let args = CommandLine.arguments, out = URL(fileURLWithPath: args[1]); var models: [String: [Box]] = [:]
+let args = CommandLine.arguments, out = URL(fileURLWithPath: args[1]); var models: [String: BoxList.Entry] = [:]
 func stop(_ s: String) -> Never { FileHandle.standardError.write(Data((s + "\n").utf8)); exit(1) }
 for path in args.dropFirst(2) {
-    guard let list = BoxList.read(URL(fileURLWithPath: path)) else { stop("\(path): not a readable model list") }
-    for m in list { if let b = m.boxes.first(where: { $0.emissionGroup > 255 }) { stop("\(path): \(m.name) uses emission group \(b.emissionGroup); 0...255 are allowed") }; models[m.name] = m.boxes } }
-do { let r = try BakeFile.write(models.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }, to: out, previous: BakeFile(out))
+    guard let list = BoxList.open(URL(fileURLWithPath: path)) else { stop("\(path): not a readable model list") }
+    for m in list { if let b = m.boxes().first(where: { $0.emissionGroup > 255 }) { stop("\(path): \(m.name) uses emission group \(b.emissionGroup); 0...255 are allowed") }; models[m.name] = m } }
+do { let r = try BakeFile.write(models.sorted { $0.key < $1.key }.map(\.value), to: out, previous: BakeFile(out))
     guard BakeFile(out) != nil else { stop("\(out.path): cannot be read back") }
     let ms = r.milliseconds.sorted()
     print("\(models.count) names, \(r.models) different models, \(r.built) built, \(r.bytes) bytes" + (ms.isEmpty ? "" : String(format: "; build ms median %.1f, p95 %.1f, worst %.1f", ms[ms.count / 2], ms[ms.count * 95 / 100], ms.last!)))
