@@ -49,6 +49,7 @@ public final class CrowdSteps: @unchecked Sendable {
     func finished(_ a: Step?, _ b: Step) { lock.withLock { a?.readers -= 1; b.readers -= 1 } }
     /// The newest step on screen, for questions. It is not written again before `finished`.
     func held() -> Step? { lock.withLock { to?.readers += 1; return to } }
+    var isEmpty: Bool { lock.withLock { waiting.isEmpty && to == nil } }
     func isMoving(_ time: Double) -> Bool { lock.withLock { !waiting.isEmpty || to.map { time < $0.start + $0.duration } ?? false } }
     /// Buffers the GPU still reads live on in its own references.
     func sleep() { lock.withLock { (spare, waiting, from, to, made) = ([], [], nil, nil, 0) } }
@@ -123,7 +124,7 @@ final class CrowdPass {
                 poses[i].sheet = Sheet(offset: UInt32(used), size: UInt32(w | h << 16), foot: UInt32(side | up << 16), height: b.high.z); used += cells }
             poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0 { missing = true } }
         if !orders.isEmpty { if sheets == nil { sheets = device.makeBuffer(length: Self.room, options: .storageModePrivate) }; tally.traced += orders.count
-            let e = c.commands.makeComputeCommandEncoder()!; e.label = "crowd poses"; e.setComputePipelineState(tracing); c.use(e); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(sheets, offset: 0, index: 2)
+            let e = c.commands.compute("crowd poses")!; e.setComputePipelineState(tracing); c.use(e); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(sheets, offset: 0, index: 2)
             for var o in orders { e.setBytes(&o, length: MemoryLayout<Order>.stride, index: 3); e.dispatchThreads(MTLSize(width: Int(o.size & 0xFFFF), height: Int(o.size >> 16), depth: 16), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)) }; e.endEncoding() }
         return missing }
     private var latest = 0
@@ -135,7 +136,7 @@ final class CrowdPass {
         let missing = prepare(to, v, world: world, frame: world.frame, c), blank = sheets ?? c.rays
         if depth == nil || depth!.width != target.width || depth!.height != target.height { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: target.width, height: target.height, mipmapped: false); d.usage = .renderTarget; d.storageMode = .memoryless; depth = device.makeTexture(descriptor: d) }
         let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .load; p.colorAttachments[0].storeAction = .store; p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
-        guard let e = c.commands.makeRenderCommandEncoder(descriptor: p) else { return missing }; e.label = "crowd"; c.use(e); tally.drawn = to.count
+        guard let e = c.commands.render("crowd", p) else { return missing }; c.use(e); tally.drawn = to.count
         var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), 0), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
         let tables = [block.put(outfit), block.put(entries), block.put(builds), block.put(runs.map { poses[Int($0)].sheet }), block.put(cloth)], old = from ?? to
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBytes(&V, length: MemoryLayout<View2>.stride, index: 4); e.setFragmentBytes(&V, length: MemoryLayout<View2>.stride, index: 4)

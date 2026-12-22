@@ -38,7 +38,7 @@ final class WaterPass: EnginePass {
     private var fresh = false
 
     func afterTrace(_ c: PassContext) {
-        guard c.tracedCount > 0, let kinds = tiles(c.frame), let e = c.commands.makeComputeCommandEncoder() else { return }
+        guard c.tracedCount > 0, let kinds = tiles(c.frame), let e = c.commands.compute("water mirror") else { return }
         var frame = c.frame
         e.setComputePipelineState(mirror); c.use(e)
         e.setBytes(&frame, length: MemoryLayout<FrameConstants>.stride, index: 0)
