@@ -11,8 +11,16 @@ let package = Package(
         .executable(name: "ColbyGPUCluster", targets: ["ColbyGPUCluster"]),
     ],
     targets: [
+        // The world and its renderer. Knows nothing about clusters, SwiftUI or the app.
+        .target(
+            name: "VoxelEngine",
+            path: "Sources/VoxelEngine",
+            resources: [.copy("Resources")]
+        ),
+        .testTarget(name: "VoxelEngineTests", dependencies: ["VoxelEngine"], path: "Tests/VoxelEngineTests"),
         .executableTarget(
             name: "ColbyGPUCluster",
+            dependencies: ["VoxelEngine"],
             path: "Sources/ColbyGPUCluster",
             resources: [.copy("Scenarios")]
         ),

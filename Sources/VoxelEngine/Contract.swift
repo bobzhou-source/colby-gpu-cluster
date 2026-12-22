@@ -1,0 +1,115 @@
+import CoreGraphics
+import Foundation
+import Metal
+import simd
+
+// The one agreement between the app and the engine. Distances are world units unless a name says texels.
+// +x runs down-right on screen, +y down-left, +z up. Every view ray is parallel; yaw has 16 steps.
+
+public typealias ModelID = String
+public typealias InstanceID = UInt64
+
+public enum Material: UInt8, Sendable, CaseIterable { case matte, stone, wood, glass, metal, slate, foliage, meadow, hardscape }
+
+/// One authored box of a model, in model texels. Later boxes win where faces coincide.
+public struct Box: Sendable, Equatable {
+    public var low, high: SIMD3<Float>, normal: SIMD3<Float>?
+    public var color: UInt32, material: Material, emission: UInt8, emissionGroup: UInt16, ao: UInt8
+    public init(low: SIMD3<Float>, high: SIMD3<Float>, normal: SIMD3<Float>? = nil, color: UInt32, material: Material,
+                emission: UInt8 = 0, emissionGroup: UInt16 = 0, ao: UInt8 = 0) {
+        (self.low, self.high, self.normal, self.color) = (low, high, normal, color)
+        (self.material, self.emission, self.emissionGroup, self.ao) = (material, emission, emissionGroup, ao) }
+}
+
+/// A model standing in the world. Equal instances share one set of bricks until one of them is edited.
+public struct Instance: Sendable, Equatable {
+    public var model: ModelID, position: SIMD3<Float>, yaw: UInt8, scale: Float
+    /// Deck tilt as dz/dx, dz/dy about `position`; zero on the mainland.
+    public var tilt = SIMD2<Float>.zero
+    public var opacity: Float = 1, snow: UInt8 = 0
+    /// One bit per emission group: which rooms and lamps of this instance are lit.
+    public var lit: [UInt64] = []
+    public var castsShadow = true, solid = true
+    /// What a click on this instance selects. Opaque to the engine.
+    public var tag: UInt32 = 0
+    public init(model: ModelID, position: SIMD3<Float>, yaw: UInt8 = 0, scale: Float = 1) {
+        (self.model, self.position, self.yaw, self.scale) = (model, position, yaw, scale) }
+}
+
+public struct Light: Sendable, Equatable {
+    public var position: SIMD3<Float>, color: UInt32, radius, intensity: Float
+    /// Beam heading on the 256-step circle, or nil for a point light.
+    public var beam: UInt8?
+    public init(position: SIMD3<Float>, color: UInt32, radius: Float, intensity: Float, beam: UInt8? = nil) {
+        (self.position, self.color, self.radius, self.intensity, self.beam) = (position, color, radius, intensity, beam) }
+}
+
+/// Everything the sky decides. The app fills it from its palette; the engine never invents weather.
+public struct Sky: Sendable, Equatable {
+    public var sun = SIMD3<Float>(0, 0, 1), sunColor = SIMD3<Float>(1, 1, 1), ambient = SIMD3<Float>(0.4, 0.4, 0.4), mist = SIMD3<Float>(0.8, 0.85, 0.9)
+    public var night: Float = 0, snow: Float = 0, wet: Float = 0, overcast: Float = 0, flash: Float = 0, shadowOpacity: Float = 0.3
+    public var wind = SIMD2<Float>.zero, rain: Float = 0, snowfall: Float = 0, ash: Float = 0
+    public init() {}
+}
+
+/// Damage and repair. The picture, shadows, solidity and walkability all follow from the same edit.
+public enum Edit: Sendable, Equatable {
+    case sphere(center: SIMD3<Float>, radius: Float, char: Bool)
+    case box(low: SIMD3<Float>, high: SIMD3<Float>, char: Bool)
+    /// Give voxels back, lowest first; 1 restores the authored model.
+    case restore(fraction: Float)
+}
+
+/// A translucent volume: smoke, steam, spray, dust, fire, magic.
+public struct Plume: Sendable, Equatable {
+    public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow }
+    public var id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float
+    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float) {
+        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate) = (id, kind, base, reach, radius, strength, rate) }
+}
+
+/// The only way the world changes. An empty list means nothing moved and no frame is due.
+public enum SceneChange: Sendable {
+    case define(ModelID, [Box])
+    case put(InstanceID, Instance)
+    /// Arrive at `to` when `duration` has passed; the GPU moves it at display rate in between.
+    case move(InstanceID, to: SIMD3<Float>, yaw: UInt8, duration: Float)
+    case remove(InstanceID)
+    case edit(InstanceID, Edit)
+    case lights([Light])
+    case sky(Sky)
+    case plumes([Plume])
+    /// Ground heights in world units, row-major from `origin`, with one paint colour per cell.
+    case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
+}
+
+public struct Camera: Sendable, Equatable {
+    /// Screen points = projected units * scale + translation, as in the app's CityCamera.
+    public var scale: CGFloat, translation: CGSize, viewport: CGSize, displayScale: CGFloat
+    public init(scale: CGFloat, translation: CGSize, viewport: CGSize, displayScale: CGFloat) {
+        (self.scale, self.translation, self.viewport, self.displayScale) = (scale, translation, viewport, displayScale) }
+}
+
+public struct FrameReport: Sendable {
+    public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
+    /// True while tiles still show a coarser level; ask for another frame.
+    public var refining = false
+    public init() {}
+}
+
+/// Answers for the simulation, pointer and people, from the same bricks the picture is made of.
+public protocol WorldQuery: Sendable {
+    func isSolid(_ p: SIMD3<Float>) -> Bool
+    /// Height of the highest solid at or below `p.z`, with the instance that carries it.
+    func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?)
+    func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)?
+}
+
+public protocol VoxelRenderer: AnyObject {
+    var query: any WorldQuery { get }
+    func apply(_ changes: [SceneChange])
+    /// Draw into `target` within `budget` milliseconds of GPU time. Never leaves a hole: unfinished tiles keep a coarser surface.
+    func render(into target: MTLTexture, camera: Camera, time: Double, budget: Double, commands: MTLCommandBuffer) -> FrameReport
+    /// Drop everything that can be rebuilt. Called when the popover closes.
+    func sleep()
+}
