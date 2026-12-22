@@ -2,11 +2,12 @@
 // Water. What stands still (depth tones, shallows, the mirror) is lit once with the world; what moves is laid over the picture each frame.
 static inline int2 fxLand(float2 texels, device const Scene& S) { return int2(floor((texels - S.land.xy) * S.land.z)); }
 static inline float2 fxGround(int2 c, device const Scene& S) { return any(c < 0) || any(c >= int2(S.landSize.xy)) ? float2(0, -1e9) : S.ground[c.y * int(S.landSize.x) + c.x]; }
-static inline bool fxWet(float2 texels, device const Scene& S) { return fxGround(fxLand(texels, S), S).y > -1e8; }
-// Distance to the nearest dry cell in world units, up to 7: a few rings of looks at the map, in no fixed direction.
-static float fxShore(float2 texels, device const Scene& S) { const float reach[6] = {0.5, 1.2, 2.2, 3.4, 5, 7};
-  bool near = false; for (uint i = 0; i < 8 && !near; i++) { float a = float(i) * M_PI_F / 4; near = !fxWet(texels + (i & 1 ? 3.6 : 6.5) * TEXELS * float2(cos(a), sin(a)), S); } if (!near) return 9; // open water is settled in eight looks
-  for (uint k = 0; k < 6; k++) for (uint i = 0; i < 8; i++) { float a = (float(i) + 0.5 * float(k & 1)) * M_PI_F / 4; if (!fxWet(texels + reach[k] * TEXELS * float2(cos(a), sin(a)), S)) return reach[k]; }
+// In the bay a sunken rock brightens the water like a bank does. The river is shallow all over, so there only the banks count.
+static inline bool fxDeep(float2 texels, device const Scene& S) { float2 g = fxGround(fxLand(texels, S), S); return g.y > -1e8 && (g.y > -8 * TEXELS || g.x < g.y - 1.3 * TEXELS); }
+// Distance to the nearest shoal or bank in world units, up to 7: a few rings of looks at the map, in no fixed direction.
+static float fxShore(float2 texels, device const Scene& S) { const float reach[6] = {0.4, 1.2, 2.2, 3.4, 5, 7};
+  bool near = false; for (uint i = 0; i < 8 && !near; i++) { float a = float(i) * M_PI_F / 4; near = !fxDeep(texels + (i & 1 ? 3.6 : 6.5) * TEXELS * float2(cos(a), sin(a)), S); } if (!near) return 9; // open water is settled in eight looks
+  for (uint k = 0; k < 6; k++) for (uint i = 0; i < 8; i++) { float a = (float(i) + 0.5 * float(k & 1)) * M_PI_F / 4; if (!fxDeep(texels + reach[k] * TEXELS * float2(cos(a), sin(a)), S)) return reach[k]; }
   return 9; }
 static inline float fxStep(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 
@@ -34,7 +35,7 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   c = mix(c, float3(dot(c, float3(0.3, 0.55, 0.15))) * float3(0.86, 1, 1.08), 0.12 * air.w); // cloud takes the turquoise out
   c *= light; float3 m = mirrored / 255; bool found = r.b != 0;
   float gloss = found ? 0.36 * (tone == 5 ? 0.35 : tone == 4 ? 0.6 : 1) * (1 - 0.35 * air.z) : 0.03, row = floor(pp.y / max(0.9, fxPitch(F)));
-  if (found && fmod(abs(row), 4.0) < 1) gloss *= 0.5; // ripple rows break the mirror
+  if (found && fmod(abs(row), 4.0) < 1) gloss *= 0.65; // ripple rows break the mirror
   float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.75, gloss + (found ? air.x * over * 0.8 : 0)); // after dark a lit window is brighter than the water around it
   float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
 
@@ -52,19 +53,19 @@ fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[bu
   float4 ink = 0; // premultiplied
 
   // Foam: where anything solid stands in the water, or the bank meets it. The line breathes; it does not blink.
-  float lap = sin(w.x * 0.72 + w.y * 0.5) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = max(1, int(round((0.26 + 0.09 * sin(t * 0.7 + lap * 2)) * 11 / pitch))); int touch = 0;
-  if (lap > (reach > 1 ? -0.5 : 0.1)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
+  float lap = sin(w.x * 0.41 + w.y * 0.31) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = max(1, int(round((0.26 + 0.09 * sin(t * 0.7 + lap * 2)) * 11 / pitch))); int touch = 0;
+  if (lap > (reach > 1 ? -0.5 : 0.45)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
     for (int i = 0; i < 5 && touch < 2; i++) for (int n = 1; n >= 0; n--) { int far = n ? reach : max(1, reach / 2); if (n == 0 && far == reach) { touch = max(touch, touch ? 2 : 0); break; }
       int2 c = cell + way[i] * int2(far, max(1, far * 6 / 10)); Ray q = fxRay(float2(c), F, kept, layer, tiles); if (q.info & WATER || q.s < -1e8) { if (n) break; continue; }
       float z = q.s * RISE; if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
-  if (touch) { float a = (touch == 2 ? 0.7 : reach > 1 ? 0.36 : 0.42) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
+  if (touch) { float a = (touch == 2 ? 0.62 : reach > 1 ? 0.24 : 0.36) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
 
-  float breeze = saturate(length(A.weather.xy) * 0.25 + A.weather.z * 0.35), tall = max(5 * pitch, 4.4), wide = max(15 * pitch, 34.0); float rowAt = floor(p.y / tall); float shove = fxUnit(fxHash(int2(0, int(rowAt)), 3)).x * wide; int2 c = int2(floor((p.x + shove) / wide), rowAt);
+  float breeze = saturate(length(A.weather.xy) * 0.25 + A.weather.z * 0.35), tall = max(5 * pitch, 4.4), wide = max(20 * pitch, 40.0); float rowAt = floor(p.y / tall); float shove = fxUnit(fxHash(int2(0, int(rowAt)), 3)).x * wide; int2 c = int2(floor((p.x + shove) / wide), rowAt);
   float4 h = fxUnit(fxHash(c, 11)); float beat = t * (0.16 + 0.10 * h.x) + h.y * 16, u = fract(beat); h = fxUnit(fxHash(c, 101 + uint(int(floor(beat)) & 0xFFFF)));
   float2 mid = float2((float(c.x) + 0.25 + 0.5 * h.x) * wide - shove, (float(c.y) + 0.15 + 0.7 * h.y) * tall), g = (groundOf(mid) + r.s) / TEXELS;
   float group = sin(g.x * 0.13 + t * 0.09 + 1.3 * sin(g.y * 0.08 - t * 0.05)) + 0.6 * sin(g.y * 0.21 - g.x * 0.07 + t * 0.06);
-  if (group > 0.8 - 0.7 * breeze && h.z < 0.5 + 0.3 * breeze) { float flare = sin(M_PI_F * u), half_ = (0.12 + 0.20 * h.w) * wide * flare, x = p.x - mid.x - (u - 0.5) * 5, thick = max(pitch, 0.42); float2 row = float2(p.y, mid.y) / thick; int dy = int(floor(row.x) - floor(row.y));
-    if (dy == 0 && abs(x) < half_) { bool glint = A.sun.z > 0.1 && h.w > 0.72 && abs(x) < max(pitch, half_ * 0.3) && u > 0.3 && u < 0.7; float a = (glint ? 0.8 * (1 - A.sunColour.w) + 0.15 : 0.34) * (1 - 0.45 * A.sun.w) * smoothstep(0.0, 0.35, flare); float3 tone = fxRGB(glint ? 0xFFFBE6 : 0x9FD9D4) * light;
+  if (group > 0.9 - 0.7 * breeze && h.z < 0.5 + 0.3 * breeze) { float flare = sin(M_PI_F * u), half_ = (0.13 + 0.17 * h.w) * wide * flare, x = p.x - mid.x - (u - 0.5) * 5, thick = max(pitch, 0.42); float2 row = float2(p.y, mid.y) / thick; int dy = int(floor(row.x) - floor(row.y));
+    if (dy == 0 && abs(x) < half_) { bool glint = A.sun.z > 0.1 && h.w > 0.72 && abs(x) < max(pitch, half_ * 0.3) && u > 0.3 && u < 0.7; float a = (glint ? 0.8 * (1 - A.sunColour.w) + 0.15 : 0.42) * (1 - 0.3 * A.sun.w) * smoothstep(0.0, 0.35, flare); float3 tone = fxRGB(glint ? 0xFFFBE6 : 0x9FD9D4) * light;
       int2 b = int2(floor((p - F.bins.xy) * F.bins.z)); float3 here = float3(at, level); // a lamp or a running machine glitters on the crests near it
       if (A.sun.w > 0.05 && all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; for (uint i = S.lampStart[k]; i < S.lampStart[k + 1]; i++) { device const Lamp& L = S.lamps[i]; float3 d = L.point.xyz - here; float f = max(0.0, 1 - dot(d, d) / (L.point.w * L.point.w)); f *= f * L.colour.w; tone += L.colour.xyz / 255 * f; a = min(0.9, a + 0.6 * f); } }
       a = floor(a * 8 + 0.5) / 8; ink = float4(min(1.0, tone) * a, a) + ink * (1 - a); }
