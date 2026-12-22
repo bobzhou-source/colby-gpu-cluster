@@ -372,6 +372,7 @@ public final class CrowdWorld: Simulation {
         }
         if solids.revision != seenRevision {
             for r in solids.dirty(since: seenRevision) { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
+            footing.homeward()
             seenRevision = solids.revision; mood.survey(footing); streams.survey(footing)
         }
         paths.refresh(solids, work: Self.pathWork)
@@ -611,23 +612,37 @@ public final class CrowdWorld: Simulation {
     }
 
     public func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R {
-        if !posed { pose(); posed = true }
+        if !posed {
+            let out = poses
+            present { i, b in out[i] = CrowdPose(x: b.x, y: b.y, z: b.z, yaw: b.yaw, phase: b.phase, kind: BodyKind(rawValue: b.kind)!, posture: Posture(rawValue: b.posture)!,
+                                                 look: b.look, health: b.health, generation: b.generation) } empty: { out[$0].generation = 0 }
+            posed = true
+        }
         return body(UnsafeBufferPointer(start: poses, count: store.rows))
     }
 
-    private func pose() {
+    public func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int {
+        guard store.rows > 0 else { return 0 }
+        precondition(buffer.count >= store.rows, "the crowd needs room for \(store.rows) rows, not \(buffer.count)")
+        let out = buffer.baseAddress!
+        present { out[$0] = $1 } empty: { out[$0].generation = 0 }
+        return store.rows
+    }
+
+    /// Every row as it should be drawn, in chunks over the threads.
+    @inline(__always) private func present(_ put: (Int, CrowdBody) -> Void, empty: (Int) -> Void) {
         let clock = ContinuousClock(), start = clock.now
-        let f = frame, c = f.c, out = poses, focus = focus, n = (f.rows + Self.chunk - 1) / Self.chunk
+        let f = frame, c = f.c, focus = focus, n = (f.rows + Self.chunk - 1) / Self.chunk
         workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) {
-            guard c.flags[i].contains(.alive) else { out[i].generation = 0; continue }
+            guard c.flags[i].contains(.alive) else { empty(i); continue }
             var p = c.place[i]
             if let focus {      // Fades in over three units, so nobody jumps as the window passes.
                 let inside = min((p - focus.low).min(), (focus.high - p).min())
                 if inside > 0 { p += f.spread(i) * min(1, inside / 3) }
             }
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
-            out[i] = CrowdPose(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8),
-                               kind: c.kind[i], posture: c.posture[i], look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]))
+            put(i, CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
+                             posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i])))
         } }
         if timed { phases.poses = Double((clock.now - start).components.attoseconds) * 1e-15 }
     }

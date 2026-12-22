@@ -96,6 +96,9 @@ public protocol Simulation: AnyObject {
     func step(_ input: SimInput)
     /// Every row up to the last one in use. Valid until the next step.
     func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R
+    /// The same rows straight into the renderer's buffer, from several threads, done when it returns. Answers how many rows were
+    /// written; empty ones among them get `generation` 0 and nothing else. The buffer needs room for every row in use.
+    func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int
     /// Where to spend detail: the camera's ground window. It may change what is drawn, never what happens.
     var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { get set }
     var details: [BodyDetail] { get }

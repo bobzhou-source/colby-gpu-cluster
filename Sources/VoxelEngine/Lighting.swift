@@ -13,13 +13,16 @@ struct SkyTable {
     private static let day: [SIMD3<Float>] = [
         SIMD3(0.32, 0.36, 0.50), SIMD3(0.45, 0.49, 0.63), SIMD3(0.59, 0.63, 0.75), SIMD3(0.73, 0.75, 0.84),
         SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90), SIMD3(1.06, 0.99, 0.92)]
+    /// Index of the weather field. Its x is the lightning strength.
+    static let flashField = Material.allCases.count * bands * 2 + 9
     /// Could any pixel change by more than about one level of 255? Small drifts are saved up until one could.
-    func looksDifferent(from o: SkyTable) -> Bool { let ramps = Material.allCases.count * Self.bands * 2
-        // Limits: multipliers of a colour, strengths and directions in 256ths, colours in levels.
-        for i in values.indices { let d = simd_abs(values[i] - o.values[i]), field = i - ramps
-            let limit: Float = field < 0 ? (i & 1 == 0 ? 1.0 / 256 : 1) : [1, 2, 4, 5, 10].contains(field) ? 1 : 1.0 / 256
+    func looksDifferent(from o: SkyTable) -> Bool { besidesFlash(from: o) || values[Self.flashField].x != o.values[Self.flashField].x }
+    /// The same, ignoring lightning. A bolt is applied when the picture is shown, so it must not relight the city.
+    func besidesFlash(from o: SkyTable) -> Bool { let ramps = Material.allCases.count * Self.bands * 2
+        for i in values.indices { var d = simd_abs(values[i] - o.values[i]); if i == Self.flashField { d.x = 0 }
+            let field = i - ramps, limit: Float = field < 0 ? (i & 1 == 0 ? 1.0 / 256 : 1) : [1, 2, 4, 5, 10].contains(field) ? 1 : 1.0 / 256
             if simd_reduce_max(field == 7 ? SIMD4(d.x / 256, d.y / 256, d.z / 256, d.w) : d) > limit { return true } }
-        return values[ramps + 9].x != o.values[ramps + 9].x } // lightning always shows
+        return false }
     static let plantSnow = SIMD3<Float>(208, 222, 245), blossom = SIMD3<Float>(226, 156, 152)
 
     init(_ sky: Sky) {
