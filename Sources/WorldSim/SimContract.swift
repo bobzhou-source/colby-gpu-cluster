@@ -36,7 +36,7 @@ public struct Truth: Sendable, Equatable {
 /// Theatre the app may start. Never derived from, and never written back to, a machine's real state.
 public enum Cue: Sendable, Equatable {
     case outbreak(at: SIMD3<Float>, count: Int), kaiju(target: UInt32), fire(at: SIMD3<Float>), crash(at: SIMD3<Float>)
-    case saucer(at: SIMD3<Float>), calm
+    case saucer(at: SIMD3<Float>), soldiers(at: SIMD3<Float>, facing: SIMD2<Float>, count: Int), calm
 }
 
 public struct SimInput: Sendable { public var truth: Truth, cues: [Cue]
@@ -73,10 +73,16 @@ public protocol Solids: WorldQuery {
     func trace(from a: SIMD3<Float>, to b: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>, material: Material, instance: InstanceID)?
     /// Push a capsule out of solids; nil when it is free already.
     func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>?
+    /// One look: the way out of whatever presses deepest on the capsule, or nil when it is free. It may not free the body.
+    func press(on foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>?
     func water(at p: SIMD2<Float>) -> Float?
     /// Rises with every edit; `dirty` lists the regions changed since `revision`.
     var revision: UInt64 { get }
     func dirty(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]
+}
+
+public extension Solids {
+    func press(on foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? { depenetrate(foot, radius: radius, height: height).map { $0 - foot } }
 }
 
 /// Changed only between steps. `heading` is asked from several threads at once while nothing else is called.

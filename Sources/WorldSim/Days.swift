@@ -1,0 +1,394 @@
+import simd
+import VoxelEngine
+
+// Where the city's own people spend their day: a share of them at work and out of sight, the others on resting places all over
+// town and on the way between them.
+
+/// A place people go: a machine's door, or ground to stand about on. `cells` are the nodes in plain sight of its middle.
+struct Spot {
+    var goal: GoalID, at: SIMD3<Float>
+    /// How frightening it is there now and how many people are about.
+    var fear: Float = 0, crowd: Float = 0
+    var cells: Int32 = 0, area: Float = 0
+    /// How many may be there or on their way, and how many are.
+    var room: Int32 = 0, taken: Int32 = 0
+    /// The machine whose door it is, or -1.
+    var home: Int32 = -1
+}
+
+/// What `Columns.seat` says besides a number at a resting place.
+enum Seat { static let none = UInt16.max, homeward = UInt16.max - 1, atDoor = UInt16.max - 2, last = UInt16.max - 3 }
+
+extension Frame {
+    static let knot = 5, mostCells = 1600
+
+    /// Where number `slot` of place `k` stands. Five numbers make a knot; the knots lie as evenly over the place as its shape allows.
+    @inline(__always) func seat(_ i: Int, _ k: Int, _ slot: UInt16) -> SIMD2<Float> {
+        let knot = UInt32(slot) / UInt32(Self.knot), at = Int((UInt64(knot &* 2_654_435_769) &* UInt64(spots[k].cells)) >> 32)
+        let n = Int(cells[k * Self.mostCells + at]), r = keyed.bits(i, c.generation[i], 0, .post), a = Keyed.unit(r) * 2 * .pi
+        return ground.center(cellOfNode[n]) + SIMD2(sin(a), cos(a)) * (0.25 + 0.35 * Keyed.unit(r << 20))
+    }
+
+    /// Open ground all along the straight line? Follows the floor over steps.
+    func open(_ p: SIMD2<Float>, _ z: Float, to q: SIMD2<Float>, clear: Int16 = 64) -> Bool {
+        let d = q - p, steps = max(1, Int(simd_length(d) * 2.5)); var h = z
+        for s in 1...steps {
+            let n = ground.node(ground.cellOf(p + d * (Float(s) / Float(steps))), h)
+            guard n >= 0, ground.clear[n] > clear || s == steps else { return false }
+            h = Float(ground.z[n])
+        }
+        return true
+    }
+}
+
+extension CrowdWorld {
+    /// How many of a machine's people are out in the city and how many are in the building. `waiting` of those inside would go
+    /// out if there were room for them.
+    public struct Residency: Sendable, Equatable { public var residents = 0, outside = 0, inside = 0, waiting = 0 }
+    public func residency() -> [Residency] {
+        let c = store.columns; var out = Array(repeating: Residency(), count: truth.machines.count)
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && Int(c.home[i]) < out.count {
+            let k = Int(c.home[i]); out[k].residents += 1
+            if c.posture[i] == .working { out[k].inside += 1 } else { out[k].outside += 1 }
+        }
+        for k in out.indices { out[k].waiting = max(0, out[k].inside - min(truth.machines[k].atWork, truth.machines[k].residents)) }
+        return out
+    }
+
+    // MARK: Who lives here
+
+    /// One person per gigabyte: each machine's people appear, or leave, as its memory says.
+    func house(_ machines: [Truth.Machine]) {
+        guard !machines.isEmpty || settled else { return }
+        while staff.count < min(machines.count, Self.homes) { staff.append(Staff()) }
+        let first = !settled
+        if first { layOut(machines); paths.refresh(solids, work: .max); measure() } else if groundMoved { keepPlaces(machines) }
+        groundMoved = false; settled = true
+        let c = store.columns
+        for (k, m) in machines.enumerated() where k < Self.homes {
+            if staff[k].residents > m.residents {
+                for i in stride(from: store.rows - 1, through: 0, by: -1) where staff[k].residents > m.residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); staff[k].residents -= 1 }
+            }
+            staff[k].atWork = min(m.atWork, m.residents)
+            let new = m.residents - staff[k].residents; guard new > 0 else { continue }
+            for _ in 0..<new {
+                guard let id = dress(store.spawn(.civilian, at: .zero, height: Self.nowhere)) else { break }
+                c.home[Int(id.index)] = UInt16(k); goIn(Int(id.index)); staff[k].residents += 1
+            }
+            scatter(k)
+        }
+    }
+
+    /// Into the building: still somebody, but out of sight and out of everyone's way.
+    func goIn(_ i: Int) {
+        let c = store.columns, door = staff[Int(c.home[i])].door
+        c.posture[i] = .working; c.flags[i] = [.alive, .limp]; c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; c.wish[i] = .zero
+        c.fear[i] = 0; c.timer[i] = 0; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.height[i] = Self.nowhere
+        if door >= 0 { c.place[i] = SIMD2(spots[door].at.x, spots[door].at.y) }
+    }
+    private func stepOut(_ i: Int, at p: SIMD2<Float>, _ z: Float) {
+        let c = store.columns
+        c.posture[i] = .standing; c.flags[i] = .alive; c.place[i] = p; c.height[i] = z; c.velocity[i] = .zero; c.timer[i] = 0
+    }
+
+    /// Everyone of machine `k` who is in the building without having to be goes where the day would have them by now: half are
+    /// at a resting place, half on their way to one. Nobody starts at a door.
+    func scatter(_ k: Int) {
+        let c = store.columns, door = staff[k].door; guard door >= 0 else { return }
+        count()
+        let f = frame, v = footing.view
+        var spare = staff[k].inside - staff[k].atWork
+        for i in 0..<store.rows where spare > 0 && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.posture[i] == .working {
+            let r = keyed.bits(i, c.generation[i], stepCount, .place), lead = f.leader(i)
+            // Companions stand with whoever leads them.
+            if lead != i, c.posture[lead] != .working, c.seat[lead] < Seat.last {
+                let a = Keyed.unit(r) * 2 * .pi, p = c.place[lead] + SIMD2(sin(a), cos(a)) * 0.42, z = c.height[lead]
+                let n = v.node(v.cellOf(p), z)
+                if n >= 0, v.clearance(p, Float(v.z[n])).d >= Frame.room {
+                    stepOut(i, at: p, Float(v.z[n])); c.goal[i] = c.goal[lead]; c.seat[i] = c.seat[lead]
+                    if c.flags[lead].contains(.lingering) { c.flags[i].insert(.lingering); c.timer[i] = c.timer[lead] }
+                    spots[Int(c.goal[i])].taken += 1; spare -= 1; continue
+                }
+            }
+            guard let goal = freest(from: door, r) else { break }
+            let slot = UInt16(keyed.bits(i, c.generation[i], stepCount, .errand) % UInt64(spots[goal].room))
+            var there = r >> 63 == 0
+            if !there {
+                // Set out from a place not far off and walk a part of the way in the mind.
+                var from = goal, near = Self.noWay, draw = r
+                for _ in 0..<12 where near > 90 { draw = Keyed.mix(draw); let j = drawn(draw); if j != goal, spots[j].cells > 0, travel[j * Self.spotLimit + goal] < near { near = travel[j * Self.spotLimit + goal]; from = j } }
+                var (p, n) = middle(of: from, Keyed.mix(draw)), z = Float(v.z[n])
+                let end = f.seat(i, goal, slot)
+                for _ in 0..<Int((r >> 8) % 240) {
+                    if simd_distance_squared(p, end) < 36 { there = true; break }
+                    guard let h = f.way(p, z, spots[goal].goal) else { break }
+                    if h == .zero { there = true; break }
+                    let q = p + h * 0.5; n = v.node(v.cellOf(q), z); if n < 0 || v.clearance(q, Float(v.z[n])).d < Frame.room { break }
+                    p = q; z = Float(v.z[n])
+                }
+                if !there { stepOut(i, at: p, z); c.posture[i] = .walking }
+            }
+            if there {      // Already at the resting place, on its own seat.
+                var p = f.seat(i, goal, slot), n = v.node(v.cellOf(p), spots[goal].at.z)
+                if n < 0 || v.clearance(p, Float(v.z[n])).d < Frame.room { (p, n) = middle(of: goal, r) }
+                stepOut(i, at: p, Float(v.z[n])); c.flags[i].insert(.lingering); c.timer[i] = UInt16(1 + (r >> 8) % 700)
+            }
+            c.goal[i] = UInt16(goal); c.seat[i] = slot; spots[goal].taken += 1; spare -= 1
+        }
+    }
+
+    /// The middle of one of a place's cells.
+    private func middle(of k: Int, _ r: UInt64) -> (SIMD2<Float>, Int) {
+        let n = Int(cells[k * Frame.mostCells + Int(r % UInt64(spots[k].cells))]); return (footing.view.center(footing.cell(of: n)), n)
+    }
+
+    /// One of the resting places, never a door. Few draws that all fall across the water send people over it for nothing, so
+    /// everyone who draws does so a dozen times.
+    @inline(__always) private func drawn(_ r: UInt64) -> Int { firstPlace + Int(r % UInt64(max(1, spotCount - firstPlace))) }
+
+    /// Of a dozen places drawn that can be reached from `door`, one that is empty and not far; or any with room. People have a
+    /// neighbourhood: without one, half the town would be crossing it at any time.
+    private func freest(from door: Int, _ r: UInt64) -> Int? {
+        let row = travel + door * Self.spotLimit; var best = -1, fill = Float.infinity
+        func look(_ j: Int) {
+            let s = spots[j]; guard s.taken < s.room, row[j] < Self.noWay else { return }
+            let v = Float(s.taken) / Float(s.room) + row[j] / 150; if v < fill { fill = v; best = j }
+        }
+        var draw = r; for _ in 0..<12 where firstPlace < spotCount { draw = Keyed.mix(draw); look(drawn(draw)) }
+        if best < 0 { for j in 0..<spotCount { look(j) } }
+        return best >= 0 ? best : nil
+    }
+
+    // MARK: Every step
+
+    /// Count who is where: people at or bound for each place, and in each building. Collects those who ask for something to do.
+    @discardableResult private func count() -> Int {
+        let c = store.columns; var asked = 0
+        for s in 0..<spotCount { spots[s].taken = 0 }
+        for k in staff.indices { staff[k].inside = 0; staff[k].coming = 0; staff[k].next = -1; staff[k].first = -1 }
+        staff.withUnsafeMutableBufferPointer { staff in
+            for i in 0..<store.rows where c.home[i] != Store.none && c.flags[i].contains(.alive) {
+                let k = Int(c.home[i])
+                if c.posture[i] == .working {
+                    staff[k].inside += 1
+                    if staff[k].first < 0 { staff[k].first = i }; if staff[k].next < 0, i > staff[k].turn { staff[k].next = i }
+                    continue
+                }
+                let g = Int(c.goal[i]), seat = c.seat[i]
+                if seat == Seat.homeward { staff[k].coming += 1 }
+                if g < spotCount { if seat <= Seat.last { spots[g].taken += 1 } }
+                else if c.kind[i] == .civilian, c.infection[i] == 0, c.posture[i] == .standing || c.posture[i] == .walking,
+                        c.flags[i].isDisjoint(with: [.lingering, .limp, .ordered, .airborne, .stray, .holding]) { asking[asked] = Int32(i); asked += 1 }
+            }
+        }
+        return asked
+    }
+
+    /// Send everyone who asks somewhere, in order of rows. A place is taken before one sets off, so nobody walks to a full one.
+    func assign() {
+        guard !staff.isEmpty, spotCount > 0 else { return }
+        let c = store.columns, asked = count(), f = frame
+        for a in 0..<asked {
+            let i = Int(asking[a]), k = Int(c.home[i]); guard c.goal[i] == Store.none else { continue }      // Already sent along with a companion.
+            if c.seat[i] == Seat.atDoor {
+                c.seat[i] = Seat.none
+                // In for somebody who comes out, so that exactly as many are at work as the machine says.
+                if staff[k].inside < staff[k].atWork { goIn(i); staff[k].inside += 1; continue }
+                if staff[k].inside > 0, staff[k].atWork > 0, relieve(k) { goIn(i); staff[k].inside += 1; continue }
+            }
+            // Companions wait for whoever leads them, and go along.
+            let lead = f.leader(i), g = Int(c.goal[lead])
+            if lead != i, c.posture[lead] != .working, g < spotCount, c.seat[lead] <= Seat.last, spots[g].cells > 0, simd_distance(c.place[i], c.place[lead]) < 5 {
+                c.goal[i] = c.goal[lead]; c.seat[i] = c.seat[lead]; spots[g].taken += 1
+                if c.flags[lead].contains(.lingering) { c.flags[i].insert(.lingering); c.timer[i] = c.timer[lead] &+ 2 }
+                continue
+            }
+            let r = keyed.bits(i, c.generation[i], stepCount, .errand), door = staff[k].door
+            if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28 {
+                c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
+            }
+            choose(i, r)
+        }
+        // Fewer inside than at work: the measured number comes first, so people set off for the building at once, the near ones first.
+        for k in staff.indices where staff[k].door >= 0 && staff[k].inside + staff[k].coming < staff[k].atWork {
+            let door = SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y)
+            for reach: Float in [30, 80, .infinity] {
+                for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.kind[i] == .civilian && c.infection[i] == 0 {
+                    guard c.seat[i] != Seat.homeward, c.posture[i] != .working, c.posture[i] != .running, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), simd_distance(c.place[i], door) < reach else { continue }
+                    c.goal[i] = UInt16(staff[k].door); c.seat[i] = Seat.homeward; c.flags[i].remove(.lingering); c.timer[i] = 0; staff[k].coming += 1
+                }
+            }
+        }
+        // More inside than at work: they leave one by one.
+        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 { _ = relieve(k) }
+    }
+
+    /// One comes out of the building, in turn. False when there is nowhere to go.
+    private func relieve(_ k: Int) -> Bool {
+        let i = staff[k].next >= 0 ? staff[k].next : staff[k].first; guard i >= 0, staff[k].door >= 0 else { return false }
+        let at = spots[staff[k].door].at, v = footing.view, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { return false }
+        stepOut(i, at: [at.x, at.y], Float(v.z[n]))
+        guard choose(i, keyed.bits(i, store.columns.generation[i], stepCount, .errand)) else { goIn(i); return false }
+        staff[k].turn = i; staff[k].next = -1; staff[k].first = -1; staff[k].inside -= 1
+        return true
+    }
+
+    /// Somewhere with room that is not too far, for a person and the companions at hand.
+    @discardableResult private func choose(_ i: Int, _ r: UInt64) -> Bool {
+        let c = store.columns, f = frame, from = f.nearestSpot(i), row = travel + from * Self.spotLimit
+        let home = travel + max(0, staff[Int(c.home[i])].door) * Self.spotLimit
+        var best = -1, worth = Float.infinity, draw = r
+        func look(_ j: Int, _ luck: Float) {
+            let s = spots[j]; guard s.taken < s.room, row[j] < Self.noWay else { return }
+            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room)); if v < worth { worth = v; best = j }
+        }
+        for _ in 0..<12 where firstPlace < spotCount { draw = Keyed.mix(draw); let j = drawn(draw); if j != from { look(j, Keyed.unit(draw >> 8)) } }
+        if best < 0 { for j in 0..<spotCount { look(j, 0.5) } }
+        guard best >= 0 else { return false }
+        func send(_ j: Int, _ slot: UInt16) { c.goal[j] = UInt16(best); c.seat[j] = slot; c.timer[j] = 0; c.flags[j].remove(.lingering); spots[best].taken += 1 }
+        let slot = UInt16((draw >> 20) % UInt64(spots[best].room)); send(i, slot)
+        if i & 3 == 0 { for j in (i + 1)...(i + 3) where j < store.rows && f.leader(j) == i && c.posture[j] != .working && c.infection[j] == 0 {
+            if c.flags[j].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), c.posture[j] != .running, c.posture[j] != .down, simd_distance(c.place[i], c.place[j]) < 5 { send(j, slot) } } }
+        return true
+    }
+
+    // MARK: The places
+
+    /// Where a machine's people come out: the middle of one side when there is a street, or else the roomiest ground on or about
+    /// its plot at its own height.
+    private func entrance(_ k: Int, _ m: Truth.Machine) -> SIMD3<Float>? {
+        let v = footing.view, mid = (m.low + m.high) / 2, out: Float = 1.2, side = Int(keyed.bits(k, 0, 0, .place) % 4)
+        func ground(_ p: SIMD2<Float>) -> Int {
+            guard p.x > v.low.x, p.y > v.low.y, p.x < v.low.x + Float(v.width) * Footing.cell, p.y < v.low.y + Float(v.depth) * Footing.cell else { return -1 }
+            let cell = v.cellOf(p)
+            for dz: Float in [0, 0.6, -0.6, 1.2, -1.2] { let n = v.node(cell, m.low.z + dz); if n >= 0, v.clear[n] >= 90 { return n } }
+            return -1
+        }
+        for turn in 0..<4 {
+            let s = (side + turn) % 4, p = SIMD2(s == 0 ? m.low.x - out : (s == 1 ? m.high.x + out : mid.x), s == 2 ? m.low.y - out : (s == 3 ? m.high.y + out : mid.y)), n = ground(p)
+            if n >= 0 { return [p.x, p.y, Float(v.z[n])] }
+        }
+        func probes(_ margin: Float, _ body: (SIMD2<Float>) -> Void) {
+            let size = SIMD2(m.high.x - m.low.x, m.high.y - m.low.y) + 2 * margin, corner = SIMD2(m.low.x, m.low.y) - margin
+            let nx = max(2, min(48, Int(size.x))), ny = max(2, min(48, Int(size.y)))
+            for y in 0..<ny { for x in 0..<nx { body(corner + size * (SIMD2(Float(x), Float(y)) + 0.5) / SIMD2(Float(nx), Float(ny))) } }
+        }
+        func roomiest(_ margin: Float) -> SIMD3<Float>? {
+            var best: SIMD3<Float>?, worth: Int16 = 0
+            probes(margin) { p in let n = ground(p); if n >= 0, v.clear[n] > worth { worth = v.clear[n]; best = [p.x, p.y, Float(v.z[n])] } }
+            return best
+        }
+        if let at = roomiest(3) { return at }
+        // No known ground there: an island nobody has walked on yet. Look from above, so a closed room is never taken for one.
+        var seeds: [SIMD3<Float>] = []
+        probes(0) { p in let z = solids.support([p.x, p.y, m.high.z + 1]).z; if abs(z - m.low.z) < 1.5 { seeds.append([p.x, p.y, z]) } }
+        extend(seeds)
+        // Built in on all sides: the nearest street will do.
+        for margin: Float in [3, 6, 12] { if let at = roomiest(margin) { return at } }
+        return nil
+    }
+
+    private func extend(_ seeds: [SIMD3<Float>]) {
+        guard let new = footing.extend(solids, from: seeds) else { return }
+        survey(low: new.low, high: new.high)
+    }
+
+    /// People who can walk to each other, how many of them there are, and the ground found for them so far.
+    private struct Quarter { var island: Int32, people = 0, area: Float = 0, full = false }
+
+    /// The places of the city: a door for each machine, then resting places as far from each other as the ground allows, more of
+    /// them where many people have little room.
+    private func layOut(_ machines: [Truth.Machine]) {
+        let v = footing.view; var quarters: [Quarter] = []
+        func island(_ p: SIMD3<Float>) -> Int32 { paths.portals.island(paths.surface.stand(p, .person), .person) }
+        // A door for each machine while there are enough. The rest share the nearest one they can walk to from their own ground.
+        for k in staff.indices {
+            guard let at = entrance(k, machines[k]) else { continue }
+            if spotCount < Self.doorLimit { staff[k].door = spotCount; addSpot(at); spots[spotCount - 1].home = Int32(k); continue }
+            staff[k].door = (0..<spotCount).filter { paths.portals.connected(at, spots[$0].at, .person) }.min { simd_distance(spots[$0].at, at) < simd_distance(spots[$1].at, at) } ?? -1
+        }
+        let doorCount = spotCount; firstPlace = doorCount; guard doorCount > 0 else { return }
+        for k in staff.indices {
+            guard staff[k].door >= 0 else { continue }
+            let i = island(spots[staff[k].door].at); guard i >= 0 else { continue }
+            let q = quarters.firstIndex { $0.island == i } ?? { quarters.append(Quarter(island: i)); return quarters.count - 1 }()
+            quarters[q].people += max(1, machines[k].residents - min(machines[k].atWork, machines[k].residents))
+        }
+        // One cell in nine is looked at.
+        var ground: [(at: SIMD3<Float>, quarter: Int, open: Float, near: Float)] = []
+        for y in stride(from: 1, to: v.depth, by: 3) { for x in stride(from: 1, to: v.width, by: 3) {
+            let c = y * v.width + x; guard v.z[c] > -.infinity, v.clear[c] > 130 else { continue }
+            let p = v.center(c), at = SIMD3(p.x, p.y, Float(v.z[c])), i = island(at)
+            if i >= 0, let q = quarters.firstIndex(where: { $0.island == i }) { ground.append((at, q, min(2.5, Float(v.clear[c]) / 256), 60)) }
+        } }
+        var owned = Array(repeating: false, count: footing.nodes), of: [Int] = []
+        while spotCount < Self.spotLimit, let q = quarters.indices.filter({ !quarters[$0].full }).max(by: { Float(quarters[$0].people) / (quarters[$0].area + 1) < Float(quarters[$1].people) / (quarters[$1].area + 1) }) {
+            var best = -1, worth: Float = 0
+            for g in ground.indices where ground[g].quarter == q && ground[g].near > 7 { let w = ground[g].near * (0.6 + ground[g].open * 0.16); if w > worth { worth = w; best = g } }
+            guard best >= 0 else { quarters[q].full = true; continue }
+            let at = ground[best].at
+            for g in ground.indices { ground[g].near = min(ground[g].near, simd_distance(ground[g].at, at)) }
+            guard fill(spotCount, at, &owned) else { continue }
+            addSpot(at); of.append(q); quarters[q].area += spots[spotCount - 1].area
+        }
+        // As thinly as the ground allows, and never more than one to a unit.
+        for s in doorCount..<spotCount {
+            let q = quarters[of[s - doorCount]], density = min(1, max(0.3, 1.25 * Float(q.people) / max(1, q.area)))
+            spots[s].room = Int32(min(Float(Seat.last), (spots[s].area * density).rounded(.up)))
+        }
+    }
+
+    /// How far it is on foot between all places. As the crow flies, a place across the water would look near and everyone would be
+    /// on the bridge.
+    private func measure() {
+        for b in 0..<spotCount { for a in 0..<spotCount where a != b {
+            travel[a * Self.spotLimit + b] = paths.distance(from: spots[a].at, goal: spots[b].goal, size: .person) ?? Self.noWay } }
+    }
+
+    /// Gather the free cells in plain sight of `at` for place `k`. False when there is hardly any room.
+    private func fill(_ k: Int, _ at: SIMD3<Float>, _ owned: inout [Bool]) -> Bool {
+        let f = frame, v = footing.view, reach: Float = 18, middle = SIMD2(at.x, at.y), c0 = v.cellOf(middle - reach), c1 = v.cellOf(middle + reach)
+        var found = 0, kept = 0
+        for y in c0 / v.width...c1 / v.width { for x in c0 % v.width...c1 % v.width {
+            let c = y * v.width + x, p = v.center(c); guard simd_distance_squared(p, middle) < reach * reach else { continue }
+            let n = v.node(c, at.z); guard n >= 0, v.clear[n] >= 110, !owned[n], f.open(middle, at.z, to: p) else { continue }
+            owned[n] = true; found += 1
+            // More than fit are thinned out evenly.
+            if kept < Frame.mostCells { cells[k * Frame.mostCells + kept] = Int32(n); kept += 1 }
+            else { let r = Int(keyed.bits(found, UInt32(k), 0, .place) % UInt64(found)); if r < kept { cells[k * Frame.mostCells + r] = Int32(n) } }
+        } }
+        spots[k].cells = Int32(kept); spots[k].area = Float(found) * Footing.cell * Footing.cell
+        return kept >= 24
+    }
+
+    /// The ground changed: places that lost theirs look for it again. An island rises and sinks, a wall falls on a door.
+    private func keepPlaces(_ machines: [Truth.Machine]) {
+        let v = footing.view, c = store.columns
+        defer {     // Whoever stood still would not notice that the floor is gone.
+            for i in 0..<store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) {
+                if traits[Int(c.kind[i].rawValue)].mass < 100, v.node(v.cellOf(c.place[i]), c.height[i]) < 0 { c.flags[i].insert(.stray); c.flags[i].remove(.lingering) }
+            }
+        }
+        @inline(__always) func stands(_ at: SIMD3<Float>) -> Bool { let n = v.node(v.cellOf([at.x, at.y]), at.z); return n >= 0 && v.clear[n] >= 64 }
+        for s in 0..<spotCount {
+            let at = spots[s].at, k = Int(spots[s].home)
+            if k >= 0 {
+                if !stands(at), k < machines.count, let new = entrance(k, machines[k]) { spots[s].at = new; paths.move(spots[s].goal, to: [new]) }
+                continue
+            }
+            var lost = 0
+            for i in 0..<Int(spots[s].cells) where v.z[Int(cells[s * Frame.mostCells + i])] == -.infinity { lost += 1 }
+            guard !stands(at) || lost * 10 > Int(spots[s].cells) else { continue }
+            var new = at
+            if !stands(at) {
+                new.z = solids.support([at.x, at.y, at.z + 6]).z
+                if !stands(new) { extend([new]) }
+                guard stands(new) else { spots[s].room = 0; continue }
+                spots[s].at = new; paths.move(spots[s].goal, to: [new])
+            }
+            var none = Array(repeating: false, count: footing.nodes)
+            let density = spots[s].area > 0 ? min(1, Float(spots[s].room) / spots[s].area) : 0.5
+            spots[s].room = fill(s, new, &none) ? Int32((spots[s].area * max(0.3, density)).rounded(.up)) : 0
+        }
+    }
+}

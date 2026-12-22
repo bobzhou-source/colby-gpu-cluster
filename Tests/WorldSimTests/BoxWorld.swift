@@ -28,7 +28,8 @@ final class BoxWorld: Solids, @unchecked Sendable {
     private static let bucket: Float = 4, columns = 50, rows = 63
     private var starts: [Int32] = [], members: [Int32] = []
 
-    init() { build(); authored = boxes; index() }
+    /// `open` leaves out every building: bare land on both shores, for scenes that bring their own walls.
+    init(open: Bool = false) { if !open { build() }; authored = boxes; index() }
 
     // MARK: Layout
 
