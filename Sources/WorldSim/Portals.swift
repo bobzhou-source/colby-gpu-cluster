@@ -31,7 +31,16 @@ public final class Portals {
         doors = Array(repeating: Array(repeating: [], count: surface.tiles), count: 3)
         stale = Array(repeating: 0, count: surface.tiles)
         local = Surface.reserve(1024); step = Surface.reserve(1024)
+        rebuild()
+    }
+    /// The surface these portals describe, by its count of rebuilds.
+    private var built = 0
+    var isStale: Bool { built != surface.rebuilds }
+
+    /// Label every tile and find every door. `update` alone would leave the tiles without a change unlabelled.
+    func rebuild() {
         for c in 0..<3 { for t in 0..<surface.tiles { label(t, c) }; for t in 0..<surface.tiles { join(t, c) }; settle(c) }
+        built = surface.rebuilds; version += 1
     }
     deinit { region.deallocate(); local.deallocate(); step.deallocate(); stack.free(); heap.free(); chain.free(); cells.free() }
 
@@ -237,6 +246,7 @@ public final class Portals {
                     let cell = d == 0 ? i << 4 | 15 : (d == 4 ? i << 4 : (d == 2 ? 15 << 4 | i : i)), n = Int(s) << 8 | cell
                     guard surface.floor[n] != Surface.nothing, surface.open[n * 3 + c] >> UInt8(d) & 1 != 0 else { run = 0; continue }
                     let m = surface.across(n, d, giant: c == 2), a = region[n * 3 + c], b = region[m * 3 + c]
+                    assert(a > 0 && b > 0, "an open way joins two labelled cells")
                     if run > 0, let old = doors[c][t].last, old.from == a, old.to == b, old.way == UInt8(d) {
                         run += 1
                         let mid = first + run / 2
