@@ -1,3 +1,4 @@
+import Foundation
 import simd
 import VoxelEngine
 
@@ -307,6 +308,9 @@ public final class CrowdWorld: Simulation {
     /// Milliseconds spent by phase in the last step; filled only when `timed`.
     public private(set) var phases = Phases()
     public var timed = false
+    /// Milliseconds the opening took: walking the ground, surveying the surface, joining it up.
+    public let opening: (ground: Double, surface: Double, portals: Double)
+    private static func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) * 1e-15 }
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
@@ -342,10 +346,15 @@ public final class CrowdWorld: Simulation {
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
         life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
-        footing = Footing(low: low, high: high); footing.bake(solids, from: streets); seenRevision = solids.revision
+        // Opening asks the bricks about every cell of the city, with every core there is. The answers do not depend on how many.
+        let clock = ContinuousClock(), start = clock.now, all = Workers(count: max(threads, ProcessInfo.processInfo.activeProcessorCount))
+        footing = Footing(low: low, high: high); footing.workers = all; footing.bake(solids, from: streets); seenRevision = solids.revision
+        footing.workers = workers; let grounded = clock.now
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
         let surface = Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 })
-        surface.rebuildAll(solids); paths = Fields(surface: surface)
+        surface.workers = all; surface.rebuildAll(solids); surface.workers = workers; let surfaced = clock.now
+        paths = Fields(surface: surface)
+        opening = (Self.ms(grounded - start), Self.ms(surfaced - grounded), Self.ms(clock.now - surfaced))
         traits = .allocate(capacity: 256); for k in 0..<256 { (traits + k).initialize(to: BodyKind(rawValue: UInt8(k)).map(Trait.of) ?? Trait()) }
         impulses = .allocate(capacity: Self.impulseLimit); spots = .allocate(capacity: Self.spotLimit); poses = .allocate(capacity: capacity)
         travel = .allocate(capacity: Self.spotLimit * Self.spotLimit); travel.initialize(repeating: 0, count: Self.spotLimit * Self.spotLimit)

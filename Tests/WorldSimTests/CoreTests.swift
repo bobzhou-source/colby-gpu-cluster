@@ -228,6 +228,31 @@ final class CoreTests: XCTestCase {
         return true
     }
 
+    /// The bricks may be asked by any number of threads. What is written down must not depend on it, at the start or after edits.
+    func testTheGroundIsTheSameHoweverManyAsk() {
+        func survey(_ threads: Int) -> (Surface, Footing, BoxWorld) {
+            let box = BoxWorld(), s = Surface(low: [0, 0, -4], high: [200, 250, 40]), f = Footing(low: BoxWorld.low, high: BoxWorld.high)
+            if threads > 0 { let w = Workers(count: threads); s.workers = w; f.workers = w }
+            s.rebuildAll(box); f.bake(box, from: [[40, 23, 0], [40, 230, 0]])
+            for k in 0..<12 {
+                let plot = box.plots[k * 3], mid = (plot.low + plot.high) / 2
+                if k % 3 == 2 { box.apply(.restore(fraction: 1), to: UInt64(k * 3 - 3)) } else { box.apply(.sphere(center: [mid.x, plot.low.y + 1, 1], radius: 4, char: false), to: UInt64(k * 3)) }
+                for e in box.dirty(since: s.revision) { f.rebake(box, low: [e.low.x, e.low.y], high: [e.high.x, e.high.y]) }
+                s.update(box)
+            }
+            return (s, f, box)
+        }
+        let one = survey(0)
+        for threads in [1, 3, 8] {
+            let many = survey(threads)
+            XCTAssertNil(many.0.difference(from: one.0), "\(threads) threads"); XCTAssertEqual(many.1.nodes, one.1.nodes)
+            let a = many.1.view, b = one.1.view; var differ = 0
+            for n in 0..<one.1.nodes where a.z[n] != b.z[n] || a.clear[n] != b.clear[n] { differ += 1 }
+            for c in 0..<one.1.base where a.back[c] != b.back[c] { differ += 1 }
+            XCTAssertEqual(differ, 0, "\(threads) threads")
+        }
+    }
+
     /// A field that ends somewhere: the same ways as an endless one as far as it goes, none beyond, and less memory. After edits
     /// every way it still gives leads to the goal.
     func testAFieldThatEndsAgreesWithOneThatDoesNot() {

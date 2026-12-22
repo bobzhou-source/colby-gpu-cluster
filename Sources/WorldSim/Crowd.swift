@@ -18,6 +18,10 @@ final class Footing {
     /// For the ways back: the roomy cell nearest in each cell's own column, scratch for one column, the span of columns that changed by row.
     private let nearestRow: UnsafeMutablePointer<Int16>, column, rowLow, rowHigh: UnsafeMutablePointer<Int32>
     private var farthest = 0
+    /// Threads to ask the bricks with, and room for a wave's answers.
+    var workers = Workers(count: 1)
+    private static let wave = 1024
+    private let found: UnsafeMutablePointer<Stand?>
 
     struct View: @unchecked Sendable {
         let low: SIMD2<Float>, width, depth, base, tilesAcross: Int
@@ -75,10 +79,11 @@ final class Footing {
         raw = .allocate(capacity: nodes); raw.initialize(repeating: -64, count: nodes)
         queue = .allocate(capacity: nodes); queue.initialize(repeating: 0, count: nodes)
         nearestRow = .allocate(capacity: base); nearestRow.initialize(repeating: -2, count: base)
+        found = .allocate(capacity: Self.wave * 4); found.initialize(repeating: nil, count: Self.wave * 4)
         column = .allocate(capacity: depth); rowLow = .allocate(capacity: depth); rowHigh = .allocate(capacity: depth)
         column.initialize(repeating: 0, count: depth); rowLow.initialize(repeating: 0, count: depth); rowHigh.initialize(repeating: 0, count: depth)
     }
-    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
+    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); found.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
 
     var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 4 + depth * 12 }
 
@@ -139,7 +144,11 @@ final class Footing {
     private let tileCell: UnsafeMutablePointer<Int32>
 
     /// Try to stand in `cell` near `height`; adds the node when the ground, water and headroom allow it.
-    private func settle(_ cell: Int, _ height: Float, _ solids: any Solids) -> Int? {
+    private func settle(_ cell: Int, _ height: Float, _ solids: any Solids) -> Int? { probe(cell, height, solids).flatMap { plant(cell, $0) } }
+
+    /// The question to the bricks: how high one stands there and how far the nearest wall is. Any thread may ask.
+    private struct Stand { var z: Float = 0, room: Int16 = 0 }
+    private func probe(_ cell: Int, _ height: Float, _ solids: any Solids) -> Stand? {
         let p = view.center(cell), s = solids.support([p.x, p.y, height + Self.step]).z
         guard s > height - Self.step, s < height + Self.step - 0.001 else { return nil }
         if let level = solids.water(at: p), level - s > Self.wade { return nil }
@@ -152,6 +161,9 @@ final class Footing {
             if abs(way.z) < 0.01 { d = 0.42 - simd_length(SIMD2(way.x, way.y)) }
             else if let out = solids.depenetrate(foot, radius: 0.42, height: 0.84) { d = 0.42 - simd_length(SIMD2(out.x, out.y) - p) }
         }
+        return Stand(z: s, room: Int16(max(-0.25, d) * 256))
+    }
+    private func plant(_ cell: Int, _ stand: Stand) -> Int? {
         var n = cell
         if view.z[cell] > -.infinity {
             let x = cell % width, y = cell / width, t = (y >> 4) * view.tilesAcross + (x >> 4)
@@ -164,22 +176,34 @@ final class Footing {
             n = upperNode(cell)!
             guard view.z[n] == -.infinity else { return nil }
         }
-        view.z[n] = Float16(s); raw[n] = Int16(max(-0.25, d) * 256)
+        view.z[n] = Float16(stand.z); raw[n] = stand.room
         return n
     }
 
     @discardableResult private func flood(_ solids: any Solids, _ start: Int) -> (Int, Int, Int, Int) {
         var head = 0, tail = start, box = (width, depth, 0, 0)
+        // Wave by wave: ask about everything next to the wave side by side, then plant in the order of the queue. An answer depends
+        // on the cell and the height alone, so this is the same walk as one step at a time.
         while head < tail {
-            let n = Int(queue[head]), c = place(n), x = c % width, y = c / width, h = Float(view.z[n]); head += 1
-            box = (min(box.0, x), min(box.1, y), max(box.2, x), max(box.3, y))
-            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let u = x + dx, v = y + dy
-                guard u >= 0, v >= 0, u < width, v < depth, view.node(v * width + u, h) < 0, tail < nodes else { continue }
-                // Two cells whose walls are nearer than the gap between them may have a thin wall in it.
-                let q = view.center(v * width + u), p = view.center(c)
-                if raw[n] < 90, solids.trace(from: [p.x, p.y, h + 0.4], to: [q.x, q.y, h + 0.4]) != nil { continue }
-                if let m = settle(v * width + u, h, solids) { queue[tail] = Int32(m); tail += 1 }
+            let first = head, n = min(Self.wave, tail - head); head += n
+            workers.run((n + 63) / 64) { [self] part in for i in part * 64..<min(n, part * 64 + 64) {
+                let n = Int(queue[first + i]), c = place(n), x = c % width, y = c / width, h = Float(view.z[n]), p = view.center(c)
+                for d in 0..<4 {
+                    let u = x + (d == 0 ? 1 : (d == 1 ? -1 : 0)), v = y + (d == 2 ? 1 : (d == 3 ? -1 : 0)); found[i * 4 + d] = nil
+                    guard u >= 0, v >= 0, u < width, v < depth, view.node(v * width + u, h) < 0 else { continue }
+                    // Two cells whose walls are nearer than the gap between them may have a thin wall in it.
+                    let q = view.center(v * width + u)
+                    if raw[n] < 90, solids.trace(from: [p.x, p.y, h + 0.4], to: [q.x, q.y, h + 0.4]) != nil { continue }
+                    found[i * 4 + d] = probe(v * width + u, h, solids)
+                }
+            } }
+            for i in 0..<n {
+                let n = Int(queue[first + i]), c = place(n), x = c % width, y = c / width, h = Float(view.z[n])
+                box = (min(box.0, x), min(box.1, y), max(box.2, x), max(box.3, y))
+                for d in 0..<4 { if let stand = found[i * 4 + d] {
+                    let cell = (y + (d == 2 ? 1 : (d == 3 ? -1 : 0))) * width + x + (d == 0 ? 1 : (d == 1 ? -1 : 0))
+                    if view.node(cell, h) < 0, tail < nodes, let m = plant(cell, stand) { queue[tail] = Int32(m); tail += 1 }
+                } }
             }
         }
         return box
