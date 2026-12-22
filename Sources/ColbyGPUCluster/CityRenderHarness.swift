@@ -40,7 +40,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 sample: sample, fantasyShowcase: fantasy) }
         init(_ args: [String], command: String) throws {
             let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy", "hospital", "ambulance"]
-                .map { "--city-focus-" + $0 } + ["--city-healthy", "--engine"])
+                .map { "--city-focus-" + $0 } + ["--city-healthy", "--engine", "--city-frame-log"])
             var params = [String: String](), iterator = args.makeIterator()
             while let key = iterator.next() { guard key.hasPrefix("--"), !switches.contains(key) else { continue }
                 guard let value = iterator.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
