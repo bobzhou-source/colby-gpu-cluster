@@ -16,6 +16,7 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
     private(set) var gridAligned = false
     func hasSamePaint(as other: Self) -> Bool {
         hasSameLayout(as: other) && roadConditionID == other.roadConditionID && sameLight(as: other) && displayScale == other.displayScale && band == other.band && terrain == other.terrain }
+    func hasSamePaint(exceptSnow other: Self) -> Bool { var other = other; other.snowEpoch = snowEpoch; return hasSamePaint(as: other) }
     func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content }
     // Keep the outer crop on whole cache-cell boundaries. A shallow
     // diagonal pan then needs one incoming row, not four partial edges.
@@ -44,6 +45,9 @@ struct CityBaseFrame { let key: CityBaseRenderKey, image: CGImage, pixelScale: C
     // Plowing and snow are in field coordinates, independent of the lens.
     var snow: CGImage?
     var display: CityLayerImage?
+    /// The lying snow in this picture, and what its change repainted of the picture it follows. Both only for the engine.
+    var cover: CitySnowSnapshot?
+    var changed: (since: CityLayerImage, area: CGRect)?
     // Use actual pixel dimensions: the ceiled image extends beyond the requested tile.
     var projectedRect: CGRect { image.cityRect(at: key.tile.origin, scale: pixelScale) } }
 enum CityBaseLayerPolicy { static let cameraSettleDelay: Duration = .milliseconds(100)
@@ -129,6 +133,20 @@ struct CitySnowSnapshot: Sendable {
         (snow, water, origin, cell, w, h) = (field.snow, field.water, field.origin, field.cell, field.w, field.h)
     }
     static let samples = 8
+    /// Projected bounds of every block of cells whose snow or water differs. Nil: another field altogether.
+    func changes(since old: Self) -> [CGRect]? {
+        guard (w, h, cell, origin) == (old.w, old.h, old.cell, old.origin) else { return nil }
+        let block = 8
+        var out: [CGRect] = []
+        for y in stride(from: 0, to: h, by: block) { for x in stride(from: 0, to: w, by: block) {
+            let columns = x..<min(w, x + block)
+            guard (y..<min(h, y + block)).contains(where: { row in columns.contains { let i = row * w + $0; return snow[i] != old.snow[i] || water[i] != old.water[i] } }) else { continue }
+            // Cover is interpolated between cells, so a change reaches one cell further.
+            let area = CGRect(x: origin.x + CGFloat(x - 1) * cell, y: origin.y + CGFloat(y - 1) * cell, width: CGFloat(block + 2) * cell, height: CGFloat(block + 2) * cell)
+            out.append(Path { $0.citySurface(area) }.boundingRect)
+        } }
+        return out
+    }
     // Rasterize the actual road centerlines, not the field's coarse road flags. At a
     // crossing, the clearer of the two passes wins; worn side streets fill back in.
     private func plowing(_ request: CityGroundPlateRequest, width: Int, height: Int) -> [Float] {
@@ -307,15 +325,16 @@ enum CityGroundPlate { static let maxBands = 4
         guard !tile.isEmpty, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: request.cameraScale, displayScale: request.key.displayScale)
         let size = CGSize(width: raster.width, height: raster.height)
-        var snow: CGImage?
+        var snow: CGImage?, area: CGRect?
         func draw(_ cg: CGContext) {
-            snow = paint(request, reusing: prior, in: cg, pitch: raster.pixelScale, colorSpace: space)
+            (snow, area) = paint(request, reusing: prior, in: cg, pitch: raster.pixelScale, colorSpace: space)
             if let snow { inspectSnow?(snow) }
         }
         // The engine reads the surface itself, so its ground always has one.
         if live || request.unlit, let surface = CityLayerImage(size: size, scale: 1, pool: .init(), paint: draw),
            let image = surface.snapshot() {
-            return CityBaseFrame(key: request.key, image: image, pixelScale: raster.pixelScale, snow: snow, display: surface)
+            return CityBaseFrame(key: request.key, image: image, pixelScale: raster.pixelScale, snow: snow, display: surface,
+                                 cover: request.unlit ? request.snow : nil, changed: prior?.display.flatMap { old in area.map { (old, $0) } })
         }
         guard let cg = CGContext(data: nil, width: raster.width, height: raster.height, bitsPerComponent: 8,
             bytesPerRow: raster.width * 4, space: space, bitmapInfo: CityRGBABitmap.format.rawValue) else { return nil }
@@ -323,10 +342,10 @@ enum CityGroundPlate { static let maxBands = 4
         return cg.makeImage().map { CityBaseFrame(key: request.key, image: $0, pixelScale: raster.pixelScale, snow: snow) }
     }
     private static func paint(_ request: CityGroundPlateRequest, reusing prior: CityBaseFrame?, in cg: CGContext,
-                              pitch: CGFloat, colorSpace: CGColorSpace) -> CGImage? {
+                              pitch: CGFloat, colorSpace: CGColorSpace) -> (snow: CGImage?, changed: CGRect?) {
         let tile = request.key.tile, bytesPerRow = cg.bytesPerRow, format = cg.bitmapInfo.rawValue
         let width = cg.width, height = cg.height
-        guard let pixels = cg.data else { return nil }
+        guard let pixels = cg.data else { return (nil, nil) }
         @Sendable func bitmap(_ data: UnsafeMutableRawPointer, width: Int, rows: Int) -> CGContext? {
             CGContext(data: data, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: format) }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -335,9 +354,13 @@ enum CityGroundPlate { static let maxBands = 4
         // Only cells with exactly the same clip on both frames can be copied.
         let side = tilePixels
         let sky = CityPixelLighting.Sky(request.sample, grade: request.key.grade, peak: request.key.peak)
+        // Snowfall and ploughing leave most of the engine's ground as it was: repaint only the cells they reach.
+        let drifts: [CGRect]? = request.unlit && prior?.key.snowEpoch != request.key.snowEpoch
+            ? prior?.cover.flatMap { old in request.snow?.changes(since: old) } : nil
         func blit() -> CGRect {
-            guard request.key.gridAligned, let prior, prior.key.gridAligned,
-                  prior.pixelScale == pitch, request.key.hasSamePaint(as: prior.key) else { return .null }
+            guard let prior, prior.pixelScale == pitch,
+                  request.key.gridAligned && prior.key.gridAligned || request.unlit && !request.key.gridAligned && !prior.key.gridAligned && prior.key.tile == tile,
+                  drifts != nil ? request.key.hasSamePaint(exceptSnow: prior.key) : request.key.hasSamePaint(as: prior.key) else { return .null }
             let dx = (prior.key.tile.minX - tile.minX) * pitch, dy = (prior.key.tile.minY - tile.minY) * pitch
             guard abs(dx - dx.rounded()) < 0.00001, abs(dy - dy.rounded()) < 0.00001 else { return .null }
             let frame = CGRect(x: dx.rounded(), y: dy.rounded(), width: CGFloat(prior.image.width), height: CGFloat(prior.image.height))
@@ -348,6 +371,7 @@ enum CityGroundPlate { static let maxBands = 4
             return frame
         }
         let source = blit()
+        let stale = source.isNull ? [] : (drifts ?? []).map { CGRect(x: ($0.minX - tile.minX) * pitch, y: ($0.minY - tile.minY) * pitch, width: $0.width * pitch, height: $0.height * pitch).insetBy(dx: -1, dy: -1).integral }
         let snow = request.snow.flatMap { field -> CGImage? in
             if let prior, let image = prior.snow, prior.key.hasSameLayout(as: request.key),
                prior.key.sameLight(as: request.key),
@@ -370,7 +394,7 @@ enum CityGroundPlate { static let maxBands = 4
             for i in stride(from: worker, to: rows * cols, by: workers) {
                 let cell = CGRect(x: x0 + (i % cols) * w, y: y0 + (i / cols) * h, width: w, height: h)
                 let piece = bounds.intersection(cell)
-                if !source.isNull, source.intersection(cell) == piece { continue }
+                if !source.isNull, source.intersection(cell) == piece, !stale.contains(where: piece.intersects) { continue }
                 let offset = Int(piece.minY) * bytesPerRow + Int(piece.minX) * 4
                 guard let ctx = bitmap(buffer.base + offset, width: Int(piece.width), rows: Int(piece.height)) else { continue }
                 ctx.clear(CGRect(origin: .zero, size: piece.size))
@@ -384,7 +408,8 @@ enum CityGroundPlate { static let maxBands = 4
                 CityGroundPlatePainter(request: request, context: ctx, visible: visible.cityInset(-8), pixelScale: pitch, sky: sky).draw(snow: snow)
             }
         }
-        return snow
+        guard let drifts, !source.isNull, prior?.key.tile == tile else { return (snow, nil) }
+        return (snow, drifts.reduce(CGRect.null) { $0.union($1) })
     }
 }
 @MainActor
@@ -583,7 +608,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                     grid.addCell(&blades[i.isMultiple(of: 3) ? 5 : flower], at: CGPoint(x: top.x, y: top.y - grid.pitch)) } } }
         clipped(CollectionOfOne(paths.ground)) {
             for i in washes.indices {
-                fill(washes[i], night(grade.vegetation(Self.washColors[i])).opacity(0.38 - 0.08 * grade.overcast))
+                fill(washes[i], night(request.unlit ? Self.washColors[i] : grade.vegetation(Self.washColors[i])).opacity(0.38 - 0.08 * grade.overcast))
             }
             for i in blades.indices {
                 let pigment = grade.vegetation(cityRGB(Self.grassColors[i]))
@@ -600,8 +625,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let x = (CGFloat(column) + 0.08 + CGFloat(seed & 255) * (0.84 / 255)) * step, y = (CGFloat(row) + 0.08 + CGFloat((seed >> 8) & 255) * (0.84 / 255)) * step, p = Iso.project(x, y)
                 if cull.contains(p) { paint(x, y, seed, p) } } } }
     func draw(snow: CGImage?) {
-        let turf = grade.vegetation(Self.meadow)
-        fill(paths.ground, request.unlit ? turf.color : sky.surface(turf, material: .meadow).color)
+        // The engine's terrain is the turf, and it tints the leaves itself.
+        if !request.unlit { fill(paths.ground, sky.surface(grade.vegetation(Self.meadow), material: .meadow).color) }
         drawFieldParcels()
         if !request.unlit, visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
