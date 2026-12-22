@@ -82,7 +82,8 @@ extension Life {
     /// Teeth: infection starts here and nowhere else.
     private func sink(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ j: Int) {
         tally.bites += 1
-        if f.c.infection[j] == 0 { f.c.infection[j] = 1 }
+        // Those who stand for a gigabyte turn nobody and are not turned: their number is measured.
+        if f.c.infection[j] == 0, w.sides.group(i, f.c.generation[i]) == nil, w.sides.group(j, f.c.generation[j]) == nil { f.c.infection[j] = 1 }
         letGo(f, i); begin(f, i, .recover, Self.recovery * 2)
         hurt(f, w, j, 45, push: .zero)
     }
