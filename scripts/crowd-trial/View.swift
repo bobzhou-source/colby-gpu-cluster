@@ -51,15 +51,17 @@ final class Picture {
         let n = max(1, Int(simd_distance(a, b) / (r * 1.2)))
         for k in 0...n { let p = a + (b - a) * (Float(k) / Float(n)); box(p - r, p + r, c) }
     }
+    /// Pixels from `r` before to `r` after, on the picture.
+    private static func span(_ q: Float, _ r: Float, _ end: Int) -> Range<Int> { let a = min(end, max(0, Int(q - r))); return a..<max(a, min(end, Int(q + r) + 1)) }
     private func dim(_ p: SIMD3<Float>, _ r: Float) {      // A soft patch of shade under the feet.
         let q = project(p), rx = r * 7.7 * shot.zoom, ry = r * 4.8 * shot.zoom
-        for y in max(0, Int(q.y - ry))..<max(0, min(Self.h, Int(q.y + ry) + 1)) { for x in max(0, Int(q.x - rx))..<max(0, min(Self.w, Int(q.x + rx) + 1)) {
+        for y in Self.span(q.y, ry, Self.h) { for x in Self.span(q.x, rx, Self.w) {
             let e = SIMD2((Float(x) - q.x) / rx, (Float(y) - q.y) / max(ry, 0.5)); if simd_length_squared(e) < 1, abs(depth[y * Self.w + x] - q.z) < 1 { color[y * Self.w + x] *= 0.72 }
         } }
     }
     private func glow(_ p: SIMD3<Float>, _ r: Float, _ c: SIMD3<Float>, behind: Bool = false) {
         let q = project(p), n = r * 5.5 * shot.zoom
-        for y in max(0, Int(q.y - n))..<max(0, min(Self.h, Int(q.y + n) + 1)) { for x in max(0, Int(q.x - n))..<max(0, min(Self.w, Int(q.x + n) + 1)) {
+        for y in Self.span(q.y, n, Self.h) { for x in Self.span(q.x, n, Self.w) {
             let s = 1 - simd_length(SIMD2(Float(x) - q.x, Float(y) - q.y)) / n
             if s > 0, behind || depth[y * Self.w + x] < q.z + 0.6 { color[y * Self.w + x] += c * s * s }
         } }
@@ -101,7 +103,7 @@ final class Picture {
         for k in flashes.indices { flashes[k].age += 1 }; flashes.removeAll { $0.age >= 2 }
         for p in puffs {
             let t = Float(p.age) / Float(p.life), r = p.size * (0.5 + t), q = project(p.at), n = r * 5.5 * shot.zoom, a = 0.75 * (1 - t)
-            for y in max(0, Int(q.y - n))..<max(0, min(Self.h, Int(q.y + n) + 1)) { for x in max(0, Int(q.x - n))..<max(0, min(Self.w, Int(q.x + n) + 1)) where depth[y * Self.w + x] < q.z + 1 {
+            for y in Self.span(q.y, n, Self.h) { for x in Self.span(q.x, n, Self.w) where depth[y * Self.w + x] < q.z + 1 {
                 let s = 1 - simd_length(SIMD2(Float(x) - q.x, Float(y) - q.y)) / max(n, 0.7); if s > 0 { let k = y * Self.w + x; color[k] += (p.color - color[k]) * min(1, s * 1.5) * a } } }
         }
         for k in puffs.indices { puffs[k].age += 1; puffs[k].at += puffs[k].velocity / 30; puffs[k].velocity.z -= 0.08 }; puffs.removeAll { $0.age >= $0.life }
