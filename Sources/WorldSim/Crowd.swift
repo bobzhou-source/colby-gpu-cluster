@@ -83,7 +83,7 @@ final class Footing {
         measure(0, 0, width - 1, depth - 1); homeward(); revision += 1
     }
 
-    /// Look again at a region the bricks changed in.
+    /// Look again at a region the bricks changed in. Call `homeward` once after the last region of a step.
     func rebake(_ solids: any Solids, low a: SIMD2<Float>, high b: SIMD2<Float>) {
         let c0 = view.cellOf(a - 0.75), c1 = view.cellOf(b + 0.75)
         let x0 = c0 % width, y0 = c0 / width, x1 = c1 % width, y1 = c1 / width
@@ -102,7 +102,7 @@ final class Footing {
         for y in y0...y1 { border(x0 - 1, y); border(x1 + 1, y) }
         let grown = flood(solids, count)
         measure(max(0, min(x0, grown.0) - 9), max(0, min(y0, grown.1) - 9), min(width - 1, max(x1, grown.2) + 9), min(depth - 1, max(y1, grown.3) + 9))
-        homeward(); revision += 1
+        revision += 1
     }
 
     private func drop(_ n: Int) { view.z[n] = -.infinity; view.clear[n] = -64; raw[n] = -64 }
@@ -187,7 +187,7 @@ final class Footing {
     }
 
     /// For every cell nobody can stand in, the direction of the nearest one where they can.
-    private func homeward() {
+    func homeward() {
         let nearest = queue     // Free between floods.
         for c in 0..<base { nearest[c] = view.clear[c] > 80 ? Int32(c) : -1 }
         func pass(_ ys: StrideThrough<Int>, _ xs: StrideThrough<Int>, _ s: Int) {
