@@ -70,7 +70,7 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
   float4 ink = 0; // premultiplied
 
   // Running water: between the river's level and the bay's, foam is carried towards the lower side. Two passes half a beat apart, so the pattern never tears.
-  if (level < -0.7 * TEXELS && level > -17.3 * TEXELS) { float2 down = 0; for (uint i = 0; i < 16; i++) { float a = float(i) * M_PI_F / 8; float2 d = float2(cos(a), sin(a)); float2 g = fxGround(fxLand(at + d * (i & 1 ? 9.0 : 3.5) * TEXELS, S), S); if (g.y > -1e8 && g.y >= g.x) down += d * clamp(level - g.y, -3 * TEXELS, 3 * TEXELS); }
+  float stands = r.s * RISE; if (stands < -0.7 * TEXELS && stands > -17.3 * TEXELS) { float2 down = 0; for (uint i = 0; i < 16; i++) { float a = float(i) * M_PI_F / 8; float2 d = float2(cos(a), sin(a)); float2 g = fxGround(fxLand(at + d * (i & 1 ? 9.0 : 3.5) * TEXELS, S), S); if (g.y > -1e8 && g.y >= g.x) down += d * clamp(stands - g.y, -3 * TEXELS, 3 * TEXELS); }
     float steep = length(down) / TEXELS; if (steep > 0.3) { float turn = round(atan2(down.y, down.x) * 8 / M_PI_F) * M_PI_F / 8; float2 f = float2(cos(turn), sin(turn)); float fast = saturate(steep / 9), a = 0;
       for (int k = 0; k < 2; k++) { float beat = t * (0.55 + 0.5 * fast) + 0.5 * float(k), u = fract(beat); float2 q = w - f * (u - 0.5) * (2.2 + 3.2 * fast), s = float2(dot(q, f) / (1.1 + 1.3 * fast), dot(q, float2(-f.y, f.x)) / 0.34);
         float4 r4 = fxUnit(fxHash(int2(floor(float2(s.x + 0.5 * fmod(abs(floor(s.y)), 2.0), s.y))), 211 + uint(int(floor(beat)) & 0xFFFF) * 2 + uint(k))); if (r4.x < 0.10 + 0.24 * fast) a = max(a, (1 - abs(2 * u - 1)) * (0.4 + 0.5 * fast) * (0.6 + 0.4 * r4.y)); }
