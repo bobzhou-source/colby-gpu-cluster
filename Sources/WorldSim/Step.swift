@@ -163,16 +163,14 @@ extension Frame {
         let k = Int(c.goal[i]); guard k < spotCount else { return nil }
         return way(p, z, spots[k].goal)
     }
-    /// The way as someone in the open part of the street would take it. Beside a wall the fields hold a body to a line of cells;
-    /// a crowd keeps off walls by itself and needs only the direction.
+    /// The way as a crowd takes it. Only someone pressed against a wall the way leads round needs the exact line.
     @inline(__always) func way(_ p: SIMD2<Float>, _ z: Float, _ goal: GoalID) -> SIMD2<Float>? {
-        let wall = ground.clearance(p, z)
-        if wall.d < 0.9 {
-            let q = p + wall.away * (0.9 - wall.d)
-            // From out there the way may lead round this very wall; then only the exact answer will do.
-            if let h = paths.heading(from: [q.x, q.y, z], goal: goal, size: .person), h != .zero, simd_dot(h, wall.away) > -0.15 { return h }
+        let h = paths.flow(from: [p.x, p.y, z], goal: goal, size: .person)
+        if let h, h != .zero {
+            let wall = ground.clearance(p, z)
+            if wall.d < 0.35, simd_dot(h, wall.away) < -0.6 { return paths.heading(from: [p.x, p.y, z], goal: goal, size: .person) }
         }
-        return paths.heading(from: [p.x, p.y, z], goal: goal, size: .person)
+        return h
     }
 
     /// The healthy: errands, pauses, and running when fear outgrows nerve.

@@ -316,16 +316,18 @@ final class PathTests: XCTestCase {
     /// Every way is the best one by the distances the ways themselves add up to, and ways are open from both ends.
     private func fault(_ f: Fields, _ g: GoalID, _ size: SizeClass) -> String? {
         let s = f.surface, w = f.ways(g, size), c = Int(size.rawValue)
+        /// Wading costs five; for people, a cell with any way shut costs three.
+        func toll(_ n: Int) -> Int32 { (s.water[n] == 0 ? 0 : Way.wet) + (size == .person && s.open[n * 3] != 255 ? 3 : 0) }
         func far(_ n: Int) -> Int32 { var n = n, sum: Int32 = 0
             while w(n) != Way.arrived { if w(n) == 0 || sum > 1 << 20 { return .max }
-                sum += Way.cost(Int(w(n)) - 1) + (s.water[n] == 0 ? 0 : Way.wet); n = s.across(n, Int(w(n)) - 1, giant: c == 2) }
+                sum += Way.cost(Int(w(n)) - 1) + toll(n); n = s.across(n, Int(w(n)) - 1, giant: c == 2) }
             return sum }
         for n in 0..<s.nodes where s.open[n * 3 + c] != 0 {
             for d in 0..<8 where s.open[n * 3 + c] >> UInt8(d) & 1 != 0 {
                 let m = s.across(n, d, giant: c == 2)
                 if s.open[m * 3 + c] >> UInt8(d ^ 4) & 1 == 0 || s.across(m, d ^ 4, giant: c == 2) != n { return "\(size) one-way street at \(s.column(n)) \(d)" }
                 let a = far(n), b = far(m)
-                if b != .max, a > b + Way.cost(d) + (s.water[n] == 0 ? 0 : Way.wet) { return "\(size) longer than need be at \(s.column(n)): \(a), \(b) next door" }
+                if b != .max, a > b + Way.cost(d) + toll(n) { return "\(size) longer than need be at \(s.column(n)): \(a), \(b) next door" }
             }
         }
         return nil

@@ -194,7 +194,42 @@ public final class Fields: Pathing {
         return l > 1e-4 ? v / l : along
     }
 
-    /// Length of the way in units, counting water and crowds as detours. Nil when there is no way or no field yet.
+    /// The way a crowd flows: the steps down the field from the four cells about `p`, a few cells far, blended by nearness. Smooth
+    /// from place to place and round corners, where `heading` holds to the eight ways and, in tight places, to a tested line.
+    /// It may lean on a wall, so it is for bodies that slide along walls. Answers nil and zero as `heading` does.
+    func flow(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> SIMD2<Float>? {
+        let s = Int(goal.raw & 1023), i = s * 3 + Int(size.rawValue), c = Int(size.rawValue)
+        guard UInt32(generations[s]) == goal.raw >> 10 else { return nil }
+        guard let ways = table[i] else { return heading(from: p, goal: goal, size: size) }
+        let own = surface.own(p, size), n = own >= 0 ? own : surface.stand(p, size)
+        guard n >= 0 else { return nil }
+        let w = Self.read(ways, n)
+        if w == Way.arrived { return .zero }
+        if w == Way.none { return doubtful[i] != 0 ? .zero : nil }
+        let steps = surface.steps(giant: c == 2), open = surface.open
+        @inline(__always) func run(_ from: Int) -> SIMD2<Float> {
+            var n = from, x = 0, y = 0
+            for _ in 0..<4 {
+                let d = Int(Self.read(ways, n)) &- 1
+                guard UInt(bitPattern: d) < 8, open[n * 3 + c] >> UInt8(d) & 1 != 0 else { break }
+                x += Way.dx(d); y += Way.dy(d); n = steps.across(n, d)
+            }
+            return SIMD2(Float(x), Float(y))
+        }
+        var q = (SIMD2(p.x, p.y) - SIMD2(surface.low.x, surface.low.y)) * (1 / Surface.cell)
+        q -= q.rounded(.down) + 0.5
+        // The neighbours on the side `p` leans to: along x, along y, and between them.
+        let dx = q.x >= 0 ? 0 : 4, dy = q.y >= 0 ? 2 : 6, across = dx == 0 ? (dy == 2 ? 1 : 7) : (dy == 2 ? 3 : 5)
+        let u = abs(q.x), v = abs(q.y), mask = open[n * 3 + c]
+        var sum = run(n) * ((1 - u) * (1 - v))
+        if mask >> UInt8(dx) & 1 != 0 { sum += run(steps.across(n, dx)) * (u * (1 - v)) }
+        if mask >> UInt8(dy) & 1 != 0 { sum += run(steps.across(n, dy)) * ((1 - u) * v) }
+        if mask >> UInt8(across) & 1 != 0 { sum += run(steps.across(n, across)) * (u * v) }
+        let l = simd_length(sum)
+        return l > 0.2 ? sum / l : heading(from: p, goal: goal, size: size)
+    }
+
+    /// Length of the way in units, counting water, crowds and hugging walls as detours. Nil when there is no way or no field yet.
     public func distance(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> Float? {
         guard let s = slot(goal) else { return nil }
         let i = s * 3 + Int(size.rawValue)
@@ -209,7 +244,7 @@ public final class Fields: Pathing {
             let w = Self.read(ways, n)
             if w == Way.arrived { return Float(sum) * unit }
             guard w != Way.none, surface.open[n * 3 + c] >> (w - 1) & 1 != 0 else { return nil }
-            sum += Way.cost(Int(w) - 1) + extra(n, crowd); n = surface.across(n, Int(w) - 1, giant: c == 2); left -= 1
+            sum += Way.cost(Int(w) - 1) + price(n, c, crowd); n = surface.across(n, Int(w) - 1, giant: c == 2); left -= 1
         }
         return nil
     }
@@ -219,6 +254,11 @@ public final class Fields: Pathing {
         SIMD2(Float(Way.dx(d)), Float(Way.dy(d))) * (d & 1 == 0 ? 1 : 0.70710678) }
     @inline(__always) private func extra(_ n: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
         Int32(crowd[n]) + (surface.water[n] == 0 ? 0 : Way.wet) }
+    /// What a person pays for a cell beside a wall or a drop, so routes keep a body's width off corners. A price, not a ban: a
+    /// narrow door costs a little more and stays open.
+    static let wall: Int32 = 3
+    @inline(__always) private func price(_ n: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
+        extra(n, crowd) + (c == 0 && surface.open[n * 3] != 255 ? Self.wall : 0) }
     /// Equal ways are told apart by the cell, not by a fixed order: crossing an open square, people then keep every direction
     /// instead of all following one edge.
     @inline(__always) private static func rank(_ n: Int, _ d: Int) -> Int { (d + (n & 15) * 5 + (n >> 4 & 15) * 3) & 7 }
@@ -300,7 +340,8 @@ public final class Fields: Pathing {
         let c = i % 3, ways = table[i]!, list = surface.changed[c]
         for entry in list {
             let n = Int(entry & ~Surface.moved), w = Self.read(ways, n)
-            if entry & Surface.moved != 0 || w == Way.none || (w < Way.arrived && surface.open[n * 3 + c] >> (w - 1) & 1 == 0) { orphan(n) }
+            // For people the price of a cell hangs on its ways, so with a changed way everything behind it is worked out again.
+            if c == 0 || entry & Surface.moved != 0 || w == Way.none || (w < Way.arrived && surface.open[n * 3 + c] >> (w - 1) & 1 == 0) { orphan(n) }
             else { recheck.push(Int32(n)) }
         }
         place(i, into: &trail)
@@ -341,12 +382,12 @@ public final class Fields: Pathing {
                 let n = Int(visited.base[cursor]); cursor += 1; used += 1
                 if way[n] == Way.arrived { continue }
                 var mask = surface.open[n * 3 + c]
-                let price = extra(n, crowd)
+                let toll = price(n, c, crowd)
                 while mask != 0 {
                     let d = mask.trailingZeroBitCount; mask &= mask - 1
                     let m = surface.across(n, d, giant: giant), t = length(m, c, crowd)
                     guard t < Self.far else { continue }
-                    let sum = t + Way.cost(d) + price
+                    let sum = t + Way.cost(d) + toll
                     if sum < distance[n] || (sum == distance[n] && Self.rank(n, d) < Self.rank(n, Int(way[n]) - 1)) { distance[n] = sum; way[n] = UInt8(d) + 1 }
                 }
                 if distance[n] < Self.far { seeds.push(distance[n], Int32(n)) }
@@ -379,7 +420,7 @@ public final class Fields: Pathing {
         while trail.count > 0 {
             trail.count -= 1
             let m = Int(trail.base[trail.count])
-            sum = min(Self.far, sum + Way.cost(Int(way[m]) - 1) + extra(m, crowd)); before[m] = sum; distance[m] = sum
+            sum = min(Self.far, sum + Way.cost(Int(way[m]) - 1) + price(m, c, crowd)); before[m] = sum; distance[m] = sum
         }
         return sum
     }
@@ -408,7 +449,7 @@ public final class Fields: Pathing {
                 let d = mask.trailingZeroBitCount; mask &= mask - 1
                 let m = plain ? n + Way.dx(d) + Way.dy(d) << 4 : steps.around(n, d), old = length(m)
                 if old < t + Way.cost(d) { continue }
-                let sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet)
+                let sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet) + (c == 0 && open[m * 3] != 255 ? Self.wall : 0)
                 if sum < old { distance[m] = sum; way[m] = UInt8(d ^ 4) + 1; ring.push(sum, Int32(m)) }
                 else if sum == old, way[m] != Way.arrived, Self.rank(m, d ^ 4) < Self.rank(m, Int(way[m]) - 1) { way[m] = UInt8(d ^ 4) + 1 }
             }

@@ -116,6 +116,27 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(before, 5000); XCTAssertGreaterThan(least, 200, "fewer than 200 in some minute between the first arrivals and the last")
     }
 
+    /// A thousand each way, there and back, through 86 units of street four wide. The limits are what the crowd managed before it
+    /// walked by the shared fields: three people held up for more than half a minute, none beyond 43 s.
+    func testTwoStreamsPassInANarrowStreetWithoutLocking() {
+        let box = BoxWorld()
+        for x: Float in [37.5, 42] { box.place(low: [x, 4, -1], high: [x + 0.5, 90, 3], material: .stone, instance: 2000) }
+        let w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: 1), c = w.store.columns
+        let ends: [SIMD3<Float>] = [[40, 2, 0], [40, 94, 0]]
+        for e in ends { w.addSpot(e) }
+        for i in 0..<2000 { let id = w.spawn(.civilian, near: ends[i % 2], spread: 28); c.goal[Int(id!.index)] = UInt16(1 - i % 2) }
+        var mark = Array(repeating: SIMD2<Float>.zero, count: 2000), since = Array(repeating: 0, count: 2000), held = Set<Int>(), longest = 0
+        for t in 1...18_000 {
+            w.step(SimInput(truth: Truth()))
+            for i in 0..<2000 {
+                if c.flags[i].contains(.lingering) || simd_distance(c.place[i], mark[i]) > 0.5 { mark[i] = c.place[i]; since[i] = t }
+                longest = max(longest, t - since[i]); if t - since[i] > 900 { held.insert(i) }
+            }
+        }
+        print("street: \(held.count) held longer than 30 s, longest \(longest / 30) s")
+        XCTAssertLessThanOrEqual(held.count, 3); XCTAssertLessThanOrEqual(longest / 30, 43)
+    }
+
     func testEveryGigabyteIsOnePersonAndTheatreAddsNone() {
         let box = BoxWorld(), w = world(box); var input = SimInput(truth: truth(box, 2000))
         func people() -> Int { (0..<w.store.rows).reduce(0) { $0 + (w.store.columns.flags[$1].contains(.alive) && w.store.columns.home[$1] != Store.none ? 1 : 0) } }

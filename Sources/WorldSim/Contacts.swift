@@ -11,7 +11,7 @@ struct Frame {
     let ground: Footing.View, grid: SpatialGrid.View, density: DensityField.View, mood: MoodField.View, streams: MoodField.View
     let traits: UnsafeMutablePointer<Trait>
     let impulses: UnsafeMutablePointer<Impulse>, impulseCount: Int
-    let paths: any Pathing, solids: any Solids
+    let paths: Fields, solids: any Solids
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
     /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
     let travel: UnsafeMutablePointer<Float>
