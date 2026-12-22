@@ -42,6 +42,7 @@ final class TrafficTests: XCTestCase {
         garage.observePressure(demand: 3 * Double(lot.stalls.count), stalls: lot.stalls.count, seconds: 86_400)
         let rows = Array(repeating: Array(repeating: UInt8.zero, count: lot.stalls.count), count: garage.levels)
         let deck = CityFleet.LotModel(lot: plan, garage: garage, rows: rows).deckBounds
+        XCTAssertGreaterThan(CityScale.world(CityGarage.levelHeight - CityGarage.slabDepth), CityScale.Vehicle.serviceTruck.height)
         for point in lot.treePositions + lot.lampPositions {
             XCTAssertFalse(deck.footprint.contains(point), "The slab must not grow through a lamp or tree")
         }
@@ -126,6 +127,18 @@ final class TrafficTests: XCTestCase {
         }
         XCTAssertFalse(footprints.isEmpty)
         XCTAssertFalse(city.parkingLots.isEmpty)
+        XCTAssertFalse(city.parkingBays.isEmpty)
+        let truck = CityScale.Vehicle.serviceTruck
+        let fleet = CityFleet.Network(scape: city)
+        XCTAssertTrue(fleet.docks.values.contains { !$0.isEmpty }, "Freight needs curb berths clear of live lanes")
+        for bay in city.parkingBays {
+            XCTAssertTrue(roads.segments.contains { road in
+                guard road.isGrid, road.contains(bay.roadAccess) else { return false }
+                let offset = abs(road.cross(bay.center) - road.cross(road.a))
+                let lane = CityRoadNetwork.rightLaneBounds(half: road.half, marking: road.marking)
+                return offset + truck.width / 2 < road.half && offset - truck.width / 2 > lane.upperBound
+            }, "The whole parked truck must fit between the travel lane and curb")
+        }
         for lot in city.parkingLots {
             for stall in lot.stalls {
                 let vehicle = CityVoxelVehicles.footprint(center: stall.center, heading: stall.heading, style: .sedan)

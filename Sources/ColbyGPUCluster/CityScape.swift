@@ -876,7 +876,8 @@ struct CityBlock: Identifiable, Sendable {
     var id: String { district == .civic ? CityAtlasLayout.civicPlotID(for: node) : node.id }
     var footprint: CGRect { CGRect(x: bounds.x, y: bounds.y, width: bounds.w, height: bounds.d) } }
 enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
-    private static let streetWidth: CGFloat = 2, firstRowY: CGFloat = 94, firstBlockX: CGFloat = 84
+    private static let streetWidth = CityLocalStreetRole.width + 0.02
+    fileprivate static let firstRowY: CGFloat = 94, firstBlockX: CGFloat = 84
     static let baselineBuildingCount = 3, baselineTreeCount = 3
     // Uniform lots permit an alley after the first row or column without a collision pass.
     private struct Grid { let columns, rows: Int, w, d, gap: CGFloat
@@ -909,7 +910,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 return (node, district, style.rowGap, units, Grid(columns: columns, rows: max(1, (count + columns - 1) / columns),
                     w: units.lazy.map { $0.style.width }.max() ?? style.width, d: units.lazy.map { $0.style.depth }.max() ?? style.depth, gap: streetWidth)) } }
         // Neighbouring tiers share a boulevard, so the machines read as one downtown rather than a ladder of single lots.
-        let alley = streetWidth * 3
+        let alley = CityRoad.crossStreetVerge * 2
         func avenues(_ limit: CGFloat) -> (rows: [Range<Int>], width: CGFloat, depth: CGFloat) {
             var rows: [Range<Int>] = [], start = 0, used: CGFloat = 0, widest: CGFloat = 0, deep: CGFloat = 0
             func close(_ end: Int) { guard end > start else { return }
@@ -951,8 +952,9 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
     fileprivate typealias RoadGrid = (roads: [CityRoad], boulevardYs: [CGFloat], loops: [CityLine])
     private static func roadGrid(_ rows: [ArraySlice<CityBlock>], _ lanes: [String: [CityLine]], _ end: CGFloat?, _ civic: Bool) -> RoadGrid {
         guard let end else { return ([], [], []) }
-        let spine = CityBridge.centerX, south = end + (civic ? 3 : 4), ys = rows.map { $0.first!.footprint.minY - 4 } + [south]
-        let eastEdges = [spine] + rows.map { $0.last!.footprint.maxX + 3 } + [spine]
+        let spine = CityBridge.centerX, south = end + (civic ? 3 : CityRoad.boulevardVerge)
+        let ys = rows.map { $0.first!.footprint.minY - CityRoad.boulevardVerge } + [south]
+        let eastEdges = [spine] + rows.map { $0.last!.footprint.maxX + CityRoad.crossStreetVerge } + [spine]
         var roads: [CityRoad] = [], perimeter: CityLine = [(spine, ys[0])], loops: [CityLine] = []
         func road(_ a: CityPair, _ b: CityPair, _ half: CGFloat, _ kind: CityRoad.Kind) { roads.append(.init(points: [a, b], halfWidth: half, kind: kind)) }
         let boulevard = CityRoad.boulevardHalfWidth, lane = CityLocalStreetRole.block.halfWidth
@@ -961,7 +963,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         road((spine, ys[0]), (spine, south), boulevard, .boulevard)
         for (i, row) in rows.enumerated() { var west = spine
             let north = ys[i], south = ys[i + 1]
-            for block in row { let r = block.footprint, east = r.maxX + 3
+            for block in row { let r = block.footprint, east = r.maxX + CityRoad.crossStreetVerge
                 road((east, north), (east, south), CityRoad.crossStreetHalfWidth, .crossStreet)
                 loops.append([(west, north), (east, north), (east, south), (west, south), (west, north)])
                 for line in lanes[block.id] ?? [] {
@@ -1307,7 +1309,7 @@ struct CityScape: Sendable { let layoutID = UUID()
         let slab = plot.footprint, center = slab.cityCenter, layer: CityRoadNetwork.Layer = plot.isCivic ? .civic : .city
         for road in routes.network.segments where road.isGrid && road.layer == layer {
             let along = road.station(center), gap = road.gap(to: slab)
-            guard road.range.contains(along), gap >= road.half - 0.001, gap <= (road.isHorizontal ? 4.05 : 6.05) else { continue }
+            guard road.range.contains(along), gap >= road.half - 0.001, gap <= (road.isHorizontal ? CityRoad.boulevardVerge : CityAtlasLayout.firstBlockX - CityBridge.centerX) + 0.05 else { continue }
             let p = road.point(along: along), side = road.cross(road.a) < road.cross(slab.origin)
             options.append(((gap, road.isHorizontal ? 0 : 1, p.y, p.x), p, road.point(along: along, offset: side ? road.half : -road.half))) }
         return options.sorted { $0.rank < $1.rank }.cityFirst { option in
@@ -1689,7 +1691,7 @@ extension CityRenderer {
         return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.wear(for: plot.id).shellLost) } }
 
 struct CityBridge: Sendable { static let shared = CityBridge()
-    static let centerX: CGFloat = 78, halfWidth = CityRoad.boulevardHalfWidth, join = CGPoint(x: centerX, y: 90)
+    static let centerX: CGFloat = 78, halfWidth = CityRoad.boulevardHalfWidth, join = CGPoint(x: centerX, y: CityAtlasLayout.firstRowY - CityRoad.boulevardVerge)
     static let deckCrownZ: CGFloat = 1.26, sillZ: CGFloat = 0.19, rampLength: CGFloat = 2
     static let foundationZ: CGFloat = CityWaterline.surfaceZ - 0.50
     private init() {}
@@ -1944,7 +1946,8 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
         let rect = CGRect(x: p.x - x, y: p.y - y - h, width: x * 2, height: y * 2 + h).cityInset(-CityScale.projectedTexel)
         guard let staging = car.staging else { return rect }
         let end = project(car.worldPosition.cityShift(d, -car.trailerLength), car.surfaceZ)
-        return rect.union(rect.offsetBy(dx: end.x - p.x, dy: end.y - p.y)).insetBy(dx: 0, dy: -fz * CityScale.world(staging.own ? 20 : 10))
+        return rect.union(rect.offsetBy(dx: end.x - p.x, dy: end.y - p.y))
+            .insetBy(dx: 0, dy: -fz * CityScale.world(staging.own ? 20 : 10) * CityScale.Vehicle.scale)
     }
     static func bounds(_ box: CityWorldBox) -> CGRect {
         let top = project(box.minX, box.minY, box.maxZ).y, bottom = project(box.maxX, box.maxY, box.minZ).y
