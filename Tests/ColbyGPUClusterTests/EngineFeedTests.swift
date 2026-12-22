@@ -88,6 +88,10 @@ struct FeedReplay {
           puts by kind: \(puts.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
         """) }
 
+    /// Not committed: what Feed sends for the live city, for Core's own tool.
+    func testRecordForCore() throws { let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))
+        for (name, t) in [("live-day", 0.5), ("live-night", 0.95)] { let city = City(snapshot, t: t, density: 0.5), feed = CityEngineFeed(); var out = Recording()
+            for i in 0...240 { out.write(Double(i) / 12, feed.update(city.input(Double(i) / 12))) }; try out.data.write(to: URL(fileURLWithPath: "/tmp/cgc-gpu-proto/engine/\(name).feed")); print("RECORDED", name, out.data.count) } }
     func testColbyMinute() { run("colby day", CityScenario.fixture(.colby, date: SmallCity.now)) }
     /// The fitted popover on a Retina screen: about 0.5 points per projected unit.
     func testFittedViewMinute() { run("colby fit", CityScenario.fixture(.colby, date: SmallCity.now), density: 0.5); run("demo fit", CityScenario.fixture(.demo, date: SmallCity.now), density: 0.5) }
@@ -152,7 +156,7 @@ struct FeedReplay {
     /// Every model the scenes above name, for scripts/bake_engine.sh. Set CGC_MODEL_LIST to a path to write it.
     /// One name must always mean the same boxes, or a baked file would show the wrong model.
     func testModelNamesMeanOneThing() throws {
-        var list: [ModelID: [Box]] = [:], here: [ModelID: [Box]] = [:], torn: Set<ModelID> = []
+        var list: [ModelID: [Box]] = [:], here: [ModelID: [Box]] = [:], torn: Set<ModelID> = [], standing: Set<ModelID> = []
         func close() { for (id, boxes) in here { if let old = list[id], old != boxes { list["\(id)#\(list.count)"] = boxes } else { list[id] = boxes } }; here = [:] }
         func collect(_ snapshot: ClusterSnapshot, _ t: Double, _ show: CityFantasyShowcase? = nil, seconds: Int = 2) { let city = City(snapshot, t: t), feed = CityEngineFeed()
             for i in 0...(seconds * 12) { for c in feed.update(city.input(Double(i) / 12, show: show)) { if case let .define(id, boxes) = c, !boxes.isEmpty, !feed.isPose(id) {
@@ -164,10 +168,15 @@ struct FeedReplay {
         for show in CityFantasyShowcase.allCases { collect(CityScenario.fixture(.colby, date: SmallCity.now), 0.8, show, seconds: 8) }
         close()
         for name in [CityScenario.Fixture.demo, .civic] { for t in [0.5, 0.3, 0.8, 0.95] { collect(CityScenario.fixture(name, date: SmallCity.now), t) }; close() }
-        let live = URL(fileURLWithPath: "/tmp/cgc-live-snap.json"); if let snapshot = try? CityScenario.readSnapshot(live) { for t in [0.5, 0.3, 0.8, 0.95] { collect(snapshot, t, seconds: 10) }; close() }
+        let live = URL(fileURLWithPath: "/tmp/cgc-live-snap.json"); if let snapshot = try? CityScenario.readSnapshot(live) { for t in [0.5, 0.3, 0.8, 0.95] { collect(snapshot, t, seconds: 10) }; standing = Set(here.keys); close() }
         XCTAssertEqual(torn.sorted().prefix(12).map { $0 }, [], "\(torn.count) names mean different boxes in one city")
         let sizes = list.sorted { $0.value.count > $1.value.count }
         print("MODELS \(list.count) names, \(list.values.reduce(0) { $0 + $1.count }) boxes; largest \(sizes.prefix(5).map { "\($0.key) \($0.value.count)" })")
+        // Buildings and ground belong to one city. Only the real cluster's are worth shipping; any other is baked when it is met.
+        let own = ["pavilion", "terrain", "shell", "ruin", "island", "plot", "civic", "hospital"]
+        if standing.isEmpty { print("MODELS no live snapshot, so the list has no city of its own") }
+        list = list.filter { m in standing.contains(m.key) || !own.contains { m.key.hasPrefix($0) } }
+        print("MODELS \(list.count) names to ship")
         if let path = ProcessInfo.processInfo.environment["CGC_MODEL_LIST"] { try BoxList.write(list.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }, to: URL(fileURLWithPath: path)) } }
 
     /// Set CGC_SCENE_DUMP to a directory to write real scenes other slices can load without the app: scene.json, models.boxes, terrain.bin.

@@ -14,7 +14,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 |---|---|---|---|---|---|---|---|
 | Hills and cut cliff faces | `compose.stationary` | M `terrain.*` chunk keys | chunk origin | no | Plan | `ground` | sent |
 | Street level, river bed, canyon floor | `CityGroundPlatePainter` | heights 0.5 u | grid | no | Plan | `terrain` | sent |
-| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles | world | no | Plan | `canyon` | sent; seen in renders |
+| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles, ledge tops included | world | no | Plan | `canyon` | sent; seen in renders |
 | Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; seen in renders |
 | Canyon and river water, foam, shelves, glints | `drawRiver`, `river`, `glints`, `drawBayGlints`, `drawCanyonReceivers` | terrain water | cell | Clock | Plan | `terrain` | effect |
 | Fields, roads, kerbs, parking marks, hospital apron, river stones, lilies | `drawFieldParcels`, `drawRoadNetwork`, `drawParkingBays`, `drawHospitalAprons`, `drawCityDetail` | | | no | Plan | | ink |
@@ -24,7 +24,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Burnt, bent, felled trees and logs | `drawVoxelTree` | V `<species>.h.f.c.b`, `log.*` | same | World | World | `tree` | sent |
 | Plot trees, succession trees, island trees | `forEachPlotTree`, `treeCasts`, `part("tree")` | M species | plot | as above | Snap | `tree` | sent |
 | Boulders, reeds, picnic lantern on the shore | `enqueueShoreline`, `place` (CityVoxelWorld) | M/V `shore.*` | feature | lamp step | Plan | `waterside` | sent |
-| River reed stems | `drawRiverReeds` | lines | | wind | Clock | | gap: line art, no model |
+| River reed stems | `drawRiverReeds` | M `river.reeds.*`, one per clump | river edge | no | Plan | `reeds` | sent; they do not sway |
 | Decals: scorch, blood, moss, gouge, flood | `drawWorldDecals`, `drawPlotDecals` | paths | cell | World | World | | gap: Host ink has no decals yet |
 | Puddles, ripples, ice, meadow wind, court wind | `drawMoodGround`, `drawMeadowWind`, `drawCourtWind` | paths | | Clock | World | | gap: ink or effect, undecided |
 | Cloud shadows, shroud, chasm mist | `drawCloudShadows`, `drawShroud`, `drawChasmMist` | | | wind | World | `sky` | effect for shroud; cloud shadows are a gap |
@@ -56,7 +56,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Searchlights | `enqueueSearchlight`, `enqueueVolume` | glow plume | roof | Clock | Snap | `mood` | sent |
 | Festival lights | `enqueueFestivalLights` | V `festival:*` | plot edge | Clock | Snap | `moving` | sent |
 | Stall barrier | `enqueueStallBarrier` (CityWeatherFX), `enqueueNodeMoodFX` | V | kerb | blink | Snap | `mood` | sent |
-| Conduits between plots | `drawConduits` | lines | | Clock | World | | gap: line art; needs a cable primitive |
+| Conduits between plots | `drawConduits` | V `cable.*`, one per link | roof to roof, or in a trench | no | Snap, damage from World | `cables` | sent; brightness is conductance, the travelling dots are a gap |
 
 ## CPU islands
 | Kind | Drawn in | Model key | Animated by | Owner | Feed | Status |
@@ -79,7 +79,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 ## Streets and people's places
 | Kind | Drawn in | Feed | Status |
 |---|---|---|---|
-| Street lamps, bent or dark ones; arc sparks | `enqueueStaticWorld.place`, `lantern` | `street` | sent; arc sparks are a gap |
+| Street lamps, bent or dark ones; arc sparks | `enqueueStaticWorld.place`, `lantern` | `street` | sent, with a spark while a broken lamp arcs |
 | Signals, stop signs, furniture (also damaged) | `enqueueStaticWorld` | `street` | sent |
 | Works gate; its WORKS lettering | `enqueueWorksEntrance` | `street` | gate sent; lettering is ink |
 | Parking lots and garages | `compose` (`lotModels`) | `street` | sent |
@@ -92,7 +92,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Convoy gates and chain, supply boats, gates, tents, crates | `enqueueTelemetry` | `telemetry` | sent |
 | Skybridges, trays, walkers inside | `enqueueTelemetryLinks` | `skybridges` | sent |
 | Landing pads; apron paint | `drawLandingPads` | `pads` | pads sent; apron is ink |
-| Emergency compound roof and posts; post lamps | `enqueueCompound` | `pads` | sent; post lamps are a gap |
+| Emergency compound roof and posts; post lamps | `enqueueCompound` | `pads` | sent; the post lamp brightens with the crew's readiness |
 
 ## Cast (kept simple: WorldSim will replace it)
 | Kind | Drawn in | Feed | Status |
@@ -104,7 +104,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Ferry, rowboat, ducks; wakes; horn | `enqueueVoxelFerry`, `enqueueVoxelRowboat`, `enqueueWatercraft`, `ducks`, `drawFerryFX` | `vehicles` | sent; wakes are a gap for the water pass |
 | Picnic, kite, dog walk, ball, garden | `enqueueLeisureActivity.prop` | `leisure` | sent |
 | Kaiju, beam; golem, meadow, ferns, dust, aura | `drawVoxelKaiju`, `enqueueMythicWork`, `enqueueGolemMeadow`, `enqueueGolemFern`, `enqueueGolemDust` | `giants`, `meadow` | sent; his heart lights the ground, four springs glow; falling leaves, wink hearts and spring rings are gaps |
-| UFO, beam, crystal; balloon; meteors | `aircraft`, `saucerLights`, `tractorVortex`, `balloonEffects`, `enqueueFantasy` | `giants` | sent; balloon confetti and pennants are a gap |
+| UFO, beam, crystal; balloon; meteors | `aircraft`, `saucerLights`, `tractorVortex`, `balloonEffects`, `enqueueFantasy` | `giants` | sent; balloon pennants fly at a celebration; its confetti is a gap |
 | Birds, dragon, motes, scouts, fairy ring, crop circle | `bird`, `enqueueFantasy.seen` | `giants` | sent; dragon sunbeams are a gap |
 | Cthulhu, limbs, rim, monoliths, mist; Yellow King | `enqueueEldritch.ground` | `giants` | sent; abyss veil and brine rings are gaps |
 | Helicopters, shuttle, slings, ropes, cones; air shadows | `enqueueAirHull`, `enqueueShuttle`, `enqueueAirSpan`, `enqueueAirShadow` | `crews` | sent; shadows are engine shadows |

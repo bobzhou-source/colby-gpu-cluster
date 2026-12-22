@@ -92,6 +92,8 @@ func bench(_ name: String, bodies: Int?, threads: Int) {
     let used = counters() - before, share = used.w / used.y
     print(String(format: "  %.1f M instructions a step, %.0f%% of cycles on fast cores; there %.2f ms a step at 3.2 GHz", used.x / 6e8, share * 100, used.w / used.z * used.x / 600 / 3.2e6))
     print(String(format: "  instructions in one step: median %.1f M, worst %.1f M", work.at(0.5), work.max()!))
+    let slow = total.indices.max { total[$0] < total[$1] }!, hard = work.indices.max { work[$0] < work[$1] }!
+    print(String(format: "  slowest step: %.2f ms for %.1f M instructions; heaviest step: %.1f M instructions in %.2f ms", total[slow], work[slow], work[hard], total[hard]))
     let f = { (v: Double) in String(format: "%.2f", v) }
     print("\(name) bodies \(w.population) threads \(threads): median \(f(total.at(0.5))) p95 \(f(total.at(0.95))) p99 \(f(total.at(0.99))) worst \(f(total.max()!)) ms, cpu median \(f(own.at(0.5))) p99 \(f(own.at(0.99))) worst \(f(own.max()!)) | "
           + zip(["paths", "grid", "density", "moods", "touch", "move", "poses"], by).map { "\($0) \(f($1.at(0.5)))" }.joined(separator: " ")

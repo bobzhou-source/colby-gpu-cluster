@@ -30,7 +30,8 @@ struct Packed {
     init(source: Source, shape: Shape) { (self.source, self.shape) = (source, shape) }
     private init(_ raw: [UInt8], _ s: Shape) { shape = s; shape.raw = UInt32(raw.count); let cap = raw.count + 4096
         var out = Data(count: cap); let n = out.withUnsafeMutableBytes { compression_encode_buffer($0.bindMemory(to: UInt8.self).baseAddress!, cap, raw, raw.count, nil, COMPRESSION_LZFSE) }
-        precondition(n > 0 || raw.isEmpty); source = .memory(Data(out.prefix(n))) }
+        precondition(n > 0 || raw.isEmpty); // a copy: a slice would keep the whole scratch buffer alive
+        source = .memory(out.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: n) }) }
 
     /// Values are written column by column and as small differences, which is where most of the compression comes from.
     init(_ b: Block) {
@@ -143,23 +144,33 @@ final class BakeFile: @unchecked Sendable { // immutable once open
             return BakedModel(frame: Frame3(low: SIMD3(int(0), int(1), int(2)), high: SIMD3(int(3), int(4), int(5))), levels: Array(parts[0..<6]), slabs: parts[6]) } }
 
     struct Report { var models = 0, built = 0, bytes = 0, levelBytes = [Int](repeating: 0, count: 7), gpuBytes = [Int](repeating: 0, count: 6), milliseconds: [Double] = [] }
-    /// Bake `list`; models whose content is already in `previous` are copied, so one changed model bakes alone.
     static func write(_ list: [(name: String, boxes: [Box])], to url: URL, previous: BakeFile? = nil) throws -> Report {
+        try write(list.map { m in BoxList.Entry(name: m.name, count: m.boxes.count) { m.boxes } }, to: url, previous: previous) }
+    /// Bake `list`; models whose content is already in `previous` are copied, so one changed model bakes alone.
+    /// A large model needs a hundred megabytes and more while it is built, so few are built side by side.
+    /// Boxes are read when their model's turn comes and finished parts wait on disk: a whole city never sits in memory.
+    static func write(_ list: [BoxList.Entry], to url: URL, previous: BakeFile? = nil, workers: Int = 3) throws -> Report {
         var seen = Set<ContentHash>(), work: [(hash: ContentHash, index: Int)] = [], names: [(ContentHash, ContentHash)] = []
-        for (i, m) in list.enumerated() { let h = ContentHash(m.boxes.compactMap(Slab.init)); names.append((ContentHash(name: m.name), h)); if seen.insert(h).inserted { work.append((h, i)) } }
+        for (i, m) in list.enumerated() { let h = ContentHash(m.boxes().compactMap(Slab.init)); names.append((ContentHash(name: m.name), h)); if seen.insert(h).inserted { work.append((h, i)) } }
         // of two entries with one name the later wins, as `define` does
         names = Dictionary(names, uniquingKeysWith: { $1 }).map { ($0.key, $0.value) }.sorted { $0.0 < $1.0 }; work.sort { $0.hash < $1.hash }
         struct Result { var frame = Frame3(), parts: [Part] = [], ms: Double? }
-        let lock = NSLock(), jobs = work; nonisolated(unsafe) var results = [Result](repeating: Result(), count: jobs.count)
-        DispatchQueue.concurrentPerform(iterations: jobs.count) { i in var r = Result()
+        let spool = FileManager.default.temporaryDirectory.appendingPathComponent("bake-\(UUID().uuidString)"); guard FileManager.default.createFile(atPath: spool.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? FileManager.default.removeItem(at: spool) }
+        let store = try FileHandle(forWritingTo: spool); nonisolated(unsafe) var spans = [[Range<Int>]](repeating: [], count: work.count), end = 0, failure: Error?
+        let lock = NSLock(), jobs = work; nonisolated(unsafe) var results = [Result](repeating: Result(), count: jobs.count), next = 0
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in while let i = lock.withLock({ () -> Int? in guard next < jobs.count else { return nil }; defer { next += 1 }; return next }) { autoreleasepool { var r = Result()
             func bytes(_ m: BakedModel) -> [Part]? { var out: [Part] = []
                 for p in m.levels + [m.slabs] { switch p.source {
                     case .memory(let d): out.append((d, p.shape))
                     case .file(let f, let o, let n, let sum): let d = f.data.subdata(in: o..<o + n); guard d.withUnsafeBytes({ ContentHash(bytes: $0).a }) == sum else { return nil }; out.append((d, p.shape)) } }
                 return out }
             if let old = previous?.model(jobs[i].hash), let parts = bytes(old) { r.frame = old.frame; r.parts = parts }
-            else { let t = DispatchTime.now().uptimeNanoseconds, m = BakedModel(list[jobs[i].index].boxes.compactMap(Slab.init)); r.frame = m.frame; r.parts = bytes(m)!; r.ms = Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6 }
-            lock.withLock { results[i] = r } }
+            else { let t = DispatchTime.now().uptimeNanoseconds, m = BakedModel(list[jobs[i].index].boxes().compactMap(Slab.init)); r.frame = m.frame; r.parts = bytes(m)!; r.ms = Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6 }
+            lock.withLock { do { for p in r.parts { try store.write(contentsOf: p.data); spans[i].append(end..<end + p.data.count); end += p.data.count } } catch { failure = error; next = jobs.count }
+                for k in r.parts.indices { r.parts[k].data = Data() }; results[i] = r } } } }
+        try store.close(); if let failure { throw failure }
+        let whole = end == 0 ? Data() : try Data(contentsOf: spool, options: .alwaysMapped); for i in results.indices { for k in results[i].parts.indices { results[i].parts[k].data = whole[spans[i][k]] } }
         var report = Report(); report.models = jobs.count; report.milliseconds = results.compactMap(\.ms); report.built = report.milliseconds.count
         for r in results { for k in 0..<7 { report.levelBytes[k] += r.parts[k].data.count
             if k < 6 { report.gpuBytes[k] += r.parts[k].shape.gpuBytes } } }
@@ -206,20 +217,25 @@ final class BakeFile: @unchecked Sendable { // immutable once open
 /// Models as the app hands them to scripts/bake_engine.sh, little-endian: count 8, then per model name length 8, boxes 8, name, boxes of 64 bytes:
 /// low 3 x float @0, high @16, normal @32, 1 @48 when there is no normal, colour 4 @52, material 1 @56, emission 1 @57, group 2 @58, ao 1 @60.
 enum BoxList {
-    static func read(_ url: URL, group: (UInt16) -> UInt16 = { $0 }) -> [(name: String, boxes: [Box])]? {
-        guard let d = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-        return d.withUnsafeBytes { p in var at = 0, out: [(name: String, boxes: [Box])] = []
+    /// A model of a list whose boxes are read only when asked for.
+    struct Entry: Sendable { let name: String, count: Int, boxes: @Sendable () -> [Box] }
+    static func read(_ url: URL) -> [(name: String, boxes: [Box])]? { open(url)?.map { ($0.name, $0.boxes()) } }
+    /// Nil if the file is not a list, or a box in it is not one.
+    static func open(_ url: URL) -> [Entry]? {
+        guard let d = try? Data(contentsOf: url, options: .alwaysMapped) else { return nil }
+        return d.withUnsafeBytes { p in var at = 0, out: [Entry] = []
             func int() -> Int? { guard at + 8 <= p.count else { return nil }; defer { at += 8 }; let v = p.loadUnaligned(fromByteOffset: at, as: Int.self); return v >= 0 && v <= p.count ? v : nil }
             guard let models = int() else { return nil }
             for _ in 0..<models { guard let n = int(), let c = int(), at + n + c * 64 <= p.count else { return nil }
-                let name = String(decoding: p[at..<at + n], as: UTF8.self); at += n; var boxes: [Box] = []; boxes.reserveCapacity(c)
-                for _ in 0..<c { let o = at; func f(_ k: Int) -> SIMD3<Float> { SIMD3(p.loadUnaligned(fromByteOffset: o + k, as: Float.self), p.loadUnaligned(fromByteOffset: o + k + 4, as: Float.self), p.loadUnaligned(fromByteOffset: o + k + 8, as: Float.self)) }
-                    guard let m = Material(rawValue: p[o + 56]) else { return nil }
-                    // same order as an Optional in memory: 0 means there is one
-                    boxes.append(Box(low: f(0), high: f(16), normal: p[o + 48] == 0 ? f(32) : nil, color: p.loadUnaligned(fromByteOffset: o + 52, as: UInt32.self), material: m,
-                                     emission: p[o + 57], emissionGroup: group(p.loadUnaligned(fromByteOffset: o + 58, as: UInt16.self)), ao: p[o + 60])); at += 64 }
-                out.append((name, boxes)) }
+                let name = String(decoding: p[at..<at + n], as: UTF8.self), start = at + n
+                for i in 0..<c where Material(rawValue: p[start + i * 64 + 56]) == nil { return nil }
+                out.append(Entry(name: name, count: c) { d.withUnsafeBytes { q in (0..<c).map { box(q, start + $0 * 64) } } }); at = start + c * 64 }
             return out } }
+    private static func box(_ p: UnsafeRawBufferPointer, _ o: Int) -> Box {
+        func f(_ k: Int) -> SIMD3<Float> { SIMD3(p.loadUnaligned(fromByteOffset: o + k, as: Float.self), p.loadUnaligned(fromByteOffset: o + k + 4, as: Float.self), p.loadUnaligned(fromByteOffset: o + k + 8, as: Float.self)) }
+        // same order as an Optional in memory: 0 means there is one
+        return Box(low: f(0), high: f(16), normal: p[o + 48] == 0 ? f(32) : nil, color: p.loadUnaligned(fromByteOffset: o + 52, as: UInt32.self), material: Material(rawValue: p[o + 56])!,
+                   emission: p[o + 57], emissionGroup: p.loadUnaligned(fromByteOffset: o + 58, as: UInt16.self), ao: p[o + 60]) }
     static func write(_ list: [(name: String, boxes: [Box])], to url: URL) throws { var d = Data(); func put<T>(_ v: T) { withUnsafeBytes(of: v) { d.append(contentsOf: $0) } }
         put(list.count)
         for m in list { put(m.name.utf8.count); put(m.boxes.count); d.append(contentsOf: Array(m.name.utf8))

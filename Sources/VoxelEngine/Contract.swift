@@ -169,6 +169,10 @@ public struct GroundInk {
 
 public protocol VoxelRenderer: AnyObject {
     var query: any WorldQuery { get }
+    /// The crowd's steps, safe to fill from the simulation's own thread while `render` runs.
+    var crowd: CrowdSteps { get }
+    /// How each kind and posture looks. Set once; it survives `sleep()`.
+    var costumes: [CrowdCostume] { get set }
     /// Laid over the terrain paint before lighting, wherever the visible surface is terrain. Setting it relights the ground.
     var ground: GroundInk? { get set }
     func apply(_ changes: [SceneChange])
