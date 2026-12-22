@@ -263,15 +263,13 @@ public final class EngineRenderer: VoxelRenderer {
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
-        // A level the pool has given up on is as sharp as the picture can be. Counting it keeps refining true forever.
-        let stuck = (store as? BrickPool)?.stalled ?? 0
-        report.refining = waiting || mending || sunMoved || (unsharp && stuck == 0)
+        report.refining = waiting || mending || sunMoved || unsharp
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
-    /// A body whose picture or shadow is in view but whose store has not reached the level it was asked for.
+    /// A body whose picture or shadow is in view but whose store has not reached the level it was asked for. A level the pool has no room for does not count: the picture is as sharp as it can be.
     private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> Bool {
-        world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted else { return false }
+        world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted, !store.hasGivenUp(world.bodies[n].number, world.bodies[n].wanted) else { return false }
             return world.bodies[n].box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } } }
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
     private func stampTexels(_ v: View) -> Float { if v.lattice > 0 { return v.lattice * 36 / 5.5 }; let texel = 1 / (v.texelsPerSample * Float(v.side)), face = texel; return max(2, min(16, (0.36 / max(0.001, face * 3.4 / 5.5)).rounded(.down)), texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1) }

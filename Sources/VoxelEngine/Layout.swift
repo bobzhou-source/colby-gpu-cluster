@@ -56,6 +56,8 @@ protocol BrickStore: AnyObject {
     var brickCapacity: Int { get }
     /// How full the pool's fullest buffer would be with these levels, 1 = full. The level planner stays below that.
     func fill(_ want: [Int: Int]) -> Float
+    /// There was no room for this level, or its data is damaged.
+    func hasGivenUp(_ number: Int, _ level: Int) -> Bool
 
     /// Copy-on-write damage. Returns the private model that replaces `number` for this one instance, and the touched box in level-0 voxels.
     /// Runs off the drawing thread; the old bricks stay valid until the new number is used.
