@@ -15,16 +15,18 @@ struct Squad {
 extension Life {
     static let squadSize: UInt16 = 8
 
-    func command(_ f: Frame) {
+    func command(_ f: Frame, _ sides: Sides) {
         let c = f.c
         for s in 0..<squadCount { squads[s].count = 0; squads[s].reloading = 0; squads[s].middle = .zero }
         for k in 0..<armedCount {
             let i = Int(armed[k]), s = Int(minds[i].squad)
             guard s < squadCount else { continue }
+            // Lost touch on the march: join whoever is near.
+            if sides.isAwake, sides.group(i, c.generation[i]) != nil, simd_distance(c.place[i], squads[s].anchor) > 12 { minds[i].squad = Store.none; continue }
             squads[s].count += 1; squads[s].middle += c.place[i]; if minds[i].act == .reload { squads[s].reloading += 1 }
         }
         for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none { enlist(f, Int(armed[k])) }
-        for s in 0..<squadCount where squads[s].count > 0 && (Int(f.step) + s) % 10 == 0 { decide(f, s) }
+        for s in 0..<squadCount where squads[s].count > 0 && (Int(f.step) + s) % 10 == 0 { decide(f, s, sides) }
         for k in 0..<armedCount { obey(f, Int(armed[k])) }
     }
 
@@ -44,7 +46,7 @@ extension Life {
     }
 
     /// Where is the threat, does the line still face it, and is it time to give ground?
-    private func decide(_ f: Frame, _ s: Int) {
+    private func decide(_ f: Frame, _ s: Int, _ sides: Sides) {
         var q = squads[s]; let at = q.middle / Float(q.count)
         if q.bound > 0 { q.bound = q.bound > 10 ? q.bound - 10 : 0; if q.bound == 0, q.half == 0 { q.half = 1; q.bound = 40 } }
         var pull = SIMD2<Float>.zero, near = Float.infinity, close = 0, behind = 0, all = 0
@@ -63,6 +65,13 @@ extension Life {
             // Give ground when they are nearly on us and too many to stop, or when shot at from the side.
             if q.bound == 0, close > Int(q.count) * 2 || q.flanked == 1, let next = retreat(f, at, q) {
                 q.anchor = next; q.bound = 40; q.half = 0; q.moves += 1
+            }
+        } else if sides.isAwake, case let i = lead(s), sides.group(i, f.c.generation[i]) != nil {
+            // Measured soldiers have no post of their own: they go where the horde is, or back to camp.
+            let p = f.c.place[i], z = f.c.height[i]
+            if q.bound == 0, let next = sides.march(f, from: p, z, { isFree(f, p, $0, z) }) {
+                let d = next - p, l = simd_length(d); if l > 0.1 { q.front = d / l }
+                q.anchor = next; q.home = next; q.bound = 40; q.half = 0
             }
         } else if q.bound == 0, simd_distance(q.anchor, q.home) > 1, f.step % 90 < 10 {
             // Quiet again: back towards the place they were given.
