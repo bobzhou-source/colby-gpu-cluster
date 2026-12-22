@@ -3272,7 +3272,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
       around: town.isNull ? land.cityCenter : town.cityCenter, excluding: [titanZone, meadow, deck])
     var reserved = [deck] + (chasm?.rects ?? []) + (chasm?.crossings.map(\.natureClearance) ?? []) + [habitat.reserve].compactMap { $0 }
     // Nothing tall stands between the viewer and the white water.
-    if let channel = chasm?.channel { for l in stride(from: channel.length - CityChannel.rapidsLength, to: channel.length, by: 5) { for side: CGFloat in [-1, 1] {
+    if let channel = chasm?.channel { for l in stride(from: channel.brink, to: channel.foot, by: 5) { for side: CGFloat in [-1, 1] {
       reserved.append(channel.point(along: l, across: side * (CityChannel.clearHalf + 8)).citySquare(5)) } } }
     reserved.appendParking(scape.parkingLots)
     let selected = CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: reserved + [meadow, titanZone])

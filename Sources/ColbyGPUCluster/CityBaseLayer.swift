@@ -1065,12 +1065,14 @@ struct CanyonArtwork: Sendable {
         for step in UInt8(1)...6 { var next: [Int] = []
             for k in front { for n in [k - 1, k + 1, k - columns, k + columns] where churn[n] == 9 && bay.pool(n % columns, n / columns) == bay.pool(k % columns, k / columns) && inundated(n % columns, n / columns) { churn[n] = step; next.append(n) } }
             front = next }
+        /// White water gathers in drifts several strides wide; between them the current runs smooth over the same steps.
+        func drift(_ x: CGFloat, _ y: CGFloat) -> CGFloat { sin(x * 0.34 + 1.7 * sin(y * 0.19)) + 0.8 * sin(y * 0.41 - x * 0.23 + 0.6) }
         func category(_ i: Int, _ j: Int, _ h: CGFloat) -> Tone {
             if let pool = bay.pool(i, j) { let u = CGFloat(i - bay.shift.x), v = CGFloat(j - bay.shift.y), grain = sin(u * 1.31 + 1.7 * sin(v * 0.77)) + 0.7 * sin(v * 1.93 - u * 0.61)
                 guard h < waterline(i, j) else { return h - waterline(i, j) < 0.8 ? .damp : grain > 0.7 && h > -9 ? .moss : grain > -0.3 ? .slate : .basalt }
                 let fell = churn[j * columns + i]
                 // White only where the fall lands, broken by tongues of green; then a few streaks.
-                if fell < 5, grain > CGFloat(fell) * 0.55 - 0.45 { return fell < 2 && grain > 0.35 ? .whitewater : .foam }
+                if fell < 5, drift(east.position(i), south.position(j)) > 0.35 + CGFloat(fell) * 0.12, grain > CGFloat(fell) * 0.55 - 0.45 { return fell < 2 && grain > 0.35 ? .whitewater : .foam }
                 let depth = shore[j * columns + i] + 0.6 * grain
                 // The upper reach is the river still, and as dark; the rapids turn to the bay's green.
                 if pool < 4 { return depth < 1.2 ? .waterShelf : depth < 3 ? .waterMid : depth < 5.5 ? .waterDeep : .waterAbyss }
@@ -1089,12 +1091,12 @@ struct CanyonArtwork: Sendable {
         /// Falling water: three uneven strands to a cell, the lower half thrown a little forward.
         func fall(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, _ seed: Int) { let east = x == ex, run = east ? ey - y : ex - x
             // Glassy tongues where the water runs thick, white where it breaks; a low riffle hardly whitens.
-            for n in 0..<3 { let a = run * CGFloat(n) / 3, b = run * CGFloat(n + 1) / 3, s = east ? y + a : x + a, thick = sin(s * 0.83 + 1.3 * sin((x + y) * 0.21)) + 0.6 * sin(s * 2.1 + x * 0.4) + CGFloat(seed >> (n * 2) & 3) * 0.12 + (high - low < 0.6 ? 0.9 : 0)
+            for n in 0..<3 { let a = run * CGFloat(n) / 3, b = run * CGFloat(n + 1) / 3, s = east ? y + a : x + a, thick = sin(s * 0.83 + 1.3 * sin((x + y) * 0.21)) + 0.6 * sin(s * 2.1 + x * 0.4) + CGFloat(seed >> (n * 2) & 3) * 0.12 + (high - low < 0.6 ? 0.9 : 0) - 1.3 * min(0.6, drift(x, y)) + 0.35
                 let h = thick > 0.75 ? 0 : thick > 0.15 ? 1 : thick > -0.45 ? 2 : 3, reach = 0.10 + CGFloat(h) * 0.05, tone: Tone = h == 0 ? .waterJade : h == 1 ? .waterShelf : h == 2 ? .foam : .whitewater, mid = low + (high - low) * (0.4 + 0.1 * CGFloat(h))
                 func at(_ s: CGFloat, _ z: CGFloat) -> CityWorldAnchor { east ? .init(x: x, y: y + s, z: z) : .init(x: x + s, y: y, z: z) }
                 addFace([at(a, high), at(b, high), at(b, low), at(a, low)], at: high - 0.01, tone: tone)
                 for (z0, z1, out) in [(low, mid, reach * 1.8), (mid, high, reach)] { if east { solid(x, y + a, z0, x + out, y + b, z1, tone) } else { solid(x + a, y, z0, x + b, y + out, z1, tone) } }
-                if h != 1 { let z = high - (high - low) * (0.5 + 0.12 * CGFloat(h))
+                if h == 3 { let z = high - (high - low) * (0.5 + 0.12 * CGFloat(h))
                     ice.append(.init(low: east ? .init(Float(x + reach), Float(y + a), Float(z)) : .init(Float(x + a), Float(y + reach), Float(z)),
                                      high: east ? .init(Float(x + reach + 0.12), Float(y + a + run / 8), Float(high)) : .init(Float(x + a + run / 8), Float(y + reach + 0.12), Float(high)), tone: .foam)) } } }
         /// Between two cells the higher one shows rock where it is rock, and falling water where it is water.
@@ -1125,7 +1127,7 @@ struct CanyonArtwork: Sendable {
                 guard h < 0, bay.holds(i, j) else { continue }
                 if h < waterline, bay.pool(i, j) != nil { let fell = churn[j * columns + i]
                     // White water breaks the surface in scraps; broken ice lies against the still edges.
-                    if fell < 4, seed % 7 > Int(fell) * 2 + 2 { let w = dx * (0.35 + CGFloat(seed % 7) * 0.08), a = x + (dx - w) * CGFloat(seed >> 4 & 3) / 3, b = y + (dy - w * 0.7) * CGFloat(seed >> 6 & 3) / 3
+                    if fell < 4, drift(x, y) > 0.5, seed % 7 > Int(fell) * 2 + 2 { let w = dx * (0.35 + CGFloat(seed % 7) * 0.08), a = x + (dx - w) * CGFloat(seed >> 4 & 3) / 3, b = y + (dy - w * 0.7) * CGFloat(seed >> 6 & 3) / 3
                         solid(a, b, waterline, a + w, b + w * 0.7, waterline + 0.03 + (fell == 0 ? 0.09 : 0), fell < 2 ? .whitewater : .foam) }
                     let still = fell > 1 && [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)].contains { !inundated($0.0, $0.1) }
                     if still, seed % 8 != 3 { let g = CGFloat(seed % 4) * 0.07
