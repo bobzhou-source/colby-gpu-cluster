@@ -113,8 +113,12 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
 
 struct Screen { float4 at [[position]]; };
 vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
-fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], texture2d<float> picture [[texture(0)]], texture2d<float> bolt [[texture(1)]]) {
-  uint2 n = uint2(picture.get_width(), picture.get_height()); uint2 p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z) % n; float4 pix = picture.read(p); float2 bs = bolt.read(p).rg; float lift = F.bins.w * bs.r;
+fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], constant float& sharp [[buffer(1)]], texture2d<float> picture [[texture(0)]], texture2d<float> bolt [[texture(1)]]) {
+  uint2 n = uint2(picture.get_width(), picture.get_height()), p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z) % n; float4 pix = picture.read(p); float2 bs = bolt.read(p).rg; float lift = F.bins.w * bs.r;
+  // Averaging four rays softens windows and trim. Give that contrast back, never beyond the brightest and darkest neighbour. Grows in after a zoom.
+  if (sharp > 0 && pix.a >= 1) { float4 low = pix, high = pix, sum = 0; bool whole = true;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { if (!x && !y) continue; float4 e = picture.read(uint2(int2(p + n) + int2(x, y)) % n); whole = whole && e.a >= 1; low = min(low, e); high = max(high, e); sum += e; }
+    if (whole) pix = clamp(pix + (pix - sum / 8) * sharp, low, high); }
   // A bolt baked into the shade lands before the shadow mix. After the mix the same lift is too bright by lift * shadow * (flash - ink).
   if (lift > 0) { float3 c = pix.rgb * 255, flash = float3(220, 241, 255); c += max(float3(0), flash - c) * lift; c -= lift * bs.g * (flash - F.ink.xyz); pix.rgb = max(c, 0) / 255; }
   return pix; }

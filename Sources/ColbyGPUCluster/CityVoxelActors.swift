@@ -325,6 +325,17 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     (seatTop, oarGripX, strain, duty, remains) = (nil, nil, nil, nil, nil)
     (aiming, scaffold, hazmat, elevatedAim) = (false, false, false, false)
     (laborTeam, laborCarry, seniority) = (0, 0, -1) }
+  /// One figure of the simulated crowd, `frame` of `frames` through its cycle: no weather, no clock.
+  init(crowd role: AgentArchetype, _ state: AgentState, seed: Int, frame: Int = 0, of frames: Int = 1, duty: CityResponse? = nil, hazmat: Bool = false, aiming: Bool = false, remains: CityAgentFrame.Remains? = nil) {
+    (self.role, self.state, angle, variant, lantern, dress) = (role, state, 0, seed & (role == .corgi ? 1 : 15), false, nil)
+    (self.duty, self.hazmat, self.aiming, self.remains, strain) = (duty, hazmat, aiming, remains, state == .shambleZombie ? .outbreak : nil)
+    (seatTop, oarGripX, scaffold, elevatedAim) = (nil, nil, false, false)
+    (laborTeam, laborCarry, seniority) = (0, 0, -1)
+    let pace: CityFootfall.Pace? = role == .corgi || remains != nil ? nil : state == .walk ? .walk : state == .sprintPanic ? .run : nil
+    gait = pace.map { CityFootfall($0, seed: seed, distance: CityFootfall.cycleLength($0, seed: seed) * CGFloat(frame) / CGFloat(frames), strength: 1) }
+    beat = gait?.phase ?? frame & 3 }
+  /// The colours that are cloth, for whoever dyes it.
+  var cloth: (coat: Set<UInt32>, trousers: Set<UInt32>) { ([coat, Self.shade(coat), Self.tint(coat)], [0x343951, 0x47506C]) }
   var key: String { if let remains { return "fallen:\(remains.rawValue):\(variant):\(strain != nil ? "infected" : hazmat ? "suit" : duty?.rawValue ?? "civilian")" }
     let frame = gait.map { 8 + $0.key } ?? beat
     let pose = "actor:\(role.rawValue):\(variant):\(state.rawValue):\(frame):\(lantern ? 1 : 0)"

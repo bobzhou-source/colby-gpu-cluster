@@ -285,6 +285,7 @@ struct CityWildlife: Sendable {
   struct Duck: Sendable, Equatable {
     let center, ahead, behind: CGPoint
     let run, bob: CGFloat
+    var z = CityWaterline.surfaceZ
   }
   struct Insect: Sendable { let x, y, z, spread: CGFloat }
   struct Mote: Sendable { let x, y, z: CGFloat, bright: Bool }
@@ -299,7 +300,7 @@ struct CityWildlife: Sendable {
        riverTempo: Double, takeoff: inout Takeoff?) {
     let time = still ? 0 : d.world.beat, sources = d.panicSources, elapsed = still ? nil : d.panicElapsed
     flock = Intent.flock(in: paths.groundWorldBounds, at: time, still: still, active: policy.birdsActive, alarm: elapsed, sources: sources)
-    swim(seconds: time * riverTempo, riverAvoidance: d.hazards.current, panicSources: sources, elapsed: elapsed, still: still)
+    swim(seconds: time * riverTempo, riverAvoidance: d.hazards.current, panicSources: sources, elapsed: elapsed, still: still, canyon: paths.canyon)
     if !policy.wet, let fairy = d.fantasy.fairy { grove(fairy.center, glow: fairy.glow, night: policy.night, time: time) }
     if let dragon = d.fantasy.dragon, dragon.opacity > 0.02 { escort(dragon, time: time) }
     let f = d.fantasy.golem, perch = f.location ?? f.center
@@ -399,20 +400,25 @@ struct CityWildlife: Sendable {
   private static let riverDuckCount = 3
   private static let riverDuckLaneFractions = (0..<riverDuckCount).map { duck in let hash = UInt(bitPattern: cityStableByteHash("river-duck-\(duck)"))
     return CGFloat((hash >> 6) % 81) / 81 - 0.5 }
-  private static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat { CityRiverLife.openLane(s, riverDuckLaneFractions[duck] * (CityScape.riverHalfWidth(s) - 2)) }
   private static func duckStation(_ duck: Int, seconds: Double, avoidance: WorldSpace.Hazards.Current?) -> CGFloat { let phase = CGFloat(Motion.cycle(Double(duck) / 3 + seconds * 0.004, period: 1))
     return avoidance?.duckStation(phase) ?? phase }
+  /// There and back between the head of the river and open bay; without a bay, the river is all there is.
+  private static func duckPosition(_ duck: Int, station: CGFloat, avoidance: WorldSpace.Hazards.Current?, way: CityWaterway?) -> CGPoint {
+    guard let way, way.length > 0 else { return duckPosition(duck, station: station, avoidance: avoidance) }
+    let l = (1 - abs(2 * station - 1)) * way.length, a = way.point(l), b = way.point(l + 1), p = a.cityShift(a.cityUnit(to: b).cityNormal, riverDuckLaneFractions[duck] * 5)
+    return avoidance?.position(p, bankClearance: 1.5) ?? p }
+  private static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat { CityRiverLife.openLane(s, riverDuckLaneFractions[duck] * (CityScape.riverHalfWidth(s) - 2)) }
   private static func duckPosition(_ duck: Int, station: CGFloat, avoidance: WorldSpace.Hazards.Current?) -> CGPoint { let lateral = riverDuckLateral(duck, s: station)
     if let avoidance { return avoidance.position(station: station, lateral: lateral, bankClearance: 1.5) }
     let p = CityScape.riverPoint(station, lateral: lateral)
     return CGPoint(x: p.x, y: p.y) }
   private mutating func swim(seconds: Double, riverAvoidance: WorldSpace.Hazards.Current?, panicSources: [CGPoint],
-                             elapsed: Double?, still: Bool) {
+                             elapsed: Double?, still: Bool, canyon: CanyonTerrain?) {
     let startle = Intent.panicWave(elapsed: elapsed, duration: 4.5)
     ducks.reserveCapacity(Self.riverDuckCount)
     for duck in 0..<Self.riverDuckCount {
-      let idleStation = Self.duckStation(duck, seconds: seconds, avoidance: riverAvoidance)
-      func waterPoint(_ station: CGFloat) -> CGPoint { Self.duckPosition(duck, station: station, avoidance: riverAvoidance) }
+      let idleStation = canyon == nil ? Self.duckStation(duck, seconds: seconds, avoidance: riverAvoidance) : Self.duckStation(duck, seconds: seconds * 0.3, avoidance: nil)
+      func waterPoint(_ station: CGFloat) -> CGPoint { Self.duckPosition(duck, station: station, avoidance: riverAvoidance, way: canyon?.waterway) }
       let idle = waterPoint(idleStation), panic = startle > 0 ? Intent.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
       var run: CGFloat = 0, direction: CGFloat = 1, s = idleStation
       if let panic {
@@ -422,7 +428,7 @@ struct CityWildlife: Sendable {
       let world = panic == nil ? idle : waterPoint(s)
       let bob = still ? 0 : CGFloat(sin(seconds * 3.2 + Double(duck) * 1.9)) * (0.012 + run * 0.012)
       ducks.append(.init(center: world, ahead: waterPoint(min(1, max(0, s + direction * 0.01))),
-                         behind: waterPoint(min(1, max(0, s - direction * 0.01))), run: run, bob: bob))
+                         behind: waterPoint(min(1, max(0, s - direction * 0.01))), run: run, bob: bob, z: canyon?.waterline(at: world) ?? CityWaterline.surfaceZ))
     }
   }
 }
@@ -2090,7 +2096,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     else { a.pose.dwell = 0; begin(a) }
     if let world, !a.courtier, !a.aboard, !a.indoors, !a.walk.airborne, a.body.opacity > 0 {
       let active = before != a.body.p || a.moving || feetRange.contains(a.point) && world.motion.planted.contains(where: { a.point.cityDistance($0) < 7 })
-        || world.tentacles.contains(where: { a.point.cityDistance($0) < 7 })
+        || world.tentacles.contains(where: { a.point.cityDistance($0.point) < 7 })
         || walkerDiscs.contains(where: { a.point.cityDistance($0.point) < $0.radius })
       let intended = a.body.p
       a.intendedStride = intended - before
@@ -4367,8 +4373,8 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
 extension CityPathGraph {
 struct Watercraft { private typealias Craft = CityVoxelWatercraft
   struct Station { let id: String, x, y, z: Int, sternFacing: Bool
-    func anchor(center: CGPoint, heading: CGFloat) -> CityWorldAnchor { let d = Craft.worldOffset(CGFloat(x), CGFloat(y), heading: heading)
-      return .init(x: center.x + d.dx, y: center.y + d.dy, z: CityWaterline.surfaceZ + CGFloat(z) / CityScale.density(CityScale.watercraftScale)) } }
+    func anchor(center: CGPoint, heading: CGFloat, water: CGFloat = CityWaterline.surfaceZ) -> CityWorldAnchor { let d = Craft.worldOffset(CGFloat(x), CGFloat(y), heading: heading)
+      return .init(x: center.x + d.dx, y: center.y + d.dy, z: water + CGFloat(z) / CityScale.density(CityScale.watercraftScale)) } }
   static let port = Station(id: "ferry-passenger-port", x: -24, y: -4, z: Craft.ferryDeckTexels, sternFacing: false)
   static let starboard = Station(id: "ferry-passenger-starboard", x: -21, y: 4, z: Craft.ferryDeckTexels, sternFacing: true)
   static let rowing = Station(id: "lagoon-rower", x: 0, y: 0, z: Craft.rowerFloorTexels, sternFacing: true), passengers = [port, starboard]
@@ -4379,9 +4385,15 @@ struct Watercraft { private typealias Craft = CityVoxelWatercraft
     case Self.starboard.id: starboardPassenger = a
     case Self.rowing.id: rower = a
     default: break } } }
-  struct RowboatPose: Equatable { let position: CGPoint, angle, frame: Int }
-  static func rowboatPose(time: TimeInterval, policy: CityWorldPolicy, riverAvoidance: WorldSpace.Hazards.Current? = nil) -> RowboatPose? {
+  struct RowboatPose: Equatable { let position: CGPoint, angle, frame: Int
+    var water = CityWaterline.surfaceZ }
+  static func rowboatPose(time: TimeInterval, policy: CityWorldPolicy, riverAvoidance: WorldSpace.Hazards.Current? = nil, canyon: CanyonTerrain? = nil) -> RowboatPose? {
     guard policy.rowboatActive else { return nil }
+    // Down the channel to the bay and back again, resting at neither end.
+    if let canyon, canyon.waterway.length > canyon.waterway.lagoon { let way = canyon.waterway, run = Double(way.length - way.lagoon), trip = Motion.cycle(time * 0.9 / run, period: 2), out = trip < 1, l = way.lagoon + CGFloat((out ? trip : 2 - trip) * run)
+      func at(_ l: CGFloat) -> CGPoint { riverAvoidance?.position(way.point(l), bankClearance: 3) ?? way.point(l) }
+      let p = at(l), a = at(l - 1.2), b = at(l + 1.2), heading = out ? atan2(b.y - a.y, b.x - a.x) : atan2(a.y - b.y, a.x - b.x)
+      return .init(position: p, angle: CityVoxelStack.angleStep(heading: heading), frame: Int(Motion.cycle(time * 2.5, period: Double(Craft.rowerFrameCount))), water: canyon.waterline(at: p)) }
     let r = CityRenderer.rowboatLoopRadius, a = CityRenderer.rowboatWorldAnchor, hz = 1.0 / 48
     func orbit(_ beat: Double) -> CGPoint { .init(x: Motion.wave(beat, hz: hz, phase: .pi / 2), y: Motion.wave(beat, hz: hz)) }
     func point(_ u: CGPoint) -> CGPoint { let p = CGPoint(x: a.x + r * u.x, y: a.y + 0.8 * r * u.y)
@@ -4399,11 +4411,11 @@ extension CityVoxelActors { func addAboard(_ s: CityPathGraph.Watercraft.Station
 extension CityAgentSystem {
   static func watercraftCitizens(ferry: CityVehicle, rowboat: CityPathGraph.Watercraft.RowboatPose?, directives: CityWorldDirectives) -> [CityActivityCitizen] {
     let f = directives.fantasy, alert = f.doomsday || f.cthulhu?.stage == .risen, heading = CityVoxelWatercraft.ferryHeading(ferry)
-    func rider(_ s: CityPathGraph.Watercraft.Station, _ center: CGPoint, _ yaw: CGFloat, _ state: AgentState, _ text: String) -> CityActivityCitizen {
-      let p = s.anchor(center: center, heading: yaw), angle = yaw + (s.sternFacing ? .pi : 0), h = CityVoxelStack.angleStep(heading: angle)
+    func rider(_ s: CityPathGraph.Watercraft.Station, _ center: CGPoint, _ yaw: CGFloat, _ state: AgentState, _ text: String, water: CGFloat = CityWaterline.surfaceZ) -> CityActivityCitizen {
+      let p = s.anchor(center: center, heading: yaw, water: water), angle = yaw + (s.sternFacing ? .pi : 0), h = CityVoxelStack.angleStep(heading: angle)
       let panic = alert || directives.hazards.threat(at: p.cityFoot) != nil
       return .init(id: s.id, role: .visitor, pose: .init(kind: .watercraft, foot: p, state: panic ? .cower : state,
         heading: .from(dx: cos(angle), dy: sin(angle)), angle: h, emote: panic ? "emote.alarm" : nil, reason: panic ? "Taking cover aboard the boat" : text, afloat: true)) }
     var cast = CityPathGraph.Watercraft.passengers.map { rider($0, ferry.worldPosition, heading, .wait, "Riding the river ferry") }
-    if let b = rowboat { cast.append(rider(CityPathGraph.Watercraft.rowing, b.position, CityVoxelStack.heading(angleStep: b.angle), .sit, "Rowing around the lagoon")) }
+    if let b = rowboat { cast.append(rider(CityPathGraph.Watercraft.rowing, b.position, CityVoxelStack.heading(angleStep: b.angle), .sit, "Rowing between the river and the bay", water: b.water)) }
     return cast } }

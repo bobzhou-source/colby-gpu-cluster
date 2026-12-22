@@ -36,7 +36,7 @@ struct CityFantasyFrame: Sendable, Equatable {
         let site: CGPoint, stage: Stage, rise, clock: Double, reasonText: String
         var monoliths: [CityAbyssMonolith] = [], edge, water: CGPoint?
         /// Open-ended abyss intensity, tentacle reach upriver (station `s`, 0.94 → 0.30) and gunfire flinch (§C12d).
-        var abyss = 0.0, reach: CGFloat = 0.94, flinch = 0.0, tentacles: [CGPoint] = [] }
+        var abyss = 0.0, reach: CGFloat = 0.94, flinch = 0.0, tentacles: [CityTentacle] = [] }
     struct YellowKing: Sendable, Equatable { let court: CityCarcosaCourt, intensity, clock: Double, reasonText: String
         var rise = 1.0
         var plotID: String { court.plotID }

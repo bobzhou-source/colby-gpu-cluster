@@ -1414,7 +1414,7 @@ extension StructuralDamage {
                 let n = noise(300 + lane), u = x + w * (lane % 2 == 0 ? 14 + n % 13 : 66 + n % 16) / 100
                 let v = y + d * (lane < 2 ? 16 + n % 14 : 57 + n % 19) / 100, spread = min(w, d) / 5
                 Self.scatterRubble(&stack, x: u, y: v, z: floor, width: spread, depth: spread, rise: min(22, h / 9), seed: UInt32(n), hot: false)
-                if wear > 0.20 { Ruins.sapling(&stack, x: u, y: v, z: floor, size: max(1, Int(Float(min(28, h / 7 + 9)) * Curve.ss(0.20, 0.55, wear)))) } }
+                if wear > 0.20 { CityVoxelTree.sapling(&stack, x: u, y: v, z: floor, size: max(1, Int(Float(min(28, h / 7 + 9)) * Curve.ss(0.20, 0.55, wear)))) } }
             Self.scatterRubble(&stack, x: span.maxX - 7, y: y + d / 2, z: bottom, width: min(25, w / 3), depth: min(48, d / 4), rise: min(16, h / 7), seed: seed ^ 0x9E37_79B9, hot: false)
         }
         Self.scatterRubble(&stack, x: ashMouth.x + w / 12, y: span.maxY - 3, z: bottom, width: min(62, w / 2), depth: min(36, d / 3), rise: min(19, h / 5), seed: seed, hot: !cold && wear < 0.10) }
@@ -1462,13 +1462,10 @@ enum CityVoxelRuins {
                 let breadth = 2 * unit, px = x + (alongX ? start : edge == 1 ? 0 : w - breadth), py = y + (alongX ? (edge == 0 ? 0 : d - breadth) : start), h = unit * (1 + Int((roll >> 28) % 3))
                 stack.box(px, py, z, alongX ? run : breadth, alongX ? breadth : run, h, piece.isMultiple(of: 2) ? 0x817D6C : 0x9A927B, material: .stone, ao: 28)
                 stack.paint(px, py, z, alongX ? run / 2 : breadth, alongX ? breadth : run / 2, h + unit, .leaf(0x758052)) } } }
-    static func tuft(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, size: Int) {
-        stack.place((x - size / 2, y - size / 3, z, size, max(2, size * 2 / 3), 2, .leaf(leaf)), (x, y, z + 1, 2, 2, size, .leaf(0x819958)), (x - 2, y + 1, z + 1, 2, 2, max(2, size * 2 / 3), .leaf(0x6F874B)))
+    static func tuft(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, size: Int) { let low = max(2, size * 2 / 3)
+        stack.place((x - size / 2, y - size / 3, z, size, low, 1, .leaf(leaf)), (x - size / 3, y - size / 4, z + 1, max(1, size * 2 / 3), max(1, low / 2), 1, .leaf(0x5B7845)),
+                    (x, y, z + 1, 1, 1, size, .leaf(0x819958)), (x + 1, y - 1, z + 1, 1, 1, low, .leaf(0x6F874B)), (x - 2, y + 1, z + 1, 1, 1, low, .leaf(0x6F874B)), (x - 1, y, z + 1, 1, 1, max(1, size / 2), .leaf(0x9DAE66)))
     }
-    static func sapling(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, size h: Int) {
-        let a = max(2, h / 4)
-        stack.place((x, y, z, max(1, h / 9), max(1, h / 9), h, .timber(0x716147)), (x - a, y - a / 2, z + h / 2, 2 * a + 1, a + 1, a, .leaf(0x576F42)),
-                    (x - a / 2, y - a, z + 2 * h / 3, a + 1, 2 * a + 1, a, .leaf(0x748B4E)), (x - a / 2, y - a / 2, z + h - a / 2, a + 1, a + 1, a, .leaf(0x92A75E))) }
     static let wallVariants = 8
     /// A concrete frame outlives its brick infill. One coherent breach takes whole bays;
     /// the rest of the wall keeps its piers, floor bands and empty window openings.
