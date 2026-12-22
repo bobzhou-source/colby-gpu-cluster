@@ -4716,11 +4716,11 @@ extension CityEngineFeed {
           return Edit.sphere(center: Self.at(r.minX + r.width * CGFloat(h >> 56) / 256, side, z + CGFloat(h >> 40 & 255) / 512), radius: 0.35 + 0.12 * Float(hurt), char: true) }
         place(.bridge, name + ".deck", i, model(bay.key) { Art.deck(bay) }, Self.at(r.minX, r.midY, z), scale: Art.scale, solid: true, edits: bites)
         for (side, y) in [r.minY + c.kind.rail / 2, r.maxY - c.kind.rail / 2].enumerated() { place(.bridge, name + ".rail", i * 2 + side, model(bay.key + ".rail") { Art.rail(bay) }, Self.at(r.minX, y, z), scale: Art.scale, solid: true, edits: bites) } } } }
-  /// Spray over the rapids; it thickens with the wind and turns to frost smoke in the cold.
+  /// Spray over the rapids; low scraps that lean with the wind.
   private func rapids(_ s: Step) { guard let channel = s.input.paths.canyon?.bay.channel, channel.risers.count > 4 else { return }
-    let wind = Float(s.wind), cold = s.r.atmosphere.grade.chill
-    for (i, k) in stride(from: 4, to: channel.risers.count, by: 3).enumerated() { let p = channel.point(along: channel.risers[k] + 1, across: i % 2 == 0 ? 2.5 : -3), z = channel.levels[k + 1]
-      plume("rapids.spray", i, .spray, at(p, z), .init(0.4 + wind, 0.4, 1.5), 1.1, 2.6, strength: 0.42 + 0.2 * cold, rate: 0.55) } }
+    let wind = Float(s.wind), strength = 0.3 * (1 - 0.8 * s.night) // the engine lights spray by its own white, which glows after dark
+    for (i, k) in stride(from: 4, to: channel.risers.count, by: 2).enumerated() { let p = channel.point(along: channel.risers[k] + 0.8, across: [3, -5, 0.5, 6, -2][i % 5]), z = channel.levels[k + 1]
+      plume("rapids.spray", i, .spray, at(p, z), .init(0.3 + wind, 0.3, 0.9), 0.35, 0.8, strength: strength, rate: 0.7) } }
   /// White water on the channel's falls, and in the cold the ice along its still edges.
   private func froth(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
     let grade = s.r.atmosphere.grade, frost = max(Double(grade.snow), Double(Curve.ss(0.35, 0.9, Double(grade.chill)))), u = Float(CityScale.groundTexelsPerWorldUnit)

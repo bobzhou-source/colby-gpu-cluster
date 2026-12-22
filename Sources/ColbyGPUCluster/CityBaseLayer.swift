@@ -1088,7 +1088,9 @@ struct CanyonArtwork: Sendable {
             return h < -16.85 ? .damp : .gravel }
         /// Falling water: three uneven strands to a cell, the lower half thrown a little forward.
         func fall(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, _ seed: Int) { let east = x == ex, run = east ? ey - y : ex - x
-            for n in 0..<3 { let a = run * CGFloat(n) / 3, b = run * CGFloat(n + 1) / 3, h = (seed >> (n * 2)) & 3, reach = 0.10 + CGFloat(h) * 0.05, tone: Tone = h == 0 ? .waterJade : h == 1 ? .waterShelf : h == 2 ? .foam : .whitewater, mid = low + (high - low) * (0.4 + 0.1 * CGFloat(h))
+            // Glassy tongues where the water runs thick, white where it breaks; a low riffle hardly whitens.
+            for n in 0..<3 { let a = run * CGFloat(n) / 3, b = run * CGFloat(n + 1) / 3, s = east ? y + a : x + a, thick = sin(s * 0.83 + 1.3 * sin((x + y) * 0.21)) + 0.6 * sin(s * 2.1 + x * 0.4) + CGFloat(seed >> (n * 2) & 3) * 0.12 + (high - low < 0.6 ? 0.9 : 0)
+                let h = thick > 0.75 ? 0 : thick > 0.15 ? 1 : thick > -0.45 ? 2 : 3, reach = 0.10 + CGFloat(h) * 0.05, tone: Tone = h == 0 ? .waterJade : h == 1 ? .waterShelf : h == 2 ? .foam : .whitewater, mid = low + (high - low) * (0.4 + 0.1 * CGFloat(h))
                 func at(_ s: CGFloat, _ z: CGFloat) -> CityWorldAnchor { east ? .init(x: x, y: y + s, z: z) : .init(x: x + s, y: y, z: z) }
                 addFace([at(a, high), at(b, high), at(b, low), at(a, low)], at: high - 0.01, tone: tone)
                 for (z0, z1, out) in [(low, mid, reach * 1.8), (mid, high, reach)] { if east { solid(x, y + a, z0, x + out, y + b, z1, tone) } else { solid(x + a, y, z0, x + b, y + out, z1, tone) } }
