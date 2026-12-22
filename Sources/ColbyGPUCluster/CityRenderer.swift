@@ -5510,4 +5510,5 @@ extension CityRenderer {
   static func engineCart(_ frame: Int, bounce: Int, lit: Bool) -> Model { cart(frame, bounce: bounce, lit: lit) }
   static func engineLandingPad(radius: CGFloat, rescue: Bool) -> Model { landingPad(radius: radius, rescue: rescue) }
   static var engineBridge: [CityVoxelStack] { bridgeSections }
+  static var engineReeds: [(world: CGPoint, stems: [(point: CGPoint, height: CGFloat, cattail: Bool)])] { riverReeds.map { (CGPoint(x: $0.world.x, y: $0.world.y), $0.stems) } }
 }
