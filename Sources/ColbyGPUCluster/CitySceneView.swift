@@ -2107,9 +2107,9 @@ private struct EngineCity: NSViewRepresentable {
             let changes = feeder?.take() ?? []
             // The whole city at once: thousands of models, unpacked before the main thread puts them in place.
             if !stage.populated, !changes.isEmpty { settingUp = true
-                let world = Unshared(stage.world as? EngineRenderer), session = opened
+                let world = Unshared(stage.world), session = opened
                 Task.detached(priority: .userInitiated) { [weak self] in
-                    world.value?.prepare(changes, all: true)
+                    world.value.prepare(changes, all: true)
                     await MainActor.run { guard let self else { return }
                         self.settingUp = false
                         // Closed meanwhile: the next opening starts afresh.
