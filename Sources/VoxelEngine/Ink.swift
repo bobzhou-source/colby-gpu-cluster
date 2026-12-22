@@ -41,9 +41,14 @@ public struct InkPen {
 
 /// Shader sources travel with the package and are compiled here; macOS keeps the result, so only the first launch pays for it.
 public enum EngineShaders {
+    /// Beside a command line build, inside an installed app, or in a test bundle. Not Bundle.module: that ends the process where it finds nothing,
+    /// and its resourceURL points into our own folder named Resources.
+    static let folder: URL? = BakeFile.searchRoots.lazy.flatMap { root in
+        ["Shaders", "Contents/Resources/Shaders"].map { root.appendingPathComponent("ColbyGPUCluster_VoxelEngine.bundle").appendingPathComponent($0) }
+    }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Ink.metal").path) }
     /// `name` is a file in Shaders, without its extension. Slow the first time: call it off the main thread.
     public static func library(_ name: String, on device: MTLDevice) throws -> MTLLibrary {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "metal", subdirectory: "Shaders") else { throw CocoaError(.fileNoSuchFile) }
+        guard let url = folder?.appendingPathComponent(name + ".metal") else { throw CocoaError(.fileNoSuchFile) }
         let options = MTLCompileOptions(); options.languageVersion = .version3_0
         return try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: options) }
 }

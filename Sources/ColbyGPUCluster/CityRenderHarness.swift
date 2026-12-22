@@ -949,7 +949,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         MainActor.assumeIsolated {
             EngineStage.capture?.image(EngineScene(frame: frame, date: date, colors: .init(key: CityPixelLighting.Sky.epoch(sample), sample: sample), skySample: sample,
                 stages: renderer.densityStages, scape: renderer.scape, paths: renderer.staticPaths, palette: theme.palette, ground: plate, camera: camera, band: band,
-                viewport: size, scale: scale, still: renderer.reduceMotion, interacting: renderer.isInteracting), time: frame.beat) } }
+                viewport: size, scale: scale, still: renderer.reduceMotion, interacting: renderer.isInteracting),
+                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion)) } }
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
