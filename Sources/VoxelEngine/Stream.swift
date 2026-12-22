@@ -30,12 +30,28 @@ struct Cut {
         let (lo, hi) = reach, size = l.dims &* 8
         let x0 = max(lo.x - o.x, 0), x1 = min(hi.x - o.x, size.x), y0 = max(lo.y - o.y, 0), y1 = min(hi.y - o.y, size.y), z0 = max(max(lo.z, floor) - o.z, 0), z1 = min(hi.z - o.z, size.z)
         guard x0 < x1, y0 < y1, z0 < z1 else { return }
-        for burn in char ? [true, false] : [false] { for z in z0..<z1 { for y in y0..<y1 { guard let r = row(y + o.y, z + o.z, burn ? Self.scorch : 0) else { continue }
-            let a = max(r.0 - o.x, 0), b = min(r.1 - o.x, size.x - 1); guard a <= b else { continue }
-            for bx in a >> 3...b >> 3 { let i = l.index(bx, y >> 3, z >> 3); if l.ref[i] == -1 { continue }
-                let at = l.materialize(i) + ((z & 7) * 8 + (y & 7)) * 8, p = max(a, bx * 8) - bx * 8, q = min(b, bx * 8 + 7) - bx * 8
-                if burn { painted[i] = true }
-                l.cells.withUnsafeMutableBufferPointer { c in for x in p...q { if !burn { c[at + x] = 0 } else if c[at + x] != 0, c[at + x] >> 24 & 15 != Paint(Material.glass.rawValue) { c[at + x] = Paints.char } } } } } } } }
+        // Runs of x to clear and to scorch, in window voxels; an empty run ends before it starts.
+        let wide = y1 - y0; var runs = [SIMD4<Int32>](repeating: SIMD4(1, 0, 1, 0), count: (z1 - z0) * wide)
+        for z in z0..<z1 { for y in y0..<y1 { var r = SIMD4<Int32>(1, 0, 1, 0)
+            if let c = row(y + o.y, z + o.z, 0) { r.x = Int32(c.0 - o.x); r.y = Int32(c.1 - o.x) }
+            if char, let c = row(y + o.y, z + o.z, Self.scorch) { r.z = Int32(c.0 - o.x); r.w = Int32(c.1 - o.x) }
+            runs[(z - z0) * wide + y - y0] = r } }
+        // Whole bricks inside the cut simply go; only its skin needs voxels of its own.
+        var skin: [(at: Int, brick: SIMD3<Int>)] = []
+        for bz in z0 >> 3...(z1 - 1) >> 3 { for by in y0 >> 3...(y1 - 1) >> 3 { for bx in x0 >> 3...(x1 - 1) >> 3 { let i = l.index(bx, by, bz); if l.ref[i] == -1 { continue }
+            let low = SIMD3(bx, by, bz) &* 8; var gone = low.z >= z0 && low.z + 8 <= z1 && low.y >= y0 && low.y + 8 <= y1, met = false
+            for z in max(low.z, z0)..<min(low.z + 8, z1) { for y in max(low.y, y0)..<min(low.y + 8, y1) { let r = runs[(z - z0) * wide + y - y0]
+                if r.x > low.x || r.y < low.x + 7 { gone = false }
+                if r.x <= r.y && r.x < low.x + 8 && r.y >= low.x || r.z <= r.w && r.z < low.x + 8 && r.w >= low.x { met = true } } }
+            if gone { l.ref[i] = -1 } else if met { skin.append((i, low)) } } } }
+        l.cells.reserveCapacity(l.cells.count + skin.count * 512)
+        for s in skin { let base = l.materialize(s.at); var burnt = false
+            l.cells.withUnsafeMutableBufferPointer { c in
+                for z in max(s.brick.z, z0)..<min(s.brick.z + 8, z1) { for y in max(s.brick.y, y0)..<min(s.brick.y + 8, y1) { let r = runs[(z - z0) * wide + y - y0], line = base + ((z & 7) * 8 + (y & 7)) * 8
+                    var x = max(Int(r.z) - s.brick.x, 0), end = min(Int(r.w) - s.brick.x, 7)
+                    while x <= end { let p = c[line + x]; if p != 0, p >> 24 & 15 != Paint(Material.glass.rawValue) { c[line + x] = Paints.char; burnt = true }; x += 1 }
+                    x = max(Int(r.x) - s.brick.x, 0); end = min(Int(r.y) - s.brick.x, 7); while x <= end { c[line + x] = 0; x += 1 } } } }
+            if burnt { painted[s.at] = true } } }
 }
 
 /// Fixed GPU memory for the bricks of every model. Coarse levels stay, fine ones come and go with the view,
