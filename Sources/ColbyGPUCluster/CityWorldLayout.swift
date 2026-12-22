@@ -5622,10 +5622,10 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   /// Soldiers in the crowd wear navy under a white helmet. Olive is close to what the sick wear, and from above both were one green mass.
   /// The sick are green from head to hem, with blood on them, and nobody in town wears green: that is what tells them apart in a street.
   private static func sickCloth(_ c: UInt32) -> UInt32 { switch c {
-    case 0x485543: 0x5F8A3A
-    case 0x474255, 0x555942: 0x4F7440
-    case 0x778355: 0x9A2A26
-    case 0x393F36, 0x343B35: 0x2F3A2A
+    case 0x485543: 0x7DB344
+    case 0x474255, 0x555942: 0x6A9F4C
+    case 0x778355: 0xB0302A
+    case 0x393F36, 0x343B35: 0x47662F
     case 0xB7D778, 0xCADF90, 0x91A461: 0xBDF55A
     default: c } }
   private static func guardCloth(_ c: UInt32) -> UInt32 { switch c {
@@ -5646,7 +5646,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
           models.append(.define(id, boxes)) }
         return id } }
-      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x2F3A2A)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
+      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
