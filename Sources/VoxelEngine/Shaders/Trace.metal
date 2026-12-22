@@ -26,8 +26,8 @@ static inline bool sunPast(float3 p, constant Frame& F, device const Scene& S, f
   for (uint i = S.sunStart[k]; i < S.sunStart[k + 1]; i++) { uint id = S.sunList[i]; if (S.slots[id].low.z < highest && shades(id, S, p, F.sunRay.xyz)) return false; }
   return true; }
 bool sunReaches(float3 p, constant Frame& F, device const Scene& S) { return F.sunRay.w == 0 || sunPast(p, F, S, 1e9); }
-Found alongMirror(float3 p, constant Frame& F, device const Scene& S) {
-  Found best = {1e9, 0, 0, 0, 0}; float3 d = float3(-1, -1, RISE); uint k = directionCell(p, d.xy / RISE, F);
+Found alongMirror(float3 p, float limit, constant Frame& F, device const Scene& S) {
+  Found best = {limit, 0, 0, 0, 0}; float3 d = float3(-1, -1, RISE); uint k = directionCell(p, d.xy / RISE, F);
   for (uint i = S.mirrorStart[k]; i < S.mirrorStart[k + 1]; i++) { uint id = S.mirrorList[i]; if (S.slots[id].high.z > p.z && crossesBox(S.slots[id], p, d, best.t)) trySlot(id, S, p, d, 0, best); }
   return best; }
 Ray describe(Found f, device const Scene& S) {
