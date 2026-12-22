@@ -75,4 +75,8 @@ struct Found { float t; uint brick, face, slot; int3 cell; };    // brick 0 = no
 bool sunReaches(float3 p, constant Frame& F, device const Scene& S);          // p already lifted off its surface
 Found alongMirror(float3 p, constant Frame& F, device const Scene& S);        // from water up along (-1, -1, RISE)
 Ray describe(Found f, device const Scene& S);                                 // a, b, face and slot of what was found
+
+// ---- Water.metal (Effects). Called by lighting for ground samples with WATER set; colours 0...255 ----
+// mirrored: the reflected surface already lit, or haze. light: what a flat white matte surface shows here now, 0...1, shadows and lamps included. air: night, snow, wet, overcast.
+float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air);
 #endif

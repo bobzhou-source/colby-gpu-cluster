@@ -1,1 +1,1 @@
-Baked models and the compiled shader library live here.
+Baked models live here (city.bricks, written by scripts/bake_engine.sh).
