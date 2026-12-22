@@ -22,6 +22,8 @@ struct Columns: @unchecked Sendable {
     let velocity: UnsafeMutablePointer<SIMD2<Float>>, lift: UnsafeMutablePointer<Float>
     /// Written by the contact phase, spent by the move phase.
     let push: UnsafeMutablePointer<SIMD2<Float16>>
+    /// The velocity it would like, in 1/4096 unit per second. Made up its mind every few steps, steers by it on each.
+    let wish: UnsafeMutablePointer<SIMD2<Int16>>
     let generation: UnsafeMutablePointer<UInt32>
     /// Slot in the goal table, machine it lives in, steps left in the present posture or errand.
     let goal, home, timer: UnsafeMutablePointer<UInt16>
@@ -33,7 +35,7 @@ struct Columns: @unchecked Sendable {
     let kind: UnsafeMutablePointer<BodyKind>, posture: UnsafeMutablePointer<Posture>, flags: UnsafeMutablePointer<Flags>
     let health, fear, infection: UnsafeMutablePointer<UInt8>
 
-    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 7 * 2 + 6
+    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 4 + 7 * 2 + 6
 }
 
 /// Every body in the world, by row. Rows are reused in a fixed order; a row's generation rises each time.
@@ -57,7 +59,7 @@ final class Store {
             return p
         }
         columns = Columns(place: column(SIMD2<Float>.self), height: column(Float.self), velocity: column(SIMD2<Float>.self),
-                          lift: column(Float.self), push: column(SIMD2<Float16>.self), generation: column(UInt32.self),
+                          lift: column(Float.self), push: column(SIMD2<Float16>.self), wish: column(SIMD2<Int16>.self), generation: column(UInt32.self),
                           goal: column(UInt16.self), home: column(UInt16.self), timer: column(UInt16.self), yaw: column(UInt16.self),
                           stride: column(UInt16.self), look: column(UInt16.self), detail: column(UInt16.self),
                           kind: column(BodyKind.self), posture: column(Posture.self), flags: column(Flags.self),
@@ -73,7 +75,7 @@ final class Store {
         let row: Int
         if freeCount > 0 { freeCount -= 1; row = Int(free[freeCount]) } else if rows < capacity { row = rows; rows += 1 } else { return nil }
         let c = columns
-        c.place[row] = place; c.height[row] = height; c.velocity[row] = .zero; c.lift[row] = 0; c.push[row] = .zero
+        c.place[row] = place; c.height[row] = height; c.velocity[row] = .zero; c.lift[row] = 0; c.push[row] = .zero; c.wish[row] = .zero
         c.goal[row] = Self.none; c.home[row] = Self.none; c.timer[row] = 0; c.yaw[row] = 0; c.stride[row] = 0; c.look[row] = 0
         c.detail[row] = Self.none; c.kind[row] = kind; c.posture[row] = .standing; c.flags[row] = .alive
         c.health[row] = 255; c.fear[row] = 0; c.infection[row] = 0
@@ -107,33 +109,29 @@ final class Store {
 final class SpatialGrid {
     let origin: SIMD2<Float>, width, depth: Int
     let starts, order: UnsafeMutablePointer<Int32>
-    private let keys: UnsafeMutablePointer<Int32>, capacity: Int
+    private let capacity: Int
 
     init(low: SIMD2<Float>, high: SIMD2<Float>, capacity: Int) {
         origin = low; width = Int((high.x - low.x).rounded(.up)); depth = Int((high.y - low.y).rounded(.up)); self.capacity = capacity
-        starts = .allocate(capacity: width * depth + 2); order = .allocate(capacity: capacity); keys = .allocate(capacity: capacity)
-        starts.initialize(repeating: 0, count: width * depth + 2); order.initialize(repeating: 0, count: capacity); keys.initialize(repeating: 0, count: capacity)
+        starts = .allocate(capacity: width * depth + 2); order = .allocate(capacity: capacity)
+        starts.initialize(repeating: 0, count: width * depth + 2); order.initialize(repeating: 0, count: capacity)
     }
-    deinit { starts.deallocate(); order.deallocate(); keys.deallocate() }
+    deinit { starts.deallocate(); order.deallocate() }
 
-    var bytes: Int { (width * depth + 2) * 4 + capacity * 8 }
+    var bytes: Int { (width * depth + 2) * 4 + capacity * 4 }
 
     func build(_ c: Columns, rows: Int) {
-        let bins = width * depth, starts = starts, keys = keys, order = order
-        let origin = origin, top = SIMD2(Float(width) - 1, Float(depth) - 1), width = Int32(width)
+        let bins = width * depth, starts = starts, order = order
+        let origin = origin, top = SIMD2(Float(width) - 1, Float(depth) - 1), width = width
+        @inline(__always) func bin(_ i: Int) -> Int { let q = simd_int(simd_clamp(c.place[i] - origin, .zero, top)); return Int(q.y) &* width &+ Int(q.x) }
         starts.update(repeating: 0, count: bins + 2)
         // Counting two slots ahead leaves `starts` correct once the rows are dealt out.
-        for i in 0..<rows {
-            guard c.flags[i].contains(.alive) else { keys[i] = -1; continue }
-            let q = simd_clamp(c.place[i] - origin, .zero, top)
-            let k = Int32(q.y) &* width &+ Int32(q.x)
-            keys[i] = k; starts[Int(k) + 2] &+= 1
-        }
+        for i in 0..<rows where c.flags[i].contains(.alive) { starts[bin(i) &+ 2] &+= 1 }
         var sum: Int32 = 0
         for k in 2..<(bins + 2) { sum &+= starts[k]; starts[k] = sum }
-        for i in 0..<rows where keys[i] >= 0 {
-            let k = Int(keys[i]) + 1
-            order[Int(starts[k])] = Int32(i); starts[k] &+= 1
+        for i in 0..<rows where c.flags[i].contains(.alive) {
+            let k = bin(i) &+ 1
+            order[Int(starts[k])] = Int32(truncatingIfNeeded: i); starts[k] &+= 1
         }
     }
 

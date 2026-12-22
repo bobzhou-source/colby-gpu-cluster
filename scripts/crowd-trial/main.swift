@@ -1,0 +1,242 @@
+// The crowd trial: times the simulation and films it from above, one pixel per person.
+//   crowd-trial bench [day|battle|bridge|giant|field] [bodies] [threads]
+//   crowd-trial look <scene> second
+//   crowd-trial movie day|outbreak|bridge|giant out.mp4 [seconds]
+//   crowd-trial frames <scene> outdir second second ...
+// Built by scripts/crowd-trial/build.sh.
+import AVFoundation
+import Foundation
+import simd
+import VoxelEngine
+@testable import WorldSim
+
+func loadNow() -> Double { var l = [Double](repeating: 0, count: 3); getloadavg(&l, 3); return l[0] }
+/// Processor time of this thread: what a step costs when the machine is busy with other work.
+func spent() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) * 1e-6 }
+/// Instructions and cycles of the whole process, all and on the fast cores alone. Cycles at 3.2 GHz are the time on an idle M1.
+func counters() -> SIMD4<Double> {
+    var r = rusage_info_v6()
+    _ = withUnsafeMutablePointer(to: &r) { p in p.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0) } }
+    return SIMD4(Double(r.ri_instructions), Double(r.ri_cycles), Double(r.ri_pinstructions), Double(r.ri_pcycles))
+}
+func milliseconds(_ d: Duration) -> Double { Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) * 1e-15 }
+extension Array where Element == Double {
+    func at(_ q: Double) -> Double { isEmpty ? .nan : sorted()[Swift.min(count - 1, Int(q * Double(count)))] }
+}
+
+final class Scene {
+    let box = BoxWorld(), world: CrowdWorld, name: String
+    var input = SimInput(truth: Truth()), cues: [(step: Int, cue: Cue)] = []
+    private var n = 0
+    static let sources: [SIMD3<Float>] = [[40, 23, 0], [158, 45, 0], [158, 230, 0], [40, 206, 0]]
+
+    init(_ name: String, bodies: Int? = nil, threads: Int = 1) {
+        self.name = name
+        world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: threads)
+        switch name {
+        case "day": people(bodies ?? 9000)
+        case "outbreak": people(9000); cues = Self.sources.map { (90, .outbreak(at: $0, count: (bodies ?? 10_000) / 4)) }
+        case "battle":
+            let all = bodies ?? 20_000; people(all * 9 / 20)
+            world.step(input)
+            for at in Self.sources { cues.append((0, .outbreak(at: at, count: all / 8))) }
+            for k in 0..<all / 20 { hold([80, k % 2 == 0 ? 93 : 157, 0]) }
+        case "bridge":
+            for p in [SIMD3<Float>(80, 160, 0), [40, 175, 0], [80, 200, 0], [119, 180, 0], [158, 172, 0], [119, 204, 0], [40, 206, 0], [158, 204, 0]] { world.addSpot(p) }
+            for i in 0..<(bodies ?? 5000) {
+                guard let id = world.spawn(.civilian, near: [80, 74, 0], spread: 60) else { continue }
+                let r = Int(id.index); world.store.columns.goal[r] = UInt16(i % 8); world.store.columns.timer[r] = 0
+            }
+        case "giant": people(bodies ?? 9000); cues = [(60, .kaiju(target: 3))]
+        default: fatalError("unknown scene \(name)")
+        }
+    }
+
+    private func people(_ count: Int) {
+        input.truth.machines = box.plots.enumerated().map { k, p in
+            Truth.Machine(id: UInt32(k), site: .busy, load: 0.5, residents: count / 40 + (k < count % 40 ? 1 : 0), atWork: 0, low: p.low, high: p.high) }
+    }
+    private func hold(_ at: SIMD3<Float>) {
+        guard let id = world.spawn(.rifle, near: at, spread: 14) else { return }
+        world.store.columns.flags[Int(id.index)].insert(.holding)
+    }
+    func step() {
+        input.cues = cues.filter { $0.step == n }.map(\.cue); world.step(input); n += 1
+    }
+}
+
+// MARK: Bench
+
+func bench(_ name: String, bodies: Int?, threads: Int) {
+    let scene = Scene(name, bodies: bodies, threads: threads), w = scene.world, clock = ContinuousClock()
+    for _ in 0..<150 { scene.step() }
+    w.timed = true
+    var total: [Double] = [], own: [Double] = [], by: [[Double]] = Array(repeating: [], count: 7)
+    let before = counters()
+    for _ in 0..<600 {
+        let start = clock.now, cpu = spent()
+        scene.step(); w.withCrowd { _ in }
+        total.append(milliseconds(clock.now - start)); own.append(spent() - cpu)
+        let p = w.phases; for (k, v) in [p.paths, p.grid, p.density, p.moods, p.touch, p.move, p.poses].enumerated() { by[k].append(v) }
+    }
+    let used = counters() - before, share = used.w / used.y
+    print(String(format: "  %.1f M instructions a step, %.0f%% of cycles on fast cores; there %.2f ms a step at 3.2 GHz", used.x / 6e8, share * 100, used.w / used.z * used.x / 600 / 3.2e6))
+    let f = { (v: Double) in String(format: "%.2f", v) }
+    print("\(name) bodies \(w.population) threads \(threads): median \(f(total.at(0.5))) p95 \(f(total.at(0.95))) p99 \(f(total.at(0.99))) worst \(f(total.max()!)) ms, cpu median \(f(own.at(0.5))) p99 \(f(own.at(0.99))) worst \(f(own.max()!)) | "
+          + zip(["paths", "grid", "density", "moods", "touch", "move", "poses"], by).map { "\($0) \(f($1.at(0.5)))" }.joined(separator: " ")
+          + " | \(w.bytes / 1024 / 1024) MB, \(Columns.rowBytes + 4) B a row + 16 for the GPU | load \(f(loadNow()))")
+}
+
+func benchField() {
+    let scene = Scene("day"), w = scene.world
+    for _ in 0..<300 { scene.step() }
+    precondition(!w.pathsBuilding)
+    let footing = w.footing, paths = FloodPaths(footing)
+    var whole: [Double] = [], slices: [Double] = [], count = 0
+    for k in 0..<20 {
+        let g = paths.goal([[Float(8 + 9 * k % 180), 23, 0]]); var sum = 0.0
+        while paths.building { let t = spent(); paths.refresh(scene.box, work: CrowdWorld.pathWork); let d = spent() - t; slices.append(d); sum += d; count += 1 }
+        whole.append(sum); paths.release(g)
+    }
+    print(String(format: "field: whole city %.2f ms over %.1f steps, per step median %.2f worst %.2f ms | load %.1f", whole.at(0.5), Double(count) / 20, slices.at(0.5), slices.max()!, loadNow()))
+}
+
+/// What the eye would notice, in numbers: does the crowd line up with the lattice, shake, or march in step?
+func look(_ name: String, seconds: Int) {
+    let scene = Scene(name), w = scene.world, c = w.store.columns
+    for _ in 0..<seconds * 30 { scene.step() }
+    // Rows and columns: strength of the half-unit wave (and its half) in the places of bodies in a press. 0 none, 1 perfect.
+    // By chance alone it is about 1/sqrt(n).
+    var wave = SIMD4<Double>.zero, pressed = 0.0, spacing: [Double] = []
+    for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+        var near = Float.infinity, count = 0
+        w.neighbours(of: i, within: 1) { d in near = min(near, d); count += 1 }
+        guard count >= 5, w.footing.view.clearance(c.place[i], c.height[i]).d > 1 else { continue }     // Walls line people up honestly.
+        pressed += 1; spacing.append(Double(near))
+        let p = SIMD2<Double>(c.place[i]) * 2 * 2 * .pi
+        wave += SIMD4(cos(p.x), sin(p.x), cos(p.y), sin(p.y))
+    }
+    wave /= max(1, pressed)
+    // Shake: how often a body's step turns back on the one before, and the size of such steps.
+    let n = w.store.rows; var was = Array(UnsafeBufferPointer(start: c.place, count: n)), step = Array(repeating: SIMD2<Float>.zero, count: n)
+    var back = 0, moves = 0, size: [Double] = [], paces: [Double] = [], phase = SIMD2<Double>.zero, walkers = 0.0
+    for k in 0..<60 { scene.step()
+        for i in 0..<min(n, w.store.rows) where c.flags[i].contains(.alive) && !c.flags[i].contains(.airborne) {
+            let d = c.place[i] - was[i]; was[i] = c.place[i]
+            if k > 0, simd_length(d) > 0.004, simd_length(step[i]) > 0.004 { moves += 1; if simd_dot(d, step[i]) < 0 { back += 1; size.append(Double(simd_length(d))) } }
+            step[i] = d
+        } }
+    for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] == .walking { let a = Double(c.stride[i]) / 65536 * 2 * .pi; phase += SIMD2(cos(a), sin(a)); walkers += 1; paces.append(Double(simd_length(c.velocity[i]))) }
+    print(String(format: "%@ after %d s: %.0f in a press away from walls, lattice wave x %.3f y %.3f (chance %.3f), nearest neighbour p10 %.2f median %.2f | steps turning back %.2f%%, their size median %.3f | strides in step %.3f (chance %.3f), pace p10 %.2f median %.2f p90 %.2f",
+        name, seconds, pressed, hypot(wave.x, wave.y), hypot(wave.z, wave.w), 1 / max(1, pressed).squareRoot(), spacing.at(0.1), spacing.at(0.5),
+        100 * Double(back) / Double(max(1, moves)), size.at(0.5), simd_length(phase) / max(1, walkers), 1 / max(1, walkers).squareRoot(), paces.at(0.1), paces.at(0.5), paces.at(0.9)))
+}
+
+// MARK: Pictures
+
+struct Canvas {
+    static let k = 4, w = 200 * k, h = 250 * k      // Four pixels a unit: a person is one pixel.
+    var px: [UInt32]
+    static func rgb(_ r: Int, _ g: Int, _ b: Int) -> UInt32 { UInt32(255) << 24 | UInt32(r) << 16 | UInt32(g) << 8 | UInt32(b) }
+
+    static func city(_ box: BoxWorld) -> Canvas {
+        var c = Canvas(px: Array(repeating: 0, count: w * h))
+        for y in 0..<h { for x in 0..<w {
+            let p = SIMD2((Float(x) + 0.5) / Float(k), (Float(y) + 0.5) / Float(k)), z = box.support([p.x, p.y, 30]).z
+            var v: UInt32
+            if box.water(at: p) != nil, z < -0.2 { v = rgb(24, 46, 66) }
+            else if z < 0 { v = rgb(58, 60, 58) }
+            else if z < 0.6 { v = rgb(42, 44, 52) }
+            else { let s = min(30, Int(z * 2)); v = rgb(70 + s, 74 + s, 88 + s) }
+            // A dark south-east edge gives the roofs height.
+            if z > 0.6, box.support([p.x + 0.4, p.y + 0.4, 30]).z < z - 0.5 { v = rgb(52, 55, 68) }
+            c.px[y * w + x] = v
+        } }
+        return c
+    }
+
+    mutating func draw(_ world: CrowdWorld) {
+        world.withCrowd { bodies in
+            for b in bodies where b.generation != 0 {
+                let z = Float(b.z) / 64, x = Int(Float(b.x) / 64 * Float(Self.k)), y = Int(Float(b.y) / 64 * Float(Self.k))
+                if b.kind == .kaiju {
+                    for dy in -6...6 { for dx in -6...6 where dx * dx + dy * dy <= 38 { put(x + dx, y + dy, dx * dx + dy * dy < 16 ? Self.rgb(255, 150, 70) : Self.rgb(190, 84, 40)) } }
+                    continue
+                }
+                let lit = Int(b.look & 31)
+                var c: UInt32
+                switch b.kind {
+                case .zombie: c = Self.rgb(96 + lit, 190 + lit, 70)
+                case .runner: c = Self.rgb(190, 255, 60)
+                case .rifle: c = Self.rgb(110, 170, 255)
+                default: c = [Self.rgb(236, 214, 178), Self.rgb(226, 170, 120), Self.rgb(206, 200, 214), Self.rgb(238, 232, 220)][Int(b.look >> 5 & 3)]
+                    if b.posture == .running { c = Self.rgb(255, 120 + lit, 96) }
+                }
+                if b.posture == .down { c = Self.rgb(150, 60, 70) }
+                if z > 1, b.posture == .down { put(x, y, Self.rgb(14, 14, 18)); put(x, y - Int(z * 3), Self.rgb(255, 240, 160)) } else { put(x, y, c) }
+            }
+        }
+    }
+    @inline(__always) private mutating func put(_ x: Int, _ y: Int, _ c: UInt32) { if x >= 0, y >= 0, x < Self.w, y < Self.h { px[y * Self.w + x] = c } }
+
+    func image() -> CGImage {
+        px.withUnsafeBytes { raw in
+            CGImage(width: Self.w, height: Self.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Self.w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                    provider: CGDataProvider(data: Data(raw) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        }
+    }
+}
+
+func save(_ image: CGImage, _ path: String) {
+    let d = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, image, nil); CGImageDestinationFinalize(d)
+}
+
+func movie(_ name: String, _ path: String, seconds: Int) throws {
+    let scene = Scene(name), city = Canvas.city(scene.box), url = URL(fileURLWithPath: path), scale = 2
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4), size = (Canvas.w * scale, Canvas.h * scale)
+    let track = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.0, AVVideoHeightKey: size.1,
+        AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 40_000_000]])
+    let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.0, kCVPixelBufferHeightKey as String: size.1])
+    writer.add(track); writer.startWriting(); writer.startSession(atSourceTime: .zero)
+    for _ in 0..<(name == "day" ? 300 : 30) { scene.step() }
+    for f in 0..<seconds * 30 {
+        try autoreleasepool {
+            scene.step()
+            var c = city; c.draw(scene.world)
+            while !track.isReadyForMoreMediaData { usleep(1000) }
+            var out: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, feed.pixelBufferPool!, &out)
+            let b = out!; CVPixelBufferLockBaseAddress(b, [])
+            let base = CVPixelBufferGetBaseAddress(b)!, stride = CVPixelBufferGetBytesPerRow(b)
+            c.px.withUnsafeBufferPointer { px in
+                for y in 0..<Canvas.h {
+                    let row = (base + y * scale * stride).assumingMemoryBound(to: UInt32.self)
+                    for x in 0..<Canvas.w { let v = px[y * Canvas.w + x]; for s in 0..<scale { row[x * scale + s] = v } }
+                    for s in 1..<scale { memcpy(base + (y * scale + s) * stride, row, size.0 * 4) }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(b, [])
+            guard feed.append(b, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 30)) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        }
+    }
+    track.markAsFinished()
+    let done = DispatchSemaphore(value: 0); writer.finishWriting { done.signal() }; done.wait()
+    print("\(path) \(seconds) s, \(scene.world.population) bodies at the end, status \(writer.status.rawValue)")
+}
+
+let a = CommandLine.arguments
+switch a.count > 1 ? a[1] : "" {
+case "bench": a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
+case "look": look(a[2], seconds: Int(a[3])!)
+case "movie": try movie(a[2], a[3], seconds: a.count > 4 ? Int(a[4])! : 25)
+case "frames":
+    let scene = Scene(a[2]), city = Canvas.city(scene.box); var n = 0
+    for s in a[4...].compactMap(Int.init) { while n < s * 30 { scene.step(); n += 1 }
+        var c = city; c.draw(scene.world); save(c.image(), "\(a[3])/\(a[2])-\(s).png")
+        var k: [BodyKind: Int] = [:], run = 0, down = 0; scene.world.withCrowd { for b in $0 where b.generation != 0 { k[b.kind, default: 0] += 1; run += b.posture == .running ? 1 : 0; down += b.posture == .down ? 1 : 0 } }
+        print(s, "s", k, "running", run, "down", down) }
+default: print("usage: crowd-trial bench|look|movie|frames ...")
+}
