@@ -95,6 +95,12 @@ final class Picture {
             guard abs(q.x - Float(Self.w) / 2) < half.x, abs(q.y - Float(Self.h) / 2) < half.y else { continue }
             person(world, i, p, rough)
         }
+        for k in 0..<life.limbCount {
+            let i = Int(life.limbs[k].row), p = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.04), a = Float(c.yaw[i] &+ c.stride[i]) * (2 * .pi / 65536), way = SIMD3(cos(a), sin(a), 0)
+            let green = c.health[i] >> 4 <= BodyKind.runner.rawValue && c.health[i] >> 4 >= BodyKind.zombie.rawValue, skin = green ? SIMD3<Float>(0.5, 0.68, 0.32) : SIMD3(0.8, 0.6, 0.45)
+            switch Part(rawValue: c.health[i] & 7)! { case .head: box(p - 0.06, p + 0.06, skin); case .waist: limb(p, p + way * 0.24, 0.08, green ? [0.36, 0.5, 0.24] : [0.2, 0.36, 0.68]); default: limb(p, p + way * 0.18, 0.032, skin) }
+            box(p - way * 0.03 - 0.035, p - way * 0.03 + 0.035, [0.6, 0.05, 0.05])
+        }
         for k in 0..<life.chunkCount { let k = life.chunks[k]; dim([k.at.x, k.at.y, 0], simd_reduce_max(k.half)); box(k.at - k.half, k.at + k.half, SIMD3(0.7, 0.66, 0.6), grain: 0.2) }
         for g in life.giants { giant(g, c) }
         for k in 0..<life.roundCount { let r = life.rounds[k], v = simd_normalize(r.velocity); streak(r.at - v * (r.life > 12 ? 1.2 : 3.2), r.at, r.side == 2 ? SIMD3(1.3, 0.5, 0.4) : SIMD3(1.5, 1.25, 0.6)) }
@@ -115,6 +121,7 @@ final class Picture {
             case let .shot(a, _, _): flashes.append((a, 0))
             case let .edit(_, .sphere(p, _, _)): for k in 0..<5 { puffs.append(Puff(at: p, velocity: [Float(k % 3) - 1, Float(k % 2) * 1.4 - 0.7, 1.4], life: 16, size: 0.16, color: [0.72, 0.69, 0.62])) }
             case let .edit(_, .box(l, h, _)): for k in 0..<10 { let r = Keyed.mix(UInt64(k) ^ UInt64(l.x * 64)); puffs.append(Puff(at: l + (h - l) * SIMD3(Keyed.unit(r), Keyed.unit(r << 20), Keyed.unit(r << 40)), velocity: [0, 0, 0.8], life: 30, size: 0.8, color: [0.66, 0.63, 0.57])) }
+            case let .wound(_, p, along, force, _): for k in 0..<3 { puffs.append(Puff(at: p, velocity: along * (0.8 + Float(k) * 0.7) + [0, 0, 0.5], life: 12, size: 0.05 + 0.03 * min(2, force), color: [0.7, 0.04, 0.04])) }
             case let .strike(p, f) where f > 0.35: for k in 0..<3 { puffs.append(Puff(at: p, velocity: [Float(k) - 1, 0.5, 0.6], life: 18, size: min(0.9, 0.25 * f), color: [0.6, 0.57, 0.5])) }
             case let .step(p, _): for k in 0..<12 { let a = Float(k) * .pi / 6; puffs.append(Puff(at: p, velocity: [cos(a) * 3, sin(a) * 3, 0.7], life: 22, size: 0.7, color: [0.55, 0.53, 0.47])) }
             default: break
@@ -130,15 +137,21 @@ final class Picture {
         else if armed { coat = m.side == 2 ? SIMD3(0.62, 0.22, 0.18) : SIMD3(0.2, 0.36, 0.68); legs = coat * 0.6; if kind == .heavy { coat *= 0.75 } }
         else { coat = [SIMD3(0.96, 0.9, 0.8), SIMD3(0.95, 0.62, 0.2), SIMD3(0.9, 0.42, 0.5)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
         if posture == .dead { coat *= 0.6; skin *= 0.7 }
+        let red = Float(m.marks >> 8 & 15) / 15 * 0.55, gone = { (p: Part) in m.has(p.mark) || (p.rawValue < 3 && m.has(Part.waist.mark)) }
+        coat += (SIMD3(0.55, 0.05, 0.05) - coat) * red
         let f = world.frame.facing(i), a = SIMD3(f.x, f.y, 0), s = SIMD3(f.y, -f.x, 0), up = SIMD3<Float>(0, 0, 1)
         dim([p.x, p.y, world.solids.support([p.x, p.y, p.z + 0.3]).z], 0.17)
         if m.doll != Store.none {
             let j = { world.life.joints[Int(m.doll) * Doll.points + $0] }
-            limb(j(1), j(3), 0.075, coat); limb(j(3), j(6), 0.045, legs); limb(j(3), j(7), 0.045, legs); limb(j(1), j(4), 0.035, skin); limb(j(1), j(5), 0.035, skin); box(j(0) - 0.07, j(0) + 0.07, skin); return
+            if !gone(.waist) { limb(j(1), j(3), 0.075, coat) }; if !gone(.rightLeg) { limb(j(3), j(6), 0.045, legs) }; if !gone(.leftLeg) { limb(j(3), j(7), 0.045, legs) }
+            if !gone(.rightArm) { limb(j(1), j(4), 0.035, skin) }; if !gone(.leftArm) { limb(j(1), j(5), 0.035, skin) }; if !gone(.head) { box(j(0) - 0.07, j(0) + 0.07, skin) }; return
         }
-        if posture == .dead || posture == .down {
-            let q = p + up * 0.07
-            limb(q - a * 0.28 + s * 0.06, q - a * 0.02, 0.05, legs); limb(q - a * 0.02, q + a * 0.2, 0.075, coat); box(q + a * 0.3 - 0.07, q + a * 0.3 + 0.07, skin); return
+        if posture == .dead || posture == .down || posture == .crawling || posture == .pinned {
+            let q = p + up * 0.07, wave = posture == .crawling || posture == .pinned ? sin(Float(c.stride[i]) * (2 * .pi / 65536)) * 0.09 : 0
+            if !gone(.leftLeg) { limb(q - a * 0.28 - s * 0.06 + s * wave, q - a * 0.02, 0.045, legs) }; if !gone(.rightLeg) { limb(q - a * 0.28 + s * 0.06 + s * wave, q - a * 0.02, 0.045, legs) }
+            if !gone(.waist) { limb(q - a * 0.02, q + a * 0.2, 0.075, coat) }; if !gone(.head) { box(q + a * 0.3 - 0.07, q + a * 0.3 + 0.07, skin) }
+            if posture != .dead { if !gone(.leftArm) { limb(q + a * 0.18 - s * 0.09, q + a * (0.34 + wave) - s * 0.12, 0.03, skin) }; if !gone(.rightArm) { limb(q + a * 0.18 + s * 0.09, q + a * (0.34 - wave) + s * 0.12, 0.03, skin) } }
+            return
         }
         let low: Float = m.stoop != 0 || posture == .seated ? 0.58 : (posture == .rising ? 0.75 : 1), swing = sin(Float(c.stride[i]) * (2 * .pi / 65536)) * min(0.12, simd_length(c.velocity[i]) * 0.1)
         let hip = p + up * (0.27 * low), neck = p + up * (0.47 * low) + a * (horde || posture == .running ? 0.05 : 0), head = neck + up * 0.085
@@ -155,7 +168,8 @@ final class Picture {
             for k: Float in [-1, 1] { limb(neck + s * 0.1 * k - up * 0.03, neck + s * 0.15 * k + a * swing * k + up * 0.2, 0.032, skin) }
         } else {
             let out: Float = posture == .striking ? 0.24 : (horde ? 0.16 : 0.02), fall: Float = posture == .striking ? 0.02 : (horde ? 0.1 : 0.2)
-            limb(neck + s * 0.1 - up * 0.03, neck + s * 0.1 + a * (out + swing) - up * fall, 0.03, skin); limb(neck - s * 0.1 - up * 0.03, neck - s * 0.1 + a * (out - swing) - up * fall, 0.03, skin)
+            if !gone(.rightArm) { limb(neck + s * 0.1 - up * 0.03, neck + s * 0.1 + a * (out + swing) - up * fall, 0.03, skin) }
+            if !gone(.leftArm) { limb(neck - s * 0.1 - up * 0.03, neck - s * 0.1 + a * (out - swing) - up * fall, 0.03, skin) }
         }
     }
 

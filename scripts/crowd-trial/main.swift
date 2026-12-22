@@ -3,6 +3,7 @@
 //   crowd-trial look <scene> second | stuck <scene> seconds | map <scene> second | lanes second ... | hash steps
 //   crowd-trial movie day|outbreak|bridge|giant|siege out.mp4 [seconds]
 //   crowd-trial frames <scene> outdir second second ...
+//   crowd-trial odds [zombies] [soldiers]: how both measured sides fare around four different doors
 // Built by scripts/crowd-trial/build.sh.
 import AVFoundation
 import Foundation
@@ -120,6 +121,24 @@ final class Scene {
     /// Damage reaches the bricks between steps, outside the time measured.
     private var edits: [(InstanceID, Edit)] = []
     func settle() { for (id, e) in edits { box.apply(e, to: id) }; edits.removeAll(keepingCapacity: true) }
+}
+
+/// Who is still on his feet, counted from the first shot on.
+func odds(_ zombies: Int, _ soldiers: Int) {
+    for door in [2, 6, 11, 17] {
+        let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000)
+        var t = Truth(); t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
+        w.step(SimInput(truth: t)); let open = w.staff.indices.filter { w.staff[$0].door >= 0 }
+        t.held = [.init(job: 1, machine: UInt32(open[door % open.count]), gigabytes: zombies, mine: false)]; t.waiting = [.init(job: 2, gigabytes: soldiers, mine: true)]
+        var first = -1, line = "door \(door):", total: [Double] = [], n = 0; let clock = ContinuousClock()
+        while n < 3000, first < 0 || n - first <= 1500 {
+            let start = clock.now; w.step(SimInput(truth: t)); total.append(milliseconds(clock.now - start)); for case let .edit(id, e) in w.events { box.apply(e, to: id) }
+            if first < 0, w.life.tally.shots > 0 { first = n }
+            if first >= 0, (n - first) % 150 == 0 { let m = w.muster(); line += String(format: "  %ds %.0f/%.0f", (n - first) / 30, 100 * Double(m.zombies.shown - m.zombies.lying) / Double(zombies), 100 * Double(m.soldiers.shown - m.soldiers.lying) / Double(soldiers)) }
+            n += 1
+        }
+        print(line, String(format: "%% standing (zombies/soldiers); median %.2f p95 %.2f worst %.2f ms, load %.0f", total.at(0.5), total.at(0.95), total.max()!, loadNow())); print("   \(w.life.tally)")
+    }
 }
 
 // MARK: Bench
@@ -390,6 +409,7 @@ case "opening":
         let w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: 1), built = milliseconds(clock.now - start)
         print(String(format: "opening %.0f ms: ground %.0f, surface %.0f, portals %.0f", built, w.opening.ground, w.opening.surface, w.opening.portals)) }
 case "bench": a.count > 2 && a[2] == "edits" ? benchEdits() : a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
+case "odds": odds(a.count > 2 ? Int(a[2])! : 584, a.count > 3 ? Int(a[3])! : 240)
 case "look": look(a[2], seconds: Int(a[3])!)
 case "hash":        // The full load on 1, 2 and 4 threads: every step's hash must agree.
     let runs = [1, 1, 2, 4].map { t in let s = Scene("battle", threads: t); return (0..<Int(a[2])!).map { _ in s.step(); return s.world.stateHash } }

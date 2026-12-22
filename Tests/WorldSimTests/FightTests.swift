@@ -50,14 +50,14 @@ final class WeaponTests: XCTestCase {
         }
         XCTAssertEqual(a.c.health[z], 255); XCTAssertEqual(a.life.roundCount, 0)
         a.box.apply(.box(low: [59, 40, 0.1], high: [61, 60, 0.9], char: false), to: 1); a.step()
-        for _ in 0..<3 where a.c.posture[z] != .dead { let p = a.c.place[z]; a.shoot(from: [58, p.y, 0.4], at: [p.x, p.y, 0.4]); a.step(3) }
-        XCTAssertEqual(a.c.posture[z], .dead, "three rounds through the hole")
+        let p = a.c.place[z]; a.shoot(from: [58, p.y, 0.56], at: [p.x, p.y, 0.56]); a.step(3)
+        XCTAssertEqual(a.c.posture[z], .dead, "a round through the hole and the head")
     }
 
     func testARoundHitsTheFirstBodyInItsWay() {
         let a = Arena(), near = a.put(.zombie, 52, 50), far = a.put(.zombie, 53, 50); a.step()
         a.shoot(from: [51, a.c.place[near].y, 0.4], at: [a.c.place[near].x, a.c.place[near].y, 0.4]); a.step()
-        XCTAssertEqual(a.c.health[near], 155); XCTAssertEqual(a.c.health[far], 255)
+        XCTAssertEqual(a.c.health[near], 205); XCTAssertEqual(a.c.health[far], 255)
     }
 
     func testGlassAndLeavesPassARoundWeakerAndWoodWearsThrough() {
@@ -103,6 +103,100 @@ final class WeaponTests: XCTestCase {
         print("line: \(shots) shots, \(hits) hits, \(friendly) on friends")
         XCTAssertGreaterThan(hits * 3, shots, "fewer than one in three hits anything")
         XCTAssertLessThanOrEqual(friendly * 100, hits, "more than one hit in a hundred lands on a friend")
+    }
+}
+
+final class GoreTests: XCTestCase {
+    /// Rounds from in front at one height, sideways of the middle, until `done` or there have been thirty.
+    private func pepper(_ a: Arena, _ z: Int, height: Float, aside: Float = 0, until done: () -> Bool) -> Int {
+        for n in 0..<30 { if done() { return n }; let p = a.c.place[z], f = a.w.frame.facing(z), left = SIMD2(-f.y, f.x), q = p + left * aside, from = q + f * 1.5
+            a.shoot(from: [from.x, from.y, height], at: [q.x, q.y, height]); a.step() }
+        return 30
+    }
+    func testAHeadShotDropsAZombieAndTheTrunkTakesManyMore() {
+        let a = Arena(), z = a.put(.zombie, 52, 50), y = a.put(.zombie, 70, 50); a.step()
+        XCTAssertEqual(pepper(a, z, height: 0.56) { a.c.posture[z] == .dead }, 1)
+        let body = pepper(a, y, height: 0.4) { a.c.posture[y] == .dead }
+        XCTAssertGreaterThan(body, 3); XCTAssertLessThan(body, 10)
+        XCTAssertFalse(a.life.minds[y].has(Part.head.mark)); XCTAssertGreaterThan(a.life.minds[y].marks >> 8 & 15, 8)
+    }
+    func testOneThatLosesALegCrawlsOnAndStillBites() {
+        var crawled = 0, bites = 0
+        for seed in 1...6 {
+            let a = Arena(seed: UInt64(seed)), z = a.put(.zombie, 52, 50); a.step()
+            // Each seed picks a leg; its other places are left alone.
+            _ = pepper(a, z, height: 0.15, aside: seed % 2 == 0 ? 0.05 : -0.05) { a.life.minds[z].has(Mind.legs) || a.c.posture[z] == .dead }
+            guard a.c.posture[z] != .dead else { continue }
+            XCTAssertEqual(a.life.minds[z].marks & Mind.legs, (seed % 2 == 0 ? Part.leftLeg : .rightLeg).mark)
+            let from = a.c.place[z], v = a.put(.medic, from.x + 1.2, from.y); a.c.flags[v].insert(.holding); crawled += 1
+            a.step(500) { if a.c.posture[z] != .dead, a.c.flags[z].isDisjoint(with: [.limp, .airborne]) { XCTAssertEqual(a.c.posture[z], .crawling) }; XCTAssertLessThan(simd_length(a.c.velocity[z]), 0.8) }
+            XCTAssertGreaterThan(simd_distance(from, a.c.place[z]), 0.4); bites += a.life.tally.bites
+        }
+        XCTAssertGreaterThan(crawled, 2); XCTAssertGreaterThan(bites, 0)
+    }
+    func testWithoutArmsNobodyIsHeld() {
+        for (marks, expected) in [(UInt16(0), true), (Mind.arms, false)] {
+            let a = Arena(); var pairs: [(Int, Int)] = []
+            for k in 0..<40 { let x = 30 + Float(k % 8) * 4, y = 30 + Float(k / 8) * 4; let v = a.put(.medic, x, y); a.c.flags[v].insert(.holding); pairs.append((a.put(.zombie, x - 0.4, y), v)) }
+            a.step(); for (z, _) in pairs { a.life.minds[z].marks |= marks }
+            var held = 0; a.step(120) { held += pairs.filter { a.life.minds[$0.1].act == .held }.count }
+            XCTAssertEqual(held > 0, expected); if !expected { XCTAssertTrue(pairs.allSatisfy { a.c.health[$0.1] == 255 }) }
+        }
+        // One arm left: whoever is held stands on that side.
+        let a = Arena(); for k in 0..<60 { let v = a.put(.medic, 30 + Float(k % 10) * 4, 30 + Float(k / 10) * 4); a.c.flags[v].insert(.holding); a.put(.zombie, 29.6 + Float(k % 10) * 4, 30 + Float(k / 10) * 4) }
+        a.step(); for i in a.standing(.zombie) { a.life.minds[i].marks |= Part.leftArm.mark }
+        var was = Set<Int>(), grabs = 0
+        a.step(200) { for i in a.standing(.zombie) where a.life.minds[i].act == .grabbing { if was.insert(i).inserted { grabs += 1
+            let j = Int(a.life.minds[i].target), f = a.w.frame.facing(i), to = a.c.place[j] - a.c.place[i]; XCTAssertLessThan(f.x * to.y - f.y * to.x, 0.12) } } }
+        XCTAssertGreaterThan(grabs, 0)
+    }
+    func testABlastTearsBodiesApartAndEveryPartIsABodyThatLiesStillAndGoes() {
+        let a = Arena(); for k in 0..<60 { a.put(.zombie, 48 + Float(k % 10) * 0.4, 49 + Float(k / 10) * 0.4) }
+        a.step(3); a.life.blast(a.w, at: [50, 50, 0], radius: 7, strength: 8); var severed = 0
+        for case let .severed(id, part, _, v) in a.w.events { severed += 1; XCTAssertTrue(a.life.minds[Int(id.index)].has(part.mark)); XCTAssertGreaterThan(simd_length(v), 0.5) }
+        a.step(0); let dead = a.rows { a.c.kind[$0] == .zombie && a.c.posture[$0] == .dead }, parts = a.rows { a.c.kind[$0] == .limb }
+        XCTAssertGreaterThan(dead.count, 5); XCTAssertGreaterThan(severed, 8); XCTAssertEqual(parts.count, severed); XCTAssertEqual(a.life.tally.severed, severed)
+        for i in parts { let owner = a.c.health[i]; XCTAssertEqual(owner >> 4, BodyKind.zombie.rawValue); XCTAssertNotNil(Part(rawValue: owner & 7)) }
+        a.step(240); for i in parts where a.c.kind[i] == .limb { XCTAssertEqual(a.c.velocity[i], .zero); XCTAssertFalse(a.box.isSolid([a.c.place[i].x, a.c.place[i].y, a.c.height[i] + 0.05])); XCTAssertLessThan(a.c.height[i], 0.6) }
+        a.step(500); XCTAssertEqual(a.life.limbCount, 0); XCTAssertTrue(a.rows { a.c.kind[$0] == .limb }.isEmpty)
+    }
+    func testWhatThePictureGetsIsWhatWasLostAndNothingElse() {
+        let a = Arena(), z = a.put(.zombie, 52, 50); a.step()
+        a.life.sever(a.w.frame, a.w, z, .leftArm, [1, 0, 1]); a.life.minds[z].marks |= Mind.lame | Mind.pinned | Mind.helped
+        a.life.sever(a.w.frame, a.w, z, .leftArm, [1, 0, 1]); XCTAssertEqual(a.life.limbCount, 1); a.step()
+        a.w.withCrowd { XCTAssertTrue($0[z].lost(.leftArm)); XCTAssertFalse($0[z].lost(.rightArm)); XCTAssertEqual($0[z].blood, 5); XCTAssertEqual($0[z].reserved & ~0x0F3F, 0) }
+    }
+    /// The city's own get up again with everything they had.
+    func testWhoeverRisesIsWholeAndClean() {
+        let a = Arena(), i = a.put(.medic, 52, 50); a.c.home[i] = 0; a.step()
+        a.life.hurt(a.w.frame, a.w, i, 400, push: [3, 0], .blast); XCTAssertEqual(a.c.posture[i], .dead); XCTAssertGreaterThan(a.life.minds[i].marks, 0)
+        for _ in 0..<1200 where a.c.posture[i] == .dead { a.c.home[i] = 0; a.step() }
+        XCTAssertNotEqual(a.c.posture[i], .dead); XCTAssertEqual(a.life.minds[i].marks, 0); XCTAssertEqual(a.c.health[i], 255)
+    }
+    /// Going down is a struggle one can watch, and the badly hurt are pulled out of it.
+    func testSoldiersArePulledDownLimpAndAreDraggedAway() {
+        var pulled = 0, dragged = 0, limping = 0, struggles: [Int] = [], moved: Float = 0
+        for seed in 1...4 {
+            let a = Arena(seed: UInt64(seed)); a.step(1, [.soldiers(at: [60, 50, 0], facing: [1, 0], count: 40), .outbreak(at: [74, 50, 0], count: 260)])
+            var down: [Int: Int] = [:], from: [Int: SIMD2<Float>] = [:]
+            a.step(1500) { for i in a.standing(.rifle, .heavy) { let m = a.life.minds[i]
+                if m.has(Mind.lame) { limping += 1 }
+                if a.c.posture[i] == .pinned, m.act == .held { down[i, default: 0] += 1 } else if let n = down.removeValue(forKey: i) { struggles.append(n) }
+                if m.act == .dragged { if from[i] == nil { from[i] = a.c.place[i] } } else if let p = from.removeValue(forKey: i) { moved = max(moved, simd_distance(p, a.c.place[i])) } }
+            }
+            pulled += a.life.tally.pulled; dragged += a.life.tally.dragged; XCTAssertEqual(a.inside(), 0)
+        }
+        print("gore: \(pulled) pulled down for \(struggles.sorted()) steps, \(dragged) dragged up to \(moved), \(limping) steps limped")
+        XCTAssertGreaterThan(pulled, 3); XCTAssertGreaterThan(dragged, 0); XCTAssertGreaterThan(limping, 0); XCTAssertGreaterThan(moved, 1); XCTAssertGreaterThan(struggles.max() ?? 0, 24)
+    }
+    func testRoundsLeaveCasingsAndMarksOnWhatTheyStrike() {
+        let a = Arena { $0.place(low: [66, 40, -1], high: [66.6, 60, 3], material: .metal, instance: 1) }; a.step()
+        var stuffs = Set<Stuff>(), casings = 0
+        a.shoot(from: [60, 50, 0.4], at: [66, 50, 0.4])
+        a.step(6) { for e in a.w.events { if case let .impact(p, n, along, stuff) = e { stuffs.insert(stuff); XCTAssertEqual(p.x, 66, accuracy: 0.02); XCTAssertLessThan(simd_dot(n, along), -0.9) } } }
+        XCTAssertEqual(stuffs, [.metal])
+        a.put(.rifle, 50, 50); a.put(.zombie, 58, 50); a.step(60) { for case .casing in a.w.events { casings += 1 } }
+        XCTAssertEqual(casings, a.life.tally.shots); XCTAssertGreaterThan(casings, 0)
     }
 }
 
