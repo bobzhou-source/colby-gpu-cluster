@@ -63,8 +63,8 @@ struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = 
         let smooth = texel < 0.5; side = smooth ? 2 : 1; sample = pixel / Float(side); lattice = smooth ? 0 : Float(5.5 / 36) * (texel >= 0.9 ? 1 : 2)
         let corner = SIMD2(Float(-c.translation.width / c.scale), Float(-c.translation.height / c.scale)), w = Int((c.viewport.width * c.displayScale).rounded()), h = Int((c.viewport.height * c.displayScale).rounded())
         origin = SIMD2(Int(((corner.x - Self.base.x) / pixel).rounded()), Int(((corner.y - Self.base.y) / pixel).rounded())) &* side; size = SIMD2(w, h) &* side }
-    /// Traced samples: a little beyond the view, because outlines read their neighbours.
-    static let rim = 8
+    /// Traced samples: a little beyond the view. The sharpened picture reads one pixel past its edge, and the outline there looks up to eight samples further.
+    static let rim = 12
     var from: SIMD2<Int> { origin &- Self.rim }
     var to: SIMD2<Int> { origin &+ size &+ Self.rim }
     var torus: SIMD2<Int> { SIMD2((size.x + 2 * Self.rim + 31) / 16 * 16, (size.y + 2 * Self.rim + 31) / 16 * 16) }
