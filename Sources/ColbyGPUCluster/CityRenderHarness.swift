@@ -1630,7 +1630,9 @@ enum TourCheck: String, CaseIterable {
         /// Street close-up on the first signalled junction at this camera scale.
         var streetScale: CGFloat?
         /// Screen points the camera drags per frame.
-        var pan: CGSize = .zero, interacting = false }
+        var pan: CGSize = .zero, interacting = false
+        /// A recorded snapshot at the panel's own size, stepped at the rate the panel publishes.
+        var snapshot: URL?, panel: CGSize?, frameRate = 60.0 }
     static let scenarios: [Scenario] = [
         Scenario(name: "colby-full-day", map: .colby), Scenario(name: "colby-full-night", map: .colby, dayFraction: 0.95, fantasy: .dragon),
         Scenario(name: "crowd-province", map: .demo), Scenario(name: "crowd-street", map: .demo, streetScale: 3.2),
@@ -1671,7 +1673,14 @@ enum TourCheck: String, CaseIterable {
                 report = simTick(ticks: name == "sim-tick-crowd" ? 240 : max(frames, 120), outbreak: name == "sim-tick-outbreak", crowd: name == "sim-tick-crowd")
             } else if let scenario = scenarios.first(where: { $0.name == name }) {
                 report = try pinned(scenario.dayFraction, dayOfYear: scenario.dayOfYear) { try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory) }
-            } else { throw ArgumentError("Unknown scenario \(name); expected gates, tour, demo-cycle, sim-tick, sim-tick-outbreak, sim-tick-crowd or \(scenarios.map(\.name))") }
+            } else if name.hasPrefix("popover-") {
+                guard let path = value("--city-scenario") else { throw ArgumentError("\(name) requires --city-scenario <snapshot.json>") }
+                let shots: [String: (Double, Double)] = ["popover-day": (0.55, 354), "popover-night": (0.95, 354), "popover-summer": (0.5, 190)]
+                guard let (fraction, day) = shots[name] else { throw ArgumentError("Unknown scenario \(name); expected \(shots.keys.sorted())") }
+                let scenario = Scenario(name: name, map: .colby, dayFraction: fraction, dayOfYear: day, snapshot: URL(fileURLWithPath: path),
+                                        panel: CGSize(width: 460, height: 440), frameRate: 12)
+                report = try pinned(fraction, dayOfYear: day) { try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory) }
+            } else { throw ArgumentError("Unknown scenario \(name); expected gates, popover-day, popover-night, popover-summer, tour, demo-cycle, sim-tick, sim-tick-outbreak, sim-tick-crowd or \(scenarios.map(\.name))") }
             let json = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try json.write(to: directory.appendingPathComponent("\(name).json"), options: .atomic)
             print(String(decoding: json, as: UTF8.self))
@@ -1692,8 +1701,8 @@ enum TourCheck: String, CaseIterable {
                 text += String(decoding: try JSONSerialization.data(withJSONObject: summary, options: .sortedKeys), as: UTF8.self) + "\n" } }
         try text.write(to: directory.appendingPathComponent("gates.txt"), atomically: true, encoding: .utf8)
         print(text, terminator: ""); return failures == 0 ? 0 : 2 }
-    private static func scene(for map: CityScenario.Fixture, isolated: Bool = false) -> (ClusterSnapshot, CityScape, CitySceneStaticPaths, CityWorldSimulation) {
-        let raw = CityScenario.fixture(map, date: date), snapshot = isolated ? CityScenario.healthySnapshot(raw) : raw
+    private static func scene(for map: CityScenario.Fixture, isolated: Bool = false, recorded: ClusterSnapshot? = nil) -> (ClusterSnapshot, CityScape, CitySceneStaticPaths, CityWorldSimulation) {
+        let raw = recorded ?? CityScenario.fixture(map, date: date), snapshot = isolated ? CityScenario.healthySnapshot(raw) : raw
         let scape = CityScape.build(snapshot: snapshot), director = CityWorldSimulation(), staticPaths = CitySceneStaticPaths(scape: scape)
         director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false,
             identity: ClusterIdentity(localUsername: ""), telemetry: snapshot.telemetry ?? .empty,
@@ -1988,8 +1997,9 @@ enum TourCheck: String, CaseIterable {
                 "checks": [TourCheck.containmentSealed, .cycleDeterminism, .ballistic, .noPop, .continuity, .locality].map(\.rawValue)]) { $1 } }
     private static func run(_ scenario: Scenario, frames: Int, warmup: Int, directory: URL) throws -> [String: Any] {
         let paletteFrame = CityPalette.frame(date: date, demo: false), sample = paletteFrame.sample
-        let incidentScene = scenario.name == "street-incident"
-        let (snapshot, scape, staticPaths, director) = try incidentScene ? incident() : scene(for: scenario.map)
+        let incidentScene = scenario.name == "street-incident", size = scenario.panel ?? Self.size
+        let recorded = try scenario.snapshot.map { try CityScenario.readSnapshot($0).stamped(at: date) }
+        let (snapshot, scape, staticPaths, director) = try incidentScene ? incident() : scene(for: scenario.map, recorded: recorded)
         let crowd = scenario.name.hasPrefix("crowd-")
         if crowd { director.agentSystem(scape: scape, staticPaths: staticPaths).crowdOverride = 1_000 }
         let moodOverride = director.mood.withWeatherTier(scenario.weather)
@@ -1997,6 +2007,7 @@ enum TourCheck: String, CaseIterable {
             director.frame(scape: scape, staticPaths: staticPaths, date: instant, band: band, reduceMotion: false,
                            moodOverride: moodOverride, sample: sample, fantasyShowcase: scenario.fantasy) }
         if scenario.fantasy != nil { for lead in fantasyWarmup { _ = simulate(date + lead, .province) } }
+        if recorded != nil { for i in -60..<0 { _ = simulate(date + Double(i) / scenario.frameRate, .city) } }
         var camera = CityRenderHarness.fittedCamera(scape, staticPaths, in: size)
         if scenario.name == "w37-giants-clash" {
             director.worldState.stageGiantsClash()
@@ -2051,7 +2062,7 @@ enum TourCheck: String, CaseIterable {
                     let rendered = captureTime { CityGroundPlate.render(desired) }
                     plate = rendered.value
                     if measuring { plateMs.append(rendered.ms) } } }
-            let result = frame(at: date.addingTimeInterval(Double(index) / 60), camera: panned, plate: plate)
+            let result = frame(at: date.addingTimeInterval(Double(index) / scenario.frameRate), camera: panned, plate: plate)
             if measuring {
                 frameMs.append(result.ms)
                 let worldMs = CityFrameProfiler.take(.world); worldTotal += worldMs

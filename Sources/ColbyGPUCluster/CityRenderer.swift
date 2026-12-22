@@ -398,6 +398,95 @@ struct CityInk {
       raw.draw(image, in: CGRect(origin: .zero, size: rect.size))
     }
   }
+  private struct ResampleKey: Hashable { let source: UInt64, across, up: SIMD2<Float>, x, y: UInt8, filtered: Bool }
+  // A nil entry is a pose seen once. Something still comes back on the same pixels and earns a copy;
+  // something moving lands on a new subpixel phase each frame and is never worth baking.
+  private static let _resampled = CityRasterLocal<CityVoxelCache.CostCache<ResampleKey, CGImage?>> { .init(byteLimit: 48 << 20, countLimit: 16_384) }
+  /// Same pixels as `draw(_:in:interpolation:)`, but an image that holds still is resampled only once.
+  func draw(_ image: CGImage, source: UInt64, in rect: CGRect, interpolation: CGInterpolationQuality) {
+    guard opacity > 0 else { return }
+    surface.apply(mask)
+    // The image's bottom-left corner and its two edges in device pixels. Tilted decks are sheared, so keep both components.
+    let raw = surface.raw, device = transform.concatenating(raw.ctm), foot = CGPoint(x: rect.minX, y: rect.maxY).applying(device)
+    let across = CGVector(dx: device.a * rect.width, dy: device.b * rect.width), up = CGVector(dx: -device.c * rect.height, dy: -device.d * rect.height)
+    // Specks and sheets larger than a panel gain nothing from a second copy.
+    let area = (abs(across.dx) + abs(up.dx)) * (abs(across.dy) + abs(up.dy))
+    guard area > 256, area < 1_048_576 else { return draw(image, in: rect, interpolation: interpolation) }
+    func snap(_ v: CGFloat) -> (pixel: CGFloat, phase: CGFloat) { let q = (v * 256).rounded() / 256, p = q.rounded(.down); return (p, q - p) }
+    let x = snap(foot.x), y = snap(foot.y)
+    let left = (x.phase + min(0, across.dx) + min(0, up.dx)).rounded(.down) - 1, bottom = (y.phase + min(0, across.dy) + min(0, up.dy)).rounded(.down) - 1
+    let key = ResampleKey(source: source, across: SIMD2(Float(across.dx), Float(across.dy)), up: SIMD2(Float(up.dx), Float(up.dy)),
+                          x: UInt8(x.phase * 256), y: UInt8(y.phase * 256), filtered: interpolation != .none)
+    func resample(into target: CGContext, _ x: CGFloat, _ y: CGFloat) {
+      target.interpolationQuality = interpolation
+      target.concatenate(CGAffineTransform(a: device.a, b: device.b, c: -device.c, d: -device.d, tx: x, ty: y))
+      target.draw(image, in: CGRect(origin: .zero, size: rect.size))
+    }
+    // Snap the first draw exactly like the copy that replaces it, or a still pose would shift when its copy arrives.
+    func direct() {
+      raw.saveGState()
+      raw.concatenate(raw.ctm.inverted())
+      if opacity != 1 { raw.setAlpha(opacity) }
+      if blendMode != .normal { raw.setBlendMode(blendMode) }
+      resample(into: raw, x.pixel + x.phase, y.pixel + y.phase)
+      raw.restoreGState()
+    }
+    guard let seen = Self._resampled.value.value(for: key) else {
+      Self._resampled.value.insert(nil, for: key, cost: MemoryLayout<ResampleKey>.stride)
+      return direct() }
+    let copy: CGImage
+    if let seen { copy = seen } else {
+      let right = (x.phase + max(0, across.dx) + max(0, up.dx)).rounded(.up) + 1, top = (y.phase + max(0, across.dy) + max(0, up.dy)).rounded(.up) + 1
+      guard let tile = CGContext(data: nil, width: Int(right - left), height: Int(top - bottom), bitsPerComponent: 8, bytesPerRow: 0,
+                                 space: Self.displayRGB, bitmapInfo: CityLayerImage.format) else { return direct() }
+      resample(into: tile, x.phase - left, y.phase - bottom)
+      guard let baked = tile.makeImage() else { return direct() }
+      Self._resampled.value.insert(baked, for: key, cost: baked.bytesPerRow * baked.height)
+      copy = baked
+    }
+    stamp(copy, at: CGPoint(x: x.pixel + left, y: y.pixel + bottom))
+  }
+  /// Composite device pixels one to one. The caller has installed the clip.
+  private func stamp(_ copy: CGImage, at pixel: CGPoint) {
+    let raw = surface.raw
+    raw.saveGState()
+    raw.concatenate(raw.ctm.inverted())
+    if opacity != 1 { raw.setAlpha(opacity) }
+    if blendMode != .normal { raw.setBlendMode(blendMode) }
+    raw.draw(copy, in: CGRect(origin: pixel, size: CGSize(width: copy.width, height: copy.height)))
+    raw.restoreGState()
+  }
+  private struct GroupKey: Hashable { let parts: AnyHashable, scale: SIMD2<Double>, origin: SIMD2<Int>, tile: CGRect }
+  private static let _groups = CityRasterLocal<CityVoxelCache.CostCache<GroupKey, CGImage?>> { .init(byteLimit: 48 << 20, countLimit: 32) }
+  /// Paint a group whose `parts` name every input. From its second identical frame the finished layer is replayed.
+  func still(_ parts: AnyHashable, covering area: CGRect, _ paint: (inout Self) -> Void) {
+    guard opacity > 0 else { return }
+    surface.apply(mask)
+    let raw = surface.raw, device = transform.concatenating(raw.ctm)
+    func direct() { var ink = self; paint(&ink) }
+    guard abs(device.b) + abs(device.c) < 1e-9, opacity == 1, blendMode == .normal else { return direct() }
+    let tile = area.applying(device).insetBy(dx: -1, dy: -1).integral.intersection(CGRect(x: 0, y: 0, width: raw.width, height: raw.height))
+    guard !tile.isEmpty else { return }
+    let key = GroupKey(parts: parts, scale: SIMD2(device.a, device.d), origin: SIMD2(Int((device.tx * 256).rounded()), Int((device.ty * 256).rounded())), tile: tile)
+    guard let seen = Self._groups.value.value(for: key) else {
+      Self._groups.value.insert(nil, for: key, cost: MemoryLayout<GroupKey>.stride)
+      return direct() }
+    let copy: CGImage
+    if let seen { copy = seen } else {
+      guard let layer = CGContext(data: nil, width: Int(tile.width), height: Int(tile.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: Self.displayRGB, bitmapInfo: CityLayerImage.format) else { return direct() }
+      layer.interpolationQuality = .none
+      layer.translateBy(x: -tile.minX, y: -tile.minY)
+      layer.concatenate(raw.ctm)
+      var ink = Self(surface: Surface(layer), displayScale: displayScale, transform: transform)
+      paint(&ink)
+      ink.surface.apply(nil)
+      guard let baked = layer.makeImage() else { return direct() }
+      Self._groups.value.insert(baked, for: key, cost: baked.bytesPerRow * baked.height)
+      copy = baked
+    }
+    stamp(copy, at: tile.origin)
+  }
   struct ResolvedText {
     let setter: CTFramesetter
     func measure(in size: CGSize) -> CGSize {
@@ -792,7 +881,6 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
     if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * CityScale.density(scale)).rounded())
       let hit = bodies.entity("titan", .init(center, titanZ), box: titanBox, bounds: titanBounds, hit: .titan)
-      let gaze = pass.hover ?? focus?.cityProjection ?? CityTitanGaze.target(hover: nil, busyCPU: frame.titanWatchPoint, ufo: ufo, kaiju: kaiju, seconds: fxTime)
       let lights = titan.lights
       func layer(_ part: Titan.Part, after: CityLiveDraw? = nil) -> CityLiveDraw {
         let ground = Stamp(part.key, center.cityProjection, angle, scale, voxelFrame), stamp = Stamp(part.key, titanAnchor, angle, scale, voxelFrame)
@@ -803,8 +891,7 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
           stamp.paint(in: ctx, z: titanZ, center: nil, lights: lights, nearby: true, pick: pick) { part.model.stack } } }
       let body = layer(titan.body, after: titan.legs.map { layer($0.far) }), paint = titan.legs.map { layer($0.near, after: body) } ?? body
       queue.enqueue(.init("titan-ward", hit.anchor, box: titanBox, bounds: titanBounds)) { ctx in
-        if paintTitan { paint(&ctx)
-          titan.drawPupils(context: &ctx, at: titanAnchor, target: gaze, wake: titanWake, reduceMotion: reduceMotion) }
+        if paintTitan { paint(&ctx) }
         guard let wink else { return }
         let head = titan.headSocket(at: titanAnchor)
         drawTitanFallingLeaves(context: &ctx, from: Titan.shoulderCanopy(at: titanAnchor, wake: titanWake, winking: true, angle: angle), progress: wink, sample: sample)
@@ -1253,6 +1340,11 @@ extension CityRenderer {
       return context.translated(offset.shifted(0, -slabZ * Iso.fz)) }
     func box(_ r: CGRect, height: CGFloat) -> WorldBox { .init(x: plot.x + r.minX, y: plot.y + r.minY, w: r.width, d: r.height, z0: slabZ, z1: slabZ + height) }
     func localTree(_ tree: Tree) -> Tree { Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size) }
+    let relic = crashed && !decay.footingsOnly ? IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0) : nil
+    func paintRelic(_ context: inout CityInk, _ relic: IslandRelic, cast: Bool) {
+      let kind = plot.civicLandform.kind, key = "island.relic.\(kind.rawValue).\(relic.order).\(Units.texels(relic.radius))", at = relic.center.cityProjection
+      if cast { return caster.drawVoxelShadow(context: &context, key: key, at: at) { Civic.relic(kind, relic) } }
+      drawVoxel(context: &context, key: key, at: at, snow: plotSnow(plot.id) / 3) { Civic.relic(kind, relic) } }
     func paintFixture(_ context: inout CityInk, cast: Bool) { guard let (name, point, _, model) = fixture else { return }
       if cast { return caster.drawVoxelShadow(context: &context, key: model.key, at: point.cityProjection, build: model.build) }
       drawVoxel(context: &context, key: model.key, at: point.cityProjection, build: model.build)
@@ -1276,12 +1368,13 @@ extension CityRenderer {
         field.drawPools(context: &lit, receiver: deck) { ink in
           // The island receiver already includes the deck transform.
           var receiver = ink.translated(offset.shifted(0, -slabZ * Iso.fz))
-          for (index, mass) in civic.masses.enumerated() { switch mass.form {
+          for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true { switch mass.form {
             case .shell, .rubble:
               for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed || ruinTier(for: plot) == nil) }
             case .intact, .scaffold:
               caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look, accretion: civicWord) } }
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
+          if let relic { paintRelic(&receiver, relic, cast: true) }
           paintFixture(&receiver, cast: true) }
         var contacts = ctx.clipped(clip.applying(deckShear))
         clipCanyonDepth(&contacts)
@@ -1297,7 +1390,7 @@ extension CityRenderer {
         var body = deckContext(receiver)
         Stack.withHeroLightOriginOffset(offset, worldZ: slabZ) { paint(&body) }
         finish?(&body, &world) } }
-    for (index, mass) in civic.masses.enumerated() {
+    for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true {
       switch mass.form {
       case .shell, .rubble:
         enqueueRuin(&queue, civic.id, footprint: mass.footprint, floorZ: slabZ, walls: mass.solids, cold: crashed || ruinTier(for: plot) == nil, visible: visible, target: target, part: index, transform: deckShear)
@@ -1326,6 +1419,8 @@ extension CityRenderer {
       guard visible.intersects(screen) else { continue }
       let treeTarget = interactive ? treeHit(tree, screen, local: local, formal: formal) : nil
       part("tree.\(index)", treeBox, bounds: screen, target: treeTarget) { body in drawVoxelTree(context: &body, tree: local, lollipop: formal, wind: wind) } }
+    if let relic { let prop = box(relic.rect, height: IslandRelic.height)
+      part("relic", prop, bounds: prop.projectedBounds.cityInset(-6), target: target, projected: true) { paintRelic(&$0, relic, cast: false) } }
     if let fixture { let size = fixture.size, prop = box(fixture.point.centered(size.length, size.width), height: size.height), bounds = prop.projectedBounds.cityInset(-6)
       if visible.intersects(bounds) { part(fixture.name, prop, bounds: bounds) { paintFixture(&$0, cast: false) } } } }
   private func rackLEDs(_ context: inout CanvasInk, x: CGFloat, y: CGFloat, load: Double, time: TimeInterval) { let texels = CityScale.groundTexelsPerWorldUnit, pitch = Iso.s / texels
@@ -2163,7 +2258,7 @@ extension CityRenderer {
   /// Sunlight catching the ripples. The lattice coarsens with distance, so the bay carries the same calm sparkle at any zoom.
   func drawBayGlints(context: inout CityInk, canyon: CanyonTerrain, visible: CGRect, sample: CityPalette.Sample, scale: CGFloat, time: Double, wind: Double) {
     guard visible.intersects(canyon.paint.waterBounds) else { return }
-    let pitch = 3 * pow(2, max(0, ceil(log2(0.62 / max(scale, 0.01))))), rim = canyon.rim, unit = max(1, (1 / scale).rounded(.up))
+    let pitch = 3 * pow(2, max(0, ceil(log2(0.62 / max(scale, 0.01))))), rim = canyon.rim, unit = max(0.5, 1 / max(0.01, scale * context.displayScale))
     let window = Iso.groundWindow(visible.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)).intersection(rim), clock = reduceMotion ? 0 : time
     guard !window.isNull, pitch.isFinite else { return }
     var faint = Path(), bright = Path()
@@ -2178,26 +2273,30 @@ extension CityRenderer {
       let x = rim.minX + (CGFloat(column) + CGFloat((hash >> 20) & 255) / 255) * pitch + CGFloat(phase * (0.5 + wind)) * pitch * 0.3
       let point = CGPoint(x: x, y: rim.minY + (CGFloat(row) + CGFloat((hash >> 28) & 255) / 255) * pitch)
       guard canyon.waterSurface(at: point) != nil else { continue }
-      let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(2 + (hash >> 36) & 3) * (swell > 0.8 ? 1.5 : 1)
+      let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(3 + (hash >> 36) & 3) * (swell > 0.8 ? 1.4 : 1)
       let origin = xy((foot.x / unit).rounded() * unit, (foot.y / unit).rounded() * unit)
-      faint.addRect(region(origin.x - run, origin.y, run * 2, unit))
-      if swell > 0.8 { bright.addRect(region(origin.x - run * 0.4, origin.y - unit, run, unit)) } } }
+      // A ripple is a short family of lines that widens as it settles, never one stray dash.
+      for line in 0..<3 { let reach = run * [1.3, 0.8, 0.45][line], drift = CGFloat((hash >> (UInt64(line) * 5)) & 7) - 3.5
+        faint.addRect(region((origin.x - reach + drift * unit).rounded(.down), origin.y - CGFloat(line) * 3 * unit, reach * 2, unit)) }
+      if swell > 0.86 { bright.addRect(region(origin.x - run * 0.3, origin.y - 3 * unit, run * 0.6, unit)) } } }
     let ink = nightified(cityRGB(0xE9FFF6), sample: sample, attenuation: 0.5)
-    context.paint(faint, ink.opacity(0.30 - 0.12 * sample.night))
-    context.paint(bright, ink.opacity(0.62 - 0.30 * sample.night)) }
+    context.paint(faint, ink.opacity(0.17 - 0.07 * sample.night))
+    context.paint(bright, ink.opacity(0.34 - 0.16 * sample.night)) }
   func drawCanyonReceivers(context: inout CityInk, canyon: CanyonTerrain, plan: CityRenderPlan, lighting: CityLighting.Sample) {
     guard lighting.shadowOpacity > 0, plan.visibleRect.intersects(canyon.paint.waterBounds) else { return }
-    var water = context.clipped(canyon.paint.water).shaded(lighting.shadowOpacity * 0.5)
-    let caster = shadowPainter(lighting), scale = Units.islandScale, z = CanyonTerrain.waterZ
+    // The bay's outline is a long path to clip against, while the islands and the sun hold still between polls.
+    struct Cast: Hashable { let source: UInt64, x, y, opacity: Double }
+    let z = CanyonTerrain.waterZ, scale = Units.islandScale, alpha = lighting.shadowOpacity * 0.5
+    var casts: [(stamp: CityVoxelCache.Stamp, pivot: CGPoint)] = [], reach = CGRect.null
     for plot in plan.lightPlots where plot.isCivic { let pose = sitePose(for: plot)
-      guard pose.powered, plan.visibleRect.intersects(islandShadow(for: pose, receiverZ: z, lighting: lighting)) else { continue }
-      if let deck = voxelFrame?.decks[plot.id] {
-        deck.cast?.draw(in: water, at: Iso.project(plot.middle, z), scale: scale, frame: voxelFrame)
-        continue
-      }
-      let island = islandRecipe(plot, pose, waterfall: (pose.waterfall?.dropTexels ?? 0) > 0), pivot = Iso.project(plot.middle, z)
-      caster.drawVoxelShadow(context: &water, key: island.model.key, at: pivot, scale: scale,
-                             elevation: Units.texels((pose.deckZ - z) / scale), layer: .waterCast, build: island.model.build) } }
+      guard pose.powered, plan.visibleRect.intersects(islandShadow(for: pose, receiverZ: z, lighting: lighting)),
+            let cast = voxelFrame?.decks[plot.id]?.cast else { continue }
+      let pivot = Iso.project(plot.middle, z)
+      casts.append((cast, pivot)); reach = reach.union(Iso.bounds(cast.silhouette, at: pivot, scale: scale)) }
+    guard !casts.isEmpty else { return }
+    context.still(casts.map { Cast(source: $0.stamp.id, x: $0.pivot.x, y: $0.pivot.y, opacity: alpha) }, covering: reach.intersection(canyon.paint.waterBounds)) { ink in
+      let water = ink.clipped(canyon.paint.water).shaded(alpha)
+      for (stamp, pivot) in casts { stamp.draw(in: water, at: pivot, scale: scale, frame: voxelFrame) } } }
   private static let chasmMistBanks: [(x: Double, y: CGFloat, pace: Double, scale: CGFloat, flip: Bool)] = (0..<9).map { index in
       let row = index / 3, column = index % 3, hash = UInt(bitPattern: cityStableByteHash("chasm-cloud-bank-\(row)-\(column)"))
       return ((Double(column) + 0.5 + (Double(hash % 47) / 47 - 0.5) * 0.46) / 3, 0.22 + 0.62 * (CGFloat(row) + 0.5) / 3, 0.54 + 0.20 * Double(row), 1.0 + CGFloat((hash >> 12) % 5) * 0.1, (hash >> 16) % 2 == 1)
@@ -2299,8 +2398,9 @@ extension CityRenderer {
     let dimensions = "\(w).\(d).\(variant).k\(kind.rawValue).\(form.banks).\(form.modules)"
     if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, wear = power.wear(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded())
-      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water)") {
-        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form) }
+      let relic = IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0)
+      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water).b\(relic.order)") {
+        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form, relic: relic) }
       return (wreck, w, d, variant, .idle, 0) }
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
     let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
@@ -2308,10 +2408,12 @@ extension CityRenderer {
     let fill = kind == .crag || kind == .cascade ? Int(((plot.facts.ramFraction ?? 0) * 7).rounded()) : 0
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded()))
+    // One container on the quay for every busy core.
+    let freight = kind == .pier ? min(16, plot.facts.cpu?.allocated ?? 0) : 0
     let economy = power.economy(plot.id)
-    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)" + economy.key) {
+    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water).q\(freight)" + economy.key) {
       Stack.sculpt(Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era,
-          crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge, landform: form, fill: fill, heat: heat, water: water)) {
+          crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge, landform: form, fill: fill, heat: heat, water: water, freight: freight)) {
         $0.tenancy(economy, ground: true)
       }
     }
@@ -2610,10 +2712,12 @@ extension CityRenderer {
     guard pass.visible.intersects(patch.projectedBounds) else { return }
     let ink = context.translated(center.cityProjection.shifted(-Iso.ox, -Iso.oy))
     let cover = pass.frame.directives.world.field.surfaceSnow(at: center, grade: atmosphere.grade)
-    for (index, layer) in Self.meadowInk.enumerated() {
+    let inks = Self.meadowInk.enumerated().map { index, layer in
       let ground = RGB.mix(atmosphere.grade.vegetation(cityRGB(layer.0)), CityPalette.snowAlbedo, cover)
       let color = nightified(ground, sample: pass.sample)
-      ink.paint(layer.1, index == 0 ? color.opacity(0.72) : color) }
+      return index == 0 ? color.opacity(0.72) : color }
+    ink.still(inks, covering: Self.meadowInk.reduce(CGRect.null) { $0.union($1.1.boundingRect) }) { layer in
+      for (row, color) in zip(Self.meadowInk, inks) { layer.paint(row.1, color) } }
     guard !pass.frame.directives.shroud else { return }
     let glow = VolumetricPlume(reduceMotion ? 0 : pass.time, 0)
     for i in [0, 3, 6, 8] {

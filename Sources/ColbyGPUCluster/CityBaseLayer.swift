@@ -178,8 +178,9 @@ struct CitySnowSnapshot: Sendable {
         let field = snow.indices.map { i in SIMD2(Curve.psi(LogByte.decode(snow[i]) / 1.5), Curve.ss(36, 145, Float(water[i]))) }
         var data = Data(count: width * height * 4)
         data.withUnsafeMutableBytes { raw in
-            let pixels = raw.bindMemory(to: UInt8.self)
-            for y in 0..<height {
+            nonisolated(unsafe) let pixels = raw.bindMemory(to: UInt8.self).baseAddress!
+            // Every row depends only on its own coordinates.
+            DispatchQueue.concurrentPerform(iterations: height) { y in
                 let fy = max(0, (Float(y) + 0.5) / Float(n) - 0.5), y0 = Int(fy), y1 = min(h - 1, y0 + 1), v = fy - Float(y0)
                 for x in 0..<width {
                     let fx = max(0, (Float(x) + 0.5) / Float(n) - 0.5), x0 = Int(fx), x1 = min(w - 1, x0 + 1), u = fx - Float(x0)

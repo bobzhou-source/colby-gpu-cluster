@@ -422,6 +422,13 @@ enum Curve {
   @inline(__always) static func ease<T: BinaryFloatingPoint>(_ x: T) -> T {
     let t = unit(x); return t * t * (3 - 2 * t) }
   @inline(__always) static func ss<T: BinaryFloatingPoint>(_ a: T, _ b: T, _ x: T) -> T { ease((x - a) / (b - a)) }
+  // Pixel loops in other files cannot see through the generic form; without these each sample pays for a witness table.
+  static func ss(_ a: Float, _ b: Float, _ x: Float) -> Float { ease((x - a) / (b - a)) }
+  static func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { ease((x - a) / (b - a)) }
+  static func ss(_ a: CGFloat, _ b: CGFloat, _ x: CGFloat) -> CGFloat { ease((x - a) / (b - a)) }
+  static func unit(_ x: Float) -> Float { x.isFinite ? min(1, max(0, x)) : 0 }
+  static func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
+  static func unit(_ x: CGFloat) -> CGFloat { x.isFinite ? min(1, max(0, x)) : 0 }
   @inline(__always) static func lag(_ dt: Double, _ tau: Double) -> Double { psi(dt / tau) }
   @inline(__always) static func lag(_ dt: Float, _ tau: Float) -> Float { psi(dt / tau) }
   @inline(__always) static func psi(_ x: Double) -> Double { -expm1(-x) }

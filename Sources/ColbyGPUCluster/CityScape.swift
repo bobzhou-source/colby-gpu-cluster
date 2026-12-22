@@ -250,6 +250,25 @@ final class CivicLandform: Sendable {
         return rail
     }
 }
+/// What is left of a dead machine's own landmark, and where it still stands. Shape only: it claims no measurement.
+struct IslandRelic: Equatable, Sendable {
+    let center: CGPoint, radius: CGFloat, order: Int
+    /// The halls that fell completely, so the floor beneath them could break away too.
+    let razed: Set<Int>
+    var rect: CGRect { center.citySquare(radius) }
+    static let height: CGFloat = 9
+    init(plot: CityPlot, order: Int) {
+        let form = plot.civicLandform, w = form.w, d = form.d, type = plot.civicArchetype
+        let halls = (type.halls + [type.silo]).map { $0.footprint.cityInset(-0.35) }
+        var found: (CGPoint, CGFloat)?
+        search: for r in [CGFloat(2.7), 2.2, 1.7, 1.2, 0.9] {
+            let spots = [CGPoint(x: w - r - 0.7, y: r + 0.9), CGPoint(x: w - r - 0.7, y: d - r - 0.8), CGPoint(x: w * 0.42, y: d - r - 0.6),
+                         CGPoint(x: w - r - 0.7, y: d * 0.5), CGPoint(x: r + 0.9, y: d - r - 0.7)]
+            for i in spots.indices { let p = spots[(i + order) % spots.count], box = p.citySquare(r)
+                if box.cityCorners.allSatisfy({ form.relief($0) == 0 }), !halls.contains(where: { $0.intersects(box) }) { found = (p, r); break search } } }
+        (center, radius) = found ?? (CGPoint(x: w - 1.6, y: 1.8), 0.9)
+        self.order = order; razed = order % 3 == 0 ? [order % halls.count, (order / 3 + 1) % halls.count] : [order % halls.count] }
+}
 /// A plot is one share of a host. Compute its static budget before layout;
 /// scheduler samples can fill a seat, never resize the site or create a person.
 struct SiteCapacity: Equatable, Sendable {
@@ -1172,6 +1191,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                                                         dy: fixtureOffset(prefix, "y", roof.bd / 2 - inset))) } }
 struct CityScape: Sendable { let layoutID = UUID()
     private(set) var observationID = UUID()
+    let islandBreaks: [String: Int]
     private(set) var plots, sortedPlots: [CityPlot], allocations: AllocationLedger
     private let drawOrder: [Int]
     func groundZ(x: CGFloat, y: CGFloat) -> CGFloat { worldLayout.podiumContains(CGPoint(x: x, y: y)) ? CityScale.plotSlabHeight : 0.05 }
@@ -1196,6 +1216,12 @@ struct CityScape: Sendable { let layoutID = UUID()
     fileprivate init(plots: [CityPlot], blocks: [CityBlock], allocations: AllocationLedger, streets: (gpu: [CityLine], civic: [CityLine]),
                      grid: CityAtlasLayout.RoadGrid, worksGate: CGPoint?) {
         (self.plots, self.blocks, self.allocations, self.worksGate) = (plots, blocks, allocations, worksGate)
+        // Machines of one model break differently. Their order within the model picks the break, so no two neighbours repeat.
+        var seen: [CivicLandform.Kind: Int] = [:]
+        islandBreaks = Dictionary(uniqueKeysWithValues: plots.lazy.filter(\.isCivic).sorted { ClusterNode.nameOrder($0.node, $1.node) }.map { plot in
+            let kind = plot.civicLandform.kind, order = seen[kind, default: 0]
+            seen[kind] = order + 1
+            return (plot.id, order + CivicLandform.Kind.allCases.firstIndex(of: kind)! * 2) })
         let depths = plots.lazy.map { IsoProjection.sortKey(x: $0.x, y: $0.y) }
         let order = depths.indices.sorted { depths[$0] < depths[$1] }
         (drawOrder, sortedPlots) = (order, order.map { plots[$0] })
