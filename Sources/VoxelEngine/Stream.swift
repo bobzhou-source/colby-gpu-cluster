@@ -119,9 +119,12 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         free = [[0..<capacity[0]], [2..<capacity[1] + 2], [0..<capacity[2]], [0..<capacity[3]]]; records = Array((1..<Self.recordCount).reversed()); live = [:]; used = 0
         memset(bricks.contents(), 0, 272); memset(bricks.contents() + 136, 255, 64) // brick 0 is empty, 1 solid and never seen
         modelRecords[0] = ModelRecord(origin: SIMD4(0, 0, 0, 1), dims: .zero, base: .zero) }
-    private func take(_ k: Int, _ n: Int) -> Range<Int>? {
-        guard n > 0 else { return 0..<0 }; guard let i = free[k].firstIndex(where: { $0.count >= n }) else { return nil }
-        let r = free[k][i], got = r.lowerBound..<r.lowerBound + n; if r.count == n { free[k].remove(at: i) } else { free[k][i] = got.upperBound..<r.upperBound }
+    /// Coarsest levels stay for good, so they are packed at the low end and all others come from the high end: one that
+    /// stays must not cut the room that a large block leaves behind.
+    private func take(_ k: Int, _ n: Int, stays: Bool) -> Range<Int>? {
+        guard n > 0 else { return 0..<0 }; guard let i = stays ? free[k].firstIndex(where: { $0.count >= n }) : free[k].lastIndex(where: { $0.count >= n }) else { return nil }
+        let r = free[k][i], got = stays ? r.lowerBound..<r.lowerBound + n : r.upperBound - n..<r.upperBound
+        if r.count == n { free[k].remove(at: i) } else { free[k][i] = stays ? got.upperBound..<r.upperBound : r.lowerBound..<got.lowerBound }
         used += n * Self.unit[k]; return got }
     private func give(_ k: Int, _ r: Range<Int>) { guard !r.isEmpty else { return }; used -= r.count * Self.unit[k]
         var lo = 0, hi = free[k].count; while lo < hi { let m = (lo + hi) / 2; if free[k][m].lowerBound < r.lowerBound { lo = m + 1 } else { hi = m } }
@@ -139,14 +142,14 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// Room for one block; the longest unseen blocks make way. Nil when everything left is on screen or the last parent of something.
     /// What found no room this frame. Searching again would walk every live entry for the same answer.
     private var refusedAsks: [[Int]] = []
-    private func reserve(_ ask: [Int]) -> (runs: [Range<Int>], record: Int)? {
+    private func reserve(_ ask: [Int], _ level: Int) -> (runs: [Range<Int>], record: Int)? {
         for k in 0..<4 where ask[k] > capacity[k] { refused += 1; return nil }
         // Only what is no smaller in any buffer must fail too: a model that lacked grid says nothing about one that needs bricks.
         if refusedAsks.contains(where: { old in (0..<4).allSatisfy { ask[$0] >= old[$0] } }) { refused += 1; return nil }
         var leaving: [Entry]?
         while true {
             if let record = records.last { var got: [Range<Int>] = []
-                for k in 0..<4 { guard let r = take(k, ask[k]) else { break }; got.append(r) }
+                for k in 0..<4 { guard let r = take(k, ask[k], stays: level == Bricks.coarsest) else { break }; got.append(r) }
                 if got.count == 4 { records.removeLast(); return (got, record) }
                 for (k, r) in got.enumerated() { give(k, r) } }
             if leaving == nil { leaving = live.values.filter { rested($0) && !isPinned($0) }.sorted { $0.stamp > $1.stamp } }
@@ -182,7 +185,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         switch u.source {
         case .building(let slabs): guard k == Bricks.coarsest else { return }; packed = Packed(Bricks.rough(slabs, u.frame))
         case .ready(let m): packed = m.levels[k] }
-        guard let room = reserve(ask(packed.shape)) else { u.gaveUp |= 1 << UInt8(k); return }
+        guard let room = reserve(ask(packed.shape), k) else { u.gaveUp |= 1 << UInt8(k); return }
         u.loading |= 1 << UInt8(k); writers += 1; if !hold { gate.unlock() }
         let good = write(packed, room)
         if !hold { gate.lock() }; writers -= 1; u.loading &= ~(1 << UInt8(k)); gate.broadcast()
@@ -207,7 +210,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         let from = modelRecords[e.record]; var n = 0, paints = 0
         for p in list.values where p.occupied != .zero && !p.isBuried { n += 1; paints += p.paints.count }
         e.dependents += 1; defer { e.dependents -= 1 } // must not leave to make room for its own copy
-        guard let r = reserve([e.runs[0].count, n, paints, 0]) else { u.gaveUp |= 1 << UInt8(k); return false }
+        guard let r = reserve([e.runs[0].count, n, paints, 0], k) else { u.gaveUp |= 1 << UInt8(k); return false }
         let g = gridWords + r.runs[0].lowerBound; memcpy(g, gridWords + e.runs[0].lowerBound, e.runs[0].count * 4)
         var b = r.runs[1].lowerBound, a = r.runs[2].lowerBound
         for (cell, p) in list { if p.occupied == .zero { g[Int(cell)] = 0; continue }; if p.isBuried { g[Int(cell)] = 1; continue }
