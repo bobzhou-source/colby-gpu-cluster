@@ -259,7 +259,9 @@ extension CrowdWorld {
         var best = -1, worth = Float.infinity, draw = r
         func look(_ j: Int, _ luck: Float) {
             let s = spots[j]; guard s.taken < s.room, row[j] < Self.noWay else { return }
-            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room)); if v < worth { worth = v; best = j }
+            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room))
+            // Only where there is a way from where they stand.
+            if v < worth, f.way(c.place[i], c.height[i], s.goal) != nil { worth = v; best = j }
         }
         for _ in 0..<12 where firstPlace < spotCount { draw = Keyed.mix(draw); let j = drawn(draw); if j != from { look(j, Keyed.unit(draw >> 8)) } }
         if best < 0 { for j in 0..<spotCount { look(j, 0.5) } }

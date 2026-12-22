@@ -267,9 +267,11 @@ extension Frame {
         guard l != i, c.home[l] == c.home[i], c.home[i] != Store.none, c.flags[l].contains(.alive), c.kind[l] == .civilian else { return i }
         return UInt64(i & 3) <= keyed.bits(l, c.generation[l], 0, .side) % 4 ? l : i
     }
+    /// The nearest place one can walk to from here. The nearest of all may lie on the next island.
     func nearestSpot(_ i: Int) -> Int {
-        let p = c.place[i]; var from = 0, nearest = Float.infinity
-        for k in 0..<spotCount { let rise = (spots[k].at.z - c.height[i]) * 4, d = simd_distance_squared(SIMD2(spots[k].at.x, spots[k].at.y), p) + rise * rise; if d < nearest { nearest = d; from = k } }
+        let p = c.place[i], z = c.height[i]; var from = 0, nearest = Float.infinity
+        for k in 0..<spotCount { let rise = (spots[k].at.z - z) * 4, d = simd_distance_squared(SIMD2(spots[k].at.x, spots[k].at.y), p) + rise * rise
+            if d < nearest, way(p, z, spots[k].goal) != nil { nearest = d; from = k } }
         return from
     }
 
