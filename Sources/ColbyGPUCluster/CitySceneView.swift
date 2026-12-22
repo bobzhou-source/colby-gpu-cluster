@@ -1693,7 +1693,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case let .picnic(id): director.enqueue { $0.triggerCorgiJoy(plotID: id, at: date) }
         case let .plot(id), let .civicIsland(id): selectedPlotID = id
         case .commuteCar, .queuedCar, .tree, .duck, .worksGate, .activity, .fantasy, .meteor, .telemetryProp, .telemetryLink,
-             .ferryPier, .ferryTicketBooth, .abyssMonolith, .resident:
+             .ferryPier, .ferryTicketBooth, .abyssMonolith, .resident, .fighter:
             break // Their click bubbles follow the painted entity.
         } }
     private func moveCamera(to target: CityCamera, animated: Bool) {
@@ -1779,7 +1779,7 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [] }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
@@ -1809,7 +1809,8 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         life.tell(CityEngineFeed.truth(input))
         if layout != input.paths.agentLayoutID { layout = input.paths.agentLayoutID; life.settle(on: CityEngineFeed.ground(input)) }
         let hosts = input.scape.blocks.map(\.node.name) // in the order of `truth`
-        box.withLockUnchecked { b in b.targets = targets; b.hosts = hosts
+        let named = (input.pulse?.held.map(\.job) ?? []) + (input.pulse?.waiting.compactMap(\.job) ?? []), jobs = Dictionary(named.map { (CityEngineFeed.job($0), $0) }, uniquingKeysWith: { a, _ in a })
+        box.withLockUnchecked { b in b.targets = targets; b.hosts = hosts; b.jobs = jobs
             guard b.followed != nil else { return }
             for change in changes { switch change {
                 case let .put(id, now) where now.tag == b.followed!.tag && (b.followed!.part == nil || b.followed!.part!.id == id): carry(&b.followed!, id, now.position)
@@ -1822,8 +1823,11 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     var followed: SIMD3<Float>? { let (f, world) = box.withLockUnchecked { ($0.followed, Unshared($0.world)) }
         guard let f, let p = f.person else { return f?.at }
         return world.value?.place(ofRow: p.row, generation: p.generation) } // gone indoors: the bubble goes too
-    /// Somebody of the simulated crowd was picked. Nil when they belong to no machine.
-    func person(_ row: Int, _ generation: UInt8, at: SIMD3<Float>) -> CityHitTarget? { guard let k = life.home(row: row, generation: generation) else { return nil }
+    /// Somebody of the simulated crowd was picked. Nil when they belong to no machine and to no job.
+    func person(_ row: Int, _ generation: UInt8, at: SIMD3<Float>) -> CityHitTarget? {
+        if let c = life.claim(row: row, generation: generation) { return box.withLockUnchecked { b in b.touched = .init(tag: 0, at: at, person: (row, generation))
+            return .fighter(.init(job: b.jobs[c.job], host: c.machine.flatMap { $0 < b.hosts.count ? b.hosts[$0] : nil }, waits: c.machine == nil, gigabytes: c.gigabytes, perBody: c.perBody, mine: c.mine)) } }
+        guard let k = life.home(row: row, generation: generation) else { return nil }
         return box.withLockUnchecked { b in guard k < b.hosts.count else { return nil }; b.touched = .init(tag: 0, at: at, person: (row, generation)); return .resident(b.hosts[k]) } }
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
