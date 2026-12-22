@@ -162,7 +162,9 @@ public struct GroundInk {
     public var texture: MTLTexture
     /// Projected position of texel (0, 0).
     public var origin: CGPoint, texelsPerUnit: CGFloat
-    public init(texture: MTLTexture, origin: CGPoint, texelsPerUnit: CGFloat) { (self.texture, self.origin, self.texelsPerUnit) = (texture, origin, texelsPerUnit) }
+    /// The projected area that differs from the ground set before; nil means all of it. Only that part is lit again. Ignored when origin or scale changed.
+    public var changed: CGRect?
+    public init(texture: MTLTexture, origin: CGPoint, texelsPerUnit: CGFloat, changed: CGRect? = nil) { (self.texture, self.origin, self.texelsPerUnit, self.changed) = (texture, origin, texelsPerUnit, changed) }
 }
 
 public protocol VoxelRenderer: AnyObject {

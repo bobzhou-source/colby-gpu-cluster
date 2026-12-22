@@ -43,6 +43,7 @@ public struct SimInput: Sendable { public var truth: Truth, cues: [Cue]
     public init(truth: Truth, cues: [Cue] = []) { (self.truth, self.cues) = (truth, cues) } }
 
 /// One body of the crowd as the GPU reads it: 16 bytes, one buffer per step, interpolated by row and generation.
+/// The place in the buffer is the row. A `generation` of zero is an empty row; living bodies never have it.
 public struct CrowdPose: Sendable, Equatable {
     /// World position in 1/64 unit; z likewise.
     public var x, y, z: Int16
@@ -78,19 +79,22 @@ public protocol Solids: WorldQuery {
     func dirty(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]
 }
 
+/// Changed only between steps. `heading` is asked from several threads at once while nothing else is called.
 public protocol Pathing: AnyObject {
     /// Direction to walk from `p` toward `goal`, or nil when there is no way. Shared goals share one field.
     func heading(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> SIMD2<Float>?
     func goal(_ points: [SIMD3<Float>]) -> GoalID
     func release(_ goal: GoalID)
-    func refresh(_ solids: any Solids, budget: Double)
+    /// Continue building fields and take in edits, visiting at most `work` cells. A count, not a time: a clock would make
+    /// two runs of the same input differ.
+    func refresh(_ solids: any Solids, work: Int)
 }
 public struct GoalID: Hashable, Sendable { public let raw: UInt32; public init(raw: UInt32) { self.raw = raw } }
 
 public protocol Simulation: AnyObject {
     /// Advance one fixed step of 1/30 s.
     func step(_ input: SimInput)
-    /// Every live body, by row. Valid until the next step.
+    /// Every row up to the last one in use. Valid until the next step.
     func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R
     /// Where to spend detail: the camera's ground window. It may change what is drawn, never what happens.
     var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { get set }
