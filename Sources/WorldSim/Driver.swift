@@ -35,15 +35,16 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
-    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool
+    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool, burst: Int
 
     // Only on `queue`.
     private let solids: SolidWorld
     private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0
 
     /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
-    public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic) }
-    init(_ hooks: Hooks, solids: SolidWorld, automatic: Bool) { (self.hooks, self.solids, self.automatic) = (hooks, solids, automatic) }
+    public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic, burst: automatic ? 2 : 100_000) }
+    /// `burst`: steps one beat may take before the rest is dropped.
+    init(_ hooks: Hooks, solids: SolidWorld, automatic: Bool, burst: Int = 2) { (self.hooks, self.solids, self.automatic, self.burst) = (hooks, solids, automatic, burst) }
     deinit { timer?.cancel() }
 
     // MARK: The scene
@@ -113,7 +114,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         // With reduced motion everyone stands still; only news moves them.
         if truth.reduceMotion, !cut, !told, mail.cues.isEmpty { return }
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
-        for _ in 0..<(automatic ? 2 : 100_000) { guard due <= now + 0.004 else { break } 
+        for _ in 0..<burst { guard due <= now + 0.004 else { break } 
             let start = hooks.now()
             solids.tick(); world.step(input); input.cues = []; finish(world)
             // Half a step ahead: a beat that comes late, or takes long, is still in time.

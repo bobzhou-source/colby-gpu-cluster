@@ -120,7 +120,9 @@ final class BrickSolidsTests: XCTestCase {
     func testABodyIsPushedOutOrIsFreeAlready() {
         var pushed = 0, stuck = 0, free = 0
         for seed in 61...70 as ClosedRange<UInt64> { var (w, b, d, _) = scene(seed, things: 6)
-            for _ in 0..<120 { let p = d.point(6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
+            let things = b.things.values.sorted { $0.i.model < $1.i.model }
+            // Around the things themselves: most of an empty square tells nothing.
+            for n in 0..<160 { let p = things[n % things.count].i.position * SIMD3(1, 1, 0) + d.point(1.6, 0, 1.5), r = d.next(0.1, 0.3), h = d.next(0.65, 1.1)
                 func blocked(_ foot: SIMD3<Float>, _ shrink: Float) -> Bool { filling(foot, r, h, shrink).contains { let s = b.at($0); return s.solid && s.sure } }
                 guard let q = w.depenetrate(p, radius: r, height: h) else { free += 1; XCTAssertFalse(blocked(p, 0.01), "seed \(seed): \(p) was called free"); continue }
                 XCTAssertTrue(filling(p, r, h, -0.004).contains { b.at($0).solid }, "seed \(seed): pushed out of nothing at \(p)")
