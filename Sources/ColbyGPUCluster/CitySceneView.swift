@@ -1846,7 +1846,8 @@ extension EngineScene {
     /// Captures step the world themselves, one frame at a time.
     func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { apply(feed.update(input)); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
-    func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true } }
+    func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true; populated = true } }
+    private(set) var populated = false
     func isStale(_ scene: EngineScene) -> Bool { worldChanged || scene.ground?.display !== paved || skyKey != scene.skyKey || tagKey != scene.tagKey }
     func draw(_ scene: EngineScene, into target: MTLTexture, time: Double, budget: Double, _ commands: MTLCommandBuffer) -> FrameReport {
         let (w, h) = scene.pixels, sky = scene.skyKey, tags = scene.tagKey
@@ -1869,7 +1870,7 @@ extension EngineScene {
         return report
     }
     /// The popover closed. Keep nothing that can be made again.
-    func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep() }
+    func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep(); populated = false }
 
     /// Milliseconds a capture may spend per pass: enough to finish every tile.
     private static let unhurried = 10_000.0
@@ -1882,7 +1883,9 @@ extension EngineScene {
         // Bricks load in the background, so keep asking until nothing is on its way: a capture shows the finished surface, not a coarse one.
         let limit = CACurrentMediaTime() + 20
         while report.refining {
-            guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else { NSLog("city engine: capture is unfinished"); break }
+            guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else {
+                FileHandle.standardError.write(Data("city engine: the picture was still loading after 20 s; no capture\n".utf8))
+                return nil }
             Thread.sleep(forTimeInterval: 0.004)
             report = draw(scene, into: target, time: time, budget: Self.unhurried, more)
             more.commit(); more.waitUntilCompleted() }
@@ -1909,6 +1912,7 @@ private struct EngineCity: NSViewRepresentable {
         private var period: TimeInterval = 1, due: CFTimeInterval = 0, tracking: CityCamera?
         private var live = false, dirty = false, gliding = false, moving: CFTimeInterval = 0, inFlight = 0
         private let log = CommandLine.arguments.contains("--city-frame-log") ? EngineLog() : nil
+        private var opened: CFTimeInterval = 0
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override var wantsUpdateLayer: Bool { true }
@@ -1949,6 +1953,7 @@ private struct EngineCity: NSViewRepresentable {
         }
         private func wake() {
             guard link == nil else { return }
+            opened = CACurrentMediaTime()
             let display = displayLink(target: self, selector: #selector(refresh(_:)))
             display.add(to: .main, forMode: .common)
             (link, due) = (display, 0)
@@ -1987,14 +1992,14 @@ private struct EngineCity: NSViewRepresentable {
             (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
             tracking = nil
             let changes = feeder?.take() ?? []
-            // Movers glide to their next place by themselves until this long after the step that sent them.
-            for case let .move(_, _, _, duration) in changes { moving = max(moving, tick + Double(duration)) }
             if !changes.isEmpty { stage.apply(changes); dirty = true }
             guard dirty && stage.isStale(scene) || tick < moving, let drawable = metal.nextDrawable(), let commands = stage.engine.queue.makeCommandBuffer() else { dirty = false; return }
             let start = CACurrentMediaTime(), report = stage.draw(scene, into: drawable.texture, time: tick, budget: 6, commands)
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
-            if report.refining { moving = max(moving, tick + 0.05) }
+            if opened > 0, stage.populated { log?.opening(since: opened, sharp: !report.refining); if !report.refining { opened = 0 } }
+            // Movers glide to their next place by themselves, so they need display rate until they are there.
+            if report.refining || report.moving { moving = tick + 0.05 }
             commands.present(drawable)
             inFlight += 1
             let cpu = (CACurrentMediaTime() - start) * 1000
@@ -2013,6 +2018,11 @@ private struct EngineCity: NSViewRepresentable {
     private var cpu: [Double] = [], gpu: [Double] = [], timer: Timer?, last = EngineLog.used(), at = CACurrentMediaTime()
     private weak var stage: EngineStage?
     init() { timer = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.report() } } }
+    private var firstPicture = 0.0
+    /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
+    func opening(since start: CFTimeInterval, sharp: Bool) { let ms = (CACurrentMediaTime() - start) * 1000
+        if firstPicture == 0 { firstPicture = ms }
+        if sharp { print(String(format: "engine: opened, first picture %.0f ms, sharp %.0f ms", firstPicture, ms)); fflush(stdout); firstPicture = 0 } }
     func add(cpu: Double, gpu: Double, _ stage: EngineStage?) { self.cpu.append(cpu); self.gpu.append(gpu); self.stage = stage }
     private static func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u)
         return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
