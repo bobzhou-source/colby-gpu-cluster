@@ -16,19 +16,31 @@ public final class Fields: Pathing {
     private struct Slot {
         var alive = false, crowded = false, measured = false
         var points: [SIMD3<Float>] = []
+        /// As far as the field goes, in the cost of a way.
+        var reach = Fields.far
     }
     private struct Plane { var goals: [Int32] = [], asked: UInt64 = 0, crowd: UnsafeMutablePointer<UInt8>? }
     private enum Stage { case idle, orphans, border, settle }
 
     private var slots: [Slot] = [], planes: [Plane] = [], order: UInt64 = 1
-    private let table: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>
+    /// By plane: for each sheet the number of the block that holds its ways. Block 0 is empty and stands for every sheet the
+    /// field does not reach, so a field costs memory only where it goes.
+    private let table: UnsafeMutablePointer<UnsafeMutablePointer<Int32>?>
+    private let blocks: UnsafeMutablePointer<UInt8>
+    private var blockCount = 1, freeBlocks = Pile(), spareIndex: [UnsafeMutablePointer<Int32>] = []
+    private static let mostBlocks = 1 << 21
+    private struct Ways {
+        let index: UnsafeMutablePointer<Int32>, blocks: UnsafeMutablePointer<UInt8>
+        @inline(__always) subscript(_ n: Int) -> UInt8 { blocks[Int(index[n >> 8]) << 7 | (n & 255) >> 1] >> UInt8((n & 1) << 2) & 15 }
+    }
+    @inline(__always) private func waysOf(_ i: Int) -> Ways? { table[i].map { Ways(index: $0, blocks: blocks) } }
     private let lengths: UnsafeMutablePointer<UnsafeMutablePointer<UInt16>?>
     private let generations: UnsafeMutablePointer<UInt8>
     /// Set by any reader that finds no field for its size; the next refresh builds one.
     private let wanted: UnsafeMutablePointer<Atomic<UInt8>>
     /// A field whose repair has not run yet: "no way" is not to be believed.
     private let doubtful: UnsafeMutablePointer<UInt8>
-    private var spareWays: [UnsafeMutablePointer<UInt8>] = [], spareLengths: [UnsafeMutablePointer<UInt16>] = [], spareCrowds: [UnsafeMutablePointer<UInt8>] = []
+    private var spareLengths: [UnsafeMutablePointer<UInt16>] = [], spareCrowds: [UnsafeMutablePointer<UInt8>] = []
 
     // Scratch for the one field being worked on.
     private let distance, before: UnsafeMutablePointer<Int32>, way: UnsafeMutablePointer<UInt8>, known: UnsafeMutablePointer<UInt32>
@@ -47,7 +59,7 @@ public final class Fields: Pathing {
     public init(surface: Surface) {
         self.surface = surface; portals = Portals(surface: surface)
         let n = surface.capacity * 256
-        table = Surface.reserve(Self.slots * 3); lengths = Surface.reserve(Self.slots * 3)
+        table = Surface.reserve(Self.slots * 3); blocks = Surface.reserve(Self.mostBlocks * 128); lengths = Surface.reserve(Self.slots * 3)
         generations = Surface.reserve(Self.slots); doubtful = Surface.reserve(Self.slots * 3)
         wanted = .allocate(capacity: Self.slots * 3)
         for i in 0..<Self.slots * 3 { (wanted + i).initialize(to: Atomic(0)) }
@@ -59,7 +71,7 @@ public final class Fields: Pathing {
     deinit {
         for i in 0..<Self.slots * 3 { table[i]?.deallocate(); lengths[i]?.deallocate() }
         for p in planes { p.crowd?.deallocate() }
-        for p in spareWays { p.deallocate() }; for p in spareLengths { p.deallocate() }; for p in spareCrowds { p.deallocate() }
+        for p in spareIndex { p.deallocate() }; blocks.deallocate(); freeBlocks.free(); for p in spareLengths { p.deallocate() }; for p in spareCrowds { p.deallocate() }
         table.deallocate(); lengths.deallocate(); generations.deallocate(); doubtful.deallocate()
         wanted.deinitialize(count: Self.slots * 3); wanted.deallocate()
         leans.deallocate(); distance.deallocate(); before.deallocate(); way.deallocate(); known.deallocate(); calm.deallocate(); crowdNow.deallocate()
@@ -73,13 +85,15 @@ public final class Fields: Pathing {
     public func goal(_ points: [SIMD3<Float>]) -> GoalID { goal(points, crowded: false, measured: false) }
 
     /// `crowded`: a busy street counts as a longer one. `measured`: `distance` answers from a table (two bytes a cell more).
-    public func goal(_ points: [SIMD3<Float>], crowded: Bool, measured: Bool) -> GoalID {
+    /// `reach`: nobody further than this on foot will ask; beyond it there is no way.
+    public func goal(_ points: [SIMD3<Float>], crowded: Bool, measured: Bool, reach: Float = .infinity) -> GoalID {
         let s = slots.firstIndex { !$0.alive } ?? slots.count
         if s == slots.count {
             guard s < Self.slots else { preconditionFailure("more than \(Self.slots) goals alive") }
             slots.append(Slot()); for _ in 0..<3 { planes.append(Plane()) }
         }
         slots[s] = Slot(alive: true, crowded: crowded, measured: measured, points: points)
+        if reach < 1e6 { slots[s].reach = Int32(reach / Surface.cell * Float(Way.straight)) }
         return GoalID(raw: UInt32(generations[s]) << 10 | UInt32(s))
     }
 
@@ -100,7 +114,7 @@ public final class Fields: Pathing {
         generations[s] = (generations[s] + 1) % 63
         for i in s * 3..<s * 3 + 3 {
             if stage != .idle, plane == i { stage = .idle; ring.clear(); seeds.count = 0 }
-            if let p = table[i] { memset(p, 0, surface.nodes / 2); spareWays.append(p); table[i] = nil }
+            if let p = table[i] { for s in 0..<surface.sheets where p[s] != 0 { drop(&p[s]) }; spareIndex.append(p); table[i] = nil }
             if let p = lengths[i] { spareLengths.append(p); lengths[i] = nil }
             if let p = planes[i].crowd { memset(p, 0, surface.nodes); spareCrowds.append(p); planes[i].crowd = nil }
             planes[i].goals.removeAll(keepingCapacity: true); planes[i].asked = 0; doubtful[i] = 0
@@ -152,8 +166,8 @@ public final class Fields: Pathing {
         let n = surface.nodes
         var b = surface.bytes + portals.bytes + n * (4 + 4 + 1 + 4 + 1 + 1) + Self.slots * 3 * 20
         for i in planes.indices {
-            if table[i] != nil { b += n / 2 }; if lengths[i] != nil { b += n * 2 }; if planes[i].crowd != nil { b += n } }
-        return b + (spareWays.count * n / 2) + spareLengths.count * n * 2 + spareCrowds.count * n + visited.bytes + trail.bytes + recheck.bytes + ring.bytes + seeds.bytes
+            if table[i] != nil { b += surface.sheets * 4 }; if lengths[i] != nil { b += n * 2 }; if planes[i].crowd != nil { b += n } }
+        return b + (blockCount - freeBlocks.count) * 128 + freeBlocks.bytes + spareIndex.count * surface.sheets * 4 + spareLengths.count * n * 2 + spareCrowds.count * n + visited.bytes + trail.bytes + recheck.bytes + ring.bytes + seeds.bytes
     }
 
     // MARK: Asking
@@ -162,20 +176,20 @@ public final class Fields: Pathing {
     public func heading(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> SIMD2<Float>? {
         let s = Int(goal.raw & 1023), i = s * 3 + Int(size.rawValue)
         guard UInt32(generations[s]) == goal.raw >> 10 else { return nil }
-        guard let ways = table[i] else {
+        guard let ways = waysOf(i) else {
             if wanted[i].load(ordering: .relaxed) == 0 { wanted[i].store(1, ordering: .relaxed) }
             return .zero
         }
         let own = surface.own(p, size), n = own >= 0 ? own : surface.stand(p, size)
         guard n >= 0 else { return nil }
-        let w = Self.read(ways, n)
+        let w = ways[n]
         let c = Int(size.rawValue), d = Int(w) &- 1
         if UInt(bitPattern: d) > 7 { return w == Way.arrived || doubtful[i] != 0 ? .zero : nil }
         // With room on every side the exact place in the cell does not matter: keep it, and lean into the next turn.
         if c < 2, own >= 0, surface.fit[n] >> UInt8(6 + c) & 1 != 0 {
             let inside = (n &+ 1) & 14 != 0 && (n >> 4 &+ 1) & 14 != 0
             let m = inside ? n &+ Way.dx(d) &+ Way.dy(d) << 4 : surface.across(n, d, giant: false)
-            if surface.fit[m] >> UInt8(6 + c) & 1 != 0 { let e = Int(Self.read(ways, m)) &- 1; return leans[UInt(bitPattern: e) > 7 ? d &* 9 : d << 3 | e] }
+            if surface.fit[m] >> UInt8(6 + c) & 1 != 0 { let e = Int(ways[m]) &- 1; return leans[UInt(bitPattern: e) > 7 ? d &* 9 : d << 3 | e] }
         }
         guard surface.open[n * 3 + c] >> UInt8(d) & 1 != 0 else { return .zero }
         let m = surface.across(n, d, giant: c == 2)
@@ -200,17 +214,17 @@ public final class Fields: Pathing {
     func flow(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> SIMD2<Float>? {
         let s = Int(goal.raw & 1023), i = s * 3 + Int(size.rawValue), c = Int(size.rawValue)
         guard UInt32(generations[s]) == goal.raw >> 10 else { return nil }
-        guard let ways = table[i] else { return heading(from: p, goal: goal, size: size) }
+        guard let ways = waysOf(i) else { return heading(from: p, goal: goal, size: size) }
         let own = surface.own(p, size), n = own >= 0 ? own : surface.stand(p, size)
         guard n >= 0 else { return nil }
-        let w = Self.read(ways, n)
+        let w = ways[n]
         if w == Way.arrived { return .zero }
         if w == Way.none { return doubtful[i] != 0 ? .zero : nil }
         let steps = surface.steps(giant: c == 2), open = surface.open
         @inline(__always) func run(_ from: Int) -> SIMD2<Float> {
             var n = from, x = 0, y = 0
             for _ in 0..<4 {
-                let d = Int(Self.read(ways, n)) &- 1
+                let d = Int(ways[n]) &- 1
                 guard UInt(bitPattern: d) < 8, open[n * 3 + c] >> UInt8(d) & 1 != 0 else { break }
                 x += Way.dx(d); y += Way.dy(d); n = steps.across(n, d)
             }
@@ -233,7 +247,7 @@ public final class Fields: Pathing {
     public func distance(from p: SIMD3<Float>, goal: GoalID, size: SizeClass) -> Float? {
         guard let s = slot(goal) else { return nil }
         let i = s * 3 + Int(size.rawValue)
-        guard let ways = table[i] else { if wanted[i].load(ordering: .relaxed) == 0 { wanted[i].store(1, ordering: .relaxed) }; return nil }
+        guard let ways = waysOf(i) else { if wanted[i].load(ordering: .relaxed) == 0 { wanted[i].store(1, ordering: .relaxed) }; return nil }
         var n = surface.stand(p, size)
         guard n >= 0 else { return nil }
         let unit = Surface.cell / Float(Way.straight)
@@ -241,7 +255,7 @@ public final class Fields: Pathing {
         let c = Int(size.rawValue), crowd = planes[i].crowd ?? calm
         var sum: Int32 = 0, left = surface.nodes
         while left > 0 {
-            let w = Self.read(ways, n)
+            let w = ways[n]
             if w == Way.arrived { return Float(sum) * unit }
             guard w != Way.none, surface.open[n * 3 + c] >> (w - 1) & 1 != 0 else { return nil }
             sum += Way.cost(Int(w) - 1) + price(n, c, crowd); n = surface.across(n, Int(w) - 1, giant: c == 2); left -= 1
@@ -249,7 +263,6 @@ public final class Fields: Pathing {
         return nil
     }
 
-    @inline(__always) private static func read(_ ways: UnsafeMutablePointer<UInt8>, _ n: Int) -> UInt8 { ways[n >> 1] >> UInt8((n & 1) << 2) & 15 }
     @inline(__always) private static func unit(_ d: Int) -> SIMD2<Float> {
         SIMD2(Float(Way.dx(d)), Float(Way.dy(d))) * (d & 1 == 0 ? 1 : 0.70710678) }
     @inline(__always) private func extra(_ n: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
@@ -340,9 +353,12 @@ public final class Fields: Pathing {
         plane = i; whole = false; stage = .orphans; cursor = 0; front = 0
         if epoch == .max { memset(known, 0, surface.capacity * 1024); epoch = 0 }
         epoch += 1; visited.count = 0; recheck.count = 0
-        let c = i % 3, ways = table[i]!, list = surface.changed[c]
+        let c = i % 3, ways = waysOf(i)!, list = surface.changed[c]
+        // A field with an end does not look at changes in parts of the city it never went to.
+        let ends = slots[i / 3].reach < Self.far
         for entry in list {
-            let n = Int(entry & ~Surface.moved), w = Self.read(ways, n)
+            let n = Int(entry & ~Surface.moved), w = ways[n]
+            if ends, ways.index[n >> 8] == 0 { continue }
             // For people the price of a cell hangs on its ways, so with a changed way everything behind it is worked out again.
             if c == 0 || entry & Surface.moved != 0 || w == Way.none || (w < Way.arrived && surface.open[n * 3 + c] >> (w - 1) & 1 == 0) { orphan(n) }
             else { recheck.push(Int32(n)) }
@@ -350,7 +366,7 @@ public final class Fields: Pathing {
         place(i, into: &trail)
         if !same(trail, planes[i].goals) {
             for g in planes[i].goals where !trail.contains(g) { orphan(Int(g)) }
-            for k in 0..<trail.count where Self.read(ways, Int(trail.base[k])) != Way.arrived { orphan(Int(trail.base[k])) }
+            for k in 0..<trail.count where ways[Int(trail.base[k])] != Way.arrived { orphan(Int(trail.base[k])) }
             planes[i].goals.removeAll(keepingCapacity: true)
             for k in 0..<trail.count { planes[i].goals.append(trail.base[k]) }
         }
@@ -366,14 +382,14 @@ public final class Fields: Pathing {
         let c = plane % 3, giant = c == 2, crowd = planes[plane].crowd ?? calm
         var used = 0
         if stage == .orphans {
-            let ways = table[plane]!
+            let ways = waysOf(plane)!
             while cursor < visited.count, used < limit {
                 let n = Int(visited.base[cursor]); cursor += 1; used += 1
                 var mask = surface.open[n * 3 + c]
                 while mask != 0 {
                     let d = mask.trailingZeroBitCount; mask &= mask - 1
                     let m = surface.across(n, d, giant: giant)
-                    if Self.read(ways, m) == UInt8(d ^ 4) + 1 { orphan(m) }
+                    if ways[m] == UInt8(d ^ 4) + 1 { orphan(m) }
                 }
             }
             if cursor < visited.count { return used }
@@ -409,11 +425,11 @@ public final class Fields: Pathing {
         known[n] == epoch ? distance[n] : follow(n, c, crowd) }
 
     @inline(never) private func follow(_ start: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
-        let ways = table[plane]!
+        let ways = waysOf(plane)!
         var n = start, sum: Int32 = 0
         trail.count = 0
         while known[n] != epoch {
-            let w = Self.read(ways, n)
+            let w = ways[n]
             known[n] = epoch; way[n] = w; visited.push(Int32(n))
             if w == Way.none { before[n] = Self.far; distance[n] = Self.far; break }
             if w == Way.arrived { before[n] = 0; distance[n] = 0; break }
@@ -433,16 +449,17 @@ public final class Fields: Pathing {
     @inline(__always) private func settle(_ limit: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>, _ length: (Int) -> Int32) -> Int {
         // Everything the loop touches is copied out of the object: checked access to a class costs more than the work itself.
         let steps = surface.steps(giant: c == 2), open = surface.open, water = surface.water, distance = distance, way = way
-        var used = 0, ring = ring, seeds = seeds, front = front
+        var used = 0, ring = ring, seeds = seeds, front = front; let reach = slots[plane / 3].reach
         defer { self.ring = ring; self.seeds = seeds; self.front = front }
         while used < limit {
             var n = 0, t = Self.far
             if ring.bits != 0 { t = front + ring.gap(from: front) }
+            if min(t, seeds.count > 0 ? seeds.top : Self.far) > reach { ring.clear(); seeds.count = 0; let cost = commitCost; commit(); return used + cost }
             if seeds.count > 0, seeds.top <= t {
                 (t, n) = seeds.pop()
             } else if t < Self.far {
                 n = ring.pop(t)
-            } else { commit(); return used + surface.nodes / 64 }
+            } else { let cost = commitCost; commit(); return used + cost }
             front = t
             guard distance[n] == t else { continue }
             used += 1
@@ -460,20 +477,39 @@ public final class Fields: Pathing {
         return used
     }
 
+    /// A repair touches only the cells it met; a new field is written out whole.
+    private var commitCost: Int { whole ? surface.nodes / 64 : visited.count / 4 }
+
+    /// A blank block, and back with it.
+    private func take() -> Int32 {
+        if freeBlocks.count > 0 { freeBlocks.count -= 1; return freeBlocks.base[freeBlocks.count] }
+        precondition(blockCount < Self.mostBlocks, "too many path fields for the city"); blockCount += 1; return Int32(blockCount - 1)
+    }
+    private func drop(_ b: inout Int32) { memset(blocks + Int(b) << 7, 0, 128); freeBlocks.push(b); b = 0 }
+
     private func commit() {
         stage = .idle
         let n = surface.nodes
-        if table[plane] == nil { table[plane] = spareWays.popLast() ?? Surface.reserve(surface.capacity * 128) }
+        if table[plane] == nil { table[plane] = spareIndex.popLast() ?? Surface.reserve(surface.capacity) }
         if slots[plane / 3].measured, lengths[plane] == nil { lengths[plane] = spareLengths.popLast() ?? Surface.reserve(surface.capacity * 256) }
-        let ways = table[plane]!, far = lengths[plane]
+        let index = table[plane]!, far = lengths[plane]
         if whole {
-            for k in 0..<n / 2 { ways[k] = way[2 * k] | way[2 * k + 1] << 4 }
+            for s in 0..<surface.sheets {
+                let from = way + s << 8
+                var any: UInt64 = 0
+                from.withMemoryRebound(to: UInt64.self, capacity: 32) { for w in 0..<32 { any |= $0[w] } }
+                if any == 0 { if index[s] != 0 { drop(&index[s]) }; continue }
+                if index[s] == 0 { index[s] = take() }
+                let to = blocks + Int(index[s]) << 7
+                for k in 0..<128 { to[k] = from[2 * k] | from[2 * k + 1] << 4 }
+            }
             if let far { for k in 0..<n { far[k] = distance[k] >= Self.far ? .max : UInt16(min(65534, distance[k])) } }
             fieldsBuilt += 1
         } else {
             for i in 0..<visited.count {
-                let k = Int(visited.base[i]), shift = UInt8((k & 1) << 2)
-                ways[k >> 1] = ways[k >> 1] & ~(15 << shift) | way[k] << shift
+                let k = Int(visited.base[i]), shift = UInt8((k & 1) << 2), s = k >> 8
+                if index[s] == 0 { if way[k] == 0 { if let far { far[k] = .max }; continue }; index[s] = take() }
+                let at = blocks + (Int(index[s]) << 7 | (k & 255) >> 1); at.pointee = at.pointee & ~(15 << shift) | way[k] << shift
                 if let far { far[k] = distance[k] >= Self.far ? .max : UInt16(min(65534, distance[k])) }
             }
             fieldsRepaired += 1
@@ -485,8 +521,8 @@ public final class Fields: Pathing {
 
     /// The way each node has been given, as stored.
     func ways(_ goal: GoalID, _ size: SizeClass) -> (Int) -> UInt8 {
-        let p = table[Int(goal.raw & 1023) * 3 + Int(size.rawValue)]!
-        return { Self.read(p, $0) }
+        let p = waysOf(Int(goal.raw & 1023) * 3 + Int(size.rawValue))!
+        return { p[$0] }
     }
 }
 

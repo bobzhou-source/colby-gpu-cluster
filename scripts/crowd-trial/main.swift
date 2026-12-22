@@ -385,6 +385,10 @@ let a = CommandLine.arguments
 switch a.count > 1 ? a[1] : "" {
 case "film": try film(a[2], a[3], Array(a[4...]))
 case "still": still(a[2], a[3], Array(a[4...]))
+case "opening":
+    for _ in 0..<3 { let box = BoxWorld(), clock = ContinuousClock(), start = clock.now
+        let w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, threads: 1), built = milliseconds(clock.now - start)
+        print(String(format: "opening %.0f ms: ground %.0f, surface %.0f, portals %.0f", built, w.opening.ground, w.opening.surface, w.opening.portals)) }
 case "bench": a.count > 2 && a[2] == "edits" ? benchEdits() : a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
 case "look": look(a[2], seconds: Int(a[3])!)
 case "hash":        // The full load on 1, 2 and 4 threads: every step's hash must agree.

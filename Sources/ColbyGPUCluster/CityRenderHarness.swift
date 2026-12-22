@@ -85,9 +85,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes", "--engine-models", "--engine-live-models"].first(where: args.contains) else { return nil }
+        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes", "--engine-models", "--engine-live-models", "--engine-ground"].first(where: args.contains) else { return nil }
         do {
             if command == "--render-audio" { return try audio(args.filter { $0 != command }) }
+            if command == "--engine-ground" {
+                guard let s = args.firstIndex(of: "--city-scenario"), s+1 < args.count else { throw ArgumentError("--engine-ground [--ground-dir DIR] --city-scenario SNAPSHOT.json") }
+                let place = args.firstIndex(of: "--ground-dir").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1], isDirectory: true) : nil } ?? EngineFeeder.ground
+                guard let place else { throw ArgumentError("no caches folder; pass --ground-dir") }
+                print(try MainActor.assumeIsolated { try CityEngineFeed.writeGround(of: CityScenario.readSnapshot(URL(fileURLWithPath: args[s+1])), to: place) })
+                return 0 }
             if command.hasPrefix("--engine-") {
                 guard let i = args.firstIndex(of: command), i+1 < args.count, let s = args.firstIndex(of: "--city-scenario"), s+1 < args.count else { throw ArgumentError("\(command) OUT.boxes --city-scenario SNAPSHOT.json") }
                 print("\(command.dropFirst(2)): \(try CityEngineFeed.writeModels(of: CityScenario.readSnapshot(URL(fileURLWithPath: args[s+1])), live: command == "--engine-live-models", to: URL(fileURLWithPath: args[i+1])))")
