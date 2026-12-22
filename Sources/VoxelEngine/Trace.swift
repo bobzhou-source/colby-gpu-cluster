@@ -176,8 +176,9 @@ public final class EngineRenderer: VoxelRenderer {
         let pad = SIMD2<Float>(repeating: 32 * v.sample), key = (v, store.version, world.bodies.count); if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != key.1 || levelsFor!.2 != key.2 || ch.settled || !ch.traced.isEmpty || world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { levelsFor = key; chosen = true
             world.show { b in let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)); return min(5, max(0, l + (seen ? 0 : 2))) }
             // Is anything whose picture or shadow is in view not yet at its level?
-            unsharp = world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted else { return false }
-                return world.bodies[n].box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } } }
+            unsharp = shortOfLevel(v, lean, low, casts) }
+        // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
+        if !chosen { unsharp = shortOfLevel(v, lean, low, casts) }
         if chosen || unsharp || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) }, frame: world.frame) }
         for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
             // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
@@ -235,10 +236,16 @@ public final class EngineRenderer: VoxelRenderer {
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
-        report.refining = waiting || mending || sunMoved || unsharp || View(camera) != v
+        // A level the pool has given up on is as sharp as the picture can be. Counting it keeps refining true forever.
+        let stuck = (store as? BrickPool)?.stalled ?? 0
+        report.refining = waiting || mending || sunMoved || (unsharp && stuck == 0) || View(camera) != v
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving })
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
+    /// A body whose picture or shadow is in view but whose store has not reached the level it was asked for.
+    private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> Bool {
+        world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted else { return false }
+            return world.bodies[n].box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } } }
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
     private func stampTexels(_ v: View) -> Float { if v.lattice > 0 { return v.lattice * 36 / 5.5 }; let texel = 1 / (v.texelsPerSample * Float(v.side)), face = texel; return max(2, min(16, (0.36 / max(0.001, face * 3.4 / 5.5)).rounded(.down)), texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1) }
     private func sortLamps(_ b: ViewBins) -> (MTLBuffer, MTLBuffer, ObjectIdentifier) { var cells = [[Int]](repeating: [], count: b.columns * b.rows)
