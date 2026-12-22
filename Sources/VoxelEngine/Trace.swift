@@ -38,7 +38,8 @@ final class DirectionCells { static let side = 128; let origin: SIMD2<Float>, ce
             for e in entries where keep(e) { var a = SIMD2<Float>(repeating: .infinity), b = -a; for z in [e.box.low.z, e.box.high.z] { a = simd_min(a, e.box.low.xy - s * z); b = simd_max(b, e.box.high.xy - s * z) }
                 func c(_ v: Float) -> Int { max(0, min(Self.side - 1, Int((v / cell).rounded(.down)))) }; for y in c(a.y - origin.y)...c(b.y - origin.y) { for x in c(a.x - origin.x)...c(b.x - origin.x) { cells[y * Self.side + x].append(e) } } }
             var start: [UInt32] = [0], list: [UInt32] = []; for c in cells { list += c.sorted { $0.box.high.z > $1.box.high.z }.map { UInt32($0.slot) }; start.append(UInt32(list.count)) }; return (device.buffer(start), device.buffer(list)) }
-        (sunStart, sunList) = sort(l) { $0.casts }; (mirrorStart, mirrorList) = sort(SIMD2(repeating: -5.5 / 6.8)) { _ in true } }
+        (sunStart, sunList) = sort(-l) { $0.casts } // toward the sun is against the shadow's lean
+        (mirrorStart, mirrorList) = sort(SIMD2(repeating: -5.5 / 6.8)) { _ in true } }
 }
 extension MTLDevice { func buffer<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { $0.isEmpty ? makeBuffer(length: 256)! : makeBuffer(bytes: $0.baseAddress!, length: $0.count)! } } }
 
@@ -94,14 +95,19 @@ public final class EngineRenderer: VoxelRenderer {
     public func sleep() { (rays, spare, layer, picture, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); listed = [] }
     var residentBytes: Int { [rays, spare, layer].reduce(0) { $0 + ($1?.length ?? 0) } + torus.x * torus.y * 4 / max(1, (view?.side ?? 1) * (view?.side ?? 1)) + store.residentBytes }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
+    var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count)" }
     var isSettled: Bool { !building && !needs.contains { $0 != 0 } && lists.cells != nil }
 
+    /// Read the composed rays by absolute sample. For tests and tools; the GPU must be idle.
+    func keptRays() -> (Int, Int) -> Ray { let r = rays!.contents().assumingMemoryBound(to: Ray.self), w = torus.x, h = torus.y; return { x, y in r[(y % h) * w + x % w] } }
     // MARK: Tiles
     private func at(_ t: SIMD2<Int>) -> Int { let n = torus / 16; return (t.y % n.y) * n.x + t.x % n.x }
     private func tiles(_ v: View, _ a: SIMD2<Int>, _ b: SIMD2<Int>, _ visit: (SIMD2<Int>) -> Void) { let lo = pointwiseMax(a, v.origin), hi = pointwiseMin(b, v.origin &+ v.size) &- 1; guard lo.x <= hi.x, lo.y <= hi.y else { return }
         for y in lo.y >> 4...hi.y >> 4 { for x in lo.x >> 4...hi.x >> 4 { visit(SIMD2(x, y)) } } }
     private func flag(_ v: View, _ e: Extent, _ need: UInt8) { let r = v.samples(e.projected); tiles(v, r.0, r.1) { needs[at($0)] |= need } }
-    private func flagAll(_ need: UInt8) { for i in needs.indices { needs[i] |= need } }
+    private func flagAll(_ need: UInt8) { if let v = view { tiles(v, v.origin, v.origin &+ v.size) { needs[at($0)] |= need } } }
+    /// Does a tile that left the view share its place in the torus with one now in view?
+    private func shares(_ t: SIMD2<Int>, _ v: View) -> Bool { let n = SIMD2(torus.x / 16, torus.y / 16), a = SIMD2(v.origin.x >> 4, v.origin.y >> 4), b = SIMD2((v.origin.x + v.size.x - 1) >> 4, (v.origin.y + v.size.y - 1) >> 4), x = a.x + ((t.x - a.x) % n.x + n.x) % n.x, y = a.y + ((t.y - a.y) % n.y + n.y) % n.y; return x <= b.x && y <= b.y }
 
     // MARK: Lists
     private func rebuildLists(_ v: View, wait: Bool) { guard !building else { return }; building = true
@@ -121,8 +127,10 @@ public final class EngineRenderer: VoxelRenderer {
         if view == nil || rays == nil { torus = need; rays = nil }
         need = SIMD2((v.size.x + 31) / 16 * 16, (v.size.y + 31) / 16 * 16); let oldTorus = torus
         if zoomedFrom != nil { spare = spare?.length == need.x * need.y * 16 ? spare : device.makeBuffer(length: need.x * need.y * 16); swap(&rays, &spare) } else if rays == nil { rays = device.makeBuffer(length: need.x * need.y * 16) }
-        if zoomedFrom != nil || needs.count != need.x * need.y / 256 { torus = need; needs = [UInt8](repeating: Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0), count: need.x * need.y / 256); moverTiles = [] }
-        else if let old = view, old.origin != v.origin { let a = old.origin, b = old.origin &+ old.size &- 1; tiles(v, v.origin, v.origin &+ v.size) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } } }
+        if zoomedFrom != nil || needs.count != need.x * need.y / 256 { torus = need; needs = [UInt8](repeating: 0, count: need.x * need.y / 256); moverTiles = []; tiles(v, v.origin, v.origin &+ v.size) { needs[at($0)] = Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0) } }
+        else if let old = view, old.origin != v.origin { let a = old.origin, b = old.origin &+ old.size &- 1; tiles(v, v.origin, v.origin &+ v.size) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } }
+            // What left the view is forgotten: it is traced afresh when it comes back.
+            tiles(old, old.origin, old.origin &+ old.size) { t in if t.x < v.origin.x >> 4 || t.y < v.origin.y >> 4 || t.x > (v.origin.x + v.size.x - 1) >> 4 || t.y > (v.origin.y + v.size.y - 1) >> 4, !shares(t, v) { needs[at(t)] = 0 } } }
         if picture == nil || picture!.width != torus.x / v.side || picture!.height != torus.y / v.side { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: torus.x / v.side, height: torus.y / v.side, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; picture = device.makeTexture(descriptor: d); flagAll(Need.light) }
         if zoomedFrom == nil, let old = view, old.sample == v.sample { spare = nil }
         view = v
