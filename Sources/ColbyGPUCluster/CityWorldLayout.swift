@@ -761,7 +761,7 @@ struct Locomotion: Sendable {
     case .rifle, .hazmat, .fireman, .worker: .init(radius: Float(CityScale.uniformRadius), mass: 90, vmax: 3.2, stepH: 0.65, health: self == .rifle || self == .hazmat ? 2 : 1, crew: true, trooper: self == .rifle || self == .hazmat)
     case .heavy: .init(radius: Float(CityScale.armouredRadius), mass: 110, vmax: 3.2, stepH: 0.65, health: 3, crew: true, trooper: true)
     case .kaiju: .init(radius: Float(CityScale.kaijuRadius), mass: 2e6, vmax: 3.2, stepH: 4, height: Float(CityScale.kaijuHeight), crushes: true)
-    case .golem: .init(radius: Float(CityScale.titanRadius), mass: 40000, vmax: 2.4, stepH: 1.2, height: Float(CityScale.titanHeight))
+    case .golem: .init(radius: Float(CityScale.titanRadius), mass: 40000, vmax: CityScale.titanPace, stepH: 1.2, height: Float(CityScale.titanHeight))
     case .car, .truck: .init(radius: Float(vehicle.turningRadius), mass: self == .car ? 1400 : 9000, vmax: 12, stepH: 0, height: Float(vehicle.height), crushable: true)
     case .heli, .ufo, .flyer: .init(radius: self == .ufo ? 4 : self == .heli ? 2 : 3, mass: self == .flyer ? 0 : 5000, vmax: self == .ufo ? 53 / 1.5 : 53, stepH: 0, height: 2.2, flies: true) } }
     var trooper: Bool { trait.trooper }; var crew: Bool { trait.crew }
@@ -829,6 +829,26 @@ struct Locomotion: Sendable {
       return .init(Float(moved.x), Float(moved.y), p.z)
     }
   }
+  /// Ground a held responder needs next. Anyone standing on it walks off by the shortest open side.
+  enum Clearing: Sendable { case hull(VehicleHull), disc(CGPoint, CGFloat)
+    func contains(_ p: SIMD3<Float>, radius: Float) -> Bool {
+      switch self {
+      case let .hull(hull): hull.push(p, radius: radius) != p
+      case let .disc(center, reach): CGPoint(city: p).cityDistance(center) < reach + CGFloat(radius) } }
+    func exits(from p: SIMD3<Float>, radius: Float) -> [SIMD3<Float>] {
+      let foot = CGPoint(city: p), margin = CGFloat(radius) + 0.01
+      func at(_ q: CGPoint) -> SIMD3<Float> { .init(Float(q.x), Float(q.y), p.z) }
+      switch self {
+      case let .hull(hull):
+        let d = hull.center.toward(foot), side = hull.heading.cityNormal, x = d.dot(hull.heading), y = d.dot(side)
+        let length = hull.style.length / 2 + margin, width = hull.style.width / 2 + margin
+        return [(length, y), (-length, y), (x, width), (x, -width)]
+          .map { hull.center.cityShift(hull.heading, $0.0).cityShift(side, $0.1) }
+          .sorted { $0.cityDistance(foot) < $1.cityDistance(foot) }.map(at)
+      case let .disc(center, reach):
+        let away = center.cityDistance(foot) > 0.001 ? center.cityUnit(to: foot) : CGVector(dx: 1, dy: 0), bearing = atan2(away.dy, away.dx)
+        return [0, 0.3, -0.3, 0.7, -0.7].map { turn in
+          at(center.cityShift(.init(dx: cos(bearing + turn), dy: sin(bearing + turn)), reach + margin)) } } } }
   // Only one broad phase. Rectangular hulls use SAT/push rather than the crowd's disc law.
   var parked: [VehicleHull] = []
   private var laneOrder: [String] = [], parkedOrder: [Int] = []
@@ -860,7 +880,10 @@ struct Locomotion: Sendable {
     occupancy.reset()
     for (i, foot) in planted.enumerated() { occupancy.insert(foot, .init(id: CityIdentity.foot.id(UInt32(i)), kind: .kaiju, radius: CityScale.footRadius)) }
     for c in crews where !c.body.kind.trait.flies {
-      if let hull = c.groundHull(1) { occupancy.insert(hull, carrier: c.slot) }
+      if let hull = c.groundHull(1) {
+        occupancy.insert(hull, carrier: c.slot)
+        // People standing in a held truck's next step are pushed out of it, like any other hull.
+        if case let .hull(ahead)? = c.clearing { occupancy.insert(ahead, carrier: c.slot) } }
       else if !c.role.isVehicle { occupancy.insertCrew(c) } }
     orderStalls()
     for i in parkedOrder { occupancy.insert(parked[i]) }
@@ -1140,6 +1163,10 @@ struct Locomotion: Sendable {
     bodies.append(b); return true }
   func awaitingBoarding(_ slot: Int) -> Bool { bodies.contains { $0.slot == slot } }
   func hasCargo(_ slot: Int) -> Bool { bodies.contains { $0.slot == slot && $0.hp > 0 && $0.surface != .water && $0.tactic == .bag } }
+  /// A squad stays for the dead of its own district while it still has a medic to send.
+  func recovers(_ c: Crew, _ f: WorldField) -> Bool {
+    guard c.role == .military, c.air == nil, c.thermal == nil, let ord = f.ordinal[c.plot], needsHaul(ord) else { return false }
+    return c.reserve > 0 || bodies.contains { $0.slot == c.slot && $0.kind == .hazmat && $0.hp > 0 } }
   func needsHaul(_ ord: UInt16) -> Bool {
     table.active.indices.contains { table.active[$0].prone && table.active[$0].plot == ord && table.active[$0].load == 0 } }
   private mutating func retire(_ b: Body, _ kind: Event.Kind, at p: SIMD3<Float>, step: Int) {
@@ -1366,11 +1393,37 @@ struct Locomotion: Sendable {
     return !occupancy.crossesVehicle(from: a, to: b, radius: CityScale.kaijuRadius) &&
       sweep(p, q, field, inset: CityScale.kaijuRadius) == nil
   }
+  func titanWalkable(from a: CGPoint, to b: CGPoint, field: WorldField) -> Bool {
+    !occupancy.crossesVehicle(from: a, to: b, radius: CityScale.titanRadius) && titanClears(a, b, z: 0, field)
+  }
+  /// The titan's envelope is a disc. Squares inflated by its radius would close every wide street corner to it.
+  /// Its route and its steps share this test, so a planned leg can always be walked.
+  private func titanClears(_ a: CGPoint, _ b: CGPoint, z: Float, slack: CGFloat = 0, _ f: WorldField) -> Bool {
+    let r = CityScale.titanRadius - slack
+    if gatePiers.isEmpty, let i = f.index(b), f.clearance(i) >= r + a.cityDistance(b) + f.cell { return true }
+    let span = CGRect.citySpan(a, b).cityInset(-r), foot = SIMD3(Float(a.x), Float(a.y), z)
+    var clear = true
+    func test(_ rect: CGRect) {
+      guard clear else { return }
+      let start = rect.cityDistance(to: a), near = citySegmentIntersects(a, b, rect) ? 0 :
+        rect.cityCorners.reduce(min(start, rect.cityDistance(to: b))) { min($0, cityPointSegmentDistance($1, a, b)) }
+      // Something may have been built inside the envelope. Walking away from it is allowed.
+      if near < r, near < start || rect.cityDistance(to: b) <= start { clear = false } }
+    nearby(span) { _, box in if Self.blocksFeet(foot, box) { test(box.footprint) } }
+    _ = f.districtSolids.visit(span) { site in if Self.blocksFeet(foot, site.districtBox) { test(site.rect) }; return !clear }
+    for pier in gatePiers where pier.intersects(span) { test(pier) }
+    nearbyBarrier(span, f) { _, box in if Self.blocksFeet(foot, box) { test(box.footprint) } }
+    return clear }
   // Both actors must reserve the same clearance, including during a dwell.
   static let giantClearance: CGFloat = 0.6
   func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
     let r = CGFloat(b.kind.trait.radius), start = CGPoint(city: b.p)
-    let candidate = slide(&b, to: q, f), end = CGPoint(city: candidate)
+    let candidate: SIMD3<Float>
+    if b.kind == .golem {
+      let along = [q, .init(q.x, b.p.y, q.z), .init(b.p.x, q.y, q.z)]
+      candidate = along.first { titanClears(start, CGPoint(city: $0), z: b.p.z, slack: 0.01, f) } ?? b.p
+    } else { candidate = slide(&b, to: q, f) }
+    let end = CGPoint(city: candidate)
     guard end != start else { return candidate }
     // A giant cannot rely on pushing the crowd clear: the next pose may already
     // be reserved for a full LOD interval. Yield to the whole interpolated segment.
@@ -1887,6 +1940,7 @@ struct WorldField: Sendable {
       }
     }
     for b in boxes { seed(b) }; for b in barriers { seed(b) }
+    for site in districtSolids.footprints { seed(site.districtBox) }
     func relax(_ i: Int, _ j: Int, _ step: Int) { distances[i] = min(distances[i], UInt8(clamping: Int(distances[j]) + step)) }
     for i in distances.indices {
       let x = i % w
@@ -3661,7 +3715,8 @@ extension Locomotion {
   mutating func standDown(_ ord: UInt16) {
     spawned[ord] = nil; spawnedAt[ord] = nil
     // Nothing is killed by a clock (W37 §11.3): standing down only evacuates.
-    for i in bodies.indices where bodies[i].plot == ord && !bodies[i].kind.crew && bodies[i].hp > 0 && bodies[i].surface != .water && !bodies[i].evacuating {
+    // The infected cannot walk out through the evacuation; responders still have to clear them.
+    for i in bodies.indices where bodies[i].plot == ord && bodies[i].kind == .runner && bodies[i].turn < 0 && bodies[i].hp > 0 && bodies[i].surface != .water && !bodies[i].evacuating {
       bodies[i].evacuating = true; bodies[i].aim = nil } }
   mutating func outbreak(_ ord: UInt16, strength: Double, field: WorldField, step: Int) {
     standDown(ord)
@@ -3700,6 +3755,27 @@ extension Locomotion {
       if let q = dry(p + d * 0.85, f), open(q) { return q }
     }
     return nil }
+  /// Where a crew member climbs in. The tailboard comes first; once the truck is ready to leave, any reachable door will do.
+  private func boardingDoor(_ c: Crew, _ b: Body, field f: WorldField, now: Double) -> SIMD3<Float>? {
+    let dock = serviceDock(c, member: b.member, field: f)
+    guard c.phase == .returning, now - c.since >= 4, let hull = c.groundHull(1) else { return dock }
+    let radius = b.kind.trait.radius, side = hull.heading.cityNormal
+    // Boxed in against their own truck, they climb in where they stand.
+    if hull.push(b.p, radius: radius + 0.4) != b.p { return b.p }
+    let length = hull.style.length / 2 + 0.62, width = hull.style.width / 2 + 0.42
+    var best = dock, score = Float.infinity
+    func consider(_ q: SIMD3<Float>) {
+      let blocked = sweep(b.p, q, f, street: b.followsStreet) != nil || occupancy.visitHulls(
+        near: (b.p + q) * 0.5, radius: distance(b.p, q) * 0.5 + radius) { other, _ in other.crosses(b.p, q, radius: radius) }
+      let rank = distance(b.p, q) + (blocked ? 20 : 0)
+      if rank < score { (best, score) = (q, rank) } }
+    if let dock { consider(dock) }
+    for (x, y) in [(-0.3, 1), (0.3, 1), (-0.3, -1), (0.3, -1), (1, 0), (-1, 0)] as [(CGFloat, CGFloat)] {
+      let door = hull.center.cityShift(hull.heading, x * length).cityShift(side, y * width)
+      guard let q = dry(pos(door, hull.z), f), walkable(from: q, to: q, field: f),
+            !occupancy.visitHulls(near: q, radius: radius, { other, _ in other.push(q, radius: radius) != q }) else { continue }
+      consider(q) }
+    return best }
   func utilityStance(_ cell: Int, from origin: CGPoint, member: Int = 0, field f: WorldField) -> SIMD3<Float>? {
     let center = f.center(cell), p = pos(center, Float(f.plotZ[Int(f.plot[cell])]))
     let u = unit(xy(p - pos(origin, 0))), side: Float = member.isMultiple(of: 2) ? -1 : 1
@@ -3867,15 +3943,19 @@ extension Locomotion {
   mutating func orders(_ f: inout WorldField, crews: inout [Crew], zones: [String: SiteState.Zone], step: Int, seed: UInt64) {
     plans.begin(step)
     if table.seats.isEmpty { staff(crews) }
-    var deployed: UInt64 = 0, occupied = SIMD64<UInt8>.zero, leaving = false, indexedDocks = false
+    var deployed: UInt64 = 0, recovering: UInt64 = 0, occupied = SIMD64<UInt8>.zero, leaving = false, indexedDocks = false
     let now = Double(step) * WorldClock.dt
     for i in table.active.indices where table.active[i].slot >= 0 {
       occupied[table.active[i].slot] |= 1 << table.active[i].member }
     for j in crews.indices where crews[j].deployed { let c = crews[j], squad = Self.squad(c.role)
       guard !squad.isEmpty, c.air.map({ !$0.extracting && $0.stations.count == squad.count }) ?? (c.phase == .working),
-            c.role != .military || c.thermal != nil || (zones[c.plot]?.strength ?? 0) > 0 else { continue }
-      deployed |= 1 << c.slot
+            c.role != .military || c.thermal != nil || (zones[c.plot]?.strength ?? 0) > 0 || recovers(c, f) else { continue }
       var missing = ((UInt8(1) << squad.count) - 1) & ~occupied[c.slot]
+      if c.role != .military || c.thermal != nil || (zones[c.plot]?.strength ?? 0) > 0 { deployed |= 1 << c.slot }
+      else {
+        // The fight is over. Only the medics go back out, one bag per trip.
+        recovering |= 1 << c.slot
+        for (i, kind) in squad.enumerated() where kind != .hazmat { missing &= ~(1 << i) } }
       guard missing != 0, c.air == nil || !bodies.contains(where: { $0.slot == c.slot && $0.winching }) else { continue }
       let ord = f.ordinal[c.plot] ?? 0, r = f.islandOrd[Int(ord)] && c.role == .utility ? f.plotRects[Int(ord)] : nil
       // Routes just advanced, but the published index still describes the previous
@@ -3937,7 +4017,7 @@ extension Locomotion {
             else { b.desired = serviceMove(&b, to: p, f, nil, step) } } } else { swarm(&b, field: f, step: step, work: &work) }
       } else if let j = crew {
         let c = crews[j]
-        let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0, bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
+        let ord = Int(b.plot), z = zones[c.plot], active = (deployed | (b.kind == .hazmat ? recovering : 0)) & (1 << b.slot) != 0, bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
         if b.load == 2 && !remains.contains(where: { Int32($0.id) == b.target }) { b.load = 0; b.target = -1 }
         if b.load != 2, c.thermal == nil, c.phase == .working, b.kind == .worker || b.kind == .hazmat,
            active || b.tactic == .bag, !remains.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
@@ -3948,7 +4028,7 @@ extension Locomotion {
         if !active || b.load == 2 {
           b.aim = nil; b.tactic = .hold
           if b.load != 2 { b.target = -1 }
-          if c.air == nil, let p = bounds == nil ? serviceDock(c, member: b.member, field: f) : berth(gate(c, f, bounds), f, bounds) {
+          if c.air == nil, let p = bounds == nil ? boardingDoor(c, b, field: f, now: now) : berth(gate(c, f, bounds), f, bounds) {
             if distance(b.p, p) < 0.72, sweep(b.p, p, f) == nil {
               retire(b, .board, at: p, step: step); leaving = true
             } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } } } else if b.kind == .worker {

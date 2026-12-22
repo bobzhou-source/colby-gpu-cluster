@@ -2094,7 +2094,10 @@ enum CityScale {
     // Bind-pose crowns in sculpt texels. The sleeping warden straightens
     // another 24 texels; breathing and a thermal roar still lift the head.
     static func stature(_ storeys: Int, crown: Int) -> CGFloat { CGFloat(storeys * storeyTexels) / CGFloat(crown) }
-    static let titanScale = stature(16, crown: 139), kaijuScale = stature(11, crown: 96)
+    static let titanStoreys = 16
+    static let titanScale = stature(titanStoreys, crown: 139), kaijuScale = stature(11, crown: 96)
+    /// Ground speed grows with the legs, so the guardian keeps its cadence at any stature.
+    static let titanPace: Float = 0.24 * Float(titanStoreys)
     static let titanHeight = world(163) * titanScale, kaijuHeight = world(96) * kaijuScale
     static let footRadius = Float(world(11) * kaijuScale)
     static let titanRadius = hypot(CGFloat(40), 54) * titanScale / groundTexelsPerWorldUnit

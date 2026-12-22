@@ -45,6 +45,8 @@ struct SiteState: Sendable {
     var hazard = DurationIntegrator()
     var repairing = false, soot: UInt8 = 0
     var massing: UInt8 = 0, massingTarget: UInt8 = 0, massingProgress: Float = 0, baseCourse: Float = 0, lastMasonStep = -1
+    /// Cleared to the ground while nobody held it. The next tenant builds up from foundations.
+    var razed = false
     var renovating: Bool { baseCourse != Float(massingTarget) }
     var level: Float { baseCourse + (Float(massingTarget) - baseCourse) * massingProgress }
     var course: UInt8 { UInt8((level * 1.5).rounded()) }
@@ -72,7 +74,9 @@ struct SiteState: Sendable {
                 return !blueprint.isEmpty || field.islandOrd[Int(ord)] ? .holding : .spreading }
             return cells.contains { field.infection[$0] > 0 } ? .sweeping : .cleared } }
     var life = Phase.occupied, buildings: [Building] = [], since = 0.0, progress = 1.0
-    mutating func enter(_ next: Phase, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) }
+    mutating func enter(_ next: Phase, _ time: Double) {
+        (life, since, progress) = (next, time, next == .occupied ? 1 : 0)
+        if next == .occupied { razed = false } }
     func condition(deckZ: CGFloat?, crashed: Bool, court: CGRect?, wear: Wear) -> BuildingPlan.Condition {
         let rise = life == .foundations ? max(1, Int(ceil(progress * 8))) : nil
         var result = BuildingPlan.Condition(ruin: health, decay: wear, progress: rise, course: course,
@@ -96,6 +100,8 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
     var mission = CityIntent<Int>.Order(), travel = CityIntent<CGPoint>()
     var goal: Int { mission.destination ?? 0 }
     var route: [CityPathGraph.Edge] = [], edge = 0, thermal: CityWorldAnchor?, body: Locomotion.Body, onTask: Double?
+    /// Where a responder held up by people wants to be next. They step out of it.
+    var clearing: Locomotion.Clearing?
     /// Shuttle payload: carried crates, job (1 cargo, 2 salvage, 3 tether), island slot, GPU drop ordinal.
     var crates: UInt8 = 0, job: UInt8 = 0, isle = 0, dropOrd: UInt16 = 0
     var air: CrewFlight? {
@@ -115,6 +121,10 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         case .shuttle: "shuttle-\(slot)"
         default: air == nil ? "crew-\(slot)" : role == .fire ? "fireHeli" : "milHeli" } }
     var deployed: Bool { phase == .onScene || phase == .working }
+    /// Distance left on the committed route.
+    var remaining: CGFloat {
+        guard phase == .rolling else { return deployed ? 0 : .infinity }
+        return route.dropFirst(edge + 1).reduce(lane.length - s) { $0 + $1.length } }
     static let loadWindow = 24.0
     var defaultReserve: UInt8 { role == .kaiju || role == .ufo || role == .shuttle ? 0 : air == nil ? 3 : 2 }
     func position(_ alpha: Double) -> CGPoint {
@@ -652,6 +662,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private var burningBits: [UInt64] = []
     private var pendingWash: [UInt16] = [], washCells: [Int] = []
     private var sporeFlux: [SIMD2<UInt8>] = [], sporeSources: [SIMD2<Float>] = []
+    private var guardianBlocked = 0.0
+    private var closedToGuardian: (origin: CGPoint, clearance: Int, plots: Set<String>)?
     private var deniedWalk: (origin: CGPoint, target: CGPoint, clearance: Int)?
     private(set) var kaijuHome: CityWorldDirector.RouteMetrics
     fileprivate var kaijuStrike: KaijuPose?, kaijuBeamTick = 0
@@ -1091,7 +1103,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 plot.enter(allocated ? .occupied : .vacant, clock.simTime)
             } else if recovered || arrival && (containments[id]?.strength ?? 0) == 0 && needsRepair {
                 plot.enter(.swept, clock.simTime); changing.insert(id)
-            } else if arrival && plot.life == .vacant { plot.enter(.occupied, clock.simTime) }
+            } else if arrival && plot.life == .vacant {
+                plot.enter(plot.razed ? .foundations : .occupied, clock.simTime)
+                if plot.razed { changing.insert(id) } }
             else if strength == 0 && plot.life == .infested { plot.enter(craters[id] != nil ? .impacted : .occupied, clock.simTime) }
             if let duty = plot.duty, !p.isCivic && !plot.locked {
                 plot.retarget(duty)
@@ -1272,6 +1286,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             spills[id] = nil; plot.enter(.surveyed, now); craters[id] = nil; revise(id)
         case .surveyed:
             for i in plot.buildings.indices { plot.buildings[i] = .init(id: plot.buildings[i].id) }
+            plot.razed = true
             plot.enter(plot.allocated ? .foundations : .vacant, now)
             revise(id); field.markDecals()
         case .foundations where !plot.allocated: plot.enter(.vacant, now); revise(id); changing.remove(id)
@@ -1365,17 +1380,16 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             for id in changing.sorted() where plots[id]?.life == .swept && containments[id] == nil {
                 guard let o = field.ordinal[id], let center = field.bounds[id]?.cityCenter else { continue }
                 // An idle site's inspection need not wait for a reconstruction convoy.
-                // Compare arrival at the lot, not the guardian's accumulated route
-                // (which includes earlier work and can keep growing on each replan).
                 if let guardian = crews.first(where: { $0.role == .golem && $0.plot == id && $0.phase != .idle && $0.phase != .returning }) {
-                    let speed = CGFloat(guardian.body.kind.vmax)
                     let flight = 1.75 + max(1.5, air.home.cityDistance(center) / 14)
-                    let walk = max(0, field.plotRects[Int(o)].cityDistance(to: guardian.position(1)) - CityScale.titanReach) / speed
-                    // Ground and air approaches run concurrently. Give a
-                    // committed guardian first claim, but don't charge the
-                    // lot for a flight twice just because the base is distant.
-                    if let plot = plots[id], (walk <= flight || craters[id] != nil || plot.allocated),
-                       now - plot.since < max(walk, flight) { continue }
+                    // The guardian walks around the bay, so measure the route it
+                    // is on, not the open water between it and the lot.
+                    let walk = Double(guardian.remaining / CGFloat(guardian.body.kind.vmax))
+                    // Give a committed guardian first claim, but only while it
+                    // can be there within one recovery tour of the aircraft.
+                    let patience = flight + Crew.loadWindow
+                    if let plot = plots[id], walk <= (craters[id] != nil || plot.allocated ? patience : flight),
+                       now - plot.since < patience { continue }
                 }
                 consider(o, center, 2 + log1p((now - plots[id]!.since) / 15)) }
             for b in motion.remains where b.target < 0 && b.plot > 0 {
@@ -1607,7 +1621,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 return d <= reach || d <= reach + 3 && field.walkerDepth(point) < 0.5 }
             if !possible { deniedWalk = (origin, target, field.clearanceRevision); return [] }
         }
-        var path = CityPathGraph.walkerRoute(from: origin, to: target, role: .golem, field: field)
+        let motion = motion, field = field
+        var path = CityPathGraph.walkerRoute(from: origin, to: target, role: .golem, field: field, kaijuSweep: {
+            motion.titanWalkable(from: $0, to: $1, field: field) })
         if path.isEmpty { deniedWalk = (origin, target, field.clearanceRevision); return [] }
         guard let i = path.firstIndex(where: { $0.end.cityDistance(target) <= reach }) else {
             return path.last.map({ $0.end.cityDistance(target) <= reach + 3 }) == true ? path : [] }
@@ -1617,11 +1633,28 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         path.append(.init(e.start, e.point(distance), reversing: false))
         return path
     }
+    private func needsGuardian(_ id: String, _ cell: Int) -> Bool {
+        guard let ord = field.ordinal[id] else { return false }
+        return plots[id]?.life == .swept || field.rubble[cell] > 0 || field.scorch[cell] > 0 || field.blight[cell] > 0
+            || motion.remains.contains { $0.plot == ord && $0.target < 0 } }
+    /// Pick the next job from where the guardian stands, keeping the way it came for the walk home.
+    private mutating func redirect(_ c: inout Crew, _ now: Double) {
+        let p = c.position(1)
+        guard let next = golemTarget(from: p) else { c.depart(now); return }
+        let lanes = golemRoute(from: p, to: next.point)
+        guard !lanes.isEmpty else { c.depart(now); return }
+        var traveled = Array(c.route.prefix(c.edge))
+        if c.route.indices.contains(c.edge), c.route[c.edge].start != p { traveled.append(.init(c.route[c.edge].start, p, reversing: false)) }
+        c.mission.assign(next.cell)
+        (c.target, c.plot, c.since) = (next.cell, next.plot, now)
+        c.approach(traveled + lanes, nearby: false, from: traveled.count) }
     private func golemTarget(from origin: CGPoint) -> (point: CGPoint, cell: Int, plot: String)? {
         var best: (point: CGPoint, cell: Int, plot: String)?, score = CGFloat.zero
+        let closed = closedToGuardian.flatMap { $0.origin == origin && $0.clearance == field.clearanceRevision ? $0.plots : nil }
         func consider(_ p: CGPoint, _ i: Int, _ ord: UInt16, _ pressure: CGFloat) {
             guard ord > 0, !field.islandOrd[Int(ord)] else { return }
             let id = field.plotIDs[Int(ord) - 1]
+            if closed?.contains(id) == true { return }
             // Recovery can dispatch the golem while the old cordon is still being dismantled.
             if let zone = containments[id] {
                 guard zone.recovered, plots[id]?.life == .swept, plots[id]?.locked == false else { return }
@@ -1818,7 +1851,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             }
         }
         bio += Double(zombies)
-        for zone in containments.values { bio += 8 * zone.strength }
+        for id in containments.keys.sorted() { bio += 8 * containments[id]!.strength }
         let tow = Double(wrecks.count), utility = Double(utilityCalls.count) + 0.3 * Double(remains)
         var fireRank = 0.0, bioRank = 0.0
         let isolatedFire = fires.contains { field.islands.contains($0.plotID) }
@@ -1849,9 +1882,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             crews[k].urgency = CitySkyOmens.phi(2 * max(0, pull))
         }
     }
-    private func loading(_ c: inout Crew, _ now: Double) -> Bool { if motion.hasCargo(c.slot) { return true }
+    private func loading(_ c: inout Crew, _ now: Double) -> Bool {
+        // A bearer who cannot reach the body must not keep the whole squad there.
+        if motion.hasCargo(c.slot) { c.onTask = c.onTask ?? now; return now - c.onTask! < Crew.loadWindow }
+        guard let medic = motion.bodies.first(where: { $0.slot == c.slot && $0.kind == .hazmat && $0.hp > 0 }) else {
+            c.onTask = nil; return motion.recovers(c, field) }
+        guard medic.load != 2 else { return false }
         // Orders run after dispatch. Give the medic a full settle interval before closing the doors.
-        guard motion.bodies.contains(where: { $0.slot == c.slot && $0.kind == .hazmat && $0.hp > 0 && $0.load != 2 }) else { return false }
         c.onTask = c.onTask ?? now; return now - c.onTask! < 2 }
     private mutating func stepAbyss() {
         let dt = WorldClock.dt, level = cthulhuRise * max(0.5, omenTarget.abyssLevel)
@@ -1967,7 +2004,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             defer { if c.phase == .idle { c.reserve = c.defaultReserve; c.deployedMask = 0 }; crews[k] = c }
             // A parked crew has no remaining interpolation debt. Never replay the final
             // approach while responders are walking around the truck.
-            c.prevS = c.s
+            c.prevS = c.s; c.clearing = nil
             if c.role.isWalker { c.body.prev = c.body.p }
             if c.role == .shuttle { if var air = c.air { shuttle(&c, &air, taken: &taken); c.air = air }; continue }
             if var air = c.air { sortie(&c, &air)
@@ -2017,7 +2054,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         return reachable(cell, wreck.id)
                     }
                 case .golem:
-                    call = golemTarget(from: c.position(1)).map { ($0.cell, $0.plot) }
+                    // The titan needs wide streets. A site it cannot reach must not keep it from the next one.
+                    let origin = c.position(1)
+                    call = golemTarget(from: origin).flatMap { next in
+                        planned = golemRoute(from: origin, to: next.point)
+                        if planned?.isEmpty == false { return (next.cell, next.plot) }
+                        if closedToGuardian?.origin != origin || closedToGuardian?.clearance != field.clearanceRevision {
+                            closedToGuardian = (origin, field.clearanceRevision, []) }
+                        closedToGuardian?.plots.insert(next.plot)
+                        return nil }
                 case .utility:
                     call = utilityCalls.cityFirst { id in
                         guard safeToRepair(id), let center = field.bounds[id]?.cityCenter, let i = field.index(center) else { return nil }
@@ -2073,18 +2118,25 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if c.route.isEmpty { c.phase = .idle } else {
                     let prior = c
                     Locomotion.step(&c, at: now, motion: motion, field: field)
+                    if c.role == .golem {
+                        let p = c.position(1), held = prior.position(1).cityDistance(p) < 0.001, stride = c.body.desired * Float(WorldClock.dt)
+                        guardianBlocked = held ? guardianBlocked + WorldClock.dt : 0
+                        if held { c.clearing = .disc(.init(x: p.x + CGFloat(stride.x), y: p.y + CGFloat(stride.y)), CityScale.titanRadius + Locomotion.giantClearance) }
+                        // The walk is long. Shuttles can finish the job first, and a closed street can end it.
+                        if c.phase == .rolling, guardianBlocked >= KaijuPatrol.breath || clock.step.isMultiple(of: 16) && !needsGuardian(c.plot, c.target) {
+                            guardianBlocked = 0; redirect(&c, now) } }
                     if let hull = c.groundHull(1) {
                         // Reject distant positions before loading controller/route data
                         // or testing the oriented hull. Street rosters can be very large.
                         let extent = (hull.style.length + hull.style.width) / 2 + 0.02
-                        func blocks(_ bodies: [Locomotion.Body], zombiesOnly: Bool = false) -> Bool {
+                        func blocks(_ bodies: [Locomotion.Body], zombies: Bool? = nil) -> Bool {
                             for j in bodies.indices {
                                 let p = bodies[j].p, radius = bodies[j].kind.trait.radius
                                 let limit = extent + 2 * CGFloat(radius)
                                 guard abs(CGFloat(p.x) - hull.center.x) <= limit, abs(CGFloat(p.y) - hull.center.y) <= limit,
                                       bodies[j].surface == .ground, !bodies[j].winching,
-                                      !zombiesOnly || bodies[j].kind == .zombie && bodies[j].vitality > 0 else { continue }
-                                if hull.push(p, radius: radius) != p { return true }
+                                      zombies.map({ $0 == (bodies[j].kind == .zombie && bodies[j].vitality > 0) }) != false else { continue }
+                                if hull.push(p, radius: radius - 0.002) != p { return true }
                             }
                             return false }
                         if blocks(motion.table.active) || blocks(motion.table.street) {
@@ -2093,9 +2145,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                             // for the outbreak to end. The truck must retrace only the edges it drove.
                             let blockedDock = c.phase == .rolling && c.role == .military && c.thermal == nil
                                 && c.edge == c.route.count - 1 && c.edge == prior.edge + 1
+                            let people = blocks(motion.table.street) || blocks(motion.table.active, zombies: false)
                             c = prior
+                            if people { c.clearing = .hull(hull) }
                             if blockedDock, let stand = c.groundHull(1), routes.permitsStop(stand),
-                               blocks(motion.table.active, zombiesOnly: true) {
+                               blocks(motion.table.active, zombies: true) {
+                                c.clearing = nil
                                 c.route.removeLast(); c.edge = c.route.count; c.prevS = c.s
                                 c.phase = .onScene; c.since = now; c.syncBody() }
                         } } }
@@ -4879,6 +4934,9 @@ extension WorldState {
                     patrol.obstructed = kaijuLure
                     kaijuLure = nil; kaijuStrike = nil; kaijuBeamTick = 0
                     c.phase = .idle; c.relane(before, before); c.edge = 0
+                    // The reserved corridor has to pass through the foot it now rests on.
+                    let bank = kaijuHome.sampleTangent(distance: kaijuHome.projection(of: before)).0
+                    if bank != before { kaijuHome = .init([before.cityPair, bank.cityPair]) }
                 }
                 if c.phase == .idle { c.travel.cancel(); c.route.removeAll(); c.plot = "" }
             case .onScene, .working: c.phase = .working; kaijuBeamTick += 1
