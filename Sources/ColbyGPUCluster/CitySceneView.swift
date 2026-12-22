@@ -1884,7 +1884,7 @@ extension EngineScene {
     /// Captures step the world themselves, one frame at a time, and find the city's day already under way.
     private let clock = OSAllocatedUnfairLock(initialState: 0.0)
     private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
-    private static let warmth = 30.0
+    private nonisolated static let warmth = 30.0
     private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
         if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp() }
         clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }

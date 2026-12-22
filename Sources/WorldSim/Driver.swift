@@ -4,7 +4,7 @@ import simd
 import VoxelEngine
 
 /// The land people live on: its bounds and points known to be on a street. Everywhere reachable from those is walkable.
-public struct CityGround: Sendable, Equatable {
+public struct SimGround: Sendable, Equatable {
     public var low, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64
     public init(low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64 = 1) { (self.low, self.high, self.streets, self.seed) = (low, high, streets, seed) }
 }
@@ -26,7 +26,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         public var calendar: @Sendable () -> Double
         /// A finished step: show it from `time` on, blended over `duration` seconds; zero is a cut. On the simulation's queue.
         public var show: @Sendable (_ world: any Simulation, _ time: Double, _ duration: Double) -> Void
-        public var make: @Sendable (any Solids, CityGround) -> any Simulation = { CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2) }
+        public var make: @Sendable (any Solids, SimGround) -> any Simulation = { CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2) }
         public init(now: @escaping @Sendable () -> Double, calendar: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) * 1e-9 },
                     show: @escaping @Sendable (any Simulation, Double, Double) -> Void) { (self.now, self.calendar, self.show) = (now, calendar, show) }
     }
@@ -34,12 +34,12 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, built = 0.0, bytes = 0, solidBytes = 0, population = 0 }
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
-        var truth: Truth?, cues: [Cue] = [], ground: CityGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
+        var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool
 
     // Only on `queue`.
     private let solids: SolidWorld
-    private var world: (any Simulation)?, ground: CityGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0
+    private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0
 
     /// `automatic` keeps time by itself. Otherwise time passes in `catchUp`, for captures.
     public convenience init(_ hooks: Hooks, automatic: Bool = true) { self.init(hooks, solids: SolidWorld(), automatic: automatic) }
@@ -70,7 +70,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func tell(_ truth: Truth) { inbox.withLockUnchecked { $0.truth = truth } }
     public func play(_ cue: Cue) { inbox.withLockUnchecked { $0.cues.append(cue) } }
     /// Another ground is another city: its people start afresh.
-    public func settle(on ground: CityGround) { inbox.withLockUnchecked { $0.ground = ground } }
+    public func settle(on ground: SimGround) { inbox.withLockUnchecked { $0.ground = ground } }
     /// The part of the ground in view. It changes what is drawn, never what happens.
     public func look(at window: (low: SIMD2<Float>, high: SIMD2<Float>)?) { inbox.withLockUnchecked { $0.focus = window } }
 
@@ -95,7 +95,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func catchUp() { queue.sync { beat() } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
-        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: CityGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?)
+        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?)
         guard let mail = inbox.withLockUnchecked({ b -> Mail? in guard b.visible else { return nil }
             // Until there is a world to act in, cues wait.
             defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = [] } }
