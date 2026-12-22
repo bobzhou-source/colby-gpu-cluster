@@ -41,6 +41,9 @@ public final class Portals {
         return b
     }
 
+    func doorCount(_ size: SizeClass) -> Int { doors[Int(size.rawValue)].reduce(0) { $0 + $1.count } }
+    func regionCount(_ size: SizeClass) -> Int { islands[Int(size.rawValue)].count }
+
     // MARK: Asking
 
     @inline(__always) private func global(_ n: Int, _ c: Int) -> Int {

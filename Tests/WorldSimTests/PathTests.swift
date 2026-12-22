@@ -51,7 +51,16 @@ private struct Dice { var state: UInt64
     mutating func below(_ n: Int) -> Int { Int(next() % UInt64(n)) }
     mutating func pick(_ r: ClosedRange<Float>) -> Float { r.lowerBound + (r.upperBound - r.lowerBound) * Keyed.unit(next()) } }
 
+/// Counts every allocation of the process through the system's own logging hook.
+private nonisolated(unsafe) var counted = 0
+private func hook(_ on: Bool) {
+    typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
+    let slot = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger")!.assumingMemoryBound(to: Logger?.self)
+    slot.pointee = on ? { kind, _, _, _, _, _ in if kind & 2 != 0 { counted += 1 } } : nil
+}
+
 final class PathTests: XCTestCase {
+    private static let spots: [[SIMD3<Float>]] = (0..<7).map { [[Float(60 + $0), 199, 0]] }
     private static let side: Float = 16
 
     private static func box(_ dice: inout Dice) -> Yard.Block {
@@ -166,8 +175,7 @@ final class PathTests: XCTestCase {
                 var there: [Int32: Int] = [:], back: [Int: Int32] = [:]
                 for (k, n) in nodes.enumerated() {
                     let i = portals.island(n, size)
-                    if i < 0 || there[i, default: b.patch[k]] != b.patch[k] || back[b.patch[k], default: i] != i { wrong += 1
-                        if wrong < 4 { print("DEBUG world", seed, size, b.places[k], "node", n, "island", i, "patch", b.patch[k], "patch size", b.patch.filter { $0 == b.patch[k] }.count, "expected", back[b.patch[k]] ?? -9, "fit", n < 0 ? 0 : s.fit[n], "open", n < 0 ? 0 : s.open[n*3+Int(size.rawValue)], "floors", (0..<4).map { let m = s.node(b.places[k].x, b.places[k].y, rank: $0); return m < 0 ? -99 : Float(s.floor[m]) / 64 }, "ways", b.ways[k].map { b.places[$0] }) } }
+                    if i < 0 || there[i, default: b.patch[k]] != b.patch[k] || back[b.patch[k], default: i] != i { wrong += 1 }
                     there[i] = b.patch[k]; back[b.patch[k]] = i
                 }
                 // And the route itself, for a few pairs.
@@ -200,8 +208,8 @@ final class PathTests: XCTestCase {
             return feet.map { y.support(p + $0).z }.max()! }
         var p = f.surface.position(of: start, size: size)
         for _ in 0..<4000 {
-            guard let h = f.heading(from: p, goal: goal, size: size) else { print("DEBUG nil at", p, "from", last); return false }
-            if h == .zero { return f.distance(from: p, goal: goal, size: size) == 0 }; last = p; turns = (turns.1, turns.2, h)
+            guard let h = f.heading(from: p, goal: goal, size: size) else { return false }
+            if h == .zero { return f.distance(from: p, goal: goal, size: size) == 0 }
             p.x += h.x * stride; p.y += h.y * stride
             if size == .giant { // Too tall for the capsule test: he must stay on cells where his boots fit.
                 let n = f.surface.own(p, size); if n < 0 { return false }
@@ -209,11 +217,10 @@ final class PathTests: XCTestCase {
             p.z = ground([p.x, p.y, p.z + rule.over + 0.05])
             var slack: Float = 0.001
             while slack < 0.2, !y.free([p.x, p.y, p.z + rule.over], rule.radius, rule.height - rule.over, slack: slack) { slack += 0.01 }
-            if slack - 0.001 > deepest { deepest = slack - 0.001; print("DEBUG touch", deepest, p, turns, last) }
+            deepest = max(deepest, slack - 0.001)
         }
-        print("DEBUG stuck at", p, turns); return false
+        return false
     }
-    private var last = SIMD3<Float>.zero, turns = (SIMD2<Float>.zero, SIMD2<Float>.zero, SIMD2<Float>.zero)
 
     func testEveryDirectionLeadsToTheGoalWithoutEnteringASolid() {
         var deepest: Float = 0, walks = 0, lost = 0, refused = 0
@@ -227,7 +234,7 @@ final class PathTests: XCTestCase {
                 f.prepare(goal, size); f.refresh(y, work: .max)
                 for _ in 0..<12 {
                     let n = nodes[dice.below(nodes.count)], there = f.portals.island(n, size) == f.portals.island(end, size)
-                    if there { walks += 1; let was = deepest; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1; if lost < 12 { print("DEBUG lost", seed, size, s.position(of: n, size: size), "to", s.position(of: end, size: size)) } }; if deepest > was { print("DEBUG deeper", deepest, seed, size, s.position(of: n, size: size)) } }
+                    if there { walks += 1; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1 } }
                     else { refused += 1; XCTAssertNil(f.heading(from: s.position(of: n, size: size), goal: goal, size: size)) }
                 }
             }
@@ -328,6 +335,39 @@ final class PathTests: XCTestCase {
         XCTAssertNotNil(f.heading(from: south, goal: goal, size: .person))
     }
 
+    func testADoorwayIsFoundWhereverItLiesOnTheLattice() {
+        var found: [(Float, Int)] = []
+        for width: Float in [0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.4, 1.8] {
+            var n = 0
+            for k in 0..<50 { let y = Yard(), a = 6 + Float(k) * 0.0213, wall = 7.8 + Float(k % 7) * 0.09
+                y.boxes = [.init(low: [-1, wall, -1], high: [a, wall + 0.4, 3]), .init(low: [a + width, wall, -1], high: [17, wall + 0.4, 3])]
+                if Portals(surface: Self.surface(y)).connected([3, 3, 0], [3, 13, 0], .person) { n += 1 } }
+            found.append((width, n))
+            // On a lattice of half a unit a door less than twice a body's width can be missed. Never one of 1.2 or more.
+            if width >= 1.2 { XCTAssertEqual(n, 50, "door \(width) wide") }
+        }
+        print("PATHS doorways found of 50, by width: \(found)")
+    }
+
+    func testAnswersDoNotDependOnWhoAsksFirst() {
+        let (w, f) = Self.city(), (_, g) = Self.city()
+        let spots = (0..<4000).map { SIMD3<Float>(Float($0 % 200), Float($0 * 7 % 250), 0) }, ends: [SIMD3<Float>] = [[80, 200, 0], [40, 23, 0], [158, 60, 0]]
+        let a = ends.map { f.goal([$0]) }, b = ends.map { g.goal([$0]) }
+        for step in 0..<20 {
+            var alone = spots.indices.map { f.heading(from: spots[$0], goal: a[$0 % 3], size: $0 % 50 == 0 ? .giant : .person) }
+            nonisolated(unsafe) let paths = g
+            let together = [SIMD2<Float>?](unsafeUninitializedCapacity: spots.count) { out, n in
+                nonisolated(unsafe) let out = out
+                DispatchQueue.concurrentPerform(iterations: 8) { t in for i in stride(from: 7 - t, to: spots.count, by: 8) {
+                    (out.baseAddress! + i).initialize(to: paths.heading(from: spots[i], goal: b[i % 3], size: i % 50 == 0 ? .giant : .person)) } }
+                n = spots.count }
+            XCTAssertEqual(alone, together, "step \(step)"); alone.removeAll()
+            if step == 9 { w.place(low: [76, 120, -1], high: [84, 121, 3], material: .stone, instance: 5000) }
+            f.refresh(w, work: 60_000); g.refresh(w, work: 60_000)
+        }
+        XCTAssertNotEqual(f.heading(from: [100, 23, 0], goal: a[1], size: .person), .zero)
+    }
+
     func testTheUpperFloorIsReachedByTheStair() {
         let (_, f) = Self.city(), plot = BoxWorld().plots[Int(BoxWorld.twoStoreyID)]
         let up = SIMD3(plot.high.x - 6, plot.high.y - 4, BoxWorld.upperFloor), down = SIMD3(up.x, up.y, 0)
@@ -375,12 +415,13 @@ final class PathTests: XCTestCase {
         return StreetPlan(junctions: n * n, lanes: lanes, crossings: zebras, bays: bays)
     }
 
-    func testTrafficNeverClashesAndNobodyWaitsForEver() {
+    func testTrafficNeverClashesAndNobodyWaitsForEver() { traffic(share: 2, steps: 40_000, trips: 1500); traffic(share: 3, steps: 25_000, trips: 1000) }
+    private func traffic(share: Int, steps: Int, trips least: Int) {
         let t = Lanes(plan: Self.streets(5)), bays = t.plan.bays.count
         var dice = Dice(state: 4), rows: [Int32] = [], trips = 0, longest: Int32 = 0, onStripes = 0
-        for b in stride(from: 0, to: bays, by: 2) { rows.append(t.add(length: b % 6 == 0 ? 2.6 : 2.1, width: 0.9, bay: Int32(b))!) }
+        for b in 0..<bays where b % 4 < share { rows.append(t.add(length: b % 6 == 0 ? 2.6 : 2.1, width: 0.9, bay: Int32(b))!) }
         var still = Array(repeating: 0, count: rows.count), last = rows.map { t.pose($0)!.place }
-        for step in 0..<40_000 {
+        for step in 0..<steps {
             for (k, i) in rows.enumerated() {
                 if t.cars[Int(i)].place == .bay, dice.below(60) == 0 { if t.park(i, in: Int32(dice.below(bays))) { trips += 1; t.setEmergency(i, dice.below(12) == 0) } }
                 let c = t.cars[Int(i)], p = t.pose(i)!.place
@@ -401,8 +442,8 @@ final class PathTests: XCTestCase {
             if step % 7 == 0 { for l in t.plan.lanes.indices { let on = t.cars.filter { $0.place == .lane && $0.lane == Int32(l) }.sorted { $0.station < $1.station }
                 for (a, b) in zip(on, on.dropFirst()) where b.station - a.station < (a.length + b.length) / 2 - 0.01 { return XCTFail("overlap on lane \(l) at \(step): \(a) \(b)") } } }
         }
-        print("PATHS traffic: \(rows.count) cars, \(trips) trips in 40,000 steps, longest stand \(longest) steps, \(onStripes) car steps on stripes in use")
-        XCTAssertGreaterThan(trips, 1500); XCTAssertLessThan(longest, 1800); XCTAssertEqual(onStripes, 0)
+        print("PATHS traffic: \(rows.count) cars for \(bays) bays, \(trips) trips in \(steps) steps, longest stand \(longest) steps, \(onStripes) car steps on stripes in use")
+        XCTAssertGreaterThan(trips, least); XCTAssertLessThan(longest, 1800); XCTAssertEqual(onStripes, 0)
     }
 
     func testAnEmergencyGoesFirstAndAShutLaneIsLeftOut() {
@@ -460,7 +501,7 @@ final class PathTests: XCTestCase {
         }
         // Fifty buildings, bodies anywhere on the streets, sorted by unit bin as the store's grid hands them out.
         var dice = Dice(state: 1)
-        let homes = (0..<50).map { _ in f.goal([s.position(of: street[dice.below(street.count)], size: .person)]) }
+        let ends = (0..<50).map { _ in s.position(of: street[dice.below(street.count)], size: .person) }, homes = ends.map { f.goal([$0]) }
         for g in homes { f.prepare(g, .person) }; f.refresh(w, work: .max)
         print("BENCH realistic day, 50 buildings: \(f.bytes / 1024) KB in all")
         var bodies = (0..<20_000).map { _ in (s.position(of: street[dice.below(street.count)], size: .person), homes[dice.below(50)]) }
@@ -468,17 +509,34 @@ final class PathTests: XCTestCase {
         var sink = SIMD2<Float>.zero
         let airy = bodies.filter { let n = s.own($0.0, .person); return s.open[n * 3] == 255 && s.fit[n] & 8 != 0 }.count
         print("BENCH bodies with room all round: \(airy) of 20,000")
-        let calls = { () -> Int in var stats = malloc_statistics_t(); malloc_zone_statistics(nil, &stats); return Int(stats.blocks_in_use) }
-        let blocks = calls(); for i in 0..<20 { f.move(far, to: [[Float(60 + i % 9), 199, 0]]); f.refresh(w, work: 20_000); _ = ask() }
-        print("BENCH heap blocks kept after 20 warm steps: \(calls() - blocks)")
+        for i in 0..<9 { f.move(far, to: [[Float(60 + i), 199, 0]]); for _ in 0..<8 { f.refresh(w, work: 20_000) } }
+        _ = Self.spots; counted = 0; hook(true)
+        for i in 0..<40 { if i % 5 == 0 { f.move(far, to: Self.spots[i % 7]) }; f.refresh(w, work: 20_000); for (p, g) in bodies.prefix(2000) where f.heading(from: p, goal: g, size: .person) == nil { counted += 1000 } }
+        hook(false); print("BENCH allocations in 40 warm steps with 8 goals moved: \(counted)")
         print("BENCH 20,000 lookups, any order, 50 goals:", ms(31) { sink += ask() })
         bodies.sort { (Int($0.0.y), Int($0.0.x)) < (Int($1.0.y), Int($1.0.x)) }
         print("BENCH 20,000 lookups, sorted, 50 goals:", ms(31) { sink += ask() })
         for i in bodies.indices { bodies[i].1 = homes[i % 3] }
         print("BENCH 20,000 lookups, sorted, 3 goals:", ms(31) { sink += ask() })
+        // What routes over portals would cost instead: longer ways.
+        var longer: [Float] = [], out: [SIMD3<Float>] = []
+        for k in 0..<300 { let g = homes[k % 50], p = s.position(of: street[dice.below(street.count)], size: .person), whole = f.distance(from: p, goal: g, size: .person)!
+            guard whole > 10, f.portals.route(from: p, to: ends[k % 50], size: .person, into: &out) else { continue }
+            var sum: Float = 0; for (a, b) in zip(out, out.dropFirst()) { let d = abs(b - a); sum += max(d.x, d.y) + 0.4 * min(d.x, d.y) }
+            longer.append(sum / whole) }
+        longer.sort(); print("BENCH portal route against field, same measure: median \(longer[longer.count / 2]), worst tenth \(longer[longer.count * 9 / 10]), worst \(longer.last!)")
+        print("BENCH doors for people: \(f.portals.doorCount(.person)), regions \(f.portals.regionCount(.person))")
+        print("BENCH giant's route over the bay:", ms(31) { _ = f.portals.route(from: [80, 50, 0], to: [80, 200, 0], size: .giant, into: &out) }, "corners \(out.count)")
+        // An outbreak on top: safety, prey, posts, bridgeheads; measured and wary of crowds. Two for giants.
+        let mass = (0..<8).map { _ in f.goal([s.position(of: street[dice.below(street.count)], size: .person)], crowded: true, measured: true) }
+        for g in mass { f.prepare(g, .person) }; for g in mass.prefix(2) { f.prepare(g, .giant) }; f.refresh(w, work: .max)
+        print("BENCH outbreak, 50 buildings + 8 mass goals + 2 for giants: \(f.bytes / 1024) KB in all")
+        let grid = SpatialGrid(low: [0, 0], high: [200, 250], capacity: 20_000), store = Store(capacity: 20_000)
+        for (p, _) in bodies { _ = store.spawn(.civilian, at: [p.x, p.y], height: 0) }; grid.build(store.columns, rows: store.rows)
+        print("BENCH counting the crowd into prices:", ms(9) { f.weigh(grid) }); f.refresh(w, work: .max)
         // Edits with every field live.
         var n = 0
-        print("BENCH hole in a wall, 51 fields repaired:", ms(15) { let p = w.plots[(n * 7) % 40]; n += 1
+        print("BENCH hole in a wall, 61 fields repaired:", ms(15) { let p = w.plots[(n * 7) % 40]; n += 1
             w.apply(.sphere(center: [p.low.x + 3, p.low.y, 0.5], radius: 0.8, char: false), to: InstanceID((n - 1) * 7 % 40)); f.refresh(w, work: .max) })
         print("BENCH one whole tile:", ms(15) { n += 1; w.place(low: [Float(8 * (n % 20)) + 0.6, 0.6, 5], high: [Float(8 * (n % 20)) + 7.4, 7.4, 5.1], material: .wood, instance: 9000); f.surface.update(w) })
         print("BENCH sink \(sink.x.isFinite)")
