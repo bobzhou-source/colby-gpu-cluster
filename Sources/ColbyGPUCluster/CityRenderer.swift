@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreText
+import VoxelEngine
 import SwiftUI
 import simd
 private typealias Anchor3D = CityWorldAnchor
@@ -256,6 +257,8 @@ final class CityMotionPacker {
 
 struct CityInk {
   fileprivate var motion: CityMotionPacker?
+  /// The engine's canvas, when it draws this ink. Every operation is then handed on, and nothing below touches Quartz.
+  private var canvas: InkCanvas? { surface.canvas }
   fileprivate var bitmap: CGContext { surface.raw }
   fileprivate func redirect(_ target: CGContext, _ draw: (inout Self) -> Void) {
     var tile = Self(surface: Surface(target), displayScale: displayScale, transform: transform, opacity: opacity, blendMode: blendMode)
@@ -268,37 +271,30 @@ struct CityInk {
   }
   func sealMotion() { motion?.maskForeground(surface.raw) }
   private final class Clip {
-    let parent: Clip?, shape: CGPath, transform: CGAffineTransform, style: FillStyle, inverse: Bool
+    let parent: Clip?, link: InkClip
     init(_ parent: Clip?, _ shape: CGPath, _ transform: CGAffineTransform, _ style: FillStyle, _ inverse: Bool) {
-      self.parent = parent; self.shape = shape; self.transform = transform; self.style = style; self.inverse = inverse
+      self.parent = parent
+      link = InkClip(parent?.link, InkClipStep(path: shape, t: transform, evenOdd: style.isEOFilled, antialias: style.isAntialiased, inverse: inverse))
     }
     func matches(_ other: Clip?) -> Bool {
       guard let other else { return false }
       if self === other { return true }
-      return inverse == other.inverse && style == other.style && transform == other.transform
-        && (shape === other.shape || shape == other.shape)
+      let a = link.step, b = other.link.step
+      return a.inverse == b.inverse && a.evenOdd == b.evenOdd && a.antialias == b.antialias && a.t == b.t
+        && (a.path === b.path || a.path == b.path)
         && (parent == nil ? other.parent == nil : parent!.matches(other.parent))
     }
     func install(_ raw: CGContext) {
       parent?.install(raw)
       raw.saveGState()
-      raw.concatenate(transform)
-      raw.setShouldAntialias(style.isAntialiased)
-      if inverse {
-        raw.addRect(raw.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1))
-        raw.addPath(style.isEOFilled ? shape : shape.normalized(using: .winding))
-        raw.clip(using: .evenOdd)
-      } else {
-        raw.addPath(shape)
-        raw.clip(using: style.isEOFilled ? .evenOdd : .winding)
-      }
-      raw.concatenate(transform.inverted())
+      link.step.install(raw)
     }
   }
   private final class Surface {
-    let raw: CGContext
+    let raw: CGContext!, canvas: InkCanvas?
     private var current: Clip?
-    init(_ raw: CGContext) { self.raw = raw }
+    init(_ raw: CGContext) { self.raw = raw; canvas = nil }
+    init(_ canvas: InkCanvas) { raw = nil; self.canvas = canvas }
     func apply(_ target: Clip?) {
       if target == nil && current == nil { return }
       if let target, target.matches(current) { return }
@@ -329,6 +325,12 @@ struct CityInk {
   static func layer(size: CGSize, scale: CGFloat, pool: CityLayerImage.Pool, _ paint: (inout Self) -> Void) -> CityLayerImage? {
     CityLayerImage(size: size, scale: scale, pool: pool) { paintBitmap($0, scale: scale, display: scale, paint) }
   }
+  /// Paint into an engine layer instead of a bitmap.
+  static func engine(_ canvas: InkCanvas, display: CGFloat, _ paint: (inout Self) -> Void) {
+    var ink = Self(surface: Surface(canvas), displayScale: display)
+    paint(&ink)
+  }
+  private var pen: InkPen { .init(t: transform, opacity: opacity, blend: blendMode, clip: mask?.link) }
   private static func paintBitmap(_ raw: CGContext, scale: CGFloat, display: CGFloat?, _ paint: (inout Self) -> Void) {
     raw.interpolationQuality = .none
     raw.translateBy(x: 0, y: CGFloat(raw.height))
@@ -350,7 +352,7 @@ struct CityInk {
   private func render(_ draw: (CGContext) -> Void) {
     guard opacity > 0 else { return }
     surface.apply(mask)
-    let raw = surface.raw
+    let raw = surface.raw!
     raw.saveGState()
     raw.concatenate(transform)
     if opacity != 1 { raw.setAlpha(opacity) }
@@ -359,6 +361,12 @@ struct CityInk {
     raw.restoreGState()
   }
   func drawLayer(_ paint: (inout Self) -> Void) {
+    if let canvas {
+      canvas.beginLayer()
+      var nested = self
+      paint(&nested)
+      return canvas.endLayer()
+    }
     surface.apply(nil)
     surface.raw.beginTransparencyLayer(auxiliaryInfo: nil)
     var nested = self
@@ -368,6 +376,16 @@ struct CityInk {
   }
   func fill(_ path: Path, with ink: Shading, style: FillStyle = .init()) {
     guard !path.isEmpty else { return }
+    if let canvas {
+      let shape = path.cgPath, eo = style.isEOFilled, aa = style.isAntialiased
+      switch ink {
+      case .color(let color): canvas.fill(shape, pen, evenOdd: eo, antialias: aa, color: CGContext.Pigment.rgba(color))
+      case let .tiledImage(image, origin, scale): canvas.tiled(shape, pen, evenOdd: eo, antialias: aa, image: image, origin: origin, tileScale: scale)
+      case let .linearGradient(gradient, start, end):
+        canvas.gradient(shape, pen, evenOdd: eo, antialias: aa, from: start, to: end, stops: gradient.stops.map { (CGContext.Pigment.rgba($0.color), $0.location) })
+      }
+      return
+    }
     render { raw in
       raw.setShouldAntialias(style.isAntialiased)
       raw.addPath(path.cgPath)
@@ -391,6 +409,7 @@ struct CityInk {
     }
   }
   func draw(_ image: CGImage, in rect: CGRect, interpolation: CGInterpolationQuality = .none) {
+    if let canvas { return canvas.image(image, in: rect, pen, quality: interpolation) }
     render { raw in
       if interpolation != .none { raw.interpolationQuality = interpolation }
       raw.translateBy(x: rect.minX, y: rect.maxY)
@@ -405,9 +424,10 @@ struct CityInk {
   /// Same pixels as `draw(_:in:interpolation:)`, but an image that holds still is resampled only once.
   func draw(_ image: CGImage, source: UInt64, in rect: CGRect, interpolation: CGInterpolationQuality) {
     guard opacity > 0 else { return }
+    if let canvas { return canvas.image(image, source: source, in: rect, pen, quality: interpolation) }
     surface.apply(mask)
     // The image's bottom-left corner and its two edges in device pixels. Tilted decks are sheared, so keep both components.
-    let raw = surface.raw, device = transform.concatenating(raw.ctm), foot = CGPoint(x: rect.minX, y: rect.maxY).applying(device)
+    let raw = surface.raw!, device = transform.concatenating(raw.ctm), foot = CGPoint(x: rect.minX, y: rect.maxY).applying(device)
     let across = CGVector(dx: device.a * rect.width, dy: device.b * rect.width), up = CGVector(dx: -device.c * rect.height, dy: -device.d * rect.height)
     // Specks and sheets larger than a panel gain nothing from a second copy.
     let area = (abs(across.dx) + abs(up.dx)) * (abs(across.dy) + abs(up.dy))
@@ -448,7 +468,7 @@ struct CityInk {
   }
   /// Composite device pixels one to one. The caller has installed the clip.
   private func stamp(_ copy: CGImage, at pixel: CGPoint) {
-    let raw = surface.raw
+    let raw = surface.raw!
     raw.saveGState()
     raw.concatenate(raw.ctm.inverted())
     if opacity != 1 { raw.setAlpha(opacity) }
@@ -461,9 +481,10 @@ struct CityInk {
   /// Paint a group whose `parts` name every input. From its second identical frame the finished layer is replayed.
   func still(_ parts: AnyHashable, covering area: CGRect, _ paint: (inout Self) -> Void) {
     guard opacity > 0 else { return }
-    surface.apply(mask)
-    let raw = surface.raw, device = transform.concatenating(raw.ctm)
     func direct() { var ink = self; paint(&ink) }
+    if canvas != nil { return direct() }
+    surface.apply(mask)
+    let raw = surface.raw!, device = transform.concatenating(raw.ctm)
     guard abs(device.b) + abs(device.c) < 1e-9, opacity == 1, blendMode == .normal else { return direct() }
     let tile = area.applying(device).insetBy(dx: -1, dy: -1).integral.intersection(CGRect(x: 0, y: 0, width: raw.width, height: raw.height))
     guard !tile.isEmpty else { return }
@@ -488,23 +509,25 @@ struct CityInk {
     stamp(copy, at: tile.origin)
   }
   struct ResolvedText {
-    let setter: CTFramesetter
+    let setter: CTFramesetter, string: NSAttributedString
     func measure(in size: CGSize) -> CGSize {
       CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, size, nil)
     }
   }
   func label(_ value: String, _ font: NSFont, _ color: Color) -> ResolvedText {
     let string = NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: NSColor(color)])
-    return ResolvedText(setter: CTFramesetterCreateWithAttributedString(string))
+    return ResolvedText(setter: CTFramesetterCreateWithAttributedString(string), string: string)
   }
   func draw(_ text: ResolvedText, in rect: CGRect) {
-    render { raw in
+    func write(_ raw: CGContext) {
       raw.textMatrix = .identity
       raw.translateBy(x: rect.minX, y: rect.maxY)
       raw.scaleBy(x: 1, y: -1)
       let area = CGPath(rect: CGRect(origin: .zero, size: rect.size).insetBy(dx: -0.25, dy: -0.25), transform: nil)
       CTFrameDraw(CTFramesetterCreateFrame(text.setter, CFRange(), area, nil), raw)
     }
+    if let canvas { return canvas.quartz([text.string, rect.minX, rect.minY, rect.width, rect.height], covering: rect, pen, write) }
+    render(write)
   }
   func draw(_ text: ResolvedText, at point: CGPoint, anchor: UnitPoint = .center) {
     let size = text.measure(in: CGSize(width: 4096, height: 4096))
@@ -518,7 +541,9 @@ private extension CityInk {
   func clipped(_ path: Path) -> Self { var ink = self; ink.clip(to: path); return ink }
   func paint(_ path: Path, _ color: Color) { fill(path, with: .color(color), style: .init(antialiased: false)) }
   func paint(_ rect: CGRect, _ color: Color) { paint(Path(rect), color) }
-  func outline(_ path: Path, _ color: Color, _ width: CGFloat) { render { $0.stroke(path, with: .color(color), lineWidth: width) } }
+  func outline(_ path: Path, _ color: Color, _ width: CGFloat) {
+    if let canvas { return canvas.stroke(path.cgPath, pen, width: width, color: CGContext.Pigment.rgba(color)) }
+    render { $0.stroke(path, with: .color(color), lineWidth: width) } }
   func pixels(_ color: Color, _ build: (inout Path) -> Void) { paint(Path(build), color) }
   var brightened: Self { var ink = self; ink.blendMode = .screen; return ink }
   func translated(_ p: CGPoint) -> Self { var ink = self; ink.translateBy(x: p.x, y: p.y); return ink } }
@@ -616,6 +641,19 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     renderer.finishOverlay(context: &context, overlay: &overlay, pass: pass, titanBounds: titanBounds, palette: palette,
                            refreshState: refreshState, hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
                            bubble: bubble, route: route, tooltipHUD: tooltipHUD, window: window ?? CGRect(origin: .zero, size: size))
+  }
+  /// Names, routes, selection and freshness alone, for the engine: it draws the world, this draws what lies over it.
+  func drawTags(context: inout CityInk, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera: CityCamera, band: ZoomBand,
+                frame: CityFrameState, refreshState: SnapshotRefreshState, selectedPlotID: String?, route: CityRoute?) {
+    let time = reduceMotion ? 0 : frame.beat, display = context.displayScale
+    let field = Frame(sample: sample, frame: frame, time: time, flash: 0, cameraScale: camera.scale, interacting: isInteracting, displayScale: display, outputScale: outputScale)
+    let plan = CityRenderPlan(scape: scape, staticPaths: staticPaths, camera: camera, size: size, band: band), renderer = configured(frame, field)
+    let pass = Pass(frame: frame, field: field, plan: plan, camera: camera, size: size, flash: 0, hover: nil, date: date,
+                    wind: .init(beat: time, speed: 0, gust: 0), painter: renderer, sink: nil, opacity: field.detail.fittings)
+    var world = context, overlay = context
+    world.translateBy(x: camera.translation.width, y: camera.translation.height); world.scaleBy(x: camera.scale, y: camera.scale)
+    renderer.finishOverlay(context: &world, overlay: &overlay, pass: pass, titanBounds: .null, palette: palette, refreshState: refreshState, hoverPoint: nil,
+                           selectedPlotID: selectedPlotID, bubble: nil, route: route, tooltipHUD: [], window: CGRect(origin: .zero, size: size))
   }
   private func finishOverlay(context: inout CanvasInk, overlay: inout CanvasInk, pass: Pass, titanBounds: CGRect, palette: AppPalette,
                              refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?,
@@ -4827,8 +4865,10 @@ extension CityRenderer {
 // MARK: - Screen-space artwork and HUD
 extension CGContext {
   struct Pigment { let value: CGColor
-    static func color(_ color: Color) -> Self { let c = color.resolve(in: EnvironmentValues())
-      return .init(value: CGColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green), blue: CGFloat(c.blue), alpha: CGFloat(c.opacity))) } }
+    static func rgba(_ color: Color) -> SIMD4<Double> { let c = color.resolve(in: EnvironmentValues())
+      return SIMD4(Double(c.red), Double(c.green), Double(c.blue), Double(c.opacity)) }
+    static func color(_ color: Color) -> Self { let c = rgba(color)
+      return .init(value: CGColor(srgbRed: c.x, green: c.y, blue: c.z, alpha: c.w)) } }
   func clip(to shape: Path) { addPath(shape.cgPath)
     clip() }
   func fill(_ shape: Path, with pigment: Pigment) { setFillColor(pigment.value)
