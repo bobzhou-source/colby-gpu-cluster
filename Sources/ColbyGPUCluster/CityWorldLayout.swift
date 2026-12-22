@@ -4559,7 +4559,7 @@ extension CityEngineFeed {
       place(.terrain, "canyon", n, model("canyon.\(name)") { build(size, parts) }, foot(g.foot), scale: g.width / size, snow: snow(s, at: .init(x: g.foot.x, y: g.foot.y)), casts: false, solid: true) } }
   private func snow(_ s: Step, at p: CGPoint) -> UInt8 { UInt8((15 * min(1, s.world.field.surfaceSnow(at: p, grade: s.r.atmosphere.grade))).rounded()) }
   private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
-      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, snow: snow(s, on: c.box.footprint), casts: false, solid: true) } }
+      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
   private func tree(_ s: Step, _ kind: Kind, _ name: String, _ index: Int, _ t: Tree, at p: SIMD3<Float>, formal: Bool = false, tilt: SIMD2<Float> = .zero, local: Tree? = nil) {
     let own = local ?? t, species = CityVoxelTree.model(for: own, lollipop: formal), scale = species.scale(own), field = s.world.field, fixtures = s.world.fixtures
@@ -4634,7 +4634,7 @@ extension CityEngineFeed {
       place(.telemetry, "cable", i, model(key) { var boxes: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] = [], lamps: [SIMD3<Float>] = []
         for (a, b) in zip(line, line.dropFirst()) { let n = max(1, Int((simd_distance(a, b) * u / 3).rounded(.up)))
           for k in 0..<n { let c = ((a + (b - a) * (Float(k) / Float(n)) - first) * u).rounded(.down); boxes.append((c - 1, c + 2, k.isMultiple(of: 2) ? 0x243348 : 0x7690A2, .metal)); if (boxes.count - 1).isMultiple(of: 36) { lamps.append(c) } } }
-        return .sculpt(.solids(boxes)) { s in for c in lamps { s.box(Int(c.x) - 2, Int(c.y) - 2, Int(c.z) - 2, 5, 5, 5, edge.fabric ? 0xFFCE65 : 0x6FEAFF, material: .glass, emission: glow) } } }, first, casts: false) } }
+        return .sculpt(.solids(boxes)) { s in for c in lamps { s.box(Int(c.x) - 1, Int(c.y) - 1, Int(c.z) - 1, 3, 3, 4, edge.fabric ? 0xFFCE65 : 0x6FEAFF, material: .glass, emission: glow) } } }, first, casts: false) } }
   private func pads(_ s: Step) { let field = s.world.field
     for (i, c) in s.world.crews.enumerated() where c.role != .ufo { guard let home = c.air?.home else { continue }
       let width = c.role == .shuttle ? CityPathGraph.Depot.shuttlePadWidth : CityPathGraph.Depot.padWidth

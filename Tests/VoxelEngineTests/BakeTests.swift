@@ -168,6 +168,16 @@ final class BakeTests: XCTestCase {
         XCTAssertGreaterThan(p.evicted, 0); XCTAssertEqual(p.resolve(numbers[0], 0).record, kept); assertShows(p, numbers[0], blocks(house(1, size: 90))[0])
         for m in numbers { XCTAssertEqual(p.resolve(m, 5).level, 5) } }
 
+    /// A plan that `fill` accepts must load completely, and one it refuses must not: whichever buffer is the tight one.
+    func testFillForetellsWhatThePoolCanHold() throws {
+        let dir = try scratch(), url = dir.appendingPathComponent("f"), hollow = (0..<6).map { i in ("frame\(i)", [box(0, 0, 0, 1, 1, 1, UInt32(i)), box(200, 200, 290 + i, 1, 1, 1, 9)]) }, dense = (0..<6).map { ("rubble\($0)", self.rubble(UInt64($0 + 1))) }
+        _ = try BakeFile.write(hollow + dense, to: url)
+        for list in [hollow, dense] { var held = 0, refused = 0
+            for count in 1...6 { let p = try pool(BakeFile(url), megabytes: 2), ns = try list.prefix(count).map { try XCTUnwrap(p.define($0.0, nil)) }, share = p.fill(Dictionary(uniqueKeysWithValues: ns.map { ($0, 0) })); var frame = 0
+                let end = Date(timeIntervalSinceNow: share <= 1 ? 30 : 0.3); repeat { frame += 1; p.keep(shown: [], wanted: ns.map { ($0, 0) }, frame: frame); usleep(500) } while ns.contains { p.resolve($0, 0).level != 0 } && Date() < end
+                let all = ns.allSatisfy { p.resolve($0, 0).level == 0 }; if share <= 0.9 { XCTAssertTrue(all, "\(list[0].0) x\(count), \(share)"); held += 1 }; if share > 1 { XCTAssertFalse(all, "\(list[0].0) x\(count), \(share)"); refused += 1 } }
+            XCTAssertGreaterThan(held, 0, list[0].0); XCTAssertGreaterThan(refused, 0, list[0].0) } }
+
     func testBricksOfARecentFrameAreNotReused() throws {
         let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)
         p.keep(shown: [(a, 0)], wanted: [], frame: 1000)
