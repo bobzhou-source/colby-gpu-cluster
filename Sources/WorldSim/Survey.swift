@@ -9,7 +9,7 @@ import VoxelEngine
 
 public struct SurveyWriter {
     /// Raise it whenever the footing, the surface or the way they are measured changes.
-    public static let version: UInt64 = 1
+    public static let version: UInt64 = 2
     static let magic: UInt64 = 0x5956_5255_5343_4743
     private(set) var body = Data()
     init(reserve: Int) { body.reserveCapacity(reserve) }
