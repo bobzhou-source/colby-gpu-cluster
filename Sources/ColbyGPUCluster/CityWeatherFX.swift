@@ -380,11 +380,8 @@ enum CityWeatherFX {
             mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: pitch), style: hardEdge) } }
     static func showsParticles(_ air: CityAtmosphere, _ detail: CityDetail) -> Bool {
         guard air.precip + air.ash > 0 else { return false }
-        if detail.visible(4 * fxTexel) { return true }
-        // The fastest member of the distribution sets the upper bound on
-        // the projected rain streak, including snow melted near a hot roof.
-        let fastest = 9 - 7.9 * PrecipKernel.morph(1, air.coldness)
-        return air.precip > 0 && detail.visible(fastest * 0.065 * IsoProjection.fz)
+        // Rain draws a readable streak at any distance; snow and ash need room for a flake.
+        return detail.visible(4 * fxTexel) || air.precip > 0 && air.coldness < 0.75
     }
     static func precipitation(time: TimeInterval, atmosphere: CityAtmosphere, window: CGRect, field: WorldField,
                               scale: CGFloat, reduceMotion: Bool, world: WorldSnapshot? = nil, terrain: CityTerrainField? = nil,
@@ -395,7 +392,10 @@ enum CityWeatherFX {
         PrecipKernel.emit(time: reduceMotion ? 0 : time, atmosphere: atmosphere, window: window, field: field,
                           world: world, terrain: terrain, viewport: viewport?.cityInset(-max(5, pixel * 3)), detail: detail) { p, z, floor, m, ash, ember, h, speed, water in
             let cells = ember || (!ash && m >= 0.75 && h >= 0.7) ? 2 : 1
-            if let detail, !detail.visible(ash || m >= 0.75 ? CGFloat(cells) * 2 * fxTexel : speed * 0.065 * IsoProjection.fz) { return }
+            // Rain keeps a readable streak from any distance; it thins out with the map instead of vanishing.
+            let streak = max(speed * 0.065, pixel * 5 / IsoProjection.fz)
+            if let detail, ash || m >= 0.75, !detail.visible(CGFloat(cells) * 2 * fxTexel) { return }
+            if m < 0.25, !ash, pixel > 1, h > 0.45 { return }
             let at = IsoProjection.project(p.x, p.y, z)
             let band = Int(Curve.ss(0, PrecipKernel.column, z) * Double(PrecipBatch.bands - 1) + 0.5)
             let offset = band * PrecipBatch.inks.count
@@ -406,7 +406,7 @@ enum CityWeatherFX {
             } else {
                 let bin = m >= 0.25 ? 3 : min(2, Int(3 * h))
                 if z >= floor {
-                    let length = min(PrecipKernel.column - z, max(pixel / IsoProjection.fz, speed * 0.065))
+                    let length = min(PrecipKernel.column - z, streak)
                     let tail = IsoProjection.project(p.x - wind.x * length, p.y - wind.y * length, z + length)
                     grid.addLine(&batch.bins[offset + bin], from: at, to: tail)
                 } else if !reduceMotion {
