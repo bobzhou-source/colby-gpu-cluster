@@ -15,12 +15,16 @@ let package = Package(
         .target(
             name: "VoxelEngine",
             path: "Sources/VoxelEngine",
-            resources: [.copy("Resources")]
+            // Shader sources are copied, not compiled: this must build on a Mac without the Metal toolchain.
+            resources: [.copy("Resources"), .copy("Shaders")]
         ),
         .testTarget(name: "VoxelEngineTests", dependencies: ["VoxelEngine"], path: "Tests/VoxelEngineTests"),
+        // Everything that lives, moves, fights, burns or falls. Asks the engine's bricks what is solid.
+        .target(name: "WorldSim", dependencies: ["VoxelEngine"], path: "Sources/WorldSim"),
+        .testTarget(name: "WorldSimTests", dependencies: ["WorldSim"], path: "Tests/WorldSimTests"),
         .executableTarget(
             name: "ColbyGPUCluster",
-            dependencies: ["VoxelEngine"],
+            dependencies: ["VoxelEngine", "WorldSim"],
             path: "Sources/ColbyGPUCluster",
             resources: [.copy("Scenarios")]
         ),

@@ -1,0 +1,85 @@
+import Metal
+import simd
+
+// Swift side of Shaders/Layout.h. Core owns both; CoreTests check that sizes agree.
+
+/// One 16-byte G-buffer record. See Ray in Layout.h.
+struct Ray { var a: UInt32 = 0, b: UInt32 = 0, s: Float = -1e9, info: UInt32 = 0x8000_0000 }
+
+struct FrameConstants {
+    var cam = SIMD4<Float>.zero, bins = SIMD4<Float>.zero, sunRay = SIMD4<Float>.zero, sunCells = SIMD4<Float>.zero
+    var origin = SIMD4<Int32>.zero, size = SIMD4<UInt32>.zero, look = SIMD4<Float>.zero, ink = SIMD4<Float>.zero
+}
+struct Slot { var pivot = SIMD4<Float>.zero, rot = SIMD4<Float>.zero, low = SIMD4<Float>.zero, high = SIMD4<Float>.zero, wear = SIMD4<UInt32>.zero }
+struct ModelRecord { var origin: SIMD4<Float>, dims, base: SIMD4<UInt32> }
+struct Lamp { var point, colour, beam: SIMD4<Float> }
+
+/// Pointers to the whole world, in the order of Scene in Layout.h.
+struct SceneTable {
+    var slots, models, grid, bricks, attrs, indices, viewStart, viewList, viewNear, sunStart, sunList, mirrorStart, mirrorList, lampStart, lamps, lit, ground, paint: UInt64
+    var land = SIMD4<Float>.zero, landSize = SIMD4<UInt32>.zero
+}
+
+enum Tile { static let side = 16 }
+
+// MARK: - Bricks (EngineBake provides, Core consumes)
+
+/// Bricks of every model at every level. Loading, eviction and edits stay behind this line.
+/// `number` is the model's index from `define`; level 0 has one voxel per texel, each level halves it, 5 is the coarsest and always resident.
+protocol BrickStore: AnyObject {
+    /// Buffers bound through Scene: ModelRecord, grid words, 136-byte bricks, attributes, 16-bit palette indices.
+    var models: MTLBuffer { get }
+    var grid: MTLBuffer { get }
+    var bricks: MTLBuffer { get }
+    var attrs: MTLBuffer { get }
+    var indices: MTLBuffer { get }
+    var residentBytes: Int { get }
+
+    /// Known baked models may pass nil boxes. Redefining a model replaces it.
+    func define(_ id: ModelID, _ boxes: [Box]?) -> Int?
+    /// Bounds in level-0 voxels, available as soon as the model is defined.
+    func bounds(_ number: Int) -> (low: SIMD3<Float>, high: SIMD3<Float>)
+
+    /// Changes whenever `resolve` could answer differently.
+    var version: Int { get }
+    /// Finest resident level no finer than `level`, else the nearest finer one: index into `models` and the level it is.
+    /// The answer stays valid, and its bricks stay put, until three frames after the last `keep` that named it.
+    func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int)
+    /// Called once per frame: what is on screen, and what the view would like, most urgent first. Loads in the background.
+    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame: Int)
+
+    /// Copy-on-write damage. Returns the private model that replaces `number` for this one instance, and the touched box in level-0 voxels.
+    /// Runs off the drawing thread; the old bricks stay valid until the new number is used.
+    func edit(_ number: Int, _ edit: LocalEdit) -> (number: Int, low: SIMD3<Float>, high: SIMD3<Float>)
+    func release(_ number: Int)
+
+    /// Is this voxel of the finest available truth solid? Safe from any thread.
+    func isSolid(_ number: Int, _ voxel: SIMD3<Int>) -> Bool
+    func sleep()
+}
+/// An Edit carried into one model's own voxels (yaw, scale and tilt undone).
+enum LocalEdit { case sphere(centre: SIMD3<Float>, radius: Float, char: Bool), box(centre: SIMD3<Float>, half: SIMD3<Float>, yaw: Float, char: Bool), restore(fraction: Float) }
+
+// MARK: - Effects (EngineEffects provides, Core calls)
+
+/// Everything a pass may read. Bind `frame` at buffer(0) and `scene` at buffer(1), then call `use` so the pointers inside are resident.
+struct PassContext {
+    let commands: MTLCommandBuffer, frame: FrameConstants, scene: MTLBuffer, resources: [MTLResource]
+    /// Kept rays, the movers' side layer and the tile table: the arguments of seenAt.
+    let rays, layer, tiles: MTLBuffer
+    let sky: Sky, time: Double
+    /// Tiles whose kept rays changed this frame, absolute tile coordinates.
+    let traced: MTLBuffer, tracedCount: Int
+    func use(_ e: MTLComputeCommandEncoder) { e.useResources(resources, usage: .read) }
+    func use(_ e: MTLRenderCommandEncoder) { e.useResources(resources, usage: .read, stages: [.vertex, .fragment]) }
+}
+protocol EnginePass: AnyObject {
+    /// After primary rays and sun, before lighting: may rewrite kept rays of `traced` tiles (water stores what it mirrors here).
+    func afterTrace(_ c: PassContext)
+    /// The lit picture is already in the target of `encoder`: draw translucent things over it, tested against seenAt(...).s.
+    /// Called for every frame that is drawn. One encoder is shared by all passes, so leave no state behind that others must undo.
+    func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder)
+    /// True while this pass alone needs a new frame. False must mean no GPU work at all.
+    var isMoving: Bool { get }
+}
+extension EnginePass { func afterTrace(_ c: PassContext) {}; func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {} }
