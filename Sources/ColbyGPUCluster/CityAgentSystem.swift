@@ -653,7 +653,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   private var lastPopulation: Census?, ambient = Set<String>(), leisurePlots: [LeisurePlot] = []
   private var streetStarts = WorldSpace(pitch: 2)
   private var walkers: [Agent] = []
-  private var walkerDiscs: [(point: CGPoint, radius: CGFloat)] = []
+  private var walkerDiscs: [(point: CGPoint, radius: CGFloat)] = [], clearings: [Locomotion.Clearing] = []
   // The world grid contains the *previous* endpoints. Walkers in lockstep
   // can cover a diameter in a tick and never see each other there.
   private var landed = WorldSpace(pitch: 2)
@@ -988,6 +988,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let nav = graph, hazard = self.stimuli, previousTick = clock.step
     let calm = hazard.isEmpty
     walkerDiscs.removeAll(keepingCapacity: true)
+    clearings = world?.crews.compactMap(\.clearing) ?? []
     tickCrashes.removeAll(keepingCapacity: true)
     if let world {
       for c in world.crews where c.role.isWalker { walkerDiscs.append((c.position(1), CGFloat(c.body.kind.trait.radius) + 4)) }
@@ -2200,7 +2201,29 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           yieldSpace(a, world: world)
         } else if !a.moving { a.unspent = 0; a.progress = .init() }
       }
-      let start = a.body.prev, proposed = a.body.p, stride = proposed - start
+      let start = a.body.prev, reach = a.body.kind.trait
+      // A held truck or titan has the right of way. Even somebody waiting at a
+      // fixed post walks off its next step, squeezing past a neighbour if need be.
+      if let way = clearings.first(where: { $0.contains(start, radius: reach.radius) }) {
+        a.body.p = start
+        for exit in way.exits(from: start, radius: reach.radius) {
+          let d = exit - start, step = d * min(1, reach.vmax * dt / max(0.001, simd_length(d)))
+          var end = start + step
+          let floor = world.motion.support(end, world.field)
+          guard floor.surface == .ground, abs(floor.z - start.z) <= reach.stepH else { continue }
+          end.z = floor.z
+          guard world.motion.walkable(from: start, to: end, field: world.field),
+                !streetStarts.contains(near: CGPoint(city: end), radius: CGFloat(reach.radius), where: { j in
+                  j != i && simd_distance(walkers[j].body.p, end) < reach.radius && simd_distance(walkers[j].body.p, end) < simd_distance(walkers[j].body.p, start) })
+          else { continue }
+          a.body.p = end; break
+        }
+        let d = a.body.p - start
+        a.body.v = d / dt; a.speed = CGFloat(hypot(d.x, d.y) / dt)
+        if a.speed > 0.001 { a.heading = .from(dx: CGFloat(d.x), dy: CGFloat(d.y)) }
+        continue
+      }
+      let proposed = a.body.p, stride = proposed - start
       let retry = a.moving && a.free && a.body.panic == 0 && !a.waiting && !a.walk.airborne &&
         a.progress.unmet > 2 * a.body.kind.trait.radius && !a.course.turning && !paused(a)
       guard proposed != start || retry else { continue }
@@ -3938,7 +3961,8 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     }
     // A group that arrived by car keeps its people until its car leaves. A
     // reassignment consumes the same people, not duplicate outbound seats.
-    for (job, old) in crews where next[job] == nil && (landings[job] != nil || outbound[job] != nil) {
+    // A resident can be listed twice while changing jobs. First claim goes by job, not by hash order.
+    for job in crews.keys.sorted() where next[job] == nil && (landings[job] != nil || outbound[job] != nil) { let old = crews[job]!
       let passengers = old.members.filter { labor.people[$0] != nil && claimed.insert($0).inserted }
       guard !passengers.isEmpty else { outbound[job] = nil; continue }
       for member in passengers { r.posts[member] = .departing }
@@ -3951,7 +3975,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     (self.measurements, roster, crews, landings) = (measurements, r, next, landings.filter { bindings[$0.key] != nil })
     (duty, inVehicles, onFoot) = ([:], [:], [:])
     transit = transit.filter { r.posts[$0.key] != nil }
-    for (id, shift) in shiftsByCar where shift.incoming { for member in shift.members where !shift.completed.contains(member) && memoryTransit[member] == nil {
+    for id in shiftsByCar.keys.sorted() where shiftsByCar[id]!.incoming { let shift = shiftsByCar[id]!; for member in shift.members where !shift.completed.contains(member) && memoryTransit[member] == nil {
       memoryTransit[member] = .travelling(id) } }
     accountLocations()
     refreshPresence() }
@@ -4003,7 +4027,8 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
       for car in shiftsByCar.keys { shiftsByCar[car]?.blocked.removeAll() }
       if agents !== previousAgents { onBreak.removeAll(); nextBreakReview = -.infinity }
       (previousAgents, previousClosures) = (agents, agents.closureRevision) }
-    for a in vehicles.assets.values { guard let j = a.jobID, commuteOrders[a.id] == nil else { continue }
+    // One job can own several cars. Read them in a fixed order.
+    for a in vehicles.assets.values.filter({ $0.jobID != nil }).sorted(by: { $0.id < $1.id }) { guard let j = a.jobID, commuteOrders[a.id] == nil else { continue }
       if a.phase == .driving || a.phase == .departing { (landings[j], transport[j]) = (nil, a.phase == .driving ? .travelling(a.id) : .departing) }
       else if a.phase == .queued && a.plotID != nil { transport[j] = .queued(a.id) } }
     var retired = false
@@ -4031,8 +4056,8 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     if moving {
       swap(&inVehicles, &transport); swap(&onFoot, &routes)
       transit.removeAll(keepingCapacity: true)
-      for (j, state) in inVehicles { for id in crews[j]?.members ?? [] where memoryTransit[id] == nil { transit[id] = state } }
-      for (id, state) in onFoot where transit[id] == nil { transit[id] = state
+      for j in inVehicles.keys.sorted() { let state = inVehicles[j]; for id in crews[j]?.members ?? [] where memoryTransit[id] == nil { transit[id] = state } }
+      for id in onFoot.keys.sorted() where transit[id] == nil { let state = onFoot[id]; transit[id] = state
         for m in roster.followers[id] ?? [] where transit[m] == nil && memoryTransit[m] == nil { transit[m] = state } } }
     if !shiftsByCar.isEmpty { moveShifts(vehicles.assets, agents, date, reduceMotion, &currentMemory, &walkers) }
     let memoryMoved = currentMemory != memoryTransit

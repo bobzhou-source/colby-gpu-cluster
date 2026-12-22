@@ -2697,7 +2697,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       trips.merge(desired) { $1 }
       tripOrder = nil }
     if still { settle(pickup: true) } }
-  private mutating func prepare(_ graph: CityPathGraph) { for t in trips.values where !t.parked && t.rejectedRoute != graph.closures && drivers[lane: t.id] == nil {
+  // Drivers take their body serial here, so dispatch in a fixed order.
+  private mutating func prepare(_ graph: CityPathGraph) { for t in trips.values.sorted(by: { $0.id < $1.id }) where !t.parked && t.rejectedRoute != graph.closures && drivers[lane: t.id] == nil {
       guard let spot = t.spot else { continue }
       let leaving = t.phase == .leaving
       let backfill = !leaving && t.origin.map { start in
