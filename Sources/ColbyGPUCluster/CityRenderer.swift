@@ -881,7 +881,6 @@ struct CityRenderer { let scape: CityScape, staticPaths: CitySceneStaticPaths, r
     let reach = CityLighting.castShadowMargin(height: titanBox.maxZ), titanVisible = pass.visible.intersects(titanBounds.expanded(reach))
     if titanVisible { let scale = Titan.scale, elevation = Int((max(0, titanZ) * CityScale.density(scale)).rounded())
       let hit = bodies.entity("titan", .init(center, titanZ), box: titanBox, bounds: titanBounds, hit: .titan)
-      let gaze = pass.hover ?? focus?.cityProjection ?? CityTitanGaze.target(hover: nil, busyCPU: frame.titanWatchPoint, ufo: ufo, kaiju: kaiju, seconds: fxTime)
       let lights = titan.lights
       func layer(_ part: Titan.Part, after: CityLiveDraw? = nil) -> CityLiveDraw {
         let ground = Stamp(part.key, center.cityProjection, angle, scale, voxelFrame), stamp = Stamp(part.key, titanAnchor, angle, scale, voxelFrame)

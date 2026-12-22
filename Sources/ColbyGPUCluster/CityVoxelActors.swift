@@ -1185,7 +1185,7 @@ struct CityVoxelTitan {
   private var rune: UInt32 { braced ? 0x9DFF83 : awake ? 0x63E5DD : 0xD08B51 }
   init(wake: Double, load: Double, winking: Bool, beat: Double, reduceMotion: Bool, yaw: Int = CityVoxelTitan.angle, gait: Gait = .rest, step: Int = 0, braced: Bool = false) {
     (rise, wink, self.load, self.yaw, self.braced) = (gait == .rest ? Self.pose(wake, winking) : 4, winking, Float(load), yaw, braced || gait == .kneel)
-    lidStage = winking ? 4 : Int(ceil(CityTitanGaze.eyelidOpenness(wake: wake) * 4))
+    lidStage = winking ? 4 : Int(ceil(min(1, max(0, wake * 2)) * 4))
     stride = gait == .stride ? (reduceMotion ? 0 : step) : nil
     let wavePhase = stride == nil && winking && !reduceMotion ? [0, -1, 1, -1, 0, 0, 0, 0][Int(beat * 3) & 7] : 0
     wave = self.braced ? min(0, wavePhase) : wavePhase
@@ -1245,19 +1245,10 @@ struct CityVoxelTitan {
   private func face(_ c: inout Carving) { let x = -8, y = chinY, z = head
     c.stack.joint(.init(x - 17, y - 33, z - 15, 34, 34, 33, 0x737984, .stone), .init(x - 14, y - 24, z - 19, 28, 27, 10, 0x9DA4A1, .stone))
     c.rock(x, y - 17, z + 16, 20, 19, 8, 0x9FA6A0, moss: 15)
-    // TEMP variants
-    let brow: UInt32 = 0xBDBBB0
-    switch ProcessInfo.processInfo.environment["CGC_EYES"] ?? "B" {
-    case "A":
-      c.stack.joint(.init(x - 17, y - 2, z - 4, 34, 4, 8, 0x3A3F4B), .init(x - 18, y - 4, z + 4, 36, 11, 7, brow, .stone))
-    case "C":
-      c.stack.joint(.init(x - 17, y - 2, z - 5, 34, 4, 10, 0x2C303B), .init(x - 18, y - 4, z + 5, 36, 11, 6, brow, .stone))
-      c.stack.box(x - 13, y + 2, z - 1, 26, 2, awake ? 4 : 2, awake ? 0xFFB44A : 0xD9913F, material: .glass, emission: awake ? 220 : 130)
-    default:
-      c.stack.joint(.init(x - 17, y - 2, z - 6, 34, 4, 12, 0x2C303B), .init(x - 18, y - 4, z + 6, 36, 11, 6, brow, .stone))
-      for side in [-1, 1] { let u = eye(side).x, shut = side < 0 && wink
-        c.stack.box(u - 4, y + 2, z - 4, 8, 2, shut ? 2 : awake ? 9 : 5, awake ? 0xFFB44A : 0xD9913F, material: .glass, emission: awake ? 220 : 130) }
-    }
+    // Two plain blocks of light under one brow. Pupils and lids are noise at the size he is seen.
+    c.stack.joint(.init(x - 17, y - 2, z - 6, 34, 4, 12, 0x2C303B), .init(x - 18, y - 4, z + 6, 36, 11, 6, 0xBDBBB0, .stone))
+    for side in [-1, 1] { let shut = side < 0 && wink
+      c.stack.box(eye(side).x - 4, y + 2, z - 4, 8, 2, shut ? 2 : awake ? 9 : 5, awake ? 0xFFB44A : 0xD9913F, material: .glass, emission: awake ? 220 : 130) }
     c.stack.joint(.init(x - 3, y + 1, z - 9, 6, 8, 17, 0xA9ADA6, .stone), .init(x - 8, y + 3, z - 14, 16, 2, 2, 0x363E4E))
     c.glyph(x, y + 1, z + 15, rune, glow) }
   private struct Carving { var stack = Voxels()
@@ -1336,16 +1327,6 @@ enum CityVoxelGolemMeadow {
       .init(-5, -3, 6 + n, 8 - n, 7, 3, 0x929181, .stone))
     s.joint(.init(-8, 2, 4, 9, 5, 3, 0x708A55, .foliage),
       .init(9, -7, 0, 5, 4, 3, 0x787566, .stone)) } } }
-enum CityTitanGaze { static func eyelidOpenness(wake: Double) -> Double { min(1, max(0, wake * 2)) }
-  static func pupilOffset(from eyes: CGPoint, toward target: CGPoint?, wake: Double, reduceMotion: Bool) -> CGPoint { guard !reduceMotion, let target else { return .zero }
-    let openness = eyelidOpenness(wake: wake)
-    return .init(x: 1.1 * openness * min(1, max(-1, (target.x - eyes.x) / 32)), y: 0.45 * openness * min(1, max(-1, (target.y - eyes.y) / 32))) }
-  static func target(hover: CGPoint?, busyCPU: CGPoint?, ufo: CityWorldDirector.UFOEvent, kaiju: KaijuPose, seconds: Double) -> CGPoint { if let hover { return hover }
-    let monster = IsoProjection.project(kaiju.x, kaiju.y, Scale.kaijuAimZ)
-    if kaiju.state == .roarSalute { return monster }
-    if ufo.visible, ufo.beam > 0.72 { return ufo.projectedCenter }
-    if let busyCPU { return IsoProjection.project(busyCPU.x, busyCPU.y, CivicArchetype.slabHeight) }
-    return ufo.visible && Motion.cycle(seconds, period: 12) < 7 ? ufo.projectedCenter : monster } }
 // MARK: - Aerial landmarks
 enum CityVoxelAerial {
   static let scale = Scale.balloonScale, ufoScale = Scale.saucerScale, beamRadius: CGFloat = 1.6, ufoRadius = 108, ufoKeel = -80, ufoCrown = 86, ufoBeaconZ = 9, balloonBurnerZ = 35
