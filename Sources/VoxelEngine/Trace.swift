@@ -49,9 +49,10 @@ final class FrameArena: @unchecked Sendable { let device: MTLDevice; private var
     final class Block { var buffer: MTLBuffer, used = 0, extra: [MTLBuffer] = []; init(_ b: MTLBuffer) { buffer = b }
         func put<T>(_ a: [T]) -> (MTLBuffer, Int) { a.withUnsafeBytes { let n = max(16, $0.count); if used + n > buffer.length { let b = buffer.device.makeBuffer(length: max(n, 1 << 16))!; if !$0.isEmpty { memcpy(b.contents(), $0.baseAddress!, $0.count) }; extra.append(b); return (b, 0) }
             let at = used; if !$0.isEmpty { memcpy(buffer.contents() + at, $0.baseAddress!, $0.count) }; used = (at + n + 255) & ~255; return (buffer, at) } } }
-    func block() -> Block { Block(lock.withLock { idle.popLast() } ?? device.makeBuffer(length: 3 << 20)!) }
+    func block() -> Block { Block(lock.withLock { idle.popLast() } ?? device.makeBuffer(length: 1 << 20)!) }
     func give(_ b: Block) { lock.withLock { if idle.count < 3 { idle.append(b.buffer) } } }
     func empty() { lock.withLock { idle = [] } }
+    var bytes: Int { lock.withLock { idle.reduce(0) { $0 + $1.length } } }
 }
 
 /// The view as a lattice of samples. The lattice is fixed to the projected plane, so a pan keeps every address.
@@ -86,7 +87,7 @@ public final class EngineRenderer: VoxelRenderer {
     private var lists = Lists(), building = false, listedAt = -1.0; private nonisolated(unsafe) var arrived: (Lists, [Int: Double], Int)?
     private var lampRuns: (start: MTLBuffer, lamps: MTLBuffer, bins: ObjectIdentifier)?, ground2: (MTLBuffer, MTLBuffer)?
     private nonisolated(unsafe) var lastGPU = 0.0, perTile = 0.004, fixed = 1.5
-    private var levelsFor: (View, Int, Int)?, unsharp = false, described = false
+    private var levelsFor: (View, Int, Int)?, unsharp = false, described = false, roomy = 0
     /// Work done since launch, for tests and tools: list builds, and tiles traced, given sun, lit, and drawn over by movers.
     private(set) var tally = (lists: 0, traced: 0, sunned: 0, lit: 0, movers: 0)
     private lazy var blank: MTLTexture = { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: 1, height: 1, mipmapped: false); d.usage = .shaderRead; return device.makeTexture(descriptor: d)! }()
@@ -104,16 +105,20 @@ public final class EngineRenderer: VoxelRenderer {
     public static func library(on device: MTLDevice) throws -> MTLLibrary { try device.makeLibrary(source: ShaderSource.world(), options: nil) }
     /// Uses the brick file shipped with the app. `cache` is a file the engine may write for models it had to build itself.
     public convenience init(device: MTLDevice, library: MTLLibrary, cache: URL? = nil) throws {
-        guard let store = BrickPool(device: device, bake: .bundled(), cache: cache) else { throw CocoaError(.fileReadNoSuchFile) }
+        guard let store = BrickPool(device: device, bake: .bundled(), cache: cache, megabytes: 90) else { throw CocoaError(.fileReadNoSuchFile) }
         try self.init(device: device, store: store, library: library) }
 
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
     private var clock = 0.0, lastScale: CGFloat?, lastSide: Int?, turnedAt = -1.0
     public func sleep() { (rays, spare, layer, picture, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists() }
-    var residentBytes: Int { [rays, spare, layer].reduce(0) { $0 + ($1?.length ?? 0) } + torus.x * torus.y * 4 / max(1, (view?.side ?? 1) * (view?.side ?? 1)) + store.residentBytes }
+    /// Everything Metal holds for the engine, whether it is in use or only reserved.
+    var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + (picture?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count)" }
-    var isSettled: Bool { !building && described && !answers.isBusy && view?.side == (lastSide ?? view?.side) && !needs.contains { $0 != 0 } && lists.cells != nil }
+    var isSettled: Bool { !building && described && !answers.isBusy && view?.side == (lastSide ?? view?.side) && !waiting && lists.cells != nil }
+    /// Has a tile in view still something to do? What is left over beyond the view does not count.
+    private var waiting: Bool { guard let v = view else { return false }; var found = false; tiles(v, v.from, v.to) { if needs[at($0)] != 0 { found = true } }; return found }
 
     /// Read the composed rays by absolute sample. For tests and tools; the GPU must be idle.
     func keptRays() -> (Int, Int) -> Ray { let r = rays!.contents().assumingMemoryBound(to: Ray.self), w = torus.x, h = torus.y; return { x, y in r[(y % h) * w + x % w] } }
@@ -127,10 +132,12 @@ public final class EngineRenderer: VoxelRenderer {
     private func shares(_ t: SIMD2<Int>, _ v: View) -> Bool { let n = SIMD2(torus.x / 16, torus.y / 16), a = SIMD2(v.from.x >> 4, v.from.y >> 4), b = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4), x = a.x + ((t.x - a.x) % n.x + n.x) % n.x, y = a.y + ((t.y - a.y) % n.y + n.y) % n.y; return x <= b.x && y <= b.y }
 
     // MARK: Lists
+    /// Where water reflects a point, seen from the viewer: this far toward the viewer for each texel of height.
+    private static let mirrored = SIMD2<Float>(repeating: 5.5 / 6.8)
     /// Seconds a body stands still before it joins the kept surface.
     private static let patience = 0.4
-    private func rebuildLists(_ v: View, wait: Bool) { guard !building else { return }; building = true; listedAt = clock; tally.lists += 1
-        let joining = Dictionary(uniqueKeysWithValues: world.resting(Self.patience).map { (world.bodies[$0].slot, world.bodies[$0].settledAt) }), number = world.beginLists(), entries = world.bodies.indices.compactMap { n in !world.bodies[n].moving || joining[world.bodies[n].slot] != nil ? ViewBins.Entry(slot: world.bodies[n].slot, box: world.bodies[n].box, casts: world.bodies[n].instance.castsShadow) : nil }, lean = world.drawn.shadow, margin = (v.high - v.low) / 2, low = v.low - margin, high = v.high + margin, size = v.sample * Float(v.side) * 24
+    private func rebuildLists(_ v: View, wait: Bool, patience: Double = EngineRenderer.patience) { guard !building else { return }; building = true; listedAt = clock; tally.lists += 1
+        let joining = Dictionary(uniqueKeysWithValues: world.resting(patience).map { (world.bodies[$0].slot, world.bodies[$0].settledAt) }), number = world.beginLists(), entries = world.bodies.indices.compactMap { n in !world.bodies[n].moving || joining[world.bodies[n].slot] != nil ? ViewBins.Entry(slot: world.bodies[n].slot, box: world.bodies[n].box, casts: world.bodies[n].instance.castsShadow) : nil }, lean = world.drawn.shadow, margin = (v.high - v.low) / 2, low = v.low - margin, high = v.high + margin, size = v.sample * Float(v.side) * 24
         let device = device, work = { [self] in var all = Extent(); for e in entries { all.add(e.box) }; let r = all.isEmpty ? (low: SIMD2<Float>.zero, high: SIMD2<Float>.one) : all.projected
             let made = Lists(wide: ViewBins(device, entries, low: r.low - 8, high: r.high + 8, size: max(r.high.x - r.low.x, r.high.y - r.low.y, 1) / 96), near: ViewBins(device, entries, low: low, high: high, size: size), cells: DirectionCells(device, entries, lean: lean)); lock.withLock { arrived = (made, joining, number) } }
         if wait { work() } else { builder.async(execute: work) } }
@@ -155,7 +162,7 @@ public final class EngineRenderer: VoxelRenderer {
         if zoomedFrom == nil, time - turnedAt > 1 { spare = nil } // the second buffer is only for zooming
         view = v
         // 2. What did the world change?
-        takeLists(v); let first = lists.wide == nil; if first { if building { builder.sync {} } else { rebuildLists(v, wait: true) }; takeLists(v) } // woken while the last lists were still being built: take those
+        takeLists(v); let first = lists.wide == nil; if first { if building { builder.sync {} } else { rebuildLists(v, wait: true, patience: 0) }; takeLists(v) } // woken while the last lists were still being built: take those
         let ch = world.changes; world.changes = World.Changes(); if ch.light || ch.ground || ch.ink { flagAll(Need.light) }; if ch.sun { flagAll(Need.sun | Need.light) }
         for r in ch.inked { let seen = r.intersection(CGRect(x: CGFloat(v.low.x) - 1, y: CGFloat(v.low.y) - 1, width: CGFloat(v.high.x - v.low.x) + 2, height: CGFloat(v.high.y - v.low.y) + 2)); if !seen.isEmpty { let s = v.samples((SIMD2(Float(seen.minX), Float(seen.minY)), SIMD2(Float(seen.maxX), Float(seen.maxY)))); tiles(v, s.0, s.1) { needs[at($0)] |= Need.light } } }
         if ch.everything { flagAll(Need.trace | Need.sun | Need.light) }
@@ -172,7 +179,10 @@ public final class EngineRenderer: VoxelRenderer {
             unsharp = world.bodies.indices.contains { n in guard world.bodies[n].shown != world.bodies[n].wanted else { return false }
                 return world.bodies[n].box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } } }
         if chosen || unsharp || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) }, frame: world.frame) }
-        for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } } }; for e in ch.relit { flag(v, e, Need.light) }; world.changes.traced = []
+        for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
+            // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
+            for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where e.high.z > world.terrain.sea && world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light) } }
+        for e in ch.relit { flag(v, e, Need.light) }; world.changes.traced = []
         // 4. Movers: the tiles that show or shade one now, and those that did a frame ago.
         var slotTable = [UInt16](repeating: 0, count: needs.count), order: [SIMD2<Int>] = [], latest: [UInt32] = [], pairs: [(tile: Int, slot: UInt32)] = [], run: [UInt32] = [0], movers: [UInt32] = []
         for n in world.bodies.indices where world.bodies[n].moving && world.bodies[n].record > 0 && world.bodies[n].instance.opacity > 0 { let e = world.bodies[n].box, slot = UInt32(world.bodies[n].slot), shades = casts && world.bodies[n].instance.castsShadow
@@ -202,7 +212,9 @@ public final class EngineRenderer: VoxelRenderer {
         if ground2 == nil || ch.ground { ground2 = (device.buffer(world.terrain.surface), device.buffer(world.terrain.paint)) }
         if lampRuns == nil || lampRuns!.bins != ObjectIdentifier(bins) || ch.lamps { lampRuns = sortLamps(bins) }
         let (scene, resources) = sceneTable(block, bins, cells)
-        if (layer?.length ?? 0) < max(1, order.count) * 4096 { layer = device.makeBuffer(length: max(256, order.count * 5 / 4) * 4096) }
+        // The movers' layer follows how many tiles they touch, down as well as up: a crowd that left must not keep its memory.
+        let least = max(256, order.count) * 4096; roomy = (layer?.length ?? 0) > least * 3 ? roomy + 1 : 0
+        if (layer?.length ?? 0) < max(1, order.count) * 4096 || roomy > 120 { layer = device.makeBuffer(length: least / 4 * 5); roomy = 0 }
         func list(_ t: [SIMD2<Int>]) -> (MTLBuffer, Int) { block.put(t.map { SIMD2(UInt32($0.x), UInt32($0.y)) }) }; let (tb, to) = block.put(slotTable)
         func pass(_ name: String, _ count: Int, _ body: (MTLComputeCommandEncoder) -> Void) { guard count > 0 else { return }; let e = commands.makeComputeCommandEncoder()!; e.label = name; e.setComputePipelineState(pipes[name]!); e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBuffer(scene.0, offset: scene.1, index: 1); e.useResources(resources, usage: .read); e.setBuffer(rays, offset: 0, index: 2); body(e); e.dispatchThreadgroups(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding() }
         func tiled(_ e: MTLComputeCommandEncoder, _ t: (MTLBuffer, Int), block n: UInt32 = 1) { e.setBuffer(t.0, offset: t.1, index: 3); var w = SIMD4<UInt32>(n, 0, 0, 0); e.setBytes(&w, length: 16, index: 4) }
@@ -222,7 +234,7 @@ public final class EngineRenderer: VoxelRenderer {
         if !described { described = answers.describe(world, on: builder) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
-        let waiting = all.contains(where: { needs[at($0)] != 0 }), mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
+        let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
         report.refining = waiting || mending || sunMoved || unsharp || View(camera) != v
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving })
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }

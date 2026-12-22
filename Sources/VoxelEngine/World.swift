@@ -23,12 +23,19 @@ extension SIMD4 where Scalar == Float { var xyz: SIMD3<Float> { SIMD3(x, y, z) }
 struct Terrain {
     var origin = SIMD2<Float>.zero, cell: Float = 1, columns = 0, rows = 0, lowest: Float = 0, highest: Float = 0
     var surface: [SIMD2<Float>] = [], paint: [UInt32] = [] // height and water, texels
+    /// Which blocks of 8 x 8 cells hold any water, and how low it lies.
+    private var wet: [Bool] = []; private(set) var sea: Float = .infinity
     init() {}
     init(origin o: SIMD2<Float>, cell c: Float, columns n: Int, heights: [Float], paint p: [UInt32], water: [Float]) {
         precondition(n > 0 && heights.count % n == 0 && p.count == heights.count && water.count == heights.count, "terrain arrays must agree")
         (origin, cell, columns, rows, paint) = (o * texels, c * texels, n, heights.count / n, p)
         surface = zip(heights, water).map { SIMD2($0 * texels, $1 < -1000 ? -1e9 : $1 * texels) }
-        for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) } }
+        for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) }
+        wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
+        for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
+    /// Is there water anywhere under this box?
+    func isWet(_ e: Extent) -> Bool { guard sea < .infinity else { return false }; let a = (e.low.xy - origin) / cell / 8, b = (e.high.xy - origin) / cell / 8, x0 = max(0, Int(a.x.rounded(.down))), x1 = min(columns / 8, Int(b.x.rounded(.down))), y0 = max(0, Int(a.y.rounded(.down))), y1 = min(rows / 8, Int(b.y.rounded(.down)))
+        guard x0 <= x1, y0 <= y1 else { return false }; for y in y0...y1 { for x in x0...x1 where wet[y * (columns / 8 + 1) + x] { return true } }; return false }
     /// Ground or water at a point, nil off the land.
     func height(_ p: SIMD2<Float>) -> SIMD2<Float>? { guard columns > 0 else { return nil }; let q = (p - origin) / cell, x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down))
         return x >= 0 && y >= 0 && x < columns && y < rows ? surface[y * columns + x] : nil }
