@@ -22,8 +22,8 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   if (n == 0) { uint c = atomic_load_explicit(&count, memory_order_relaxed); uint2 t = T % (F.size.xy >> 4); kinds[t.y * uint(F.origin.w) + t.x] = c == 0 ? 0 : c == 256 ? 2 : 1; }
   if (h.b != 0 || !(h.info & WATER)) return;
   float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE);
-  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; Found f = alongMirror(p + float3(shift, -shift, 0.5), F, S); if (!f.brick) return;
-  Ray m = describe(f, S); rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
+  float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; float3 from = p + float3(shift, -shift, 0.5); Found f = alongMirror(from, F, S); Ray m = rockAlongMirror(from, f.brick ? f.t : 1e9, S);
+  if (m.b == 0) { if (m.info || !f.brick) return; m = describe(f, S); } rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
