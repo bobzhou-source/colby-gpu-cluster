@@ -52,8 +52,10 @@ protocol BrickStore: AnyObject {
     func bricks(_ number: Int, level: Int) -> Int
     /// Six level sizes for each number, read under one lock. Missing numbers are all zeros.
     func brickCounts(_ numbers: [Int]) -> [Int: [Int]]
-    /// Brick slots this pool was sized for. The level planner stays inside it.
+    /// Brick slots this pool was sized for.
     var brickCapacity: Int { get }
+    /// How full the pool's fullest buffer would be with these levels, 1 = full. The level planner stays below that.
+    func fill(_ want: [Int: Int]) -> Float
 
     /// Copy-on-write damage. Returns the private model that replaces `number` for this one instance, and the touched box in level-0 voxels.
     /// Runs off the drawing thread; the old bricks stay valid until the new number is used.

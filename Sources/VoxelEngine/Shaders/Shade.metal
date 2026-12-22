@@ -76,7 +76,7 @@ static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { int2 c = cell
 
 // One 16x16 tile of samples: light each, then average. Averaging comes last, in encoded space, so towers do not sparkle.
 kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
-                       constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]], texture2d<float, access::write> bolt [[texture(2)]],
+                       constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], constant uint& thin [[buffer(9)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]], texture2d<float, access::write> bolt [[texture(2)]],
                        uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
   constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel), crisp(filter::nearest, address::clamp_to_zero, coord::pixel);
   uint side = uint(F.origin.z); if (l.x * side >= 16 || l.y * side >= 16) return;
@@ -84,7 +84,8 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
   // Ink is painted at the pitch of the display: every ray of a pixel takes the one texel under its middle. Only while a zoom stretches or squeezes it is it blended.
   float2 middle = (float2(P) + 0.5 * float(side)) * F.cam.z + F.cam.xy; float pitch = G.map.z * F.cam.z * float(side); bool fits = pitch > 0.99 && pitch < 1.5;
   float4 sum = 0; float ksum = 0, ssum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
-  for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
+  for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { if (thin && i != j) continue; // the two rays on the diagonal
+    uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
     if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint face = h.info & 7;
@@ -109,7 +110,7 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = mix(c, F.ink.xyz, shadowed); ssum += shadowed; } }
       ksum += flashFactor(m.n, m.rim / (255 * max(1.0, scale))); }
     sum += float4(haze(c, p.z, cell, sky), 255); }
-  uint2 at = uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side); float n = float(side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
+  uint2 at = uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side); float n = float(thin ? side : side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
 
 struct Screen { float4 at [[position]]; };
 vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
