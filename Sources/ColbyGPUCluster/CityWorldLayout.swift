@@ -4506,7 +4506,8 @@ extension CityEngineFeed {
     let t = paths.terrain, b = t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up))
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
-    let grass = pigment(.meadow, CityVoxelCivic.hex(CalmCityStyle.ground)), bed = pigment(.stone, 0x6E7568)
+    // The open meadow as the ground painter shows it (CityGroundPlatePainter.meadow). Raw pigment: the engine brings season and light, the ink brings snow.
+    let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) { heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
