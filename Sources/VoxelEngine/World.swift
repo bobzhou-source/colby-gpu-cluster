@@ -48,7 +48,9 @@ struct Body { var id: InstanceID, instance: Instance, number: Int, slot: Int, wa
     var moving = false, settledAt = 0.0
     var from = SIMD3<Float>.zero, to = SIMD3<Float>.zero, start = 0.0, duration = 0.0
     /// Private model after damage, and edits still being worked on.
-    var damaged = false, busy = 0 }
+    var damaged = false, busy = 0
+    /// Out of sight until its model is built, because the view was opening when it came.
+    var veiled = false }
 
 /// The scene as last described by SceneChange. Used by one thread; `Query` reads a locked copy.
 final class World {
@@ -198,7 +200,7 @@ final class World {
     private let planner = DispatchQueue(label: "voxel.levels", qos: .userInitiated), handover = NSLock()
     private nonisolated(unsafe) var made: Plan?
     /// The levels on screen may still change because of a plan on its way. With room to spare a plan changes nothing.
-    var isPlanning: Bool { planning && (plan.tight || plan.at == 0) }
+    var isPlanning: Bool { planning && plan.tight }
     /// Has a new plan arrived since the last call to `show`?
     func hasPlan() -> Bool { guard planning else { return false }; return handover.withLock { made != nil } }
     private static let any: UInt8 = 255
@@ -222,14 +224,18 @@ final class World {
             asked[k] = min(asked[k], l); area[k] = max(area[k], max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y)) }
         // The plan depends only on what is asked for, and slowly on what has been built since.
         let age = Double(DispatchTime.now().uptimeNanoseconds - plan.at) / 1e9
-        if !planning, waits || age > 0.25, asked != plan.asked || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
+        if !planning, store.load > 0.6 || plan.tight, waits || age > 0.25, asked != plan.asked || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
         if waits, planning { planner.sync {}; if let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false } }
         for n in bodies.indices { take(n, within(wants[n], bodies[n].number)) } }
     private func within(_ want: UInt8, _ k: Int) -> Int { Int(plan.tight && k < plan.levels.count && plan.levels[k] != Self.any ? max(want, plan.levels[k]) : want) }
     private var plannedFor = -1
+    var opening = false
     /// Bodies that came or changed since the last full choice, at the level others of their model have.
     func showNew(_ level: (Body) -> Int) { for n in bodies.indices where bodies[n].shown < 0 { take(n, within(UInt8(level(bodies[n])), bodies[n].number)) } }
-    private func take(_ n: Int, _ want: Int) { bodies[n].wanted = want; let r = store.resolve(bodies[n].number, want)
+    private func take(_ n: Int, _ want: Int) { bodies[n].wanted = want
+        if opening || bodies[n].veiled { let hide = store.isBuilding(bodies[n].number); if hide != bodies[n].veiled { bodies[n].veiled = hide }
+            if hide { bodies[n].shown = want; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; return } }
+        let r = store.resolve(bodies[n].number, want)
         if r.record != bodies[n].record || r.level != bodies[n].shown { bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
             if !bodies[n].moving { changes.traced.append(bodies[n].box) } } }
 }

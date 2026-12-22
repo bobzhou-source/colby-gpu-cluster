@@ -186,6 +186,8 @@ public protocol VoxelRenderer: AnyObject {
     func apply(_ changes: [SceneChange])
     /// Whether a frame may hold the calling thread until its lists and levels are worked out. True suits still pictures; a view on the main thread turns it off.
     var blocks: Bool { get set }
+    /// True until the first picture is shown. Models that still have to be built then stay out of sight instead of standing there as blocks.
+    var opening: Bool { get set }
     /// Colours are encoded sRGB in bgra8Unorm and blend in that space. The target is loaded, never cleared: the sky must already be in it.
     /// Only samples that found a surface are written, premultiplied over what is there; ink may follow in the same command buffer.
     /// Draw into `target` within `budget` milliseconds of GPU time. Never leaves a hole: unfinished tiles keep a coarser surface.

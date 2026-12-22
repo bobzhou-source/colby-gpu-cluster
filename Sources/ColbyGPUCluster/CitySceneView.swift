@@ -2060,7 +2060,7 @@ private struct EngineCity: NSViewRepresentable {
             Task { [weak self] in
                 guard let engine = await CityEngine.ready, let self else { return }
                 self.metal.device = engine.queue.device
-                self.stage = EngineStage(engine); self.stage?.world.blocks = false
+                self.stage = EngineStage(engine); self.stage?.world.blocks = false; self.stage?.world.opening = !self.revealed
                 self.stage?.inkArrived = { [weak self] in self?.touch() }
                 self.log?.mark("shaders and stage", since: self.opened)
                 if let stage = self.stage { self.feeder?.populate(stage.world) }
@@ -2088,7 +2088,7 @@ private struct EngineCity: NSViewRepresentable {
         }
         private func wake() {
             guard link == nil else { return }
-            (opened, revealed) = (CACurrentMediaTime(), false)
+            (opened, revealed) = (CACurrentMediaTime(), false); stage?.world.opening = true
             let display = displayLink(target: self, selector: #selector(refresh(_:)))
             display.add(to: .main, forMode: .common)
             (link, due) = (display, 0)
@@ -2138,7 +2138,7 @@ private struct EngineCity: NSViewRepresentable {
             if let backstage, backstage.width == w, backstage.height == h { return backstage }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: metal.pixelFormat, width: max(1, w), height: max(1, h), mipmapped: false)
             (d.usage, d.storageMode) = ([.renderTarget, .shaderRead], .private); backstage = engine.queue.device.makeTexture(descriptor: d); return backstage }
-        private func reveal() { revealed = true; backstage = nil
+        private func reveal() { revealed = true; backstage = nil; stage?.world.opening = false
             guard blank else { return }
             blank = false; metal.opacity = 1
             let fade = CABasicAnimation(keyPath: "opacity"); (fade.fromValue, fade.toValue, fade.duration) = (0, 1, 0.15); metal.add(fade, forKey: "reveal") }

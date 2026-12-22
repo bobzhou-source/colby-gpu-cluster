@@ -126,6 +126,8 @@ public final class EngineRenderer: VoxelRenderer {
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     /// Do the slow part of `apply` for new models on another thread first. `all`: nothing is on screen yet.
     public nonisolated func prepare(_ changes: [SceneChange], all: Bool = false) { world.prepare(changes, all: all) }
+    /// Until the first picture is shown: models that still have to be built stay out of sight instead of standing there as blocks, and come in when they are ready.
+    public var opening: Bool { get { world.opening } set { world.opening = newValue; store.hurry(newValue) } }
     /// Whether a frame may hold the calling thread until its lists and levels are worked out. Off for a view on the main thread.
     public var blocks = true
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
