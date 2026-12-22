@@ -1709,7 +1709,7 @@ struct Depot: Sendable {
       let p = f.center(j), k = f.clearance(j), depth = f.walkerDepth(p)
       let terrain = CGFloat(4 * Curve.ss(0.3 * stepH, stepH, depth))
       let deck: CGFloat = crush && CityBridge.gradeBounds.contains(p) ? 8 : 0
-      let gate: CGFloat = f.valley?.contains(p) == true && deck == 0 && !CityBridge.gradeBounds.contains(p) ? 18 : 0
+      let gate: CGFloat = f.valley?.contains(p) == true && f.flags[j] & WorldField.walkable == 0 && (f.flags[j] & WorldField.riverWater == 0 || f.waterDrop(j) > 4) && deck == 0 && !CityBridge.gradeBounds.contains(p) ? 18 : 0
       let building = CGFloat(f.buildings[j].map { max(0, integrity($0)) } ?? 0)
       let clear: CGFloat = crush ? 0.6 * CGFloat(Curve.ss(Double(r + 2), Double(r - 1), Double(k))) +
         8 * building * CGFloat(Curve.ss(Double(r), 0, Double(k))) : exp((r + 0.4 - k) / 0.35)
@@ -3023,7 +3023,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       citizenEnd = obstacles.positions.count
       for c in world.crews where c.role.isWalker { obstacles.insertCrew(c) }
       for (i, tip) in world.tentacles.enumerated() {
-        obstacles.insert(tip, .init(id: CityIdentity.tip.id(UInt32(i)), kind: .kaiju, radius: 1.4, z: Float(CityWaterline.surfaceZ)))
+        obstacles.insert(tip.point, .init(id: CityIdentity.tip.id(UInt32(i)), kind: .kaiju, radius: 1.4, z: Float(tip.z)))
       }
       for (i, foot) in world.motion.feet.enumerated() { obstacles.insert(foot, .init(id: CityIdentity.foot.id(UInt32(i)), kind: .kaiju, radius: CityScale.footRadius)) }
       for b in world.motion.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {

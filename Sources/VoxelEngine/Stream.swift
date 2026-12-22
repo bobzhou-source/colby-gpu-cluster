@@ -4,7 +4,7 @@ import os
 import simd
 
 /// One blow, in a model's own voxels. Voxels lower than `floor` have been given back.
-struct Cut {
+struct Cut: Equatable {
     var centre: SIMD3<Float>, half: SIMD3<Float>, turn: SIMD2<Float>?, char: Bool, floor = Int.min
     static let scorch: Float = 2
     init?(_ e: LocalEdit) { switch e {
@@ -18,7 +18,7 @@ struct Cut {
         func whole(_ v: Float, _ up: Bool) -> Int { v.isFinite ? Int(min(max(up ? v.rounded(.up) : v.rounded(.down), -far), far)) : 0 }
         return (SIMD3(whole(a.x, false), whole(a.y, false), whole(a.z, false)), SIMD3(whole(b.x, true), whole(b.y, true), whole(b.z, true))) }
     /// The run of x whose voxel centres lie inside, `grow` voxels wider than the cut.
-    private func row(_ y: Int, _ z: Int, _ grow: Float) -> (Int, Int)? {
+    func row(_ y: Int, _ z: Int, _ grow: Float) -> (Int, Int)? {
         let dy = Float(y) + 0.5 - centre.y, dz = Float(z) + 0.5 - centre.z; var a: Float, b: Float
         if let t = turn { let hx = half.x + grow, hy = half.y + grow; guard abs(dz) <= half.z + grow else { return nil }; (a, b) = (-1e6, 1e6)
             for (slope, rest, h) in [(t.x, t.y * dy, hx), (-t.y, t.x * dy, hy)] {

@@ -632,6 +632,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
         drawCityDetail()
+        drawTrails()
         drawHospitalAprons()
         if let snow, let field = request.snow {
             context.saveGState()
@@ -645,6 +646,18 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.restoreGState()
         }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
+    /// Worn earth from the avenue to both crossings and along the far bank between them.
+    private func drawTrails() { let crossings = chasm?.crossings ?? []
+        guard let stone = crossings.first else { return }
+        let grid = lattice; var earth = Path(), core = Path()
+        func trail(_ a: CGPoint, _ b: CGPoint, bow: CGFloat, width: CGFloat) { let n = max(2, Int(a.cityDistance(b) / 0.8))
+            for i in 0...n { let t = CGFloat(i) / CGFloat(n), h = Self.hash("trail-\(Int(a.x))-\(Int(b.y))-\(i)"), p = CGPoint(x: a.x + (b.x - a.x) * t - bow * sin(.pi * t), y: a.y + (b.y - a.y) * t + CGFloat(Int(h % 5) - 2) * 0.1)
+                guard chasm?.contains(p) != true, !paths.groundCover.parcels.intersectsAny(p.citySquare(0.2)) else { continue }
+                let r = width * (0.8 + CGFloat(h >> 4 & 7) * 0.05), at = Iso.project(p.x, p.y)
+                grid.addDisc(&earth, at: at, rx: r * Iso.s * 1.3, ry: r * Iso.fy * 1.3, fringe: true); grid.addDisc(&core, at: at, rx: r * Iso.s * 0.8, ry: r * Iso.fy * 0.8) } }
+        for c in crossings { trail(CGPoint(x: c.deck.maxX, y: c.deck.midY), CGPoint(x: CityBridge.centerX - 4, y: c.deck.midY), bow: 0, width: c.kind == .stone ? 1.5 : 0.7) }
+        if let timber = crossings.last, crossings.count == 2 { trail(CGPoint(x: stone.deck.minX, y: stone.deck.midY), CGPoint(x: timber.deck.minX, y: timber.deck.midY), bow: 5, width: 0.7) }
+        fill((earth, night(cityRGB(0x7E7A48)).opacity(0.8)), (core, night(cityRGB(0xA08A5E)).opacity(0.85))) }
     private func drawHospitalAprons() {
         let slab = paving(0xA9A396), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
         for site in request.hospitalSites {
@@ -715,11 +728,17 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             let sunk = switch tone { case .waterShallows, .foam, .whitewater: 0.5; case .waterShelf, .waterJade: 0.62; case .waterMid: 0.3; default: 0.0 }
             return material(.mix(tone.pigment(grade), deep, sunk * sample.night)) }
         fill(canyon.opening, palette[CanyonArtwork.Tone.basalt.rawValue])
-        clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } } }
+        clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) }
+            let frost = max(grade.snow, Curve.ss(0.35, 0.9, grade.chill))
+            if frost > 0.05 { fill(canyon.paint.iceSheet, material(cityRGB(0xDCEAF2)).opacity(0.85 * frost)) } } }
     private func drawCanyonRim(_ canyon: CanyonTerrain) {
         // One pale lip along the cliff top keeps the coastline legible from afar and after dark.
         let lip = RGB.mix(cityRGB(0xD9CDA6), cityRGB(0xF1F6FB), grade.snow), width = max(1.1, 1.5 / pixelScale)
+        // The channel opens into the river, so no lip runs across its mouth.
+        context.saveGState()
+        context.addRect(canyon.opening.boundingRect.union(paths.river.boundingRect).cityInset(-20)); context.addPath(paths.river.cgPath); context.clip(using: .evenOdd)
         fill(lattice.groundOutline(canyon.opening, width: width), night(lip, 0.72).opacity(0.85))
+        context.restoreGState()
         if let gate = scape.worksGate, let bank = canyon.bay.contour.lazy.filter({ abs($0.y - gate.y) < 6 }).map(\.x).min(), bank < gate.x + 14 {
             let lip = bank, y = gate.y - 2, edge = min(gate.x - 1.8, lip), rim = gate.y - 2.6
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { Iso.project(x, y, 0.04) }
@@ -957,6 +976,11 @@ struct CanyonArtwork: Sendable {
     struct Growth { enum Kind { case boulder(moss: Bool), shrub, pine }
         let kind: Kind, foot: CityWorldAnchor, width, height: CGFloat }
     private(set) var growths: [Growth] = []
+    /// White water and ice of the channel, by square of ground. The engine's own water is one smooth sheet per pool.
+    struct Solid { let low, high: SIMD3<Float>, tone: Tone }
+    typealias Tiles = [(key: SIMD2<Int>, solids: [Solid])]
+    private(set) var whiteTiles: Tiles = [], iceTiles: Tiles = [], iceSheet = Path()
+    static let tile: Float = 16
     private var floor: [Tone] = [], east: CityCellAxis, south: CityCellAxis
     /// What the ground is made of here, under the water too.
     func tone(at p: CGPoint) -> Tone { let i = east.cell(p.x), j = south.cell(p.y)
@@ -967,17 +991,23 @@ struct CanyonArtwork: Sendable {
         mutating func append(_ shape: Path, _ receiver: [CityWorldAnchor]?) {
             path.addPath(shape)
             if let receiver { receivers.append(CityPixelLighting.Surface(receiver)) } } }
-    init(grid: CanyonGrid, opening: Path, sites: [LandingSite]) {
-        let east = grid.east, south = grid.south, columns = east.count, rows = south.count, dx = east.pitch, dy = south.pitch, waterline = CanyonTerrain.waterZ
+    init(grid: CanyonGrid, bay: CityBay, sites: [LandingSite]) {
+        let east = grid.east, south = grid.south, columns = east.count, rows = south.count, dx = east.pitch, dy = south.pitch, opening = bay.opening
+        func waterline(_ i: Int, _ j: Int) -> CGFloat { bay.water(i, j) ?? 0 }
+        /// The top of whatever stands here: meadow, rock or water.
+        func top(_ i: Int, _ j: Int) -> CGFloat { bay.water(i, j).map { max($0, bay.holds(i, j) ? grid.elevation(i, j) : $0) } ?? 0 }
         var stamps: [Int: Stamp] = [:], surface = Path(), occluders = Path()
         var growths: [Growth] = [], floor = [Tone](repeating: .slate, count: columns * rows)
+        var white: [Solid] = [], ice: [Solid] = []
+        func solid(_ x0: CGFloat, _ y0: CGFloat, _ z0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ z1: CGFloat, _ tone: Tone) {
+            white.append(.init(low: .init(Float(x0), Float(y0), Float(z0)), high: .init(Float(x1), Float(y1), Float(z1)), tone: tone)) }
         // Path subtraction is superlinear. Only faces whose projection can cross the river may join it.
         let bin: CGFloat = 16
         var riverBins = Set<SIMD2<Int>>()
         func bins(_ r: CGRect) -> (x: ClosedRange<Int>, y: ClosedRange<Int>) {
             (Int((r.minX / bin).rounded(.down))...Int((r.maxX / bin).rounded(.down)), Int((r.minY / bin).rounded(.down))...Int((r.maxY / bin).rounded(.down))) }
-        for j in 0..<rows { for i in 0..<columns where grid.elevation(i, j) < waterline {
-            let cell = CGRect(x: east.position(i), y: south.position(j), width: dx, height: dy), span = bins(cell.cityBox(waterline, waterline).projectedBounds)
+        for j in 0..<rows { for i in 0..<columns where grid.elevation(i, j) < waterline(i, j) {
+            let level = waterline(i, j), cell = CGRect(x: east.position(i), y: south.position(j), width: dx, height: dy), span = bins(cell.cityBox(level, level).projectedBounds)
             for x in span.x { for y in span.y { riverBins.insert(.init(x, y)) } } } }
         func crossesRiver(_ shape: Path) -> Bool { let span = bins(shape.boundingRect)
             return span.x.contains { x in span.y.contains { riverBins.contains(.init(x, $0)) } } }
@@ -990,9 +1020,9 @@ struct CanyonArtwork: Sendable {
         // Unlit faces are plants. Their thin crowns may take an island's shadow; cutting each one out is not worth its cost.
         func addFace(_ vertices: [CityWorldAnchor], at level: CGFloat, tone: Tone, wet: Bool = false, lit: Bool = true) {
             add(vertices.map(\.cityProjected), at: level, tone: tone, occludes: !wet && lit, wet: wet, receiver: lit ? vertices : nil) }
-        func roll(_ i: Int, _ j: Int) -> Int { let hash = (i &* 104729) ^ (j &* 7919) ^ ((i + j) &* 127)
+        func roll(_ i: Int, _ j: Int) -> Int { let i = i - bay.shift.x, j = j - bay.shift.y, hash = (i &* 104729) ^ (j &* 7919) ^ ((i + j) &* 127)
             return (hash ^ (hash >> 9)) & 1023 }
-        func inundated(_ i: Int, _ j: Int) -> Bool { grid.elevation(i, j) < waterline }
+        func inundated(_ i: Int, _ j: Int) -> Bool { bay.water(i, j).map { !bay.holds(i, j) || grid.elevation(i, j) < $0 } ?? false }
         func ground(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ d: CGFloat, _ z: CGFloat) -> [CityWorldAnchor] {
             [.init(x: x, y: y, z: z), .init(x: x + w, y: y, z: z), .init(x: x + w, y: y + d, z: z), .init(x: x, y: y + d, z: z)] }
         // A geological course crosses adjacent cells at one elevation. Each
@@ -1026,46 +1056,80 @@ struct CanyonArtwork: Sendable {
         }
         // Chamfer distance to the nearest bank or site shoal, in cells. Every island sits in its own bright ring of shallows.
         var shore = [CGFloat](repeating: 0, count: columns * rows)
-        for j in 0..<rows { for i in 0..<columns where inundated(i, j) && grid.elevation(i, j) == CanyonTerrain.riverbedZ { shore[j * columns + i] = .greatestFiniteMagnitude } }
+        for j in 0..<rows { for i in 0..<columns where bay.holds(i, j) && inundated(i, j) && grid.elevation(i, j) == waterline(i, j) - CityChannel.depth { shore[j * columns + i] = .greatestFiniteMagnitude } }
         cityChamfer(&shore, columns, rows)
+        // Cells since the water last fell, up to six: white where it lands, streaked where it runs out.
+        var churn = [UInt8](repeating: 9, count: columns * rows), front: [Int] = []
+        for j in 1..<rows - 1 { for i in 1..<columns - 1 { guard let own = bay.pool(i, j), inundated(i, j) else { continue }
+            if [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)].contains(where: { a, b in inundated(a, b) && waterline(a, b) > waterline(i, j) && (bay.pool(a, b) ?? 0) < own }) { churn[j * columns + i] = 0; front.append(j * columns + i) } } }
+        for step in UInt8(1)...6 { var next: [Int] = []
+            for k in front { for n in [k - 1, k + 1, k - columns, k + columns] where churn[n] == 9 && bay.pool(n % columns, n / columns) == bay.pool(k % columns, k / columns) && inundated(n % columns, n / columns) { churn[n] = step; next.append(n) } }
+            front = next }
         func category(_ i: Int, _ j: Int, _ h: CGFloat) -> Tone {
-            if h < waterline {
-                let u = CGFloat(i), v = CGFloat(j), bar = 0.9 * sin(u * 0.13 + 1.6 * sin(v * 0.071)) + 0.7 * sin(v * 0.17 - u * 0.05)
+            if let pool = bay.pool(i, j) { let u = CGFloat(i - bay.shift.x), v = CGFloat(j - bay.shift.y), grain = sin(u * 1.31 + 1.7 * sin(v * 0.77)) + 0.7 * sin(v * 1.93 - u * 0.61)
+                guard h < waterline(i, j) else { return h - waterline(i, j) < 0.8 ? .damp : grain > 0.7 && h > -9 ? .moss : grain > -0.3 ? .slate : .basalt }
+                let fell = churn[j * columns + i]
+                if fell == 0 { return .whitewater }
+                if fell < 7, grain > CGFloat(fell) * 0.42 - 1.15 { return grain > CGFloat(fell) * 0.5 - 0.55 ? .whitewater : .foam }
+                let depth = shore[j * columns + i] + 0.6 * grain
+                return depth < 1.4 ? .waterShallows : depth < 2.8 ? .waterShelf : depth < 5 || pool > 3 ? .waterJade : depth < 7.5 ? .waterMid : .waterDeep }
+            if h < waterline(i, j) {
+                let u = CGFloat(i - bay.shift.x), v = CGFloat(j - bay.shift.y), bar = 0.9 * sin(u * 0.13 + 1.6 * sin(v * 0.071)) + 0.7 * sin(v * 0.17 - u * 0.05)
                 let depth = shore[j * columns + i] + bar
                 return depth < 1.6 ? .waterShallows : depth < 3.6 ? .waterShelf : depth < 7 ? .waterJade : {
                     // Broad, slow basins of depth; open water is never one flat fill.
                     let x = u * 0.043, y = v * 0.043, basin = sin(x + 1.7 * sin(y * 0.9)) + 0.8 * sin(y * 1.7 - x * 0.6) + 0.35 * sin((u + v) * 0.19) + (depth - 12) * 0.05
                     return basin > 0.75 ? .waterAbyss : basin > -0.25 ? .waterDeep : .waterMid }() }
-            let green = sin(CGFloat(i) * 0.19 + CGFloat(j) * 0.31) + sin(CGFloat(j) * 0.16 - CGFloat(i) * 0.37)
+            let green = sin(CGFloat(i - bay.shift.x) * 0.19 + CGFloat(j - bay.shift.y) * 0.31) + sin(CGFloat(j - bay.shift.y) * 0.16 - CGFloat(i - bay.shift.x) * 0.37)
             if h > -16.15 && green > -0.74 { return green > 0.12 ? .grass : .moss }
-            if h > -11 && roll(i / 3, j / 3) % 7 == 0 { return .amber }
+            if h > -11 && roll((i - bay.shift.x) / 3 + bay.shift.x, (j - bay.shift.y) / 3 + bay.shift.y) % 7 == 0 { return .amber }
             return h < -16.85 ? .damp : .gravel }
+        /// Falling water: three uneven strands to a cell, the lower half thrown a little forward.
+        func fall(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, _ seed: Int) { let east = x == ex, run = east ? ey - y : ex - x
+            for n in 0..<3 { let a = run * CGFloat(n) / 3, b = run * CGFloat(n + 1) / 3, h = (seed >> (n * 2)) & 3, reach = 0.10 + CGFloat(h) * 0.05, tone: Tone = h == 0 ? .waterShelf : h == 1 ? .foam : .whitewater, mid = low + (high - low) * (0.4 + 0.1 * CGFloat(h))
+                func at(_ s: CGFloat, _ z: CGFloat) -> CityWorldAnchor { east ? .init(x: x, y: y + s, z: z) : .init(x: x + s, y: y, z: z) }
+                addFace([at(a, high), at(b, high), at(b, low), at(a, low)], at: high - 0.01, tone: tone)
+                for (z0, z1, out) in [(low, mid, reach * 1.8), (mid, high, reach)] { if east { solid(x, y + a, z0, x + out, y + b, z1, tone) } else { solid(x + a, y, z0, x + b, y + out, z1, tone) } }
+                if h != 1 { let z = high - (high - low) * (0.5 + 0.12 * CGFloat(h))
+                    ice.append(.init(low: east ? .init(Float(x + reach), Float(y + a), Float(z)) : .init(Float(x + a), Float(y + reach), Float(z)),
+                                     high: east ? .init(Float(x + reach + 0.12), Float(y + a + run / 8), Float(high)) : .init(Float(x + a + run / 8), Float(y + reach + 0.12), Float(high)), tone: .foam)) } } }
+        /// Between two cells the higher one shows rock where it is rock, and falling water where it is water.
+        func drop(_ x: CGFloat, _ y: CGFloat, _ ex: CGFloat, _ ey: CGFloat, _ low: CGFloat, _ high: CGFloat, wet: Bool, seed: Int) {
+            if wet { fall(x, y, ex, ey, low, high, seed) } else { face(x, y, ex, ey, low, high) } }
         for j in 0..<rows { let y = south.position(j)
             var start = 0
             while start < columns { let i = start, h = grid.elevation(i, j)
                 start += 1
                 guard h < 0 else { continue }
-                let tone = category(i, j, h), wet = h < waterline, z = wet ? waterline : h
-                while start < columns, grid.elevation(start, j) == h, category(start, j, h) == tone { start += 1 }
+                let line = waterline(i, j), tone = category(i, j, h), wet = h < line, z = wet ? line : h
+                while start < columns, grid.elevation(start, j) == h, waterline(start, j) == line, category(start, j, h) == tone { start += 1 }
                 for k in i..<start { floor[j * columns + k] = wet ? .damp : tone }
                 addFace(ground(east.position(i), y, CGFloat(start - i) * dx, dy, z), at: z, tone: tone, wet: wet) }
             // Include the upstream neighbours of the first row and column. A
             // drop from the street into the canyon exposes the same rock as
             // any interior ledge; do not drape a second skin over those cells.
             if j == 0 { for i in 0..<columns {
-                let x = east.position(i), bed = max(waterline, grid.elevation(i, 0))
+                let x = east.position(i), bed = top(i, 0)
                 if bed < 0 { face(x, y, x + dx, y, bed, 0) }
             } }
-            let west = max(waterline, grid.elevation(0, j))
+            let west = top(0, j)
             if west < 0 { face(east.position(0), y, east.position(0), y + dy, west, 0) }
             for i in 0..<columns { let x = east.position(i), h = grid.elevation(i, j)
-                let seed = roll(i, j), hx = max(waterline, grid.elevation(i + 1, j)), hy = max(waterline, grid.elevation(i, j + 1))
-                if h > hx { face(x + dx, y, x + dx, y + dy, hx, h) }
-                if h > hy { face(x, y + dy, x + dx, y + dy, hy, h) }
-                guard h < 0 else { continue }
+                let seed = roll(i, j), waterline = waterline(i, j), hx = top(i + 1, j), hy = top(i, j + 1), here = top(i, j)
+                if here > hx, bay.holds(i, j) || bay.holds(i + 1, j) { drop(x + dx, y, x + dx, y + dy, hx, here, wet: inundated(i, j), seed: seed) }
+                if here > hy, bay.holds(i, j) || bay.holds(i, j + 1) { drop(x, y + dy, x + dx, y + dy, hy, here, wet: inundated(i, j), seed: seed >> 2) }
+                guard h < 0, bay.holds(i, j) else { continue }
+                if h < waterline, bay.pool(i, j) != nil { let fell = churn[j * columns + i]
+                    // White water breaks the surface in scraps; broken ice lies against the still edges.
+                    if fell < 5, seed % 5 > Int(fell) { let w = dx * (0.35 + CGFloat(seed % 7) * 0.08), a = x + (dx - w) * CGFloat(seed >> 4 & 3) / 3, b = y + (dy - w * 0.7) * CGFloat(seed >> 6 & 3) / 3
+                        solid(a, b, waterline, a + w, b + w * 0.7, waterline + 0.03 + (fell == 0 ? 0.09 : 0), fell < 2 ? .whitewater : .foam) }
+                    let still = fell > 1 && [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)].contains { !inundated($0.0, $0.1) }
+                    if still, seed % 8 != 3 { let g = CGFloat(seed % 4) * 0.07
+                        ice.append(.init(low: .init(Float(x + g), Float(y + g), Float(waterline)), high: .init(Float(x + dx - g * 0.5), Float(y + dy - g), Float(waterline + 0.05)), tone: .foam))
+                        iceSheet.addPath(cityClosedPath(ground(x + g, y + g, dx - g * 1.5, dy - g * 2, waterline).map(\.cityProjected))) } }
                 if h < waterline {
                     // Foam is a broken line lying against the bank. Open water stays quiet.
-                    let lap = sin(CGFloat(i) * 0.61 + CGFloat(j) * 0.43) + 0.6 * sin(CGFloat(i) * 0.23 - CGFloat(j) * 0.37), line: CGFloat = 0.11
+                    let u = CGFloat(i - bay.shift.x), v = CGFloat(j - bay.shift.y), lap = sin(u * 0.61 + v * 0.43) + 0.6 * sin(u * 0.23 - v * 0.37), line: CGFloat = 0.11
                     let west = !inundated(i - 1, j), north = !inundated(i, j - 1), edge = west || north || hx > waterline || hy > waterline
                     if edge && lap > -0.35 {
                         let run = lap > 0.5 ? 1 : 0.62, tone: Tone = lap > 0.8 ? .whitewater : .foam
@@ -1073,7 +1137,7 @@ struct CanyonArtwork: Sendable {
                         if north { add(ground(x, y + 0.05, dx * run, line, waterline).map(\.cityProjected), at: waterline, tone: tone) }
                         if hx > waterline { add(ground(x + dx - line - 0.05, y, line, dy * run, waterline).map(\.cityProjected), at: waterline, tone: tone) }
                         if hy > waterline { add(ground(x, y + dy - line - 0.05, dx * run, line, waterline).map(\.cityProjected), at: waterline, tone: tone) } }
-                    if edge && seed % 41 == 0 { rock(x + dx * 0.57, y + dy * 0.56, at: waterline, width: 0.45 + CGFloat(seed % 7) * 0.07, height: 0.42 + CGFloat(seed % 3) * 0.13, seed: seed) }
+                    if edge && seed % (bay.pool(i, j) == nil ? 41 : 9) == 0 { rock(x + dx * 0.57, y + dy * 0.56, at: waterline, width: 0.45 + CGFloat(seed % 7) * 0.07, height: 0.42 + CGFloat(seed % 3) * 0.13, seed: seed) }
                 } else if seed % 10 < 4 {
                     let a = x + dx * 0.29, b = y + dy * 0.22, coast = inundated(i + 1, j) || inundated(i, j + 1) || inundated(i - 1, j) || inundated(i, j - 1)
                     if coast || (h > -11 && seed % 5 == 0) {
@@ -1102,12 +1166,18 @@ struct CanyonArtwork: Sendable {
             for (radius, low, high) in tiers { block(x, y, width * radius, z + low * height, z + high * height, colors: (.coniferTip, .coniferDark, .conifer)) } }
         func clear(_ x: CGFloat, _ y: CGFloat) -> Bool { let point = CGPoint(x: x, y: y)
             return !sites.contains { $0.footprint.cityInset(-0.52).contains(point) || $0.receivesSpill(point) || hypot($0.powerAnchor.x - x, $0.powerAnchor.y - y) < 0.93 } }
-        for j in stride(from: 1, to: rows - 1, by: 2) {
-            for i in stride(from: 1, to: columns - 1, by: 2) { let seed = roll(i, j), h = grid.elevation(i, j)
+        for j in stride(from: 1 + bay.shift.y % 2, to: rows - 1, by: 2) {
+            for i in stride(from: 1 + bay.shift.x % 2, to: columns - 1, by: 2) { let seed = roll(i, j), h = grid.elevation(i, j)
+                // Ledges carry pines above the spray, wet boulders below it.
+                if bay.pool(i, j) != nil { guard h > waterline(i, j), h < -0.7, seed % 9 < 5, bay.crossing(at: CGPoint(x: east.position(i, 0.5), y: south.position(j, 0.5))) == nil else { continue }
+                    let x = east.position(i, 0.5), y = south.position(j, 0.5), high = h - waterline(i, j)
+                    if high > 2, seed % 3 == 0 { pine(x, y, at: h, height: 1.5 + CGFloat(seed % 9) * 0.14, width: 0.66) }
+                    else { rock(x, y, at: h, width: 0.42 + CGFloat(seed % 6) * 0.09, height: 0.35 + CGFloat(seed % 5) * 0.17, seed: seed | 1) }
+                    continue }
                 guard h < -1.6, h > -17, seed % 9 < 7 else { continue }
                 let x = east.position(i, 0.55), y = south.position(j, 0.51)
                 guard clear(x, y) else { continue }
-                let grove = sin(CGFloat(i) * 0.20) + sin(CGFloat(j) * 0.17 + CGFloat(i) * 0.12)
+                let grove = sin(CGFloat(i - bay.shift.x) * 0.20) + sin(CGFloat(j - bay.shift.y) * 0.17 + CGFloat(i - bay.shift.x) * 0.12)
                 if grove > -0.55 && seed % 7 < 5 { let height = 2.30 + CGFloat(seed % 13) * 0.17 + max(0, grove) * 0.5
                     pine(x, y, at: h, height: height, width: 0.32 + height * 0.18)
                     for (di, dj) in [(1, 1), (-1, 0)] { let nx = x + CGFloat(di) * dx, ny = y + CGFloat(dj) * dy, floor = grid.elevation(i + di, j + dj)
@@ -1122,6 +1192,9 @@ struct CanyonArtwork: Sendable {
         let sorted = stamps.sorted { $0.key < $1.key }
         layers = sorted.map { ($0.value.tone, $0.value.path) }
         (self.growths, self.floor, self.east, self.south) = (growths, floor, east, south)
+        func tiled(_ all: [Solid]) -> Tiles { Dictionary(grouping: all) { SIMD2(Int(($0.low.x / Self.tile).rounded(.down)), Int(($0.low.y / Self.tile).rounded(.down))) }
+            .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }.map { ($0.key, $0.value) } }
+        (whiteTiles, iceTiles) = (tiled(white), tiled(ice))
         lightTerrain = CityPixelLighting.SurfaceField(sorted.flatMap { $0.value.receivers })
         water = surface.intersection(opening).subtracting(occluders)
         waterBounds = water.boundingRect } }

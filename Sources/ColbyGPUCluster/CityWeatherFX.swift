@@ -188,7 +188,7 @@ enum PrecipKernel {
             }
             let heat = z - floor < 6 ? cell.map { Double(field.columnHeat($0)) } ?? 0 : 0
             let local = heat == 0 ? snow : morph(seed.y, CityAtmosphere.coldness(tempC: a.tempC + 16 * heat * Curve.ss(6, 0, z - floor)))
-            emit(p, z, floor, local, ash, ember, h, speed, floor == CityWaterline.surfaceZ || floor == CanyonTerrain.waterZ)
+            emit(p, z, floor, local, ash, ember, h, speed, floor == CityWaterline.surfaceZ || floor < 0 && terrain?.canyon?.waterSurface(at: p) == floor)
         } }
     }
 }

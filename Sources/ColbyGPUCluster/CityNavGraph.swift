@@ -240,7 +240,7 @@ struct CityPathGraph: Sendable {
     private(set) var campSeats: [Int] = [], campLoops: [[Int]] = [], waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
     private(set) var transitHub: Int?
     private var doors: [String: Int] = [:], landings: [String: Int] = [:], pads: [String: Int] = [:], grid = WorldSpace.Grid(4), stripeGrid = WorldSpace.Grid(6)
-    private var stripes: [(CGPoint, CGPoint, CGFloat)] = []
+    private var stripes: [(CGPoint, CGPoint, CGFloat)] = [], decks: [CGRect] = []
     private(set) var closures = WorldSpace.Closures.empty
     private var edgeGrid = WorldSpace.Grid(6), vehicleGrid = WorldSpace.Grid(6)
     private var vehicleEdges: [(a: CGPoint, b: CGPoint, half: CGFloat)] = []
@@ -698,6 +698,7 @@ struct CityPathGraph: Sendable {
         guard !hit.contains(.solid) else { return false }
         if !hit.contains(.road), !hit.contains(.river) { return true }
         if hit.contains(.river), CityVoxelWaterfront.walkingSurface(at: p) != nil { return !hit.contains(.road) }
+        if !hit.contains(.road), decks.contains(where: { $0.contains(p) }) { return true }
         return stripeGrid[stripeGrid.cell(p)].contains { id in
             let (a, b, radius) = stripes[id]
             return cityPointSegmentDistance(p, a, b) <= radius } }
@@ -814,6 +815,7 @@ struct CityPathGraph: Sendable {
             for (id, y) in [(ids.first, grade.minY), (ids.last, grade.maxY)] {
                 let outside = y + (y == grade.minY ? -0.25 : 0.25), p = CGPoint(x: deck.midX + side * (deck.width / 2 + 0.4), y: outside)
                 if let id, nodes[id].y == y, let verge = add(p) { link(id, verge, as: .bridge) } } }
+        layCrossings(scape)
         for lot in scape.parkingLots {
             let start = lot.aisleEntrance.x + 1.2
             let aisle = chain([lot.aisleEntrance] + stride(from: start, through: lot.aisleRect.maxX - 0.5, by: 2.2)
@@ -983,6 +985,18 @@ struct CityPathGraph: Sendable {
         }
         campLoops.append(loop)
     }
+    /// Two ways over the channel, the lane that leads to them from the avenue, and the trail that joins them on the far bank.
+    private mutating func layCrossings(_ scape: CityScape) { let crossings = scape.worldLayout.valley?.crossings ?? []
+        decks = crossings.map(\.walkway)
+        var landings: [CGPoint] = []
+        for c in crossings { let deck = c.walkway, y = deck.midY, lanes: [CGFloat] = c.kind == .stone ? [-1.8, 0, 1.8] : [0]
+            let ends = [deck.minX - 0.6, deck.maxX + 0.6].map { add(CGPoint(x: $0, y: y), .park, authored: true) }
+            for lane in lanes { let ids = chain((0...c.count).map { CGPoint(x: deck.minX + 0.1 + (deck.width - 0.2) * CGFloat($0) / CGFloat(c.count), y: y + lane) }, kind: .bridge, authored: true)
+                for (id, end) in [(ids.first, ends[0]), (ids.last, ends[1])] { if let id, let end { link(id, end, as: .bridge) } } }
+            landings.append(CGPoint(x: deck.minX - 0.6, y: y))
+            _ = chain(stride(from: deck.maxX + 0.6, to: CityBridge.centerX - 2, by: 3).map { CGPoint(x: $0, y: y) }, kind: .park) }
+        if landings.count == 2 { let a = landings[0], b = landings[1], n = max(2, Int(a.cityDistance(b) / 3))
+            _ = chain((0...n).map { let t = CGFloat($0) / CGFloat(n); return CGPoint(x: a.x + (b.x - a.x) * t - 5 * sin(.pi * t), y: a.y + (b.y - a.y) * t) }, kind: .park) } }
     private mutating func layWaterfront() { guard let hub = transitHub else { return }
         let roots = component(hub)
         var stations: [CityFootKey: Int] = [:]

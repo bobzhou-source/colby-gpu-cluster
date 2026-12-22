@@ -114,7 +114,7 @@ public final class InkRenderer {
         let pass = MTLRenderPassDescriptor(), a = pass.colorAttachments[0]!
         a.texture = target; a.storeAction = .store; a.loadAction = clearing == nil ? .load : .clear
         if let clearing { a.clearColor = clearing }
-        guard clearing != nil || layer.texture != nil, let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard clearing != nil || layer.texture != nil, let e = commands.render("ink over", pass) else { return }
         defer { e.endEncoding() }
         guard let texture = layer.texture else { return }
         let w = CGFloat(target.width), h = CGFloat(target.height)
