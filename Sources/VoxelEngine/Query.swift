@@ -6,13 +6,13 @@ import simd
 /// Answers from the same bricks and the same rays the picture is made of. Safe from any thread.
 final class EngineQuery: WorldQuery, @unchecked Sendable {
     private struct Solid { let id: InstanceID, number: Int, tag: UInt32, instance: Instance, box: Extent, cos, sin: Float }
-    private struct Picture { let view: View, torus: SIMD2<Int>, rays, layer: MTLBuffer, table: [UInt16] }
+    private struct Picture { let camera: Camera, view: View, torus: SIMD2<Int>, rays, layer: MTLBuffer, table: [UInt16] }
     private let store: BrickStore, lock = NSLock(); private static let cell: Float = 8 * texels
     private var owner: [Int: UInt32] = [:], solids: [Solid] = [], cells: [SIMD2<Int32>: [Int]] = [:], terrain = Terrain(), picture: Picture?
     init(_ store: BrickStore) { self.store = store }
 
     /// Which rays are on screen. Every frame.
-    func show(_ view: View, torus: SIMD2<Int>, rays: MTLBuffer, layer: MTLBuffer, table: [UInt16]) { lock.withLock { picture = Picture(view: view, torus: torus, rays: rays, layer: layer, table: table) } }
+    func show(_ camera: Camera, _ view: View, torus: SIMD2<Int>, rays: MTLBuffer, layer: MTLBuffer, table: [UInt16]) { lock.withLock { picture = Picture(camera: camera, view: view, torus: torus, rays: rays, layer: layer, table: table) } }
     /// What stands where. When something settled changed, and a few times a second for movers.
     func describe(_ w: World) {
         var s: [Solid] = [], c: [SIMD2<Int32>: [Int]] = [:], owner: [Int: UInt32] = [:]; s.reserveCapacity(w.bodies.count)
@@ -30,7 +30,7 @@ final class EngineQuery: WorldQuery, @unchecked Sendable {
             while z > floor { let v = voxel(b, SIMD3(q.xy, z)); if store.isSolid(b.number, v) { let top = min(q.z, (Float(v.z) + 1) * step + b.instance.position.z * texels + simd_dot(q.xy - b.instance.position.xy * texels, b.instance.tilt)); if top > best { best = top; who = b.id }; break }; z -= step } }
         return (best / texels, who) }
     /// The pixel's own ray: what is picked is what is seen there.
-    func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)? { let (picture, owner) = lock.withLock { (picture, owner) }; guard let p = picture else { return nil }; let v = View(camera); guard v.sample == p.view.sample, v.origin == p.view.origin, v.size == p.view.size else { return nil }
+    func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)? { let (picture, owner) = lock.withLock { (picture, owner) }; guard let p = picture, p.camera == camera else { return nil }; let v = p.view
         let q = v.origin &+ SIMD2(Int(point.x * camera.displayScale), Int(point.y * camera.displayScale)) &* v.side; guard all(q .>= v.origin), all(q .< v.origin &+ v.size) else { return nil }
         let n = SIMD2(p.torus.x / 16, p.torus.y / 16), t = Int(p.table[(q.y / 16 % n.y) * n.x + q.x / 16 % n.x]), r = t > 0 ? p.layer.contents().assumingMemoryBound(to: Ray.self)[(t - 1) * 256 + (q.y & 15) * 16 + (q.x & 15)] : p.rays.contents().assumingMemoryBound(to: Ray.self)[(q.y % p.torus.y) * p.torus.x + q.x % p.torus.x]
         guard r.s > -1e8 else { return nil }; let at = View.base + (SIMD2<Float>(q) + 0.5) * v.sample, a = (at.x - 250) / 5.5, b = (at.y - 30) / 3.4, rise: Float = 2 * 3.4 / 5.5

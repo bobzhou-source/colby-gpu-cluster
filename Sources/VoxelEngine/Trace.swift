@@ -6,7 +6,7 @@ import simd
 /// Shaders ship as source: Layout.h first, then every world shader, compiled once per launch. Ink has its own library.
 enum ShaderSource {
     static func world(_ folder: URL? = nil) throws -> String {
-        let root = folder ?? Bundle.module.resourceURL!.appendingPathComponent("Shaders"), files = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".metal") && $0 != "Ink.metal" }.sorted()
+        guard let root = folder ?? EngineShaders.folder else { throw CocoaError(.fileNoSuchFile) }; let files = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".metal") && $0 != "Ink.metal" }.sorted()
         var text = try (["Layout.h"] + files).map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n").replacingOccurrences(of: "#include \"Layout.h\"", with: "")
         // Without the water pass, water shows its bed with a little haze.
         if !files.contains("Water.metal") { text += "\nfloat3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air) { return mix(bed, mirrored, 0.2); }\n" }
@@ -38,7 +38,8 @@ final class DirectionCells { static let side = 128; let origin: SIMD2<Float>, ce
             for e in entries where keep(e) { var a = SIMD2<Float>(repeating: .infinity), b = -a; for z in [e.box.low.z, e.box.high.z] { a = simd_min(a, e.box.low.xy - s * z); b = simd_max(b, e.box.high.xy - s * z) }
                 func c(_ v: Float) -> Int { max(0, min(Self.side - 1, Int((v / cell).rounded(.down)))) }; for y in c(a.y - origin.y)...c(b.y - origin.y) { for x in c(a.x - origin.x)...c(b.x - origin.x) { cells[y * Self.side + x].append(e) } } }
             var start: [UInt32] = [0], list: [UInt32] = []; for c in cells { list += c.sorted { $0.box.high.z > $1.box.high.z }.map { UInt32($0.slot) }; start.append(UInt32(list.count)) }; return (device.buffer(start), device.buffer(list)) }
-        (sunStart, sunList) = sort(l) { $0.casts }; (mirrorStart, mirrorList) = sort(SIMD2(repeating: -5.5 / 6.8)) { _ in true } }
+        (sunStart, sunList) = sort(-l) { $0.casts } // toward the sun is against the shadow's lean
+        (mirrorStart, mirrorList) = sort(SIMD2(repeating: -5.5 / 6.8)) { _ in true } }
 }
 extension MTLDevice { func buffer<T>(_ a: [T]) -> MTLBuffer { a.withUnsafeBytes { $0.isEmpty ? makeBuffer(length: 256)! : makeBuffer(bytes: $0.baseAddress!, length: $0.count)! } } }
 
@@ -57,10 +58,16 @@ final class FrameArena: @unchecked Sendable { let device: MTLDevice; private var
 struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = SIMD2<Int>.zero, size = SIMD2<Int>.zero // size in samples
     static let base = SIMD2<Float>(-4096, -4096)
     /// Four rays per pixel where a pixel holds many texels, one ray on art-pixel centres where texels are visible.
-    init(_ c: Camera) { let pixel = Float(1 / (c.scale * c.displayScale)), texel = Float(5.5 / 36) / pixel // device pixels per texel
-        let smooth = texel < 0.5; side = smooth ? 2 : 1; sample = pixel / Float(side); lattice = smooth ? 0 : Float(5.5 / 36) * (texel >= 0.9 ? 1 : 2)
+    /// `quick` keeps one ray per pixel while the zoom is still changing.
+    init(_ c: Camera, quick: Bool = false) { let pixel = Float(1 / (c.scale * c.displayScale)), texel = Float(5.5 / 36) / pixel // device pixels per texel
+        let smooth = texel < 0.5; side = smooth && !quick ? 2 : 1; sample = pixel / Float(side); lattice = smooth ? 0 : Float(5.5 / 36) * (texel >= 0.9 ? 1 : 2)
         let corner = SIMD2(Float(-c.translation.width / c.scale), Float(-c.translation.height / c.scale)), w = Int((c.viewport.width * c.displayScale).rounded()), h = Int((c.viewport.height * c.displayScale).rounded())
         origin = SIMD2(Int(((corner.x - Self.base.x) / pixel).rounded()), Int(((corner.y - Self.base.y) / pixel).rounded())) &* side; size = SIMD2(w, h) &* side }
+    /// Traced samples: a little beyond the view, because outlines read their neighbours.
+    static let rim = 8
+    var from: SIMD2<Int> { origin &- Self.rim }
+    var to: SIMD2<Int> { origin &+ size &+ Self.rim }
+    var torus: SIMD2<Int> { SIMD2((size.x + 2 * Self.rim + 31) / 16 * 16, (size.y + 2 * Self.rim + 31) / 16 * 16) }
     var low: SIMD2<Float> { Self.base + SIMD2<Float>(origin) * sample }
     var high: SIMD2<Float> { low + SIMD2<Float>(size) * sample }
     var texelsPerSample: Float { sample * 36 / 5.5 }
@@ -70,7 +77,7 @@ struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = 
 
 public final class EngineRenderer: VoxelRenderer {
     private enum Need { static let trace: UInt8 = 1, sun: UInt8 = 2, light: UInt8 = 4, bare: UInt8 = 8 } // bare: no picture at all yet
-    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; private let answers: EngineQuery; var passes: [EnginePass] = []
+    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; private let answers: EngineQuery, volumes: VolumesPass; var passes: [EnginePass] = []
     private let pipes: [String: MTLComputePipelineState], over: MTLRenderPipelineState, arena: FrameArena, builder = DispatchQueue(label: "voxel.lists", qos: .userInitiated), lock = NSLock()
     // The kept surface and its lit picture.
     private var view: View?, rays, spare, layer: MTLBuffer?, picture: MTLTexture?, torus = SIMD2<Int>.zero, needs: [UInt8] = [], moverTiles = Set<SIMD2<Int>>()
@@ -87,21 +94,34 @@ public final class EngineRenderer: VoxelRenderer {
     init(device: MTLDevice, store: BrickStore, library: MTLLibrary? = nil) throws { self.device = device; self.store = store; world = World(store); arena = FrameArena(device); table = SkyTable(Sky())
         let lib = try library ?? device.makeLibrary(source: ShaderSource.world(), options: nil); var p: [String: MTLComputePipelineState] = [:]; for n in ["traceView", "traceSun", "traceMovers", "reproject", "confirmSky", "lightTiles"] { p[n] = try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }; pipes = p
         let d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "pictureCorner"); d.fragmentFunction = lib.makeFunction(name: "pictureOver"); let c = d.colorAttachments[0]!; c.pixelFormat = Self.format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store) }
+        over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store); volumes = try VolumesPass(device: device, library: lib, format: Self.format)
+        passes = [try WaterPass(device: device, library: lib, format: Self.format), volumes, try WeatherPass(device: device, library: lib, format: Self.format)] }
+
+    /// The world's shaders, compiled from source. Slow the first time on a Mac: call it off the main thread.
+    public static func library(on device: MTLDevice) throws -> MTLLibrary { try device.makeLibrary(source: ShaderSource.world(), options: nil) }
+    /// Uses the brick file shipped with the app. `cache` is a file the engine may write for models it had to build itself.
+    public convenience init(device: MTLDevice, library: MTLLibrary, cache: URL? = nil) throws {
+        guard let store = BrickPool(device: device, bake: .bundled(), cache: cache) else { throw CocoaError(.fileReadNoSuchFile) }
+        try self.init(device: device, store: store, library: library) }
 
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
-    private var clock = 0.0
+    private var clock = 0.0, lastScale: CGFloat?, lastSide: Int?, turnedAt = -1.0
     public func sleep() { (rays, spare, layer, picture, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); listed = [] }
     var residentBytes: Int { [rays, spare, layer].reduce(0) { $0 + ($1?.length ?? 0) } + torus.x * torus.y * 4 / max(1, (view?.side ?? 1) * (view?.side ?? 1)) + store.residentBytes }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
-    var isSettled: Bool { !building && !needs.contains { $0 != 0 } && lists.cells != nil }
+    var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count)" }
+    var isSettled: Bool { !building && view?.side == (lastSide ?? view?.side) && !needs.contains { $0 != 0 } && lists.cells != nil }
 
+    /// Read the composed rays by absolute sample. For tests and tools; the GPU must be idle.
+    func keptRays() -> (Int, Int) -> Ray { let r = rays!.contents().assumingMemoryBound(to: Ray.self), w = torus.x, h = torus.y; return { x, y in r[(y % h) * w + x % w] } }
     // MARK: Tiles
     private func at(_ t: SIMD2<Int>) -> Int { let n = torus / 16; return (t.y % n.y) * n.x + t.x % n.x }
-    private func tiles(_ v: View, _ a: SIMD2<Int>, _ b: SIMD2<Int>, _ visit: (SIMD2<Int>) -> Void) { let lo = pointwiseMax(a, v.origin), hi = pointwiseMin(b, v.origin &+ v.size) &- 1; guard lo.x <= hi.x, lo.y <= hi.y else { return }
+    private func tiles(_ v: View, _ a: SIMD2<Int>, _ b: SIMD2<Int>, _ visit: (SIMD2<Int>) -> Void) { let lo = pointwiseMax(a, v.from), hi = pointwiseMin(b, v.to) &- 1; guard lo.x <= hi.x, lo.y <= hi.y else { return }
         for y in lo.y >> 4...hi.y >> 4 { for x in lo.x >> 4...hi.x >> 4 { visit(SIMD2(x, y)) } } }
     private func flag(_ v: View, _ e: Extent, _ need: UInt8) { let r = v.samples(e.projected); tiles(v, r.0, r.1) { needs[at($0)] |= need } }
-    private func flagAll(_ need: UInt8) { for i in needs.indices { needs[i] |= need } }
+    private func flagAll(_ need: UInt8) { if let v = view { tiles(v, v.from, v.to) { needs[at($0)] |= need } } }
+    /// Does a tile that left the view share its place in the torus with one now in view?
+    private func shares(_ t: SIMD2<Int>, _ v: View) -> Bool { let n = SIMD2(torus.x / 16, torus.y / 16), a = SIMD2(v.from.x >> 4, v.from.y >> 4), b = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4), x = a.x + ((t.x - a.x) % n.x + n.x) % n.x, y = a.y + ((t.y - a.y) % n.y + n.y) % n.y; return x <= b.x && y <= b.y }
 
     // MARK: Lists
     private func rebuildLists(_ v: View, wait: Bool) { guard !building else { return }; building = true
@@ -114,17 +134,20 @@ public final class EngineRenderer: VoxelRenderer {
 
     // MARK: Frame
     public func render(into target: MTLTexture, camera: Camera, time: Double, budget: Double, commands: MTLCommandBuffer) -> FrameReport {
-        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let v = View(camera), block = arena.block(); var report = FrameReport()
+        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera, quick: turning || (view?.side == 1 && time - turnedAt < 0.12)), block = arena.block(); var report = FrameReport()
+        if turning { turnedAt = time }; lastScale = camera.scale; lastSide = View(camera).side
         // 1. Where is the camera? A pan keeps the surface; a zoom carries it over; anything else starts afresh.
-        var zoomedFrom: View?, need = SIMD2((v.size.x + 31) / 16 * 16, (v.size.y + 31) / 16 * 16)
+        var zoomedFrom: View?, need = v.torus
         if let old = view, rays != nil { if old.sample != v.sample || old.lattice != v.lattice || old.side != v.side || torus != need { zoomedFrom = old } }
         if view == nil || rays == nil { torus = need; rays = nil }
-        need = SIMD2((v.size.x + 31) / 16 * 16, (v.size.y + 31) / 16 * 16); let oldTorus = torus
+        need = v.torus; let oldTorus = torus
         if zoomedFrom != nil { spare = spare?.length == need.x * need.y * 16 ? spare : device.makeBuffer(length: need.x * need.y * 16); swap(&rays, &spare) } else if rays == nil { rays = device.makeBuffer(length: need.x * need.y * 16) }
-        if zoomedFrom != nil || needs.count != need.x * need.y / 256 { torus = need; needs = [UInt8](repeating: Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0), count: need.x * need.y / 256); moverTiles = [] }
-        else if let old = view, old.origin != v.origin { let a = old.origin, b = old.origin &+ old.size &- 1; tiles(v, v.origin, v.origin &+ v.size) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } } }
+        if zoomedFrom != nil || needs.count != need.x * need.y / 256 { torus = need; needs = [UInt8](repeating: 0, count: need.x * need.y / 256); moverTiles = []; tiles(v, v.from, v.to) { needs[at($0)] = Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0) } }
+        else if let old = view, old.origin != v.origin { let a = old.from, b = old.to &- 1; tiles(v, v.from, v.to) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } }
+            // What left the view is forgotten: it is traced afresh when it comes back.
+            tiles(old, old.from, old.to) { t in if t.x < v.from.x >> 4 || t.y < v.from.y >> 4 || t.x > (v.to.x - 1) >> 4 || t.y > (v.to.y - 1) >> 4, !shares(t, v) { needs[at(t)] = 0 } } }
         if picture == nil || picture!.width != torus.x / v.side || picture!.height != torus.y / v.side { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: torus.x / v.side, height: torus.y / v.side, mipmapped: false); d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .private; picture = device.makeTexture(descriptor: d); flagAll(Need.light) }
-        if zoomedFrom == nil, let old = view, old.sample == v.sample { spare = nil }
+        if zoomedFrom == nil, time - turnedAt > 1 { spare = nil } // the second buffer is only for zooming
         view = v
         // 2. What did the world change?
         takeLists(v); let first = lists.wide == nil; if first { rebuildLists(v, wait: true); takeLists(v) }
@@ -144,16 +167,18 @@ public final class EngineRenderer: VoxelRenderer {
         let stale = moverTiles.subtracting(here.keys); for t in stale { needs[at(t)] |= Need.light }; moverTiles = Set(here.keys)
         // 5. Choose tiles: empty ones first, then what changed, nearest the middle first, as many as the budget allows.
         var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
-        tiles(v, v.origin, v.origin &+ v.size) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { work.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
+        tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { work.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
         func away(_ t: SIMD2<Int>) -> Int { let d = t &- middle; return d.x * d.x + d.y * d.y }
-        let room = max(48, Int(max(0.4, budget - fixed) / perTile)); let coarse = bare.count > room ? bare : []; if coarse.isEmpty { work = bare + work } else { work = bare }
-        if let z = zoomedFrom { let k = v.sample / z.sample, a = ((z.low - v.low) / v.sample), b = a + SIMD2<Float>(z.size) / k; bare = all.filter { let p = SIMD2<Float>($0 &* 16 &- v.origin); return p.x < a.x || p.y < a.y || p.x + 16 > b.x || p.y + 16 > b.y } } else { bare = coarse }
+        // The second limit: a cheap past must not promise too much.
+        let room = max(48, Int(min(max(0.4, budget - fixed) / perTile, budget * 110))); let coarse = bare.count > room ? bare : []; if coarse.isEmpty { work = bare + work } else { work = bare }
+        if let z = zoomedFrom { let k = v.sample / z.sample, rim = Float(View.rim), a = (z.low - v.low) / v.sample - rim / k, b = a + (SIMD2<Float>(z.size) + 2 * rim) / k; bare = all.filter { let p = SIMD2<Float>($0 &* 16 &- v.origin); return p.x < a.x || p.y < a.y || p.x + 16 > b.x || p.y + 16 > b.y } } else { bare = coarse }
         work.sort { away($0) < away($1) }; let traced = Array(work.prefix(room)), sunned = Array(sunOnly.sorted { away($0) < away($1) }.prefix(max(0, room - traced.count)))
         for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~Need.sun | Need.light }
         for t in all where needs[at(t)] & Need.light != 0 || here[t] != nil || zoomedFrom != nil { lit.append(t); needs[at(t)] &= ~Need.light }
         // Outlines read their neighbours, so a retraced tile relights the ring around it.
-        if !traced.isEmpty || !stale.isEmpty { var ring = Set(lit); for t in traced + Array(stale) + Array(here.keys) { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] { ring.insert(t &+ d) } }; let a = v.origin / 16, b = (v.origin &+ v.size &- 1) / 16; lit = ring.filter { $0.x >= a.x && $0.y >= a.y && $0.x <= b.x && $0.y <= b.y } }
+        if !traced.isEmpty || !stale.isEmpty { var ring = Set(lit); for t in traced + Array(stale) + Array(here.keys) { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] { ring.insert(t &+ d) } }; let a = v.from / 16, b = (v.to &- 1) / 16; lit = ring.filter { $0.x >= a.x && $0.y >= a.y && $0.x <= b.x && $0.y <= b.y } }
         // 6. Encode.
+        volumes.plumes = world.plumes
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, 0); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.sky.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.sky.shadowOpacity)
@@ -164,8 +189,8 @@ public final class EngineRenderer: VoxelRenderer {
         func list(_ t: [SIMD2<Int>]) -> (MTLBuffer, Int) { block.put(t.map { SIMD2(UInt32($0.x), UInt32($0.y)) }) }; let (tb, to) = block.put(slotTable), empty = F.size.z == 0; _ = empty
         func pass(_ name: String, _ count: Int, _ body: (MTLComputeCommandEncoder) -> Void) { guard count > 0 else { return }; let e = commands.makeComputeCommandEncoder()!; e.label = name; e.setComputePipelineState(pipes[name]!); e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBuffer(scene.0, offset: scene.1, index: 1); e.useResources(resources, usage: .read); e.setBuffer(rays, offset: 0, index: 2); body(e); e.dispatchThreadgroups(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding() }
         func tiled(_ e: MTLComputeCommandEncoder, _ t: (MTLBuffer, Int), block n: UInt32 = 1) { e.setBuffer(t.0, offset: t.1, index: 3); var w = SIMD4<UInt32>(n, 0, 0, 0); e.setBytes(&w, length: 16, index: 4) }
-        if let z = zoomedFrom, let old = spare { let e = commands.makeComputeCommandEncoder()!; e.setComputePipelineState(pipes["reproject"]!); var O = F; O.cam = SIMD4(View.base.x, View.base.y, z.sample, z.lattice); O.size.x = UInt32(oldTorus.x); O.size.y = UInt32(oldTorus.y); var now = SIMD4(Int32(v.origin.x), Int32(v.origin.y), 0, 0), then = SIMD4(Int32(z.origin.x), Int32(z.origin.y), Int32(z.size.x), Int32(z.size.y))
-            e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBytes(&O, length: MemoryLayout<FrameConstants>.stride, index: 1); e.setBuffer(old, offset: 0, index: 2); e.setBuffer(rays, offset: 0, index: 3); e.setBytes(&now, length: 16, index: 4); e.setBytes(&then, length: 16, index: 5); e.dispatchThreads(MTLSize(width: v.size.x, height: v.size.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding() }
+        if let z = zoomedFrom, let old = spare { let e = commands.makeComputeCommandEncoder()!; e.setComputePipelineState(pipes["reproject"]!); var O = F; O.cam = SIMD4(View.base.x, View.base.y, z.sample, z.lattice); O.size.x = UInt32(oldTorus.x); O.size.y = UInt32(oldTorus.y); let span = v.to &- v.from; var now = SIMD4(Int32(v.from.x), Int32(v.from.y), 0, 0), then = SIMD4(Int32(z.from.x), Int32(z.from.y), Int32(z.to.x - z.from.x), Int32(z.to.y - z.from.y))
+            e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBytes(&O, length: MemoryLayout<FrameConstants>.stride, index: 1); e.setBuffer(old, offset: 0, index: 2); e.setBuffer(rays, offset: 0, index: 3); e.setBytes(&now, length: 16, index: 4); e.setBytes(&then, length: 16, index: 5); e.dispatchThreads(MTLSize(width: span.x, height: span.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)); e.endEncoding() }
         if !bare.isEmpty { let t = list(bare); pass("traceView", bare.count) { tiled($0, t, block: 4) }; pass("traceSun", bare.count) { tiled($0, t, block: 4) } }
         if zoomedFrom != nil || !bare.isEmpty { let t = list(all); pass("confirmSky", all.count) { tiled($0, t) } }
         let t = list(traced), sun = list(traced + sunned); pass("traceView", traced.count) { tiled($0, t) }; pass("traceSun", traced.count + sunned.count) { tiled($0, sun) }
@@ -175,9 +200,9 @@ public final class EngineRenderer: VoxelRenderer {
         let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = target; d.colorAttachments[0].loadAction = .load; d.colorAttachments[0].storeAction = .store; let e = commands.makeRenderCommandEncoder(descriptor: d)!; e.setRenderPipelineState(over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentTexture(picture, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); for p in passes { p.overPicture(context, e) }; e.endEncoding()
         // 7. Learn what a tile costs, so the next frame can keep its budget.
         let tileCount = traced.count + sunned.count / 2, arena = arena; commands.addCompletedHandler { [weak self] c in arena.give(block); guard let self else { return }; let ms = (c.gpuEndTime - c.gpuStartTime) * 1000; self.lock.withLock { self.lastGPU = ms; if tileCount > 64 { let each = max(0.0005, (ms - self.fixed) / Double(tileCount)); self.perTile = min(0.05, max(each, self.perTile * 0.85 + each * 0.15)) } else if tileCount == 0 { self.fixed = min(4, max(0.3, self.fixed * 0.8 + ms * 0.2)) } } }
-        if ch.settled || ch.ground || !ch.traced.isEmpty || first || world.frame % 15 == 0 { answers.describe(world) }; answers.show(v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
+        if ch.settled || ch.ground || !ch.traced.isEmpty || first || world.frame % 15 == 0 { answers.describe(world) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
-        report.refining = needs.contains { $0 != 0 } || building || world.bodies.contains { $0.shown != $0.wanted || $0.busy > 0 || $0.moving }; if !report.refining { for t in all where needs[at(t)] != 0 { report.refining = true } }
+        report.refining = needs.contains { $0 != 0 } || View(camera) != v || building || world.bodies.contains { $0.shown != $0.wanted || $0.busy > 0 }; report.moving = world.bodies.contains { $0.moving } || passes.contains { $0.isMoving }; if !report.refining { for t in all where needs[at(t)] != 0 { report.refining = true } }
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.

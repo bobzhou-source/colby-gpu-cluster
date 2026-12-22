@@ -40,7 +40,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 sample: sample, fantasyShowcase: fantasy) }
         init(_ args: [String], command: String) throws {
             let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy", "hospital", "ambulance"]
-                .map { "--city-focus-" + $0 } + ["--city-healthy"])
+                .map { "--city-focus-" + $0 } + ["--city-healthy", "--engine"])
             var params = [String: String](), iterator = args.makeIterator()
             while let key = iterator.next() { guard key.hasPrefix("--"), !switches.contains(key) else { continue }
                 guard let value = iterator.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
@@ -932,7 +932,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 band: ZoomBand(scale: camera.scale), grade: state.atmosphere.grade, snowEpoch: field.snowEpoch,
                 content: bounds, roadConditionID: roads?.id, sunPeak: state.atmosphere.sunPeak)
             return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
-                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CitySnowSnapshot(field)) }
+                         key: key, cameraScale: camera.scale, roadCondition: roads, snow: CityEngine.chosen ? nil : CitySnowSnapshot(field), unlit: CityEngine.chosen) }
         fileprivate func updateRequest(at camera: CityCamera, palette: CityPaletteFrame, state: CityFrameState, replacing plate: CityBaseFrame?) -> CityGroundPlateRequest? {
             let desired = request(at: camera, palette: palette, state: state)
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
@@ -943,12 +943,21 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         else { throw ArgumentError("PNG encoding failed: \(url.lastPathComponent)") }
         try data.write(to: url, options: .atomic) }
+    /// The same frame through the engine, finished to full detail.
+    private static func engineImage(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample, camera: CityCamera, band: ZoomBand,
+                                    plate: CityBaseFrame?, size: CGSize, scale: CGFloat, theme: AppTheme) -> CGImage? {
+        MainActor.assumeIsolated {
+            EngineStage.capture?.image(EngineScene(frame: frame, date: date, colors: .init(key: CityPixelLighting.Sky.epoch(sample), sample: sample), skySample: sample,
+                stages: renderer.densityStages, scape: renderer.scape, paths: renderer.staticPaths, palette: theme.palette, ground: plate, camera: camera, band: band,
+                viewport: size, scale: scale, still: renderer.reduceMotion, interacting: renderer.isInteracting),
+                .init(scape: renderer.scape, paths: renderer.staticPaths, frame: frame, sample: sample, stages: renderer.densityStages, date: date, reduceMotion: renderer.reduceMotion)) } }
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
                           queuePlot: CityPlot? = nil) -> CGImage? {
         let displayCamera = shaken(renderer, camera, size, scale, frame.fantasy)
-        guard let image = CityInk.image(size: size, scale: scale, { context in
+        guard let image = CityEngine.chosen ? engineImage(renderer, date: date, frame: frame, sample: sample, camera: displayCamera, band: band, plate: plate, size: size, scale: scale, theme: theme)
+            : CityInk.image(size: size, scale: scale, { context in
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: displayCamera, viewport: size)
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) {
                 let start = CityFrameProfiler.start()

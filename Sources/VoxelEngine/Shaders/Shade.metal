@@ -25,9 +25,9 @@ static inline float3 respond(constant SkyTable& sky, float3 base, uint kind, flo
 static inline float beamAt(device const Lamp& L, float3 d) { if (L.beam.w == 0) return 1;
   float ahead = -(L.beam.x * d.x + L.beam.y * d.y); if (ahead <= 0) return 0;
   float aside = abs(L.beam.x * d.y - L.beam.y * d.x), w = ahead * L.beam.z, e = saturate(1 - aside * aside / (w * w)); return e * e * saturate(ahead * 14 / L.point.w); }
-static inline float3 lampLight(float3 p, float3 n, float3 pigment, device const Lamp* lamps, uint2 run) { float total = 0; float3 colour = 0;
+static inline float3 lampLight(float3 p, float3 n, float3 pigment, device const Lamp* lamps, uint2 run, float strength) { float total = 0; float3 colour = 0;
   for (uint i = run.x; i < run.y; i++) { device const Lamp& L = lamps[i]; float3 d = L.point.xyz - p; float far2 = dot(d, d), r = L.point.w; if (far2 >= r * r) continue;
-    float facing = dot(n, d); if (facing <= 0) continue; float f = 1 - far2 / (r * r), a = f * f * min(1.0, facing / sqrt(far2)) * L.colour.w * beamAt(L, d); total += a; colour += L.colour.xyz * a; }
+    float facing = dot(n, d); if (facing <= 0) continue; float f = 1 - far2 / (r * r), a = f * f * min(1.0, facing / sqrt(far2)) * L.colour.w * strength * beamAt(L, d); total += a; colour += L.colour.xyz * a; }
   if (total < 1.0 / 32) return 0;
   return colour * (min(1.0, round(total * 16) / 16) / total) * (pigment * (0.41 / 255) + 0.51); }
 // A lamp's pool on a flat receiver: the planar section of its sphere, screened on.
@@ -53,7 +53,7 @@ static float3 shade(Surface m, constant SkyTable& sky, float snow, float scale, 
   else { c = respond(sky, base, m.material, rank, direct);
     if (rim > 0) { c = mix(c, sky.ink.xyz, rim * (0.64 - 0.23 * angle)); c += max(0.0, sky.edge.xyz - c) * (rim * angle * direct0 * k.y); }
     if (wet > 0) c += max(0.0, float3(139, 204, 246) - c) * (wet * max(0.0, m.n.z) * (1 - ao) * k.y * (0.32 + 1.85 * rim)); }
-  c += lampLight(p, m.n, base, lamps, run);
+  c += lampLight(p, m.n, base, lamps, run, sky.energy.z);
   if (sky.weather.x > 0) { float f = max(0.0, dot(m.n, normalize(float3(0.38, -0.47, 0.80)))); c += max(0.0, float3(220, 241, 255) - c) * (sky.weather.x * (0.045 + 0.32 * f + rim * (0.30 + 0.41 * f))); }
   if (pulse > 0) { float3 glow = base * 1.04 + float3(51, 46, 37); if (averaged) glow = min(glow, 255.0); c += max(0.0, glow - c) * pulse; }
   return clamp(c, 0.0, 255.0); }
@@ -82,7 +82,7 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
     if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint paint = S.paint[t.y * int(S.landSize.x) + t.x];
-      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false}; if (G.map.w > 0) { float4 over = ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; }
+      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false}; if (G.map.w > 0 && !(h.info & WATER)) { float4 over = ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));

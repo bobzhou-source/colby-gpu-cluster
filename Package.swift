@@ -30,7 +30,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ColbyGPUClusterTests",
-            dependencies: ["ColbyGPUCluster"],
+            dependencies: ["ColbyGPUCluster", "VoxelEngine"],
             path: "Tests/ColbyGPUClusterTests",
             resources: [.copy("Resources")]
         ),
