@@ -91,6 +91,15 @@ final class BakeTests: XCTestCase {
         let b = blocks([box(0, 0, 0, 32, 32, 32, 0x808080), box(31, 0, 0, 1, 32, 32, 0xFFFFFF, .glass, emission: 80, group: 7), box(31, 0, 0, 1, 1, 32, 0xFFFFFF, .glass, emission: 200, group: 9)])[1]
         XCTAssertEqual(b.paint(SIMD3(15, 8, 8)) >> 56, 7); XCTAssertEqual(b.paint(SIMD3(15, 0, 8)) >> 56, 9) }
 
+    /// Until a model is built its stand-in is on screen: lit windows must not go out, and one diode must not light a tower.
+    func testTheStandInNeitherLosesNorInventsWindowLight() {
+        func light(_ b: Block) -> Float { var sum: Float = 0; let d = b.dims &* 8; for z in 0..<d.z { for y in 0..<d.y { for x in 0..<d.x { sum += Float(b.paint(b.origin &+ SIMD3(x, y, z)) >> 48 & 255) } } }; return sum }
+        func rough(_ b: [Box]) -> Float { let s = slabs(b); return light(Bricks.rough(s, Frame3(s))) }
+        let wall = box(0, 0, 0, 128, 128, 256, 0x303840); var lit = [wall]
+        for floor in 0..<8 { for bay in 0..<4 { lit.append(box(127, bay * 32 + 4, floor * 32 + 6, 1, 24, 20, 0xFFD9A0, .glass, emission: 200)); lit.append(box(128, bay * 32 + 15, floor * 32 + 6, 1, 2, 20, 0x202020, .metal)) } }
+        let whole = light(blocks(lit)[5]), share = rough(lit) / whole; XCTAssertGreaterThan(whole, 0); XCTAssertGreaterThan(share, 0.4); XCTAssertLessThan(share, 1.6)
+        XCTAssertEqual(rough([wall]), 0); XCTAssertLessThan(rough([wall, box(127, 40, 40, 1, 2, 2, 0xFF0000, .glass, emission: 255)]), 3) }
+
     func testEqualBricksAreStoredOnce() { let b = blocks([box(0, 0, 0, 512, 8, 8, 0x445566)])[0]; XCTAssertEqual(b.grid.count, 64); XCTAssertEqual(b.count, 3, "two ends and a middle") }
 
     func testManyColoursFallBackToWholePaint() throws {
