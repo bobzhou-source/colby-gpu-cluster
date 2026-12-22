@@ -108,6 +108,8 @@ public final class EngineRenderer: VoxelRenderer {
         guard let store = BrickPool(device: device, bake: .bundled(), cache: cache, megabytes: 90) else { throw CocoaError(.fileReadNoSuchFile) }
         try self.init(device: device, store: store, library: library) }
 
+    /// For logs: how many people arrived, are dressed, and stand where they can be seen. Call it when the GPU has finished.
+    public var crowdCensus: String { rays == nil ? "nothing drawn yet" : crowdPass.census(view, world, keptRays()) }
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     /// Do the slow part of `apply` for new models on another thread first. `all`: nothing is on screen yet.
     public nonisolated func prepare(_ changes: [SceneChange], all: Bool = false) { world.prepare(changes, all: all) }
@@ -190,7 +192,8 @@ public final class EngineRenderer: VoxelRenderer {
             unsharp = shortOfLevel(v, lean, low, casts) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
         if !chosen { unsharp = shortOfLevel(v, lean, low, casts) }
-        if chosen || unsharp || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) }, frame: world.frame) }
+        let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
+        if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
         phase("levels")
         for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
             // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
@@ -263,6 +266,7 @@ public final class EngineRenderer: VoxelRenderer {
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
+        report.dressing = crowdMissing
         report.refining = waiting || mending || sunMoved || unsharp
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }

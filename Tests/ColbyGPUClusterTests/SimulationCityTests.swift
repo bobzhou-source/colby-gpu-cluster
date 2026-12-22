@@ -1,5 +1,5 @@
 import Foundation
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 import XCTest
 import simd
@@ -36,6 +36,7 @@ import simd
           people \(alive) of \(wanted), \(moving) moving; in walls \(walls), in water \(wet), off the ground \(air); short: \(short)
           step ms median \(times[times.count / 2]) p95 \(times[times.count * 95 / 100]) worst \(times.last!) (\(slow.1), \(slow.2) regions); \(regions) dirty regions in 30 s
           MB: world \(Double(world.bytes) / 1e6), solids \(Double(solids.bytes) / 1e6); restless \(solids.restless); walls at \(worst.prefix(5))
+          \(solids.ledger)
         """)
         XCTAssertEqual(alive, wanted); XCTAssertEqual(walls, 0); XCTAssertEqual(wet, 0)
     }
