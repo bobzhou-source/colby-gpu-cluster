@@ -300,7 +300,7 @@ struct Fixtures: Sendable {
     private(set) var lean: [SIMD2<Float16>] = [], active: [UInt16] = [], arcs: [Arc] = []
     private var slots: [Int] = [], sparkAcc: [Float] = [], offsets: [Int] = [], ids: [UInt16] = []
     private var byPoint: [CityFootKey: Int] = [:]
-    var spans: Range<Int> = 0..<0
+    var spans: Range<Int> = 0..<0, crossingSpans: Range<Int> = 0..<0
     init() {}
     init(scape: CityScape, paths: CitySceneStaticPaths, plans: [BuildingID: BuildingPlan], field: inout WorldField, seed: UInt64) {
         var counts = [Int](repeating: 0, count: field.fire.count)
@@ -338,6 +338,9 @@ struct Fixtures: Sendable {
         for i in 0..<count { let y = deck.minY + deck.height * (CGFloat(i) + 0.5) / CGFloat(count)
             add(.span, .init(x: deck.midX, y: y), CityBridge.shared.surfaceZ(alongY: y), 0.45, source: i) }
         spans = first..<entries.count
+        for c in field.valley?.crossings ?? [] { for i in 0..<c.count { let r = c.slice(i)
+            add(.span, r.cityCenter, 0, 0.45, source: WorldField.crossingSource + entries.count - spans.upperBound, scale: c.kind == .stone ? 1 : 0.35) } }
+        crossingSpans = spans.upperBound..<entries.count
         for socket in CityBridge.lampSockets {
             add(.pole, CGPoint(city: socket), CityBridge.lampBaseZ, CGFloat(socket.z) - CityBridge.lampBaseZ) }
         let n = entries.count
@@ -403,6 +406,8 @@ struct Fixtures: Sendable {
                 slots[i] = -1; sparkAcc[i] = 0
             } else { cursor += 1 } } }
 }
+/// One limb of the abyss above the water. `rise` is zero under it and one at full stretch.
+struct CityTentacle: Equatable, Sendable { var point: CGPoint, z = CityWaterline.surfaceZ, rise: CGFloat = 1 }
 final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: SiteState], fires: [FireCluster], log: WorldEventLog, simTime: Double
     let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
     let containments: [String: SiteState.Zone], wrecks: [Int: Crash], beamPhase: Int, alpha: Double
@@ -417,7 +422,7 @@ final class WorldSnapshot: Sendable { let field: WorldField, plots: [String: Sit
     let ufoLease: WorldState.UFOLease?, carcosa: WorldState.CarcosaOmen?
     let isles: IslandMotion
     let cthulhuStage: CityFantasyFrame.Cthulhu.Stage?, cthulhuReason: String, cthulhuRise, carcosaRise: Double
-    let omens: CitySkyOmens, abyssLevel: Double, tentacleReach: CGFloat, tentacleFlinch: Double, tentacles: [CGPoint], giantClash: Double
+    let omens: CitySkyOmens, abyssLevel: Double, tentacleReach: CGFloat, tentacleFlinch: Double, tentacles: [CityTentacle], giantClash: Double
     var court: CityCarcosaCourt? { carcosa?.court }
     func impactAge(_ id: String) -> Double { (Double(step - pendingImpacts[id]! + WorldState.fallSteps) + alpha) * WorldClock.dt }
     init(_ state: WorldState, showcase: Bool) {
@@ -559,7 +564,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     fileprivate var cthulhuStage: CityFantasyFrame.Cthulhu.Stage?, cthulhuReason = ""
     private var omenTarget = CitySkyOmens(), carcosaWanted: CarcosaOmen?
     fileprivate var dread = 0.0, prevDread = 0.0
-    fileprivate var tentacleReach: CGFloat = 0.94, tentacleFlinch = 0.0, tentacles: [CGPoint] = []
+    fileprivate var tentacleReach: CGFloat = 0.94, tentacleFlinch = 0.0, tentacles: [CityTentacle] = [], limbs: [(cycle: Int, berth: CityWaterway.Berth)] = []
     fileprivate var clash = 0.0, structureDrag: Float = 0
     private var brine: [Int: Double] = [:]
     static let fallSteps = Int(ceil(WorldTempo.meteorFall / WorldClock.dt))
@@ -1502,12 +1507,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             if crash.ignites || rng.next() & 3 == 0 { field.fuel[i] = 96; ignite(i, strength: 150) } }
         sweepBlasts()
         fixtures.step(field, motion: motion, crews: crews, campers: campers, tick: clock.step)
-        if !fixtures.active.isEmpty || field.bridgeSag.contains(where: { $0 != 0 }) || !field.felledLogs.isEmpty {
+        if !fixtures.active.isEmpty || field.bridgeSag.contains(where: { $0 != 0 }) || field.crossingSag.contains(where: { $0 != 0 }) || !field.felledLogs.isEmpty {
             field.setLogs(from: fixtures)
             for i in fixtures.spans {
                 let x = Float(fixtures.x[i]), k = fixtures.entries[i].source
                 field.bridgeSag[k] = Structure.spanSag(x)
-                field.bridgeSpeed[k] = Structure.spanSpeed(x) } }
+                field.bridgeSpeed[k] = Structure.spanSpeed(x) }
+            for (k, i) in fixtures.crossingSpans.enumerated() { field.crossingSag[k] = min(0.4, Structure.spanSag(Float(fixtures.x[i]))) } }
         if field.infectionChanged {
             for i in field.islandCells where field.infection[i] > 0 { let id = field.plotIDs[Int(field.plot[i]) - 1]
                 if plots[id]?.fortified == true { field.infection[i] = 0; field.markDecals(); continue }
@@ -1753,7 +1759,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             } else if let id = outbreak { let stations = landing(id)
                 guard let p = stations.first, let cell = field.index(p) else { return }
                 (c.plot, c.target, c.thermal, air.stations, destination) = (id, cell, nil, stations, p)
-            } else if let p = thermal?.center ?? tentacles.first ?? abyss {
+            } else if let p = thermal?.center ?? tentacles.first?.point ?? abyss {
                 c.thermal = .init(x: p.x, y: p.y, z: 8); destination = station(p, home: air.home)
             } else { return }
             air.fly(&c, to: destination, at: now); return }
@@ -1778,7 +1784,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                         launchParcel(from: o + fan * 0.12, to: target + fan, kind: .water, mass: 96,
                                      src: -Int16(c.slot + 1), zone: zone, slope: 0.7002, target: .surface) } }
                 return } } else if c.thermal != nil {
-            if let p = thermal?.center ?? tentacles.first ?? abyss { let hold = station(p, home: air.home)
+            if let p = thermal?.center ?? tentacles.first?.point ?? abyss { let hold = station(p, home: air.home)
                 c.thermal = .init(x: p.x, y: p.y, z: 8)
                 // A spot lights only what is below it: a distant threat is flown to first, never lit across the map (W37 §9.4).
                 if thermal != nil ? c.position(1).cityDistance(hold) < 1 : CrewFlight.withinSpot(c.position(1), hold) {
@@ -1823,7 +1829,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             for b in soldiers where b.kind == .zombie && b.hp > 0 && b.surface != .water {
                 consider(b.p + SIMD3(0, 0, 0.72), 1, b.id) } }
         if let t = c.thermal { consider(.init(Float(t.x), Float(t.y), Float(t.z)), 0.9, nil) }
-        if let tip = tentacles.min(by: { $0.cityDistance(p) < $1.cityDistance(p) }) {
+        if let tip = tentacles.lazy.map(\.point).min(by: { $0.cityDistance(p) < $1.cityDistance(p) }) {
             consider(.init(Float(tip.x), Float(tip.y), 1.25), cthulhuRise, nil) }
         guard let (o, q, id, threat) = chosen else { return }
         air.gunAim = .init(x: CGFloat(q.x), y: CGFloat(q.y), z: CGFloat(q.z))
@@ -1835,7 +1841,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let hit = Double(rng >> 11) * 0x1.0p-53 < 0.85 * exp(-Double(simd_distance(o, q)) / 25)
             motion.emit(hit ? .rifle : .miss, o, q, clock.step, c.body.id)
             if hit, let id { motion.impulses.append(.init(o: q, dir: nil, radius: 1.5, force: 6, damage: 1, body: id)) }
-            if hit, id == nil, tentacles.contains(where: { $0.cityDistance(CGPoint(city: q)) < 3 }) { tentacleFlinch += 0.17 }
+            if hit, id == nil, tentacles.contains(where: { $0.point.cityDistance(CGPoint(city: q)) < 3 }) { tentacleFlinch += 0.17 }
         }
     }
     private mutating func commitFleet() {
@@ -1896,26 +1902,26 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         for e in motion.events.reversed() {
             if e.step < clock.step - 1 { break }
             if e.step == clock.step - 1, e.kind == .rifle,
-               tentacles.contains(where: { $0.cityDistance(CGPoint(city: e.to)) < 2 }) { tentacleFlinch += 0.12 }
+               tentacles.contains(where: { $0.point.cityDistance(CGPoint(city: e.to)) < 2 }) { tentacleFlinch += 0.12 }
         }
         let depth = level / max(0.000001, 1 - level)
         let reach = CGFloat(0.94 - 0.64 * CitySkyOmens.phi(depth / 3) / (1 + tentacleFlinch * 0.3))
         tentacleReach += (reach - tentacleReach) * CGFloat(Curve.lag(dt, 0.55))
         if abyss == nil && level < 0.001 {
-            tentacles.removeAll(keepingCapacity: true); return
+            tentacles.removeAll(keepingCapacity: true); limbs.removeAll(); return
         }
         let bend = CGFloat(CitySkyOmens.phi(depth / 2.2)), t = clock.simTime
-        tentacles = (0..<5).map { i in
+        if let waterway = field.waterway, !waterway.berths.isEmpty { surface(waterway) } else { tentacles = (0..<5).map { i in
             // Keep the entire train in the channel even as the lead arm withdraws.
             let s = min(tentacleReach, 0.76) + CGFloat(i) * 0.047 + 0.003 * CGFloat(sin(t * 0.8 + Double(i)))
             let lane: CGFloat = i.isMultiple(of: 2) ? -0.26 : 0.22
             let lateral = lane * (CityScape.riverHalfWidth(s) - CityScape.riverIslandHalfLens(s) * 2) + 0.28 * CGFloat(sin(t + Double(i)))
-            return CGPoint(city: CityScape.riverPoint(s, lateral: lateral))
-        }
-        motion.planted.append(contentsOf: tentacles)
+            return .init(point: CGPoint(city: CityScape.riverPoint(s, lateral: lateral)))
+        } }
+        motion.planted.append(contentsOf: tentacles.lazy.map(\.point))
         guard clock.step.isMultiple(of: 4) else { return }
         let shockDrive = Float(CitySkyOmens.phi(level / 0.4))
-        for tip in tentacles { shock(tip, 1.7 + 4 * shockDrive, shockDrive * 7, 0, z: CityWaterline.surfaceZ) }
+        for tip in tentacles where tip.rise > 0.5 { shock(tip.point, 1.7 + 4 * shockDrive, shockDrive * 7, 0, z: tip.z) }
         for i in brine.keys.sorted() {
             let dose = brine[i, default: 0] * 0.86
             brine[i] = dose > 0.012 ? dose : nil
@@ -1931,7 +1937,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 }
             }
         }
-        if let tip = tentacles.first, let bank = field.cells(in: tip.citySquare(9)).filter({ field.plot[$0] > 0 })
+        if let tip = tentacles.first?.point, let bank = field.cells(in: tip.citySquare(9)).filter({ field.plot[$0] > 0 })
             .min(by: { field.center($0).cityDistance(tip) < field.center($1).cityDistance(tip) }) {
             let site = field.plotIDs[Int(field.plot[bank]) - 1]
             if plots[site]?.locked == false {
@@ -1940,6 +1946,23 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             }
         }
     }
+    /// Every limb breaks the surface somewhere, holds, sinks and comes up elsewhere. They share out river, channel and bay,
+    /// and spread from the channel's mouth over more and more of the water as the abyss rises.
+    private mutating func surface(_ way: CityWaterway) {
+        let t = clock.simTime, spread = Double((0.94 - tentacleReach) / 0.64).clamped(to: 0...1)
+        func berth(_ i: Int, _ cycle: Int) -> CityWaterway.Berth? {
+            let reaches = CityWaterway.Reach.allCases, home = (i + cycle) % reaches.count
+            for turn in reaches.indices { guard let all = way.berths[reaches[(home + turn) % reaches.count]], !all.isEmpty else { continue }
+                let near = min(all.count, max(24, Int(Double(all.count) * spread)))
+                for k in 0..<12 { let choice = all[Int(SplitMix64.mix(UInt64(i * 97 + cycle * 7_919 + k * 31)) % UInt64(near))]
+                    if !limbs.indices.contains(where: { $0 != i && limbs[$0].berth.point.cityDistance(choice.point) < 9 }) { return choice } } }
+            return limbs.indices.contains(i) ? limbs[i].berth : nil }
+        tentacles = (0..<5).compactMap { i in
+            let period = 15.0 + Double(i) * 1.7, beat = t / period + Double(i) * 0.37, cycle = Int(beat.rounded(.down)), u = beat - Double(cycle)
+            if !limbs.indices.contains(i) { guard let first = berth(i, cycle) else { return nil }; limbs.append((cycle, first)) }
+            else if limbs[i].cycle != cycle, let next = berth(i, cycle) { limbs[i] = (cycle, next) }
+            let at = limbs[i].berth, sway = 0.28 * CGFloat(sin(t + Double(i)))
+            return .init(point: CGPoint(x: at.point.x + sway, y: at.point.y), z: at.z, rise: CGFloat(Curve.ss(0, 0.13, u) * Curve.ss(1, 0.88, u))) } }
     private mutating func resolveGiants() {
         let dt = Float(WorldClock.dt)
         guard let g = crews.firstIndex(where: { $0.role == .golem }) else { return }
@@ -1981,7 +2004,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if field.sealed[i] > 0 { field.depositRubble(i, field.rubble[i] &+ min(255 - field.rubble[i], 4)) }
             }
         }
-        for tip in tentacles where tip.cityDistance(kaiju) < 5.4 {
+        for tip in tentacles.lazy.map(\.point) where tip.cityDistance(kaiju) < 5.4 {
             let v = tip.cityUnit(to: kaiju), u = Float(Curve.ss(5.4, 1.5, Double(tip.cityDistance(kaiju))))
             drag += u
             var beast = crews[k].body
@@ -3319,7 +3342,7 @@ final class CityWorldSimulation {
             cars.conformToBridge(d.world.field)
         }
         CityFrameProfiler.stop(.traffic, traffic)
-        let boat = CityPathGraph.Watercraft.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.hazards.current); let f = d.fantasy
+        let boat = CityPathGraph.Watercraft.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.hazards.current, canyon: p.canyon); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
         if worldState.clock.step != step || crewFreshness != fresh { let start = stepping
             agents.worldSeed = worldState.seed

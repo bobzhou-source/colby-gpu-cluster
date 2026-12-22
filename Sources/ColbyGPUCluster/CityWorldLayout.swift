@@ -68,7 +68,7 @@ struct CityWorldLayout: Sendable { enum Surface: Equatable, Sendable { case acti
       paved.append(rect)
       if road.hasSidewalks { walks.append(rect.cityInset(-road.sidewalk)) } }
     (asphalt, sidewalks) = (index(paved), index(walks)) }
-  func surface(for rect: CGRect, condition: CityRoadCondition? = nil) -> Surface? { guard valley?.intersects(rect) != true, condition?.permitsProp(rect) != false else { return nil }
+  func surface(for rect: CGRect, condition: CityRoadCondition? = nil) -> Surface? { guard valley?.intersects(rect) != true, valley?.crossings.contains(where: { $0.deck.intersects(rect) }) != true, condition?.permitsProp(rect) != false else { return nil }
     if let plaza = slabs.firstOverlap(rect) ?? lots.firstOverlap(rect) { return plaza.contains(rect) ? .activePlaza : nil }
     guard !CityBridge.gradeBounds.intersects(rect), !river.intersects(rect: rect), !asphalt.intersectsAny(rect) else { return nil }
     return sidewalks.encloses(rect) ? .activeSidewalk : .dryMeadowAboveValley }
@@ -707,7 +707,7 @@ extension Locomotion {
         c.body.p = slid
         let here = CGPoint(city: c.body.p), support = motion.support(c.body.p, field)
         let bed = field.walkerDepth(here)
-        let floor = bed > 0 ? Float(CityWaterline.surfaceZ) - bed : support.box >= 0 ? min(c.body.p.z, 0) : support.z
+        let floor = bed > 0 ? support.z - bed : support.box >= 0 ? min(c.body.p.z, 0) : support.z
         c.body.p.z += (floor - c.body.p.z).clamped(to: -(4 * dt)...(4 * dt))
       } else { c.body.p += SIMD3(advance.x, advance.y, 0) }
       let p = CGPoint(city: c.body.p)
@@ -1248,6 +1248,9 @@ struct Locomotion: Sendable {
       let dz = f.deckRelief(ord, xy), wet = dz < 0 && form.kind != .mesa
       return (Float(f.deck(ord).height(xy) + dz) - f.gougeDepth(i), wet ? .water : .ground, -1) }
     if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (-f.gougeDepth(i), .ground, -1) }
+    if let slab = f.crossing(xy) { if let sag = slab.sag { return (-sag, .ground, -1) } }
+    // A field cell on the bank or under a deck may hold a level that is not this spot's own.
+    if let valley = f.valley, let level = valley.water(valley.east.cell(xy.x), valley.south.cell(xy.y)), valley.bounds.contains(xy) { return (Float(level), .air, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
   func crossings(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ field: WorldField?, radius: CGFloat = 0,
@@ -1927,6 +1930,13 @@ struct WorldField: Sendable {
   var plotZ: [CGFloat], flags: [UInt8], drop: [Float]
   private(set) var clear: [UInt8] = [], clearanceRevision = 0
   func clearance(_ i: Int) -> CGFloat { clear.isEmpty ? (flags[i] & Self.building == 0 && sealed[i] == 0 ? 63.75 : 0) : CGFloat(clear[i]) * 0.25 }
+  /// How far under the meadow the water stands that a wader has to climb down to.
+  func waterDrop(_ i: Int) -> Float { flags[i] & Self.riverWater != 0 ? -drop[i] : 0 }
+  /// The slice of a crossing underfoot, counted through all crossings, and how far it has sunk; nil sag once it has gone.
+  func crossing(_ p: CGPoint) -> (slice: Int, sag: Float?)? { guard let valley else { return nil }; var first = 0
+    for c in valley.crossings { if c.deck.contains(p) { let k = first + min(c.count - 1, Int((p.x - c.deck.minX) / c.pitch)); return (k, closedSpans.contains(Self.crossingSource + k) ? nil : crossingSag[k]) }; first += c.count }
+    return nil }
+  static let crossingSource = 1_000
   func walkerDepth(_ p: CGPoint) -> Float {
     guard let i = index(p), flags[i] & Self.riverWater != 0 else { return 0 }
     return 1.2
@@ -1962,7 +1972,7 @@ struct WorldField: Sendable {
   }
   /// Deck plane gradient `dz/dx, dz/dy` per plot (W41 §7.1); zero on the mainland.
   var plotTilt: [SIMD2<Float>] = []
-  let valley: CityBay?, islands: Set<String>, islandCells: [Int]
+  let valley: CityBay?, waterway: CityWaterway?, islands: Set<String>, islandCells: [Int]
   /// Planar deck tilt about the plot centre: props, walkers and the court share one shear.
   func deck(_ ord: Int) -> DeckPlane {
     .init(center: plotRects[ord].cityCenter, z: plotZ[ord], slope: plotTilt[ord])
@@ -1982,7 +1992,7 @@ struct WorldField: Sendable {
   /// W39: crater/pock depth (log byte, `Structure.depth`) and cumulative char that only succession recovers.
   var gouge: [UInt8], burnt: [UInt8]
   let structureFootprints: [BuildingID: CGRect]
-  var bridgeSag: [Float], bridgeSpeed: [Float]
+  var bridgeSag: [Float], bridgeSpeed: [Float], crossingSag: [Float]
   private(set) var felledLogs: [Int: CityWorldBox] = [:], closedSpans: Set<Int> = []
   mutating func setLogs(from fixtures: Fixtures) {
     var changed = false
@@ -2079,12 +2089,14 @@ struct WorldField: Sendable {
     hospitalSites = layout?.1.hospitalSites ?? []
     kaijuCorridor = layout?.1.kaijuHabitat.corridor
     valley = layout?.1.worldLayout.valley
+    waterway = layout?.1.canyon?.waterway
     depot = pathGraph?.depotRoutes.flatMap { $0.depot.isNull ? nil : $0.depot } ?? origin.citySquare(cell)
     let count = w * h, zero = [UInt8](repeating: 0, count: count), plots = layout?.0.plots ?? []
     (heat, fire, water, scorch, rubble, infection, blight, moss, waterLevel, sealed) = (zero, zero, zero, zero, zero, zero, zero, zero, zero, zero)
     (gouge, burnt) = (zero, zero)
     let spanCount = layout == nil ? 0 : max(4, Int(ceil(CityBridge.deck.height / 3)))
     bridgeSag = .init(repeating: 0, count: spanCount); bridgeSpeed = .init(repeating: 1, count: spanCount)
+    crossingSag = .init(repeating: 0, count: valley?.crossings.reduce(0) { $0 + $1.count } ?? 0)
     var footprints: [BuildingID: CGRect] = [:]
     for p in plots {
       if p.isCivic { footprints[.init(plotID: p.id, slot: 0)] = p.footprint }
@@ -2110,12 +2122,15 @@ struct WorldField: Sendable {
         else { let strip = WorldSpace.Statics.Polygon(points: road.diagonalCorners, tag: .road)
           paint(strip.bounds) { i, p in if strip.intersects(rect: p.citySquare(cell / 2)) { flags[i] |= Self.road } } } }
       for lot in scape.parkingLots { paint(lot.drivewayRect) { i, _ in flags[i] |= Self.road } }
-      if let valley { paint(valley.bounds) { i, p in if valley.contains(p) { flags[i] &= ~Self.walkable } } }
+      if let valley { paint(valley.bounds) { i, p in guard valley.contains(p) else { return }
+        flags[i] &= ~Self.walkable
+        if let pool = valley.pool(valley.east.cell(p.x), valley.south.cell(p.y)) { flags[i] = Self.riverWater; drop[i] = Float(valley.channel!.levels[pool]) } } }
       if let river = paths.occupancy.polygons.first(where: { $0.tag == .river }) { paint(river.bounds.cityInset(-cell * 1.5)) { i, p in
         guard !bridge.contains(p), river.isWithin(cell * 1.5, of: p) else { return }
         let z = paths.terrain.elevation(p.x, p.y)
         if z == CityWaterline.surfaceZ, valley?.contains(p) != true { flags[i] = Self.riverWater; drop[i] = Float(CityWaterline.surfaceZ) }
         else if z <= 0.35 { flags[i] |= Self.lowGround } } }
+      for c in valley?.crossings ?? [] { paint(c.deck) { i, p in if c.deck.contains(p) { flags[i] = Self.walkable } } }
       paint(depot) { i, _ in flags[i] |= Self.depotApron }
       for (slot, site) in plots.enumerated() { let r = site.footprint
         paint(r) { i, p in if r.contains(p) {
@@ -2372,7 +2387,9 @@ struct WorldField: Sendable {
     if dirtyRoads {
       dirtyRoads = false
       let deck = CityBridge.deck, pitch = deck.height / CGFloat(max(1, bridgeSpeed.count))
-      let spans = closedSpans.sorted().map { CGRect(x: deck.minX, y: deck.minY + CGFloat($0) * pitch, width: deck.width, height: pitch) }
+      let spans = closedSpans.filter { $0 < Self.crossingSource }.sorted().map { CGRect(x: deck.minX, y: deck.minY + CGFloat($0) * pitch, width: deck.width, height: pitch) }
+      var gaps: [CGRect] = [], first = Self.crossingSource
+      for c in valley?.crossings ?? [] { for k in 0..<c.count where closedSpans.contains(first + k) { gaps.append(c.slice(k)) }; first += c.count }
       let logs = felledLogs.keys.sorted().compactMap { felledLogs[$0]?.footprint }
       closures = .init(footprints: roadCells.compactMap { i in
         guard blocksDriving(i) else { return nil }
@@ -2864,7 +2881,7 @@ struct Statics: Sendable, Equatable {
   func isClear(rect: CGRect, clearances: [Tag: CGFloat]) -> Bool { isClear(rect, against: .init(clearances)) }
   func isClear(rect: CGRect, blockedBy tags: Set<Tag>) -> Bool { isClear(rect, against: .init(tags)) }
   func touchesWater(_ rect: CGRect, margin: CGFloat) -> Bool { let grown = rect.cityInset(-margin)
-    return polygons.contains { $0.tag == .river && $0.intersects(rect: grown) } }
+    return polygons.contains { $0.tag == .river && $0.intersects(rect: grown) } || visit(grown) { $0.tag == .river && $0.rect.intersects(grown) } }
   func isClear(segmentFrom a: CGPoint, to b: CGPoint, clearances: [Tag: CGFloat]) -> Bool {
     isClear(TagTable(clearances), in: .citySpan(a, b), rect: { citySegmentIntersects(a, b, $0) }, polygon: { $0.intersects(segmentFrom: a, to: b, clearance: $1) }) } }
 }
@@ -2878,7 +2895,11 @@ extension WorldSpace.Statics { static let propBlockers: [Tag: CGFloat] = [
     for road in scape.roadNetwork.segments { let tag: Tag = road.half > 1 ? .avenue : .road
       if road.isGrid { register(rect: scape.roadNetwork.asphaltRect(for: road), tag: tag) } else { polygons.append(.init(points: road.diagonalCorners, tag: tag)) } }
     polygons.append(scape.worldLayout.river)
-    for rect in scape.worldLayout.valley?.rects ?? [] { register(rect: rect, tag: .terrain) }
+    if let valley = scape.worldLayout.valley {
+      for rect in valley.basin { register(rect: rect, tag: .terrain) }
+      // The channel is river: whoever has a bridge may cross it.
+      for rect in valley.reach { register(rect: rect, tag: .river) }
+      for crossing in valley.crossings { register(rect: crossing.deck, tag: .bridge) } }
     for lot in scape.parkingLots { register(rect: lot.rect, tag: .parkingLot)
       register(rect: lot.drivewayRect, tag: .parkingDriveway)
       for stall in lot.stalls { register(rect: stall.rect, tag: .parkingStall) }
@@ -3249,7 +3270,10 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     let town = scape.plots.lazy.filter { !$0.isCivic }.reduce(CGRect.null) { $0.union($1.footprint) }
     let habitat = CityWorldDirector.KaijuHabitat(bounds: land, occupancy: occupancy,
       around: town.isNull ? land.cityCenter : town.cityCenter, excluding: [titanZone, meadow, deck])
-    var reserved = [deck] + (chasm?.rects ?? []) + [habitat.reserve].compactMap { $0 }
+    var reserved = [deck] + (chasm?.rects ?? []) + (chasm?.crossings.map(\.natureClearance) ?? []) + [habitat.reserve].compactMap { $0 }
+    // Nothing tall stands between the viewer and the white water.
+    if let channel = chasm?.channel { for l in stride(from: channel.length - CityChannel.rapidsLength, to: channel.length, by: 5) { for side: CGFloat in [-1, 1] {
+      reserved.append(channel.point(along: l, across: side * (CityChannel.clearHalf + 8)).citySquare(5)) } } }
     reserved.appendParking(scape.parkingLots)
     let selected = CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: reserved + [meadow, titanZone])
     hospitalSites = selected.map { [$0] } ?? []
@@ -3312,7 +3336,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     let beds = CityCampgroundLayout.tents.count * 2, demand = max(scape.plots.count * 2, LaborLedger.budget(scape.hostRAM_MB))
     let needed = (demand + beds - 1) / beds, radius = Self.campClearingRadius + 0.5
     let blocked = ProjectedCullIndex(bounds: occupancy.footprints.map(\.rect) + [deck, meadow]
-      + [habitat.reserve].compactMap { $0 } + hills.map(CityVoxelTerrain.hillFootprint), cellSize: 12)
+      + [habitat.reserve].compactMap { $0 } + (chasm?.crossings.map(\.natureClearance) ?? []) + hills.map(CityVoxelTerrain.hillFootprint), cellSize: 12)
     let streetside = ProjectedCullIndex(bounds: occupancy.footprints.compactMap { $0.tag == .road || $0.tag == .avenue ? $0.rect : nil }, cellSize: 16)
     var candidates: [(rank: Int, seed: UInt, center: CGPoint)] = []
     for y in stride(from: land.minY + radius, to: land.maxY - radius, by: 4) {
@@ -4272,7 +4296,7 @@ final class CityEngineFeed {
     if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t) }
     if groundSnow != world.field.snowEpoch { groundSnow = world.field.snowEpoch; build(.ground) { ground(s) } }
     timed("forest") { forest(s) }
-    let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s) }; build(.bridge) { bridge(s) } } }
+    let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s); froth(s) }; build(.bridge) { bridge(s); crossings(s) } } }
     // A site is rebuilt when something it shows has changed, and only that site.
     let city = CityKey(s), cityChanged = cityKey != city; cityKey = city
     var changed = cityChanged
@@ -4521,7 +4545,7 @@ extension CityEngineFeed {
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
-        heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(floor < CanyonTerrain.waterZ ? Float(CanyonTerrain.waterZ) : -1e9); continue }
+        heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
       heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
@@ -4539,7 +4563,7 @@ extension CityEngineFeed {
     // Stand on the ground the engine is given: its cells do not line up with the painter's.
     let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
     func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }
-      return at(.init(x: p.x, y: p.y), max(CanyonTerrain.waterZ, min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
+      return at(.init(x: p.x, y: p.y), max(bay.level(at: .init(x: p.x, y: p.y)), min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
     typealias Part = (half: Float, low: Float, high: Float, shift: SIMD2<Float>, top: CanyonArtwork.Tone, east: CanyonArtwork.Tone, south: CanyonArtwork.Tone)
     // Proportions are the painter's, in units of the model's own width.
     func build(_ width: CGFloat, _ parts: [Part]) -> CityVoxelStack { let u = Float(width * CityScale.groundTexelsPerWorldUnit)
@@ -4685,6 +4709,30 @@ extension CityEngineFeed {
     if s.frame.vehicles.ferry.isDocked { port("port.moorings", .ferryPier, model("prop.port.moorings") { CityVoxelWatercraft.moorings(deckEdge: Port.deckEdge(atX:), hullSide: Port.hullSideY) }) }
     port("port.lantern", .ferryPier, model("prop.port.lantern.\(step)") { Port.lantern(emission: UInt8(step * 30)) })
     port("port.booth", .ferryTicketBooth, model("prop.port.booth.\(lit ? 1 : 0)") { Port.booth(lit: lit) }) }
+  /// Each bay of a crossing is its own solid: it takes bites as it weakens, sinks, and is gone when its span is.
+  private func crossings(_ s: Step) { typealias Art = CityCrossingArt
+    let field = s.world.field, fixtures = s.world.fixtures; var first = 0
+    for (n, c) in (field.valley?.crossings ?? []).enumerated() { defer { first += c.count }
+      for i in 0..<c.count { let r = c.slice(i), bay = Art.Bay(c, i), k = first + i, name = "crossing.\(n)", z = -CGFloat(field.crossingSag[k])
+        if field.closedSpans.contains(WorldField.crossingSource + k) { place(.bridge, name + ".stub", i, model(bay.key + ".stub") { Art.stub(bay) }, Self.at(r.minX, r.midY, 0), scale: Art.scale, solid: true); continue }
+        let x = fixtures.crossingSpans.indices.contains(fixtures.crossingSpans.lowerBound + k) ? Float(fixtures.x[fixtures.crossingSpans.lowerBound + k]) : 1, hurt = Int(((1 - x) * 8).rounded(.down))
+        let bites: [Edit] = hurt < 1 ? [] : (0..<min(4, hurt)).map { b in let h = UInt64(k * 16 + b) &* 0x9E37_79B9_7F4A_7C15, side: CGFloat = b % 2 == 0 ? r.maxY : r.minY
+          return Edit.sphere(center: Self.at(r.minX + r.width * CGFloat(h >> 56) / 256, side, z + CGFloat(h >> 40 & 255) / 512), radius: 0.35 + 0.12 * Float(hurt), char: true) }
+        place(.bridge, name + ".deck", i, model(bay.key) { Art.deck(bay) }, Self.at(r.minX, r.midY, z), scale: Art.scale, solid: true, edits: bites)
+        for (side, y) in [r.minY + c.kind.rail / 2, r.maxY - c.kind.rail / 2].enumerated() { place(.bridge, name + ".rail", i * 2 + side, model(bay.key + ".rail") { Art.rail(bay) }, Self.at(r.minX, y, z), scale: Art.scale, solid: true, edits: bites) } } } }
+  /// Spray over the rapids; it thickens with the wind and turns to frost smoke in the cold.
+  private func rapids(_ s: Step) { guard let channel = s.input.paths.canyon?.bay.channel, channel.risers.count > 4 else { return }
+    let wind = Float(s.wind), cold = s.r.atmosphere.grade.chill
+    for (i, k) in stride(from: 4, to: channel.risers.count, by: 3).enumerated() { let p = channel.point(along: channel.risers[k] + 1, across: i % 2 == 0 ? 2.5 : -3), z = channel.levels[k + 1]
+      plume("rapids.spray", i, .spray, at(p, z), .init(0.4 + wind, 0.4, 1.5), 1.1, 2.6, strength: 0.42 + 0.2 * cold, rate: 0.55) } }
+  /// White water on the channel's falls, and in the cold the ice along its still edges.
+  private func froth(_ s: Step) { guard let art = s.input.paths.canyon?.paint else { return }
+    let grade = s.r.atmosphere.grade, frost = max(Double(grade.snow), Double(Curve.ss(0.35, 0.9, Double(grade.chill)))), u = Float(CityScale.groundTexelsPerWorldUnit)
+    func lay(_ name: String, _ tiles: CanyonArtwork.Tiles, _ opacity: Double, _ paint: (Int, CanyonArtwork.Tone) -> (UInt32, CityVoxelMaterial)) { guard opacity > 0 else { return }
+      for (n, (k, all)) in tiles.enumerated() { let o = SIMD3(Float(k.x), Float(k.y), 0) * CanyonArtwork.tile
+        place(.shore, name, n, model("channel.\(name).\(k.x).\(k.y).\(all.count)") { .solids(all.enumerated().map { i, b in let (color, material) = paint(i, b.tone); return ((b.low - o) * u, (b.high - o) * u, color, material) }) }, o, opacity: opacity, casts: false) } }
+    lay("white", art.whiteTiles, 1) { _, tone in (CityVoxelCivic.hex(tone.pigment(.clear)), .matte) }
+    lay("ice", art.iceTiles, (frost * 4).rounded() / 4) { i, _ in (i % 3 == 0 ? 0xE6F1F6 : 0xC9DEE8, .glass) } }
   /// Reeds at the river's edge. They stand still: the engine has no sway yet.
   private func reeds() { let u = Float(CityScale.groundTexelsPerWorldUnit)
     for (i, clump) in CityRenderer.engineReeds.enumerated() where !clump.stems.isEmpty { let o = at(clump.world, CityWaterline.surfaceZ)
@@ -5004,6 +5052,7 @@ extension CityEngineFeed {
   private func moving(_ s: Step) { typealias Props = CityVoxelProps
     let r = s.r, w = s.world, scape = s.input.scape, time = s.time, slab = CityScale.plotSlabHeight, shroud = s.frame.directives.shroud, plots = scape.sortedPlots
     for (site, h) in zip(s.input.paths.hospitalSites, w.medicine.hospitals) { hospital(s, site, h) }
+    rapids(s)
     r.enginePlazas(plots, court: s.frame.fantasy.yellowKing?.footprint) { i, fixture, a in let m: CityRenderer.Model, yaw: Int
       switch fixture.kind { case .fountain: (m, yaw) = (CityRenderer.engineFountain(CityRenderer.engineFountainFrame(beat: time, speed: 0.6 + 1.8 * s.frame.vitals.allocationFraction, phase: Double(i) * 0.45, still: s.still), lit: s.night >= CityRenderer.fountainGlowNight), 0)
       case .cart: let party = s.frame.directives.celebrationPulse, bounce = s.still || party == 0 ? 0 : Int((party * (0.5 + 0.5 * Motion.wave(time, hz: 7 / (2 * .pi), phase: Double(i) * 0.9)) * 6).rounded())
@@ -5197,9 +5246,9 @@ extension CityEngineFeed {
     let lantern = Boat.ferryLanternPoint(f)
     if let t = CityWorldSimulation.eventProgress(since: s.frame.ferryHorn, duration: 1.2, at: s.input.date) { plume("ferry.horn", .steam, Self.at(lantern.x, lantern.y, lantern.z), .init(0, 0, 2.4), 0.2, 0.6, strength: 0.6 * (1 - t), rate: 0, age: t) }
     if let boat = s.frame.rowboat, let rower = crew.rower { let n = rower.state == .sit ? boat.frame : nil, who = CityVoxelActors(agent: rower, field: s.field, reduceMotion: s.still, oarGripX: n.map(Boat.rowerGripX(frame:)))
-      place(.boat, "rowboat", pose("vehicle.rowboat.voxel.\(n ?? -1).\(who.key)") { Boat.rowboat(frame: n, rower: who) }, at(boat.position, water), yaw: boat.angle) }
+      place(.boat, "rowboat", pose("vehicle.rowboat.voxel.\(n ?? -1).\(who.key)") { Boat.rowboat(frame: n, rower: who) }, at(boat.position, boat.water), yaw: boat.angle) }
     for (i, d) in s.frame.wildlife.ducks.enumerated() where !CityRiverLife.isNearBridge(x: d.center.x, y: d.center.y) { let drake = i.isMultiple(of: 2)
-      place(.creature, "duck", i, model(drake ? "river.duck.drake" : "river.duck.hen") { Boat.duck(drake: drake) }, at(d.center, water + d.bob), yaw: CityVoxelStack.angleStep(heading: atan2(d.ahead.y - d.behind.y, d.ahead.x - d.behind.x)), casts: false, hit: .duck(i)) } }
+      place(.creature, "duck", i, model(drake ? "river.duck.drake" : "river.duck.hen") { Boat.duck(drake: drake) }, at(d.center, d.z + d.bob), yaw: CityVoxelStack.angleStep(heading: atan2(d.ahead.y - d.behind.y, d.ahead.x - d.behind.x)), casts: false, hit: .duck(i)) } }
 
   private func leisure(_ s: Step) { typealias Props = CityVoxelProps; typealias Extent = CityScale.Prop
     guard s.frame.policy.lawnLeisureOpacity > 0 else { return }
@@ -5265,7 +5314,7 @@ extension CityEngineFeed {
       if scan, i == 0, !frame.policy.wet, let t = f.alien?.landing.target { beam("scout.beam", Self.at(a.x, a.y, a.z + 0.28), at(t, 0.2), 0.1, 0.2, 0x39D9AB, 0.75) } }
     if let c = f.cthulhu { let pose = c.pose(still: s.still), seen = CitySkyOmens.phi(c.abyss / 0.1), beat = pose.phase, surge = CitySkyOmens.phi(log1p(c.abyss / 0.2)), hit = CityHitTarget.fantasy(.cthulhu)
       let body = E.cthulhuModel(beat); place(.giant, "cthulhu", model(E.cthulhuKey(beat, stirring: false)) { body.stack }, at(pose.foot), yaw: body.angle, scale: body.scale, opacity: seen, casts: false, hit: hit)
-      for (i, p) in c.tentacles.enumerated() { let v = (i * 2 + 1) % 3, b = (beat + i) & 3; place(.giant, "tendril", i, model("abyss.river.\(v).\(b)") { E.riverTendril(variant: v, beat: b) }, at(p, CityWaterline.surfaceZ), scale: CGFloat(2.1 + 5.3 * surge - 0.6 * CitySkyOmens.phi(c.flinch)), opacity: seen, casts: false, hit: hit) }
+      for (i, limb) in c.tentacles.enumerated() where limb.rise > 0.02 { let p = limb.point, v = (i * 2 + 1) % 3, b = (beat + i) & 3; place(.giant, "tendril", i, model("abyss.river.\(v).\(b)") { E.riverTendril(variant: v, beat: b) }, at(p, limb.z), scale: CGFloat(2.1 + 5.3 * surge - 0.6 * CitySkyOmens.phi(c.flinch)) * limb.rise, opacity: seen, casts: false, hit: hit) }
       for (i, m) in c.monoliths.enumerated() { place(.giant, "monolith", i, model(m.stackKey, CityAbyssBasalt.shapes[m.variant].stack), at(m.center, E.abyssBaseZ), scale: CityAbyssBasalt.scale, opacity: seen, casts: false, hit: .abyssMonolith) }
       if let e = c.edge { let rocks = CityAbyssBasalt.rimShapes
         for i in -6...6 { let m = rocks[(i + 8) % rocks.count]; place(.giant, "abyss.rim", i, model(m.key, m.stack), Self.at(e.x + CGFloat(i) * 4.6, e.y + CGFloat((i + 6) % 3) * 0.24, CityAbyssBasalt.rimZ), scale: m.model.scale, opacity: seen * (abs(i) == 6 ? 0.34 : abs(i) == 5 ? 0.72 : 1), casts: false) }

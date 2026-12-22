@@ -69,6 +69,13 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
   int2 cell = fxCell(in.at.xy, F); float pitch = fxPitch(F), t = A.clock.x; float2 p = fxPoint(float2(cell) + 0.5, F), at = groundOf(p) + r.s, w = at / TEXELS; float3 light = min(1.1, fxLight(A, float3(0, 0, 1)));
   float4 ink = 0; // premultiplied
 
+  // Running water: between the river's level and the bay's, foam is carried towards the lower side. Two passes half a beat apart, so the pattern never tears.
+  if (level < -0.7 * TEXELS && level > -17.3 * TEXELS) { float2 down = 0; for (uint i = 0; i < 16; i++) { float a = float(i) * M_PI_F / 8; float2 d = float2(cos(a), sin(a)); float2 g = fxGround(fxLand(at + d * (i & 1 ? 9.0 : 3.5) * TEXELS, S), S); if (g.y > -1e8 && g.y >= g.x) down += d * clamp(level - g.y, -3 * TEXELS, 3 * TEXELS); }
+    float steep = length(down) / TEXELS; if (steep > 0.3) { float turn = round(atan2(down.y, down.x) * 8 / M_PI_F) * M_PI_F / 8; float2 f = float2(cos(turn), sin(turn)); float fast = saturate(steep / 9), a = 0;
+      for (int k = 0; k < 2; k++) { float beat = t * (0.55 + 0.5 * fast) + 0.5 * float(k), u = fract(beat); float2 q = w - f * (u - 0.5) * (2.2 + 3.2 * fast), s = float2(dot(q, f) / (1.1 + 1.3 * fast), dot(q, float2(-f.y, f.x)) / 0.34);
+        float4 r4 = fxUnit(fxHash(int2(floor(float2(s.x + 0.5 * fmod(abs(floor(s.y)), 2.0), s.y))), 211 + uint(int(floor(beat)) & 0xFFFF) * 2 + uint(k))); if (r4.x < 0.10 + 0.24 * fast) a = max(a, (1 - abs(2 * u - 1)) * (0.4 + 0.5 * fast) * (0.6 + 0.4 * r4.y)); }
+      a = floor(a * 12 + 0.5) / 12; if (a > 0) ink = float4(fxRGB(0xEEF9F6) * light * a, a); } }
+
   // Foam: where anything solid stands in the water, or the bank meets it. The line breathes; it does not blink.
   float lap = sin(w.x * 0.41 + w.y * 0.31) + 0.6 * sin(w.x * 0.27 - w.y * 0.43 + t * 0.21), level = r.s * RISE; int reach = fxFoam(pitch, sin(t * 0.7 + lap * 2)); int touch = 0;
   if (!in.calm && lap > (reach > 1 ? -0.5 : 0.3)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
@@ -76,7 +83,7 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
       int2 c = cell + way[i] * int2(far, max(1, far * 6 / 10)); Ray q = fxRay(float2(c), F, kept, layer, tiles); if (q.info & WATER || q.s < -1e8) { if (n) break; continue; }
       float z = q.s * RISE; if (n && !(fxRay(float2(cell - way[i] * (far + 3)), F, kept, layer, tiles).info & WATER)) break; // a puddle between two stones does not foam
       if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
-  if (touch) { float a = (touch == 2 && pitch < 2 ? 0.62 : reach > 1 ? 0.24 : 0.12) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
+  if (touch) { float a = (touch == 2 && pitch < 2 ? 0.62 : reach > 1 ? 0.24 : 0.12) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a) + ink * (1 - a); }
 
   // The kept mirror knows only what stands still. A mover is mirrored here: the reflected ray climbs straight up the screen, so walk up until it meets one.
   if (in.moving) { float step_ = max(1.0, ceil(1.6 / (pitch * 1.0))), sway = round(fxSway(floor(p.y / max(0.9, pitch))) * 11 / pitch);

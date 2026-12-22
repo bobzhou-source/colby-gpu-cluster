@@ -300,7 +300,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                             var point = target.footprint.cityCenter
                             var z = frame.sitePoses[target.id]?.deckZ ?? 0
                             if !focusDeck, reservation == nil, gpuIncident == nil,
-                               let wave = frame.directives.world.tentacles.first { point = wave; z = 3 }
+                               let wave = frame.directives.world.tentacles.first { point = wave.point; z = wave.z + 3 }
                             let camera = CityCamera.centered(on: IsoProjection.project(point.x, point.y, z), scale: options.cameraScale ?? 2.6, in: size)
                             let surface = Surface(scape: scape, paths: paths, stages: sim.stages, snapshot: snapshot, size: size, scale: options.renderScale)
                             let plate = CityGroundPlate.render(surface.request(at: camera, palette: palette, state: frame), inspectSnow: audit.inspectSnow)
@@ -791,7 +791,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         func fixed(_ point: CGPoint) -> (CityFrameState) -> CGPoint? { { _ in point } }
         switch shot {
         case "tentacles":
-            if let p = world.tentacles.first { return fixed(IsoProjection.project(p.x, p.y, 4)) }
+            if let p = world.tentacles.first { return fixed(IsoProjection.project(p.point.x, p.point.y, p.z + 4)) }
         case "fireHeli", "milHeli":
             if let c = world.crews.first(where: { $0.id == shot }),
                let plot = scape.plots.first(where: { $0.isCivic && (scope == nil ? c.plot == $0.id : match($0.id)) }) {
