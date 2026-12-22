@@ -54,6 +54,20 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(b.driver.drain().count, 1); XCTAssertTrue(b.driver.drain().isEmpty)
     }
 
+    /// Nothing comes down in a quiet city, however a sign seems to hang and whatever moves past it. A blow of the simulation's own still brings it down.
+    func testOnlyTheSimulationsOwnBlowsBringAnythingDown() {
+        final class Log: @unchecked Sendable { var time = 0.0; weak var world: CrowdWorld? }; let log = Log(), solids = SolidWorld(bake: nil)
+        let d = SimDriver(.init(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.world = w as? CrowdWorld }), solids: solids, automatic: false)
+        func b(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ dy: Float, _ h: Float) -> Box { Box(low: SIMD3(x, y, z), high: SIMD3(x + w, y + dy, z + h), color: 0, material: .wood) }
+        let n = 40, city: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: n, heights: .init(repeating: 0, count: n * n), paint: .init(repeating: 7 << 24, count: n * n), water: .init(repeating: -9999, count: n * n)),
+            .define("shop", [b(0, 0, 0, 108, 108, 108), b(0, 150, 54, 108, 36, 36)]), .define("cart", [b(0, 0, 0, 36, 36, 36)]), .put(1, Instance(model: "shop", position: SIMD3(18, 18, 0))), .put(2, Instance(model: "cart", position: SIMD3(19, 25, 0)))]
+        d.post(city, whole: true); d.settle(on: .init(low: .zero, high: SIMD2(40, 40), streets: [[5, 5, 0]])); d.show()
+        func run(_ steps: Int) -> Int { var edits = 0; for _ in 0..<steps { d.beat(); log.time += SimDriver.dt; edits += d.drain().filter { if case .edit = $0 { true } else { false } }.count }; return edits }
+        _ = run(30); for k in 0..<8 { d.post([.move(2, to: SIMD3(19 + Float(k % 2), 23.5, 0), yaw: 0, duration: 0)]); XCTAssertEqual(run(40), 0, "a cart brought a sign down") }
+        d.post([.edit(1, .sphere(center: SIMD3(18.2, 18.2, 2.8), radius: 0.4, char: true))]); XCTAssertEqual(run(90), 1, "damage the app shows brought something down")
+        let blow = SceneChange.edit(1, .sphere(center: SIMD3(19.5, 22.6, 2), radius: 0.4, char: true)); solids.expect([blow]); d.post([blow]); XCTAssertGreaterThan(run(120), 1, "a sign that was shot loose stayed in the air")
+    }
+
     /// The app forgets what it sent when the popover closes. What is gone since then must go from both worlds.
     func testAFreshStartLeavesNoGhosts() {
         let b = Bench(); b.driver.show(); b.driver.beat(); _ = b.driver.drain(); XCTAssertTrue(b.solids.isSolid(SIMD3(6, 6, 1)))

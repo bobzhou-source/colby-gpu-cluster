@@ -108,6 +108,19 @@ public final class EngineRenderer: VoxelRenderer {
         guard let store = BrickPool(device: device, bake: .bundled(), cache: cache, megabytes: 90) else { throw CocoaError(.fileReadNoSuchFile) }
         try self.init(device: device, store: store, library: library) }
 
+    /// The person whose picture covers a point on screen, if nothing nearer hides it there, and where that person stands. On the thread that renders.
+    public func pickCrowd(_ point: CGPoint, camera: Camera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)? {
+        let at = SIMD2(Float((point.x - camera.translation.width) / camera.scale), Float((point.y - camera.translation.height) / camera.scale)), scene = answers.pick(point, camera: camera).map { $0.position.z * texels / (2 * 3.4 / 5.5) } ?? -1e9
+        return crowdPass.pick(at, pixel: Float(1 / (camera.scale * camera.displayScale)), behind: scene).flatMap { hit in place(ofRow: hit.row, generation: hit.generation).map { (hit.row, hit.generation, $0) } } }
+    /// Where a person is in the newest step on screen; nil once somebody else has the row or nobody.
+    public func place(ofRow row: Int, generation: UInt8) -> SIMD3<Float>? { guard let step = crowd.held() else { return nil }; defer { crowd.finished(nil, step) }
+        guard row >= 0, row < step.count else { return nil }; let b = step.rows[row]; return b.generation == generation && b.flags & 1 == 0 ? SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64 : nil }
+    /// For logs: aims at the chest of up to 200 people in view and says whom the click finds.
+    public func pickCheck(camera: Camera) -> String { guard let step = crowd.held() else { return "nobody" }; defer { crowd.finished(nil, step) }; var aimed = 0, right = 0, other = 0
+        for (row, b) in step.rows.enumerated() where b.generation != 0 && b.flags & 1 == 0 && aimed < 200 { let p = SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64, q = Extent(low: p * texels, high: p * texels).projected.low
+            let at = CGPoint(x: CGFloat(q.x) * camera.scale + camera.translation.width, y: CGFloat(q.y - 20 * 5.5 / texels) * camera.scale + camera.translation.height); guard at.x > 4, at.y > 4, at.x < camera.viewport.width - 4, at.y < camera.viewport.height - 4 else { continue }
+            aimed += 1; if let hit = pickCrowd(at, camera: camera) { if hit.row == row { right += 1 } else { other += 1 } } }
+        return "aimed at \(aimed) in view: \(right) found, \(other) somebody in front, \(aimed - right - other) hidden or missed" }
     /// For logs: how many people arrived, are dressed, and stand where they can be seen. Call it when the GPU has finished.
     public var crowdCensus: String { rays == nil ? "nothing drawn yet" : crowdPass.census(view, world, keptRays()) }
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }

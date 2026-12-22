@@ -79,6 +79,9 @@ public protocol Solids: WorldQuery {
     /// Rises with every edit; `dirty` lists the regions changed since `revision`.
     var revision: UInt64 { get }
     func dirty(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]
+    /// Those of them where something was struck by the simulation itself. Only there may anything come down: what the app moves, swaps or
+    /// shows as damaged stands as the app built it, however it seems to hang.
+    func struck(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)]
 }
 
 public extension Solids {
@@ -113,4 +116,8 @@ public protocol Simulation: AnyObject {
     var stateHash: UInt64 { get }
     /// Move to a plausible present after `seconds` unseen, without replaying them.
     func wake(after seconds: Double, input: SimInput)
+}
+
+public extension Solids {
+    func struck(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { dirty(since: revision) }
 }
