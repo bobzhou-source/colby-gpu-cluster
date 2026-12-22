@@ -4298,7 +4298,7 @@ final class CityEngineFeed {
     if changed || stillKey != quietKey { stillKey = quietKey
       timed("still lights") { still = lamps(input, p, stationary: true) } }
     let live = timed("lights") { self.lamps(input, p, stationary: false) }
-    let lamps = (still + live).map(Self.light)
+    let lamps = (still + live + guardian(s)).map(Self.light)
     if lamps != lights { lights = lamps; out.append(.lights(lamps)) }
     let now = Self.sky(s); if now != sky { sky = now; out.append(.sky(now)) }
     if plumes != sent { sent = plumes; out.append(.plumes(plumes)) }
@@ -4455,6 +4455,10 @@ final class CityEngineFeed {
     let z = Float(size), lean = (s.wind * 16).rounded() / 16
     plume(name, index * 2, .fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength: strength, rate: 1)
     plume(name, index * 2 + 1, .smoke, p + .init(0, 0, 0.74 * z), Self.at(1.7 * lean * size, -0.94 * lean * size, 5.1 * size), 0.55 * size, 1.07 * size, strength: strength * 0.8, rate: 0.18) }
+  /// The guardian's heart and eyes. The painter lit only his own stamp with them; here they reach the snow at his feet as well.
+  private func guardian(_ s: Step) -> [CityPixelLight] { let w = s.frame.warden(in: s.input.scape, at: s.input.date), g = s.frame.fantasy.golem, scale = Float(CityVoxelTitan.scale)
+    return CityVoxelTitan(wake: w.wake, load: max(s.frame.titanLoad, g.runes), winking: w.wink != nil, beat: s.frame.beat, reduceMotion: s.still, yaw: w.pose.angle, gait: g.gait, step: w.pose.phase, braced: g.ward > 0)
+      .lights.map { .init(position: at(w.pose.foot) * Float(CityScale.groundTexelsPerWorldUnit) + $0.position * scale, color: $0.color, radius: $0.radius * scale, intensity: $0.intensity) } }
   /// Loose lights of one size, drifting up within `reach` on every side of `p`.
   private func motes(_ name: String, _ p: SIMD3<Float>, size: Double, over reach: SIMD3<Float>, strength: Double, rate: Double, color: UInt32) {
     plume(name, .glow, p, reach, size, 0, strength: strength, rate: rate, color: color) }
@@ -5229,6 +5233,8 @@ extension CityEngineFeed {
     if g.restoration > 0.025, let o = g.location, let site = g.recoverySite, let p = s.input.scape.plots.first(where: { $0.footprint.contains(site) }) { let z = s.r.engineSurfaceZ(p)
       for i in 0..<7 { let a = CGFloat(i) * 2.39996, d = CGFloat(17 + i % 3 * 5) / 10, q = CGPoint(x: o.x + d * cos(a), y: o.y + d * sin(a)); if p.footprint.contains(q) { fern(i + 12, at(q, z), g.restoration, CityScale.scorchedFernScale, g.restoration) } } }
     guard !s.frame.directives.shroud else { return }
+    for i in [0, 3, 6, 8] { let q = M.point(angle: CGFloat(i) * 2.39996 + 0.35, radius: 0.49 + CGFloat(i % 4) * 0.1) // Springs between the roots glow with his runes.
+      motes("golem.spring.\(i)", spot(q), size: 0.09, over: .init(1.1, 1.1, 2.2), strength: 0.18 + 0.39 * g.runes, rate: 0.23, color: 0x5CE7B2) }
     motes("golem.dust", spot(.init(x: 1.6, y: 6.5)), size: 0.22, over: Self.at(10.5, 4.2, 5), strength: 0.48 + 0.52 * g.bloom, rate: 0.29, color: 0x39D9AB)
     let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { let r = CityScale.titanRadius * 0.45
       motes("golem.aura", titan, size: 0.18, over: Self.at(r, r, CityScale.titanHeight * 0.36), strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }

@@ -597,7 +597,10 @@ extension CityVoxelStack {
     /// Solids measured in fractions of a texel, which `box` cannot take.
     static func solids(_ all: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)]) -> Self {
         var s = Self(silhouetteInk: false)
-        s.boxes = all.map { .init(low: $0.low, high: $0.high, normal: nil, color: $0.color, material: $0.material, emission: 0, emissionGroup: 0, ao: 0) }
+        // The painter gave rock one flat tone on every side. Leaning the side faces toward the sky keeps walls from going black at night;
+        // they stay just too steep to hold snow, and the thin caps on top keep their own.
+        let lean = simd_normalize(SIMD3<Float>(1, 1, 0.52))
+        s.boxes = all.map { .init(low: $0.low, high: $0.high, normal: $0.high.z - $0.low.z > 1.5 ? lean : nil, color: $0.color, material: $0.material, emission: 0, emissionGroup: 0, ao: 0) }
         for b in s.boxes { s.bottom = min(s.bottom, b.low.z); s.top = max(s.top, b.high.z) }
         return s }
 }
