@@ -1879,9 +1879,11 @@ extension EngineScene {
         guard let picture = CityLayerImage(width: w, height: h, pool: .init()), let target = picture.texture(device), let commands = engine.queue.makeCommandBuffer() else { return nil }
         var report = draw(scene, into: target, time: time, budget: Self.unhurried, commands)
         commands.commit(); commands.waitUntilCompleted()
-        // A capture shows the finished surface, not a coarse one on its way.
-        for _ in 0..<64 where report.refining {
-            guard let more = engine.queue.makeCommandBuffer() else { return nil }
+        // Bricks load in the background, so keep asking until nothing is on its way: a capture shows the finished surface, not a coarse one.
+        let limit = CACurrentMediaTime() + 20
+        while report.refining {
+            guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else { NSLog("city engine: capture is unfinished"); break }
+            Thread.sleep(forTimeInterval: 0.004)
             report = draw(scene, into: target, time: time, budget: Self.unhurried, more)
             more.commit(); more.waitUntilCompleted() }
         return picture.snapshot()
