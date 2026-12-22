@@ -4,6 +4,7 @@ import Foundation
 import SwiftUI
 import simd
 import VoxelEngine
+import WorldSim
 typealias CityPair = (CGFloat, CGFloat)
 typealias CityLine = [CityPair]
 extension Sequence { func cityFirst<T>(_ transform: (Element) -> T?) -> T? { for item in self { if let value = transform(item) { return value } }
@@ -4654,7 +4655,7 @@ extension CityEngineFeed {
         for (i, c) in coolers.enumerated() { place(.roofGear, "rotor." + name, i, model("roof.cooler.rotors.\(phase)") { B.coolerRotors(phase: phase) }, at(c), casts: false) }
         let beat = s.time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + Double(seed % 251) / 251 * 11, lit = activity.isStalled ? 0.42 : s.still ? 0.72 : 0.48 + 0.44 * sin(beat), level = (lit * 4).rounded() / 4
         if let diode { spark("diode." + name, lamp, diode, texels: 5, opacity: max(0.28, level)) }
-        if running { for (i, c) in lens.enumerated() { spark("lens." + name, i, at(c), CityVoxelCivic.hex(SiteState.Pigment.work.color.rgb), texels: 3, opacity: level) } } } } }
+        if running { for (i, c) in lens.enumerated() { spark("lens." + name, i, at(c), SiteState.Pigment.work.enamel, texels: 3, opacity: level) } } } } }
     for (i, m) in roof.mounts.filter({ $0.kind == .radar }).enumerated() { let a = origin.offset(texels: .init(m.point.x, m.point.y, m.point.z + B.radarPedestalHeight)), powerless = !economy.powered || dark || stalled
       plotMotion.append { [unowned self] s in let heading: CGFloat
         if !powerless, let f = s.field.directives.focalGroundPoint { heading = atan2(f.y - a.y, f.x - a.x) }
@@ -4709,7 +4710,7 @@ extension CityEngineFeed {
     func deck(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> SIMD3<Float> { let q = CGPoint(x: p.x + x, y: p.y + y); return at(q, pose.plane.height(q) + z) }
     func put(_ kind: Kind, _ name: String, _ i: Int, _ m: ModelID, _ q: SIMD3<Float>, yaw: Int = 0, scale: CGFloat = 1, snow: UInt8 = 0, solid: Bool = true, casts: Bool = true, flat: Bool = false) {
       place(kind, "\(name).\(id)", i, m, q, yaw: yaw, scale: scale, tilt: tilt, snow: snow, casts: casts, solid: solid, flat: flat, hit: hit) }
-    let fall = pose.waterfall, falls = (fall?.dropTexels ?? 0) > 0, body = r.engineIsland(p, pose, waterfall: falls), middle = at(p.middle, pose.deckZ)
+    let fall = pose.waterfall, falls = (fall?.dropTexels ?? 0) > 0, body = r.engineIsland(p, pose, waterfall: falls), middle = at(p.footprint.cityCenter, pose.deckZ)
     // The engine floods what lies below the bay, so a wreck brings no painted sheet of its own.
     let sheet = Float(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded())
     put(.island, "island", 0, model(body.model.key, dropping: pose.wreck8 >= 4 ? (sheet - 1.5)...(sheet + 1.5) : nil, body.model.build), middle, scale: CityScale.islandScale, flat: true)
@@ -4728,7 +4729,7 @@ extension CityEngineFeed {
         for (i, v) in form.vents.enumerated() { put(.islandGear, "vent", i, model("deck.vent", CityRenderer.deckVent), deck(v.x, v.y), scale: scale, casts: false)
           let top = deck(v.x, v.y, fan.height * scale); rotor("vent.rotor." + id, i, top, tilt, scale, on: on) } }
       if pose.powered { crystals(s, p, pose, body, falls)
-        if let fall, falls { let load = r.power.world.map { _ in s.field.mood.cpuLoadByPlotID[id] ?? 0 } ?? 0, span = Props.islandSpillHalfWidth(depth: body.d), drop = fall.dropTexels
+        if let fall, falls { let load = s.field.mood.cpuLoadByPlotID[id] ?? 0, span = Props.islandSpillHalfWidth(depth: body.d), drop = fall.dropTexels
           isleMotion.append { [unowned self] s in let phase = s.still ? 0 : Int((s.time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
             place(.island, "falls." + id, model("island.waterfall.\(span).\(drop).\(phase)") { Props.islandWaterfall(halfWidth: span, drop: drop, phase: phase) }, at(.init(x: fall.lip.x, y: fall.lip.y), pose.deckZ), scale: CityScale.islandScale, casts: false) }
           plume("falls." + id, .spray, at(fall.impact), .init(0, 0, 1.2), 0.5, 1.1, strength: 0.6, rate: 1) } } }
@@ -4799,7 +4800,7 @@ extension CityEngineFeed {
     isleMotion.append { [unowned self] s in let offset = !running || s.still ? 0 : (s.time * 0.6).truncatingRemainder(dividingBy: 1.2)
       for (i, u) in stride(from: start + offset, to: limit, by: 1.2).enumerated() { spark("crate." + id, i, spot(u) + .init(0, 0, 0.1), 0xB8864B, texels: 6, glow: 0) } } }
   private func crystals(_ s: Step, _ p: CityPlot, _ pose: SitePose, _ body: (model: CityRenderer.Model, w: Int, d: Int, variant: Int, era: SiteState.Era, rock: Int), _ falls: Bool) {
-    let fill = Double(Curve.psi(Float(3 * pose.h))) * (0.16 + 0.62 * Double(pose.load) + 0.22 * Double(pose.theta)), u = CityScale.density(CityScale.islandScale), c = p.middle; var i = 0
+    let fill = Double(Curve.psi(Float(3 * pose.h))) * (0.16 + 0.62 * Double(pose.load) + 0.22 * Double(pose.theta)), u = CityScale.density(CityScale.islandScale), c = p.footprint.cityCenter; var i = 0
     CityVoxelProps.forEachIslandCrystal(width: body.w, depth: body.d, variant: body.variant, waterfall: falls, rockHeight: body.rock, count: p.civicLandform.kind.crystals ? p.civicCrystalCount : 0) { g in
       let q = Self.at(c.x + CGFloat(g.glint.x) / u, c.y + CGFloat(g.glint.y) / u, pose.deckZ + CGFloat(g.glint.z) / u)
       spark("crystal." + p.id, i, q, g.blue ? 0x7FDCFF : 0xC79BFF, texels: 5, opacity: (fill * 16).rounded() / 16); i += 1 } }
@@ -4881,8 +4882,8 @@ extension CityEngineFeed {
       place(.hospital, "hospital.fan", i, model("hospital.fan", H.fan), Self.at(c.x + CGFloat(hub.x) / u, c.y + CGFloat(hub.y) / u, CityScale.world(H.plantZ + H.plantHeight + 1)), yaw: yaw + spin, casts: false) }
     guard h.spillCount > 0 else { return }
     func prop(_ name: String, _ i: Int, _ p: CGPoint, _ key: String, _ opacity: Double, _ build: () -> CityVoxelStack) { place(.hospital, "hospital." + name, i, model(key, build), at(p), yaw: yaw, opacity: opacity, solid: true) }
-    for i in h.cots.keys.sorted() { prop("cot", i, site.cell(i), "triage.cot", 1, Props.triageCot) }
-    for i in 0..<Int(ceil(h.tents)) { prop("tent", i, site.cell(i), "triage.tent", min(1, h.tents - Double(i)), Props.triageTent) }
+    for i in h.cots.keys.sorted() { prop("cot", i, site.cell(i), "triage.cot", 1, { Props.triageCot() }) }
+    for i in 0..<Int(ceil(h.tents)) { prop("tent", i, site.cell(i), "triage.tent", min(1, h.tents - Double(i)), { Props.triageTent() }) }
     let strobes = h.tents * 0.25 * Curve.ss(1, 2, h.omega)
     for i in 0..<Int(ceil(strobes)) { let blue = s.still || Motion.cycle(s.time + Double(i) * 0.5, period: 1) < 0.5
       prop("strobe", i, site.cell(i * 4).cityShift(site.street, 0.88), "triage.strobe.\(blue)", min(1, strobes - Double(i))) { Props.strobe(blue ? 0x428AFF : 0xF4F8FF) } }
@@ -4899,7 +4900,7 @@ extension CityEngineFeed {
       if !s.field.policy.wet { plume("arrival.dust." + id, .dust, q, .init(0, 0, 0.7), 0.3, Double(p.w) / 3, strength: 0.7 * (1 - t), rate: 0, age: t) }
       plume("arrival.flare." + id, .glow, q, .init(0, 0, 1.4), 0.5, 0.2, strength: 0.8 * sin(.pi * t), rate: 0, color: 0xFFD78E) }
     if s.night > 0.3, !s.field.policy.wet, p.facts.jobs.isEmpty, p.node.totalGPUCount > 0, p.node.freeGPUCount == p.node.totalGPUCount, r.vacantLot(for: p) == nil {
-      for (i, f) in CityWorldDirector.fireflies(plotID: id, anchor: p.middle.cityPair, count: 2, beat: s.frame.beat, reduceMotion: s.still).enumerated() { spark("firefly." + id, i, Self.at(f.x, f.y, f.z), 0xF6FFA2, texels: 2, opacity: f.opacity) } }
+      for (i, f) in CityWorldDirector.fireflies(plotID: id, anchor: p.footprint.cityCenter.cityPair, count: 2, beat: s.frame.beat, reduceMotion: s.still).enumerated() { spark("firefly." + id, i, Self.at(f.x, f.y, f.z), 0xF6FFA2, texels: 2, opacity: f.opacity) } }
     let tier = r.ruinTier(for: p), reading = r.telemetry?[id], stalled = tier == nil && reading?.isStalled == true
     if stalled { if let curb = CityVoxelRuins.barricadeAnchor(for: p, occupancy: s.input.paths.occupancy) { let gz = s.input.scape.groundZ(x: curb.x, y: curb.y), lit = CityWeatherFX.hazardBeaconOn(at: IsoProjection.project(curb, gz), time: time, reduceMotion: s.still)
         place(.telemetry, "stall." + id, model(lit ? "stall.barrier:lit" : "stall.barrier:dim") { B.repairBarrier(beacon: lit) }, at(curb, gz), solid: true)
@@ -4927,7 +4928,7 @@ extension CityEngineFeed {
       let a = at(CityWorldAnchor(x: p.x + b.ox, y: p.y + b.oy, z: 0).offset(texels: vent)), n = "heat.\(id).\(v.design.slot)" // Steam, warm and ember shares are measured heat.
       vapor(s, n, 0, a, rise: e.rise, strength: e.strength * (1 - e.warmMix), rate: e.rate); vapor(s, n, 1, a, rise: e.rise, strength: e.strength * (e.warmMix - e.emberMix), rate: e.rate, .smoke, color: 0xC49279); vapor(s, n, 2, a, rise: e.rise, strength: e.strength * e.emberMix, rate: e.rate, .fire) } }
     if s.frame.kaiju.strike != nil || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200, p.mode == .lit, !s.frame.directives.shroud, !r.power.brownout(id), reading?.isStalled != true, r.eraHost(for: p) != nil {
-      let k = s.frame.kaiju, lock = k.strike != nil && p.middle.cityDistance(.init(x: k.x, y: k.y)) < 31, a = CityWorldDirector.searchlightAngle(plotID: id, beat: time).radians
+      let k = s.frame.kaiju, lock = k.strike != nil && p.footprint.cityCenter.cityDistance(.init(x: k.x, y: k.y)) < 31, a = CityWorldDirector.searchlightAngle(plotID: id, beat: time).radians
       if lock || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200 { beam("searchlight." + id, 0, roof, lock ? Self.at(k.x, k.y, CityScale.kaijuAimZ) : roof + .init(Float(cos(a) * 14), Float(sin(a) * 14), 6), s) } }
     guard !r.power.brownout(id), let node = s.field.mood.nodesByPlotID[id] else { return }
     let failure = r.power.failure(id), hot = tier == nil && node.isHot
@@ -5030,11 +5031,11 @@ extension CityEngineFeed {
     let port = crew.portPassenger.map(person), starboard = crew.starboardPassenger.map(person), yaw = Boat.ferryHeading(f) * 8 / .pi, turn = Int(yaw.rounded()), trim = Int((yaw * 4).rounded()) - turn * 4
     place(.boat, "ferry", pose("vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-").\(trim)") { Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: CGFloat(trim) * .pi / 32) }, at(f.worldPosition, water), yaw: turn, hit: .ferry)
     let lantern = Boat.ferryLanternPoint(f)
-    if let t = CityWorldSimulation.eventProgress(since: s.frame.ferryHorn, duration: 1.2, at: s.input.date) { plume("ferry.horn", .steam, at(lantern), .init(0, 0, 2.4), 0.2, 0.6, strength: 0.6 * (1 - t), rate: 0, age: t) }
+    if let t = CityWorldSimulation.eventProgress(since: s.frame.ferryHorn, duration: 1.2, at: s.input.date) { plume("ferry.horn", .steam, Self.at(lantern.x, lantern.y, lantern.z), .init(0, 0, 2.4), 0.2, 0.6, strength: 0.6 * (1 - t), rate: 0, age: t) }
     if let boat = s.frame.rowboat, let rower = crew.rower { let n = rower.state == .sit ? boat.frame : nil, who = CityVoxelActors(agent: rower, field: s.field, reduceMotion: s.still, oarGripX: n.map(Boat.rowerGripX(frame:)))
       place(.boat, "rowboat", pose("vehicle.rowboat.voxel.\(n ?? -1).\(who.key)") { Boat.rowboat(frame: n, rower: who) }, at(boat.position, water), yaw: boat.angle) }
-    for (i, d) in s.frame.wildlife.ducks.enumerated() where !CityRiverLife.isNearBridge(x: d.1.center.x, y: d.1.center.y) { let drake = i.isMultiple(of: 2), run = d.1.run
-      place(.creature, "duck", i, model(drake ? "river.duck.drake" : "river.duck.hen") { Boat.duck(drake: drake) }, at(d.1.center, water + d.1.bob), yaw: CityVoxelStack.angleStep(heading: atan2(run.dy, run.dx)), casts: false, hit: .duck(i)) } }
+    for (i, d) in s.frame.wildlife.ducks.enumerated() where !CityRiverLife.isNearBridge(x: d.center.x, y: d.center.y) { let drake = i.isMultiple(of: 2)
+      place(.creature, "duck", i, model(drake ? "river.duck.drake" : "river.duck.hen") { Boat.duck(drake: drake) }, at(d.center, water + d.bob), yaw: CityVoxelStack.angleStep(heading: atan2(d.ahead.y - d.behind.y, d.ahead.x - d.behind.x)), casts: false, hit: .duck(i)) } }
 
   private func leisure(_ s: Step) { typealias Props = CityVoxelProps; typealias Extent = CityScale.Prop
     guard s.frame.policy.lawnLeisureOpacity > 0 else { return }
@@ -5158,3 +5159,25 @@ extension CityEngineFeed {
       plume("contact", i, splash ? .spray : e.kind == .miss || e.kind == .breach ? .dust : .smoke, e.to, .init(0, 0, splash ? 1.5 : 0.65), 0.1, splash ? 1.6 : heavy ? 1.2 : 0.55, strength: 1 - age / length, rate: 0, color: heavy ? 0xFF8F32 : 0, age: age / length) } }
 }
 private extension CGPoint { func cityAnchor(_ z: CGFloat) -> CityWorldAnchor { .init(x: x, y: y, z: z) } }
+
+// MARK: Truth for WorldSim
+extension CityEngineFeed {
+  /// What the scheduler says about each host, for the simulation. Read-only facts: nothing the simulation does comes back here.
+  /// Residents are memory in whole gigabytes. Memory nobody reported is zero people, not an estimate.
+  static func truth(_ scape: CityScape, poses: [String: SitePose] = [:]) -> [Truth.Machine] {
+    let slots = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, $0) })
+    return scape.blocks.map { block in
+      let node = block.node, plots = block.plotIDs.compactMap { slots[$0] }, f = block.footprint
+      func whole(_ mb: Int?) -> Int { Int((Double(max(0, mb ?? 0)) / 1024).rounded()) }
+      let residents = whole(node.memoryMB?.total), z = plots.first.flatMap { poses[$0.id]?.deckZ } ?? CityScale.plotSlabHeight
+      let load = node.kind == .cpu ? SiteFacts.fraction(node.cpu) : SiteFacts.units(node)?.share
+      return .init(id: UInt32(truncatingIfNeeded: id(block.id)), site: site(node, plots.map(\.mode)), load: Float(load ?? 0), residents: residents, atWork: min(residents, whole(node.memoryMB?.allocated)),
+                   low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
+  /// The same facts the buildings are drawn from: an outage first, then what every slot of the host reports.
+  static func site(_ node: ClusterNode, _ modes: [SiteState.Mode]) -> Truth.Site {
+    if let outage = SiteFacts(node).outage { return outage == .down || outage == .failed ? .down : .closed }
+    if modes.isEmpty || modes.allSatisfy({ $0 == .unknown }) { return .unknown }
+    if modes.contains(.closed) { return .closed }
+    if modes.allSatisfy({ $0 == .vacant }) { return .free }
+    return modes.allSatisfy { $0 == .lit } ? .busy : .partial }
+}
