@@ -628,7 +628,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         // The engine's terrain is the turf, and it tints the leaves itself.
         if !request.unlit { fill(paths.ground, sky.surface(grade.vegetation(Self.meadow), material: .meadow).color) }
         drawFieldParcels()
-        if !request.unlit, visible.intersects(paths.river.boundingRect) { drawRiver() }
+        // The engine covers the channel with its own water; the banks and their plants still show.
+        if visible.intersects(paths.river.boundingRect) { drawRiver() }
         drawRoadNetwork()
         drawCityDetail()
         drawHospitalAprons()
@@ -643,7 +644,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()
         }
-        if !request.unlit, let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
+        if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
     private func drawHospitalAprons() {
         let slab = paving(0xA9A396), yellow = night(cityRGB(0xF2C94C), 0.75), white = night(cityRGB(0xF7F5EF), 0.75)
         for site in request.hospitalSites {
@@ -704,13 +705,18 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 grid.addGroundLine(&brackets, from: point(end, 0), to: point(end > 0 ? end - 0.26 : end + 0.26, 0), width: 0.55) } }
         if !brackets.isEmpty { fill(brackets, marking.opacity(0.46)) } }
     private func drawWorksCanyon(_ canyon: CanyonTerrain) {
+        // The engine has the canyon itself in stone and water. The rim along its top is paint on the meadow.
+        if !request.unlit { drawCanyonFloor(canyon) }
+        drawCanyonRim(canyon) }
+    private func drawCanyonFloor(_ canyon: CanyonTerrain) {
         // Shallows glow because the sun reaches the sand. After dark only a running machine may light the water around it.
         let deep = CanyonArtwork.Tone.waterDeep.pigment(grade)
         let palette = CanyonArtwork.Tone.allCases.map { tone -> Color in
             let sunk = switch tone { case .waterShallows, .foam, .whitewater: 0.5; case .waterShelf, .waterJade: 0.62; case .waterMid: 0.3; default: 0.0 }
             return material(.mix(tone.pigment(grade), deep, sunk * sample.night)) }
         fill(canyon.opening, palette[CanyonArtwork.Tone.basalt.rawValue])
-        clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } }
+        clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } } }
+    private func drawCanyonRim(_ canyon: CanyonTerrain) {
         // One pale lip along the cliff top keeps the coastline legible from afar and after dark.
         let lip = RGB.mix(cityRGB(0xD9CDA6), cityRGB(0xF1F6FB), grade.snow), width = max(1.1, 1.5 / pixelScale)
         fill(lattice.groundOutline(canyon.opening, width: width), night(lip, 0.72).opacity(0.85))
