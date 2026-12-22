@@ -1,6 +1,6 @@
 import XCTest
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 /// The two sides the scheduler puts on the field: as many as were measured, whatever the fight does to them.

@@ -126,7 +126,7 @@ final class Sides {
         var left = atOnce ? 2 * Self.most : Self.pour
         for g in groups.indices where groups[g].have < groups[g].want {
             var misses = 0
-            while groups[g].have < groups[g].want, left > 0, misses < (atOnce ? 64 : 3) {
+            while groups[g].have < groups[g].want, left > 0, misses < (atOnce ? 64 : 12) {
                 left -= 1
                 if raise(w, g, like: nil) { groups[g].have += 1; if groups[g].isHorde { hordeCount += 1 } else { campCount += 1 } } else { misses += 1 }
             }
