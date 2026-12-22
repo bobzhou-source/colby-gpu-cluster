@@ -143,6 +143,9 @@ final class BakeFile: @unchecked Sendable { // immutable once open
                 parts.append(Packed(source: .file(self, offset: Int(offset), size: Int(size), sum: p.loadUnaligned(fromByteOffset: e + 16, as: UInt64.self)), shape: .init(cells: u(0), bricks: u(1), palette: u(2), paints: u(3), raw: u(4)))) }
             return BakedModel(frame: Frame3(low: SIMD3(int(0), int(1), int(2)), high: SIMD3(int(3), int(4), int(5))), levels: Array(parts[0..<6]), slabs: parts[6]) } }
 
+    /// Names from `list` whose content is not in here. Names are not enough: a model keeps its name when its boxes change.
+    func missing(_ list: [BoxList.Entry]) -> [String] { list.filter { model(ContentHash($0.boxes().compactMap(Slab.init))) == nil }.map(\.name) }
+
     struct Report { var models = 0, built = 0, bytes = 0, levelBytes = [Int](repeating: 0, count: 7), gpuBytes = [Int](repeating: 0, count: 6), milliseconds: [Double] = [] }
     static func write(_ list: [(name: String, boxes: [Box])], to url: URL, previous: BakeFile? = nil) throws -> Report {
         try write(list.map { m in BoxList.Entry(name: m.name, count: m.boxes.count) { m.boxes } }, to: url, previous: previous) }
