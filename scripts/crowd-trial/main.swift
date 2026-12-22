@@ -61,7 +61,7 @@ final class Scene {
         case "giant": people(bodies ?? 9000); cues = [(1500, .kaiju(target: 12))]
         case "siege":       // A thousand hold a wall with one breach against ten thousand, and a giant comes through.
             let all = bodies ?? 10_000
-            world.addSpot([60, 30, 0]); world.addSpot([158, 86, 0]); world.addSpot([40, 86, 0])
+            for p in [SIMD3<Float>(60, 30, 0), [158, 86, 0], [40, 86, 0], [100, 92, 0], [72, 92, 0], [128, 92, 0]] { world.addSpot(p) }
             cues = [(0, .soldiers(at: [50, 61.9, 1.8], facing: [0, -1], count: 200)), (0, .soldiers(at: [150, 61.9, 1.8], facing: [0, -1], count: 200)),
                     (0, .soldiers(at: [100, 76, 0], facing: [0, -1], count: 360)), (0, .soldiers(at: [78, 72, 0], facing: [1, -0.6], count: 120)), (0, .soldiers(at: [122, 72, 0], facing: [-1, -0.6], count: 120))]
             for x: Float in [30, 65, 100, 135, 170] { cues.append((60, .outbreak(at: [x, 16, 0], count: all / 5))) }
@@ -112,6 +112,8 @@ final class Scene {
     func step() {
         input.cues = cues.filter { $0.step == n }.map(\.cue)
         if name == "fight" { top(); input.cues = cues.filter { $0.step == n }.map(\.cue) }
+        // Townspeople between the gate and the line when the horde arrives.
+        if name == "siege", n == 600 { for k in 0..<300 { _ = world.spawn(.civilian, near: [k % 3 == 0 ? 90 : (k % 3 == 1 ? 110 : 100), 69, 0], spread: 6) } }
         world.step(input); n += 1
         for case let .edit(id, e) in world.events { edits.append((id, e)) }
     }
