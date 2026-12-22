@@ -12,13 +12,12 @@ static float fxShore(float2 texels, device const Scene& S) { const float reach[6
 static inline float fxStep(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 
 // Rows of ripple shift what the water mirrors sideways, so an edge never reflects as a straight line.
-static inline float fxSway(float row) { return 0.11 * sin(row * 1.9 + 1.3 * sin(row * 0.37)) + 0.05 * sin(row * 0.61); }
-kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* traced [[buffer(3)]], device atomic_uint& wet [[buffer(4)]],
+static inline float fxSway(float row) { return 0.09 * sin(row * 0.9 + 1.3 * sin(row * 0.37)) + 0.05 * sin(row * 0.31); }
+kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* traced [[buffer(3)]],
                      uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
   uint2 P = traced[g.x] * 16 + l.xy; uint k = rayAt(P, F); Ray h = rays[k]; if (h.b != 0 || !(h.info & WATER)) return;
   float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE);
   float shift = fxSway(floor(pp.y / max(0.9, F.cam.z * float(F.origin.z)))) * TEXELS; Ray m = {0, 0, 0, 0}; Found f = alongMirror(p + float3(shift, -shift, 0.5), F, S); if (f.brick) m = describe(f, S);
-  atomic_store_explicit(&wet, 1, memory_order_relaxed);
   rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
@@ -36,6 +35,7 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   c *= light; float3 m = mirrored / 255; bool found = r.b != 0;
   float gloss = found ? 0.36 * (tone == 5 ? 0.35 : tone == 4 ? 0.6 : 1) * (1 - 0.35 * air.z) : 0.03, row = floor(pp.y / max(0.9, fxPitch(F)));
   if (found && fmod(abs(row), 4.0) < 1) gloss *= 0.65; // ripple rows break the mirror
+  float shade = max(c.r, max(c.g, c.b)) - max(m.r, max(m.g, m.b)); if (found && shade > 0) gloss *= 1 - 0.5 * min(1.0, shade * 2.5); // a dark cliff only dims the water, it does not stripe it
   float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.75, gloss + (found ? air.x * over * 0.8 : 0)); // after dark a lit window is brighter than the water around it
   float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
 
@@ -45,10 +45,11 @@ static inline Ray fxRay(float2 cell, constant Frame& F, device const Ray* kept, 
   return seenAt(uint2(max(0.0, floor((fxPoint(cell + 0.5, F) - F.cam.xy) / F.cam.z))), F, kept, layer, tiles); }
 
 // Ripples come in slow groups with still water between them. Each is one short level dash that opens, drifts and closes over some seconds.
-fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (!(r.info & WATER)) discard_fragment(); float open = 1;
+fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device atomic_uint& seen [[buffer(6)]]) {
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (!(r.info & WATER)) { discard_fragment(); return 0; } float open = 1;
+  if (all((uint2(in.at.xy) & 3) == 0)) atomic_store_explicit(&seen, 1, memory_order_relaxed); // the CPU learns that there is water in view
   if (F.origin.z == 2) open = (1 + float(bool(seenAt(P + uint2(1, 0), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + uint2(0, 1), F, kept, layer, tiles).info & WATER)) + float(bool(seenAt(P + 1, F, kept, layer, tiles).info & WATER))) / 4;
-  if (open < 0.5) discard_fragment();
+  if (open < 0.5) { discard_fragment(); return 0; }
   int2 cell = fxCell(in.at.xy, F); float pitch = fxPitch(F), t = A.clock.x; float2 p = fxPoint(float2(cell) + 0.5, F), at = groundOf(p) + r.s, w = at / TEXELS; float3 light = min(1.1, fxLight(A, float3(0, 0, 1)));
   float4 ink = 0; // premultiplied
 
@@ -57,7 +58,8 @@ fragment float4 fxWaterFragment(FxScreen in [[stage_in]], constant Frame& F [[bu
   if (lap > (reach > 1 ? -0.5 : 0.45)) { const int2 way[5] = {int2(0, -1), int2(-1, 0), int2(1, 0), int2(-1, -1), int2(1, -1)};
     for (int i = 0; i < 5 && touch < 2; i++) for (int n = 1; n >= 0; n--) { int far = n ? reach : max(1, reach / 2); if (n == 0 && far == reach) { touch = max(touch, touch ? 2 : 0); break; }
       int2 c = cell + way[i] * int2(far, max(1, far * 6 / 10)); Ray q = fxRay(float2(c), F, kept, layer, tiles); if (q.info & WATER || q.s < -1e8) { if (n) break; continue; }
-      float z = q.s * RISE; if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
+      float z = q.s * RISE; if (n && !(fxRay(float2(cell - way[i] * (far + 3)), F, kept, layer, tiles).info & WATER)) break; // a puddle between two stones does not foam
+      if (z > level - 12 && z < level + (float(far) * pitch / 5.5) * TEXELS + 9) touch = n ? 1 : 2; } }
   if (touch) { float a = (touch == 2 ? 0.62 : reach > 1 ? 0.24 : 0.36) * (lap > 0.7 ? 1 : 0.7) * (1 - 0.35 * A.sun.w); ink = float4(fxRGB(touch == 2 ? 0xE4F4EC : 0xBFE6DC) * light * a, a); }
 
   float breeze = saturate(length(A.weather.xy) * 0.25 + A.weather.z * 0.35), tall = max(5 * pitch, 4.4), wide = max(20 * pitch, 40.0); float rowAt = floor(p.y / tall); float shove = fxUnit(fxHash(int2(0, int(rowAt)), 3)).x * wide; int2 c = int2(floor((p.x + shove) / wide), rowAt);

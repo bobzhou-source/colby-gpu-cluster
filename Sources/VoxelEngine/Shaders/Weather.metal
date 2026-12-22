@@ -22,10 +22,10 @@ vertex FxMark fxFallVertex(uint v [[vertex_id]], uint i [[instance_id]], constan
   uint kind = R.count.z; float speed = kind == 0 ? 16 : kind == 1 ? 1.5 : 0.8, rest = kind == 0 ? 0.24 : 0.9; FxFall f = fxFall(i, speed, rest, F, A, R, kept, layer, tiles); if (!f.alive) return fxNothing();
   float amount = kind == 0 ? A.weather.z : kind == 1 ? A.weather.w : A.clock.z; if (f.h.w >= min(1.0, amount)) return fxNothing();
   float3 day = min(1.0, fxLight(A, float3(0, 0, 1)) * 0.75 + 0.25); float pitch = fxPitch(F); FxMark m; m.kind = 0; m.size = 1; m.s = f.s + (f.high + 0.2) * TEXELS / RISE;
-  float fade = smoothstep(0.0, 0.12, 1 - f.high / R.grid.w); fade = floor(fade * 4 + 0.5) / 4; float still = A.clock.w > 0 ? 0.6 : 1;
+  float fade = smoothstep(0.0, 0.12, 1 - f.high / R.grid.w); fade = floor(fade * 4 + 0.5) / 4;
   if (kind == 0) { if (f.age >= 0) return fxNothing();
-    float tall = max(0.95 + 0.35 * f.h.y, (5 + 3 * f.h.y) * pitch / 5.5); float2 a = fxCellAt(fxAloft(f, f.high, 0.2, A), F), b = fxCellAt(fxAloft(f, f.high + tall, 0.2, A), F); m.from = floor(a) + 0.5; m.to = float2(b.x - a.x, b.y - a.y) + m.from;
-    const uint tones[3] = {0xC3D9E9, 0xA9C9E0, 0x93B2C7}; const float alphas[3] = {0.62, 0.46, 0.32}; uint k = min(2u, uint(f.h.z * 3)); float alpha = alphas[k] * fade * still; m.ink = float4(fxRGB(tones[k]) * day * alpha, alpha);
+    float tall = max(0.7 + 0.8 * f.h.y, (4 + 4 * f.h.y) * pitch / 5.5); float2 a = fxCellAt(fxAloft(f, f.high, 0.28, A), F), b = fxCellAt(fxAloft(f, f.high + tall, 0.28, A), F); m.from = floor(a) + 0.5; m.to = float2(b.x - a.x, b.y - a.y) + m.from;
+    const uint tones[3] = {0xC3D9E9, 0xA9C9E0, 0x93B2C7}; const float alphas[3] = {0.58, 0.42, 0.28}; uint k = min(2u, uint(f.h.z * 3)); float alpha = alphas[k] * fade; m.ink = float4(fxRGB(tones[k]) * day * alpha, alpha);
     return fxBounds(v, m, floor(min(m.from, m.to)) - 1, floor(max(m.from, m.to)) + 2, F, A); }
   if (f.age >= 0 && (!f.lands || (f.hit.info & WATER))) return fxNothing(); // a flake that meets water is gone
   float sway = (kind == 1 ? 0.35 : 0.2) * sin(2 * M_PI_F * ((0.35 + 0.45 * f.h.x) * min(0.0, f.age) + f.h.x)) * min(1.0, f.high); float2 a = fxCellAt(fxAloft(f, f.high, 0.3, A) + float2(sway * 8, -sway * 0.8), F);
@@ -35,11 +35,11 @@ vertex FxMark fxFallVertex(uint v [[vertex_id]], uint i [[instance_id]], constan
 
 // Where a drop lands: a ring that opens on water and wet flats, two flecks thrown up from anything else.
 vertex FxMark fxSplashVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], constant FxRain& R [[buffer(6)]]) {
-  FxFall f = fxFall(i >> 1, 16, 0.24, F, A, R, kept, layer, tiles); if (A.clock.w > 0 || f.age < 0 || !f.lands || f.h.w >= min(1.0, A.weather.z)) return fxNothing();
+  FxFall f = fxFall(i >> 1, 16, 0.24, F, A, R, kept, layer, tiles); if (f.age < 0 || !f.lands || f.h.w >= min(1.0, A.weather.z)) return fxNothing();
   float u = f.age / 0.24, pitch = fxPitch(F); float3 day = min(1.0, fxLight(A, float3(0, 0, 1)) * 0.75 + 0.25); bool pool = !isVoxel(f.hit); FxMark m; m.s = f.s + 14; float2 c = floor(fxCellAt(f.foot, F)); uint side = i & 1;
-  if (pitch > 1.5 && f.h.y < 0.5) return fxNothing(); // from far off every second splash is plenty
+  if (pitch > 1.5 && f.h.y < 0.7) return fxNothing(); // from far off a splash is one pixel, and a few are plenty
   if (pool) { if (side) return fxNothing(); float r = max(1.0, floor((0.8 + 3.2 * u) / pitch + 0.5)); m.kind = 1; m.from = c; m.to = c; m.size = float2(r, max(1.0, floor(r * 0.62 + 0.5))); float a = (u < 0.5 ? 0.5 : 0.28); m.ink = float4(fxRGB(0xC3E2EA) * day * a, a); return fxBounds(v, m, c - m.size, c + m.size + 1, F, A); }
-  float n = max(1.0, round(0.2 / pitch)), out = floor((0.5 + 1.3 * u) / pitch + 0.5), up = floor(4 * u * (1 - u) * 1.8 / pitch + 0.5); m.kind = 2; m.from = c + float2(side ? max(1.0, out) : -max(1.0, out), -up); m.to = m.from + n; m.size = 1; float a = u < 0.6 ? 0.5 : 0.28; m.ink = float4(fxRGB(0xD3E0E8) * day * a, a); return fxBounds(v, m, m.from, m.to, F, A); }
+  float n = max(1.0, round(0.2 / pitch)), out = floor((0.5 + 1.3 * u) / pitch + 0.5), up = floor(4 * u * (1 - u) * 1.8 / pitch + 0.5); m.kind = 2; m.from = c + float2(side ? max(1.0, out) : -max(1.0, out), -up); m.to = m.from + n; m.size = 1; float a = u < 0.6 ? 0.72 : 0.4; m.ink = float4(fxRGB(0xD3E0E8) * day * a, a); return fxBounds(v, m, m.from, m.to, F, A); }
 
 fragment float4 fxMarkFragment(FxMark in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]]) {
   float2 c = float2(fxCell(in.at.xy, F));

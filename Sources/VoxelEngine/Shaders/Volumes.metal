@@ -5,7 +5,7 @@
 struct FxAir {                              // Volumes.swift fills this. Colours 0...1 encoded sRGB, wind in world units per second
   float4 sun, sunColour, ambient, mist;     // w: night, overcast, wet, snow
   float4 weather;                           // wind x, y, rain, snowfall
-  float4 clock;                             // seconds, flash, ash, 1 = motion reduced
+  float4 clock;                             // seconds, flash, ash, _. A clock that stands still gives the same picture again: that is how motion is reduced
   float4 view;                              // target width, height; art pixel in projected units; art pixel in target pixels
 };
 static inline uint fxMix(uint h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; return h ^ (h >> 16); }

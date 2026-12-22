@@ -32,7 +32,7 @@ enum EffectPipes {
     static func bind(_ c: PassContext, _ e: MTLRenderCommandEncoder) {
         c.use(e); var frame = c.frame, air = EffectAir(c)
         e.setVertexBytes(&frame, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&frame, length: MemoryLayout<FrameConstants>.stride, index: 0)
-        for (i, b) in [c.scene, c.rays, c.layer, c.tiles].enumerated() { e.setVertexBuffer(b, offset: 0, index: i + 1); e.setFragmentBuffer(b, offset: 0, index: i + 1) }
+        for (i, b) in [(c.scene, c.sceneOffset), (c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 1); e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }
         e.setVertexBytes(&air, length: MemoryLayout<EffectAir>.stride, index: 5); e.setFragmentBytes(&air, length: MemoryLayout<EffectAir>.stride, index: 5) }
 }
 
@@ -74,10 +74,11 @@ final class VolumesPass: EnginePass {
     /// Plumes inside the projected window, farthest first, with their puffs.
     static func build(_ plumes: [Plume], time: Double, wind: SIMD2<Float>, low: SIMD2<Float>, high: SIMD2<Float>) -> ([Quad], [Puff]) {
         var quads: [Quad] = [], puffs: [Puff] = []; puffs.reserveCapacity(plumes.count * 24)
-        for p in plumes.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) where p.strength > 0.015 {
+        let shown = plumes.filter { p in guard p.strength > 0.015 else { return false }
             // A generous sphere around everything the plume can reach, so off-screen ones cost nothing.
             let far = simd_length(p.reach) + 3 * max(p.radius.x, p.radius.y) + simd_length(wind) * 2 + 1, at = project(p.base), r = far * 8
-            guard at.x + r > low.x, at.x - r < high.x, at.y + r > low.y, at.y - r < high.y else { continue }
+            return at.x + r > low.x && at.x - r < high.x && at.y + r > low.y && at.y - r < high.y }
+        for p in shown.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) {
             var quad = Quad(ramp: ramp(p)); quad.run = SIMD4(UInt32(puffs.count), 0, 0, 0); quad.body = SIMD4(min(1, p.strength), 1, 0.25, 0)
             emit(p, time, wind, &quad, &puffs); quad.run.y = UInt32(puffs.count) - quad.run.x
             guard quad.run.y > 0 else { continue }
@@ -98,7 +99,7 @@ final class VolumesPass: EnginePass {
         case .steam, .smoke:
             let smoke = p.kind == .smoke, count = smoke ? 24 : 12, rise = max(0.5, abs(p.reach.z))
             quad.run.z = 1; quad.body.y = smoke ? 5 : 4; quad.body.z = 0.22
-            for i in 0..<count { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi, r = p.radius.x + (p.radius.y - p.radius.x) * ease(u)
+            for i in 0..<count { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi, r = (p.radius.x + (p.radius.y - p.radius.x) * ease(u)) * (smoke ? 0.68 + 0.42 * abs(sin(phi * 3.1)) : 0.85 + 0.25 * abs(sin(phi * 3.1))) // uneven puffs keep a column from turning into a pillar
                 let c = p.base + p.reach * u + SIMD3(sin(swirl), -cos(swirl * 1.37), 0) * (rise * 0.06 * u + p.radius.x * 0.35) + gust(u) * (smoke ? 2.2 : 1.6), full = min(1, u * 9) * min(1, (1 - u) * 3)
                 add(c, r * (0.55 + 0.45 * full), (smoke ? 1.5 - 0.9 * u : 1.05 - 0.6 * u) * full, smoke ? -0.9 + 0.6 * u : 0)
                 if smoke { add(c + SIMD3(cos(phi), sin(phi * 1.4), 0.5) * (r * 0.7), r * 0.62 * full, (1.1 - 0.7 * u) * full, -0.5 + 0.6 * u) } }
@@ -117,6 +118,7 @@ final class VolumesPass: EnginePass {
                 for j in 0...steps { let u = Float(j) / Float(steps), fall = u * u * 0.45 + u * 0.55, knot = 2.4 * u.squareRoot() - t * 1.7 + lag, wave = knot - knot.rounded(.down)
                     add(p.base + SIMD3(p.reach.x * u.squareRoot(), p.reach.y * u.squareRoot(), p.reach.z * fall) + side * across * (1 + 0.25 * u), p.radius.x * (0.34 + 0.16 * u), 0.8, 0.9 + 2.4 * max(0, 1 - 2.5 * wave) + 0.8 * u) } }
             let foot = p.base + p.reach
+            for i in 0..<14 { let a = t * 0.5 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.39996, d = p.radius.y * (0.5 + 1.5 * u); add(foot + SIMD3(cos(phi) * d, sin(phi) * d, 0), p.radius.y * 0.2, 0.55 * (1 - u) * min(1, u * 6), 3) } // foam spreading over the pool
             for i in 0..<16 { let a = t * 1.1 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.39996, d = p.radius.y * (0.2 + 1.3 * u) * (0.6 + 0.13 * Float(i % 4))
                 add(foot + SIMD3(cos(phi) * d, sin(phi) * d, p.radius.y * 2.6 * u * (1 - u)), p.radius.y * (0.16 + 0.26 * u), 1.0 * (1 - u), 4.2 - 2 * u) }
         case .spray:
@@ -129,7 +131,7 @@ final class VolumesPass: EnginePass {
                 add(p.base + SIMD3(cos(phi) * d, sin(phi) * d, max(0.4, p.reach.z) * u * (0.65 + 0.44 * grit)) + gust(u) * 0.8, (p.radius.x + (p.radius.y - p.radius.x) * ease(u)) * (1 + 0.2 * grit), 1.3 * fade, 0) }
         case .glow where p.radius.y <= 0:
             quad.body.z = 0.1
-            for i in 0..<26 { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi; add(p.base + SIMD3(cos(phi) * p.reach.x, sin(phi * 3) * p.reach.y, p.reach.z * u) + SIMD3(sin(swirl), cos(swirl * 1.37), 0) * 0.35 + gust(u) * 0.3, max(0.05, p.radius.x) * sin(.pi * u), 1, 4.6 - 2.2 * u) }
+            for i in 0..<26 { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi; add(p.base + SIMD3(cos(phi) * p.reach.x, sin(phi * 3) * p.reach.y, p.reach.z * u) + SIMD3(sin(swirl), cos(swirl * 1.37), 0) * 0.35 + gust(u) * 0.3, max(0.05, p.radius.x) * sin(.pi * u), 1, i % 3 == 0 ? 5 : 3 - u) }
         case .glow where burst:
             let u = p.age; quad.body.y = 4
             for i in 0..<22 { let phi = Float(i) * 2.39996 + seed, d = (0.2 + 0.8 * u.squareRoot()) * max(0.3, simd_length(p.reach)); add(p.base + SIMD3(cos(phi) * d, sin(phi) * d, 0.6 * d * (1 - u) * Float(i % 3)), p.radius.x + (p.radius.y - p.radius.x) * u, 1.3 * (1 - u), 5 - 3.5 * u) }

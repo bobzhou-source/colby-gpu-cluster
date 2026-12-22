@@ -13,7 +13,7 @@ final class WeatherPass: EnginePass {
         enum Kind: UInt32 { case rain, snow, ash }
         /// Enough cells to cover the view and everything that falls into it from below its lower edge.
         init(_ kind: Kind, frame: FrameConstants, viewport: SIMD2<Int>) {
-            let side = Float(max(1, frame.origin.z)), pixel = frame.cam.z * side, spacing = max(kind == .rain ? 14 : 9, 6.5 / pixel) * pixel // at least so many device pixels, at least so much ground
+            let side = Float(max(1, frame.origin.z)), pixel = frame.cam.z * side, spacing = max(kind == .rain ? 16 : 9, 9 / pixel) * pixel // at least so many device pixels, at least so much ground
             let high: Float = kind == .rain ? 13 : kind == .snow ? 8 : 5, low = SIMD2(frame.cam.x, frame.cam.y) + SIMD2(Float(frame.origin.x), Float(frame.origin.y)) * frame.cam.z, span = SIMD2(Float(viewport.x), Float(viewport.y)) * pixel
             let lean = high * 2.5, a = ((low - SIMD2(lean, 0)) / spacing).rounded(.down), b = ((low + span + SIMD2(lean, high * 5.5 + lean)) / spacing).rounded(.up)
             grid = SIMD4(a.x, a.y, spacing, high); count = SIMD4(UInt32(b.x - a.x), UInt32(b.y - a.y), kind.rawValue, 41 + 7919 * kind.rawValue) }
