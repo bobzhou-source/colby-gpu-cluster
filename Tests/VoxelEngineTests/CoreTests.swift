@@ -27,7 +27,7 @@ final class CoreTests: XCTestCase {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 280, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
         @discardableResult func frame(_ dt: Double = 1.0 / 60) -> FrameReport { time += dt; let c = queue.makeCommandBuffer()!, p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].storeAction = .store; c.makeRenderCommandEncoder(descriptor: p)!.endEncoding()
             let r = engine.render(into: target, camera: camera, time: time, budget: 100, commands: c); c.commit(); c.waitUntilCompleted(); return r }
-        func settle(file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<600 { if !frame(0.1).refining && engine.isSettled { return }; usleep(1000) }; XCTFail("never settled: \(engine.unsettled)", file: file, line: line) }
+        func settle(file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<600 { if !frame(0.1).refining && engine.isSettled && !engine.world.bodies.contains(where: \.moving) { return }; usleep(1000) }; XCTFail("never settled: \(engine.unsettled)", file: file, line: line) }
         var picture: [UInt32] { var p = [UInt32](repeating: 0, count: 320 * 280); target.getBytes(&p, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 280), mipmapLevel: 0); return p } }
 
     private func assertFresh(_ r: Rig, _ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ now: [SceneChange], _ what: String, file: StaticString = #filePath, line: UInt = #line) throws {
@@ -60,6 +60,12 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(r.engine.query.pick(point, camera: r.camera)?.tag, 77); XCTAssertEqual(r.engine.query.support(SIMD3(-1, -1, 3)).instance, 1) }
 
     func testNothingChangedDrawsNothingNew() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let p = r.picture, f = r.frame(); XCTAssertEqual(f.tracedPixels, 0); XCTAssertFalse(f.refining); XCTAssertEqual(r.picture, p) }
+
+    /// Road paint must land where the app projected it, on terrain only.
+    func testGroundInkLandsWhereItWasProjected() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let before = r.picture, side = 8, d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false); d.usage = .shaderRead; let t = g.0.makeTexture(descriptor: d)!, red = [UInt32](repeating: 0xFFFF0000, count: side * side); t.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, withBytes: red, bytesPerRow: side * 4)
+        let spot = Extent(low: SIMD3(-8, 8, 0) * texels, high: SIMD3(-8, 8, 0) * texels).projected.low; r.engine.ground = GroundInk(texture: t, origin: CGPoint(x: CGFloat(spot.x) - 2, y: CGFloat(spot.y) - 2), texelsPerUnit: 2); r.settle(); let after = r.picture
+        let changed = before.indices.filter { before[$0] != after[$0] }; XCTAssertFalse(changed.isEmpty, "the ink is on screen"); let k = r.camera.scale * 2, x = CGFloat(spot.x) * k + r.camera.translation.width * 2, y = CGFloat(spot.y) * k + r.camera.translation.height * 2
+        for i in changed { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 2 * k + 3); XCTAssertEqual(CGFloat(i / 320), y, accuracy: 2 * k + 3) } }
 
     func testSwiftAndMetalAgreeOnLayout() throws { let g = try gear(), source = try ShaderSource.world() + "\nkernel void sizes(device uint* o [[buffer(0)]]) { o[0] = sizeof(Ray); o[1] = sizeof(Frame); o[2] = sizeof(Slot); o[3] = sizeof(Model); o[4] = sizeof(Brick); o[5] = sizeof(Lamp); o[6] = sizeof(Scene); o[7] = sizeof(SkyTable); }"
         let p = try g.0.makeComputePipelineState(function: XCTUnwrap(g.0.makeLibrary(source: source, options: nil).makeFunction(name: "sizes"))), out = g.0.makeBuffer(length: 32)!, c = g.1.makeCommandBuffer()!, e = c.makeComputeCommandEncoder()!; e.setComputePipelineState(p); e.setBuffer(out, offset: 0, index: 0); e.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e.endEncoding(); c.commit(); c.waitUntilCompleted()

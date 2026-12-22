@@ -82,7 +82,7 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
     if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint paint = S.paint[t.y * int(S.landSize.x) + t.x];
-      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false}; if (G.map.w > 0) { float4 over = ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; }
+      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false}; if (G.map.w > 0 && !(h.info & WATER)) { float4 over = ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; }
       bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));

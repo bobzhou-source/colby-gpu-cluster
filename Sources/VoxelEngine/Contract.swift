@@ -96,6 +96,26 @@ public struct Plume: Sendable, Equatable {
         (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age) = (id, kind, base, reach, radius, strength, rate, color, age) }
 }
 
+/// One person, animal or zombie of a crowd: 16 bytes, written by the simulation once per step and read by the GPU as is.
+/// The row in the buffer is the body's identity. Crowd bodies are drawn over the kept picture; they are not solid and carry no `tag`.
+public struct CrowdBody: Sendable, Equatable {
+    /// 1/64 world unit.
+    public var x, y, z: Int16
+    /// 256 steps to a turn, and to one cycle of the pose.
+    public var yaw, phase: UInt8
+    /// Raw values of the simulation's own enums; the app maps them to poses.
+    public var kind, posture: UInt8
+    public var look: UInt16
+    public var health: UInt8
+    /// 0 marks an empty row. A row is blended between two steps only while its generation stays the same.
+    public var generation: UInt8
+    /// Zero until a use is agreed.
+    public var flags: UInt16
+    public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
+        (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
+        (self.look, self.health, self.generation, self.flags) = (look, health, generation, flags) }
+}
+
 /// The only way the world changes. An empty list means nothing moved and no frame is due.
 public enum SceneChange: Sendable {
     /// Defining again replaces the model. An empty list frees it; instances that still name it disappear.
@@ -123,6 +143,8 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
+    /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
+    public var moving = false
     public init() {}
 }
 

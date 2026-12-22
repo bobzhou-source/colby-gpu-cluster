@@ -77,7 +77,7 @@ struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = 
 
 public final class EngineRenderer: VoxelRenderer {
     private enum Need { static let trace: UInt8 = 1, sun: UInt8 = 2, light: UInt8 = 4, bare: UInt8 = 8 } // bare: no picture at all yet
-    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; private let answers: EngineQuery; var passes: [EnginePass] = []
+    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; private let answers: EngineQuery, volumes: VolumesPass; var passes: [EnginePass] = []
     private let pipes: [String: MTLComputePipelineState], over: MTLRenderPipelineState, arena: FrameArena, builder = DispatchQueue(label: "voxel.lists", qos: .userInitiated), lock = NSLock()
     // The kept surface and its lit picture.
     private var view: View?, rays, spare, layer: MTLBuffer?, picture: MTLTexture?, torus = SIMD2<Int>.zero, needs: [UInt8] = [], moverTiles = Set<SIMD2<Int>>()
@@ -94,7 +94,8 @@ public final class EngineRenderer: VoxelRenderer {
     init(device: MTLDevice, store: BrickStore, library: MTLLibrary? = nil) throws { self.device = device; self.store = store; world = World(store); arena = FrameArena(device); table = SkyTable(Sky())
         let lib = try library ?? device.makeLibrary(source: ShaderSource.world(), options: nil); var p: [String: MTLComputePipelineState] = [:]; for n in ["traceView", "traceSun", "traceMovers", "reproject", "confirmSky", "lightTiles"] { p[n] = try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }; pipes = p
         let d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "pictureCorner"); d.fragmentFunction = lib.makeFunction(name: "pictureOver"); let c = d.colorAttachments[0]!; c.pixelFormat = Self.format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store) }
+        over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store); volumes = try VolumesPass(device: device, library: lib, format: Self.format)
+        passes = [try WaterPass(device: device, library: lib, format: Self.format), volumes, try WeatherPass(device: device, library: lib, format: Self.format)] }
 
     /// The world's shaders, compiled from source. Slow the first time on a Mac: call it off the main thread.
     public static func library(on device: MTLDevice) throws -> MTLLibrary { try device.makeLibrary(source: ShaderSource.world(), options: nil) }
@@ -177,6 +178,7 @@ public final class EngineRenderer: VoxelRenderer {
         // Outlines read their neighbours, so a retraced tile relights the ring around it.
         if !traced.isEmpty || !stale.isEmpty { var ring = Set(lit); for t in traced + Array(stale) + Array(here.keys) { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] { ring.insert(t &+ d) } }; let a = v.from / 16, b = (v.to &- 1) / 16; lit = ring.filter { $0.x >= a.x && $0.y >= a.y && $0.x <= b.x && $0.y <= b.y } }
         // 6. Encode.
+        volumes.plumes = world.plumes
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, 0); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.sky.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.sky.shadowOpacity)
@@ -200,7 +202,7 @@ public final class EngineRenderer: VoxelRenderer {
         let tileCount = traced.count + sunned.count / 2, arena = arena; commands.addCompletedHandler { [weak self] c in arena.give(block); guard let self else { return }; let ms = (c.gpuEndTime - c.gpuStartTime) * 1000; self.lock.withLock { self.lastGPU = ms; if tileCount > 64 { let each = max(0.0005, (ms - self.fixed) / Double(tileCount)); self.perTile = min(0.05, max(each, self.perTile * 0.85 + each * 0.15)) } else if tileCount == 0 { self.fixed = min(4, max(0.3, self.fixed * 0.8 + ms * 0.2)) } } }
         if ch.settled || ch.ground || !ch.traced.isEmpty || first || world.frame % 15 == 0 { answers.describe(world) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
-        report.refining = needs.contains { $0 != 0 } || View(camera) != v || building || world.bodies.contains { $0.shown != $0.wanted || $0.busy > 0 || $0.moving }; if !report.refining { for t in all where needs[at(t)] != 0 { report.refining = true } }
+        report.refining = needs.contains { $0 != 0 } || View(camera) != v || building || world.bodies.contains { $0.shown != $0.wanted || $0.busy > 0 }; report.moving = world.bodies.contains { $0.moving } || passes.contains { $0.isMoving }; if !report.refining { for t in all where needs[at(t)] != 0 { report.refining = true } }
         report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
