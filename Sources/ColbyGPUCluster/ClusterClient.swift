@@ -618,6 +618,11 @@ struct HubSocketClient: Sendable {
     func boardBrief(socketPath: String, timeout: TimeInterval = 2) async throws -> BoardBrief? {
         try await optionalJSON(socketPath: socketPath, endpoint: "/v1/board/brief", timeout: timeout)
     }
+    /// Nil when this hub has no pulse.
+    func pulse(socketPath: String, timeout: TimeInterval = 2) async throws -> NodePulse? {
+        do { return try await request(socketPath: socketPath, endpoint: "/v1/pulse", timeout: timeout) { data, _ in try NodePulse.read(data) } }
+        catch HubSocketError.badStatus(404), HubSocketError.badStatus(503) { return nil }
+    }
     private func json<Value: Decodable & Sendable>(socketPath: String, endpoint: String, timeout: TimeInterval) async throws -> Value {
         try await request(socketPath: socketPath, endpoint: endpoint, timeout: timeout) { data, _ in
             try JSONDecoder().decode(Value.self, from: data)
