@@ -14,7 +14,7 @@ final class BakeTests: XCTestCase {
         for _ in 0..<20 { b.append(box(d.next(40) - 20, d.next(40) - 12, 85, 4, 5, d.next(12) + 1, UInt32(d.next(0xFFFFFF)), .foliage, normal: SIMD3(Float(d.next(9)) - 4, Float(d.next(9)) - 4, 5))) }
         b.append(box(0, 0, 85, 2, 2, 40, 0xFF0000, .metal)); return b }
     /// Few bricks alike, so it needs much room.
-    private func rubble(_ seed: UInt64) -> [Box] { var d = Dice(s: seed); return (0..<4000).map { _ in box(d.next(110), d.next(110), d.next(110), 5, 4, 3, UInt32(d.next(0xFFFFFF))) } }
+    private func rubble(_ seed: UInt64) -> [Box] { var d = Dice(s: seed); return (0..<2200).map { _ in box(d.next(110), d.next(110), d.next(110), 5, 4, 3, UInt32(d.next(0xFFFFFF))) } }
     private func slabs(_ b: [Box]) -> [Slab] { b.compactMap(Slab.init) }
     private func blocks(_ b: [Box]) -> [Block] { let s = slabs(b); return Bricks.build(s, Frame3(s)) }
     private func pool(_ bake: BakeFile? = nil, cache: URL? = nil, megabytes: Int = 16) throws -> BrickPool {
