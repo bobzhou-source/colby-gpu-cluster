@@ -2056,19 +2056,22 @@ enum CityScale {
     enum Vehicle: String, CaseIterable { case sedan, taxi, van, serviceTruck
         private var extent: Extent {
             switch self {
-            case .sedan, .taxi:
-                Extent(voxels(metres: 4.5), voxels(metres: 1.9), voxels(metres: 1.6) + (self == .taxi ? 4 : 0))
+            // The hulls are sculpted for these exact sizes. Fitting them to real metres squashed the cars.
+            case .sedan: Extent(76, 32, 24)
+            case .taxi: Extent(76, 32, 28)
             case .van, .serviceTruck:
                 Extent(voxels(metres: self == .van ? 6 : 6.125), voxels(metres: 2.48), voxels(metres: 2.26)) } }
+        /// Toy proportions: a true-to-life car is three pixels in the fitted view. Every hull is drawn, parked and driven at this scale.
+        static let scale: CGFloat = 1.25
         static let maximumTurningRadius = serviceTruck.turningRadius
         var turningRadius: CGFloat { hypot(length, width) / 2 }
-        static func responseHeight(fire: Bool) -> CGFloat { world(fire ? 37 : 34) }
+        static func responseHeight(fire: Bool) -> CGFloat { world(fire ? 37 : 34) * scale }
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }
         var heightTexels: Int { extent.heightTexels }
-        var length: CGFloat { extent.length }
-        var width: CGFloat { extent.width }
-        var height: CGFloat { extent.height } }
+        var length: CGFloat { extent.length * Self.scale }
+        var width: CGFloat { extent.width * Self.scale }
+        var height: CGFloat { extent.height * Self.scale } }
     enum Watercraft { static let ferry = Extent(120, 40, 60), rowboat = Extent(60, 28, 14), duck = Extent(10, 4, 5) }
     enum Prop { static let hydrant = Extent(10, 10, 10), mailbox = Extent(14, 10, 18), bench = Extent(28, 10, 15)
         static let planter = Extent(16, 16, 15), streetLamp = Extent(16, 16, 94)

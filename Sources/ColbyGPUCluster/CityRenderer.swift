@@ -2174,7 +2174,7 @@ extension CityRenderer {
     let pose = car.pose, appearance = CityVoxelVehicles.appearance(for: car, headlightsOn: headlightsOn && shadowLighting == nil,
                            hazardOn: hazardOn && shadowLighting == nil, braking: car.braking && shadowLighting == nil)
     drawVoxel(context: &context, key: appearance.cacheKey, at: pose.foot.projected,
-         angle: pose.angle, surfaceZ: pose.foot.z) { appearance.build() } }
+         angle: pose.angle, surfaceZ: pose.foot.z, scale: Units.Vehicle.scale) { appearance.build() } }
   // MARK: - Backdrop
   private static let starPositions: [(x: CGFloat, y: CGFloat, radius: CGFloat)] = (0..<46).map { index in let hash = UInt(bitPattern: cityStableByteHash("atlas-star-\(index)"))
     return (CGFloat(hash % 997) / 997, CGFloat((hash >> 10) % 991) / 991, 0.0011 + CGFloat((hash >> 20) % 3) * 0.0005) }
@@ -3446,7 +3446,7 @@ extension CityRenderer {
     for (i, crash) in snapshot.wrecks {
       let (hitch, heading) = Self.wreckPose(crash, in: snapshot), hauling = crash.tow >= 0
       let nose = CityVehicle.roadStyle(forHash: cityStableByteHash(crash.id)).lengthTexels / 2
-      let p = hauling ? hitch.cityShift(heading, -Units.world(nose)) : hitch
+      let p = hauling ? hitch.cityShift(heading, -Units.world(nose) * Units.Vehicle.scale) : hitch
       let car = CityVehicle(id: crash.id, x: p.x, y: p.y, kind: .ambient(direction: heading, forward: true, brightness: 0))
       let box = CityVoxelVehicles.depthBox(for: car), at = Anchor3D(p, car.surfaceZ)
       guard let entity = bodies.clipped("wreck.\(i)", at, box: box, coverage: box.projectedBounds.padded(10, 30)) else { continue }
@@ -3454,7 +3454,7 @@ extension CityRenderer {
         s.carve(x: 12, y: -18, z: 8, w: 32, d: 36, h: 28, char: 0x493831)
         s.carve(x: 18, y: -6, z: 12, w: 26, d: 24, h: 25)
         if hauling { s.box(nose - 4, -2, 8, 11, 4, 4, 0x9EA4AD, material: .metal) } } }
-      pass.sprites.put(&queue, entity, wreck, angle: car.voxelHeading.angle)
+      pass.sprites.put(&queue, entity, wreck, angle: car.voxelHeading.angle, scale: Units.Vehicle.scale)
       if !hauling { enqueueSmoke(queue: &queue, id: crash.id, x: p.x + 0.5, y: p.y + 0.2, z: at.z + 0.36, period: 1.8, phase: pass.time, sample: pass.sample) } } }
 }
 private extension CityRenderer {

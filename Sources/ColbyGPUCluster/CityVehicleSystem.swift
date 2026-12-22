@@ -69,11 +69,12 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
   static func roadStyle(forHash hash: Int) -> CityScale.Vehicle { let i = (hash & Int.max) % 10
     return i < 5 ? .sedan : i < 7 ? .taxi : i < 9 ? .van : .serviceTruck }
   var trailerLength: CGFloat { CGFloat(staging?.trailers ?? 0) * Self.trailerPitch }
-  static let trailerPitch = CityScale.world(90)
+  static let trailerPitch = CityScale.world(90) * CityScale.Vehicle.scale
   var roadHull: (length: CGFloat, width: CGFloat, height: CGFloat) {
     if isAmbulance {
       typealias Bar = CityVoxelVehicles.AmbulanceBar
-      return (CityScale.world(Bar.lengthTexels), CityScale.world(Bar.widthTexels), CityScale.world(Bar.socketZ + 3))
+      let scale = CityScale.Vehicle.scale
+      return (CityScale.world(Bar.lengthTexels) * scale, CityScale.world(Bar.widthTexels) * scale, CityScale.world(Bar.socketZ + 3) * scale)
     }
     let style = roadStyle
     return (style.length, style.width, response == nil ? style.height : CityScale.Vehicle.responseHeight(fire: response == .fire))
@@ -3300,7 +3301,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   static func forEachLight(for car: CityVehicle, headlightsOn: Bool, hazardOn: Bool = false, lamp: Float = 1, _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void) {
     let bar = car.isAmbulance ? car.lightBar : .dark
     guard car.canRunLights, headlightsOn || hazardOn || car.braking || car.response == .fire || bar.lit else { return }
-    let s = car.roadStyle, h = car.voxelHeading, d = h.direction, scale = Float(unit), surface = Float(car.surfaceZ), power: Float
+    let s = car.roadStyle, h = car.voxelHeading, d = h.direction, scale = Float(unit / CityScale.Vehicle.scale), surface = Float(car.surfaceZ), power: Float
     // Lamps sit in the sprite's lens sockets; beams follow the true heading, not the 16-step sprite yaw.
     let yaw = car.beamYaw, ahead = CityPixelLight.beamHeading(yaw: yaw), behind = (ahead + CityPixelLight.beamSteps / 2) & (CityPixelLight.beamSteps - 1)
     if case let .ambient(_,_,brightness) = car.kind { power = 0.55 + 0.45 * Float(brightness) } else { power = 1 }

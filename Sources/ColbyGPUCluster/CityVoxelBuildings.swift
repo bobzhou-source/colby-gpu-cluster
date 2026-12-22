@@ -978,7 +978,7 @@ enum CityVoxelBuildings {
     static let ridge = roofBase + roofCourses * courseRise
     let start, end: CityWorldAnchor, alongX: Bool
     // Use a segmental arch under low galleries, retaining the truck envelope below the spring.
-    private static func vaultDepth(_ z: CGFloat) -> Int { min(94, Scale.texels(z) - Scale.Vehicle.serviceTruck.heightTexels - 2) }
+    private static func vaultDepth(_ z: CGFloat) -> Int { min(94, Scale.texels(z - Scale.Vehicle.serviceTruck.height) - 2) }
     var drop: Int { Self.vaultDepth(start.z) }
     var length: CGFloat { alongX ? end.x - start.x : end.y - start.y }
     var run: Int { Int((length * texels - 1e-8).rounded(.up)) }
