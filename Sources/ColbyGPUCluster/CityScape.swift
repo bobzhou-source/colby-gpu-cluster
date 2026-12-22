@@ -1469,7 +1469,10 @@ struct CityChannel: Sendable {
             // Chutes come in twos and threes with a pool to rest in between.
             let k = CGFloat(i - gentle), n = CGFloat(count - gentle), bunch = 0.42 * sin(k * 2 * .pi / 3)
             risers.append(i < gentle ? out + (brink - out) * (CGFloat(i) + 0.75 + 0.3 * jitter) / CGFloat(gentle) : brink + (foot - brink) * min(1, (k + 0.6 + bunch + 0.2 * jitter) / n))
-            levels.append(i == count - 1 ? CanyonTerrain.waterZ : CityWaterline.surfaceZ - drop * CGFloat(i + 1) / CGFloat(count)) } }
+            levels.append(i == count - 1 ? CanyonTerrain.waterZ : CityWaterline.surfaceZ - drop * CGFloat(i + 1) / CGFloat(count)) }
+        // Never two steps in one stride: a swimmer needs a pool between them.
+        for i in risers.indices.dropFirst() { risers[i] = max(risers[i], risers[i - 1] + 2.4) }
+        for i in risers.indices.reversed() { risers[i] = min(risers[i], foot - CGFloat(count - 1 - i) * 2.4) } }
     /// The pool at a place `along` the course and `across` it. Steps bend with the current, so none is a straight weir.
     func pool(along: CGFloat, across: CGFloat) -> Int {
         let bow = 1.5 * sin(across * 0.33 + along * 0.05) + 0.7 * sin(across * 0.95 + 1.7) - across * across * 0.012
@@ -1735,7 +1738,7 @@ struct CityWaterway: Sendable {
     /// Where the lane leaves the island behind and enters the lagoon.
     let lagoon: CGFloat
     static let room: CGFloat = 3.5, pitch: CGFloat = 3
-    private static let limbHeight = CityScale.world(46) * 7.4
+    private static let limbHeight = CityScale.world(30) * 7.4
     init(bay: CityBay, grid: CanyonGrid, sites: [LandingSite]) {
         let river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river), island = WorldSpace.Statics.Polygon(points: CityScape.riverIslandPolygon().map(CGPoint.init(city:)), tag: .terrain)
         let area = bay.bounds.union(river.bounds), columns = Int(area.width / Self.pitch) + 1, rows = Int(area.height / Self.pitch) + 1, pads = sites.map { $0.sweptFootprint }
