@@ -433,6 +433,26 @@ final class CoreTests: XCTestCase {
         w.wake(after: 4000, input: input); check("after an hour away")
     }
 
+    /// Two islands a few steps apart at almost the same height: what is near may be out of reach.
+    func testNobodyIsSentToTheNextIsland() {
+        let box = BoxWorld()
+        box.place(low: [44, 106, 5], high: [58, 144, 6], material: .stone, instance: 3000); box.place(low: [61, 106, 5.2], high: [75, 144, 6.2], material: .stone, instance: 3001)
+        let w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0], [46, 108, 6], [63, 108, 6.2]], seed: 41, capacity: 8000), c = w.store.columns
+        var input = SimInput(truth: truth(box, 1200)); input.truth.machines += [machine([44, 106, 6], [58, 144, 16], 260), machine([61, 106, 6.2], [75, 144, 16], 260)]
+        var lost = 0, still = Array(repeating: 0, count: 8000), was = Array(repeating: SIMD2<Float>.zero, count: 8000), longest = 0
+        for step in 0..<2700 {
+            w.step(input)
+            for i in 0..<w.store.rows where c.home[i] == 40 || c.home[i] == 41 {
+                guard c.posture[i] != .working, !c.flags[i].contains(.lingering), Int(c.goal[i]) < w.spotCount else { still[i] = 0; was[i] = c.place[i]; continue }
+                if (c.home[i] == 40) != (w.spots[Int(c.goal[i])].at.x < 59.5) { lost += 1 }
+                if simd_distance(c.place[i], was[i]) > 0.5 { still[i] = 0; was[i] = c.place[i] } else { still[i] += 1; longest = max(longest, still[i]) }
+            }
+            _ = step
+        }
+        XCTAssertEqual(lost, 0, "sent where there is no way"); XCTAssertLessThan(longest, 450, "held up for \(longest / 30) s")
+        XCTAssertGreaterThan(w.residency()[40].outside, 100); XCTAssertGreaterThan(w.residency()[41].outside, 100)
+    }
+
     func testAPlotBuiltInOnAllSidesStillHasItsPeople() {
         let box = BoxWorld(), w = world(box); var input = SimInput(truth: Truth())
         input.truth.machines = [machine([12, 8, 0], [30, 17, 0], 300)]       // Inside the solid house on plot 0.
