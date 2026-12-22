@@ -26,11 +26,11 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   Ray m = describe(f, S); rays[k] = { m.a, m.b, h.s, (m.info & 0x3FFFFFFF) | WATER | (h.info & LIT) }; }
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
-constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x35536B, 0x35536B, 0x35536B, 0x5F86A0, 0xB9CBD8};
+constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
 float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air) {
   int2 cell = cellOf(P, F) / (F.cam.w > 0 ? 1 : F.origin.z); float2 pp = projectedOf(P, F), at = groundOf(pp) + r.s, w = at / TEXELS; float dither = fxBayer(cell) - 0.5;
   float bar = 0.77 * sin(w.x * 0.153 + 1.6 * sin(w.y * 0.084)) + 0.6 * sin(w.y * 0.2 - w.x * 0.059), shore = fxShore(at, S), depth = shore + bar + dither * 0.3; uint tone;
-  if (depth < 1.36) tone = 5; else if (depth < 3.1) tone = 4; else if (depth < 6) tone = 3;
+  if (depth < 1.36) tone = 5; else if (depth < 3.7) tone = 4; else if (depth < 7.6) tone = 3;
   else { float2 q = w * 0.0506; float basin = sin(q.x + 1.7 * sin(q.y * 0.9)) + 0.8 * sin(q.y * 1.7 - q.x * 0.6) + 0.35 * sin((w.x + w.y) * 0.22) + dither * 0.1; tone = basin > 0.75 ? 0 : basin > -0.25 ? 1 : 2; }
   bool river = r.s * RISE > -8 * TEXELS; if (river) tone = shore < 1 ? 5 : shore < 2 ? 4 : shore < 3.4 ? 2 : 1;
   const float freeze[6] = {0.82, 0.82, 0.82, 0.82, 0.85, 0.92}, sink[6] = {0, 0, 0.3, 0.62, 0.62, 0.5};
@@ -77,8 +77,8 @@ fragment float4 fxWaterFragment(FxWaterV in [[stage_in]], constant Frame& F [[bu
   float4 h = fxUnit(fxHash(c, 11)); float beat = t * (0.16 + 0.10 * h.x) + h.y * 16, u = fract(beat); h = fxUnit(fxHash(c, 101 + uint(int(floor(beat)) & 0xFFFF)));
   float2 mid = float2((float(c.x) + 0.25 + 0.5 * h.x) * wide - shove, (float(c.y) + 0.15 + 0.7 * h.y) * tall), g = (groundOf(mid) + r.s) / TEXELS;
   float group = sin(g.x * 0.13 + t * 0.09 + 1.3 * sin(g.y * 0.08 - t * 0.05)) + 0.6 * sin(g.y * 0.21 - g.x * 0.07 + t * 0.06);
-  if (group > 0.9 - 0.7 * breeze && h.z < 0.5 + 0.3 * breeze) { float flare = sin(M_PI_F * u), half_ = (0.13 + 0.17 * h.w) * wide * flare, x = p.x - mid.x - (u - 0.5) * 5, thick = max(pitch, 0.42); float2 row = float2(p.y, mid.y) / thick; int dy = int(floor(row.x) - floor(row.y));
-    if (dy == 0 && abs(x) < half_) { bool glint = A.sun.z > 0.1 && h.w > 0.72 && abs(x) < max(pitch, half_ * 0.3) && u > 0.3 && u < 0.7; float a = (glint ? 0.8 * (1 - A.sunColour.w) + 0.15 : 0.42) * (1 - 0.3 * A.sun.w) * smoothstep(0.0, 0.35, flare); float3 tone = fxRGB(glint ? 0xFFFBE6 : 0x9FD9D4) * light;
+  if (group > 1.0 - 0.7 * breeze && h.z < 0.42 + 0.3 * breeze) { float flare = sin(M_PI_F * u), half_ = (0.20 + 0.18 * h.w) * wide * flare, x = p.x - mid.x - (u - 0.5) * 5, thick = max(pitch, 0.42); float2 row = float2(p.y, mid.y) / thick; int dy = int(floor(row.x) - floor(row.y));
+    if (dy == 0 && abs(x) < half_) { bool glint = A.sun.z > 0.1 && h.w > 0.72 && abs(x) < max(pitch, half_ * 0.3) && u > 0.3 && u < 0.7; float a = (glint ? 0.8 * (1 - A.sunColour.w) + 0.15 : 0.5) * (1 - 0.2 * A.sun.w) * smoothstep(0.0, 0.35, flare); float3 tone = fxRGB(glint ? 0xFFFBE6 : 0x9FD9D4) * light;
       int2 b = int2(floor((p - F.bins.xy) * F.bins.z)); float3 here = float3(at, level); // a lamp or a running machine glitters on the crests near it
       if (A.sun.w > 0.05 && all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; for (uint i = S.lampStart[k]; i < S.lampStart[k + 1]; i++) { device const Lamp& L = S.lamps[i]; float3 d = L.point.xyz - here; float f = max(0.0, 1 - dot(d, d) / (L.point.w * L.point.w)); f *= f * L.colour.w; tone += L.colour.xyz / 255 * f; a = min(0.9, a + 0.6 * f); } }
       a = floor(a * 8 + 0.5) / 8; ink = float4(min(1.0, tone) * a, a) + ink * (1 - a); }
