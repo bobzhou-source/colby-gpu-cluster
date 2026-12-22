@@ -2523,3 +2523,4 @@ extension CitySoundscape {
         }
     }
 }
+extension Grade { var engineSeason: SIMD3<UInt8> { season } }

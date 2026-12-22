@@ -621,7 +621,7 @@ enum CityVoxelBuildings {
   static var foundationZ: CGFloat { Scale.world(slab) }
   private static let plinth = 14, doorLeafInset = 2, ink: UInt32 = 0x343443, timber: UInt32 = 0x684437, brass: UInt32 = 0xad7946, iron: UInt32 = 0x58616d, stone: UInt32 = 0x989387
   private static let paper: UInt32 = 0xeed9ad, crownHeadroom = 151
-  private static let courseHeight = Scale.storeyTexels
+  static let courseHeight = Scale.storeyTexels
   static var maximumCourseRise: CGFloat { Scale.world(3 * courseHeight) }
   struct Activity { let state: SiteState.BuildingUse, heat: Int, owner: Bool
     var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: Wear = 0, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
