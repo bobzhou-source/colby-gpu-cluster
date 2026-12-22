@@ -1443,36 +1443,47 @@ struct CityChannel: Sendable {
     static let shelf: CGFloat = 5.5, rapidsLength: CGFloat = 52
     struct Station: Sendable { let point: CGPoint, along, half: CGFloat }
     let stations: [Station], length: CGFloat
+    /// Where the rapids end and the bay's own level begins; the course runs on to open water.
+    private(set) var foot: CGFloat
+    var brink: CGFloat { foot - Self.rapidsLength }
     /// Water level of each pool from the river down, and how far along the course each step lies.
     private(set) var levels: [CGFloat] = [CityWaterline.surfaceZ], risers: [CGFloat] = []
-    init?(turn: CGFloat, shore: some Sequence<CGPoint>) {
+    init?(turn: CGFloat, shore: some Sequence<CGPoint>, open: some Sequence<CGPoint>) {
         let turn = max(turn, Self.source.y + 28), knee = CGPoint(x: Self.meander(turn), y: turn)
         // Meet the bay at a slant that faces the viewer, clear of the works gate.
         func cost(_ p: CGPoint) -> CGFloat { p.cityDistance(knee) + 4 * max(0, 0.9 * (p.x - knee.x) - (p.y - knee.y)) + 4 * max(0, (p.y - knee.y) - 2.2 * abs(p.x - knee.x)) }
         guard let mouth = shore.min(by: { cost($0) < cost($1) }) else { return nil }
         var line = stride(from: Self.source.y, to: turn, by: 1.5).map { CGPoint(x: Self.meander($0), y: $0) }
-        let run = knee.cityDistance(mouth), way = knee.cityUnit(to: mouth), last = mouth.cityShift(way, 9), slope = (Self.meander(turn + 0.5) - Self.meander(turn - 0.5)), reach = min(run * 0.9, 34)
-        let a = CGPoint(x: knee.x + slope * reach / 2, y: knee.y + reach / 2), b = last.cityShift(way, -reach / 2), steps = max(4, Int((run + 9) / 1.5))
+        // The bay's rim is shelved with rock, so the course is kept clear until the bay is wide and deep by itself.
+        let last = open.min { mouth.cityDistance($0) < mouth.cityDistance($1) } ?? mouth.cityShift(knee.cityUnit(to: mouth), 9)
+        let run = knee.cityDistance(mouth), tail = mouth.cityDistance(last), slope = (Self.meander(turn + 0.5) - Self.meander(turn - 0.5)), reach = min(run * 0.9, 34)
+        let a = CGPoint(x: knee.x + slope * reach / 2, y: knee.y + reach / 2), b = mouth, steps = max(4, Int((run + tail) / 1.5))
         for i in 0...steps { let t = CGFloat(i) / CGFloat(steps), u = 1 - t
             line.append(CGPoint(x: u * u * u * knee.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * last.x, y: u * u * u * knee.y + 3 * u * u * t * a.y + 3 * u * t * t * b.y + t * t * t * last.y)) }
         var along: CGFloat = 0, places: [(CGPoint, CGFloat)] = []
         for (i, p) in line.enumerated() { if i > 0 { along += p.cityDistance(line[i - 1]) }; places.append((p, along)) }
         length = along
+        let foot = places.min { $0.0.cityDistance(mouth) < $1.0.cityDistance(mouth) }!.1; self.foot = foot
         stations = places.map { p, l in
             // Broad pools and tight necks, then a lip, then the rapids open out.
-            let pools = 1.1 * sin(l * 0.13) + 0.7 * sin(l * 0.29 + 1), fall = Curve.ss(along - Self.rapidsLength - 4, along - Self.rapidsLength + 14, l), lip = Curve.ss(along - Self.rapidsLength - 22, along - Self.rapidsLength - 6, l)
-            return .init(point: p, along: l, half: Self.clearHalf + 1 + (1.9 + pools) * (1 - lip * (1 - fall)) + fall * (1.2 + pools * 0.8)) } }
-    /// Spread the drop: a few riffles through the meadow, the rest down the rapids that end where the bay begins.
+            let pools = 1.1 * sin(l * 0.13) + 0.7 * sin(l * 0.29 + 1), fall = Curve.ss(foot - Self.rapidsLength - 4, foot - Self.rapidsLength + 14, l), lip = Curve.ss(foot - Self.rapidsLength - 22, foot - Self.rapidsLength - 6, l)
+            return .init(point: p, along: l, half: Self.clearHalf + 1.6 + (1.9 + pools) * (1 - lip * (1 - fall)) + fall * (1.2 + pools * 0.8)) } }
+    /// Spread the drop: low riffles through the meadow, the rest down the rapids that end where the bay begins.
+    /// Chutes of uneven steps fall into three long pools; no two steps are alike in height or in the room before them.
     mutating func grade(from out: CGFloat, to foot: CGFloat) {
-        let drop = CityWaterline.surfaceZ - CanyonTerrain.waterZ, count = Int((drop / Self.riser).rounded(.up)), brink = max(out + 6, foot - Self.rapidsLength), gentle = 3
-        for i in 0..<count { let jitter = CGFloat(Int(cityStableByteHash("channel-step-\(i)") & 15)) / 15 - 0.5
-            // Chutes come in twos and threes with a pool to rest in between.
-            let k = CGFloat(i - gentle), n = CGFloat(count - gentle), bunch = 0.42 * sin(k * 2 * .pi / 3)
-            risers.append(i < gentle ? out + (brink - out) * (CGFloat(i) + 0.75 + 0.3 * jitter) / CGFloat(gentle) : brink + (foot - brink) * min(1, (k + 0.6 + bunch + 0.2 * jitter) / n))
-            levels.append(i == count - 1 ? CanyonTerrain.waterZ : CityWaterline.surfaceZ - drop * CGFloat(i + 1) / CGFloat(count)) } }
-    /// The pool at a place `along` the course and `across` it. Steps bend with the current, so none is a straight weir.
+        self.foot = foot
+        let riffle: CGFloat = 0.4, gentle = 3, brink = max(out + 6, foot - Self.rapidsLength), rest = CityWaterline.surfaceZ - CGFloat(gentle) * riffle - CanyonTerrain.waterZ
+        for i in 0..<gentle { risers.append(out + (brink - out) * (CGFloat(i) + [0.45, 0.9, 0.55][i]) / CGFloat(gentle)); levels.append(CityWaterline.surfaceZ - riffle * CGFloat(i + 1)) }
+        func grain(_ i: Int, _ salt: String) -> CGFloat { CGFloat(cityStableByteHash("channel-\(salt)-\(i)") & 15) / 15 }
+        let count = Int((rest / Self.riser).rounded(.up)), stride: CGFloat = 2.4
+        var heights = (0..<count).map { 0.72 + 0.5 * grain($0, "height") }, rooms = (0..<count).map { i in [3, 8, 12].contains(i) ? 5 + 2 * grain(i, "room") : 0.5 * grain(i, "room") }
+        let tall = rest / heights.reduce(0, +), slack = max(0, foot - brink - stride * CGFloat(count)) / rooms.reduce(0, +)
+        for i in 0..<count { heights[i] *= tall; rooms[i] = stride + rooms[i] * slack }
+        var at = brink, level = levels[gentle]
+        for i in 0..<count { at += rooms[i]; level -= heights[i]; risers.append(min(at, foot)); levels.append(i == count - 1 ? CanyonTerrain.waterZ : level) } }
+    /// The pool at a place `along` the course and `across` it, left negative. Steps bend with the current, so none is a straight weir.
     func pool(along: CGFloat, across: CGFloat) -> Int {
-        let bow = 1.5 * sin(across * 0.33 + along * 0.05) + 0.7 * sin(across * 0.95 + 1.7) - across * across * 0.012
+        let bow = 2.2 * sin(across * 0.21 + along * 0.11) + 1.1 * sin(across * 0.62 - along * 0.17 + 1.7) - across * across * 0.012
         return risers.reduce(0) { $0 + (along + bow >= $1 ? 1 : 0) } }
     func point(along l: CGFloat, across: CGFloat = 0) -> CGPoint {
         let i = max(1, min(stations.count - 1, stations.firstIndex { $0.along >= l } ?? stations.count - 1)), a = stations[i - 1], b = stations[i]
@@ -1524,8 +1535,11 @@ final class CityBay: Sendable, Equatable {
             wet = (0..<columns * rows).map { !dry[$0] && (must[$0] || field[$0] > level) }
             if Self.settle(&wet, columns, rows, containing: must, except: dry) { break }
             level *= 0.55 }
-        // The course runs to the nearest shore of the finished bay. The survey grows by whole cells to hold it.
-        var course = CityChannel(turn: (gate?.y ?? 0) + 2, shore: wet.indices.lazy.filter { wet[$0] }.map { CGPoint(x: x.position($0 % columns, 0.5), y: y.position($0 / columns, 0.5)) })
+        // The course runs to the nearest shore of the finished bay and on to where the bay is open. The survey grows by whole cells to hold it.
+        var rim = wet.map { $0 ? CGFloat.greatestFiniteMagnitude : 0 }; cityChamfer(&rim, columns, rows)
+        func middle(_ k: Int) -> CGPoint { CGPoint(x: x.position(k % columns, 0.5), y: y.position(k / columns, 0.5)) }
+        let clearing = wet.indices.filter { rim[$0] * CanyonGrid.pitch > CityChannel.clearHalf + CanyonGrid.shelf }.map(middle).filter { p in !sites.contains { $0.cityDistance(to: p) < CityChannel.clearHalf } }
+        var course = CityChannel(turn: (gate?.y ?? 0) + 2, shore: wet.indices.lazy.filter { wet[$0] }.map(middle), open: clearing)
         var pools = [UInt8](repeating: 0, count: columns * rows), offsets = pools, open = [Bool](repeating: false, count: columns * rows), shift = SIMD2<Int>.zero, crossings: [CityCrossing] = []
         if let line = course { let margin = CityChannel.clearHalf + CityChannel.shelf + 6
             let area = line.stations.reduce(CGRect.null) { $0.union($1.point.citySquare(margin)) }
@@ -1581,12 +1595,12 @@ final class CityBay: Sendable, Equatable {
     private static func dig(_ course: inout CityChannel, _ x: CityCellAxis, _ y: CityCellAxis, river: WorldSpace.Statics.Polygon, avoiding sites: [CGRect],
                             wet: inout [Bool], pools: inout [UInt8], offsets: inout [UInt8], open: inout [Bool]) {
         let columns = x.count, rows = y.count, lake = wet
-        var near = [CGFloat](repeating: .infinity, count: columns * rows), along = near, room = near
+        var near = [CGFloat](repeating: .infinity, count: columns * rows), along = near, room = near, side = near
         for (a, b) in zip(course.stations, course.stations.dropFirst()) { let reach = max(a.half, b.half) + CityChannel.shelf + 1, box = CGRect.citySpan(a.point, b.point).cityInset(-reach), d = CGPoint(x: b.point.x - a.point.x, y: b.point.y - a.point.y), n = d.x * d.x + d.y * d.y
             for j in max(0, y.cell(box.minY))...min(rows - 1, y.cell(box.maxY)) { for i in max(0, x.cell(box.minX))...min(columns - 1, x.cell(box.maxX)) {
                 let p = CGPoint(x: x.position(i, 0.5), y: y.position(j, 0.5)), t = (((p.x - a.point.x) * d.x + (p.y - a.point.y) * d.y) / n).clamped(to: 0...1)
                 let gap = p.cityDistance(CGPoint(x: a.point.x + d.x * t, y: a.point.y + d.y * t)), k = j * columns + i
-                if gap < near[k] { near[k] = gap; along[k] = a.along + (b.along - a.along) * t; room[k] = a.half + (b.half - a.half) * t } } } }
+                if gap < near[k] { near[k] = gap; side[k] = (p.x - a.point.x) * d.y - (p.y - a.point.y) * d.x < 0 ? 1 : -1; along[k] = a.along + (b.along - a.along) * t; room[k] = a.half + (b.half - a.half) * t } } } }
         // Everything below the brink is done before the bay's own water lies alongside.
         let foot = lake.indices.lazy.filter { lake[$0] && near[$0] < room[$0] }.map { along[$0] }.min().map { $0 - 1.5 } ?? course.length
         let out = course.stations.first { !river.isWithin(2, of: $0.point) }?.along ?? 0
@@ -1595,12 +1609,13 @@ final class CityBay: Sendable, Equatable {
             if river.contains(p) { open[k] = true
                 if river.contains(p.cityShift(.init(dx: 1, dy: 1), 3.4)) { continue } }
             guard !lake[k], !sites.contains(where: { $0.cityInset(-1).contains(p) }) else { continue }
-            let pool = course.pool(along: along[k], across: near[k]), cut = -course.levels[pool]
+            let pool = course.pool(along: along[k], across: near[k] * side[k]), cut = -course.levels[pool]
             // The rim wanders, but only outward.
             let rim = room[k] + min(CityChannel.shelf, max(0, cut - 1.6) * 0.45) * (0.75 + 0.35 * sin(p.x * 0.31 + p.y * 0.23)) + 0.7 * max(0, sin(p.x * 0.9) * sin(p.y * 0.8))
             guard near[k] <= rim else { continue }
             (wet[k], pools[k], offsets[k]) = (true, UInt8(pool + 1), UInt8(min(255, near[k] * 4))) }
-        for k in near.indices where lake[k] && near[k] < room[k] { let p = CGPoint(x: x.position(k % columns, 0.5), y: y.position(k / columns, 0.5))
+        // In the bay itself the course only clears the way; ledges there would stand as a reef in open water.
+        for k in near.indices where lake[k] && near[k] < CityChannel.clearHalf + 0.6 { let p = CGPoint(x: x.position(k % columns, 0.5), y: y.position(k / columns, 0.5))
             if !sites.contains(where: { $0.cityInset(-1).contains(p) }) { offsets[k] = UInt8(max(1, min(255, near[k] * 4))) } } }
     /// One stone bridge that carries the middle street on over the water, one footbridge at the head of the rapids.
     private static func crossings(_ course: CityChannel, _ x: CityCellAxis, _ y: CityCellAxis, _ wet: [Bool], _ pools: [UInt8], streets: [CGFloat]) -> [CityCrossing] {
@@ -1678,6 +1693,8 @@ func cityChamfer(_ field: inout [CGFloat], _ columns: Int, _ rows: Int) {
     for j in (0..<rows).reversed() { for i in (0..<columns).reversed() { relax(i, j, [(1, 0, 1), (0, 1, 1), (1, 1, 1.4), (-1, 1, 1.4)]) } } }
 // Quarter-unit samples shared by water, rock, lighting and terrain queries.
 struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
+    /// How far the rock of the rim reaches into the bay.
+    static let shelf: CGFloat = 7.4
     static let pitch: CGFloat = 0.85
     /// Height of the few wooded islets that break the open water. They keep clear of every site.
     private static func islet(_ p: CGPoint, _ sites: [LandingSite]) -> CGFloat {
@@ -1701,7 +1718,7 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
                 // Raise only the outer rim. Landing rocks stay submerged and spill channels cut through.
                 let fringe = bank[j * columns + i] * Self.pitch
                 let ledge = fringe + 1.7 * sin(y * 0.17 + 1.2 * sin(x * 0.08)) + 0.91 * sin(y * 0.36 + x * 0.13) + 0.33 * sin(x * 0.86 - y * 0.68)
-                let slope = max(0, 1 - ledge / 7.4)
+                let slope = max(0, 1 - ledge / Self.shelf)
                 let islet = Self.islet(point, sites), floor = CanyonTerrain.riverbedZ + (islet > 0 ? 1.5 + min(3, islet) : 0)
                 let wall = CanyonTerrain.riverbedZ + 18 * slope * slope
                 var z = min(-1.75, (max(floor, wall) * 2).rounded() * 0.5)
@@ -1735,7 +1752,7 @@ struct CityWaterway: Sendable {
     /// Where the lane leaves the island behind and enters the lagoon.
     let lagoon: CGFloat
     static let room: CGFloat = 3.5, pitch: CGFloat = 3
-    private static let limbHeight = CityScale.world(46) * 7.4
+    private static let limbHeight = CityScale.world(30) * 7.4
     init(bay: CityBay, grid: CanyonGrid, sites: [LandingSite]) {
         let river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river), island = WorldSpace.Statics.Polygon(points: CityScape.riverIslandPolygon().map(CGPoint.init(city:)), tag: .terrain)
         let area = bay.bounds.union(river.bounds), columns = Int(area.width / Self.pitch) + 1, rows = Int(area.height / Self.pitch) + 1, pads = sites.map { $0.sweptFootprint }
