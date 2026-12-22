@@ -1,26 +1,93 @@
 import Foundation
 import simd
 
-/// Where voxels are and what they are made of, for one model or one damaged copy of it. No paint.
-/// Grid words: 0 empty, 1...9 a full brick of material (word - 1), else a brick of its own, counted from 10.
-final class Shape: @unchecked Sendable { // written only while nobody else holds it
-    /// The raw pointers a query needs. Valid as long as the shape lives and is not edited.
-    struct View { var grid: UnsafeMutablePointer<UInt32>, masks: UnsafeMutablePointer<UInt64>, info: UnsafeMutablePointer<UInt32>, layers: UnsafeMutablePointer<UInt64>, origin, dims: SIMD3<Int32> }
-    static let own: UInt32 = 10
-    let frame: Frame3, cells: Int
-    private(set) var view: View
-    private(set) var bricks = 0
-    private var room = 0, layered = 0
-    /// Bricks from here on belong to this copy alone and may be cut in place.
-    private let firstPrivate: Int
-    /// 9 words per layer: the voxels, then the material that replaces the brick's own.
-    private static let layer = 9
+/// Equal records are kept once and counted. Numbers start at 0 and stay the same while a record lives; memory is reserved whole and touched on use,
+/// so the pointers a question holds never move.
+final class Pool {
+    let width: Int, words: UnsafeMutablePointer<UInt64>
+    private let refs: UnsafeMutablePointer<UInt32>, room: Int
+    private var table: UnsafeMutablePointer<UInt32>, mask: Int, high = 0, free: [UInt32] = []
+    private(set) var live = 0
+    init(width: Int, room: Int) { (self.width, self.room, mask) = (width, room, 1023)
+        words = calloc(room * width, 8)!.bindMemory(to: UInt64.self, capacity: room * width); refs = calloc(room, 4)!.bindMemory(to: UInt32.self, capacity: room); table = calloc(1024, 4)!.bindMemory(to: UInt32.self, capacity: 1024) }
+    deinit { Foundation.free(words); Foundation.free(refs); Foundation.free(table) }
+    var bytes: Int { high * (width * 8 + 4) + (mask + 1) * 4 + free.capacity * 4 }
 
-    var bytes: Int { cells * 4 + room * 72 + layered * Self.layer * 8 }
+    private func slot(_ r: UnsafePointer<UInt64>) -> Int { var h: UInt64 = 0x9E37_79B9_7F4A_7C15; for k in 0..<width { h = (h ^ r[k]) &* 0xff51_afd7_ed55_8ccd; h ^= h >> 32 }; return Int(truncatingIfNeeded: h) & mask }
+    /// The number of a record, held once more. `fresh`: nobody had it before. Nil when the pool is full.
+    func intern(_ r: UnsafePointer<UInt64>) -> (at: Int, fresh: Bool)? {
+        var s = slot(r); while table[s] != 0 { let i = Int(table[s]) - 1; if memcmp(words + i * width, r, width * 8) == 0 { refs[i] += 1; return (i, false) }; s = (s + 1) & mask }
+        guard !free.isEmpty || high < room else { return nil }
+        let i = free.popLast().map(Int.init) ?? { high += 1; return high - 1 }()
+        (words + i * width).update(from: r, count: width); refs[i] = 1; live += 1; table[s] = UInt32(i + 1); if live * 3 > mask * 2 { grow() }; return (i, true) }
+    func hold(_ i: Int) { refs[i] += 1 }
+    /// True when that was the last holder. The record can still be read until the next `intern`.
+    func drop(_ i: Int) -> Bool { refs[i] -= 1; guard refs[i] == 0 else { return false }
+        var s = slot(words + i * width); while Int(table[s]) != i + 1 { s = (s + 1) & mask }
+        // Close the gap, so that every record is still found by walking from its own slot.
+        var hole = s, k = (s + 1) & mask; table[s] = 0
+        while table[k] != 0 { let home = slot(words + (Int(table[k]) - 1) * width); if (k &- home) & mask >= (k &- hole) & mask { table[hole] = table[k]; table[k] = 0; hole = k }; k = (k + 1) & mask }
+        free.append(UInt32(i)); live -= 1; return true }
+    private func grow() { let old = table, n = mask + 1; mask = n * 2 - 1; table = calloc(n * 2, 4)!.bindMemory(to: UInt32.self, capacity: n * 2)
+        for k in 0..<n where old[k] != 0 { var s = slot(words + (Int(old[k]) - 1) * width); while table[s] != 0 { s = (s + 1) & mask }; table[s] = old[k] }; Foundation.free(old) }
+}
+
+/// Every distinct brick of the city, and every distinct cube of 4 x 4 x 4 bricks. Houses share their fronts, and most of a house is all wall or all air.
+/// Words, for bricks and cubes alike: 0 empty, 1...9 full of material (word - 1), else a record of its own, counted from 10.
+final class Quarry {
+    static let own: UInt32 = 10
+    /// 8 slices, then base material | (first skin + 1) << 8. A skin: 8 slices of voxels made of another material, then that | (next skin + 1) << 8.
+    let bricks = Pool(width: 9, room: 1 << 21), skins = Pool(width: 9, room: 1 << 20), cubes = Pool(width: 32, room: 1 << 19)
+    var bytes: Int { bricks.bytes + skins.bytes + cubes.bytes }
+    typealias Skin = (voxels: Mask, material: UInt8)
+
+    /// Full, or out of room: then better solid than gone.
+    func brick(_ all: Mask, _ base: UInt8, _ others: [Skin]) -> UInt32 {
+        if all == .zero { return 0 }; if others.isEmpty, all == Mask(repeating: .max) { return UInt32(base) + 1 }
+        var chain: UInt64 = 0
+        for s in others.reversed() { guard let k = record(s.voxels, UInt64(s.material) | chain << 8, skins) else { continue }; if !k.fresh, chain != 0 { dropSkins(chain) }; chain = UInt64(k.at) + 1 }
+        guard let b = record(all, UInt64(base) | chain << 8, bricks) else { dropSkins(chain); return UInt32(base) + 1 }
+        if !b.fresh { dropSkins(chain) }; return UInt32(b.at) + Self.own }
+    private func record(_ m: Mask, _ last: UInt64, _ pool: Pool) -> (at: Int, fresh: Bool)? { withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 9) { r in for z in 0..<8 { r[z] = m[z] }; r[8] = last; return pool.intern(r.baseAddress!) } }
+    private func dropSkins(_ first: UInt64) { var k = first; while k != 0 { let i = Int(k) - 1, next = skins.words[i * 9 + 8] >> 8; guard skins.drop(i) else { return }; k = next } }
+    func read(_ word: UInt32) -> (all: Mask, base: UInt8, others: [Skin]) {
+        guard word >= Self.own else { return (word == 0 ? .zero : Mask(repeating: .max), UInt8(max(1, word) - 1), []) }
+        func mask(_ p: UnsafeMutablePointer<UInt64>) -> Mask { var m = Mask.zero; for z in 0..<8 { m[z] = p[z] }; return m }
+        let p = bricks.words + Int(word - Self.own) * 9; var out: [Skin] = [], k = p[8] >> 8
+        while k != 0 { let s = skins.words + (Int(k) - 1) * 9; out.append((mask(s), UInt8(s[8] & 255))); k = s[8] >> 8 }
+        return (mask(p), UInt8(p[8] & 255), out) }
+    func dropBrick(_ word: UInt32) { guard word >= Self.own else { return }; let i = Int(word - Self.own), chain = bricks.words[i * 9 + 8] >> 8; if bricks.drop(i) { dropSkins(chain) } }
+
+    /// Takes over the caller's hold on the 64 bricks.
+    func cube(_ w: UnsafeMutablePointer<UInt32>) -> UInt32 {
+        if w[0] < Self.own, (1..<64).allSatisfy({ w[$0] == w[0] }) { return w[0] }
+        let k = UnsafeMutableRawPointer(w).withMemoryRebound(to: UInt64.self, capacity: 32) { cubes.intern($0) }
+        guard let k else { for i in 0..<64 { dropBrick(w[i]) }; return 1 }
+        if !k.fresh { for i in 0..<64 { dropBrick(w[i]) } }; return UInt32(k.at) + Self.own }
+    func words(_ cube: UInt32) -> UnsafeMutablePointer<UInt32> { UnsafeMutableRawPointer(cubes.words + Int(cube - Self.own) * 32).assumingMemoryBound(to: UInt32.self) }
+    func holdCube(_ c: UInt32) { if c >= Self.own { cubes.hold(Int(c - Self.own)) } }
+    func dropCube(_ c: UInt32) { guard c >= Self.own else { return }; let w = (0..<64).map { words(c)[$0] }; if cubes.drop(Int(c - Self.own)) { w.forEach(dropBrick) } }
+}
+
+/// Where voxels are and what they are made of, for one model or one damaged copy of it. No paint.
+final class Shape {
+    /// The raw pointers a question needs. Valid as long as the shape lives and is not edited.
+    struct View { var top: UnsafeMutablePointer<UInt32>, cubes: UnsafeMutablePointer<UInt32>, bricks, skins: UnsafeMutablePointer<UInt64>, origin, dims, across: SIMD3<Int32> }
+    static let own = Quarry.own
+    let frame: Frame3, view: View
+    private let quarry: Quarry, count: Int
+    var bytes: Int { count * 4 }
+
+    private init(_ f: Frame3, _ q: Quarry) { (frame, quarry) = (f, q); let d = SIMD3<Int32>(truncatingIfNeeded: f.dims(0)), a = (d &+ 3) &>> 2; count = max(1, Int(a.x) * Int(a.y) * Int(a.z))
+        let top = UnsafeMutablePointer<UInt32>.allocate(capacity: count); top.initialize(repeating: 0, count: count)
+        view = View(top: top, cubes: UnsafeMutableRawPointer(q.cubes.words).assumingMemoryBound(to: UInt32.self), bricks: q.bricks.words, skins: q.skins.words, origin: SIMD3<Int32>(truncatingIfNeeded: f.origin), dims: d, across: a) }
+    /// A copy that may be damaged. It shares everything until then.
+    convenience init(copy s: Shape) { self.init(s.frame, s.quarry); for i in 0..<count { view.top[i] = s.view.top[i]; quarry.holdCube(view.top[i]) } }
+    deinit { for i in 0..<count { quarry.dropCube(view.top[i]) }; view.top.deallocate() }
 
     /// Later slabs win, as in the picture.
-    init(_ slabs: [Slab]) {
-        frame = Frame3(slabs); let d = frame.dims(0), o = frame.origin; cells = d.x * d.y * d.z; firstPrivate = 0
+    convenience init(_ slabs: [Slab], _ q: Quarry) {
+        self.init(Frame3(slabs), q); let d = frame.dims(0), o = frame.origin, cells = d.x * d.y * d.z
         // -1 empty, -2 - m full of material m, else a block of 512 bytes: 0 empty, m + 1 solid.
         var ref = [Int32](repeating: -1, count: cells), bytes: [UInt8] = []
         for s in slabs {
@@ -37,55 +104,35 @@ final class Shape: @unchecked Sendable { // written only while nobody else holds
                 let at = Int(ref[i]) * 512
                 bytes.withUnsafeMutableBufferPointer { p in for z in a.z..<e.z { for y in a.y..<e.y { let row = at + (z * 8 + y) * 8; for x in a.x..<e.x { p[row + x] = m + 1 } } } }
             } } } }
-        let grid = UnsafeMutablePointer<UInt32>.allocate(capacity: max(1, cells)); grid.initialize(repeating: 0, count: max(1, cells))
-        var masks: [UInt64] = [], info: [UInt32] = [], layers: [UInt64] = [], seen: [ContentHash: UInt32] = [:]
-        for i in 0..<cells {
-            if ref[i] < 0 { grid[i] = ref[i] == -1 ? 0 : UInt32(-1 - ref[i]); continue }
-            let at = Int(ref[i]) * 512; var count = [Int](repeating: 0, count: 10), all = Mask.zero
-            bytes.withUnsafeBufferPointer { p in for z in 0..<8 { var m: UInt64 = 0; for k in 0..<64 { let v = p[at + z * 64 + k]; count[Int(v)] += 1; if v != 0 { m |= 1 << UInt64(k) } }; all[z] = m } }
-            if count[0] == 512 { continue }
-            let base = (1...9).max { count[$0] < count[$1] }!
-            if count[base] == 512 { grid[i] = UInt32(base); continue }
-            var key = ContentHash(); for z in 0..<8 { key.mix(all[z]) }; key.mix(UInt64(base)); var extra: [UInt64] = []
-            for m in 1...9 where m != base && count[m] > 0 {
-                for z in 0..<8 { var w: UInt64 = 0; for k in 0..<64 where bytes[at + z * 64 + k] == UInt8(m) { w |= 1 << UInt64(k) }; extra.append(w) }
-                extra.append(UInt64(m - 1)) }
-            for w in extra { key.mix(w) }
-            if let known = seen[key] { grid[i] = known; continue }
-            let id = UInt32(info.count) + Self.own; seen[key] = id; grid[i] = id
-            for z in 0..<8 { masks.append(all[z]) }
-            info.append(UInt32(base - 1) | UInt32(extra.count / Self.layer) << 4 | UInt32(layers.count / Self.layer) << 8); layers += extra }
-        bricks = info.count; room = bricks; layered = layers.count / Self.layer
-        func own<T>(_ a: [T]) -> UnsafeMutablePointer<T> { let p = UnsafeMutablePointer<T>.allocate(capacity: max(1, a.count)); a.withUnsafeBufferPointer { if let b = $0.baseAddress { p.initialize(from: b, count: a.count) } }; return p }
-        view = View(grid: grid, masks: own(masks), info: own(info), layers: own(layers), origin: SIMD3<Int32>(truncatingIfNeeded: o), dims: SIMD3<Int32>(truncatingIfNeeded: d)) }
-
-    /// A copy that may be damaged.
-    init(copy s: Shape) { (frame, cells, bricks, layered) = (s.frame, s.cells, s.bricks, s.layered); firstPrivate = s.bricks; room = s.bricks + 64
-        func own<T>(_ p: UnsafeMutablePointer<T>, _ n: Int, _ room: Int) -> UnsafeMutablePointer<T> { let q = UnsafeMutablePointer<T>.allocate(capacity: max(1, room)); q.initialize(from: p, count: n); return q }
-        view = s.view; view.grid = own(s.view.grid, cells, cells); view.masks = own(s.view.masks, bricks * 8, room * 8); view.info = own(s.view.info, bricks, room); view.layers = own(s.view.layers, layered * Self.layer, layered * Self.layer) }
-    deinit { view.grid.deallocate(); view.masks.deallocate(); view.info.deallocate(); view.layers.deallocate() }
-
-    /// The masks of a brick that may be written, or nil where nothing is left.
-    private func open(_ cell: Int) -> UnsafeMutablePointer<UInt64>? {
-        let id = view.grid[cell]; if id == 0 { return nil }
-        if id >= Self.own, Int(id - Self.own) >= firstPrivate { return view.masks + Int(id - Self.own) * 8 }
-        if bricks == room { room += room / 2 + 64
-            let m = UnsafeMutablePointer<UInt64>.allocate(capacity: room * 8), i = UnsafeMutablePointer<UInt32>.allocate(capacity: room)
-            m.initialize(from: view.masks, count: bricks * 8); i.initialize(from: view.info, count: bricks); view.masks.deallocate(); view.info.deallocate(); (view.masks, view.info) = (m, i) }
-        let to = view.masks + bricks * 8
-        if id < Self.own { to.initialize(repeating: .max, count: 8); view.info[bricks] = id - 1 } else { let from = Int(id - Self.own); to.initialize(from: view.masks + from * 8, count: 8); view.info[bricks] = view.info[from] }
-        view.grid[cell] = UInt32(bricks) + Self.own; bricks += 1; return to }
+        func brick(_ i: Int) -> UInt32 { if ref[i] < 0 { return ref[i] == -1 ? 0 : UInt32(-1 - ref[i]) }
+            let at = Int(ref[i]) * 512
+            return bytes.withUnsafeBufferPointer { p in var masks = [Mask](repeating: .zero, count: 10), count = [Int](repeating: 0, count: 10), all = Mask.zero
+                for z in 0..<8 { for k in 0..<64 { let v = Int(p[at + z * 64 + k]); if v != 0 { count[v] += 1; masks[v][z] |= 1 << UInt64(k); all[z] |= 1 << UInt64(k) } } }
+                let base = (1...9).max { count[$0] < count[$1] }!; return q.brick(all, UInt8(base - 1), (1...9).filter { $0 != base && count[$0] > 0 }.map { (masks[$0], UInt8($0 - 1)) }) } }
+        let a = SIMD3<Int>(truncatingIfNeeded: view.across)
+        withUnsafeTemporaryAllocation(byteCount: 256, alignment: 8) { raw in let w = raw.bindMemory(to: UInt32.self).baseAddress!
+            for z in 0..<a.z { for y in 0..<a.y { for x in 0..<a.x {
+                for k in 0..<64 { let c = SIMD3(x * 4 + k & 3, y * 4 + k >> 2 & 3, z * 4 + k >> 4); w[k] = c.x < d.x && c.y < d.y && c.z < d.z ? brick((c.z * d.y + c.y) * d.x + c.x) : 0 }
+                view.top[(z * a.y + y) * a.x + x] = q.cube(w) } } } } }
 
     /// Take a cut's voxels out. `gone` counts them by height above the frame's origin.
     func carve(_ c: Cut, gone: UnsafeMutablePointer<Int>? = nil) {
         let r = c.reach, o = frame.origin, d = frame.dims(0), size = d &* 8
         let y0 = max(r.low.y - o.y, 0), y1 = min(r.high.y - o.y, size.y), z0 = max(max(r.low.z, c.floor) - o.z, 0), z1 = min(r.high.z - o.z, size.z)
         guard y0 < y1, z0 < z1 else { return }
+        var out: [SIMD3<Int32>: Mask] = [:] // what to take from each brick
         for z in z0..<z1 { for y in y0..<y1 { guard let run = c.row(y + o.y, z + o.z, 0) else { continue }
             let a = max(run.0 - o.x, 0), b = min(run.1 - o.x, size.x - 1); guard a <= b else { continue }
-            for bx in a >> 3...b >> 3 { guard let m = open(((z >> 3) * d.y + y >> 3) * d.x + bx) else { continue }
-                let from = max(a - bx * 8, 0), to = min(b - bx * 8, 7), bits = ((UInt64(1) << UInt64(to - from + 1)) - 1) << UInt64((y & 7) * 8 + from)
-                gone?[z] += (m[z & 7] & bits).nonzeroBitCount; m[z & 7] &= ~bits } } } }
+            for bx in a >> 3...b >> 3 { let from = max(a - bx * 8, 0), to = min(b - bx * 8, 7); out[SIMD3(Int32(bx), Int32(y >> 3), Int32(z >> 3)), default: .zero][z & 7] |= ((UInt64(1) << UInt64(to - from + 1)) - 1) << UInt64((y & 7) * 8 + from) } } }
+        for (cube, list) in Dictionary(grouping: out, by: { $0.key &>> 2 }) { let at = Int((cube.z * view.across.y + cube.y) * view.across.x + cube.x), old = view.top[at]; if old == 0 { continue }
+            withUnsafeTemporaryAllocation(byteCount: 256, alignment: 8) { raw in let w = raw.bindMemory(to: UInt32.self).baseAddress!
+                for k in 0..<64 { w[k] = old < Self.own ? old : quarry.words(old)[k]; if w[k] >= Self.own { quarry.bricks.hold(Int(w[k] - Self.own)) } }
+                // A cube of solid rock may reach past the model's last brick; nothing is there to be seen, and nothing asks there.
+                for (cell, taken) in list { let k = Int((cell.z & 3) * 16 + (cell.y & 3) * 4 + (cell.x & 3)), was = w[k]; if was == 0 { continue }
+                    let b = quarry.read(was), left = b.all & ~taken; if left == b.all { continue }
+                    if let gone { for z in 0..<8 { gone[Int(cell.z) * 8 + z] += (b.all[z] & taken[z]).nonzeroBitCount } }
+                    w[k] = quarry.brick(left, b.base, b.others.compactMap { let m = $0.voxels & left; return m == .zero ? nil : (m, $0.material) }); quarry.dropBrick(was) }
+                view.top[at] = quarry.cube(w); quarry.dropCube(old) } } }
 
     /// What the renderer's Damage.floor finds: the height below which `fraction` of everything ever cut away lies.
     func floor(_ cuts: [Cut], _ fraction: Float) -> Int {
@@ -97,20 +144,22 @@ final class Shape: @unchecked Sendable { // written only while nobody else holds
         let start = max(0, (cuts.map(\.reach.low.z).min()! - frame.origin.z) >> 3 * 8)
         for z in start..<max(start, n) { sum += gone[z]; if sum >= goal { return frame.origin.z + z + 1 } }
         return frame.origin.z + n }
-
-    func has(_ v: SIMD3<Int>) -> Bool { view.has(SIMD3<Int32>(truncatingIfNeeded: v &- frame.origin)) }
 }
 
 extension Shape.View {
     /// `c` counts from the origin.
     @inline(__always) func inside(_ c: SIMD3<Int32>) -> Bool { c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x >> 3 < dims.x && c.y >> 3 < dims.y && c.z >> 3 < dims.z }
-    @inline(__always) func word(_ x: Int32, _ y: Int32, _ z: Int32) -> UInt32 { grid[Int((z * dims.y + y) * dims.x + x)] }
+    @inline(__always) func cube(_ x: Int32, _ y: Int32, _ z: Int32) -> UInt32 { top[Int(((z >> 2) * across.y + (y >> 2)) * across.x + (x >> 2))] }
+    /// The word of a brick inside the model.
+    @inline(__always) func word(_ x: Int32, _ y: Int32, _ z: Int32) -> UInt32 { let c = cube(x, y, z)
+        return c < Shape.own ? c : cubes[Int(c - Shape.own) * 64 + Int((z & 3) << 4 | (y & 3) << 2 | (x & 3))] }
+    @inline(__always) func slices(_ word: UInt32) -> UnsafeMutablePointer<UInt64> { bricks + Int(word - Shape.own) * 9 }
     @inline(__always) func has(_ c: SIMD3<Int32>) -> Bool { guard inside(c) else { return false }; let id = word(c.x >> 3, c.y >> 3, c.z >> 3)
-        return id < Shape.own ? id != 0 : masks[Int(id - Shape.own) * 8 + Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 }
+        return id < Shape.own ? id != 0 : slices(id)[Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 }
     func material(_ c: SIMD3<Int32>) -> Material { let id = word(c.x >> 3, c.y >> 3, c.z >> 3); if id < Shape.own { return Material(rawValue: UInt8(max(1, id) - 1)) ?? .matte }
-        let i = info[Int(id - Shape.own)], first = Int(i >> 8), bit = UInt64((c.y & 7) * 8 + (c.x & 7))
-        for k in first..<first + Int(i >> 4 & 15) where layers[k * 9 + Int(c.z & 7)] >> bit & 1 != 0 { return Material(rawValue: UInt8(layers[k * 9 + 8])) ?? .matte }
-        return Material(rawValue: UInt8(i & 15)) ?? .matte }
+        let info = slices(id)[8], bit = UInt64((c.y & 7) * 8 + (c.x & 7)); var k = info >> 8
+        while k != 0 { let s = skins + (Int(k) - 1) * 9; if s[Int(c.z & 7)] >> bit & 1 != 0 { return Material(rawValue: UInt8(s[8] & 255)) ?? .matte }; k = s[8] >> 8 }
+        return Material(rawValue: UInt8(info & 255)) ?? .matte }
 }
 
 extension LocalEdit {
@@ -140,7 +189,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private var solids: UnsafeMutablePointer<Solid>, capacity = 1024, used = 0, owners: [Owner?] = [], free: [Int] = [], rows: [InstanceID: Int] = [:], waiting: Set<InstanceID> = []
     private var models: [ModelID: Model] = [:], shapes: [ContentHash: Weak] = [:], terrain = Terrain()
     private struct Weak { weak var shape: Shape? }
-    private let bake: BakeFile?
+    private let bake: BakeFile?, quarry = Quarry()
     // 2-unit cells over the simulation's whole range, +-512 units.
     private static let side: Int32 = 512, cell: Float = 2 * texels, reach: Float = 512 * texels
     private var cells = [[Int32]](repeating: [], count: 512 * 512)
@@ -158,18 +207,16 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     public var isEmpty: Bool { terrain.columns == 0 }
     /// Ground covered by terrain, in world units.
     public var ground: (low: SIMD2<Float>, high: SIMD2<Float>) { (terrain.origin / texels, (terrain.origin + SIMD2(Float(terrain.columns), Float(terrain.rows)) * terrain.cell) / texels) }
-    public var bytes: Int { var seen = Set<ObjectIdentifier>(), n = capacity * MemoryLayout<Solid>.stride + cells.count * 8 + rows.count * 24 + terrain.surface.count * 12
+    public var bytes: Int { var seen = Set<ObjectIdentifier>(), n = capacity * MemoryLayout<Solid>.stride + cells.count * 8 + rows.count * 24 + terrain.surface.count * 12 + quarry.bytes
         for m in models.values { n += (m.slabs?.count ?? 0) * MemoryLayout<Slab>.stride; if let s = m.shape, seen.insert(ObjectIdentifier(s)).inserted { n += s.bytes } }
         for case let o? in owners { for s in [o.base, o.shape] where seen.insert(ObjectIdentifier(s)).inserted { n += s.bytes } }
         return n }
 
     /// Where the memory is, and which instances changed the ground most often. For tests.
-    var ledger: String { var slabs = 0, grids = 0, masks = 0, n = 0, seen = Set<ObjectIdentifier>(), big: [(Int, ModelID)] = []
-        func count(_ s: Shape, _ id: ModelID) { if seen.insert(ObjectIdentifier(s)).inserted { n += 1; grids += s.cells * 4; masks += s.bytes - s.cells * 4; big.append((s.bytes, id)) } }
-        for (id, m) in models { slabs += (m.slabs?.count ?? 0) * MemoryLayout<Slab>.stride; if let s = m.shape { count(s, id) } }
-        for case let o? in owners { count(o.base, o.latest.model); count(o.shape, o.latest.model + " (cut)") }
+    var ledger: String { let slabs = models.values.reduce(0) { $0 + ($1.slabs?.count ?? 0) } * MemoryLayout<Slab>.stride
         let restless = owners.compactMap { $0 }.filter { $0.fuss > 0 }.sorted { ($1.fuss, $0.latest.model) < ($0.fuss, $1.latest.model) }.prefix(8).map { "\($0.latest.model.prefix(40)) x\($0.fuss)" }
-        return "\(models.count) models, slabs \(slabs / 1_000_000) MB; \(n) shapes, grids \(grids / 1_000_000) MB, masks \(masks / 1_000_000) MB; largest \(big.sorted { $0.0 > $1.0 }.prefix(8).map { "\($0.1.prefix(40)) \($0.0 / 1000) KB" }); fussy \(restless)" }
+        func mb(_ n: Int) -> String { String(format: "%.1f MB", Double(n) / 1e6) }
+        return "\(models.count) models, slabs \(mb(slabs)); \(quarry.bricks.live) bricks \(mb(quarry.bricks.bytes)), \(quarry.skins.live) skins \(mb(quarry.skins.bytes)), \(quarry.cubes.live) cubes \(mb(quarry.cubes.bytes)); fussy \(restless)" }
 
     // MARK: Changes
 
@@ -205,7 +252,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         guard let m = models[id] else { return nil }; if let s = m.shape { return s }
         guard let slabs = m.slabs, !slabs.isEmpty else { return nil }
         var key = ContentHash(); for s in slabs { for v in [s.low, s.high] { key.mix(UInt64(UInt16(bitPattern: v.x)) | UInt64(UInt16(bitPattern: v.y)) << 16 | UInt64(UInt16(bitPattern: v.z)) << 32) }; key.mix(s.paint >> 24 & 15) }
-        let s = shapes[key]?.shape ?? Shape(slabs); shapes[key] = Weak(shape: s); m.shape = s; m.slabs = nil; return s }
+        let s = shapes[key]?.shape ?? Shape(slabs, quarry); shapes[key] = Weak(shape: s); m.shape = s; m.slabs = nil; return s }
 
     private func put(_ id: InstanceID, _ i: Instance) {
         guard let r = rows[id] else { guard i.solid, let s = shape(i.model) else { return }
@@ -282,7 +329,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             guard c.x >= 0, c.y >= 0, c.x >> 3 < v.dims.x, c.y >> 3 < v.dims.y, c.z >= 0 else { return false }
             var z = min(c.z, v.dims.z * 8 - 1); let bit = UInt64((c.y & 7) * 8 + (c.x & 7))
             while z >= 0 { let id = v.word(c.x >> 3, c.y >> 3, z >> 3); if id == 0 { z = (z >> 3) * 8 - 1; continue }
-                if id >= Shape.own { let m = v.masks + Int(id - Shape.own) * 8; var k = z & 7; while k >= 0, m[Int(k)] >> bit & 1 == 0 { k -= 1 }; if k < 0 { z = (z >> 3) * 8 - 1; continue }; z = (z >> 3) * 8 + k }
+                if id >= Shape.own { let m = v.slices(id); var k = z & 7; while k >= 0, m[Int(k)] >> bit & 1 == 0 { k -= 1 }; if k < 0 { z = (z >> 3) * 8 - 1; continue }; z = (z >> 3) * 8 + k }
                 let d = q.xy - s.pointee.pivot.xy, top = z == c.z ? q.z : min(q.z, (Float(z + 1 + v.origin.z)) * s.pointee.scale + s.pointee.pivot.z + simd_dot(d, s.pointee.tilt))
                 if top > best || top == best && who.map({ s.pointee.id < $0 }) ?? true { best = top; who = s.pointee.id }
                 break }
@@ -333,8 +380,9 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             t = max(t, next); axis = k; if n > 1 { let q = down(a + r * t); for i in 0..<3 where i != k { c[i] = min(max(q[i], lo[i]), lo[i] + n - 1) } }
             c[k] = r[k] > 0 ? lo[k] + n : lo[k] - 1 }
         while t <= out, c.x >= 0, c.y >= 0, c.z >= 0, c.x < size.x, c.y < size.y, c.z < size.z {
+            let cube = v.cube(c.x >> 3, c.y >> 3, c.z >> 3); if cube == 0 { leave((c &>> 5) &* 32, 32); continue }
             let id = v.word(c.x >> 3, c.y >> 3, c.z >> 3); if id == 0 { leave((c &>> 3) &* 8, 8); continue }
-            if id < Shape.own || v.masks[Int(id - Shape.own) * 8 + Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 { return (t, axis, axis < 0 ? 1 : r[axis] > 0 ? -1 : 1, c) }
+            if id < Shape.own || v.slices(id)[Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 { return (t, axis, axis < 0 ? 1 : r[axis] > 0 ? -1 : 1, c) }
             leave(c, 1) }
         return nil }
 
@@ -357,16 +405,20 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     /// On a tilted deck, distance is measured in the deck's own upright frame.
     public func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? {
-        let r = radius * texels, slack = 0.001 * texels; var p = foot * texels, moved = false
-        for _ in 0..<8 { var push = SIMD3<Float>.zero, depth: Float = 0; let z0 = p.z + r, z1 = max(z0, p.z + height * texels - r)
-            let x0 = Self.slot(p.x - r), x1 = Self.slot(p.x + r), y0 = Self.slot(p.y - r), y1 = Self.slot(p.y + r)
-            cells.withUnsafeBufferPointer { cells in for y in y0...y1 { for x in x0...x1 { cells[Int(y * Self.side + x)].withUnsafeBufferPointer { for n in $0 { let s = UnsafePointer(solids + Int(n)), e = s.pointee.rect
-                guard x == max(e.x, x0), y == max(e.y, y0), p.x + r > s.pointee.low.x, p.x - r < s.pointee.high.x, p.y + r > s.pointee.low.y, p.y - r < s.pointee.high.y, z1 + r > s.pointee.low.z, z0 - r < s.pointee.high.z else { continue }
-                if let o = Self.press(s, p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push } } } } } }
-            if let o = pressLand(p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push }
-            if let g = terrain.height(p.xy)?.x, p.z < g - slack, g - p.z > depth { depth = g - p.z; push = SIMD3(0, 0, depth) }
-            if depth <= 0 { break }; p += push; moved = true }
-        return moved ? p / texels : nil }
+        let r = radius * texels, h = height * texels, start = foot * texels; guard var push = pressed(start, r, h) else { return nil }; var p = start
+        for _ in 0..<8 { p += push; guard let next = pressed(p, r, h) else { return p / texels }; push = next }
+        // Wedged between things that push it to and fro: the nearest free place around, if there is one within two units.
+        for ring in 1...16 { for k in 0..<16 { let a = Float(k) * .pi / 8, q = start + SIMD3(cos(a), sin(a), 0) * (Float(ring) * texels / 8); if pressed(q, r, h) == nil { return q / texels } } }
+        return p / texels }
+    /// The deepest press on an upright capsule, as the way out of it; nil when it is free.
+    private func pressed(_ p: SIMD3<Float>, _ r: Float, _ height: Float) -> SIMD3<Float>? { let slack = 0.001 * texels; var push = SIMD3<Float>.zero, depth: Float = 0; let z0 = p.z + r, z1 = max(z0, p.z + height - r)
+        let x0 = Self.slot(p.x - r), x1 = Self.slot(p.x + r), y0 = Self.slot(p.y - r), y1 = Self.slot(p.y + r)
+        cells.withUnsafeBufferPointer { cells in for y in y0...y1 { for x in x0...x1 { cells[Int(y * Self.side + x)].withUnsafeBufferPointer { for n in $0 { let s = UnsafePointer(solids + Int(n)), e = s.pointee.rect
+            guard x == max(e.x, x0), y == max(e.y, y0), p.x + r > s.pointee.low.x, p.x - r < s.pointee.high.x, p.y + r > s.pointee.low.y, p.y - r < s.pointee.high.y, z1 + r > s.pointee.low.z, z0 - r < s.pointee.high.z else { continue }
+            if let o = Self.press(s, p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push } } } } } }
+        if let o = pressLand(p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push }
+        if let g = terrain.height(p.xy)?.x, p.z < g - slack, g - p.z > depth { depth = g - p.z; push = SIMD3(0, 0, depth) }
+        return depth > 0 ? push : nil }
 
     /// How far an upright capsule reaches into one solid, if deeper than `least`, and the way out.
     private static func press(_ s: UnsafePointer<Solid>, _ p: SIMD3<Float>, _ z0: Float, _ z1: Float, _ r: Float, _ least: Float) -> (depth: Float, push: SIMD3<Float>)? {
@@ -381,7 +433,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
                 for bx in lo.x >> 3...hi.x >> 3 { let id = v.word(bx, by, bz); if id == 0 { continue }
                     let gx = gap(a.x, Float(bx * 8), 8), d = gx * gx + gy * gy + gz * gz; if d >= best { continue }
                     if id < Shape.own { best = d; away = SIMD3(gx, gy, gz); found = true; if d == 0 { break search }; continue }
-                    let m = v.masks + Int(id - Shape.own) * 8
+                    let m = v.slices(id)
                     for z in 0..<8 where m[z] != 0 { let dz = rise(Float(bz * 8 + Int32(z)), 1); if dz * dz >= best { continue }
                         for y in 0..<8 { var row = m[z] >> UInt64(y * 8) & 255; if row == 0 { continue }; let dy = gap(a.y, Float(by * 8 + Int32(y)), 1), side = dz * dz + dy * dy; if side >= best { continue }
                             while row != 0 { let x = row.trailingZeroBitCount; row &= row - 1; let dx = gap(a.x, Float(bx * 8 + Int32(x)), 1), d = side + dx * dx; if d < best { best = d; away = SIMD3(dx, dy, dz); found = true } } } }
