@@ -101,7 +101,9 @@ final class World {
             case let .edit(id, e): edit(id, e)
             case let .lights(l): relamp(l)
             case let .sky(s): guard s != sky else { continue }; sky = s; let t = SkyTable(s), was = drawn
-                if t.looksDifferent(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings { table = t; drawn = s; drawn.shadow = was.shadow; changes.light = true }
+                let body = t.besidesFlash(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings
+                if body || t.values[SkyTable.flashField].x != table.values[SkyTable.flashField].x { table = t; drawn = s; drawn.shadow = was.shadow }
+                if body { changes.light = true } // a bolt alone is applied when the picture is shown
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
@@ -176,7 +178,28 @@ final class World {
             if bodies[n].duration == 0, bodies[n].settledAt == since { bodies[n].moving = false; changes.traced.append(bodies[n].box) }
             else { let old = bodies[n].slot; retire(old); litAt[old] = nil; bodies[n].slot = takeSlot(); write(n) } } }
     /// Choose levels and take what the store has. Changed pictures are marked for tracing.
-    func show(_ level: (Body) -> Int) { for n in bodies.indices { let w = level(bodies[n]); bodies[n].wanted = w; let r = store.resolve(bodies[n].number, w)
-            if r.record != bodies[n].record || r.level != bodies[n].shown { let first = bodies[n].record == 0; bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
-                if !bodies[n].moving || first { if !bodies[n].moving { changes.traced.append(bodies[n].box) } } } } }
+    /// When the wanted set does not fit, the smaller half of whoever is still finest steps one coarser, so neighbours stay within a level and nobody is left on the stand-in while a middle level would fit.
+    func show(_ level: (Body) -> Int) {
+        struct Plan { var n, number, want: Int; var area: Float }
+        var plan: [Plan] = []; plan.reserveCapacity(bodies.count)
+        for n in bodies.indices { let b = bodies[n], r = b.box.projected
+            plan.append(Plan(n: n, number: b.number, want: level(b), area: max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y))) }
+        let cap = store.brickCapacity * 9 / 10
+        if cap > 0, !plan.isEmpty {
+            var area = [Int: Float](), want = [Int: Int]()
+            for p in plan { area[p.number] = max(area[p.number] ?? 0, p.area); want[p.number] = min(want[p.number] ?? 5, p.want) }
+            let counts = store.brickCounts(Array(want.keys))
+            func cost() -> Int { var n = 0; for (num, w) in want { n += counts[num]?[w] ?? 0 }; return n }
+            var spins = 0
+            // Half of whoever is still at the finest level, the smaller half, steps one coarser. Neighbours stay within one level of each other, and a small model is never sent to the stand-in while a large one is still at the finest.
+            while cost() > cap, spins < 64 {
+                spins += 1; let finest = want.values.min() ?? 5; if finest >= 5 { break }
+                var at = want.compactMap { (num, w) -> (Int, Float)? in w == finest ? (num, area[num] ?? 0) : nil }
+                guard !at.isEmpty else { break }
+                at.sort { $0.1 < $1.1 }; let n = max(1, at.count / 2)
+                for i in 0..<n { want[at[i].0] = finest + 1 } }
+            for i in plan.indices { plan[i].want = max(plan[i].want, want[plan[i].number] ?? plan[i].want) } }
+        for p in plan { bodies[p.n].wanted = p.want; let r = store.resolve(bodies[p.n].number, p.want)
+            if r.record != bodies[p.n].record || r.level != bodies[p.n].shown { let first = bodies[p.n].record == 0; bodies[p.n].record = r.record; bodies[p.n].shown = r.level; slots[bodies[p.n].slot].high.w = bodies[p.n].instance.opacity > 0 ? Float(r.record) : 0
+                if !bodies[p.n].moving || first { if !bodies[p.n].moving { changes.traced.append(bodies[p.n].box) } } } } }
 }

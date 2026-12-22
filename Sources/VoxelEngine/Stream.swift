@@ -255,6 +255,13 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
 
     func bounds(_ number: Int) -> (low: SIMD3<Float>, high: SIMD3<Float>) { locked { guard let f = units[number]?.frame else { return (.zero, .zero) }; return (SIMD3<Float>(f.low), SIMD3<Float>(f.high)) } }
 
+    private func brickRow(_ u: Unit) -> [Int] {
+        switch u.source {
+        case .ready(let m): return (0..<Bricks.levels).map { Int(m.levels[$0].shape.bricks) }
+        case .building: return (0..<Bricks.levels).map { let d = u.frame.dims($0); return max(1, d.x * d.y + d.y * d.z + d.x * d.z) } } }
+    func bricks(_ number: Int, level: Int) -> Int { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return 0 }; return brickRow(u)[level] } }
+    func brickCounts(_ numbers: [Int]) -> [Int: [Int]] { locked { var out: [Int: [Int]] = [:]; for n in numbers where out[n] == nil { out[n] = units[n].map { self.brickRow($0) } ?? [Int](repeating: 0, count: Bricks.levels) }; return out } }
+    var brickCapacity: Int { capacity[1] }
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { guard let u = units[number] else { return (0, Bricks.coarsest) }
         wake(); u.idle = false; u.base?.idle = false; if u.entries[5] == nil { settle(u) }
         let l = min(max(level, 0), Bricks.coarsest)
@@ -264,6 +271,18 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         if k == 6 { k = l - 1; while k >= 0, u.entries[k] == nil { k -= 1 } }
         guard k >= 0, let e = u.entries[k] else { return (0, Bricks.coarsest) }
         e.stamp = max(e.stamp, frame); return (e.record, k) } }
+
+    /// How full the pool would be with these levels loaded, 1 = its fullest buffer has no room left. Far views run out of palette
+    /// and close ones of grid long before bricks, so a plan must ask for all four. Coarsest levels stay and are always counted.
+    func fill(_ want: [Int: Int]) -> Float { locked {
+        var sum = [0, 0, 0, 0], seen = Set<ObjectIdentifier>(), levels: [ObjectIdentifier: UInt8] = [:]
+        func add(_ u: Unit, _ k: Int) { let id = ObjectIdentifier(u); guard levels[id, default: 0] & 1 << UInt8(k) == 0 else { return }; levels[id, default: 0] |= 1 << UInt8(k)
+            if case .ready(let m) = u.source { let a = ask(m.levels[k].shape); for i in 0..<4 { sum[i] += a[i] } } }
+        for u in contents.values where !u.idle { add(u, Bricks.coarsest) }
+        for (n, level) in want { guard let u = units[n], level >= 0, level < Bricks.levels else { continue }; add(u.base ?? u, level)
+            // a damaged copy has a grid of its own and the bricks a blow has changed
+            if let b = u.base, !u.patches[level].isEmpty, seen.insert(ObjectIdentifier(u)).inserted, case .ready(let m) = b.source { sum[0] += Int(m.levels[level].shape.cells); sum[1] += u.patches[level].count; for p in u.patches[level].values { sum[2] += p.paints.count } } }
+        return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
 
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { locked {
         wake(); frame = max(frame, now); queue.removeAll(keepingCapacity: true)
