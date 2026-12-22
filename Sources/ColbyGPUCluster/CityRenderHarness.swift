@@ -85,9 +85,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes"].first(where: args.contains) else { return nil }
+        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes", "--engine-models", "--engine-live-models"].first(where: args.contains) else { return nil }
         do {
             if command == "--render-audio" { return try audio(args.filter { $0 != command }) }
+            if command.hasPrefix("--engine-") {
+                guard let i = args.firstIndex(of: command), i+1 < args.count, let s = args.firstIndex(of: "--city-scenario"), s+1 < args.count else { throw ArgumentError("\(command) OUT.boxes --city-scenario SNAPSHOT.json") }
+                print("\(command.dropFirst(2)): \(try CityEngineFeed.writeModels(of: CityScenario.readSnapshot(URL(fileURLWithPath: args[s+1])), live: command == "--engine-live-models", to: URL(fileURLWithPath: args[i+1])))")
+                return 0 }
             if command == "--island-classes" {
                 guard let i = args.firstIndex(of: command), i+1 < args.count else { throw ArgumentError("--island-classes requires an output directory") }
                 let directory = URL(fileURLWithPath: args[i+1], isDirectory: true)

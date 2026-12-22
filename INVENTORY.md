@@ -14,12 +14,12 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 |---|---|---|---|---|---|---|---|
 | Hills and cut cliff faces | `compose.stationary` | M `terrain.*` chunk keys | chunk origin | no | Plan | `ground` | sent |
 | Street level, river bed, canyon floor | `CityGroundPlatePainter` | heights 0.5 u | grid | no | Plan | `terrain` | sent |
-| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles, ledge tops included | world | no | Plan | `canyon` | sent; seen in renders |
+| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | terrain heights (the engine lays the rock courses on the steps); M `canyon.boulder.*`, `pine.*`, `shrub` | ledge | no | Plan | `terrain`, `canyon` | sent; seen in renders |
 | Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; seen in renders |
 | Canyon and river water, foam, shelves, glints | `drawRiver`, `river`, `glints`, `drawBayGlints`, `drawCanyonReceivers` | terrain water | cell | Clock | Plan | `terrain` | effect |
 | Fields, roads, kerbs, parking marks, hospital apron, river stones, lilies | `drawFieldParcels`, `drawRoadNetwork`, `drawParkingBays`, `drawHospitalAprons`, `drawCityDetail` | | | no | Plan | | ink |
 | Snow cover, drifts, ploughed lanes, slush | `CitySnowSnapshot` | | cell | World | World | | ink (Host paints it again) |
-| Snow on models | `drawVoxel(snow:)` | instance `snow` | | World | World | per instance | sent |
+| Snow on models | `drawVoxel(snow:)` | instance `snow` | | World | World | per instance, not on hills: the engine snows those itself | sent |
 | Woodland and river-island trees | `enqueueStaticWorld.enqueueTree`, `drawVoxelTree` | M species | planted spot | wind shear | World fixtures | `forest`, `tree` | sent; sway is a gap: no shear in the contract |
 | Burnt, bent, felled trees and logs | `drawVoxelTree` | V `<species>.h.f.c.b`, `log.*` | same | World | World | `tree` | sent |
 | Plot trees, succession trees, island trees | `forEachPlotTree`, `treeCasts`, `part("tree")` | M species | plot | as above | Snap | `tree` | sent |
@@ -167,7 +167,7 @@ Priority; crashes, memory kills, node failures and timeouts burst once. A host w
 - CityRenderer.swift: eleven inline models moved, not copied, into named builders (`worksGate`, `scaffoldLamp`, `freightLift`, `deckVent`, `cordonPole`,
   `supplyBoat`, `wreck`, `compoundAwning`, `compoundColumn`, `cropCircle`, `tractorCrystal`), and one-line `engine*` forwarders.
 - CityVoxelCivic.swift: `works`, `signal`, `engineCivicMask`. CityPixelLighting.swift: `engineLamps`, `enginePools`. CityWeatherFX.swift: `engineSeason`.
-- CityBaseLayer.swift: `CanyonArtwork.solids` and `tone(at:)` record what the painter lays.
+- CityBaseLayer.swift: `CanyonArtwork.growths` and `tone(at:)` record what the painter lays.
 - One keyword each: `courseHeight` (CityVoxelBuildings), `bodyScale` (CityVoxelActors).
 
 ## How this list was checked

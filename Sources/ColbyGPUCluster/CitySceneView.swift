@@ -546,6 +546,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 CitySceneDataIngress(store: store, isLive: live, hub: { hubInputs }) {
                     ingestSnapshot($0, at: .now)
                 } onSignals: { reconcileSimulation(at: .now) } } }
+        .task(id: live && preview == nil && CityEngine.chosen ? routerSocketPath : nil) { await PulseWatch.shared.follow(routerSocketPath, live: live && preview == nil && CityEngine.chosen) }
         .task(id: live ? preview?.choice : nil) { guard live, let preview, preview.choice != .shroud else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(preview.pollingInterval)) } catch { break }
@@ -1307,6 +1308,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let opening = publication?.frame.directives.world.step ?? 0
         navigation.crowdLOD.update(camera, viewportSize, display: displayScale, dt: date.timeIntervalSince(publication?.date ?? date))
         director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
+                           pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
@@ -1314,7 +1316,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if CityEngine.chosen {
                 feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
-                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport))) }
+                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse)) }
             return next
         } deliver: { result in
             guard isSceneLive, pendingWorld == nil, self.layout?.paths.agentLayoutID == layout.paths.agentLayoutID else { return }

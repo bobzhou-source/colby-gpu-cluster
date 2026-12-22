@@ -42,16 +42,7 @@ struct FeedReplay {
 }
 
 @MainActor final class EngineFeedTests: XCTestCase {
-    private struct City { let scape: CityScape, paths: CitySceneStaticPaths, sim = CityWorldSimulation(), start: Date, t: Double, density: CGFloat, window: CGRect?
-        init(_ snapshot: ClusterSnapshot, t: Double = 0.5, density: CGFloat = 8, block: Bool = false) { start = snapshot.generatedAt; self.t = t; self.density = density
-            scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape)
-            // One popover at street zoom, over the busiest part of town.
-            let middle = scape.plots.first { $0.mode == .lit }?.footprint.cityCenter.cityProjection ?? .zero; window = block ? CGRect(x: middle.x - 88, y: middle.y - 85, width: 177, height: 170) : nil
-            sim.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
-        @MainActor func input(_ seconds: Double, still: Bool = false, show: CityFantasyShowcase? = nil) -> CityEngineFeed.Input {
-            let date = start + seconds, sample = CityPalette.frame(date: date, demo: false, dayFraction: t).sample
-            let frame = sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: still, sample: sample, fantasyShowcase: show, demo: true)
-            return .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: sim.stages, date: date, reduceMotion: still, density: density, window: window) } }
+    private typealias City = CityEngineFeed.Town
 
     private func run(_ name: String, _ snapshot: ClusterSnapshot, t: Double = 0.5, seconds: Double = 60, density: CGFloat = 8, block: Bool = false, show: CityFantasyShowcase? = nil) {
         let city = City(snapshot, t: t, density: density, block: block), feed = CityEngineFeed(), steps = Int(seconds * 12), clock = ContinuousClock()
@@ -155,29 +146,11 @@ struct FeedReplay {
 
     /// Every model the scenes above name, for scripts/bake_engine.sh. Set CGC_MODEL_LIST to a path to write it.
     /// One name must always mean the same boxes, or a baked file would show the wrong model.
-    func testModelNamesMeanOneThing() throws {
-        var list: [ModelID: [Box]] = [:], here: [ModelID: [Box]] = [:], torn: Set<ModelID> = [], standing: Set<ModelID> = []
-        func close() { for (id, boxes) in here { if let old = list[id], old != boxes { list["\(id)#\(list.count)"] = boxes } else { list[id] = boxes } }; here = [:] }
-        func collect(_ snapshot: ClusterSnapshot, _ t: Double, _ show: CityFantasyShowcase? = nil, seconds: Int = 2) { let city = City(snapshot, t: t), feed = CityEngineFeed()
-            for i in 0...(seconds * 12) { for c in feed.update(city.input(Double(i) / 12, show: show)) { if case let .define(id, boxes) = c, !boxes.isEmpty, !feed.isPose(id) {
-                XCTAssertTrue(boxes.allSatisfy { $0.emissionGroup <= 255 }, id)
-                if let old = here[id], old != boxes { torn.insert(id) }
-                here[id] = boxes } } } }
-        // Two cities may use one name for different ground; inside one city that would be a bug. The bake finds models by content, so it takes both.
-        for t in [0.5, 0.3, 0.8, 0.95] { collect(CityScenario.fixture(.colby, date: SmallCity.now), t, seconds: 10) }
-        for show in CityFantasyShowcase.allCases { collect(CityScenario.fixture(.colby, date: SmallCity.now), 0.8, show, seconds: 8) }
-        close()
-        for name in [CityScenario.Fixture.demo, .civic] { for t in [0.5, 0.3, 0.8, 0.95] { collect(CityScenario.fixture(name, date: SmallCity.now), t) }; close() }
-        let live = URL(fileURLWithPath: "/tmp/cgc-live-snap.json"); if let snapshot = try? CityScenario.readSnapshot(live) { for t in [0.5, 0.3, 0.8, 0.95] { collect(snapshot, t, seconds: 10) }; standing = Set(here.keys); close() }
-        XCTAssertEqual(torn.sorted().prefix(12).map { $0 }, [], "\(torn.count) names mean different boxes in one city")
-        let sizes = list.sorted { $0.value.count > $1.value.count }
-        print("MODELS \(list.count) names, \(list.values.reduce(0) { $0 + $1.count }) boxes; largest \(sizes.prefix(5).map { "\($0.key) \($0.value.count)" })")
-        // Buildings and ground belong to one city. Only the real cluster's are worth shipping; any other is baked when it is met.
-        let own = ["pavilion", "terrain", "shell", "ruin", "island", "plot", "civic", "hospital"]
-        if standing.isEmpty { print("MODELS no live snapshot, so the list has no city of its own") }
-        list = list.filter { m in standing.contains(m.key) || !own.contains { m.key.hasPrefix($0) } }
-        print("MODELS \(list.count) names to ship")
-        if let path = ProcessInfo.processInfo.environment["CGC_MODEL_LIST"] { try BoxList.write(list.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }, to: URL(fileURLWithPath: path)) } }
+    func testModelNamesMeanOneThing() throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")), list = try CityEngineFeed.shippedModels(live ?? CityScenario.fixture(.colby, date: SmallCity.now))
+        XCTAssertTrue(list.allSatisfy { $0.boxes.allSatisfy { $0.emissionGroup <= 255 } })
+        let poses = list.filter { m in ["vehicle.", "agent.", "person."].contains { m.name.hasPrefix($0) } }
+        print("MODELS \(list.count) names, \(list.reduce(0) { $0 + $1.boxes.count }) boxes, of them \(poses.count) poses with \(poses.reduce(0) { $0 + $1.boxes.count })\(live == nil ? "; no live snapshot, so the fixture stands in" : "")")
+        if let path = ProcessInfo.processInfo.environment["CGC_MODEL_LIST"] { try BoxList.write(list, to: URL(fileURLWithPath: path)) } }
 
     /// Set CGC_SCENE_DUMP to a directory to write real scenes other slices can load without the app: scene.json, models.boxes, terrain.bin.
     func testSceneDump() throws { guard let root = ProcessInfo.processInfo.environment["CGC_SCENE_DUMP"] else { throw XCTSkip("CGC_SCENE_DUMP is not set") }
