@@ -251,17 +251,27 @@ final class BrickSolidsTests: XCTestCase {
         compare("bricks beforehand", 2) { let s = SolidWorld(bake: nil); s.apply(scene); for b in box.boxes { _ = s.isSolid((b.low + b.high) / 2) }; return s }
     }
 
-    /// Ground read from a file and looked at again where the city changed is the ground a fresh survey finds, cell by cell.
+    /// Ground read from a file and looked at again where the city changed is the ground a fresh survey finds: every floor, how high it is, who fits there,
+    /// what connects, and where people rest. The order in which storeys were numbered may differ, and with it who goes where.
     func testAChangedCityFromTheFileIsTheFreshOne() {
         let box = BoxWorld(), scene = Self.city(box), base = truth(box, 800), old = SolidWorld(bake: nil); old.apply(scene)
         func make(_ s: SolidWorld, _ file: Data?, _ c: [(low: SIMD3<Float>, high: SIMD3<Float>)]) -> CrowdWorld { CrowdWorld(solids: s, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 6000, threads: 1, survey: file, changed: c) }
         let file = make(old, nil, []).survey()
         for (what, change) in [("hole", SceneChange.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true))), ("gone", .remove(12)), ("moved", .move(3, to: [84, 49, 0], yaw: 0, duration: 0))] {
-            let now = SolidWorld(bake: nil); now.apply(scene + [change]); let regions = SolidWorld.changes(old.fingerprints(), now.fingerprints())!, a = make(now, nil, []), b = make(now, file, regions), f = a.footing.view, g = b.footing.view
-            var z = 0, clear = 0, back = 0; for n in 0..<f.base { if f.z[n] != g.z[n] { z += 1 }; if f.clear[n] != g.clear[n] { clear += 1 }; if f.back[n] != g.back[n] { back += 1 } }
-            var hashes: [Int] = []; for k in 0..<60 { a.step(.init(truth: base)); b.step(.init(truth: base)); if a.stateHash != b.stateHash { hashes.append(k); break } }
-            print("CHANGED \(what): \(regions.count) regions, recalled \(b.recalled); footing differs in \(z) heights, \(clear) distances, \(back) ways back of \(f.base); survey bytes \(a.survey().count) and \(b.survey().count), equal \(a.survey() == b.survey()); first differing step \(hashes.first.map(String.init) ?? "none")")
-            XCTAssertTrue(b.recalled); XCTAssertEqual(z + clear + back, 0, what); XCTAssertTrue(hashes.isEmpty, what) }
+            let now = SolidWorld(bake: nil); now.apply(scene + [change]); let regions = SolidWorld.changes(old.fingerprints(), now.fingerprints())!, a = make(now, nil, []), b = make(now, file, regions)
+            XCTAssertTrue(b.recalled)
+            /// Both storeys of every cell, the lower first.
+            func stands(_ w: CrowdWorld) -> [SIMD4<Float>] { let v = w.footing.view; return (0..<v.base).map { c in var all = [(Float(v.z[c]), Float(v.clear[c]))]; let x = c % v.width, y = c / v.width, t = v.upper[(y >> 4) * v.tilesAcross + (x >> 4)]
+                if t >= 0 { let n = Int(t) + (y & 15) << 4 + (x & 15); all.append((Float(v.z[n]), Float(v.clear[n]))) } else { all.append((-.infinity, -64)) }; all.sort { $0 < $1 }; return SIMD4(all[0].0, all[0].1, all[1].0, all[1].1) } }
+            /// Every floor of the surface with who fits, which ways are open, and the island it lies on, named by its first cell.
+            func floors(_ w: CrowdWorld) -> [SIMD4<Int32>] { let s = w.paths.surface; var names: [Int32: Int32] = [:], out: [SIMD4<Int32>] = []
+                for y in 0..<s.depth { for x in 0..<s.width { for r in 0..<Surface.floors { let n = s.node(x, y, rank: r); if n < 0 { break }; let i = w.paths.portals.island(n, .person), k = Int32((y * s.width + x) * 4 + r); if i >= 0, names[i] == nil { names[i] = k }
+                    out.append(SIMD4(k, Int32(s.floor[n]) << 8 | Int32(s.fit[n]), Int32(s.open[n * 3]) | Int32(s.open[n * 3 + 1]) << 8 | Int32(s.open[n * 3 + 2]) << 16, i < 0 ? -1 : names[i]!)) } } }; return out }
+            let p = stands(a), q = stands(b), f = floors(a), g = floors(b), odd = zip(p, q).filter { $0 != $1 }.count, off = zip(f, g).filter { $0 != $1 }.count
+            a.step(.init(truth: base)); b.step(.init(truth: base)); func rests(_ w: CrowdWorld) -> Set<SIMD3<Float>> { Set((0..<w.spotCount).map { w.spots[$0].at }) }; let r = rests(a), t = rests(b)
+            print("CHANGED \(what): \(regions.count) regions; \(odd) of \(p.count) cells stand otherwise; \(f.count) and \(g.count) floors, \(off) differ; \(r.count) places, \(r.symmetricDifference(t).count) not shared; same history \(a.stateHash == b.stateHash)")
+            for k in p.indices.filter({ p[$0] != q[$0] }).prefix(4) { let c = a.footing.view.center(k); print("  cell at \(c.x),\(c.y): fresh \(p[k]), from the file \(q[k])") }
+            XCTAssertEqual(odd, 0, what); XCTAssertEqual(f.count, g.count, what); XCTAssertEqual(off, 0, what); XCTAssertEqual(r, t, what) }
     }
 
     /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.

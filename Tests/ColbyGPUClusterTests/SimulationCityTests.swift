@@ -53,6 +53,8 @@ import simd
         """)
         for l in log.dropFirst().sorted(by: { $0.ms > $1.ms }).prefix(10) { print("  slow \(String(format: "%.1f", l.ms)) ms, step \(l.step), regions [\(l.areas)]: \(l.phases)") }
         for l in world.fullest(8) { print("  full \(l)") }
+        for k in [2, 6, 12] where k < world.staff.count && world.staff[k].door >= 0 { let row = world.travel + world.staff[k].door * CrowdWorld.spotLimit, near = (0..<world.spotCount).filter { row[$0] < CrowdWorld.noWay && $0 != world.staff[k].door }
+            print("  REACH machine \(k): door \(world.staff[k].door) at \(world.spots[world.staff[k].door].at), \(near.count) of \(world.spotCount) places in reach, room \(near.reduce(0) { $0 + Int(world.spots[$1].room) }), taken \(near.reduce(0) { $0 + Int(world.spots[$1].taken) })") }
         XCTAssertEqual(alive, wanted); XCTAssertEqual(walls, 0); XCTAssertEqual(wet, 0); XCTAssertGreaterThanOrEqual(lively, 0.7); XCTAssertLessThanOrEqual(small.values.max() ?? 0, 80)
     }
 }
