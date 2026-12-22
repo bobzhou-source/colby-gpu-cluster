@@ -327,7 +327,7 @@ public final class CrowdWorld: Simulation {
     /// Between places, by `spotLimit`; the free nodes of each place; rows with nothing to do.
     let travel: UnsafeMutablePointer<Float>, cells, asking: UnsafeMutablePointer<Int32>
     /// A machine's people as last counted: in the building, on their way in; who came out last, who is next, who is first.
-    struct Staff { var residents = 0, atWork = 0, door = -1, inside = 0, coming = 0, turn = -1, next = -1, first = -1 }
+    struct Staff { var residents = 0, atWork = 0, door = -1, inside = 0, coming = 0, turn = -1, next = -1, first = -1, again: UInt64 = 0 }
     var staff: [Staff] = []
     /// Doors come first in `spots`, resting places from here on.
     var firstPlace = 0
@@ -346,7 +346,7 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 96, doorLimit = 56, walk: Float = 160, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
+    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable. `survey` comes from an earlier
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
@@ -354,12 +354,11 @@ public final class CrowdWorld: Simulation {
                 survey: Data? = nil, changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) {
         life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
-        // One core asks the bricks. With several the surface came out differently from run to run, and why is not known yet.
-        let clock = ContinuousClock(), start = clock.now, all = Workers(count: 1)
+        let clock = ContinuousClock(), start = clock.now
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
         let known = survey.flatMap { Self.recall($0, low: low, high: high, streets: streets, surface: blank) }
         streetPoints = streets; bounds = high; recalled = known != nil
-        footing = known?.0 ?? Footing(low: low, high: high); footing.workers = all; seenRevision = solids.revision
+        footing = known?.0 ?? Footing(low: low, high: high); seenRevision = solids.revision
         if known == nil { footing.bake(solids, from: streets) } else {
             for r in changed { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
             // An island that moved touches nothing the walk could go on from, so it starts again from every known point.
@@ -367,7 +366,7 @@ public final class CrowdWorld: Simulation {
         }
         let grounded = clock.now
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
-        let surface = known?.1 ?? blank(); surface.workers = all
+        let surface = known?.1 ?? blank()
         if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
         let surfaced = clock.now
         paths = Fields(surface: surface)

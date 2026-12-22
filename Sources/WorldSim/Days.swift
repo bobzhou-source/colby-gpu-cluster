@@ -239,7 +239,10 @@ extension CrowdWorld {
             }
         }
         // More inside than at work: they leave one by one.
-        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 { _ = relieve(k) }
+        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 && stepCount >= staff[k].again {
+            // The city is full: look again in a second.
+            if !relieve(k) { staff[k].again = stepCount + 30 }
+        }
     }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
