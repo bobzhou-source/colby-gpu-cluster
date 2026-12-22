@@ -1,0 +1,66 @@
+import Metal
+import XCTest
+import simd
+@testable import VoxelEngine
+
+/// The kept picture must always equal one drawn from nothing. Every test here compares the two.
+final class CoreTests: XCTestCase {
+    nonisolated(unsafe) static var shared: (MTLDevice, MTLCommandQueue, MTLLibrary)?
+    private func gear() throws -> (MTLDevice, MTLCommandQueue, MTLLibrary) {
+        if let s = Self.shared { return s }
+        guard let d = MTLCreateSystemDefaultDevice(), let q = d.makeCommandQueue() else { throw XCTSkip("no Metal device") }
+        Self.shared = (d, q, try EngineRenderer.library(on: d)); return Self.shared! }
+
+    /// A small town: ground, a tall tower that shades a podium, a row of posts and a tree.
+    private func town() -> [SceneChange] {
+        func b(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ d: Float, _ h: Float, _ c: UInt32, _ m: Material) -> Box { Box(low: SIMD3(x, y, z), high: SIMD3(x + w, y + d, z + h), color: c, material: m) }
+        var sky = Sky(); sky.sun = simd_normalize(SIMD3(0.4, -0.5, 0.7)); sky.shadow = SIMD2(-0.6, 0.7); sky.shadowOpacity = 0.3; sky.local = 1
+        var list: [SceneChange] = [.sky(sky), .terrain(origin: SIMD2(-20, -20), cell: 1, columns: 40, heights: .init(repeating: 0, count: 1600), paint: .init(repeating: 7 << 24 | 0xB4BB95, count: 1600), water: .init(repeating: -9999, count: 1600)),
+            .define("tower", [b(0, 0, 0, 90, 80, 400, 0xB47B4D, .stone), b(20, 80, 60, 30, 2, 40, 0xFFD78E, .glass)]), .define("slab", [b(0, 0, 0, 300, 300, 6, 0xC5B99F, .hardscape)]), .define("post", [b(-3, -3, 0, 6, 6, 60, 0x34363D, .metal)]),
+            .define("tree", [b(-4, -4, 0, 8, 8, 60, 0x79513D, .wood), b(-30, -30, 60, 60, 60, 50, 0x4C714C, .foliage)]), .lights([Light(position: SIMD3(6, 6, 2), color: 0xFFC779, radius: 5, intensity: 1)])]
+        var slab = Instance(model: "slab", position: SIMD3(-2, -2, 0)); slab.flat = true; list.append(.put(1, slab)); var tower = Instance(model: "tower", position: SIMD3(1, 1, 0)); tower.tag = 77; list.append(.put(2, tower))
+        for i in 0..<6 { list.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 3, 7, 0)))) }; list.append(.put(20, Instance(model: "tree", position: SIMD3(-5, 2, 0), yaw: 3))); return list }
+
+    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0
+        init(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ changes: [SceneChange], scale: CGFloat) throws { engine = try EngineRenderer(device: g.0, store: XCTUnwrap(BrickPool(device: g.0, bake: nil, cache: nil, megabytes: 24)), library: g.2); queue = g.1
+            let size = CGSize(width: 160, height: 140); camera = Camera(scale: scale, translation: CGSize(width: 80 - 260 * scale, height: 90 - 30 * scale), viewport: size, displayScale: 2)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 280, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
+        @discardableResult func frame(_ dt: Double = 1.0 / 60) -> FrameReport { time += dt; let c = queue.makeCommandBuffer()!, p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].storeAction = .store; c.makeRenderCommandEncoder(descriptor: p)!.endEncoding()
+            let r = engine.render(into: target, camera: camera, time: time, budget: 100, commands: c); c.commit(); c.waitUntilCompleted(); return r }
+        func settle(file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<600 { if !frame(0.1).refining && engine.isSettled { return }; usleep(1000) }; XCTFail("never settled: \(engine.unsettled)", file: file, line: line) }
+        var picture: [UInt32] { var p = [UInt32](repeating: 0, count: 320 * 280); target.getBytes(&p, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 280), mipmapLevel: 0); return p } }
+
+    private func assertFresh(_ r: Rig, _ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ now: [SceneChange], _ what: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        r.settle(file: file, line: line); let fresh = try Rig(g, now, scale: r.camera.scale); fresh.camera = r.camera; fresh.engine.world.finishEdits(); fresh.settle(file: file, line: line)
+        XCTAssertEqual(zip(r.picture, fresh.picture).filter { $0 != $1 }.count, 0, "\(what): pixels differ from a fresh redraw", file: file, line: line) }
+
+    func testMovingPanningAndRemovingEqualAFreshRedraw() throws { let g = try gear()
+        for scale in [0.6, 2.55] as [CGFloat] { let r = try Rig(g, town(), scale: scale); r.settle(); let before = r.picture; XCTAssertGreaterThan(Set(before).count, 8, "the town is on screen")
+            for i in 0..<6 { r.engine.apply([.move(UInt64(10 + i), to: SIMD3(Float(i) * 1.5 - 2, 5.5, 0), yaw: 4, duration: 0.2)]) }; for _ in 0..<20 { r.frame() }
+            r.engine.apply([.remove(20)]); for _ in 0..<12 { r.camera.translation.width -= 3; r.camera.translation.height += 2; r.frame() }
+            var now = town().filter { if case .put(20, _) = $0 { return false }; return true }; for i in 0..<6 { now.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 2, 5.5, 0), yaw: 4))) }
+            try assertFresh(r, g, now, "move, remove and pan at \(scale)"); XCTAssertNotEqual(r.picture, before) } }
+
+    func testDamageChangesPictureAndSolidityTogether() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let before = r.picture, hole = SIMD3<Float>(3.4, 3.1, 4)
+        XCTAssertTrue(r.engine.query.isSolid(hole)); let blow = SceneChange.edit(2, .sphere(center: hole, radius: 0.6, char: false)); r.engine.apply([blow]); r.engine.world.finishEdits(); r.settle()
+        XCTAssertFalse(r.engine.query.isSolid(hole)); XCTAssertTrue(r.engine.query.isSolid(hole - SIMD3(0, 0, 0.7))); XCTAssertNotEqual(r.picture, before); try assertFresh(r, g, town() + [blow], "damage") }
+
+    func testZoomLeavesNoTrace() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let home = r.camera
+        for i in 1...12 { r.camera.scale = home.scale * pow(1.12, CGFloat(i)); r.frame() }; try assertFresh(r, g, town(), "zoom") }
+
+    /// A caster far taller than its neighbours must be found from every point of its shadow, not only near its foot.
+    func testTallTowersShadeDistantGround() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let rays = r.engine.keptRays(), v = View(r.camera)
+        for reach in [2, 5, 7] as [Float] { let p = SIMD3<Float>(2.2 - 0.6 * reach, 2.1 + 0.7 * reach, 6 / 36), at = Extent(low: p * texels, high: p * texels).projected.low, q = SIMD2<Int>(((at - View.base) / v.sample).rounded(.down)), ray = rays(q.x, q.y)
+            guard abs(ray.s * RISE - p.z * texels) < 3 else { continue }; XCTAssertEqual(ray.info >> 31, 0, "ground \(reach) units down the shadow is lit") } }
+    private let RISE: Float = 2 * 3.4 / 5.5
+
+    func testPickAnswersWithWhatThePixelShows() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let top = Extent(low: SIMD3(80, 80, 400), high: SIMD3(80, 80, 400)).projected.low
+        let point = CGPoint(x: CGFloat(top.x) * r.camera.scale + r.camera.translation.width, y: CGFloat(top.y) * r.camera.scale + r.camera.translation.height); guard point.y > 0, point.x > 0 else { return XCTFail("the tower's roof is off screen: \(point)") }
+        XCTAssertEqual(r.engine.query.pick(point, camera: r.camera)?.tag, 77); XCTAssertEqual(r.engine.query.support(SIMD3(-1, -1, 3)).instance, 1) }
+
+    func testNothingChangedDrawsNothingNew() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let p = r.picture, f = r.frame(); XCTAssertEqual(f.tracedPixels, 0); XCTAssertFalse(f.refining); XCTAssertEqual(r.picture, p) }
+
+    func testSwiftAndMetalAgreeOnLayout() throws { let g = try gear(), source = try ShaderSource.world() + "\nkernel void sizes(device uint* o [[buffer(0)]]) { o[0] = sizeof(Ray); o[1] = sizeof(Frame); o[2] = sizeof(Slot); o[3] = sizeof(Model); o[4] = sizeof(Brick); o[5] = sizeof(Lamp); o[6] = sizeof(Scene); o[7] = sizeof(SkyTable); }"
+        let p = try g.0.makeComputePipelineState(function: XCTUnwrap(g.0.makeLibrary(source: source, options: nil).makeFunction(name: "sizes"))), out = g.0.makeBuffer(length: 32)!, c = g.1.makeCommandBuffer()!, e = c.makeComputeCommandEncoder()!; e.setComputePipelineState(p); e.setBuffer(out, offset: 0, index: 0); e.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e.endEncoding(); c.commit(); c.waitUntilCompleted()
+        let s = out.contents().assumingMemoryBound(to: UInt32.self); XCTAssertEqual((0..<8).map { Int(s[$0]) }, [MemoryLayout<Ray>.stride, MemoryLayout<FrameConstants>.stride, MemoryLayout<Slot>.stride, MemoryLayout<ModelRecord>.stride, 136, MemoryLayout<Lamp>.stride, MemoryLayout<SceneTable>.stride, SkyTable(Sky()).values.count * 16]) }
+}

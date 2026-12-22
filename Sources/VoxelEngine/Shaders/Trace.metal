@@ -39,6 +39,10 @@ static inline bool trySlot(uint id, device const Scene& S, float3 o, float3 d, f
   device const Slot& I = S.slots[id]; device const Model& m = S.models[uint(I.high.w)]; float voxel = I.pivot.w * m.origin.w;
   if (!walkModel(m, S, toModel(o - I.pivot.xyz, I.rot) / voxel - m.origin.xyz, toModel(d, I.rot) / voxel, tmin, best.t, best)) return false;
   best.slot = id; return true; }
+// View rays: a voxel level with the ground covers it, and where two instances share a surface the later one wins, whatever order the lists hold them in.
+constant float SAME = 0.02;
+static inline void lookAt(uint id, device const Scene& S, float3 o, thread Found& best) { Found f = best; f.t = best.t + SAME;
+  if (trySlot(id, S, o, float3(-1, -1, -RISE), -1e9, f) && (best.brick == 0 || f.t < best.t - SAME || id > best.slot)) best = f; }
 static inline bool crossesBox(device const Slot& I, float3 p, float3 d, float limit) {
   float3 lo = (I.low.xyz - p) / d, hi = (I.high.xyz - p) / d, a = min(lo, hi), b = max(lo, hi);
   return max(max(a.x, a.y), max(a.z, 0.0)) < min(limit, min(b.x, min(b.y, b.z))); }
@@ -79,7 +83,7 @@ static inline float groundAlong(float2 g, device const Scene& S) {
 static inline bool binOf(float2 p, constant Frame& F, thread uint& k) { int2 c = int2(floor((p - F.bins.xy) * F.bins.z)); if (any(c < 0) || c.x >= int(F.size.z) || c.y >= int(F.size.w)) return false; k = c.y * F.size.z + c.x; return true; }
 static inline Ray look(float2 pp, constant Frame& F, device const Scene& S) {
   float3 o = float3(groundOf(pp), 0); float g = groundAlong(o.xy, S); Found best = {-g, 0, 0, 0, 0}; uint k;
-  if (binOf(pp, F, k)) for (uint i = S.viewStart[k]; i < S.viewStart[k + 1]; i++) { if (-S.viewNear[i] > best.t) break; trySlot(S.viewList[i], S, o, float3(-1, -1, -RISE), -1e9, best); }
+  if (binOf(pp, F, k)) for (uint i = S.viewStart[k]; i < S.viewStart[k + 1]; i++) { if (-S.viewNear[i] > best.t + SAME) break; lookAt(S.viewList[i], S, o, best); }
   if (best.brick) return describe(best, S);
   uint water = 0; if (g > -1e8) { int2 c = clamp(int2((o.xy + g - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 h = S.ground[c.y * int(S.landSize.x) + c.x]; if (h.y >= h.x) water = WATER; }
   return {0, 0, g, water}; }
@@ -114,7 +118,7 @@ kernel void traceMovers(constant Frame& F [[buffer(0)]], device const Scene& S [
                         device Ray* layer [[buffer(5)]], device const uint* start [[buffer(6)]], device const uint* list [[buffer(7)]], uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
   uint2 P = tiles[g.x] * 16 + l.xy; uint a = start[g.x], b = start[g.x + 1]; Ray h = rays[rayAt(P, F)]; uint v = h.info & LIT ? 1 : 0; h.info &= ~LIT;
   Found best = {-h.s, 0, 0, 0, 0}; float3 o = float3(groundOf(projectedOf(P, F)), 0), p;
-  for (uint i = a; i < b; i++) trySlot(list[i], S, o, float3(-1, -1, -RISE), -1e9, best);
+  for (uint i = a; i < b; i++) lookAt(list[i], S, o, best);
   bool moved = best.brick != 0; if (moved) h = describe(best, S);
   if (moved || v) { v = towardSun(h, P, F, S, p);
     if (v == 2) { v = 1; for (uint i = a; i < b && v; i++) v = !shades(list[i], S, p, F.sunRay.xyz); if (v && moved) v = sunPast(p, F, S, 1e9); } }
