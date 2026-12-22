@@ -1,5 +1,9 @@
 import AppKit
+import Metal
+import os
+import QuartzCore
 import SwiftUI
+import VoxelEngine
 
 enum CityBubbleTiming {
     static let lifetime: TimeInterval = 4, fadeDuration: TimeInterval = 0.5
@@ -622,10 +626,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let zooming = navigation.target != nil && !navigation.isTranslating
         let crop = Crop(pose, viewport, zooming ? 0.04 : 0.20, scale: displayScale)
         let key = CityBaseRenderKey.make(geometrySignature: layout.content.geometry, viewport: crop.size,
-            displayScale: displayScale, paletteBucket: world.palette.key, camera: crop.camera, band: band,
+            displayScale: displayScale, paletteBucket: CityEngine.chosen ? 0 : world.palette.key, camera: crop.camera, band: band,
+            // The engine's ground is unlit paint, so the hour never repaints it. Snow is paint too.
             grade: world.frame.atmosphere.grade, snowEpoch: world.frame.directives.world.field.snowEpoch,
             content: CityBaseLayerPolicy.contentBounds(staticPaths: layout.paths), roadConditionID: world.frame.roadCondition?.id,
-            sunPeak: world.frame.atmosphere.sunPeak)
+            sunPeak: CityEngine.chosen ? 1 : world.frame.atmosphere.sunPeak)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: pose, viewport: viewport)
         if zooming || key.terrain.overview { return (key, visible, crop.visible) }
         // Request the next row before the outer edge of the sprite margin
@@ -672,9 +677,14 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             let job = RenderRequest(input: input, crop: raster, viewport: viewport, scale: displayScale,
                 world: world, scape: scape, paths: staticPaths, palette: palette, bubble: bubble, atlas: atlasKey,
                 atlasSize: survey.size, fit: fit)
-            NativeCity(request: job, plate: plate, atlas: baseCoordinator.overview, rig: navigation,
+            if CityEngine.chosen {
+                EngineCity(scene: .init(world, scape: scape, paths: staticPaths, palette: palette, ground: plate, camera: view, band: band, viewport: viewport, scale: displayScale,
+                                        still: reduceMotion, interacting: zooming, refresh: refreshState, selected: selectedPlotID, route: route, tip: engineTip(world, scape)),
+                           feeder: navigation.feeder, boundary: world.nextWorldBoundary, live: live, gliding: cameraFlight != nil, cadence: cadence, rig: navigation, pulse: displayTick)
+                    .allowsHitTesting(false)
+            } else { NativeCity(request: job, plate: plate, atlas: baseCoordinator.overview, rig: navigation,
                        current: view, sink: hitSink, live: live, cadence: cadence, pulse: displayTick)
-                .allowsHitTesting(false)
+                .allowsHitTesting(false) }
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -702,11 +712,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             requestBase(demand, layout: layout, frame: world.frame) }
         .onChange(of: atlas, initial: true) { _, atlas in
             if let atlas { requestBase(atlas, layout: layout, frame: world.frame, background: true) } } }
-    @MainActor private final class Navigation {
-        weak var surface: NativeCity.Surface?
+    private final class Navigation: CitySurfaceRig {
         var latest: CityScenePublication?
+        let feeder = EngineFeeder()
         var crowdLOD = CrowdLOD()
-        var drag: CGSize?, magnification: CGFloat?, target: CityCamera?
+        var drag: CGSize?, magnification: CGFloat?
+        override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
         // Quiet *presentations*, not elapsed milliseconds. A busy compositor
         // cannot accidentally finish a wheel gesture between two queued events.
         var wheelQuiet: UInt8?
@@ -720,11 +731,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         // the retained planes, so their normal depth-sorted timeline can run.
         var isTranslating: Bool {
             drag != nil && magnification == nil && wheelQuiet == nil &&
-            target?.scale == surface?.detail.origin?.scale
-        }
-        func hitPoint(_ location: CGPoint, in view: CityCamera) -> CGPoint {
-            guard let origin = surface?.detail.origin else { return location }
-            return origin.apply((surface?.presentedView ?? view).invert(location))
+            target.map { surface?.holds($0.scale) == true } == true
         }
         func show(_ settled: CityCamera) { surface?.follow(target ?? settled) }
     }
@@ -961,7 +968,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private struct NativeCity: NSViewRepresentable {
         let request: RenderRequest, plate: CityBaseFrame?, atlas: CityBaseFrame?, rig: Navigation, current: CityCamera, sink: CitySceneHitSink
         let live: Bool, cadence: TimeInterval, pulse: (Bool, FrameTime) -> Void
-        final class Surface: NSView {
+        final class Surface: NSView, CitySurface {
             private var link: CADisplayLink?, pulse: ((Bool, FrameTime) -> Void)?, request: RenderRequest?
             private var period: TimeInterval = 0, due: CFTimeInterval = 0, tick: CFTimeInterval = 0
             private var readyMap: (AtlasKey, Pixels)?, readyDetail: (AtlasKey, Pixels)?
@@ -1001,6 +1008,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 return true
             }
             func follow(_ camera: CityCamera) { tracking = camera }
+            func holds(_ scale: CGFloat) -> Bool { detail.origin?.scale == scale }
+            func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)? {
+                let point = detail.origin.map { $0.apply((presentedView ?? view).invert(location)) } ?? location
+                return sink?.entity(at: point).flatMap { entity in entity.hitTarget.map { ($0, entity.id) } }
+            }
             @objc private func refresh(_ link: CADisplayLink) {
                 tick = link.targetTimestamp
                 let publish = tick + 0.0005 >= due
@@ -1256,12 +1268,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             .simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { tap in
                 switch tap {
                 case let .first(value):
-                    switch hitSink.target(at: navigation.hitPoint(value.location, in: listener)) {
+                    switch navigation.surface?.pick(value.location, in: listener)?.target {
                     case let .plot(id), let .civicIsland(id):
                         select(id, in: scape)
                     case nil: resetFromControl()
                     default: break }
-                case let .second(value): handleTap(at: navigation.hitPoint(value.location, in: listener), date: date) }
+                case let .second(value): handleTap(at: value.location, date: date) }
             })
             .focusable().focused($isSceneFocused)
             .onKeyPress(keys: [.escape, "+", "=", "-", "0"]) { press in
@@ -1271,6 +1283,19 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 case "-": zoomFromControl(by: 1 / 1.4)
                 default: zoomFromControl(by: 1.4) }
                 return .handled } }
+    /// The words under the pointer. A clicked thing keeps its own until they fade.
+    private func engineTip(_ world: CityScenePublication, _ scape: CityScape) -> EngineScene.Tip? {
+        guard CityEngine.chosen else { return nil }
+        func words(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: world.frame, scape: scape, band: band) }
+        let opacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: world.date) } ?? 0
+        if let point = hover.point, !tooltipHUD.contains(where: { $0.contains(point) }), let hit = navigation.surface?.pick(point, in: listener),
+           opacity == 0 || bubble?.target != hit.target || bubble?.entityID != hit.id, let text = words(hit.target) {
+            return .init(text: text, at: point, opacity: 1, pointer: false, avoiding: tooltipHUD) }
+        guard let bubble, opacity > 0, let p = navigation.feeder.followed, let text = words(bubble.target) else { return nil }
+        let anchor = listener.apply(IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)))
+        guard CGRect(origin: .zero, size: viewportSize).contains(anchor) else { return nil }
+        return .init(text: text, at: anchor, opacity: opacity, pointer: true, avoiding: tooltipHUD)
+    }
     private struct OverlayInput: Equatable {
         var publication, date: Date
         let layout: UUID, camera: CityCamera, band: ZoomBand, interacting, still: Bool
@@ -1281,9 +1306,16 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
         navigation.crowdLOD.update(camera, viewportSize, display: displayScale, dt: date.timeIntervalSince(publication?.date ?? date))
-        director.submit { [band, reduceMotion, choice = preview?.choice, lod = navigation.crowdLOD] world in
-            CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date,
-                                 band: band, reduceMotion: reduceMotion, preview: choice, lod: lod)
+        director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
+                           lens = listener, viewport = viewportSize, density = displayScale] world in
+            // The engine decides detail by itself, so its world is always the full one.
+            let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
+                                            reduceMotion: reduceMotion, preview: choice, lod: CityEngine.chosen ? nil : lod)
+            if CityEngine.chosen {
+                feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
+                                  date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
+                                  window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport))) }
+            return next
         } deliver: { result in
             guard isSceneLive, pendingWorld == nil, self.layout?.paths.agentLayoutID == layout.paths.agentLayoutID else { return }
             let direct = opening >= 8 && selectedPlotID == nil && bubble == nil &&
@@ -1361,7 +1393,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, frame: CityFrameState, background: Bool = false) {
         let key = demand.key, request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
                                              sample: CityPalette.sample(for: key.paletteBucket), key: key, cameraScale: demand.scale,
-                                             roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field))
+                                             roadCondition: frame.roadCondition, snow: CitySnowSnapshot(frame.directives.world.field), unlit: CityEngine.chosen)
         let prior = background ? nil : baseCoordinator.frame
         baseCoordinator.request(key: key, delay: demand.delay, background: background) {
             CityGroundPlate.render(request, reusing: prior, live: true)
@@ -1633,7 +1665,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         target.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
         moveCamera(to: target, animated: !reduceMotion) }
     private func handleTap(at point: CGPoint, date: Date) { guard let layout else { return }
-        guard let entity = hitSink.entity(at: point), let target = entity.hitTarget else {
+        guard let (target, id) = navigation.surface?.pick(point, in: listener) else {
             bubble = nil
             selectedPlotID = nil
             return }
@@ -1641,7 +1673,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case .plot, .civicIsland, .tree:
             bubble = nil
         default:
-            bubble = CityWhyBubble(target: target, entityID: entity.id, shownAt: date) }
+            navigation.feeder.follow()
+            bubble = CityWhyBubble(target: target, entityID: id, shownAt: date) }
         switch target {
         case let .agent(id):
             director.enqueue { [scape = layout.scape, paths = layout.paths] world in
@@ -1719,3 +1752,356 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable { let onScroll: (CGPo
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             scrollMonitor = nil
             monitoredWindow = nil } } }
+// MARK: - Engine host
+/// The device, queue and shaders. Made once per process, off the main thread, because a first launch compiles for up to two seconds.
+final class CityEngine: @unchecked Sendable { // immutable
+    static let chosen = CommandLine.arguments.contains("--engine") || UserDefaults.standard.bool(forKey: "cityEngine")
+    private static let shared = Task.detached(priority: .utility) { CityEngine() }
+    let queue: MTLCommandQueue, ink, world: MTLLibrary
+    /// Models the engine had to build itself, so the next launch need not.
+    static let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("ColbyGPUCluster/bricks")
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple7), let queue = device.makeCommandQueue() else { return nil }
+        do { (self.queue, ink, world) = (queue, try EngineShaders.library("Ink", on: device), try EngineRenderer.library(on: device)) }
+        catch { NSLog("city engine: %@", "\(error)"); return nil }
+        if let folder = Self.cache?.deletingLastPathComponent() { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    }
+    /// Called once at launch. Whoever awaits `ready` before it is done lends it their priority.
+    static func prepare() { if chosen { _ = shared } }
+    static var ready: CityEngine? { get async { await shared.value } }
+}
+/// Turns each published step into changes for the engine. Fed on the simulation's lane, emptied on the drawing thread:
+/// a publication the view never shows still leaves its changes here, so the engine misses nothing.
+final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
+    typealias Target = (target: CityHitTarget, id: String)
+    private struct Box { var changes: [SceneChange] = [], targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed? }
+    /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
+    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
+    private let feed = CityEngineFeed(), box = OSAllocatedUnfairLock(uncheckedState: Box())
+    func step(_ input: CityEngineFeed.Input) {
+        let restart = box.withLockUnchecked { b in defer { b.restart = false }; if b.restart { b.changes = [] }; return b.restart }
+        if restart { feed.reset() }
+        let changes = feed.update(input), targets = feed.targets
+        box.withLockUnchecked { b in
+            // The view asked for a fresh start meanwhile: these belong to the scene it dropped.
+            guard !b.restart else { return }
+            b.changes += changes; b.targets = targets
+            guard b.followed != nil else { return }
+            for change in changes { switch change {
+                case let .put(id, now) where now.tag == b.followed!.tag && (b.followed!.part == nil || b.followed!.part!.id == id): carry(&b.followed!, id, now.position)
+                case let .move(id, to, _, _) where b.followed!.part?.id == id: carry(&b.followed!, id, to)
+                default: break } } } }
+    private func carry(_ f: inout Followed, _ id: InstanceID, _ to: SIMD3<Float>) { if let was = f.part?.at { f.at += to - was }; f.part = (id, to) }
+    /// The last thing picked. A click follows it.
+    func touch(_ tag: UInt32, at: SIMD3<Float>) { box.withLockUnchecked { $0.touched = .init(tag: tag, at: at) } }
+    func follow() { box.withLockUnchecked { $0.followed = $0.touched } }
+    var followed: SIMD3<Float>? { box.withLockUnchecked { $0.followed?.at } }
+    func take() -> [SceneChange] { box.withLockUnchecked { b in defer { b.changes = [] }; return b.restart ? [] : b.changes } }
+    func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
+    /// The engine forgot its world. The next step sends all of it again.
+    func restart() { box.withLockUnchecked { $0 = Box(restart: true) } }
+}
+/// What one engine frame shows. The view and the harness fill in the same thing.
+@MainActor struct EngineScene {
+    var frame: CityFrameState, date: Date, colors: CityPaletteFrame, skySample: CityPalette.Sample, stages: [String: Int]
+    let scape: CityScape, paths: CitySceneStaticPaths, palette: AppPalette
+    /// Road paint and turf, unlit. The last one stays until its replacement is ready.
+    var ground: CityBaseFrame?
+    var camera: CityCamera, band: ZoomBand, viewport: CGSize, scale: CGFloat
+    var still = false, interacting = false
+    var refresh: SnapshotRefreshState = .fresh, selected: String?, route: CityRoute?
+    /// A tooltip already worded and placed: under the pointer, or following what was clicked.
+    var tip: Tip?
+    struct Tip: Equatable { let text: String, at: CGPoint, opacity: Double, pointer: Bool, avoiding: [CGRect] }
+    var renderer: CityRenderer { CityRenderer(scape: scape, staticPaths: paths, reduceMotion: still, densityStages: stages, isInteracting: interacting) }
+    var lens: Camera { .init(scale: camera.scale, translation: camera.translation, viewport: viewport, displayScale: scale) }
+    var pixels: (w: Int, h: Int) { (Int(ceil(viewport.width * scale)), Int(ceil(viewport.height * scale))) }
+
+    /// Everything the sky's picture depends on. Clouds step by whole points and stars eight times a second, so most frames match the last.
+    /// The air itself drifts all the time, so it counts only in steps the eye could find.
+    struct SkyKey: Equatable { let viewport: CGSize, scale: CGFloat, palette: Int, grade: Grade, peak: UInt8, overcast, frozen, dread, carcosa, abyss, drift, twinkle: Int, stir: Double }
+    var skyKey: SkyKey { let f = frame, night = skySample.night, omens = f.directives.skyOmens
+        // Shooting stars and lightning run on the clock; lightning starts at the storm level drawBackdropSky gives it.
+        let stirred = !still && (!f.fantasy.stars.isEmpty || omens.storm > 0.35)
+        func step(_ x: Double) -> Int { Int((x * 128).rounded()) }
+        return .init(viewport: viewport, scale: scale, palette: colors.key, grade: f.atmosphere.grade, peak: CityPixelLighting.Sky.peak(f.atmosphere.sunPeak),
+                     overcast: step(f.atmosphere.overcast), frozen: step(f.atmosphere.frozen), dread: step(omens.dread), carcosa: step(omens.carcosaLevel),
+                     abyss: step(omens.abyssLevel), drift: still ? 0 : Int(f.cloudTravel * viewport.width),
+                     twinkle: night > 0.3 && !still ? Int(floor(f.beat * 8)) : 0, stir: stirred ? f.beat : 0) }
+    func drawSky(_ ink: inout CityInk) { let f = frame
+        renderer.drawBackdrop(context: &ink, size: viewport, sample: skySample, beat: f.beat, date: date, atmosphere: f.atmosphere,
+                              wind: f.mood.wind, cloudTravel: f.cloudTravel, shootingStars: f.fantasy.stars, omens: f.directives.skyOmens) }
+    /// Tags move with the camera and with the islands they name.
+    struct TagKey: Equatable { let camera: CityCamera, viewport: CGSize, scale: CGFloat, observation: UUID, band: ZoomBand, refresh: SnapshotRefreshState
+        let selected: String?, route: CityRoute?, tip: Tip?, shrouded: Bool, decks: [String: Int] }
+    var tagKey: TagKey { .init(camera: camera, viewport: viewport, scale: scale, observation: scape.observationID, band: band, refresh: refresh, selected: selected,
+        route: route, tip: tip, shrouded: frame.directives.shroud, decks: frame.sitePoses.mapValues { Int(($0.deckZ * camera.scale * scale * 2).rounded()) }) }
+    func drawTags(_ ink: inout CityInk) { let painter = renderer
+        painter.drawTags(context: &ink, size: viewport, date: date, sample: colors.sample, palette: palette, camera: camera, band: band, frame: frame,
+                         refreshState: refresh, selectedPlotID: selected, route: route)
+        if let tip { painter.drawWhyBubble(context: &ink, text: tip.text, at: tip.at, size: viewport, avoiding: tip.avoiding, opacity: tip.opacity, pointer: tip.pointer) } }
+}
+extension EngineScene {
+    init(_ world: CityScenePublication, scape: CityScape, paths: CitySceneStaticPaths, palette: AppPalette, ground: CityBaseFrame?, camera: CityCamera, band: ZoomBand,
+         viewport: CGSize, scale: CGFloat, still: Bool, interacting: Bool, refresh: SnapshotRefreshState, selected: String?, route: CityRoute?, tip: Tip?) {
+        self.init(frame: world.frame, date: world.date, colors: world.palette, skySample: world.skySample, stages: world.densityStages, scape: scape, paths: paths, palette: palette,
+                  ground: ground, camera: camera, band: band, viewport: viewport, scale: scale, still: still, interacting: interacting, refresh: refresh, selected: selected, route: route, tip: tip) }
+    mutating func step(to world: CityScenePublication) {
+        (frame, date, colors, skySample, stages) = (world.frame, world.date, world.palette, world.skySample, world.densityStages) }
+}
+/// Draws whole frames: sky ink, then the world, then tags. Ink is painted again only when its key changes.
+@MainActor final class EngineStage {
+    let engine: CityEngine, world: any VoxelRenderer
+    private let ink: InkRenderer, sky = InkLayer(), tags = InkLayer()
+    private var skyKey: EngineScene.SkyKey?, tagKey: EngineScene.TagKey?
+    init?(_ engine: CityEngine) {
+        do { (ink, world) = (try InkRenderer(queue: engine.queue, library: engine.ink),
+                             try EngineRenderer(device: engine.queue.device, library: engine.world, cache: CityEngine.cache)) }
+        catch { NSLog("city engine: %@", "\(error)"); return nil }
+        self.engine = engine
+    }
+    /// Pictures of ink drawn so far. At rest neither moves.
+    var redraws: (sky: Int, tags: Int) { (sky.redraws, tags.redraws) }
+    private var worldChanged = false, paved: CityLayerImage?
+    /// The harness draws on the main thread and may wait for the shaders.
+    static let capture = CityEngine().flatMap { EngineStage($0) }
+    private lazy var feed = CityEngineFeed()
+    /// Captures step the world themselves, one frame at a time.
+    func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { apply(feed.update(input)); return image(scene, time: scene.frame.beat) }
+    /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
+    func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true; populated = true } }
+    private(set) var populated = false
+    func isStale(_ scene: EngineScene) -> Bool { worldChanged || scene.ground?.display !== paved || skyKey != scene.skyKey || tagKey != scene.tagKey }
+    func draw(_ scene: EngineScene, into target: MTLTexture, time: Double, budget: Double, _ commands: MTLCommandBuffer) -> FrameReport {
+        let (w, h) = scene.pixels, sky = scene.skyKey, tags = scene.tagKey
+        func paint(_ layer: InkLayer, _ draw: @escaping (inout CityInk) -> Void) -> Bool {
+            do { try ink.redraw(layer, width: w, height: h, scale: scene.scale) { CityInk.engine($0, display: scene.scale, draw) }; return true }
+            catch { NSLog("city ink: %@", "\(error)"); return false }
+        }
+        worldChanged = false
+        // Setting the ground lights it again, so only for a new picture. None yet: keep the last.
+        if let plate = scene.ground, let picture = plate.display, picture !== paved, let texture = picture.texture(engine.queue.device) {
+            let area = plate.changed.flatMap { $0.since === paved ? $0.area : nil }
+            paved = picture
+            // The engine reads one texel per display pixel, at its middle. Its pixels count from (-4096, -4096), so a painted edge must not fall on a middle.
+            func snap(_ x: CGFloat) -> CGFloat { ((x + 4096) * plate.pixelScale).rounded() / plate.pixelScale - 4096 }
+            let corner = plate.projectedRect.origin
+            world.ground = .init(texture: texture, origin: .init(x: snap(corner.x), y: snap(corner.y)), texelsPerUnit: plate.pixelScale)
+            world.ground!.changed = area }
+        // A refused picture keeps no key, so the next frame tries again.
+        if skyKey != sky { skyKey = paint(self.sky, scene.drawSky) ? sky : nil }
+        if tagKey != tags { tagKey = paint(self.tags, scene.drawTags) ? tags : nil }
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        ink.composite(self.sky, in: full, into: target, commands, clearing: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1))
+        let report = world.render(into: target, camera: scene.lens, time: time, budget: budget, commands: commands)
+        ink.composite(self.tags, in: full, into: target, commands)
+        return report
+    }
+    /// The popover closed. Keep nothing that can be made again.
+    func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep(); populated = false }
+
+    /// Milliseconds one simulation step costs once everything has loaded: telling the feed, the main thread, and the GPU. Nil: no target.
+    func bench(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> (feed: Double, cpu: Double, gpu: Double)? {
+        let (w, h) = scene.pixels
+        if benched == nil { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            (d.usage, d.storageMode) = ([.renderTarget, .shaderRead, .shaderWrite], .private); benched = engine.queue.device.makeTexture(descriptor: d) }
+        guard let target = benched, let commands = engine.queue.makeCommandBuffer() else { return nil }
+        let start = CACurrentMediaTime(), changes = feed.update(input), told = CACurrentMediaTime()
+        apply(changes)
+        _ = draw(scene, into: target, time: scene.frame.beat, budget: 6, commands)
+        commands.commit()
+        let drawn = CACurrentMediaTime()
+        commands.waitUntilCompleted()
+        return ((told - start) * 1000, (drawn - told) * 1000, (commands.gpuEndTime - commands.gpuStartTime) * 1000) }
+    private var benched: MTLTexture?
+    /// Milliseconds a capture may spend per pass: enough to finish every tile.
+    private static let unhurried = 10_000.0
+    /// One finished picture, for captures.
+    func image(_ scene: EngineScene, time: Double) -> CGImage? {
+        let (w, h) = scene.pixels, device = engine.queue.device
+        guard let picture = CityLayerImage(width: w, height: h, pool: .init()), let target = picture.texture(device), let commands = engine.queue.makeCommandBuffer() else { return nil }
+        var report = draw(scene, into: target, time: time, budget: Self.unhurried, commands)
+        commands.commit(); commands.waitUntilCompleted()
+        // Bricks load in the background, so keep asking until nothing is on its way: a capture shows the finished surface, not a coarse one.
+        let start = CACurrentMediaTime(), limit = start + 60
+        // `--city-frame-log`: how unfinished the picture still looked on the way, against the final one.
+        var marks = CommandLine.arguments.contains("--city-frame-log") ? [0.0, 50, 100, 200, 400, 800, 1600] : [], seen: [(ms: Double, pixels: Data)] = []
+        func look() { let ms = (CACurrentMediaTime() - start) * 1000
+            guard let due = marks.first, ms >= due else { return }
+            marks.removeAll { $0 <= ms }
+            if let data = picture.snapshot()?.dataProvider?.data as Data? { seen.append((ms, data)) } }
+        look()
+        while report.refining {
+            guard CACurrentMediaTime() < limit, let more = engine.queue.makeCommandBuffer() else {
+                FileHandle.standardError.write(Data("city engine: the picture was still loading after 60 s; no capture\n".utf8))
+                return nil }
+            Thread.sleep(forTimeInterval: 0.004)
+            report = draw(scene, into: target, time: time, budget: Self.unhurried, more)
+            more.commit(); more.waitUntilCompleted(); look() }
+        if !seen.isEmpty, let last = picture.snapshot()?.dataProvider?.data as Data? {
+            print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
+                let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
+                return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
+        return picture.snapshot()
+    }
+}
+/// What the scene asks of whichever view shows it.
+@MainActor private protocol CitySurface: AnyObject {
+    func follow(_ camera: CityCamera)
+    func advance(_ next: CityScenePublication, selection: UUID, camera: CityCamera, refresh: SnapshotRefreshState?) -> Bool
+    /// What is painted at a point on screen, and the id of the thing it belongs to.
+    func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)?
+    /// Whether a pan still shows the zoom level that is already drawn.
+    func holds(_ scale: CGFloat) -> Bool
+}
+private struct EngineCity: NSViewRepresentable {
+    let scene: EngineScene, feeder: EngineFeeder, boundary: Date?, live: Bool, gliding: Bool, cadence: TimeInterval, rig: CitySurfaceRig, pulse: (Bool, FrameTime) -> Void
+    /// A Metal layer that draws when something changed and otherwise stands still.
+    final class Surface: NSView, CitySurface {
+        private let metal = CAMetalLayer()
+        private var stage: EngineStage?, link: CADisplayLink?, pulse: ((Bool, FrameTime) -> Void)?, scene: EngineScene?
+        private weak var rig: CitySurfaceRig?
+        private var boundary: Date?, feeder: EngineFeeder?
+        private var period: TimeInterval = 1, due: CFTimeInterval = 0, tracking: CityCamera?
+        private var live = false, dirty = false, gliding = false, moving: CFTimeInterval = 0, inFlight = 0
+        private let log = CommandLine.arguments.contains("--city-frame-log") ? EngineLog() : nil
+        private var opened: CFTimeInterval = 0
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override var wantsUpdateLayer: Bool { true }
+        override func makeBackingLayer() -> CALayer { metal }
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            layerContentsRedrawPolicy = .never
+            metal.pixelFormat = .bgra8Unorm
+            metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            metal.isOpaque = true
+            metal.maximumDrawableCount = 2
+            metal.magnificationFilter = .nearest
+            Task { [weak self] in
+                guard let engine = await CityEngine.ready, let self else { return }
+                self.metal.device = engine.queue.device
+                self.stage = EngineStage(engine)
+                self.touch()
+            }
+        }
+        required init?(coder: NSCoder) { nil }
+        // Scale and size come from the view, whichever display it is on. The scene is drawn for them before it is shown.
+        private func resize() {
+            let scale = window?.backingScaleFactor ?? 2, size = CGSize(width: ceil(bounds.width * scale), height: ceil(bounds.height * scale))
+            guard size.width > 0, size.height > 0, metal.drawableSize != size || metal.contentsScale != scale else { return }
+            metal.contentsScale = scale
+            metal.drawableSize = size
+            touch()
+        }
+        override func layout() { super.layout(); resize() }
+        override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); resize() }
+        func update(_ city: EngineCity) {
+            (boundary, feeder) = (city.boundary, city.feeder)
+            (scene, pulse, period, gliding) = (city.scene, city.live ? city.pulse : nil, city.cadence, city.gliding)
+            rig = city.rig; rig?.surface = self
+            if live != city.live { live = city.live; live ? wake() : rest() }
+            touch()
+        }
+        private func wake() {
+            guard link == nil else { return }
+            opened = CACurrentMediaTime()
+            let display = displayLink(target: self, selector: #selector(refresh(_:)))
+            display.add(to: .main, forMode: .common)
+            (link, due) = (display, 0)
+        }
+        /// Closed: no link, no buffers, no work. The layer keeps the last picture, so opening again starts from it.
+        private func rest() { link?.invalidate(); link = nil; tracking = nil; stage?.sleep(); feeder?.restart() }
+        func stop() { rest(); pulse = nil; scene = nil; live = false }
+        private func touch() { dirty = true }
+        func follow(_ camera: CityCamera) { tracking = camera; touch() }
+        func holds(_ scale: CGFloat) -> Bool { true }
+        func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)? {
+            guard var scene, let stage else { return nil }
+            scene.camera = view
+            // The same person or car keeps its tag, so that names it for as long as a bubble follows it.
+            return stage.world.query.pick(location, camera: scene.lens).flatMap { hit in
+                feeder?.touch(hit.tag, at: hit.position)
+                return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
+        }
+        func advance(_ next: CityScenePublication, selection: UUID, camera: CityCamera, refresh: SnapshotRefreshState?) -> Bool {
+            guard let old = scene, old.scape.observationID == selection, refresh == nil || refresh == old.refresh, old.tip == nil,
+                  boundary == next.nextWorldBoundary, old.frame.roadCondition?.id == next.frame.roadCondition?.id else { return false }
+            scene!.step(to: next)
+            touch()
+            return true
+        }
+        @objc private func refresh(_ link: CADisplayLink) {
+            // Fully covered by other windows, or on another desktop: nothing to show, so nothing to do.
+            guard window?.occlusionState.contains(.visible) == true else { moving = 0; if link.preferredFrameRateRange.preferred != 1 { link.preferredFrameRateRange = .init(minimum: 1, maximum: 2, preferred: 1) }; return }
+            let tick = link.targetTimestamp, publish = tick + 0.0005 >= due
+            if publish { due += period; if due <= tick { due = tick + period } }
+            pulse?(publish, FrameTime(target: tick, mediaNow: CACurrentMediaTime(), wallNow: .now))
+            draw(tick)
+            // Between simulation steps nothing here moves by itself, so the link slows down to them.
+            let quick = gliding || tracking != nil || tick < moving || rig?.isBusy == true, rate = quick ? 60 : Float(max(1, 1 / period))
+            if link.preferredFrameRateRange.preferred != rate { link.preferredFrameRateRange = .init(minimum: min(rate, 30), maximum: quick ? 120 : rate, preferred: rate) }
+        }
+        private func draw(_ tick: CFTimeInterval) {
+            guard live, var scene, let stage, inFlight < 2, bounds.width > 0 else { return }
+            scene.camera = rig?.target ?? tracking ?? scene.camera
+            (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
+            tracking = nil
+            let changes = feeder?.take() ?? []
+            if !changes.isEmpty { log?.count(changes); stage.apply(changes); dirty = true }
+            guard dirty && stage.isStale(scene) || tick < moving else { dirty = false; return }
+            guard let drawable = metal.nextDrawable(), let commands = stage.engine.queue.makeCommandBuffer() else { return }
+            let start = CACurrentMediaTime(), report = stage.draw(scene, into: drawable.texture, time: tick, budget: 6, commands)
+            // Coarse tiles are on screen: come back next refresh and finish them.
+            dirty = report.refining
+            if opened > 0, stage.populated { log?.opening(since: opened, sharp: !report.refining); if !report.refining { opened = 0 } }
+            // Movers glide to their next place by themselves, so they need display rate until they are there.
+            if report.refining || report.moving { moving = tick + 0.05 }
+            commands.present(drawable)
+            inFlight += 1
+            let cpu = (CACurrentMediaTime() - start) * 1000
+            commands.addCompletedHandler { [weak self] done in
+                let gpu = (done.gpuEndTime - done.gpuStartTime) * 1000
+                Task { @MainActor in guard let self else { return }; self.inFlight -= 1; self.log?.add(cpu: cpu, gpu: gpu, self.stage) } }
+            commands.commit()
+        }
+    }
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) { view.update(self) }
+    static func dismantleNSView(_ view: Surface, coordinator: ()) { view.stop() }
+}
+/// `--city-frame-log`: every five seconds, how many frames were drawn and what they cost, and what the process used meanwhile.
+@MainActor private final class EngineLog {
+    private var cpu: [Double] = [], gpu: [Double] = [], timer: Timer?, last = EngineLog.used(), at = CACurrentMediaTime()
+    private weak var stage: EngineStage?
+    init() { timer = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.report() } } }
+    private var firstPicture = 0.0, kinds: [String: Int] = [:], steps = 0
+    /// Steps that held at least one change of a kind: a sky or a lamp list in every step relights far more than a walker does.
+    func count(_ changes: [SceneChange]) { steps += 1
+        for kind in Set(changes.map { change in switch change {
+            case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"
+            case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" } }) { kinds[kind, default: 0] += 1 } }
+    /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
+    func opening(since start: CFTimeInterval, sharp: Bool) { let ms = (CACurrentMediaTime() - start) * 1000
+        if firstPicture == 0 { firstPicture = ms }
+        if sharp { print(String(format: "engine: opened, first picture %.0f ms, sharp %.0f ms", firstPicture, ms)); fflush(stdout); firstPicture = 0 } }
+    func add(cpu: Double, gpu: Double, _ stage: EngineStage?) { self.cpu.append(cpu); self.gpu.append(gpu); self.stage = stage }
+    private static func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
+    private func report() {
+        let now = CACurrentMediaTime(), used = Self.used(), redraws: (sky: Int, tags: Int) = stage?.redraws ?? (0, 0)
+        func mid(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
+        print(String(format: "engine: %d frames, cpu p50 %.2f max %.2f ms, gpu p50 %.2f max %.2f ms, sky %d tags %d redraws, process %.1f%% of a core",
+                     cpu.count, mid(cpu), cpu.max() ?? 0, mid(gpu), gpu.max() ?? 0, redraws.sky, redraws.tags, (used - last) / (now - at) * 100))
+        print("engine: of \(steps) steps, with", kinds.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+        fflush(stdout)
+        steps = 0; kinds.removeAll(); cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)
+    }
+}
+/// The part of the gesture state a surface needs, without knowing the scene's own types.
+@MainActor private class CitySurfaceRig {
+    weak var surface: (any CitySurface)?
+    var target: CityCamera?
+    var isBusy: Bool { target != nil }
+}

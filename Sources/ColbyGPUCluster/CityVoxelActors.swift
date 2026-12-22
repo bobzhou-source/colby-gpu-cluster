@@ -373,7 +373,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
   // Biological mutation changes a body; a uniform, prop or camera band never does.
-  fileprivate var bodyScale: CGFloat { outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
+  var bodyScale: CGFloat { outbreak || (remains != nil && strain != nil) ? 1.12 : 1 }
   var model: ActorModel { model(for: key) }
   func model(for poseKey: String) -> ActorModel { Self.library.posed(poseKey, angle: angle, scale: bodyScale, sculpt) }
   var height: CGFloat { Scale.world(Int(model.stack.heightRange.upperBound)) * bodyScale }

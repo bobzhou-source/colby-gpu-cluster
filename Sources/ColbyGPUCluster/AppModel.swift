@@ -1036,6 +1036,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         store.configureRefresh(store.preferences.refreshConfiguration)
         store.startMenuBarClock()
+        // The menu bar is up. Compile the city's shaders in the background, long before anyone opens it.
+        CityEngine.prepare()
         guard CityRenderBenchmark.liveDirectory != nil || ProcessInfo.processInfo.arguments.contains("--preview") else { return }
         let controller = NSHostingController(rootView: MenuBarPanel(store: .shared).frame(width: 460, height: 600))
         let window = NSWindow(contentViewController: controller)

@@ -1,0 +1,110 @@
+#include "Layout.h"
+// Lighting: one material response for every visible sample, ported from the app's CityPixelLighting. Colours are 0...255 in encoded sRGB.
+struct SkyTable {                           // Lighting.swift fills this, in this order
+  float4 ramps[126];                        // scale and lift for 9 materials at 7 brightness bands
+  float4 sun, ink, edge, direct, snowStone, snowPlant;
+  float4 leaf, bloom;                       // foliage tint; w = retained, dormancy
+  float4 energy;                            // ambient, direct, lamps, wet
+  float4 weather;                           // flash, snow, shroud, pool strength
+  float4 mist, air;                         // haze; night, overcast
+};
+struct GroundPaint { float4 map; };          // projected origin of the ink texture, texels per unit, 1 = present
+struct Surface { float3 albedo; uint material; float3 n; float ao, rim, glow; bool lens; bool bare; }; // bare: lying snow is already in the colour
+
+constant float3 RESPONSE[9] = { {1.00, 0.08, 0.065}, {0.93, 0.09, 0.085}, {0.96, 0.07, 0.060}, {1.10, 0.28, 0.035}, {1.18, 0.24, 0.040}, {0.99, 0.16, 0.065}, {1.05, 0.05, 0.090}, {1.05, 0.025, 0}, {0.93, 0.07, 0} }; // diffuse, glint, dither
+constant uint STONE = 1, GLASS = 3, FOLIAGE = 6, MEADOW = 7;
+
+static inline float ramp(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+static inline int bayer16(int2 c) { return int((0x5D7F91B36E4CA280ul >> ulong(((c.y & 3) * 4 + (c.x & 3)) * 4)) & 15ul); }
+static inline float3 rgbOf(uint c) { return float3((c >> 16) & 255, (c >> 8) & 255, c & 255); }
+static inline float3 respond(constant SkyTable& sky, float3 base, uint kind, float rank, float direct) {
+  uint band = uint(rank), i = kind * 7 + band; float3 c = base * sky.ramps[i * 2].xyz + sky.ramps[i * 2 + 1].xyz;
+  if (RESPONSE[kind].z == 0 && band < 6) c = mix(c, base * sky.ramps[i * 2 + 2].xyz + sky.ramps[i * 2 + 3].xyz, rank - float(band));
+  return c + c * sky.direct.xyz * direct; }
+
+static inline float beamAt(device const Lamp& L, float3 d) { if (L.beam.w == 0) return 1;
+  float ahead = -(L.beam.x * d.x + L.beam.y * d.y); if (ahead <= 0) return 0;
+  float aside = abs(L.beam.x * d.y - L.beam.y * d.x), w = ahead * L.beam.z, e = saturate(1 - aside * aside / (w * w)); return e * e * saturate(ahead * 14 / L.point.w); }
+static inline float3 lampLight(float3 p, float3 n, float3 pigment, device const Lamp* lamps, uint2 run, float strength) { float total = 0; float3 colour = 0;
+  for (uint i = run.x; i < run.y; i++) { device const Lamp& L = lamps[i]; float3 d = L.point.xyz - p; float far2 = dot(d, d), r = L.point.w; if (far2 >= r * r) continue;
+    float facing = dot(n, d); if (facing <= 0) continue; float f = 1 - far2 / (r * r), a = f * f * min(1.0, facing / sqrt(far2)) * L.colour.w * strength * beamAt(L, d); total += a; colour += L.colour.xyz * a; }
+  if (total < 1.0 / 32) return 0;
+  return colour * (min(1.0, round(total * 16) / 16) / total) * (pigment * (0.41 / 255) + 0.51); }
+// A lamp's pool on a flat receiver: the planar section of its sphere, screened on.
+static inline float3 lampPool(float3 c, float3 p, device const Lamp* lamps, uint2 run, float gain) {
+  for (uint i = run.x; i < run.y; i++) { device const Lamp& L = lamps[i]; float3 d = L.point.xyz - p; float r = L.point.w, dz = d.z / r, sec = 1 - dz * dz; if (sec <= 0) continue;
+    float f = max(0.0, 1 - dot(d.xy, d.xy) / (r * r * sec)); f *= f * beamAt(L, d); if (f <= 0) continue;
+    float power = L.colour.w * gain * sec * sec, over = power - 0.58, cover = over > 0 ? 0.58 + 0.30 * over / (0.30 + over) : power, toe = min(1.0, f * 8);
+    c += (255 - c) * L.colour.xyz / 255 * (f * toe * (2 - toe) * cover); }
+  return c; }
+
+// cell: art-pixel coordinate for the ordered grain. averaged: a coarse level, where each texel must clip its glow before it is averaged.
+static float3 shade(Surface m, constant SkyTable& sky, float snow, float scale, int2 cell, float3 p, device const Lamp* lamps, uint2 run, float sunlit, bool averaged) {
+  float3 k = RESPONSE[m.material], base = m.albedo; float up = ramp(0.35, 0.75, m.n.z), cover = m.material == FOLIAGE ? 0.42 : 1, direct0 = sky.energy.y * sunlit, wet = sky.energy.w;
+  float ao = m.ao / 255, rim = m.rim / (255 * max(1.0, scale)), local = snow / 15, pulse = m.glow * (m.lens ? 1 : 0.28 + 0.72 * sky.energy.z);
+  if (m.material == MEADOW || m.material == FOLIAGE) { float value = (base.x + 2 * base.y + base.z) * 0.25, needle = ramp(-22, 6, base.z - base.x) * sky.bloom.w * 0.86;
+    base = (base * sky.leaf.w + sky.leaf.xyz * value + sky.bloom.xyz) * (1 - needle) + base * needle;
+    float rest = local < 1 && !m.bare ? max(0.0, (sky.weather.y - local) / (1 - local)) : 0; base = mix(base, sky.snowPlant.xyz, rest * up * cover); }
+  float angle = max(0.0, dot(m.n, sky.sun.xyz)), direct = angle * direct0 * k.x, tone = sky.energy.x * (0.15 + 0.85 * ((1 + m.n.z) * 0.5)) + direct - 0.28 * ao;
+  float grain = (float(((cell.y & 1) * 3) ^ ((cell.x & 1) * 2)) - 1.5) * k.z * (0.7 + 0.3 * ao), rank = clamp(tone * 6 + (k.z == 0 ? 0 : 0.5 + grain), 0.0, 6.0);
+  float3 c;
+  if (snow > 0 && float(bayer16(cell)) < snow * (16.0 / 15) * up * cover) { uint i = m.material * 7 + uint(rank);
+    c = (m.material == MEADOW || m.material == FOLIAGE ? sky.snowPlant : sky.snowStone).xyz * sky.ramps[i * 2].xyz + sky.ramps[i * 2 + 1].xyz; }
+  else { c = respond(sky, base, m.material, rank, direct);
+    if (rim > 0) { c = mix(c, sky.ink.xyz, rim * (0.64 - 0.23 * angle)); c += max(0.0, sky.edge.xyz - c) * (rim * angle * direct0 * k.y); }
+    if (wet > 0) c += max(0.0, float3(139, 204, 246) - c) * (wet * max(0.0, m.n.z) * (1 - ao) * k.y * (0.32 + 1.85 * rim)); }
+  c += lampLight(p, m.n, base, lamps, run, sky.energy.z);
+  if (sky.weather.x > 0) { float f = max(0.0, dot(m.n, normalize(float3(0.38, -0.47, 0.80)))); c += max(0.0, float3(220, 241, 255) - c) * (sky.weather.x * (0.045 + 0.32 * f + rim * (0.30 + 0.41 * f))); }
+  if (pulse > 0) { float3 glow = base * 1.04 + float3(51, 46, 37); if (averaged) glow = min(glow, 255.0); c += max(0.0, glow - c) * pulse; }
+  return clamp(c, 0.0, 255.0); }
+static inline float3 haze(float3 c, float height, int2 cell, constant SkyTable& sky) { if (sky.weather.z == 0) return c;
+  int r = bayer16(cell); float d = saturate((7.2 - height / TEXELS) / 5.4); return mix(c, sky.mist.xyz, floor(d * 8 + float(r) / 16) / 8 * (0.87 + float(r & 3) * 0.025)); }
+
+static inline float3 normalOf(Ray h, device const Slot& I) { uint n = h.b & 0xFFFF; float2 r = I.rot.xy; float3 v;
+  if (n == FACE_NORMAL) { uint f = h.info & 7; if (f == 3) return float3(0, 0, 1); float2 l = float2(r.x + r.y, r.x - r.y); v = f == 1 ? float3(sign(l.x), 0, 0) : float3(0, sign(l.y), 0); }
+  else { float2 e = float2(n & 255, n >> 8) / 254 * 2 - 1; v = float3(e, 1 - abs(e.x) - abs(e.y)); if (v.z < 0) v.xy = (1 - abs(v.yx)) * select(float2(-1), float2(1), v.xy >= 0); v = normalize(v); }
+  return float3(r.x * v.x - r.y * v.y, r.y * v.x + r.x * v.y, v.z); }
+static inline Surface surfaceOf(Ray h, device const Scene& S, constant SkyTable& sky) { device const Slot& I = S.slots[slotOf(h)]; Surface m;
+  m.albedo = rgbOf(h.a); m.material = min((h.a >> 24) & 15, 8u); m.ao = float(h.a >> 28) * 17; m.rim = 0; m.n = normalOf(h, I); float e = float((h.b >> 16) & 255) / 255; uint g = h.b >> 24; m.glow = e; m.lens = m.material == GLASS && e == 1;
+  if (g) { bool on = (g >> 5) < I.wear.z && ((S.lit[I.wear.y + (g >> 5)] >> (g & 31)) & 1); float dark = round(4 * sky.air.x) / 4; m.lens = true; m.glow = on ? e * max(0.25, dark) : 0; // rooms brighten in four steps toward night
+    if (on && m.material == GLASS && (I.wear.w >> 24)) m.albedo = mix(m.albedo, rgbOf(I.wear.w), max(0.5, dark)); }
+  return m; }
+static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { int2 c = cellOf(P, F); uint2 q = P; for (int i = 0; i < 8; i++) { q = uint2(int2(q) + d); if (any(cellOf(q, F) != c)) break; } return q; }
+
+// One 16x16 tile of samples: light each, then average. Averaging comes last, in encoded space, so towers do not sparkle.
+kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
+                       constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]],
+                       uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
+  constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel), crisp(filter::nearest, address::clamp_to_zero, coord::pixel);
+  uint side = uint(F.origin.z); if (l.x * side >= 16 || l.y * side >= 16) return;
+  uint2 P = tiles[g.x] * 16 + l.xy * side;
+  // Ink is painted at the pitch of the display: every ray of a pixel takes the one texel under its middle. Only while a zoom stretches or squeezes it is it blended.
+  float2 middle = (float2(P) + 0.5 * float(side)) * F.cam.z + F.cam.xy; float pitch = G.map.z * F.cam.z * float(side); bool fits = pitch > 0.99 && pitch < 1.5;
+  float4 sum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
+  for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
+    float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
+    int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
+    if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint paint = S.paint[t.y * int(S.landSize.x) + t.x];
+      Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, G.map.w > 0};
+      // Ink carries its own season and snow, so what it covers no longer answers like the meadow below.
+      if (G.map.w > 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
+      bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
+      if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; back = shade(surfaceOf(r, S, sky), sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
+        Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));
+        c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); } }
+    else { uint id = slotOf(h); device const Slot& I = S.slots[id]; Surface m = surfaceOf(h, S, sky); uint flags = I.wear.x >> 8; float scale = max(1.0, I.pivot.w);
+      // The outline and the folds of a model, read from the neighbouring art pixels.
+      Ray e[4] = { seenAt(nextCell(q, int2(-1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, -1), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, 1), F), F, rays, layer, table) };
+      bool same[4]; int outside = 0; for (int d = 0; d < 4; d++) { same[d] = isVoxel(e[d]) && slotOf(e[d]) == id; outside += !same[d] && e[d].s < h.s; }
+      if (outside && (flags & 4)) m.rim = (188 + outside * 16) * F.look.y;
+      float fold = 0; if (same[0] && same[1]) fold = max(fold, e[0].s + e[1].s - 2 * h.s); if (same[2] && same[3]) fold = max(fold, e[2].s + e[3].s - 2 * h.s); fold *= RISE / F.look.z;
+      if (fold > 0.6) m.ao = max(m.ao, (fold > 5 ? 88 : fold > 2.5 ? 65 : fold > 1.2 ? 42 : 24) / scale);
+      c = shade(m, sky, float(I.wear.x & 15), scale, cell, p, S.lamps, run, onBuildings && !sunny ? 0 : 1, S.models[uint(I.high.w)].origin.w > 1);
+      if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) c = mix(c, F.ink.xyz, shadowed); } }
+    sum += float4(haze(c, p.z, cell, sky), 255); }
+  picture.write(sum / (255 * float(side * side)), uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side)); }
+
+struct Screen { float4 at [[position]]; };
+vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }
+fragment float4 pictureOver(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], texture2d<float> picture [[texture(0)]]) {
+  uint2 p = uint2(int2(in.at.xy) + F.origin.xy / F.origin.z); return picture.read(p % uint2(picture.get_width(), picture.get_height())); }

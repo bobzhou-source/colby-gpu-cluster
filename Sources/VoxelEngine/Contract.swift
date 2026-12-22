@@ -33,6 +33,10 @@ public struct Instance: Sendable, Equatable {
     /// Colour the lit glass of this instance takes; nil keeps each pane's own colour.
     public var glow: UInt32?
     public var castsShadow = true, solid = true
+    /// Ink the model's silhouette with one dark texel. Off for slabs, decals and pads.
+    public var outline = true
+    /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
+    public var flat = false
     /// What a click on this instance selects. Opaque to the engine.
     public var tag: UInt32 = 0
     public init(model: ModelID, position: SIMD3<Float>, yaw: UInt8 = 0, scale: Float = 1) {
@@ -47,10 +51,25 @@ public struct Light: Sendable, Equatable {
         (self.position, self.color, self.radius, self.intensity, self.beam) = (position, color, radius, intensity, beam) }
 }
 
-/// Everything the sky decides. The app fills it from its palette; the engine never invents weather.
+/// Everything the sky decides. The app fills it from its palette; the engine never invents weather. 0...1 unless noted.
 public struct Sky: Sendable, Equatable {
-    public var sun = SIMD3<Float>(0, 0, 1), sunColor = SIMD3<Float>(1, 1, 1), ambient = SIMD3<Float>(0.4, 0.4, 0.4), mist = SIMD3<Float>(0.8, 0.85, 0.9)
-    public var night: Float = 0, snow: Float = 0, wet: Float = 0, overcast: Float = 0, flash: Float = 0, shadowOpacity: Float = 0.3
+    /// Unit vector toward the sun or moon, for shading.
+    public var sun = SIMD3<Float>(0, 0, 1)
+    /// How far a shadow reaches across the ground per unit of height. Drawn shadows are longer than `sun` alone would give.
+    public var shadow = SIMD2<Float>.zero, shadowOpacity: Float = 0.3
+    /// Strengths from the app's CityLighting.Sample; `local` scales every lamp.
+    public var ambient: Float = 0.54, direct: Float = 1, local: Float = 0.12
+    /// The horizon's colour, 0...255, how strongly it tints the scene, and the colour of haze and empty reflections.
+    public var horizon = SIMD3<Float>(244, 236, 219), tint: Float = 0, mist = SIMD3<Float>(185, 201, 198)
+    public var night: Float = 0, overcast: Float = 0, wet: Float = 0, snow: Float = 0, chill: Float = 0, dread: Float = 0
+    /// Lightning, 0...1.
+    public var flash: Float = 0
+    /// Autumn, dormant and blossom shares of the vegetation.
+    public var season = SIMD3<Float>.zero
+    /// Strength of the lamps' pools on flat ground.
+    public var pools: Float = 0
+    /// Haze buries everything below roof height.
+    public var shroud = false
     public var wind = SIMD2<Float>.zero, rain: Float = 0, snowfall: Float = 0, ash: Float = 0
     /// Whether buildings receive the sun shadows of other buildings, or only the ground does.
     public var shadowsOnBuildings = true
@@ -69,12 +88,37 @@ public enum Edit: Sendable, Equatable {
 public struct Plume: Sendable, Equatable {
     public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow }
     public var id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float
-    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float) {
-        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate) = (id, kind, base, reach, radius, strength, rate) }
+    /// 0 takes the kind's own colours.
+    public var color: UInt32 = 0
+    /// 0...1 is a single burst at that age, such as an impact; negative loops at `rate`.
+    public var age: Float = -1
+    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1) {
+        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age) = (id, kind, base, reach, radius, strength, rate, color, age) }
+}
+
+/// One person, animal or zombie of a crowd: 16 bytes, written by the simulation once per step and read by the GPU as is.
+/// The row in the buffer is the body's identity. Crowd bodies are drawn over the kept picture; they are not solid and carry no `tag`.
+public struct CrowdBody: Sendable, Equatable {
+    /// 1/64 world unit.
+    public var x, y, z: Int16
+    /// 256 steps to a turn, and to one cycle of the pose.
+    public var yaw, phase: UInt8
+    /// Raw values of the simulation's own enums; the app maps them to poses.
+    public var kind, posture: UInt8
+    public var look: UInt16
+    public var health: UInt8
+    /// 0 marks an empty row. A row is blended between two steps only while its generation stays the same.
+    public var generation: UInt8
+    /// Zero until a use is agreed.
+    public var flags: UInt16
+    public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
+        (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
+        (self.look, self.health, self.generation, self.flags) = (look, health, generation, flags) }
 }
 
 /// The only way the world changes. An empty list means nothing moved and no frame is due.
 public enum SceneChange: Sendable {
+    /// Defining again replaces the model. An empty list frees it; instances that still name it disappear.
     case define(ModelID, [Box])
     case put(InstanceID, Instance)
     /// Arrive at `to` when `duration` has passed; the GPU moves it at display rate in between.
@@ -84,7 +128,7 @@ public enum SceneChange: Sendable {
     case lights([Light])
     case sky(Sky)
     case plumes([Plume])
-    /// Ground heights in world units, row-major from `origin`, with one paint colour per cell.
+    /// Ground heights in world units, row-major from `origin`. Paint is unlit: material raw value << 24 | rgb. Water is the surface height; below -1000 is dry.
     case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
 }
 
@@ -99,6 +143,8 @@ public struct FrameReport: Sendable {
     public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
+    /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
+    public var moving = false
     public init() {}
 }
 
@@ -116,7 +162,9 @@ public struct GroundInk {
     public var texture: MTLTexture
     /// Projected position of texel (0, 0).
     public var origin: CGPoint, texelsPerUnit: CGFloat
-    public init(texture: MTLTexture, origin: CGPoint, texelsPerUnit: CGFloat) { (self.texture, self.origin, self.texelsPerUnit) = (texture, origin, texelsPerUnit) }
+    /// The projected area that differs from the ground set before; nil means all of it. Only that part is lit again. Ignored when origin or scale changed.
+    public var changed: CGRect?
+    public init(texture: MTLTexture, origin: CGPoint, texelsPerUnit: CGFloat, changed: CGRect? = nil) { (self.texture, self.origin, self.texelsPerUnit, self.changed) = (texture, origin, texelsPerUnit, changed) }
 }
 
 public protocol VoxelRenderer: AnyObject {

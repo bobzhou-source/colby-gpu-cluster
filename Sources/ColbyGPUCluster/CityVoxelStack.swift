@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import simd
+import VoxelEngine
 
 enum CityVoxelMaterial: UInt8, Hashable, Sendable { case matte, stone, wood, glass, metal, slate, foliage, meadow, hardscape }
 
@@ -554,3 +555,52 @@ extension CityVoxelStack {
     var groundFootHalfExtent: CGFloat { var half: Float = 0
         for box in boxes where box.low.z == 0 { half = max(half, abs(box.low.x), abs(box.high.x), abs(box.low.y), abs(box.high.y)) }
         return CGFloat(half) / CityScale.groundTexelsPerWorldUnit } }
+
+// MARK: - Export to VoxelEngine
+extension CityVoxelStack {
+    /// Lamp groups this model carries, ascending. Empty for almost every model.
+    var emissionGroups: [UInt16] { Set(boxes.lazy.map(\.emissionGroup)).subtracting([0]).sorted() }
+    /// The model as engine boxes, in authored order: where faces coincide the later box still wins.
+    /// Lamps are settled here with the rule the stamp shader used. One building mixes several lamp colours and
+    /// dims them in quarters, which an on/off bit per group cannot say.
+    /// `sheet` is the height of water painted in glass: left out, or with `only` the one thing kept.
+    func engineBoxes(lamps: RoomEmissionMask = .empty, sheet: ClosedRange<Float>? = nil, only: Bool = false) -> [VoxelEngine.Box] {
+        let source = boxes.count > 20_000 ? joined().boxes : boxes
+        var out: [VoxelEngine.Box] = []
+        out.reserveCapacity(source.count)
+        for b in source {
+            if let sheet, (b.material == .glass && b.emission == 0 && sheet.contains(b.low.z) && sheet.contains(b.high.z)) != only { continue }
+            let group = Int(b.emissionGroup)
+            out.append(.init(low: b.low, high: b.high, normal: b.normal,
+                             color: group == 0 ? b.color : lamps.color(group, reflective: b.color),
+                             material: VoxelEngine.Material(rawValue: b.material.rawValue)!,
+                             emission: group == 0 ? b.emission : lamps.emission(group, maximum: b.emission), ao: b.ao)) }
+        return out }
+    var drawsOutline: Bool { silhouetteInk }
+    /// The same solid in fewer boxes: neighbours along x with one style become one. The crag island lays its strata cell by
+    /// cell and has 354,000 boxes. An earlier box may be painted later only if nothing laid in between overlaps it.
+    func joined() -> Self {
+        struct Edge: Hashable { let at, y0, y1, z0, z1: Float, color: UInt32, kind: UInt64, normal: SIMD3<Float>? }
+        func edge(_ b: Box, _ x: Float) -> Edge { .init(at: x, y0: b.low.y, y1: b.high.y, z0: b.low.z, z1: b.high.z, color: b.color,
+            kind: UInt64(b.material.rawValue) << 32 | UInt64(b.emission) << 24 | UInt64(b.ao) << 16 | UInt64(b.emissionGroup), normal: b.normal) }
+        var out: [Box] = [], gone: [Bool] = [], ends: [Edge: Int] = [:]
+        out.reserveCapacity(boxes.count); gone.reserveCapacity(boxes.count)
+        for var b in boxes {
+            if let i = ends[edge(b, b.low.x)], !gone[i], out.count - i <= 256 { let a = out[i]
+                if !(i + 1..<out.count).contains(where: { !gone[$0] && all(out[$0].low .< a.high) && all(out[$0].high .> a.low) }) { gone[i] = true; b.low.x = a.low.x } }
+            ends[edge(b, b.high.x)] = out.count
+            out.append(b); gone.append(false) }
+        var result = self
+        result.boxes = zip(out, gone).filter { !$0.1 }.map(\.0)
+        return result }
+    var boxCount: Int { boxes.count }
+    /// Solids measured in fractions of a texel, which `box` cannot take.
+    static func solids(_ all: [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)]) -> Self {
+        var s = Self(silhouetteInk: false)
+        // The painter gave rock one flat tone on every side. Leaning the side faces toward the sky keeps walls from going black at night;
+        // they stay just too steep to hold snow, and the thin caps on top keep their own.
+        let lean = simd_normalize(SIMD3<Float>(1, 1, 0.52))
+        s.boxes = all.map { .init(low: $0.low, high: $0.high, normal: $0.high.z - $0.low.z > 1.5 ? lean : nil, color: $0.color, material: $0.material, emission: 0, emissionGroup: 0, ao: 0) }
+        for b in s.boxes { s.bottom = min(s.bottom, b.low.z); s.top = max(s.top, b.high.z) }
+        return s }
+}
