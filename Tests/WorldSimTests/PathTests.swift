@@ -222,8 +222,29 @@ final class PathTests: XCTestCase {
         return false
     }
 
+    /// The same for a route over portals, straight from corner to corner.
+    private func follow(_ y: Yard, _ f: Fields, _ size: SizeClass, _ a: Int, _ b: Int, _ deepest: inout Float) -> Bool {
+        let rule: BodyRule = [.person, .vehicle, .giant][Int(size.rawValue)], end = f.surface.position(of: b, size: size)
+        var out: [SIMD3<Float>] = []
+        guard f.portals.route(from: f.surface.position(of: a, size: size), to: end, size: size, into: &out), out.last == end else { return false }
+        var p = out[0]
+        for corner in out.dropFirst() {
+            let from = SIMD2(p.x, p.y), to = SIMD2(corner.x, corner.y), steps = max(1, Int(simd_distance(from, to) / 0.05))
+            for k in 1...steps {
+                let q = from + (to - from) * (Float(k) / Float(steps)); p.x = q.x; p.y = q.y
+                if size == .giant { let n = f.surface.own(p, size); if n < 0 { return false }; p.z = Float(f.surface.floor[n]) / 64; continue }
+                let ground = y.support([p.x, p.y, p.z + rule.over + 0.05]).z
+                if ground >= p.z - 2 * rule.over - 0.05 { p.z = ground }
+                var slack: Float = 0.001
+                while slack < 0.2, !y.free([p.x, p.y, p.z + rule.over], rule.radius, rule.height - rule.over, slack: slack) { slack += 0.01 }
+                deepest = max(deepest, slack - 0.001)
+            }
+        }
+        return true
+    }
+
     func testEveryDirectionLeadsToTheGoalWithoutEnteringASolid() {
-        var deepest: Float = 0, walks = 0, lost = 0, refused = 0
+        var deepest: Float = 0, routeTouch: Float = 0, astray = 0, walks = 0, lost = 0, refused = 0
         for seed in 0..<250 {
             let y = Self.yard(seed), s = Self.surface(y), f = Fields(surface: s)
             var dice = Dice(state: UInt64(seed) &+ 99)
@@ -234,12 +255,14 @@ final class PathTests: XCTestCase {
                 f.prepare(goal, size); f.refresh(y, work: .max)
                 for _ in 0..<12 {
                     let n = nodes[dice.below(nodes.count)], there = f.portals.island(n, size) == f.portals.island(end, size)
-                    if there { walks += 1; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1 } }
+                    if there { walks += 1; if !walk(y, f, goal, size, from: n, &deepest) { lost += 1 }
+                        if !follow(y, f, size, n, end, &routeTouch) { astray += 1 } }
                     else { refused += 1; XCTAssertNil(f.heading(from: s.position(of: n, size: size), goal: goal, size: size)) }
                 }
             }
         }
-        print("PATHS walks: \(walks) arrived but \(lost), \(refused) refused, deepest touch \(deepest)")
+        print("PATHS walks: \(walks) arrived but \(lost), \(refused) refused, deepest touch \(deepest); routes astray \(astray), deepest touch \(routeTouch)")
+        XCTAssertEqual(astray, 0); XCTAssertLessThanOrEqual(routeTouch, 0.03)
         XCTAssertGreaterThan(walks, 2000); XCTAssertEqual(lost, 0); XCTAssertLessThanOrEqual(deepest, 0.03)
     }
 

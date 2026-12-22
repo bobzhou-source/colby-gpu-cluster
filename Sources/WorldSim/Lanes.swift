@@ -61,7 +61,7 @@ public final class Lanes {
     private struct Turn { var from, to: Int32, junction: Int32, bit: Int32, length: Float, conflicts: UInt64 }
     private var turns: [Turn] = [], turnsFrom: [Range<Int>]
     private var held: [[Int32]], claims: [(junction: Int32, car: Int32)] = []
-    /// Next lane for each lane and goal lane, 255-free: Int16, -1 where there is no way. One row for each goal in use.
+    /// Next lane for each lane and goal lane, -1 where there is no way. One row for each goal in use.
     private var tables: [[Int16]], tableOf: [Int32]
     private struct Zebra { var people: Int32 = 0, waiting: Int32 = 0, clock: Int32 = 0, walk = false
         var car = false, close = false, urgent = false }

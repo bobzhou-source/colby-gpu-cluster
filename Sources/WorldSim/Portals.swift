@@ -165,16 +165,19 @@ public final class Portals {
     /// Can a body go straight from one cell to the other? Follows the line through open ways only.
     private func clear(_ a: Int, _ b: Int, _ c: Int) -> Bool {
         let p = surface.column(a), q = surface.column(b), steps = max(abs(q.x - p.x), abs(q.y - p.y))
-        guard steps > 1 else { return true }
+        guard steps > 0 else { return a == b }
+        // Along a row, a column or a diagonal the way from cell to cell is the line itself, already tested.
+        let own = p.x == q.x || p.y == q.y || abs(q.x - p.x) == abs(q.y - p.y)
         var n = a, x = p.x, y = p.y
         for i in 1...steps {
             let tx = p.x + Int((Float((q.x - p.x) * i) / Float(steps)).rounded()), ty = p.y + Int((Float((q.y - p.y) * i) / Float(steps)).rounded())
             guard let d = (0..<8).first(where: { Way.dx($0) == tx - x && Way.dy($0) == ty - y }) else { return false }
-            // Off the lattice's own lines a body strays from the cells' middles, so there must be room beside them.
-            guard surface.open[n * 3 + c] >> UInt8(d) & 1 != 0, c == 2 ? surface.open[n * 3 + 2] == 255 : surface.fit[n] >> UInt8(3 + c) & 1 != 0 else { return false }
+            // Off the lattice's own lines a body strays from the cells' middles, so there must be room on every side.
+            guard surface.open[n * 3 + c] >> UInt8(d) & 1 != 0,
+                  own ? c != 0 || surface.anchor[n] == 0 : (c == 2 ? surface.open[n * 3 + 2] == 255 : surface.fit[n] >> UInt8(6 + c) & 1 != 0) else { return false }
             n = surface.across(n, d, giant: c == 2); x = tx; y = ty
         }
-        return n == b
+        return n == b && (c != 0 || surface.anchor[b] == 0)
     }
 
     // MARK: Building

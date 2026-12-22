@@ -44,6 +44,8 @@ public final class Surface {
     public private(set) var droppedFloors = 0
     public private(set) var revision: UInt64 = 0
     let rules: UnsafeMutablePointer<BodyRule>
+    /// How far from a floor a body of each class still belongs to it, in 1/64 unit.
+    private let rises: SIMD4<Int32>
 
     /// tile * 4 + rank -> sheet or -1, and back.
     let directory, sheetTile: UnsafeMutablePointer<Int32>, sheetRank: UnsafeMutablePointer<UInt8>
@@ -80,6 +82,7 @@ public final class Surface {
         tiles = columns * rows; width = columns * Self.side; depth = rows * Self.side; capacity = tiles * Self.floors
         let n = capacity * 256
         self.rules = .allocate(capacity: 3); self.rules.initialize(from: rules, count: 3)
+        rises = SIMD4(Int32(rules[0].step * Self.scale) + 4, Int32(rules[1].step * Self.scale) + 4, Int32(rules[2].step * Self.scale) + 4, 0)
         directory = Self.reserve(tiles * Self.floors); sheetTile = Self.reserve(capacity); sheetRank = Self.reserve(capacity)
         floor = Self.reserve(n); roof = Self.reserve(n); water = Self.reserve(n); fit = Self.reserve(n); anchor = Self.reserve(n)
         open = Self.reserve(n * 3); near = Self.reserve(n * 2); touched = Self.reserve(n)
@@ -173,12 +176,12 @@ public final class Surface {
         guard q.x >= 0, q.y >= 0, q.x < Float(width), q.y < Float(depth) else { return -1 }
         let x = Int(q.x), y = Int(q.y), at = ((y >> 4) * columns + (x >> 4)) * Self.floors, cell = (y & 15) << 4 | (x & 15)
         let z = Int32(max(-500, min(500, p.z)) * Self.scale)
-        var best = -1, gap = Int32(rules[Int(size.rawValue)].step * Self.scale) + 4
+        var best = -1, gap = rises[Int(size.rawValue)]
         for r in 0..<Self.floors {
             let s = directory[at + r]; if s < 0 { break }
             let n = Int(s) << 8 | cell, f = floor[n]
             if f == Self.nothing { break }
-            let g = abs(Int32(f) - z)
+            let g = abs(Int32(f) &- z)
             if g < gap, fits(n, size) { gap = g; best = n }
         }
         return best
