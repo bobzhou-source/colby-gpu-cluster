@@ -129,7 +129,7 @@ public final class EngineRenderer: VoxelRenderer {
     /// Until the first picture is shown: models that still have to be built stay out of sight instead of standing there as blocks, and come in when they are ready.
     public var opening: Bool { get { world.opening } set { world.opening = newValue; store.hurry(newValue) } }
     /// Whether a frame may hold the calling thread until its lists and levels are worked out. Off for a view on the main thread.
-    public var blocks = true
+    public var blocks = true { didSet { store.waits = blocks } }
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
@@ -163,7 +163,13 @@ public final class EngineRenderer: VoxelRenderer {
     private func rebuildLists(_ v: View, wait: Bool, patience: Double = EngineRenderer.patience) { guard !building else { return }; building = true; listedAt = clock; tally.lists += 1
         let joining = Dictionary(uniqueKeysWithValues: world.resting(patience).map { (world.bodies[$0].slot, world.bodies[$0].settledAt) }), number = world.beginLists(), entries = world.bodies.indices.compactMap { n in !world.bodies[n].moving || joining[world.bodies[n].slot] != nil ? ViewBins.Entry(slot: world.bodies[n].slot, box: world.bodies[n].box, casts: world.bodies[n].instance.castsShadow) : nil }, lean = world.drawn.shadow, margin = (v.high - v.low) / 2, low = v.low - margin, high = v.high + margin, size = v.sample * Float(v.side) * 24
         let device = device, work = { [self] in var all = Extent(); for e in entries { all.add(e.box) }; let r = all.isEmpty ? (low: SIMD2<Float>.zero, high: SIMD2<Float>.one) : all.projected
-            let made = Lists(wide: ViewBins(device, entries, low: r.low - 8, high: r.high + 8, size: max(r.high.x - r.low.x, r.high.y - r.low.y, 1) / 96), near: ViewBins(device, entries, low: low, high: high, size: size), cells: DirectionCells(device, entries, lean: lean)); lock.withLock { arrived = (made, joining, number) } }
+            // Three independent sorts of the same boxes, side by side.
+            nonisolated(unsafe) var made = Lists(); let gate = NSLock()
+            DispatchQueue.concurrentPerform(iterations: 3) { k in switch k {
+                case 0: let b = ViewBins(device, entries, low: r.low - 8, high: r.high + 8, size: max(r.high.x - r.low.x, r.high.y - r.low.y, 1) / 96); gate.withLock { made.wide = b }
+                case 1: let b = ViewBins(device, entries, low: low, high: high, size: size); gate.withLock { made.near = b }
+                default: let c = DirectionCells(device, entries, lean: lean); gate.withLock { made.cells = c } } }
+            lock.withLock { arrived = (made, joining, number) } }
         if wait { work() } else { builder.async(execute: work) } }
     private func takeLists(_ v: View) { guard let (l, joining, number) = lock.withLock({ defer { arrived = nil }; return arrived }) else { return }
         building = false; let turned = lists.cells?.lean != l.cells?.lean; lists = l; lampRuns = nil; world.settle(joining, lists: number); if turned { flagAll(Need.sun | Need.light) } }
@@ -241,7 +247,15 @@ public final class EngineRenderer: VoxelRenderer {
         // The second limit: a cheap past must not promise too much.
         let room = max(48, Int(min(max(0.4, budget - fixed) / perTile, budget * 110))); let coarse = bare.count > room ? bare : []; if coarse.isEmpty { work = bare + work } else { work = bare }
         if let z = zoomedFrom { let k = v.sample / z.sample, rim = Float(View.rim), a = (z.low - v.low) / v.sample - rim / k, b = a + (SIMD2<Float>(z.size) + 2 * rim) / k; bare = all.filter { let p = SIMD2<Float>($0 &* 16 &- v.origin); return p.x < a.x || p.y < a.y || p.x + 16 > b.x || p.y + 16 > b.y } } else { bare = coarse }
-        // Only a choice needs an order.
+        /// The `n` tiles nearest the middle, in no order. Counted by distance, because sorting a whole view takes longer than lighting it.
+        func nearest(_ list: [SIMD2<Int>], _ n: Int) -> [SIMD2<Int>] { guard list.count > n else { return list }; guard n > 0 else { return [] }
+            var rings = [Int](repeating: 0, count: 256); func ring(_ t: SIMD2<Int>) -> Int { min(255, Int(Double(away(t)).squareRoot())) }
+            for t in list { rings[ring(t)] += 1 }
+            var last = 0, sum = rings[0]; while sum < n { last += 1; sum += rings[last] }
+            var spare = n - (sum - rings[last]), out: [SIMD2<Int>] = []; out.reserveCapacity(n)
+            for t in list { let k = ring(t); if k < last { out.append(t) } else if k == last, spare > 0 { spare -= 1; out.append(t) } }
+            return out }
+        let traced = nearest(work, room), sunned = nearest(sunOnly, max(0, room - traced.count))
         if work.count > room { work.sort { away($0) < away($1) } }; let traced = Array(work.prefix(room)), left = max(0, room - traced.count); if sunOnly.count > left { sunOnly.sort { away($0) < away($1) } }; let sunned = Array(sunOnly.prefix(left))
         for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~Need.sun | Need.light }
         // Outlines read their neighbours, so a retraced tile relights the ring around it. A mover's tiles already reach that far beyond it.

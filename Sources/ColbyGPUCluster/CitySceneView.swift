@@ -2168,7 +2168,7 @@ private struct EngineCity: NSViewRepresentable {
             let asked = CACurrentMediaTime(), drawable = revealed ? metal.nextDrawable() : nil
             costs.drawable = (CACurrentMediaTime() - asked) * 1000
             guard let target = revealed ? drawable?.texture : hidden(stage.engine), let commands = stage.engine.queue.makeCommandBuffer() else { return }
-            let start = CACurrentMediaTime(), report = stage.draw(scene, into: target, time: tick, budget: revealed ? 6 : 24, commands)
+            let start = CACurrentMediaTime(), report = stage.draw(scene, into: target, time: tick, budget: revealed ? 6 : 120, commands)
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
             // Finished, so the next frame is the first one shown. If something never finishes, show what there is.

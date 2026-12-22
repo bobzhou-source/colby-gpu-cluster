@@ -89,6 +89,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// This level will not come while things stay as they are: no room, or damaged in the store. One still being built is only late.
     func isBuilding(_ number: Int) -> Bool { locked { guard let u = units[number], case .building = (u.base ?? u).source else { return false }; return true } }
     func hurry(_ on: Bool) { locked { mostWorkers = on ? max(3, ProcessInfo.processInfo.activeProcessorCount - 2) : 3 } }
+    nonisolated(unsafe) var waits = true // set before the first frame
     var load: Float { locked { Float(used) / Float(limit) } }
     func hasGivenUp(_ number: Int, _ level: Int) -> Bool { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; return (u.outOfReach | (u.base?.outOfReach ?? 0)) >> UInt8(level) & 1 != 0 } }
     private static let recordCount = 16384, solidLimit = 16 << 20
@@ -316,7 +317,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
             if let b = u.base, !u.patches[level].isEmpty, seen.insert(ObjectIdentifier(u)).inserted, case .ready(let m) = b.source { sum[0] += Int(m.levels[level].shape.cells); sum[1] += u.patches[level].count; for p in u.patches[level].values { sum[2] += p.paints.count } } }
         return (0..<4).map { Float(sum[$0]) / Float(capacity[$0]) }.max()! } }
 
-    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { locked {
+    /// Without `waits`, skipped when a loader holds the pool just then. Nothing leaves meanwhile, because blocks only come to rest as this counts frames, and what is still wanted is asked for again next frame.
+    func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame now: Int) { if waits { gate.lock() } else if !gate.try() { return }; defer { gate.unlock() }; do {
         wake(); if now > frame { frame = now; refusedAsks = [] } // blocks come to rest as frames pass
         queue.removeAll(keepingCapacity: true)
         for (i, list) in [shown, wanted].enumerated() { for w in list { guard let u = units[w.number], w.level >= 0, w.level <= Bricks.coarsest else { continue }; u.idle = false; (u.base ?? u).placed = frame

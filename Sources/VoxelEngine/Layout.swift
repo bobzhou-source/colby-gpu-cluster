@@ -62,6 +62,8 @@ protocol BrickStore: AnyObject {
     func isBuilding(_ number: Int) -> Bool
     /// Load with more threads, because someone is waiting for the first picture.
     func hurry(_ on: Bool)
+    /// Whether `keep` may hold its caller while a model is being loaded.
+    var waits: Bool { get set }
     /// Share of the pool in use, 0...1. Cheap.
     var load: Float { get }
 

@@ -101,7 +101,7 @@ final class World {
         for case let .define(id, boxes) in list {
             if boxes.isEmpty { preparing.withLock { _ = seen.remove(id) }; continue }
             if preparing.withLock({ seen.insert(id).inserted }) || all { fresh.append((id, boxes)) } }
-        let work = Unchecked((fresh, store)), n = fresh.count, some = min(n, 4)
+        let work = Unchecked((fresh, store)), n = fresh.count, some = min(n, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
         DispatchQueue.concurrentPerform(iterations: some) { [self] k in for i in stride(from: k, to: n, by: some) { let (id, boxes) = work.value.0[i]
             if let n = work.value.1.define(id, boxes) { preparing.withLock { prepared[id] = n } } } } }
     func apply(_ list: [SceneChange], at time: Double) { now = time
