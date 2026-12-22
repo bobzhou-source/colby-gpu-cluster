@@ -1,0 +1,397 @@
+import Foundation
+import simd
+
+/// Where voxels are and what they are made of, for one model or one damaged copy of it. No paint.
+/// Grid words: 0 empty, 1...9 a full brick of material (word - 1), else a brick of its own, counted from 10.
+final class Shape: @unchecked Sendable { // written only while nobody else holds it
+    /// The raw pointers a query needs. Valid as long as the shape lives and is not edited.
+    struct View { var grid: UnsafeMutablePointer<UInt32>, masks: UnsafeMutablePointer<UInt64>, info: UnsafeMutablePointer<UInt32>, layers: UnsafeMutablePointer<UInt64>, origin, dims: SIMD3<Int32> }
+    static let own: UInt32 = 10
+    let frame: Frame3, cells: Int
+    private(set) var view: View
+    private(set) var bricks = 0
+    private var room = 0, layered = 0
+    /// Bricks from here on belong to this copy alone and may be cut in place.
+    private let firstPrivate: Int
+    /// 9 words per layer: the voxels, then the material that replaces the brick's own.
+    private static let layer = 9
+
+    var bytes: Int { cells * 4 + room * 72 + layered * Self.layer * 8 }
+
+    /// Later slabs win, as in the picture.
+    init(_ slabs: [Slab]) {
+        frame = Frame3(slabs); let d = frame.dims(0), o = frame.origin; cells = d.x * d.y * d.z; firstPrivate = 0
+        // -1 empty, -2 - m full of material m, else a block of 512 bytes: 0 empty, m + 1 solid.
+        var ref = [Int32](repeating: -1, count: cells), bytes: [UInt8] = []
+        for s in slabs {
+            let lo = SIMD3<Int>(truncatingIfNeeded: s.low) &- o, hi = SIMD3<Int>(truncatingIfNeeded: s.high) &- o, m = UInt8(s.paint >> 24 & 15)
+            guard lo.x < hi.x, lo.y < hi.y, lo.z < hi.z else { continue }
+            for bz in lo.z >> 3...(hi.z - 1) >> 3 { for by in lo.y >> 3...(hi.y - 1) >> 3 { for bx in lo.x >> 3...(hi.x - 1) >> 3 {
+                let i = (bz * d.y + by) * d.x + bx, b = SIMD3(bx, by, bz) &* 8
+                let a = SIMD3(max(lo.x - b.x, 0), max(lo.y - b.y, 0), max(lo.z - b.z, 0)), e = SIMD3(min(hi.x - b.x, 8), min(hi.y - b.y, 8), min(hi.z - b.z, 8))
+                if a == .zero, e == SIMD3(repeating: 8) {
+                    if ref[i] < 0 { ref[i] = -2 - Int32(m) } else { let at = Int(ref[i]) * 512; for k in at..<at + 512 { bytes[k] = m + 1 } }
+                    continue }
+                if ref[i] < 0 { if ref[i] == -2 - Int32(m) { continue }
+                    let was = ref[i] == -1 ? 0 : UInt8(-1 - ref[i]); ref[i] = Int32(bytes.count / 512); bytes.append(contentsOf: repeatElement(was, count: 512)) }
+                let at = Int(ref[i]) * 512
+                bytes.withUnsafeMutableBufferPointer { p in for z in a.z..<e.z { for y in a.y..<e.y { let row = at + (z * 8 + y) * 8; for x in a.x..<e.x { p[row + x] = m + 1 } } } }
+            } } } }
+        let grid = UnsafeMutablePointer<UInt32>.allocate(capacity: max(1, cells)); grid.initialize(repeating: 0, count: max(1, cells))
+        var masks: [UInt64] = [], info: [UInt32] = [], layers: [UInt64] = [], seen: [ContentHash: UInt32] = [:]
+        for i in 0..<cells {
+            if ref[i] < 0 { grid[i] = ref[i] == -1 ? 0 : UInt32(-1 - ref[i]); continue }
+            let at = Int(ref[i]) * 512; var count = [Int](repeating: 0, count: 10), all = Mask.zero
+            bytes.withUnsafeBufferPointer { p in for z in 0..<8 { var m: UInt64 = 0; for k in 0..<64 { let v = p[at + z * 64 + k]; count[Int(v)] += 1; if v != 0 { m |= 1 << UInt64(k) } }; all[z] = m } }
+            if count[0] == 512 { continue }
+            let base = (1...9).max { count[$0] < count[$1] }!
+            if count[base] == 512 { grid[i] = UInt32(base); continue }
+            var key = ContentHash(); for z in 0..<8 { key.mix(all[z]) }; key.mix(UInt64(base)); var extra: [UInt64] = []
+            for m in 1...9 where m != base && count[m] > 0 {
+                for z in 0..<8 { var w: UInt64 = 0; for k in 0..<64 where bytes[at + z * 64 + k] == UInt8(m) { w |= 1 << UInt64(k) }; extra.append(w) }
+                extra.append(UInt64(m - 1)) }
+            for w in extra { key.mix(w) }
+            if let known = seen[key] { grid[i] = known; continue }
+            let id = UInt32(info.count) + Self.own; seen[key] = id; grid[i] = id
+            for z in 0..<8 { masks.append(all[z]) }
+            info.append(UInt32(base - 1) | UInt32(extra.count / Self.layer) << 4 | UInt32(layers.count / Self.layer) << 8); layers += extra }
+        bricks = info.count; room = bricks; layered = layers.count / Self.layer
+        func own<T>(_ a: [T]) -> UnsafeMutablePointer<T> { let p = UnsafeMutablePointer<T>.allocate(capacity: max(1, a.count)); a.withUnsafeBufferPointer { if let b = $0.baseAddress { p.initialize(from: b, count: a.count) } }; return p }
+        view = View(grid: grid, masks: own(masks), info: own(info), layers: own(layers), origin: SIMD3<Int32>(truncatingIfNeeded: o), dims: SIMD3<Int32>(truncatingIfNeeded: d)) }
+
+    /// A copy that may be damaged.
+    init(copy s: Shape) { (frame, cells, bricks, layered) = (s.frame, s.cells, s.bricks, s.layered); firstPrivate = s.bricks; room = s.bricks + 64
+        func own<T>(_ p: UnsafeMutablePointer<T>, _ n: Int, _ room: Int) -> UnsafeMutablePointer<T> { let q = UnsafeMutablePointer<T>.allocate(capacity: max(1, room)); q.initialize(from: p, count: n); return q }
+        view = s.view; view.grid = own(s.view.grid, cells, cells); view.masks = own(s.view.masks, bricks * 8, room * 8); view.info = own(s.view.info, bricks, room); view.layers = own(s.view.layers, layered * Self.layer, layered * Self.layer) }
+    deinit { view.grid.deallocate(); view.masks.deallocate(); view.info.deallocate(); view.layers.deallocate() }
+
+    /// The masks of a brick that may be written, or nil where nothing is left.
+    private func open(_ cell: Int) -> UnsafeMutablePointer<UInt64>? {
+        let id = view.grid[cell]; if id == 0 { return nil }
+        if id >= Self.own, Int(id - Self.own) >= firstPrivate { return view.masks + Int(id - Self.own) * 8 }
+        if bricks == room { room += room / 2 + 64
+            let m = UnsafeMutablePointer<UInt64>.allocate(capacity: room * 8), i = UnsafeMutablePointer<UInt32>.allocate(capacity: room)
+            m.initialize(from: view.masks, count: bricks * 8); i.initialize(from: view.info, count: bricks); view.masks.deallocate(); view.info.deallocate(); (view.masks, view.info) = (m, i) }
+        let to = view.masks + bricks * 8
+        if id < Self.own { to.initialize(repeating: .max, count: 8); view.info[bricks] = id - 1 } else { let from = Int(id - Self.own); to.initialize(from: view.masks + from * 8, count: 8); view.info[bricks] = view.info[from] }
+        view.grid[cell] = UInt32(bricks) + Self.own; bricks += 1; return to }
+
+    /// Take a cut's voxels out. `gone` counts them by height above the frame's origin.
+    func carve(_ c: Cut, gone: UnsafeMutablePointer<Int>? = nil) {
+        let r = c.reach, o = frame.origin, d = frame.dims(0), size = d &* 8
+        let y0 = max(r.low.y - o.y, 0), y1 = min(r.high.y - o.y, size.y), z0 = max(max(r.low.z, c.floor) - o.z, 0), z1 = min(r.high.z - o.z, size.z)
+        guard y0 < y1, z0 < z1 else { return }
+        for z in z0..<z1 { for y in y0..<y1 { guard let run = c.row(y + o.y, z + o.z, 0) else { continue }
+            let a = max(run.0 - o.x, 0), b = min(run.1 - o.x, size.x - 1); guard a <= b else { continue }
+            for bx in a >> 3...b >> 3 { guard let m = open(((z >> 3) * d.y + y >> 3) * d.x + bx) else { continue }
+                let from = max(a - bx * 8, 0), to = min(b - bx * 8, 7), bits = ((UInt64(1) << UInt64(to - from + 1)) - 1) << UInt64((y & 7) * 8 + from)
+                gone?[z] += (m[z & 7] & bits).nonzeroBitCount; m[z & 7] &= ~bits } } } }
+
+    /// What the renderer's Damage.floor finds: the height below which `fraction` of everything ever cut away lies.
+    func floor(_ cuts: [Cut], _ fraction: Float) -> Int {
+        guard fraction > 0, !cuts.isEmpty else { return .min }
+        let work = Shape(copy: self), n = frame.dims(0).z * 8, gone = UnsafeMutablePointer<Int>.allocate(capacity: n); gone.initialize(repeating: 0, count: n); defer { gone.deallocate() }
+        for var c in cuts { c.floor = .min; work.carve(c, gone: gone) }
+        let goal = Int((Float((0..<n).reduce(0) { $0 + gone[$1] }) * fraction).rounded(.up)); var sum = 0
+        // The renderer starts counting at the lowest brick the cuts touch, so an empty damage ends there too.
+        let start = max(0, (cuts.map(\.reach.low.z).min()! - frame.origin.z) >> 3 * 8)
+        for z in start..<max(start, n) { sum += gone[z]; if sum >= goal { return frame.origin.z + z + 1 } }
+        return frame.origin.z + n }
+
+    func has(_ v: SIMD3<Int>) -> Bool { view.has(SIMD3<Int32>(truncatingIfNeeded: v &- frame.origin)) }
+}
+
+extension Shape.View {
+    /// `c` counts from the origin.
+    @inline(__always) func inside(_ c: SIMD3<Int32>) -> Bool { c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x >> 3 < dims.x && c.y >> 3 < dims.y && c.z >> 3 < dims.z }
+    @inline(__always) func word(_ x: Int32, _ y: Int32, _ z: Int32) -> UInt32 { grid[Int((z * dims.y + y) * dims.x + x)] }
+    @inline(__always) func has(_ c: SIMD3<Int32>) -> Bool { guard inside(c) else { return false }; let id = word(c.x >> 3, c.y >> 3, c.z >> 3)
+        return id < Shape.own ? id != 0 : masks[Int(id - Shape.own) * 8 + Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 }
+    func material(_ c: SIMD3<Int32>) -> Material { let id = word(c.x >> 3, c.y >> 3, c.z >> 3); if id < Shape.own { return Material(rawValue: UInt8(max(1, id) - 1)) ?? .matte }
+        let i = info[Int(id - Shape.own)], first = Int(i >> 8), bit = UInt64((c.y & 7) * 8 + (c.x & 7))
+        for k in first..<first + Int(i >> 4 & 15) where layers[k * 9 + Int(c.z & 7)] >> bit & 1 != 0 { return Material(rawValue: UInt8(layers[k * 9 + 8])) ?? .matte }
+        return Material(rawValue: UInt8(i & 15)) ?? .matte }
+}
+
+extension LocalEdit {
+    /// Carry an edit into the voxels of one instance.
+    init(_ e: Edit, in i: Instance) { let a = Float(i.yaw & 15) * .pi / 8, c = cos(a), s = sin(a)
+        func local(_ p: SIMD3<Float>) -> SIMD3<Float> { var q = (p - i.position) * texels; q.z -= simd_dot(q.xy, i.tilt); return SIMD3(c * q.x + s * q.y, c * q.y - s * q.x, q.z) / i.scale }
+        self = switch e { case let .sphere(centre, radius, char): .sphere(centre: local(centre), radius: radius * texels / i.scale, char: char)
+            case let .box(low, high, char): .box(centre: local((low + high) / 2), half: (high - low) / 2 * texels / i.scale, yaw: -a, char: char)
+            case let .restore(f): .restore(fraction: f) } }
+}
+
+/// The solid part of the scene, told by the same changes as the renderer and cut by the same arithmetic, but owned by the simulation:
+/// asking never waits for a frame, and drawing never changes an answer. Everything is at full detail from the first question.
+///
+/// `apply` and `tick` are called between steps. In between any number of threads may ask.
+public final class SolidWorld: WorldQuery, @unchecked Sendable {
+    /// What a question reads; no references, so asking never touches a retain count.
+    private struct Solid { var view: Shape.View, pivot: SIMD3<Float>, cos, sin, scale: Float, tilt: SIMD2<Float>, low, high: SIMD3<Float>, rect: SIMD4<Int32>, id: InstanceID
+        @inline(__always) func local(_ q: SIMD3<Float>) -> SIMD3<Float> { var d = q - pivot; d.z -= d.x * tilt.x + d.y * tilt.y
+            return SIMD3(cos * d.x + sin * d.y, cos * d.y - sin * d.x, d.z) / scale - SIMD3<Float>(view.origin) }
+        @inline(__always) func turned(_ v: SIMD2<Float>) -> SIMD2<Float> { SIMD2(cos * v.x - sin * v.y, sin * v.x + cos * v.y) } }
+    private final class Model { var slabs: [Slab]?, shape: Shape?; init(_ s: [Slab]?) { slabs = s } }
+    private struct Owner { var latest: Instance, taken: Instance, base, shape: Shape, cuts: [Cut] = [], changed = -1000, takenAt = -1000, waiting = false }
+
+    private var solids: UnsafeMutablePointer<Solid>, capacity = 1024, used = 0, owners: [Owner?] = [], free: [Int] = [], rows: [InstanceID: Int] = [:], waiting: Set<InstanceID> = []
+    private var models: [ModelID: Model] = [:], shapes: [ContentHash: Weak] = [:], terrain = Terrain()
+    private struct Weak { weak var shape: Shape? }
+    private let bake: BakeFile?
+    // 2-unit cells over the simulation's whole range, +-512 units.
+    private static let side: Int32 = 512, cell: Float = 2 * texels, reach: Float = 512 * texels
+    private var cells = [[Int32]](repeating: [], count: 512 * 512)
+    private var log: [(revision: UInt64, low: SIMD3<Float>, high: SIMD3<Float>)] = [], forgotten: UInt64 = 0, batch: [Extent] = []
+    private var clock = 0
+
+    public private(set) var revision: UInt64 = 0
+    public init() { bake = BakeFile.bundled(); solids = .allocate(capacity: capacity) }
+    init(bake: BakeFile?) { self.bake = bake; solids = .allocate(capacity: capacity) }
+    deinit { solids.deallocate() }
+
+    public var count: Int { rows.count }
+    /// Instances whose newest place or model has not been taken in yet, because it keeps changing.
+    public var restless: Int { waiting.count }
+    public var isEmpty: Bool { terrain.columns == 0 }
+    /// Ground covered by terrain, in world units.
+    public var ground: (low: SIMD2<Float>, high: SIMD2<Float>) { (terrain.origin / texels, (terrain.origin + SIMD2(Float(terrain.columns), Float(terrain.rows)) * terrain.cell) / texels) }
+    public var bytes: Int { var seen = Set<ObjectIdentifier>(), n = capacity * MemoryLayout<Solid>.stride + cells.count * 8 + rows.count * 24 + terrain.surface.count * 12
+        for m in models.values { n += (m.slabs?.count ?? 0) * MemoryLayout<Slab>.stride; if let s = m.shape, seen.insert(ObjectIdentifier(s)).inserted { n += s.bytes } }
+        for case let o? in owners { for s in [o.base, o.shape] where seen.insert(ObjectIdentifier(s)).inserted { n += s.bytes } }
+        return n }
+
+    // MARK: Changes
+
+    public func apply(_ changes: [SceneChange]) {
+        guard !changes.isEmpty else { return }
+        for c in changes { switch c {
+            case let .define(id, boxes): define(id, boxes)
+            case let .put(id, i): put(id, i)
+            case let .move(id, to, yaw, _): if let r = rows[id] { var i = owners[r]!.latest; i.position = to; i.yaw = yaw; change(id, r, i) }
+            case let .remove(id): remove(id)
+            case let .edit(id, e): edit(id, e)
+            case let .terrain(origin, cell, columns, heights, paint, water): land(Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water))
+            case .lights, .sky, .plumes: break } }
+        note() }
+
+    /// One simulation step has passed.
+    public func tick() { clock += 1; guard !waiting.isEmpty else { return }
+        for id in waiting.sorted() { guard let r = rows[id] else { waiting.remove(id); continue }; let o = owners[r]!
+            if clock - o.changed >= Self.patience || clock - o.takenAt >= Self.patience && simd_distance(o.latest.position, o.taken.position) > Self.drift { take(id, r) } }
+        note() }
+    /// A fountain or a rising deck changes many times a second, and every change would rebuild the paths around it. The first change
+    /// counts at once; after that a thing must rest for half a second, or have moved further than a small step.
+    private static let patience = 15, drift: Float = 0.25
+
+    private func slabs(_ boxes: [Box]?, _ id: ModelID) -> [Slab]? { if let boxes { return boxes.compactMap(Slab.init) }; return bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs() }
+    private func define(_ id: ModelID, _ boxes: [Box]) {
+        if boxes.isEmpty { guard models.removeValue(forKey: id) != nil else { return }; for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id { remove(k) }; return }
+        let known = models[id] != nil; models[id] = Model(slabs(boxes, id))
+        if known { for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id && owners[r]!.cuts.isEmpty { change(k, r, owners[r]!.latest) } } }
+    /// Only shape and material count, so a building with other windows lit is still the same solid.
+    private func shape(_ id: ModelID) -> Shape? {
+        if models[id] == nil { models[id] = Model(slabs(nil, id)) }
+        guard let m = models[id] else { return nil }; if let s = m.shape { return s }
+        guard let slabs = m.slabs, !slabs.isEmpty else { return nil }
+        var key = ContentHash(); for s in slabs { for v in [s.low, s.high] { key.mix(UInt64(UInt16(bitPattern: v.x)) | UInt64(UInt16(bitPattern: v.y)) << 16 | UInt64(UInt16(bitPattern: v.z)) << 32) }; key.mix(s.paint >> 24 & 15) }
+        let s = shapes[key]?.shape ?? Shape(slabs); shapes[key] = Weak(shape: s); m.shape = s; m.slabs = nil; return s }
+
+    private func put(_ id: InstanceID, _ i: Instance) {
+        guard let r = rows[id] else { guard i.solid, let s = shape(i.model) else { return }
+            let r = free.popLast() ?? { if used == capacity { let p = UnsafeMutablePointer<Solid>.allocate(capacity: capacity * 2); p.moveInitialize(from: solids, count: used); solids.deallocate(); solids = p; capacity *= 2 }; used += 1; owners.append(nil); return used - 1 }()
+            rows[id] = r; owners[r] = Owner(latest: i, taken: i, base: s, shape: s); stand(id, r); return }
+        if i.solid { change(id, r, i) } else { remove(id) } }
+    private func change(_ id: InstanceID, _ r: Int, _ i: Instance) {
+        let o = owners[r]!; owners[r]!.latest = i
+        // Another model replaces the damaged copy, as the renderer's `put` does.
+        let next = i.model == o.latest.model && !o.cuts.isEmpty ? o.base : shape(i.model)
+        guard let next else { remove(id); return }
+        if i.model != o.latest.model { owners[r]!.cuts = []; }
+        let same = next === o.base && (o.cuts.isEmpty || i.model == o.latest.model) && i.position == o.taken.position && i.yaw & 15 == o.taken.yaw & 15 && i.scale == o.taken.scale && i.tilt == o.taken.tilt
+        if same { owners[r]!.waiting = false; waiting.remove(id); owners[r]!.taken = i; return }
+        let calm = clock - o.changed >= Self.patience; owners[r]!.changed = clock
+        if calm { take(id, r) } else { owners[r]!.waiting = true; waiting.insert(id) } }
+    /// Make the newest place and model count.
+    private func take(_ id: InstanceID, _ r: Int) { waiting.remove(id); lift(r); var o = owners[r]!
+        if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { owners[r] = o; rows[id] = nil; owners[r] = nil; free.append(r); return }; (o.base, o.shape) = (s, s) }
+        o.waiting = false; o.taken = o.latest; o.takenAt = clock; owners[r] = o; stand(id, r) }
+    private func remove(_ id: InstanceID) { guard let r = rows.removeValue(forKey: id) else { return }; waiting.remove(id); lift(r); owners[r] = nil; free.append(r) }
+    private func edit(_ id: InstanceID, _ e: Edit) { guard let r = rows[id] else { return }; var o = owners[r]!
+        let mine = LocalEdit(e, in: o.latest), box: (low: SIMD3<Int>, high: SIMD3<Int>)
+        if let c = Cut(mine) { if o.cuts.contains(c) { return } // The app repeats a building's blows whenever it places it again.
+            box = c.reach; if o.shape === o.base { o.shape = Shape(copy: o.base) }; o.shape.carve(c); o.cuts.append(c) }
+        else { guard case .restore(let f) = mine, !o.cuts.isEmpty else { return }; box = Damage.union(o.cuts)
+            if f >= 1 { o.cuts = []; o.shape = o.base } else { let z = o.base.floor(o.cuts, f), s = Shape(copy: o.base); for k in o.cuts.indices { o.cuts[k].floor = max(o.cuts[k].floor, z); s.carve(o.cuts[k]) }; o.shape = s } }
+        owners[r] = o; solids[r].view = o.shape.view
+        let low = pointwiseMax(box.low, o.base.frame.low), high = pointwiseMin(box.high, o.base.frame.high)
+        if low.x < high.x, low.y < high.y, low.z < high.z { batch.append(World.place(o.taken, SIMD3<Float>(low), SIMD3<Float>(high))) } }
+    private func land(_ t: Terrain) { let old = terrain; terrain = t
+        guard old.origin == t.origin, old.cell == t.cell, old.columns == t.columns, old.rows == t.rows else { for u in [old, t] where u.columns > 0 { batch.append(area(u, 0, 0, u.columns - 1, u.rows - 1)) }; return }
+        var a = SIMD2(Int.max, Int.max), b = SIMD2(-1, -1); for k in t.surface.indices where t.surface[k] != old.surface[k] { let p = SIMD2(k % t.columns, k / t.columns); a = pointwiseMin(a, p); b = pointwiseMax(b, p) }
+        if b.x >= 0 { batch.append(area(t, a.x, a.y, b.x, b.y)) } }
+    private func area(_ t: Terrain, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> Extent { Extent(low: SIMD3(t.origin + SIMD2(Float(x0), Float(y0)) * t.cell, t.lowest), high: SIMD3(t.origin + SIMD2(Float(x1 + 1), Float(y1 + 1)) * t.cell, t.highest)) }
+
+    private func stand(_ id: InstanceID, _ r: Int) { let o = owners[r]!, i = o.taken, a = Float(i.yaw & 15) * .pi / 8, f = o.base.frame, e = World.place(i, SIMD3<Float>(f.low), SIMD3<Float>(f.high))
+        func at(_ v: Float) -> Int32 { Int32(max(0, min(Float(Self.side - 1), ((v + Self.reach) / Self.cell).rounded(.down)))) }
+        let rect = SIMD4(at(e.low.x), at(e.low.y), at(e.high.x), at(e.high.y))
+        (solids + r).initialize(to: Solid(view: o.shape.view, pivot: i.position * texels, cos: cos(a), sin: sin(a), scale: i.scale, tilt: i.tilt, low: e.low, high: e.high, rect: rect, id: id))
+        for y in rect.y...rect.w { for x in rect.x...rect.z { cells[Int(y * Self.side + x)].append(Int32(r)) } }
+        batch.append(e) }
+    private func lift(_ r: Int) { let s = solids[r]; for y in s.rect.y...s.rect.w { for x in s.rect.x...s.rect.z { cells[Int(y * Self.side + x)].removeAll { $0 == Int32(r) } } }
+        batch.append(Extent(low: s.low, high: s.high)) }
+
+    /// Turn what this batch touched into a few regions.
+    private func note() { guard !batch.isEmpty else { return }
+        if batch.count > 64 { batch = [batch.reduce(into: Extent()) { $0.add($1) }] }
+        var out: [Extent] = []
+        for var e in batch { while let k = out.firstIndex(where: { $0.meets(e) }) { e.add(out.remove(at: k)) }; out.append(e) }
+        batch.removeAll(keepingCapacity: true); revision += 1
+        for e in out { log.append((revision, e.low / texels, e.high / texels)) }
+        if log.count > 1024 { let cut = log.count - 512; forgotten = log[cut - 1].revision; log.removeFirst(cut) } }
+    /// Older than the memory of changes: everything may differ.
+    public func dirty(since r: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] {
+        if r < forgotten { return [(SIMD3(repeating: -512), SIMD3(repeating: 512))] }
+        return log.filter { $0.revision > r }.map { ($0.low, $0.high) } }
+
+    // MARK: Questions
+
+    @inline(__always) private static func slot(_ v: Float) -> Int32 { Int32(max(0, min(511, ((v + reach) / cell).rounded(.down)))) }
+    @inline(__always) private func near(_ q: SIMD2<Float>, _ visit: (UnsafePointer<Solid>) -> Bool) {
+        cells.withUnsafeBufferPointer { c in c[Int(Self.slot(q.y) * Self.side + Self.slot(q.x))].withUnsafeBufferPointer { for r in $0 { let s = UnsafePointer(solids + Int(r)); if q.x >= s.pointee.low.x, q.x <= s.pointee.high.x, q.y >= s.pointee.low.y, q.y <= s.pointee.high.y, visit(s) { return } } } } }
+    @inline(__always) private static func down(_ v: SIMD3<Float>) -> SIMD3<Int32> { SIMD3<Int32>(v.rounded(.down)) }
+
+    public func isSolid(_ p: SIMD3<Float>) -> Bool { let q = p * texels; if let g = terrain.height(q.xy), q.z < g.x { return true }
+        var hit = false; near(q.xy) { s in if q.z >= s.pointee.low.z, q.z <= s.pointee.high.z, s.pointee.view.has(Self.down(s.pointee.local(q))) { hit = true }; return hit }; return hit }
+
+    /// Inside a solid the answer is `p.z` itself.
+    public func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { let q = p * texels
+        var best = terrain.height(q.xy).map { min($0.x, q.z) } ?? -.infinity, who: InstanceID?
+        near(q.xy) { s in guard s.pointee.low.z <= q.z, s.pointee.high.z > best else { return false }
+            let l = s.pointee.local(q), v = s.pointee.view, c = Self.down(SIMD3(l.x, l.y, min(l.z, 1e6)))
+            guard c.x >= 0, c.y >= 0, c.x >> 3 < v.dims.x, c.y >> 3 < v.dims.y, c.z >= 0 else { return false }
+            var z = min(c.z, v.dims.z * 8 - 1); let bit = UInt64((c.y & 7) * 8 + (c.x & 7))
+            while z >= 0 { let id = v.word(c.x >> 3, c.y >> 3, z >> 3); if id == 0 { z = (z >> 3) * 8 - 1; continue }
+                if id >= Shape.own { let m = v.masks + Int(id - Shape.own) * 8; var k = z & 7; while k >= 0, m[Int(k)] >> bit & 1 == 0 { k -= 1 }; if k < 0 { z = (z >> 3) * 8 - 1; continue }; z = (z >> 3) * 8 + k }
+                let d = q.xy - s.pointee.pivot.xy, top = z == c.z ? q.z : min(q.z, (Float(z + 1 + v.origin.z)) * s.pointee.scale + s.pointee.pivot.z + simd_dot(d, s.pointee.tilt))
+                if top > best || top == best && who.map({ s.pointee.id < $0 }) ?? true { best = top; who = s.pointee.id }
+                break }
+            return false }
+        return (z: best == q.z ? p.z : best / texels, instance: who) }
+
+    /// The water's surface where nothing solid stands in it.
+    public func water(at p: SIMD2<Float>) -> Float? { let q = p * texels
+        guard let g = terrain.height(q), g.y > g.x else { return nil }
+        let at = SIMD3(q, g.y - 0.5); var dry = false
+        near(q) { s in if at.z >= s.pointee.low.z, at.z <= s.pointee.high.z, s.pointee.view.has(Self.down(s.pointee.local(at))) { dry = true }; return dry }
+        return dry ? nil : g.y / texels }
+
+    /// The simulation points at nothing.
+    public func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)? { nil }
+
+    public func trace(from a: SIMD3<Float>, to b: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>, material: Material, instance: InstanceID)? {
+        let p = a * texels, d = (b - a) * texels; guard d != .zero || isSolid(a) else { return nil }
+        var best: Float = 2, normal = SIMD3<Float>(0, 0, 1), material = Material.meadow, id = InstanceID.max
+        if let g = overLand(p, d) { (best, normal, material) = g }
+        // Walk the cells the line crosses. A solid is asked in the first cell of its rectangle the line comes to.
+        var x = Self.slot(p.x), y = Self.slot(p.y), last = SIMD2<Int32>(-1, -1)
+        let ex = Self.slot(p.x + d.x), ey = Self.slot(p.y + d.y), sx: Int32 = d.x > 0 ? 1 : -1, sy: Int32 = d.y > 0 ? 1 : -1
+        cells.withUnsafeBufferPointer { cells in while true {
+            cells[Int(y * Self.side + x)].withUnsafeBufferPointer { for r in $0 { let s = UnsafePointer(solids + Int(r)), e = s.pointee.rect
+                if last.x >= e.x, last.x <= e.z, last.y >= e.y, last.y <= e.w { continue }
+                if let h = Self.cross(s, p, d, best) , h.t < best || s.pointee.id < id { best = h.t; id = s.pointee.id; material = s.pointee.view.material(h.at)
+                    switch h.axis { case 0: normal = SIMD3(s.pointee.turned(SIMD2(h.sign, 0)), 0); case 1: normal = SIMD3(s.pointee.turned(SIMD2(0, h.sign)), 0)
+                        case 2: normal = simd_normalize(SIMD3(-s.pointee.tilt * h.sign, h.sign)); default: normal = SIMD3(0, 0, 1) } } } }
+            if x == ex && y == ey { break }; last = SIMD2(x, y)
+            let tx = x == ex ? .infinity : ((Float(x + (sx > 0 ? 1 : 0)) * Self.cell - Self.reach) - p.x) / d.x, ty = y == ey ? .infinity : ((Float(y + (sy > 0 ? 1 : 0)) * Self.cell - Self.reach) - p.y) / d.y
+            if min(tx, ty) > best { break }
+            if tx < ty { x += sx } else { y += sy } } }
+        return best <= 1 ? (a + (b - a) * best, normal, material, id) : nil }
+
+    /// First voxel of one solid along p + d t, no later than `limit`.
+    private static func cross(_ s: UnsafePointer<Solid>, _ p: SIMD3<Float>, _ d: SIMD3<Float>, _ limit: Float) -> (t: Float, axis: Int, sign: Float, at: SIMD3<Int32>)? {
+        let a = s.pointee.local(p), v = s.pointee.view, size = v.dims &* 8, end = s.pointee.local(p + d), r = end - a
+        var t: Float = 0, out = min(1, limit), axis = -1; let far = SIMD3<Float>(size)
+        for k in 0..<3 { if abs(r[k]) < 1e-7 { if a[k] < 0 || a[k] >= far[k] { return nil }; continue }
+            var u = -a[k] / r[k], w = (far[k] - a[k]) / r[k]; if u > w { swap(&u, &w) }; if u > t { t = u; axis = k }; out = min(out, w); if t > out { return nil } }
+        var c = down(a + r * t); for k in 0..<3 { c[k] = min(max(c[k], 0), size[k] - 1) }
+        if axis >= 0 { c[axis] = r[axis] > 0 ? 0 : size[axis] - 1 }
+        /// Leave the box of voxels lo ..< lo + n through its nearest face.
+        @inline(__always) func leave(_ lo: SIMD3<Int32>, _ n: Int32) { var next = Float.infinity, k = 0
+            for i in 0..<3 where abs(r[i]) >= 1e-7 { let u = (Float(r[i] > 0 ? lo[i] + n : lo[i]) - a[i]) / r[i]; if u < next { next = u; k = i } }
+            if next == .infinity { t = .infinity; return }
+            t = max(t, next); axis = k; if n > 1 { let q = down(a + r * t); for i in 0..<3 where i != k { c[i] = min(max(q[i], lo[i]), lo[i] + n - 1) } }
+            c[k] = r[k] > 0 ? lo[k] + n : lo[k] - 1 }
+        while t <= out, c.x >= 0, c.y >= 0, c.z >= 0, c.x < size.x, c.y < size.y, c.z < size.z {
+            let id = v.word(c.x >> 3, c.y >> 3, c.z >> 3); if id == 0 { leave((c &>> 3) &* 8, 8); continue }
+            if id < Shape.own || v.masks[Int(id - Shape.own) * 8 + Int(c.z & 7)] >> UInt64((c.y & 7) * 8 + (c.x & 7)) & 1 != 0 { return (t, axis, axis < 0 ? 1 : r[axis] > 0 ? -1 : 1, c) }
+            leave(c, 1) }
+        return nil }
+
+    /// Terrain is a field of flat columns.
+    private func overLand(_ p: SIMD3<Float>, _ d: SIMD3<Float>) -> (Float, SIMD3<Float>, Material)? {
+        guard terrain.columns > 0, min(p.z, p.z + d.z) < terrain.highest else { return nil }
+        let size = SIMD2(Float(terrain.columns), Float(terrain.rows)), a = (p.xy - terrain.origin) / terrain.cell, r = d.xy / terrain.cell
+        var t: Float = 0, out: Float = 1, axis = -1
+        for k in 0..<2 { if r[k] == 0 { if a[k] < 0 || a[k] >= size[k] { return nil }; continue }
+            var u = -a[k] / r[k], w = (size[k] - a[k]) / r[k]; if u > w { swap(&u, &w) }; if u > t { t = u; axis = k }; out = min(out, w); if t > out { return nil } }
+        let q = a + r * t; var x = min(max(Int(q.x.rounded(.down)), 0), terrain.columns - 1), y = min(max(Int(q.y.rounded(.down)), 0), terrain.rows - 1)
+        while t <= out, x >= 0, y >= 0, x < terrain.columns, y < terrain.rows { let k = y * terrain.columns + x, h = terrain.surface[k].x
+            let tx = r.x == 0 ? .infinity : (Float(r.x > 0 ? x + 1 : x) - a.x) / r.x, ty = r.y == 0 ? .infinity : (Float(r.y > 0 ? y + 1 : y) - a.y) / r.y, next = min(tx, ty)
+            func made() -> Material { Material(rawValue: UInt8(terrain.paint[k] >> 24)) ?? .meadow }
+            if p.z + d.z * t < h { return (t, axis < 0 ? SIMD3(0, 0, 1) : axis == 0 ? SIMD3(r.x > 0 ? -1 : 1, 0, 0) : SIMD3(0, r.y > 0 ? -1 : 1, 0), made()) }
+            if d.z < 0 { let u = (h - p.z) / d.z; if u <= min(next, out) { return (max(u, t), SIMD3(0, 0, 1), made()) } }
+            if next == .infinity { break }
+            t = max(t, next); if tx < ty { x += r.x > 0 ? 1 : -1; axis = 0 } else { y += r.y > 0 ? 1 : -1; axis = 1 } }
+        return nil }
+
+    /// On a tilted deck, distance is measured in the deck's own upright frame.
+    public func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? {
+        let r = radius * texels, slack = 0.001 * texels; var p = foot * texels, moved = false
+        for _ in 0..<8 { var push = SIMD3<Float>.zero, depth: Float = 0; let z0 = p.z + r, z1 = max(z0, p.z + height * texels - r)
+            let x0 = Self.slot(p.x - r), x1 = Self.slot(p.x + r), y0 = Self.slot(p.y - r), y1 = Self.slot(p.y + r)
+            cells.withUnsafeBufferPointer { cells in for y in y0...y1 { for x in x0...x1 { cells[Int(y * Self.side + x)].withUnsafeBufferPointer { for n in $0 { let s = UnsafePointer(solids + Int(n)), e = s.pointee.rect
+                guard x == max(e.x, x0), y == max(e.y, y0), p.x + r > s.pointee.low.x, p.x - r < s.pointee.high.x, p.y + r > s.pointee.low.y, p.y - r < s.pointee.high.y, z1 + r > s.pointee.low.z, z0 - r < s.pointee.high.z else { continue }
+                if let o = Self.press(s, p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push } } } } } }
+            if let o = pressLand(p, z0, z1, r, max(depth, slack)) { depth = o.depth; push = o.push }
+            if let g = terrain.height(p.xy)?.x, p.z < g - slack, g - p.z > depth { depth = g - p.z; push = SIMD3(0, 0, depth) }
+            if depth <= 0 { break }; p += push; moved = true }
+        return moved ? p / texels : nil }
+
+    /// How far an upright capsule reaches into one solid, if deeper than `least`, and the way out.
+    private static func press(_ s: UnsafePointer<Solid>, _ p: SIMD3<Float>, _ z0: Float, _ z1: Float, _ r: Float, _ least: Float) -> (depth: Float, push: SIMD3<Float>)? {
+        let k = s.pointee.scale, v = s.pointee.view, a = s.pointee.local(SIMD3(p.xy, z0)), top = a.z + (z1 - z0) / k, R = r / k, size = v.dims &* 8
+        let lo = pointwiseMax(down(a - R), .zero), hi = pointwiseMin(down(SIMD3(a.x, a.y, top) + R), size &- 1); guard lo.x <= hi.x, lo.y <= hi.y, lo.z <= hi.z else { return nil }
+        var best = (r - least) / k; guard best > 0 else { return nil }; best *= best
+        var away = SIMD3<Float>.zero, found = false
+        @inline(__always) func gap(_ x: Float, _ lo: Float, _ n: Float) -> Float { x < lo ? x - lo : x > lo + n ? x - lo - n : 0 }
+        @inline(__always) func rise(_ lo: Float, _ n: Float) -> Float { lo + n < a.z ? a.z - lo - n : lo > top ? top - lo : 0 }
+        search: for bz in lo.z >> 3...hi.z >> 3 { let gz = rise(Float(bz * 8), 8); if gz * gz >= best { continue }
+            for by in lo.y >> 3...hi.y >> 3 { let gy = gap(a.y, Float(by * 8), 8); if gz * gz + gy * gy >= best { continue }
+                for bx in lo.x >> 3...hi.x >> 3 { let id = v.word(bx, by, bz); if id == 0 { continue }
+                    let gx = gap(a.x, Float(bx * 8), 8), d = gx * gx + gy * gy + gz * gz; if d >= best { continue }
+                    if id < Shape.own { best = d; away = SIMD3(gx, gy, gz); found = true; if d == 0 { break search }; continue }
+                    let m = v.masks + Int(id - Shape.own) * 8
+                    for z in 0..<8 where m[z] != 0 { let dz = rise(Float(bz * 8 + Int32(z)), 1); if dz * dz >= best { continue }
+                        for y in 0..<8 { var row = m[z] >> UInt64(y * 8) & 255; if row == 0 { continue }; let dy = gap(a.y, Float(by * 8 + Int32(y)), 1), side = dz * dz + dy * dy; if side >= best { continue }
+                            while row != 0 { let x = row.trailingZeroBitCount; row &= row - 1; let dx = gap(a.x, Float(bx * 8 + Int32(x)), 1), d = side + dx * dx; if d < best { best = d; away = SIMD3(dx, dy, dz); found = true } } } }
+                    if found, best == 0 { break search } } } }
+        guard found else { return nil }
+        if best > 0 { let l = best.squareRoot(), depth = r - l * k; away = away / l * depth; return (depth, SIMD3(s.pointee.turned(away.xy), away.z)) }
+        // The middle is inside: leave sideways by the shortest way that frees the whole height.
+        let c = down(a), z = max(0, down(SIMD3(0, 0, a.z)).z)...max(0, max(down(SIMD3(0, 0, a.z)).z, min(size.z - 1, down(SIMD3(0, 0, top)).z)))
+        func blocked(_ x: Int32, _ y: Int32) -> Bool { var h = z.lowerBound; while h <= z.upperBound { if v.has(SIMD3(x, y, h)) { return true }; h += v.inside(SIMD3(x, y, h)) && v.word(x >> 3, y >> 3, h >> 3) == 0 ? 8 - h & 7 : 1 }; return false }
+        var way = SIMD2<Float>.zero, far = Float.infinity
+        for d in [SIMD2<Int32>(-1, 0), SIMD2(1, 0), SIMD2(0, -1), SIMD2(0, 1)] { var q = SIMD2(c.x, c.y), n: Float = 0; let ax = d.x != 0 ? 0 : 1, first = (d.x + d.y) > 0 ? Float(q[ax] + 1) - a[ax] : a[ax] - Float(q[ax])
+            while n < 4096, first + n < far { q &+= d; if !blocked(q.x, q.y) { if first + n < far { far = first + n; way = SIMD2(Float(d.x), Float(d.y)) }; break }; n += 1 } }
+        let depth = far * k + r; return (depth, SIMD3(s.pointee.turned(way) * depth, 0)) }
+
+    /// Columns of land beside the body push like walls; the one under its middle lifts it.
+    private func pressLand(_ p: SIMD3<Float>, _ z0: Float, _ z1: Float, _ r: Float, _ least: Float) -> (depth: Float, push: SIMD3<Float>)? {
+        guard terrain.columns > 0, z0 - r < terrain.highest else { return nil }
+        let a = (p.xy - terrain.origin) / terrain.cell, w = r / terrain.cell, x0 = max(0, Int((a.x - w).rounded(.down))), x1 = min(terrain.columns - 1, Int((a.x + w).rounded(.down))), y0 = max(0, Int((a.y - w).rounded(.down))), y1 = min(terrain.rows - 1, Int((a.y + w).rounded(.down)))
+        guard x0 <= x1, y0 <= y1 else { return nil }; var best = r - least, away = SIMD3<Float>.zero; guard best > 0 else { return nil }; let first = best
+        for y in y0...y1 { for x in x0...x1 { let h = terrain.surface[y * terrain.columns + x].x; if h <= z0 - r { continue }
+            let low = terrain.origin + SIMD2(Float(x), Float(y)) * terrain.cell, d = SIMD3(p.xy - simd_clamp(p.xy, low, low + terrain.cell), max(0, z0 - h)), l = simd_length(d); if l > 0, l < best { best = l; away = d } } }
+        return best < first ? (r - best, away / best * (r - best)) : nil }
+}

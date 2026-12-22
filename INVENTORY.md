@@ -14,7 +14,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 |---|---|---|---|---|---|---|---|
 | Hills and cut cliff faces | `compose.stationary` | M `terrain.*` chunk keys | chunk origin | no | Plan | `ground` | sent |
 | Street level, river bed, canyon floor | `CityGroundPlatePainter` | heights 0.5 u | grid | no | Plan | `terrain` | sent |
-| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles, ledge tops included | world | no | Plan | `canyon` | sent; seen in renders |
+| Canyon boulders, conifers, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.boulder.*`; plants are the woodland's `tree.voxel.pine*` and `tree.voxel.shrub.0-2` | world | no | Plan | `canyon` | sent; seen in renders |
 | Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; seen in renders |
 | Canyon and river water, foam, shelves, glints | `drawRiver`, `river`, `glints`, `drawBayGlints`, `drawCanyonReceivers` | terrain water | cell | Clock | Plan | `terrain` | effect |
 | Fields, roads, kerbs, parking marks, hospital apron, river stones, lilies | `drawFieldParcels`, `drawRoadNetwork`, `drawParkingBays`, `drawHospitalAprons`, `drawCityDetail` | | | no | Plan | | ink |
@@ -24,7 +24,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Burnt, bent, felled trees and logs | `drawVoxelTree` | V `<species>.h.f.c.b`, `log.*` | same | World | World | `tree` | sent |
 | Plot trees, succession trees, island trees | `forEachPlotTree`, `treeCasts`, `part("tree")` | M species | plot | as above | Snap | `tree` | sent |
 | Boulders, reeds, picnic lantern on the shore | `enqueueShoreline`, `place` (CityVoxelWorld) | M/V `shore.*` | feature | lamp step | Plan | `waterside` | sent |
-| River reed stems | `drawRiverReeds` | M `river.reeds.*`, one per clump | river edge | no | Plan | `reeds` | sent; they do not sway |
+| River reed stems | `drawRiverReeds` | M `shore.reeds.0-2`, shared with the shore | river edge | no | Plan | `reeds` | sent; they do not sway |
 | Decals: scorch, blood, moss, gouge, flood | `drawWorldDecals`, `drawPlotDecals` | paths | cell | World | World | | gap: Host ink has no decals yet |
 | Puddles, ripples, ice, meadow wind, court wind | `drawMoodGround`, `drawMeadowWind`, `drawCourtWind` | paths | | Clock | World | | gap: ink or effect, undecided |
 | Cloud shadows, shroud, chasm mist | `drawCloudShadows`, `drawShroud`, `drawChasmMist` | | | wind | World | `sky` | effect for shroud; cloud shadows are a gap |
