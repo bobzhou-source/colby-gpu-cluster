@@ -39,7 +39,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], marked: Set<InstanceID> = []
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report() }
-    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool, burst: Int
+    private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
 
     // Only on `queue`.
     private let solids: SolidWorld
@@ -106,6 +106,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     /// Without `automatic`: take every step up to now, and return when they are done.
     public func catchUp() { queue.sync { beat() } }
+    /// Without `automatic`: come alive and take one step, however long that takes.
+    public func stepOnce() { queue.sync { let all = burst; burst = 1; beat(); burst = all } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
         typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?)

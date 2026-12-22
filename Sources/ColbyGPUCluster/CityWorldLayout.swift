@@ -5508,6 +5508,20 @@ extension CityEngineFeed {
   @MainActor static func writeModels(of snapshot: ClusterSnapshot, live: Bool, to url: URL) throws -> String { let list = try live ? liveModels(snapshot) : shippedModels(snapshot)
     try BoxList.write(list, to: url)
     return "\(list.count) models, \(list.reduce(0) { $0 + $1.boxes.count }) boxes, wrote \(url.path)" }
+  /// Survey the ground of this snapshot's city and leave it where the app will look, then open the city again from that file.
+  /// Throws when the file is not used, so an installer never ships a slow first opening unnoticed.
+  @MainActor static func writeGround(of snapshot: ClusterSnapshot, to folder: URL) throws -> String {
+    let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape), sim = CityWorldSimulation(), date = snapshot.generatedAt
+    sim.reconcile(scape: scape, date: date, reduceMotion: false, observation: snapshot.fixtureObservation())
+    let sample = CityPalette.frame(date: date, demo: false, dayFraction: 0.5).sample
+    let input = Input(scape: scape, paths: paths, frame: sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: false), sample: sample, stages: sim.stages, date: date)
+    let scene = CityEngineFeed().update(input), land = ground(input), told = truth(input)
+    func open() -> SimDriver { var hooks = SimDriver.Hooks(now: { CACurrentMediaTime() }) { _, _, _ in }; hooks.cache = folder
+      let life = SimDriver(hooks, automatic: false); life.post(scene, whole: true); life.tell(told); life.settle(on: land); life.show(); life.stepOnce(); return life }
+    let first = open(); first.save(); let again = open()
+    guard again.report().recalled else { throw GroundRefused() }
+    return "first opening: \(first.opening)\nnext opening: \(again.opening)\nwrote \(folder.path)" }
+  struct GroundRefused: LocalizedError { var errorDescription: String? { "the ground just written was not used by the next opening" } }
   struct TornNames: LocalizedError { let names: [ModelID]; var errorDescription: String? { "\(names.count) names mean different boxes in one city: \(names.prefix(12).joined(separator: ", "))" } }
   private static func list(_ models: [ModelID: [VoxelEngine.Box]], torn: Set<ModelID>) throws -> ModelList { var models = models
     guard torn.isEmpty else { throw TornNames(names: torn.sorted()) }

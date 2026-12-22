@@ -355,7 +355,7 @@ public final class CrowdWorld: Simulation {
         life = Life(capacity: capacity, low: low, high: high, revision: solids.revision)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         // Opening asks the bricks about every cell of the city, with every core there is. The answers do not depend on how many.
-        let clock = ContinuousClock(), start = clock.now, all = Workers(count: max(threads, ProcessInfo.processInfo.activeProcessorCount))
+        let clock = ContinuousClock(), start = clock.now, all = Workers(count: 1) // One core until asking from all of them gives the same ground every time.
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
         let known = survey.flatMap { Self.recall($0, low: low, high: high, streets: streets, surface: blank) }
         streetPoints = streets; bounds = high; recalled = known != nil
@@ -365,11 +365,11 @@ public final class CrowdWorld: Simulation {
             // An island that moved touches nothing the walk could go on from, so it starts again from every known point.
             if !changed.isEmpty { _ = footing.extend(solids, from: streets) }
         }
-        footing.workers = workers; let grounded = clock.now
+        let grounded = clock.now
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
         let surface = known?.1 ?? blank(); surface.workers = all
         if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
-        surface.workers = workers; let surfaced = clock.now
+        let surfaced = clock.now
         paths = Fields(surface: surface)
         opening = (Self.ms(grounded - start), Self.ms(surfaced - grounded), Self.ms(clock.now - surfaced))
         traits = .allocate(capacity: 256); for k in 0..<256 { (traits + k).initialize(to: BodyKind(rawValue: UInt8(k)).map(Trait.of) ?? Trait()) }
