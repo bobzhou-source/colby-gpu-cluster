@@ -367,6 +367,7 @@ public final class CrowdWorld: Simulation {
         }
         if solids.revision != seenRevision {
             for r in solids.dirty(since: seenRevision) { footing.rebake(solids, low: [r.low.x, r.low.y], high: [r.high.x, r.high.y]) }
+            footing.homeward()
             seenRevision = solids.revision; mood.survey(footing); streams.survey(footing)
         }
         paths.refresh(solids, work: Self.pathWork)
