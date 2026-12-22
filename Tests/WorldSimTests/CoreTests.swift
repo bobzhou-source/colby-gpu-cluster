@@ -22,4 +22,166 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(held.allSatisfy(store.contains))
         XCTAssertFalse(gone.contains(where: store.contains))
     }
+
+    // MARK: A small city with everything going on
+
+    private func world(_ box: BoxWorld, threads: Int = 1, capacity: Int = 8000) -> CrowdWorld {
+        CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: capacity, threads: threads)
+    }
+    private func truth(_ box: BoxWorld, _ people: Int) -> Truth {
+        var t = Truth()
+        t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: people / 40, atWork: 0, low: p.low, high: p.high) }
+        return t
+    }
+    /// Outbreak, giant, a breached wall and a changed headcount, on a fixed timetable.
+    private func eventful(_ step: Int, _ box: BoxWorld, _ base: Truth) -> SimInput {
+        var input = SimInput(truth: base)
+        switch step {
+        case 60: input.cues = [.outbreak(at: [40, 23, 0], count: 900)]
+        case 200: input.cues = [.kaiju(target: 5)]
+        case 400: box.apply(.sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true), to: BoxWorld.twoStoreyID)
+        case 1500: input.cues = [.calm]
+        case 1700: input.cues = [.outbreak(at: [158, 230, 0], count: 600), .kaiju(target: 9)]
+        default: break
+        }
+        if step >= 900 { for k in 0..<10 { input.truth.machines[k].residents = 40 } }
+        return input
+    }
+
+    func testTheSameInputGivesTheSameHistoryOnAnyNumberOfThreads() {
+        func run(threads: Int) -> [UInt64] {
+            let box = BoxWorld(), w = world(box, threads: threads), base = truth(box, 2400)
+            return (0..<3000).map { w.step(eventful($0, box, base)); return w.stateHash }
+        }
+        let one = run(threads: 1)
+        XCTAssertEqual(Set(one).count, 3000, "the world stood still")
+        for threads in [1, 2, 4] {
+            let other = run(threads: threads)
+            XCTAssertNil(zip(one, other).enumerated().first { $0.element.0 != $0.element.1 }?.offset, "first differing step, \(threads) threads")
+        }
+    }
+
+    func testNobodyIsEverInsideASolid() {
+        let box = BoxWorld(), w = world(box), base = truth(box, 3600), c = w.store.columns
+        var inside = 0, tight = 0, flights = 0
+        for step in 0..<1500 {
+            w.step(eventful(step, box, base))
+            if step % 100 == 50 { w.impulse(at: [80, 95, 0], radius: 9, strength: 7) }
+            guard step % 3 == 0 else { continue }
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+                let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
+                if box.isSolid(p + [0, 0, 0.3]) { inside += 1 }
+                if c.flags[i].contains(.airborne) { flights += 1; continue }
+                if c.flags[i].contains(.stray) { continue }
+                if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1 }
+            }
+        }
+        XCTAssertEqual(inside, 0); XCTAssertEqual(tight, 0)
+        XCTAssertGreaterThan(flights, 1000)
+    }
+
+    func testLookingChangesOnlyThePicture() {
+        let box = BoxWorld(), other = BoxWorld(), watched = world(box), unseen = world(other), base = truth(box, 3600)
+        var moved = 0
+        for step in 0..<600 {
+            let at = SIMD2(Float(step % 200), 20 + Float(step % 60))
+            watched.focus = step % 7 == 0 ? nil : (at, at + 40)
+            watched.step(eventful(step, box, base)); unseen.step(eventful(step, other, base))
+            let a = watched.withCrowd { Array($0) }, b = unseen.withCrowd { Array($0) }
+            XCTAssertEqual(a.count, b.count)
+            for (p, q) in zip(a, b) where p != q {
+                moved += 1
+                XCTAssertLessThanOrEqual(max(abs(Int(p.x) - Int(q.x)), abs(Int(p.y) - Int(q.y))), 14, "drawn more than a shoulder away")
+                XCTAssertEqual(p.kind, q.kind); XCTAssertEqual(p.posture, q.posture); XCTAssertEqual(p.generation, q.generation)
+            }
+            guard watched.stateHash == unseen.stateHash else { return XCTFail("history changed at step \(step)") }
+        }
+        XCTAssertGreaterThan(moved, 0, "the window did nothing")
+    }
+
+    func testFiveThousandCrossOneBridgeAndItClears() {
+        let box = BoxWorld(), w = world(box), c = w.store.columns
+        for x: Float in [40, 80, 119, 158] { w.addSpot([x, 175, 0]); w.addSpot([x, 205, 0]) }
+        for i in 0..<5000 { let id = w.spawn(.civilian, near: [80, 50, 0], spread: 37); c.goal[Int(id!.index)] = UInt16(i % 8) }
+        func count(_ where: (Float) -> Bool) -> Int { (0..<w.store.rows).reduce(0) { $0 + (`where`(c.place[$1].y) ? 1 : 0) } }
+        XCTAssertEqual(count { $0 < 97 }, 5000)
+        var least = Int.max, before = 0
+        for minute in 1...25 {
+            for _ in 0..<1800 { w.step(SimInput(truth: Truth())) }
+            let over = count { $0 > 153 }
+            print("bridge: minute \(minute), \(over) across, \(count { $0 >= 97 && $0 <= 153 }) on it")
+            if minute > 2, over < 4800 { least = min(least, over - before) }; before = over
+            if over == 5000 { break }
+        }
+        XCTAssertEqual(before, 5000); XCTAssertGreaterThan(least, 200, "fewer than 200 in some minute between the first arrivals and the last")
+    }
+
+    func testEveryGigabyteIsOnePersonAndTheatreAddsNone() {
+        let box = BoxWorld(), w = world(box); var input = SimInput(truth: truth(box, 2000))
+        func people() -> Int { (0..<w.store.rows).reduce(0) { $0 + (w.store.columns.flags[$1].contains(.alive) && w.store.columns.home[$1] != Store.none ? 1 : 0) } }
+        w.step(input); XCTAssertEqual(people(), 2000)
+        input.cues = [.outbreak(at: [40, 23, 0], count: 300)]; w.step(input); input.cues = []
+        for _ in 0..<300 { w.step(input) }
+        XCTAssertEqual(people(), 2000); XCTAssertGreaterThan(w.population, 2000)
+        input.truth.machines[3].residents = 7; input.truth.machines[4].residents = 90; w.step(input)
+        XCTAssertEqual(people(), 2000 - 43 + 40)
+        input.cues = [.calm]; w.step(input); XCTAssertEqual(w.population, 1997)
+    }
+
+    func testAnEditLeavesTheSameGroundAsAFreshLook() {
+        let box = BoxWorld(), footing = Footing(low: BoxWorld.low, high: BoxWorld.high), streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
+        footing.bake(box, from: streets)
+        func look(_ f: Footing) -> [Int32] { (0..<f.base).map { f.view.z[$0] == -.infinity ? -1 : Int32(f.view.clear[$0]) } }
+        let whole = look(footing)
+        // Open a solid house from street to street, then give it back.
+        let plot = box.plots[0], a = SIMD3(plot.low.x + 10, plot.low.y - 1, -0.0), b = SIMD3(plot.low.x + 14, plot.high.y + 1, 3)
+        box.apply(.box(low: a, high: b, char: false), to: 0)
+        footing.rebake(box, low: [a.x, a.y], high: [b.x, b.y])
+        let fresh = Footing(low: BoxWorld.low, high: BoxWorld.high); fresh.bake(box, from: streets)
+        XCTAssertNotEqual(look(footing), whole)
+        XCTAssertEqual(zip(look(footing), look(fresh)).filter { $0 != $1 }.count, 0)
+        box.apply(.restore(fraction: 1), to: 0); footing.rebake(box, low: [a.x, a.y], high: [b.x, b.y])
+        XCTAssertEqual(zip(look(footing), whole).filter { $0 != $1 }.count, 0)
+    }
+
+    func testWakingIsPlausibleAndRepeatable() {
+        func wake(_ seconds: Double) -> (UInt64, Int) {
+            let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns
+            for step in 0..<300 { w.step(eventful(step, box, base)) }
+            w.wake(after: seconds, input: SimInput(truth: base))
+            var bad = 0
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.airborne, .stray]) {
+                if box.depenetrate([c.place[i].x, c.place[i].y, c.height[i] + 0.31], radius: 0.15, height: 0.36) != nil { bad += 1 }
+            }
+            XCTAssertEqual(bad, 0)
+            return (w.stateHash, w.population)
+        }
+        XCTAssertEqual(wake(8).0, wake(8).0); XCTAssertEqual(wake(4000).0, wake(4000).0)
+        XCTAssertEqual(wake(4000).1, 2000, "after an hour the outbreak is over and everyone is home")
+    }
+
+    func testAWarmStepAllocatesNothing() throws {
+        let box = BoxWorld(), w = world(box); var input = SimInput(truth: truth(box, 3600), cues: [.outbreak(at: [40, 23, 0], count: 800), .kaiju(target: 5)])
+        w.step(input); input.cues = []
+        for _ in 0..<900 { w.step(input); w.withCrowd { _ in } }
+        let count = try Allocations.count { for _ in 0..<300 { w.step(input); w.withCrowd { _ in } } }
+        XCTAssertEqual(count, 0)
+        XCTAssertGreaterThan(try Allocations.count { _ = [UInt8](repeating: 1, count: 4096).withUnsafeBufferPointer { $0.baseAddress.hashValue } }, 0, "the counter does not count")
+    }
+}
+
+/// Counts heap allocations made by the calling thread, through the hook malloc offers to profilers.
+private enum Allocations {
+    typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
+    nonisolated(unsafe) static var made = 0, thread = pthread_self()
+
+    static func count(_ body: () -> Void) throws -> Int {
+        let hook = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger")).assumingMemoryBound(to: Logger?.self)
+        let before = hook.pointee
+        made = 0; thread = pthread_self()
+        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1 } }
+        body()
+        hook.pointee = before
+        return made
+    }
 }

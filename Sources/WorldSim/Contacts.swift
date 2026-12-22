@@ -13,6 +13,8 @@ struct Frame {
     let impulses: UnsafeMutablePointer<Impulse>, impulseCount: Int
     let paths: any Pathing, solids: any Solids
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
+    /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
+    let travel: UnsafeMutablePointer<Float>
 }
 
 /// How a kind of body moves. Units and seconds.

@@ -16,6 +16,7 @@ extension Frame {
         // Four lifelong traits: pace, the side of the street, nerve, and how close to a goal is close enough.
         let vigour = Float(me & 0xFFFF) * (1 / 65536), side = Float(me >> 16 & 0xFFFF) * (2 / 65536) - 1
         let nerve = Float(me >> 32 & 0xFFFF) * (1 / 65536), ease = Float(me >> 48) * (1 / 65536)
+        let shown = bearing(i)
         var posture = c.posture[i], way = SIMD2<Float>.zero, speed: Float = 0
 
         if c.infection[i] > 0, !trait.infected { posture = sicken(i, posture); trait = traits[Int(c.kind[i].rawValue)] }
@@ -27,7 +28,7 @@ extension Frame {
             let w = c.wish[i]
             if w != .zero {
                 let u = SIMD2(Float(w.x), Float(w.y)) * (1 / 4096); speed = simd_length(u); way = u * (1 / speed)
-                if posture == .standing, !flags.contains(.holding) { posture = .walking }
+                if posture == .standing, flags.isDisjoint(with: [.holding, .lingering]) { posture = .walking }
             }
         } else if trait.infected {
             (way, speed) = hunt(i, p, z, trait, vigour)
@@ -46,40 +47,48 @@ extension Frame {
         }
 
         // The crowd: what is around, and what lies ahead to the left and right.
-        let near = density.around(p, without: SIMD4(1, v.x, v.y, trait.infected ? 1 : 0))
+        let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
         if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4 {       // Standing about with room to spare.
             c.velocity[i] = .zero; c.posture[i] = posture; c.flags[i] = flags; return
         }
         // Well away from walls the exact distance does not matter.
         let cell = ground.cellOf(p), open = ground.clear[cell] > 330 && abs(Float(ground.z[cell]) - z) < 0.3
         let wall = open ? (d: Float(1), away: SIMD2<Float>.zero) : ground.clearance(p, z)
-        var want = SIMD2<Float>.zero
+        var want = SIMD2<Float>.zero, against: Float = 0
+        // Held up for a second or two, people turn their shoulders: they take less room and push through slowly.
+        let sidling: Float = speed > 0 && !trait.infected && flags.isDisjoint(with: [.lingering, .holding]) && posture != .running ? min(1, Float(c.timer[i]) * (1 / 15)) : 0
         if speed > 0 {
             let left = SIMD2(-way.y, way.x), ahead = p + way * (0.9 + 0.25 * speed)
             let a = density.glance(ahead + left * 0.45), b = density.glance(ahead - left * 0.45)
             @inline(__always) func trouble(_ s: SIMD4<Float>) -> Float {
                 let along = (s.y * way.x + s.z * way.y) / speed      // People already going our way are little trouble, oncoming ones a lot.
-                return max(0, s.x * 1.0 - 0.65 * max(-s.x, min(s.x, along)))
+                return max(0, s.x - 0.8 * max(-s.x, min(s.x, along)))
             }
             let ta = trouble(a), tb = trouble(b)
-            var lean = max(-0.9, min(0.9, (tb - ta) * 0.55)) + side * 0.2 * min(1, max(0, wall.d - 0.5))
-            if a.y * way.x + a.z * way.y + b.y * way.x + b.z * way.y < -0.1 { lean -= 0.18 }     // Oncoming: keep right.
+            // Oncoming people, near or further off: keep right, the more of them the more, so two streams sort into lanes.
+            let far = density.glance(p + way * 2.8 + left * 0.3)
+            let oncoming = -((a.y + b.y + far.y) * way.x + (a.z + b.z + far.z) * way.y)
+            var lean = max(-0.9, min(0.9, (tb - ta) * 0.55))
+            if oncoming > 0.05 { against = min(1, oncoming); lean -= min(0.7, 0.15 + 0.5 * oncoming) } else { lean += side * 0.2 * min(1, max(0, wall.d - 0.5)) }
             var turned = way + left * lean
             if wall.d < 0.75 {
                 let into = simd_dot(turned, wall.away)
                 if into < 0 { turned -= wall.away * into * min(1, (0.75 - wall.d) / 0.4) }
             }
             let l = simd_length(turned)
-            speed *= max(0.06, 1 - min(ta, tb) * (1 / 3.1))
+            speed *= max(0.12 + 0.33 * sidling, 1 - min(ta, tb) * (1 / 3.4))
             want = l > 1e-3 ? turned / l * speed : .zero
         }
         var u = v + (want - v) * (dt / trait.ease)
         // From high pressure to low. Overdamped: it moves a body and leaves no swing behind.
         // The second bound is what one step can settle without overshooting on this lattice.
         var give = near.slope * -min(0.10 + 0.24 * max(0, near.value.x - 1.4), 1.5 / max(1, near.value.x))
+        give *= 1 - 0.6 * sidling
+        // Among people coming the other way pressure may slow a body but never stop it, or two streams would lock.
+        if against > 0 { let back = simd_dot(give, way), most = -speed * (1 - 0.6 * against); if back < most { give += way * (most - back) } }
         let g2 = simd_length_squared(give); if g2 > 1.44 { give *= 1.2 / g2.squareRoot() }
         // Shoulder to shoulder, one is carried along.
-        if near.value.x > 1.2 { u += (SIMD2(near.value.y, near.value.z) / near.value.x - u) * min(0.12, 0.05 * (near.value.x - 1.2)) }
+        if near.value.x > 1.2, near.value.y * way.x + near.value.z * way.y >= 0 { u += (SIMD2(near.value.y, near.value.z) / near.value.x - u) * min(0.12, 0.05 * (near.value.x - 1.2)) }
         var moved = u * dt + give * dt
         if flags.contains(.fighting) { moved += SIMD2(Float(c.push[i].x), Float(c.push[i].y)) }
         let m2 = simd_length_squared(moved); if m2 > 0.0196 { moved *= 0.14 / m2.squareRoot() }
@@ -109,6 +118,12 @@ extension Frame {
     @inline(__always) func wish(_ i: Int, _ way: SIMD2<Float>, _ speed: Float) {
         let l = simd_length(way), w = l > 1e-4 ? way * (min(speed, 7.9) * 4096 / l) : .zero
         c.wish[i] = SIMD2(Int16(w.x), Int16(w.y))
+    }
+
+    /// What others see of a body's motion: how it moves, and which way it leans while it cannot.
+    @inline(__always) func bearing(_ i: Int) -> SIMD2<Float> { Self.bearing(c, i) }
+    @inline(__always) static func bearing(_ c: Columns, _ i: Int) -> SIMD2<Float> {
+        c.velocity[i] * 0.7 + SIMD2(Float(c.wish[i].x), Float(c.wish[i].y)) * (0.3 / 4096)
     }
 
     /// Yaw eases toward a direction, the short way round.
@@ -172,15 +187,21 @@ extension Frame {
         if running { posture = .walking; flags.insert(.lingering); c.timer[i] = UInt16(5 + keyed.bits(i, g, step, .linger) % 22) }
         if flags.contains(.lingering) || Int(c.goal[i]) >= spotCount {
             if c.timer[i] > 0 {
-                c.timer[i] -= 1; posture = ease > 0.8 ? .seated : .standing
-                return (.zero, 0)
+                // Nobody lingers in a crush: it wears out the pause, and they move on.
+                c.timer[i] -= min(c.timer[i], press(p) > 1.5 ? 12 : 1); posture = ease > 0.8 ? .seated : .standing
+                // Whoever stops steps aside: to the wall, leaving the middle of the street to those passing.
+                let side = ground.clearance(p, z), mine = 0.4 + 1.1 * vigour * nerve
+                return side.d > mine && side.d < 3.5 && side.away != .zero ? (-side.away, 0.4) : (.zero, 0)
             }
-            flags.remove(.lingering); errand(i, p, g)
+            flags.remove(.lingering); c.timer[i] = 0; errand(i, p, g)
         }
+        // Patience: whoever has stood in a jam for too long thinks of somewhere else to go.
+        // The same count makes them turn sideways, long before.
+        if simd_length_squared(c.velocity[i]) < 0.04 { c.timer[i] &+= 1; if c.timer[i] > 60 + UInt16(120 * nerve) { c.timer[i] = 0; errand(i, p, g) } } else if c.timer[i] > 0 { c.timer[i] -= 1 }
         posture = .walking
-        let s = spots[Int(c.goal[i])], d = SIMD2(s.at.x, s.at.y) - p, close = 0.8 + 5.5 * ease
+        let s = spots[Int(c.goal[i])], d = SIMD2(s.at.x, s.at.y) - p, close = 1 + 22 * ease * ease     // Some reach the very door, others stop within sight of it.
         if simd_length_squared(d) < close * close, abs(z - s.at.z) < 1 {
-            flags.insert(.lingering); c.timer[i] = UInt16(8 + keyed.bits(i, g, step, .linger) % 175)
+            flags.insert(.lingering); c.timer[i] = UInt16(8 + keyed.bits(i, g, step, .linger) % 700)
             return (.zero, 0)
         }
         guard let h = heading(i, p, z), h != .zero else {
@@ -191,17 +212,21 @@ extension Frame {
         return (h + SIMD2(-h.y, h.x) * sway, trait.pace * (0.65 + 0.75 * vigour))
     }
 
-    /// Two places drawn, the nearer usually taken; the first places on the list are the popular ones.
-    @inline(__always) func errand(_ i: Int, _ p: SIMD2<Float>, _ g: UInt32) {
+    /// The thickest crowd an arm's length away, on any side.
+    @inline(__always) func press(_ p: SIMD2<Float>) -> Float {
+        max(max(density.glance(p + SIMD2(1.1, 0)).x, density.glance(p - SIMD2(1.1, 0)).x), max(density.glance(p + SIMD2(0, 1.1)).x, density.glance(p - SIMD2(0, 1.1)).x))
+    }
+
+    /// Five places drawn and the easiest to get to taken, now and then a far one. Queues on the way count as distance.
+    func errand(_ i: Int, _ p: SIMD2<Float>, _ g: UInt32) {
         guard spotCount > 0 else { return }
-        let r = keyed.bits(i, g, step, .errand)
-        @inline(__always) func pick(_ b: UInt64) -> Int { let u = Float(b & 0xFFFF) * (1 / 65536); return Int(u * (0.4 + 0.6 * u) * Float(spotCount)) }
-        var a = pick(r); let b = pick(r >> 16)
-        if r >> 32 & 3 != 0 {
-            let da = simd_distance_squared(SIMD2(spots[a].at.x, spots[a].at.y), p), db = simd_distance_squared(SIMD2(spots[b].at.x, spots[b].at.y), p)
-            if db < da { a = b }
-        }
-        c.goal[i] = UInt16(a)
+        var from = 0, nearest = Float.infinity
+        for k in 0..<spotCount { let d = simd_distance_squared(SIMD2(spots[k].at.x, spots[k].at.y), p); if d < nearest { nearest = d; from = k } }
+        let r = keyed.bits(i, g, step, .errand), row = travel + from * CrowdWorld.spotLimit
+        @inline(__always) func pick(_ b: UInt64) -> Int { Int(Float(b & 0xFFF) * (1 / 4096) * Float(spotCount)) }
+        var best = pick(r)
+        if r >> 60 != 0 { for k in 1..<5 { let j = pick(r >> UInt64(12 * k)); if j != from, best == from || row[j] < row[best] { best = j } } }
+        c.goal[i] = UInt16(best)
     }
 
     /// From bite to turning, about nine seconds. The body keeps its row, its id and its looks.
@@ -232,7 +257,7 @@ public final class CrowdWorld: Simulation {
     let keyed: Keyed
     private let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: any Pathing
     private let traits: UnsafeMutablePointer<Trait>, impulses: UnsafeMutablePointer<Impulse>, spots: UnsafeMutablePointer<Spot>
-    private let poses: UnsafeMutablePointer<CrowdPose>
+    private let poses: UnsafeMutablePointer<CrowdPose>, travel: UnsafeMutablePointer<Float>
     private var impulseCount = 0, spotCount = 0, refuges = SIMD4<UInt16>.zero
     private(set) var stepCount: UInt64 = 0
     private var seenRevision: UInt64, posed = false, truth = Truth(), settled = false
@@ -244,7 +269,7 @@ public final class CrowdWorld: Simulation {
     public private(set) var events: [SimEvent] = [], details: [BodyDetail] = []
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 24, impulseLimit = 32, chunk = 256, pathWork = 9000
+    static let spotLimit = 40, impulseLimit = 32, chunk = 256, pathWork = 9000
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1) {
@@ -253,10 +278,11 @@ public final class CrowdWorld: Simulation {
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); paths = FloodPaths(footing)
         traits = .allocate(capacity: 256); for k in 0..<256 { (traits + k).initialize(to: BodyKind(rawValue: UInt8(k)).map(Trait.of) ?? Trait()) }
         impulses = .allocate(capacity: Self.impulseLimit); spots = .allocate(capacity: Self.spotLimit); poses = .allocate(capacity: capacity)
+        travel = .allocate(capacity: Self.spotLimit * Self.spotLimit); travel.initialize(repeating: 0, count: Self.spotLimit * Self.spotLimit)
         poses.initialize(repeating: CrowdPose(x: 0, y: 0, z: 0, yaw: 0, phase: 0, kind: .civilian, posture: .dead, look: 0, health: 0, generation: 0), count: capacity)
         events.reserveCapacity(256); giants.reserveCapacity(8); sieges.reserveCapacity(8)
     }
-    deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate() }
+    deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate() }
 
     /// Bytes of simulation state, all fields included.
     public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + ((paths as? FloodPaths)?.bytes ?? 0) + store.capacity * 16 }
@@ -292,12 +318,30 @@ public final class CrowdWorld: Simulation {
         lap(\.touch)
         workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.move(i) } }
         lap(\.move)
+        for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
         impulseCount = 0; stepCount += 1
+    }
+
+    /// Walk one pair of places in the mind, along the way people would take, and note how long it is and how crowded.
+    /// All pairs come round every few seconds, so errands bend around jams and broken roads.
+    private func stroll(_ turn: Int) {
+        guard spotCount > 1 else { return }
+        let a = turn / spotCount % spotCount, b = turn % spotCount, v = footing.view, d = density.view
+        guard a != b else { return }
+        var p = SIMD2(spots[a].at.x, spots[a].at.y), z = spots[a].at.z, cost: Float = 0
+        let end = SIMD2(spots[b].at.x, spots[b].at.y)
+        for _ in 0..<600 {
+            if simd_distance_squared(p, end) < 4 { break }
+            guard let h = paths.heading(from: [p.x, p.y, z], goal: spots[b].goal, size: .person), h != .zero else { cost += simd_distance(p, end) + 20; break }
+            p += h; let n = v.node(v.cellOf(p), z); if n >= 0 { z = Float(v.z[n]) }
+            let press = max(0, d.glance(p).x - 0.8); cost += 1 + 3 * press * press
+        }
+        travel[a * Self.spotLimit + b] = cost
     }
 
     private var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges)
+              mood: mood.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel)
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.
@@ -313,7 +357,7 @@ public final class CrowdWorld: Simulation {
             for k in Int(g.starts[s * binsPerStrip * g.width])..<Int(g.starts[min(g.depth, (s + 1) * binsPerStrip) * g.width]) {
                 let i = Int(g.order[k]), flags = c.flags[i]
                 if flags.contains(.airborne) { continue }
-                let p = c.place[i], v = c.velocity[i], t = traits[Int(c.kind[i].rawValue)]
+                let p = c.place[i], v = Frame.bearing(c, i), t = traits[Int(c.kind[i].rawValue)]
                 if t.mass > 100 { continue }
                 d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0))
                 if feeding {
@@ -391,7 +435,7 @@ public final class CrowdWorld: Simulation {
                 let at = anywhere ? nil : SIMD3((m.low.x + m.high.x) / 2, (m.low.y + m.high.y) / 2, m.low.z)
                 guard let id = at.map({ spawn(.civilian, near: $0, spread: max(m.high.x - m.low.x, m.high.y - m.low.y) * 0.7) }) ?? spawnAnywhere(.civilian, draw) else { break }
                 let i = Int(id.index); c.home[i] = UInt16(k)
-                if keyed.unit(i, id.generation, 0, .post) < 0.45 { c.flags[i].insert(.lingering); c.timer[i] = UInt16(keyed.bits(i, id.generation, 1, .linger) % 175) }
+                if keyed.unit(i, id.generation, 0, .post) < 0.45 { c.flags[i].insert(.lingering); c.timer[i] = UInt16(keyed.bits(i, id.generation, 1, .linger) % 700) }
                 else { frame.errand(i, c.place[i], id.generation) }
                 residents[k] += 1
             }
@@ -401,6 +445,7 @@ public final class CrowdWorld: Simulation {
 
     func addSpot(_ p: SIMD3<Float>) {
         guard spotCount < Self.spotLimit else { return }
+        for k in 0..<spotCount { let d = simd_distance(spots[k].at, p); travel[k * Self.spotLimit + spotCount] = d; travel[spotCount * Self.spotLimit + k] = d }
         (spots + spotCount).initialize(to: Spot(goal: paths.goal([p]), at: p, fear: 0)); spotCount += 1
     }
 
@@ -524,6 +569,7 @@ public final class CrowdWorld: Simulation {
         for p in [c.goal, c.home, c.timer, c.yaw, c.stride, c.look] { h = fold(h, p, n * 2) }
         h = fold(h, c.kind, n); h = fold(h, c.posture, n); h = fold(h, c.flags, n)
         h = fold(h, c.health, n); h = fold(h, c.fear, n); h = fold(h, c.infection, n)
+        h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 
@@ -541,7 +587,7 @@ public final class CrowdWorld: Simulation {
                     let r = Keyed.mix(draw &+ UInt64(t)), p = f.ground.low + SIMD2(Keyed.unit(r) * Float(f.ground.width), Keyed.unit(r << 24) * Float(f.ground.depth)) * Footing.cell, k = f.ground.cellOf(p)
                     if f.ground.z[k] > -.infinity, f.ground.clearance(p, Float(f.ground.z[k])).d >= room { c.place[i] = p; c.height[i] = Float(f.ground.z[k]); break }
                 }
-                if Keyed.unit(draw >> 3) < 0.45 { c.flags[i].insert(.lingering); c.timer[i] = UInt16(draw % 175) } else { c.flags[i].remove(.lingering); f.errand(i, c.place[i], g) }
+                if Keyed.unit(draw >> 3) < 0.45 { c.flags[i].insert(.lingering); c.timer[i] = UInt16(draw % 700) } else { c.flags[i].remove(.lingering); f.errand(i, c.place[i], g) }
                 c.posture[i] = .standing; continue
             }
             // A short absence: as far along the way as the time allowed.

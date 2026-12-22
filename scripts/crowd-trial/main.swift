@@ -47,6 +47,13 @@ final class Scene {
                 guard let id = world.spawn(.civilian, near: [80, 74, 0], spread: 60) else { continue }
                 let r = Int(id.index); world.store.columns.goal[r] = UInt16(i % 8); world.store.columns.timer[r] = 0
             }
+        case "street":      // Two streams of a thousand, back and forth through 86 units of street four wide.
+            for x: Float in [37.5, 42] { box.place(low: [x, 4, -1], high: [x + 0.5, 90, 3], material: .stone, instance: 2000) }
+            world.addSpot([40, 2, 0]); world.addSpot([40, 94, 0])
+            for i in 0..<(bodies ?? 2000) {
+                guard let id = world.spawn(.civilian, near: i % 2 == 0 ? [40, 2, 0] : [40, 94, 0], spread: 28) else { continue }
+                world.store.columns.goal[Int(id.index)] = UInt16(1 - i % 2)
+            }
         case "giant": people(bodies ?? 9000); cues = [(60, .kaiju(target: 3))]
         default: fatalError("unknown scene \(name)")
         }
@@ -130,6 +137,49 @@ func look(_ name: String, seconds: Int) {
     print(String(format: "%@ after %d s: %.0f in a press away from walls, lattice wave x %.3f y %.3f (chance %.3f), nearest neighbour p10 %.2f median %.2f | steps turning back %.2f%%, their size median %.3f | strides in step %.3f (chance %.3f), pace p10 %.2f median %.2f p90 %.2f",
         name, seconds, pressed, hypot(wave.x, wave.y), hypot(wave.z, wave.w), 1 / max(1, pressed).squareRoot(), spacing.at(0.1), spacing.at(0.5),
         100 * Double(back) / Double(max(1, moves)), size.at(0.5), simd_length(phase) / max(1, walkers), 1 / max(1, walkers).squareRoot(), paces.at(0.1), paces.at(0.5), paces.at(0.9)))
+}
+
+/// People per square unit of walkable ground, by ten-unit tile; the two busiest streets of numbers say where it jams.
+func map(_ name: String, seconds: Int) {
+    let scene = Scene(name), w = scene.world, c = w.store.columns, f = w.footing.view
+    for _ in 0..<seconds * 30 { scene.step() }
+    var n = Array(repeating: Array(repeating: 0.0, count: 20), count: 25), area = n, slow = 0, walking = 0
+    for k in 0..<f.base where f.z[k] > -.infinity { let p = f.center(k); area[Int(p.y / 10)][Int(p.x / 10)] += 0.25 }
+    for i in 0..<w.store.rows where c.flags[i].contains(.alive) { n[Int(c.place[i].y / 10)][Int(c.place[i].x / 10)] += 1
+        if !c.flags[i].contains(.lingering) { walking += 1; if simd_length(c.velocity[i]) < 0.15 { slow += 1 } } }
+    print("\(name) \(seconds) s: \(walking) walking, \(slow) of them stuck")
+    for y in 0..<25 { print((0..<20).map { area[y][$0] < 4 ? "  . " : String(format: "%4.1f", n[y][$0] / area[y][$0]) }.joined()) }
+}
+
+/// The longest anyone on an errand stays put: time spent within half a unit of one spot.
+func stuck(_ name: String, seconds: Int) {
+    let scene = Scene(name), w = scene.world, c = w.store.columns
+    var mark = Array(repeating: SIMD2<Float>.zero, count: w.store.capacity), since = Array(repeating: 0, count: w.store.capacity), worst = 0, inside = 0
+    let limit = 30 * 30; var over = Set<Int>(), passes = 0, side = Array(repeating: 0, count: w.store.capacity)
+    for t in 1...seconds * 30 { scene.step()
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+            let p = c.place[i]
+            if c.flags[i].contains(.lingering) || simd_distance(p, mark[i]) > 0.5 { mark[i] = p; since[i] = t }
+            worst = max(worst, t - since[i]); if t - since[i] > limit { over.insert(i) }
+            let s = p.y < 8 ? 1 : (p.y > 88 ? 2 : 0); if s != 0 { if side[i] != 0, side[i] != s { passes += 1 }; side[i] = s }
+        }
+        if t % 3600 == 0 { inside = (0..<w.store.rows).filter { c.place[$0].y > 8 && c.place[$0].y < 88 && abs(c.place[$0].x - 40) < 2 }.count
+            print("\(name) \(t / 30) s: longest hold-up so far \(worst / 30) s, \(over.count) people held more than 30 s, \(inside) in the street, \(passes) passages") }
+    }
+}
+
+/// The two-stream street cut across: people going up and down by half-unit column, density and mean speed along the street.
+func lanes(seconds: [Int]) {
+    let scene = Scene("street"), w = scene.world, c = w.store.columns; var t = 0
+    for s in seconds { while t < s * 30 { scene.step(); t += 1 }
+        print("street at \(s) s; columns x 38...42; number going to high y : low y, mean speed along own way")
+        for y in stride(from: 0, to: 96, by: 8) {
+            print(String(format: "y %3d ", y) + (0..<8).map { k in
+                var up = 0, down = 0, v: Float = 0
+                for i in 0..<w.store.rows where c.place[i].y >= Float(y) && c.place[i].y < Float(y + 8) && Int((c.place[i].x - 38) * 2) == k && c.place[i].x >= 38 && !c.flags[i].contains(.lingering) {
+                    let u: Float = c.goal[i] == 1 ? 1 : -1; if u > 0 { up += 1 } else { down += 1 }; v += c.velocity[i].y * u }
+                return up + down == 0 ? "      .      " : String(format: "%3d:%-3d %5.2f", up, down, v / Float(up + down)) }.joined(separator: " |"))
+        } }
 }
 
 // MARK: Pictures
@@ -231,6 +281,9 @@ let a = CommandLine.arguments
 switch a.count > 1 ? a[1] : "" {
 case "bench": a.count > 2 && a[2] == "field" ? benchField() : bench(a.count > 2 ? a[2] : "battle", bodies: a.count > 3 ? Int(a[3]) : nil, threads: a.count > 4 ? Int(a[4])! : 1)
 case "look": look(a[2], seconds: Int(a[3])!)
+case "stuck": stuck(a[2], seconds: Int(a[3])!)
+case "lanes": lanes(seconds: a[2...].compactMap(Int.init))
+case "map": map(a[2], seconds: Int(a[3])!)
 case "movie": try movie(a[2], a[3], seconds: a.count > 4 ? Int(a[4])! : 25)
 case "frames":
     let scene = Scene(a[2]), city = Canvas.city(scene.box); var n = 0
