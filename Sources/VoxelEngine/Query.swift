@@ -14,11 +14,16 @@ final class EngineQuery: WorldQuery, @unchecked Sendable {
     /// Which rays are on screen. Every frame.
     func show(_ camera: Camera, _ view: View, torus: SIMD2<Int>, rays: MTLBuffer, layer: MTLBuffer, table: [UInt16]) { lock.withLock { picture = Picture(camera: camera, view: view, torus: torus, rays: rays, layer: layer, table: table) } }
     /// What stands where. When something settled changed, and a few times a second for movers.
-    func describe(_ w: World) {
-        var s: [Solid] = [], c: [SIMD2<Int32>: [Int]] = [:], owner: [Int: UInt32] = [:]; s.reserveCapacity(w.bodies.count)
-        for b in w.bodies { owner[b.slot] = b.instance.tag; guard b.instance.solid else { continue }; let a = Float(b.instance.yaw & 15) * .pi / 8; for y in Int32((b.box.low.y / Self.cell).rounded(.down))...Int32((b.box.high.y / Self.cell).rounded(.down)) { for x in Int32((b.box.low.x / Self.cell).rounded(.down))...Int32((b.box.high.x / Self.cell).rounded(.down)) { c[SIMD2(x, y), default: []].append(s.count) } }
+    private var describing = false
+    var isBusy: Bool { lock.withLock { describing } }
+    /// Take the world as it is now. False when the last description is still being made; ask again next frame.
+    func describe(_ w: World, on queue: DispatchQueue) -> Bool { guard lock.withLock({ if describing { return false }; describing = true; return true }) else { return false }
+        let bodies = w.bodies, terrain = w.terrain; queue.async { self.make(bodies, terrain) }; return true }
+    private func make(_ bodies: [Body], _ terrain: Terrain) {
+        var s: [Solid] = [], c: [SIMD2<Int32>: [Int]] = [:], owner: [Int: UInt32] = [:]; s.reserveCapacity(bodies.count)
+        for b in bodies { owner[b.slot] = b.instance.tag; guard b.instance.solid else { continue }; let a = Float(b.instance.yaw & 15) * .pi / 8; for y in Int32((b.box.low.y / Self.cell).rounded(.down))...Int32((b.box.high.y / Self.cell).rounded(.down)) { for x in Int32((b.box.low.x / Self.cell).rounded(.down))...Int32((b.box.high.x / Self.cell).rounded(.down)) { c[SIMD2(x, y), default: []].append(s.count) } }
             s.append(Solid(id: b.id, number: b.number, tag: b.instance.tag, instance: b.instance, box: b.box, cos: cos(a), sin: sin(a))) }
-        lock.withLock { (solids, cells, terrain) = (s, c, w.terrain); self.owner = owner } }
+        lock.withLock { (solids, cells, self.terrain) = (s, c, terrain); describing = false; self.owner = owner } }
 
     private func voxel(_ s: Solid, _ p: SIMD3<Float>) -> SIMD3<Int> { var q = p - s.instance.position * texels; q.z -= simd_dot(q.xy, s.instance.tilt); let v = SIMD3(s.cos * q.x + s.sin * q.y, s.cos * q.y - s.sin * q.x, q.z) / s.instance.scale; return SIMD3(Int(v.x.rounded(.down)), Int(v.y.rounded(.down)), Int(v.z.rounded(.down))) }
     private func near(_ p: SIMD3<Float>) -> ([Solid], Terrain) { lock.withLock { ((cells[SIMD2(Int32((p.x / Self.cell).rounded(.down)), Int32((p.y / Self.cell).rounded(.down)))] ?? []).map { solids[$0] }, terrain) } }

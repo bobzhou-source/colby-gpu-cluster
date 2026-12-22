@@ -12,9 +12,10 @@ struct Extent { var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float
     /// Rectangle on the app's projected plane.
     var projected: (low: SIMD2<Float>, high: SIMD2<Float>) { let a = low / texels, b = high / texels
         return (SIMD2((a.x - b.y) * 5.5 + 250, (a.x + a.y) * 3.4 - b.z * 5.5 + 30), SIMD2((b.x - a.y) * 5.5 + 250, (b.x + b.y) * 3.4 - a.z * 5.5 + 30)) }
-    /// Everything this box can shade down to height `floor`.
-    func shadow(_ lean: SIMD2<Float>, floor: Float) -> Extent { let drop = SIMD3(lean * max(0, high.z - floor), 0)
-        return Extent(low: SIMD3(simd_min(low.xy, low.xy + drop.xy), min(low.z, floor)), high: simd_max(high, high + drop)) }
+    /// This box and everything it can shade down to height `floor`, in pieces about its own size: one box around a long shadow would be mostly empty.
+    func shaded(_ lean: SIMD2<Float>, floor: Float) -> [Extent] { let fall = max(0, high.z - floor), reach = simd_abs(lean) * fall, size = max(high.x - low.x, high.y - low.y, 36), n = min(32, max(1, Int((max(reach.x, reach.y) / size).rounded(.up)))), least = min(low.z, floor)
+        return (0..<n).map { k in let a = fall * Float(k) / Float(n), b = fall * Float(k + 1) / Float(n), p = lean * a, q = lean * b
+            return Extent(low: SIMD3(low.xy + simd_min(p, q), max(least, low.z - b)), high: SIMD3(high.xy + simd_max(p, q), high.z - a)) } }
 }
 extension SIMD3 where Scalar == Float { var xy: SIMD2<Float> { SIMD2(x, y) } }
 extension SIMD4 where Scalar == Float { var xyz: SIMD3<Float> { SIMD3(x, y, z) } }
@@ -47,9 +48,13 @@ final class World {
     private(set) var bodies: [Body] = [], index: [InstanceID: Int] = [:]
     var slots: [Slot] = [Slot()], lit: [UInt32] = [0], lamps: [Lamp] = [], sky = Sky(), plumes: [Plume] = [], terrain = Terrain()
     let store: BrickStore
-    private var free: [(slot: Int, frame: Int)] = [], numbers: [ModelID: Int] = [:], litAt: [Int: Range<Int>] = [:]
+    /// The sky the picture is lit with, and its table. It follows `sky` in steps just too small to see, because each step lights the whole view again.
+    private(set) var drawn = Sky(), table = SkyTable(Sky())
+    /// Lists are numbered in the order they were begun. A slot given up is used again only once lists begun later are in use: older ones may still name it.
+    private(set) var listsBegun = 0; private var listsInUse = 0
+    private var free: [(slot: Int, frame: Int, lists: Int)] = [], numbers: [ModelID: Int] = [:], litAt: [Int: Range<Int>] = [:]
     /// What changed since the renderer last looked.
-    struct Changes { var traced: [Extent] = [], relit: [Extent] = [], everything = false, light = false, sun = false, ground = false, settled = false, lamps = false }
+    struct Changes { var traced: [Extent] = [], relit: [Extent] = [], everything = false, light = false, sun = false, ground = false, settled = false, lamps = false, bodies = false, ink = false, inked: [CGRect] = [] }
     var changes = Changes(), frame = 0, now = 0.0
     // Damage is worked out on its own queue; the old bricks stay on screen until it is ready.
     private let smithy = DispatchQueue(label: "voxel.edits", qos: .userInitiated), done = NSLock()
@@ -64,9 +69,11 @@ final class World {
         e.low += i.position * texels; e.high += i.position * texels; return e }
 
     // MARK: Slots
-    private func takeSlot() -> Int { if let f = free.first, f.frame < frame - 240 { free.removeFirst(); return f.slot }; slots.append(Slot()); return slots.count - 1 }
+    private func takeSlot() -> Int { if let f = free.first, f.frame < frame - 240, f.lists < listsInUse { free.removeFirst(); return f.slot }; slots.append(Slot()); return slots.count - 1 }
     /// Kept rays may still name a slot, so it points at the empty model now and is reused much later.
-    private func retire(_ slot: Int) { slots[slot].high.w = 0; free.append((slot, frame)) }
+    private func retire(_ slot: Int) { slots[slot].high.w = 0; free.append((slot, frame, listsBegun)) }
+    /// Many slots wait for new lists.
+    var isCrowdedOut: Bool { free.count > 1024 && free[0].lists >= listsInUse }
     private func write(_ n: Int) { let b = bodies[n], i = b.instance, a = Float(i.yaw & 15) * .pi / 8
         let words = i.lit.flatMap { [UInt32(truncatingIfNeeded: $0), UInt32($0 >> 32)] }; var at = litAt[b.slot] ?? 0..<0
         if words.count > at.count { at = lit.count..<lit.count + words.count; lit += words; litAt[b.slot] = at } else { for (k, w) in words.enumerated() { lit[at.lowerBound + k] = w } }
@@ -86,15 +93,20 @@ final class World {
             case let .remove(id): remove(id)
             case let .edit(id, e): edit(id, e)
             case let .lights(l): relamp(l)
-            case let .sky(s): guard s != sky else { continue }; if s.shadow != sky.shadow || (s.shadowOpacity > 0) != (sky.shadowOpacity > 0) || s.shadowsOnBuildings != sky.shadowsOnBuildings { changes.sun = true }; sky = s; changes.light = true
+            case let .sky(s): guard s != sky else { continue }; sky = s; let t = SkyTable(s), was = drawn
+                if t.looksDifferent(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings { table = t; drawn = s; drawn.shadow = was.shadow; changes.light = true }
+                // A sun ray's far end moves by less than two texels on the tallest tower.
+                if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
+                if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
             case let .plumes(p): plumes = p
             case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true } } }
     private func number(_ id: ModelID) -> Int? { if let n = numbers[id] { return n }; let n = store.define(id, nil); numbers[id] = n; return n }
     /// The body's picture and shadow are out of date where it stands. Movers are redrawn every frame anyway.
     private func mark(_ n: Int) { if !bodies[n].moving, bodies[n].shown >= 0 || bodies[n].record > 0 { changes.traced.append(bodies[n].box) } }
-    private func refresh(_ n: Int) { measure(n); bodies[n].shown = -1; write(n); mark(n); changes.settled = changes.settled || !bodies[n].moving }
+    private func refresh(_ n: Int) { measure(n); bodies[n].shown = -1; if bodies[n].moving { bodies[n].settledAt = now }; changes.bodies = true; write(n); mark(n); changes.settled = changes.settled || !bodies[n].moving }
 
     private func put(_ id: InstanceID, _ i: Instance) { guard let model = number(i.model) else { assertionFailure("instance \(id) names unknown model \(i.model)"); return }
+        changes.bodies = true
         guard let n = index[id] else { let slot = takeSlot(); index[id] = bodies.count
             // New bodies start as movers, so they show at once; they settle into the kept surface when its lists are next rebuilt.
             bodies.append(Body(id: id, instance: i, number: model, slot: slot, moving: true, settledAt: now)); measure(bodies.count - 1); write(bodies.count - 1); return }
@@ -106,19 +118,18 @@ final class World {
         bodies[n].instance = next; if old.model != i.model || !bodies[n].damaged { bodies[n].number = model; bodies[n].damaged = false; bodies[n].shown = -1 }
         bodies[n].settledAt = now; measure(n); write(n) }
     /// Take a settled body out of the kept surface: its old slot goes empty and it carries on as a mover in a new one.
-    private func unsettle(_ n: Int) { changes.traced.append(bodies[n].box); retire(bodies[n].slot); litAt[bodies[n].slot] = nil; bodies[n].slot = takeSlot(); bodies[n].moving = true; changes.settled = true; bodies[n].settledAt = now }
+    private func unsettle(_ n: Int) { changes.traced.append(bodies[n].box); retire(bodies[n].slot); litAt[bodies[n].slot] = nil; bodies[n].slot = takeSlot(); bodies[n].moving = true; changes.bodies = true; bodies[n].settledAt = now }
     private func move(_ id: InstanceID, _ to: SIMD3<Float>, _ yaw: UInt8, _ duration: Double) { guard let n = index[id] else { return }
         if !bodies[n].moving { if bodies[n].instance.position == to && bodies[n].instance.yaw == yaw { return }; unsettle(n) }
         bodies[n].instance.yaw = yaw; bodies[n].from = bodies[n].instance.position; bodies[n].to = to; bodies[n].start = now; bodies[n].duration = max(duration, 1e-6); bodies[n].settledAt = now + duration }
     private func remove(_ id: InstanceID) { guard let n = index.removeValue(forKey: id) else { return }; let b = bodies[n]
-        if !b.moving { changes.traced.append(b.box); changes.settled = true }; if b.damaged { store.release(b.number) }; retire(b.slot); litAt[b.slot] = nil
+        if !b.moving { changes.traced.append(b.box) }; changes.bodies = true; if b.damaged { store.release(b.number) }; retire(b.slot); litAt[b.slot] = nil
         let last = bodies.removeLast(); if n < bodies.count { bodies[n] = last; index[last.id] = n } }
     private func relamp(_ list: [Light]) { let next = list.map { l -> Lamp in let yaw = l.beam.map { Float($0) * (2 * .pi / 256) }
             return Lamp(point: SIMD4(l.position, l.radius) * texels, colour: SIMD4(Float(l.color >> 16 & 255), Float(l.color >> 8 & 255), Float(l.color & 255), l.intensity), beam: SIMD4(yaw.map { cos($0) } ?? 0, yaw.map { sin($0) } ?? 0, 0.53, yaw == nil ? 0 : 1)) }
-        func key(_ l: Lamp) -> [SIMD4<Float>] { [l.point, l.colour, l.beam] }
-        let before = Set(lamps.map(key)), after = Set(next.map(key)); guard before != after else { return }
+        guard next != lamps else { return }; let before = Set(lamps), after = Set(next)
         // Only the reach of lamps that changed needs new light.
-        for l in before.symmetricDifference(after) { let p = l[0], r = SIMD3<Float>(repeating: p.w); changes.relit.append(Extent(low: p.xyz - r, high: p.xyz + r)) }
+        for l in before.symmetricDifference(after) { let p = l.point, r = SIMD3<Float>(repeating: p.w); changes.relit.append(Extent(low: p.xyz - r, high: p.xyz + r)) }
         lamps = next; changes.lamps = true }
 
     // MARK: Damage
@@ -136,19 +147,29 @@ final class World {
     func finishEdits() { smithy.sync {} }
     private func collect() { let list = done.withLock { defer { finished = [] }; return finished }
         for f in list { guard let n = index[f.id] else { store.release(f.number); continue }; let old = bodies[n]
-            bodies[n].number = f.number; bodies[n].damaged = true; bodies[n].busy -= 1; bodies[n].shown = -1; if old.damaged, old.number != f.number { store.release(old.number) }
+            bodies[n].number = f.number; bodies[n].damaged = true; bodies[n].busy -= 1; changes.bodies = true; bodies[n].shown = -1; if old.damaged, old.number != f.number { store.release(old.number) }
             if !(f.low.x > f.high.x), !bodies[n].moving { changes.traced.append(Self.place(bodies[n].instance, f.low, f.high)) } }
         if !list.isEmpty { smithy.async { [self] in for f in list where chain[f.id] == f.number { chain[f.id] = nil } } } }
 
     // MARK: Time
+    /// The lowest ground a body's shadow can fall on: followed downhill for as long as falling further takes it lower.
+    func floor(under e: Extent, _ lean: SIMD2<Float>) -> Float { let foot = (e.low.xy + e.high.xy) / 2, step = max(terrain.cell, e.high.x - e.low.x, 1), length = simd_length(lean); var low = min(e.low.z, terrain.height(foot)?.x ?? e.low.z)
+        guard length > 0 else { return low - 2 }; let way = lean / length; var d: Float = 0
+        while d < (e.high.z - low) * length + step { d += step; guard let g = terrain.height(foot + way * d) else { break }; low = min(low, g.x) }
+        return max(low, terrain.lowest) - 2 }
     /// Carry movers along and take in finished damage. Call once per frame, before drawing.
     func step(to time: Double) { now = time; frame += 1; collect()
-        for n in bodies.indices where bodies[n].moving && bodies[n].duration > 0 { let b = bodies[n], u = Float(min(1, max(0, (time - b.start) / b.duration))), p = b.from + (b.to - b.from) * u, d = (p - b.instance.position) * texels
+        for n in bodies.indices where bodies[n].moving && bodies[n].duration > 0 { changes.bodies = true; let b = bodies[n], u = Float(min(1, max(0, (time - b.start) / b.duration))), p = b.from + (b.to - b.from) * u, d = (p - b.instance.position) * texels
             bodies[n].instance.position = u == 1 ? b.to : p; bodies[n].box.low += d; bodies[n].box.high += d; if u == 1 { bodies[n].duration = 0; bodies[n].settledAt = time; measure(n) }
             let s = b.slot; slots[s].pivot = SIMD4(bodies[n].instance.position * texels, b.instance.scale); slots[s].low = SIMD4(bodies[n].box.low, 0); slots[s].high = SIMD4(bodies[n].box.high, slots[s].high.w); if u == 1 { write(n) } } }
     /// Movers that have stood still long enough to join the kept surface.
     func resting(_ patience: Double) -> [Int] { bodies.indices.filter { bodies[$0].moving && bodies[$0].duration == 0 && now - bodies[$0].settledAt >= patience } }
-    func settle(_ slot: Int) { guard let n = bodies.firstIndex(where: { $0.slot == slot }), bodies[n].moving, bodies[n].duration == 0 else { return }; bodies[n].moving = false; changes.traced.append(bodies[n].box) }
+    func beginLists() -> Int { listsBegun += 1; return listsBegun }
+    /// New lists are in use. Their joining bodies become part of the kept surface, unless they moved on meanwhile: then the slot those lists name is given up.
+    func settle(_ joining: [Int: Double], lists: Int) { listsInUse = lists; guard !joining.isEmpty else { return }; changes.bodies = true
+        for n in bodies.indices where bodies[n].moving { guard let since = joining[bodies[n].slot] else { continue }
+            if bodies[n].duration == 0, bodies[n].settledAt == since { bodies[n].moving = false; changes.traced.append(bodies[n].box) }
+            else { let old = bodies[n].slot; retire(old); litAt[old] = nil; bodies[n].slot = takeSlot(); write(n) } } }
     /// Choose levels and take what the store has. Changed pictures are marked for tracing.
     func show(_ level: (Body) -> Int) { for n in bodies.indices { let w = level(bodies[n]); bodies[n].wanted = w; let r = store.resolve(bodies[n].number, w)
             if r.record != bodies[n].record || r.level != bodies[n].shown { let first = bodies[n].record == 0; bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0

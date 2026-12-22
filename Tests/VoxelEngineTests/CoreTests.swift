@@ -67,6 +67,34 @@ final class CoreTests: XCTestCase {
         let changed = before.indices.filter { before[$0] != after[$0] }; XCTAssertFalse(changed.isEmpty, "the ink is on screen"); let k = r.camera.scale * 2, x = CGFloat(spot.x) * k + r.camera.translation.width * 2, y = CGFloat(spot.y) * k + r.camera.translation.height * 2
         for i in changed { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 2 * k + 3); XCTAssertEqual(CGFloat(i / 320), y, accuracy: 2 * k + 3) } }
 
+    /// Bodies that walk off while lists naming them are being built must not leave themselves behind in the kept picture.
+    func testStoppingAndStartingLeavesNoTrace() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); var at = (0..<6).map { SIMD3<Float>(Float($0) * 1.5 - 3, 7, 0) }
+        for step in 0..<60 { for i in 0..<6 where (step + i * 3) % 10 < 4 { at[i].y -= 0.05; r.engine.apply([.move(UInt64(10 + i), to: at[i], yaw: 0, duration: 0.05)]) }; r.frame(0.1); r.frame(0.05) }
+        let now = town() + at.enumerated().map { .put(UInt64(10 + $0), Instance(model: "post", position: $1)) }; try assertFresh(r, g, now, "stop and go") }
+
+    /// A picture is final while people walk through it; only waiting tiles, levels or damage make it unfinished.
+    func testWalkingIsMovingButNotRefining() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); r.engine.apply([.move(12, to: SIMD3(1, 5, 0), yaw: 0, duration: 4)]); for _ in 0..<10 { r.frame(0.1) }
+        let f = r.frame(0.1); XCTAssertTrue(f.moving); XCTAssertFalse(f.refining) }
+
+    /// Ink that names its changed area must look the same as ink set as a whole, however many updates arrive between two frames.
+    func testChangedInkEqualsWholeInk() throws { let g = try gear(), side = 32, spot = Extent(low: SIMD3(-8, 8, 0) * texels, high: SIMD3(-8, 8, 0) * texels).projected.low, origin = CGPoint(x: CGFloat(spot.x) - 8, y: CGFloat(spot.y) - 8)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false); d.usage = .shaderRead; let t = try XCTUnwrap(g.0.makeTexture(descriptor: d))
+        func fill(_ x: Int, _ y: Int, _ n: Int, _ c: UInt32) { t.replace(region: MTLRegionMake2D(x, y, n, n), mipmapLevel: 0, withBytes: [UInt32](repeating: c, count: n * n), bytesPerRow: n * 4) }
+        fill(0, 0, side, 0); let r = try Rig(g, town(), scale: 2.55); r.engine.ground = GroundInk(texture: t, origin: origin, texelsPerUnit: 2); r.settle(); let blank = r.picture
+        for (x, c) in [(6, 0xFF2040C0 as UInt32), (18, 0xFF40C020)] { fill(x, 12, 8, c); r.engine.ground = GroundInk(texture: t, origin: origin, texelsPerUnit: 2, changed: CGRect(x: origin.x + CGFloat(x) / 2, y: origin.y + 6, width: 4, height: 4)) }
+        r.settle(); let part = r.picture; XCTAssertNotEqual(part, blank); r.engine.ground = GroundInk(texture: t, origin: origin, texelsPerUnit: 2); r.settle(); XCTAssertEqual(zip(part, r.picture).filter { $0 != $1 }.count, 0) }
+
+    /// The day drifts on every step. Drifts nobody can see cost nothing, and they must not add up to a picture that is behind.
+    func testSlowSkyIsFollowedInVisibleSteps() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); var sky = r.engine.world.sky; let before = r.engine.tally.lit
+        sky.ambient += 1e-4; sky.shadow *= 1.0001; r.engine.apply([.sky(sky)]); let f = r.frame(); XCTAssertEqual(r.engine.tally.lit, before); XCTAssertFalse(f.refining)
+        for _ in 0..<400 { sky.ambient -= 5e-4; sky.shadow *= 1.001; r.engine.apply([.sky(sky)]) }; r.settle(); let fresh = try Rig(g, town().map { if case .sky = $0 { return .sky(sky) }; return $0 }, scale: 0.6); fresh.settle()
+        XCTAssertLessThanOrEqual(abs(r.engine.world.drawn.ambient - sky.ambient), 1 / 256); XCTAssertLessThanOrEqual(simd_reduce_max(simd_abs(r.engine.world.drawn.shadow - sky.shadow)), 0.004)
+        func light(_ p: [UInt32]) -> Double { Double(p.reduce(0) { $0 + Int($1 & 255) + Int($1 >> 8 & 255) + Int($1 >> 16 & 255) }) / Double(p.count * 3) }; XCTAssertEqual(light(r.picture), light(fresh.picture), accuracy: 1) }
+
+    /// The popover may close and open again while lists are being built.
+    func testSleepingDuringAListBuildWakesToTheSamePicture() throws { let g = try gear(), r = try Rig(g, town(), scale: 0.6); r.settle(); let p = r.picture
+        for _ in 0..<5 { r.camera.translation.width += 90; r.frame(); r.engine.sleep(); r.camera.translation.width -= 90; r.frame() }; r.settle(); XCTAssertEqual(zip(p, r.picture).filter { $0 != $1 }.count, 0) }
+
     func testSwiftAndMetalAgreeOnLayout() throws { let g = try gear(), source = try ShaderSource.world() + "\nkernel void sizes(device uint* o [[buffer(0)]]) { o[0] = sizeof(Ray); o[1] = sizeof(Frame); o[2] = sizeof(Slot); o[3] = sizeof(Model); o[4] = sizeof(Brick); o[5] = sizeof(Lamp); o[6] = sizeof(Scene); o[7] = sizeof(SkyTable); }"
         let p = try g.0.makeComputePipelineState(function: XCTUnwrap(g.0.makeLibrary(source: source, options: nil).makeFunction(name: "sizes"))), out = g.0.makeBuffer(length: 32)!, c = g.1.makeCommandBuffer()!, e = c.makeComputeCommandEncoder()!; e.setComputePipelineState(p); e.setBuffer(out, offset: 0, index: 0); e.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1)); e.endEncoding(); c.commit(); c.waitUntilCompleted()
         let s = out.contents().assumingMemoryBound(to: UInt32.self); XCTAssertEqual((0..<8).map { Int(s[$0]) }, [MemoryLayout<Ray>.stride, MemoryLayout<FrameConstants>.stride, MemoryLayout<Slot>.stride, MemoryLayout<ModelRecord>.stride, 136, MemoryLayout<Lamp>.stride, MemoryLayout<SceneTable>.stride, SkyTable(Sky()).values.count * 16]) }

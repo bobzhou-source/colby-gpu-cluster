@@ -12,7 +12,7 @@ struct FrameConstants {
 }
 struct Slot { var pivot = SIMD4<Float>.zero, rot = SIMD4<Float>.zero, low = SIMD4<Float>.zero, high = SIMD4<Float>.zero, wear = SIMD4<UInt32>.zero }
 struct ModelRecord { var origin: SIMD4<Float>, dims, base: SIMD4<UInt32> }
-struct Lamp { var point, colour, beam: SIMD4<Float> }
+struct Lamp: Hashable { var point, colour, beam: SIMD4<Float> }
 
 /// Pointers to the whole world, in the order of Scene in Layout.h.
 struct SceneTable {
