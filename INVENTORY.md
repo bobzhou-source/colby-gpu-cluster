@@ -14,11 +14,11 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 |---|---|---|---|---|---|---|---|
 | Hills and cut cliff faces | `compose.stationary` | M `terrain.*` chunk keys | chunk origin | no | Plan | `ground` | sent |
 | Street level, river bed, canyon floor | `CityGroundPlatePainter` | heights 0.5 u | grid | no | Plan | `terrain` | sent |
-| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles | world | no | Plan | `canyon` | sent; render check pending |
-| Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; render check pending |
+| Canyon rock courses, sod rim, boulders, pines, shrubs | `CanyonArtwork` (CityBaseLayer) | M `canyon.<hash>` 16 u tiles | world | no | Plan | `canyon` | sent; seen in renders |
+| Canyon ground colours (moss, grass, gravel, damp) | `CanyonArtwork.category` | terrain paint | cell | no | Plan | `terrain` | sent; seen in renders |
 | Canyon and river water, foam, shelves, glints | `drawRiver`, `river`, `glints`, `drawBayGlints`, `drawCanyonReceivers` | terrain water | cell | Clock | Plan | `terrain` | effect |
 | Fields, roads, kerbs, parking marks, hospital apron, river stones, lilies | `drawFieldParcels`, `drawRoadNetwork`, `drawParkingBays`, `drawHospitalAprons`, `drawCityDetail` | | | no | Plan | | ink |
-| Snow cover, drifts, ploughed lanes, slush | `CitySnowSnapshot` | | cell | World | World | | gap: Host passes no snow with the engine; given to Host |
+| Snow cover, drifts, ploughed lanes, slush | `CitySnowSnapshot` | | cell | World | World | | ink (Host paints it again) |
 | Snow on models | `drawVoxel(snow:)` | instance `snow` | | World | World | per instance | sent |
 | Woodland and river-island trees | `enqueueStaticWorld.enqueueTree`, `drawVoxelTree` | M species | planted spot | wind shear | World fixtures | `forest`, `tree` | sent; sway is a gap: no shear in the contract |
 | Burnt, bent, felled trees and logs | `drawVoxelTree` | V `<species>.h.f.c.b`, `log.*` | same | World | World | `tree` | sent |
@@ -62,7 +62,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Kind | Drawn in | Model key | Animated by | Owner | Feed | Status |
 |---|---|---|---|---|---|---|
 | Island body, afloat | `drawCivicIsland`, `prepareDecks` | V `island.slate.*` | deck pose | Snap + `isles` | `isle` | sent, `flat`; over 20,000 boxes joined |
-| Wreck | `drawCivicIsland` | V `island.crashed.*`, own water glass left out | deck pose | Snap | `isle` | sent; look under review |
+| Wreck | `drawCivicIsland` | V `island.crashed.*`, its dark water apart and level (`.pool`) | deck pose | Snap | `isle` | sent; seen in renders |
 | Deck tilt | `tiltShear` | instance `tilt`, true height per part | pose | `isles` | `deck` | sent |
 | Halls, silo, landmark | `drawVoxelCivicMass`, `landmark` (CityVoxelCivic) | V | pose | Snap | `hall` | sent |
 | Status light, pier lens | `drawCivicSignal` (CityVoxelCivic) | V `landmark.*`, glow plume | Clock | Snap | `signal` | sent |
@@ -103,7 +103,7 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Cars, trucks, ambulances | `enqueueRoadBodies`, `drawVehicle` | `vehicles` | sent |
 | Ferry, rowboat, ducks; wakes; horn | `enqueueVoxelFerry`, `enqueueVoxelRowboat`, `enqueueWatercraft`, `ducks`, `drawFerryFX` | `vehicles` | sent; wakes are a gap for the water pass |
 | Picnic, kite, dog walk, ball, garden | `enqueueLeisureActivity.prop` | `leisure` | sent |
-| Kaiju, beam; golem, meadow, ferns, dust, aura | `drawVoxelKaiju`, `enqueueMythicWork`, `enqueueGolemMeadow`, `enqueueGolemFern`, `enqueueGolemDust` | `giants`, `meadow` | sent; meadow ground paint, falling leaves and wink hearts are gaps |
+| Kaiju, beam; golem, meadow, ferns, dust, aura | `drawVoxelKaiju`, `enqueueMythicWork`, `enqueueGolemMeadow`, `enqueueGolemFern`, `enqueueGolemDust` | `giants`, `meadow` | sent; his heart lights the ground, four springs glow; falling leaves, wink hearts and spring rings are gaps |
 | UFO, beam, crystal; balloon; meteors | `aircraft`, `saucerLights`, `tractorVortex`, `balloonEffects`, `enqueueFantasy` | `giants` | sent; balloon confetti and pennants are a gap |
 | Birds, dragon, motes, scouts, fairy ring, crop circle | `bird`, `enqueueFantasy.seen` | `giants` | sent; dragon sunbeams are a gap |
 | Cthulhu, limbs, rim, monoliths, mist; Yellow King | `enqueueEldritch.ground` | `giants` | sent; abyss veil and brine rings are gaps |
@@ -123,6 +123,16 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 `lights` is the painter's own list from `gatherLights`, in world units, quantised to 1/64. Stationary lamps are gathered again only when a lamp,
 signal, building, fire or the hour changes. The fitted view uses the painter's fitted set; the extra street lamps and signals grow in between
 1.2 and 3 device pixels per projected unit, so zooming never switches a set.
+
+## Measured (release build, 60 simulated seconds at 12 steps a second, replay equal to a fresh scene in every run)
+| Scene | Instances | First scene | Step median / p95 | of which cast |
+|---|---|---|---|---|
+| Colby, fitted | 4,960 | 227 ms | 2.1 / 7.5 ms | 1.3 ms |
+| Demo, fitted | 7,391 | 77 ms | 1.5 / 3.8 ms | 1.0 ms |
+| Colby, one street in view | 4,960 | 226 ms | 2.5 / 7.7 ms | 1.5 ms |
+| Colby, all gear turning | 4,943 | 239 ms | 4.1 / 9.2 ms | 1.6 ms |
+| Live snapshot, all gear turning | 5,130 | 310 ms | 3.6 / 4.3 ms | 2.0 ms |
+A held frame gives an empty list. Pictures against the old renderer, detail engine/old: fitted day 1.04, fitted night 0.98, wrecks 1.18, golem 0.92.
 
 ## Damage: edit or authored
 | Case | How | Why |
@@ -144,6 +154,8 @@ Rule: a `put` starts undamaged, so the feed resends an instance's edits after ev
 `CityEngineFeed.truth` gives WorldSim one machine per host. Site: an outage first (`failed`, `down` -> down; any other -> closed), then what the
 host's slots report through `SiteState.Mode`: all unknown -> unknown, any closed -> closed, all vacant -> free, all lit -> busy, else partial.
 Residents are whole gigabytes of memory; memory nobody reported is zero people.
+With the node pulse (`CityPulse`): at work = measured memory in use; zombies = GB held by `idle` jobs; soldiers = GB waiting for Resources or
+Priority; crashes, memory kills, node failures and timeouts burst once. A host without a fresh reading is unknown. Nothing fetches the pulse yet.
 
 ## Pose or part
 - People: one model per pose. A walk is a few dozen whole-texel poses shared by everyone dressed alike, so a step costs one put. Parts would cost
