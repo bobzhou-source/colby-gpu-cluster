@@ -1172,7 +1172,11 @@ extension CityRenderer {
             guard pose.powered, !economy.dark || ruinTier(for: plot) != nil else { continue }
             let load = Float(min(1, plot.facts.cpuFraction ?? 0))
             if economy.powered && !field.directives.shroud { let tap = pose.site.powerAnchor
-                field.add(.world(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount))) }
+                field.add(.world(SIMD3(Float(tap.x), Float(tap.y), Float(CanyonTerrain.waterZ + 0.12)), 0x54DCAB, 3.8, (0.35 + 0.54 * load) * Float(light.amount)))
+                // A working machine lights the water beneath it, wider and brighter with every busy core.
+                let r = pose.site.footprint, reach = Float(r.width + r.height) * 0.5
+                field.add(.world(SIMD3(Float(r.maxX - 1), Float(r.maxY + 1), Float(CanyonTerrain.waterZ + 2.5)), 0x5FE8D0, reach * (0.55 + 0.45 * load), (plot.civicLandform.kind == .crag ? 0.5 : 1) * (0.20 + 0.55 * load) * Float(light.amount)))
+                field.add(.world(SIMD3(Float(r.midX), Float(r.midY), Float(pose.deckZ + 7)), 0xFFC46B, reach * 0.8, (0.18 + 0.5 * load) * Float(light.amount))) }
             let (mask, power) = civicLighting(plot, light, powered: pose.powered)
             if power > 0, let share = economy.aperture, let rooms = buildingPlans[BuildingID(plotID: plot.id, slot: 0)] {
                 var remaining = Float(share) * Float(rooms.apertures.count)
@@ -1387,20 +1391,61 @@ enum CityVoxelRuins {
         let a = max(2, h / 4)
         stack.place((x, y, z, max(1, h / 9), max(1, h / 9), h, .timber(0x716147)), (x - a, y - a / 2, z + h / 2, 2 * a + 1, a + 1, a, .leaf(0x576F42)),
                     (x - a / 2, y - a, z + 2 * h / 3, a + 1, 2 * a + 1, a, .leaf(0x748B4E)), (x - a / 2, y - a / 2, z + h - a / 2, a + 1, a + 1, a, .leaf(0x92A75E))) }
-    static func wall(_ box: CityWorldBox, cold: Bool) -> CityVoxelStack { .sculpt { stack in
+    static let wallVariants = 8
+    /// A concrete frame outlives its brick infill. One coherent breach takes whole bays;
+    /// the rest of the wall keeps its piers, floor bands and empty window openings.
+    static func wall(_ box: CityWorldBox, cold: Bool, variant: Int = 0) -> CityVoxelStack { .sculpt { stack in
         let w = Units.texels(box.maxX - box.minX), d = Units.texels(box.maxY - box.minY), h = Units.texels(box.maxZ - box.minZ)
-        let alongX = w >= d, base: UInt32 = cold ? 0x524D51 : 0x604745
-        let length = max(w, d), depth = min(w, d), face = VoxelSpan(alongX, 0, 0)
-        MasonryGrammar.bond(0, length, 12) { u, run, i in
-            let n = (i * 47 ^ i * 11 + length) % 29, edge = min(u, length - u - run), collapse = min(87, edge * 220 / length)
-            let top = u == 0 ? h : max(3, min(h, h * (88 - collapse + n) / 100)), cap = min(7, top)
-            face.lay(&stack, u, 0, run, top, depth, .stone(n < 9 ? char : base), ao: 32)
-            for z in stride(from: 0, to: top, by: 6) where run > 1 { let tint = Civic.mix(base, z >= top - 9 ? 0xDFB290 : 0xA5816F, Double((n + z) % 39 + 14) / 100)
-                face.lay(&stack, u + (z / 6 & 1), z, run - 1, min(top - z, 5), depth, .stone(tint)) }
-            if n % 3 == 0 && top < h - cap { face.lay(&stack, u, top, min(run, 2), min(h - top, 9 + n / 3), max(1, depth / 2), .metal(ironFlange)) }
-            if top < h - cap && run > 5 { face.lay(&stack, u + 1, top, run / 2, cap, depth, .stone(0x997566)) } } } }
+        let alongX = w >= d, length = max(w, d), depth = min(w, d), face = VoxelSpan(alongX, 0, 0)
+        guard length > 0, depth > 0, h > 0 else { return }
+        let concrete: UInt32 = cold ? 0xA9A49B : 0x77696A, band: UInt32 = cold ? 0x8E8A84 : 0x655A5B
+        let brick: UInt32 = cold ? 0x7D5E54 : 0x553F3E, brickPale: UInt32 = cold ? 0x937467 : 0x6A4E49
+        let seed = UInt32(truncatingIfNeeded: variant &* 7919 &+ length &* 31), pier = 8, storey = CityScale.storeyTexels
+        let bays = max(1, Int((Double(length) / 42).rounded())), centre = Double(scatter(seed, 1) >> 8 & 255) / 255
+        let reach = 0.26 + 0.26 * Double(scatter(seed, 2) >> 8 & 255) / 255
+        func edge(_ bay: Int) -> Int { length * bay / bays }
+        // Fraction of the wall still standing over a bay: whole outside the breach, one stepped slope into it.
+        func standing(_ bay: Double) -> Double {
+            let distance = abs(bay / Double(bays) - (0.12 + 0.76 * centre)) / reach
+            return bays < 3 ? 0.5 + 0.5 * min(1, distance) : 0.10 + 0.90 * min(1, distance * distance) }
+        func course(_ height: Double) -> Int { max(6, Int(height / 6) * 6) }
+        for bay in 0..<bays {
+            let from = edge(bay), to = edge(bay + 1), inner = from + pier, clear = to - inner
+            let top = min(h, course(Double(h) * standing(Double(bay) + 0.5)))
+            guard clear > 0 else { face.lay(&stack, from, 0, to - from, top, depth, .stone(concrete), ao: 24); continue }
+            for floor in 0...(top / storey) { let z = floor * storey, limit = min(top, z + storey)
+                guard limit > z else { continue }
+                let sill = min(limit, z + 17), head = min(limit, z + 45), n = Int(scatter(seed, bay * 17 + floor) >> 9)
+                // Brick spandrel, in broken courses.
+                face.lay(&stack, inner, z, clear, sill - z, depth, .stone(brick), ao: 30)
+                for (i, course) in stride(from: z + 1, to: sill, by: 5).enumerated() {
+                    let offset = (i & 1) * 5
+                    face.lay(&stack, inner + offset, course, max(1, clear - offset - n % 6), min(4, sill - course), depth, .stone(brickPale), ao: 12) }
+                if head > sill {
+                    // The opening is a dark recess behind the frame, not a painted square.
+                    if n % 5 != 0 { face.lay(&stack, inner, sill, clear, head - sill, max(1, depth - 5), .init(cavity, .matte), ao: 96) }
+                    if clear > 14, n % 3 != 0 { face.lay(&stack, inner + clear / 2 - 1, sill, 2, head - sill, max(1, depth - 3), .metal(ironFlange)) } }
+                if limit > head { face.lay(&stack, inner, head, clear, limit - head, depth, .stone(brick), ao: 22) }
+                if z > 0 { face.lay(&stack, from, z - 5, to - from, 9, depth, .stone(band), ao: 4) } }
+            // One to three loose courses on the broken edge.
+            let chips = Int(scatter(seed, bay + 91) >> 10)
+            if top < h || chips % 3 == 0 {
+                let run = max(4, clear * (3 + chips % 4) / 8)
+                face.lay(&stack, inner + chips % max(1, clear - run + 1), top, run, min(6 + chips % 3 * 5, max(1, h - top + 6)), depth, .stone(brickPale), ao: 10) } }
+        for joint in 0...bays {
+            let u = min(length - pier, max(0, joint == bays ? length - pier : edge(joint))), neighbour = max(standing(Double(joint) - 0.5), standing(Double(joint) + 0.5))
+            guard u >= 0 else { continue }
+            let tall = joint == 0 || joint == bays ? h : min(h, course(Double(h) * neighbour) + 12)
+            face.lay(&stack, u, 0, min(pier, length), tall, depth, .stone(concrete), ao: 6)
+            if tall < h { face.lay(&stack, u + 1, tall, 1, min(8, h - tall), 1, .metal(ironFlange)) } }
+        // The masonry that left the breach lies at its foot.
+        let foot = Int(Double(length) * (0.12 + 0.76 * centre)), spread = max(12, Int(Double(length) * reach))
+        for i in 0..<9 { let n = Int(scatter(seed, i + 40) >> 7), run = 5 + n % 11, u = foot + n % spread - spread / 2, rise = 3 + n / 13 % 9
+            guard u >= 0, u + run <= length else { continue }
+            face.lay(&stack, u, 0, run, rise, 4 + n % 6, .stone(i % 3 == 0 ? concrete : i % 3 == 1 ? brick : brickPale), out: depth, ao: 34) } } }
     static func floor(_ rect: CGRect, seed: UInt32) -> CityVoxelStack { .sculpt { stack in
         let w = Units.texels(rect.width), d = Units.texels(rect.height)
+        stack.box(0, 0, 0, w, d, 1, 0x4C4A4A, material: .stone, ao: 60)
         for row in 0..<5 { let y = d * row / 5, depth = max(1, d * (row + 1) / 5 - y - 2)
             MasonryGrammar.bond(0, w, max(10, w / 8), phase: (row & 1) * 7) { x, run, i in
                 let n = scatter(seed, row * 29 + i) >> 8

@@ -1635,12 +1635,14 @@ struct BuildingPlan: Sendable {
   // Four edge walls, with the front wall split around the walk-in opening.
   static func walls(_ r: CGRect, z: CGFloat, top: Int, entrance x: CGFloat) -> [CityWorldBox] {
     let t: CGFloat = 0.35, gap = min(0.6, r.width * 0.42), offset = max(0, r.width / 2 - gap - 0.1)
-    let center = r.midX + (x - r.midX).clamped(to: -offset...offset), h = z + Scale.world(top), left = center - gap, right = center + gap
+    let center = r.midX + (x - r.midX).clamped(to: -offset...offset), left = center - gap, right = center + gap
+    // The weather sides fail first: tall rear walls stay visible behind a low, uneven street front.
+    let h = z + Scale.world(top), east = z + Scale.world(top * 3 / 5), west = z + Scale.world(top / 2), low = z + Scale.world(top / 4)
     return [.init(x: r.minX, y: r.minY, w: r.width, d: t, z0: z, z1: h),
             .init(x: r.minX, y: r.minY + t, w: t, d: r.height - 2 * t, z0: z, z1: h),
-            .init(x: r.maxX - t, y: r.minY + t, w: t, d: r.height - 2 * t, z0: z, z1: h),
-            .init(x: r.minX, y: r.maxY - t, w: left - r.minX, d: t, z0: z, z1: h),
-            .init(x: right, y: r.maxY - t, w: r.maxX - right, d: t, z0: z, z1: h)] }
+            .init(x: r.maxX - t, y: r.minY + t, w: t, d: r.height - 2 * t, z0: z, z1: east),
+            .init(x: r.minX, y: r.maxY - t, w: left - r.minX, d: t, z0: z, z1: west),
+            .init(x: right, y: r.maxY - t, w: r.maxX - right, d: t, z0: z, z1: low)] }
   private(set) var apertures: [WindowSocket], roofSockets: [RoofSocket]
   private(set) var physicalBounds: CityWorldBox, form: Form, solids: [CityWorldBox], masses: [Mass]
   let pavilion: Pavilion.Masonry?, civicTopology: CivicTopology?

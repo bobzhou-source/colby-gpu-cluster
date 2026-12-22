@@ -264,7 +264,7 @@ final class CivicGeometryTests: XCTestCase {
         let plots = city.plots.filter(\.isCivic)
         XCTAssertEqual(plots.count, 21)
         XCTAssertEqual(Set(plots.map { $0.civicLandform.kind }), Set(CivicLandform.Kind.allCases))
-        var previous = [(id: String, rock: CGRect, sweep: CGRect)]()
+        var previous = [(id: String, rock: CGRect)]()
         for plot in plots {
             let site = LandingSite(plot: plot), rock = site.sweptFootprint
             let skirt = plot.civicLandform.kind.skirt
@@ -276,15 +276,16 @@ final class CivicGeometryTests: XCTestCase {
                 return rock.offsetBy(dx: offset, dy: offset)
             }
             let low = shadow(site.bedrockContactZ)
-            let roof = LandingSite.lift + CivicArchetype.slabHeight + plot.civicLandform.top
-            let sweep = low.union(shadow(roof))
             XCTAssertTrue(rim.contains(rock), plot.id)
             XCTAssertTrue(rim.contains(low), plot.id)
             for other in previous {
                 XCTAssertFalse(rock.intersects(other.rock), "Skirts: \(plot.id), \(other.id)")
-                XCTAssertFalse(sweep.intersects(other.sweep), "Sight lines: \(plot.id), \(other.id)")
+                // A risen island may not cover a grounded neighbour's deck anywhere along the view ray.
+                let near = max(rock.minX - other.rock.maxX, rock.minY - other.rock.maxY), far = min(rock.maxX - other.rock.minX, rock.maxY - other.rock.minY)
+                let sight = LandingSite.sightline * IsoProjection.raySlope
+                XCTAssertFalse(max(near, -sight) < min(far, sight), "Sight lines: \(plot.id), \(other.id)")
             }
-            previous.append((plot.id, rock, sweep))
+            previous.append((plot.id, rock))
         }
     }
 

@@ -1200,7 +1200,7 @@ extension CityFleet {
 
 enum CityParkingGeometry { private typealias Road = CityRoadNetwork
   private static let truck = CityScale.Vehicle.serviceTruck
-  static func lots(blocks: [CityBlock], plots: [CityPlot], roads: [CityRoad], network: CityRoadNetwork, terrain: CGRect, chasm: CGRect?) -> [CityParkingLot] {
+  static func lots(blocks: [CityBlock], plots: [CityPlot], roads: [CityRoad], network: CityRoadNetwork, terrain: CGRect, chasm: CityBay?) -> [CityParkingLot] {
     let asphalt = network.segments.filter { $0.layer != .country }.map(network.asphaltRect(for:)), sites = plots.map(\.footprint), bounds = terrain.cityInset(1)
     let river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river)
     let pitch = max(2.51, truck.width + 0.50), depth = truck.length + 0.57, height = 2 * (depth + 1.4) + 3.2
@@ -1234,6 +1234,13 @@ enum CityParkingGeometry { private typealias Road = CityRoadNetwork
       for i in 0...1 { let roadY = street.points[i].1, r = CGRect(x: extra, y: i == 0 ? y + 1 : y + h - height - 1, width: width, height: height)
         guard let b = roads.first(where: { $0.kind == .boulevard && $0.points[0].1 == roadY && $0.points[1].1 == roadY && $0.points[1].0 >= extra + 2.8 + 2 }) else { continue }
         if place(edge.id, r, .init(x: extra + 1.8, y: roadY), b.halfWidth, .init(dx: 0, dy: i == 0 ? 1 : -1)) { break } } }
+    // Where the shore takes the eastern verge, park on the landward side of the first boulevard.
+    if let front = roads.filter({ $0.kind == .boulevard && $0.points[0].1 == $0.points[1].1 }).min(by: { $0.points[0].1 < $1.points[0].1 }) {
+      let roadY = front.points[0].1, width: CGFloat = 26, base = roadY - front.halfWidth - Road.sidewalkWidth(forHalf: front.halfWidth) - 1.5
+      var x = front.points[1].0 - width
+      while result.count < rows.count, x > front.points[0].0 {
+        let r = CGRect(x: x, y: base - height, width: width, height: height)
+        x -= place("inland-\(result.count)", r, .init(x: x + 1.8, y: roadY), front.halfWidth, .init(dx: 0, dy: -1)) ? width + 3 : 2 } }
     return result }
   static func stalls(in lots: [CityParkingLot], routes: CityPathGraph.RoadTree) -> [CityParkingSpot] { lots.flatMap { lot -> [CityParkingSpot] in
       guard let road = routes.path(to: lot.roadAccess) else { return [] }
@@ -1241,7 +1248,7 @@ enum CityParkingGeometry { private typealias Road = CityRoadNetwork
       return lot.stalls.enumerated().map { i, s in let aisle = CGPoint(x: s.center.x, y: lot.aisleRect.midY)
         return .init(center: s.center, heading: s.heading, target: .lot(id: lot.id, stall: i), roadAccess: lot.roadAccess,
           walkAccess: aisle, route: routes.network.drivingPath(approach, parkingApproach: [lot.aisleEntrance, aisle, s.center])) } } }
-  static func bays(network: CityRoadNetwork, lots: [CityParkingLot], routes: CityPathGraph.RoadTree, chasm: CGRect?) -> [CityParkingSpot] {
+  static func bays(network: CityRoadNetwork, lots: [CityParkingLot], routes: CityPathGraph.RoadTree, chasm: CityBay?) -> [CityParkingSpot] {
     let radius = CityScale.Vehicle.maximumTurningRadius, pull = truck.length * 1.75, reach = pull + radius, pitch = reach + truck.length / 2 + 0.10
     let bend: CityLine = [(0.26, 0.14), (0.53, 0.66), (0.71, 0.845), (0.99, 1), (1, 1)]
     let reserved = network.crosswalks.map { $0.band.cityInset(-0.45) } + network.intersections.map { $0.conflictBox.cityInset(-1) } + lots.map { $0.drivewayRect.cityInset(-0.9) }
@@ -1340,12 +1347,12 @@ struct Depot: Sendable {
   let canopy: (box: CityWorldBox, underside: SwiftUI.Path, top: SwiftUI.Path)
   let ward: CGPoint
   private let network: CityRoadNetwork, streets: [CityRoadNetwork.Segment], routes: CityPathGraph.RoadTree?
-  private let obstructions, stopBounds: Index, valley: CGRect?, gate: CGPoint?
+  private let obstructions, stopBounds: Index, valley: CityBay?, gate: CGPoint?
   private let golemKeepouts: [CGRect], ground: CGRect
   private struct Destination: Hashable { let point: CGPoint, role: CityResponse, alternate: Bool, breach: CGPoint? }
   private let recent = OSAllocatedUnfairLock(initialState: [Destination: [CityPathGraph.Edge]]())
   init(scape: CityScape, placement: CityPlacementPlan, occupancy: WorldSpace.Statics, bounds: CGRect,
-       valley: CGRect?, keepouts: [CGRect], terrain: CityTerrainField, forestIndex: CitySceneStaticPaths.ProjectedCullIndex) {
+       valley: CityBay?, keepouts: [CGRect], terrain: CityTerrainField, forestIndex: CitySceneStaticPaths.ProjectedCullIndex) {
     let network = scape.roadNetwork
     let pivot = CityVoxelTitan.center(in: bounds, civicPlots: scape.plots.filter(\.isCivic))
     ward = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
@@ -1357,12 +1364,14 @@ struct Depot: Sendable {
     fixed.append(contentsOf: placement.commuteSpots.values.joined().lazy.map(\.footprint))
     fixed.append(contentsOf: placement.fleetSpots.values.lazy.map(\.footprint))
     fixed.append(contentsOf: scape.parkingLots.lazy.map(\.drivewayRect))
-    if let valley { fixed.append(valley) }
+    if let valley { fixed.append(contentsOf: valley.rects) }
     let obstructions = Index(bounds: fixed), stops = Index(bounds: network.crosswalks.map { $0.band.cityInset(-0.14) }
       + network.intersections.map { $0.conflictBox.cityInset(-0.20) })
     let style = CityScale.Vehicle.serviceTruck, pitch = style.length + 0.6
     let length = 2 * pitch + 0.9, width = max(2.51, style.width + 0.35)
-    let focus = bounds.cityCenter
+    // The fleet serves the town, not the middle of the map, which may be open water.
+    let town = scape.plots.lazy.filter { !$0.isCivic }.reduce(CGRect.null) { $0.union($1.footprint) }
+    let focus = town.isNull ? bounds.cityCenter : CGPoint(x: town.midX, y: town.maxY)
     // Park the whole fleet on a side lot. The road tree starts at its curb cut,
     // not in the motor pool: neither stopped trucks nor their apron own a through lane.
     let roads = Index(bounds: streets.map { $0.strip(half: $0.half + 0.15) })
@@ -1453,7 +1462,7 @@ struct Depot: Sendable {
     (self.obstructions, stopBounds) = (obstructions, stops)
     (golemKeepouts, ground) = (keepouts, bounds)
     routes = apron.isNull ? nil : .init(network: network, origin: access,
-      closures: valley.map { WorldSpace.Closures(footprints: [$0]) } ?? .empty) }
+      closures: valley.map { WorldSpace.Closures(footprints: $0.rects) } ?? .empty) }
   private static let postInset: CGFloat = 0.13, postRadius: CGFloat = 0.15
   func canopyPost(_ i: Int) -> CGPoint {
     let panel = canopy.box.footprint, rim = panel.cityInset(Self.postInset)
@@ -3497,9 +3506,9 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         if !front && braking && response == nil { s.box(x,-6,z+4,2,12,2,brake, material: .glass, emission: 255) } }
       return s } } }
 extension CityRenderer {
-  enum RoadBodyRole { case commute(chasm: CGRect?), ambient(CGRect?), queued
+  enum RoadBodyRole { case commute(chasm: CityBay?), ambient(CityBay?), queued
     var margin: CGFloat { switch self { case .commute: 19; case .ambient: 16; case .queued: 32 } } }
-  func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
+  func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CityBay?, frame: CityFrameState,
               sample: CityPalette.Sample, date: Date, hitSink: CitySceneHitSink?) {
     let byPlot = frame.vehicles.commuteByPlotID
     guard !byPlot.isEmpty else { return }

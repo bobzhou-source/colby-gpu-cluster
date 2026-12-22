@@ -53,11 +53,11 @@ func cityGrid(_ range: ClosedRange<Int>, around center: CGPoint, radius: CGFloat
   candidates.sort(by: <)
   return candidates.map { .init(x: $0.2, y: $0.1) } }
 struct CityWorldLayout: Sendable { enum Surface: Equatable, Sendable { case activeSidewalk, activePlaza, dryMeadowAboveValley }
-  let valley: CGRect?
+  let valley: CityBay?
   private typealias SurfaceIndex = CitySceneStaticPaths.ProjectedCullIndex
   private let slabs, sidewalks, lots, asphalt: SurfaceIndex
   fileprivate let river: WorldSpace.Statics.Polygon
-  init(plots: [CityPlot], network: CityRoadNetwork, lots: [CityParkingLot], river: CityLine, valley: CGRect?) {
+  init(plots: [CityPlot], network: CityRoadNetwork, lots: [CityParkingLot], river: CityLine, valley: CityBay?) {
     func index(_ rects: [CGRect]) -> SurfaceIndex { .init(bounds: rects, cellSize: 8) }
     (self.valley, self.river) = (valley, .init(points: river.map(CGPoint.init(city:)), tag: .river))
     (self.lots, slabs) = (index(lots.map(\.rect)), index(plots.compactMap { $0.isCivic ? nil : $0.footprint }))
@@ -72,13 +72,6 @@ struct CityWorldLayout: Sendable { enum Surface: Equatable, Sendable { case acti
     return sidewalks.encloses(rect) ? .activeSidewalk : .dryMeadowAboveValley }
   func podiumContains(_ point: CGPoint) -> Bool { slabs.encloses(point) }
   func podiumContains(_ rect: CGRect) -> Bool { slabs.encloses(rect) }
-  static func valleyBounds(plots civic: [CityPlot], ground: CGRect, gate: CGPoint?) -> CGRect? { guard !civic.isEmpty else { return nil }
-    let sites = civic.reduce(CGRect.null) { $0.union($1.footprint) }, safe = ground.cityInset(3.5)
-    let x = max(safe.minX, max(gate.map { $0.x + 2.8 } ?? sites.minX - 4, sites.minX - 4.5)), y = max(safe.minY, sites.minY - 2.6)
-    // The near banks clip at z=0. Leave the projected toe of a docked
-    // island inside the opening even at the deepest bedrock contact.
-    let right = min(safe.maxX, sites.maxX + nearBank + 6), bottom = min(safe.maxY, sites.maxY + nearBank + 5.5)
-    return right > x && bottom > y ? CGRect(x: x, y: y, width: right - x, height: bottom - y) : nil }
   static let nearBank = ceil(-CanyonTerrain.riverbedZ * IsoProjection.raySlope)
   private static let lampHalf = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
   static func lampFootprint(_ point: CGPoint) -> CGRect { point.citySquare(lampHalf) } }
@@ -1906,7 +1899,7 @@ struct WorldField: Sendable {
   }
   /// Deck plane gradient `dz/dx, dz/dy` per plot (W41 §7.1); zero on the mainland.
   var plotTilt: [SIMD2<Float>] = []
-  let valley: CGRect?, islands: Set<String>, islandCells: [Int]
+  let valley: CityBay?, islands: Set<String>, islandCells: [Int]
   /// Planar deck tilt about the plot centre: props, walkers and the court share one shear.
   func deck(_ ord: Int) -> DeckPlane {
     .init(center: plotRects[ord].cityCenter, z: plotZ[ord], slope: plotTilt[ord])
@@ -2054,7 +2047,7 @@ struct WorldField: Sendable {
         else { let strip = WorldSpace.Statics.Polygon(points: road.diagonalCorners, tag: .road)
           paint(strip.bounds) { i, p in if strip.intersects(rect: p.citySquare(cell / 2)) { flags[i] |= Self.road } } } }
       for lot in scape.parkingLots { paint(lot.drivewayRect) { i, _ in flags[i] |= Self.road } }
-      if let valley { paint(valley) { i, p in if valley.contains(p) { flags[i] &= ~Self.walkable } } }
+      if let valley { paint(valley.bounds) { i, p in if valley.contains(p) { flags[i] &= ~Self.walkable } } }
       if let river = paths.occupancy.polygons.first(where: { $0.tag == .river }) { paint(river.bounds.cityInset(-cell * 1.5)) { i, p in
         guard !bridge.contains(p), river.isWithin(cell * 1.5, of: p) else { return }
         let z = paths.terrain.elevation(p.x, p.y)
@@ -2448,7 +2441,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
     func cross(_ p: CGPoint) -> CGFloat { isHorizontal ? p.y : p.x }
     var range: ClosedRange<CGFloat> { station(a)...station(b) }
     var isGrid: Bool { isHorizontal || isVertical }
-    func visible(above valley: CGRect?) -> Bool { valley == nil || layer != .civic }
+    func visible(above valley: CityBay?) -> Bool { valley == nil || layer != .civic }
     var sidewalk: CGFloat { CityRoadNetwork.sidewalkWidth(forHalf: half) }
     var verge: CGFloat { half + sidewalk }
     func gap(to rect: CGRect) -> CGFloat { max(cross(rect.origin) - cross(a), cross(a) - cross(rect.cityEnd)) }
@@ -2524,7 +2517,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
   struct Puddle: Equatable, Sendable { let center: CGPoint, radius, z: CGFloat
     var projected: CGPoint { IsoProjection.project(center.x, center.y, z) }
     var projectedBounds: CGRect { projected.centered(radius * IsoProjection.s * sqrt(2) + 1, radius * IsoProjection.fy * sqrt(2) + 1) } }
-  func puddles(avoiding chasm: CGRect?) -> [Puddle] { var puddles: [Puddle] = []
+  func puddles(avoiding chasm: CityBay?) -> [Puddle] { var puddles: [Puddle] = []
     for (index, road) in segments.enumerated() where road.layer == .city && road.half >= 0.7 {
       let rect = asphaltRect(for: road), lo = road.station(rect.origin), hi = road.station(rect.cityEnd)
       let radius = min(0.94, road.half * 0.68), lateral = (road.half - radius) * 0.68, start = lo + 1.2 + CGFloat((index * 13) % 17) * 0.31
@@ -2807,7 +2800,7 @@ extension WorldSpace.Statics { static let propBlockers: [Tag: CGFloat] = [
     for road in scape.roadNetwork.segments { let tag: Tag = road.half > 1 ? .avenue : .road
       if road.isGrid { register(rect: scape.roadNetwork.asphaltRect(for: road), tag: tag) } else { polygons.append(.init(points: road.diagonalCorners, tag: tag)) } }
     polygons.append(scape.worldLayout.river)
-    if let valley = scape.worldLayout.valley { register(rect: valley, tag: .terrain) }
+    for rect in scape.worldLayout.valley?.rects ?? [] { register(rect: rect, tag: .terrain) }
     for lot in scape.parkingLots { register(rect: lot.rect, tag: .parkingLot)
       register(rect: lot.drivewayRect, tag: .parkingDriveway)
       for stall in lot.stalls { register(rect: stall.rect, tag: .parkingStall) }
@@ -3097,7 +3090,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
   struct RoadPaint { var sidewalk = Path(), sidewalkJoints = Path(), curb = Path(), curbLip = Path(), asphalt = Path()
     var goldDashes = Path(), goldSolid = Path(), streetDashes = Path(), zebra = Path(), stopBars = Path(), cracks = Path(), weeds = Path(), rubble = Path(), tracks = Path() }
   struct RoadPaintBatch { let layer: CityRoadNetwork.Layer, wear: Wear, paint: RoadPaint
-    func visible(above valley: CGRect?) -> Bool { valley == nil || layer != .civic } }
+    func visible(above valley: CityBay?) -> Bool { valley == nil || layer != .civic } }
   struct ParkingPaint { private(set) var curb = Path(), asphalt = Path(), planting = Path(), aprons = Path()
     private(set) var curbReturns = Path(), curbReturnFeet = Path(), lines = Path(), stalls = Path()
     private(set) var stopBases = Path(), stopEnds = Path(), stopFronts = Path(), stopTops = Path()
@@ -3173,12 +3166,12 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2)
     let meadow = CityVoxelGolemMeadow.footprint(center: titanZone.cityCenter)
     let plotBuffer = ProjectedCullIndex(bounds: scape.plots.map { $0.footprint.cityInset(-4) }, cellSize: 12), worldLayout = scape.worldLayout, chasm = worldLayout.valley
-    let canyon = chasm.map { CanyonTerrain(rim: $0, plots: civicPlots) }, deck = CityBridge.natureClearance
+    let canyon = chasm.map { CanyonTerrain(bay: $0, plots: civicPlots) }, deck = CityBridge.natureClearance
     var occupancy = WorldSpace.Statics(scape: scape)
     let town = scape.plots.lazy.filter { !$0.isCivic }.reduce(CGRect.null) { $0.union($1.footprint) }
     let habitat = CityWorldDirector.KaijuHabitat(bounds: land, occupancy: occupancy,
       around: town.isNull ? land.cityCenter : town.cityCenter, excluding: [titanZone, meadow, deck])
-    var reserved = [deck] + [chasm, habitat.reserve].compactMap { $0 }
+    var reserved = [deck] + (chasm?.rects ?? []) + [habitat.reserve].compactMap { $0 }
     reserved.appendParking(scape.parkingLots)
     let selected = CityHospitalSite.choose(scape: scape, land: land, occupancy: occupancy, excluding: reserved + [meadow, titanZone])
     hospitalSites = selected.map { [$0] } ?? []
@@ -3324,13 +3317,11 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
       loop = connected.next()
       return true }
     var slab = ground.boundingRect
-    slab.size.height += 64
+    slab.size.height += CityTerrainField.cutDepth * IsoProjection.fz
     if let rim = canyon?.rim { slab = slab.union(rim.cityBox(CanyonTerrain.riverbedZ, 0).projectedBounds) }
     projectedGroundBounds = slab.union(terrain.projectedBounds)
-    var content = framedPlots.union(river.boundingRect).union(bridgeTop.boundingRect)
-    if let rim = canyon?.rim { content = content.union(rim.cityBox(CanyonTerrain.riverbedZ, 0).projectedBounds) }
-    for lot in scape.parkingLots { content = content.union(lot.rect.citySurface().boundingRect) }
-    framedWorldBounds = content.union(airfield.bounds).union(meadow.citySurface().boundingRect)
+    // Fit the machines and their guardian. River, bay and countryside run on past the edge of the panel.
+    framedWorldBounds = canyon == nil ? framedPlots.union(meadow.citySurface().boundingRect) : framedPlots.union(CityVoxelTitan.resting.worldBox(at: titan).projectedBounds)
     (propIndex, propShadowIndex) = (.init(bounds: placement.props.map(Self.propProjectedBounds)), .init(bounds: placement.props.map(Self.propShadowBounds))) }
   func matchesFramedScape(_ scape: CityScape) -> Bool { layoutID == scape.layoutID }
   func forestIndices(intersecting rect: CGRect) -> [Int] { forestIndex.indices(intersecting: rect) }
@@ -3400,7 +3391,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     let closures = previous.flatMap { $0 == current ? $0 : nil } ?? current
     return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt, puddles: puddles, puddleInk: ink, puddleIndex: .init(bounds: puddles.map(\.projectedBounds)),
       closures: closures, inactivePropSurfaces: roadFrontages.inactivePropSurfaces(wear: frontageWear, reclaimedPlots: reclaimedPlots), frontageWear: frontageWear) }
-  private static func pavedPath(_ paint: [RoadPaintBatch], valley: CGRect?) -> Path { var path = Path()
+  private static func pavedPath(_ paint: [RoadPaintBatch], valley: CityBay?) -> Path { var path = Path()
     for batch in paint where !batch.wear.shellLost && batch.visible(above: valley) { path.addPath(batch.paint.asphalt) }
     return path }
   private static func makeRoadPaint(scape: CityScape, frontages: CityRoadFrontages, frontageWear: [Wear] = []) -> [RoadPaintBatch] {
@@ -3537,18 +3528,15 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
   private static func forestHash(_ value: String) -> UInt { UInt(bitPattern: cityStableByteHash(value)) }
   private static func seededPoint(in rect: CGRect, hash: UInt) -> CGPoint {
     CGPoint(x: rect.minX + CGFloat(hash % 997) / 997 * rect.width, y: rect.minY + CGFloat((hash >> 10) % 991) / 991 * rect.height) }
-  static func groundBounds(plots: [CityPlot]) -> CGRect { var bounds = plots.reduce(CityBridge.deck) { $0.union($1.footprint) }
+  static func groundBounds(plots: [CityPlot], bay: CityBay?) -> CGRect { var bounds = plots.reduce(CityBridge.deck) { $0.union($1.footprint) }
     for line in [CityBridge.approach, CityScape.riverPolygon()] {
       for (x, y) in line { bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0)) } }
     var ground = bounds.cityInset(-16)
     let civic = plots.filter(\.isCivic)
-    if !civic.isEmpty {
-      ground.size.width += CityWorldLayout.nearBank
-      ground.size.height += CityWorldLayout.nearBank
-    }
+    if let bay {
+      let home = CityVoxelTitan.resting.worldBox(at: CityVoxelTitan.center(in: ground, civicPlots: civic)).footprint.cityCenter
+      return ground.union(bay.bounds.cityInset(-9)).union(CityVoxelGolemMeadow.footprint(center: home).cityInset(-7)) }
     let pivot = CityVoxelTitan.center(in: ground), home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
-    if let rim = CityWorldLayout.valleyBounds(plots: civic, ground: ground, gate: nil) {
-      ground.size.height += max(0, ceil(rim.maxY + 2 - CityVoxelGolemMeadow.footprint(center: home).minY)) }
     // A province without a canyon still needs room for the entire ward. On
     // short blocks a point-sized margin parked the guardian on the exit road.
     if civic.isEmpty {

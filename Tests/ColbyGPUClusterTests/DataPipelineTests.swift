@@ -1061,7 +1061,7 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertEqual(auto.endpoint, "/v1/router/state?min_vram_gb=40&duration_minutes=30&gpus=1&role=train")
         // Smart routing, one GPU, the train role and auto host memory are the CLI's defaults.
         XCTAssertEqual(auto.cliCommand, "ml-experiment lease acquire --min-vram-gb 40 --duration-minutes 30 --conda-env mleh")
-        XCTAssertEqual(auto.brief, "40G · 30m")
+        XCTAssertEqual(auto.brief, "1 GPU, 40 GB, 30 min")
 
         let sized = RouterQuery(
             minVRAMGB: 120, durationMinutes: 480, role: .eval, gpus: 4, hostMemoryGB: 10, checkpointable: true
@@ -1075,7 +1075,7 @@ final class RouterModelsTests: XCTestCase {
             "ml-experiment lease acquire --min-vram-gb 120 --duration-minutes 480 --conda-env mleh"
                 + " --gpus 4 --role eval --mem 10G --checkpointable"
         )
-        XCTAssertEqual(sized.brief, "120G · 8h · ×4 · eval")
+        XCTAssertEqual(sized.brief, "4 GPUs, 120 GB, 8 h, evaluation")
     }
 
     func testQueryNeverSendsSelectorsTheHubRejects() {

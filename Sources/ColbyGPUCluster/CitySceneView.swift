@@ -48,10 +48,8 @@ private extension View {
     func cityChrome(at alignment: Alignment) -> some View {
         background(CitySceneScrollOccluder()).avoidsCityTooltip()
             .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment) }
-    func cityTab(_ palette: AppPalette, radius: CGFloat = 6) -> some View {
-        let plate = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(palette.sceneChip, in: plate)
-            .overlay(plate.strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)) } }
+    func cityTab(_ palette: AppPalette) -> some View {
+        background(palette.surface).overlay(Rectangle().strokeBorder(palette.divider)) } }
 enum CityRenderPolicies {
     static func canDrawWaterShimmer(_ river: [(CGFloat, CGFloat)]) -> Bool { river.count >= 2 } }
 enum CityDensity {
@@ -350,7 +348,6 @@ enum CitySceneChoice: String, CaseIterable {
     func select(_ choice: CitySceneChoice) { if self.choice != choice { preview = choice == .live ? nil : CityScenePreview(choice) } } }
 
 struct CitySceneView: View {
-    @Environment(\.cityWindowVisible) private var isWindowVisible
     @StateObject private var selection: CitySceneSelection
     @State private var previewPlotID: String?
     @State private var tooltipHUD: [CGRect] = []
@@ -372,6 +369,7 @@ struct CitySceneView: View {
         let obscured = live.isObscured, previewing = selection.preview != nil
         live.isObscured = obscured || previewing
         live.tooltipHUD = tooltipHUD
+        live.scene = Binding(get: { selection.choice }, set: selectScene)
         return ZStack(alignment: .bottomTrailing) {
             live.opacity(selection.preview == nil ? 1 : 0)
                 .allowsHitTesting(selection.preview == nil).accessibilityHidden(selection.preview != nil)
@@ -379,16 +377,9 @@ struct CitySceneView: View {
             if let preview = selection.preview {
                 CitySceneWorld(store: live.store, palette: live.palette, isObscured: obscured, director: selection.director,
                                selectedPlotID: $previewPlotID, focusPlotID: .constant(nil),
-                               identity: ClusterIdentity(clusterUsername: "qzhou29", localUsername: ""), preview: preview, tooltipHUD: tooltipHUD)
+                               identity: ClusterIdentity(clusterUsername: "qzhou29", localUsername: ""), preview: preview, tooltipHUD: tooltipHUD, scene: live.scene)
                     .background(live.palette.background).id(preview.choice) }
-            if !obscured, isWindowVisible {
-                Picker("City scene", selection: Binding(get: { selection.choice }, set: selectScene)) {
-                    ForEach(CitySceneChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                .labelsHidden().pickerStyle(.menu).controlSize(.small)
-                .frame(width: selection.choice == .live ? 68 : 198)
-                .padding(3).background(live.palette.surface, in: RoundedRectangle(cornerRadius: 7))
-                .help("City scene · previews use sample data")
-                .background(CitySceneScrollOccluder()).avoidsCityTooltip().padding(.trailing, 10).padding(.bottom, 34) } }
+            }
         .coordinateSpace(.named(TooltipObstacles.space))
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
     private func selectScene(_ choice: CitySceneChoice) { guard choice != selection.choice else { return }
@@ -404,35 +395,33 @@ struct CitySceneView: View {
 
 private struct CityKey: View {
     private typealias Style = SiteState
+    let palette: AppPalette
     @State private var page = Style.Page.status
+    private static let basics = [
+        ("Standing and lit", "In use. Gold flags and gold windows mark your own jobs."),
+        ("Ruins", "Free. Nobody is using this GPU, so you can."),
+        ("Rotting ruins", "The further a ruin has decayed, the longer it has gone unused."),
+        ("Giants", "Pressure: heat, a long queue or trouble somewhere in the cluster.")]
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Reading the city").font(.headline)
-            Picker("Section", selection: $page) {
-                ForEach(Style.Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented)
-            Text("Look for lit rooms, crews and equipment. Hover to read the exact values.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("How to read the city").font(palette.text(15, .semibold)).accessibilityAddTraits(.isHeader)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if page == .status {
-                        ForEach(Style.Code.allCases, id: \.self) { code in
-                            row(code.scene.label, code.scene.reading)
-                        }
-                    } else {
-                        ForEach(Style.readings) { item in
-                            if item.page == page { row(item.title, item.meaning) }
-                        }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-            }.id(page)
-        }.padding(14).frame(width: 375, height: 380)
+                    ForEach(Self.basics, id: \.0) { row($0.0, $0.1) }
+                    palette.rule
+                    ShellTabs(values: Style.Page.allCases, palette: palette, label: "Section", selection: $page, title: \.rawValue).padding(.leading, -8)
+                    if page == .status { ForEach(Style.Code.allCases, id: \.self) { row($0.scene.label, $0.scene.reading) } }
+                    else { ForEach(Style.readings) { if $0.page == page { row($0.title, $0.meaning) } } }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
+            }
+            palette.caption("Hover over anything in the city for its exact values.")
+        }.padding(panelInset).frame(width: 375, height: 420).background(palette.surface).foregroundStyle(palette.primary)
     }
     private func row(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.callout.weight(.semibold))
-            Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+            palette.body(title, .semibold)
+            palette.body(text, .regular, palette.secondary).fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
     }
 }
 private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalette
@@ -465,6 +454,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var viewportSize = CGSize.zero
     @State private var hover = HoverState()
     var tooltipHUD: [CGRect] = []
+    var scene = Binding.constant(CitySceneChoice.live)
     @State private var hitSink = CitySceneHitSink()
     @FocusState private var isSceneFocused: Bool
     @State private var bubble: CityWhyBubble?
@@ -478,7 +468,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var lastSoundPublish: ContinuousClock.Instant?
     @State private var lastSoundSimulation: ContinuousClock.Instant?
     @State private var lastSoundCamera: CityCamera?
-    @State private var soundHovered = false
+    @State private var cityHovered = false
+    @FocusState private var controlFocused: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var readingGuide = false
 
     private var worldBounds: CGRect { layout?.paths.projectedGroundBounds ?? .null }
@@ -687,16 +679,20 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
                     now: date, viewportHeight: viewport.height - 24, frame: world.frame).cityChrome(at: .topTrailing)
-            } else if live, preview == nil, selectedPlotID == nil {
-                sceneStateChip(refreshState: refreshState, empty: scape.plots.isEmpty).cityChrome(at: .topLeading)
+            } else if live, preview == nil {
+                // Built with the scene, not on the first stale frame.
+                let warning = ClusterNotice(store: store, at: date)
+                notice(warning).opacity(warning == nil ? 0 : 1).allowsHitTesting(warning != nil).accessibilityHidden(warning == nil).cityChrome(at: .topLeading)
             } else if live, preview?.choice == .queue, selectedPlotID == nil,
                       let plot = scape.plots.first(where: { $0.node.name == "n15" }),
                       let blocker = world.frame.directives.telemetry.ledger.fullNodeBlocker(for: plot) {
                 QueueBlockerReadout(blocker: blocker, palette: palette).padding(6)
-                    .background(palette.elevated, in: RoundedRectangle(cornerRadius: 5)).cityChrome(at: .topLeading) }
-            zoomControls.avoidsCityTooltip().padding(10).background(CitySceneScrollOccluder())
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            if live, canRoute, selectedPlotID == nil { routeChip.cityChrome(at: .topTrailing) } }
+                    .cityTab(palette).cityChrome(at: .topLeading) }
+            if live, let preview, selectedPlotID == nil { previewNotice(preview.choice).cityChrome(at: .bottomLeading) }
+            controls.opacity(cityHovered || controlFocused || readingGuide || voiceOver ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: cityHovered)
+                .cityChrome(at: .bottomTrailing) }
+        .onHover { cityHovered = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard navigation.preparation == nil else { return }
@@ -1324,7 +1320,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.prefetched = nil
         navigation.zoomed = false
         (navigation.drag, navigation.magnification, navigation.deferredIngress) = (nil, nil, false)
-        (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
+        (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil)
+        if !focused { readingGuide = false } }
     private func suspendScene() {
         director.endPresentation()
         director.enqueue { $0.interruptObservations() }
@@ -1393,83 +1390,44 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let target = CitySceneView.fitCamera(to: fitBounds, in: viewportSize)
         fittedCamera = target
         moveCamera(to: target, animated: !reduceMotion) }
-    @ViewBuilder
-    private func sceneStateChip(refreshState: SnapshotRefreshState, empty: Bool) -> some View {
-        let warning = palette.status(.partial)
-        switch refreshState {
-        case .unavailable where store.lastErrorAt != nil || store.lastSuccessfulAt != nil:
-            chip("No data", "Check connection, then retry from the menu bar", warning)
-        case .refreshing where empty:
-            chip("Surveying", "Loading district data", palette.accent)
-        default:
-            // Build the chip with the scene, not on the first stale frame.
-            let hidden = refreshState != .stale
-            VStack(alignment: .leading, spacing: 2) {
-                chip("Last known", "Data may be outdated", warning)
-                if let date = store.lastSuccessfulAt {
-                    (Text(AppShellTimestampLabel.successPrefix) + Text(date, style: .relative))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2) }
-            }.opacity(hidden ? 0 : 1)
-                .allowsHitTesting(!hidden).accessibilityHidden(hidden) } }
-    private func chip(_ title: String, _ detail: String, _ tint: Color) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(palette.text(11, weight: .semibold)).foregroundStyle(tint)
-            palette.caption(detail, tint: palette.sceneForeground.opacity(0.72)).lineLimit(1) }
-        .foregroundStyle(palette.sceneForeground).padding(.horizontal, 8).padding(.vertical, 5)
-        .cityTab(palette, radius: 5).accessibilityElement(children: .combine) }
-    private func tabRule(width: CGFloat, height: CGFloat) -> some View {
-        Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: width, height: height) }
-    private var zoomControls: some View {
-        let enabled = store.preferences.citySoundEnabled
-        return VStack(spacing: 0) {
-            tabButton("Zoom in", help: "Zoom in") { zoomFromControl(by: 1.4) }
-            tabRule(width: 14, height: 0.5)
-            tabButton("Zoom out", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
-            tabRule(width: 14, height: 0.5)
-            tabButton("Fit city", help: "Fit city", action: resetFromControl)
-            tabRule(width: 14, height: 0.5)
-            tabButton("Guide", help: "Reading the city") { readingGuide.toggle() }
-                .popover(isPresented: $readingGuide, arrowEdge: .leading) { CityKey() }
-            if isSceneLive {
-                tabRule(width: 14, height: 0.5)
-                tabButton(enabled ? "Mute" : "Play sound",
-                          help: enabled ? "Mute city sound" : "Play city sound", label: "City sound",
-                          tint: palette.sceneForeground.opacity(soundHovered ? 1 : enabled ? 0.86 : 0.5)) {
-                    store.preferences.citySoundEnabled.toggle()
-                }
-                .onHover { soundHovered = $0 }
-                .accessibilityValue(enabled ? "On" : "Off")
-            }
-        }
-        .cityTab(palette) }
-    private func tabButton(_ title: String, help: String, label: String? = nil,
-                           size: CGFloat = 10, tint: Color? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(palette.text(size, weight: .medium))
-                .foregroundStyle(tint ?? palette.sceneForeground.opacity(0.86))
-                .frame(width: 64, height: 24).contentShape(Rectangle()) }
-        .buttonStyle(.plain).help(help).accessibilityLabel(label ?? help) }
-    private var routeChip: some View {
-        let shown = store.preferences.dioramaShowsRoute, ink = palette.sceneForeground
-        return HStack(spacing: 0) {
-            tabButton(shown ? "Hide route" : "Route", help: shown ? "Hide the Smart Router's route" : "Show the Smart Router's route",
-                      label: "Route overlay", size: 11, tint: shown ? CalmCityStyle.marigold.color : ink.opacity(0.6)) {
-                store.preferences.dioramaShowsRoute.toggle() }
-            .accessibilityValue(shown ? "On" : "Off")
-            if shown, let route, let openRouter {
-                tabRule(width: 0.5, height: 14)
-                Button(action: { openRouter() }) {
-                    HStack(spacing: 5) {
-                        Text(route.question).foregroundStyle(ink.opacity(0.72))
-                        Text("to").foregroundStyle(ink.opacity(0.72))
-                        Text(route.pick).font(palette.text(11, weight: .semibold))
-                        Text(route.finish).foregroundStyle(ink.opacity(0.72)) }
-                    .font(palette.text(11)).foregroundStyle(ink).lineLimit(1)
-                    .padding(.leading, 7).padding(.trailing, 9).frame(height: 24).contentShape(Rectangle()) }
-                .buttonStyle(.plain).help("Open the Router: where this job would finish first")
-                .accessibilityLabel("Route \(route.question) to \(route.pick), done in \(route.finish)") } }
+    private func notice(_ warning: ClusterNotice?) -> some View {
+        palette.caption(warning?.text ?? "", palette.tint(.wait)).padding(.horizontal, 8).frame(height: 24)
+            .cityTab(palette).help(warning?.help ?? "") }
+    private func previewNotice(_ choice: CitySceneChoice) -> some View {
+        HStack(spacing: 4) {
+            palette.caption("\(choice.rawValue): sample data, not the cluster.", palette.tint(.wait)).padding(.leading, 8)
+            Button { scene.wrappedValue = .live } label: { palette.caption("Show live", palette.primary).padding(.horizontal, 8).frame(height: 24) }
+                .shellButton(palette) }
         .fixedSize().cityTab(palette) }
+    private var controls: some View {
+        HStack(spacing: 0) {
+            control("+", "Zoom in") { zoomFromControl(by: 1.4) }
+            control("−", "Zoom out") { zoomFromControl(by: 1 / 1.4) }
+            control("Fit", "Fit the whole city", action: resetFromControl)
+            Rectangle().fill(palette.divider).frame(width: 1, height: 14)
+            more }
+        .focused($controlFocused).cityTab(palette) }
+    private func control(_ title: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { palette.body(title).frame(minWidth: 28).padding(.horizontal, title.count > 1 ? 4 : 0).frame(height: 26) }
+            .shellButton(palette).help(help).accessibilityLabel(help) }
+    private var more: some View {
+        @Bindable var preferences = store.preferences
+        return Menu {
+            Button("How to read the city") { readingGuide = true }
+            Toggle("Sound", isOn: $preferences.citySoundEnabled)
+            if canRoute {
+                Toggle("Show suggested GPU", isOn: $preferences.dioramaShowsRoute)
+                if preferences.dioramaShowsRoute, let route, let openRouter { Button(route.summary) { openRouter() } }
+            }
+            Picker("Scene", selection: scene) {
+                Text(CitySceneChoice.live.rawValue).tag(CitySceneChoice.live)
+                Section("Previews with sample data") {
+                    ForEach(CitySceneChoice.allCases.filter { $0 != .live }, id: \.self) { Text($0.rawValue).tag($0) } } }
+            .pickerStyle(.menu)
+        } label: { palette.body("More").padding(.horizontal, 8).frame(height: 26) }
+        .menuStyle(.button).shellButton(palette).menuIndicator(.hidden).fixedSize()
+        .help("Guide, sound, suggested GPU and scenes").accessibilityLabel("More: guide, sound, suggested GPU and scenes")
+        .popover(isPresented: $readingGuide, arrowEdge: .top) { CityKey(palette: palette) } }
     private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool { let content = ContentKey(snapshot)
         guard var retained = layout, retained.content.geometry == content.geometry else {
             pendingWorld = PendingWorld(snapshot: snapshot, content: content, source: source)

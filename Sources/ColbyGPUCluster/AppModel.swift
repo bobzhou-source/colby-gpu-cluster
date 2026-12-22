@@ -860,17 +860,17 @@ struct AppSettingsView: View {
     var body: some View {
         let reload = reload
         TabView {
-            Form { connection; refresh; startup; advanced }
-                .formStyle(.grouped).tabItem { Text("Connection") }
-            Form { appearance }.formStyle(.grouped).tabItem { Text("Appearance") }
-            Form { telemetry }.formStyle(.grouped).tabItem { Text("Telemetry") }
+            Form { connection; refresh }.formStyle(.grouped).tabItem { Text("Connection") }
+            Form { appearance }.formStyle(.grouped).tabItem { Text("Look and sound") }
+            Form { account; telemetry }.formStyle(.grouped).tabItem { Text("Advanced") }
         }
+        .font(.system(size: 13))
         .task(id: reload) {
             guard let reload else { return }
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             await store.refreshGPUTelemetry(host: reload.host)
         }
-        .scenePadding().frame(width: 470, height: 392)
+        .scenePadding().frame(width: 470, height: 440)
     }
     private var connection: some View {
         Section("Data source") {
@@ -880,22 +880,22 @@ struct AppSettingsView: View {
             .pickerStyle(.menu)
             if source.usesSSH { Toggle("Prefer local hub", isOn: $preferences.preferHubSocket) }
             if usesHub {
-                field("Hub socket path", $preferences.hubSocketPath, ClusterSourceDefaults.hubSocketPath)
-                    .help("Clear the field to use the default socket path.")
+                field("Hub socket", $preferences.hubSocketPath, ClusterSourceDefaults.hubSocketPath)
+                    .help("Clear the field to use the default.")
             }
             if source.usesSSH || usesHub {
                 field(source.usesSSH ? "SSH host" : "Fallback SSH host", $preferences.sshHost, "login-node.example.edu")
-                Toggle("Use an app-private SSH connection", isOn: $preferences.privateSSHMux)
-                    .help("Otherwise, the app reuses the shared SSH connection.")
+                Toggle("Use a separate SSH connection", isOn: $preferences.privateSSHMux)
+                    .help("Otherwise the app shares your existing SSH connection.")
                 Toggle("Fall back to Colby’s public status page", isOn: $preferences.fallbackToStatusPage)
-                    .help("Public status has GPU counts but no jobs or queue.")
+                    .help("The public page has GPU counts but no jobs or queue.")
                 note(connectionDescription)
             } else if isLocal {
                 field("Snapshot file", $preferences.localSnapshotPath, ClusterSourceDefaults.localSnapshotPath)
-                note("Reads an existing harness snapshot without SSH or HTTP. Clear the field to use the default path.")
+                note("Reads an existing snapshot file without using the network. Clear the field to use the default.")
             } else {
                 field("Status page URL", $preferences.statusPageURL, ClusterSourceDefaults.statusPageURL)
-                note("Recommended. Colby HPC's public GPU page or a colby-gpu-status/1 JSON feed. No SSH login needed.")
+                note("Recommended. Works with Colby’s public GPU page or a colby-gpu-status/1 JSON feed. No login needed.")
             }
             pathRow("Active", activeSourceDescription, color: source.isConfigured ? .secondary : .orange)
         }
@@ -927,8 +927,10 @@ struct AppSettingsView: View {
             note("With automatic refresh on, the hub streams updates while connected. SSH polls at least 60 seconds apart; pages and files at least 30 seconds apart. Failures back off up to 15 minutes.")
         }
     }
-    private var startup: some View {
-        Section("Startup") {
+    private var account: some View {
+        Section("You and this Mac") {
+            field("Cluster username", $preferences.clusterUsername, NSUserName())
+            note("Marks your jobs. Leave it blank to use your SSH username.")
             Toggle("Start at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
             if let loginError { note(loginError, color: .red) }
         }
@@ -940,43 +942,37 @@ struct AppSettingsView: View {
             loginError = nil
         } catch { loginError = error.localizedDescription }
     }
-    private var advanced: some View {
-        Section("Advanced") {
-            field("Cluster username", $preferences.clusterUsername, NSUserName())
-            note("Highlights your jobs. Leave blank to detect your SSH username automatically.")
-        }
-    }
     @ViewBuilder private var appearance: some View {
-        Section("Display") {
+        Section("Look") {
             Picker("Theme", selection: $preferences.appTheme) { ForEach(AppTheme.allCases) { Text($0.title).tag($0) } }
             .pickerStyle(.menu)
         }
-        Section("City sound") {
-            Toggle("Play city sound", isOn: $preferences.citySoundEnabled)
+        Section("Sound") {
+            Toggle("Play city sounds", isOn: $preferences.citySoundEnabled)
             HStack {
                 Slider(value: $preferences.citySoundVolume, in: 0...1, step: 0.01) { Text("Volume") }
                 Text(CitySoundscape.volumeLabel(preferences.citySoundVolume))
                     .monospacedDigit().foregroundStyle(.secondary)
             }
             .disabled(!preferences.citySoundEnabled)
-            note("Quieter when zoomed out. Louder at street level.")
+            note("Quieter when zoomed out, louder at street level.")
         }
     }
     @ViewBuilder private var telemetry: some View {
-        Section("Measured GPU telemetry") {
+        Section("GPU measurements") {
             if isLocal {
-                note("Telemetry is shown only when the harness includes a measurement in the local snapshot.")
+                note("Measurements appear only when the snapshot file includes them.")
             } else {
-                field("Telemetry file", $preferences.gpuTelemetryPath, "~/path/to/gpu-telemetry.json")
+                field("Measurements file", $preferences.gpuTelemetryPath, "~/path/to/gpu-telemetry.json")
                 note(usesHub || source.usesSSH
-                     ? "A local JSON file can supply a newer reading than the cached remote sample."
-                     : "Optional local JSON file for measured GPU telemetry.")
-                field("Feed's cluster", $preferences.gpuTelemetryHost)
-                note("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
+                     ? "A local JSON file can supply newer readings than the cluster does."
+                     : "Optional local JSON file with GPU load, memory and temperature.")
+                field("Cluster it describes", $preferences.gpuTelemetryHost)
+                note("Readings appear only when this matches the connection’s host. For a status page, enter the host the file describes.")
             }
-            note("The app never starts collection.")
+            note("The app reads measurements. It never starts collecting them.")
         }
-        Section("Current source") { TimelineView(.periodic(from: .now, by: 5)) { time in telemetryStatus(at: time.date) } }
+        Section("Latest reading") { TimelineView(.periodic(from: .now, by: 5)) { time in telemetryStatus(at: time.date) } }
     }
     private func telemetryStatus(at now: Date) -> some View {
         let reading = store.gpuTelemetry, freshness = reading.freshness(at: now)
@@ -989,24 +985,24 @@ struct AppSettingsView: View {
         let cpuOnly = store.activeSource == source && store.snapshot.nodes.isEmpty && !store.snapshot.cpuNodes.isEmpty
         return VStack(alignment: .leading, spacing: 5) {
             pathRow("File", reading.sourcePath ?? source.localSnapshotPath ?? file)
-            note(GPUTelemetrySummaryView.sampleStatusText(freshness: freshness, sampledAt: reading.sampledAt, now: now),
-                 color: GPUTelemetrySummaryView.tint(freshness, palette: preferences.appTheme.palette,
+            note(TelemetryText.status(freshness: freshness, sampledAt: reading.sampledAt, now: now),
+                 color: TelemetryText.tint(freshness, palette: preferences.appTheme.palette,
                                                      hasReadError: reading.readError != nil)).monospacedDigit()
-            note(count > 0 ? counted(count, "node") + " measured" : cpuOnly
-                 ? "This snapshot contains only CPU nodes. GPU telemetry does not apply." : "No GPU measurements in this reading")
+            note(count > 0 ? counted(count, "machine") + " measured" : cpuOnly
+                 ? "This snapshot has only CPU machines, so there is nothing to measure." : "No GPU measurements in this reading")
             if let error = reading.readError { note("Last read failed: \(error)", color: .red).lineLimit(3).textSelection(.enabled) }
             if mismatch { note("Local file is ignored: its cluster must match the connection’s host.", color: .orange) }
-            Button("Read source again") {
+            Button("Read again") {
                 if isLocal { Task { await store.refresh(source: source) } } else { reloadRevision &+= 1 }
             }
-            .buttonStyle(.borderless).font(.caption)
+            .buttonStyle(.borderless).font(.system(size: 11))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     private func field(_ title: String, _ value: Binding<String>, _ placeholder: String = "") -> some View {
         TextField(title, text: value, prompt: Text(placeholder)).textFieldStyle(.roundedBorder)
     }
-    private func note(_ text: String, color: Color = .secondary) -> some View { Text(text).font(.caption).foregroundStyle(color) }
+    private func note(_ text: String, color: Color = .secondary) -> some View { Text(text).font(.system(size: 11)).foregroundStyle(color) }
     private func pathRow(_ title: String, _ text: String, color: Color = .secondary) -> some View {
         LabeledContent(title) { note(text, color: color).lineLimit(2).truncationMode(.middle).textSelection(.enabled) }
     }

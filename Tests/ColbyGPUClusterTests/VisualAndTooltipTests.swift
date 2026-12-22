@@ -39,7 +39,7 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertFalse(plate.intersects(picker))
     }
 
-    func testOverviewFitsTheBridgeRiverAndEveryPlotWithoutTheTerrainApron() {
+    func testOverviewFitsEveryPlotAndTheGolemWithoutTheTerrainApron() {
         let paths = SmallCity.paths, scape = SmallCity.scape
         let size = CGSize(width: 1200, height: 800)
         let camera = CitySceneView.fitCamera(to: paths.framedWorldBounds, in: size)
@@ -49,8 +49,9 @@ final class CityReactivityHitTests: XCTestCase {
                 XCTAssertTrue(viewport.contains(camera.apply(corner)), plot.id)
             }
         }
-        for point in IsoProjection.project(scape.river) + IsoProjection.corners(CityBridge.deck) {
-            XCTAssertTrue(viewport.contains(camera.apply(point)))
+        let titan = CityVoxelTitan.center(in: paths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
+        for corner in IsoProjection.corners(CityVoxelTitan.resting.worldBox(at: titan).footprint) {
+            XCTAssertTrue(viewport.contains(camera.apply(corner)))
         }
         XCTAssertLessThan(paths.framedWorldBounds.width, paths.projectedGroundBounds.width)
     }

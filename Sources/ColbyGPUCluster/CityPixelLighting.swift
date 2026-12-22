@@ -192,6 +192,8 @@ enum CityPixelLighting {
             let frost = CityPalette.snowAlbedo
             return SIMD3(Float(frost.r), Float(frost.g), Float(frost.b))
         }()
+        /// Snow slides off a crown. Leave enough foliage showing for its silhouette to read against white ground.
+        static let crownSnow: Float = 0.42
         let snowAlbedo: SIMD3<Float>, vegetation: CityPalette.Vegetation
         let ramps: [(scale: SIMD3<Float>, lift: SIMD3<Float>)]
         init(epoch: Int, grade: Grade, peak: UInt8) {
@@ -288,7 +290,7 @@ enum CityPixelLighting {
                     color += simd_max(.zero, sky.edge - color) * (rim * angle * directional * m.glint) }
                 if wet > 0 { color += simd_max(.zero, wetEdge - color) * (wet * max(0, n.z) * (1 - ao) * m.glint * (0.32 + 1.85 * rim)) }
                 return color }
-            if snowRank > 0, Float(roofRank) < snowRank * Curve.ss(0.35, 0.75, n.z) {
+            if snowRank > 0, Float(roofRank) < snowRank * Curve.ss(0.35, 0.75, n.z) * (p.material == .foliage ? Sky.crownSnow : 1) {
                 let ramp = sky.ramps[kind * 7 + Int(rank(bayer))]
                 let albedo = p.material == .meadow || p.material == .foliage ? Sky.plantSnow : sky.snowAlbedo
                 return (albedo * ramp.scale + ramp.lift, nil) }
@@ -312,7 +314,7 @@ enum CityPixelLighting {
                     if p.material == .meadow || p.material == .foliage {
                         base = sky.vegetation.tint(base)
                         if vegetationSnow > 0 {
-                            base = mix(base, Sky.plantSnow, vegetationSnow * Curve.ss(0.35, 0.75, p.normal.z))
+                            base = mix(base, Sky.plantSnow, vegetationSnow * Curve.ss(0.35, 0.75, p.normal.z) * (p.material == .foliage ? Sky.crownSnow : 1))
                         }
                     }
                     let pulse = p.emission == 0 ? 0 : group == 0 ? Float(p.emission) * (1 / 255) * (lens ? 1 : legacy)
@@ -448,7 +450,9 @@ final class CityVoxelCache {
             guard visible?.intersects(rect) != false else { return }
             draw(in: context, rect: rect) }
         fileprivate func draw(in context: CityInk, rect: CGRect) {
-            context.draw(image, in: rect) } }
+            // Models are sampled finer than the screen. Average those samples; dropping them turns windows into speckle.
+            let pixels = rect.width * hypot(context.transform.a, context.transform.b) * context.displayScale
+            context.draw(image, in: rect, interpolation: CGFloat(image.width) > pixels * 1.1 ? .medium : .none) } }
     private struct GeometryKey: Hashable { let name: String, angle, stride: Int, scale: Float }
     private struct ImageKey: Hashable {
         let geometry: GeometryKey, time: Int, lights: [CityPixelLight], scale: Float
@@ -778,7 +782,7 @@ struct CityDetail: Equatable, Sendable {
     func stride(modelScale: CGFloat) -> Int {
         let model = max(1, modelScale), face = texel * model
         let ground = face * IsoProjection.fy / IsoProjection.s
-        let coarse = min(16, Int(0.55 / max(ground, 0.001)))
+        let coarse = min(16, Int(0.36 / max(ground, 0.001)))
         let silhouette = face >= Self.finePitch ? 1 : 2
         return max(silhouette, coarse, Int((CGFloat(rasterStride) / model).rounded()))
     }
@@ -1061,7 +1065,7 @@ extension CityRenderer {
         }
     }
     func gatherLights(into field: CityVoxelFrame, plan: CityRenderPlan, frame: CityFrameState, date: Date, stationary: Bool? = nil) {
-        let visible = plan.visibleRect.cityInset(-55), chasm = staticPaths.canyon?.rim
+        let visible = plan.visibleRect.cityInset(-55), chasm = staticPaths.canyon?.bay
         if stationary != false { gatherStationaryLights(into: field, plan: plan, chasm: chasm, visible: visible, date: date) }
         guard stationary != true else { return }
         gatherCivicLights(into: field, plan: plan)
@@ -1138,7 +1142,7 @@ extension CityRenderer {
                 let fade = Curve.unit(1 - Float(meteor.elapsed - CityWorldDirector.meteorFallDuration) / 2.4)
                 lamp(meteor.site, meteor.z + 1, 0xFFCB85, 20, 1.8 * fade * fade) }
             if budget == 0 { break } } }
-    private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, chasm: CGRect?, visible: CGRect, date: Date) {
+    private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, chasm: CityBay?, visible: CGRect, date: Date) {
         let detail = field.detail, stride = detail.overview ? 2 : 1
         for i in staticPaths.lampIndex.indices(intersecting: visible) where i % stride == 0 {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
@@ -1203,7 +1207,7 @@ extension CityRenderer {
     func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
-    func groundReceiver(_ context: CityInk, chasm: CGRect?) -> CityInk { var canvas = context
+    func groundReceiver(_ context: CityInk, chasm: CityBay?) -> CityInk { var canvas = context
         let hardEdge = FillStyle(antialiased: false)
         canvas.clip(to: staticPaths.groundCG.cg, style: hardEdge)
         if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.openingNormCG.cg, style: FillStyle(eoFill: true, antialiased: false), options: .inverse) }

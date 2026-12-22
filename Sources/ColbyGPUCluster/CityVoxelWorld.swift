@@ -195,8 +195,15 @@ enum CityVoxelProps {
     for z in pitches(5, h - 4, 5) { s.place((x + 4, front + 1, z, w - 8, 1, 3, .metal(0x646570)), (-4, front + 2, z + 1, 5, 1, 1, .metal(0x333640)), (3, front + 2, z + 1, 2, 1, 1, .glass(0x556665))) }
     for y in [-6, -2] { s.paint(x + w - 1, y, 7, 1, 2, 18, .metal(0x3D3E49)) } } }
   static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool, detailed: Bool) -> Voxels { .sculpt { s in let top = height - 1
-    s.place((1, 1, 0, width - 2, depth - 2, top, .stone(ruined ? 0x6E6467 : 0x847E79)), (0, 0, top, width, depth, 1, .init(ruined ? 0xA39887 : 0xC5B99F, .hardscape)))
-    guard !ruined else { return }
+    s.place((1, 1, 0, width - 2, depth - 2, top, .stone(ruined ? 0x5E5859 : 0x847E79)), (0, 0, top, width, depth, 1, .init(ruined ? 0x7F776D : 0xC5B99F, .hardscape)))
+    guard !ruined else {
+      // Broken paving, soil and fallen masonry, clustered rather than evenly sown.
+      for (i, x) in pitches(6, width - 26, 23).enumerated() { for (j, y) in pitches(6, depth - 22, 19).enumerated() {
+        let n = Int(voxelHash(i, j, width &+ depth) >> 6), patch = n % 7
+        guard patch < 4 else { continue }
+        s.paint(x + n % 6, y + n / 7 % 5, top, 12 + n / 11 % 9, 9 + n / 13 % 8, 1, .stone([0x5C5752, 0x6B645B, 0x55514F, 0x746B5F][patch]))
+        if n / 17 % 6 == 0 { StructuralDamage.scatterRubble(&s, x: x + 9, y: y + 8, z: top, width: 24, depth: 20, rise: 7, seed: UInt32(truncatingIfNeeded: n), hot: false) } } }
+      return }
     let margin = Scale.texels(0.25), joint = Scale.texels(0.10), rim = Ink(0xB0A48D, .hardscape)
     for x in [margin, width - margin - joint] { s.paint(x, margin, top, joint, depth - 2 * margin, 1, rim) }
     for y in [margin, depth - margin - joint] { s.paint(margin, y, top, width - 2 * margin, joint, 1, rim) }
@@ -276,7 +283,7 @@ enum CityVoxelProps {
       let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1))
       let flooded = cap < waterZ
       let moss = !dryCourt && !flooded && (hash % 17 < 3 + age || edge > 80 && hash % 9 < 5 + age)
-      let face = moss ? Ink.leaf(hash & 1 == 0 ? 0x737B4D : CityGround.greens[0]) : .stone(landform.map { stonework($0.kind).deck } ?? (hash % 5 == 0 ? 0x807C6B : hash % 3 == 0 ? 0x65665C : 0x717168))
+      let face = moss ? Ink.leaf(hash & 1 == 0 ? 0x737B4D : CityGround.greens[0]) : .stone(landform.map { CityVoxelCivic.mix(stonework($0.kind).deck, 0x4A4B50, 0.66) } ?? (hash % 5 == 0 ? 0x807C6B : hash % 3 == 0 ? 0x65665C : 0x717168))
       let cladding = min(2, cap - bottom)
       bed.layers(x, y, w, d, (bottom, cap - bottom, basalt), (cap - cladding, cladding, face))
       if !dryCourt && !flooded && edge > 85 && hash % 4 == 0 { CityGround.rim(hash >> 2, drop: cap - bottom, green: moss) { low, h, ink in
@@ -368,7 +375,7 @@ enum CityVoxelProps {
     case .survey: (0x8E908C, 0x5E6470, 0x494F5A)
     case .pier: (0x86BCA6, 0x3B5A52, 0x2F4A44)
     case .mesa: (0x6B4535, 0x7A4A35, 0x4E3428)
-    case .crag: (0x2C2B36, 0x3A3A47, 0x24242C)
+    case .crag: (0x57495A, 0x5A4C60, 0x3A3244)
     } }
   /// Merge equal spans horizontally. The fine plate and the coarser keel share the same
   /// profile; neither is a texture stretched over the old rectangular lawn.
@@ -444,6 +451,10 @@ enum CityVoxelProps {
           top = t(-0.75 + 0.6*depth)
           ink = salt ? .stone(0xD8D2C4) : .glass(0x8FD3E8)
         } else if e < 0.3 { ink = .glass(0xD9622B, UInt8(76 + 59 * heat)) }
+        else if abs(sin(p.x * 0.62 + 1.5 * sin(p.y * 0.47))) < 0.03 + 0.03 * CGFloat(heat) || abs(sin(p.y * 0.55 - 1.2 * sin(p.x * 0.38))) < 0.012 + 0.014 * CGFloat(heat) {
+          // Lava opens along the cracks as the cores fill.
+          ink = .glass(heat > 1 ? 0xD8772F : 0xA84E28, UInt8(34 + 24 * heat))
+        }
         else if (x * 173 ^ y * 391 ^ x * y * 79) % 33 == 0 { ink = .stone(0x8C6A3C) }
       }
       return Course(bottom: -min(root, max(bottom, 1 - top)), top: top, ink: ink, skirt: false) }
@@ -782,7 +793,12 @@ struct CityTerrainField {
   static let scale = CityScale.terrainScale, pitch: CGFloat = 0.5, chunkSide: CGFloat = 12
   private static let cellTexels = Int(pitch * CityScale.density(CityScale.terrainScale)), chunkCells = Int(chunkSide / pitch)
   struct Chunk { let key: String, origin: CGPoint, box: CityWorldBox, screenBounds: CGRect, stack: Voxels }
-  static let cutDepth: CGFloat = 9.5
+  static let cutDepth: CGFloat = 32
+  /// The land floats. Its underside hangs lowest beneath the near corner, under the bay, and breaks into stalactites.
+  private static func hang(_ along: CGFloat, of span: CGFloat) -> CGFloat {
+    let t = Curve.unit(along / max(1, span)), keel = 6 + 17 * Curve.ss(0, 0.75, t)
+    let mass = 0.5 + 0.5 * sin(along * 0.052 + 1.4 * sin(along * 0.023)), notch = 0.5 + 0.5 * sin(along * 0.21 + 1.3 * sin(along * 0.09))
+    return min(cutDepth, keel * (0.55 + 0.45 * mass) + 7 * mass * mass * notch) }
   // Exposed south and east faces meet precisely at the plate corner. Keep a
   // continuous back wall behind the fractured courses. The protrusions have
   // real top and return faces, and do not expand the walkable boundary.
@@ -806,7 +822,9 @@ struct CityTerrainField {
           var x = 0
           while x < run {
             let h = hash(offset + x, row, seed), w = min(run - x, 16 + h % 37)
-            let out = row == 0 ? 2 : 1 + (h >> 4) % (base == depth ? 5 : 10)
+            let base = min(base, Int((hang((CGFloat(offset + x) + CGFloat(w) / 2) / density, of: span) * density).rounded()))
+            guard base > top else { x += w; continue }
+            let out = row == 0 ? 2 : 1 + (h >> 4) % 10
             let tone: Voxels.Paint
             switch row {
             case 0: tone = .init(h & 1 == 0 ? 0x629047 : 0x69894B, .meadow)
@@ -861,7 +879,7 @@ struct CityTerrainField {
       }
     }
     for r in reserves { grid.flatten(r, skirt: 2.5) }
-    if let canyon { grid.flatten(canyon.rim, skirt: 2.5) }
+    if let canyon { for rect in canyon.bay.rects { grid.flatten(rect, skirt: 2.5) } }
     (self.canyon, river, self.island) = (canyon, occupancy.polygons.first { $0.tag == .river }, island.isEmpty ? nil : .init(points: island.map(CGPoint.init(city:)), tag: .terrain))
     if let river { grid.flatten(river, skirt: 2.5) }
     grid.shape(hills: hills, urban: urban)

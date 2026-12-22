@@ -875,19 +875,41 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         let ordered = (GPUTier.allCases.map(Optional.some) + [nil]).flatMap { tiers[$0, default: []].sorted(by: ClusterNode.nameOrder) }
         let groups = Dictionary(grouping: ordered, by: kind(for:))
         var plots: [CityPlot] = [], blocks: [CityBlock] = [], lanes: [String: [CityLine]] = [:], rows: [Range<Int>] = [], y = firstRowY, end: CGFloat?
-        for district in CityDistrict.allCases {
-            guard let nodes = groups[district] else { continue }
-            let style = DistrictStyle.style(for: district), first = blocks.count
-            var origin = CGPoint(x: firstBlockX, y: y), depth: CGFloat = 0
-            for node in nodes { let hardware = gpuUnits(for: node)
-                let units = hardware.map { id, resource in
+        typealias Unit = (id: String, resource: GPUResource, style: DistrictStyle, capacity: SiteCapacity)
+        typealias Lot = (node: ClusterNode, district: CityDistrict, gap: CGFloat, units: [Unit], grid: Grid)
+        func reach(_ row: ArraySlice<Lot>) -> (depth: CGFloat, gap: CGFloat) {
+            row.reduce((0, 0)) { (max($0.0, $1.grid.depth), max($0.1, $1.gap)) } }
+        let lots: [Lot] = CityDistrict.allCases.filter { $0 != .civic }.flatMap { district in
+            groups[district, default: []].map { node -> Lot in
+                let hardware = gpuUnits(for: node), style = DistrictStyle.style(for: district)
+                let units = hardware.map { id, resource -> Unit in
                     let base = DistrictStyle.style(for: kind(for: resource.profile))
                     let capacity = SiteCapacity(node, slots: hardware.count, resource: resource, fallback: base.size)
-                    return (id: id, resource: resource, style: base.sized(capacity.size), capacity: capacity) }
+                    return (id, resource, base.sized(capacity.size), capacity) }
                 let count = units.count, columns = count <= 1 ? 1 : count <= 4 ? 2 : 4
-                let grid = Grid(columns: columns, rows: max(1, (count + columns - 1) / columns),
-                    w: units.lazy.map { $0.style.width }.max() ?? style.width, d: units.lazy.map { $0.style.depth }.max() ?? style.depth, gap: streetWidth)
-                let block = CityBlock(node: node, district: district, plotIDs: units.map { $0.id }, bounds: (origin.x, y, grid.width, grid.depth))
+                return (node, district, style.rowGap, units, Grid(columns: columns, rows: max(1, (count + columns - 1) / columns),
+                    w: units.lazy.map { $0.style.width }.max() ?? style.width, d: units.lazy.map { $0.style.depth }.max() ?? style.depth, gap: streetWidth)) } }
+        // Neighbouring tiers share a boulevard, so the machines read as one downtown rather than a ladder of single lots.
+        let alley = streetWidth * 3
+        func avenues(_ limit: CGFloat) -> (rows: [Range<Int>], width: CGFloat, depth: CGFloat) {
+            var rows: [Range<Int>] = [], start = 0, used: CGFloat = 0, widest: CGFloat = 0, deep: CGFloat = 0
+            func close(_ end: Int) { guard end > start else { return }
+                let r = reach(lots[start..<end]); deep += r.depth + r.gap
+                rows.append(start..<end); start = end; used = 0 }
+            for (i, lot) in lots.enumerated() {
+                if i > start, used + alley + lot.grid.width > limit { close(i) }
+                used += (i > start ? alley : 0) + lot.grid.width; widest = max(widest, used) }
+            close(lots.count)
+            return (rows, widest, deep - (rows.last.map { reach(lots[$0]).gap } ?? 0)) }
+        var run: CGFloat = -alley
+        let limits = lots.map { lot -> CGFloat in run += alley + lot.grid.width; return run }
+        let plan = limits.map { limit -> (rows: [Range<Int>], span: CGFloat) in let plan = avenues(limit + 0.001)
+            return (plan.rows, bay(snapshot.cpuNodes, below: CGSize(width: plan.width, height: plan.depth)).span) }.min { $0.span < $1.span }?.rows ?? []
+        for row in plan {
+            let first = blocks.count
+            var origin = CGPoint(x: firstBlockX, y: y), depth: CGFloat = 0
+            for (node, district, _, units, grid) in lots[row] {
+                let count = units.count, block = CityBlock(node: node, district: district, plotIDs: units.map { $0.id }, bounds: (origin.x, y, grid.width, grid.depth))
                 for (i, unit) in units.enumerated() {
                     let (id, resource, style, capacity) = unit, site = ledger.sites[id]!, p = grid.origin(i, in: origin)
                     let scale = CityPlot.wallLimitHeight(site.jobs), base = buildings(style, id)
@@ -897,11 +919,11 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                         trees: trees(style, id, p, masses), shops: shops(style, id, p, base), capacity: capacity)) }
                 blocks.append(block)
                 if count > 1 { lanes[block.id] = grid.lanes(in: block) }
-                origin.x += grid.width + streetWidth * 3
+                origin.x += grid.width + alley
                 depth = max(depth, grid.depth) }
             rows.append(first..<blocks.count)
             end = y + depth
-            y += depth + style.rowGap }
+            y += depth + reach(lots[row]).gap }
         placeRadar(in: &plots)
         let gate = placeCivicQuarter(nodes: snapshot.cpuNodes, allocations: ledger, gpuRowsEndY: end, plots: &plots, blocks: &blocks)
         let gpu = blocks.flatMap { lanes[$0.id] ?? [] }, civic = civicStreets(blocks: blocks, worksGate: gate)
@@ -931,29 +953,54 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 west = east }
             perimeter += [(west, north), (west, south)] }
         return (roads, ys, [perimeter + [(spine, south), (spine, ys[0])]] + loops) }
+    private typealias Bay = (sites: [(node: ClusterNode, capacity: SiteCapacity)], corners: [CGPoint], span: CGFloat)
+    /// The city stands on a headland and its islands gather around the shore, down both flanks and out in front.
+    /// `span` is the camera distance the whole arrangement needs.
+    private static func bay(_ nodes: [ClusterNode], below city: CGSize) -> Bay {
+        let style = DistrictStyle.style(for: .civic)
+        let sites = nodes.sorted(by: ClusterNode.nameOrder).map {
+            (node: $0, capacity: SiteCapacity($0, slots: 1, resource: nil, fallback: style.size)) }
+        // Under inverse projection a change in height shifts BOTH ground axes by raySlope * dz.
+        // A risen island's halls must clear the deck of a grounded one behind it.
+        let skirt = sites.lazy.map { CivicLandform.Kind($0.node.cpuHardware).skirt }.max() ?? 0
+        let ranked = sites.indices.sorted { a, b in let p = sites[a].capacity.size, q = sites[b].capacity.size
+            return p.height != q.height ? p.height > q.height : p.width != q.width ? p.width > q.width : a < b }
+        let town = CGRect(x: firstBlockX, y: firstRowY, width: city.width, height: city.height), inland = town.cityInset(-CityBay.headland)
+        // A machine is hidden only along the sightline, so neighbours on either side of it may stand close.
+        let sight = LandingSite.sightline * IsoProjection.raySlope, eaves = 7 * IsoProjection.raySlope
+        func blocks(_ a: CGRect, _ b: CGRect, _ toward: CGFloat, _ away: CGFloat) -> Bool {
+            max(b.minX - a.maxX, b.minY - a.maxY, -away) < min(b.maxX - a.minX, b.maxY - a.minY, toward) }
+        let axis = town.midX - town.midY, step: CGFloat = 3
+        var placed: [CGRect] = [], corners = [CGPoint](repeating: .zero, count: sites.count)
+        var left = town.minX - town.maxY, right = town.maxX - town.minY, foot = town.maxX + town.maxY
+        for i in ranked { let size = sites[i].capacity.size
+            func swept(_ p: CGPoint) -> CGRect { CGRect(x: p.x - skirt - 1, y: p.y - skirt - 1,
+                width: size.width + skirt + 2 + max(skirt, LandingSite.eastReach), height: size.height + skirt + 2 + max(skirt, LandingSite.southReach)) }
+            var best = CGPoint.zero, score = CGFloat.infinity
+            for row in 0..<110 { for column in 0..<110 {
+                let p = CGPoint(x: firstBlockX + CGFloat(column) * step, y: firstRowY + CGFloat(row) * step), r = swept(p)
+                guard r.minX >= inland.maxX || r.minY >= inland.maxY || town.isEmpty else { continue }
+                let l = min(left, r.minX - r.maxY), h = max(right, r.maxX - r.minY), f = max(foot, r.maxX + r.maxY)
+                // Grow the picture evenly, then keep to the city's own shore, balanced about its axis.
+                let frame = max((h - l) * IsoProjection.s, (f - town.minX - town.minY + 34) * IsoProjection.fy * 1.13)
+                let cost = frame + 0.9 * town.cityDistance(to: r.cityCenter) + 0.25 * abs(r.midX - r.midY - axis) + abs(max(h - axis, 0) - max(axis - l, 0)) * 0.6
+                guard cost < score, town.isEmpty || !blocks(r, town, 0, eaves), !placed.contains(where: { blocks($0, r, sight, sight) }) else { continue }
+                (best, score) = (p, cost) } }
+            corners[i] = best
+            let r = swept(best)
+            placed.append(r)
+            (left, right, foot) = (min(left, r.minX - r.maxY), max(right, r.maxX - r.minY), max(foot, r.maxX + r.maxY)) }
+        let best = (corners: corners, span: max((right - left) * IsoProjection.s, (foot - town.minX - town.minY + 34) * IsoProjection.fy * 1.13))
+        return (sites, best.corners, best.span) }
     private static func placeCivicQuarter(nodes: [ClusterNode], allocations: AllocationLedger, gpuRowsEndY: CGFloat?,
                                           plots: inout [CityPlot], blocks: inout [CityBlock]) -> CGPoint? {
         guard !nodes.isEmpty else { return nil }
-        let style = DistrictStyle.style(for: .civic), width = (blocks.lazy.map { $0.footprint.maxX }.max() ?? firstBlockX) - firstBlockX
-        let sites = nodes.sorted(by: ClusterNode.nameOrder).map {
-            (node: $0, capacity: SiteCapacity($0, slots: 1, resource: nil, fallback: style.size)) }
-        let span = sites.lazy.map { $0.capacity.size.width }.max() ?? style.width
-        let depth = sites.lazy.map { $0.capacity.size.height }.max() ?? style.depth
-        // Under inverse projection a change in height shifts BOTH ground axes by
-        // raySlope * dz. Reserve the whole bed-to-roof sweep, not just the deck.
-        let skirt = sites.lazy.map { CivicLandform.Kind($0.node.cpuHardware).skirt }.max() ?? 0
-        let shift = (LandingSite.highestZ - CanyonTerrain.riverbedZ) * IsoProjection.raySlope
-        let gap = ceil(shift + skirt + max(skirt, LandingSite.eastReach, LandingSite.southReach)) + streetWidth
-        // Minimize projected span, allowing the canyon to widen beyond the GPU
-        // blocks instead of forcing the enlarged lots into a two-column strip.
-        let lot = (1...min(6, nodes.count)).map { cols in
-            Grid(columns: cols, rows: (nodes.count + cols - 1) / cols, w: span, d: depth, gap: gap)
-        }.min { max(width, $0.width) + $0.depth < max(width, $1.width) + $1.depth }!
-        let y = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY
-        let origin = CGPoint(x: firstBlockX + max(0, width - lot.width).rounded() / 2, y: y)
+        let width = (blocks.lazy.map { $0.footprint.maxX }.max() ?? firstBlockX) - firstBlockX
+        let (sites, corners, _) = bay(nodes, below: CGSize(width: width, height: gpuRowsEndY.map { $0 - firstRowY } ?? 0))
+        let y = gpuRowsEndY.map { $0 + DistrictStyle.style(for: .civic).rowGap } ?? firstRowY
         for (index, siteSpec) in sites.enumerated() {
-            let corner = lot.origin(index, in: origin), node = siteSpec.node, capacity = siteSpec.capacity
-            let w = capacity.size.width, d = capacity.size.height, x = corner.x + (span - w) / 2, y = corner.y
+            let node = siteSpec.node, capacity = siteSpec.capacity, x = corners[index].x, y = corners[index].y
+            let w = capacity.size.width, d = capacity.size.height
             let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = capacity.civic!
             // On small decks the silo reaches the promenade. Keep the tree in
             // the opposite corner rather than planting through the silo wall.
@@ -968,7 +1015,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, w, d))) }
         return CGPoint(x: CityBridge.centerX, y: y - 4) }
     private static func civicStreets(blocks: [CityBlock], worksGate: CGPoint?) -> [CityLine] { guard let worksGate else { return [] }
-        let entries = blocks.lazy.filter { $0.district == .civic }.map { b in let y = b.bounds.y
+        let entries = blocks.lazy.filter { $0.district == .civic }.map { b in let y = max(b.bounds.y, worksGate.y + 4)
             return (b.bounds.x + b.bounds.w / 2, y - (y - 4 != worksGate.y ? streetWidth : 4)) }
         let streets = Dictionary(grouping: entries, by: { $0.1 }).sorted { $0.key < $1.key }.map { y, row in
             [(worksGate.x, y)] + row.sorted { $0.0 < $1.0 } }
@@ -1161,8 +1208,7 @@ struct CityScape: Sendable { let layoutID = UUID()
         let network = CityRoadNetwork(avenue: spine, arterials: grid.roads, localStreets: lines, localStreetRoles: roles)
         (roadNetwork, trafficControl, ambientTraffic) = (network, .init(network: network),
             .init(routes: [spine + spine.reversed().dropFirst()] + grid.loops, network: network))
-        let ground = CitySceneStaticPaths.groundBounds(plots: plots)
-        let valley = CityWorldLayout.valleyBounds(plots: plots.filter(\.isCivic), ground: ground, gate: worksGate)
+        let valley = CityBay(plots: plots), ground = CitySceneStaticPaths.groundBounds(plots: plots, bay: valley)
         let lots = CityParkingGeometry.lots(blocks: blocks, plots: plots, roads: grid.roads, network: network, terrain: ground, chasm: valley)
         let routes = CityPathGraph.RoadTree(network: network, origin: CityBridge.join)
         (parkingLots, parkingLotSpots, parkingBays) = (lots, CityParkingGeometry.stalls(in: lots, routes: routes),
@@ -1338,56 +1384,154 @@ enum CivicArchetype: String, CaseIterable, Sendable { case assembly, longAssembl
                 mass(10 + joint, 6, 2 - 2 * joint, 4, 1.6, 1.8, brick)], mass(19.6, 13.4, 1.8, 1.8, 2.6, 3.1, stone), mass(17.5, 4.8, 0.7, 0.7, 3.9, 3.9, brick), 6, 3.9),
             .courtyard: court(inset: 0), .compactCourt: court(inset: 2.5)]
     }() }
-// The same bank vertices bound the cut, the vertical faces and the foreground depth clip.
-struct CanyonRim { let north, west, contour: [CGPoint], opening, depthClip: Path
-    init(_ r: CGRect, sweep: CGRect) {
-        // Clip, depth and bedrock all turn on exactly the same cell edges.
-        // Sample the bank at cell centres; only emit vertices at changes of course.
-        let x = CityCellAxis(0, r.width, maximum: CanyonGrid.pitch), y = CityCellAxis(0, r.height, maximum: CanyonGrid.pitch)
-        func side(_ axis: CityCellAxis, _ cross: CGFloat, _ clearance: CGFloat, _ cap: CGFloat, _ phase: CGFloat,
-                  _ point: (CGFloat, CGFloat) -> CGPoint) -> [CGPoint] {
-            let inset = (clearance - 0.25).clamped(to: 0...cap)
-            var edge = [point(0, 0)], depth: CGFloat = 0
-            for i in 0..<axis.count {
-                let u = axis.position(i, 0.5), t = (CGFloat(i) + 0.5) / CGFloat(axis.count)
-                let bank = (0.52 + 0.27 * sin(u * 0.29 + phase) + 0.20 * sin(u * 0.91)) * min(1, 9 * min(t, 1 - t))
-                let cell = min((inset / cross).rounded(.down), (inset * bank / cross).rounded()) * cross
-                if cell != depth {
-                    edge.append(point(axis.position(i), depth)); depth = cell
-                    edge.append(point(axis.position(i), depth))
-                }
-            }
-            edge.append(point(axis.position(axis.count), depth))
-            if depth != 0 { edge.append(point(axis.position(axis.count), 0)) }
-            return edge
-        }
-        north = side(x, y.pitch, sweep.minY - r.minY, 2.1, 0.3) { CGPoint(x: r.minX + $0, y: r.minY + $1) }
-        west = side(y, x.pitch, sweep.minX - r.minX, 2.8, 1.7) { CGPoint(x: r.minX + $1, y: r.minY + $0) }
-        let south = side(x, y.pitch, r.maxY - sweep.maxY, 1.6, 3.3) { CGPoint(x: r.minX + $0, y: r.maxY - $1) }
-        let east = side(y, x.pitch, r.maxX - sweep.maxX, 2.8, 2.5) { CGPoint(x: r.maxX - $1, y: r.minY + $0) }, far = Array(north.dropLast()) + east.dropLast()
-        let near = Array(south.reversed().dropLast()) + west.reversed().dropLast()
-        contour = far + near
+/// The bay is a set of cells, not a rectangle. Water, cliffs, clips, props and walkers all ask this one shape.
+/// The same bank vertices bound the cut, the vertical faces and the foreground depth clip.
+final class CityBay: Sendable, Equatable {
+    /// Land kept between the outermost street and the cliff.
+    static let headland: CGFloat = 9
+    let bounds: CGRect, east, south: CityCellAxis, contour: [CGPoint], rects: [CGRect], opening, depthClip: Path
+    private let mask: [Bool], sums: [Int32]
+    static func == (a: CityBay, b: CityBay) -> Bool { a === b || a.bounds == b.bounds && a.mask == b.mask }
+    init?(plots: [CityPlot]) {
+        let sites = plots.lazy.filter(\.isCivic).map { LandingSite(plot: $0).sweptFootprint }
+        guard let first = sites.first else { return nil }
+        let town = plots.lazy.filter { !$0.isCivic }.reduce(CGRect.null) { $0.union($1.footprint) }, near = CityWorldLayout.nearBank
+        var hull = sites.reduce(first) { $0.union($1) }.cityInset(-15)
+        hull.size.width += near; hull.size.height += near
+        let x = CityCellAxis(hull.minX, hull.width, maximum: CanyonGrid.pitch), y = CityCellAxis(hull.minY, hull.height, maximum: CanyonGrid.pitch)
+        let columns = x.count, rows = y.count, river = WorldSpace.Statics.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river)
+        let golem = CityVoxelGolemMeadow.footprint(center: CityVoxelTitan.resting.worldBox(at: CityVoxelTitan.center(in: .zero, civicPlots: plots.filter(\.isCivic))).footprint.cityCenter)
+        // Water gathers around the islands like drops running together. `must` holds the bed under every sightline.
+        var field = [CGFloat](repeating: 0, count: columns * rows), must = [Bool](repeating: false, count: columns * rows), dry = must
+        for j in 0..<rows { for i in 0..<columns { let p = CGPoint(x: x.position(i, 0.5), y: y.position(j, 0.5)), k = j * columns + i
+            for r in sites {
+                let low = max(p.x - r.maxX - 2, p.y - r.maxY - 2, 0), high = min(p.x - r.minX + 2, p.y - r.minY + 2, near)
+                if low <= high { must[k] = true }
+                let d = r.cityDistance(to: p)
+                if d < 60 { field[k] += exp(-d / 9) } }
+            let swell = sin(p.x * 0.075 + 1.3 * sin(p.y * 0.041)) + 0.7 * sin(p.y * 0.11 - 0.9 * sin(p.x * 0.063)) + 0.3 * sin((p.x - p.y) * 0.21)
+            field[k] *= 1 + 0.34 * swell
+            let shelf = Self.headland - 1.2 + 1.1 * sin(p.x * 0.13) + 1.1 * sin(p.y * 0.17 + 0.8)
+            dry[k] = i == 0 || j == 0 || i == columns - 1 || j == rows - 1
+                || !town.isNull && p.x < town.maxX + min(Self.headland, shelf) && p.y < town.maxY + min(Self.headland, shelf)
+                || p.x < CityBridge.centerX + 2.8 && (town.isNull || p.y < town.maxY + 40)
+                || golem.cityInset(-2).contains(p) || river.isWithin(5, of: p) } }
+        var wet = [Bool](), level: CGFloat = 0.30
+        for _ in 0..<7 {
+            wet = (0..<columns * rows).map { !dry[$0] && (must[$0] || field[$0] > level) }
+            if Self.settle(&wet, columns, rows, containing: must, except: dry) { break }
+            level *= 0.55 }
+        var sums = [Int32](repeating: 0, count: (columns + 1) * (rows + 1))
+        for j in 0..<rows { var run: Int32 = 0
+            for i in 0..<columns { if wet[j * columns + i] { run += 1 }
+                sums[(j + 1) * (columns + 1) + i + 1] = sums[j * (columns + 1) + i + 1] + run } }
+        // Merge equal runs on successive rows for the few consumers that index rectangles.
+        var rects: [CGRect] = [], open: [Range<Int>: Int] = [:]
+        for j in 0...rows { var next: [Range<Int>: Int] = [:], i = 0
+            while j < rows, i < columns { guard wet[j * columns + i] else { i += 1; continue }
+                let start = i
+                while i < columns, wet[j * columns + i] { i += 1 }
+                next[start..<i] = open[start..<i] ?? j }
+            for (run, top) in open.sorted(by: { ($0.value, $0.key.lowerBound) < ($1.value, $1.key.lowerBound) }) where next[run] == nil {
+                rects.append(CGRect(x: x.position(run.lowerBound), y: y.position(top), width: CGFloat(run.count) * x.pitch, height: CGFloat(j - top) * y.pitch)) }
+            open = next }
+        let contour = Self.trace(wet, columns, rows).map { CGPoint(x: x.position($0.x), y: y.position($0.y)) }
+        (bounds, east, south, mask, self.sums, self.rects, self.contour) = (hull, x, y, wet, sums, rects, contour)
         opening = cityClosedPath(contour.map(\.cityProjection))
-        let top = IsoProjection.project(r.minX, r.minY, 18).y, corners = IsoProjection.corners(r)
-        let skyline = [3, 1].map { CGPoint(x: corners[$0].x, y: top) }
-        depthClip = cityClosedPath(skyline + east.map(\.cityProjection) + south.dropLast().reversed().map(\.cityProjection)) } }
+        // The near bank is the stretch of shore between the leftmost and rightmost points that lies closest to the viewer.
+        let turns = contour.indices, west = turns.min { contour[$0].x - contour[$0].y < contour[$1].x - contour[$1].y }!
+        let far = turns.max { contour[$0].x - contour[$0].y < contour[$1].x - contour[$1].y }!
+        func walk(_ step: Int) -> [CGPoint] { var i = west, path = [contour[west]]
+            while i != far { i = (i + step + contour.count) % contour.count; path.append(contour[i]) }
+            return path }
+        func depth(_ path: [CGPoint]) -> CGFloat { path.reduce(0) { $0 + $1.x + $1.y } / CGFloat(path.count) }
+        let a = walk(1), b = walk(-1), bank = depth(a) > depth(b) ? a : b
+        var edge: [CGPoint] = [], reach = -CGFloat.infinity
+        for p in bank where p.x - p.y >= reach { edge.append(p.cityProjection); reach = p.x - p.y }
+        let top = IsoProjection.project(hull.minX, hull.minY, 18).y
+        depthClip = cityClosedPath([CGPoint(x: edge[edge.count - 1].x, y: top), CGPoint(x: edge[0].x, y: top)] + edge) }
+    /// Fill enclosed land and corner pinches, and keep one body of water. False while any site still lies in a separate pool.
+    private static func settle(_ wet: inout [Bool], _ columns: Int, _ rows: Int, containing must: [Bool], except dry: [Bool]) -> Bool {
+        func flood(_ seeds: [Int], through value: Bool) -> [Bool] {
+            var seen = [Bool](repeating: false, count: wet.count), stack = seeds.filter { wet[$0] == value }
+            for k in stack { seen[k] = true }
+            while let k = stack.popLast() { let i = k % columns, j = k / columns
+                for (x, y) in [(i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)] where x >= 0 && y >= 0 && x < columns && y < rows {
+                    let n = y * columns + x
+                    if !seen[n], wet[n] == value { seen[n] = true; stack.append(n) } } }
+            return seen }
+        let shore = flood((0..<columns).map { $0 } + (0..<columns).map { (rows - 1) * columns + $0 }, through: false)
+        for k in wet.indices where !wet[k] && !shore[k] { wet[k] = true }
+        var pinched = true
+        while pinched { pinched = false
+            for j in 0..<rows - 1 { for i in 0..<columns - 1 { let k = j * columns + i, a = wet[k], b = wet[k + 1], c = wet[k + columns], d = wet[k + columns + 1]
+                if a && d && !b && !c { let n = dry[k + 1] ? k + columns : k + 1; wet[n] = true; pinched = true }
+                else if b && c && !a && !d { let n = dry[k] ? k + columns + 1 : k; wet[n] = true; pinched = true } } } }
+        guard let seed = must.indices.first(where: { must[$0] && wet[$0] }) else { return true }
+        let body = flood([seed], through: true), whole = must.indices.allSatisfy { !must[$0] || !wet[$0] || body[$0] }
+        if whole { for k in wet.indices where !body[k] { wet[k] = false } }
+        return whole }
+    /// Walk the shore with water on the right hand, emitting only the corners.
+    private static func trace(_ wet: [Bool], _ columns: Int, _ rows: Int) -> [SIMD2<Int>] {
+        func at(_ x: Int, _ y: Int) -> Bool { x >= 0 && y >= 0 && x < columns && y < rows && wet[y * columns + x] }
+        guard let k = wet.firstIndex(of: true) else { return [] }
+        let start = SIMD2(k % columns, k / columns), steps = [SIMD2(1, 0), SIMD2(0, 1), SIMD2(-1, 0), SIMD2(0, -1)]
+        // Cells ahead-left and ahead-right of a corner, for each heading.
+        let ahead = [(SIMD2(0, -1), SIMD2(0, 0)), (SIMD2(0, 0), SIMD2(-1, 0)), (SIMD2(-1, 0), SIMD2(-1, -1)), (SIMD2(-1, -1), SIMD2(0, -1))]
+        var p = start, heading = 0, corners = [start]
+        repeat { p &+= steps[heading]
+            let (l, r) = ahead[heading], left = p &+ l, right = p &+ r
+            let turn = at(left.x, left.y) ? 3 : at(right.x, right.y) ? 0 : 1
+            if turn != 0 { heading = (heading + turn) % 4; if p != start { corners.append(p) } }
+        } while p != start
+        return corners }
+    func holds(_ i: Int, _ j: Int) -> Bool { i >= 0 && j >= 0 && i < east.count && j < south.count && mask[j * east.count + i] }
+    func contains(_ p: CGPoint) -> Bool { bounds.contains(p) && holds(east.cell(p.x), south.cell(p.y)) }
+    private func count(_ r: CGRect) -> (wet: Int, all: Int) {
+        let r = r.intersection(bounds)
+        guard !r.isNull else { return (0, 0) }
+        let x0 = east.cell(r.minX), x1 = max(x0, east.cell(r.maxX - 1e-6)) + 1, y0 = south.cell(r.minY), y1 = max(y0, south.cell(r.maxY - 1e-6)) + 1, w = east.count + 1
+        return (Int(sums[y1 * w + x1] - sums[y0 * w + x1] - sums[y1 * w + x0] + sums[y0 * w + x0]), (x1 - x0) * (y1 - y0)) }
+    func intersects(_ r: CGRect) -> Bool { count(r).wet > 0 }
+    func contains(_ r: CGRect) -> Bool { let n = count(r); return bounds.contains(r) && n.wet == n.all }
+    func isWithin(_ d: CGFloat, of p: CGPoint) -> Bool { intersects(p.citySquare(d)) } }
+/// Distance in cells from every positive cell to the nearest zero, by two chamfer sweeps.
+func cityChamfer(_ field: inout [CGFloat], _ columns: Int, _ rows: Int) {
+    func relax(_ i: Int, _ j: Int, _ steps: [(Int, Int, CGFloat)]) {
+        let k = j * columns + i
+        guard field[k] > 0 else { return }
+        for (di, dj, cost) in steps { let x = i + di, y = j + dj
+            field[k] = min(field[k], (x >= 0 && y >= 0 && x < columns && y < rows ? field[y * columns + x] : 0) + cost) } }
+    for j in 0..<rows { for i in 0..<columns { relax(i, j, [(-1, 0, 1), (0, -1, 1), (-1, -1, 1.4), (1, -1, 1.4)]) } }
+    for j in (0..<rows).reversed() { for i in (0..<columns).reversed() { relax(i, j, [(1, 0, 1), (0, 1, 1), (1, 1, 1.4), (-1, 1, 1.4)]) } } }
 // Quarter-unit samples shared by water, rock, lighting and terrain queries.
 struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
     static let pitch: CGFloat = 0.85
+    /// Height of the few wooded islets that break the open water. They keep clear of every site.
+    private static func islet(_ p: CGPoint, _ sites: [LandingSite]) -> CGFloat {
+        // A slow third wave gathers them into a few uneven clusters.
+        let swell = sin(p.x * 0.17 + 1.1 * sin(p.y * 0.09)) + sin(p.y * 0.19 - 0.7 * sin(p.x * 0.11)) + 0.7 * sin(p.x * 0.047 - p.y * 0.061 + 1) - 1.86
+        guard swell > 0 else { return 0 }
+        let room = sites.lazy.map { $0.sweptFootprint.cityDistance(to: p) }.min() ?? .infinity
+        return min(swell * 9, (room - 2.5) * 1.2) }
     private let levels: [Int8]
-    init(_ rim: CGRect, edge: CanyonRim, sites: [LandingSite]) {
-        let east = CityCellAxis(rim.minX, rim.width, maximum: Self.pitch), south = CityCellAxis(rim.minY, rim.height, maximum: Self.pitch)
-        (self.rim, self.east, self.south) = (rim, east, south)
-        let columns = east.count, rows = south.count, field = WorldSpace.Statics.Polygon(points: edge.contour, tag: .terrain)
+    init(_ bay: CityBay, sites: [LandingSite]) {
+        let east = bay.east, south = bay.south, columns = east.count, rows = south.count
+        (rim, self.east, self.south) = (bay.bounds, east, south)
+        var bank = (0..<columns * rows).map { bay.holds($0 % columns, $0 / columns) ? CGFloat.greatestFiniteMagnitude : 0 }
+        cityChamfer(&bank, columns, rows)
         var levels = [Int8](repeating: 0, count: columns * rows)
         for j in 0..<rows {
             let y = south.position(j, 0.5), rowSites = sites.filter { y >= $0.footprint.minY - 1 && y <= $0.footprint.maxY + 2.65 }
             for i in 0..<columns { let x = east.position(i, 0.5), point = CGPoint(x: x, y: y)
-                guard field.contains(point) else { continue }
+                guard bay.holds(i, j) else { continue }
                 // Raise only the outer rim. Landing rocks stay submerged and spill channels cut through.
-                let fringe = min(x - rim.minX, rim.maxX - x, y - rim.minY, rim.maxY - y), ledge = fringe + 0.91 * sin(y * 0.36 + x * 0.13) + 0.33 * sin(x * 0.86 - y * 0.68)
+                let fringe = bank[j * columns + i] * Self.pitch
+                let ledge = fringe + 1.7 * sin(y * 0.17 + 1.2 * sin(x * 0.08)) + 0.91 * sin(y * 0.36 + x * 0.13) + 0.33 * sin(x * 0.86 - y * 0.68)
                 let slope = max(0, 1 - ledge / 7.4)
-                var z = min(-1.75, CanyonTerrain.riverbedZ + (18 * slope * slope * 2).rounded() * 0.5)
+                let islet = Self.islet(point, sites), floor = CanyonTerrain.riverbedZ + (islet > 0 ? 1.5 + min(3, islet) : 0)
+                let wall = CanyonTerrain.riverbedZ + 18 * slope * slope
+                var z = min(-1.75, (max(floor, wall) * 2).rounded() * 0.5)
                 for site in rowSites where x >= site.footprint.minX - 1 && x <= site.footprint.maxX + 2.65 {
                     if site.receivesSpill(point) { z = CanyonTerrain.riverbedZ } else if site.hasLandingRock(at: point) { z = site.bedrockContactZ }
                     else if site.footprint.contains(point) { z = min(site.bedrockContactZ, z) } }
@@ -1401,15 +1545,16 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
 struct CachedCGPath: @unchecked Sendable { let cg: CGPath }
 struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CGFloat = -17.5
     private let grid: CanyonGrid
+    let bay: CityBay
     var rim: CGRect { grid.rim }
     let landingSites: [String: LandingSite], opening: Path, openingNormCG: CachedCGPath, depthClip: Path, depthClipCG: CachedCGPath, paint: CanyonArtwork
-    init(rim: CGRect, plots: [CityPlot]) {
+    init(bay: CityBay, plots: [CityPlot]) {
         let civic = plots.lazy.filter(\.isCivic), sites = Array(civic.map(LandingSite.init(plot:)))
+        self.bay = bay
         landingSites = Dictionary(uniqueKeysWithValues: zip(civic.map(\.id), sites))
-        let edge = CanyonRim(rim, sweep: sites.reduce(CGRect.null) { $0.union($1.sweptFootprint) })
-        (opening, openingNormCG, depthClip, depthClipCG) = (edge.opening, CachedCGPath(cg: edge.opening.cgPath.normalized(using: .winding)), edge.depthClip, CachedCGPath(cg: edge.depthClip.cgPath))
-        grid = CanyonGrid(rim, edge: edge, sites: sites)
-        paint = CanyonArtwork(grid: grid, edge: edge, sites: sites) }
+        (opening, openingNormCG, depthClip, depthClipCG) = (bay.opening, CachedCGPath(cg: bay.opening.cgPath.normalized(using: .winding)), bay.depthClip, CachedCGPath(cg: bay.depthClip.cgPath))
+        grid = CanyonGrid(bay, sites: sites)
+        paint = CanyonArtwork(grid: grid, opening: bay.opening, sites: sites) }
     func bedrockZ(at point: CGPoint) -> CGFloat? { grid.bedrock(point) }
     func waterSurface(at point: CGPoint) -> CGFloat? { bedrockZ(at: point).flatMap { $0 < Self.waterZ ? Self.waterZ : nil } }
     static func sitePoses(plots: [CityPlot], ruinTiers: [String: RuinTier], terrain: CanyonTerrain? = nil, reclaimed: Set<String> = []) -> [String: SitePose] {
@@ -1426,7 +1571,7 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
             guard let site = terrain.landingSites[plot.id] else {
                 faults += 1
                 continue }
-            if !terrain.rim.contains(site.sweptFootprint) || site != LandingSite(plot: plot) { faults += 1 }
+            if !terrain.bay.contains(site.sweptFootprint) || site != LandingSite(plot: plot) { faults += 1 }
             let anchor = site.powerAnchor, bed = site.bedrockContactZ
             if terrain.bedrockZ(at: anchor.cityFoot) != anchor.z || terrain.bedrockZ(at: site.contactPoint) != bed
                 || bed >= waterZ || site.restingDeckZ <= waterZ { faults += 1 }
@@ -1446,6 +1591,8 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
     var restingDeckZ: CGFloat { bedrockContactZ + CityVoxelProps.settledIslandDepth }
     static let lift: CGFloat = 3.5, eastReach: CGFloat = 2.5, southReach: CGFloat = 2.1
     static let highestZ = lift + 14
+    /// Rise from a grounded deck to the eaves of a floating campus.
+    static let sightline = lift + 4.5 - (CanyonTerrain.riverbedZ + 3)
     let skirt: CGFloat
     var contactPoint: CGPoint { CGPoint(x: footprint.minX + footprint.width * 0.70, y: footprint.minY + footprint.height * 0.70) }
     init(plot: CityPlot) {
@@ -1459,7 +1606,8 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
             spill = CGPoint(x: plot.x + plot.w, y: plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels)
         } else { spill = nil } }
     func receivesSpill(_ point: CGPoint) -> Bool { guard let spill else { return false }
-        return point.x > spill.x + 0.3 && point.x < spill.x + 2.65 && abs(point.y - spill.y) < 1.65 }
+        let dx = (point.x - spill.x - 1.475) / 1.35, dy = (point.y - spill.y) / 1.9
+        return dx * dx + dy * dy < 1 }
     func hasLandingRock(at point: CGPoint) -> Bool { let r = footprint, dx = (point.x - contactPoint.x) / (r.width * 0.19), dy = (point.y - contactPoint.y) / (r.height * 0.21)
         let rock = dx * dx + dy * dy < 0.82 + 0.17 * sin(point.x * 1.19 - point.y * 0.63), tx = point.x - powerAnchor.x, ty = point.y - powerAnchor.y
         let toeRadius = 1.35 + 0.19 * sin(point.x * 2.2), toe = tx * tx + ty * ty < toeRadius * toeRadius
@@ -1918,7 +2066,7 @@ enum CityScale {
     // Bind-pose crowns in sculpt texels. The sleeping warden straightens
     // another 24 texels; breathing and a thermal roar still lift the head.
     static func stature(_ storeys: Int, crown: Int) -> CGFloat { CGFloat(storeys * storeyTexels) / CGFloat(crown) }
-    static let titanScale = stature(10, crown: 139), kaijuScale = stature(11, crown: 96)
+    static let titanScale = stature(16, crown: 139), kaijuScale = stature(11, crown: 96)
     static let titanHeight = world(163) * titanScale, kaijuHeight = world(96) * kaijuScale
     static let footRadius = Float(world(11) * kaijuScale)
     static let titanRadius = hypot(CGFloat(40), 54) * titanScale / groundTexelsPerWorldUnit

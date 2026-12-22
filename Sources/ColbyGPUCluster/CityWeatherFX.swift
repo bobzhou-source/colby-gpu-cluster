@@ -233,23 +233,27 @@ enum CityPalette {
         return (Curve.ss(255, 290, doy) * (1 - Curve.ss(300, 320, doy)),
                 1 - Curve.ss(105, 140, doy) + Curve.ss(305, 335, doy)) }
     static func blossom(dayOfYear doy: Double) -> Double { Curve.ss(115, 130, doy) * (1 - Curve.ss(155, 170, doy)) }
-    static let snowAlbedo = cityRGB(0xEEF4FD)
+    // Below white and slightly blue: the warm sun ramp lifts it to neutral with headroom for a highlight.
+    static let snowAlbedo = cityRGB(0xD0DEF5)
     /// Apply the same pigment transform to plate inks and voxel style runs, before lighting.
     /// Keep the original value contrast in leaf clusters, even on dormant or charred plants.
     struct Vegetation: Sendable {
-        private let retained: Float, hue, bloom: SIMD3<Float>
+        private let retained, dormancy: Float, hue, bloom: SIMD3<Float>
         init(_ season: SIMD3<UInt8>) {
             let autumn = Float(season.x) / 15, dormant = Float(season.y) / 15
             let spring = Float(season.z) / 15 * 0.18 * (1 - dormant)
             let fall = autumn * (1 - dormant)
             retained = (1 - autumn) * (1 - dormant) - spring
+            dormancy = 1 - retained
             hue = SIMD3<Float>(1.45, 0.88, 0.38) * fall + SIMD3<Float>(1.08, 1, 0.76) * dormant
             let flower = CalmCityStyle.blossom
             bloom = SIMD3(Float(flower.r), Float(flower.g), Float(flower.b)) * spring
         }
         func tint(_ pigment: SIMD3<Float>) -> SIMD3<Float> {
             let value = (pigment.x + 2 * pigment.y + pigment.z) * 0.25
-            return pigment * retained + hue * value + bloom
+            // Blue-green needles stay on through winter. Everything else bleaches to straw.
+            let needle = Curve.ss(-22, 6, pigment.z - pigment.x) * dormancy * 0.86
+            return (pigment * retained + hue * value + bloom) * (1 - needle) + pigment * needle
         }
     }
     static func frame(date: Date, demo: Bool, beat: Double = 0, dayFraction: Double? = nil) -> CityPaletteFrame {

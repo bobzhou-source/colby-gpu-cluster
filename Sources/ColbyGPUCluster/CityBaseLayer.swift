@@ -165,7 +165,15 @@ struct CitySnowSnapshot: Sendable {
         func pigment(_ hex: Int) -> SIMD3<Float> {
             let c = sky.surface(cityRGB(hex))
             return SIMD3(Float(c.r), Float(c.g), Float(c.b)) }
-        let bright = pigment(0xF2F6FB), shade = pigment(0xCAD6E3)
+        let bright = pigment(0xCDDCF5), shade = pigment(0x8EA5CC)
+        // Wind lays drifts in long ridges. Light their slope toward the sun, in the same
+        // stepped tones as the voxel faces, so open snow has form instead of one flat fill.
+        func drift(_ x: Float, _ y: Float) -> Float {
+            let along = x * 0.82 + y * 0.57, across = y * 0.82 - x * 0.57
+            let bend = 2.1 * sin(along * 0.11) + 1.3 * sin(along * 0.043 + across * 0.09)
+            let swell = 0.5 + 0.5 * sin(along * 0.061 - across * 0.037 + 1.7)
+            return sin((across + 1.6 * bend) * 0.21 + 0.8 * sin(along * 0.09)) * (0.4 + 0.6 * swell) + 0.16 * sin((across - bend) * 0.61 + along * 0.13) * swell }
+        let unit = Float(cell) / Float(n), sunX = sky.orbit.x, sunY = sky.orbit.y
         let slush = pigment(0x86939E), wet = pigment(0x343C46)
         let field = snow.indices.map { i in SIMD2(Curve.psi(LogByte.decode(snow[i]) / 1.5), Curve.ss(36, 145, Float(water[i]))) }
         var data = Data(count: width * height * 4)
@@ -184,7 +192,10 @@ struct CitySnowSnapshot: Sendable {
                     let bank = f.x * (1 - lane), depth = bank + grain * 0.24 * bank * (1 - bank)
                     let cover = Curve.ss(0, 0.92, depth), glaze = max(f.y, lane * f.x * 0.36)
                     let alpha = cover + (1 - cover) * glaze * 0.58
-                    let ice = bright + (shade - bright) * (0.12 + 0.14 * grain + 0.48 * (1 - bank))
+                    let wx = Float(origin.x) + Float(x) * unit, wy = Float(origin.y) + Float(y) * unit
+                    let slope = drift(wx + 0.6 * sunX, wy + 0.6 * sunY) - drift(wx - 0.6 * sunX, wy - 0.6 * sunY)
+                    let relief = (Curve.ss(-0.26, 0.26, slope + 0.05 * grain) * 5).rounded() / 5
+                    let ice = bright + (shade - bright) * min(1, 0.04 + 0.05 * grain + 0.46 * relief + 0.40 * (1 - bank))
                     let color = ice + (slush - ice) * min(1, 0.72 * f.y + 0.68 * lane)
                     // Direct sun on snow can exceed white. Clamp at the
                     // premultiplied byte boundary, not in the lighting model.
@@ -512,7 +523,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     var scape: CityScape { request.scape }
     var paths: CitySceneStaticPaths { request.staticPaths }
     var roadCondition: CityRoadCondition? { request.roadCondition }
-    var chasm: CGRect? { paths.canyon?.rim }
+    var chasm: CityBay? { paths.canyon?.bay }
     func night(_ token: RGB, _ attenuation: Double = 1) -> Color { sky.surface(token, attenuation).color }
     private func paving(_ pigment: Int) -> Color { night(cityRGB(pigment)) }
     private func weathered(_ fresh: Int, _ worn: Int, _ amount: Float) -> Color {
@@ -521,12 +532,6 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     private static let grassColors = [0x3F7845, 0x81A84F, 0xA5BC5D, 0xDBA5B8, 0xDEBC6A, 0xECE3BC]
     private static func hash(_ seed: String) -> UInt { UInt(bitPattern: cityStableByteHash(seed)) }
     private func material(_ token: RGB) -> Color { sky.surface(token, material: .stone).color }
-    // Only the shadow belongs to the flat plate. The cut faces are indexed
-    // terrain chunks and share the terrain raster, illumination and depth.
-    private func drawDioramaShadow() {
-        let drop = CityTerrainField.cutDepth * Iso.fz
-        fill(paths.ground.offsetBy(dx: 0, dy: drop + 11), Style.ink.color.opacity(0.08 * (0.35 + 0.65 * sample.dayAmount)))
-    }
     // Seed in world space so tiling and zoom cannot cause texture to swim.
     private func drawFieldParcels() {
         let bounds = paths.groundWorldBounds, world = visible.isInfinite ? bounds : Iso.groundWindow(visible)
@@ -589,7 +594,6 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let x = (CGFloat(column) + 0.08 + CGFloat(seed & 255) * (0.84 / 255)) * step, y = (CGFloat(row) + 0.08 + CGFloat((seed >> 8) & 255) * (0.84 / 255)) * step, p = Iso.project(x, y)
                 if cull.contains(p) { paint(x, y, seed, p) } } } }
     func draw(snow: CGImage?) {
-        drawDioramaShadow()
         fill(paths.ground, sky.surface(grade.vegetation(Self.meadow), material: .meadow).color)
         drawFieldParcels()
         if visible.intersects(paths.river.boundingRect) { drawRiver() }
@@ -668,10 +672,18 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 grid.addGroundLine(&brackets, from: point(end, 0), to: point(end > 0 ? end - 0.26 : end + 0.26, 0), width: 0.55) } }
         if !brackets.isEmpty { fill(brackets, marking.opacity(0.46)) } }
     private func drawWorksCanyon(_ canyon: CanyonTerrain) {
-        let palette = CanyonArtwork.Tone.allCases.map { material($0.pigment(grade)) }
+        // Shallows glow because the sun reaches the sand. After dark only a running machine may light the water around it.
+        let deep = CanyonArtwork.Tone.waterDeep.pigment(grade)
+        let palette = CanyonArtwork.Tone.allCases.map { tone -> Color in
+            let sunk = switch tone { case .waterShallows, .foam, .whitewater: 0.78; case .waterShelf, .waterJade: 0.62; case .waterMid: 0.3; default: 0.0 }
+            return material(.mix(tone.pigment(grade), deep, sunk * sample.night)) }
         fill(canyon.opening, palette[CanyonArtwork.Tone.basalt.rawValue])
         clipped(CollectionOfOne(canyon.opening)) { for layer in canyon.paint.layers { fill(layer.path, palette[layer.tone.rawValue]) } }
-        if let gate = scape.worksGate { let lip = canyon.rim.minX, y = gate.y - 2, edge = min(gate.x - 1.8, lip), rim = canyon.rim.minY
+        // One pale lip along the cliff top keeps the coastline legible from afar and after dark.
+        let lip = RGB.mix(cityRGB(0xD9CDA6), cityRGB(0xF1F6FB), grade.snow), width = max(1.1, 1.5 / pixelScale)
+        fill(lattice.groundOutline(canyon.opening, width: width), night(lip, 0.72).opacity(0.85))
+        if let gate = scape.worksGate, let bank = canyon.bay.contour.lazy.filter({ abs($0.y - gate.y) < 6 }).map(\.x).min(), bank < gate.x + 14 {
+            let lip = bank, y = gate.y - 2, edge = min(gate.x - 1.8, lip), rim = gate.y - 2.6
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { Iso.project(x, y, 0.04) }
             let ledge = cityClosedPath([p(edge, y + 0.25), p(lip + 4.9, y), p(lip + 4, rim - 0.05), p(lip + 0.6, rim - 0.28), p(edge - 0.2, y + 1.8)])
             let lineWidth: CGFloat = 0.65, extent = ledge.boundingRect.cityInset(-5 * lineWidth)
@@ -878,12 +890,12 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         guard visible.intersects(bounds) else { return }
         fill(Path { grid.addGroundLine(&$0, from: a, to: b, width: width) }, color) } }
 struct CanyonArtwork: Sendable {
-    enum Tone: Int, CaseIterable, Sendable { case waterDeep, waterJade, waterShallows, foam, whitewater
+    enum Tone: Int, CaseIterable, Sendable { case waterAbyss, waterDeep, waterMid, waterJade, waterShelf, waterShallows, foam, whitewater
         case shale, slate, basalt, amber, damp, cleft, gravel, quartz
         case moss, grass, grassLight, coniferDark, conifer, coniferTip, trunk, coniferCap
         private static let mossInk = cityRGB(0x6C7F50), coniferInk = cityRGB(0x4C6F47)
         private static let minerals = [
-            0x2D7086, 0x3A8291, 0x499396, 0x8FC6C4, 0xCFE6DC, 0x6F6F72, 0x595F69, 0x49505C, 0x8B7C63, 0x4B6765, 0x37404A, 0x8B8D71, 0xB5AC8F
+            0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4, 0xBFE6DC, 0xE4F4EC, 0x6F6F72, 0x595F69, 0x49505C, 0x8B7C63, 0x4B6765, 0x37404A, 0x8B8D71, 0xB5AC8F
         ].map(cityRGB)
         func pigment(_ grade: Grade) -> RGB {
             switch self {
@@ -894,6 +906,10 @@ struct CanyonArtwork: Sendable {
             case .conifer, .coniferCap: grade.vegetation(Self.coniferInk, top: self == .coniferCap)
             case .coniferTip: grade.vegetation(cityRGB(0x759052), top: true)
             case .trunk: cityRGB(0x50433B)
+            // Cold water goes to slate; snowpack weather freezes the shelf along the bank first.
+            case .waterAbyss, .waterDeep, .waterMid, .waterJade: .mix(Self.minerals[rawValue], cityRGB(self == .waterAbyss ? 0x2D4860 : 0x35536B), 0.82 * max(grade.chill, grade.snow))
+            case .waterShelf: .mix(Self.minerals[rawValue], cityRGB(0x5F86A0), 0.85 * grade.snow)
+            case .waterShallows: .mix(Self.minerals[rawValue], cityRGB(0xB9CBD8), 0.92 * grade.snow)
             default: Self.minerals[rawValue]
             }
         }
@@ -905,17 +921,28 @@ struct CanyonArtwork: Sendable {
         mutating func append(_ shape: Path, _ receiver: [CityWorldAnchor]?) {
             path.addPath(shape)
             if let receiver { receivers.append(CityPixelLighting.Surface(receiver)) } } }
-    init(grid: CanyonGrid, edge rimEdge: CanyonRim, sites: [LandingSite]) {
+    init(grid: CanyonGrid, opening: Path, sites: [LandingSite]) {
         let east = grid.east, south = grid.south, columns = east.count, rows = south.count, dx = east.pitch, dy = south.pitch, waterline = CanyonTerrain.waterZ
         var stamps: [Int: Stamp] = [:], surface = Path(), occluders = Path()
+        // Path subtraction is superlinear. Only faces whose projection can cross the river may join it.
+        let bin: CGFloat = 16
+        var riverBins = Set<SIMD2<Int>>()
+        func bins(_ r: CGRect) -> (x: ClosedRange<Int>, y: ClosedRange<Int>) {
+            (Int((r.minX / bin).rounded(.down))...Int((r.maxX / bin).rounded(.down)), Int((r.minY / bin).rounded(.down))...Int((r.maxY / bin).rounded(.down))) }
+        for j in 0..<rows { for i in 0..<columns where grid.elevation(i, j) < waterline {
+            let cell = CGRect(x: east.position(i), y: south.position(j), width: dx, height: dy), span = bins(cell.cityBox(waterline, waterline).projectedBounds)
+            for x in span.x { for y in span.y { riverBins.insert(.init(x, y)) } } } }
+        func crossesRiver(_ shape: Path) -> Bool { let span = bins(shape.boundingRect)
+            return span.x.contains { x in span.y.contains { riverBins.contains(.init(x, $0)) } } }
         let paletteStride = Tone.allCases.count, strata: [CGFloat] = [-16, -14, -12, -10, -9, -7.5, -6, -4.5, -3, -1.5, 0]
         func add(_ points: [CGPoint], at level: CGFloat, tone: Tone, occludes: Bool = false, wet: Bool = false, receiver: [CityWorldAnchor]? = nil) {
             let key = Int((level * 4).rounded()) * paletteStride + tone.rawValue, shape = cityClosedPath(points)
             stamps[key, default: Stamp(tone: tone)].append(shape, receiver)
-            if occludes { occluders.addPath(shape) }
+            if occludes, crossesRiver(shape) { occluders.addPath(shape) }
             if wet { surface.addPath(shape) } }
+        // Unlit faces are plants. Their thin crowns may take an island's shadow; cutting each one out is not worth its cost.
         func addFace(_ vertices: [CityWorldAnchor], at level: CGFloat, tone: Tone, wet: Bool = false, lit: Bool = true) {
-            add(vertices.map(\.cityProjected), at: level, tone: tone, occludes: !wet, wet: wet, receiver: lit ? vertices : nil) }
+            add(vertices.map(\.cityProjected), at: level, tone: tone, occludes: !wet && lit, wet: wet, receiver: lit ? vertices : nil) }
         func roll(_ i: Int, _ j: Int) -> Int { let hash = (i &* 104729) ^ (j &* 7919) ^ ((i + j) &* 127)
             return (hash ^ (hash >> 9)) & 1023 }
         func inundated(_ i: Int, _ j: Int) -> Bool { grid.elevation(i, j) < waterline }
@@ -950,9 +977,18 @@ struct CanyonArtwork: Sendable {
                 if top >= high { break }
             }
         }
+        // Chamfer distance to the nearest bank or site shoal, in cells. Every island sits in its own bright ring of shallows.
+        var shore = [CGFloat](repeating: 0, count: columns * rows)
+        for j in 0..<rows { for i in 0..<columns where inundated(i, j) && grid.elevation(i, j) == CanyonTerrain.riverbedZ { shore[j * columns + i] = .greatestFiniteMagnitude } }
+        cityChamfer(&shore, columns, rows)
         func category(_ i: Int, _ j: Int, _ h: CGFloat) -> Tone {
-            if h < waterline { if h == CanyonTerrain.riverbedZ { return sin(CGFloat(i) * 0.47 - CGFloat(j) * 0.31) > 0.23 ? .waterJade : .waterDeep }
-                return .waterShallows }
+            if h < waterline {
+                let u = CGFloat(i), v = CGFloat(j), bar = 0.9 * sin(u * 0.13 + 1.6 * sin(v * 0.071)) + 0.7 * sin(v * 0.17 - u * 0.05)
+                let depth = shore[j * columns + i] + bar
+                return depth < 1.6 ? .waterShallows : depth < 3.6 ? .waterShelf : depth < 7 ? .waterJade : {
+                    // Broad, slow basins of depth; open water is never one flat fill.
+                    let x = u * 0.043, y = v * 0.043, basin = sin(x + 1.7 * sin(y * 0.9)) + 0.8 * sin(y * 1.7 - x * 0.6) + 0.35 * sin((u + v) * 0.19) + (depth - 12) * 0.05
+                    return basin > 0.75 ? .waterAbyss : basin > -0.25 ? .waterDeep : .waterMid }() }
             let green = sin(CGFloat(i) * 0.19 + CGFloat(j) * 0.31) + sin(CGFloat(j) * 0.16 - CGFloat(i) * 0.37)
             if h > -16.15 && green > -0.74 { return green > 0.12 ? .grass : .moss }
             if h > -11 && roll(i / 3, j / 3) % 7 == 0 { return .amber }
@@ -979,14 +1015,17 @@ struct CanyonArtwork: Sendable {
                 if h > hx { face(x + dx, y, x + dx, y + dy, hx, h) }
                 if h > hy { face(x, y + dy, x + dx, y + dy, hy, h) }
                 guard h < 0 else { continue }
-                if h < waterline { guard seed % 17 < 3 else { continue }
-                    let yFlow = inundated(i, j + 1) && inundated(i, j - 1), edge = hx > waterline || hy > waterline || !inundated(i - 1, j) || !inundated(i, j - 1)
-                    guard edge || seed % 7 < 2 else { continue }
-                    let a = x + dx * 0.28, b = y + dy * 0.34
-                    CityGround.ripple(0.31 + CGFloat(seed % 6) * 0.08) { along, across, run in
-                        let streak = ground(a + (yFlow ? across : along), b + (yFlow ? along : -across), yFlow ? 0.095 : run, yFlow ? run : 0.095, waterline)
-                        add(streak.map(\.cityProjected), at: waterline, tone: edge && along > 0 ? .whitewater : .foam) }
-                    if edge && seed % 5 == 0 { rock(x + dx * 0.57, y + dy * 0.56, at: waterline, width: 0.45 + CGFloat(seed % 7) * 0.07, height: 0.42 + CGFloat(seed % 3) * 0.13, seed: seed) }
+                if h < waterline {
+                    // Foam is a broken line lying against the bank. Open water stays quiet.
+                    let lap = sin(CGFloat(i) * 0.61 + CGFloat(j) * 0.43) + 0.6 * sin(CGFloat(i) * 0.23 - CGFloat(j) * 0.37), line: CGFloat = 0.11
+                    let west = !inundated(i - 1, j), north = !inundated(i, j - 1), edge = west || north || hx > waterline || hy > waterline
+                    if edge && lap > -0.35 {
+                        let run = lap > 0.5 ? 1 : 0.62, tone: Tone = lap > 0.8 ? .whitewater : .foam
+                        if west { add(ground(x + 0.05, y, line, dy * run, waterline).map(\.cityProjected), at: waterline, tone: tone) }
+                        if north { add(ground(x, y + 0.05, dx * run, line, waterline).map(\.cityProjected), at: waterline, tone: tone) }
+                        if hx > waterline { add(ground(x + dx - line - 0.05, y, line, dy * run, waterline).map(\.cityProjected), at: waterline, tone: tone) }
+                        if hy > waterline { add(ground(x, y + dy - line - 0.05, dx * run, line, waterline).map(\.cityProjected), at: waterline, tone: tone) } }
+                    if edge && seed % 41 == 0 { rock(x + dx * 0.57, y + dy * 0.56, at: waterline, width: 0.45 + CGFloat(seed % 7) * 0.07, height: 0.42 + CGFloat(seed % 3) * 0.13, seed: seed) }
                 } else if seed % 10 < 4 {
                     let a = x + dx * 0.29, b = y + dy * 0.22, coast = inundated(i + 1, j) || inundated(i, j + 1) || inundated(i - 1, j) || inundated(i, j - 1)
                     if coast || (h > -11 && seed % 5 == 0) {
@@ -1013,13 +1052,13 @@ struct CanyonArtwork: Sendable {
             for (radius, low, high) in tiers { block(x, y, width * radius, z + low * height, z + high * height, colors: (.coniferTip, .coniferDark, .conifer)) } }
         func clear(_ x: CGFloat, _ y: CGFloat) -> Bool { let point = CGPoint(x: x, y: y)
             return !sites.contains { $0.footprint.cityInset(-0.52).contains(point) || $0.receivesSpill(point) || hypot($0.powerAnchor.x - x, $0.powerAnchor.y - y) < 0.93 } }
-        for j in stride(from: 1, to: rows - 1, by: 3) {
-            for i in stride(from: 1, to: columns - 1, by: 3) { let seed = roll(i, j), h = grid.elevation(i, j)
+        for j in stride(from: 1, to: rows - 1, by: 2) {
+            for i in stride(from: 1, to: columns - 1, by: 2) { let seed = roll(i, j), h = grid.elevation(i, j)
                 guard h < -1.6, h > -17, seed % 9 < 7 else { continue }
                 let x = east.position(i, 0.55), y = south.position(j, 0.51)
                 guard clear(x, y) else { continue }
                 let grove = sin(CGFloat(i) * 0.20) + sin(CGFloat(j) * 0.17 + CGFloat(i) * 0.12)
-                if grove > -0.82 && seed % 7 < 4 { let height = 2.10 + CGFloat(seed % 13) * 0.13
+                if grove > -0.55 && seed % 7 < 5 { let height = 2.30 + CGFloat(seed % 13) * 0.17 + max(0, grove) * 0.5
                     pine(x, y, at: h, height: height, width: 0.32 + height * 0.18)
                     for (di, dj) in [(1, 1), (-1, 0)] { let nx = x + CGFloat(di) * dx, ny = y + CGFloat(dj) * dy, floor = grid.elevation(i + di, j + dj)
                         if floor > -17 && floor < -1.6 && clear(nx, ny) { pine(nx, ny, at: floor, height: height * (di < 0 ? 0.62 : 0.78), width: 0.25 + height * 0.14) } }
@@ -1032,7 +1071,7 @@ struct CanyonArtwork: Sendable {
         let sorted = stamps.sorted { $0.key < $1.key }
         layers = sorted.map { ($0.value.tone, $0.value.path) }
         lightTerrain = CityPixelLighting.SurfaceField(sorted.flatMap { $0.value.receivers })
-        water = surface.intersection(rimEdge.opening).subtracting(occluders)
+        water = surface.intersection(opening).subtracting(occluders)
         waterBounds = water.boundingRect } }
 enum CityBridgeArtwork {
     private typealias Bridge = CityBridge

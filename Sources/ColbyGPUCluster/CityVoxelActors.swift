@@ -938,13 +938,13 @@ private extension CityVoxelActors {
 }
 extension CityRenderer {
   func drawVoxelActor(_ actor: CityVoxelActors, key: String? = nil, context: inout CityInk, at foot: CGPoint, beat: Double, surfaceZ: CGFloat = 0, lift: CGFloat = 0,
-            emote: String? = nil, phase: Double = 0, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
+            hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
     let pose = key ?? actor.key
     func build() -> CityVoxelStack { actor.model(for: pose).stack }
     if shadowLighting != nil { let ground = CGPoint(x: foot.x, y: foot.y + lift * IsoProjection.fz), elevation = Scale.texels(lift)
       return drawVoxelShadow(context: &context, key: pose, at: ground, angle: actor.angle, scale: actor.bodyScale, elevation: elevation, build: build) }
     drawVoxel(context: &context, key: pose, at: foot, angle: actor.angle, surfaceZ: surfaceZ + lift, scale: actor.bodyScale, hitSink: hitSink, hit: hit, build: build)
-    if let emote { drawEmoteBubble(key: emote, context: &context, at: foot, aboveWorldHeight: actor.height, beat: beat, phaseSeed: phase) } } }
+  } }
 // MARK: - Kaiju
 enum CityVoxelKaiju { static func worldBox(_ pose: KaijuPose, still: Bool = false) -> CityWorldBox { KaijuRig(pose, still: still).geometry.world }
   static func bounds(_ pose: KaijuPose, still: Bool) -> CGRect { KaijuRig(pose, still: still).geometry.projected } }
@@ -1159,11 +1159,17 @@ struct CityVoxelTitan {
     (key, Self.library.posed(key, angle: yaw, scale: Self.scale) { var c = Carving(); carve(&c); return c.stack }) }
   static func center(in bounds: CGRect, civicPlots: [CityPlot] = []) -> CGPoint { let pivot = CGPoint(x: bounds.maxX - 45, y: bounds.maxY - 32)
     guard !civicPlots.isEmpty else { return pivot }
-    let body = resting.worldBox(at: pivot).footprint, footprint = body.union(CityVoxelGolemMeadow.footprint(center: body.cityCenter))
-    let dx = min(10, max(0, bounds.maxX - footprint.maxX - 3)), dyLimit = max(0, bounds.maxY - footprint.maxY - 3)
-    var dy: CGFloat = 10
-    for plot in civicPlots where footprint.maxX + dx > plot.x - 4 && footprint.minX + dx < plot.x + plot.w + 4 { dy = max(dy, plot.y + plot.d + 10 - footprint.minY) }
-    return .init(x: pivot.x + dx, y: pivot.y + min(dy, dyLimit)) }
+    // The guardian keeps the near shore, facing the city, as close as he can stand without hiding a machine.
+    let sites = civicPlots.map { LandingSite(plot: $0).sweptFootprint }, hull = sites.reduce(CGRect.null) { $0.union($1) }
+    let body = resting.worldBox(at: .zero), meadow = body.footprint.union(CityVoxelGolemMeadow.footprint(center: body.footprint.cityCenter)).cityInset(-3)
+    let across = sites.map { $0.midX - $0.midY }, axis = (across.min()! + across.max()!) / 2, shade = body.maxZ * IsoProjection.raySlope * 0.55
+    var reach = hull.minX + hull.minY
+    while reach < hull.maxX + hull.maxY + 160 {
+      let p = CGPoint(x: (reach + axis) / 2, y: (reach - axis) / 2), r = meadow.offsetBy(dx: p.x, dy: p.y)
+      // Nothing may lie behind him within his height, and no island may float between him and the viewer.
+      if sites.allSatisfy({ s in max(r.minX - s.maxX, r.minY - s.maxY, -400) >= min(r.maxX - s.minX, r.maxY - s.minY, shade + CityWorldLayout.nearBank) }) { return p }
+      reach += 2 }
+    return .init(x: (reach + axis) / 2, y: (reach - axis) / 2) }
   private func bounds<T>(_ get: (ActorModel) -> T, union: (T, T) -> T) -> T { let main = get(body.model)
     return legs.map { union(union(main, get($0.far.model)), get($0.near.model)) } ?? main }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { bounds({ $0.worldBox(at: center, z: surfaceZ) }) { $0.union($1) } }
@@ -1293,7 +1299,7 @@ struct CityVoxelTitan {
   } }
 // MARK: - Moss meadow kit
 enum CityVoxelGolemMeadow {
-  static let floorZ: CGFloat = -0.68, halfWidth: CGFloat = 15, halfDepth: CGFloat = 13
+  static let floorZ: CGFloat = -0.68, halfWidth: CGFloat = 21, halfDepth: CGFloat = 18.2
   private static func edge(_ a: CGFloat) -> CGFloat { 1 + 0.105 * sin(3 * a + 0.4) + 0.084 * cos(5 * a) + 0.035 * sin(13 * a) }
   static func point(angle: CGFloat, radius: CGFloat) -> CGPoint { let r = radius * edge(angle)
     return .init(x: cos(angle) * r * halfWidth, y: sin(angle) * r * halfDepth) }
@@ -1304,7 +1310,7 @@ enum CityVoxelGolemMeadow {
     CGRect(x: center.x - halfWidth * 1.26, y: center.y - halfDepth * 1.26, width: halfWidth * 2.52, height: halfDepth * 2.52) }
   static let stones = points([(-12, 1.8), (-7.5, 8.7), (-4.7, 9.4), (3.9, 9.2), (9.7, 6.3)])
   static let beds = points([(-13.2, -2.2), (-12.1, 3.4), (-10.4, 4.5), (-8.8, 9.5), (-6.1, 8.2), (-2.8, 10.1), (3.1, 7.3), (4.9, 9.3), (7.1, 7.4), (10.4, 4.6), (11.6, 5.4), (12.3, 1.3)])
-  private static func points(_ xy: [(CGFloat, CGFloat)]) -> [CGPoint] { xy.map { CGPoint(x: $0.0, y: $0.1) } }
+  private static func points(_ xy: [(CGFloat, CGFloat)]) -> [CGPoint] { xy.map { CGPoint(x: $0.0 * halfWidth / 15, y: $0.1 * halfDepth / 13) } }
   private static let cuts = [[4, 14, 21, 4, 4], [10, 10, 14, 4, 14], [4, 10, 17, 10, 4], [12, 6, 12, 6, 4], [17, 10, 4, 10, 17]]
   static func runestone(_ index: Int) -> Voxels { .sculpt { s in
     let h = 6 + index % 3 * 3

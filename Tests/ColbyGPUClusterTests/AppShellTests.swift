@@ -600,7 +600,7 @@ final class CityHUDModelTests: XCTestCase {
             x: 0, y: 0, w: 8, d: 6, mode: .lit, buildings: [], hasCrane: false
         )
         let model = CityHUDModel(plot: plot, sshHost: "cluster", identity: .init(), telemetry: nil)
-        XCTAssertEqual(model.hardwareText, "1× A100")
+        XCTAssertEqual(model.hardwareText, "A100, 80 GB + MIG slice, 20 GB")
         XCTAssertEqual(model.plotContext?.0, "Plot 2/3 · Allocated · Host only")
         XCTAssertTrue(model.plotContext?.1.contains("1g.20gb · Allocated") == true)
         XCTAssertEqual(
@@ -695,15 +695,15 @@ final class CityHUDModelTests: XCTestCase {
 
         XCTAssertEqual(model.meters.map(\.kind), [.cpu, .hostRAM])
         XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256 GB"])
-        XCTAssertEqual(model.hardwareText, "64c · 256G")
+        XCTAssertEqual(model.hardwareText, "64 cores, 256 GB RAM")
         XCTAssertEqual(model.statusText, "32 of 64 cores free")
         XCTAssertEqual(model.partitionText, "Partition normal")
         XCTAssertNil(model.plotContext)
-        XCTAssertEqual(model.ownJobs.first?.requestText, "24c · 128G")
+        XCTAssertEqual(model.ownJobs.first?.requestText, "24 cores, 128 GB RAM")
         XCTAssertEqual(model.ownJobs.first?.progress, 0.25)
-        XCTAssertEqual(model.ownJobs.first?.remainingText, "30m")
+        XCTAssertEqual(model.ownJobs.first?.remainingText, "30 min")
         XCTAssertEqual(model.otherJobs.map(\.user), ["other"])
-        XCTAssertEqual(model.otherJobs.first?.requestText, "8c")
+        XCTAssertEqual(model.otherJobs.first?.requestText, "8 cores")
         XCTAssertEqual(model.command, "ssh 'owner@cluster' 'sinfo -p normal -n n3 -N -h'")
         let job = try XCTUnwrap(model.ownJobs.first)
         let strings = [model.hardwareText, model.statusText, model.stateLabel, model.command,
@@ -882,5 +882,115 @@ private actor RefreshTestGate {
         opened = true
         for waiter in waiters { waiter.resume() }
         waiters.removeAll()
+    }
+}
+
+final class ShellPresentationTests: XCTestCase {
+    private let me = ClusterIdentity(localUsername: "me")
+    private func snapshot(_ nodes: String, _ jobs: String = "") throws -> ClusterSnapshot {
+        try StatusFeedMapper.snapshot(from: Data("""
+        {"schema":"colby-gpu-status/1","nodes":[\(nodes)],"jobs":[\(jobs)]}
+        """.utf8))
+    }
+    private func node(_ name: String, _ type: String, _ total: Int, _ used: String, state: String = "mixed") -> String {
+        #"{"name":"\#(name)","state":"\#(state)","gpus":[{"type":"\#(type)","total":\#(total),"used":\#(used)}]}"#
+    }
+
+    func testStreetHasOneLotPerGPUAndAgreesWithTheFreeCount() throws {
+        let snapshot = try snapshot([node("n2", "L4", 2, "0", state: "idle"), node("n15", "H200", 4, "4", state: "draining"),
+                                     node("n1", "A100", 4, "3"), node("n9", "B300", 1, "null")].joined(separator: ","), """
+        {"id":"7","user":"me","name":"mine","state":"RUNNING","nodes":["n1"],"gpus":2,"gres":"gres/gpu=2,gres/gpu:a100=2","elapsed_s":60,"time_limit_s":7260}
+        """)
+        let street = GPUStreet(nodes: snapshot.nodes, identity: me), lots = street.groups.flatMap(\.blocks).flatMap(\.lots)
+        XCTAssertEqual(street.groups.map(\.name), ["H200", "A100", "L4", "B300"])
+        XCTAssertEqual(lots.count, snapshot.totalGPUs)
+        XCTAssertEqual(lots.count { $0.mode == .vacant }, snapshot.freeGPUs)
+        XCTAssertEqual(lots.count { $0.mode == .unknown }, snapshot.unknownGPUs)
+        XCTAssertEqual(street.groups[0].blocks[0].lots.map(\.mode), Array(repeating: .closed, count: 4), "A draining machine is not free.")
+        XCTAssertEqual(street.groups[1].blocks[0].lots.map(\.own), [true, true, false, false])
+        XCTAssertEqual(street.groups[1].blocks[0].sentence, "A100 · n1 · 4 GPUs · 1 of 4 free")
+
+        let answer = PanelData(snapshot: snapshot, identity: me).answer(stale: false, failed: false)
+        XCTAssertEqual(answer, .init(count: 3, words: "GPUs free", detail: "1 A100, 2 L4"))
+        XCTAssertEqual(PanelData(snapshot: snapshot, identity: me).cpuLine, "CPU cores not reported. 1 GPU not reporting")
+        XCTAssertEqual(street.groups[3].blocks[0].sentence, "B300 · n9 · 1 GPU · GPU usage unknown")
+        XCTAssertEqual(PanelData(snapshot: snapshot, identity: me).answer(stale: true, failed: true).words, "GPUs were free")
+    }
+
+    func testAnswerNeverTurnsMissingDataIntoZeroFree() throws {
+        let unknown = try snapshot(node("n1", "A100", 2, "null"))
+        XCTAssertNil(PanelData(snapshot: unknown, identity: me).answer(stale: false, failed: false).count)
+        XCTAssertNil(PanelData(snapshot: nil, identity: me).answer(stale: false, failed: true).count)
+        let mixed = try snapshot([node("n1", "A100", 2, "null"), node("n2", "H200", 4, "4", state: "draining")].joined(separator: ","))
+        XCTAssertEqual(PanelData(snapshot: mixed, identity: me).answer(stale: false, failed: false), .init(count: nil, words: "GPU use is not reported", detail: ""))
+        let partly = try snapshot([node("n1", "A100", 2, "null"), node("n2", "H200", 4, "4")].joined(separator: ","))
+        XCTAssertEqual(PanelData(snapshot: partly, identity: me).answer(stale: false, failed: false).words, "No GPU is known to be free")
+        let full = try snapshot(node("n1", "A100", 2, "2"), """
+        {"id":"1","user":"a","name":"x","state":"RUNNING","nodes":["n1"],"gpus":1,"elapsed_s":0,"time_limit_s":10800},
+        {"id":"2","user":"b","name":"y","state":"RUNNING","nodes":["n1"],"gpus":1,"elapsed_s":0,"time_limit_s":172800}
+        """)
+        XCTAssertEqual(PanelData(snapshot: full, identity: me).answer(stale: false, failed: false),
+                       .init(count: 0, words: "GPUs free", detail: "first back in about 3 h"))
+        XCTAssertEqual(ShellText.state(full.nodes[0]), "Full, first GPU back in about 3 h")
+    }
+
+    func testStreetStaysOneToOneAndInsideThePanelWithTwentyFourGPUs() throws {
+        let types = ["H200", "RTX_Pro_6000", "A100", "L40S", "L4", "1g.20gb"]
+        let snapshot = try snapshot(types.enumerated().map { node("n\($0.offset)", $0.element, 4, "1") }.joined(separator: ","))
+        let street = GPUStreet(nodes: snapshot.nodes, identity: me), room: CGFloat = 460 - 2 * panelInset, fit = street.fit(room)
+        XCTAssertEqual(street.groups.reduce(0) { $0 + $1.lots }, 24)
+        let width = street.groups.reduce(-fit.gap) { $0 + PixelLots.width($1.lots, fit) + fit.gap }
+        XCTAssertLessThanOrEqual(width, room)
+        XCTAssertGreaterThanOrEqual(fit.width, 5, "A building needs two columns of windows to show its state.")
+    }
+
+    func testQueueReasonsArePlainAndUnknownCodesStayRaw() {
+        XCTAssertEqual(ShellText.reason("Resources"), "Waiting for enough free GPUs")
+        XCTAssertEqual(ShellText.reason("ReqNodeNotAvail, UnavailableNodes:n15"), "The machine it needs is unavailable")
+        XCTAssertEqual(ShellText.reason("QOSMaxGRESPerUser"), "At a job limit")
+        XCTAssertEqual(ShellText.reason("AssocGrpGRES"), "At a job limit")
+        XCTAssertEqual(ShellText.reason("MaxJobsPerUserLimit"), "At a job limit")
+        XCTAssertEqual(ShellText.reason("BurstBufferStageIn"), "BurstBufferStageIn")
+    }
+
+    func testYourOwnJobWinsTheStripAndAnEmptyQueueHidesIt() throws {
+        let nodes = node("n1", "A100", 2, "1")
+        let peer = #"{"id":"3","user":"a","name":"theirs","state":"PENDING","gpus":1,"reason":"Priority"}"#
+        let own = #"{"id":"4","user":"me","name":"pit-v2-qwen","state":"PENDING","gpus":4,"gres":"gres/gpu=4,gres/gpu:rtx=4","reason":"Resources"}"#
+        let waiting = try PanelData(snapshot: snapshot(nodes, peer + "," + own), identity: me).strip
+        XCTAssertEqual(waiting, .init(lead: "Your job", name: "pit-v2-qwen", tail: "is waiting for 4 RTX Pro GPUs", reason: nil, more: nil))
+        let later = own.replacingOccurrences(of: "Resources", with: "Dependency")
+        XCTAssertEqual(try PanelData(snapshot: snapshot(nodes, later), identity: me).strip?.tail, "is waiting for another job to finish")
+        XCTAssertEqual(try PanelData(snapshot: snapshot(nodes, peer), identity: me).strip?.lead, "1 job waiting for GPUs")
+        XCTAssertNil(try PanelData(snapshot: snapshot(nodes), identity: me).strip)
+    }
+
+    func testFreeMatchesAnswerThePlanWithoutAnEstimate() throws {
+        let snapshot = try snapshot([node("n1", "A100", 4, "2"), node("n2", "L4", 2, "0", state: "idle"), node("n3", "H200", 4, "0", state: "draining"),
+                                     node("n4", "H200", 4, "1"), node("n5", "L40S", 2, "null")].joined(separator: ","))
+        XCTAssertEqual(FreeMatch.matches(snapshot, .init(minVRAMGB: 40)).map(\.node), ["n1", "n4"])
+        XCTAssertEqual(FreeMatch.matches(snapshot, .init(minVRAMGB: 24)).map(\.node), ["n2", "n1", "n4"])
+        XCTAssertEqual(FreeMatch.matches(snapshot, .init(minVRAMGB: 40, gpus: 3)).map(\.node), ["n4"])
+    }
+
+    func testPlanNamesASoonerOptionAndTheRealReasonItIsNotFirst() throws {
+        func race(_ rivals: String) throws -> RouterRace {
+            let json = #"{"candidates":[{"gpu_profile":"rtxpro6000","wait_s":4200,"compute_s":1200,"score":5400},"# + rivals + "]}"
+            return RouterRace(estimate: try JSONDecoder().decode(RouterState.self, from: Data(json.utf8)).estimate, query: .init())
+        }
+        let split = try race(#"{"gpu_profile":"a100","wait_s":0,"compute_s":2400,"fragmentation_penalty_s":5800,"score":8200}"#)
+        XCTAssertEqual(split.answer(gpus: 1), "Use an RTX Pro. Should finish in about 1 h 30 min.")
+        XCTAssertTrue(split.why.contains("An A100 finishes sooner, in 40 min, but it would break up a machine that bigger jobs may need whole."), split.why)
+        let peers = try race(#"{"gpu_profile":"a100","wait_s":0,"compute_s":2400,"peer_impact_penalty_s":5800,"score":8200}"#)
+        XCTAssertTrue(peers.why.contains("but it would hold up other people’s jobs."), peers.why)
+        let held = try race(#"{"gpu_profile":"h200","wait_s":0,"compute_s":900,"quota_throttled":true,"score":9000}"#)
+        XCTAssertTrue(held.why.contains("An H200 finishes sooner, in 15 min, but you are at your limit for it."), held.why)
+        let later = try race(#"{"gpu_profile":"a100","wait_s":9000,"compute_s":2400,"score":11400}"#)
+        XCTAssertFalse(later.why.contains("sooner"), later.why)
+    }
+
+    func testDurationsReadAsWords() {
+        XCTAssertEqual([20, 2460, 5400, 172_800, 183_600].map { ShellText.duration($0) }, ["1 min", "41 min", "1 h 30 min", "2 days", "2 days 3 h"])
+        XCTAssertEqual([4_800, 10_700, 200_000].map { ShellText.duration($0, rough: true) }, ["80 min", "3 h", "2 days"])
     }
 }
