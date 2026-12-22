@@ -216,7 +216,8 @@ final class World {
             var levels = asked; for (n, l) in want { levels[n] = UInt8(l) }
             handover.withLock { made = Plan(asked: asked, levels: levels, tight: spins > 0, at: DispatchTime.now().uptimeNanoseconds) } } }
     /// `waits`: hold on for the plan, so that the same scene always gives the same picture.
-    func show(_ level: (Body) -> Int, waits: Bool) {
+    /// False when the store was busy: nothing has changed then, try again next frame.
+    func show(_ level: (Body) -> Int, waits: Bool) -> Bool {
         if planning, let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false }
         let count = (bodies.max { $0.number < $1.number }?.number ?? 0) + 1
         var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count), wants = [UInt8](repeating: 0, count: bodies.count)
@@ -226,18 +227,20 @@ final class World {
         let age = Double(DispatchTime.now().uptimeNanoseconds - plan.at) / 1e9
         if !planning, store.load > 0.6 || plan.tight, waits || age > 0.25, asked != plan.asked || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
         if waits, planning { planner.sync {}; if let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false } }
-        for n in bodies.indices { take(n, within(wants[n], bodies[n].number)) } }
+        return take(Array(bodies.indices)) { within(wants[$0], bodies[$0].number) } }
     private func within(_ want: UInt8, _ k: Int) -> Int { Int(plan.tight && k < plan.levels.count && plan.levels[k] != Self.any ? max(want, plan.levels[k]) : want) }
     private var plannedFor = -1
     var opening = false
     /// Bodies that came or changed since the last full choice, at the level others of their model have.
-    func showNew(_ level: (Body) -> Int) { for n in bodies.indices where bodies[n].shown < 0 { take(n, within(UInt8(level(bodies[n])), bodies[n].number)) } }
-    private func take(_ n: Int, _ want: Int) { bodies[n].wanted = want
-        if opening || bodies[n].veiled { let hide = store.isBuilding(bodies[n].number); if hide != bodies[n].veiled { bodies[n].veiled = hide }
-            if hide { bodies[n].shown = want; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; return } }
-        let r = store.resolve(bodies[n].number, want)
-        if r.record != bodies[n].record || r.level != bodies[n].shown { bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
-            if !bodies[n].moving { changes.traced.append(bodies[n].box) } } }
+    func showNew(_ level: (Body) -> Int) { _ = take(bodies.indices.filter { bodies[$0].shown < 0 }) { within(UInt8(level(bodies[$0])), bodies[$0].number) } }
+    private func take(_ who: [Int], _ want: (Int) -> Int) -> Bool { let asked = who.map { (number: bodies[$0].number, level: want($0)) }
+        guard let found = store.resolve(asked) else { return false }
+        for (i, n) in who.enumerated() { let r = found[i]; bodies[n].wanted = asked[i].level
+            if opening || bodies[n].veiled { bodies[n].veiled = store.isBuilding(bodies[n].number)
+                if bodies[n].veiled { bodies[n].shown = asked[i].level; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; continue } }
+            if r.record != bodies[n].record || r.level != bodies[n].shown { bodies[n].record = r.record; bodies[n].shown = r.level; slots[bodies[n].slot].high.w = bodies[n].instance.opacity > 0 ? Float(r.record) : 0
+                if !bodies[n].moving { changes.traced.append(bodies[n].box) } } }
+        return true }
 }
 /// A store answers from any thread, which its protocol does not say.
 private struct Unchecked<T>: @unchecked Sendable { let value: T; init(_ v: T) { value = v } }

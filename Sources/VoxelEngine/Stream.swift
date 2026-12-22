@@ -247,7 +247,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         while let (u, k) = queue.popLast() { if u.refs > 0 { fetch(u, k) } } }
 
     /// Gate held.
-    private func build(_ u: Unit) { waiting.append(u); if building < 2 { building += 1; DispatchQueue.global(qos: .userInitiated).async { [self] in while let (u, slabs) = locked({ nextBuild() }) { finish(u, slabs) } } } }
+    private func build(_ u: Unit) { waiting.append(u); if building < 2 { building += 1; // A model that is missing from the shipped file may take its time, unless someone waits for the first picture.
+        DispatchQueue.global(qos: mostWorkers > 3 ? .userInitiated : .utility).async { [self] in while let (u, slabs) = locked({ nextBuild() }) { finish(u, slabs) } } } }
     /// What stands in the scene comes first, and of that the largest: a street of new faces must not hold up the towers behind it.
     private func nextBuild() -> (Unit, [Slab])? {
         waiting.removeAll { $0.refs == 0 }
@@ -306,7 +307,11 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     func bricks(_ number: Int, level: Int) -> Int { locked { guard let u = units[number], level >= 0, level < Bricks.levels else { return 0 }; return brickRow(u)[level] } }
     func brickCounts(_ numbers: [Int]) -> [Int: [Int]] { locked { var out: [Int: [Int]] = [:]; for n in numbers where out[n] == nil { out[n] = units[n].map { self.brickRow($0) } ?? [Int](repeating: 0, count: Bricks.levels) }; return out } }
     var brickCapacity: Int { capacity[1] }
-    func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { guard let u = units[number] else { return (0, Bricks.coarsest) }
+    func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int) { locked { find(number, level) } }
+    /// Thousands of answers for one turn at the lock. Nil when a loader holds it and `waits` is off: ask again next frame.
+    func resolve(_ asked: [(number: Int, level: Int)]) -> [(record: Int, level: Int)]? { if waits { gate.lock() } else if !gate.tryLock() { return nil }
+        defer { gate.unlock() }; return asked.map { find($0.number, $0.level) } }
+    private func find(_ number: Int, _ level: Int) -> (record: Int, level: Int) { guard let u = units[number] else { return (0, Bricks.coarsest) }
         wake(); u.idle = false; u.base?.idle = false; if u.entries[5] == nil { settle(u) }
         let l = min(max(level, 0), Bricks.coarsest)
         // where no brick differs, whatever the authored model has serves the copy too
@@ -314,7 +319,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         var k = l; while k < 6, u.entries[k] == nil { k += 1 }
         if k == 6 { k = l - 1; while k >= 0, u.entries[k] == nil { k -= 1 } }
         guard k >= 0, let e = u.entries[k] else { return (0, Bricks.coarsest) }
-        e.stamp = max(e.stamp, frame); return (e.record, k) } }
+        e.stamp = max(e.stamp, frame); return (e.record, k) }
 
     /// How full the pool would be with these levels loaded, 1 = its fullest buffer has no room left. Far views run out of palette
     /// and close ones of grid long before bricks, so a plan must ask for all four. Coarsest levels stay and are always counted.

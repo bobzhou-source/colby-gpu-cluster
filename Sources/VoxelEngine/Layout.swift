@@ -46,6 +46,8 @@ protocol BrickStore: AnyObject {
     /// Finest resident level no finer than `level`, else the nearest finer one: index into `models` and the level it is.
     /// The answer stays valid, and its bricks stay put, until three frames after the last `keep` that named it.
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int)
+    /// The same for many at once. Nil when the store is busy and need not be waited for (`waits`).
+    func resolve(_ asked: [(number: Int, level: Int)]) -> [(record: Int, level: Int)]?
     /// Called once per frame: what is on screen, and what the view would like, most urgent first. Loads in the background.
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame: Int)
     /// Bricks one level occupies. 0 when the model is not defined.

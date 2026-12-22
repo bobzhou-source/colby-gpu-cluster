@@ -215,7 +215,7 @@ public final class EngineRenderer: VoxelRenderer {
         func level(_ b: Body) -> Int { let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)); return min(5, max(0, l + (seen ? 0 : 2))) }
         // Anything the store moved must be looked up again at once; a body that only came or changed is looked up alone.
         let version = store.version
-        if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan() { chosen = true; world.show(level, waits: blocks); levelsFor = (v, version, world.bodies.count) }
+        if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan() { chosen = true; if world.show(level, waits: blocks) { levelsFor = (v, version, world.bodies.count) } else { levelsFor = nil } }
         else if world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { world.showNew(level) }
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
         phase("choice of levels")
