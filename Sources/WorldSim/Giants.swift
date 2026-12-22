@@ -114,7 +114,7 @@ extension Life {
 
     /// Thighs, trunk and shoulders: is there room for them between the houses?
     private func fits(_ f: Frame, _ p: SIMD2<Float>, _ z: Float) -> Bool {
-        f.solids.depenetrate([p.x, p.y, z + Self.over + 0.5], radius: 1.4, height: 8) == nil
+        f.solids.press(on: [p.x, p.y, z + Self.over + 0.5], radius: 1.4, height: 8) == nil
     }
 
     /// One blow opens a gap as wide as the giant in whatever stands ahead.

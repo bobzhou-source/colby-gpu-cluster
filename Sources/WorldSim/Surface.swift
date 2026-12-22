@@ -349,7 +349,7 @@ public final class Surface {
     }
 
     @inline(__always) private func clear(_ solids: any Solids, _ p: SIMD2<Float>, _ z: Float, _ r: Float, _ rule: BodyRule) -> Bool {
-        solids.depenetrate([p.x, p.y, z + rule.over], radius: r, height: max(0.1, rule.height - rule.over)) == nil }
+        solids.press(on: [p.x, p.y, z + rule.over], radius: r, height: max(0.1, rule.height - rule.over)) == nil }
 
     /// Height of the ground at `p` if one step reaches it from both heights.
     @inline(__always) private func level(_ solids: any Solids, _ p: SIMD2<Float>, _ a: Float, _ b: Float, _ step: Float) -> Float? {
