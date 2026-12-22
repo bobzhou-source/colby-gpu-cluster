@@ -36,9 +36,9 @@ struct Trait {
     static let reach: Float = 0.5
 }
 
-/// A place people go: its goal, where it is, and how frightening it is there now.
+/// A place people go: its goal, where it is, how frightening it is there now and how many people are about.
 /// At a door people line up along the front; in a square they stand about in knots.
-struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float = 0, along = SIMD2<Float>.zero, half: Float = 0, square = false }
+struct Spot { var goal: GoalID, at: SIMD3<Float>, fear: Float = 0, crowd: Float = 0, along = SIMD2<Float>.zero, half: Float = 0, square = false }
 
 extension Frame {
     /// Bites and exact contacts. Reads its neighbours' places and kinds, which nobody writes in this phase, and writes only its own row.

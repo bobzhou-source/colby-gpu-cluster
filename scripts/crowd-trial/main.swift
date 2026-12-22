@@ -35,7 +35,8 @@ final class Scene {
         world = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: max(24_000, (bodies ?? 0) * 11 / 10), threads: threads)
         switch name {
         case "day": people(bodies ?? 9000)
-        case "outbreak": people(9000); cues = [(1560, .outbreak(at: Self.sources[0], count: (bodies ?? 10_000) * 7 / 10)), (1900, .outbreak(at: Self.sources[2], count: (bodies ?? 10_000) * 3 / 10))]
+        case "outbreak": people(9000); let all = bodies ?? 10_000
+            cues = [([40, 23, 0], 5, 1600), ([79, 23, 0], 2, 1560), ([40, 69, 0], 2, 1600), ([158, 230, 0], 1, 1800)].map { (at: SIMD3<Float>, share: Int, step: Int) in (step, .outbreak(at: at, count: all * share / 10)) }
         case "battle":
             let all = bodies ?? 20_000; people(all * 9 / 20)
             world.step(input)
@@ -54,7 +55,7 @@ final class Scene {
                 guard let id = world.spawn(.civilian, near: i % 2 == 0 ? [40, 2, 0] : [40, 94, 0], spread: 28) else { continue }
                 world.store.columns.goal[Int(id.index)] = UInt16(1 - i % 2)
             }
-        case "giant": people(bodies ?? 9000); cues = [(1500, .kaiju(target: 3))]
+        case "giant": people(bodies ?? 9000); cues = [(1500, .kaiju(target: 12))]
         default: fatalError("unknown scene \(name)")
         }
     }
@@ -80,16 +81,17 @@ func bench(_ name: String, bodies: Int?, threads: Int) {
     if name == "battle" { var n = 0; while w.population < (bodies ?? 20_000) * 199 / 200, n < 3000 { scene.step(); n += 1 } }      // Until all have come up.
     while w.pathsBuilding { scene.step() }
     w.timed = true
-    var total: [Double] = [], own: [Double] = [], by: [[Double]] = Array(repeating: [], count: 7)
+    var total: [Double] = [], own: [Double] = [], work: [Double] = [], by: [[Double]] = Array(repeating: [], count: 7)
     let before = counters()
     for _ in 0..<600 {
-        let start = clock.now, cpu = spent()
+        let done = counters().x, start = clock.now, cpu = spent()
         scene.step(); w.withCrowd { _ in }
-        total.append(milliseconds(clock.now - start)); own.append(spent() - cpu)
+        total.append(milliseconds(clock.now - start)); own.append(spent() - cpu); work.append((counters().x - done) / 1e6)
         let p = w.phases; for (k, v) in [p.paths, p.grid, p.density, p.moods, p.touch, p.move, p.poses].enumerated() { by[k].append(v) }
     }
     let used = counters() - before, share = used.w / used.y
     print(String(format: "  %.1f M instructions a step, %.0f%% of cycles on fast cores; there %.2f ms a step at 3.2 GHz", used.x / 6e8, share * 100, used.w / used.z * used.x / 600 / 3.2e6))
+    print(String(format: "  instructions in one step: median %.1f M, worst %.1f M", work.at(0.5), work.max()!))
     let f = { (v: Double) in String(format: "%.2f", v) }
     print("\(name) bodies \(w.population) threads \(threads): median \(f(total.at(0.5))) p95 \(f(total.at(0.95))) p99 \(f(total.at(0.99))) worst \(f(total.max()!)) ms, cpu median \(f(own.at(0.5))) p99 \(f(own.at(0.99))) worst \(f(own.max()!)) | "
           + zip(["paths", "grid", "density", "moods", "touch", "move", "poses"], by).map { "\($0) \(f($1.at(0.5)))" }.joined(separator: " ")
@@ -98,8 +100,7 @@ func bench(_ name: String, bodies: Int?, threads: Int) {
 
 func benchField() {
     let scene = Scene("day"), w = scene.world
-    for _ in 0..<300 { scene.step() }
-    precondition(!w.pathsBuilding)
+    while w.pathsBuilding || w.population < 9000 { scene.step() }
     let footing = w.footing, paths = FloodPaths(footing)
     var whole: [Double] = [], slices: [Double] = [], count = 0
     for k in 0..<20 {
@@ -254,7 +255,7 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     let feed = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: size.0, kCVPixelBufferHeightKey as String: size.1])
     writer.add(track); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 1500 : name == "giant" ? 1560 : name == "bridge" ? 1500 : 30) { scene.step() }
+    for _ in 0..<(name == "day" ? 2400 : name == "outbreak" ? 2250 : name == "giant" ? 1560 : name == "bridge" ? 4500 : 30) { scene.step() }
     for f in 0..<seconds * 30 {
         try autoreleasepool {
             scene.step()
@@ -276,7 +277,7 @@ func movie(_ name: String, _ path: String, seconds: Int) throws {
     }
     track.markAsFinished()
     let done = DispatchSemaphore(value: 0); writer.finishWriting { done.signal() }; done.wait()
-    print("\(path) \(seconds) s, \(scene.world.population) bodies at the end, status \(writer.status.rawValue)")
+    print("\(path) \(seconds) s, \(scene.world.population) bodies, \(scene.world.infected) infected at the end, status \(writer.status.rawValue)")
 }
 
 // Ask for the fast cores, as the app's simulation thread will.

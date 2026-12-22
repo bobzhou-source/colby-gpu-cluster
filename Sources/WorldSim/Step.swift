@@ -441,7 +441,7 @@ public final class CrowdWorld: Simulation {
     private func survey() {
         guard spotCount > 0 else { return }
         let m = mood.view
-        for k in 0..<spotCount { let v = m.at([spots[k].at.x, spots[k].at.y]).value; spots[k].fear = v.x + v.z }
+        for k in 0..<spotCount { let v = m.at([spots[k].at.x, spots[k].at.y]).value; spots[k].fear = v.x + v.z; spots[k].crowd = v.w }
         var best = SIMD4<UInt16>(repeating: 0), worth = SIMD4<Float>(repeating: .infinity)
         for k in 0..<spotCount {
             for r in 0..<4 where spots[k].fear < worth[r] {
@@ -461,7 +461,7 @@ public final class CrowdWorld: Simulation {
         for cue in input.cues { play(cue) }
         for k in sieges.indices {
             // They come up only where there is room, so a source pours as fast as its streets drain.
-            for _ in 0..<min(40, sieges[k].left) where spawn(keyed.unit(sieges[k].left, 0, stepCount, .turn) < 0.12 ? .runner : .zombie, near: sieges[k].at, spread: 9, room: 4.5) != nil {
+            for _ in 0..<min(40, sieges[k].left) where spawn(keyed.unit(sieges[k].left, 0, stepCount, .turn) < 0.12 ? .runner : .zombie, near: sieges[k].at, spread: 12, room: 5.5) != nil {
                 sieges[k].left -= 1
             }
         }
@@ -478,11 +478,10 @@ public final class CrowdWorld: Simulation {
                 for i in stride(from: store.rows - 1, through: 0, by: -1) where residents[k] > m.residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); residents[k] -= 1 }
             }
             while residents[k] < m.residents {
-                let draw = keyed.bits(residents[k], UInt32(k), stepCount, .spawn)
                 // Companions appear together; on the first day everyone is already where the hour has them.
                 let door = doors[k] == Store.none ? SIMD3((m.low.x + m.high.x) / 2, (m.low.y + m.high.y) / 2, m.low.z) : spots[Int(doors[k])].at
                 guard let id = spawn(.civilian, near: door, spread: settled ? 3 : 10) else { break }
-                let i = Int(id.index); c.home[i] = UInt16(k); _ = draw
+                let i = Int(id.index); c.home[i] = UInt16(k)
                 frame.errand(i, c.place[i], id.generation)
                 residents[k] += 1
             }
@@ -531,9 +530,9 @@ public final class CrowdWorld: Simulation {
         switch cue {
         case let .outbreak(at, count): sieges.append(Siege(at: at, left: count))
         case let .kaiju(target):
-            guard spotCount > 0, let id = spawn(.kaiju, near: spots[0].at, spread: 6) else { return }
-            _ = target
-            giants.append(Giant(id: id, spot: Int(target) % spotCount, stride: 0, left: false))
+            let door = Int(target) < Self.homes && doors[Int(target)] != Store.none ? Int(doors[Int(target)]) : 0
+            guard spotCount > 0, let id = spawn(.kaiju, near: spots[door].at, spread: 6) else { return }
+            giants.append(Giant(id: id, spot: busiest(awayFrom: store.columns.place[Int(id.index)]), stride: 0, left: false))
         case let .fire(at), let .crash(at), let .saucer(at):
             let m = mood.cellOf([at.x, at.y]); mood.given[m] += SIMD4(30, 40, 0, 0); events.append(.strike(at: at, force: 1))
         case .calm:
@@ -575,7 +574,14 @@ public final class CrowdWorld: Simulation {
     func impulse(at p: SIMD3<Float>, radius: Float, strength: Float) {
         guard impulseCount < Self.impulseLimit else { return }
         (impulses + impulseCount).initialize(to: Impulse(center: [p.x, p.y], radius: radius, strength: strength, height: p.z)); impulseCount += 1
-        mood.given[mood.cellOf([p.x, p.y])] += SIMD4(14, 20, 0, 0)
+        mood.given[mood.cellOf([p.x, p.y])] += SIMD4(300, 80, 0, 0)
+    }
+
+    /// Giants go where the people are.
+    private func busiest(awayFrom p: SIMD2<Float>) -> Int {
+        var best = 0, worth: Float = -1
+        for k in 0..<spotCount { let d = simd_distance(p, [spots[k].at.x, spots[k].at.y]), w = spots[k].crowd / (20 + d); if d > 12, w > worth { worth = w; best = k } }
+        return best
     }
 
     private func walkGiants() {
@@ -583,7 +589,7 @@ public final class CrowdWorld: Simulation {
         for k in giants.indices {
             let i = Int(giants[k].id.index), t = traits[Int(c.kind[i].rawValue)]
             var p = c.place[i]; let z = c.height[i], s = spots[giants[k].spot]
-            if simd_distance(p, [s.at.x, s.at.y]) < 6 { giants[k].spot = Int(keyed.bits(i, 0, stepCount, .errand) % UInt64(spotCount)); continue }
+            if simd_distance(p, [s.at.x, s.at.y]) < 6 { giants[k].spot = busiest(awayFrom: p); continue }
             var way = paths.heading(from: [p.x, p.y, z], goal: s.goal, size: .giant) ?? .zero
             let wall = v.clearance(p, z); if wall.d < 1.7 { way += wall.away * (1.7 - wall.d) }
             let u = c.velocity[i] + (way * t.pace - c.velocity[i]) * 0.1; c.velocity[i] = u
@@ -595,13 +601,14 @@ public final class CrowdWorld: Simulation {
                 if giants[k].stride >= 5.2 { giants[k].stride -= 5.2 }
                 giants[k].left.toggle()
                 let side = SIMD2(-u.y, u.x) / max(l, 0.1) * (giants[k].left ? 0.9 : -0.9), foot = c.place[i] + side + u / max(l, 0.1) * 0.8
-                impulse(at: [foot.x, foot.y, z], radius: 3.6, strength: 4.4); events.append(.step(at: [foot.x, foot.y, z], mass: t.mass))
+                impulse(at: [foot.x, foot.y, z], radius: 5.5, strength: 6); events.append(.step(at: [foot.x, foot.y, z], mass: t.mass))
             }
         }
     }
 
     // MARK: Output
 
+    var infected: Int { let c = store.columns; return (0..<store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && traits[Int(c.kind[$1].rawValue)].infected ? 1 : 0) } }
     func crowding(_ p: SIMD2<Float>) -> Float { density.view.glance(p).x }
     /// Distance to every body within `r` of a row's body. For checks and pictures.
     func neighbours(of i: Int, within r: Float, _ visit: (Float) -> Void) {
