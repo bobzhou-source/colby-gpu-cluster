@@ -4551,13 +4551,14 @@ extension CityEngineFeed {
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
     // The open meadow as the ground painter shows it (CityGroundPlatePainter.meadow). Raw pigment: the engine brings season and light, the ink brings snow.
-    let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
+    // Towards a hill it takes the hill's own green, in steps too small to see.
+    let grass = (0...16).map { pigment(.meadow, CityVoxelCivic.mix(CityTerrainField.turf, 0x639B47, Double($0) / 16)) }, bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
         heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
-      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
+      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass[Int((t.openness(p.x, p.y) * 16).rounded())]); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
   static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
     case .moss, .grass, .grassLight: .meadow
