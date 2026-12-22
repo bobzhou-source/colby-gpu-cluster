@@ -213,12 +213,15 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard let r = reserve([e.runs[0].count, n, paints, 0], k) else { u.gaveUp |= 1 << UInt8(k); return false }
         let g = gridWords + r.runs[0].lowerBound; memcpy(g, gridWords + e.runs[0].lowerBound, e.runs[0].count * 4)
         var b = r.runs[1].lowerBound, a = r.runs[2].lowerBound
+        // Bricks are numbered from 2 upwards from the record's base; 0 is empty and 1 is solid. New bricks may lie below the authored ones, so count from whichever comes first.
+        let base = n > 0 ? min(from.base.x, UInt32(b)) : from.base.x, shift = from.base.x - base
+        if shift > 0 { for i in 0..<e.runs[0].count where g[i] >= 2 { g[i] += shift } }
         for (cell, p) in list { if p.occupied == .zero { g[Int(cell)] = 0; continue }; if p.isBuried { g[Int(cell)] = 1; continue }
             let w = brickWords + b * Block.words
             for z in 0..<8 { (w[z * 2], w[z * 2 + 1]) = (UInt32(truncatingIfNeeded: p.occupied[z]), UInt32(p.occupied[z] >> 32)); (w[16 + z * 2], w[17 + z * 2]) = (UInt32(truncatingIfNeeded: p.open[z]), UInt32(p.open[z] >> 32)) }
             w[32] = UInt32(a); w[33] = 2; p.paints.withUnsafeBufferPointer { if let q = $0.baseAddress { memcpy(attrWords + a, q, $0.count * 8) } }
-            g[Int(cell)] = UInt32(b) &- from.base.x &+ 2; b += 1; a += p.paints.count }
-        var m = from; m.dims.w = UInt32(r.runs[0].lowerBound); modelRecords[r.record] = m
+            g[Int(cell)] = UInt32(b) - base + 2; b += 1; a += p.paints.count }
+        var m = from; m.base.x = base; m.dims.w = UInt32(r.runs[0].lowerBound); modelRecords[r.record] = m
         attach(announce(r.runs, r.record, k, base: e), u); return true }
     /// The coarsest level never waits for a frame. Gate held throughout, so it takes only what a few microseconds can bring.
     private func settle(_ u: Unit) { if !fetch(u, Bricks.coarsest, hold: true), u.broken >> 5 & 1 == 0, !owed.contains(where: { $0 === u }) { owed.append(u) } }
