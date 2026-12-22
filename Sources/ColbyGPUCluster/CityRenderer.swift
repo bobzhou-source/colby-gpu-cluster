@@ -1253,6 +1253,11 @@ extension CityRenderer {
       return context.translated(offset.shifted(0, -slabZ * Iso.fz)) }
     func box(_ r: CGRect, height: CGFloat) -> WorldBox { .init(x: plot.x + r.minX, y: plot.y + r.minY, w: r.width, d: r.height, z0: slabZ, z1: slabZ + height) }
     func localTree(_ tree: Tree) -> Tree { Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size) }
+    let relic = crashed && !decay.footingsOnly ? IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0) : nil
+    func paintRelic(_ context: inout CityInk, _ relic: IslandRelic, cast: Bool) {
+      let kind = plot.civicLandform.kind, key = "island.relic.\(kind.rawValue).\(relic.order).\(Units.texels(relic.radius))", at = relic.center.cityProjection
+      if cast { return caster.drawVoxelShadow(context: &context, key: key, at: at) { Civic.relic(kind, relic) } }
+      drawVoxel(context: &context, key: key, at: at, snow: plotSnow(plot.id) / 3) { Civic.relic(kind, relic) } }
     func paintFixture(_ context: inout CityInk, cast: Bool) { guard let (name, point, _, model) = fixture else { return }
       if cast { return caster.drawVoxelShadow(context: &context, key: model.key, at: point.cityProjection, build: model.build) }
       drawVoxel(context: &context, key: model.key, at: point.cityProjection, build: model.build)
@@ -1276,12 +1281,13 @@ extension CityRenderer {
         field.drawPools(context: &lit, receiver: deck) { ink in
           // The island receiver already includes the deck transform.
           var receiver = ink.translated(offset.shifted(0, -slabZ * Iso.fz))
-          for (index, mass) in civic.masses.enumerated() { switch mass.form {
+          for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true { switch mass.form {
             case .shell, .rubble:
               for wall in mass.solids { caster.ruinWall(&ink, wall, cold: crashed || ruinTier(for: plot) == nil) }
             case .intact, .scaffold:
               caster.drawVoxelCivicMass(&receiver, plot, sample, shadow: true, index: index, mass: mass, look: civic.look, accretion: civicWord) } }
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
+          if let relic { paintRelic(&receiver, relic, cast: true) }
           paintFixture(&receiver, cast: true) }
         var contacts = ctx.clipped(clip.applying(deckShear))
         clipCanyonDepth(&contacts)
@@ -1297,7 +1303,7 @@ extension CityRenderer {
         var body = deckContext(receiver)
         Stack.withHeroLightOriginOffset(offset, worldZ: slabZ) { paint(&body) }
         finish?(&body, &world) } }
-    for (index, mass) in civic.masses.enumerated() {
+    for (index, mass) in civic.masses.enumerated() where relic?.razed.contains(index) != true {
       switch mass.form {
       case .shell, .rubble:
         enqueueRuin(&queue, civic.id, footprint: mass.footprint, floorZ: slabZ, walls: mass.solids, cold: crashed || ruinTier(for: plot) == nil, visible: visible, target: target, part: index, transform: deckShear)
@@ -1326,6 +1332,8 @@ extension CityRenderer {
       guard visible.intersects(screen) else { continue }
       let treeTarget = interactive ? treeHit(tree, screen, local: local, formal: formal) : nil
       part("tree.\(index)", treeBox, bounds: screen, target: treeTarget) { body in drawVoxelTree(context: &body, tree: local, lollipop: formal, wind: wind) } }
+    if let relic { let prop = box(relic.rect, height: IslandRelic.height)
+      part("relic", prop, bounds: prop.projectedBounds.cityInset(-6), target: target, projected: true) { paintRelic(&$0, relic, cast: false) } }
     if let fixture { let size = fixture.size, prop = box(fixture.point.centered(size.length, size.width), height: size.height), bounds = prop.projectedBounds.cityInset(-6)
       if visible.intersects(bounds) { part(fixture.name, prop, bounds: bounds) { paintFixture(&$0, cast: false) } } } }
   private func rackLEDs(_ context: inout CanvasInk, x: CGFloat, y: CGFloat, load: Double, time: TimeInterval) { let texels = CityScale.groundTexelsPerWorldUnit, pitch = Iso.s / texels
@@ -2163,7 +2171,7 @@ extension CityRenderer {
   /// Sunlight catching the ripples. The lattice coarsens with distance, so the bay carries the same calm sparkle at any zoom.
   func drawBayGlints(context: inout CityInk, canyon: CanyonTerrain, visible: CGRect, sample: CityPalette.Sample, scale: CGFloat, time: Double, wind: Double) {
     guard visible.intersects(canyon.paint.waterBounds) else { return }
-    let pitch = 3 * pow(2, max(0, ceil(log2(0.62 / max(scale, 0.01))))), rim = canyon.rim, unit = max(1, (1 / scale).rounded(.up))
+    let pitch = 3 * pow(2, max(0, ceil(log2(0.62 / max(scale, 0.01))))), rim = canyon.rim, unit = max(0.5, 1 / max(0.01, scale * context.displayScale))
     let window = Iso.groundWindow(visible.offsetBy(dx: 0, dy: CanyonTerrain.waterZ * Iso.fz)).intersection(rim), clock = reduceMotion ? 0 : time
     guard !window.isNull, pitch.isFinite else { return }
     var faint = Path(), bright = Path()
@@ -2178,7 +2186,7 @@ extension CityRenderer {
       let x = rim.minX + (CGFloat(column) + CGFloat((hash >> 20) & 255) / 255) * pitch + CGFloat(phase * (0.5 + wind)) * pitch * 0.3
       let point = CGPoint(x: x, y: rim.minY + (CGFloat(row) + CGFloat((hash >> 28) & 255) / 255) * pitch)
       guard canyon.waterSurface(at: point) != nil else { continue }
-      let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(2 + (hash >> 36) & 3) * (swell > 0.8 ? 1.5 : 1)
+      let foot = Iso.project(point.x, point.y, CanyonTerrain.waterZ), run = unit * CGFloat(3 + (hash >> 36) & 3) * (swell > 0.8 ? 1.4 : 1)
       let origin = xy((foot.x / unit).rounded() * unit, (foot.y / unit).rounded() * unit)
       faint.addRect(region(origin.x - run, origin.y, run * 2, unit))
       if swell > 0.8 { bright.addRect(region(origin.x - run * 0.4, origin.y - unit, run, unit)) } } }
@@ -2299,8 +2307,9 @@ extension CityRenderer {
     let dimensions = "\(w).\(d).\(variant).k\(kind.rawValue).\(form.banks).\(form.modules)"
     if pose.wreck8 >= 4 {
       let type = plot.civicArchetype, wear = power.wear(for: plot.id), water = Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded())
-      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water)") {
-        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form) }
+      let relic = IslandRelic(plot: plot, order: scape.islandBreaks[plot.id] ?? 0)
+      let wreck = DeckModel("island.crashed.\(dimensions).\(type.rawValue).\(wear.wearByte).\(water).b\(relic.order)") {
+        Props.crashedIsland(width: w, depth: d, variant: variant, archetype: type, wear: wear, waterZ: water, landform: form, relic: relic) }
       return (wreck, w, d, variant, .idle, 0) }
     let era = runtimeEra(for: plot), wreck = pose.wreck8, crystals = Int(ceil(Double(plot.civicCrystalCount) * (1 - Double(wreck) / 8)))
     let rock = Props.islandRockHeight(pose.deckZ - pose.undersideZ)
@@ -2308,10 +2317,12 @@ extension CityRenderer {
     let fill = kind == .crag || kind == .cascade ? Int(((plot.facts.ramFraction ?? 0) * 7).rounded()) : 0
     let heat = kind == .crag ? Int((pose.theta * 3).rounded()) : 0
     let water = kind.skirt == 0 ? 0 : max(-28, Int(((CanyonTerrain.waterZ - pose.deckZ) * CityScale.density(CityScale.islandScale)).rounded()))
+    // One container on the quay for every busy core.
+    let freight = kind == .pier ? min(16, plot.facts.cpu?.allocated ?? 0) : 0
     let economy = power.economy(plot.id)
-    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water)" + economy.key) {
+    let slate = DeckModel("island.slate.\(dimensions).\(waterfall).e\(era.rawValue).c\(crystals).r\(rock).w\(wreck).p\(charge).f\(fill).t\(heat).s\(water).q\(freight)" + economy.key) {
       Stack.sculpt(Props.floatingIsland(width: w, depth: d, variant: variant, waterfall: waterfall, era: era,
-          crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge, landform: form, fill: fill, heat: heat, water: water)) {
+          crystalCount: crystals, rockHeight: rock, wreck: wreck, charge: charge, landform: form, fill: fill, heat: heat, water: water, freight: freight)) {
         $0.tenancy(economy, ground: true)
       }
     }

@@ -650,6 +650,78 @@ private extension Mason {
             for y in [ly + side, ly - 1] { box(lx + a, y, lz + b, w, 1, h, H.crossRed, .glass, emission: 230) }
             for x in [lx + side, lx - 1] { box(x, ly + a, lz + b, 1, w, h, H.crossRed, .glass, emission: 230) }
             box(lx + a, ly + b, lz + side, w, h, 1, H.crossRed, .glass, emission: 230) } } }
+extension CityVoxelCivic {
+    /// The shattered landmark of one dead machine: its own silhouette, cut by a slanted break, with the fallen half beside it.
+    static func relic(_ kind: CivicLandform.Kind, _ relic: IslandRelic) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+        let r = Units.texels(relic.radius), order = relic.order, tall = [100, 62, 84, 48, 74, 92, 56, 70][order % 8], fall = Double(order) * 2.399
+        let step = 8
+        func ash(_ tone: UInt32) -> UInt32 { mix(tone, 0x5B5D62, 0.36) }
+        /// Hollow round or square shell whose rim falls away toward `fall`.
+        func shell(_ cx: Int, _ cy: Int, _ outer: Int, _ height: Int, square: Bool = false, taper: Int = 0, _ tone: (Int, Int) -> UInt32) {
+            for y in stride(from: -outer, to: outer, by: step) { for x in stride(from: -outer, to: outer, by: step) {
+                let mx = Double(x + step / 2), my = Double(y + step / 2), distance = square ? max(abs(mx), abs(my)) : hypot(mx, my), wall = Double(outer - max(10, outer / 5))
+                guard distance <= Double(outer) else { continue }
+                let slant = 0.5 + 0.5 * (mx * cos(fall) + my * sin(fall)) / Double(outer), chip = abs(x * 31 + y * 17 + order * 13) % 5
+                let top = distance < wall ? 10 : max(12, (Int(Double(height) * (0.34 + 0.66 * slant)) / 12) * 12 - chip * 5)
+                for z in stride(from: 0, to: top, by: 24) {
+                    // Pull the shell in with height, on whole courses.
+                    let pull = taper * z / max(1, height), px = x - x * pull / max(1, outer), py = y - y * pull / max(1, outer)
+                    s.paint(cx + px, cy + py, z, step, step, min(24, top - z), .stone(distance < wall ? 0x3B3A3D : ash(tone(z / 24, chip)))) } } } }
+        func rubble(_ colors: [UInt32]) { for i in 0..<14 {
+            let a = fall + Double(i % 5 - 2) * 0.32, d = Double(r) * (0.72 + 0.06 * Double(i)), size = 9 + (i * 7 + order * 5) % 13
+            s.paint(Int(cos(a) * d) - size / 2, Int(sin(a) * d) - size / 2, 0, size, size, 6 + (i * 11) % 15, .stone(ash(colors[i % colors.count]))) } }
+        func height(_ world: CGFloat) -> Int { Units.texels(world) * tall / 100 }
+        switch kind {
+        case .cascade:
+            shell(0, 0, r, height(8.2), taper: r / 4) { row, chip in row % 4 == 3 ? 0x77746B : chip < 2 ? 0x9B978B : 0xA9A598 }
+            rubble([0x9B978B, 0x77746B, 0x8A867B])
+        case .mesa:
+            let lean = r / 2, dark: UInt32 = 0x74382B, warm: UInt32 = 0x843F2F
+            func brick(_ row: Int, _ chip: Int) -> UInt32 { row == 5 ? 0xB3A894 : chip < 2 ? dark : warm }
+            switch order % 4 {
+            case 0: // one tall stack and its stump of a twin
+                shell(-lean / 2, -lean / 2, r * 11 / 20, height(9), taper: 8, brick); shell(lean, lean, r * 2 / 5, height(3.4), brick)
+            case 1: // both stacks down, lying in drums across the deck
+                for k in 0..<6 { let t = k * r * 2 / 5 - r, bow = (k * 7 + order) % 3 * 5
+                    s.paint(t, -r / 2 + bow, 0, r * 2 / 5 - 6, r / 2, r / 2, .stone(ash(k % 2 == 0 ? dark : warm)))
+                    s.paint(t + 4, -r / 2 + bow + r / 2, r / 8, r * 2 / 5 - 14, 2, r / 4, .stone(0x2A2220)) }
+                shell(-lean, lean, r * 9 / 20, height(2.2), brick)
+            case 2: // the gas holder: an empty ring of steel posts
+                for post in 0..<10 { let a = Double(post) * .pi / 5, up = Units.texels(5.4) * (post * 7 % 10 < 3 ? 2 : 5) / 5
+                    let px = Int(cos(a) * Double(r - 8)), py = Int(sin(a) * Double(r - 8))
+                    s.paint(px - 5, py - 5, 0, 10, 10, up, .metal(0x6F7C82))
+                    if up > 120 { for z in [up / 3, up * 2 / 3, up - 8] { s.paint(px - 14, py - 14, z, 28, 28, 6, .metal(0x8C999E)) } } }
+                shell(0, 0, r, Units.texels(0.8)) { _, _ in 0x5E6A70 }
+            default: // a single fat kiln, split open
+                shell(0, 0, r * 9 / 10, height(6), taper: r / 3, brick) }
+            rubble([0x74382B, 0x5A3027, 0x8A4634])
+        case .bastion:
+            shell(0, 0, r * 9 / 10, height(7.4), square: true) { row, chip in row % 3 == 2 ? 0xB9A488 : chip < 2 ? 0x985639 : 0xA8623F }
+            rubble([0x985639, 0xB9A488, 0x7C4A35])
+        case .atoll:
+            // Bare ribs of the dome, half of them gone.
+            shell(0, 0, r, Units.texels(0.9)) { _, _ in 0x9AAFA5 }
+            for rib in 0..<12 { let a = Double(rib) * .pi / 6, kept = cos(a - fall) > -0.35 ? 1.0 : 0.45
+                for k in stride(from: 0.0, to: kept, by: 0.05) { let e = k * .pi / 2, d = Double(r - 6) * cos(e)
+                    s.paint(Int(cos(a) * d) - 4, Int(sin(a) * d) - 4, 30 + Int(Double(r) * 1.5 * sin(e)), 8, 8, 14, .metal(rib % 2 == 0 ? 0xA9C4B8 : 0x5E8E7C)) } }
+            rubble([0x9AAFA5, 0x5E8E7C, 0x7D9087])
+        case .pier:
+            shell(0, 0, r * 3 / 4, height(8.6), taper: 14) { row, chip in row / 2 % 2 == 0 ? (chip < 2 ? 0xC9CBC4 : 0xD8DAD3) : 0x3D7F69 }
+            rubble([0xD8DAD3, 0x3D7F69, 0xA9ACA5])
+        case .crag:
+            // The dish has come off its mount and lies on its rim.
+            s.paint(-12, -12, 0, 24, 24, height(5), .metal(0x8D949B))
+            Voxels.roundRows(r, step: step) { v, a in s.paint(-a, r / 3, r + v, 2 * a, 10, step, .metal(abs(v) > r * 4 / 5 ? 0x6D747C : 0xC3C8CC)) }
+            rubble([0x5A4C60, 0x8D949B, 0x3A3244])
+        case .survey:
+            // A lattice mast, folded where it failed.
+            let mast = height(8.4), knee = mast * 3 / 5, dx = cos(fall), dy = sin(fall)
+            for z in stride(from: 0, to: mast, by: 10) { let over = Double(max(0, z - knee)), px = Int(dx * over * 1.1), py = Int(dy * over * 1.1), h = z > knee ? knee + Int(over * 0.35) : z
+                for (ax, ay) in [(-13, -13), (9, -13), (-13, 9), (9, 9)] { s.paint(px + ax, py + ay, h, 5, 5, 11, .metal(0x7A6A5C)) }
+                if z % 30 == 0 { s.paint(px - 13, py - 13, h, 27, 27, 4, .metal(0x9B5B3E)) } }
+            rubble([0x6A6F70, 0x7A6A5C, 0x5E6470])
+        } } }
+}
 /// Stocks and lamps have separate stamps: an allocation change never rebuilds a tower.
 private extension Mason {
     static let verdigris = Voxels.Paint.metal(0x2E8C6E), frame = Voxels.Paint.metal(0x254941)

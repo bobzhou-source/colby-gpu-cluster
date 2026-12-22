@@ -258,12 +258,14 @@ enum CityVoxelProps {
     IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight).forEachCrystal(count: count, visit) }
   static let crashedIslandCourtRadius: CGFloat = 3.5
   static func crashedIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype,
-                            wear: Wear, waterZ: Int, landform: CivicLandform? = nil) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+                            wear: Wear, waterZ: Int, landform: CivicLandform? = nil, relic: IslandRelic? = nil) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
     let erosion = Curve.ss(0, 0.90, wear), age = Int((4 * erosion).rounded()), x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = CityScale.density(Scale.islandScale)
     let cols = max(1, width / 10), rows = max(1, depth / 7), court = CGPoint.zero.citySquare(crashedIslandCourtRadius * density)
     let courtMargin = court.cityInset(-10)
-    let supports = CityVoxelCivic.massFootprints(archetype).map {
+    let supports = CityVoxelCivic.massFootprints(archetype).enumerated().filter { relic?.razed.contains($0.offset) != true }.map(\.element).map {
       CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density) }
+      + (relic.map { [$0.rect.cityInset(-0.5)] } ?? []).map { CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density) }
+    let shape = relic.map { $0.order % 8 }
     let basalt = Ink(0x363B47, .slate), pitch = max(1, width / 19)
     let damage = StructuralDamage(span: .init(x: x0, y: y0, w: width, d: depth, z: 0), bottom: bottom, seed: UInt32(truncatingIfNeeded: variant))
     var bed = Voxels(silhouetteInk: false)
@@ -275,15 +277,27 @@ enum CityVoxelProps {
       let tile = CGRect(x: x, y: y, width: w, height: d), dryCourt = tile.intersects(court)
       if let landform, landform.relief(.init(x: CGFloat(px-x0) / density, y: CGFloat(py-y0) / density)) != 0 { return }
       let shoulder = supports.contains { $0.intersects(tile) }
+      // Eight ways for an island to fail: a lost corner, a split, a drowned cove, a sunken half, sea stacks,
+      // slow green burial, a slip along its diagonal, or a worn core among its own offshore rocks.
+      let ragged = hash % 9 - 4
+      let gone = switch shape {
+        case 0: u > 8 && v > 0 && u + v > 88 + 2 * ragged
+        case 1: abs(u + v * 45 / 100 - 10 + ragged) < 11
+        case 2: (u + 66) * (u + 66) + (v - 42) * (v - 42) < (58 + ragged) * (58 + ragged)
+        case 4: abs(u - 24 + v / 4 + ragged) < 9 || abs(v - 12 - u / 5 + ragged) < 10 || abs(u + 56 + ragged) < 8
+        case 6: v - u > 34 + 3 * ragged
+        case 7: u * u + v * v > (76 + 2 * ragged) * (76 + 2 * ragged) && hash % 7 != 0
+        default: false }
+      if gone && !dryCourt && !shoulder { return }
       let edge = max(abs(u), abs(v)) + abs(u * v) / 450 + (hash / 31 % 9) - 4
       let inlet = u > 2 && v > 8 && u + v > 68 - Int(40 * erosion) + hash % 13
       let swale = v > 52 && abs(u + 32) < (v - 35) / 3 + age * 2
       let flood = !dryCourt && !shoulder && (inlet || swale)
       guard edge < 109 - Int(8 * erosion) || dryCourt || shoulder || flood && edge < 114 else { return }
-      let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1))
+      let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1), shape == 3 ? (6 - v) / 5 : 0)
       let flooded = cap < waterZ
-      let moss = !dryCourt && !flooded && (hash % 17 < 3 + age || edge > 80 && hash % 9 < 5 + age)
-      let face = moss ? Ink.leaf(hash & 1 == 0 ? 0x737B4D : CityGround.greens[0]) : .stone(landform.map { CityVoxelCivic.mix(stonework($0.kind).deck, 0x4A4B50, 0.66) } ?? (hash % 5 == 0 ? 0x807C6B : hash % 3 == 0 ? 0x65665C : 0x717168))
+      let moss = !dryCourt && !flooded && (hash % 17 < (shape == 5 ? 13 : 3) + age || edge > 80 && hash % 9 < 5 + age)
+      let face = moss ? Ink.leaf(hash & 1 == 0 ? 0x737B4D : CityGround.greens[0]) : .stone(landform.map { CityVoxelCivic.mix(stonework($0.kind).deck, 0x4A4B50, 0.52) } ?? (hash % 5 == 0 ? 0x807C6B : hash % 3 == 0 ? 0x65665C : 0x717168))
       let cladding = min(2, cap - bottom)
       bed.layers(x, y, w, d, (bottom, cap - bottom, basalt), (cap - cladding, cladding, face))
       if !dryCourt && !flooded && edge > 85 && hash % 4 == 0 { CityGround.rim(hash >> 2, drop: cap - bottom, green: moss) { low, h, ink in
@@ -292,10 +306,10 @@ enum CityVoxelProps {
         s.paint(x, y, waterZ - 1, w, d, 1, water)
         if hash % 9 == 0 { wake(x + 1, y + 1, w - 3) }
       } else if !tile.intersects(courtMargin) && !shoulder {
-        if moss && hash % 5 < 2 { CityGround.clump(&bed, px - 3, py - 2, cap - 1, 6, 4, CityGround.greens[1], tuft: 4 + hash % 5 + age) }
+        if moss && hash % 5 < (shape == 5 ? 4 : 2) { CityGround.clump(&bed, px - 3, py - 2, cap - 1, 6, 4, CityGround.greens[1], tuft: 4 + hash % 5 + age) }
         if edge > 57 && hash % 37 < 3 + age { wreckBoulder(&bed, x: px, y: py, z: cap, size: 4 + hash % 6, seed: hash) }
       }
-      if col == cols / 5 && row == rows * 9 / 10 {
+      if col == cols / 5 && row == rows * 9 / 10 || shape == 5 && (col, row) == (cols * 3 / 5, rows * 9 / 10) || shape == 5 && (col, row) == (cols * 9 / 10, rows / 3) {
         fallenIslandTree(&s, x: px, y: py, z: cap, age: age) } }
     // Fault the rock, not the water plane or the reserved dry court.
     for row in 0..<rows {
@@ -507,7 +521,11 @@ enum CityVoxelProps {
       for i in 0..<n { for side in [false,true] {
         let x = x0 + t(2 + (w-4)*CGFloat(i)/CGFloat(n-1)), y = y0 + t(side ? d-3 : 3)
         s.paint(x-3, y-3, -root, 6, 6, root-6, .timber(0x2E3B3A))
-        s.paint(x-5, y-5, -root, 10, 10, 9, .glass(0xACDFE3, 90))
+        // Broken water around the foot, and a brace to the next pile.
+        for (r, tone, alpha) in [(9, 0x8FD0CE, 30), (6, 0xDDF6F5, 90)] as [(Int, UInt32, UInt8)] { Voxels.roundRows(r, step: 2) { v, a in s.paint(x-a, y+v, -root, 2*a, 2, r == 9 ? 2 : 4, .glass(tone, alpha)) } }
+        if i + 1 < n { let next = x0 + t(2 + (w-4)*CGFloat(i+1)/CGFloat(n-1)), rise = root - 14
+          for k in pitches(0, next - x, 3) { let z = rise * k / max(1, next - x)
+            s.paint(x+k, y-1, -root + 5 + z, 3, 2, 3, .timber(0x465653)); s.paint(x+k, y-1, -9 - z, 3, 2, 3, .timber(0x3A4947)) } }
         s.paint(x-4, y-4, -11, 8, 8, 4, .metal(0x4E6964))
         // An end cap belongs to the pile, not the old rectangular shoreline:
         // the two chamfers remove that shoreline entirely at the corners.
@@ -521,11 +539,18 @@ enum CityVoxelProps {
     }
   }
   static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: SiteState.Era, crystalCount: Int, rockHeight: Int,
-                             wreck: Int = 0, charge: Int = 16, landform: CivicLandform, fill: Int, heat: Int, water: Int) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+                             wreck: Int = 0, charge: Int = 16, landform: CivicLandform, fill: Int, heat: Int, water: Int, freight: Int = 0) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width
     let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight)
     let spillY = islandSpillY(depth: depth), channel = islandSpillHalfWidth(depth: depth)
     plate(&s, landform, grid, fill, heat, water)
+    if freight > 0 {
+      let unit = CityScale.density(Scale.islandScale), long = Int(1.75 * unit), deep = Int(0.85 * unit), high = Int(0.9 * unit), pitch = Int(2.2 * unit)
+      let slots = max(1, (width - Int(5 * unit)) / pitch), paints: [UInt32] = [0xD8653A, 0x2F7F96, 0xE4B245, 0xC9D2D0, 0x9A3F4B, 0x4E8A5A]
+      for i in 0..<freight { let x = x0 + Int(2 * unit) + i % slots * pitch + (i / slots) * 3, z = i / slots * high, y = y0 + depth - Int(3 * unit), tone = paints[(i * 5 + variant) % paints.count]
+        s.paint(x, y, z, long, deep, high - 1, .metal(tone))
+        s.paint(x, y, z + high - 1, long, deep, 1, .metal(CityVoxelCivic.mix(tone, 0xFFFFFF, 0.22)))
+        for rib in stride(from: 2, to: long - 1, by: 3) { s.paint(x + rib, y + deep, z + 1, 1, 1, high - 3, .metal(CityVoxelCivic.mix(tone, 0, 0.22))) } } }
     if landform.kind.crystals { grid.forEachCrystal(count: crystalCount) { crystal(&s, $0, charge) } }
     if waterfall { let run = max(10, width / 9)
       for bank in [-1, 1] { let y = spillY + bank * (channel + 2)

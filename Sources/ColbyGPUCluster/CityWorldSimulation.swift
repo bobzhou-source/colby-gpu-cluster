@@ -3398,8 +3398,10 @@ extension CityFrameState {
             CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date)
         }
         let wake = wink != nil || golem.heading != nil || golem.ward > 0 ? 1 : max(titanWake, golem.runes)
-        let heading = golem.heading ?? focus.map { atan2($0.y - center.y, $0.x - center.x) }
-        let angle = heading.map { CityVoxelStack.angleStep(heading: $0 - .pi / 2) } ?? CityVoxelTitan.angle
+        // On guard he keeps his face to the viewer and leans toward the threat's side; his home shore lies
+        // in front of everything, so squaring up to it would only ever show his back. Moving, he faces his way.
+        let angle = golem.heading.map { CityVoxelStack.angleStep(heading: $0 - .pi / 2) }
+            ?? focus.map { $0.x - $0.y < center.x - center.y ? 15 : 13 } ?? CityVoxelTitan.angle
         return .init(pose: .init(foot: .init(x: center.x, y: center.y, z: z), angle: angle, phase: golem.strideStep), wake: wake, wink: wink, focus: focus)
     }
 }
