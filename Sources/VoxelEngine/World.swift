@@ -107,6 +107,8 @@ final class World {
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
             case let .plumes(p): plumes = p
             case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true } } }
+    /// The store's number for a model the scene has defined, or nil.
+    func modelNumber(_ id: ModelID) -> Int? { numbers[id] }
     private func number(_ id: ModelID) -> Int? { if let n = numbers[id] { return n }; let n = store.define(id, nil); numbers[id] = n; return n }
     /// The body's picture and shadow are out of date where it stands. Movers are redrawn every frame anyway.
     private func mark(_ n: Int) { if !bodies[n].moving, bodies[n].shown >= 0 || bodies[n].record > 0 { changes.traced.append(bodies[n].box) } }
