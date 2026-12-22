@@ -116,6 +116,22 @@ def bake_store(binary: Path, bundle: Path, snapshot: Path | None = None) -> None
         print(f"The model store is {size / 1e6:.1f} MB, over the {STORE_LIMIT / 1e6:.0f} MB it should stay under.")
 
 
+def survey_ground(binary: Path, snapshot: Path | None = None) -> None:
+    """Walk the live city's ground once, so that people are there when the popover first opens.
+
+    The app checks the file against the city it finds and looks again wherever they differ.
+    """
+    source = snapshot or LAST_SNAPSHOT
+    if not source.is_file():
+        print(f"No cluster snapshot at {source}: the first open will survey the ground itself.")
+        return
+    with tempfile.TemporaryDirectory(prefix="colby-gpu-cluster-ground-") as temp_dir:
+        record = json.loads(source.read_text(encoding="utf-8"))
+        plain = Path(temp_dir) / "snapshot.json"
+        plain.write_text(json.dumps(record.get("snapshot", record)), encoding="utf-8")
+        subprocess.run([str(binary), "--engine-ground", "--city-scenario", str(plain)], check=True)
+
+
 def install_app(
     *,
     output_dir: Path | None = None,
@@ -179,6 +195,8 @@ def install_app(
         if app_path.exists():
             shutil.rmtree(app_path)
         shutil.move(staged_app, app_path)
+    # With the installed binary: it finds the models that were just baked.
+    survey_ground(app_path / "Contents" / "MacOS" / APP_NAME, snapshot)
 
     return app_path
 

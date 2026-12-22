@@ -58,6 +58,12 @@ protocol BrickStore: AnyObject {
     func fill(_ want: [Int: Int]) -> Float
     /// There was no room for this level, or its data is damaged.
     func hasGivenUp(_ number: Int, _ level: Int) -> Bool
+    /// The model was in no file and is still being made from its boxes. Until then only a rough stand-in is there.
+    func isBuilding(_ number: Int) -> Bool
+    /// Load with more threads, because someone is waiting for the first picture.
+    func hurry(_ on: Bool)
+    /// Share of the pool in use, 0...1. Cheap.
+    var load: Float { get }
 
     /// Copy-on-write damage. Returns the private model that replaces `number` for this one instance, and the touched box in level-0 voxels.
     /// Runs off the drawing thread; the old bricks stay valid until the new number is used.

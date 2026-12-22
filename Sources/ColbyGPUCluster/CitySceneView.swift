@@ -1693,7 +1693,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         case let .picnic(id): director.enqueue { $0.triggerCorgiJoy(plotID: id, at: date) }
         case let .plot(id), let .civicIsland(id): selectedPlotID = id
         case .commuteCar, .queuedCar, .tree, .duck, .worksGate, .activity, .fantasy, .meteor, .telemetryProp, .telemetryLink,
-             .ferryPier, .ferryTicketBooth, .abyssMonolith:
+             .ferryPier, .ferryTicketBooth, .abyssMonolith, .resident:
             break // Their click bubbles follow the painted entity.
         } }
     private func moveCamera(to target: CityCamera, animated: Bool) {
@@ -1761,6 +1761,12 @@ final class CityEngine: @unchecked Sendable { // immutable
     static let chosen = CommandLine.arguments.contains("--engine") || UserDefaults.standard.bool(forKey: "cityEngine")
     private static let shared = Task.detached(priority: .utility) { CityEngine() }
     let queue: MTLCommandQueue, ink, world: MTLLibrary
+    struct Parts { let sky, tags: InkRenderer, world: EngineRenderer }
+    /// Made with the shaders, away from the main thread, for whichever view comes first.
+    private let ready = OSAllocatedUnfairLock<Parts?>(uncheckedState: nil)
+    private func build() throws -> Parts { .init(sky: try InkRenderer(queue: queue, library: ink), tags: try InkRenderer(queue: queue, library: ink),
+                                                 world: try EngineRenderer(device: queue.device, library: world, cache: Self.cache)) }
+    func parts() throws -> Parts { if let made = ready.withLockUnchecked({ p in defer { p = nil }; return p }) { return made }; return try build() }
     /// Models the engine had to build itself, so the next launch need not.
     static let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("ColbyGPUCluster/bricks")
     init?() {
@@ -1768,6 +1774,7 @@ final class CityEngine: @unchecked Sendable { // immutable
         do { (self.queue, ink, world) = (queue, try EngineShaders.library("Ink", on: device), try EngineRenderer.library(on: device)) }
         catch { NSLog("city engine: %@", "\(error)"); return nil }
         if let folder = Self.cache?.deletingLastPathComponent() { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = Unshared(try? build()); ready.withLockUnchecked { $0 = first.value }
     }
     /// Called once at launch. Whoever awaits `ready` before it is done lends it their priority.
     static func prepare() { if chosen { _ = shared } }
@@ -1779,19 +1786,23 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer? }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
-    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil }
+    private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
     /// The people, on their own queue. Every change of the scene goes through here, so they stand on what is drawn.
     let life: SimDriver
     private var dressed = false, layout: UUID?
     /// A clock of one's own keeps time by hand, for captures.
+    /// Where the surveyed ground is kept.
+    static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     init(clock: (@Sendable () -> Double)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()); self.box = box
-        life = SimDriver(.init(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
+        var hooks = SimDriver.Hooks(now: clock ?? { CACurrentMediaTime() }) { world, time, duration in
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration, fill: world.writeCrowd(into:))
-        }, automatic: clock == nil) }
+        }
+        hooks.cache = Self.ground
+        life = SimDriver(hooks, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
@@ -1804,7 +1815,8 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input))
         if layout != input.paths.agentLayoutID { layout = input.paths.agentLayoutID; life.settle(on: CityEngineFeed.ground(input)) }
-        box.withLockUnchecked { b in b.targets = targets
+        let hosts = input.scape.blocks.map(\.node.name) // in the order of `truth`
+        box.withLockUnchecked { b in b.targets = targets; b.hosts = hosts
             guard b.followed != nil else { return }
             for change in changes { switch change {
                 case let .put(id, now) where now.tag == b.followed!.tag && (b.followed!.part == nil || b.followed!.part!.id == id): carry(&b.followed!, id, now.position)
@@ -1814,14 +1826,19 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     /// The last thing picked. A click follows it.
     func touch(_ tag: UInt32, at: SIMD3<Float>) { box.withLockUnchecked { $0.touched = .init(tag: tag, at: at) } }
     func follow() { box.withLockUnchecked { $0.followed = $0.touched } }
-    var followed: SIMD3<Float>? { box.withLockUnchecked { $0.followed?.at } }
+    var followed: SIMD3<Float>? { let (f, world) = box.withLockUnchecked { ($0.followed, Unshared($0.world)) }
+        guard let f, let p = f.person else { return f?.at }
+        return world.value?.place(ofRow: p.row, generation: p.generation) } // gone indoors: the bubble goes too
+    /// Somebody of the simulated crowd was picked. Nil when they belong to no machine.
+    func person(_ row: Int, _ generation: UInt8, at: SIMD3<Float>) -> CityHitTarget? { guard let k = life.home(row: row, generation: generation) else { return nil }
+        return box.withLockUnchecked { b in guard k < b.hosts.count else { return nil }; b.touched = .init(tag: 0, at: at, person: (row, generation)); return .resident(b.hosts[k]) } }
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
     func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd, world: $0.world) } }
 }
 /// What one engine frame shows. The view and the harness fill in the same thing.
-@MainActor struct EngineScene {
+struct EngineScene {
     var frame: CityFrameState, date: Date, colors: CityPaletteFrame, skySample: CityPalette.Sample, stages: [String: Int]
     let scape: CityScape, paths: CitySceneStaticPaths, palette: AppPalette
     /// Road paint and turf, unlit. The last one stays until its replacement is ready.
@@ -1871,14 +1888,36 @@ extension EngineScene {
     mutating func step(to world: CityScenePublication) {
         (frame, date, colors, skySample, stages) = (world.frame, world.date, world.palette, world.skySample, world.densityStages) }
 }
+/// One layer of ink and the state of the scene it shows. It has a renderer and a thread of its own, so nothing on the main thread waits for text to be set.
+@MainActor final class InkPane<Key: Equatable> {
+    let ink: InkRenderer
+    private(set) var front = InkLayer(), key: Key?, redraws = 0
+    private var back = InkLayer(), ticket = 0, isBusy = false
+    private let lane = DispatchQueue(label: "city.ink", qos: .userInitiated)
+    init(_ ink: InkRenderer) { self.ink = ink }
+    /// Show `wanted`. With `waits` it is there on return; otherwise the old picture stays until `changed` is called.
+    func show(_ wanted: Key, width: Int, height: Int, scale: CGFloat, waits: Bool, changed: @escaping () -> Void, _ draw: @escaping (inout CityInk) -> Void) {
+        guard key != wanted, waits || !isBusy else { return }
+        ticket += 1; isBusy = true
+        let mine = ticket, job = Unshared((ink: ink, layer: back, draw: draw, wanted: wanted, changed: changed))
+        let work: @Sendable () -> Bool = {
+            do { try job.value.ink.redraw(job.value.layer, width: width, height: height, scale: scale) { CityInk.engine($0, display: scale, job.value.draw) }; return true }
+            catch { NSLog("city ink: %@", "\(error)"); return false } }
+        // A picture overtaken by a newer one is dropped.
+        if waits { finish(mine, wanted, lane.sync(execute: work)) }
+        else { lane.async { let done = work(); DispatchQueue.main.async { MainActor.assumeIsolated { self.finish(mine, job.value.wanted, done); job.value.changed() } } } } }
+    private func finish(_ mine: Int, _ shown: Key, _ done: Bool) { guard mine == ticket else { return }
+        isBusy = false; redraws += 1
+        if done { swap(&front, &back); key = shown } }
+    func sleep() { ticket += 1; isBusy = false; key = nil; front.clear()
+        let rest = Unshared((ink, back)); lane.async { rest.value.1.clear(); rest.value.0.sleep() } }
+}
 /// Draws whole frames: sky ink, then the world, then tags. Ink is painted again only when its key changes.
 @MainActor final class EngineStage {
     let engine: CityEngine, world: any VoxelRenderer
-    private let ink: InkRenderer, sky = InkLayer(), tags = InkLayer()
-    private var skyKey: EngineScene.SkyKey?, tagKey: EngineScene.TagKey?
+    private let sky: InkPane<EngineScene.SkyKey>, tags: InkPane<EngineScene.TagKey>
     init?(_ engine: CityEngine) {
-        do { (ink, world) = (try InkRenderer(queue: engine.queue, library: engine.ink),
-                             try EngineRenderer(device: engine.queue.device, library: engine.world, cache: CityEngine.cache)) }
+        do { let parts = try engine.parts(); (sky, tags, world) = (InkPane(parts.sky), InkPane(parts.tags), parts.world) }
         catch { NSLog("city engine: %@", "\(error)"); return nil }
         self.engine = engine
         if PassClock.shared == nil, CommandLine.arguments.contains("--city-frame-log") { PassClock.shared = PassClock(engine.queue.device) }
@@ -1895,19 +1934,19 @@ extension EngineScene {
     private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
     private nonisolated static let warmth = 30.0
     private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
-        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp() }
+        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp(); feeder.life.save() } // Whoever takes a picture leaves the ground for the next to open.
         clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }
     func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { feeder.step(input); live(scene); apply(feeder.take()); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
     func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true; populated = true } }
     private(set) var populated = false
-    func isStale(_ scene: EngineScene) -> Bool { worldChanged || scene.ground?.display !== paved || skyKey != scene.skyKey || tagKey != scene.tagKey }
+    func isStale(_ scene: EngineScene) -> Bool { worldChanged || scene.ground?.display !== paved || sky.key != scene.skyKey || tags.key != scene.tagKey }
+    /// Sky and labels have been drawn at least once.
+    var isInked: Bool { sky.key != nil && tags.key != nil }
+    /// Told on the main thread when ink drawn elsewhere is ready.
+    var inkArrived: () -> Void = {}
     func draw(_ scene: EngineScene, into target: MTLTexture, time: Double, budget: Double, _ commands: MTLCommandBuffer) -> FrameReport {
         let (w, h) = scene.pixels, sky = scene.skyKey, tags = scene.tagKey
-        func paint(_ layer: InkLayer, _ draw: @escaping (inout CityInk) -> Void) -> Bool {
-            do { try ink.redraw(layer, width: w, height: h, scale: scene.scale) { CityInk.engine($0, display: scene.scale, draw) }; return true }
-            catch { NSLog("city ink: %@", "\(error)"); return false }
-        }
         worldChanged = false
         // Setting the ground lights it again, so only for a new picture. None yet: keep the last.
         if let plate = scene.ground, let picture = plate.display, picture !== paved, let texture = picture.texture(engine.queue.device) {
@@ -1919,16 +1958,18 @@ extension EngineScene {
             world.ground = .init(texture: texture, origin: .init(x: snap(corner.x), y: snap(corner.y)), texelsPerUnit: plate.pixelScale)
             world.ground!.changed = area }
         // A refused picture keeps no key, so the next frame tries again.
-        if skyKey != sky { skyKey = paint(self.sky, scene.drawSky) ? sky : nil }
-        if tagKey != tags { tagKey = paint(self.tags, scene.drawTags) ? tags : nil }
+        // Labels move with the camera, so then they are drawn at once. Everything else may arrive a frame later, drawn on a thread of its own.
+        let inks = Unshared((sky: scene.drawSky, tags: scene.drawTags))
+        self.sky.show(sky, width: w, height: h, scale: scene.scale, waits: world.blocks, changed: inkArrived) { inks.value.sky(&$0) }
+        self.tags.show(tags, width: w, height: h, scale: scene.scale, waits: world.blocks || self.tags.key.map { $0.camera != tags.camera } ?? false, changed: inkArrived) { inks.value.tags(&$0) }
         let full = CGRect(x: 0, y: 0, width: w, height: h)
-        ink.composite(self.sky, in: full, into: target, commands, clearing: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1))
+        self.sky.ink.composite(self.sky.front, in: full, into: target, commands, clearing: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1))
         let report = world.render(into: target, camera: scene.lens, time: time, budget: budget, commands: commands)
-        ink.composite(self.tags, in: full, into: target, commands)
+        self.tags.ink.composite(self.tags.front, in: full, into: target, commands)
         return report
     }
     /// The popover closed. Keep nothing that can be made again.
-    func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep(); populated = false }
+    func sleep() { sky.sleep(); tags.sleep(); paved = nil; world.ground = nil; world.sleep(); populated = false }
 
     /// Milliseconds one publication costs once everything has loaded: telling the feed, the people's steps since the last, the main thread, and the GPU. Nil: no target.
     func bench(_ scene: EngineScene, _ input: CityEngineFeed.Input?, time: Double? = nil) -> (feed: Double, life: Double, cpu: Double, gpu: Double, finished: Bool)? {
@@ -1973,7 +2014,7 @@ extension EngineScene {
             print(String(format: "engine: capture finished after %.0f ms;", (CACurrentMediaTime() - start) * 1000), seen.map { shot in
                 let far = stride(from: 0, to: last.count, by: 4).count { i in (0..<3).contains { abs(Int(shot.pixels[i + $0]) - Int(last[i + $0])) > 40 } }
                 return String(format: "at %.0f ms %.1f%% of pixels still wrong", shot.ms, Double(far) * 400 / Double(last.count)) }.joined(separator: ", ")) }
-        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none") }
+        if CommandLine.arguments.contains("--city-frame-log") { print("engine people:", feeder.life.census); print("engine ground:", feeder.life.opening); print("engine crowd:", (world as? EngineRenderer)?.crowdCensus ?? "none"); print("engine clicks:", (world as? EngineRenderer)?.pickCheck(camera: scene.lens) ?? "none") }
         return picture.snapshot()
     }
 }
@@ -2019,7 +2060,9 @@ private struct EngineCity: NSViewRepresentable {
             Task { [weak self] in
                 guard let engine = await CityEngine.ready, let self else { return }
                 self.metal.device = engine.queue.device
-                self.stage = EngineStage(engine)
+                self.stage = EngineStage(engine); self.stage?.world.blocks = false; self.stage?.world.opening = !self.revealed
+                self.stage?.inkArrived = { [weak self] in self?.touch() }
+                self.log?.mark("shaders and stage", since: self.opened)
                 if let stage = self.stage { self.feeder?.populate(stage.world) }
                 self.touch()
             }
@@ -2045,7 +2088,7 @@ private struct EngineCity: NSViewRepresentable {
         }
         private func wake() {
             guard link == nil else { return }
-            (opened, revealed) = (CACurrentMediaTime(), false)
+            (opened, revealed) = (CACurrentMediaTime(), false); stage?.world.opening = true
             let display = displayLink(target: self, selector: #selector(refresh(_:)))
             display.add(to: .main, forMode: .common)
             (link, due) = (display, 0)
@@ -2060,7 +2103,9 @@ private struct EngineCity: NSViewRepresentable {
         func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)? {
             guard var scene, let stage else { return nil }
             scene.camera = view
-            // The same person or car keeps its tag, so that names it for as long as a bubble follows it.
+            // People first, from where they can be told apart; further out a click means the building behind them.
+            if scene.closeUp != nil, let hit = (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens), let who = feeder?.person(hit.row, hit.generation, at: hit.position) { return (who, "resident.\(hit.row).\(hit.generation)") }
+            // The same car keeps its tag, so that names it for as long as a bubble follows it.
             return stage.world.query.pick(location, camera: scene.lens).flatMap { hit in
                 feeder?.touch(hit.tag, at: hit.position)
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
@@ -2093,7 +2138,7 @@ private struct EngineCity: NSViewRepresentable {
             if let backstage, backstage.width == w, backstage.height == h { return backstage }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: metal.pixelFormat, width: max(1, w), height: max(1, h), mipmapped: false)
             (d.usage, d.storageMode) = ([.renderTarget, .shaderRead], .private); backstage = engine.queue.device.makeTexture(descriptor: d); return backstage }
-        private func reveal() { revealed = true; backstage = nil
+        private func reveal() { revealed = true; backstage = nil; stage?.world.opening = false
             guard blank else { return }
             blank = false; metal.opacity = 1
             let fade = CABasicAnimation(keyPath: "opacity"); (fade.fromValue, fade.toValue, fade.duration) = (0, 1, 0.15); metal.add(fade, forKey: "reveal") }
@@ -2106,7 +2151,7 @@ private struct EngineCity: NSViewRepresentable {
             guard !settingUp else { return }
             let changes = feeder?.take() ?? []
             // The whole city at once: thousands of models, unpacked before the main thread puts them in place.
-            if !stage.populated, !changes.isEmpty { settingUp = true
+            if !stage.populated, !changes.isEmpty { settingUp = true; log?.mark("city described", since: opened)
                 let world = Unshared(stage.world), session = opened
                 Task.detached(priority: .userInitiated) { [weak self] in
                     world.value.prepare(changes, all: true)
@@ -2114,7 +2159,7 @@ private struct EngineCity: NSViewRepresentable {
                         self.settingUp = false
                         // Closed meanwhile: the next opening starts afresh.
                         guard self.live, self.opened == session else { return }
-                        self.log?.count(changes); stage.apply(changes); self.touch() } }
+                        self.log?.mark("models unpacked", since: session); self.log?.count(changes); stage.apply(changes); self.log?.mark("placed", since: session); self.touch() } }
                 return }
             if !changes.isEmpty { log?.count(changes); let begun = CACurrentMediaTime()
                 stage.apply(changes); dirty = true
@@ -2127,7 +2172,7 @@ private struct EngineCity: NSViewRepresentable {
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
             // Finished, so the next frame is the first one shown. If something never finishes, show what there is.
-            if !revealed, stage.populated, !report.refining || start - opened > Self.patience { log?.opening(since: opened, sharp: !report.refining); reveal(); moving = tick + 0.05 }
+            if !revealed, stage.populated, report.unfinished < 0.005 && stage.isInked || start - opened > Self.patience { log?.opening(since: opened, unfinished: report.unfinished); reveal(); moving = tick + 0.05 }
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
             if let drawable { commands.present(drawable) }
@@ -2161,8 +2206,11 @@ private struct EngineCity: NSViewRepresentable {
             case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"
             case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" } }) { kinds[kind, default: 0] += 1 } }
     /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
-    func opening(since start: CFTimeInterval, sharp: Bool) { let ms = (CACurrentMediaTime() - start) * 1000
-        print(String(format: "engine: first picture after %.0f ms, %@", ms, sharp ? "finished" : "NOT finished")); fflush(stdout) }
+    func opening(since start: CFTimeInterval, unfinished: Float) { mark("finished picture", since: start)
+        print(String(format: "engine: first picture after %.0f ms, %.2f%% of it unfinished;", (CACurrentMediaTime() - start) * 1000, unfinished * 100), marks.joined(separator: ", ")); fflush(stdout); marks = [] }
+    private var marks: [String] = []
+    /// How far an opening has come.
+    func mark(_ name: String, since start: CFTimeInterval) { if start > 0 { marks.append(String(format: "%@ %.0f ms", name, (CACurrentMediaTime() - start) * 1000)) } }
     func add(cpu: Double, gpu: Double, _ stage: EngineStage?) { self.cpu.append(cpu); self.gpu.append(gpu); self.stage = stage }
     private static func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u)
         return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }

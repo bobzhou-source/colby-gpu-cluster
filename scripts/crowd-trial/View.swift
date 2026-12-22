@@ -51,15 +51,17 @@ final class Picture {
         let n = max(1, Int(simd_distance(a, b) / (r * 1.2)))
         for k in 0...n { let p = a + (b - a) * (Float(k) / Float(n)); box(p - r, p + r, c) }
     }
+    /// Pixels from `r` before to `r` after, on the picture.
+    private static func span(_ q: Float, _ r: Float, _ end: Int) -> Range<Int> { let a = min(end, max(0, Int(q - r))); return a..<max(a, min(end, Int(q + r) + 1)) }
     private func dim(_ p: SIMD3<Float>, _ r: Float) {      // A soft patch of shade under the feet.
         let q = project(p), rx = r * 7.7 * shot.zoom, ry = r * 4.8 * shot.zoom
-        for y in max(0, Int(q.y - ry))..<max(0, min(Self.h, Int(q.y + ry) + 1)) { for x in max(0, Int(q.x - rx))..<max(0, min(Self.w, Int(q.x + rx) + 1)) {
+        for y in Self.span(q.y, ry, Self.h) { for x in Self.span(q.x, rx, Self.w) {
             let e = SIMD2((Float(x) - q.x) / rx, (Float(y) - q.y) / max(ry, 0.5)); if simd_length_squared(e) < 1, abs(depth[y * Self.w + x] - q.z) < 1 { color[y * Self.w + x] *= 0.72 }
         } }
     }
     private func glow(_ p: SIMD3<Float>, _ r: Float, _ c: SIMD3<Float>, behind: Bool = false) {
         let q = project(p), n = r * 5.5 * shot.zoom
-        for y in max(0, Int(q.y - n))..<max(0, min(Self.h, Int(q.y + n) + 1)) { for x in max(0, Int(q.x - n))..<max(0, min(Self.w, Int(q.x + n) + 1)) {
+        for y in Self.span(q.y, n, Self.h) { for x in Self.span(q.x, n, Self.w) {
             let s = 1 - simd_length(SIMD2(Float(x) - q.x, Float(y) - q.y)) / n
             if s > 0, behind || depth[y * Self.w + x] < q.z + 0.6 { color[y * Self.w + x] += c * s * s }
         } }
@@ -101,7 +103,7 @@ final class Picture {
         for k in flashes.indices { flashes[k].age += 1 }; flashes.removeAll { $0.age >= 2 }
         for p in puffs {
             let t = Float(p.age) / Float(p.life), r = p.size * (0.5 + t), q = project(p.at), n = r * 5.5 * shot.zoom, a = 0.75 * (1 - t)
-            for y in max(0, Int(q.y - n))..<max(0, min(Self.h, Int(q.y + n) + 1)) { for x in max(0, Int(q.x - n))..<max(0, min(Self.w, Int(q.x + n) + 1)) where depth[y * Self.w + x] < q.z + 1 {
+            for y in Self.span(q.y, n, Self.h) { for x in Self.span(q.x, n, Self.w) where depth[y * Self.w + x] < q.z + 1 {
                 let s = 1 - simd_length(SIMD2(Float(x) - q.x, Float(y) - q.y)) / max(n, 0.7); if s > 0 { let k = y * Self.w + x; color[k] += (p.color - color[k]) * min(1, s * 1.5) * a } } }
         }
         for k in puffs.indices { puffs[k].age += 1; puffs[k].at += puffs[k].velocity / 30; puffs[k].velocity.z -= 0.08 }; puffs.removeAll { $0.age >= $0.life }
@@ -126,7 +128,7 @@ final class Picture {
         var coat: SIMD3<Float>, legs: SIMD3<Float>, skin = SIMD3<Float>(0.86, 0.66, 0.5)
         if horde { coat = SIMD3(0.36, 0.5, 0.24) + lit; legs = [0.25, 0.3, 0.2]; skin = [0.56, 0.78, 0.36] }
         else if armed { coat = m.side == 2 ? SIMD3(0.62, 0.22, 0.18) : SIMD3(0.2, 0.36, 0.68); legs = coat * 0.6; if kind == .heavy { coat *= 0.75 } }
-        else { coat = [SIMD3(0.92, 0.84, 0.7), SIMD3(0.88, 0.62, 0.42), SIMD3(0.8, 0.78, 0.84)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
+        else { coat = [SIMD3(0.96, 0.9, 0.8), SIMD3(0.95, 0.62, 0.2), SIMD3(0.9, 0.42, 0.5)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
         if posture == .dead { coat *= 0.6; skin *= 0.7 }
         let f = world.frame.facing(i), a = SIMD3(f.x, f.y, 0), s = SIMD3(f.y, -f.x, 0), up = SIMD3<Float>(0, 0, 1)
         dim([p.x, p.y, world.solids.support([p.x, p.y, p.z + 0.3]).z], 0.17)
@@ -149,6 +151,8 @@ final class Picture {
             box(head + up * 0.045 - SIMD3(0.075, 0.075, 0), head + up * 0.045 + SIMD3(0.075, 0.075, 0.045), coat * 0.7)
             let reload = m.act == .reload, grip = neck - up * (reload ? 0.12 : 0.02) + a * 0.12, tip = grip + a * 0.24 + up * (reload ? 0.14 : 0) - (posture == .aiming || reload ? .zero : up * 0.12)
             limb(neck + s * 0.09 - up * 0.03, grip, 0.03, coat); limb(neck - s * 0.09 - up * 0.03, grip + a * 0.1, 0.03, coat); limb(grip - a * 0.08, tip, 0.02, [0.09, 0.09, 0.11])
+        } else if posture == .running, !horde {     // Arms up: whoever has no weapon and runs is not part of the fight.
+            for k: Float in [-1, 1] { limb(neck + s * 0.1 * k - up * 0.03, neck + s * 0.15 * k + a * swing * k + up * 0.2, 0.032, skin) }
         } else {
             let out: Float = posture == .striking ? 0.24 : (horde ? 0.16 : 0.02), fall: Float = posture == .striking ? 0.02 : (horde ? 0.1 : 0.2)
             limb(neck + s * 0.1 - up * 0.03, neck + s * 0.1 + a * (out + swing) - up * fall, 0.03, skin); limb(neck - s * 0.1 - up * 0.03, neck - s * 0.1 + a * (out - swing) - up * fall, 0.03, skin)
@@ -216,6 +220,9 @@ func still(_ name: String, _ folder: String, _ cuts: [String]) {
         let v = cut.split(separator: ":").map { Float($0)! }, p = Picture(Shot(at: [v[1], v[2], 0], zoom: v[3]))
         while t < Int(v[0] * 30) { scene.step(); scene.settle(); t += 1; if t > Int(v[0] * 30) - 4 { p.draw(scene.world, scene.box) } }
         p.draw(scene.world, scene.box); save(p.image(), "\(folder)/\(name)-\(Int(v[0]))-\(Int(v[3])).png")
+        let c = scene.world.store.columns, folk = (0..<scene.world.store.rows).filter { c.flags[$0].contains(.alive) && c.kind[$0] == .civilian }
+        var how: [String: Int] = [:], fears: [Double] = []; for i in folk { how["\(c.posture[i])", default: 0] += 1; fears.append(Double(c.fear[i])) }
+        print("civilians: \(folk.count) \(how.sorted { $0.key < $1.key }), fear median \(fears.at(0.5)), beyond the wall \(folk.filter { c.place[$0].y < 60 }.count), y median \(folk.map { Double(c.place[$0].y) }.at(0.5)), goals \((0..<scene.world.spotCount).map { k in folk.filter { Int(c.goal[$0]) == k }.count }), spot fear \((0..<scene.world.spotCount).map { scene.world.spots[$0].fear })")
         print("still: \(v[0]) s, \(scene.world.life.tally), chunks \(scene.world.life.chunkCount), giants", scene.world.life.giants.map { $0[0] })
     }
 }

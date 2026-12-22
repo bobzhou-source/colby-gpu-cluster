@@ -133,7 +133,7 @@ extension Life {
 
     func crumble(_ f: Frame, _ w: CrowdWorld) {
         if w.solids.revision != seenRevision {
-            for r in w.solids.dirty(since: seenRevision) { collapse.ask(r.low, r.high) }
+            for r in w.solids.struck(since: seenRevision) { collapse.ask(r.low, r.high) }
             seenRevision = w.solids.revision
         }
         if !collapse.isIdle {

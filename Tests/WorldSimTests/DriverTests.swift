@@ -1,7 +1,7 @@
 import XCTest
 import os
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 final class DriverTests: XCTestCase {
@@ -16,7 +16,7 @@ final class DriverTests: XCTestCase {
     }
     private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
         init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
-            h.make = { [unowned self] _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
+            h.make = { [unowned self] _, _, _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
             driver.post(Self.scene, whole: true); driver.settle(on: .init(low: .zero, high: SIMD2(8, 8), streets: [])) }
         static let scene: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: 8, heights: .init(repeating: 0, count: 64), paint: .init(repeating: 0, count: 64), water: .init(repeating: -9999, count: 64)),
             .define("block", [Box(low: .zero, high: SIMD3(72, 72, 72), color: 0, material: .stone)]), .put(1, Instance(model: "block", position: SIMD3(1, 1, 0))), .put(2, Instance(model: "block", position: SIMD3(5, 5, 0)))]
@@ -54,11 +54,45 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(b.driver.drain().count, 1); XCTAssertTrue(b.driver.drain().isEmpty)
     }
 
+    /// Nothing comes down in a quiet city, however a sign seems to hang and whatever moves past it. A blow of the simulation's own still brings it down.
+    func testOnlyTheSimulationsOwnBlowsBringAnythingDown() {
+        final class Log: @unchecked Sendable { var time = 0.0; weak var world: CrowdWorld? }; let log = Log(), solids = SolidWorld(bake: nil)
+        let d = SimDriver(.init(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.world = w as? CrowdWorld }), solids: solids, automatic: false)
+        func b(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ dy: Float, _ h: Float) -> Box { Box(low: SIMD3(x, y, z), high: SIMD3(x + w, y + dy, z + h), color: 0, material: .wood) }
+        let n = 40, city: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: n, heights: .init(repeating: 0, count: n * n), paint: .init(repeating: 7 << 24, count: n * n), water: .init(repeating: -9999, count: n * n)),
+            .define("shop", [b(0, 0, 0, 108, 108, 108), b(0, 150, 54, 108, 36, 36)]), .define("cart", [b(0, 0, 0, 36, 36, 36)]), .put(1, Instance(model: "shop", position: SIMD3(18, 18, 0))), .put(2, Instance(model: "cart", position: SIMD3(19, 25, 0)))]
+        d.post(city, whole: true); d.settle(on: .init(low: .zero, high: SIMD2(40, 40), streets: [[5, 5, 0]])); d.show()
+        func run(_ steps: Int) -> Int { var edits = 0; for _ in 0..<steps { d.beat(); log.time += SimDriver.dt; edits += d.drain().filter { if case .edit = $0 { true } else { false } }.count }; return edits }
+        _ = run(30); for k in 0..<8 { d.post([.move(2, to: SIMD3(19 + Float(k % 2), 23.5, 0), yaw: 0, duration: 0)]); XCTAssertEqual(run(40), 0, "a cart brought a sign down") }
+        d.post([.edit(1, .sphere(center: SIMD3(18.2, 18.2, 2.8), radius: 0.4, char: true))]); XCTAssertEqual(run(90), 1, "damage the app shows brought something down")
+        let blow = SceneChange.edit(1, .sphere(center: SIMD3(19.5, 22.6, 2), radius: 0.4, char: true)); solids.expect([blow]); d.post([blow]); XCTAssertGreaterThan(run(120), 1, "a sign that was shot loose stayed in the air")
+    }
+
     /// The app forgets what it sent when the popover closes. What is gone since then must go from both worlds.
     func testAFreshStartLeavesNoGhosts() {
         let b = Bench(); b.driver.show(); b.driver.beat(); _ = b.driver.drain(); XCTAssertTrue(b.solids.isSolid(SIMD3(6, 6, 1)))
         b.driver.post(Bench.scene.dropLast(), whole: true); b.time += SimDriver.dt; b.driver.beat()
         XCTAssertFalse(b.solids.isSolid(SIMD3(6, 6, 1))); XCTAssertTrue(b.solids.isSolid(SIMD3(2, 2, 1))); XCTAssertEqual(b.driver.drain().filter { if case .remove(2) = $0 { true } else { false } }.count, 1)
+    }
+
+    /// The second opening of the same city reads its ground from disk, and a city changed meanwhile comes out as if surveyed afresh.
+    func testTheGroundIsKeptForTheNextOpening() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ground-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: folder) }
+        let box = BoxWorld(), city = BrickSolidsTests.city(box); var truth = Truth()
+        truth.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
+        /// Hashes over four seconds, and whether the file served.
+        func open(_ scene: [SceneChange], _ cache: URL?) -> (hashes: [UInt64], recalled: Bool) {
+            final class Log: @unchecked Sendable { var time = 0.0, hashes: [UInt64] = [] }; let log = Log()
+            var h = SimDriver.Hooks(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.hashes.append(w.stateHash) }); h.cache = cache
+            let d = SimDriver(h, solids: SolidWorld(bake: nil), automatic: false); d.post(scene, whole: true); d.tell(truth)
+            d.settle(on: .init(low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41)); d.show()
+            for _ in 0..<120 { d.beat(); log.time += SimDriver.dt }; d.save(); return (log.hashes, d.report().recalled) }
+        let fresh = open(city, nil), first = open(city, folder), second = open(city, folder); XCTAssertFalse(first.recalled); XCTAssertTrue(second.recalled)
+        XCTAssertTrue(fresh.hashes == first.hashes, "two fresh surveys differ"); XCTAssertTrue(fresh.hashes == second.hashes, "the kept ground is another ground")
+        let changed = city + [.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true)), .remove(12)], anew = open(changed, nil), again = open(changed, folder)
+        XCTAssertTrue(again.recalled); XCTAssertTrue(again.hashes != fresh.hashes, "a change since the file was written was missed"); XCTAssertEqual(anew.hashes.count, again.hashes.count) // testAChangedCityFromTheFileIsTheFreshOne compares the ground.
+        for f in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) { var d = try Data(contentsOf: f); d[d.count / 2] ^= 255; try d.write(to: f) }
+        let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
     /// A step that takes a tenth of a second must not hold up whoever draws.

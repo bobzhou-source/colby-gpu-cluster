@@ -43,6 +43,7 @@ final class Workers {
         let next = Atomic<Int>(0), start = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
         // Written by the caller while every thread sleeps; the semaphores order the accesses.
         var chunks = 0, work: ((Int) -> Void)?, stopped = false
+        let running = Atomic<Bool>(false)
 
         /// In a function of its own so the closure is let go of before the caller hears "done".
         @inline(never) func drain() {
@@ -61,6 +62,9 @@ final class Workers {
     deinit { shared.stopped = true; for _ in 1..<max(2, count) where count > 1 { shared.start.signal() } }
 
     func run(_ chunks: Int, _ work: (Int) -> Void) {
+        // One run at a time: a chunk that shares out work itself, or a second caller, would mix up both.
+        let alone = shared.running.compareExchange(expected: false, desired: true, ordering: .acquiringAndReleasing).exchanged
+        assert(alone, "Workers.run was entered again before it had finished"); defer { if alone { shared.running.store(false, ordering: .releasing) } }
         guard count > 1, chunks > 1 else { for i in 0..<max(0, chunks) { work(i) }; return }
         let helpers = min(count, chunks) - 1
         withoutActuallyEscaping(work) { work in

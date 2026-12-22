@@ -138,7 +138,7 @@ extension Life {
         minds[i].magazine -= 1; minds[i].heat = UInt8(min(255, Int(minds[i].heat) + Int(arm.climb)))
         minds[i].burst += 1
         if minds[i].burst >= arm.burst { minds[i].burst = 0; minds[i].cooldown = arm.breath + UInt8(r >> 40 & 7) } else { minds[i].cooldown = arm.pause }
-        w.alarm(at: tip, fear: 0.15, noise: 1.2)
+        w.alarm(at: tip, fear: 2.5, noise: 1.2)
     }
 
     /// No friend, nobody unarmed, inside the cone the round may take, and a little beyond the target.

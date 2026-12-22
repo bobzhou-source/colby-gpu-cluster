@@ -228,6 +228,97 @@ final class CoreTests: XCTestCase {
         return true
     }
 
+    func testAWorldFromASurveyIsTheWorldThatAskedEverything() {
+        let streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
+        func make(_ box: BoxWorld, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {
+            CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: 8000, survey: survey, changed: changed) }
+        func history(_ w: CrowdWorld, _ box: BoxWorld) -> [UInt64] {
+            var input = SimInput(truth: truth(box, 2400), cues: [.outbreak(at: [40, 23, 0], count: 300)])
+            return (0..<240).map { _ in w.step(input); input.cues = []; return w.stateHash } }
+        let old = BoxWorld(), first = make(old), file = first.survey(); XCTAssertFalse(first.recalled)
+        // Nothing changed: not one question.
+        final class Mute: Solids, @unchecked Sendable { let box: BoxWorld; var asked = 0; init(_ b: BoxWorld) { box = b }
+            func isSolid(_ p: SIMD3<Float>) -> Bool { asked += 1; return box.isSolid(p) }
+            func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { asked += 1; return box.support(p) }
+            func pick(_ point: CGPoint, camera: Camera) -> (tag: UInt32, position: SIMD3<Float>)? { nil }
+            func trace(from a: SIMD3<Float>, to b: SIMD3<Float>) -> (point: SIMD3<Float>, normal: SIMD3<Float>, material: Material, instance: InstanceID)? { asked += 1; return box.trace(from: a, to: b) }
+            func depenetrate(_ foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? { asked += 1; return box.depenetrate(foot, radius: radius, height: height) }
+            func water(at p: SIMD2<Float>) -> Float? { asked += 1; return box.water(at: p) }
+            var revision: UInt64 { box.revision }
+            func dirty(since r: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { box.dirty(since: r) } }
+        let mute = Mute(BoxWorld()), quiet = CrowdWorld(solids: mute, low: BoxWorld.low, high: BoxWorld.high, streets: streets, seed: 41, capacity: 8000, survey: file)
+        XCTAssertTrue(quiet.recalled); XCTAssertEqual(mute.asked, 0)
+        let again = make(old, file); XCTAssertEqual(history(again, old), history(first, old))
+        print("survey: \(file.count / 1024) KB; asked everything in \(first.opening), recalled in \(again.opening)")
+        // Two houses opened, a wall across a street, a second storey: the new city asked whole, and the old file with what changed.
+        let new = BoxWorld(), since = new.revision
+        new.apply(.sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true), to: BoxWorld.twoStoreyID); new.apply(.box(low: [12, 3, 0], high: [16, 22, 3], char: false), to: 0)
+        new.place(low: [38, 50, 0], high: [42, 52, 3], material: .stone, instance: 6000); new.place(low: [44, 108, 5], high: [70, 142, 6], material: .stone, instance: 6001)
+        let whole = make(new), part = make(new, file, new.dirty(since: since))
+        XCTAssertTrue(part.recalled); XCTAssertEqual(history(part, new), history(whole, new))
+        XCTAssertNotEqual(history(make(new, file), new).last, history(make(new), new).last, "the changes made no difference")
+        // Damaged, cut off, for other streets, or no survey at all: ask, and be right.
+        var bent = file; bent[file.count / 2] ^= 4
+        for bad in [bent, file.prefix(file.count / 3), file.prefix(20), Data(), file + [0]] { XCTAssertFalse(make(old, Data(bad)).recalled) }
+        XCTAssertFalse(CrowdWorld(solids: old, low: BoxWorld.low, high: BoxWorld.high, streets: [streets[0]], seed: 41, capacity: 8000, survey: file).recalled)
+        // While an edit waits the ground on file would be the old one.
+        old.apply(.box(low: [12, 3, 0], high: [16, 22, 3], char: false), to: 0); XCTAssertTrue(first.survey().isEmpty)
+        for _ in 0..<60 { first.step(SimInput(truth: truth(old, 2400))) }; XCTAssertFalse(first.survey().isEmpty)
+    }
+
+    /// The file knows an island at one height, today it is at another, higher or lower.
+    func testAnIslandThatMovedSinceTheSurveyIsAsIfSurveyedToday() {
+        func city(_ z: Float) -> BoxWorld { let b = BoxWorld()
+            b.place(low: [44, 108, z - 1], high: [70, 142, z], material: .stone, instance: 3000); b.place(low: [50, 114, z], high: [56, 122, z + 4], material: .stone, instance: 3000); return b }
+        func make(_ box: BoxWorld, _ z: Float, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {
+            CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0], [46, 110, z]], seed: 41, capacity: 8000, survey: survey, changed: changed) }
+        let file = make(city(6), 6).survey()
+        for z: Float in [3, 8.5, 5.8] {
+            let whole = make(city(z), z), part = make(city(z), z, file, [([44, 108, min(z, 6) - 1], [70, 142, max(z, 6) + 4])]); XCTAssertTrue(part.recalled, "at \(z)")
+            let a = part.footing.view, b = whole.footing.view, base = whole.footing.base
+            XCTAssertEqual((0..<base).filter { a.z[$0] != b.z[$0] || a.clear[$0] != b.clear[$0] || a.back[$0] != b.back[$0] }.count, 0, "at \(z)")
+            var input = SimInput(truth: truth(BoxWorld(), 1200)); input.truth.machines.append(machine([44, 108, z], [70, 142, z + 10], 250))
+            for step in 0..<300 { part.step(input); whole.step(input); guard part.stateHash == whole.stateHash else { return XCTFail("differs from step \(step), island at \(z)") } }
+            XCTAssertGreaterThan(part.residency()[40].outside, 150, "at \(z)")
+        }
+    }
+
+    /// A field that ends somewhere: the same ways as an endless one as far as it goes, none beyond, and less memory. After edits
+    /// every way it still gives leads to the goal.
+    func testAFieldThatEndsAgreesWithOneThatDoesNot() {
+        let box = BoxWorld(), surface = Surface(low: [0, 0, -4], high: [200, 250, 40]); surface.rebuildAll(box)
+        let f = Fields(surface: surface), bare = f.bytes, at = SIMD3<Float>(40, 45, 0)
+        let short = f.goal([at], crowded: false, measured: false, reach: 60); f.prepare(short, .person); f.refresh(box, work: .max); let small = f.bytes - bare
+        let long = f.goal([at], crowded: false, measured: false); f.prepare(long, .person); f.refresh(box, work: .max); let large = f.bytes - bare - small
+        func places(_ check: (SIMD3<Float>, Float) -> Void) {
+            for n in stride(from: 0, to: surface.nodes, by: 7) where surface.floor[n] != Surface.nothing && surface.fits(n, .person) {
+                let p = surface.position(of: n, size: .person); if let d = f.distance(from: p, goal: long, size: .person) { check(p, d) }
+            }
+        }
+        var near = 0, far = 0
+        places { p, d in
+            if d < 58 { near += 1; XCTAssertEqual(f.heading(from: p, goal: short, size: .person), f.heading(from: p, goal: long, size: .person)); XCTAssertEqual(f.distance(from: p, goal: short, size: .person), d) }
+            if d > 63 { far += 1; XCTAssertNil(f.heading(from: p, goal: short, size: .person)) }
+        }
+        XCTAssertGreaterThan(near, 500); XCTAssertGreaterThan(far, 2000); XCTAssertLessThan(small * 3, large)
+        print("fields: \(small / 1024) KB with an end at 60, \(large / 1024) KB without")
+        // Shut the street beside the goal, open a house, give both back.
+        for edit in 0..<4 {
+            switch edit {
+            case 0: box.place(low: [38, 50, 0], high: [42, 52, 3], material: .stone, instance: 6000)
+            case 1: box.apply(.box(low: [12, 24, 0], high: [16, 44, 3], char: false), to: 5)
+            case 2: box.apply(.box(low: [38, 50, 0], high: [42, 52, 3], char: false), to: 6000)
+            default: box.apply(.restore(fraction: 1), to: 5) }
+            repeat { f.refresh(box, work: 5000) } while !f.isSettled || box.revision != surface.revision
+            var agree = 0
+            places { p, d in
+                guard let mine = f.distance(from: p, goal: short, size: .person) else { return }
+                XCTAssertGreaterThanOrEqual(mine, d - 0.01, "a way shorter than the shortest after edit \(edit)"); if mine <= d + 0.01 { agree += 1 }
+            }
+            XCTAssertGreaterThan(agree, 400, "after edit \(edit)")
+        }
+    }
+
     // MARK: The day
 
     /// Everyone by machine, and those outside who stand in a solid or on nothing.
@@ -315,6 +406,29 @@ final class CoreTests: XCTestCase {
             XCTAssertGreaterThan((0..<was.count).filter { c.home[$0] == home && c.posture[$0] != .working && simd_distance(was[$0], c.place[$0]) > 2 }.count, 40, "nobody walks on island \(home)")
         }
         w.wake(after: 4000, input: input); check("after an hour away")
+    }
+
+    /// Two islands a few steps apart at almost the same height: what is near may be out of reach.
+    func testNobodyIsSentToTheNextIsland() {
+        let box = BoxWorld()
+        box.place(low: [44, 106, 5], high: [58, 144, 6], material: .stone, instance: 3000); box.place(low: [61, 106, 5.2], high: [75, 144, 6.2], material: .stone, instance: 3001)
+        let w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0], [46, 108, 6], [63, 108, 6.2]], seed: 41, capacity: 8000), c = w.store.columns
+        var input = SimInput(truth: truth(box, 1200)); input.truth.machines += [machine([44, 106, 6], [58, 144, 16], 260), machine([61, 106, 6.2], [75, 144, 16], 260)]
+        var lost = 0, still = Array(repeating: 0, count: 8000), was = Array(repeating: SIMD2<Float>.zero, count: 8000), longest = 0
+        for step in 0..<2700 {
+            w.step(input)
+            for i in 0..<w.store.rows where c.home[i] == 40 || c.home[i] == 41 {
+                guard c.posture[i] != .working, !c.flags[i].contains(.lingering), Int(c.goal[i]) < w.spotCount else { still[i] = 0; was[i] = c.place[i]; continue }
+                if (c.home[i] == 40) != (w.spots[Int(c.goal[i])].at.x < 59.5) { lost += 1 }
+                if simd_distance(c.place[i], was[i]) > 0.5 { still[i] = 0; was[i] = c.place[i] } else { still[i] += 1; longest = max(longest, still[i]) }
+            }
+            _ = step
+        }
+        print("decks: longest hold-up \(longest / 30) s")
+        XCTAssertEqual(lost, 0, "sent where there is no way")
+        // By design people wait up to 24 s in a jam before they choose another place. Held up is what the street test calls it too.
+        XCTAssertLessThan(longest, 900, "held up for \(longest / 30) s")
+        XCTAssertGreaterThan(w.residency()[40].outside, 100); XCTAssertGreaterThan(w.residency()[41].outside, 100)
     }
 
     func testAPlotBuiltInOnAllSidesStillHasItsPeople() {

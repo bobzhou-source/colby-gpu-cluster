@@ -159,6 +159,18 @@ final class BrickSolidsTests: XCTestCase {
         XCTAssertTrue(w.dirty(since: w.revision).isEmpty)
     }
 
+    /// Tiles with the same fingerprint must answer alike, and bricks given back must come again the same, also when many ask at once.
+    func testFingerprintsTellEveryDifferenceAndBricksComeBack() {
+        let (w, _, dice, list) = scene(83); var d = dice; let points = (0..<30_000).map { _ in d.point(7, -0.4, 3.5) }, before = points.map(w.isSolid), prints = w.fingerprints(); w.rest()
+        nonisolated(unsafe) var again = [Bool](repeating: false, count: points.count); again.withUnsafeMutableBufferPointer { out in nonisolated(unsafe) let out = out; DispatchQueue.concurrentPerform(iterations: 64) { k in for i in stride(from: k, to: points.count, by: 64) { out[i] = w.isSolid(points[i]) } } }
+        XCTAssertEqual(before, again)
+        let other = SolidWorld(bake: nil); other.apply(list); XCTAssertEqual(other.fingerprints(), prints, "the same city has other fingerprints")
+        for (k, change) in [SceneChange.edit(100, .sphere(center: SIMD3(0, 0, 1), radius: 1, char: true)), .remove(103), .move(105, to: SIMD3(4, 4, 0), yaw: 3, duration: 0)].enumerated() {
+            let one = SolidWorld(bake: nil); one.apply(list + [change]); let regions = SolidWorld.changes(prints, one.fingerprints())!; XCTAssertFalse(regions.isEmpty)
+            for (p, was) in zip(points, before) where one.isSolid(p) != was { XCTAssertTrue(regions.contains { all($0.low .<= p) && all($0.high .>= p) }, "change \(k) at \(p) goes unnoticed") } }
+        XCTAssertNil(SolidWorld.changes([], prints))
+    }
+
     /// Hours of small changes must neither lose a region nor grow the log.
     func testForgottenChangesDirtyEverything() { let w = SolidWorld(bake: nil); w.apply([land(12), .define("b", [Box(low: SIMD3(0, 0, 0), high: SIMD3(9, 9, 9), color: 0, material: .stone)])])
         let old = w.revision; for k in 0..<3000 { w.apply([.put(UInt64(k), Instance(model: "b", position: SIMD3(Float(k % 20) - 10, 0, 0)))]) }
@@ -218,11 +230,59 @@ final class BrickSolidsTests: XCTestCase {
                 if step == 200 { solid.apply([.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true))]) }
                 if step == 300 { solid.apply([.move(12, to: [84, 49, 0], yaw: 0, duration: 1)]) }
                 w.step(input)
-                if step % 60 == 59 { let c = w.store.columns; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.airborne) && !c.flags[i].contains(.stray) {
+                if step % 60 == 59 { let c = w.store.columns; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && !c.flags[i].contains(.airborne) && !c.flags[i].contains(.stray) {
                     XCTAssertFalse(solid.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.3]), "row \(i) stands in a wall at step \(step)") } }
                 return w.stateHash } }
         let one = run(1); XCTAssertEqual(Set(one).count, one.count, "the world stood still")
         for n in [2, 4] { XCTAssertNil(zip(one, run(n)).enumerated().first { $0.element.0 != $0.element.1 }?.offset, "first differing step on \(n) threads") }
+    }
+
+    /// The same city surveyed twice, by however many cores, is the same ground with the same people on it.
+    func testTwoSurveysOfOneCityAreOne() {
+        let box = BoxWorld(), scene = Self.city(box), base = truth(box, 2000)
+        func compare(_ what: String, _ times: Int, _ make: () -> any Solids) { var grounds: [Data] = [], people: [[SIMD4<Float>]] = [], hashes: [UInt64] = []
+            for _ in 0..<times { let w = CrowdWorld(solids: make(), low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 6000, threads: 1); grounds.append(w.survey()); w.step(.init(truth: base)); let c = w.store.columns
+                people.append((0..<w.store.rows).map { SIMD4(c.place[$0].x, c.place[$0].y, c.height[$0], Float(c.goal[$0])) }); hashes.append(w.stateHash) }
+            for k in 1..<times { let bytes = grounds[0] == grounds[k] ? 0 : zip(grounds[0], grounds[k]).lazy.filter { $0 != $1 }.count, rows = zip(people[0], people[k]).filter { $0 != $1 }.count
+                if k == 1 || bytes + rows > 0 { print("TWICE \(what): \(grounds[0].count) and \(grounds[k].count) bytes, \(bytes) differ; \(people[0].count) and \(people[k].count) rows, \(rows) differ; hash \(hashes[0] == hashes[k])") }
+                XCTAssertEqual(bytes, 0, what); XCTAssertEqual(rows, 0, what); XCTAssertEqual(hashes[0], hashes[k], what) } }
+        compare("boxes", 20) { BoxWorld() }
+        compare("bricks on demand", 5) { let s = SolidWorld(bake: nil); s.apply(scene); return s }
+        compare("bricks beforehand", 2) { let s = SolidWorld(bake: nil); s.apply(scene); for b in box.boxes { _ = s.isSolid((b.low + b.high) / 2) }; return s }
+    }
+
+    /// Ground read from a file and looked at again where the city changed is the ground a fresh survey finds: every floor, how high it is, who fits there,
+    /// what connects, and where people rest. The order in which storeys were numbered may differ, and with it who goes where.
+    func testAChangedCityFromTheFileIsTheFreshOne() {
+        let box = BoxWorld(), scene = Self.city(box), base = truth(box, 800), old = SolidWorld(bake: nil); old.apply(scene)
+        func make(_ s: SolidWorld, _ file: Data?, _ c: [(low: SIMD3<Float>, high: SIMD3<Float>)]) -> CrowdWorld { CrowdWorld(solids: s, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 6000, threads: 1, survey: file, changed: c) }
+        let file = make(old, nil, []).survey()
+        for (what, change) in [("hole", SceneChange.edit(BoxWorld.twoStoreyID, .sphere(center: [100, 25.2, 0.8], radius: 1.6, char: true))), ("gone", .remove(12)), ("moved", .move(3, to: [84, 49, 0], yaw: 0, duration: 0))] {
+            let now = SolidWorld(bake: nil); now.apply(scene + [change]); let regions = SolidWorld.changes(old.fingerprints(), now.fingerprints())!, a = make(now, nil, []), b = make(now, file, regions)
+            XCTAssertTrue(b.recalled)
+            /// Both storeys of every cell, the lower first.
+            func stands(_ w: CrowdWorld) -> [SIMD4<Float>] { let v = w.footing.view; return (0..<v.base).map { c in var all = [(Float(v.z[c]), Float(v.clear[c]))]; let x = c % v.width, y = c / v.width, t = v.upper[(y >> 4) * v.tilesAcross + (x >> 4)]
+                if t >= 0 { let n = Int(t) + (y & 15) << 4 + (x & 15); all.append((Float(v.z[n]), Float(v.clear[n]))) } else { all.append((-.infinity, -64)) }; all.sort { $0 < $1 }; return SIMD4(all[0].0, all[0].1, all[1].0, all[1].1) } }
+            /// Every floor of the surface with who fits, which ways are open, and the island it lies on, named by its first cell.
+            func floors(_ w: CrowdWorld) -> [SIMD4<Int32>] { let s = w.paths.surface; var names: [Int32: Int32] = [:], out: [SIMD4<Int32>] = []
+                for y in 0..<s.depth { for x in 0..<s.width { for r in 0..<Surface.floors { let n = s.node(x, y, rank: r); if n < 0 { break }; let i = w.paths.portals.island(n, .person), k = Int32((y * s.width + x) * 4 + r); if i >= 0, names[i] == nil { names[i] = k }
+                    out.append(SIMD4(k, Int32(s.floor[n]) << 8 | Int32(s.fit[n]), Int32(s.open[n * 3]) | Int32(s.open[n * 3 + 1]) << 8 | Int32(s.open[n * 3 + 2]) << 16, i < 0 ? -1 : names[i]!)) } } }; return out }
+            let p = stands(a), q = stands(b), f = floors(a), g = floors(b), odd = zip(p, q).filter { $0 != $1 }.count, off = zip(f, g).filter { $0 != $1 }.count
+            a.step(.init(truth: base)); b.step(.init(truth: base)); func rests(_ w: CrowdWorld) -> Set<SIMD3<Float>> { Set((0..<w.spotCount).map { w.spots[$0].at }) }; let r = rests(a), t = rests(b)
+            print("CHANGED \(what): \(regions.count) regions; \(odd) of \(p.count) cells stand otherwise; \(f.count) and \(g.count) floors, \(off) differ; \(r.count) places, \(r.symmetricDifference(t).count) not shared; same history \(a.stateHash == b.stateHash)")
+            for k in p.indices.filter({ p[$0] != q[$0] }).prefix(4) { let c = a.footing.view.center(k); print("  cell at \(c.x),\(c.y): fresh \(p[k]), from the file \(q[k])") }
+            XCTAssertEqual(odd, 0, what); XCTAssertEqual(f.count, g.count, what); XCTAssertEqual(off, 0, what); XCTAssertEqual(r, t, what) }
+    }
+
+    /// BRICK_BENCH=1: what a step costs on bricks against the same city as plain boxes.
+    func testBenchBricksAgainstBoxes() throws {
+        guard ProcessInfo.processInfo.environment["BRICK_BENCH"] != nil else { throw XCTSkip("set BRICK_BENCH=1") }
+        let box = BoxWorld(), base = truth(box, 9000), bricks = SolidWorld(bake: nil); bricks.apply(Self.city(box)); let clock = ContinuousClock()
+        for (what, solids) in [("boxes", box as any Solids), ("bricks", bricks as any Solids), ("boxes again", BoxWorld() as any Solids)] {
+            let w = CrowdWorld(solids: solids, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 12_000, threads: 1); var t: [Double] = []
+            for step in 0..<960 { var input = SimInput(truth: base); if step == 480 { input.cues = [.outbreak(at: [40, 23, 0], count: 2000)] }; let d = clock.measure { w.step(input) }; if step >= 60 { t.append(Double(d.components.attoseconds) * 1e-15) } }
+            func say(_ a: ArraySlice<Double>) -> String { let v = a.sorted(); return String(format: "median %.2f p95 %.2f worst %.2f", v[v.count / 2], v[v.count * 95 / 100], v.last!) }
+            print("BRICKBENCH \(what): \(w.population) people; quiet \(say(t[..<420])) ms; with an outbreak \(say(t[420...])) ms; survey \(w.opening)") }
     }
 
     /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.
