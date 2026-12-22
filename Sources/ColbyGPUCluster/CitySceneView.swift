@@ -1871,16 +1871,18 @@ extension EngineScene {
     /// The popover closed. Keep nothing that can be made again.
     func sleep() { ink.sleep(); sky.clear(); tags.clear(); (skyKey, tagKey, paved) = (nil, nil, nil); world.ground = nil; world.sleep() }
 
+    /// Milliseconds a capture may spend per pass: enough to finish every tile.
+    private static let unhurried = 10_000.0
     /// One finished picture, for captures.
     func image(_ scene: EngineScene, time: Double) -> CGImage? {
         let (w, h) = scene.pixels, device = engine.queue.device
         guard let picture = CityLayerImage(width: w, height: h, pool: .init()), let target = picture.texture(device), let commands = engine.queue.makeCommandBuffer() else { return nil }
-        var report = draw(scene, into: target, time: time, budget: .infinity, commands)
+        var report = draw(scene, into: target, time: time, budget: Self.unhurried, commands)
         commands.commit(); commands.waitUntilCompleted()
         // A capture shows the finished surface, not a coarse one on its way.
         for _ in 0..<64 where report.refining {
             guard let more = engine.queue.makeCommandBuffer() else { return nil }
-            report = draw(scene, into: target, time: time, budget: .infinity, more)
+            report = draw(scene, into: target, time: time, budget: Self.unhurried, more)
             more.commit(); more.waitUntilCompleted() }
         return picture.snapshot()
     }
