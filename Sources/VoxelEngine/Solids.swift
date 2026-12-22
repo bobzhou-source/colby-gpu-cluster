@@ -410,6 +410,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         // Wedged between things that push it to and fro: the nearest free place around, if there is one within two units.
         for ring in 1...16 { for k in 0..<16 { let a = Float(k) * .pi / 8, q = start + SIMD3(cos(a), sin(a), 0) * (Float(ring) * texels / 8); if pressed(q, r, h) == nil { return q / texels } } }
         return p / texels }
+    /// One look: the way out of whatever presses deepest on an upright capsule, or nil when it is free. For asking whether and how much, not for getting out.
+    public func press(on foot: SIMD3<Float>, radius: Float, height: Float) -> SIMD3<Float>? { pressed(foot * texels, radius * texels, height * texels).map { $0 / texels } }
     /// The deepest press on an upright capsule, as the way out of it; nil when it is free.
     private func pressed(_ p: SIMD3<Float>, _ r: Float, _ height: Float) -> SIMD3<Float>? { let slack = 0.001 * texels; var push = SIMD3<Float>.zero, depth: Float = 0; let z0 = p.z + r, z1 = max(z0, p.z + height - r)
         let x0 = Self.slot(p.x - r), x1 = Self.slot(p.x + r), y0 = Self.slot(p.y - r), y1 = Self.slot(p.y + r)
