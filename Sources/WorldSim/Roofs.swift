@@ -146,6 +146,8 @@ extension Frame {
 }
 
 extension CrowdWorld {
+    /// One in four would rather go up on the roof than out on the street.
+    @inline(__always) func likesRoofs(_ r: UInt64) -> Bool { (r >> 40) & 3 == 0 }
     /// Out on top of the building. False when it has no roof or no room up there.
     func goUp(_ i: Int, _ roof: Int? = nil) -> Bool {
         let c = store.columns, k = roof ?? Int(c.home[i]), lead = frame.leader(i), r = keyed.bits(i, c.generation[i], stepCount, .post)

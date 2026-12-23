@@ -121,7 +121,7 @@ extension CrowdWorld {
         for i in 0..<store.rows where spare > 0 && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.posture[i] == .working {
             let r = keyed.bits(i, c.generation[i], stepCount, .place), lead = f.leader(i)
             // Companions stand with whoever leads them.
-            if lead != i, c.posture[lead] != .working, c.seat[lead] < Seat.last {
+            if lead != i, c.posture[lead] != .working, Int(c.goal[lead]) < spotCount, c.seat[lead] < Seat.last {
                 let a = Keyed.unit(r) * 2 * .pi, p = c.place[lead] + SIMD2(sin(a), cos(a)) * 0.42, z = c.height[lead]
                 let n = v.node(v.cellOf(p), z)
                 if n >= 0, v.clearance(p, Float(v.z[n])).d >= Frame.room {
@@ -130,6 +130,7 @@ extension CrowdWorld {
                     spots[Int(c.goal[i])].taken += 1; spare -= 1; continue
                 }
             }
+            if likesRoofs(r), goUp(i) { spare -= 1; continue }
             guard let goal = freest(from: door, r) else { if goUp(i) { spare -= 1; continue }; break }
             let slot = UInt16(keyed.bits(i, c.generation[i], stepCount, .errand) % UInt64(spots[goal].room))
             var there = r >> 63 == 0
@@ -281,7 +282,8 @@ extension CrowdWorld {
         let i = staff[k].next >= 0 ? staff[k].next : staff[k].first; guard i >= 0, staff[k].door >= 0 else { return false }
         let at = spots[staff[k].door].at, v = footing.view, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { return false }
         stepOut(i, at: [at.x, at.y], Float(v.z[n]))
-        guard choose(i, keyed.bits(i, store.columns.generation[i], stepCount, .errand)) || goUp(i) else { goIn(i); return false }
+        let r = keyed.bits(i, store.columns.generation[i], stepCount, .errand)
+        guard likesRoofs(r) && goUp(i) || choose(i, r) || goUp(i) else { goIn(i); return false }
         staff[k].turn = i; staff[k].next = -1; staff[k].first = -1; staff[k].inside -= 1
         return true
     }
@@ -303,7 +305,7 @@ extension CrowdWorld {
         func send(_ j: Int, _ slot: UInt16) { c.goal[j] = UInt16(best); c.seat[j] = slot; c.timer[j] = 0; c.flags[j].remove(.lingering); spots[best].taken += 1 }
         let slot = UInt16((draw >> 20) % UInt64(spots[best].room)); send(i, slot)
         if i & 3 == 0 { for j in (i + 1)...(i + 3) where j < store.rows && f.leader(j) == i && c.posture[j] != .working && c.infection[j] == 0 {
-            if c.flags[j].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), c.posture[j] != .running, c.posture[j] != .down, simd_distance(c.place[i], c.place[j]) < 5 { send(j, slot) } } }
+            if c.flags[j].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), c.posture[j] != .running, c.posture[j] != .down, !RoofView.isUp(c.goal[j]), simd_distance(c.place[i], c.place[j]) < 5 { send(j, slot) } } }
         return true
     }
 

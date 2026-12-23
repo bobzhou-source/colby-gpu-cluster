@@ -48,9 +48,14 @@ import simd
             let all = (0..<Int(world.roofs.view.count[k])).map { world.roofs.view.place(UInt16(k), UInt16($0))! }; return all.reduce(SIMD3<Float>.zero) { $0 + SIMD3($1.at.x, $1.at.y, $1.z) } / Float(all.count) }
         guard siege else { for (n, k) in order.prefix(3).enumerated() where homes[k].roof > 0 { try shoot(middle(k), "roof-\(n)-\(scape.blocks[k].node.name)") }; return }
 
-        let c = world.store.columns, k = try XCTUnwrap(order.first { homes[$0].roof > 14 && world.staff[$0].door >= 0 && middle($0).z - world.spots[world.staff[$0].door].at.z < 9 }), door = world.spots[world.staff[k].door].at
+        // The roof with the most room; the outbreak a street away, so that people still get to the door.
+        let c = world.store.columns, k = try XCTUnwrap(homes.indices.filter { world.staff[$0].door >= 0 && view.count[$0] > 14 }.max { view.count[$0] < view.count[$1] }), door = world.spots[world.staff[k].door].at
+        let source = (0..<world.spotCount).map { world.spots[$0].at }.filter { abs($0.z - door.z) < 1 && simd_distance($0, door) > 16 }.min { simd_distance($0, door) < simd_distance($1, door) } ?? door
+        func upThere() -> Int { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) && RoofView.roof(c.goal[$0]) == k && c.kind[$0] == .civilian && world.isOnRoof($0) }.count }
         func climbers() -> [Int] { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .climbing && RoofView.isUp(c.goal[$0]) } }
-        life.play(.outbreak(at: door, count: 220)); try shoot(middle(k), "siege-hiding")
+        life.play(.outbreak(at: source, count: 220)); let before = upThere(); var fled = before
+        while from < 40, fled < 20 { from += 1.0 / 30; advance(to: from); fled = max(fled, upThere()) }
+        print("ROOFS fled up \(scape.blocks[k].node.name): \(before) before, \(fled) after \(from - 10) s, \(view.count[k]) places, outbreak \(simd_distance(source, door)) from the door"); try shoot(middle(k), "siege-hiding")
         var most = 0, reached: Double?, shot = false, wrong = 0
         while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count)
             let r = world.residency(); if zip(r, homes).contains(where: { $0.residents != $1.residents || $0.inside + $0.outside != $0.residents }) { wrong += 1 }
