@@ -52,26 +52,29 @@ final class Roofs {
 
     /// Look for roofs on machines that have none yet, whose ground rose or sank, or that lost a part. A roof that got smaller is
     /// looked at again after a while: it may have been mended.
-    func survey(_ w: CrowdWorld, _ machines: [Truth.Machine]) {
-        let v = w.footing.view; var news: [Int: [RoofView.Place]] = [:]
+    /// Looks at `most` of them and answers whether that was all.
+    @discardableResult func survey(_ w: CrowdWorld, _ machines: [Truth.Machine], most: Int = .max) -> Bool {
+        let v = w.footing.view; var news: [Int: [RoofView.Place]] = [:], all = true
         while area.count < min(machines.count, CrowdWorld.homes) { area.append(-1); level.append(0); looked.append(0); short.append(false); ground.append(.zero) }
         for k in area.indices where k < machines.count {
             let lost = (0..<Int(view.count[k])).contains { let p = view.places[Int(view.first[k]) + $0]; return abs(Float(v.z[Int(p.node)]) - p.z) > 0.05 }
             let bounds = SIMD4(machines[k].low.x, machines[k].low.y, machines[k].high.x, machines[k].high.y)
             guard area[k] < 0 || lost || ground[k] != bounds || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
+            if news.count == most { all = false; break }
             if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if homes.contains(UInt16(k)) { for n in owner.indices where owner[n] > 0 && homes[Int(owner[n]) - 1] == UInt16(k) { owner[n] = 0 } }
             let before = area[k]; (news[k], area[k]) = find(w, machines[k], k)
             short[k] = area[k] < before; level[k] = machines[k].low.z; ground[k] = bounds; looked[k] = w.stepCount
         }
-        guard !news.isEmpty else { return }
+        guard !news.isEmpty else { return all }
         version += 1
-        var all: [RoofView.Place] = []; all.reserveCapacity(Self.limit)
+        var list: [RoofView.Place] = []; list.reserveCapacity(Self.limit)
         for k in area.indices {
-            let list = news[k] ?? (0..<Int(view.count[k])).map { view.places[Int(view.first[k]) + $0] }, n = min(list.count, Self.limit - all.count)
-            view.first[k] = Int32(all.count); view.count[k] = Int32(n); all += list.prefix(n)
+            let own = news[k] ?? (0..<Int(view.count[k])).map { view.places[Int(view.first[k]) + $0] }, n = min(own.count, Self.limit - list.count)
+            view.first[k] = Int32(list.count); view.count[k] = Int32(n); list += own.prefix(n)
         }
-        for (i, p) in all.enumerated() { view.places[i] = p }
-        used = all.count
+        for (i, p) in list.enumerated() { view.places[i] = p }
+        used = list.count
+        return all
     }
 
     private func find(_ w: CrowdWorld, _ m: Truth.Machine, _ k: Int) -> ([RoofView.Place], Float) {

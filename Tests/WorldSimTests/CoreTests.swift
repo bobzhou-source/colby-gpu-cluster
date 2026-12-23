@@ -234,6 +234,18 @@ final class CoreTests: XCTestCase {
         return true
     }
 
+    func testMovingInPieceByPieceIsTheSameCity() {
+        func history(_ work: Int?, threads: Int = 1) -> (pieces: Int, hashes: [UInt64]) {
+            let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000, threads: threads)
+            var input = SimInput(truth: truth(box, 2400), cues: [.outbreak(at: [40, 23, 0], count: 300)]), pieces = 0
+            if let work { repeat { pieces += 1; XCTAssertEqual(w.stepCount, 0) } while !w.open(input.truth.machines, work: work); XCTAssertEqual(w.population, 2400) }
+            return (pieces, (0..<120).map { _ in w.step(input); input.cues = []; return w.stateHash })
+        }
+        let whole = history(nil), fine = history(20_000), coarse = history(300_000), wide = history(20_000, threads: 4)
+        XCTAssertGreaterThan(fine.pieces, coarse.pieces); XCTAssertGreaterThan(fine.pieces, 40)
+        XCTAssertEqual(fine.hashes, whole.hashes); XCTAssertEqual(coarse.hashes, whole.hashes); XCTAssertEqual(wide.hashes, whole.hashes)
+    }
+
     func testAWorldFromASurveyIsTheWorldThatAskedEverything() {
         let streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
         func make(_ box: BoxWorld, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {

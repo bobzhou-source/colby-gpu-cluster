@@ -366,7 +366,7 @@ public final class CrowdWorld: Simulation {
     private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
     private var seenRevision: UInt64, posed = false
     private(set) var truth = Truth()
-    var settled = false, groundMoved = false
+    var settled = false, groundMoved = false, moving: Opening?
     private var sieges: [Siege] = []
     /// An outbreak still pouring out of its source.
     private struct Siege { var at: SIMD3<Float>, left: Int }

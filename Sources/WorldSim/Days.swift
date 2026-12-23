@@ -79,24 +79,54 @@ extension CrowdWorld {
     /// One person per gigabyte: each machine's people appear, or leave, as its memory says.
     func house(_ machines: [Truth.Machine]) {
         guard !machines.isEmpty || settled else { return }
+        while !open(machines, work: .max) {}
         while staff.count < min(machines.count, Self.homes) { staff.append(Staff()) }
-        let first = !settled
-        if first { layOut(machines); paths.refresh(solids, work: .max); measure() } else if groundMoved { keepPlaces(machines) }
-        if first || groundMoved { roofs.survey(self, machines); if !first { comeIn() } }
-        groundMoved = false; settled = true
+        if groundMoved { keepPlaces(machines); roofs.survey(self, machines); comeIn() }
+        groundMoved = false
+        for (k, m) in machines.enumerated() where k < Self.homes { house(k, m) }
+    }
+    private func house(_ k: Int, _ m: Truth.Machine) {
         let c = store.columns
-        for (k, m) in machines.enumerated() where k < Self.homes {
-            if staff[k].residents > m.residents {
-                for i in stride(from: store.rows - 1, through: 0, by: -1) where staff[k].residents > m.residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); staff[k].residents -= 1 }
-            }
-            staff[k].atWork = min(m.atWork, m.residents)
-            let new = m.residents - staff[k].residents; guard new > 0 else { continue }
-            for _ in 0..<new {
-                guard let id = dress(store.spawn(.civilian, at: .zero, height: Self.nowhere)) else { break }
-                c.home[Int(id.index)] = UInt16(k); goIn(Int(id.index)); staff[k].residents += 1
-            }
-            scatter(k)
+        if staff[k].residents > m.residents {
+            for i in stride(from: store.rows - 1, through: 0, by: -1) where staff[k].residents > m.residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); staff[k].residents -= 1 }
         }
+        staff[k].atWork = min(m.atWork, m.residents)
+        let new = m.residents - staff[k].residents; guard new > 0 else { return }
+        for _ in 0..<new {
+            guard let id = dress(store.spawn(.civilian, at: .zero, height: Self.nowhere)) else { break }
+            c.home[Int(id.index)] = UInt16(k); goIn(Int(id.index)); staff[k].residents += 1
+        }
+        scatter(k)
+    }
+
+    /// What is left to do before the first people can be seen: the machines it began with, and how far it has come.
+    struct Opening { enum Stage { case places, ways, lengths, roofs, people }; var machines: [Truth.Machine], stage = Stage.places, next = 0 }
+    /// Let the city's people move in, one small piece a call; true when they have. No step passes meanwhile, so the outcome is the
+    /// same however the pieces are spread over time. `work`: cells a piece may visit. The first step does what is left.
+    func open(_ machines: [Truth.Machine], work: Int) -> Bool {
+        guard !settled, !machines.isEmpty else { return true }
+        if moving == nil { moving = Opening(machines: Array(machines.prefix(Self.homes))) }
+        let list = moving!.machines, k = moving!.next; var done = false
+        switch moving!.stage {
+        case .places:
+            while staff.count < list.count { staff.append(Staff()) }
+            // What changes from here on is a change to a city that has its places.
+            groundMoved = false; layOut(list); done = true
+        case .ways: paths.refresh(solids, work: work); done = paths.lastWork < work
+        case .lengths: for b in k..<min(spotCount, k + 8) { measure(b) }; done = k + 8 >= spotCount
+        case .roofs: done = roofs.survey(self, list, most: 8)
+        case .people: if k < list.count { house(k, list[k]) }; done = k + 1 >= list.count
+        }
+        moving!.next = done ? 0 : k + (moving!.stage == .lengths ? 8 : 1)
+        guard done else { return false }
+        switch moving!.stage {
+        case .places: moving!.stage = .ways
+        case .ways: moving!.stage = .lengths
+        case .lengths: moving!.stage = .roofs
+        case .roofs: moving!.stage = .people
+        case .people: moving = nil; settled = true
+        }
+        return settled
     }
 
     /// Into the building: still somebody, but out of sight and out of everyone's way.
@@ -412,9 +442,9 @@ extension CrowdWorld {
 
     /// How far it is on foot between all places. As the crow flies, a place across the water would look near and everyone would be
     /// on the bridge.
-    private func measure() {
-        for b in 0..<spotCount { for a in 0..<spotCount where a != b {
-            travel[a * Self.spotLimit + b] = paths.distance(from: spots[a].at, goal: spots[b].goal, size: .person) ?? Self.noWay } }
+    private func measure(_ b: Int) {
+        for a in 0..<spotCount where a != b {
+            travel[a * Self.spotLimit + b] = paths.distance(from: spots[a].at, goal: spots[b].goal, size: .person) ?? Self.noWay }
     }
 
     /// Gather the free cells in plain sight of `at` for place `k`. False when there is hardly any room.

@@ -39,7 +39,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
                     show: @escaping @Sendable (any Simulation, Double, Double) -> Void) { (self.now, self.calendar, self.show) = (now, calendar, show) }
     }
     /// What the last second or so cost, in milliseconds.
-    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
+    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, moving = 0.0, piece = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], own: [InstanceID: [Edit]] = [:]
         /// `own`: the damage the app itself shows, by thing. Things it once damaged stay listed, with nothing.
@@ -129,9 +129,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Both sides as measured and as they stand. Waits for a step under way, so only for logs and tests.
     public var muster: (zombies: CrowdWorld.Muster, soldiers: CrowdWorld.Muster)? { queue.sync { (world as? CrowdWorld)?.muster() } }
     /// How long the city took to come alive.
-    public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.first) } }
+    public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), people %.0f ms in pieces of %.0f at most, first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.moving, $0.report.piece, $0.report.first) } }
     /// Costs since the last call.
-    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(told: b.report.told, built: b.report.built, first: b.report.first, recalled: b.report.recalled, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
+    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(told: b.report.told, built: b.report.built, moving: b.report.moving, piece: b.report.piece, first: b.report.first, recalled: b.report.recalled, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
 
     // MARK: The beat
 
@@ -158,6 +158,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             let recalled = (world as? CrowdWorld)?.recalled ?? false; kept = recalled ? old?.prints ?? [] : []; unsaved = !recalled || changed?.isEmpty == false
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
+        if let w = world as? CrowdWorld, !moveIn(w) {       // What was said meanwhile waits for the first step.
+            inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.left = b.left ?? mail.left }; return }
         if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) } }
         world.focus = mail.focus
         var input = SimInput(truth: truth, cues: mail.cues)
@@ -179,6 +181,14 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             inbox.withLockUnchecked { ($0.homes, $0.claims, $0.sides) = (homes, claims, sides) } }
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
+    }
+    /// The people move in over as many beats as it takes. Without `automatic` nobody waits for a beat, so it is done at once.
+    private func moveIn(_ w: CrowdWorld) -> Bool {
+        guard !w.settled, !truth.machines.isEmpty else { return true }
+        let begun = hooks.now(); var last = begun, piece = 0.0, done = false
+        repeat { done = w.open(truth.machines, work: 20_000); let now = hooks.now(); piece = max(piece, now - last); last = now } while !done && (!automatic || last - begun < Self.dt / 2)
+        inbox.withLockUnchecked { $0.report.moving += (last - begun) * 1000; $0.report.piece = max($0.report.piece, piece * 1000) }
+        return done
     }
     /// Hand changes to the solids, once the bricks around them are there.
     private func take(_ news: [SceneChange]) {
