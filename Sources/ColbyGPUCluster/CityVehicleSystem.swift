@@ -1347,6 +1347,16 @@ struct Edge: Sendable { struct ID: Hashable, Sendable { let dx, dy, offset: Int,
     guard curvature != 0 else { return start.cityShift(heading, s) }
     let h = tangent(s)
     return start.cityShift(.init(dx: h.dy - heading.dy, dy: heading.dx - h.dx), 1 / curvature) }
+  /// The same stretch driven the other way.
+  var reversed: Self { let h = tangent(length)
+    return .init(end, start, reversing: reversing, arc: curvature == 0 ? nil : (.init(dx: -h.dx, dy: -h.dy), 1 / abs(curvature), -length * curvature)) }
+  /// Joins straight stretches that meet at an angle with the arc a car drives.
+  static func rounded(_ edges: [Self], radius: CGFloat = 1.35) -> [Self] { var out: [Self] = []; out.reserveCapacity(edges.count * 2)
+    for var edge in edges where edge.length > 0 {
+      if let last = out.last, last.curvature == 0, edge.curvature == 0, let arc = last.fillet(to: edge, radius: radius) {
+        out[out.count - 1] = .init(last.start, arc.start, reversing: last.reversing); out.append(arc); edge = .init(arc.end, edge.end, reversing: edge.reversing) }
+      out.append(edge) }
+    return out }
   func fillet(to next: Self, radius: CGFloat) -> Self? { let angle = heading.turn(to: next.heading)
     guard reversing == next.reversing, abs(angle) > 0.001, abs(angle) < .pi - 0.001 else { return nil }
     let run = tan(abs(angle) / 2), trim = min(radius * run, length * 0.48, next.length * 0.48)
@@ -1645,7 +1655,7 @@ struct Depot: Sendable {
     // Only one convoy is committed to a strike. Its slot's stagger must not
     // rule out a legal berth on the other side of the approach.
     if points.isEmpty, breach != nil { points = plan(!alternate) }
-    let lanes = points.cityEdges.compactMap { a, b in a == b ? nil : CityPathGraph.Edge(a, b, reversing: false) }
+    let lanes = CityPathGraph.Edge.rounded(points.cityEdges.compactMap { a, b in a == b ? nil : CityPathGraph.Edge(a, b, reversing: false) })
     if lanes.isEmpty && !crews.isEmpty { return lanes }
     recent.withLock { if $0.count >= 128 { $0.removeAll(keepingCapacity: true) }; $0[key] = lanes }
     return lanes }
@@ -1806,7 +1816,7 @@ struct Depot: Sendable {
     if let last = next.last, last.end != lanes[j].end { next.append(.init(last.end, lanes[j].end, reversing: false)) }
     next += lanes[(j+1)...]
     if old.loops { next += lanes[..<edge]; if station > 0 { next.append(lanes[edge].slice(0, station)) } }
-    return checked(.init(edges: next, loops: old.loops), halfWidth: halfWidth) }
+    return checked(.init(edges: CityPathGraph.Edge.rounded(next), loops: old.loops), halfWidth: halfWidth) ?? checked(.init(edges: next, loops: old.loops), halfWidth: halfWidth) }
   func permits(_ route: CityPathGraph.RoundTrip) -> Bool { closures.permits(route.inbound) && closures.permits(route.outbound) }
   func path(centerline: [CGPoint]) -> Path? { guard !centerline.cityEdges.contains(where: { closures.blocks($0, $1) }) else { return nil }
     return checked(.init(network.drivingPath(centerline).inbound)) }
@@ -1887,7 +1897,8 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
         let next: Int, wrap: Bool
         if edge + 1 < path.edges.count { (next, wrap) = (edge + 1, false) } else if path.loops { (next, wrap) = (0, true) } else { break }
         let arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0)
-        if dt != nil { if moved > 0 { break }; if !face(arriving) { break } }
+        // A joint the car can take in this step costs nothing. A sharper one is turned on from a standstill.
+        if dt != nil { if moved > 0, abs(dir.turn(to: arriving)) > budget + 1e-9 { break }; if !face(arriving) { break } }
         if wrap { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { edge = next }
         (s, shift) = (0, dt != nil && reverse != lane.reversing)
         if shift { break }
@@ -2740,14 +2751,14 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       var i = crew.edge, lane = crew.lane, start = crew.position(world.alpha), reach: CGFloat = crew.role.isWalker ? 12 : 54
       while reach > 0 {
         let body = crew.role.isWalker ? start.citySquare(CGFloat(crew.body.kind.trait.radius) + 1) :
-          CityVoxelVehicles.footprint(center: start, heading: CityVehicleHeading(direction: lane.heading).direction, style: style)
-        let end = start.cityShift(lane.heading, min(reach, start.cityDistance(lane.end)))
+          CityVoxelVehicles.footprint(center: start, heading: CityVehicleHeading(direction: start == lane.start ? lane.heading : lane.tangent(crew.s)).direction, style: style)
+        let ahead = start.cityDistance(lane.end), end = ahead > 0 ? start.cityShift(start.cityUnit(to: lane.end), min(reach, ahead)) : start
         result.append(body.union(body.offsetBy(dx: end.x - start.x, dy: end.y - start.y)).cityInset(-0.12))
         reach -= start.cityDistance(end)
         i += step
         guard crew.route.indices.contains(i), reach > 0 else { break }
         let next = crew.route[i]
-        lane = step > 0 ? next : .init(next.end, next.start, reversing: false)
+        lane = step > 0 ? next : next.reversed
         start = lane.start } }
     return result }
   private static func inCorridor(_ pose: (CGPoint, CGVector), style: CityScale.Vehicle, _ corridors: [CGRect]) -> Bool {

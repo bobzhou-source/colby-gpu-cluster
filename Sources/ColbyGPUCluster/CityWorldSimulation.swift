@@ -136,7 +136,7 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         return p.cityDistance(hand) <= reach ? hand : p.cityShift(p.cityUnit(to: hand), reach) }
     func groundHull(_ alpha: Double) -> Locomotion.VehicleHull? {
         guard role.isVehicle, air == nil, phase != .idle else { return nil }
-        return .init(center: position(alpha), heading: lane.heading, style: CityVehicle.roadStyle(forHash: role == .utility ? 7 : 9)) }
+        return .init(center: position(alpha), heading: lane.tangent(prevS + (s - prevS) * alpha), style: CityVehicle.roadStyle(forHash: role == .utility ? 7 : 9)) }
     func forEachDisc(_ visit: (CGPoint, Float) -> Void) {
         let p = position(1), t = body.kind.trait
         visit(p, t.radius)
@@ -158,7 +158,10 @@ struct Crew: Sendable { enum Phase: UInt8 { case idle, rolling, onScene, working
         guard !route.isEmpty else { (phase, since) = (.returning, now); return }
         let p = position(1), i = deployed ? route.count - 1 : edge
         (phase, since, edge) = (.returning, now, i)
-        relane(p, route[i].start) } }
+        // A truck goes back over the very stretch it came by, bends included.
+        let e = route[i]
+        if role.isVehicle, air == nil, lane.start == e.start, lane.end == e.end, s > 0 { (lane, prevS, s) = (e.slice(0, s).reversed, 0, 0) }
+        else { relane(p, e.start) } } }
 struct Crash: Equatable, Sendable { let cell: Int, id: String; var ignites = false, tow: Int8 = -1, crushed = false, point: CGPoint?, step = 0 }
 struct WorldInputs: Equatable, Sendable { var crashes: [Crash] = [], parcels: [WorldState.Parcel] = [], campers: [Int]?, wind: SIMD2<Float>? }
 enum WorldEvent: Equatable, Sendable {
@@ -2130,7 +2133,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if c.role.isVehicle, let first = path.first {
                     if crews.contains(where: { $0.air == nil && $0.role.isVehicle && $0.phase == .rolling &&
                         ($0.edge == 0 || $0.position(1).cityDistance(first.start) < 3) }) { continue }
-                    if c.position(1) != first.start { path.insert(.init(c.position(1), first.start, reversing: false), at: 0) }
+                    if c.position(1) != first.start { path = CityPathGraph.Edge.rounded([.init(c.position(1), first.start, reversing: false)] + path) }
                 }
                 // A failed route or occupied apron must not reserve the incident indefinitely.
                 if engaging, let t = thermal { c.thermal = .init(x: t.center.x, y: t.center.y, z: 8) }
@@ -2168,14 +2171,15 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                             // line from the clear approach instead of driving over them or waiting
                             // for the outbreak to end. The truck must retrace only the edges it drove.
                             let blockedDock = c.phase == .rolling && c.role == .military && c.thermal == nil
-                                && c.edge == c.route.count - 1 && c.edge == prior.edge + 1
+                                && c.route[c.edge...].dropLast().allSatisfy { $0.curvature != 0 } // the last stretch, or the bend into it
+                                && (c.edge == prior.edge + 1 || c.lane.curvature != 0)
                             let people = blocks(motion.table.street) || blocks(motion.table.active, zombies: false)
                             c = prior
                             if people { c.clearing = .hull(hull) }
                             if blockedDock, let stand = c.groundHull(1), routes.permitsStop(stand),
                                blocks(motion.table.active, zombies: true) {
                                 c.clearing = nil
-                                c.route.removeLast(); c.edge = c.route.count; c.prevS = c.s
+                                c.route.removeSubrange((c.edge + 1)...); c.edge = c.route.count; c.prevS = c.s
                                 c.phase = .onScene; c.since = now; c.syncBody() }
                         } } }
                 if c.phase == .idle, c.role.isVehicle { c.lane = c.berth; c.s = 0; c.prevS = 0; c.syncBody() }
