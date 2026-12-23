@@ -83,12 +83,11 @@ public enum FineFigure {
         if sick { for u in 0...11 { for v in 0...9 { for w in d...(d + 3) where [0xFF5C38, ink, Mangle.dried, Mangle.fresh].contains(UInt32(s.clay[f(u, v, w)] & 0xFFFFFF)) { s.cut(f, u...u, v...v, w...w) } } } }
         // From the front hand on a rifle to the elbow behind it is one long box; its far end is the hand.
         let reach = armed ? boxes.first { size($0) == SIMD3(2, 7, 2) && $0.material == .matte } : nil
-        if let reach { let o = Spot(o: corner(reach)); s.tint(o, 10...13, 0...3, 0...3, skin, on: .matte); s.put(o, 14...14, 0...3, 0...3, skin) }
+        if let reach { s.tint(Spot(o: corner(reach)), 10...13, 0...3, 0...3, skin, on: .matte) }
         // Fingers around a cup, with something in it.
         if let c = boxes.first(where: { $0.color == cup && size($0) == SIMD3(2, 2, 2) }) { let o = Spot(o: corner(c)); s.cut(o, 3...3, 0...3, 0...3); s.put(o, 3...3, 0...2, 0...1, skin); s.tint(o, 1...1, 3...3, 1...2, 0x5A3A2A) }
         for b in boxes where size(b).y == 2 && b.material == .matte && corner(b) != corner(h) { let o = Spot(o: corner(b)), n = size(b) &* grain
-            if armed { guard b.color == 0x211E30, size(b) == SIMD3(2, 2, 2) else { continue }; if let reach, corner(reach).x == o.o.x, corner(reach).z == o.o.z { continue }
-                s.tint(o, 0...3, 0...3, 0...3, skin, on: .matte); s.put(o, 4...4, 0...3, 0...3, skin) }
+            if armed { if b.color == 0x211E30, size(b) == SIMD3(2, 2, 2) { s.tint(o, 0...3, 0...3, 0...3, skin, on: .matte) } }
             else if b.color == skin || b.color == Mangle.dried || b.color == Mangle.fresh, sick { claw(&s, o, n) }
             else if b.color == skin { s.tint(o, 0...3, 1...1, (n.x / 2)...(n.x - 1), mix(skin, ink, 0.35)) } }
         if armed { rifle(&s, gun) }
@@ -98,7 +97,8 @@ public enum FineFigure {
     static func lying(_ boxes: [Box]) -> [Box] { var s = Sculptor(clay: Clay(boxes)); guard let h = boxes.first(where: { skins.contains($0.color) && size($0) == SIMD3(6, 6, 5) }) else { return s.clay.boxes() }
         let d = size(h).z * grain, o = corner(h), f = Spot(o: SIMD3(o.x, o.y + 11, o.z), u: SIMD3(0, -1, 0), v: SIMD3(1, 0, 0), w: SIMD3(0, 0, 1))
         s.cut(f, 0...11, 6...7, d...(d + 3)) // the hair starts behind the brow, or it would hide the face
-        face(&s, f, d - 1, skin: h.color); return s.clay.boxes() }
+        if h.color == 0xBDF55A { face(&s, f, d - 1, skin: h.color) } else { for u in [1, 8] { s.put(f, u...(u + 2), 4...4, d - 1...d - 1, ink) }; s.put(f, 4...7, 1...2, d - 1...d - 1, ink) } // eyes shut, mouth open
+        return s.clay.boxes() }
 
     /// Two eyes and a hint of a mouth; the sick glare and show their teeth. A face is 12 wide and 12 high, `w` its front.
     private static func face(_ s: inout Sculptor, _ f: Spot, _ w: Int, skin: UInt32) { let sick = skin == 0xBDF55A

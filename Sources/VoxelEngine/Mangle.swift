@@ -39,7 +39,7 @@ public enum Mangle {
         func side(_ k: Float, _ a: Float, _ b: Float) -> ClosedRange<Float> { k > 0 ? a...b : -b...(-a) }
         func noArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut(-far...far, r, (w - 1)...(h + 6)); c.add(l - 1, k > 0 ? 3 + sy : -4 + sy, w + 4, 3, 1, 3, flesh); c.add(l, k > 0 ? 4 + sy : -5 + sy, w + 5, 1, 1, 1, bone); c.tint((l - 3)...(l + 3), side(k, 1 + k * sy, 3.1 + k * sy), (w + 1)...(w + 6), flesh) }
         func boneArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut((l + 1)...far, r, (w - 1)...(h + 6)); c.add(l + 1, k > 0 ? 4 + sy : -5 + sy, w + 5, 9, 1, 1, bone); c.add(l + 1, k > 0 ? 3 + sy : -5 + sy, w + 4, 1, 2, 3, flesh)
-            for f in 0..<3 { c.add(l + 9, (k > 0 ? 3 : -6) + sy + Float(f) * 1.5, w + 4, 3, 0.8, 1, bone) } }
+            for f in 0..<3 { c.add(l + 9, (k > 0 ? 3 : -6) + sy + Float(f) * 1.5, w + 4, 2, 0.8, 1, oldBone) } }
         func boneLeg(_ k: Float) { c.tint(-far...far, side(k, 0.9, 3.1), 2...(w - 2), bone); c.cut(-far...far, side(k, 2, 3.2), 2...(w - 3)); c.tint(-far...far, side(k, 0.9, 3.1), (w - 3)...(w - 1), flesh) }
         func hole() { c.tint((mid - 3)...(l + 3), -3...3, w...(w + 6), flesh); c.cut(-far...far, -2...2, (w + 1)...(w + 5)); c.add(mid - 1, -1, w, 2, 2, 6, bone); c.add(mid - 1, -2, w - 3, 1, 1, 4, gut); c.add(mid + 1, 1, w - 4, 1, 1, 5, gutDark) }
         func ribs() { let y0 = -3 + sy; c.cut(l...(l + 2.1), y0...(y0 + 6), (w + 2)...top); c.add(l - 1, y0, w + 2, 1, 6, top - w - 2, deep); c.add(l, -1 + sy, w + 3, 1, 2, 2, fresh)
