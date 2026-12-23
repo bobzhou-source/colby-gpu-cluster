@@ -53,10 +53,11 @@ import simd
         for (k, gigabytes) in Self.waiting.enumerated() { let b = blocks[0].footprint
             life.play(.soldiers(at: [Float(b.midX) + 17, Float(b.maxY) + 3 + Float(k - 1) * 6, 0], facing: [-1, 0], count: gigabytes)) } }
 
-        var edits = 0, steps: [Double] = [], slow: [(Double, String)] = [], given = 0, struck = 0, from = pulse == nil ? 5.0 : 0, mid = near, wrong = 0; _ = life.report()
+        var edits = 0, steps: [Double] = [], slow: [(Double, String)] = [], given = 0, struck = 0, from = pulse == nil ? 5.0 : 0, mid = near, wrong = 0, parts: [[Double]] = [[], [], [], []]; _ = life.report()
         let crowd = Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld; crowd?.timed = true
         // The driver's own report runs on the clock turned by hand, so the time is taken here: one step with its bricks and its rows for the GPU.
         func advance(to t: Double) { clock.withLock { $0 = t }; let began = CACurrentMediaTime(); life.catchUp(); let ms = (CACurrentMediaTime() - began) * 1000; steps.append(ms)
+            if let q = crowd?.phases { for (k, v) in [q.fight, q.life, q.paths, q.move].enumerated() { parts[k].append(v) } }
             if ms > 8 { slow.append((ms, String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")")) }; given = 0; struck = 0
             // Whatever the fight does, both sides are what the pulse says.
             if let pulse, let m = life.muster { let z = pulse.held.reduce(0) { $0 + $1.gigabytes }, s = pulse.waiting.reduce(0) { $0 + $1.gigabytes }
@@ -71,7 +72,7 @@ import simd
                 if !told, from >= 20 { told = true; print("BATTLE after 20 s: \(busy.count) soldiers have fired or taken cover, \(near.count) shots, \(w.sides.posts.count) posts, \(w.life.tally)") }
                 if first == nil, let p = near.first { first = p; print(String(format: "BATTLE first shot after %.1f s at %.0f, %.0f", from, p.x, p.y)) }
                 if Int((from * 30).rounded()) % 150 == 0, let m = life.muster { print("BATTLE standing after \(Int(from.rounded())) s: \(m.zombies.shown - m.zombies.lying) of \(m.zombies.shown) zombies, \(m.soldiers.shown - m.soldiers.lying) of \(m.soldiers.shown) soldiers") } }
-            XCTAssertNotNil(first, "nobody met anybody"); 
+            XCTAssertNotNil(first, "nobody met anybody")
             // Where most of the latest shots are, not wherever the very last one fell.
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
@@ -102,6 +103,7 @@ import simd
         let end = life.report()
         print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; one step with bricks and rows, two threads: median %.2f p95 %.2f worst %.2f ms",
                      people, end.population, edits, seconds, steps[steps.count / 2], steps[steps.count * 95 / 100], steps.last!))
+        for (name, all) in zip(["fight", "life", "paths", "move"], parts) { let v = all.sorted(); if !v.isEmpty { print(String(format: "BATTLE part \(name): median %.3f p95 %.3f worst %.2f ms", v[v.count / 2], v[v.count * 95 / 100], v.last!)) } }
         print("BATTLE steps over 8 ms: \(slow.count) of \(steps.count)"); for l in slow.sorted(by: { $0.0 > $1.0 }).prefix(12) { print("BATTLE slow " + l.1) }
         if pulse == nil { XCTAssertGreaterThan(end.population, people) }; XCTAssertEqual(wrong, 0, "steps on which a side was not what the pulse says")
     }
