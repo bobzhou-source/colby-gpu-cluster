@@ -95,13 +95,13 @@ final class TrafficTests: XCTestCase {
     }
 
     /// Two junctions with less than a car's length to wait between them: a car that turned off at the first
-    /// must not run into the second while the traffic there has its green.
+    /// must not run into the second while the traffic there has its green. Whoever is on a junction has been let in.
     func testCarsTakeCloseJunctionsWithoutWedging() {
         let control = self.control, lines = control.approaches, start = Date(timeIntervalSinceReferenceDate: 0)
         func isAcross(_ a: CGVector, _ b: CGVector) -> Bool { abs(a.dot(b)) < 0.1 }
         func lane(_ points: [CGPoint]) -> Locomotion.Lane {
             .init(path: .init(.init(points.map { ($0.x, $0.y) })), style: .sedan, cruise: 3.4, start: .distantPast) }
-        var driven = 0, touched: Set<String> = [], stuck: Set<String> = []
+        var driven = 0, touched: Set<String> = [], stuck: Set<String> = [], unasked: Set<String> = []
         for second in lines {
             let way = second.direction
             guard let first = lines.first(where: { a in let d = a.stopLine.toward(second.stopLine)
@@ -119,6 +119,9 @@ final class TrafficTests: XCTestCase {
                             let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
                                                         at: start + offset + Double(n) / 12, dt: 1 / 12)
                             for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
+                            for (id, car) in zip(["a", "b"], cars) where !car.finished { for j in [first.control, second.control] {
+                                let x = control.controls[j].intersection, p = car.position
+                                if abs(p.x - x.point.x) < x.verticalHalf, abs(p.y - x.point.y) < x.horizontalHalf, state.owners[j]?.driver != id { unasked.insert("\(id): \(name)") } } }
                             if cars.allSatisfy({ !$0.finished }), trafficBodiesOverlap(cars[0].position, cars[0].heading, cars[0].style.length, cars[0].style.width,
                                                                                        cars[1].position, cars[1].heading, cars[1].style.length, cars[1].style.width) { touched.insert(name) }
                         }
@@ -128,6 +131,7 @@ final class TrafficTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(driven, 0, "the city has no such pair")
+        XCTAssertEqual(unasked.count, 0, "on a junction without a claim: \(unasked.sorted().prefix(3))")
         XCTAssertEqual(touched.count, 0, "cars driving through each other: \(touched.sorted().prefix(3))")
         XCTAssertEqual(stuck.count, 0, "somebody waits for ever: \(stuck.sorted().prefix(3))")
     }
