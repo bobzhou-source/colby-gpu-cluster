@@ -9,7 +9,7 @@ import simd
 /// The real city with its traffic and its people in one space.
 @MainActor final class OneSpaceCityTests: XCTestCase {
     /// The city as the app runs it, with a clock turned by hand: traffic hears where people stand, people hear where the cars are.
-    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, var sample: CityPalette.Sample
+    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot; var sample: CityPalette.Sample
         let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, storm = false
         var life: SimDriver { feeder.life }
         @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
