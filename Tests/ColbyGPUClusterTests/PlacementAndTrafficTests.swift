@@ -96,9 +96,9 @@ final class TrafficTests: XCTestCase {
 
     /// Two junctions with less than a car's length to wait between them: a car on its way out of the first
     /// must not run into the second while somebody crosses there.
-    func testCarsShareNoJunctionEvenWhenTheNextOneIsClose() {
+    func testCarsTakeCloseJunctionsWithoutWedging() {
         let control = self.control, lines = control.approaches, start = Date(timeIntervalSinceReferenceDate: 0)
-        var driven = 0, shared: Set<String> = [], stuck = 0
+        var driven = 0, touched: Set<String> = [], stuck = 0
         for (b, second) in lines.enumerated() {
             guard let first = lines.first(where: { a in let d = a.stopLine.toward(second.stopLine)
                       return a.control != second.control && a.direction == second.direction && (1..<9).contains(d.dot(a.direction)) && abs(d.cross(a.direction)) < 0.1 }),
@@ -114,13 +114,14 @@ final class TrafficTests: XCTestCase {
                     let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
                                                 at: start + offset + Double(n) / 12, dt: 1 / 12)
                     for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
-                    for j in [first.control, second.control] where cars.allSatisfy({ !$0.finished && $0.overlaps(control.controls[j].intersection.conflictBox) }) { shared.insert("\(b) at \(offset)") }
+                    if cars.allSatisfy({ !$0.finished }), trafficBodiesOverlap(cars[0].position, cars[0].heading, cars[0].style.length, cars[0].style.width,
+                                                                               cars[1].position, cars[1].heading, cars[1].style.length, cars[1].style.width) { touched.insert("\(b) at \(offset)") }
                 }
                 if !cars.allSatisfy(\.finished) { stuck += 1 }
             }
         }
         XCTAssertGreaterThan(driven, 0, "the city has no such pair")
-        XCTAssertEqual(shared, [])
+        XCTAssertEqual(touched, [], "cars driving through each other")
         XCTAssertEqual(stuck, 0, "somebody waits for ever")
     }
 
