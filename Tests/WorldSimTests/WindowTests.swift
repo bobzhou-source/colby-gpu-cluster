@@ -1,6 +1,6 @@
 import XCTest
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 final class WindowTests: XCTestCase {
@@ -107,6 +107,31 @@ final class WindowTests: XCTestCase {
                 // Glass is at the point, and nothing just beyond it.
                 let e = SIMD3(out.x, out.y, 0); XCTAssertTrue(s.isSolid(p.at - e * 0.01 + [0, 0, 0.1])); XCTAssertFalse(s.isSolid(p.at + e * 0.04 + [0, 0, 0.1]))
                 let q = SIMD2(p.at.x - 20, p.at.y - 30), side = out == front ? SIMD2(out.y, -out.x) : SIMD2(-out.y, out.x); XCTAssertEqual(simd_dot(q, side) * 36, along, accuracy: 0.01) } }
+    }
+
+    /// Through the driver, on bricks: what is drawn at a window is the last thing told about it, survives the app sending the whole city again,
+    /// and is gone when the glass is whole.
+    func testTheDriverDrawsWhatHappenedAtTheWindows() throws {
+        final class Log: @unchecked Sendable { var time = 0.0; weak var world: CrowdWorld? }; let log = Log(), box = BoxWorld()
+        var hooks = SimDriver.Hooks(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.world = w as? CrowdWorld }); hooks.dress = { p, look in ("\(look)", [Box(low: .zero, high: [1, 1, 1], color: 0, material: .wood)]) }
+        let d = SimDriver(hooks, solids: SolidWorld(bake: nil), automatic: false), glass = panes(box); var drawn: [InstanceID: ModelID] = [:], seen = Set<ModelID>()
+        func look() { for c in d.drain() { switch c { case let .put(id, i) where id >= SimDriver.panes: drawn[id] = i.model; seen.insert(i.model); case let .remove(id): drawn[id] = nil; default: break } } }
+        func beat(_ n: Int) { for _ in 0..<n { log.time += SimDriver.dt; d.beat(); look() } }
+        // The halls as they are, with glass let into their own models.
+        let city = BrickSolidsTests.city(box).map { c -> SceneChange in
+            guard case let .define(m, boxes) = c, let id = InstanceID(m.dropFirst()), id < 40 else { return c }; let o = box.boxes.filter { $0.instance == id }.reduce(SIMD3<Float>(repeating: 999)) { simd_min($0, $1.low) }
+            return .define(m, boxes + glass.filter { $0.instance == id }.map { p in let a = ((p.at - o) * 36).rounded(.toNearestOrEven); return Box(low: a - [11, 1, 0], high: a + [11, 0, 32], color: 0x88AACC, material: .glass) }) }
+        d.post(city, whole: true); var t = town(box, 1200, atWork: 18); d.tell(t)
+        d.settle(on: .init(low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41)); d.show(); beat(5)
+        let w = try XCTUnwrap(log.world), doors = w.staff.indices.filter { w.staff[$0].door >= 0 }
+        t.held = doors.prefix(2).map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 160, mine: false) }; d.tell(t); var n = 0
+        while n < 6000, w.windows.tally.burst < 4 { beat(1); n += 1 }
+        XCTAssertGreaterThanOrEqual(w.windows.tally.burst, 4); XCTAssertEqual(w.windows.book.sites.count, glass.count)
+        func want() -> [InstanceID: ModelID] { Dictionary(uniqueKeysWithValues: (0..<Windows.most).filter { w.windows.slots[$0].told != .whole }.map { (SimDriver.panes + UInt64($0), "\(w.windows.slots[$0].told)") }) }
+        XCTAssertEqual(drawn, want()); XCTAssertTrue(seen.isSuperset(of: ["cracked", "broken"]))
+        // The source of the scene starts over: the renderer loses everything it had.
+        drawn = [:]; d.post(city, whole: true); look(); XCTAssertEqual(drawn, want()); XCTAssertFalse(drawn.isEmpty)
+        t.held = []; d.tell(t); beat(9000); XCTAssertEqual(drawn, [:]); XCTAssertEqual(w.windows.used, 0)
     }
 
     /// Steps of a fight at the windows ask for no memory.
