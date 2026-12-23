@@ -59,6 +59,7 @@ import simd
     /// TEST SCENARIO, NOT CLUSTER DATA. Pictures: a street of an ordinary day, a car that an outbreak invented here has caught, a giant called for the picture.
     func testPicturesOfOneSpace() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_ONE_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_ONE_OUT") }
+        setvbuf(stdout, nil, _IOLBF, 0)
         let out = URL(fileURLWithPath: folder), parts = Set((ProcessInfo.processInfo.environment["CGC_ONE_PARTS"] ?? "street,car,giant").split(separator: ",").map(String.init)), stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
         let size = CGSize(width: 560, height: 380), scale: CGFloat = 2
         func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String) throws {
@@ -84,7 +85,7 @@ import simd
             let picked = moving().sorted { crowded($0, 14) > crowded($1, 14) }.prefix(5).map { w.movers.bodies[$0] }
             for b in picked { let p = b.world([b.half.x + 5, 0]); print("ONE outbreak ahead of a \(b.kind) at \(b.at)"); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 45)) }
             var taken: [String: Int] = [:]
-            for n in 0..<4500 { city.beat()
+            for n in 0..<4500 where taken["dragged", default: 0] < 3 || taken["held"] == nil || taken["tipped"] == nil && n < 3000 { city.beat()
                 func take(_ name: String, _ p: SIMD3<Float>, _ zoom: CGFloat = 15) throws { guard taken[name, default: 0] < 3 else { return }; taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, p, zoom, "\(name)-\(taken[name]!)", note) }
                 for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car != 0, let m = w.movers.index(s.car) else { continue }; let b = w.movers.bodies[m]
                     if s.stage == .hauling, s.fists > 0, [50, 95].contains(s.work) { try take("dragged", b.at) } }
