@@ -204,7 +204,7 @@ final class Windows {
             if s.high, s.isManned, !s.pushed { guard s.crew < s.room, let q = seat(s) else { mark("hereFull"); return false }; slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; mark("joined"); return true }
             guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { mark("hereStage"); return false } }
         else if at.spare < 0 { mark("noSpare"); return false }
-        guard at.house < Self.perHouse else { mark("house"); return false }
+        // A climber on his way to the roof is not turned away because the ground floor of the same house is busy.
         let to = p - site.pane.at.xy, side: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1, room = seats(f, site, side, from: p); guard room != 0 else { mark("noSeat"); return false }
         let k = at.here >= 0 ? at.here : at.spare
         take(f, w, i, k, site, foot: SIMD3(p.x, p.y, life.minds[i].post.y), side: side, seats: room); hang(f, life, i, k, 0, foot: life.minds[i].post.y); tally.turned += 1; return true

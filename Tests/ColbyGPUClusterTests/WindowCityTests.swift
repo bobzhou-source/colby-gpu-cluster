@@ -23,9 +23,13 @@ import simd
         let w = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
         var t = 0.0; func beat() { t += 1.0 / 30; let now = t; clock.withLock { $0 = now }; life.catchUp() }
         for _ in 0..<60 { beat() }
-        // At the doors of the fullest machines.
-        for k in w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4) { let at = w.spots[w.staff[k].door].at
+        // At the doors of the fullest machines, and of those with people on their roofs.
+        let busiest = w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4)
+        for k in busiest { let at = w.spots[w.staff[k].door].at
             print("WINDOW \(w.staff[k].inside) inside machine \(k), door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
+        let homes = w.residency()
+        for k in homes.indices.filter({ homes[$0].roof > 0 && w.staff[$0].door >= 0 && !busiest.contains($0) }).sorted(by: { homes[$0].roof > homes[$1].roof }).prefix(2) { let at = w.spots[w.staff[k].door].at
+            print("WINDOW machine \(k) has \(homes[k].roof) on its roof, \(w.staff[k].inside) inside; door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
             feeder.step(input(t)); stage.apply(feeder.take())
@@ -58,8 +62,7 @@ import simd
         for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
             if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: SIMD2(s.point(Windows.hold).x, s.point(Windows.hold).y)).nonzeroBitCount }.max()! }
                 print("WINDOW \(high.count) further up; places on the wall 0, 1, 2, 3 at \((0...3).map { k in room.filter { $0 == k }.count })")
-                let seen = w.windows.book.sites.filter { w.staff[Int($0.machine)].inside > 0 && isSeen($0) && w.frame.solids.support($0.point(1.2)).z > $0.pane.at.z - 0.9 }; print("WINDOW \(w.windows.book.sites.count) windows known, \(seen.count) of them low and in plain view")
-                for s in stride(from: 0, to: seen.count, by: max(1, seen.count / 6)) { let p = seen[s].point(1.4); life.play(.outbreak(at: [p.x, p.y, w.frame.solids.support(p).z], count: 30)) } }
+                for k in 0..<w.staff.count where w.roofs.view.count[k] > 0 { print("WINDOW machine \(k): \(w.roofs.view.count[k]) roof places, \(w.roofs.prey[k]) on the roof, \(w.staff[k].inside) inside, door \(w.staff[k].door)") } }
             // One window from the first crack to the street, five pictures; begun again elsewhere if it ends another way.
             if want("strip") {
                 if film == nil { for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, !s.high, s.look == .cracked, s.fists > 2, isSeen(s.site, side: s.side) { film = (k, s.serial, 0); break } } }
