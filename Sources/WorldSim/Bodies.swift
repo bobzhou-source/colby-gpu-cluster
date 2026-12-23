@@ -161,7 +161,7 @@ extension Life {
         let face = f.facing(i), left = SIMD2(-face.y, face.x), lies = had & Mind.legs != 0 || tall(i, c) < 0.3 && c.posture[i] != .dead
         let (aside, up): (Float, Float) = switch part { case .head: (0, 0.56); case .leftArm: (0.13, 0.4); case .rightArm: (-0.13, 0.4); case .leftLeg: (0.06, 0.16); case .rightLeg: (-0.06, 0.16); case .waist: (0, 0.4) }
         let q = c.place[i] + left * aside, at = SIMD3(q.x, q.y, c.height[i] + (lies ? 0.1 : up))
-        w.note(.severed(f.id(i), part: part, at: at, velocity: velocity))
+        remark(w, .severed(f.id(i), part: part, at: at, velocity: velocity), 180)
         if limbCount == Self.maxLimbs {
             var old = 0; for k in 1..<limbCount where limbs[k].rest > limbs[old].rest { old = k }
             bury(w, old)

@@ -5,7 +5,7 @@ import VoxelEngine
 extension Life {
     /// Steps from raising the arms to contact, after a miss or a blow, from grip to bite, and lying in wait before turning.
     static let windup = 10, recovery = 15, bite = 24
-    /// Of a hundred who are bitten while one holds them, how many go to the ground; what a bite does to them there; of a hundred
+    /// Of a hundred who are bitten while one holds them, how many go to the ground; what a bite does to a soldier there; of a hundred
     /// tries, how many shake one pair of hands off.
     static let falling: UInt64 = 85, teeth = 80, freed = 22
     static let arm: Float = 0.5, hold: Float = 0.62
@@ -96,7 +96,7 @@ extension Life {
         // Those who stand for a gigabyte turn nobody and are not turned: their number is measured.
         if f.c.infection[j] == 0, w.sides.group(i, f.c.generation[i]) == nil, w.sides.group(j, f.c.generation[j]) == nil { f.c.infection[j] = 1 }
         let to = f.c.place[j] - f.c.place[i], far = simd_length(to), z = f.c.height[j] + (minds[j].has(Mind.pinned) ? 0.14 : 0.48)
-        hurt(f, w, j, minds[j].has(Mind.pinned) ? Self.teeth : 45, push: .zero, .bite, at: SIMD3(f.c.place[j].x, f.c.place[j].y, z), along: far > 0.01 ? SIMD3(to.x, to.y, 0) / far : [0, 0, -1])
+        hurt(f, w, j, minds[j].has(Mind.pinned) && Self.isArmed(f.c.kind[j]) ? Self.teeth : 45, push: .zero, .bite, at: SIMD3(f.c.place[j].x, f.c.place[j].y, z), along: far > 0.01 ? SIMD3(to.x, to.y, 0) / far : [0, 0, -1])
         minds[i].bleed(3)
         guard f.c.posture[j] != .dead, minds[j].act == .held else { letGo(f, i); begin(f, i, .recover, Self.recovery * 2); return }
         // Down they go together, and it does not let go again by itself.
@@ -116,7 +116,7 @@ extension Life {
         f.grid.near(c.place[i], Self.hold) { k in
             guard minds[k].act == .grabbing, Int(minds[k].target) == i, minds[k].targetGeneration == c.generation[i] else { return true }
             let away = c.place[k] - c.place[i], l = simd_length(away)
-            begin(f, k, .stagger, down ? 30 : 18); c.posture[k] = .staggered; order(f, k, .zero)
+            reel(f, k, down ? 30 : 18)
             c.velocity[k] += (l > 0.01 ? away / l : f.apart(k, i)) * 1.6
             return true
         }
@@ -135,8 +135,16 @@ extension Life {
         c.posture[i] = .crawling
         guard minds[i].act == .none else { return }
         if (f.step &+ UInt64(i)) & (Frame.think - 1) == 0 || !c.flags[i].contains(.ordered) {
-            let (way, _) = f.hunt(i, c.place[i], c.height[i], f.traits[Int(c.kind[i].rawValue)], 0.5), gone = (minds[i].marks & Mind.arms).nonzeroBitCount
-            order(f, i, way * (gone == 0 ? 0.34 : gone == 1 ? 0.2 : 0.07)); f.turn(i, way, 0.5)
+            var (way, _) = f.hunt(i, c.place[i], c.height[i], f.traits[Int(c.kind[i].rawValue)], 0.5), gone = (minds[i].marks & Mind.arms).nonzeroBitCount
+            // The scent is too coarse for the last few arm's lengths: whom it can see it crawls at.
+            let p = c.place[i]; var near: Float = 3
+            f.grid.near(p, 3) { j in
+                guard Self.isPerson(c.kind[j]), side(f, j) != 1, !c.flags[j].contains(.limp), abs(c.height[j] - c.height[i]) < 0.6 else { return true }
+                let to = c.place[j] - p, d = simd_length(to); if d < near, d > 0.05 { near = d; way = to / d }
+                return true
+            }
+            // The last stretch is a lunge: people keep each other at a distance that creeping never closes.
+            order(f, i, way * (gone == 0 ? 0.34 : gone == 1 ? 0.2 : 0.07) * (near < 1 ? 2.2 : 1)); f.turn(i, way, 0.5)
         }
         // Stroke by stroke, however little it gets on.
         c.stride[i] &+= 900
@@ -150,7 +158,7 @@ extension Life {
         guard far < Self.arm, far > 0.02, isOpen(f, i, j) else { return }
         begin(f, i, .shove, 9); c.posture[i] = .striking
         hurt(f, w, j, 55, push: to / far * 2.2, .crush)
-        if c.posture[j] != .dead { letGo(f, j); begin(f, j, .stagger, 14); c.posture[j] = .staggered; order(f, j, .zero) }
+        if c.posture[j] != .dead { letGo(f, j); reel(f, j, 14) }
     }
 
     // MARK: Against walls
