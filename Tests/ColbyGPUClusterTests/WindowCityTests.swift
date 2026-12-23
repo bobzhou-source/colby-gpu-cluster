@@ -40,28 +40,34 @@ import simd
             print("WINDOW \(name) at \(String(format: "%.1f", t)) s: \(s.stage), \(s.look), out \(s.out), work \(s.work), \(s.fists) at it, sill \(p.z - s.foot.z) up") }
         // Nothing stands between the window and the eye.
         func isSeen(_ s: Site) -> Bool { let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz)); return [Float(0.35), 0.9].allSatisfy { d in let p = s.point(d, 0, 0.3); return w.frame.solids.trace(from: p, to: p + eye * 60) == nil } }
-        var taken: [String: Int] = [:], shot = Set<SIMD3<Float>>(), film: (slot: Int, serial: UInt32, next: Int)? = nil, upper = film, bound = Set<Int>(), turned: [(at: Int, slot: Int, serial: UInt32)] = []
+        var taken: [String: Int] = [:], shot = Set<SIMD3<Float>>(), bound = Set<Int>()
+        var film: (slot: Int, serial: UInt32, next: Int)? = nil, upper: (slot: Int, serial: UInt32, next: Int)? = nil, turned: [(at: Int, slot: Int, serial: UInt32)] = [], turn: (slot: Int, serial: UInt32, next: Int)? = nil
+        func advance(_ m: inout (slot: Int, serial: UInt32, next: Int)?, _ name: String, _ when: [Bool]) throws {
+            guard let f = m, f.next < when.count else { return }
+            let s = w.windows.slots[f.slot]
+            if s.serial != f.serial || s.stage == .left || s.stage == .entering && f.next < when.count - 1 { m = nil }
+            else if when[f.next] { m!.next += 1; try picture(s, "\(name)-\(f.next + 1)") } }
         for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
-            if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: s.point(Windows.hold).xy).nonzeroBitCount }.max()! }
+            if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: SIMD2(s.point(Windows.hold).x, s.point(Windows.hold).y)).nonzeroBitCount }.max()! }
                 print("WINDOW \(high.count) further up; places on the wall 0, 1, 2, 3 at \((0...3).map { k in room.filter { $0 == k }.count })")
                 let seen = w.windows.book.sites.filter { w.staff[Int($0.machine)].inside > 0 && isSeen($0) && w.frame.solids.support($0.point(1.2)).z > $0.pane.at.z - 0.9 }; print("WINDOW \(w.windows.book.sites.count) windows known, \(seen.count) of them low and in plain view")
                 for s in stride(from: 0, to: seen.count, by: max(1, seen.count / 6)) { let p = seen[s].point(1.4); life.play(.outbreak(at: [p.x, p.y, w.frame.solids.support(p).z], count: 30)) } }
             // One window from the first crack to the street, five pictures; begun again elsewhere if it ends another way.
             if film == nil { for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, !s.high, s.look == .cracked, s.fists > 2, isSeen(s.site) { film = (k, s.serial, 0); break } } }
-            if let m = film, m.next < 5 { let s = w.windows.slots[m.slot]
-                if s.serial != m.serial || (s.stage == .left || s.stage == .entering) && m.next < 4 { film = nil }
-                else if [s.stage == .pounded && s.work > 100, s.stage == .opening && s.clock >= 5, s.stage == .hauling && s.work >= 64, s.stage == .hauling && s.work >= 98, s.stage == .left][m.next] { film!.next += 1; try picture(s, "strip-\(m.next + 1)") } }
+            try advance(&film, "strip", [w.windows.slots[film?.slot ?? 0].stage == .pounded && w.windows.slots[film?.slot ?? 0].work > 100, w.windows.slots[film?.slot ?? 0].stage == .opening && w.windows.slots[film?.slot ?? 0].clock >= 5, w.windows.slots[film?.slot ?? 0].stage == .hauling && w.windows.slots[film?.slot ?? 0].work >= 64, w.windows.slots[film?.slot ?? 0].stage == .hauling && w.windows.slots[film?.slot ?? 0].work >= 98, w.windows.slots[film?.slot ?? 0].stage == .left])
             // The same further up, with more than one on the wall.
             if upper == nil { for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, s.high, s.look == .cracked, s.fists > 1, isSeen(s.site) { upper = (k, s.serial, 0); break } } }
-            if let m = upper, m.next < 5 { let s = w.windows.slots[m.slot]
-                if s.serial != m.serial || (s.stage == .left || s.stage == .entering) && m.next < 4 { upper = nil }
-                else if [s.stage == .pounded && s.work > 100, s.stage == .hauling && s.work >= 64, s.stage == .hauling && s.work >= 98, s.stage == .falling && s.clock >= 8, s.stage == .entering && s.clock >= 22 || s.stage == .left][m.next] { upper!.next += 1; try picture(s, "upper-\(m.next + 1)") } }
-            // Those who were on their way to a roof and turned aside, half a second later.
+            try advance(&upper, "upper", [w.windows.slots[upper?.slot ?? 0].stage == .pounded && w.windows.slots[upper?.slot ?? 0].work > 100, w.windows.slots[upper?.slot ?? 0].stage == .hauling && w.windows.slots[upper?.slot ?? 0].work >= 64, w.windows.slots[upper?.slot ?? 0].stage == .hauling && w.windows.slots[upper?.slot ?? 0].work >= 98, w.windows.slots[upper?.slot ?? 0].stage == .falling && w.windows.slots[upper?.slot ?? 0].clock >= 8, w.windows.slots[upper?.slot ?? 0].stage == .entering && w.windows.slots[upper?.slot ?? 0].clock >= 22 || w.windows.slots[upper?.slot ?? 0].stage == .left])
+            // Those who were on their way to a roof and turned aside: one still half a second later, and the first of them from crack to haul.
             let c = w.store.columns; for i in bound where c.flags[i].contains(.alive) && w.life.isOnWall(w.frame, i) && !RoofView.isUp(c.goal[i]) { let k = Int(w.life.minds[i].target); turned.append((n + 15, k, w.windows.slots[k].serial)) }
             bound = Set((0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.life.isOnWall(w.frame, $0) && RoofView.isUp(c.goal[$0]) })
-            for u in turned where u.at == n && taken["turned", default: 0] < 4 { let s = w.windows.slots[u.slot]; if s.serial == u.serial, isSeen(s.site) { taken["turned", default: 0] += 1; try picture(s, "turned-\(taken["turned"]!)") } }
+            for u in turned where u.at == n { let s = w.windows.slots[u.slot]; guard s.serial == u.serial, isSeen(s.site) else { continue }
+                if turn == nil { turn = (u.slot, u.serial, 0) }
+                if taken["turned", default: 0] < 4 { taken["turned", default: 0] += 1; try picture(s, "turned-\(taken["turned"]!)") } }
+            try advance(&turn, "turn", [w.windows.slots[turn?.slot ?? 0].stage == .pounded && w.windows.slots[turn?.slot ?? 0].work > 100, w.windows.slots[turn?.slot ?? 0].stage == .opening && w.windows.slots[turn?.slot ?? 0].clock >= 5, w.windows.slots[turn?.slot ?? 0].stage == .hauling && w.windows.slots[turn?.slot ?? 0].work >= 98])
             for k in 0..<Windows.most { let s = w.windows.slots[k]; var name: String?
                 switch s.stage {
+                case .pounded where s.high && s.fists >= 3: name = "three"
                 case .pounded where s.high && s.look == .cracked && s.fists > 1: name = "hanging"
                 case .hauling where s.high && s.work >= 100 && s.fists > 1: name = "over-the-edge"
                 case .falling where s.clock == 9: name = "falling"
@@ -73,7 +79,7 @@ import simd
                 case .left where s.look == .broken: name = "broken"
                 default: break }
                 if let name, taken[name, default: 0] < 3, isSeen(s.site), !shot.contains(s.site.pane.at) || taken[name] == nil { shot.insert(s.site.pane.at); taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
-            if taken["pulled", default: 0] == 3, film?.next == 5, upper?.next == 5, taken.count == 10 || n > 2400 { break } }
-        print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0)
+            if n > 2400 || film?.next == 5 && upper?.next == 5 && turn?.next == 3 && taken["pulled", default: 0] == 3 && taken["three", default: 0] > 0 && taken["turned", default: 0] > 0 { break } }
+        print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0); XCTAssertGreaterThan(taken["turned", default: 0], 0, "nobody turned aside to a window"); XCTAssertGreaterThan(taken["three", default: 0], 0, "never three at an upper window")
     }
 }
