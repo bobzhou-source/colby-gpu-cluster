@@ -29,7 +29,7 @@ import simd
         let w = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2), c = w.store.columns; w.drive(feed.movers, over: 0); w.step(.init(truth: truth))
         func beat(_ n: Int) { city.t += 1.0 / 30; if n % 5 == 0 || n % 5 == 2 { let road = w.road; city.old.watch(road); feed.road = road; let changes = feed.update(city.input()); for u in solids.uncut(about: changes) { u.cut() }; solids.apply(changes); w.drive(feed.movers, over: 1.0 / 12) }
             solids.tick(); w.step(.init(truth: truth)) }
-        var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, went: Float = 0, cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
+        var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, found = "", went: Float = 0, cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
         let people = w.population
         for n in 0..<18_000 { beat(n); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
             for case let .edit(id, e) in w.events { XCTFail("the quiet city was damaged at \(n): \(id) \(e)") }
@@ -39,9 +39,9 @@ import simd
                 if b.isBlocked { met += 1 } }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
-                    let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; print("ONE inside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
+                    let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; found += ("\ninside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
         print("ONE ten minutes: \(cars.count) cars went \(went), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)")
-        XCTAssertEqual(inside, 0); XCTAssertEqual(w.population, people)
+        XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
     }
 
     /// TEST SCENARIO, NOT CLUSTER DATA. Pictures: a street of an ordinary day, a car that an outbreak invented here has caught, a giant called for the picture.

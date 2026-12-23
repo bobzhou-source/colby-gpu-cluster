@@ -153,7 +153,7 @@ final class Movers {
     private var spare: UnsafeMutablePointer<Body>
     private let starts: UnsafeMutablePointer<UInt16>, members: UnsafeMutablePointer<UInt16>, low: SIMD2<Float>, width, depth: Int
     private static let listed = 16_000
-    private var isMoving = false
+    private var isMoving = false, hasKaiju = false
     struct Tally: Equatable { var ranOver = 0, crushed = 0, stopped = 0, held = 0, fled = 0, hid = 0, tipped = 0, mended = 0 }
     private(set) var tally = Tally()
 
@@ -175,11 +175,12 @@ final class Movers {
 
     /// `list` in the order of its numbers. They get there `steps` steps from now.
     func tell(_ list: [Mover], steps: Int) {
-        var i = 0, n = 0; let left = Int32(max(1, steps))
+        var i = 0, n = 0; let left = Int32(max(1, steps)); hasKaiju = false
         for m in list { guard n < Self.most else { break }
             while i < count, bodies[i].id < m.id { i += 1 }
             var b = Body(); let known = i < count && bodies[i].id == m.id
             if known { b = bodies[i] }
+            if m.kind == .foot { hasKaiju = true }
             b.id = m.id; b.kind = m.kind; b.half = m.half; b.tall = m.tall
             if m.kind == .foot || m.kind == .paw { b.landed = b.landed || known && !b.isStill && m.isStill }
             else if !known || b.isStill && !m.isStill && b.out == 0 && b.aboard == 0 { b.aboard = m.isStill || !b.isCar ? 0 : 1 + Int32(Keyed.mix(m.id) & 1) }
@@ -239,6 +240,13 @@ final class Movers {
 
     /// How high above the ground it hovers.
     private func aloft(_ b: Body, _ ground: Footing.View) -> Float { let n = ground.node(ground.cellOf([b.at.x, b.at.y]), b.at.z); return n < 0 ? .infinity : b.at.z - Float(ground.z[n]) }
+
+    /// The leg of the kaiju nearest to `p`, as high up as a soldier would aim. The golem is on their side.
+    func leg(near p: SIMD2<Float>, within r: Float) -> SIMD3<Float>? {
+        guard hasKaiju else { return nil }
+        var best: SIMD3<Float>?, near = r
+        for k in 0..<count where bodies[k].kind == .foot { let b = bodies[k], d = simd_distance(SIMD2(b.at.x, b.at.y), p); if d < near { near = d; best = b.at + [0, 0, b.tall * 0.7] } }
+        return best }
 
     // MARK: What they do to people
 

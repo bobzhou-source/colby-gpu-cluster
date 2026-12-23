@@ -78,7 +78,7 @@ extension Life {
             }
             guard act == .none else { continue }
             if (f.step &+ UInt64(i)) & 7 == 0 { seek(f, i) }
-            guard let j = target(f, i) else { minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
+            guard let j = target(f, i) else { if menace(f, w, i) { continue }; minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
             let arm = Arm.of(c.kind[i]), to = c.place[j] - c.place[i], far = simd_length(to)
             guard far < Arm.range + 2 else { minds[i].target = -1; continue }
             let moving = c.wish[i] != .zero
@@ -133,7 +133,23 @@ extension Life {
         let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), high = tall(j, c)
         // At the chest; from near by and with a steady hand often at the head, which is all that stops the horde for good.
         let calm = !moving && far > 4 && far < 9 && minds[i].suppression < 60 && draw(f, i, 10) % 100 < Self.headAim
-        let aim = SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, reach = simd_length(aim)
+        shoot(f, w, i, arm, from: muzzle, tip, SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, far, moving)
+    }
+
+    /// Nobody of the horde in sight, but a kaiju: they fire at its legs.
+    private func menace(_ f: Frame, _ w: CrowdWorld, _ i: Int) -> Bool {
+        let c = f.c, p = c.place[i]; guard side(f, i) == 0, let leg = w.movers.leg(near: p, within: Arm.range * f.sight) else { return false }
+        let eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle), to = SIMD2(leg.x, leg.y) - p, far = simd_length(to), moving = c.wish[i] != .zero
+        guard far > 3, f.solids.trace(from: eye, to: leg) == nil else { return false }
+        f.turn(i, to, 0.45); if !moving { if c.posture[i] != .aiming { c.stride[i] = 0 }; c.posture[i] = .aiming }
+        let face = f.facing(i); guard minds[i].cooldown == 0, minds[i].magazine > 0, simd_dot(face, to) > 0.97 * far else { return true }
+        let tip = p + face * 0.28 + SIMD2(-face.y, face.x) * -0.05, muzzle = SIMD3(tip.x, tip.y, eye.z)
+        if f.solids.trace(from: eye, to: muzzle) != nil || f.movers.hides(eye, muzzle) { minds[i].cooldown = 6; return true }
+        shoot(f, w, i, Arm.of(c.kind[i]), from: muzzle, tip, leg - muzzle, far, moving); return true
+    }
+
+    private func shoot(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ arm: Arm, from muzzle: SIMD3<Float>, _ tip: SIMD2<Float>, _ aim: SIMD3<Float>, _ far: Float, _ moving: Bool) {
+        let c = f.c, face = f.facing(i), reach = simd_length(aim)
         guard reach > 0.05 else { return }
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }

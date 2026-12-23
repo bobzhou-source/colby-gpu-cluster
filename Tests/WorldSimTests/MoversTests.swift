@@ -126,6 +126,12 @@ final class MoversTests: XCTestCase {
         XCTAssertEqual(w.life.minds[i].marks >> 8 & 15, 0); XCTAssertLessThan(w.frame.sight, far * 0.7)
     }
 
+    func testSoldiersFireAtTheKaijuButNotAtTheGolem() {
+        for kind in [Mover.Kind.foot, .paw] { let w = field(); for k in 0..<4 { w.spawn(.rifle, near: [50, 38 + Float(k), 0], spread: 0.2) }
+            for _ in 0..<240 { w.drive([Mover(id: 5, kind: kind, at: [60, 40, 0], heading: [1, 0], half: [1, 1], tall: 3, isStill: true)], over: 0.1); w.step(.init(truth: Truth())) }
+            if kind == .foot { XCTAssertGreaterThan(w.life.tally.shots, 5) } else { XCTAssertEqual(w.life.tally.shots, 0) } }
+    }
+
     func testADriverHonksAtPeopleWhoStandInTheRoad() {
         let w = field(); var honked = false, waited = 0
         for k in 0..<6 { let id = w.spawn(.rifle, near: [63, 39 + Float(k) * 0.35, 0], spread: 0.1)!; w.store.columns.flags[Int(id.index)].insert(.holding) }

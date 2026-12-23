@@ -640,7 +640,8 @@ public final class CrowdWorld: Simulation {
             var p = c.place[i]
             if let focus {      // Fades in over three units, so nobody jumps as the window passes.
                 let inside = min((p - focus.low).min(), (focus.high - p).min())
-                if inside > 0 { p += f.spread(i) * min(1, inside / 3) }
+                if inside > 0 { p += f.spread(i) * min(1, inside / 3)
+                    if f.movers.count > 0, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]), let q = f.movers.out(p, c.height[i], f.traits[Int(c.kind[i].rawValue)].radius, f.ground) { p = q } }
             }
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
             put(i, CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
