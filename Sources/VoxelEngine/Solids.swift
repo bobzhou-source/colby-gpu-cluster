@@ -532,6 +532,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 /// One window's glass: `at` is the middle of its lower edge on the outside, in world units, and `out` points into the open.
 public struct Pane: Sendable, Equatable {
     public var instance: InstanceID, at: SIMD3<Float>, out: SIMD2<Float>, wide, tall: Float
+    /// How high it lies over the ground in front, once somebody stands there.
+    public var sill: Float = 0
     public init(instance: InstanceID, at: SIMD3<Float>, out: SIMD2<Float>, wide: Float, tall: Float) { (self.instance, self.at, self.out, self.wide, self.tall) = (instance, at, out, wide, tall) }
 }
 

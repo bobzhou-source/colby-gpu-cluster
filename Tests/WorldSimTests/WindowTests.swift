@@ -1,6 +1,6 @@
 import XCTest
 import simd
-import VoxelEngine
+@testable import VoxelEngine
 @testable import WorldSim
 
 final class WindowTests: XCTestCase {
@@ -14,11 +14,11 @@ final class WindowTests: XCTestCase {
     private struct Scene { let box: BoxWorld, w: CrowdWorld; var t: Truth, glass: [Pane] = []
         func step(_ n: Int, _ cues: [Cue] = [], _ each: (Int) -> Void = { _ in }) { for k in 0..<n { w.step(SimInput(truth: t, cues: k == 0 ? cues : [])); for case let .edit(id, e) in w.events { box.apply(e, to: id) }; each(k) } } }
     /// A town whose two first machines have let their jobs out into the street.
-    private func fight(threads: Int = 1, people: Int = 1200, atWork: Int = 18, gigabytes: Int = 160, glazed: Bool = true) -> Scene {
+    private func fight(threads: Int = 1, people: Int = 1200, atWork: Int = 18, gigabytes: Int = 160, glazed: Bool = true, sill: Float = 0.4) -> Scene {
         let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000, threads: threads)
         var s = Scene(box: box, w: w, t: town(box, people, atWork: atWork)); s.step(1)
         let doors = w.staff.indices.filter { w.staff[$0].door >= 0 }
-        s.glass = panes(box); if glazed { w.windows.open(WindowBook(s.glass, s.t.machines)) }
+        s.glass = panes(box, sill: sill); if glazed { w.windows.open(WindowBook(s.glass, s.t.machines)) }
         s.t.held = [.init(job: 1, machine: UInt32(doors[0]), gigabytes: gigabytes, mine: false), .init(job: 2, machine: UInt32(doors[1]), gigabytes: gigabytes, mine: true)]
         return s
     }
@@ -46,6 +46,26 @@ final class WindowTests: XCTestCase {
         var after = s; after.t.held = []; after.step(9000)
         XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), want); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) }, "a window stayed broken")
         XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && w.life.minds[$0].act == .hauled })
+    }
+
+    /// Up at the first floor one climbs, and whoever is pulled out up there really falls: seen in the air, hurt on the ground, still one of the town.
+    func testWhoeverIsPulledOutUpstairsFallsAndIsHurt() {
+        let s = fight(sill: 2.1), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40); var hung = 0, stuck = 0, flying = Set<Int>(), down: [(row: Int, step: Int)] = [], landed = 0, unhurt = 0, low: Float = 9
+        s.step(5400) { k in
+            for n in 0..<Windows.most where w.windows.slots[n].stage == .falling { let i = Int(w.windows.slots[n].victim.index); if c.height[i] > 0.5 { flying.insert(i) } }
+            for i in flying where c.height[i] < 0.4 && c.flags[i].isDisjoint(with: [.airborne, .limp]) { flying.remove(i); landed += 1; down.append((i, k)) }
+            // The step after it hit the ground.
+            for d in down where d.step == k - 1 && c.health[d.row] == 255 { unhurt += 1 }
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.height[i] > -500 && c.kind[i] != .limb {
+                if w.life.minds[i].act == .hauled { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i]) } }
+            if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
+        }
+        let t = w.windows.tally; print("windows upstairs: \(t), \(landed) landed")
+        XCTAssertGreaterThan(t.climbed, 0); XCTAssertGreaterThan(t.fallen, 0); XCTAssertGreaterThan(t.entered, 0); XCTAssertGreaterThan(landed, 0); XCTAssertGreaterThan(hung, 0)
+        XCTAssertEqual(unhurt, 0); XCTAssertEqual(stuck, 0); XCTAssertGreaterThan(low, -0.5)
+        var after = s; after.t.held = []; after.step(9000)
+        XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), want); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) })
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .limb && c.posture[i] != .dead { XCTAssertFalse(c.flags[i].contains(.limp), "row \(i) still hangs at \(c.height[i])") }
     }
 
     /// Without the infected, and where nobody is inside, glass stays whole.
@@ -87,6 +107,31 @@ final class WindowTests: XCTestCase {
                 // Glass is at the point, and nothing just beyond it.
                 let e = SIMD3(out.x, out.y, 0); XCTAssertTrue(s.isSolid(p.at - e * 0.01 + [0, 0, 0.1])); XCTAssertFalse(s.isSolid(p.at + e * 0.04 + [0, 0, 0.1]))
                 let q = SIMD2(p.at.x - 20, p.at.y - 30), side = out == front ? SIMD2(out.y, -out.x) : SIMD2(-out.y, out.x); XCTAssertEqual(simd_dot(q, side) * 36, along, accuracy: 0.01) } }
+    }
+
+    /// Through the driver, on bricks: what is drawn at a window is the last thing told about it, survives the app sending the whole city again,
+    /// and is gone when the glass is whole.
+    func testTheDriverDrawsWhatHappenedAtTheWindows() throws {
+        final class Log: @unchecked Sendable { var time = 0.0; weak var world: CrowdWorld? }; let log = Log(), box = BoxWorld()
+        var hooks = SimDriver.Hooks(now: { log.time }, calendar: { log.time }, show: { w, _, _ in log.world = w as? CrowdWorld }); hooks.dress = { p, look in ("\(look)", [Box(low: .zero, high: [1, 1, 1], color: 0, material: .wood)]) }
+        let d = SimDriver(hooks, solids: SolidWorld(bake: nil), automatic: false), glass = panes(box); var drawn: [InstanceID: ModelID] = [:], seen = Set<ModelID>()
+        func look() { for c in d.drain() { switch c { case let .put(id, i) where id >= SimDriver.panes: drawn[id] = i.model; seen.insert(i.model); case let .remove(id): drawn[id] = nil; default: break } } }
+        func beat(_ n: Int) { for _ in 0..<n { log.time += SimDriver.dt; d.beat(); look() } }
+        // The halls as they are, with glass let into their own models.
+        let city = BrickSolidsTests.city(box).map { c -> SceneChange in
+            guard case let .define(m, boxes) = c, let id = InstanceID(m.dropFirst()), id < 40 else { return c }; let o = box.boxes.filter { $0.instance == id }.reduce(SIMD3<Float>(repeating: 999)) { simd_min($0, $1.low) }
+            return .define(m, boxes + glass.filter { $0.instance == id }.map { p in let a = ((p.at - o) * 36).rounded(.toNearestOrEven); return Box(low: a - [11, 1, 0], high: a + [11, 0, 32], color: 0x88AACC, material: .glass) }) }
+        d.post(city, whole: true); var t = town(box, 1200, atWork: 18); d.tell(t)
+        d.settle(on: .init(low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41)); d.show(); beat(5)
+        let w = try XCTUnwrap(log.world), doors = w.staff.indices.filter { w.staff[$0].door >= 0 }
+        t.held = doors.prefix(2).map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 160, mine: false) }; d.tell(t); var n = 0
+        while n < 6000, w.windows.tally.burst < 4 { beat(1); n += 1 }
+        XCTAssertGreaterThanOrEqual(w.windows.tally.burst, 4); XCTAssertEqual(w.windows.book.sites.count, glass.count)
+        func want() -> [InstanceID: ModelID] { Dictionary(uniqueKeysWithValues: (0..<Windows.most).filter { w.windows.slots[$0].told != .whole }.map { (SimDriver.panes + UInt64($0), "\(w.windows.slots[$0].told)") }) }
+        XCTAssertEqual(drawn, want()); XCTAssertTrue(seen.isSuperset(of: ["cracked", "broken"]))
+        // The source of the scene starts over: the renderer loses everything it had.
+        drawn = [:]; d.post(city, whole: true); look(); XCTAssertEqual(drawn, want()); XCTAssertFalse(drawn.isEmpty)
+        t.held = []; d.tell(t); beat(9000); XCTAssertEqual(drawn, [:]); XCTAssertEqual(w.windows.used, 0)
     }
 
     /// Steps of a fight at the windows ask for no memory.
