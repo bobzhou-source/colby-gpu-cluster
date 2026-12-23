@@ -84,6 +84,13 @@ final class GoreTests: XCTestCase {
         XCTAssertLessThan(far(kept, anew) / max(1, marked), 6, "painted once and painted afresh")
         XCTAssertLessThan(far(back, anew) / max(1, marked), 6, "after a pan") }
 
+    /// A pool at the foot of a kerb runs on over the step with the same shape instead of being cut off along its edge.
+    func testBloodRunsOverAKerb() throws { func redness(_ ledge: Bool) throws -> Int { let s = try Street(); if ledge { s.engine.apply([.define("ledge", [GoreTests.box(0, 0, 0, 36, 36, 11, 0xC5B99F, .hardscape)]), .put(3, Instance(model: "ledge", position: SIMD3(2.6, 5, 0)))]) }
+            s.settle(); let before = s.picture; s.engine.gore.add([Burst(.pool, at: SIMD3(3.0, 5.05, 0.4), force: 1.4), Burst(.spray, at: SIMD3(3.0, 5.05, 0.6), along: SIMD3(0.5, 1, 0))], at: s.time, over: 0)
+            for _ in 0..<50 { s.frame(0.2) }; let after = s.picture
+            return (0..<s.width * s.height).filter { let a = before[$0], b = after[$0]; func red(_ p: UInt32) -> Bool { p >> 16 & 255 > 60 && p >> 8 & 255 * 2 < p >> 16 & 255 }; return !red(a) && red(b) }.count }
+        let flat = try redness(false), kerb = try redness(true); print("GORE blood over a kerb: \(flat) pixels on flat ground, \(kerb) with the ledge"); XCTAssertGreaterThan(flat, 300); XCTAssertGreaterThan(kerb, flat * 7 / 10) }
+
     /// Blood ends where its own ragged shape ends, never along the edge of a tile or of the quad it is painted with. Pools grow and spatters land all over the street, also well out of sight,
     /// while bodies that come and go have tiles traced anew and the camera creeps along. Then the picture is searched for straight steps in the blood.
     func testBloodHasNoStraightEdges() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, home = s.camera; var seed: UInt64 = 7

@@ -135,7 +135,8 @@ vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], const
   float2 e = kind == SPATTER ? reach : pool ? r * 1.09 * float2(oval, 1 / oval) + 3 : kind == SPOT ? (r + 1.5) * 1.14 * float2(oval * (1 + m.along.w), 1 / oval) : kind == SCORCH ? r * 1.62 : r * 1.17 + 1; float down = 0;
   if (ahead) { float back = r * 0.85 + 2; mid += x * (reach - back) * 0.5; e = float2((reach + back) * 0.5, min(r * (0.72 + 0.24 * s1) + 0.6 * reach, r * 1.7) + 1); } else if (kind == SMEAR) { mid += x * m.along.w * 0.5; e = float2(m.along.w * 0.5 + r, r); }
   if (runs) { float3 u = normalize(cross(o.n, float3(0, 0, 1))), z = float3(0, 0, 1); e = abs(float2(dot(x, u), dot(x, z))) * e.x + abs(float2(dot(y, u), dot(y, z))) * e.y; x = u; y = z; down = 16; } // it runs down a wall
-  e += 1.5 + V.target.z * TEXELS / 4.8; float3 ex = x * e.x, low = y * (e.y + down), top = y * e.y; float2 c[4] = {crowdPixel(projectWorld(mid - ex - low), F), crowdPixel(projectWorld(mid + ex - low), F), crowdPixel(projectWorld(mid - ex + top), F), crowdPixel(projectWorld(mid + ex + top), F)};
+  e += 1.5 + V.target.z * TEXELS / 4.8; if (abs(o.n.z) > 0.9) e += 8.1; // room on screen for the same shape one kerb lower or higher: 10 texels of step
+  float3 ex = x * e.x, low = y * (e.y + down), top = y * e.y; float2 c[4] = {crowdPixel(projectWorld(mid - ex - low), F), crowdPixel(projectWorld(mid + ex - low), F), crowdPixel(projectWorld(mid - ex + top), F), crowdPixel(projectWorld(mid + ex + top), F)};
   float2 q0 = min(min(c[0], c[1]), min(c[2], c[3])), q1 = max(max(c[0], c[1]), max(c[2], c[3])); if (any(q1 < 0) || any(q0 > V.target.xy)) return o;
   o.at = crowdClip(c[v], V.target.xy); return o; }
 
@@ -143,7 +144,7 @@ static inline float goreCell(float2 q, uint seed) { int2 c = int2(floor(q)); ret
 fragment GoreK goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]]) {
   GoreK none = {float4(0), float2(0)}; uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); uint mode = uint(V.span.w);
   Ray h = rays[rayAt(P, F)]; if (h.s < -1e8 || (h.info & WATER)) return none; bool voxel = isVoxel(h), wall = in.n.z < 0.5, more = mode == GROWING;
-  float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE); if (abs(dot(p - in.foot, in.n)) > 2.5) return none;
+  float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE); float lift = dot(p - in.foot, in.n); if (abs(lift) > (in.n.z > 0.9 ? 10.0 : 2.5)) return none; // flat ground: blood runs over a kerb, keeping its own shape
   // Whole texels, like everything else here.
   float3 d = floor(p - in.n * 0.01) + 0.5 - in.foot; d -= in.n * dot(d, in.n); float3 side = cross(in.n, in.way); float a = dot(d, in.way), b = dot(d, side), r = in.r, far = length(d), grain = goreCell(float2(a, b), in.seed), tone = 0.93 + 0.1 * grain, alpha = 0.84, soft = 0; bool in1 = false, halo = false; float3 rgb = in.colour;
   float s0 = crowdHash(in.seed + 101), s1 = crowdHash(in.seed + 733), s2 = crowdHash(in.seed + 1619);
