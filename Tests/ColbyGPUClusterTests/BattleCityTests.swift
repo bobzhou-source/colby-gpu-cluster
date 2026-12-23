@@ -168,7 +168,6 @@ import simd
 
         // Models nobody has seen before are still being built: the film waits for them.
         do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
-        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from); return }
         let wanted = ProcessInfo.processInfo.environment["CGC_BATTLE_STILLS"]; if wanted == "first" { try stills(after: 0, ["day", "snow"]); return }
         aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
         if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
@@ -195,6 +194,7 @@ import simd
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
             if n % 75 == 60 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(n / 15).png")) } } }
         if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
+        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from + seconds) }
         if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
         steps.sort()
         let end = life.report()
