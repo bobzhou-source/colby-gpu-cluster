@@ -86,9 +86,8 @@ final class RefugeTests: XCTestCase {
                     if w.frame.ground.clearance(c.place[i], c.height[i]).d < 0.9, w.roofs.view.horde[k] > 0 { cornered += 1 }
                 }
                 // A jump clears the roof goal in the same step, so remember who was up there.
-                guard was.contains(i), c.flags[i].contains(.airborne) else { continue }
-                let pulled = (0..<w.store.rows).contains { j in c.flags[j].contains(.alive) && w.traits[Int(c.kind[j].rawValue)].infected && simd_distance(c.place[j], c.place[i]) < 0.8 && abs(c.height[j] - c.height[i]) < 1.2 }
-                if !pulled { jumped += 1 }
+                // Nothing in this scene may throw a resident: no giant, and only a climber loses his hold.
+                if was.contains(i), c.flags[i].contains(.airborne) { jumped += 1 }
             }
             onRoof = max(onRoof, here)
         }
