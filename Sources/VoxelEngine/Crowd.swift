@@ -138,8 +138,9 @@ final class CrowdPass {
         let close = 40 * texel / pixel >= 5, shows = CloseFigures.shows(v); guard close, !poses.isEmpty else { return false }
         if seen != step.serial || seenView != v { (seen, seenView) = (step.serial, v); let pad = SIMD2<Float>(repeating: 12), low = v.low - pad, high = v.high + pad
             wantedWays = [UInt16](repeating: 0, count: poses.count)
-            for b in step.rows { guard let p = pose(b) else { continue }; let carved = isCarved(b); guard poses[p].wantedAt != frame || carved && poses[p].carvedAt != frame else { continue }; let at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
-                if all(at .> low) && all(at .< high) { poses[p].wantedAt = frame; if carved { poses[p].carvedAt = frame }; if shows { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) } } }
+            for b in step.rows { guard let p = pose(b) else { continue }; let carved = isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+                if all(at .> low) && all(at .< high) { if shows { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
+                    if poses[p].wantedAt != frame || carved && poses[p].carvedAt != frame { poses[p].wantedAt = frame; if carved { poses[p].carvedAt = frame } } } }
             latest = frame }
         var orders: [Order] = [], missing = false
         for i in poses.indices where poses[i].wantedAt == latest {
