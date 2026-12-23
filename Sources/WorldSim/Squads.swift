@@ -101,7 +101,7 @@ extension Life {
         }
         return best
     }
-    private func isFree(_ f: Frame, _ a: SIMD2<Float>, _ b: SIMD2<Float>, _ z: Float) -> Bool {
+    func isFree(_ f: Frame, _ a: SIMD2<Float>, _ b: SIMD2<Float>, _ z: Float) -> Bool {
         let n = f.ground.node(f.ground.cellOf(b), z); guard n >= 0, f.ground.clear[n] > 100 else { return false }
         return f.solids.trace(from: [a.x, a.y, z + 0.35], to: [b.x, b.y, Float(f.ground.z[n]) + 0.35]) == nil
     }

@@ -69,7 +69,8 @@ final class CoreTests: XCTestCase {
             w.step(eventful(step, box, base))
             if step % 100 == 50 { w.impulse(at: [80, 95, 0], radius: 9, strength: 7) }
             guard step % 3 == 0 else { continue }
-            for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+            // Whoever has gone into their building is not in the world.
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 // A lost arm is a hand's breadth thick and lies closer to a wall than anyone can stand.
                 if c.kind[i] == .limb { parts += 1; if box.isSolid(p + [0, 0, 0.04]) { stuck += 1 }; continue }
@@ -176,7 +177,9 @@ final class CoreTests: XCTestCase {
             w.step(eventful(step, box, base)); if step == 250 { var fewer = base; fewer.machines[2].residents = 5; w.step(SimInput(truth: fewer)) } }
         w.focus = ([20, 10], [70, 60])
         let count = buffer.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }, poses = w.withCrowd { Array($0) }
-        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population)
+        // Whoever is in their house, hiding from the horde, is not drawn.
+        let c = w.store.columns, indoors = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .working }.count
+        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population - indoors); XCTAssertLessThan(indoors, 50)
         for (b, p) in zip(buffer, poses) where b.generation != 0 || p.generation != 0 {
             guard (b.x, b.y, b.z, b.generation) == (p.x, p.y, p.z, p.generation), (b.yaw, b.phase, b.look, b.health) == (p.yaw, p.phase, p.look, p.health),
                   b.kind == p.kind.rawValue, b.posture == p.posture.rawValue else { return XCTFail("\(b) for \(p)") }
@@ -488,15 +491,18 @@ final class CoreTests: XCTestCase {
 /// Counts heap allocations made by the calling thread, through the hook malloc offers to profilers.
 enum Allocations {
     typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
-    nonisolated(unsafe) static var made = 0, thread = pthread_self()
+    nonisolated(unsafe) static var made = 0, thread = pthread_self(), depth: Int32 = 0
+    /// Who asked for the first one.
+    nonisolated(unsafe) static let stack = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 24)
 
     static func count(_ body: () -> Void) throws -> Int {
         let hook = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger")).assumingMemoryBound(to: Logger?.self)
         let before = hook.pointee
         made = 0; thread = pthread_self()
-        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1 } }
+        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1; if Allocations.made == 1 { Allocations.depth = backtrace(Allocations.stack, 24) } } }
         body()
         hook.pointee = before
+        if made > 0, let names = backtrace_symbols(stack, depth) { print("line: \(made) allocations, the first by"); for k in 0..<Int(depth) { print("line: ", names[k].map { String(cString: $0) } ?? "?") }; free(names) }
         return made
     }
 }

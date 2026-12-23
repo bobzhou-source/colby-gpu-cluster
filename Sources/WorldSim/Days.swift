@@ -236,6 +236,8 @@ extension CrowdWorld {
             let wasAtDoor = c.seat[i] == Seat.atDoor
             if wasAtDoor {
                 c.seat[i] = Seat.none
+                // With the horde in the street whoever is at their door goes in, and so does whoever comes there afraid. They stay until it has passed.
+                if isDreaded(k) || c.fear[i] > 40 { goIn(i); staff[k].inside += 1; continue }
                 // In for somebody who comes out, so that exactly as many are at work as the machine says.
                 if staff[k].inside < staff[k].atWork { goIn(i); staff[k].inside += 1; continue }
                 if staff[k].inside > 0, staff[k].atWork > 0, relieve(k) { goIn(i); staff[k].inside += 1; continue }
@@ -269,7 +271,7 @@ extension CrowdWorld {
             }
         }
         // More inside than at work: they leave one by one.
-        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 && stepCount >= staff[k].again {
+        for k in staff.indices where staff[k].inside > staff[k].atWork && (Int(stepCount) + k) % 6 == 0 && stepCount >= staff[k].again && !isDreaded(k) {
             // The city is full: look again in a second.
             if !relieve(k) { staff[k].again = stepCount + 30 }
         }
@@ -287,6 +289,7 @@ extension CrowdWorld {
         guard isUp, staff[k].inside <= staff[k].atWork else { goIn(i); staff[k].inside += 1; return }
         c.place[i] = at; c.height[i] = z; c.goal[i] = goal; c.seat[i] = seat; c.flags[i].insert(.lingering); c.timer[i] = UInt16(150 + (r >> 20) % 300)
     }
+    private func isDreaded(_ k: Int) -> Bool { staff[k].door >= 0 && life.map.dread.at(SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y), spots[staff[k].door].at.z).far < Dread.faint }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
     private func relieve(_ k: Int) -> Bool {
@@ -306,7 +309,8 @@ extension CrowdWorld {
         var best = -1, worth = Float.infinity, draw = r
         func look(_ j: Int, _ luck: Float) {
             let s = spots[j]; guard s.taken < s.room, row[j] < Self.noWay else { return }
-            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room))
+            // Nobody goes for a stroll to where the horde is.
+            let v = (row[j] + 0.7 * min(400, home[j]) + 25) * (0.5 + luck) * (1 + 2 * Float(s.taken) / Float(s.room)) * (f.dread.at(SIMD2(s.at.x, s.at.y), s.at.z).far < Dread.faint ? 20 : 1)
             // Only where there is a way from where they stand.
             if v < worth, f.way(c.place[i], c.height[i], s.goal) != nil { worth = v; best = j }
         }

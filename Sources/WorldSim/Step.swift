@@ -180,8 +180,8 @@ extension Frame {
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
         if RoofView.isUp(c.goal[i]) { return rooftop(i, p, z, ease, &flags, &posture) }
-        let g = c.generation[i], calm = c.fear[i] == 0 && mood.here(p).x < 0.2
-        let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = min(255, m.value.x * 45)
+        let g = c.generation[i], terror = dread.at(p, z), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
+        let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = max(min(255, m.value.x * 45), Dread.fear(terror.far))
         var fear = Float(c.fear[i])
         fear = felt > fear ? fear + (felt - fear) * 0.7 + 1 : max(felt, fear - 3.6)
         c.fear[i] = UInt8(max(0, min(255, fear)))
@@ -189,13 +189,21 @@ extension Frame {
         if fear > (running ? limit * 0.55 : limit) {
             // Pick a refuge on breaking, and another one when fear has got there first.
             let k = Int(c.goal[i])
-            if !running || ((step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || spots[k].fear > m.value.x || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0)) {
-                if c.home[i] != Store.none, let door = shelter(p, z, fear: m.value.x) { c.goal[i] = door; c.seat[i] = Seat.shelter }
+            let isNear = terror.far < Dread.faint
+            func isSpoiled() -> Bool { k >= spotCount || (isNear ? dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard : spots[k].fear > m.value.x) || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0 }
+            if !running || (step &+ UInt64(i)) & 28 == 0 && isSpoiled() {
+                if c.home[i] != Store.none, let door = shelter(p, z, fear: m.value.x, isNear ? terror.away : .zero) { (c.goal[i], c.seat[i]) = (door, Seat.shelter) }
+                else if isNear { (c.goal[i], c.seat[i]) = haven(i, p, z, terror.away) }
                 else { c.goal[i] = refuges[Int(keyed.bits(i, g, step, .errand) % 4)]; c.seat[i] = Seat.none }
             }
             if c.seat[i] == Seat.shelter, case let door = spots[Int(c.goal[i])].at, simd_distance_squared(SIMD2(door.x, door.y), p) < 2.2, abs(z - door.z) < 1 {
                 c.seat[i] = Seat.atShelter; flags.remove(.lingering); posture = .running; return (.zero, 0) }
             flags.remove(.lingering); posture = .running
+            // Home: in, and the door shut.
+            if c.seat[i] == Seat.homeward, case let at = spots[Int(c.goal[i])].at, simd_length_squared(SIMD2(at.x, at.y) - p) < 2.2, abs(z - at.z) < 1 {
+                c.goal[i] = Store.none; c.seat[i] = Seat.atDoor; posture = .standing; return (.zero, 0)
+            }
+            if terror.far < Dread.faint { return (flight(i, p, z, terror.far, terror.away), trait.run * (0.72 + 0.5 * vigour)) }
             var away = SIMD2(-m.dx.x, -m.dy.x); let l = simd_length(away); away = l > 1e-6 ? away / l : .zero
             let near = min(1, m.value.x * 0.25), h = heading(i, p, z) ?? .zero
             var way = away * (0.25 + 0.9 * near) + h * (1.1 - 0.5 * near); let w = simd_length(way)
@@ -464,7 +472,7 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: life.map.dread)
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.

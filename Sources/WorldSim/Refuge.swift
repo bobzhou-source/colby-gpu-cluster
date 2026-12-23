@@ -9,12 +9,14 @@ extension Seat {
 }
 
 extension Frame {
-    /// The nearest door with a free place on its roof, no more frightening than here and near enough to make it.
-    func shelter(_ p: SIMD2<Float>, _ z: Float, fear: Float) -> UInt16? {
+    /// The nearest door with a free place on its roof, no more frightening than here and near enough to make it. `away`: from the
+    /// horde, if it is near; no door towards it will do.
+    func shelter(_ p: SIMD2<Float>, _ z: Float, fear: Float, _ away: SIMD2<Float>) -> UInt16? {
         var best = -1, near: Float = 30
         for k in 0..<spotCount { let h = Int(spots[k].home); guard h >= 0 else { break }      // Doors come first.
             guard roofs.room[h] > 0, spots[k].fear <= fear else { continue }
-            let d = simd_distance(SIMD2(spots[k].at.x, spots[k].at.y), p); if d < near { near = d; best = k } }
+            let at = SIMD2(spots[k].at.x, spots[k].at.y), d = simd_distance(at, p)
+            if d < near, d < 3 || simd_dot(at - p, away) > -0.1 * d, dread.at(at, spots[k].at.z).far > Dread.heard { near = d; best = k } }
         return best >= 0 && way(p, z, spots[best].goal) != nil ? UInt16(best) : nil
     }
     /// Is something going on down there, or up here?
