@@ -2267,7 +2267,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     if state.spots.count > ids.count { let present = Set(ids); state.spots = state.spots.filter { present.contains($0.key) } }
     for (j, var o) in state.owners { if let i = o.index(in: ids) {
         // Whoever was let in and cannot go gives the junction back, behind all who wait for it.
-        if limits[i].patient, o.left > 0, !cars[i].overlaps(junctionBoxes[j].cityInset(-Self.zebraReach - 0.06)) {
+        if limits[i].patient, o.left > 0, !cars[i].overlaps(junctionBoxes[j].cityInset(-0.1)) {
           state.owners[j] = nil; state.spots[ids[i]]?.time = 0; state.waiting[ids[i]] = nil
           continue }
         o.left -= cars[i].speed * dt
@@ -2474,6 +2474,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
       if nearby.contains(near: box.cityCenter, radius: max(clear.width, clear.height) + 3, where: { $0 != i && cars[$0].overlaps(box.cityInset(-0.1)) }) { return nil }
       if walkers.contains(where: { if case .approaching = $0.crossing { return false }
         return clear.contains($0.walker) && abs(exit.0.toward($0.walker).cross(exit.1)) < 1.2 }) { return nil } }
+    // In a narrow street a turn can need the corner where someone waits at the line: they go first.
+    var sweep = gap
+    while sweep < d { let q = car.pose(sweep)
+      if nearby.contains(near: q.0, radius: 4, where: { $0 != i && cars[$0].speed < 0.08 && car.hits(q, cars[$0], (nearby.positions[$0], cars[$0].heading)) }) { return nil }
+      sweep += 0.4 }
     return nearby.contains(near: exit.0, radius: 8, where: { j in let b = cars[j], delta = exit.0.toward(nearby.positions[j])
       return j != i && abs(delta.cross(exit.1)) < (car.style.width + b.style.width) / 2 + 0.06 && abs(delta.dot(exit.1)) < trafficHeadway(b.style, car.style)
     }) ? nil : boxes } }
