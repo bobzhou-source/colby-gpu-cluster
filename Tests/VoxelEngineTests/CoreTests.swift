@@ -21,12 +21,12 @@ final class CoreTests: XCTestCase {
         var slab = Instance(model: "slab", position: SIMD3(-2, -2, 0)); slab.flat = true; list.append(.put(1, slab)); var tower = Instance(model: "tower", position: SIMD3(1, 1, 0)); tower.tag = 77; list.append(.put(2, tower))
         for i in 0..<6 { list.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 3, 7, 0)))) }; list.append(.put(20, Instance(model: "tree", position: SIMD3(-5, 2, 0), yaw: 3))); return list }
 
-    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0
+    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0, budget = 100.0
         init(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ changes: [SceneChange], scale: CGFloat) throws { engine = try EngineRenderer(device: g.0, store: XCTUnwrap(BrickPool(device: g.0, bake: nil, cache: nil, megabytes: 24)), library: g.2); queue = g.1
             let size = CGSize(width: 160, height: 140); camera = Camera(scale: scale, translation: CGSize(width: 80 - 260 * scale, height: 90 - 30 * scale), viewport: size, displayScale: 2)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 280, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
         @discardableResult func frame(_ dt: Double = 1.0 / 60) -> FrameReport { time += dt; let c = queue.makeCommandBuffer()!, p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].storeAction = .store; c.makeRenderCommandEncoder(descriptor: p)!.endEncoding()
-            let r = engine.render(into: target, camera: camera, time: time, budget: 100, commands: c); c.commit(); c.waitUntilCompleted(); return r }
+            let r = engine.render(into: target, camera: camera, time: time, budget: budget, commands: c); c.commit(); c.waitUntilCompleted(); return r }
         func settle(file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<600 { if !frame(0.1).refining && engine.isSettled && !engine.world.bodies.contains(where: \.moving) { return }; usleep(1000) }; XCTFail("never settled: \(engine.unsettled)", file: file, line: line) }
         var picture: [UInt32] { var p = [UInt32](repeating: 0, count: 320 * 280); target.getBytes(&p, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 280), mipmapLevel: 0); return p } }
 
@@ -45,7 +45,8 @@ final class CoreTests: XCTestCase {
     func testChoresSpreadOverFramesLeaveNoHoleAndNoTrace() throws { let g = try gear()
         func post(_ i: Int, _ off: Float) -> Instance { Instance(model: "post", position: SIMD3(Float(i % 30) * 0.7 - 10 + off, Float(i / 30) * 0.7 - 10, 0)) }
         let posts = (0..<900).map { SceneChange.put(UInt64(1000 + $0), post($0, 0)) }
-        for scale in [0.6, 2.55] as [CGFloat] { let r = try Rig(g, town() + posts, scale: scale); r.settle(); let before = r.picture; r.engine.blocks = false; r.engine.chore = 0; var spread = 0, worst = 0
+        for scale in [0.6, 2.55] as [CGFloat] { let r = try Rig(g, town() + posts, scale: scale); r.settle(); let before = r.picture; r.engine.blocks = false; r.engine.chore = 0; r.budget = 0; // as few tiles a frame as it ever does, so that whatever may wait does wait
+            var spread = 0, worst = 0
             func unlike(_ a: [UInt32], _ b: [UInt32]) -> Int { zip(a, b).filter { p, q in (0..<3).contains { abs(Int(p >> ($0 * 8) & 255) - Int(q >> ($0 * 8) & 255)) > 48 } }.count }
             func step() { r.frame(0.1); if r.engine.world.due > 0 || r.engine.unsettled.contains("unmarked 0") == false { spread += 1 } }
             // A hair's breadth: they all leave the kept picture and join it again, and it must look the same all along.
