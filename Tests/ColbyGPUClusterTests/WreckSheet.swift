@@ -7,7 +7,7 @@ import XCTest
 @testable import ColbyGPUCluster
 
 /// The mangled and the eaten side by side, for judging shapes. Writes one picture when CGC_WRECKS names a file.
-final class WreckSheet: XCTestCase {
+@MainActor final class WreckSheet: XCTestCase {
     func testSheet() throws { guard let out = ProcessInfo.processInfo.environment["CGC_WRECKS"] else { throw XCTSkip("for looking") }
         let d = try XCTUnwrap(MTLCreateSystemDefaultDevice()), queue = try XCTUnwrap(d.makeCommandQueue()), engine = try EngineRenderer(device: d, store: XCTUnwrap(BrickPool(device: d, bake: nil, cache: nil, megabytes: 64)), library: EngineRenderer.library(on: d))
         let w = 1840, h = 330, zoom: CGFloat = 13, tex = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false); tex.usage = [.renderTarget, .shaderRead]; tex.storageMode = .shared; let target = try XCTUnwrap(d.makeTexture(descriptor: tex))
