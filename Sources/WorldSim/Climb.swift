@@ -202,13 +202,13 @@ extension Life {
 
     /// As far as the roof goes. Cornered people run along the edge; nobody jumps off. False when none of the horde is near.
     private func flee(_ f: Frame, _ i: Int) -> Bool {
-        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest = Dread.heard
-        f.grid.near(p, Dread.heard) { j in
-            guard side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - z) < Dread.onTheRoof else { return true }
-            let d = p - c.place[j], l = simd_length(d); if l < Dread.heard { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
+        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest: Float = 15
+        f.grid.near(p, 15.0) { j in
+            guard side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - z) < 0.6 else { return true }
+            let d = p - c.place[j], l = simd_length(d); if l < 15.0 { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
             return true
         }
-        guard nearest < Dread.heard else { return false }
+        guard nearest < 15.0 else { return false }
         let l = simd_length(away), run = f.traits[Int(c.kind[i].rawValue)].run; away = l > 1e-4 ? away / l : f.facing(i)
         order(f, i, f.alongEdge(p, z, away) * run); c.posture[i] = .running; c.flags[i].remove(.lingering); return true
     }
