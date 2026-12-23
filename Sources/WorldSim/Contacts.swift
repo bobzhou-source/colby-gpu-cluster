@@ -11,7 +11,7 @@ struct Frame {
     let ground: Footing.View, grid: SpatialGrid.View, density: DensityField.View, mood: MoodField.View, streams: MoodField.View
     let traits: UnsafeMutablePointer<Trait>
     let impulses: UnsafeMutablePointer<Impulse>, impulseCount: Int
-    let paths: Fields, solids: any Solids
+    let paths: Fields, solids: any Solids, roofs: RoofView
     let spots: UnsafeMutablePointer<Spot>, spotCount: Int, refuges: SIMD4<UInt16>
     /// Walking distance between places, longer where it is crowded: `spotLimit` rows from, columns to.
     let travel: UnsafeMutablePointer<Float>
@@ -128,7 +128,7 @@ extension Frame {
 
     /// After landing: on the surface, or astray on a roof or in the bay.
     func settle(_ i: Int) {
-        if ground.node(ground.cellOf(c.place[i]), c.height[i]) >= 0 {
+        if case let n = ground.node(ground.cellOf(c.place[i]), c.height[i]), n >= 0, !isStranded(i, n) {
             var p = c.place[i]
             for _ in 0..<6 { let (d, away) = ground.clearance(p, c.height[i]); if d >= Self.room { break }; p += away * (Self.room + 0.02 - d) }
             if ground.clearance(p, c.height[i]).d >= Self.bare { c.place[i] = p; return }
@@ -138,12 +138,16 @@ extension Frame {
     /// Distance kept from walls, and the least that still counts as standing free.
     static let room: Float = 0.27, bare: Float = 0.22
 
+    /// On a roof by accident: only residents and those with a place there have a door to go down by.
+    @inline(__always) func isStranded(_ i: Int, _ n: Int) -> Bool { ground.high[n] && (c.home[i] == Store.none || traits[Int(c.kind[i].rawValue)].infected) && !RoofView.isUp(c.goal[i]) }
+
     /// Off the walkable surface: swim or walk straight back, over whatever is in the way.
     func stray(_ i: Int) {
         let p = c.place[i], z = c.height[i], cell = ground.cellOf(p)
-        if ground.node(cell, z) >= 0, ground.clearance(p, z).d >= Self.bare { c.flags[i].remove(.stray); c.posture[i] = .rising; c.timer[i] = 15; return }
+        let n = ground.node(cell, z), stranded = n >= 0 && isStranded(i, n)
+        if n >= 0, !stranded, ground.clearance(p, z).d >= Self.bare { c.flags[i].remove(.stray); c.posture[i] = .rising; c.timer[i] = 15; return }
         var way = SIMD2<Float>.zero
-        if ground.z[cell] == -.infinity { let b = ground.back[cell]; way = SIMD2(Float(b.x), Float(b.y)) / 127 } else { way = ground.clearance(p, z).away }
+        if stranded || ground.z[cell] == -.infinity { let b = ground.back[cell]; way = SIMD2(Float(b.x), Float(b.y)) / 127 } else { way = ground.clearance(p, z).away }
         let level = solids.water(at: p), afloat = level.map { z <= $0 + 0.05 } ?? false
         let next = p + way * ((afloat ? 0.7 : 0.9) * Self.dt)
         c.velocity[i] = way * 0.8

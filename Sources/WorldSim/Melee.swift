@@ -11,6 +11,7 @@ extension Life {
     static let arm: Float = 0.5, hold: Float = 0.62
 
     func melee(_ f: Frame, _ w: CrowdWorld) {
+        onWalls = 0
         for k in 0..<busyCount { let i = Int(busy[k]); act(f, w, i); if minds[i].has(Mind.legs) { creep(f, i) } }
         invite(f)
         for k in 0..<armedCount where f.c.flags[Int(armed[k])].contains(.fighting) { shove(f, w, Int(armed[k])) }
@@ -20,7 +21,7 @@ extension Life {
     private func act(_ f: Frame, _ w: CrowdWorld, _ i: Int) {
         let c = f.c
         guard minds[i].act != .dead, minds[i].act != .limp, minds[i].act != .reload else { return }
-        if minds[i].act == .climb { climb(f, i); return }
+        if minds[i].act == .climb { if isOnWall(f, i) { haul(f, w, i) } else { climb(f, i) }; return }
         if minds[i].act == .hauled { return }        // The window has them.
         if !c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) || c.posture[i] == .down || c.posture[i] == .rising {
             letGo(f, i); if minds[i].act != .none { dismiss(f, i) }
@@ -171,8 +172,9 @@ extension Life {
         var i = Int(f.step & 7)
         while i < f.rows {
             defer { i += 8 }
-            guard c.flags[i].contains(.alive), f.traits[Int(c.kind[i].rawValue)].infected, minds[i].act == .none, !minds[i].has(Mind.legs), f.traits[Int(c.kind[i].rawValue)].mass < 100,
+            guard c.flags[i].contains(.alive), f.traits[Int(c.kind[i].rawValue)].infected, minds[i].act == .none, !minds[i].has(Mind.legs), !RoofView.isUp(c.goal[i]), f.traits[Int(c.kind[i].rawValue)].mass < 100,
                   c.flags[i].isDisjoint(with: [.airborne, .stray, .limp, .fighting]), c.posture[i] != .down, c.posture[i] != .rising else { continue }
+            if mount(f, w, i) { continue }
             let p = c.place[i], z = c.height[i], cell = f.ground.cellOf(p)
             // Only those against a wall that are getting nowhere, or were already sent there.
             let sent = c.flags[i].contains(.ordered)
@@ -190,11 +192,13 @@ extension Life {
             let gap = simd_distance(SIMD2(hit.point.x, hit.point.y), p)
             guard gap < 0.62 else { continue }
             c.posture[i] = .striking
-            let into = -SIMD2(hit.normal.x, hit.normal.y), behind = f.density.around(p, without: SIMD4(1, 0, 0, 1)).value.x
+            let into = -SIMD2(hit.normal.x, hit.normal.y)
+            if scale(f, w, i, hit.point, into) { continue }
+            let behind = f.density.around(p, without: SIMD4(1, 0, 0, 1)).value.x
             if behind > 4, let top = ledge(f, hit.point + SIMD3(into.x, into.y, 0) * 0.1, z), draw(f, i, 6) % 6 == 0 {
                 // On the backs of the others and over.
                 order(f, i, .zero); c.flags[i].insert(.limp); c.posture[i] = .climbing; c.velocity[i] = into; f.turn(i, into, 1)
-                minds[i].act = .climb; minds[i].post = [top, 0]; minds[i].clock = 60
+                minds[i].act = .climb; minds[i].post = [top, 0]; minds[i].clock = 60; minds[i].target = -1
                 continue
             }
             // One alone does no more than the wall shrugs off; weight behind it adds up.

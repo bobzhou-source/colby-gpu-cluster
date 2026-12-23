@@ -99,7 +99,7 @@ extension Life {
             var pick = -1, near = worth
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
                 let his = side(f, j)
-                guard his != mine, !c.flags[j].contains(.limp), his == 1 || Self.isArmed(c.kind[j]) else { return true }
+                guard his != mine, !c.flags[j].contains(.limp) || minds[j].act == .climb, his == 1 || Self.isArmed(c.kind[j]) else { return true }
                 // Whoever has a comrade in his hands comes first.
                 let d = simd_distance(p, c.place[j]) - (minds[j].act == .grabbing ? 3 : 0) + Keyed.unit(Keyed.mix(UInt64(j) << 32 | UInt64(i))) * 2.5
                 if d < near { near = d; pick = j }

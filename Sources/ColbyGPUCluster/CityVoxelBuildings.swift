@@ -711,12 +711,13 @@ enum CityVoxelBuildings {
     func tier(inset: CGFloat, z: Int) -> RoofSpan { let amount = min((min(w, d) - 32) / 2, Scale.texels(inset)), shift = variants == 6 || variants == 9 ? amount * 2 / 3 : 0
       return .init(x: amount + shift, y: amount - shift, w: w - 2 * amount, d: d - 2 * amount, z: z, annexCourse: course) }
     func top(building: BuildingSpec) -> RoofSpan { tier(inset: building.tiers.last?.inset ?? 0, z: slab + height) }
-    func monitor(on roof: RoofSpan) -> RoofSpan { RoofSpan(x: roof.x + roof.w / 6, y: roof.y + roof.d / 5, w: roof.w * 47 / 100, d: roof.d * 33 / 100, z: roof.z + 19) }
+    /// The stair head in the far corner of a flat roof; the rest of it is free to stand on.
+    func monitor(on roof: RoofSpan) -> RoofSpan { RoofSpan(x: roof.x + 7, y: roof.y + 7, w: roof.w * 25 / 100, d: roof.d * 33 / 100, z: roof.z + 19) }
     func gableRidgeStep(run: Int, rise: Int, textured: Bool) -> Int {
       let brokenPitch = textured && gambrel, rowSize = textured && !brokenPitch ? 7 : 5, pitchStep = max(1, rise * rowSize / max(1, run / 2))
       return brokenPitch ? max(1, pitchStep / 3) : pitchStep }
     func roofPeak(on roof: RoofSpan) -> Texel { if !pitched { let monitor = monitor(on: roof)
-        return .init(monitor.x + monitor.w / 2, monitor.y + monitor.d / 2, monitor.z + 15 + gableRidgeStep(run: monitor.d, rise: 15, textured: false) + 6) }
+        return .init(roof.x + roof.w / 6 + roof.w * 47 / 200, roof.y + roof.d / 5 + monitor.d / 2, monitor.z + 15 + gableRidgeStep(run: monitor.d, rise: 15, textured: false) + 6) }
       let rise = rise(of: roof), depth = crossWing ? roof.rearDepth : roof.d, alongX = crossWing || ridgeAlongX
       let trim = mansard ? 9 : gableRidgeStep(run: alongX ? depth : roof.w, rise: rise, textured: true) + 6
       return .init(roof.x + roof.w / 2, roof.y + depth / 2, roof.z + rise + trim) }
@@ -731,7 +732,7 @@ enum CityVoxelBuildings {
     fileprivate func surface(_ roof: RoofSpan, _ p: Texel) -> Int { roof.z + roofSlope(atX: p.x, y: p.y, on: roof) }
     var coolerCount: Int { style.coolers }
     func cooler(on roof: RoofSpan, index: Int) -> Texel {
-      let (u, v) = crossWing ? (74 + index * 17, 49) : ridgeAlongX ? (53 + index * 23, 77) : (75, 48 + index * 24), x = roof.x + roof.w * u / 100, y = roof.y + roof.d * v / 100
+      let (u, v) = !pitched ? (66 + index * 17, 13) : crossWing ? (74 + index * 17, 49) : ridgeAlongX ? (53 + index * 23, 77) : (75, 48 + index * 24), x = roof.x + roof.w * u / 100, y = roof.y + roof.d * v / 100
       return .init(x, y, roof.z + roofSlope(atX: x, y: y, on: roof) - 3) }
     func roofSlope(atX x: Int, y: Int, on roof: RoofSpan) -> Int { guard pitched else { return 7 }
       let u = x - roof.x, v = y - roof.y, peak = rise(of: roof)
@@ -746,6 +747,7 @@ enum CityVoxelBuildings {
       if distance <= knee { return shoulder * distance / knee }
       return shoulder + (peak - shoulder) * (distance - knee) / max(1, half - knee) }
     func chimney(on roof: RoofSpan) -> Texel {
+      if !pitched { return .init(roof.x + roof.w * 38 / 100, roof.y + roof.d * 13 / 100, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28)) }
       let x = roof.x + roof.w * (cupola ? 19 : ridgeAlongX ? 28 : 48) / 100, y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 25) / 100)
       return .init(x, y, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28)) }
     func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: SiteState.Era = .idle) -> Int {
@@ -759,16 +761,16 @@ enum CityVoxelBuildings {
     func towerRadius(on roof: RoofSpan) -> Int { min(cupola ? 18 : 25, min(roof.w, roof.d) / 5) }
     func crown(on roof: RoofSpan) -> Crown { if cupola || turret { let r = towerRadius(on: roof), top = roof.z + rise(of: roof) + 75
         return .init(x: roof.x + (cupola ? roof.w * 40 / 100 : r), y: roof.y + (cupola ? roof.d / 2 : roof.d - r), foot: top, top: top, tower: true) }
-      let (dx, dy): (Int, Int) = if !pitched { (roof.w * 35 / 100, roof.d * 78 / 100) } else if crossWing { (roof.frontWidth / 2, roof.d * 84 / 100) }
+      let (dx, dy): (Int, Int) = if !pitched { (max(16, roof.w * 9 / 100), roof.d * 86 / 100) } else if crossWing { (roof.frontWidth / 2, roof.d * 84 / 100) }
         else if mansard { ridgeAlongX ? (roof.w * 44 / 100, roof.d / 2) : (roof.w / 2, roof.d * 78 / 100) }
         else { ridgeAlongX ? (max(16, roof.w * 13 / 100), roof.d / 2) : (roof.w / 2, roof.d * 82 / 100) }
       let x = roof.x + dx, y = roof.y + dy, foot = roof.z + roofSlope(atX: x, y: y, on: roof) - 4
       return .init(x: x, y: y, foot: foot, top: foot + 46, tower: false) }
-    func mastPoint(on roof: RoofSpan) -> (x: Int, y: Int) { (roof.x + roof.w * (ridgeAlongX ? 79 : 50) / 100, roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 76) / 100)) }
+    func mastPoint(on roof: RoofSpan) -> (x: Int, y: Int) { !pitched ? (roof.x + roof.w * 52 / 100, roof.y + roof.d * 12 / 100) : (roof.x + roof.w * (ridgeAlongX ? 79 : 50) / 100, roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 76) / 100)) }
     func spireTop(on roof: RoofSpan, crown mounted: Crown? = nil) -> Int { let base = (mounted ?? crown(on: roof)).top, available = slab + height + crownHeadroom - 2 - base
       return base + max(18, min(64, available)) }
     func ownerLamp(on roof: RoofSpan) -> Texel {
-      let fraction = !pitched ? 72 : cupola ? 65 : ridgeAlongX ? 59 : 50, x = roof.x + roof.w * fraction / 100, y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d / 2)
+      let fraction = !pitched ? 92 : cupola ? 65 : ridgeAlongX ? 59 : 50, x = roof.x + roof.w * fraction / 100, y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d / 2)
       return .init(x, y, roof.z + rise(of: roof) + 28) }
     func bayCount(_ width: Int, base: Bool) -> Int { min(6, max(base ? 2 : 1, (width + (variants % 2) * 16) / style.rhythm)) }
     func rowLayout(_ h: Int, ground: Bool) -> Rows { let count = min(5, max(1, (h + 19) / (district == .metropolis ? 59 : 68))), bay = max(1, h / count)
@@ -1356,17 +1358,20 @@ enum CityVoxelBuildings {
     private static let doorLantern: VoxelKit = [.init(-4, -4, -6, 8, 8, 3, iron, .metal),
       .init(-3, -3, -3, 6, 6, 8, 0x8395a2, .glass, glow: 215, group: Mask.lantern), .init(-5, -5, 5, 10, 10, 3, timber, .wood),
       .init(-4, 3, -3, 1, 1, 8, iron, .metal), .init(3, 3, -3, 1, 1, 8, iron, .metal), .init(-1, -1, 8, 2, 2, 3, brass, .metal)]
-    mutating func roof(_ span: RoofSpan) { let rise = design.rise(of: span)
+    mutating func roof(_ span: RoofSpan) {
       if !design.pitched { ledge(span, depth: 8)
         box(span.x + 4, span.y + 4, span.z + 2, span.w - 8, span.d - 8, 4, slate, .slate)
         for n in pitches(5, span.w - 4, 14) { box(span.x + n, span.y + 5, span.z + 6, 1, span.d - 10, 1, mix(slate, paper, 19), .slate) }
-        box(span.x - 1, span.y + span.d - 5, span.z + 2, span.w + 2, 5, rise, mix(slate, paper, 24))
-        box(span.x + span.w - 5, span.y - 1, span.z + 2, 5, span.d + 2, rise, mix(slate, paper, 19))
+        // A parapet all round, as high as a hip.
+        for y in [span.y - 1, span.y + span.d - 4] { box(span.x - 1, y, span.z + 2, span.w + 2, 5, 17, mix(slate, paper, 24)) }
+        for x in [span.x - 1, span.x + span.w - 4] { box(x, span.y + 4, span.z + 2, 5, span.d - 8, 17, mix(slate, paper, 19)) }
         let monitor = design.monitor(on: span)
         box(monitor.x, monitor.y, span.z + 4, monitor.w, monitor.d, 15, wall)
         roofWindow(monitor, side: false, span.z + 6, monitor.w - 14, 10, sequence: 732)
+        box(monitor.x + monitor.w, monitor.y + monitor.d / 2 - 7, span.z + 6, 2, 14, 17, timber, .wood)
         gable(monitor, alongX: true, rise: 15, overhang: 4, textured: false)
         return }
+      let rise = design.rise(of: span)
       if design.crossWing { let rear = span.rear, front = span.front(from: rear.d / 2)
         gable(rear, alongX: true, rise: rise, overhang: 9)
         gable(front, alongX: false, rise: rise, overhang: 9)

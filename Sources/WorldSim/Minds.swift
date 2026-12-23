@@ -36,6 +36,10 @@ struct Mind {
 final class Life {
     static let crowdLimit = 48, maxRounds = 2048, maxCuts = 64, maxSquads = 2048, strains = 1024, mapCell: Float = 4
     let capacity: Int, minds: UnsafeMutablePointer<Mind>
+    /// Where the horde goes up to people on the roofs.
+    var walls = Walls()
+    /// How many are on a wall in this step.
+    var onWalls = 0
     let rounds: UnsafeMutablePointer<Round>, strikes: UnsafeMutablePointer<Strike>, strain: UnsafeMutablePointer<Strain>
     var roundCount = 0, cutCount = 0
     let cuts: UnsafeMutablePointer<Cut>
@@ -103,6 +107,7 @@ final class Life {
         if armedCount > 0 { command(f, w.sides); aim(f, w) }
         if roundCount > 0 { fly(f, w) }
         melee(f, w)
+        roofs(f, w)
         w.windows.step(f, w)
     }
 
@@ -132,6 +137,8 @@ final class Life {
             let p = map.low + (SIMD2(Float(best % map.width), Float(best / map.width)) + 0.5) * Self.mapCell; var at: SIMD3<Float>?
             f.grid.near(p, Self.mapCell / 2 - 0.01) { j in
                 guard side(f, j) != 1, f.c.flags[j].isDisjoint(with: [.limp, .stray, .airborne]) else { return true }
+                // To somebody on a roof the way ends at the door below.
+                if RoofView.isUp(f.c.goal[j]) { let door = w.staff[RoofView.roof(f.c.goal[j])].door; at = door >= 0 ? w.spots[door].at : nil; return at == nil }
                 at = SIMD3(f.c.place[j].x, f.c.place[j].y, f.c.height[j]); return false
             }
             guard let at else { continue }
@@ -203,6 +210,7 @@ final class Life {
         let left = Int(c.health[i]) - damage
         if left <= 0 { fell(f, w, i, push: push); tear(f, w, i, cause, part, way, force); return }
         c.health[i] = UInt8(left)
+        if isOnWall(f, i) { drop(f, i, push); return }
         c.velocity[i] += push / f.traits[Int(c.kind[i].rawValue)].mass
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
@@ -212,7 +220,7 @@ final class Life {
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.
     func fell(_ f: Frame, _ w: CrowdWorld, _ i: Int, push: SIMD2<Float>) {
-        let c = f.c
+        let c = f.c, hung = isOnWall(f, i)
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
         minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].heat = 0; minds[i].burst = 0; minds[i].target = -1; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
@@ -223,6 +231,7 @@ final class Life {
         // The blow that killed carries on through the body.
         let share = 1.6 / f.traits[Int(c.kind[i].rawValue)].mass
         c.velocity[i] = push * share; c.lift[i] = simd_length(push) * share * 0.4
+        if hung { slip(f, i) }
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
         w.note(.fell(f.id(i)))
     }

@@ -50,22 +50,50 @@ final class WindowTests: XCTestCase {
 
     /// Up at the first floor one climbs, and whoever is pulled out up there really falls: seen in the air, hurt on the ground, still one of the town.
     func testWhoeverIsPulledOutUpstairsFallsAndIsHurt() {
-        let s = fight(sill: 2.1), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40); var hung = 0, stuck = 0, flying = Set<Int>(), down: [(row: Int, step: Int)] = [], landed = 0, unhurt = 0, low: Float = 9
+        let s = fight(sill: 2.1), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40); var hung = 0, stuck = 0, together = 0, flying = Set<Int>(), down: [(row: Int, step: Int)] = [], landed = 0, unhurt = 0, low: Float = 9
         s.step(5400) { k in
+            for n in 0..<Windows.most { together = max(together, Int(w.windows.slots[n].fists)) }
             for n in 0..<Windows.most where w.windows.slots[n].stage == .falling { let i = Int(w.windows.slots[n].victim.index); if c.height[i] > 0.5 { flying.insert(i) } }
             for i in flying where c.height[i] < 0.4 && c.flags[i].isDisjoint(with: [.airborne, .limp]) { flying.remove(i); landed += 1; down.append((i, k)) }
             // The step after it hit the ground.
             for d in down where d.step == k - 1 && c.health[d.row] == 255 { unhurt += 1 }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.height[i] > -500 && c.kind[i] != .limb {
-                if w.life.minds[i].act == .hauled { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i] - BoxWorld.ground(c.place[i].x, c.place[i].y)) } }
+                if w.life.minds[i].act == .hauled || w.life.isOnWall(w.frame, i) { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i] - BoxWorld.ground(c.place[i].x, c.place[i].y)) } }
             if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
         }
-        let t = w.windows.tally; print("windows upstairs: \(t), \(landed) landed")
+        let t = w.windows.tally; print("windows upstairs: \(t), \(landed) landed, \(together) together")
+        XCTAssertEqual(together, 3, "one alone at every window")
         XCTAssertGreaterThan(t.climbed, 0); XCTAssertGreaterThan(t.fallen, 0); XCTAssertGreaterThan(t.entered, 0); XCTAssertGreaterThan(landed, 0); XCTAssertGreaterThan(hung, 0)
         XCTAssertEqual(unhurt, 0); XCTAssertEqual(stuck, 0); XCTAssertGreaterThan(low, -0.5)
         var after = s; after.t.held = []; after.step(9000)
         XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), want); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) })
         for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .limb && c.posture[i] != .dead { XCTAssertFalse(c.flags[i].contains(.limp), "row \(i) still hangs at \(c.height[i])") }
+    }
+
+    /// One wall for both: of those on the way up to a roof some turn aside to a window with people behind it, the others get to the roof,
+    /// and nobody is lost, stuck in a wall, or left hanging.
+    func testOnTheWayToTheRoofSomeGoForAWindow() {
+        let all = [1, 4].map { threads -> Scene in
+            let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 91, capacity: 24_000, threads: threads); var t = town(box, 16_000, atWork: 60); t.held = []
+            var s = Scene(box: box, w: w, t: t); s.step(60)
+            for sill: Float in [1.9, 3.5, 5.1] { for (k, p) in box.plots.enumerated() { for out: SIMD2<Float> in [[0, -1], [0, 1], [-1, 0], [1, 0]] {
+                let across = out.x == 0, from = across ? p.low.x : p.low.y, to = across ? p.high.x : p.high.y
+                for a in stride(from: from + 1.5, to: to - 1.5, by: 1.6) { let at = across ? SIMD3(a, out.y < 0 ? p.low.y : p.high.y, sill) : SIMD3(out.x < 0 ? p.low.x : p.high.x, a, sill)
+                    let site = Site(pane: Pane(instance: InstanceID(k), at: at, out: out, wide: 0.6, tall: 0.9), machine: Int32(k))
+                    if box.isSolid(site.point(-0.2, -0.3, 0.45)), box.isSolid(site.point(-0.2, 0.3, 0.45)), !box.isSolid(site.point(0.1, 0, 0.45)) { s.glass.append(site.pane) } } } } }
+            w.windows.open(WindowBook(s.glass, t.machines)); let r = w.residency(), k = r.indices.filter { r[$0].roof > 60 }.min { w.roofs.view.place(UInt16($0), 0)!.z < w.roofs.view.place(UInt16($1), 0)!.z }!
+            s.step(1, [.outbreak(at: w.spots[w.staff[k].door].at, count: 400)]); return s }
+        let s = all[0], w = s.w, c = w.store.columns; var stuck = 0, wrong = 0, most = 0, arrived = 0
+        for k in 0..<60 { s.step(50) { _ in most = max(most, w.life.onWalls)
+                for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .dead && w.life.isOnWall(w.frame, i) { if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.35]) { stuck += 1 } }
+                arrived = max(arrived, (0..<w.roofs.area.count).reduce(0) { $0 + Int(w.roofs.view.horde[$1]) })
+                if w.residency().contains(where: { $0.residents != 400 || $0.inside + $0.outside != 400 }) { wrong += 1 } }
+            if k < 24 { all[1].step(50); XCTAssertEqual(all[1].w.stateHash, w.stateHash, "step \(k * 50)") } }
+        print("windows and roofs: \(w.windows.tally), \(s.glass.count) windows, \(most) on walls at once, \(arrived) on roofs at once")
+        XCTAssertGreaterThan(w.windows.tally.turned, 0); XCTAssertGreaterThan(w.windows.tally.burst, 0); XCTAssertGreaterThan(arrived, 0, "nobody got to a roof any more")
+        XCTAssertEqual(stuck, 0); XCTAssertEqual(wrong, 0); XCTAssertLessThanOrEqual(most, Life.mostOnWalls)
+        s.step(1, [.calm]); s.step(120); XCTAssertEqual(w.windows.used, 0)
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && w.life.minds[$0].act == .climb && c.posture[$0] != .dead }, "somebody still hangs on a wall")
     }
 
     /// Without the infected, and where nobody is inside, glass stays whole.
