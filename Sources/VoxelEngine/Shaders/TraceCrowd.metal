@@ -89,7 +89,7 @@ static inline bool bloodied(float3 q, uint hurt, uint seed, float4 body) { float
   return false; }
 static inline float3 rawFlesh(float3 q, uint blood) { float n = crowdHash(uint(int(floor(q.x)) * 73856093 + int(floor(q.y)) * 19349663 + int(floor(q.z)) * 83492791)); return n > 0.82 ? float3(226, 208, 180) : rgbOf(blood) * (n > 0.4 ? 1.12 : 0.7) + float3(14, 0, 2); }
 // The contact shadow of a body hanging on a wall lies in the cells beside its outline: one on either side, a second away from the sun, from the feet to the chest.
-constant float CLING_DARK = 0.4, CLING_TALL = 0.7, CLING_REACH = 11; // how much of the wall's light is lost | part of the body's height | texels from the body to its wall
+constant float CLING_DARK = 0.35, CLING_TALL = 0.7, CLING_REACH = 11; // how much of the wall's light is lost | part of the body's height | texels from the body to its wall
 static inline bool clingShade(CrowdV in, int2 l, int size, float step, float2 pp, float near, constant Frame& F, device const uint2* sheets) {
   float up = float(int(in.root >> 16) - l.y) * step; if (up < 0 || up > in.body.x * CLING_TALL * 5.5 / TEXELS) return false;
   float ahead = dot(groundOf(pp) + near - in.foot.xy, in.turn); if (ahead < 0 || ahead > CLING_REACH) return false;
