@@ -460,6 +460,7 @@ final class CoreTests: XCTestCase {
             w.wake(after: seconds, input: SimInput(truth: base))
             var bad = 0
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.airborne, .stray]) {
+                if c.kind[i] == .limb { if box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.04]) { bad += 1 }; continue }
                 if box.depenetrate([c.place[i].x, c.place[i].y, c.height[i] + 0.31], radius: 0.15, height: 0.36) != nil { bad += 1 }
             }
             XCTAssertEqual(bad, 0)
