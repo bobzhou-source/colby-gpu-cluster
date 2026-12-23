@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 
 /// What a body is in the middle of. Everything takes a counted number of steps and happens at a moment, not "during".
-enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, window, hauled }
+enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, window, hauled, mount }
 
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
@@ -102,6 +102,8 @@ final class Life {
         if roundCount > 0 { fly(f, w) }
         melee(f, w)
         w.windows.step(f, w)
+        if w.movers.count > 0 { w.movers.strike(f, w); w.movers.tend(f, w) }
+        w.movers.strand(f, w)
     }
 
     func after(_ w: CrowdWorld) {
@@ -203,7 +205,7 @@ final class Life {
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
         // Struck hard one reels; the living also flinch from less.
-        if minds[i].act != .held, minds[i].act != .hauled, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
+        if minds[i].act != .held, minds[i].act != .hauled, minds[i].act != .mount, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
     }
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.

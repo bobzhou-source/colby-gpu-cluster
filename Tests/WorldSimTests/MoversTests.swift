@@ -1,0 +1,104 @@
+import XCTest
+import simd
+import VoxelEngine
+@testable import WorldSim
+
+/// Cars, trucks and feet share the ground with everybody.
+final class MoversTests: XCTestCase {
+    private static let step: Float = 1 / 30
+    private func car(_ id: InstanceID, _ at: SIMD3<Float>, _ way: SIMD2<Float> = [1, 0], _ kind: Mover.Kind = .car, still: Bool = false) -> Mover {
+        Mover(id: id, kind: kind, at: at, heading: way, half: kind == .truck ? [2, 0.65] : [1.3, 0.55], tall: kind == .truck ? 1.3 : 0.83, isStill: still) }
+    private func car(_ at: SIMD3<Float>) -> Mover { car(900, at) }
+    private func town(threads: Int = 1, people: Int = 1200) -> (BoxWorld, CrowdWorld, Truth) {
+        let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000, threads: threads); var t = Truth()
+        t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: people / 40, atWork: people / 80, low: p.low, high: p.high) }
+        w.step(SimInput(truth: t)); return (box, w, t) }
+    private func field(_ threads: Int = 1) -> CrowdWorld { CrowdWorld(solids: BoxWorld(open: true), low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0]], seed: 7, capacity: 2000, threads: threads) }
+    private func residents(_ w: CrowdWorld) -> Int { let c = w.store.columns; return (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none }.count }
+    /// People whose middle is inside a hull, other than those on top of it or being pulled out.
+    private func inside(_ w: CrowdWorld) -> Int { let c = w.store.columns; var n = 0
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) && c.posture[i] != .working {
+            for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isThere, b.meets(c.height[i]) else { continue }
+                let o = simd_abs(b.local(c.place[i])) - b.half; if o.x < -0.01, o.y < -0.01 { n += 1 } } }
+        return n }
+
+    /// Ten minutes of an ordinary day with cars going up and down the streets and others standing at the curb.
+    func testNobodyIsEverInsideACar() {
+        let (_, w, t) = town(); var list = (0..<8).map { car(900 + UInt64($0), SIMD3(20, 23, 0)) } + (0..<4).map { car(950 + UInt64($0), SIMD3(15 + Float($0) * 40, 24.2, 0), still: true) }
+        var found = 0, seen = 0
+        for n in 0..<18_000 {
+            if n % 3 == 0 { for k in 0..<8 { let s = Float(n) * Self.step * 2 + Float(k) * 25, x = s.truncatingRemainder(dividingBy: 180) + 10
+                list[k] = k & 1 == 0 ? car(900 + UInt64(k), [x, 22.6, 0]) : car(900 + UInt64(k), [40, 8 + x * 0.45, 0], [0, 1]) }
+                w.drive(list, over: 0.1) }
+            w.step(SimInput(truth: t)); if n % 5 == 0 { found += inside(w); seen += 1 }
+        }
+        XCTAssertEqual(found, 0, "in \(seen) looks"); XCTAssertEqual(w.life.tally.fallen, 0); XCTAssertEqual(residents(w), 1200); XCTAssertEqual(w.movers.tally.ranOver, 0)
+    }
+
+    func testADriverIsToldOfWhoeverStandsInFront() {
+        let w = field(), t = Truth(); w.spawn(.civilian, near: [44, 23, 0], spread: 0.1); w.drive([car([40, 23, 0]), car(901, [40, 60, 0])], over: 0.1)
+        for _ in 0..<8 { w.step(SimInput(truth: t)) }
+        XCTAssertEqual(w.road.stops.count, 1); XCTAssertEqual(w.road.stops.first?.x ?? 0, 44, accuracy: 1)
+        XCTAssertTrue(w.road.cars.isEmpty)
+    }
+
+    func testARoundStopsAtATruckAndGoesThroughAWindow() {
+        let w = field(), t = Truth(); w.spawn(.zombie, near: [44, 23, 0], spread: 0.05); w.drive([car(1, [42, 23, 0], [0, 1], .truck, still: true)], over: 0.1); w.step(SimInput(truth: t))
+        func shoot(_ z: Float) { w.life.rounds[w.life.roundCount] = Round(x: 40, y: 23, z: z, vx: Arm.speed, vy: 0, vz: 0, owner: 1999, generation: 99, force: 1, life: 14, damage: 100, side: 0, fresh: 1); w.life.roundCount += 1 }
+        w.life.tally.hits = 0; shoot(0.4); for _ in 0..<6 { w.step(SimInput(truth: t)) }
+        XCTAssertEqual(w.life.roundCount, 0); XCTAssertEqual(w.life.tally.hits, 0); XCTAssertGreaterThan(w.movers.bodies[0].blows, 0)
+        XCTAssertTrue(w.movers.view.hides([40, 23, 0.4], [44, 23, 0.4])); XCTAssertFalse(w.movers.view.hides([40, 27, 0.4], [44, 27, 0.4]))
+        w.drive([car(1, [42, 23, 0], [0, 1], still: true)], over: 0.1); w.step(SimInput(truth: t))
+        XCTAssertTrue(w.movers.view.hides([40, 23, 0.3], [44, 23, 0.3])); XCTAssertFalse(w.movers.view.hides([40, 23, 0.7], [44, 23, 0.7]))
+    }
+
+    func testAFootCrushesWhoeverIsUnderItAndThePawSparesTheCity() {
+        for kind in [Mover.Kind.foot, .paw] {
+            let w = field(), t = Truth(); func foot(_ still: Bool) -> Mover { Mover(id: 5, kind: kind, at: [60, 40, 0], heading: [1, 0], half: [1, 1], tall: 3, isStill: still) }
+            for k in 0..<6 { w.spawn(k < 4 ? .zombie : .civilian, near: [60, 40, 0], spread: 0.6) }
+            w.drive([foot(false)], over: 0.1); w.step(SimInput(truth: t)); XCTAssertEqual(w.movers.tally.crushed, 0)
+            w.drive([foot(true)], over: 0.1); w.step(SimInput(truth: t))
+            XCTAssertGreaterThanOrEqual(w.movers.tally.crushed, 3); if kind == .paw { XCTAssertLessThanOrEqual(w.movers.tally.crushed, 4) }
+            for _ in 0..<60 { w.step(SimInput(truth: t)) }
+            XCTAssertEqual(inside(w), 0)
+        }
+    }
+
+    func testAFastCarRunsTheInfectedOver() {
+        let w = field(), t = Truth(); w.spawn(.zombie, near: [44, 23, 0], spread: 0.1); w.spawn(.civilian, near: [48, 23, 0], spread: 0.1)
+        for n in 0..<60 { if n % 3 == 0 { w.drive([car([40 + Float(n) * 0.2, 23, 0])], over: 0.1) }; w.step(SimInput(truth: t)) }
+        XCTAssertEqual(w.movers.tally.ranOver, 1); XCTAssertEqual(w.life.tally.fallen, 1)
+    }
+
+    /// A car that is held up in the horde: its windows break, someone is pulled out, nobody is lost, and afterwards it is whole again.
+    private func siege(_ threads: Int = 1) -> (CrowdWorld, ([Cue]) -> Void) {
+        let (box, w, t) = town(threads: threads); var first = true
+        w.drive([car([40, 23, 0])], over: 0.1)
+        return (w, { more in w.step(SimInput(truth: t, cues: first ? [.outbreak(at: [44, 23, 0], count: 60), .outbreak(at: [36, 23, 0], count: 40)] : more)); first = false
+            for case let .edit(id, e) in w.events { box.apply(e, to: id) } }) }
+    func testTheHordeDragsPeopleOutOfACar() {
+        let (w, step) = siege(), c = w.store.columns; var pulled = 0, rode = 0, worst = CarWear(), bad = 0
+        for n in 0..<3600 { step([]); bad += n % 5 == 0 ? inside(w) : 0; if let k = w.road.cars[900] { if k.dents >= worst.dents { worst = k } }
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) { if w.life.minds[i].act == .hauled { pulled += 1 }; if w.life.minds[i].act == .mount { rode += 1 } }
+            if n % 60 == 0 { XCTAssertEqual(residents(w), 1200, "step \(n)") } }
+        print("car: \(w.movers.tally) \(w.windows.tally) \(worst), \(rode) steps on it, \(pulled) in the window")
+        XCTAssertGreaterThan(w.windows.tally.hauled, 0); XCTAssertGreaterThan(pulled, 0); XCTAssertGreaterThan(rode, 0); XCTAssertGreaterThan(worst.dents, 0); XCTAssertEqual(bad, 0)
+        XCTAssertTrue(worst.left == .broken || worst.right == .broken)
+        step([.calm]); for _ in 0..<120 { step([]) }
+        XCTAssertTrue(w.road.cars.isEmpty); XCTAssertEqual(residents(w), 1200); XCTAssertEqual(w.windows.used, 0)
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && (w.life.minds[$0].act == .mount || w.life.minds[$0].act == .hauled) })
+    }
+    func testTheSameCarBreaksOnAnyNumberOfThreads() {
+        let all = [1, 2, 4].map { siege($0) }
+        for _ in 0..<12 { for s in all { for _ in 0..<100 { s.1([]) } }; let h = all.map { $0.0.stateHash }; XCTAssertEqual(h[1], h[0]); XCTAssertEqual(h[2], h[0]) }
+        XCTAssertGreaterThan(all[0].0.movers.tally.held, 0)
+    }
+    /// A car that disappears, or drives off, takes nobody with it and leaves nobody in the air.
+    func testACarThatIsGoneLetsGo() {
+        let (w, step) = siege(), c = w.store.columns; var n = 0
+        while n < 3600, !(0..<w.store.rows).contains(where: { c.flags[$0].contains(.alive) && w.life.minds[$0].act == .hauled }) { step([]); n += 1 }
+        XCTAssertLessThan(n, 3600); w.drive([], over: 0.1); for _ in 0..<60 { step([]) }
+        XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), 1200)
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && (w.life.minds[$0].act == .mount || w.life.minds[$0].act == .hauled) })
+    }
+}

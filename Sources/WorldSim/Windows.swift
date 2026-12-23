@@ -68,6 +68,8 @@ final class Windows {
         var serial: UInt32 = 0, clock: Int32 = 0, work: Int32 = 0, boards: Int32 = 0, hands: Int32 = 0, fists: Int32 = 0, crew: Int32 = 0
         /// Whoever leads the attack, and whoever is being pulled out. `pushed`: from inside.
         var lead = Row(), victim = Row(), pushed = false, last: UInt64 = 0
+        /// The window of a car goes where the car goes: which car, on which side, and where it is among the movers in this step.
+        var car: InstanceID = 0, side = 0, mover = -1
         var isBusy: Bool { stage != .free && stage != .left }
         /// Those outside have something to do.
         var isManned: Bool { stage == .pounded || stage == .opening || stage == .hauling }
@@ -105,12 +107,13 @@ final class Windows {
         isWanted = w.life.tally.horde > 0
         guard isWanted || used > 0 else { return }
         if used > 0 {
+            follow(f, w)
             gather(f, w)
             for k in 0..<Self.most where slots[k].isBusy { run(f, w, k) }
             tend(f, w, Int(f.step % UInt64(Self.most)))
         }
-        if isWanted, !book.sites.isEmpty { claim(f, w) }
-        if used > 0 { for k in 0..<Self.most where slots[k].told != slots[k].look { slots[k].told = slots[k].look; w.note(.pane(k, slots[k].site.pane, slots[k].look)) } }
+        if isWanted, !book.sites.isEmpty || w.movers.count > 0 { claim(f, w) }
+        if used > 0 { for k in 0..<Self.most where slots[k].told != slots[k].look && slots[k].car == 0 { slots[k].told = slots[k].look; w.note(.pane(k, slots[k].site.pane, slots[k].look)) } }
     }
 
     private func holds(_ f: Frame, _ life: Life, _ r: Row, _ k: Int, _ act: Act) -> Int? {
@@ -118,6 +121,15 @@ final class Windows {
         return i
     }
     private func send(_ life: Life, _ i: Int, _ k: Int, _ act: Act) { life.minds[i].act = act; life.minds[i].clock = 0; life.minds[i].target = Int32(k); life.minds[i].targetGeneration = slots[k].serial }
+
+    /// Openings that moved since the last step. One whose car is gone or drives off lets go of everybody.
+    private func follow(_ f: Frame, _ w: CrowdWorld) {
+        for k in 0..<Self.most where slots[k].stage != .free && slots[k].car != 0 {
+            guard let m = w.movers.index(slots[k].car), simd_length(w.movers.bodies[m].velocity) < 2.5 else { drop(f, w, k); continue }
+            slots[k].mover = m; slots[k].site.pane = w.movers.pane(m, slots[k].side)
+            let q = slots[k].site.point(0.32).xy, n = f.ground.node(f.ground.cellOf(q), slots[k].foot.z); slots[k].foot = SIMD3(q.x, q.y, n >= 0 ? Float(f.ground.z[n]) : slots[k].foot.z)
+        }
+    }
 
     /// Everybody sent to a window goes there, and counts once they are at it.
     private func gather(_ f: Frame, _ w: CrowdWorld) {
@@ -137,8 +149,8 @@ final class Windows {
         }
     }
 
-    private func leave(_ k: Int, _ step: UInt64) { slots[k].last = step; slots[k].victim = Row(); slots[k].lead = Row(); slots[k].clock = 0; slots[k].stage = .left; if slots[k].look == .whole { free(k) } }
-    private func free(_ k: Int) { slots[k].stage = .free; slots[k].look = .whole; used -= 1 }
+    private func leave(_ k: Int, _ step: UInt64) { slots[k].last = step; slots[k].victim = Row(); slots[k].lead = Row(); slots[k].clock = 0; slots[k].stage = .left; if slots[k].look == .whole || slots[k].car != 0 { free(k) } }
+    private func free(_ k: Int) { slots[k].stage = .free; slots[k].look = .whole; slots[k].car = 0; slots[k].mover = -1; used -= 1 }
 
     private func run(_ f: Frame, _ w: CrowdWorld, _ k: Int) {
         let c = f.c, life = w.life, s = slots[k]; slots[k].clock += 1
@@ -147,27 +159,30 @@ final class Windows {
             guard s.fists > 0 else { if f.step - s.last > Self.idle || s.crew == 0 { leave(k, f.step) }; return }
             slots[k].last = f.step
             if s.look == .broken { slots[k].stage = .opening; slots[k].clock = 0; return }
-            slots[k].work += s.fists
+            let car = s.car != 0; if car { w.movers.beat(s.mover, s.fists) }
+            // The box of a truck holds out three times as long.
+            slots[k].work += !car || !w.movers.isTruck(s.mover) || s.clock % 3 == 0 ? s.fists : 0
             if s.clock % 12 == 0 { w.note(.strike(at: s.site.point(0, 0, s.site.pane.tall / 2), force: 0.3)) }
-            if s.look == .whole, s.work >= Self.crack { slots[k].look = .cracked; tally.cracked += 1; shards(w, s, 2) }
+            if s.look == .whole, s.work >= Self.crack { slots[k].look = .cracked; tally.cracked += 1; shards(w, s, 2); if car { w.movers.show(s.mover, s.side, .cracked) } }
             if s.look == .cracked { slots[k].boards += s.hands }
             if s.boards >= Self.nailed {
                 // Boards across, and a shove for whoever still leans on them.
                 slots[k].look = .boarded; tally.boarded += 1
                 for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.minds[i].act == .window, Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { life.reel(f, i, 24); c.velocity[i] += s.out * 1.2 } }
                 leave(k, f.step)
-            } else if s.work >= Self.burst, life.cutCount < Life.maxCuts {
+            } else if s.work >= Self.burst, car || life.cutCount < Life.maxCuts {
+                if car { w.movers.show(s.mover, s.side, .broken) } else {
                 let half = s.site.pane.wide / 2 + 0.03, a = s.site.point(0.16, -half), b = s.site.point(-Self.recess, half, s.site.pane.tall)
-                life.cut(s.site.pane.instance, .box(low: simd_min(a, b), high: simd_max(a, b), char: true))
+                life.cut(s.site.pane.instance, .box(low: simd_min(a, b), high: simd_max(a, b), char: true)) }
                 slots[k].look = .broken; slots[k].stage = .opening; slots[k].clock = 0; tally.burst += 1
                 w.note(.strike(at: s.site.point(0, 0, s.site.pane.tall / 2), force: 0.6)); shards(w, s, 9); w.alarm(at: s.foot.xy, fear: 12, noise: 20)
             }
         case .opening:
             // The bricks are cut elsewhere: nobody goes through before the hole is there.
-            guard s.clock > 6, isOpen(f, s.site) else { if s.clock > 120 { leave(k, f.step) }; return }
+            guard s.clock > 6, s.car != 0 || isOpen(f, s.site) else { if s.clock > 120 { leave(k, f.step) }; return }
             guard let lead = holds(f, life, s.lead, k, .window) else { leave(k, f.step); return }
             // Nobody at the window to lay hands on: then in to them. Only visitors of the city go in; its own sick are counted at the door.
-            if s.hands == 0, c.home[lead] == Store.none, w.staff[Int(s.site.machine)].inside > 0 {
+            if s.car == 0, s.hands == 0, c.home[lead] == Store.none, w.staff[Int(s.site.machine)].inside > 0 {
                 send(life, lead, k, .hauled); c.flags[lead].insert(.limp); c.velocity[lead] = .zero; slots[k].stage = .entering; slots[k].clock = 0; tally.entered += 1
             } else { grab(f, w, k, pushed: false) }
         case .hauling: haul(f, w, k)
@@ -206,9 +221,12 @@ final class Windows {
     /// One of those at work inside, drawn by lot, is at the window now.
     @discardableResult private func grab(_ f: Frame, _ w: CrowdWorld, _ k: Int, pushed: Bool) -> Bool {
         let c = f.c, life = w.life, s = slots[k], n = f.rows, from = Int(life.draw(f, Int(s.lead.index), 31) % UInt64(max(1, n)))
-        var i = -1
-        for a in 0..<n { let j = (from + a) % n; if c.posture[j] == .working, c.home[j] == UInt16(s.site.machine), c.flags[j].contains(.alive), c.kind[j] == .civilian { i = j; break } }
+        if s.car != 0, w.movers.bodies[s.mover].aboard <= 0 { leave(k, f.step); return false }
+        var i = -1, other = -1
+        for a in 0..<n { let j = (from + a) % n; if c.posture[j] == .working, c.home[j] == UInt16(s.site.machine), c.flags[j].contains(.alive), c.kind[j] == .civilian { if i < 0 { i = j; if s.car == 0 || w.movers.bodies[s.mover].aboard < 2 { break } } else { other = j; break } } }
         guard i >= 0, life.minds[i].generation == c.generation[i] else { if !pushed { leave(k, f.step) }; return false }
+        // Whoever sits in a car is one of the residents, known by row from the moment hands are laid on them. The second gets out on the far side and runs.
+        if s.car != 0 { w.movers.take(s.mover); if other >= 0 { _ = w.movers.flee(f, w, s.mover, s.side, other) } }
         pull(f, life, k, i, pushed: pushed); return true
     }
 
@@ -231,13 +249,14 @@ final class Windows {
         else if s.fists == 0 { slots[k].work -= 3 }
         else { slots[k].work += 2 * s.fists - friends - (s.clock > 180 ? 2 : 0) }
         let work = slots[k].work
-        guard work > 0 else { life.dismiss(f, i); w.goIn(i); tally.saved += 1; after(f, w, k); return }
+        guard work > 0 else { life.dismiss(f, i); w.goIn(i); if s.car != 0 { w.movers.back(s.mover) }; tally.saved += 1; after(f, w, k); return }
         let u = Float(work - Self.gripped) / Float(Self.over - Self.gripped), fall = min(1, max(0, Float(work - Self.over) / Float(Self.landed - Self.over)))
         let end = landing(s), p = s.site.point(max(-0.22, -0.2 + 0.4 * min(1, u))).xy, sill = s.site.pane.at.z + 0.01
         c.place[i] = p + (end - p) * fall; c.height[i] = sill + (s.foot.z - sill) * fall * fall; c.velocity[i] = .zero
         c.posture[i] = u > 0.3 ? .pinned : .grabbed; c.stride[i] &+= 2600; f.turn(i, s.out, 0.5)
         guard work >= Self.landed else { return }
         // Outside, and from here on like anybody else who is pulled down in the street.
+        if s.car != 0 { w.movers.tear(s.mover, s.side) }
         tally.hauled += 1; c.place[i] = end; c.height[i] = s.foot.z; c.flags[i] = [.alive, .ordered]
         life.minds[i].act = .held; life.minds[i].clock = 0; life.minds[i].stoop = 0; life.minds[i].grip = 0; life.minds[i].marks |= Mind.pinned; c.posture[i] = .pinned
         w.note(.strike(at: SIMD3(end.x, end.y, s.foot.z + 0.1), force: 0.4)); f.settle(i)
@@ -265,12 +284,15 @@ final class Windows {
             guard c.flags[i].contains(.alive), c.kind[i] == .zombie || c.kind[i] == .runner, life.minds[i].act == .none, life.minds[i].marks & (Mind.legs | Mind.arms) == 0,
                   c.flags[i].isDisjoint(with: [.airborne, .stray, .limp, .fighting]), c.posture[i] != .down, c.posture[i] != .rising, c.posture[i] != .dead else { continue }
             let p = c.place[i], z = c.height[i]
-            guard let n = book.nearest(p, z), life.draw(f, i, 30) % 3 == 0 else { continue }
-            let site = book.sites[n], m = Int(site.machine); guard m < w.staff.count, w.staff[m].inside > 0 else { continue }
+            let car = w.movers.prey(p, z), n = car == nil ? book.nearest(p, z) : nil
+            guard car != nil || n != nil, life.draw(f, i, 30) % 3 == 0 else { continue }
+            var site: Site
+            if let car { guard let at = w.movers.index(car.id), let m = lot(w, car.id) else { continue }; site = Site(pane: w.movers.pane(at, car.side), machine: Int32(m)) } else { site = book.sites[n!] }
+            let m = Int(site.machine); guard m < w.staff.count, w.staff[m].inside > 0 else { continue }
             var here = -1, spare = -1, house = 0
             for k in 0..<Self.most { let s = slots[k]
                 if s.stage == .free { if spare < 0, s.told == .whole { spare = k }; continue }
-                if s.site.pane.at == site.pane.at { here = k }; if s.isBusy, s.site.machine == site.machine { house += 1 } }
+                if let car { if s.car == car.id, s.side == car.side { here = k } } else if s.car == 0, s.site.pane.at == site.pane.at { here = k }; if car == nil, s.car == 0, s.isBusy, s.site.machine == site.machine { house += 1 } }
             if here >= 0 { let s = slots[here]
                 if s.isManned, !s.pushed, s.crew < Self.crew { slots[here].crew += 1; go(f, life, i, here); continue }
                 guard s.stage == .left, s.look != .boarded, house < Self.perHouse, f.step - s.last > 150 else { continue } }
@@ -278,14 +300,22 @@ final class Windows {
             guard !isPreyed(f, life, i), let foot = stand(f, site, p, z) else { continue }
             let k = here >= 0 ? here : spare, serial = slots[k].serial &+ 1
             if here < 0 { let told = slots[k].told; slots[k] = Slot(site: site, told: told); used += 1 }
+            if let car { slots[k].car = car.id; slots[k].side = car.side; slots[k].mover = w.movers.index(car.id)!; slots[k].look = w.movers.bodies[slots[k].mover].wear[car.side] }
             slots[k].serial = serial; slots[k].foot = foot; slots[k].stage = .pounded; slots[k].clock = 0; slots[k].last = f.step; slots[k].crew = 1; slots[k].boards = 0; slots[k].pushed = false
             slots[k].work = slots[k].look == .cracked ? Self.crack : 0; slots[k].lead = Row(); slots[k].victim = Row()
             // How many of those inside are near enough to lend a hand.
-            slots[k].hands = Int32(life.draw(f, i, 32) % UInt64(1 + min(5, w.staff[m].inside / 5)))
+            slots[k].hands = car != nil ? 0 : Int32(life.draw(f, i, 32) % UInt64(1 + min(5, w.staff[m].inside / 5)))
             go(f, life, i, k)
         }
     }
     private func go(_ f: Frame, _ life: Life, _ i: Int, _ k: Int) { send(life, i, k, .window); life.order(f, i, .zero) }
+
+    /// Which building the people in a car belong to: always the same one for one car, or the next with anybody inside.
+    private func lot(_ w: CrowdWorld, _ car: InstanceID) -> Int? {
+        let n = w.staff.count; guard n > 0 else { return nil }; let from = Int(Keyed.mix(car) % UInt64(n))
+        for a in 0..<n where w.staff[(from + a) % n].inside > 0 { return (from + a) % n }
+        return nil
+    }
 
     /// Somebody in the street is nearer.
     private func isPreyed(_ f: Frame, _ life: Life, _ i: Int) -> Bool { var found = false
@@ -310,7 +340,7 @@ final class Windows {
     }
 
     private func tend(_ f: Frame, _ w: CrowdWorld, _ k: Int) {
-        let s = slots[k]; guard s.stage == .left else { return }
+        let s = slots[k]; guard s.stage == .left, s.car == 0 else { return }
         // The wall was mended, or the building is another one now.
         if s.look == .broken, f.solids.isSolid(s.site.point(-0.2, 0, 0.3)) { if f.step - s.last > 90 { free(k) }; return }
         guard f.step - s.last > Self.rest else { return }
@@ -323,11 +353,12 @@ final class Windows {
     /// Nobody stays halfway through a window: before time is skipped, and when the theatre is over.
     func release(_ f: Frame, _ w: CrowdWorld) {
         guard used > 0 else { return }
-        for k in 0..<Self.most where slots[k].isBusy { let s = slots[k]
-            if let i = holds(f, w.life, s.victim, k, .hauled) { w.life.dismiss(f, i); w.goIn(i) }
+        for k in 0..<Self.most where slots[k].isBusy { drop(f, w, k) }
+    }
+    private func drop(_ f: Frame, _ w: CrowdWorld, _ k: Int) { let s = slots[k]
+            if let i = holds(f, w.life, s.victim, k, .hauled) { w.life.dismiss(f, i); w.goIn(i); if s.car != 0, let m = w.movers.index(s.car) { w.movers.back(m) } }
             if let i = holds(f, w.life, s.lead, k, .hauled) { f.c.place[i] = s.foot.xy; f.c.height[i] = s.foot.z; f.c.flags[i].remove(.limp); f.c.posture[i] = .standing; w.life.dismiss(f, i); f.settle(i) }
             leave(k, f.step) }
-    }
     /// All of it whole at once.
     func mend(_ w: CrowdWorld) {
         guard used > 0 else { return }

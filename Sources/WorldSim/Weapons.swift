@@ -31,6 +31,8 @@ struct Strike {
     var body: Int32 = -1, instance: InstanceID = 0
     var material = Material.matte, struck = false, stopped = false, force: Float = 0
     var near = SIMD4<Int32>(repeating: -1), wet = false
+    /// The car it met, if it was one.
+    var mover: Int32 = -1
 }
 
 /// How much a spot of a wall has taken: 24 bytes. It recovers slowly, so one pair of fists gets nowhere.
@@ -99,7 +101,7 @@ extension Life {
             var pick = -1, near = worth
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
                 let his = side(f, j)
-                guard his != mine, !c.flags[j].contains(.limp), his == 1 || Self.isArmed(c.kind[j]) else { return true }
+                guard his != mine, !c.flags[j].contains(.limp) || minds[j].act == .mount, his == 1 || Self.isArmed(c.kind[j]) else { return true }
                 // Whoever has a comrade in his hands comes first.
                 let d = simd_distance(p, c.place[j]) - (minds[j].act == .grabbing ? 3 : 0) + Keyed.unit(Keyed.mix(UInt64(j) << 32 | UInt64(i))) * 2.5
                 if d < near { near = d; pick = j }
@@ -116,6 +118,7 @@ extension Life {
     /// Whether anything solid stands between a point and a body's chest or head.
     @inline(__always) func sees(_ f: Frame, _ eye: SIMD3<Float>, _ j: Int) -> Bool {
         let q = SIMD3(f.c.place[j].x, f.c.place[j].y, f.c.height[j] + 0.42)
+        if f.movers.hides(eye, q) { return false }
         guard let hit = f.solids.trace(from: eye, to: q) else { return true }
         // A shot through leaves or a window still counts as seeing.
         return hit.material.give >= 0.8 && simd_distance(hit.point, q) < 6
@@ -125,7 +128,7 @@ extension Life {
         let c = f.c, face = f.facing(i), hand = SIMD2(-face.y, face.x) * -0.05
         let eye = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + Arm.muzzle), tip = c.place[i] + face * 0.28 + hand
         let muzzle = SIMD3(tip.x, tip.y, eye.z)
-        if f.solids.trace(from: eye, to: muzzle) != nil { minds[i].cooldown = 6; return }
+        if f.solids.trace(from: eye, to: muzzle) != nil || f.movers.hides(eye, muzzle) { minds[i].cooldown = 6; return }
         // Lead the target by the time the round takes, and aim at the chest.
         let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), high = tall(j, c)
         // At the chest; from near by and with a steady hand often at the head, which is all that stops the horde for good.
@@ -225,7 +228,8 @@ extension Life {
             for m in 0..<4 where s.near[m] >= 0 { rattle(f, Int(s.near[m]), r) }
             if s.wet { remark(w, .impact(at: s.wall, normal: [0, 0, 1], along: simd_normalize(r.velocity), stuff: .water), 110) }
             if s.struck { remark(w, .impact(at: s.wall, normal: s.normal, along: simd_normalize(r.velocity), stuff: s.material.stuff), 110)
-                wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
+                if s.mover >= 0 { w.movers.hit(Int(s.mover), s.wall, Float(r.damage) * r.force, isGlass: s.material == .glass) }
+                else { wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) } }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
                 if side(f, j) == r.side { tally.friendly += 1 }
@@ -254,6 +258,10 @@ extension Life {
         if !open, s.end.z < 1, let level = f.solids.water(at: [s.end.x, s.end.y]), a.z > level, s.end.z <= level {
             s.end = a + (s.end - a) * ((a.z - level) / (a.z - s.end.z)); s.wall = s.end; s.struck = false; s.stopped = true; s.wet = true
         }
+        // A car stops it with its doors and lets it through its windows with half its force.
+        if let m = f.movers.trace(a, s.end) { let p = a + (s.end - a) * m.t
+            s.struck = true; s.wall = p; s.normal = m.normal; s.material = m.isGlass ? .glass : .metal; s.instance = .max; s.mover = Int32(m.body); s.wet = false
+            if m.isGlass { s.force = min(s.force, r.force * 0.5); s.stopped = s.force < 0.1 } else { s.end = p; s.force = 0; s.stopped = true } }
         // Someone may stand before the wall; whoever stands behind a wall it went through is met with what force is left.
         let end = SIMD2(s.end.x, s.end.y), d = end - from, l = simd_length(d)
         guard l > 1e-4 else { return s }

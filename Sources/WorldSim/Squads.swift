@@ -147,8 +147,8 @@ extension Life {
             let g = Float(f.ground.z[n]), reach = SIMD3(threat.x, threat.y, 0) * 1.3
             var v = -0.22 * simd_distance(p, q.anchor), cover: UInt8 = 0
             if q.threat < .infinity {
-                let low = f.solids.trace(from: [p.x, p.y, g + 0.24], to: SIMD3(p.x, p.y, g + 0.24) + reach) != nil
-                let high = f.solids.trace(from: [p.x, p.y, g + Arm.muzzle], to: SIMD3(p.x, p.y, g + Arm.muzzle) + reach * 3) != nil
+                let low = f.solids.trace(from: [p.x, p.y, g + 0.24], to: SIMD3(p.x, p.y, g + 0.24) + reach) != nil || f.movers.hides([p.x, p.y, g + 0.24], SIMD3(p.x, p.y, g + 0.24) + reach)
+                let high = f.solids.trace(from: [p.x, p.y, g + Arm.muzzle], to: SIMD3(p.x, p.y, g + Arm.muzzle) + reach * 3) != nil || f.movers.hides([p.x, p.y, g + Arm.muzzle], SIMD3(p.x, p.y, g + Arm.muzzle) + reach)
                 if high { v -= 1.5 } else if low { v += 1.5; cover = 1 }
             }
             f.grid.near(p, 0.7) { k in

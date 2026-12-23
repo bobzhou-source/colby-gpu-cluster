@@ -49,12 +49,14 @@ extension Frame {
 
         // The crowd: what is around, and what lies ahead to the left and right.
         let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
-        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4 {       // Standing about with room to spare.
+        let hull = movers.out(p, z, trait.radius, ground)
+        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil {       // Standing about with room to spare.
             c.velocity[i] = .zero; c.posture[i] = posture; c.flags[i] = flags; return
         }
         // Well away from walls the exact distance does not matter.
         let cell = ground.cellOf(p), open = ground.clear[cell] > 330 && abs(Float(ground.z[cell]) - z) < 0.3
         let wall = open ? (d: Float(1), away: SIMD2<Float>.zero) : ground.clearance(p, z)
+        if speed > 0, movers.count > 0 { way = movers.round(p, z, way, i & 1 == 0); let l = simd_length(way); way = l > 1e-3 ? way / l : .zero }
         var want = SIMD2<Float>.zero, against: Float = 0
         // Held up for a second or two, people turn their shoulders: they take less room and push through slowly.
         let sidling: Float = speed > 0 && !trait.infected && flags.isDisjoint(with: [.lingering, .holding]) && posture != .running ? min(1, Float(c.timer[i]) * (1 / 15)) : 0
@@ -105,6 +107,8 @@ extension Frame {
         if there.d < Self.bare {
             if wall.d >= Self.bare { q = p; u = .zero } else { settle(i); flags = c.flags[i]; q = c.place[i]; u = .zero }
         }
+        // And never in a car, however it came to be there.
+        if let o = movers.out(q, z, trait.radius, ground) { q = o; let e = o - p; if simd_dot(u, e) < 0 { u = .zero } }
         let n = ground.node(ground.cellOf(q), z)
         if n >= 0 { let h = Float(ground.z[n]); c.height[i] = z + max(-0.06, min(0.06, h - z)) }
         c.place[i] = q; c.velocity[i] = u
@@ -322,7 +326,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, windows = Windows()
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, windows = Windows(), movers: Movers
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -354,7 +358,7 @@ public final class CrowdWorld: Simulation {
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1,
                 survey: Data? = nil, changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) {
-        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision); sides = Sides(capacity: capacity)
+        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision); movers = Movers(low: low, high: high); sides = Sides(capacity: capacity)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         let clock = ContinuousClock(), start = clock.now
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
@@ -385,7 +389,7 @@ public final class CrowdWorld: Simulation {
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); cells.deallocate(); asking.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + windows.bytes + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + windows.bytes + movers.bytes + store.capacity * 16 }
     public var population: Int { store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
@@ -416,6 +420,7 @@ public final class CrowdWorld: Simulation {
         paths.refresh(solids, work: Self.pathWork)
         lap(\.paths); if timed { phases.cells = paths.surface.sampledCells }
         take(input)
+        movers.advance()
         lap(\.homes)
         grid.build(store.columns, rows: store.rows)
         lap(\.grid)
@@ -459,7 +464,7 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, movers: movers.view)
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.
@@ -491,6 +496,7 @@ public final class CrowdWorld: Simulation {
         workers.run((strips + 1) / 2) { lay($0 * 2) }
         workers.run(strips / 2) { lay($0 * 2 + 1) }
         life.shadow(d, c)
+        if movers.count > 0 { movers.shadow(d) }
     }
 
     /// How frightening each place is, and the four calmest as refuges.
@@ -550,7 +556,7 @@ public final class CrowdWorld: Simulation {
                 store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int(atan2(front.y, front.x) * (32768 / .pi)))
             }
         case .calm:
-            windows.release(frame, self); life.calm(frame, self); windows.mend(self)
+            windows.release(frame, self); movers.release(frame, self); life.calm(frame, self); windows.mend(self)
             sieges.removeAll(keepingCapacity: true)
             let c = store.columns
             // The dream ends: visitors vanish, the city's own people are themselves again.
@@ -641,6 +647,10 @@ public final class CrowdWorld: Simulation {
         if timed { phases.poses = Double((clock.now - start).components.attoseconds) * 1e-15 }
     }
 
+    /// Where everything solid that moves will be `seconds` from now, in the order of the numbers. What is not named is gone.
+    public func drive(_ list: [Mover], over seconds: Float) { movers.tell(list, steps: Int((seconds / Frame.dt).rounded(.up))) }
+    public var road: RoadNews { movers.news() }
+
     /// Computed when asked for. Covers every column that shapes the future.
     public var stateHash: UInt64 {
         let c = store.columns, n = store.rows
@@ -651,14 +661,14 @@ public final class CrowdWorld: Simulation {
         h = fold(h, c.health, n); h = fold(h, c.fear, n); h = fold(h, c.infection, n)
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
-        h = windows.fold(sides.fold(life.fold(h, rows: n), rows: n))
+        h = movers.fold(windows.fold(sides.fold(life.fold(h, rows: n), rows: n)))
         return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 
     /// After a long absence the day has simply gone on: walkers are further along or elsewhere, and theatre is over.
     public func wake(after seconds: Double, input: SimInput) {
         guard seconds > 0.5 else { return }
-        windows.release(frame, self)
+        windows.release(frame, self); movers.release(frame, self)
         if seconds > 60 { play(.calm) } else { life.wake(frame) }
         sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)

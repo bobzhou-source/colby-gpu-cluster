@@ -20,7 +20,7 @@ extension Life {
         let c = f.c
         guard minds[i].act != .dead, minds[i].act != .limp, minds[i].act != .reload else { return }
         if minds[i].act == .climb { climb(f, i); return }
-        if minds[i].act == .hauled { return }        // The window has them.
+        if minds[i].act == .hauled || minds[i].act == .mount { return }        // The window has them, or the car.
         if !c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) || c.posture[i] == .down || c.posture[i] == .rising {
             letGo(f, i); if minds[i].act != .none { dismiss(f, i) }
             return
@@ -64,6 +64,8 @@ extension Life {
 
     @inline(__always) private func isOpen(_ f: Frame, _ i: Int, _ j: Int) -> Bool {
         let c = f.c
+        // Two people with a car between them do not reach each other.
+        if f.movers.count > 0, f.movers.hides(SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.3), SIMD3(c.place[j].x, c.place[j].y, c.height[j] + 0.3)) { return false }
         if f.ground.clear[f.ground.cellOf(c.place[i])] > 256 { return true }     // No wall within reach.
         return f.solids.trace(from: SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.42), to: SIMD3(c.place[j].x, c.place[j].y, c.height[j] + 0.42)) == nil
     }

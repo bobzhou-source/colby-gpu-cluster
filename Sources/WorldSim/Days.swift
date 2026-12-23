@@ -105,7 +105,7 @@ extension CrowdWorld {
         c.fear[i] = 0; c.timer[i] = 0; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.height[i] = Self.nowhere
         if door >= 0 { c.place[i] = SIMD2(spots[door].at.x, spots[door].at.y) }
     }
-    private func stepOut(_ i: Int, at p: SIMD2<Float>, _ z: Float) {
+    func stepOut(_ i: Int, at p: SIMD2<Float>, _ z: Float) {
         let c = store.columns
         c.posture[i] = .standing; c.flags[i] = .alive; c.place[i] = p; c.height[i] = z; c.velocity[i] = .zero; c.timer[i] = 0
     }
