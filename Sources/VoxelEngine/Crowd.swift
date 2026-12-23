@@ -88,7 +88,7 @@ final class CrowdPass {
     private var ways: [UInt32] = [], wantedWays: [UInt16] = [], wayTable: MTLBuffer?, wayDirty = true
     /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
     /// The sheets grow by `share` whenever the poses on screen need more, up to `most`.
-    private static let share = 20 << 20, most = 60 << 20, tracesPerFrame = 12, finePerFrame = 1
+    private static let share = 8 << 20, most = 60 << 20, tracesPerFrame = 12, finePerFrame = 4
     private var room = CrowdPass.share
     private(set) var tally = (drawn: 0, traced: 0)
 
