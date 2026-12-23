@@ -59,7 +59,7 @@ final class Life {
     /// Everyone is in exactly one of the first four; the rest only ever count up.
     struct Tally: Equatable {
         var healthy = 0, bitten = 0, horde = 0, fallen = 0
-        var shots = 0, hits = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
+        var shots = 0, hits = 0, above = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
         var heads = 0, severed = 0, pulled = 0, dragged = 0
     }
 
