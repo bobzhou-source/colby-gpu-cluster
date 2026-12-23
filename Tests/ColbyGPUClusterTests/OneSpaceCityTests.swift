@@ -9,7 +9,7 @@ import simd
 /// The real city with its traffic and its people in one space.
 @MainActor final class OneSpaceCityTests: XCTestCase {
     /// The city as the app runs it, with a clock turned by hand: traffic hears where people stand, people hear where the cars are.
-    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, sample: CityPalette.Sample
+    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, var sample: CityPalette.Sample
         let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, storm = false
         var life: SimDriver { feeder.life }
         @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
@@ -17,6 +17,7 @@ import simd
             feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         @MainActor func frame() -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, moodOverride: storm ? old.mood.withWeatherTier(.storm) : nil, sample: sample, fantasyShowcase: showcase, demo: true) }
         @MainActor func tell() { old.watch(life.road); feeder.step(input()) }
+        @MainActor func setDay(_ d: Double) { sample = CityPalette.frame(date: start, demo: false, dayFraction: d).sample }
         @MainActor func input() -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: frame(), sample: sample, stages: old.stages, date: start + t, density: density, pulse: nil) }
         /// A thirtieth of a second. The traffic is told about twelve times a second.
         @MainActor func beat() { t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp() }
@@ -85,6 +86,9 @@ import simd
         if parts.contains("street") { var best = 0, seen = 0
             for n in 0..<2400 { city.beat(); guard n % 30 == 0 else { continue }
                 for k in moving() { let b = w.movers.bodies[k], near = busy(k, 12); if near > best + 1, isSeen(b), seen < 8 { best = near; seen += 1; print("ONE street \(near) people and cars at \(b.at)"); try shot(city, b.at, 15, "street-\(seen)", ""); break } } } }
+        if parts.contains("night") { city.setDay(0.93); var best = 0, seen = 0
+            for n in 0..<1800 where seen < 3 { city.beat(); guard n % 30 == 0 else { continue }
+                for k in moving() { let b = w.movers.bodies[k], near = busy(k, 12); if near > best + 1, isSeen(b) { best = near; seen += 1; print("ONE night street \(near) at \(b.at)"); try shot(city, b.at, 15, "night-\(seen)", ""); break } } } }
         if parts.contains("car") { let note = "TEST SCENARIO: this outbreak is invented"
             // Zombies on the road ahead of a few cars.
             let picked = moving().sorted { crowded($0, 14) > crowded($1, 14) }.prefix(5).map { w.movers.bodies[$0] }
