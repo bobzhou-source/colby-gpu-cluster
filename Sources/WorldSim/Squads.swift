@@ -29,9 +29,9 @@ extension Life {
             }
             squads[s].count += 1; squads[s].middle += c.place[i]; if minds[i].act == .reload { squads[s].reloading += 1 }
         }
-        for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none { enlist(f, Int(armed[k])) }
+        for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none && !RoofView.isUp(c.goal[Int(armed[k])]) { enlist(f, Int(armed[k])) }
         for s in 0..<squadCount where squads[s].count > 0 && (Int(f.step) + s) % 10 == 0 { decide(f, s, sides) }
-        for k in 0..<armedCount { let i = Int(armed[k]); if minds[i].has(Mind.lame), (f.step &+ UInt64(i)) & 7 == 0 { callForHelp(f, i) }; obey(f, i) }
+        for k in 0..<armedCount { let i = Int(armed[k]); if RoofView.isUp(c.goal[i]) { hold(f, i); continue }; if minds[i].has(Mind.lame), (f.step &+ UInt64(i)) & 7 == 0 { callForHelp(f, i) }; obey(f, i) }
     }
 
     /// Joins the nearest squad with room, or starts one.
@@ -101,7 +101,7 @@ extension Life {
         }
         return best
     }
-    private func isFree(_ f: Frame, _ a: SIMD2<Float>, _ b: SIMD2<Float>, _ z: Float) -> Bool {
+    func isFree(_ f: Frame, _ a: SIMD2<Float>, _ b: SIMD2<Float>, _ z: Float) -> Bool {
         let n = f.ground.node(f.ground.cellOf(b), z); guard n >= 0, f.ground.clear[n] > 100 else { return false }
         return f.solids.trace(from: [a.x, a.y, z + 0.35], to: [b.x, b.y, Float(f.ground.z[n]) + 0.35]) == nil
     }

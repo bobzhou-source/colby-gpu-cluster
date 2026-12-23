@@ -63,22 +63,24 @@ final class CoreTests: XCTestCase {
 
     func testNobodyIsEverInsideASolid() {
         let box = BoxWorld(), w = world(box), base = truth(box, 3600), c = w.store.columns
-        var inside = 0, tight = 0, flights = 0, parts = 0, stuck = 0
+        var inside = 0, tight = 0, flights = 0, parts = 0, stuck = 0, who: [String] = []
+        func note(_ what: String, _ step: Int, _ i: Int) { if who.count < 6 { who.append("\(what) in step \(step): \(c.kind[i]) \(c.posture[i]) \(w.life.minds[i].act) doll \(w.life.minds[i].doll) flags \(c.flags[i].rawValue) at \(c.place[i]) \(c.height[i])") } }
         for step in 0..<1500 {
             w.step(eventful(step, box, base))
             if step % 100 == 50 { w.impulse(at: [80, 95, 0], radius: 9, strength: 7) }
             guard step % 3 == 0 else { continue }
-            for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+            // Whoever has gone into their building is not in the world.
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 // A lost arm is a hand's breadth thick and lies closer to a wall than anyone can stand.
                 if c.kind[i] == .limb { parts += 1; if box.isSolid(p + [0, 0, 0.04]) { stuck += 1 }; continue }
-                if box.isSolid(p + [0, 0, 0.3]) { inside += 1 }
+                if box.isSolid(p + [0, 0, 0.3]) { inside += 1; note("waist", step, i) }
                 if c.flags[i].contains(.airborne) || w.life.minds[i].doll != Store.none { flights += 1; continue }
                 if c.flags[i].contains(.stray) { continue }
-                if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1 }
+                if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1; note("tight", step, i) }
             }
         }
-        XCTAssertEqual(inside, 0, "waists inside a solid"); XCTAssertEqual(tight, 0, "bodies too close to one"); XCTAssertEqual(stuck, 0, "of \(parts) lost parts in a solid")
+        XCTAssertEqual(inside, 0, "waists inside a solid: \(who)"); XCTAssertEqual(tight, 0, "bodies too close to one: \(who)"); XCTAssertEqual(stuck, 0, "of \(parts) lost parts in a solid")
         XCTAssertGreaterThan(flights, 1000)
     }
 
@@ -175,7 +177,9 @@ final class CoreTests: XCTestCase {
             w.step(eventful(step, box, base)); if step == 250 { var fewer = base; fewer.machines[2].residents = 5; w.step(SimInput(truth: fewer)) } }
         w.focus = ([20, 10], [70, 60])
         let count = buffer.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }, poses = w.withCrowd { Array($0) }
-        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population)
+        // Whoever is in their house, hiding from the horde, is not drawn.
+        let c = w.store.columns, indoors = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .working }.count
+        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population - indoors); XCTAssertLessThan(indoors, 50)
         for (b, p) in zip(buffer, poses) where b.generation != 0 || p.generation != 0 {
             guard (b.x, b.y, b.z, b.generation) == (p.x, p.y, p.z, p.generation), (b.yaw, b.phase, b.look, b.health) == (p.yaw, p.phase, p.look, p.health),
                   b.kind == p.kind.rawValue, b.posture == p.posture.rawValue else { return XCTFail("\(b) for \(p)") }
@@ -396,7 +400,10 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(bad, 0, when); XCTAssertGreaterThan(r[40].outside, 200, when); XCTAssertGreaterThan(r[41].outside, 200, when)
             XCTAssertEqual(r[40].inside, 100 + r[40].waiting, when); XCTAssertGreaterThan(r[40].waiting, 0, "there cannot be room for all \(when)")
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] >= 40 && c.home[i] < 42 && c.posture[i] != .working {
-                XCTAssertLessThan(abs(c.height[i] - (c.home[i] == 40 ? -16.75 : 6)), 0.4, "left the island \(when)")
+                // On its ground, or on the roof of the house that stands there (Revision 11c).
+                let home = Int(c.home[i]), p = SIMD3(c.place[i].x, c.place[i].y, c.height[i]), isUp = home == 40 && w.staff[40].door >= 0 && c.goal[i] == RoofView.goal(40)
+                    && w.isOnRoof(i) && p.x > 210 && p.x < 230 && p.y > 64 && p.y < 80 && abs(p.z + 10) < 0.4
+                XCTAssertTrue(isUp || abs(p.z - (home == 40 ? -16.75 : 6)) < 0.4, "left the island \(when)")
             }
             print("islands \(when): \(r[40]) \(r[41])")
         }
@@ -484,15 +491,18 @@ final class CoreTests: XCTestCase {
 /// Counts heap allocations made by the calling thread, through the hook malloc offers to profilers.
 enum Allocations {
     typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
-    nonisolated(unsafe) static var made = 0, thread = pthread_self()
+    nonisolated(unsafe) static var made = 0, thread = pthread_self(), depth: Int32 = 0
+    /// Who asked for the first one.
+    nonisolated(unsafe) static let stack = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 24)
 
     static func count(_ body: () -> Void) throws -> Int {
         let hook = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger")).assumingMemoryBound(to: Logger?.self)
         let before = hook.pointee
         made = 0; thread = pthread_self()
-        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1 } }
+        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1; if Allocations.made == 1 { Allocations.depth = backtrace(Allocations.stack, 24) } } }
         body()
         hook.pointee = before
+        if made > 0, let names = backtrace_symbols(stack, depth) { print("line: \(made) allocations, the first by"); for k in 0..<Int(depth) { print("line: ", names[k].map { String(cString: $0) } ?? "?") }; free(names) }
         return made
     }
 }

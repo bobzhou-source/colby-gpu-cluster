@@ -114,7 +114,13 @@ extension Life {
             // Not half inside a wall, where there is ground to lie on.
             var p = c.place[i]
             for _ in 0..<6 { let (d, away) = f.ground.clearance(p, c.height[i]); if d >= Frame.room { break }; p += away * (Frame.room + 0.02 - d) }
-            if f.ground.node(f.ground.cellOf(p), c.height[i]) >= 0, f.ground.clearance(p, c.height[i]).d >= Frame.bare { c.place[i] = p }
+            @inline(__always) func free(_ p: SIMD2<Float>) -> Bool { f.ground.node(f.ground.cellOf(p), c.height[i]) >= 0 && f.ground.clearance(p, c.height[i]).d >= Frame.bare }
+            if free(p) { c.place[i] = p; return }
+            // In a nook or under something low: the nearest free ground it can be reached from.
+            for k in 0..<32 {
+                let a = Float(k & 7) * .pi / 4, q = c.place[i] + SIMD2(cos(a), sin(a)) * (0.3 * Float(1 + k / 8))
+                if free(q), f.solids.trace(from: hip, to: [q.x, q.y, hip.z]) == nil { c.place[i] = q; return }
+            }
             return
         }
         minds[i].act = .none; c.flags[i].remove(.limp); if !Self.isArmed(c.kind[i]) { c.flags[i].remove(.ordered) }
