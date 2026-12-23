@@ -97,6 +97,7 @@ import simd
             print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
         if parts.contains("giant") { city.showcase = .kaijuBeam; var seen = 0, was = w.movers.tally.crushed
             for n in 0..<3600 where seen < 6 { city.beat(); guard let k = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }) else { continue }; let b = w.movers.bodies[k]
+                if n == 60 { city.life.play(.soldiers(at: b.at - SIMD3(b.heading.x, b.heading.y, 0) * 9, facing: b.heading, count: 16)) }
                 if n == 30 { city.life.play(.outbreak(at: b.at + SIMD3(b.heading.x, b.heading.y, 0) * 5, count: 120)) }
                 if w.movers.tally.crushed > was || n % 600 == 500 { was = w.movers.tally.crushed; seen += 1; print("ONE giant at \(b.at), \(w.movers.tally)"); try shot(city, b.at, 7, "giant-\(seen)", "TEST SCENARIO: this giant and outbreak are called for the picture") } } }
     }

@@ -5279,9 +5279,9 @@ extension CityEngineFeed {
     let titan = CityVoxelTitan(wake: guardian.wake, load: max(frame.titanLoad, golem.runes), winking: guardian.wink != nil, beat: frame.beat, reduceMotion: s.still, yaw: guardian.pose.angle, gait: golem.gait, step: guardian.pose.phase, braced: golem.ward > 0)
     for (i, part) in ([titan.body] + (titan.legs.map { [$0.far, $0.near] } ?? [])).enumerated() { place(.giant, "titan", i, model(part.key) { part.model.stack }, foot, yaw: titan.yaw, scale: CityVoxelTitan.scale, hit: .titan) }
     // The guardian stands on both feet, and on one of them while he walks. He is careful: only the infected are ever under it.
-    let turnTo = CityVoxelStack.directions[titan.yaw & 15], stance = Float(CityScale.titanRadius) * 0.42, sole = Float(CityScale.titanRadius) * 0.34
-    for i in 0...1 { let side: Float = i == 0 ? 1 : -1
-      tread("titan.foot", i, .paw, foot + SIMD3(-turnTo.y, turnTo.x, 0) * stance * side, turnTo, radius: sole, tall: sole * 2, down: golem.gait != .stride || (guardian.pose.phase & 2 == 0) == (i == 0)) }
+    let right = CityVoxelStack.directions[titan.yaw & 15], ahead = SIMD2(-right.y, right.x), texel = Float(CityVoxelTitan.scale / CityScale.groundTexelsPerWorldUnit)
+    for (i, side) in [-1, 1].enumerated() { let boot = titan.boot(side), p = (right * boot.x + ahead * boot.y) * texel, sole = CityVoxelTitan.sole * texel
+      tread("titan.foot", i, .paw, foot + SIMD3(p.x, p.y, 0), ahead, radius: sole, tall: sole * 2, down: boot.z == 0) }
     meadow(s, foot)
     let u = frame.ufo
     if u.visible { let p = Self.at(u.x, u.y, u.altitude), phase = Air.ufoFrame(at: frame.beat, reduceMotion: s.still), scale = Air.ufoScale
