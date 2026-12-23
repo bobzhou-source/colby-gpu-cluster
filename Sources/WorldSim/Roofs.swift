@@ -175,6 +175,7 @@ extension Frame {
         // Pushed off one's place: back to it.
         if l > 0.6 { flags.remove(.lingering); c.timer[i] = 0; posture = .walking; return (to / l, 0.7) }
         if isAlarmed(p) { hide(i, p, &posture); return (.zero, 0) }
+        if RoofView.roof(c.goal[i]) != Int(c.home[i]) { c.timer[i] = 0 }      // Guest on another's roof: down as soon as it is quiet.
         guard c.timer[i] > 0 else { flags.remove(.lingering); c.seat[i] = Seat.none; posture = .standing; return (.zero, 0) }
         c.timer[i] -= 1; posture = ease > 0.6 ? .seated : .standing
         if place.out != .zero { turn(i, place.out, 0.3) }
