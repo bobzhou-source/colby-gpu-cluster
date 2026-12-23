@@ -177,7 +177,8 @@ extension Life {
                 if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
             } else if !Self.isArmed(c.kind[i]), c.flags[i].contains(.ordered) || f.roofs.horde[k] > 0 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { walls.unsettled = true; continue }
-                if f.roofs.horde[k] > 0, flee(f, i) { walls.unsettled = true; continue }
+                // Looking round among a whole horde is dear: a quarter of them look each step, the others keep running as they were.
+                if f.roofs.horde[k] > 0, (f.step &+ UInt64(i)) & 3 != 0 || flee(f, i) { walls.unsettled = true; continue }
                 if c.flags[i].contains(.ordered) { c.flags[i].remove([.ordered, .lingering]); c.wish[i] = .zero; c.timer[i] = 0; c.posture[i] = .standing }
             }
         }
