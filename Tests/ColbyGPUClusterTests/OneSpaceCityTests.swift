@@ -81,6 +81,14 @@ import simd
         // From where the camera looks, nothing may stand before a car: neither roof nor bridge.
         let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
         func isSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [0.8, 0], [-0.8, 0]].allSatisfy { m in let q = b.world(b.half * m), p = SIMD3(q.x, q.y, b.at.z + 0.5); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 60) == nil } }
+        func pointSeen(_ x: Float, _ y: Float, _ z: Float) -> Bool { let p = SIMD3(x, y, z); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 60) == nil }
+        // A car held by the horde should show it: someone at a window and several of the crowd in plain sight.
+        func hordeSeen(_ b: Movers.Body) -> Bool {
+            guard (0..<Windows.most).contains(where: { let s = w.windows.slots[$0]; return s.car == b.id && s.isBusy }) else { return false }
+            var shown = 0
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
+                if simd_distance(c.place[i], SIMD2(b.at.x, b.at.y)) < 9, pointSeen(c.place[i].x, c.place[i].y, c.height[i] + 0.35) { shown += 1; if shown >= 4 { return true } } }
+            return false }
         // How many people and vehicles stand within `r` of a car: a road busy at this time of day.
         func busy(_ k: Int, _ r: Float) -> Int { let b = w.movers.bodies[k]; return crowded(k, r) + (0..<w.movers.count).reduce(0) { $0 + (w.movers.bodies[$1].kind == .car && simd_distance(SIMD2(w.movers.bodies[$1].at.x, w.movers.bodies[$1].at.y), SIMD2(b.at.x, b.at.y)) < r ? 1 : 0) } }
         if parts.contains("street") { var best = 0, seen = 0
@@ -102,7 +110,7 @@ import simd
                     taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, live.at, zoom, "\(name)-\(taken[name]!)", note) }
                 for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car != 0, let m = w.movers.index(s.car) else { continue }; let b = w.movers.bodies[m]
                     if s.stage == .hauling, s.fists > 0, s.out.x + s.out.y > 0, 84...100 ~= s.work { try take("dragged", b) } }
-                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { let i = Int(b.riders.0.row); if n % 100 == 0 { print("ONE rider \(c.posture[i]) at \(c.place[i]) \(c.height[i]) on \(b.kind) at \(b.at)") }; try take("ridden", b) } else if b.held > 40, b.horde > 6 { try take("held", b) } } }
+                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { let i = Int(b.riders.0.row); if n % 100 == 0 { print("ONE rider \(c.posture[i]) at \(c.place[i]) \(c.height[i]) on \(b.kind) at \(b.at)") }; try take("ridden", b) } else if b.held > 40, b.horde > 6, hordeSeen(b) { try take("held", b) } } }
                 if n % 900 == 0 { print("ONE \(Int(city.t)) s: \(w.movers.tally) \(w.windows.tally), stops \(city.life.road.stops.count), worn \(city.life.road.cars.count)") } }
             print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
         if parts.contains("giant") {
