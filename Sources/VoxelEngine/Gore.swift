@@ -44,7 +44,7 @@ public final class Gore: @unchecked Sendable {
     /// Bits one step may start, by ring, and stains. A busier step starts fewer of each.
     static let perStep = [300, 60, 140], stainsPerStep = 14
     static let lasting = 90.0, fading = 10.0
-    static let bitBytes = 96, stainBytes = 80
+    static let bitBytes = 96, stainBytes = 80, patchBytes = 4096 * 4
     struct View { var time = SIMD4<Float>.zero, target = SIMD4<Float>.zero, ring = SIMD4<UInt32>.zero, air = SIMD4<Float>.zero }
 
     private let device: MTLDevice, landing: MTLComputePipelineState, staining, glowing, solid, airy: MTLRenderPipelineState, nearer, over: MTLDepthStencilState
@@ -96,7 +96,8 @@ public final class Gore: @unchecked Sendable {
         view = View(time: SIMD4(Float(c.time - epoch), wash, fade, c.sky.night), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), pixel, max(pixel, c.frame.cam.w)), air: SIMD4(c.sky.snow, c.sky.wind.x, c.sky.wind.y, c.sky.wet))
         for r in 0..<3 { while let e = ends[r].first, e.at < c.time { tails[r] = e.head; ends[r].removeFirst() } }
         guard !new.isEmpty else { return }
-        if flying == nil { flying = device.makeBuffer(length: Self.bits.reduce(0, +) * Self.bitBytes, options: .storageModePrivate); tails = heads }; if lying == nil { lying = device.makeBuffer(length: Self.stains * Self.stainBytes, options: .storageModePrivate) }
+        if flying == nil { flying = device.makeBuffer(length: Self.bits.reduce(0, +) * Self.bitBytes, options: .storageModePrivate); tails = heads }; if lying == nil { lying = device.makeBuffer(length: Self.stains * Self.stainBytes + Self.patchBytes, options: .storageModePrivate)
+            if let lying, let b = c.commands.makeBlitCommandEncoder() { b.fill(buffer: lying, range: 0..<lying.length, value: 0); b.endEncoding() } }
         guard let flying, let lying else { return }
         var list: [GoreThrow] = []; list.reserveCapacity(new.count); var room = Self.bits, bed = Self.stains
         for (t, at) in new { var t = t; let r = t.bit.ring, n = t.bit == .lay ? 0 : min(Int(t.ring.y), room[r], Self.perThrow), m = min(Int(t.ring.w), bed, Self.perThrow); guard n + m > 0 else { continue }
@@ -104,7 +105,7 @@ public final class Gore: @unchecked Sendable {
             if n > 0 { ends[r].append((heads[r], at + Double(max(t.looks.z, t.bit == .drop ? 1.9 : 0)))); tails[r] = max(tails[r], heads[r] - Self.bits[r]) }; list.append(t) }
         guard !list.isEmpty, let e = c.commands.compute("gore land") else { return }
         var F = c.frame; let l = block.put(list); e.setComputePipelineState(landing); c.use(e); e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(flying, offset: 0, index: 2); e.setBuffer(lying, offset: 0, index: 3)
-        e.setBuffer(l.0, offset: l.1, index: 4); e.setBytes(&view, length: MemoryLayout<View>.stride, index: 5); e.dispatchThreads(MTLSize(width: Self.perThrow, height: list.count, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding() }
+        e.setBuffer(l.0, offset: l.1, index: 4); e.setBuffer(lying, offset: Self.stains * Self.stainBytes, index: 6); e.setBytes(&view, length: MemoryLayout<View>.stride, index: 5); e.dispatchThreads(MTLSize(width: Self.perThrow, height: list.count, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding() }
 
     private func bind(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { c.use(e); var F = c.frame
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1)
@@ -142,14 +143,14 @@ extension Gore {
         let chips: (UInt32, UInt32) = (0x9A9184, 0x6F6960), dust: (UInt32, UInt32) = (0xBDB3A2, 0x9C9284)
         switch b.kind {
         case .spray:
-            put(.drop, 15 * k, way + up * 0.22, 3.6 * k, spread: 0.38, size: (1, 2.6), blood, stains: 2, .spatter, SIMD4(5 * k, 10 * k, 1, 0))
+            put(.drop, 15 * k, way + up * 0.22, 3.6 * k, spread: 0.38, size: (1, 2.6), blood, stains: 2, .spatter, SIMD4(6 * k, 13 * k, 1, 0))
             put(.drop, 5 * k, -way + up * 0.5, 1.7, spread: 0.6, size: (1, 2), blood, stains: 1, .drop, SIMD4(1.4, 2.8, 0.3, 0))
             puff(2, way, 1.3 * k, spread: 0.3, 2.2, 6 * k, life: 0.3, rise: -0.3, blood)
         case .stump:
             for p in 0..<5 { let f = Float(p); put(.drop, 11 - f, way * 0.5 + up * (0.9 - 0.12 * f), (3.4 - 0.5 * f) * k, spread: 0.28, size: (1.2, 3), blood, stains: p < 3 ? 1 : 0, .spatter, SIMD4(6, 11, 1, 0), delay: 0.21 * f) }
             put(.chip, 3, way + up, 2.4 * k, spread: 0.6, size: (1.6, 3), life: 20, last: 8, (0x8C1018, b.dark ? 0x3A0A14 : 0xC9B49A), stains: 2, .drop, SIMD4(2, 4, 0.2, 0))
             puff(3, up, 1, spread: 0.7, 3, 8, life: 0.35, rise: -0.3, blood)
-        case .pool: lay(.pool, 9 * k, 15 * k, grow: 10, -up, blood)
+        case .pool: lay(.pool, 11 * k, 19 * k, grow: 12, -up, blood)
         case .smear: lay(.smear, 2.2, 3.6, stretch: length * unit, -up, blood); out[0].0.normal = SIMD4(way, 0)
         case .drip: put(.drop, 2, -up, 0.6, spread: 0.7, size: (1, 2), blood, stains: 1, .drop, SIMD4(1.2, 2.6, 0.2, 0))
         case .shot:

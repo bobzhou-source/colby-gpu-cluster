@@ -37,8 +37,8 @@ import simd
         XCTAssertEqual(blocks.count, Self.idle.count)
 
         // The view: the street in front of the first idle machine, wide enough for both sides.
-        let f = blocks[0].footprint, near = CGPoint(x: f.midX + 8, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom: CGFloat = 2.6
-        let sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
+        let f = blocks[0].footprint, near = CGPoint(x: f.midX + 8, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom = CGFloat(Double(ProcessInfo.processInfo.environment["CGC_BATTLE_ZOOM"] ?? "") ?? 2.6)
+        var sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
         func input(_ t: Double) -> CityEngineFeed.Input { let date = start + t
             return CityEngineFeed.Input(scape: scape, paths: paths, frame: old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true),
                          sample: sample, stages: old.stages, date: date, density: zoom * scale, pulse: pulse) }
@@ -56,7 +56,10 @@ import simd
         var edits = 0, steps: [Double] = [], slow: [(Double, String)] = [], given = 0, struck = 0, from = pulse == nil ? 5.0 : 0, mid = near, wrong = 0; _ = life.report()
         let crowd = Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld; crowd?.timed = true
         // The driver's own report runs on the clock turned by hand, so the time is taken here: one step with its bricks and its rows for the GPU.
+        /// Where it hurt or banged in the last second.
+        var hot: [(at: Double, place: SIMD2<Float>)] = [], wounds = 0
         func advance(to t: Double) { clock.withLock { $0 = t }; let began = CACurrentMediaTime(); life.catchUp(); let ms = (CACurrentMediaTime() - began) * 1000; steps.append(ms)
+            for e in crowd?.events ?? [] { switch e { case let .wound(_, p, _, _, _): wounds += 1; hot.append((t, SIMD2(p.x, p.y))); case let .shot(a, _, _): hot.append((t, SIMD2(a.x, a.y))); default: break } }; hot.removeAll { $0.at < t - 1 }
             if ms > 8 { slow.append((ms, String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")")) }; given = 0; struck = 0
             // Whatever the fight does, both sides are what the pulse says.
             if let pulse, let m = life.muster { let z = pulse.held.reduce(0) { $0 + $1.gigabytes }, s = pulse.waiting.reduce(0) { $0 + $1.gigabytes }
@@ -64,7 +67,7 @@ import simd
                     wrong += 1; if wrong < 5 { print("BATTLE wrong at \(t): \(m), measured \(z) and \(s)") } } } }
         if pulse != nil, let w = crowd { // The soldiers have some way to go. The film begins where the first shots fall.
             var first: SIMD3<Float>?, near: [SIMD3<Float>] = [], busy = Set<Int>(), told = false
-            while from < 240, near.count < 12 || from < 20.1 { from += 1.0 / 30; advance(to: from)
+            while from < 240, near.count < 12 || from < (Double(ProcessInfo.processInfo.environment["CGC_BATTLE_FROM"] ?? "") ?? 20.1) { from += 1.0 / 30; advance(to: from)
                 for case let .shot(a, b, _) in w.events { near.append((a + b) / 2) }
                 // Rows are not used again within this while: whoever falls lies there for longer than it lasts, or is counted once more.
                 for i in 0..<w.store.rows where Life.isArmed(w.store.columns.kind[i]) && w.store.columns.flags[i].contains(.alive) && (w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(w.store.columns.kind[i]).magazine) { busy.insert(i) }
@@ -73,19 +76,43 @@ import simd
                 if Int(from * 30) % 900 == 0, let m = life.muster { print("BATTLE at \(Int(from)) s: \(m), camp \(w.sides.camp ?? .zero)") } }
             XCTAssertNotNil(first, "nobody met anybody"); if let p = near.last { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
-        let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
+        /// Turns to the thickest of the last second's wounds and shots, among those no building hides: the middle of them, and only so much of the way at once.
+        func aim(_ part: Float = 1) { guard pulse != nil else { return }; let q = stage.world.query
+            /// Nothing stands between this body and whoever looks at the picture.
+            func open(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where q.isSolid(chest + eye * Float(k)) { return false }; return true }
+            let all = hot.map(\.place), seen = all.filter(open); var best: (at: SIMD2<Float>, count: Int)?
+            for p in seen.prefix(400) { let n = seen.count { simd_distance($0, p) < 4 }; if n > best?.count ?? 0 { best = (p, n) } }
+            guard let best else { return }; let near = seen.filter { simd_distance($0, best.at) < 6 }, x = near.map(\.x).sorted()[near.count / 2], y = near.map(\.y).sorted()[near.count / 2], old = SIMD2(Float(mid.x), Float(mid.y)), new = old + (SIMD2(x, y) - old) * part
+            mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
+        func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
                                          content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
         var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
-        let plate = try XCTUnwrap(CityGroundPlate.render(request))
+        return (camera, try XCTUnwrap(CityGroundPlate.render(request))) }
+        var (camera, plate) = try look(zoom)
         func moment(_ t: Double) -> (EngineScene, CityEngineFeed.Input) {
             let date = start + t, frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
             return (EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette,
-                                ground: plate, camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil),
+                                ground: plate, camera: camera, band: ZoomBand(scale: camera.scale), viewport: size, scale: scale, selected: nil, tip: nil),
                     .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: zoom * scale, pulse: pulse)) }
 
+        /// The fight goes on under other skies, a second and a half each, seen from the street and from close by.
+        func stills(after: Double, _ skies: Set<String>) throws { var t = from + after
+            for (sky, day, air) in [("day", 0.5, nil), ("night", 0.0, nil), ("rain", 0.42, \Sky.rain), ("snow", 0.44, \Sky.snowfall)] as [(String, Double, WritableKeyPath<Sky, Float>?)] where skies.contains(sky) { sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
+                for close in [CGFloat(1.6), 3.4] { aim(); (camera, plate) = try look(close)
+                    for n in 1...22 { t += 1.0 / 15; try autoreleasepool { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); advance(to: t - 1.0 / 30); advance(to: t)
+                        stage.apply(feeder.take().map { if case .sky(var s) = $0, let air { s[keyPath: air] = 0.9; if air == \.rain { s.wet = 0.9; s.overcast = 0.8 } else { s.snow = 0.9 }; return .sky(s) }; return $0 })
+                        if n == 22 { for _ in 0..<50 { _ = stage.image(scene, time: t); usleep(30_000) }; let picture = try XCTUnwrap(stage.image(scene, time: t)), file = "\(name)-\(sky)-\(close < 2 ? "street" : "close").png"
+                            print("BATTLE still \(file) at \(mid): \(hot.count) wounds and shots in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
+
+        // Models nobody has seen before are still being built: the film waits for them.
+        do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
+        let wanted = ProcessInfo.processInfo.environment["CGC_BATTLE_STILLS"]; if wanted == "first" { try stills(after: 0, ["day", "snow"]); return }
+        aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
+        if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
         let film = try Film(out.appendingPathComponent("\(name)-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
         for n in 0..<Int(seconds * 15) { let t = from + Double(n) / 15; try autoreleasepool {
+            if n > 0, pulse != nil { let was = mid; aim(0.05); if mid != was { (camera, plate) = try look(zoom) } }
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
             for half in 1...2 { advance(to: t + Double(half) / 30) }
             let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
@@ -96,6 +123,8 @@ import simd
                 let armed = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && Life.isArmed(c.kind[$0]) && c.posture[$0] != .dead }, middle = armed.reduce(SIMD2<Float>.zero) { $0 + c.place[$1] } / Float(max(1, armed.count))
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
             if n % 75 == 60 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(n / 15).png")) } } }
+        if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
+        if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
         steps.sort()
         let end = life.report()
         print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; one step with bricks and rows, two threads: median %.2f p95 %.2f worst %.2f ms",
@@ -103,6 +132,11 @@ import simd
         print("BATTLE steps over 8 ms: \(slow.count) of \(steps.count)"); for l in slow.sorted(by: { $0.0 > $1.0 }).prefix(12) { print("BATTLE slow " + l.1) }
         if pulse == nil { XCTAssertGreaterThan(end.population, people) }; XCTAssertEqual(wrong, 0, "steps on which a side was not what the pulse says")
     }
+
+    /// Pixels far redder than green or blue and dark, as blood is and little else in the city.
+    private static func redness(_ image: CGImage) -> Int { let c = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)); let p = c.data!.assumingMemoryBound(to: UInt8.self)
+        return (0..<image.width * image.height).count { let r = Int(p[$0 * 4]), g = Int(p[$0 * 4 + 1]), b = Int(p[$0 * 4 + 2]); return r > 40 && r < 190 && r > 2 * g + 12 && r > 2 * b - 10 } }
 
     /// Every picture says what it is.
     private static func stamped(_ image: CGImage) -> CGImage {

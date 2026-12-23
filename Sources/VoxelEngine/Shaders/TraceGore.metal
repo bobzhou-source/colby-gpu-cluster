@@ -34,13 +34,18 @@ static GoreHit goreFlight(float3 o, float3 v, float g, float limit, constant Fra
     a = b; }
   h.at = a; return h; }
 
-kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device GoreBit* bits [[buffer(2)]], device GoreMark* marks [[buffer(3)]], device const GoreThrow* list [[buffer(4)]], constant GoreView& V [[buffer(5)]], uint2 g [[thread_position_in_grid]]) {
+// How full a patch of ground is, as the moment it has room again: six stains at once, then one every five seconds. What falls on a soaked patch changes nothing anyone can see.
+constant uint PATCHES = 4096;
+static inline bool goreRoom(device atomic_uint* patches, float3 at, float birth) { int3 c = int3(floor(at / 22)); device atomic_uint& p = patches[uint(c.x * 73856093 ^ c.y * 19349663 ^ c.z * 83492791) % PATCHES]; uint now = uint(max(0.0, birth) * 1000), full = max(now, atomic_load_explicit(&p, memory_order_relaxed));
+  if (full > now + 25000) return false; atomic_fetch_max_explicit(&p, full + 5000, memory_order_relaxed); return true; }
+
+kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device GoreBit* bits [[buffer(2)]], device GoreMark* marks [[buffer(3)]], device const GoreThrow* list [[buffer(4)]], constant GoreView& V [[buffer(5)]], device atomic_uint* patches [[buffer(6)]], uint2 g [[thread_position_in_grid]]) {
   GoreThrow T = list[g.y]; uint i = g.x; if (i >= max(T.ring.y, T.ring.w)) return;
   uint kind = T.what.x & 255, mark = (T.what.x >> 8) & 255, seed = T.what.w + i * 0x85EBCA6B; float r0 = goreRand(seed), r1 = goreRand(seed), birth = T.at.w; bool first = i == 0;
   float3 at = T.at.xyz; uint colour = gorePack(goreMix(T.what.y, T.what.z, r0));
   if (T.what.x & BORROWS) { GoreHit from = goreFlight(at + T.normal.xyz * 4, -T.normal.xyz * 40, 0, 1, F, S); if (from.found && !from.wet) colour = gorePack(rgbOf(from.colour) * (0.7 + 0.45 * r0)); }
   GoreMark m = {}; m.look = uint4(colour, mark, seed, 0); m.more = float4(T.mark.w, V.time.y, 1, 0); float radius = mix(T.mark.x, T.mark.y, r1);
-  if (kind == LAY) { GoreHit h = goreFlight(at, T.along.xyz * 50, 0, 1, F, S); if (h.found && !h.wet && !h.edge) { float3 way = mark == SMEAR ? T.normal.xyz : float3(cos(r0 * 6.28), sin(r0 * 6.28), 0); way -= h.n * dot(way, h.n);
+  if (kind == LAY) { GoreHit h = goreFlight(at, T.along.xyz * 50, 0, 1, F, S); if (h.found && !h.wet && !h.edge && (mark == SCORCH || goreRoom(patches, h.at, birth))) { float3 way = mark == SMEAR ? T.normal.xyz : float3(cos(r0 * 6.28), sin(r0 * 6.28), 0); way -= h.n * dot(way, h.n);
       m.at = float4(h.at, birth); m.normal = float4(h.n, radius); m.along = float4(length(way) > 1e-3 ? normalize(way) : float3(0, 0, 1), T.mark.z); } marks[(T.ring.z + i) % 8000] = m; return; }
   uint slot = kind == DROP ? (T.ring.x + i) % 6000 : kind <= SPARK ? 6000 + (T.ring.x + i) % 6000 : 12000 + (T.ring.x + i) % 4000;
   // The bit whose stain is the largest flies down the middle of the spray.
@@ -54,7 +59,7 @@ kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   else { float3 out = struck - n * dot(struck, n); out = out * 0.55 - n * dot(struck, n) * (0.28 + 0.2 * r0); b.hop.xyz = out; GoreHit h2 = goreFlight(h.at + n * 0.6, out, T.looks.w, 1.4, F, S); b.hop.w = h2.t; b.last.xyz = h2.at; if (!h2.found || h2.wet) b.last.w = min(b.last.w, h.t + h2.t);
     lies = h2.found && !h2.wet && !h2.edge; stain = h2.at; n = h2.n; birth += h2.t; struck = out; }
   if (i < T.ring.y) bits[slot] = b;
-  if (i < T.ring.w) { if (lies) { float3 way = struck - n * dot(struck, n); float share = length(way) / max(1.0, length(struck)); m.at = float4(stain, birth + h.t); m.normal = float4(n, radius * (first || mark != SPATTER ? 1 : 0.6)); m.along = float4(length(way) > 1e-2 ? normalize(way) : n.z > 0.5 ? float3(1, 0, 0) : float3(0, 0, -1), T.mark.z * share); m.more.z = share; }
+  if (i < T.ring.w) { if (lies && goreRoom(patches, stain, birth)) { float3 way = struck - n * dot(struck, n); float share = length(way) / max(1.0, length(struck)); m.at = float4(stain, birth + h.t); m.normal = float4(n, radius * (first || mark != SPATTER ? 1 : 0.6)); m.along = float4(length(way) > 1e-2 ? normalize(way) : n.z > 0.5 ? float3(1, 0, 0) : float3(0, 0, -1), T.mark.z * share); m.more.z = share; }
     marks[(T.ring.z + i) % 8000] = m; } }
 
 static inline float3 gorePlace(GoreBit b, float a, constant GoreView& V) { uint kind = b.look.y; float g = as_type<float>(b.look.w);
@@ -110,8 +115,9 @@ vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], const
   if (kind == POOL) { float g = saturate(a / max(0.1, m.more.x)); r *= 0.25 + 0.75 * (1 - (1 - g) * (1 - g)); }
   o.foot = m.at.xyz; o.n = m.normal.xyz; o.way = m.along.xyz; o.r = r; o.stretch = m.along.w; o.age = a; o.power = power; o.share = m.more.z; o.kind = kind; o.seed = m.look.z; o.colour = rgbOf(m.look.x);
   if (kind <= SMEAR) o.colour = mix(o.colour, o.colour * float3(0.6, 0.62, 0.55), ramp(12, 70, a));
-  float e = kind == SPATTER ? r * 2.3 : kind == SMEAR ? r + m.along.w : r * (1 + m.along.w) + 3; bool wall = o.n.z < 0.5; float3 x = wall ? normalize(cross(o.n, float3(0, 0, 1))) : float3(1, 0, 0), y = wall ? float3(0, 0, 1) : float3(0, 1, 0); float down = wall && kind <= SPATTER ? 16 : 0;
-  float2 c[4] = {projectWorld(o.foot - x * e - y * (e + down)), projectWorld(o.foot + x * e - y * (e + down)), projectWorld(o.foot - x * e + y * e), projectWorld(o.foot + x * e + y * e)}, q0 = floor(crowdPixel(min(min(c[0], c[1]), min(c[2], c[3])), F)) - 1, q1 = ceil(crowdPixel(max(max(c[0], c[1]), max(c[2], c[3])), F)) + 1;
+  float e = kind == SPATTER ? r * 2.3 : kind == SMEAR ? r + m.along.w : r * (1 + m.along.w) + 3; bool wall = o.n.z < 0.5; float3 x = wall ? normalize(cross(o.n, float3(0, 0, 1))) : float3(1, 0, 0), y = wall ? float3(0, 0, 1) : float3(0, 1, 0); float down = wall && kind <= SPATTER ? 16 : 0; float2 reach2 = e; float3 mid = o.foot;
+  if (kind == SPATTER && o.share >= 0.5) { float3 side = cross(o.n, o.way); mid += o.way * r * 0.9; reach2 = (abs(float2(dot(o.way, x), dot(o.way, y))) + abs(float2(dot(side, x), dot(side, y)))) * r * 1.35 + 1; } // it all lies ahead
+  float3 ex = x * reach2.x, low = y * (reach2.y + down), top = y * reach2.y; float2 c[4] = {projectWorld(mid - ex - low), projectWorld(mid + ex - low), projectWorld(mid - ex + top), projectWorld(mid + ex + top)}, q0 = floor(crowdPixel(min(min(c[0], c[1]), min(c[2], c[3])), F)) - 1, q1 = ceil(crowdPixel(max(max(c[0], c[1]), max(c[2], c[3])), F)) + 1;
   if (any(q1 < 0) || any(q0 > V.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), V.target.xy); return o; }
 
 static inline float goreCell(float2 q, uint seed) { int2 c = int2(floor(q)); return crowdHash(seed + uint(c.x * 374761393) + uint(c.y * 668265263)); }

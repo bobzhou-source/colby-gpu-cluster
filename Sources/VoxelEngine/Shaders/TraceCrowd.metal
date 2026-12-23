@@ -74,10 +74,12 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); return o; }
 
 struct CrowdP { float4 colour [[color(0)]]; float depth [[depth(any)]]; };
-// Blood on a figure sticks to its own texels, so it walks with them: clots of two texels with a ragged edge, most of it on the chest.
-static inline bool bloodied(float3 q, uint hurt, uint seed, float4 body) { float level = float((hurt >> 8) & 15) / 15; if (level == 0) return false; int3 a = int3(floor(q / 2.2)), b = int3(floor(q));
-  float n = 0.68 * crowdHash(seed + uint(a.x * 73856093 + a.y * 19349663 + a.z * 83492791)) + 0.32 * crowdHash(uint(b.x * 73856093 + b.y * 19349663 + b.z * 83492791));
-  bool chest = body.y < 0 ? q.x > -2 && q.x < 7 : q.z > body.y && q.x > body.w; return n < 0.12 + level * (chest ? 0.62 : 0.44); }
+// Blood on a figure sticks to its own texels, so it walks with them: up to three wounds, the first in the chest, wider the worse it is, and a few specks. The rest of the figure stays clear.
+static inline bool bloodied(float3 q, uint hurt, uint seed, float4 body) { float level = float((hurt >> 8) & 15) / 15; if (level == 0) return false; int3 b = int3(floor(q)); bool lies = body.y < 0;
+  float ragged = crowdHash(uint(b.x * 73856093 + b.y * 19349663 + b.z * 83492791)); if (ragged < 0.02 + 0.08 * level) return true;
+  for (uint i = 0; i < 1 + uint(level * 2.9); i++) { float u = crowdHash(seed + i * 977), v = crowdHash(seed + i * 977 + 5) * 8 - 4, along = i == 0 ? (lies ? 2.5 : (body.y + body.z) / 2) : lies ? mix(-15.0, 13.0, u) : mix(5.0, body.x * 0.85, u);
+    if (length(float2((lies ? q.x : q.z) - along, q.y - v)) < (2.2 + 2.6 * level) * (0.6 + 0.6 * ragged)) return true; }
+  return false; }
 static inline float3 rawFlesh(float3 q, uint blood) { float n = crowdHash(uint(int(floor(q.x)) * 73856093 + int(floor(q.y)) * 19349663 + int(floor(q.z)) * 83492791)); return n > 0.82 ? float3(226, 208, 180) : rgbOf(blood) * (n > 0.4 ? 1.12 : 0.7) + float3(14, 0, 2); }
 fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const uint2* sheets [[buffer(2)]], constant CrowdView& C [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); float near = seenAt(P, F, rays, layer, tiles).s; CrowdP o; float2 pp = (in.at.xy * float(F.origin.z) + float2(F.origin.xy)) * F.cam.z + F.cam.xy;

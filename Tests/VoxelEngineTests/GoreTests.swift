@@ -54,6 +54,18 @@ final class GoreTests: XCTestCase {
 
     func testAPoolBehindTheTowerStaysHidden() throws { let s = try Street(); s.settle(); let before = s.picture; s.engine.gore.add([Burst(.pool, at: SIMD3(0.4, 0.4, 0.4), force: 0.5)], at: s.time, over: 0); for _ in 0..<30 { s.frame(0.5) }; XCTAssertEqual(changed(s.picture, before), 0) }
 
+    /// A full fight at street zoom against the same street in peace, by turns so the Mac's other work falls on both. CGC_GORE_COST asks for it.
+    func testCost() throws { guard ProcessInfo.processInfo.environment["CGC_GORE_COST"] != nil else { throw XCTSkip("a measurement") }
+        let clock = try XCTUnwrap(GoreTests.shared.flatMap { PassClock($0.0) }); PassClock.shared = clock; defer { PassClock.shared = nil }
+        for scale in [1.6, 2.6] as [CGFloat] { let peace = try Street(scale: scale, width: 1280, height: 800), war = try Street(scale: scale, width: 1280, height: 800); peace.settle(); war.settle(); _ = clock.take()
+            func fight(_ i: Int) -> [Burst] { func p(_ k: Int) -> SIMD3<Float> { SIMD3(Float((i * 7 + k * 13) % 160) / 10 - 8, Float((i * 11 + k * 5) % 120) / 10 - 2, 0.6) }
+                return (0..<4).map { Burst(.shot, at: p($0), along: SIMD3(4, 1, 0)) } + (4..<8).map { Burst(.spray, at: p($0), along: SIMD3(1, 0, 0), dark: $0 & 1 == 0) } + [Burst(.stone, at: p(8)), Burst(.casing, at: p(9), along: SIMD3(0, 1, 1)), Burst(.pool, at: p(10))] + (i % 60 == 0 ? [Burst(.blast, at: p(11), force: 2)] : []) }
+            for i in 0..<900 { war.engine.gore.add(fight(i), at: war.time, over: 1.0 / 30); war.frame(1.0 / 30); if i % 100 == 0 { usleep(1000) } }; _ = clock.take(); var gpu: [[(name: String, ms: Double)]] = [[], []], cpu: [[Double]] = [[], []]
+            for i in 0..<240 { peace.frame(1.0 / 30); gpu[0] += clock.take(); cpu[0].append(peace.frame(0).cpuMilliseconds); _ = clock.take(); war.engine.gore.add(fight(i), at: war.time, over: 1.0 / 30); let r = war.frame(1.0 / 30); gpu[1] += clock.take(); cpu[1].append(r.cpuMilliseconds) }
+            func middle(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
+            for (k, side) in ["peace", "war"].enumerated() { let names = Set(gpu[k].map(\.name)).sorted(); print("GORE COST \(scale) \(side): main thread \(String(format: "%.3f", middle(cpu[k]))) ms; GPU " + names.map { n in "\(n) \(String(format: "%.3f", middle(gpu[k].filter { $0.name == n }.map(\.ms))))" }.joined(separator: ", ")) }
+            print("GORE COST \(scale) holds \(war.engine.gore.counts)") } }
+
     /// Only for looking: every burst on its own piece of street. CGC_GORE_OUT names a folder.
     func testSheet() throws { guard let out = ProcessInfo.processInfo.environment["CGC_GORE_OUT"] else { throw XCTSkip("for looking") }
         for (name, kinds) in [("blood", [.spray, .stump, .pool, .smear, .drip]), ("impacts", [.stone, .wood, .metal, .glass, .soil, .water]), ("fire", [.shot, .casing, .dust]), ("blast", [.blast])] as [(String, [Burst.Kind])] {

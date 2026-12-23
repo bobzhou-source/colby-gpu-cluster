@@ -6,9 +6,14 @@ import WorldSim
 
 final class FightMarksTests: XCTestCase {
     private func bursts(_ marks: inout FightMarks, _ events: [SimEvent], _ rows: inout [CrowdBody]) -> [Burst] { rows.withUnsafeMutableBufferPointer { marks.bursts(events, $0, $0.count) } }
-    private func body(_ kind: BodyKind, _ posture: Posture = .standing, blood: UInt16 = 0, x: Float = 0) -> CrowdBody { .init(x: Int16(x * 64), kind: kind.rawValue, posture: posture.rawValue, flags: blood << 8, generation: 4) }
+    private func body(_ kind: BodyKind, _ posture: Posture = .standing, blood: UInt16 = 0, x: Float = 0) -> CrowdBody { .init(x: Int16(x * 64), kind: kind.rawValue, posture: posture.rawValue, generation: 4, flags: blood << 8) }
     private func id(_ row: UInt32) -> BodyID { .init(index: row, generation: 0x104) }
 
+    /// For drawing the figures somewhere else.
+    func testFigures() throws { guard let out = ProcessInfo.processInfo.environment["CGC_FIGURES"] else { throw XCTSkip("for looking") }
+        var all: [String: [[Float]]] = [:], cuts: [String: [Float]] = [:]; for case let .define(id, boxes) in CityWardrobe.shared.models { all["\(id)"] = boxes.map { [$0.low.x, $0.low.y, $0.low.z, $0.high.x, $0.high.y, $0.high.z, Float($0.color >> 16), Float($0.color >> 8 & 255), Float($0.color & 255)] } }
+        for c in CityWardrobe.shared.costumes { for (id, j) in c.joints { cuts["\(id)"] = [j.x, j.y, j.z] } }
+        try JSONSerialization.data(withJSONObject: ["boxes": all, "cuts": cuts]).write(to: URL(fileURLWithPath: out)) }
     func testOnlyTheLivingBleedAndTheSickBleedBlack() { var marks = FightMarks(), rows = [body(.civilian), body(.zombie), body(.car), body(.golem)]
         let hits = (0..<4).map { SimEvent.wound(id($0), at: .zero, along: [1, 0, 0], force: 1, cause: .bullet) }
         let seen = bursts(&marks, hits, &rows); XCTAssertEqual(seen.map(\.kind), [.spray, .spray]); XCTAssertEqual(seen.map(\.dark), [false, true]) }
