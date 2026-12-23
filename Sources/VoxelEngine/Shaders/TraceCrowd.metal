@@ -67,7 +67,7 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   o.foot = b.foot; o.cloth = b.cloth; o.first = ~0u; o.lit = 1; o.hurt = row.flags; o.blood = b.blood; o.record = fine ? sheet.close.w : sheet.record; o.grain = fine ? 0.5 : 1; o.seed = i * 7919 + row.look; o.part = b.part; o.body = sheet.body; o.root = fft;
   if (small) { float2 q = floor(crowdPixel(c, F)); q0 = q - float2(0, max(1.0, round(tall))); q1 = q + float2(max(1.0, round(tall * 0.3)), 0); }
   else if (torn) { float w = float(row.yaw) * M_PI_F / 128, f = float(row.phase) * M_PI_F / 128, r = (b.part == 5 ? 17 : b.part == 0 ? 7 : 10) * 7.8 / TEXELS; o.turn = float2(cos(w), sin(w)); o.tumble = float2(cos(f), sin(f)); o.first = 0; float2 m = c - float2(0, 3 * 5.5 / TEXELS); q0 = floor(crowdPixel(m - r, F)); q1 = ceil(crowdPixel(m + r, F)); }
-  else { uint w = fsz & 0xFFFF, h = fsz >> 16; float t = float(way) * M_PI_F / 8; o.turn = float2(cos(t), sin(t)); o.first = foff; o.size = fsz;
+  else { uint w = fsz & 0xFFFF, h = fsz >> 16; float t = float(way) * M_PI_F / 8; o.turn = float2(cos(t), sin(t)); o.first = fine ? foff : foff + way * w * h; o.size = fsz;
     o.cell0 = int2(floor(c / step)) - int2(fft & 0xFFFF, fft >> 16); q0 = floor(crowdPixel(float2(o.cell0) * step, F)); q1 = ceil(crowdPixel(float2(o.cell0 + int2(w, h)) * step, F)); }
   if (any(q1 < 0) || any(q0 > C.target.xy)) return o;
   // The floor under the feet already knows whether the sun reaches it.
@@ -107,7 +107,7 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
     else { a = sheets[in.first + uint(l.y * w + l.x)]; if (!(a.y >> 31)) discard_fragment(); s = (float(a.y & 0xFFFF) - 32768) / 4; n = crowdFace((a.y >> 16) & 3, in.turn); if (in.hurt & 0xF00) at = o3 - s * turnBack(float3(-1, -1, -RISE), in.turn) - turnBack(n, in.turn) * 0.3; }
     s += in.foot.z / RISE; }
   if (near > s + (in.part >= 0 ? 3 : 0.5)) discard_fragment();
-  uint paint = a.x & 0xFFFFFF, key = in.part >= 0 || ((in.hurt & 63) && in.record != 0) ? (paint == COAT ? 1 : paint == TROUSERS ? 2 : 0) : (a.y >> 18) & 3; float3 rgb = key ? rgbOf(key == 1 ? in.cloth.x : in.cloth.y) : rgbOf(a.x);
+  uint paint = a.x & 0xFFFFFF, key = in.part >= 0 || (in.hurt & 63) ? (paint == COAT ? 1 : paint == TROUSERS ? 2 : 0) : (a.y >> 18) & 3; float3 rgb = key ? rgbOf(key == 1 ? in.cloth.x : in.cloth.y) : rgbOf(a.x);
   if (raw) rgb = rawFlesh(at, in.blood); else if (bloodied(at, in.part >= 0 ? max(in.hurt, 0x500u) : in.hurt, in.seed, in.body)) rgb = rgbOf(in.blood) * (crowdHash(uint(int(at.x) * 31 + int(at.z) * 57)) * 0.3 + 0.8);
   if ((in.cloth.x >> 24) && in.part < 0 && !raw && (l.x == 0 || l.y == 0 || !(sheets[in.first + uint(l.y * int(in.size & 0xFFFF) + l.x - 1)].y >> 31) || !(sheets[in.first + uint((l.y - 1) * int(in.size & 0xFFFF) + l.x)].y >> 31))) rgb = mix(rgb, float3(236, 255, 196), 0.5);
   Surface m = {rgb, raw ? 0 : min((a.x >> 24) & 15, 8u), n, raw ? 0 : float(a.x >> 28) * 17, 0, 0, false};
