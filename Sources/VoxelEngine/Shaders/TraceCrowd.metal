@@ -42,7 +42,7 @@ kernel void crowdSheet(device const Scene& S [[buffer(1)]], device uint2* sheets
 
 // Somebody in a crowd of many coats, seen from afar: the coat's hue, muted, and nearly as bright as everyone else's.
 static inline bool manyCoats(uint coat) { return (coat >> 26) & 1; }
-static inline float3 quietCoat(uint coat) { float3 c = rgbOf(coat); float l = dot(c, float3(0.3, 0.59, 0.11)); return mix(c, float3(l), 0.6) * mix(1.0, 112 / l, 0.7); }
+static inline float3 quietCoat(uint coat) { float3 c = rgbOf(coat); float l = dot(c, float3(0.3, 0.59, 0.11)); return mix(c, float3(l), 0.6) * mix(1.0, 100 / l, 0.7); }
 
 struct CrowdV { float4 at [[position]]; float3 foot [[flat]]; int2 cell0 [[flat]]; uint first [[flat]]; uint size [[flat]]; float2 turn [[flat]]; float lit [[flat]]; uint2 cloth [[flat]]; float3 flat_ [[flat]]; uint hurt [[flat]], blood [[flat]], record [[flat]], seed [[flat]], root [[flat]]; int part [[flat]]; float4 body [[flat]]; float2 tumble [[flat]]; float grain [[flat]]; }; // hurt: CrowdBody.flags; root: the sheet's foot cell
 struct CrowdSpot { float3 foot; float height; uint pose; uint2 cloth; uint blood; int part; bool here; };

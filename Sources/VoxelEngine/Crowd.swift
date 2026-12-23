@@ -212,8 +212,8 @@ final class CrowdPass {
         if depth == nil || depth!.width != target.width || depth!.height != target.height { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: target.width, height: target.height, mipmapped: false); d.usage = .renderTarget; d.storageMode = .memoryless; depth = device.makeTexture(descriptor: d) }
         let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .load; p.colorAttachments[0].storeAction = .store; p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
         guard let e = c.commands.render("crowd", p) else { return missing }; if let now { drawBodies(e, c, v, table, block, now) }; among?(e); e.endEncoding(); return missing }
-    /// From afar a crowd in many coats is confetti, so there everyone wears one quiet tone. All of it up to a zoom of 1.2, nothing from 1.8.
-    static func calm(_ zoom: Float) -> Float { let t = simd_clamp((1.8 - zoom) / 0.6, 0, 1); return t * t * (3 - 2 * t) }
+    /// From afar a crowd in many coats is confetti, so there everyone wears one quiet tone. All of it up to a zoom of 0.8, two thirds at 1.2, where heads and legs begin to show, nothing from 1.8.
+    static func calm(_ zoom: Float) -> Float { let t = simd_clamp(1.8 - zoom, 0, 1); return t * t * (3 - 2 * t) }
     private func drawBodies(_ e: MTLRenderCommandEncoder, _ c: PassContext, _ v: View, _ table: SkyTable, _ block: FrameArena.Block, _ now: (from: CrowdSteps.Step?, to: CrowdSteps.Step, u: Float)) {
         let (from, to, u) = now, blank = sheets ?? c.rays; c.use(e); tally.drawn = to.count
         var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), Self.calm(v.zoom)), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))

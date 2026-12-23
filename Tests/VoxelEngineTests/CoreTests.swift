@@ -180,7 +180,7 @@ final class CoreTests: XCTestCase {
         func worn(_ cloth: [SIMD2<UInt32>], _ scale: CGFloat) throws -> (picture: [UInt32], colour: Double) { let r = try crowded(g, scale: scale); r.engine.costumes[0].cloth = cloth; r.frame(0); let empty = r.picture; stand(r, 4.5, 0.5); finish(r)
             let seen = r.picture.indices.filter { r.picture[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody at \(scale)")
             return (r.picture, seen.reduce(0.0) { let c = r.picture[$1], v = [c & 255, c >> 8 & 255, c >> 16 & 255]; return $0 + Double(v.max()! - v.min()!) } / Double(max(1, seen.count))) }
-        for scale in [0.3, 0.6, 1.2] as [CGFloat] { let one = try worn([coat], scale), many = try worn([coat, coat], scale); XCTAssertLessThan(many.colour, one.colour * 0.7, "still loud at \(scale)") }
+        for (scale, most) in [(0.3, 0.7), (0.6, 0.7), (1.2, 0.85)] as [(CGFloat, Double)] { let one = try worn([coat], scale), many = try worn([coat, coat], scale); XCTAssertLessThan(many.colour, one.colour * most, "still loud at \(scale)") }
         for scale in [1.8, 2.6, 4.2] as [CGFloat] { let one = try worn([coat], scale), many = try worn([coat, coat], scale); XCTAssertEqual(zip(one.picture, many.picture).filter { $0 != $1 }.count, 0, "changed at \(scale)") } }
 
     /// A measurement, not a check: 40 different bodies at the closest zoom, coarse and with the finer ones traced to sheets, alternating in one run. Set CGC_FINE_COST to run it.
