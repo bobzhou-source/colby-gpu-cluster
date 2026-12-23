@@ -154,13 +154,16 @@ final class CoreTests: XCTestCase {
     /// A measurement, not a check: 40 different bodies at the closest zoom, coarse, finer, and with finer ones traced to sheets like the coarse. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
         func cost(_ close: Bool, traced: Bool) throws -> (gpu: Double, first: Double, bytes: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
-            let recipes = (0..<40).map { k in FineFigure.Recipe(coarse: Self.neighbour, joints: joints, seed: k, wreck: k % 2 == 0 ? nil : { Mangle.sick($0, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: $1) }) }
-            let r = try Rig(g, town() + zip(ids, recipes).map { .define($0, traced ? $1.boxes() : $1.wreck?($1.coarse, 1) ?? $1.coarse) }, scale: scale)
+            var recipes: [FineFigure.Recipe] = [], changes = town()
+            for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour, joints: joints, seed: k); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: size) } }
+                let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], traced ? r.boxes() : coarse)); recipes.append(r) }
+            let r = try Rig(g, changes, scale: scale)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: tall, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; r.target = try XCTUnwrap(g.0.makeTexture(descriptor: d))
             let middle = Extent(low: SIMD3(6, -4, 0) * texels, high: SIMD3(6, -4, 0) * texels).projected.low; r.camera = Camera(scale: scale, translation: CGSize(width: 450 - CGFloat(middle.x) * scale, height: 300 - CGFloat(middle.y) * scale), viewport: CGSize(width: 900, height: 600), displayScale: 2)
             r.engine.costumes = [CrowdCostume(kind: 1, posture: 0, frames: ids.map { [$0] }, cloth: [SIMD2(0xD02020, 0x2020D0)])]; r.engine.costumes[0].joints = Dictionary(uniqueKeysWithValues: ids.map { ($0, joints) })
             if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let before = r.engine.residentBytes; r.time = 100
-            XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = CrowdBody(x: Int16((3 + Float(i % 8) * 0.9) * 64), y: Int16((-6 + Float(i / 8) * 0.9) * 64), z: 11, look: UInt16(i) << 8, kind: 1, generation: 1) }; return 40 })
+            let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1) }
+            XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = people[i] }; return 40 })
             var peak = 0.0; for _ in 0..<600 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
             r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort(); return (all[60], peak, r.engine.residentBytes - before) }
         var load = [0.0, 0, 0]; for round in 1...3 { getloadavg(&load, 3)
