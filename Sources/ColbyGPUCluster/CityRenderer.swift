@@ -5098,7 +5098,8 @@ extension CityRenderer {
     let compact = pass.opacity < 0.5
     let screen = region(0, 0, viewport.width * scale, viewport.height * scale).cityInset(5), rasterScale = max(1, overlay.displayScale.rounded(.up))
     let layer = overlay.shaded(0.88 + 0.12 * pass.opacity)
-    var reserved = exclusionRects
+    // One machine may stand on several plots. It is named once, on the first of them that has room.
+    var reserved = exclusionRects, named: Set<String> = []
     reserved.reserveCapacity(reserved.count + pass.plan.visiblePlots.count)
 
     // A tag must sit on or beside its own machine: "2 free" over a neighbour's block is a wrong answer.
@@ -5112,6 +5113,7 @@ extension CityRenderer {
       return plot.gpuIndex == 1 && (!plot.isCivic || plot.facts.load.h > 0 || Self.trouble(plot.node) != nil) }
     for (_, plot) in plots.enumerated().sorted(by: { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }) {
       let z = surfaceZ(plot), own = plot.isCivic ? plot.id : plot.node.name
+      guard !named.contains(own) else { continue }
       let lot = compact && !plot.isCivic ? pass.plan.visiblePlots.lazy.filter { !$0.isCivic && $0.node.name == plot.node.name }.reduce(CGRect.null) { $0.union($1.footprint) } : plot.footprint
       let corner = CGPoint(x: lot.maxX, y: lot.maxY)
       var anchor = Iso.project(corner, sitePoses[plot.id]?.plane.height(corner) ?? z)
@@ -5149,7 +5151,7 @@ extension CityRenderer {
           let cost = astray * 60 - home * 14 + abs(CGFloat(column)) * 5 + abs(CGFloat(row) + 1) * 4
           if cost < score { (best, score) = (frame, cost) } } } }
       guard let frame = best, screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
-      reserved.append(frame.padded(compact ? 3 : 6, compact ? 2 : 3))
+      reserved.append(frame.padded(compact ? 3 : 6, compact ? 2 : 3)); named.insert(own)
       if let tip { layer.pixels(Paint.paper.color.opacity(0.94)) { $0.addLines([xy(tip.x - 4, frame.maxY - 1), xy(tip.x + 4, frame.maxY - 1), tip]); $0.closeSubpath() } }
       layer.draw(plate.image, in: frame, interpolation: compact ? .low : .none) } }
 
