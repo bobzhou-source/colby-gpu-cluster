@@ -17,7 +17,19 @@ public enum BodyKind: UInt8, Sendable, CaseIterable {
 /// Who can walk where: one clearance map per class.
 public enum SizeClass: UInt8, Sendable, CaseIterable { case person, vehicle, giant }
 
-public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, striking, staggered, grabbed, down, rising, climbing, wading, seated, working, dead }
+public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, striking, staggered, grabbed, down, rising, climbing, wading, seated, working, dead
+    /// Without a leg to stand on, pulling itself along by the arms. On the ground against its will: held down and struggling
+    /// (`phase` runs), or dragged away by a comrade (`phase` stands still).
+    case crawling, pinned }
+
+/// What did the hurting.
+public enum Wound: UInt8, Sendable { case bullet, bite, claw, blast, crush }
+/// What a body can lose. `waist` is everything above the belt.
+public enum Part: UInt8, Sendable, CaseIterable { case head, leftArm, rightArm, leftLeg, rightLeg, waist
+    /// Its bit in `CrowdPose.reserved`.
+    public var mark: UInt16 { 1 << UInt16(rawValue) } }
+/// What a round struck instead of a body.
+public enum Stuff: UInt8, Sendable { case stone, wood, metal, glass, soil, water }
 
 /// What the scheduler and the clock tell the world. The simulation may read these and never write them.
 public struct Truth: Sendable, Equatable {
@@ -63,8 +75,13 @@ public struct CrowdPose: Sendable, Equatable {
     public var kind: BodyKind, posture: Posture
     /// Clothing and build, fixed for a body's whole life.
     public var look: UInt16
+    /// A row of kind `limb` is a part torn off: `health` holds which `Part` in bits 0-2 and the raw kind of whoever lost it in bits
+    /// 4-7, `look` is that body's, `phase` how far it has tumbled.
     public var health, generation: UInt8
+    /// Bits 0-5: lost parts, see `Part.mark`. Bits 8-11: how bloody, 0 to 15. The rest is zero.
     public var reserved: UInt16 = 0
+    public var blood: Int { Int(reserved >> 8 & 15) }
+    public func lost(_ part: Part) -> Bool { reserved & part.mark != 0 }
 }
 
 /// Extra detail for the few bodies near the camera or fighting in view.
@@ -77,6 +94,13 @@ public struct BodyDetail: Sendable, Equatable {
 public enum SimEvent: Sendable, Equatable {
     case shot(from: SIMD3<Float>, to: SIMD3<Float>, hit: Bool), strike(at: SIMD3<Float>, force: Float), fell(BodyID)
     case edit(InstanceID, Edit), splash(at: SIMD3<Float>), step(at: SIMD3<Float>, mass: Float), born(BodyID), gone(BodyID)
+    /// `at` is where the body was touched, `along` the unit direction of the blow. The body may already be gone when this is read.
+    case wound(BodyID, at: SIMD3<Float>, along: SIMD3<Float>, force: Float, cause: Wound)
+    /// The body it came off, not the part, which is a `limb` row of its own. `velocity` in units per second.
+    case severed(BodyID, part: Part, at: SIMD3<Float>, velocity: SIMD3<Float>)
+    /// A round that met something solid, or the water. `normal` points out of it.
+    case impact(at: SIMD3<Float>, normal: SIMD3<Float>, along: SIMD3<Float>, stuff: Stuff)
+    case casing(at: SIMD3<Float>, velocity: SIMD3<Float>)
 }
 
 /// The bricks as the simulation sees them. Implemented by the engine; tests use simple boxes.

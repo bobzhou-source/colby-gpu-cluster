@@ -2,12 +2,14 @@ import simd
 import VoxelEngine
 
 /// What a body is in the middle of. Everything takes a counted number of steps and happens at a moment, not "during".
-enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead }
+enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged }
 
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
     /// Where a soldier belongs. `turned`: already counted among the turned. `cover`: something solid shields the crouching.
-    var post = SIMD2<Float>.zero, turned: UInt8 = 0, cover: UInt8 = 0, spare: UInt16 = 0
+    var post = SIMD2<Float>.zero, turned: UInt8 = 0, cover: UInt8 = 0
+    /// Bits 0-5 lost parts, bits 8-11 how bloody: what the picture gets. The others are the fight's own, see below.
+    var marks: UInt16 = 0
     var generation: UInt32 = 0, target: Int32 = -1, targetGeneration: UInt32 = 0
     /// Steps left lying down; squad slot; ragdoll slot.
     var rest: UInt16 = 0, squad = Store.none, doll = Store.none
@@ -15,11 +17,17 @@ struct Mind {
     /// Muzzle climb and nerves, both widening the spread. `grip`: how many hold on to this body. `side`: 0 the city, 2 a rival squad.
     var heat: UInt8 = 0, suppression: UInt8 = 0, grip: UInt8 = 0, side: UInt8 = 0
     var stoop: UInt8 = 0, burst: UInt8 = 0
+
+    static let shown: UInt16 = 0x0F3F, arms = Part.leftArm.mark | Part.rightArm.mark, legs = Part.leftLeg.mark | Part.rightLeg.mark
+    /// A leg that hurts; pulled down; already brought to safety once.
+    static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 12
+    @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
+    @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
 }
 
 /// Everything that fights, on top of the crowd: it gives orders before the crowd moves and settles what fell after.
 ///
-///     before: census -> giants -> squads -> aim and fire -> rounds -> melee      after: ragdolls -> debris -> the fallen -> edits
+///     before: census -> giants -> squads -> aim and fire -> rounds -> melee      after: ragdolls -> limbs -> debris -> the fallen -> edits
 ///
 /// Anything that changes a second body runs on the calling thread in row order. Only tracing is shared out, in fixed chunks
 /// that write their own answers.
@@ -36,6 +44,7 @@ final class Life {
     let flyers, fresh: UnsafeMutablePointer<Int32>; var flyerCount = 0, freshCount = 0
     let dolls: UnsafeMutablePointer<Doll>, joints: UnsafeMutablePointer<SIMD3<Float>>; var dollCount = 0
     let chunks: UnsafeMutablePointer<Chunk>, collapse = Collapse(); var chunkCount = 0, seenRevision: UInt64
+    let limbs: UnsafeMutablePointer<Limb>; var limbCount = 0
     var giants: [Giant] = []
     let map: FoeMap
     var tally = Tally()
@@ -47,19 +56,20 @@ final class Life {
     struct Tally: Equatable {
         var healthy = 0, bitten = 0, horde = 0, fallen = 0
         var shots = 0, hits = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
+        var heads = 0, severed = 0, pulled = 0, dragged = 0
     }
 
     init(capacity: Int, low: SIMD2<Float>, high: SIMD2<Float>, revision: UInt64) {
         self.capacity = capacity; seenRevision = revision; giants.reserveCapacity(8)
         flyers = Self.zeroed(capacity); fresh = Self.zeroed(capacity); dolls = Self.zeroed(Self.maxDolls); joints = Self.zeroed(Self.maxDolls * 2 * Doll.points)
-        chunks = .allocate(capacity: Self.maxChunks)
+        chunks = .allocate(capacity: Self.maxChunks); limbs = Self.zeroed(Self.maxLimbs)
         minds = Self.zeroed(capacity); rounds = Self.zeroed(Self.maxRounds); strikes = Self.zeroed(Self.maxRounds); strain = Self.zeroed(Self.strains)
         cuts = .allocate(capacity: Self.maxCuts); squads = Self.zeroed(Self.maxSquads); armed = Self.zeroed(capacity); busy = Self.zeroed(capacity)
         map = FoeMap(low: low, high: high); crowds.reserveCapacity(Self.crowdLimit); others.reserveCapacity(Self.crowdLimit)
     }
     deinit {
         minds.deallocate(); rounds.deallocate(); strikes.deallocate(); strain.deallocate(); cuts.deallocate(); squads.deallocate(); armed.deallocate(); busy.deallocate()
-        flyers.deallocate(); fresh.deallocate(); dolls.deallocate(); joints.deallocate(); chunks.deallocate()
+        flyers.deallocate(); fresh.deallocate(); dolls.deallocate(); joints.deallocate(); chunks.deallocate(); limbs.deallocate()
     }
     static func zeroed<T>(_ n: Int) -> UnsafeMutablePointer<T> {
         let raw = UnsafeMutableRawPointer.allocate(byteCount: n * MemoryLayout<T>.stride, alignment: 64)
@@ -70,7 +80,7 @@ final class Life {
     var bytes: Int {
         capacity * (MemoryLayout<Mind>.stride + 16) + Self.maxRounds * (MemoryLayout<Round>.stride + MemoryLayout<Strike>.stride)
             + Self.strains * MemoryLayout<Strain>.stride + Self.maxSquads * MemoryLayout<Squad>.stride + map.bytes
-            + Self.maxDolls * (MemoryLayout<Doll>.stride + 32 * Doll.points) + Self.maxChunks * MemoryLayout<Chunk>.stride + collapse.bytes
+            + Self.maxDolls * (MemoryLayout<Doll>.stride + 32 * Doll.points) + Self.maxChunks * MemoryLayout<Chunk>.stride + Self.maxLimbs * MemoryLayout<Limb>.stride + collapse.bytes
     }
 
     func fold(_ hash: UInt64, rows: Int) -> UInt64 {
@@ -96,6 +106,7 @@ final class Life {
     func after(_ w: CrowdWorld) {
         let f = w.frame
         tumble(f, w)
+        scatter(f, w)
         crumble(f, w)
         rest(f, w)
         for k in 0..<min(cutCount, 6) { w.note(.edit(cuts[k].instance, cuts[k].edit)); w.sides.wounded(cuts[k].instance, cuts[k].edit, f.step) }
@@ -140,7 +151,7 @@ final class Life {
             if horde, c.infection[i] == 255, minds[i].turned == 0 { t.turned += 1; turn(f, i) }
             if horde { t.horde += 1 } else if c.infection[i] > 0 { t.bitten += 1 } else { t.healthy += 1 }
             if !horde, Self.isArmed(c.kind[i]), !flags.contains(.limp) { armed[armedCount] = Int32(i); armedCount += 1 }
-            if minds[i].act != .none || (horde && flags.contains(.fighting)) { busy[busyCount] = Int32(i); busyCount += 1 }
+            if minds[i].act != .none || (horde && (flags.contains(.fighting) || minds[i].has(Mind.legs))) { busy[busyCount] = Int32(i); busyCount += 1 }
         }
         tally = t
     }
@@ -177,15 +188,21 @@ final class Life {
 
     // MARK: Hurt, down and up again
 
-    /// Takes health and shoves. The caller has already decided that it hits.
-    func hurt(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ damage: Int, push: SIMD2<Float>) {
+    /// Takes health and shoves. The caller has already decided that it hits, and where. `along` and `at` are worked out when not given.
+    func hurt(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ damage: Int, push: SIMD2<Float>, _ cause: Wound, at: SIMD3<Float>? = nil, along: SIMD3<Float>? = nil, part: Part? = nil) {
         let c = f.c
         guard c.posture[i] != .dead else { return }
+        let l = simd_length(push), way = along ?? (l > 1e-3 ? SIMD3(push.x, push.y, 0) / l : SIMD3(0, 0, cause == .crush ? -1 : 1)), force = Float(damage) / 100
+        minds[i].bleed(damage < 40 ? 1 : 2 + damage / 80)
+        remark(w, .wound(f.id(i), at: at ?? SIMD3(c.place[i].x, c.place[i].y, c.height[i] + tall(i, c) * 0.65), along: way, force: force, cause: cause), 130)
         let left = Int(c.health[i]) - damage
-        if left <= 0 { fell(f, w, i, push: push); return }
+        if left <= 0 { fell(f, w, i, push: push); tear(f, w, i, cause, part, way, force); return }
         c.health[i] = UInt8(left)
         c.velocity[i] += push / f.traits[Int(c.kind[i].rawValue)].mass
-        if minds[i].act != .held, damage >= 40 { letGo(f, i); begin(f, i, .stagger, 8); order(f, i, .zero); c.posture[i] = .staggered }
+        let living = side(f, i) != 1
+        if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
+        // Struck hard one reels; the living also flinch from less.
+        if minds[i].act != .held, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
     }
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.
@@ -193,13 +210,14 @@ final class Life {
         let c = f.c
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
-        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none
+        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
         // The bitten do not lie for long.
         minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
         // Those who stand for a gigabyte are back within half a minute.
         if w.sides.group(i, c.generation[i]) != nil { minds[i].rest = UInt16(450 + draw(f, i, 1) % 450) }
         // The blow that killed carries on through the body.
-        c.velocity[i] = push * 1.6; c.lift[i] = simd_length(push) * 0.6
+        let share = 1.6 / f.traits[Int(c.kind[i].rawValue)].mass
+        c.velocity[i] = push * share; c.lift[i] = simd_length(push) * share * 0.4
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
         w.note(.fell(f.id(i)))
     }
@@ -216,6 +234,10 @@ final class Life {
     /// The fight decides where this body wants to go; the crowd still decides where it gets to.
     @inline(__always) func order(_ f: Frame, _ i: Int, _ wish: SIMD2<Float>) {
         f.c.flags[i].insert(.ordered); f.wish(i, wish, simd_length(wish))
+    }
+    /// Thrown off its stride. Without legs there is no stride: it stays on its belly.
+    @inline(__always) func reel(_ f: Frame, _ i: Int, _ steps: Int) {
+        begin(f, i, .stagger, steps); order(f, i, .zero); f.c.posture[i] = minds[i].has(Mind.legs) ? .crawling : .staggered
     }
     @inline(__always) func dismiss(_ f: Frame, _ i: Int) {
         minds[i].act = .none; if !Self.isArmed(f.c.kind[i]) { f.c.flags[i].remove(.ordered) }
@@ -249,7 +271,7 @@ final class Life {
 
     /// The theatre is over: nobody holds, aims or lies about.
     func calm(_ f: Frame, _ w: CrowdWorld) {
-        roundCount = 0; squadCount = 0; cutCount = 0; collapse.clear(); dollCount = 0; chunkCount = 0; freshCount = 0
+        roundCount = 0; squadCount = 0; cutCount = 0; collapse.clear(); dollCount = 0; chunkCount = 0; limbCount = 0; freshCount = 0
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working {

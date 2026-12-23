@@ -146,3 +146,99 @@ extension Life {
         }
     }
 }
+
+/// A part that came off, by its row in the body table: what it is and how it flies stands there.
+struct Limb { var row: Int32 = 0, generation: UInt32 = 0, rest: UInt32 = 0 }
+
+extension Life {
+    static let maxLimbs = 192, limbRest: UInt32 = 600
+
+    /// Takes a part off a body and throws it. What is off already stays off.
+    func sever(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ part: Part, _ velocity: SIMD3<Float>) {
+        let c = f.c, above = Part.head.mark | Mind.arms
+        guard !minds[i].has(part.mark), !(minds[i].has(Part.waist.mark) && part.mark & above != 0) else { return }
+        let had = minds[i].marks; minds[i].marks |= part.mark; minds[i].bleed(5); tally.severed += 1
+        let face = f.facing(i), left = SIMD2(-face.y, face.x), lies = had & Mind.legs != 0 || tall(i, c) < 0.3 && c.posture[i] != .dead
+        let (aside, up): (Float, Float) = switch part { case .head: (0, 0.56); case .leftArm: (0.13, 0.4); case .rightArm: (-0.13, 0.4); case .leftLeg: (0.06, 0.16); case .rightLeg: (-0.06, 0.16); case .waist: (0, 0.4) }
+        let q = c.place[i] + left * aside; var at = SIMD3(q.x, q.y, c.height[i] + (lies ? 0.1 : up))
+        // An arm can reach where nobody could stand.
+        if f.solids.isSolid(at) || f.solids.isSolid(at + SIMD3(0, 0, 0.04)) { at = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.1) }
+        remark(w, .severed(f.id(i), part: part, at: at, velocity: velocity), 180)
+        if limbCount == Self.maxLimbs {
+            var old = 0; for k in 1..<limbCount where limbs[k].rest > limbs[old].rest { old = k }
+            bury(w, old)
+        }
+        guard let id = w.store.spawn(.limb, at: SIMD2(at.x, at.y), height: at.z) else { return }
+        let r = Int(id.index)
+        c.flags[r].insert([.limp, .ordered]); c.posture[r] = .dead; c.look[r] = c.look[i]; c.yaw[r] = c.yaw[i]
+        c.health[r] = part.rawValue | c.kind[i].rawValue << 4; c.velocity[r] = SIMD2(velocity.x, velocity.y); c.lift[r] = velocity.z
+        // The upper half goes without what it had lost before.
+        minds[r] = Mind(); minds[r].generation = id.generation; minds[r].marks = part == .waist ? had & above : 0; minds[r].bleed(12)
+        limbs[limbCount] = Limb(row: Int32(r), generation: id.generation); limbCount += 1
+    }
+
+    /// What a blow that killed does to the body.
+    func tear(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ cause: Wound, _ part: Part?, _ along: SIMD3<Float>, _ force: Float) {
+        let r = draw(f, i, 14); minds[i].bleed(4)
+        @inline(__always) func luck(_ k: UInt64, _ percent: UInt64) -> Bool { (r >> (k * 8) & 255) * 100 < percent * 256 }
+        @inline(__always) func off(_ p: Part, _ k: UInt64, _ much: Float) {
+            let a = Keyed.unit(r << (k * 7)) * 2 * .pi
+            sever(f, w, i, p, along * much + SIMD3(cos(a) * 0.9, sin(a) * 0.9, 1 + Keyed.unit(r << (k * 5 + 3)) * 1.2))
+        }
+        switch cause {
+        case .bullet: if part == .head, luck(0, 40) { off(.head, 0, 1.2) } else if let part, part != .waist, force > 0.6, luck(1, 35) { off(part, 1, 1.4) }
+        case .bite: if luck(0, 40) { off(luck(1, 50) ? .leftArm : .rightArm, 0, 0.5) }
+        case .claw: break
+        case .blast, .crush:
+            // Rifle butts only knock down.
+            guard force > 0.6 else { return }
+            let much = min(2.5, force)
+            if luck(0, 35) { off(.waist, 0, much) } else { if luck(1, 40) { off(.head, 1, much) }; if luck(2, 50) { off(.leftArm, 2, much) }; if luck(3, 50) { off(.rightArm, 3, much) } }
+            if luck(4, 45) { off(.leftLeg, 4, much) }; if luck(5, 45) { off(.rightLeg, 5, much) }
+        }
+    }
+
+    /// A push that wounds as well: near the middle it kills and tears, further out it only throws.
+    func blast(_ w: CrowdWorld, at p: SIMD3<Float>, radius: Float, strength: Float) {
+        w.impulse(at: p, radius: radius, strength: strength)
+        let f = w.frame, c = f.c, middle = SIMD2(p.x, p.y), reach = min(3.5, radius * 0.5), most = min(strength, 4) * 130
+        f.grid.near(middle, reach) { j in
+            let d = c.place[j] - middle, l = simd_length(d)
+            guard c.flags[j].contains(.alive), minds[j].generation == c.generation[j], Self.isPerson(c.kind[j]), l < reach, c.posture[j] != .dead, c.posture[j] != .working, abs(c.height[j] - p.z) < 2 else { return true }
+            let damage = Int(most * (1 - l / reach)), way = l > 0.02 ? d / l : f.apart(j, j + 1)
+            if damage > 10 { hurt(f, w, j, damage, push: way * min(3.2, Float(damage) / 90), .blast, along: simd_normalize(SIMD3(way.x, way.y, 0.4))) }
+            return true
+        }
+    }
+
+    /// The parts fly, bounce, roll out and lie.
+    func scatter(_ f: Frame, _ w: CrowdWorld) {
+        let c = f.c, dt = Frame.dt; var k = 0
+        while k < limbCount {
+            let i = Int(limbs[k].row); limbs[k].rest += 1
+            guard c.generation[i] == limbs[k].generation, limbs[k].rest < Self.limbRest else { bury(w, k); continue }
+            defer { k += 1 }
+            let v = SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i])
+            if v == .zero {
+                // What it lay on may be gone.
+                if (limbs[k].rest + UInt32(k)) % 16 == 0, f.solids.support([c.place[i].x, c.place[i].y, c.height[i] + 0.1]).z < c.height[i] - 0.1 { c.lift[i] = -0.1 }
+                continue
+            }
+            var u = v; u.z -= Frame.gravity * dt
+            let skin: Float = 0.04, from = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + skin); var to = from + u * dt
+            let l = simd_distance(from, to)
+            if l > 1e-6, let hit = f.solids.trace(from: from, to: to + (to - from) * (skin / l)) {
+                let into = simd_dot(u, hit.normal), q = hit.point + hit.normal * skin
+                to = f.solids.isSolid(q) ? from : q
+                if into < 0 { u = (u - hit.normal * into) * 0.6 - hit.normal * (into * (into < -1 ? 0.3 : 0)) }
+                if hit.normal.z > 0.5, simd_length(u) < 0.25 { u = .zero }
+            }
+            c.place[i] = SIMD2(to.x, to.y); c.height[i] = to.z - skin; c.velocity[i] = SIMD2(u.x, u.y); c.lift[i] = u.z
+            c.stride[i] &+= UInt16(min(9000, simd_length(u) * 2200))
+            if to.z < -30 { limbs[k].rest = Self.limbRest }
+        }
+    }
+    private func bury(_ w: CrowdWorld, _ k: Int) {
+        w.store.remove(BodyID(index: UInt32(limbs[k].row), generation: limbs[k].generation)); limbCount -= 1; limbs[k] = limbs[limbCount]
+    }
+}
