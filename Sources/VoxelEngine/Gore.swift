@@ -52,11 +52,15 @@ public final class Gore: @unchecked Sendable {
 
     private let device: MTLDevice, landing: MTLComputePipelineState, staining, wiping, showing, glowing, solid, airy: MTLRenderPipelineState, nearer, over: MTLDepthStencilState
     private let lock = NSLock()
-    private var waiting: [(GoreThrow, Double)] = [], seed: UInt32 = 1
+    private var waiting: [(GoreThrow, Double)] = [], seed: UInt32 = 1, fresh: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: UInt32)] = []
+    /// Lights of shots and blasts not yet taken by the draw thread, and those it keeps while they last. A light is at most as wide as `wide` and no more than `most` are drawn.
+    static let most = 12, wide: Float = 64
     // The rest belongs to the thread that draws.
     private var flying: MTLBuffer?, lying: MTLBuffer?, epoch = 0.0, last = -1e9, until = 0.0, wash: Float = 0, drawnAt: Double?, fade: Float = 0
     private var heads = [0, 0, 0], tails = [0, 0, 0], stainHead = 0, ends: [[(head: Int, at: Double)]] = [[], [], []], view = View()
     // Stains as they lie under the view, each painted once: colour, and when it fell. Rows of the ring that may still land, and until when; when each eighth of the growing ones was last served.
+    private var pending: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: UInt32)] = [], lights: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: SIMD4<Float>, strength: Float)] = [], shown: [GoreL] = []
+    private struct GoreL { var from, colour: SIMD4<Float>; var r: Float; var pad = SIMD3<Float>.zero }
     private var kept: (colour: MTLTexture, birth: MTLTexture)?, landings: [(count: Int, until: Double)] = [], paintedAt = 0.0, served = [Double](repeating: 0, count: 8), turn = 0.0, growing = 0.0, base = SIMD2<Float>.zero, soaked = -1
     /// Where the last picture looked, in projected units: what flies elsewhere is not worth a bit. Guarded by `lock`.
     private var eye: (low: SIMD2<Float>, high: SIMD2<Float>)?
@@ -92,16 +96,20 @@ public final class Gore: @unchecked Sendable {
         for i in made.indices { let r = made[i].0.bit.ring; seed = seed &* 1_664_525 &+ 1_013_904_223; let luck = Float(seed >> 8) / Float(1 << 24)
             func less(_ n: UInt32, _ s: Float) -> UInt32 { s >= 1 ? n : UInt32(Float(n) * s + luck) }
             made[i].0.ring.y = less(made[i].0.ring.y, share[r]); made[i].0.ring.w = less(made[i].0.ring.w, stain) }
-        waiting += made.filter { $0.0.ring.y > 0 || $0.0.ring.w > 0 }; if waiting.count > 1500 { waiting.removeFirst(waiting.count - 1500) } }
+        waiting += made.filter { $0.0.ring.y > 0 || $0.0.ring.w > 0 }; if waiting.count > 1500 { waiting.removeFirst(waiting.count - 1500) }
+        // Each burst that lights its surroundings says so once, however many bits it throws.
+        for b in bursts { let unit: Float = 36; switch b.kind { case .shot: fresh.append((b.at, time, 0.16, 1.7 * unit, 0xFFD27A))
+            case .metal: fresh.append((b.at, time, 0.08, 1.1 * unit, 0xFFD890)); case .blast: let k = 0.8 + 0.3 * min(8, max(0.5, b.force)); fresh.append((b.at, time, 0.176, (3 + 2.4 * k) * unit, 0xFFE2A8)); default: break } }
+        if fresh.count > 2000 { fresh.removeFirst(fresh.count - 2000) } }
 
     func isMoving(_ time: Double) -> Bool { if lock.withLock({ !waiting.isEmpty }) { return true }; return isLive && (time < until || time > last + Self.lasting) }
     /// Bits are gone in seconds anyway. Stains stay: nobody could make them again.
-    func sleep() { lock.withLock { waiting = []; eye = nil }; kept = nil; if stainHead == 0 { forget() } else { flying = nil; tails = heads; ends = [[], [], []]; drawnAt = nil } }
+    func sleep() { lock.withLock { waiting = []; fresh = []; eye = nil }; pending = []; lights = []; kept = nil; if stainHead == 0 { forget() } else { flying = nil; tails = heads; ends = [[], [], []]; drawnAt = nil } }
     private func forget() { (flying, lying, heads, tails, stainHead, ends, isLive, wash, fade, drawnAt) = (nil, nil, [0, 0, 0], [0, 0, 0], 0, [[], [], []], false, 0, 0, nil); (kept, landings, growing) = (nil, [], 0) }
 
     /// Lets the newest throws fly and land. Before anything of this frame is drawn. `pixel`: projected units.
     func land(_ c: PassContext, pixel: Float, _ block: FrameArena.Block) {
-        let low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2<Float>(SIMD2(c.frame.origin.x, c.frame.origin.y)) * c.frame.cam.z, eye = (low: low, high: low + SIMD2<Float>(c.viewport) * pixel); let new = lock.withLock { defer { waiting = [] }; self.eye = eye; return waiting }; guard isLive || !new.isEmpty else { return }
+        let low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2<Float>(SIMD2(c.frame.origin.x, c.frame.origin.y)) * c.frame.cam.z, eye = (low: low, high: low + SIMD2<Float>(c.viewport) * pixel); let (new, lit) = lock.withLock { defer { waiting = []; fresh = [] }; self.eye = eye; return (waiting, fresh) }; pending += lit; guard isLive || !new.isEmpty else { return }
         if !isLive { epoch = c.time; last = c.time; isLive = true; until = 0 }
         for (t, at) in new { last = max(last, at); let life = Double(t.looks.z); until = max(until, at + (t.bit == .chip ? min(3.2, life) : t.bit == .drop ? 1.9 : life), t.ring.w > 0 ? at + 2.4 + max(Double(t.mark.w), 6) : 0) }
         let x = Float(min(1, max(0, (c.time - last - Self.lasting) / Self.fading))); fade = 1 - x * x * (3 - 2 * x); if fade <= 0 { forget(); return }
@@ -161,7 +169,16 @@ public final class Gore: @unchecked Sendable {
     /// The stains and the light of shots, on the lit picture and the water, under the people.
     func paint(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { guard isLive else { return }; bind(c, e, table)
         if let kept, stainHead > 0 { view.span = SIMD4(0, base.x, base.y, 0); e.setRenderPipelineState(showing); e.setFragmentBytes(&view, length: MemoryLayout<View>.stride, index: 4); e.setFragmentTexture(kept.colour, index: 0); e.setFragmentTexture(kept.birth, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
-        if let flying { e.setVertexBuffer(flying, offset: 0, index: 3); quads(e, glowing, ring: 2) } }
+        // Lights: what started together near one another is one light; the nearest to the middle of the picture are drawn.
+        if !pending.isEmpty { lights += pending.map { (at: $0.at, born: $0.born, life: $0.life, reach: $0.reach, colour: rgb($0.colour), strength: 1) }; pending = [] }
+        lights.removeAll { c.time - $0.born >= $0.life * 1.6 || c.time < $0.born - 0.05 }; var groups: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: SIMD4<Float>, strength: Float)] = []
+        for l in lights.sorted(by: { $0.born < $1.born }) { if let k = groups.firstIndex(where: { abs($0.born - l.born) < 0.05 && simd_distance($0.at, l.at) < 2 }) { let s = groups[k].strength + 0.7, w = 0.7 / s; groups[k] = (groups[k].at * (1 - w) + l.at * w, groups[k].born, max(groups[k].life, l.life), max(groups[k].reach, l.reach), groups[k].colour + l.colour * w, min(3, s)) } else { groups.append(l) } }
+        let mid = SIMD2<Float>(Float(c.viewport.x) / 2, Float(c.viewport.y) / 2), reach = Float(c.viewport.x) / 2, px = Float(c.frame.cam.z) / max(1, c.frame.look.z) // camera scale to projected units
+        shown = groups.map { g in let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)), p = projectWorld(g.at * 36), off = p - mid, d = simd_length(off)
+            return (score: d - Float(g.reach) * px * 0.3, g: g, left: left) }.filter { $0.left > 0 && $0.score < reach + 400 }.sorted { $0.score < $1.score }.prefix(Self.most).map { s in
+            let g = s.g; return GoreL(from: SIMD4(g.at, 0), colour: g.colour * (s.left * min(2.2, g.strength)), r: g.reach) }
+        if !shown.isEmpty { e.setRenderPipelineState(glowing); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
+    private func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 1) }
     /// Everything in the air, among the people and tested against them.
     func fly(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { guard isLive, let flying, counts.bits.contains(where: { $0 > 0 }) else { return }; bind(c, e, table); e.setVertexBuffer(flying, offset: 0, index: 3)
         if !isFar { e.setDepthStencilState(nearer); quads(e, solid, ring: 0); quads(e, solid, ring: 1) }; e.setDepthStencilState(over); quads(e, airy, ring: 2) }

@@ -103,13 +103,16 @@ fragment CrowdP goreAir(GoreV in [[stage_in]], constant Frame& F [[buffer(0)]], 
 
 // The light of a shot or a blast on whatever surface is near it, for the frame or two it lasts.
 struct GoreG { float4 at [[position]]; float3 from [[flat]], colour [[flat]]; float r [[flat]]; };
-vertex GoreG goreGlowCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreBit* bits [[buffer(3)]], constant GoreView& V [[buffer(4)]]) {
-  GoreG o = {}; o.at = float4(-2, -2, 0, 1); GoreBit b = bits[V.ring.x + (V.ring.z + i) % V.ring.y]; float a = V.time.x - b.from.w, life = b.last.w * 1.6; if (b.look.y != MUZZLE || a < 0 || a >= life) return o;
-  o.from = b.from.xyz; o.r = as_type<float>(b.look.w); float left = 1 - a / life; o.colour = rgbOf(b.look.x) * (left * (0.4 + 0.6 * V.time.w)); float2 c = projectWorld(o.from), pad = o.r * float2(5.5 * 1.42, 5.5 * 1.3) / TEXELS, q0 = crowdPixel(c - pad, F), q1 = crowdPixel(c + pad, F);
+/// One light from the app: shots and blasts of a group and moment merged, the nearest to the middle of the picture first. See Gore.lights.
+struct GoreL { float4 from; float4 colour; float r; };
+vertex GoreG goreGlowCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreL* list [[buffer(3)]], constant GoreView& V [[buffer(4)]]) {
+  GoreG o = {}; o.at = float4(-2, -2, 0, 1); GoreL l = list[i]; o.from = l.from.xyz; o.r = l.r; o.colour = l.colour.xyz * (0.4 + 0.6 * V.time.w); float2 c = projectWorld(o.from), pad = o.r * float2(5.5 * 1.42, 5.5 * 1.3) / TEXELS, q0 = crowdPixel(c - pad, F), q1 = crowdPixel(c + pad, F);
   if (any(q1 < 0) || any(q0 > V.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), V.target.xy); return o; }
 fragment float4 goreGlow(GoreG in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray h = seenAt(P, F, rays, layer, tiles); if (h.s < -1e8) discard_fragment(); float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE), d = in.from - p; float f = 1 - dot(d, d) / (in.r * in.r); if (f <= 0) discard_fragment();
-  float3 n = isVoxel(h) ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1), own = isVoxel(h) ? rgbOf(h.a) / 255 : 0.5; return float4(in.colour / 255 * (f * f * (0.3 + 0.7 * max(0.0, dot(n, d) / max(1.0, length(d)))) * (0.25 + 0.75 * own)), 0); }
+  // Outside the light's own circle no surface can be reached by it: tested before the ray is read, which is what most of a glow quad spends its time on.
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); float2 pp = projectedOf(P, F), off = (pp - projectWorld(in.from)) * float2(1, 1.3); if (dot(off, off) > in.r * in.r * 5.5 * 5.5 * 2.02 / (TEXELS * TEXELS)) discard_fragment();
+  Ray h = seenAt(P, F, rays, layer, tiles); if (h.s < -1e8) discard_fragment(); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), d = in.from - p; float f = 1 - dot(d, d) / (in.r * in.r); if (f <= 0) discard_fragment();
+  float3 n = isVoxel(h) ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1), own = isVoxel(h) ? rgbOf(h.a) / 255 : 0.5; return float4(clamp(in.colour / 255 * (f * f * (0.3 + 0.7 * max(0.0, dot(n, d) / max(1.0, length(d)))) * (0.25 + 0.75 * own)), 0.0, 1.0), 0); }
 
 // ---- The kept layer ----
 struct GoreS { float4 at [[position]]; float3 foot [[flat]], n [[flat]], way [[flat]], colour [[flat]]; float r [[flat]], before [[flat]], stretch [[flat]], age [[flat]], last [[flat]], power [[flat]], share [[flat]], far [[flat]]; float2 when [[flat]]; uint kind [[flat]], seed [[flat]], done [[flat]]; };
