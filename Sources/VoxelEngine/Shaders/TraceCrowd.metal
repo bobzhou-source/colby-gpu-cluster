@@ -1,9 +1,9 @@
 #include "Layout.h"
 // The crowd: one quad per body over the finished picture, tested against the kept rays. Nothing is traced again for a body that walks.
 struct CrowdBody { short x, y, z; uchar yaw, phase, kind, posture; ushort look; uchar health, generation; ushort flags; }; // 16 bytes, see Contract.swift
-// close.x: the same pose in half texels, 0 = none
+// close: the finer model's sheet: y = width, height << 16, z = foot cell, w = model (0 = none); its directions are in the ways table
 struct CrowdSheet { uint offset, size, foot, record; float4 body; uint4 close; };       // first cell, ~0 = not traced yet | width, height << 16 | foot cell | model, 0 = not at hand | height, belt (below 0 = lies along +x), neck, lean in texels
-struct CrowdOrder { uint record, offset, size, foot; float cell; float pad0, pad1, pad2; float4 pad3; };
+struct CrowdOrder { uint record, offset, size, foot; float cell; float pad0; uint way; float pad2; float4 pad3; };
 struct CrowdView { float4 step; float4 target; uint4 counts; };            // blend, sheet cell, device pixel in projected units | target pixels | rows before, rows now
 constant uint COAT = 0xFF00FE, TROUSERS = 0xFE00FF, TORN_OFF = 0xFFFF; // an outfit of its own: a part of somebody
 
@@ -33,7 +33,7 @@ static bool carve(device const Model& m, device const Scene& S, float3 o, float3
 
 // One pose from 16 sides. A cell: colour 24 | material 4 | occlusion 4, then depth from the foot in quarter texels 16 | face 2 | cloth 2 | found.
 kernel void crowdSheet(device const Scene& S [[buffer(1)]], device uint2* sheets [[buffer(2)]], constant CrowdOrder& O [[buffer(3)]], uint3 g [[thread_position_in_grid]]) {
-  float t = float(g.z) * M_PI_F / 8; float4 rot = float4(cos(t), sin(t), 0, 0); float2 pp = (float2(g.xy) + 0.5 - float2(O.foot & 0xFFFF, O.foot >> 16)) * O.cell + float2(250, 30);
+  float t = float(O.way + g.z) * M_PI_F / 8; float4 rot = float4(cos(t), sin(t), 0, 0); float2 pp = (float2(g.xy) + 0.5 - float2(O.foot & 0xFFFF, O.foot >> 16)) * O.cell + float2(250, 30);
   device const Model& m = S.models[O.record]; float voxel = m.origin.w * O.pad0; Found f = {1e9, 0, 0, 0, 0}; uint2 o = 0;
   if (walkModel(m, S, toModel(float3(groundOf(pp), 0), rot) / voxel - m.origin.xyz, toModel(float3(-1, -1, -RISE), rot) / voxel, -1e9, 1e9, f)) {
     uint a = crowdAttr(m, S, f), paint = a & 0xFFFFFF, key = paint == COAT ? 1 : paint == TROUSERS ? 2 : 0;
@@ -55,10 +55,11 @@ static inline float crowdDepth(float s) { return clamp(0.4 - s * 2e-5, 0.0, 0.85
 
 vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const CrowdBody* before [[buffer(2)]], device const CrowdBody* now [[buffer(3)]], constant CrowdView& C [[buffer(4)]],
                           device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], device const ushort* outfit [[buffer(8)]], device const uint4* entries [[buffer(9)]], device const uint2* builds [[buffer(10)]],
-                          device const CrowdSheet* poses [[buffer(11)]], device const uint2* cloth [[buffer(12)]], constant SkyTable& sky [[buffer(13)]]) {
+                          device const CrowdSheet* poses [[buffer(11)]], device const uint2* cloth [[buffer(12)]], constant SkyTable& sky [[buffer(13)]], device const uint* ways [[buffer(14)]]) {
   CrowdV o = {}; o.at = float4(-2, -2, 0, 1); CrowdSpot b = crowdSpot(i, C, before, now, outfit, entries, builds, poses, cloth); if (!b.here) return o;
-  CrowdSheet sheet = poses[b.pose]; CrowdBody row = now[i]; bool torn = b.part >= 0, fine = !torn && sheet.close.w != 0;
-  uint foff = fine ? sheet.close.x : sheet.offset, fsz = fine ? sheet.close.y : sheet.size, fft = fine ? sheet.close.z : sheet.foot; float step = fine ? C.step.y * 0.5 : C.step.y;
+  CrowdSheet sheet = poses[b.pose]; CrowdBody row = now[i]; bool torn = b.part >= 0; uint way = ((uint(row.yaw) + 8) >> 4) & 15;
+  uint foff = sheet.offset; bool fine = false; if (!torn && sheet.close.w != 0) { uint fv = ways[b.pose * 16 + way]; if (fv != ~0u) { fine = true; foff = fv; } }
+  uint fsz = fine ? sheet.close.y : sheet.size, fft = fine ? sheet.close.z : sheet.foot; float step = fine ? C.step.y * 0.5 : C.step.y;
   float pixel = C.step.z, tall = (torn ? 40 : b.height) * 5.5 / TEXELS / pixel; bool small = tall < 5 || (torn ? sheet.record == 0 && sheet.close.w == 0 : foff == ~0u);
   // A shot throws the shoulder back for a moment.
   if (row.posture == 3 && row.phase && !torn) { float w = float(row.yaw) * M_PI_F / 128; b.foot.xy -= float2(cos(w), sin(w)) * (float(row.phase) / 255 * 1.4); }
@@ -66,7 +67,7 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   o.foot = b.foot; o.cloth = b.cloth; o.first = ~0u; o.lit = 1; o.hurt = row.flags; o.blood = b.blood; o.record = fine ? sheet.close.w : sheet.record; o.grain = fine ? 0.5 : 1; o.seed = i * 7919 + row.look; o.part = b.part; o.body = sheet.body; o.root = fft;
   if (small) { float2 q = floor(crowdPixel(c, F)); q0 = q - float2(0, max(1.0, round(tall))); q1 = q + float2(max(1.0, round(tall * 0.3)), 0); }
   else if (torn) { float w = float(row.yaw) * M_PI_F / 128, f = float(row.phase) * M_PI_F / 128, r = (b.part == 5 ? 17 : b.part == 0 ? 7 : 10) * 7.8 / TEXELS; o.turn = float2(cos(w), sin(w)); o.tumble = float2(cos(f), sin(f)); o.first = 0; float2 m = c - float2(0, 3 * 5.5 / TEXELS); q0 = floor(crowdPixel(m - r, F)); q1 = ceil(crowdPixel(m + r, F)); }
-  else { uint way = ((uint(row.yaw) + 8) >> 4) & 15, w = fsz & 0xFFFF, h = fsz >> 16; float t = float(way) * M_PI_F / 8; o.turn = float2(cos(t), sin(t)); o.first = foff + way * w * h; o.size = fsz;
+  else { uint w = fsz & 0xFFFF, h = fsz >> 16; float t = float(way) * M_PI_F / 8; o.turn = float2(cos(t), sin(t)); o.first = foff; o.size = fsz;
     o.cell0 = int2(floor(c / step)) - int2(fft & 0xFFFF, fft >> 16); q0 = floor(crowdPixel(float2(o.cell0) * step, F)); q1 = ceil(crowdPixel(float2(o.cell0 + int2(w, h)) * step, F)); }
   if (any(q1 < 0) || any(q0 > C.target.xy)) return o;
   // The floor under the feet already knows whether the sun reaches it.
