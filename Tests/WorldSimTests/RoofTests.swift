@@ -70,4 +70,9 @@ final class RoofTests: XCTestCase {
         let box = BoxWorld(), w = world(box), input = SimInput(truth: town(box)); for _ in 0..<300 { w.step(input) }
         XCTAssertGreaterThan(up(w).count, 1000); XCTAssertEqual(try Allocations.count { for _ in 0..<300 { w.step(input) } }, 0)
     }
+
+    func testAFileWithMorePiecesOfRoofThanAnyCityHasIsRefused() {
+        let w = world(BoxWorld()); w.step(SimInput(truth: town(BoxWorld()))); XCTAssertTrue(world(BoxWorld(), survey: w.survey()).recalled)
+        w.roofs.homes += Array(repeating: 0, count: 20_000); XCTAssertFalse(world(BoxWorld(), survey: w.survey()).recalled)
+    }
 }

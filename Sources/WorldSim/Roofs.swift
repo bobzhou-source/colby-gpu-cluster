@@ -32,7 +32,7 @@ final class Roofs {
     /// Square units of roof found for each machine, its ground when it was looked at, and when.
     private(set) var area: [Float] = []
     /// Which piece of roof a node belongs to, with the slopes that lead up to it, plus one; and whose each piece is.
-    private var owner: [UInt16] = [], homes: [UInt16] = []
+    private var owner: [UInt16] = []; var homes: [UInt16] = []
     func piece(_ node: Int) -> Int? { node < owner.count && owner[node] > 0 ? Int(owner[node]) - 1 : nil }
     func home(_ piece: Int) -> Int { Int(homes[piece]) }
     var pieces: Int { homes.count }
@@ -141,9 +141,10 @@ final class Roofs {
         w.put(view.first, area.count); w.put(view.count, area.count); w.put(view.places, used)
         w.put(marked.map { Int32($0) }, marked.count); w.put(marked.map { owner[$0] }, marked.count)
     }
-    /// `nodes` of the ground it was found on.
+    /// `nodes` of the ground it was found on. Every new look at a roof adds pieces and the file carries them on, so one that has
+    /// grown past any city is refused, and the next world begins with none.
     func load(_ r: inout SurveyReader, nodes: Int) -> Bool {
-        guard let n = r.get(), let places = r.get(), let pieces = r.get(), let marked = r.get(), (0...CrowdWorld.homes).contains(n), (0...Self.limit).contains(places), (0..<Int(UInt16.max)).contains(pieces), (0...nodes).contains(marked) else { return false }
+        guard let n = r.get(), let places = r.get(), let pieces = r.get(), let marked = r.get(), (0...CrowdWorld.homes).contains(n), (0...Self.limit).contains(places), (0...Self.limit).contains(pieces), (0...nodes).contains(marked) else { return false }
         area = Array(repeating: 0, count: n); level = area; ground = Array(repeating: .zero, count: n); homes = Array(repeating: 0, count: pieces)
         looked = Array(repeating: 0, count: n); short = Array(repeating: false, count: n); used = places
         var at = Array(repeating: Int32(0), count: marked), mark = Array(repeating: UInt16(0), count: marked)
