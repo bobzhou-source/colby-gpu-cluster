@@ -209,11 +209,16 @@ final class Windows {
         var i = -1
         for a in 0..<n { let j = (from + a) % n; if c.posture[j] == .working, c.home[j] == UInt16(s.site.machine), c.flags[j].contains(.alive), c.kind[j] == .civilian { i = j; break } }
         guard i >= 0, life.minds[i].generation == c.generation[i] else { if !pushed { leave(k, f.step) }; return false }
+        pull(f, life, k, i, pushed: pushed); return true
+    }
+
+    /// From here on only the opening counts: where it is, which way it faces and how high its sill lies. What it is an opening of does not.
+    private func pull(_ f: Frame, _ life: Life, _ k: Int, _ i: Int, pushed: Bool) {
+        let c = f.c, s = slots[k]
         send(life, i, k, .hauled); life.minds[i].grip = 0
         c.flags[i] = [.alive, .limp, .ordered]; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.fear[i] = 255
         let p = s.site.point(-0.2); c.place[i] = p.xy; c.height[i] = p.z + 0.01; c.posture[i] = .grabbed; f.turn(i, s.out, 1)
         slots[k].victim = Row(index: Int32(i), generation: c.generation[i]); slots[k].pushed = pushed; slots[k].stage = .hauling; slots[k].clock = 0; slots[k].work = Self.gripped
-        return true
     }
 
     /// Hands outside against hands inside. Without hands outside, the people inside win.

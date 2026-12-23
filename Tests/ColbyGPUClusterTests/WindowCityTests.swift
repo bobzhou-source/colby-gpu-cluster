@@ -21,7 +21,7 @@ import simd
         let clock = OSAllocatedUnfairLock(initialState: 0.0), feeder = EngineFeeder(clock: { clock.withLock { $0 } }), life = feeder.life
         feeder.populate(stage.world); feeder.step(input(0)); life.show(); life.catchUp()
         let w = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
-        var t = 0.0; func beat() { t += 1.0 / 30; clock.withLock { $0 = t }; life.catchUp() }
+        var t = 0.0; func beat() { t += 1.0 / 30; let now = t; clock.withLock { $0 = now }; life.catchUp() }
         for _ in 0..<60 { beat() }
         // At the doors of the fullest machines.
         for k in w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4) { let at = w.spots[w.staff[k].door].at
