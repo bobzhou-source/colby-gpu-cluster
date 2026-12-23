@@ -329,7 +329,7 @@ final class Sides {
     private func mend(_ w: CrowdWorld) {
         guard w.stepCount % 30 == 11, !wounds.isEmpty else { return }
         let c = w.store.columns, g = w.grid.view
-        for k in wounds.indices where w.stepCount - wounds[k].last > Self.calm {
+        for k in wounds.indices where w.stepCount - wounds[k].last > Self.calm && !w.windows.isKept(wounds[k].instance, w.stepCount) {
             let a = wounds[k], low = SIMD2(a.low.x, a.low.y) - 0.3, high = SIMD2(a.high.x, a.high.y) + 0.3, middle = (low + high) / 2; var blocked = false
             if w.stepCount - a.last < Self.patience {
                 g.near(middle, (high - low).max() / 2) { j in

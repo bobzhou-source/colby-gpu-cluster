@@ -5592,3 +5592,35 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       all([.down, .dead]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
     (self.models, self.costumes) = (models, costumes) }
 }
+
+/// What a fight leaves at a window: cracks over the glass, teeth of glass round a dark hole, or boards nailed across from inside.
+/// Texels from the middle of the glass's lower edge, `y` into the open. The hole itself is cut from the building.
+enum CityWindowWear {
+  static func model(_ pane: Pane, _ look: PaneLook) -> (model: VoxelEngine.ModelID, boxes: [VoxelEngine.Box])? {
+    let w = Int((pane.wide * 36).rounded()), h = Int((pane.tall * 36).rounded()), kind = abs(Int(pane.at.x * 7) &+ Int(pane.at.y * 13) &+ Int(pane.at.z * 5)) % 3
+    var out: [VoxelEngine.Box] = [], seed = UInt64(kind * 97 + w * 31 + h * 7 + 1)
+    func draw(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % max(1, n) }
+    func lay(_ x: Int, _ y: Int, _ z: Int, _ a: Int, _ d: Int, _ b: Int, _ color: UInt32, _ m: VoxelEngine.Material) {
+      out.append(.init(low: SIMD3(Float(x), Float(y), Float(z)), high: SIMD3(Float(x + a), Float(y + d), Float(z + b)), color: color, material: m)) }
+    let left = -w / 2
+    switch look {
+    case .whole: return nil
+    case .cracked:
+      // A star where the fists land, its rays bending as they run to the frame.
+      let cx = left + w / 2 + draw(5) - 2, cz = h / 2 + draw(5) - 2; lay(cx - 1, 0, cz - 1, 3, 1, 3, 0xF4FAFB, .matte)
+      for k in 0..<9 { var x = Float(cx), z = Float(cz), a = Float(k) * 2 * .pi / 9 + Float(draw(40)) / 100
+        while true { x += cos(a); z += sin(a); let u = Int(x.rounded()), v = Int(z.rounded()); guard u >= left, u < left + w, v >= 0, v < h else { break }
+          lay(u, 0, v, 1, 1, 1, 0xE3EEF1, .matte); if draw(5) == 0 { a += Float(draw(100) - 50) / 80 } } }
+    case .broken:
+      // Teeth of glass, longest in the corners.
+      func tooth(_ along: Int, _ n: Int) -> Int { let edge = min(along, n - 1 - along); return max(0, (edge < 5 ? 7 - edge : 1) + draw(4) - 1) }
+      var x = 0; while x < w { let a = tooth(x, w), b = tooth(x, w); if a > 0 { lay(left + x, -2, 0, 2, 1, a, 0xCFE6EC, .glass) }; if b > 0 { lay(left + x, -2, h - b, 2, 1, b, 0xDDEEF2, .glass) }; x += 2 }
+      var z = 2; while z < h - 2 { let a = tooth(z, h), b = tooth(z, h); if a > 0 { lay(left, -2, z, a, 1, 2, 0xDDEEF2, .glass) }; if b > 0 { lay(left + w - b, -2, z, b, 1, 2, 0xCFE6EC, .glass) }; z += 2 }
+    case .boarded:
+      let woods: [UInt32] = [0x9A7145, 0x86603A, 0xA57C4E], n = max(2, h / 10)
+      for k in 0..<n { let z = 1 + k * h / n, lean = draw(5) - 2, reach = draw(4), c = woods[(k + kind) % 3]
+        for part in 0..<3 { lay(left - 3 - reach + part * (w + 6 + reach) / 3, 1 + k % 2, z + max(0, lean * (part - 1) + 1), (w + 6 + reach) / 3 + 1, 2, 6, c, .wood) }
+        for x in [left - 1, left + w - 1] { lay(x, 3 + k % 2, z + 3, 1, 1, 1, 0x3A3632, .metal) } }
+    }
+    return ("window.\(look).\(w).\(h).\(kind)", out) }
+}

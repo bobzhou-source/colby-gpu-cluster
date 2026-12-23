@@ -322,7 +322,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, windows = Windows()
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -385,7 +385,7 @@ public final class CrowdWorld: Simulation {
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); cells.deallocate(); asking.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + windows.bytes + store.capacity * 16 }
     public var population: Int { store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
@@ -550,7 +550,7 @@ public final class CrowdWorld: Simulation {
                 store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int(atan2(front.y, front.x) * (32768 / .pi)))
             }
         case .calm:
-            life.calm(frame, self)
+            windows.release(frame, self); life.calm(frame, self); windows.mend(self)
             sieges.removeAll(keepingCapacity: true)
             let c = store.columns
             // The dream ends: visitors vanish, the city's own people are themselves again.
@@ -563,7 +563,7 @@ public final class CrowdWorld: Simulation {
 
     func remove(_ id: BodyID) { if store.contains(id) { store.remove(id); note(.gone(id)) } }
     /// Pictures and sounds may be dropped in a busy step; damage never is.
-    func note(_ e: SimEvent) { if case .edit = e { events.append(e) } else if events.count < 200 { events.append(e) } }
+    func note(_ e: SimEvent) { switch e { case .edit, .pane: events.append(e); default: if events.count < 200 { events.append(e) } } }
     /// Something frightening or loud happened here.
     func alarm(at p: SIMD2<Float>, fear: Float, noise: Float) { mood.given[mood.cellOf(p)] += SIMD4(fear, noise, 0, 0) }
 
@@ -651,13 +651,14 @@ public final class CrowdWorld: Simulation {
         h = fold(h, c.health, n); h = fold(h, c.fear, n); h = fold(h, c.infection, n)
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
-        h = sides.fold(life.fold(h, rows: n), rows: n)
+        h = windows.fold(sides.fold(life.fold(h, rows: n), rows: n))
         return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 
     /// After a long absence the day has simply gone on: walkers are further along or elsewhere, and theatre is over.
     public func wake(after seconds: Double, input: SimInput) {
         guard seconds > 0.5 else { return }
+        windows.release(frame, self)
         if seconds > 60 { play(.calm) } else { life.wake(frame) }
         sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)

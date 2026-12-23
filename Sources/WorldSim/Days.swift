@@ -246,7 +246,7 @@ extension CrowdWorld {
     }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
-    private func relieve(_ k: Int) -> Bool {
+    func relieve(_ k: Int) -> Bool {
         let i = staff[k].next >= 0 ? staff[k].next : staff[k].first; guard i >= 0, staff[k].door >= 0 else { return false }
         let at = spots[staff[k].door].at, v = footing.view, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { return false }
         stepOut(i, at: [at.x, at.y], Float(v.z[n]))
