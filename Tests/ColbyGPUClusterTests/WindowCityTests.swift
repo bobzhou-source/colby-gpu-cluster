@@ -43,6 +43,9 @@ import simd
             if n == 60 { print("WINDOW \(w.windows.book.sites.count) windows known") }
             for k in 0..<Windows.most { let s = w.windows.slots[k]; var name: String?
                 switch s.stage {
+                case .hanging where s.look == .cracked && s.work > 100: name = "hanging"
+                case .hauling where s.high && s.work >= 100: name = "over-the-edge"
+                case .falling where s.clock == 9: name = "falling"
                 case .hauling where s.work >= 100 && s.work < 110 && s.fists > 0: name = "pulled"
                 case .hauling where s.work >= 60 && s.work < 66 && s.fists > 0: name = "tipped"
                 case .pounded where s.look == .cracked && s.work > 100 && s.fists > 1: name = "cracked"
@@ -51,7 +54,7 @@ import simd
                 case .left where s.look == .broken: name = "broken"
                 default: break }
                 if let name, taken[name, default: 0] < 3 { taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
-            if taken["pulled", default: 0] == 3, taken.count == 6 || n > 2400 { break } }
+            if taken["pulled", default: 0] == 3, taken.count == 9 || n > 2400 { break } }
         print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0)
     }
 }
