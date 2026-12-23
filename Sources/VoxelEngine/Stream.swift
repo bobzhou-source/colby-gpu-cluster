@@ -70,12 +70,12 @@ private final class PoolGate: @unchecked Sendable {
 /// and a damaged instance owns only the bricks a blow has changed.
 final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is guarded by `gate`
     /// One level of one model in GPU memory. Units whose bricks are identical share it.
-    private final class Entry { let runs: [Range<Int>], record, level: Int; let base: Entry?; var stamp: Int, users: [Unit] = [], dependents = 0
+    private final class Entry { let runs: [Range<Int>], record, level: Int; let base: Entry?; var stamp: Int, users: [Unit] = [], dependents = 0, leaving = false
         init(_ r: [Range<Int>], _ record: Int, _ level: Int, _ stamp: Int, base: Entry?) { (runs, self.record, self.level, self.stamp, self.base) = (r, record, level, stamp, base) } }
     private enum Source { case building([Slab]), ready(BakedModel) }
     /// What a number stands for: a model as authored, or (with `base`) one instance's damaged copy of it.
     private final class Unit: @unchecked Sendable { let hash: ContentHash, frame: Frame3, base: Unit?; var source: Source
-        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0, placed = -1
+        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0, yielded: UInt8 = 0, placed = -1
         var outOfReach: UInt8 { gaveUp | broken }
         func isOut(_ k: Int) -> Bool { (outOfReach | (base?.outOfReach ?? 0)) >> UInt8(k) & 1 != 0 }
         func has(_ k: Int) -> Bool { entries[k] != nil || patches[k].isEmpty && base?.entries[k] != nil }
@@ -185,8 +185,13 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
             if leaving == nil { leaving = live.values.filter { rested($0) && !isPinned($0) }.sorted { $0.stamp > $1.stamp } }
             guard let old = leaving!.popLast() else { refused += 1; refusedAsks.append(ask); roomSoon = live.values.contains { $0.stamp < frame && $0.dependents == 0 && !isPinned($0) }; return nil }
             if !old.users.isEmpty { evicted += 1; changes += 1 }; drop(old) } }
-    private func giveUp(_ u: Unit, _ k: Int, _ need: [Int]) { let bit = UInt8(1) << UInt8(k); if !roomSoon || (0..<4).contains(where: { need[$0] > capacity[$0] }) { u.gaveUp |= bit } else { u.gaveUp &= ~bit } }
-    private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; u.gaveUp &= ~(1 << UInt8(e.level)); changes += 1 }
+    /// A coarser level that came in the place of this one may hold just the room it needs. Then it steps aside, once, and nothing takes its place until it is known whether that helped.
+    private func giveUp(_ u: Unit, _ k: Int, _ need: [Int]) { let bit = UInt8(1) << UInt8(k); func fits(_ room: [Int]) -> Bool { (0..<4).allSatisfy { need[$0] <= room[$0] } }
+        var soon = fits(capacity) && (roomSoon || u.entries.contains { $0?.leaving == true })
+        if !soon, u.base == nil, u.yielded & bit == 0, let e = u.entries.first(where: { guard let e = $0 else { return false }; return e.level > k && e.level < Bricks.coarsest && e.users.count == 1 && e.dependents == 0 && fits((0..<4).map { capacity[$0] - taken[$0] + e.runs[$0].count }) }) ?? nil {
+            e.leaving = true; u.yielded |= bit; changes += 1; soon = true }
+        if soon { u.gaveUp &= ~bit } else { u.gaveUp |= bit } }
+    private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; let bit = UInt8(1) << UInt8(e.level); u.gaveUp &= ~bit; u.yielded &= ~bit; changes += 1 }
     private func detach(_ u: Unit, _ k: Int) { guard let e = u.entries[k] else { return }; e.users.removeAll { $0 === u }; u.entries[k] = nil; changes += 1 }
     private func announce(_ runs: [Range<Int>], _ record: Int, _ level: Int, base: Entry? = nil) -> Entry { let e = Entry(runs, record, level, frame, base: base); base?.dependents += 1; live[ObjectIdentifier(e)] = e; return e }
 
@@ -332,8 +337,9 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         let l = min(max(level, 0), Bricks.coarsest)
         // where no brick differs, whatever the authored model has serves the copy too
         if u.entries[l] == nil, u.dirty == nil, u.patches[l].isEmpty, let e = u.base?.entries[l] { attach(e, u) }
-        var k = l; while k < 6, u.entries[k] == nil { k += 1 }
-        if k == 6 { k = l - 1; while k >= 0, u.entries[k] == nil { k -= 1 } }
+        u.entries[l]?.leaving = false; func lacks(_ k: Int) -> Bool { u.entries[k]?.leaving ?? true }
+        var k = l; while k < 6, lacks(k) { k += 1 }
+        if k == 6 { k = l - 1; while k >= 0, lacks(k) { k -= 1 } }
         guard k >= 0, let e = u.entries[k] else { return (0, Bricks.coarsest) }
         e.stamp = max(e.stamp, frame); return (e.record, k) }
 
@@ -354,7 +360,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         wake(); if now > frame { frame = now; refusedAsks = [] } // blocks come to rest as frames pass
         queue.removeAll(keepingCapacity: true)
         for (i, list) in [shown, wanted].enumerated() { for w in list { guard let u = units[w.number], w.level >= 0, w.level <= Bricks.coarsest else { continue }; u.idle = false; (u.base ?? u).placed = frame
-            if let e = u.entries[w.level] { e.stamp = frame; e.base?.stamp = frame } else if i == 1 { queue.append((u, w.level)) } } }
+            if let e = u.entries[w.level] { if i == 1 { e.leaving = false } else if e.leaving { continue }; e.stamp = frame; e.base?.stamp = frame } else if i == 1 { queue.append((u, w.level)) } } }
         queue.reverse() // workers take from the end
         for e in live.values where e.users.isEmpty && rested(e) { drop(e) }
         if !owed.isEmpty { let again = owed; owed = []; for u in again where u.refs > 0 { if u.stale, let e = u.base?.entries[5] { u.stale = !compose(u, 5, e); if u.stale { owed.append(u) } } else { settle(u) } } }

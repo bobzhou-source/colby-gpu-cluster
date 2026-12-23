@@ -206,6 +206,13 @@ final class BakeTests: XCTestCase {
         for run in 0..<2 { let p = try pool(store, cache: cache); for m in list { _ = p.define(m.name, m.boxes()) }; XCTAssertEqual(p.misses.map(\.name), ["b"])
             if run == 0 { until("built") { p.misses[0].order != nil } } else { XCTAssertNil(p.misses[0].order, "the cache had it, yet the store still lacks it") } } }
 
+    /// A coarser level that came because there was no room must not hold the room the wanted one needs, once that would fit.
+    func testAStandInMakesRoomForTheLevelItStandsFor() throws {
+        let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)
+        for _ in 0..<40 { frame += 1; _ = p.resolve(a, 0); p.keep(shown: [(a, 0)], wanted: [(b, 0)], frame: frame); usleep(2000) }
+        let r = p.resolve(b, 0).level; XCTAssertTrue((1..<5).contains(r), "with a in view b shows a level between, not \(r)"); XCTAssertTrue(p.hasGivenUp(b, 0))
+        bring(p, b, 0, &frame) }
+
     func testBricksOfARecentFrameAreNotReused() throws {
         let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)
         p.keep(shown: [(a, 0)], wanted: [], frame: 1000)
