@@ -169,6 +169,12 @@ final class CoreTests: XCTestCase {
         for scale in [4.6, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1); XCTAssertNotEqual(plain.picture, fine.picture, "no finer figure at \(scale)")
             let share = Double(plain.seen.symmetricDifference(fine.seen).count) / Double(max(1, plain.seen.count)); print("outline at \(scale): \(share * 100)% of \(plain.seen.count) pixels differ"); XCTAssertLessThanOrEqual(share, 0.05, "outline at \(scale)") } }
 
+    /// The crowd is actually drawn: a person changes pixels at street and close zooms, coarse and finer alike.
+    func testFiguresChangePixelsAtStreetAndCloseZooms() throws { let g = try gear()
+        for scale in [2.6, 5, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false); XCTAssertFalse(plain.seen.isEmpty, "no pixels of the person at \(scale)")
+            if scale > 4.5 { let fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1, "no finer figure at \(scale)"); XCTAssertFalse(fine.seen.isEmpty, "no pixels of the finer person at \(scale)")
+                XCTAssertGreaterThan(fine.seen.symmetricDifference(plain.seen).count, 0, "the finer person drew nothing new at \(scale)") } } }
+
     /// A measurement, not a check: 40 different bodies at the closest zoom, coarse and with the finer ones traced to sheets, alternating in one run. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
         func make(_ close: Bool) throws -> (rig: Rig, peakGPU: Double, peakCPU: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
