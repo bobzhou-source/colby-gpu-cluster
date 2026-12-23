@@ -20,6 +20,11 @@ struct Frame {
     /// Where the living are thickest: the infected far from any scent go there, round walls and through breaches.
     let prey: GoalID?
     let movers: Movers.View
+    /// Night and rain, 0 to 1, as the sky shows them.
+    let dark: Float, wet: Float
+    /// How far one sees now, as a share of a clear day, and how fast one gets on over wet ground.
+    var sight: Float { (1 - 0.35 * dark) * (1 - 0.2 * wet) }
+    var grip: Float { 1 - 0.12 * wet }
 }
 
 /// How a kind of body moves. Units and seconds.
@@ -171,6 +176,7 @@ extension Frame {
         }
         let l = simd_length(push)
         if l > 0.14 { push *= 0.14 / l }
-        return ground.clearance(p + push, z).d >= Self.bare ? push : .zero
+        // Making room for a neighbour never puts anybody into a car.
+        return ground.clearance(p + push, z).d >= Self.bare && (movers.count == 0 || movers.out(p + push, z, r, ground) == nil) ? push : .zero
     }
 }

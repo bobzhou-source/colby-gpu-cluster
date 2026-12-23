@@ -101,4 +101,35 @@ final class MoversTests: XCTestCase {
         XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), 1200)
         XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && (w.life.minds[$0].act == .mount || w.life.minds[$0].act == .hauled) })
     }
+
+    func testWhoeverHidesInAParkedCarIsPulledOutOrComesOutAgain() {
+        for danger in [true, false] { let (_, w, t) = town(people: 400), c = w.store.columns, at = SIMD3<Float>(42, 23, 0)
+            func go(_ n: Int) { for _ in 0..<n { w.drive([car(900, at, still: true)], over: 0.1); w.step(.init(truth: t)) } }
+            go(30); let all = w.population
+            guard let i = (0..<w.store.rows).first(where: { c.flags[$0].contains(.alive) && c.posture[$0] != .working && c.home[$0] != Store.none }) else { return XCTFail("nobody is out") }
+            // Next to the car, frightened out of their wits, with the horde coming.
+            c.flags[i] = .alive; c.place[i] = [42, 23.8]; c.height[i] = 0
+            var came = 0; for k in 0..<(danger ? 8 : 1) { if w.spawn(.zombie, near: danger ? [44.5, 22 + Float(k) * 0.3, 0] : [40, 200, 0], spread: 1) != nil { came += 1 } }
+            for _ in 0..<60 where w.movers.tally.hid == 0 { c.fear[i] = 255; c.posture[i] = .running; go(1) }
+            XCTAssertEqual(w.movers.tally.hid, 1); let guest = Int(w.movers.bodies[0].guest); XCTAssertGreaterThanOrEqual(guest, 0); guard guest >= 0 else { continue }
+            XCTAssertEqual(c.posture[guest], .working)
+            go(danger ? 1500 : 200)
+            if danger { XCTAssertGreaterThan(w.windows.tally.hauled + w.windows.tally.saved, 0) } else { XCTAssertEqual(w.movers.bodies[0].guest, -1); XCTAssertNotEqual(c.posture[guest], .working) }
+            XCTAssertEqual(w.population, all + came) }
+    }
+
+    func testRainWashesBloodAwayAndDarknessShortensSight() {
+        let w = field(); var t = Truth(); let id = w.spawn(.civilian, near: [60, 40, 0], spread: 1)!, i = Int(id.index)
+        w.step(.init(truth: t)); w.life.minds[i].generation = id.generation; w.life.minds[i].bleed(6); let far = w.frame.sight
+        for _ in 0..<600 { w.step(.init(truth: t)) }; XCTAssertEqual(w.life.minds[i].marks >> 8 & 15, 6)
+        (t.rain, t.night) = (1, 1); for _ in 0..<2400 { w.step(.init(truth: t)) }
+        XCTAssertEqual(w.life.minds[i].marks >> 8 & 15, 0); XCTAssertLessThan(w.frame.sight, far * 0.7)
+    }
+
+    func testADriverHonksAtPeopleWhoStandInTheRoad() {
+        let w = field(); var honked = false, waited = 0
+        for k in 0..<6 { let id = w.spawn(.rifle, near: [63, 39 + Float(k) * 0.35, 0], spread: 0.1)!; w.store.columns.flags[Int(id.index)].insert(.holding) }
+        for n in 0..<400 { w.drive([car(900, [60, 40, 0])], over: 0.1); w.step(.init(truth: Truth())); if !w.road.honks.isEmpty, !honked { honked = true; waited = n } }
+        XCTAssertTrue(honked); XCTAssertGreaterThan(waited, 90)
+    }
 }

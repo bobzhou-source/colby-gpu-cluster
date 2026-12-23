@@ -22,6 +22,7 @@ struct Mind {
     /// A leg that hurts; pulled down; already brought to safety once.
     static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 12
     @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
+    @inline(__always) mutating func rinse() { if marks & 0x0F00 != 0 { marks -= 0x0100 } }
     @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
 }
 
@@ -105,6 +106,9 @@ final class Life {
         if w.movers.count > 0 { w.movers.strike(f, w); w.movers.tend(f, w) }
         w.movers.strand(f, w)
     }
+
+    /// Rain washes everybody clean, a little at a time: each has their turn every eight seconds.
+    func rinse(_ f: Frame) { for i in Swift.stride(from: Int(f.step & 255), to: f.rows, by: 256) where minds[i].generation == f.c.generation[i] && Float(draw(f, i, 40) % 100) < 100 * f.wet { minds[i].rinse() } }
 
     func after(_ w: CrowdWorld) {
         let f = w.frame

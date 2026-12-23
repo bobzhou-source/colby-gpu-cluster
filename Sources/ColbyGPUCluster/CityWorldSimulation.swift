@@ -2467,7 +2467,8 @@ final class CityWorldSimulation {
     nonisolated static let exitPuffDuration = 1.45, arrivalDuration = 2.4
     private enum Cue { case gentleExit(String), hazardExit(String), arrival(String) }
     /// Who of the crowd stands in the way of cars. Their drivers see it at the next tick.
-    func watch(_ road: RoadNews) { guard worldState != nil else { return }; worldState.motion.people = road.stops.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) } }
+    func watch(_ road: RoadNews) { guard worldState != nil else { return }; func points(_ a: [SIMD2<Float>]) -> [CGPoint] { a.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) } }
+        (worldState.motion.people, worldState.motion.honks) = (points(road.stops), points(road.honks)) }
     private var presentation: [(Cue, Date)] = []
     private var pendingCrashes: [Crash] = []
     private(set) var ferryHorn: Date?

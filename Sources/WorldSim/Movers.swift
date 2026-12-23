@@ -28,7 +28,8 @@ public struct CarWear: Sendable, Hashable {
 }
 /// What drivers have to know about the people: where somebody stands in the way of a car, and how the cars look that were fought over.
 public struct RoadNews: Sendable, Equatable {
-    public var stops: [SIMD2<Float>] = [], cars: [InstanceID: CarWear] = [:]
+    /// `honks`: whose driver leans on the horn right now.
+    public var stops: [SIMD2<Float>] = [], honks: [SIMD2<Float>] = [], cars: [InstanceID: CarWear] = [:]
     public init() {}
 }
 
@@ -42,8 +43,12 @@ final class Movers {
     static let holding: Int32 = 3, tipping: Int32 = 9
     /// Steps without any of them before the driver goes on, and before a car that was left is towed or repaired.
     static let clear: Int32 = 90, mended: Int32 = 1800
+    /// Steps a driver waits for people who stand about on the road before they are asked to move, louder and louder.
+    static let patience: Int32 = 120
     /// Blows until each kind of damage. Fists alone.
     static let dented: Int32 = 160, dark: Int32 = 220, flat: Int32 = 420, smoking: Int32 = 700, burning: Int32 = 1600
+    /// Below this height the wind of a rotor reaches the ground.
+    static let wash: Float = 4
     /// Faster than this it runs people over.
     static let deadly: Float = 0.8
 
@@ -56,7 +61,10 @@ final class Movers {
         // The fight. `aboard`: people in it who are not out yet; they are residents and counted at home until then. `out`: how many got out.
         var aboard: Int32 = 0, out: Int32 = 0, blows: Int32 = 0, horde: Int32 = 0, fists: Int32 = 0, held: Int32 = 0, quiet: Int32 = 0, tired: Int32 = 0
         var wear = CarWear(), riders = (Rider(), Rider())
-        var stop = SIMD2<Float>.zero, isBlocked = false
+        var stop = SIMD2<Float>.zero, isBlocked = false, waited: Int32 = 0
+        /// Whoever hid in this parked car. At home on paper, like everybody who sits in one.
+        var guest: Int32 = -1, guestSerial: UInt32 = 0
+        var honks: Bool { isCar && !isStill && (held > 0 && aboard > 0 && out == 0 ? held % 75 < 24 : waited > Movers.patience && waited % 90 < 12) }
         var isCar: Bool { kind == .car || kind == .truck }
         var isFoot: Bool { kind == .foot || kind == .paw }
         /// In the way of people right now.
@@ -146,7 +154,7 @@ final class Movers {
     private let starts: UnsafeMutablePointer<UInt16>, members: UnsafeMutablePointer<UInt16>, low: SIMD2<Float>, width, depth: Int
     private static let listed = 16_000
     private var isMoving = false
-    struct Tally: Equatable { var ranOver = 0, crushed = 0, stopped = 0, held = 0, fled = 0, tipped = 0, mended = 0 }
+    struct Tally: Equatable { var ranOver = 0, crushed = 0, stopped = 0, held = 0, fled = 0, hid = 0, tipped = 0, mended = 0 }
     private(set) var tally = Tally()
 
     init(low: SIMD2<Float>, high: SIMD2<Float>) {
@@ -217,16 +225,20 @@ final class Movers {
     }
 
     /// They take room, so the crowd parts for them by its own law, for one on its way sooner than for one that waits.
-    func shadow(_ d: DensityField.View) {
-        for k in 0..<count { let b = bodies[k]; guard !b.isStill || b.isFoot, b.isThere, b.kind != .boat else { continue }
-            let ahead = b.isFoot ? 0 : min(4, 1 + simd_length(b.velocity)), lo = SIMD2(-b.half.x - 0.2, -b.half.y - 0.2), hi = SIMD2(b.half.x + 0.2 + ahead, b.half.y + 0.2)
+    func shadow(_ d: DensityField.View, _ ground: Footing.View) {
+        for k in 0..<count { let b = bodies[k]; if b.kind == .aircraft, !b.isStill, aloft(b, ground) > Self.wash { continue }
+            guard !b.isStill || b.isFoot, b.isThere, b.kind != .boat else { continue }
+            let urge = Float(min(3, max(0, b.waited - Self.patience) / 60)), ahead = b.isFoot ? 0 : min(4, 1 + simd_length(b.velocity) + urge), lo = SIMD2(-b.half.x - 0.2, -b.half.y - 0.2), hi = SIMD2(b.half.x + 0.2 + ahead, b.half.y + 0.2)
             let middle = b.world((lo + hi) / 2), r = simd_abs(b.heading) * (hi.x - lo.x) / 2 + SIMD2(abs(b.heading.y), abs(b.heading.x)) * (hi.y - lo.y) / 2
             let a = simd_clamp(simd_int((middle - r - d.low) / Footing.cell), .zero, SIMD2(Int32(d.width - 1), Int32(d.depth - 1))), e = simd_clamp(simd_int((middle + r - d.low) / Footing.cell), .zero, SIMD2(Int32(d.width - 1), Int32(d.depth - 1)))
             for y in Int(a.y)...Int(e.y) { for x in Int(a.x)...Int(e.x) { let l = b.local(d.low + (SIMD2(Float(x), Float(y)) + 0.5) * Footing.cell)
                 guard l.x > lo.x, l.x < hi.x, l.y > lo.y, l.y < hi.y else { continue }
-                let s: Float = 4 * (l.x > b.half.x + 0.2 ? 1 - (l.x - b.half.x) / (ahead + 0.4) : 1)
+                let s: Float = (4 + 2 * urge) * (l.x > b.half.x + 0.2 ? 1 - (l.x - b.half.x) / (ahead + 0.4) : 1)
                 d.cells[y * d.width + x] += SIMD4(s, s * b.velocity.x, s * b.velocity.y, 0) } } }
     }
+
+    /// How high above the ground it hovers.
+    private func aloft(_ b: Body, _ ground: Footing.View) -> Float { let n = ground.node(ground.cellOf([b.at.x, b.at.y]), b.at.z); return n < 0 ? .infinity : b.at.z - Float(ground.z[n]) }
 
     // MARK: What they do to people
 
@@ -241,6 +253,10 @@ final class Movers {
                     life.hurt(f, w, j, 260, push: .zero, .crush); tally.crushed += 1; return true }
                 if gentle { w.impulse(at: b.at, radius: 2.5, strength: 1.5) } else { life.blast(w, at: b.at, radius: 7, strength: 8) }
                 continue }
+            if b.kind == .aircraft, !b.isStill, aloft(b, f.ground) < Self.wash { f.grid.near(SIMD2(b.at.x, b.at.y), b.half.x * 1.5) { j in // Loose bits fly from under it.
+                guard c.kind[j] == .debris, c.flags[j].isDisjoint(with: [.limp, .airborne]) else { return true }
+                let d = c.place[j] - SIMD2(b.at.x, b.at.y), l = simd_length(d); guard l > 0.05, l < b.half.x * 1.5 else { return true }
+                life.launch(f, j, d / l * 1.2 * f.traits[Int(c.kind[j].rawValue)].mass, 0.5); return true } }
             guard b.isCar else { continue }
             let pace = simd_dot(b.velocity, b.heading), fast = abs(pace); guard fast > Self.deadly, life.tally.horde > 0 else { continue }
             let nose = b.world([pace > 0 ? b.half.x : -b.half.x, 0]), way = b.heading * (pace > 0 ? 1 : -1)
@@ -260,7 +276,7 @@ final class Movers {
         let horde = w.life.tally.horde > 0
         for k in 0..<count where bodies[k].isCar {
             if (UInt64(k) &+ f.step) & 3 == 0 { watch(f, w, k, horde) }
-            if bodies[k].held > 0 || bodies[k].blows > 0 || bodies[k].out > 0 { suffer(f, w, k) }
+            if bodies[k].held > 0 || bodies[k].blows > 0 || bodies[k].out > 0 || bodies[k].guest >= 0 { suffer(f, w, k) }
         }
     }
 
@@ -276,15 +292,17 @@ final class Movers {
                 let far = l.x - b.half.x; if far > -0.3, far < near { near = far; bodies[k].stop = c.place[j]; bodies[k].isBlocked = true }
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
+            bodies[k].waited = bodies[k].isBlocked && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
         }
         guard horde else { bodies[k].horde = 0; return }
+        if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
         var n: Int32 = 0
         f.grid.near(SIMD2(b.at.x, b.at.y), b.half.x + 0.7) { j in
             guard life.side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - b.at.z) < 1.2, f.traits[Int(c.kind[j].rawValue)].mass < 100 else { return true }
             let o = simd_abs(b.local(c.place[j])) - b.half; if o.x < 0.7, o.y < 0.7 { n += 1 }
             return true }
         bodies[k].horde = n
-        if b.held == 0, !b.isStill, n >= Self.holding, simd_length(b.velocity) < Self.deadly { bodies[k].held = 1; tally.held += 1 }
+        if b.held == 0, !b.isStill || b.aboard > 0, n >= Self.holding, simd_length(b.velocity) < Self.deadly { bodies[k].held = 1; tally.held += 1 }
     }
 
     private func suffer(_ f: Frame, _ w: CrowdWorld, _ k: Int) {
@@ -301,15 +319,35 @@ final class Movers {
         b.wear.rock = b.wear.isTipped ? .zero : SIMD2(sin(t * 0.37), sin(t * 0.61)) * 0.05 * push
         // As long as someone is at the wheel and the tires hold: forward into them, and back again.
         let beat = b.held % 110
-        if b.held > 0, b.aboard > 0, b.out == 0, !b.wear.isFlat, b.held < 660 {
+        if b.held > 0, !b.isStill, b.aboard > 0, b.out == 0, !b.wear.isFlat, b.held < 660 {
             b.wear.lurch = beat < 10 ? 0.045 * Float(beat) : beat < 34 ? 0.45 - 0.032 * Float(beat - 10) : beat < 50 ? -0.318 + 0.0199 * Float(beat - 34) : 0
         } else { b.wear.lurch *= 0.8; if abs(b.wear.lurch) < 0.01 { b.wear.lurch = 0 } }
         if b.kind == .car, b.aboard == 0, b.out > 0, !b.wear.isTipped, b.horde >= Self.tipping { b.tired += 1; if b.tired > 240 { b.wear.isTipped = true; tally.tipped += 1; drop(f, w, &b) } } else if !b.wear.isTipped { b.tired = 0 }
+        if b.isStill, b.aboard > 0, b.horde == 0, b.quiet > Self.clear { emerge(f, w, &b) }
         ride(f, w, &b)
         // Gone: those still in it drive on. A car that was left waits for the tow truck, and is back as it was.
-        if b.quiet > Self.clear, b.aboard > 0, !b.wear.isFlat { b.held = 0 }
+        if b.quiet > Self.clear, b.aboard > 0, !b.wear.isFlat || b.isStill { b.held = 0 }
         if b.quiet > Self.mended { drop(f, w, &b); b.aboard = b.isStill ? 0 : 1 + Int32(luck & 1); b.out = 0; b.blows = 0; b.held = 0; b.wear = CarWear(); tally.mended += 1 }
         b.fists = 0
+    }
+
+    /// Someone who runs from the horde gets into a parked car and pulls the door shut.
+    private func shelter(_ f: Frame, _ w: CrowdWorld, _ k: Int) {
+        let c = f.c, b = bodies[k]; guard b.isCar, (UInt64(k) &* 7 &+ f.step) % 28 < 4 else { return }
+        f.grid.near(SIMD2(b.at.x, b.at.y), b.half.x + 0.6) { i in
+            guard c.kind[i] == .civilian, c.posture[i] == .running, c.fear[i] > 120, c.infection[i] == 0, c.home[i] != Store.none, c.flags[i].isDisjoint(with: [.limp, .ordered, .airborne, .stray]), b.meets(c.height[i]), w.life.minds[i].act == .none else { return true }
+            let o = simd_abs(b.local(c.place[i])) - b.half; guard o.x < 0.1, o.y < 0.5 else { return true }
+            w.goIn(i); bodies[k].guest = Int32(i); bodies[k].guestSerial = c.generation[i]; bodies[k].aboard = 1; bodies[k].quiet = 0; tally.hid += 1; return false }
+    }
+    /// Whoever hid in it, if they still do.
+    func guest(_ f: Frame, _ k: Int) -> Int? { let i = Int(bodies[k].guest)
+        return i >= 0 && f.c.generation[i] == bodies[k].guestSerial && f.c.flags[i].contains(.alive) && f.c.posture[i] == .working ? i : nil }
+    /// It is quiet out there again.
+    private func emerge(_ f: Frame, _ w: CrowdWorld, _ b: inout Body) {
+        defer { b.guest = -1; b.aboard = 0 }
+        let i = Int(b.guest); guard i >= 0, f.c.generation[i] == b.guestSerial, f.c.flags[i].contains(.alive), f.c.posture[i] == .working else { return }
+        for side: Float in [1, -1] { let q = b.world([0, (b.half.y + 0.3) * side]), n = f.ground.node(f.ground.cellOf(q), b.at.z)
+            if n >= 0, f.ground.clearance(q, b.at.z).d >= Frame.room { w.stepOut(i, at: q, Float(f.ground.z[n])); return } }
     }
 
     /// One climbs onto the hood and one onto the roof, and there they beat on the glass.
@@ -346,8 +384,8 @@ final class Movers {
             var known = false; for k in 0..<count where Int(bodies[k].riders.0.row) == i || Int(bodies[k].riders.1.row) == i { known = true }
             if !known { w.life.dismiss(f, i); f.c.flags[i].remove(.limp); f.c.flags[i].insert(.airborne); f.c.posture[i] = .standing } } }
     /// All of it is over at once: before time is skipped, and when the theatre ends.
-    func release(_ f: Frame, _ w: CrowdWorld) { for k in 0..<count where bodies[k].isCar && (bodies[k].held > 0 || bodies[k].blows > 0 || bodies[k].out > 0) {
-        drop(f, w, &bodies[k]); bodies[k].aboard = bodies[k].isStill ? 0 : 1 + Int32(Keyed.mix(bodies[k].id) & 1); (bodies[k].out, bodies[k].blows, bodies[k].held, bodies[k].fists, bodies[k].quiet) = (0, 0, 0, 0, 0); bodies[k].wear = CarWear(); isMoving = true } }
+    func release(_ f: Frame, _ w: CrowdWorld) { for k in 0..<count where bodies[k].isCar && (bodies[k].held > 0 || bodies[k].blows > 0 || bodies[k].out > 0 || bodies[k].guest >= 0) {
+        if bodies[k].guest >= 0 { emerge(f, w, &bodies[k]) }; drop(f, w, &bodies[k]); bodies[k].aboard = bodies[k].isStill ? 0 : 1 + Int32(Keyed.mix(bodies[k].id) & 1); (bodies[k].out, bodies[k].blows, bodies[k].held, bodies[k].fists, bodies[k].quiet) = (0, 0, 0, 0, 0); bodies[k].wear = CarWear(); isMoving = true } }
 
     // MARK: Its windows, for `Windows`
 
@@ -383,6 +421,7 @@ final class Movers {
     func news() -> RoadNews { var r = RoadNews()
         for k in 0..<count where bodies[k].isCar { let b = bodies[k]
             if b.held > 0 || b.wear.isTipped || b.wear.isFlat { let p = SIMD2(b.road.x, b.road.y) + b.heading * (b.half.x + 0.05); r.stops.append(p) } else if b.isBlocked { r.stops.append(b.stop) }
+            if b.honks { r.honks.append(SIMD2(b.at.x, b.at.y)) }
             if b.wear != CarWear() { r.cars[b.id] = b.wear } }
         return r }
 

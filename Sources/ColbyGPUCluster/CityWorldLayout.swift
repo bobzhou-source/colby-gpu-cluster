@@ -793,6 +793,8 @@ struct Locomotion: Sendable {
     _modify { yield &table.street } }
   /// Where a car would drive into somebody of the crowd that WorldSim moves. Those people are not bodies here; drivers only have to stop for them.
   var people: [CGPoint] = []
+  /// Cars whose drivers honk.
+  var honks: [CGPoint] = []
   var plans = PlanQueue(), occupancy = WorldSpace(), planted: [CGPoint] = []
   private var threats = WorldSpace(pitch: 12)
   private var orderHeads: [Int] = [], orderNext: [Int] = []

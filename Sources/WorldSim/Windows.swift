@@ -224,6 +224,7 @@ final class Windows {
         if s.car != 0, w.movers.bodies[s.mover].aboard <= 0 { leave(k, f.step); return false }
         var i = -1, other = -1
         for a in 0..<n { let j = (from + a) % n; if c.posture[j] == .working, c.home[j] == UInt16(s.site.machine), c.flags[j].contains(.alive), c.kind[j] == .civilian { if i < 0 { i = j; if s.car == 0 || w.movers.bodies[s.mover].aboard < 2 { break } } else { other = j; break } } }
+        if s.car != 0, let h = w.movers.guest(f, s.mover) { i = h }     // Whoever hid in there, and nobody else.
         guard i >= 0, life.minds[i].generation == c.generation[i] else { if !pushed { leave(k, f.step) }; return false }
         // Whoever sits in a car is one of the residents, known by row from the moment hands are laid on them. The second gets out on the far side and runs.
         if s.car != 0 { w.movers.take(s.mover); if other >= 0 { _ = w.movers.flee(f, w, s.mover, s.side, other) } }

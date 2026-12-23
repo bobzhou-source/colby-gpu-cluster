@@ -57,6 +57,7 @@ extension Frame {
         let cell = ground.cellOf(p), open = ground.clear[cell] > 330 && abs(Float(ground.z[cell]) - z) < 0.3
         let wall = open ? (d: Float(1), away: SIMD2<Float>.zero) : ground.clearance(p, z)
         if speed > 0, movers.count > 0 { way = movers.round(p, z, way, i & 1 == 0); let l = simd_length(way); way = l > 1e-3 ? way / l : .zero }
+        speed *= grip
         var want = SIMD2<Float>.zero, against: Float = 0
         // Held up for a second or two, people turn their shoulders: they take less room and push through slowly.
         let sidling: Float = speed > 0 && !trait.infected && flags.isDisjoint(with: [.lingering, .holding]) && posture != .running ? min(1, Float(c.timer[i]) * (1 / 15)) : 0
@@ -441,6 +442,7 @@ public final class CrowdWorld: Simulation {
         lap(\.assign)
         for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
         lap(\.stroll)
+        if truth.rain > 0 { life.rinse(f) }
         impulseCount = 0; stepCount += 1
     }
 
@@ -464,7 +466,7 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, movers: movers.view)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain)))
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.
@@ -496,7 +498,7 @@ public final class CrowdWorld: Simulation {
         workers.run((strips + 1) / 2) { lay($0 * 2) }
         workers.run(strips / 2) { lay($0 * 2 + 1) }
         life.shadow(d, c)
-        if movers.count > 0 { movers.shadow(d) }
+        if movers.count > 0 { movers.shadow(d, footing.view) }
     }
 
     /// How frightening each place is, and the four calmest as refuges.
