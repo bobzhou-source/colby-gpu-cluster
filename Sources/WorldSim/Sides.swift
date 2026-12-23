@@ -310,7 +310,7 @@ final class Sides {
         let at = w.spots[w.staff[k].door].at, m = w.truth.machines[k]
         w.note(.strike(at: at + SIMD3(0, 0, 0.4), force: e.kind == .timeout ? 2 : 6)); w.alarm(at: [at.x, at.y], fear: 40, noise: 60)
         guard e.kind != .timeout else { return }
-        w.impulse(at: at, radius: 3, strength: 2)
+        w.life.blast(w, at: at, radius: 3, strength: 2)
         let eye = at + SIMD3(0, 0, 0.7), middle = (m.low + m.high) / 2
         guard let hit = w.solids.trace(from: eye, to: SIMD3(middle.x, middle.y, eye.z)), hit.instance != .max, hit.material.strength < .infinity else { return }
         w.life.cut(hit.instance, .sphere(center: hit.point - hit.normal * 0.2, radius: e.kind == .outOfMemory ? 0.9 : 0.6, char: true))

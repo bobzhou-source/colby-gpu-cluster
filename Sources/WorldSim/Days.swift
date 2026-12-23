@@ -199,7 +199,7 @@ extension CrowdWorld {
         staff.withUnsafeMutableBufferPointer { staff in
             for i in 0..<store.rows where (c.home[i] != Store.none || RoofView.isUp(c.goal[i])) && c.flags[i].contains(.alive) {
                 if RoofView.isUp(c.goal[i]) { let r = RoofView.roof(c.goal[i])
-                    if !traits[Int(c.kind[i].rawValue)].infected, c.posture[i] != .dead { roofs.view.prey[r] += 1 }
+                    if c.posture[i] != .dead, c.posture[i] != .climbing { if traits[Int(c.kind[i].rawValue)].infected { roofs.view.horde[r] += 1 } else { roofs.view.prey[r] += 1 } }
                     if roofs.view.place(UInt16(r), c.seat[i]) != nil { roofs.take(r, Int(c.seat[i])); continue }
                     if c.home[i] == Store.none { continue } }
                 let k = Int(c.home[i])

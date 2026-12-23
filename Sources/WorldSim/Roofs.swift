@@ -9,8 +9,8 @@ struct RoofView: @unchecked Sendable {
     /// `out`: the way off the roof for those who stand near the edge, or zero.
     struct Place { var at: SIMD2<Float>, z: Float, node: Int32, out: SIMD2<Float> }
     let places: UnsafeMutablePointer<Place>, first, count: UnsafeMutablePointer<Int32>
-    /// Free places, and the living up there who can be got at, as last counted.
-    let room, prey: UnsafeMutablePointer<Int32>
+    /// Free places, the living up there and the horde up there, as last counted.
+    let room, prey, horde: UnsafeMutablePointer<Int32>
     /// In `Columns.goal`: up on the roof of a machine. No place in the streets has such a number.
     private static let base: UInt16 = 61_000
     @inline(__always) static func goal(_ home: Int) -> UInt16 { base + UInt16(home) }
@@ -31,17 +31,20 @@ final class Roofs {
     private(set) var used = 0
     /// Square units of roof found for each machine, its ground when it was looked at, and when.
     private(set) var area: [Float] = []
+    /// Whose roof a node belongs to, plus one.
+    private var owner: [UInt16] = []
+    func over(_ node: Int) -> Int? { node < owner.count && owner[node] > 0 ? Int(owner[node]) - 1 : nil }
     private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = []
 
     init() {
-        view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes), room: .allocate(capacity: CrowdWorld.homes), prey: .allocate(capacity: CrowdWorld.homes))
-        view.room.initialize(repeating: 0, count: CrowdWorld.homes); view.prey.initialize(repeating: 0, count: CrowdWorld.homes)
+        view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes), room: .allocate(capacity: CrowdWorld.homes), prey: .allocate(capacity: CrowdWorld.homes), horde: .allocate(capacity: CrowdWorld.homes))
+        view.room.initialize(repeating: 0, count: CrowdWorld.homes); view.prey.initialize(repeating: 0, count: CrowdWorld.homes); view.horde.initialize(repeating: 0, count: CrowdWorld.homes)
         view.places.initialize(repeating: .init(at: .zero, z: 0, node: 0, out: .zero), count: Self.limit)
         view.first.initialize(repeating: 0, count: CrowdWorld.homes); view.count.initialize(repeating: 0, count: CrowdWorld.homes)
         taken = .allocate(capacity: Self.limit); taken.initialize(repeating: false, count: Self.limit)
     }
-    deinit { view.places.deallocate(); view.first.deallocate(); view.count.deallocate(); view.room.deallocate(); view.prey.deallocate(); taken.deallocate() }
-    var bytes: Int { Self.limit * (MemoryLayout<RoofView.Place>.stride + 1) + CrowdWorld.homes * 16 }
+    deinit { view.places.deallocate(); view.first.deallocate(); view.count.deallocate(); view.room.deallocate(); view.prey.deallocate(); view.horde.deallocate(); taken.deallocate() }
+    var bytes: Int { Self.limit * (MemoryLayout<RoofView.Place>.stride + 1) + CrowdWorld.homes * 20 + owner.count * 2 }
 
     /// Look for roofs on machines that have none yet, whose ground rose or sank, or that lost a part. A roof that got smaller is
     /// looked at again after a while: it may have been mended.
@@ -51,7 +54,8 @@ final class Roofs {
         for k in area.indices where k < machines.count {
             let lost = (0..<Int(view.count[k])).contains { let p = view.places[Int(view.first[k]) + $0]; return abs(Float(v.z[Int(p.node)]) - p.z) > 0.05 }
             guard area[k] < 0 || lost || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
-            let before = area[k]; (news[k], area[k]) = find(w, machines[k])
+            if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if area[k] > 0 { for n in owner.indices where owner[n] == UInt16(k + 1) { owner[n] = 0 } }
+            let before = area[k]; (news[k], area[k]) = find(w, machines[k], k)
             short[k] = area[k] < before; level[k] = machines[k].low.z; looked[k] = w.stepCount
         }
         guard !news.isEmpty else { return }
@@ -64,7 +68,7 @@ final class Roofs {
         used = all.count
     }
 
-    private func find(_ w: CrowdWorld, _ m: Truth.Machine) -> ([RoofView.Place], Float) {
+    private func find(_ w: CrowdWorld, _ m: Truth.Machine, _ k: Int) -> ([RoofView.Place], Float) {
         let s = w.solids, size = SIMD2(m.high.x - m.low.x, m.high.y - m.low.y), corner = SIMD2(m.low.x, m.low.y), nx = Int(size.x), ny = Int(size.y)
         guard nx > 1, ny > 1 else { return ([], 0) }
         // From the sky down, one look for each square unit; a wall or a mast is no start, only what is level all round.
@@ -89,7 +93,7 @@ final class Roofs {
                 for (d, ok) in [(1, x + 1 < across), (-1, x > 0), (across, true), (-across, true)] where ok && node.indices.contains(c + d) && node[c + d] >= 0 && abs(Float(v.z[node[c + d]]) - z) < 0.15 { piece.append(c + d); node[c + d] = -1 } }
             // The middle of the narrowest roof is a unit and a quarter from its edge.
             guard Float(piece.count) * 0.25 >= Self.width * Self.width, Float(widest) / 256 >= Self.width / 2 - 0.3 else { continue }
-            area += Float(piece.count) * 0.25
+            area += Float(piece.count) * 0.25; for c in piece { owner[own[c]] = UInt16(k + 1) }
             for c in piece where (x0 + c % across) & 1 == 0 && (y0 + c / across) & 1 == 0 {
                 let n = own[c], q = v.center(w.footing.cell(of: n)), z = Float(v.z[n]); guard v.clear[n] >= 160 else { continue }
                 let r = w.keyed.bits(n, 0, 0, .place), away = v.clearance(q, z).away
@@ -112,7 +116,7 @@ final class Roofs {
     /// Before everyone is counted again.
     func clear() {
         taken.update(repeating: false, count: used)
-        for k in area.indices { view.room[k] = view.count[k]; view.prey[k] = 0 }
+        for k in area.indices { view.room[k] = view.count[k]; view.prey[k] = 0; view.horde[k] = 0 }
     }
 }
 

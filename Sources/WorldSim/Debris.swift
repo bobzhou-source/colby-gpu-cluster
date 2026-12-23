@@ -179,7 +179,7 @@ extension Life {
                 f.grid.near(SIMD2(at.x, at.y), wide) { j in
                     let q = abs(f.c.place[j] - SIMD2(at.x, at.y))
                     guard f.traits[Int(f.c.kind[j].rawValue)].mass < 100, f.c.posture[j] != .dead, q.x < c.half.x, q.y < c.half.y, abs(f.c.height[j] - at.z) < 0.6 else { return true }
-                    hurt(f, w, j, Int(min(220, 40 * mass * speed)), push: .zero); return true
+                    hurt(f, w, j, Int(min(220, 40 * mass * speed)), push: .zero, .crush); return true
                 }
                 if mass > 0.5 { w.impulse(at: at, radius: wide + 1.5, strength: min(4, mass)) }
                 c.velocity = SIMD3(c.velocity.x * 0.5, c.velocity.y * 0.5, speed * 0.2)
