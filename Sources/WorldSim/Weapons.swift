@@ -75,8 +75,7 @@ extension Life {
                 continue
             }
             guard act == .none else { continue }
-            // Every look costs up to four lines of sight: whoever saw nobody the last time looks half as often.
-            let turn = f.step &+ UInt64(i); if turn & 7 == 0, minds[i].target >= 0 || turn & 8 == 0 { seek(f, i) }
+            if (f.step &+ UInt64(i)) & 7 == 0 { seek(f, i) }
             guard let j = target(f, i) else { minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
             let arm = Arm.of(c.kind[i]), to = c.place[j] - c.place[i], far = simd_length(to)
             guard far < Arm.range + 2 else { minds[i].target = -1; continue }
@@ -93,9 +92,10 @@ extension Life {
     /// The nearest foe that can be seen. Neighbours choose differently, or a whole line would shoot at one.
     private func seek(_ f: Frame, _ i: Int) {
         let c = f.c, p = c.place[i], mine = side(f, i), eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle)
-        var best = -1, worth = Arm.range, tries = 0, first = 99
+        // Lines of sight cost the most: whoever saw nobody the last time tries only the two nearest every other time.
+        let most = minds[i].target >= 0 || (f.step &+ UInt64(i)) & 8 == 0 ? 4 : 2; var best = -1, worth = Arm.range, tries = 0, first = 99
         map.search(p, mine, rings: Int(Arm.range / Self.mapCell)) { cell, ring in
-            if ring > first + 1 || tries >= 4 { return false }
+            if ring > first + 1 || tries >= most { return false }
             let a = map.low + SIMD2(Float(cell.x), Float(cell.y)) * Self.mapCell
             var pick = -1, near = worth
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
