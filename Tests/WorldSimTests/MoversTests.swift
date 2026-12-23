@@ -111,7 +111,7 @@ final class MoversTests: XCTestCase {
             // Next to the car, frightened out of their wits, with the horde coming.
             c.flags[i] = .alive; c.place[i] = [42, 23.8]; c.height[i] = 0
             var came = 0; for k in 0..<(danger ? 8 : 1) { if w.spawn(.zombie, near: danger ? [44.5, 22 + Float(k) * 0.3, 0] : [40, 200, 0], spread: 1) != nil { came += 1 } }
-            for _ in 0..<60 where w.movers.tally.hid == 0 { c.fear[i] = 255; c.posture[i] = .running; go(1) }
+            for _ in 0..<60 where w.movers.tally.hid == 0 { c.place[i] = [42, 23.8]; c.fear[i] = 255; c.posture[i] = .running; go(1) }
             XCTAssertEqual(w.movers.tally.hid, 1); let guest = Int(w.movers.bodies[0].guest); XCTAssertGreaterThanOrEqual(guest, 0); guard guest >= 0 else { continue }
             XCTAssertEqual(c.posture[guest], .working)
             go(danger ? 1500 : 200)
