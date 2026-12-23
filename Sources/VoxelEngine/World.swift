@@ -53,8 +53,6 @@ struct Body { var id: InstanceID, instance: Instance, number: Int, slot: Int, wa
     var veiled = false
     /// Its level must be looked up again.
     var due = false
-    /// Its picture, shadow or reflection lies in the view. Kept only while the pool is filling up.
-    var near = true
     /// The lists in use hold it, but it is still drawn as a mover until its tiles can take it over.
     var listed = false }
 /// A chore that may not take longer than its share of a frame.
@@ -219,9 +217,9 @@ final class World {
     /// From now on this body is seen only in the kept surface: its tiles must be traced in this very frame, or it would be missing.
     func join(_ n: Int) { bodies[n].listed = false; bodies[n].moving = false; changes.bodies = true }
     /// Choose levels and take what the store has. Changed pictures are marked for tracing.
-    /// When the wanted set does not fit, whatever has nothing in the view steps back first, down to the stand-in. Then the smaller half of whoever is still finest steps one coarser, so neighbours stay within a level and nobody is left on the stand-in while a middle level would fit.
+    /// When the wanted set does not fit, the smaller half of whoever is still finest steps one coarser, so neighbours stay within a level and nobody is left on the stand-in while a middle level would fit.
     /// The plan is worked out on its own queue, because asking the store what fits takes milliseconds. Until it arrives the last one holds.
-    private struct Plan: Sendable { var asked: [UInt8] = [], near: [Bool] = [], levels: [UInt8] = [], tight = false, at: UInt64 = 0 }
+    private struct Plan: Sendable { var asked: [UInt8] = [], levels: [UInt8] = [], tight = false, at: UInt64 = 0 }
     private var plan = Plan(), planning = false
     private let planner = DispatchQueue(label: "voxel.levels", qos: .userInitiated), handover = NSLock()
     private nonisolated(unsafe) var made: Plan?
@@ -230,31 +228,30 @@ final class World {
     /// Has a new plan arrived since the last call to `show`?
     func hasPlan() -> Bool { guard planning else { return false }; return handover.withLock { made != nil } }
     private static let any: UInt8 = 255
-    private func fit(_ asked: [UInt8], _ area: [Float], _ near: [Bool]) { planning = true; let store = Unchecked(store), figures = figures; plannedWith = figures
+    private func fit(_ asked: [UInt8], _ area: [Float]) { planning = true; let store = Unchecked(store), figures = figures; plannedWith = figures
         planner.async { [self] in var want = [Int: Int](); for (n, l) in asked.enumerated() where l != Self.any { want[n] = Int(l) }
             for n in figures where want[n] == nil { want[n] = 0 }; let fixed = Set(figures)
             var spins = 0
             // Half of whoever is still at the finest level, the smaller half, steps one coarser. Neighbours stay within one level of each other, and a small model is never sent to the stand-in while a large one is still at the finest.
             while spins < 64, store.value.fill(want) > 0.9 {
-                spins += 1; let far = want.filter { !near[min($0.key, near.count - 1)] && $0.value < Bricks.coarsest && !fixed.contains($0.key) }; if !far.isEmpty { for (n, l) in far { want[n] = l + 1 }; continue }
-                let finest = want.lazy.filter { !fixed.contains($0.key) }.map(\.value).min() ?? 5; if finest >= 5 { break }
+                spins += 1; let finest = want.lazy.filter { !fixed.contains($0.key) }.map(\.value).min() ?? 5; if finest >= 5 { break }
                 var at = want.compactMap { (num, w) -> (Int, Float)? in w == finest && !fixed.contains(num) ? (num, area[num]) : nil }
                 at.sort { ($0.1, $0.0) < ($1.1, $1.0) }; let n = max(1, at.count / 2)
                 for i in 0..<n { want[at[i].0] = finest + 1 } }
             var levels = asked; for (n, l) in want where n < levels.count { levels[n] = UInt8(l) }
-            handover.withLock { made = Plan(asked: asked, near: near, levels: levels, tight: spins > 0, at: DispatchTime.now().uptimeNanoseconds) } } }
+            handover.withLock { made = Plan(asked: asked, levels: levels, tight: spins > 0, at: DispatchTime.now().uptimeNanoseconds) } } }
     /// Bodies whose level is still to be looked up. Until then they keep the bricks they have.
     private(set) var due = 0
     /// Ask for every body's level anew. The answers are taken by `take`. `waits`: hold on for the plan, so that the same scene always gives the same picture.
-    func choose(_ level: (Body) -> Int, near: (Body) -> Bool, waits: Bool) {
+    func choose(_ level: (Body) -> Int, waits: Bool) {
         if planning, let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false }
         let count = (bodies.max { $0.number < $1.number }?.number ?? 0) + 1
-        var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count), close = [Bool](repeating: false, count: count); let full = store.load > 0.6 || plan.tight
-        for n in bodies.indices { let r = bodies[n].box.projected, k = bodies[n].number, l = UInt8(level(bodies[n])); bodies[n].due = true; bodies[n].near = !full || near(bodies[n]); if bodies[n].near { close[k] = true }
+        var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count)
+        for n in bodies.indices { let r = bodies[n].box.projected, k = bodies[n].number, l = UInt8(level(bodies[n])); bodies[n].due = true;
             asked[k] = min(asked[k], l); area[k] = max(area[k], max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y)) }
         // The plan depends only on what is asked for, and slowly on what has been built since.
         let age = Double(DispatchTime.now().uptimeNanoseconds - plan.at) / 1e9
-        if !planning, full, waits || age > 0.25, asked != plan.asked || close != plan.near || figures != plannedWith || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area, close) }
+        if !planning, store.load > 0.6 || plan.tight, waits || age > 0.25, asked != plan.asked || figures != plannedWith || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
         if waits, planning { planner.sync {}; if let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false } }
         due = bodies.count }
     private func within(_ want: UInt8, _ k: Int) -> Int { Int(plan.tight && k < plan.levels.count && plan.levels[k] != Self.any ? max(want, plan.levels[k]) : want) }

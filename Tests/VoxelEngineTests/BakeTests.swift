@@ -184,7 +184,7 @@ final class BakeTests: XCTestCase {
         bring(p, hold, 0, &frame)
         until("the other model") { frame += 1; p.keep(shown: [(hold, 0)], wanted: [(huge, 0), (other, 0)], frame: frame); return p.resolve(other, 0).level == 0 }
         XCTAssertEqual(p.resolve(hold, 0).level, 0); XCTAssertNotEqual(p.resolve(huge, 0).level, 0)
-        until("the next coarser level in its place") { frame += 1; p.keep(shown: [(hold, 0), (other, 0)], wanted: [(huge, 0)], frame: frame); return p.resolve(huge, 0).level == 1 }; XCTAssertTrue(p.hasGivenUp(huge, 0)) }
+        until("the next coarser level in its place") { frame += 1; p.keep(shown: [(hold, 0), (other, 0)], wanted: [(huge, 0)], frame: frame); return p.resolve(huge, 0).level == 1 && p.hasGivenUp(huge, 0) } }
 
     /// A picture waits for what is late and not for what cannot come.
     func testOnlyALevelThatCannotComeCountsAsGivenUp() throws {
@@ -209,8 +209,8 @@ final class BakeTests: XCTestCase {
     /// A coarser level that came because there was no room must not hold the room the wanted one needs, once that would fit.
     func testAStandInMakesRoomForTheLevelItStandsFor() throws {
         let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)
-        for _ in 0..<40 { frame += 1; _ = p.resolve(a, 0); p.keep(shown: [(a, 0)], wanted: [(b, 0)], frame: frame); usleep(2000) }
-        let r = p.resolve(b, 0).level; XCTAssertTrue((1..<5).contains(r), "with a in view b shows a level between, not \(r)"); XCTAssertTrue(p.hasGivenUp(b, 0))
+        until("a level between, for good") { frame += 1; let r = p.resolve(b, 0).level; p.keep(shown: [(a, 0), (b, r)], wanted: [(b, 0)], frame: frame); return (1..<5).contains(r) && p.hasGivenUp(b, 0) }
+        for _ in 0..<40 { frame += 1; let r = p.resolve(b, 0).level; p.keep(shown: [(a, 0), (b, r)], wanted: [(b, 0)], frame: frame); usleep(500); XCTAssertTrue(p.hasGivenUp(b, 0), "a stays, so nothing better can come") }
         bring(p, b, 0, &frame) }
 
     func testBricksOfARecentFrameAreNotReused() throws {

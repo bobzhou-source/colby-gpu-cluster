@@ -75,7 +75,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private enum Source { case building([Slab]), ready(BakedModel) }
     /// What a number stands for: a model as authored, or (with `base`) one instance's damaged copy of it.
     private final class Unit: @unchecked Sendable { let hash: ContentHash, frame: Frame3, base: Unit?; var source: Source
-        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0, yielded: UInt8 = 0, placed = -1
+        var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0, yielded: UInt8 = 0, hoping: Int?, placed = -1
         var outOfReach: UInt8 { gaveUp | broken }
         func isOut(_ k: Int) -> Bool { (outOfReach | (base?.outOfReach ?? 0)) >> UInt8(k) & 1 != 0 }
         func has(_ k: Int) -> Bool { entries[k] != nil || patches[k].isEmpty && base?.entries[k] != nil }
@@ -187,11 +187,13 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
             if !old.users.isEmpty { evicted += 1; changes += 1 }; drop(old) } }
     /// A coarser level that came in the place of this one may hold just the room it needs. Then it steps aside, once, and nothing takes its place until it is known whether that helped.
     private func giveUp(_ u: Unit, _ k: Int, _ need: [Int]) { let bit = UInt8(1) << UInt8(k); func fits(_ room: [Int]) -> Bool { (0..<4).allSatisfy { need[$0] <= room[$0] } }
-        var soon = fits(capacity) && (roomSoon || u.entries.contains { $0?.leaving == true })
+        if !roomSoon { u.hoping = nil } else if u.hoping == nil { u.hoping = frame }
+        // Whatever was at rest has left after five frames. What is still there then is in use after all.
+        var soon = fits(capacity) && (roomSoon && frame - (u.hoping ?? frame) < 6 || u.entries.contains { $0?.leaving == true })
         if !soon, u.base == nil, u.yielded & bit == 0, let e = u.entries.first(where: { guard let e = $0 else { return false }; return e.level > k && e.level < Bricks.coarsest && e.users.count == 1 && e.dependents == 0 && fits((0..<4).map { capacity[$0] - taken[$0] + e.runs[$0].count }) }) ?? nil {
             e.leaving = true; u.yielded |= bit; changes += 1; soon = true }
         if soon { u.gaveUp &= ~bit } else { u.gaveUp |= bit } }
-    private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; let bit = UInt8(1) << UInt8(e.level); u.gaveUp &= ~bit; u.yielded &= ~bit; changes += 1 }
+    private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; let bit = UInt8(1) << UInt8(e.level); u.gaveUp &= ~bit; u.yielded &= ~bit; u.hoping = nil; changes += 1 }
     private func detach(_ u: Unit, _ k: Int) { guard let e = u.entries[k] else { return }; e.users.removeAll { $0 === u }; u.entries[k] = nil; changes += 1 }
     private func announce(_ runs: [Range<Int>], _ record: Int, _ level: Int, base: Entry? = nil) -> Entry { let e = Entry(runs, record, level, frame, base: base); base?.dependents += 1; live[ObjectIdentifier(e)] = e; return e }
 
