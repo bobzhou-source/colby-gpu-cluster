@@ -30,7 +30,7 @@ struct Strike {
     var end = SIMD3<Float>.zero, normal = SIMD3<Float>.zero, wall = SIMD3<Float>.zero
     var body: Int32 = -1, instance: InstanceID = 0
     var material = Material.matte, struck = false, stopped = false, force: Float = 0
-    var near = SIMD4<Int32>(repeating: -1)
+    var near = SIMD4<Int32>(repeating: -1), wet = false
 }
 
 /// How much a spot of a wall has taken: 24 bytes. It recovers slowly, so one pair of fists gets nowhere.
@@ -47,6 +47,10 @@ extension Material {
     var strength: Float {
         switch self { case .glass: 60; case .foliage: 250; case .matte: 600; case .wood: 900; case .slate, .hardscape: 5000; case .stone: 7000; case .metal: 20_000; case .meadow: .infinity }
     }
+    /// What it sounds and splinters like.
+    var stuff: Stuff {
+        switch self { case .foliage, .wood: .wood; case .glass: .glass; case .metal: .metal; case .meadow: .soil; case .matte, .stone, .slate, .hardscape: .stone }
+    }
     /// Whether bare hands make any impression.
     var isWeak: Bool { self == .glass || self == .foliage || self == .matte || self == .wood }
 }
@@ -62,6 +66,8 @@ extension Life {
             if minds[i].cooldown > 0 { minds[i].cooldown -= 1 }
             minds[i].heat -= min(minds[i].heat, 5); if f.step & 1 == 0 { minds[i].suppression -= min(minds[i].suppression, 3) }
             guard c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]), c.posture[i] != .down, c.posture[i] != .rising else { continue }
+            // The kick of the last shot dies away.
+            if c.posture[i] == .aiming { c.stride[i] -= min(c.stride[i], 0x2A00) }
             let act = minds[i].act
             if act == .reload {
                 minds[i].clock -= min(minds[i].clock, 1); c.posture[i] = .seated; minds[i].stoop = 1
@@ -75,7 +81,7 @@ extension Life {
             guard far < Arm.range + 2 else { minds[i].target = -1; continue }
             let moving = c.wish[i] != .zero
             f.turn(i, to, 0.45)
-            if !moving { c.posture[i] = minds[i].stoop != 0 ? .seated : .aiming }
+            if !moving { let now: Posture = minds[i].stoop != 0 ? .seated : .aiming; if now == .aiming, c.posture[i] != .aiming { c.stride[i] = 0 }; c.posture[i] = now }
             guard minds[i].cooldown == 0, minds[i].magazine > 0, minds[i].stoop == 0, far > 0.5 else { continue }
             let face = f.facing(i)
             guard simd_dot(face, to) > 0.97 * far else { continue }
@@ -94,7 +100,8 @@ extension Life {
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
                 let his = side(f, j)
                 guard his != mine, !c.flags[j].contains(.limp), his == 1 || Self.isArmed(c.kind[j]) else { return true }
-                let d = simd_distance(p, c.place[j]) + Keyed.unit(Keyed.mix(UInt64(j) << 32 | UInt64(i))) * 2.5
+                // Whoever has a comrade in his hands comes first.
+                let d = simd_distance(p, c.place[j]) - (minds[j].act == .grabbing ? 3 : 0) + Keyed.unit(Keyed.mix(UInt64(j) << 32 | UInt64(i))) * 2.5
                 if d < near { near = d; pick = j }
                 return true
             }
@@ -120,11 +127,15 @@ extension Life {
         let muzzle = SIMD3(tip.x, tip.y, eye.z)
         if f.solids.trace(from: eye, to: muzzle) != nil { minds[i].cooldown = 6; return }
         // Lead the target by the time the round takes, and aim at the chest.
-        let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), chest: Float = minds[j].stoop != 0 ? 0.26 : 0.4
-        let aim = SIMD3(lead.x, lead.y, c.height[j] + chest) - muzzle, reach = simd_length(aim)
+        let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), high = tall(j, c)
+        // At the chest; from near by and with a steady hand often at the head, which is all that stops the horde for good.
+        let calm = !moving && far > 4 && far < 9 && minds[i].suppression < 60 && draw(f, i, 10) % 100 < Self.headAim
+        let aim = SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, reach = simd_length(aim)
         guard reach > 0.05 else { return }
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }
+        // Hands shake with something reaching for them.
+        spread = spread * Self.nerves + max(0, 5 - far) * Self.shake
         let ahead = aim / reach
         guard laneIsClear(f, i, muzzle, ahead, min(reach + 16, 38), spread) else { minds[i].cooldown = 5; return }
         guard roundCount < Self.maxRounds else { return }
@@ -138,6 +149,9 @@ extension Life {
         minds[i].magazine -= 1; minds[i].heat = UInt8(min(255, Int(minds[i].heat) + Int(arm.climb)))
         minds[i].burst += 1
         if minds[i].burst >= arm.burst { minds[i].burst = 0; minds[i].cooldown = arm.breath + UInt8(r >> 40 & 7) } else { minds[i].cooldown = arm.pause }
+        if !moving { c.stride[i] = 0xFF00 }
+        let throwOut = 0.7 + 0.5 * Keyed.unit(r << 10)
+        remark(w, .casing(at: SIMD3(tip.x - face.x * 0.16, tip.y - face.y * 0.16, muzzle.z), velocity: SIMD3(face.y * throwOut, -face.x * throwOut, 1.1)), 90)
         w.alarm(at: tip, fear: 2.5, noise: 1.2)
     }
 
@@ -159,7 +173,45 @@ extension Life {
     }
 
     /// Height of the part of a body a round can hit.
-    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float { minds[i].stoop != 0 ? 0.36 : (c.posture[i] == .down ? 0.2 : 0.62) }
+    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float {
+        if minds[i].stoop != 0 { return 0.36 }
+        switch c.posture[i] { case .down, .crawling, .pinned, .dead: return 0.2; default: return 0.62 }
+    }
+    /// How the fight is balanced: with these about 60 of a hundred of the horde still stand 20 s after the first shot, and the
+    /// line gives way here and there (crowd-trial odds). How much wider than on the range the living shoot, and wider still per
+    /// unit nearer than five; of a hundred shots from near by, how many are meant for the head; the share of a round's damage
+    /// a dead trunk feels; how many steps it reels; of a hundred heavy hits, how many take the leg or the arm off.
+    static let nerves: Float = 3, shake: Float = 0.035, headAim: UInt64 = 15, trunk: Float = 0.3, reel = 3, legsOff: UInt64 = 15, armsOff: UInt64 = 40
+
+    /// What a round that comes to `p` along `way` strikes; nil is the trunk.
+    func part(_ f: Frame, _ j: Int, at p: SIMD3<Float>, _ way: SIMD2<Float>) -> Part? {
+        let c = f.c, high = tall(j, c), z = (p.z - c.height[j]) / high
+        // Of somebody on the ground there is not much to choose from.
+        if high < 0.3 { return draw(f, j, 11) % 100 < 35 ? .head : nil }
+        if z > 0.81 { return .head }
+        let face = f.facing(j), q = SIMD2(p.x, p.y) - c.place[j], aside = q - way * simd_dot(q, way), left = simd_dot(aside, SIMD2(-face.y, face.x))
+        if z < 0.38 { return left > 0 ? .leftLeg : .rightLeg }
+        return abs(left) > 0.085 ? (left > 0 ? .leftArm : .rightArm) : nil
+    }
+
+    /// A round in the flesh. The horde feels little: only the head stops it at once, but arms and legs come off.
+    private func pierce(_ f: Frame, _ w: CrowdWorld, _ j: Int, _ damage: Float, at p: SIMD3<Float>, _ v: SIMD3<Float>) {
+        let way = simd_normalize(SIMD2(v.x, v.y) + SIMD2(1e-6, 0)), part = part(f, j, at: p, way), dead = side(f, j) == 1; var share: Float
+        switch part {
+        case nil, .waist: share = dead ? Self.trunk : 1
+        case .head: share = damage < 30 ? 1 : (dead || !Self.isArmed(f.c.kind[j]) ? 4 : 1.6); tally.heads += 1       // Helmets help a little.
+        case .leftArm, .rightArm: share = dead ? 0.4 : 0.5
+        case .leftLeg, .rightLeg: share = dead ? 0.4 : 0.6
+        }
+        let along = simd_normalize(v), loose = dead && damage > 50 && draw(f, j, 12) % 100 < (part == .leftLeg || part == .rightLeg ? Self.legsOff : Self.armsOff)
+        hurt(f, w, j, Int(damage * share), push: way * (0.011 * damage), .bullet, at: p, along: along, part: part)
+        guard loose, f.c.posture[j] != .dead, let part, part != .head else { return }
+        sever(f, w, j, part, along * 1.6 + SIMD3(0, 0, 0.7))
+        letGo(f, j); reel(f, j, 14)
+    }
+
+    /// For what is only looked at: dropped early in a busy step, so that what matters still finds room.
+    @inline(__always) func remark(_ w: CrowdWorld, _ e: SimEvent, _ room: Int) { if w.events.count < room { w.note(e) } }
 
     // MARK: Rounds
 
@@ -171,12 +223,13 @@ extension Life {
             var r = rounds[k]; let s = strikes[k]
             if r.fresh != 0 { w.note(.shot(from: r.at, to: s.end, hit: s.body >= 0)); r.fresh = 0 }
             for m in 0..<4 where s.near[m] >= 0 { rattle(f, Int(s.near[m]), r) }
-            if s.struck { wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
+            if s.wet { remark(w, .impact(at: s.wall, normal: [0, 0, 1], along: simd_normalize(r.velocity), stuff: .water), 110) }
+            if s.struck { remark(w, .impact(at: s.wall, normal: s.normal, along: simd_normalize(r.velocity), stuff: s.material.stuff), 110)
+                wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
                 if side(f, j) == r.side { tally.friendly += 1 }
-                let v = simd_normalize(SIMD2(r.vx, r.vy))
-                hurt(f, w, j, Int(Float(r.damage) * s.force), push: v * (1.1 * s.force))
+                pierce(f, w, j, Float(r.damage) * s.force, at: s.end, r.velocity)
                 continue
             }
             if s.stopped { continue }
@@ -198,6 +251,9 @@ extension Life {
             (s.end, s.force) = through(f, hit.point, simd_normalize(r.velocity), hit.material, r.force, limit: b)
             s.stopped = s.force <= 0
         }
+        if !open, s.end.z < 1, let level = f.solids.water(at: [s.end.x, s.end.y]), a.z > level, s.end.z <= level {
+            s.end = a + (s.end - a) * ((a.z - level) / (a.z - s.end.z)); s.wall = s.end; s.struck = false; s.stopped = true; s.wet = true
+        }
         // Someone may stand before the wall; whoever stands behind a wall it went through is met with what force is left.
         let end = SIMD2(s.end.x, s.end.y), d = end - from, l = simd_length(d)
         guard l > 1e-4 else { return s }
@@ -215,7 +271,7 @@ extension Life {
             } else if near < 4 { s.near[near] = Int32(j); near += 1 }
         }
         if s.body >= 0 {
-            if first < wall { s.struck = false; s.force = r.force; s.stopped = false }
+            if first < wall { s.struck = false; s.force = r.force; s.stopped = false }; s.wet = false
             s.end = a + (s.end - a) * (first / l)
         }
         return s
