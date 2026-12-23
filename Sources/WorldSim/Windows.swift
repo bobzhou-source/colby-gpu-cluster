@@ -54,7 +54,9 @@ struct WindowBook: Sendable {
 
 /// The windows something is happening at, forty at most.
 final class Windows {
-    static let most = 40, perHouse = 4, crew = 3
+    static let most = 40, perHouse = 4
+    /// How many one window draws, how many of them have room to strike, and from how far off the others come.
+    static let crew: Int32 = 5, abreast: Int32 = 3, near: Float = 4.5
     /// Blows until the glass cracks and until it bursts; work until boards are up; steps nobody comes near before it is given up, and
     /// before a broken window is made whole. Two minutes of quiet.
     static let crack: Int32 = 45, burst: Int32 = 130, nailed: Int32 = 160, idle: UInt64 = 240, rest: UInt64 = 3600
@@ -133,14 +135,15 @@ final class Windows {
         for b in 0..<life.busyCount { let i = Int(life.busy[b]); guard life.minds[i].act == .window else { continue }
             let k = Int(life.minds[i].target)
             guard k >= 0, k < Self.most, slots[k].serial == life.minds[i].targetGeneration, slots[k].isManned else { life.dismiss(f, i); c.posture[i] = .standing; continue }
-            let s = slots[k]; slots[k].crew += 1
+            let s = slots[k], n = s.crew; slots[k].crew += 1
             // While somebody is pulled out they give way backwards.
-            let back: Float = s.stage == .hauling && s.work > Self.gripped + 10 ? 0.3 : 0, u = Float(i % 3 - 1) * 0.26
-            let to = SIMD2(s.foot.x - s.out.y * u + s.out.x * back, s.foot.y + s.out.x * u + s.out.y * back) - c.place[i], d = simd_length(to)
+            let back: Float = s.stage == .hauling && s.work > Self.gripped + 10 ? 0.12 : 0, second = n >= Self.abreast, u = second ? Float(n - Self.abreast) * 0.3 - 0.15 : Float((n + 1) % 3 - 1) * 0.24
+            let to = SIMD2(s.foot.x - s.out.y * u + s.out.x * (back + (second ? 0.3 : 0)), s.foot.y + s.out.x * u + s.out.y * (back + (second ? 0.3 : 0))) - c.place[i], d = simd_length(to)
             if d > 0.5 { life.order(f, i, to / d * 0.9); f.turn(i, to, 0.3); c.posture[i] = .walking; continue }
             life.order(f, i, d > 0.08 ? to * 1.6 : .zero); f.turn(i, -s.out, 0.4); c.posture[i] = .striking; c.stride[i] &+= 1900
-            slots[k].fists += 1
-            if holds(f, life, s.lead, k, .window) == nil { slots[k].lead = Row(index: Int32(i), generation: c.generation[i]) }
+            // The second row pushes and waits for its turn.
+            if !second { slots[k].fists += 1 }
+            if !second, holds(f, life, s.lead, k, .window) == nil { slots[k].lead = Row(index: Int32(i), generation: c.generation[i]) }
         }
     }
 
@@ -174,7 +177,8 @@ final class Windows {
                 for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.minds[i].act == .window, Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { life.reel(f, i, 24); c.velocity[i] += s.out * 1.2 } }
                 leave(k, f.step)
             } else if s.work >= Self.burst, life.cutCount < Life.maxCuts {
-                let half = s.site.pane.wide / 2 + 0.03, a = s.site.point(0.16, -half), b = s.site.point(-Self.recess, half, s.site.pane.tall)
+                // A flower box goes with the glass.
+                let box = f.solids.isSolid(s.site.point(0.25, -0.15, 0.02)) || f.solids.isSolid(s.site.point(0.25, 0.15, 0.02)), half = s.site.pane.wide / 2 + (box ? 0.12 : 0.03), a = s.site.point(box ? 0.62 : 0.16, -half, box ? -0.32 : 0), b = s.site.point(-Self.recess, half, s.site.pane.tall)
                 life.cut(s.site.pane.instance, .box(low: simd_min(a, b), high: simd_max(a, b), char: true))
                 slots[k].look = .broken; slots[k].stage = .opening; slots[k].clock = 0; tally.burst += 1
                 w.note(.strike(at: s.site.point(0, 0, s.site.pane.tall / 2), force: 0.6)); shards(w, s, 9); w.alarm(at: s.foot.xy, fear: 12, noise: 20)
@@ -267,7 +271,7 @@ final class Windows {
         if s.work >= Self.over { slots[k].work += 2 }       // Past the edge there is no holding on.
         else if s.pushed { slots[k].work += 2 }
         else if s.fists == 0 { slots[k].work -= 3 }
-        else { slots[k].work += 2 * s.fists - friends - (s.clock > 180 ? 2 : 0) }
+        else { slots[k].work += max(-2, min(2, 2 * s.fists - friends)) - (s.clock > 180 ? 2 : 0) }
         let work = slots[k].work
         // One hand on the wall, beside the window.
         if s.high, !s.pushed, let j = holds(f, life, s.lead, k, .hauled) { let q = s.site.point(Self.hold, Self.aside).xy; c.place[j] += (q - c.place[j]) * 0.12; c.posture[j] = .climbing; c.stride[j] &+= 900 }
@@ -281,7 +285,7 @@ final class Windows {
         }
         let end = landing(s), p = s.site.point(max(-0.22, -0.2 + 0.4 * min(1, u))).xy, sill = s.site.pane.at.z + 0.01
         c.place[i] = p + (end - p) * fall; c.height[i] = sill + (s.foot.z - sill) * fall * fall; c.velocity[i] = .zero
-        c.posture[i] = u > 0.3 ? .pinned : .grabbed; c.stride[i] &+= 2600; f.turn(i, s.out, 0.5)
+        c.posture[i] = u > 0.3 ? .crawling : .grabbed; c.stride[i] &+= 2600; f.turn(i, s.out, 0.5)
         guard work >= Self.landed else { return }
         // Outside, and from here on like anybody else who is pulled down in the street.
         tally.hauled += 1; c.place[i] = end; c.height[i] = s.foot.z; c.flags[i] = [.alive, .ordered]
@@ -320,17 +324,20 @@ final class Windows {
             for k in 0..<Self.most { let s = slots[k]
                 if s.stage == .free { if spare < 0, s.told == .whole { spare = k }; continue }
                 if s.site.pane.at == site.pane.at { here = k }; if s.isBusy, s.site.machine == site.machine { house += 1 } }
+            // Where others are at it already there is a gap to push into: better than a window alone.
+            if !up { let hall = book.sites[n].machine; if let k = (0..<Self.most).first(where: { k in let s = slots[k]; return s.isManned && !s.high && !s.pushed && s.crew < Self.crew && s.site.machine == hall && abs(s.foot.z - z) < 0.6 && simd_distance(s.foot.xy, p) < Self.near }),
+                f.solids.trace(from: SIMD3(p.x, p.y, z + 0.42), to: SIMD3(slots[k].foot.x, slots[k].foot.y, slots[k].foot.z + 0.42)) == nil { slots[k].crew += 1; go(f, life, i, k); continue } }
             if here >= 0 { let s = slots[here]
                 if s.isManned, !s.pushed, s.crew < (s.high ? 1 : Self.crew) { slots[here].crew += 1; go(f, life, i, here); continue }
                 guard s.stage == .left, s.look != .boarded, house < Self.perHouse, f.step - s.last > 150 else { continue } }
             else if spare < 0 || house >= Self.perHouse { continue }
             guard !isPreyed(f, life, i), let foot = stand(f, site, p, z) else { continue }
             let k = here >= 0 ? here : spare, serial = slots[k].serial &+ 1
-            if here < 0 { let told = slots[k].told; slots[k] = Slot(site: site, told: told); used += 1 }
+            if here < 0 { let told = slots[k].told; slots[k] = Slot(site: site, told: told); slots[k].site.pane.sill = site.pane.at.z - foot.z; used += 1 }
             slots[k].serial = serial; slots[k].foot = foot; slots[k].stage = .pounded; slots[k].clock = 0; slots[k].last = f.step; slots[k].crew = 1; slots[k].boards = 0; slots[k].pushed = false; slots[k].high = site.pane.at.z > foot.z + Self.upstairs
             slots[k].work = slots[k].look == .cracked ? Self.crack : 0; slots[k].lead = Row(); slots[k].victim = Row()
             // How many of those inside are near enough to lend a hand.
-            slots[k].hands = Int32(life.draw(f, i, 32) % UInt64(1 + min(5, w.staff[m].inside / 5)))
+            slots[k].hands = Int32(life.draw(f, i, 32) % UInt64(1 + min(8, w.staff[m].inside / 5)) / (site.pane.at.z > foot.z + Self.upstairs ? 3 : 1))
             go(f, life, i, k)
         }
     }

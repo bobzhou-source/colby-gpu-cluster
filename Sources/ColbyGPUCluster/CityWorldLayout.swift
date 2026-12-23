@@ -5590,7 +5590,8 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       all([.walking, .wading, .climbing]) { v in cycle(8) { .init(crowd: .worker, .walk, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.running]) { v in cycle(8) { .init(crowd: .worker, .sprintPanic, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.down, .dead]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
-    (self.models, self.costumes) = (models, costumes) }
+    let reach = CityWindowWear.reaching(models, costumes); costumes.removeAll { c in reach.costumes.contains { $0.kind == c.kind && $0.posture == c.posture } }
+    (self.models, self.costumes) = (models + reach.models, costumes + reach.costumes) }
 }
 
 /// What a fight leaves at a window: cracks over the glass, teeth of glass round a dark hole, or boards nailed across from inside.
@@ -5612,15 +5613,46 @@ enum CityWindowWear {
         while true { x += cos(a); z += sin(a); let u = Int(x.rounded()), v = Int(z.rounded()); guard u >= left, u < left + w, v >= 0, v < h else { break }
           lay(u, 0, v, 1, 1, 1, 0xE3EEF1, .matte); if draw(5) == 0 { a += Float(draw(100) - 50) / 80 } } }
     case .broken:
-      // Teeth of glass, longest in the corners.
-      func tooth(_ along: Int, _ n: Int) -> Int { let edge = min(along, n - 1 - along); return max(0, (edge < 5 ? 7 - edge : 1) + draw(4) - 1) }
-      var x = 0; while x < w { let a = tooth(x, w), b = tooth(x, w); if a > 0 { lay(left + x, -2, 0, 2, 1, a, 0xCFE6EC, .glass) }; if b > 0 { lay(left + x, -2, h - b, 2, 1, b, 0xDDEEF2, .glass) }; x += 2 }
-      var z = 2; while z < h - 2 { let a = tooth(z, h), b = tooth(z, h); if a > 0 { lay(left, -2, z, a, 1, 2, 0xDDEEF2, .glass) }; if b > 0 { lay(left + w - b, -2, z, b, 1, 2, 0xCFE6EC, .glass) }; z += 2 }
+      // Teeth of glass all round, the long ones in the corners; low ones on the sill, where bodies go over.
+      let pale: [UInt32] = [0xF2FCFD, 0xCFE9EF, 0xE2F5F8]
+      func edge(_ n: Int, _ least: Int, _ most: Int, _ put: (Int, Int, UInt32) -> Void) { var at = 0
+        while at < n { let wide = 4 + draw(4), corner = at < 3 || at + wide > n - 3, tall = corner ? most + 2 : least + draw(most - least + 1), tip = draw(wide), c = pale[draw(3)]
+          for i in 0..<min(wide, n - at) { let far = abs(i - tip), d = tall - far * tall / wide; if d > 0 { put(at + i, d, c) } }
+          at += wide } }
+      edge(w, 0, 3) { lay(left + $0, -1, 0, 1, 1, $1, $2, .matte) }
+      edge(w, 3, 9) { lay(left + $0, -1, h - $1, 1, 1, $1, $2, .matte) }
+      edge(h, 1, 5) { lay(left, -1, $0, $1, 1, 1, $2, .matte) }
+      edge(h, 1, 5) { lay(left + w - $1, -1, $0, $1, 1, 1, $2, .matte) }
+      // And what fell out, on the ground in front.
+      let ground = -Int((pane.sill * 36).rounded()), spread = 16 + min(20, -ground / 8)
+      if ground < 0 { for _ in 0..<22 { let a = 1 + draw(3), d = 1 + draw(3); lay(left - 6 + draw(w + 12), 8 + draw(spread), ground, a, d, 1, pale[draw(3)], .matte) } }
     case .boarded:
       let woods: [UInt32] = [0x9A7145, 0x86603A, 0xA57C4E], n = max(2, h / 10)
       for k in 0..<n { let z = 1 + k * h / n, lean = draw(5) - 2, reach = draw(4), c = woods[(k + kind) % 3]
         for part in 0..<3 { lay(left - 3 - reach + part * (w + 6 + reach) / 3, 1 + k % 2, z + max(0, lean * (part - 1) + 1), (w + 6 + reach) / 3 + 1, 2, 6, c, .wood) }
         for x in [left - 1, left + w - 1] { lay(x, 3 + k % 2, z + 3, 1, 1, 1, 0x3A3632, .metal) } }
     }
-    return ("window.\(look).\(w).\(h).\(kind)", out) }
+    return ("window.\(look).\(w).\(h).\(kind)" + (look == .broken ? ".\(Int((pane.sill * 36).rounded()))" : ""), out) }
+
+  /// Somebody on their belly over a sill, or on the ground, with the head up and both arms reaching ahead: `.crawling` for those who live here.
+  /// In the colours, and at the size, of the same person lying down.
+  static func reaching(_ models: [SceneChange], _ costumes: [CrowdCostume]) -> (models: [SceneChange], costumes: [CrowdCostume]) {
+    var made: [SceneChange] = [], out: [CrowdCostume] = []
+    for kind in [BodyKind.civilian, .worker] { guard let lying = costumes.last(where: { $0.kind == kind.rawValue && $0.posture == Posture.down.rawValue }) else { continue }
+      let dyed = !lying.cloth.isEmpty; var worn = lying; worn.posture = Posture.crawling.rawValue
+      worn.frames = lying.frames.enumerated().map { look, frames in
+        var body: [VoxelEngine.Box] = []; for case let .define(id, boxes) in models where id == frames.first { body = boxes }
+        let k = max(1, ((body.map(\.high.x).max() ?? 13) / 13).rounded())
+        func colour(_ x: Float, _ z: Float, _ other: UInt32) -> UInt32 { body.last { $0.low.x < x * k && $0.high.x > x * k && $0.low.y < 0.5 * k && $0.high.y > 0.5 * k && $0.low.z < z * k && $0.high.z > z * k }?.color ?? other }
+        let coat = dyed ? CrowdCostume.coat : colour(-0.5, 5.5, 0xC49A3A), trousers = dyed ? CrowdCostume.trousers : colour(-4, 2, 0x343951), skin = colour(8, 3, 0xD9A67E), hair = colour(12, 6, 0x3A2A22)
+        return (0..<4).map { beat in let id = "crowd.reach.\(kind.rawValue).\(look).\(beat)", pull: [Float] = [0, 1, 2, 1], a = pull[beat]; var boxes: [VoxelEngine.Box] = []
+          func add(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ d: Float, _ h: Float, _ c: UInt32) { boxes.append(.init(low: SIMD3(x, y, z) * k, high: SIMD3(x + w, y + d, z + h) * k, color: c, material: .matte)) }
+          for y: Float in [-3, 1] { add(-14, y, 0, 11, 2, 2.5, trousers); add(-16, y, 0, 2, 2, 3, 0x2A2529) }
+          add(-4, -3, 0, 6, 6, 4, coat); add(1, -3, 1, 5, 6, 5 + a * 0.5, coat)
+          let head = 5 + a * 0.5; add(5, -3, head, 5, 6, 6, skin); add(4, -3, head + 2, 2, 6, 5, hair); add(4, -3, head + 5, 5, 6, 2, hair)
+          for y: Float in [-2, 1] { add(9.6, y, head + 2.5, 0.8, 1, 1.5, 0x241C22) }; add(9.6, -1, head + 0.5, 0.8, 2, 1.5, 0x5A1F22)
+          for (y, up) in [(Float(-5), a), (3, 2 - a)] { add(3, y, 3, 3, 2, 3, coat); add(5, y, 3 + up, 6, 2, 2, coat); add(11, y, 3 + up * 1.5, 4, 2, 2, skin) }
+          made.append(.define(id, boxes)); return id } }
+      out.append(worn) }
+    return (made, out) }
 }
