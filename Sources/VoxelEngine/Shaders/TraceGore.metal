@@ -120,8 +120,8 @@ struct GoreK { float4 colour [[color(0)]]; float2 when [[color(1)]]; }; // premu
 enum : uint { STALE, LANDED, GROWING, ALL }; // everything on tiles that were traced anew; what landed since; what still spreads, an eighth at a time; everything everywhere
 static inline float gorePool(float r, float a, float seconds) { float g = saturate(a / max(0.1, seconds)); return a <= 0 ? 0 : r * (0.25 + 0.75 * (1 - (1 - g) * (1 - g))); }
 static inline uint goreTile(int2 t, constant Frame& F) { int2 n = int2(F.size.xy >> 4); return uint(((t.y % n.y + n.y) % n.y) * F.origin.w + (t.x % n.x + n.x) % n.x); }
-vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreMark* marks [[buffer(3)]], constant GoreView& V [[buffer(4)]], device const uint& laid [[buffer(8)]], device const uchar* stale [[buffer(9)]]) {
-  GoreS o = {}; o.at = float4(-2, -2, 0, 1); uint mode = uint(V.span.w), head = laid % 8000, slot = mode == GROWING ? i * 8 + V.ring.z : (head + 8000 - V.ring.w + i) % 8000; GoreMark m = marks[slot]; float a = V.time.x - m.at.w, last = V.span.x - m.at.w, r = m.normal.w; if (r <= 0 || a < 0) return o;
+vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreMark* marks [[buffer(3)]], constant GoreView& V [[buffer(4)]], device const uint* laid [[buffer(8)]], device const uchar* stale [[buffer(9)]]) {
+  GoreS o = {}; o.at = float4(-2, -2, 0, 1); uint mode = uint(V.span.w), head = laid[0] % 8000, slot = mode == GROWING ? i * 8 + V.ring.z : (head + 8000 - V.ring.w + i) % 8000; GoreMark m = marks[slot]; float a = V.time.x - m.at.w, last = V.span.x - m.at.w, r = m.normal.w; if (r <= 0 || a < 0) return o;
   uint kind = m.look.y; bool wall = m.normal.z < 0.5, pool = kind == POOL, runs = wall && kind <= SPATTER; if (mode == LANDED ? last >= 0 || pool : mode == GROWING ? !(pool && last < m.more.x) && !(runs && last < 14) : false) return o;
   float px = V.target.z * TEXELS / 5.5, away = ramp(1.6, 3.6, px); // the oldest make room gently; from afar a drop is less than a pixel and only the large ones count
   o.power = min(1.0, float((slot + 8000 - head) % 8000 + 1) / 800) * (kind == SPOT || kind == POCK ? 1 - away * (1 - ramp(0.5, 1.2, r / px)) : 1); if (o.power <= 0.01) return o;
@@ -139,7 +139,7 @@ vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], const
 
 static inline float goreCell(float2 q, uint seed) { int2 c = int2(floor(q)); return crowdHash(seed + uint(c.x * 374761393) + uint(c.y * 668265263)); }
 fragment GoreK goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const uchar* stale [[buffer(9)]]) {
-  GoreK none = {0, 0}; uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); uint mode = uint(V.span.w); if (mode != ALL && bool(stale[goreTile(int2(P >> 4), F)]) != (mode == STALE)) return none; // nothing laid over the layer leaves it as it is
+  GoreK none = {float4(0), float2(0)}; uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); uint mode = uint(V.span.w); if (mode != ALL && bool(stale[goreTile(int2(P >> 4), F)]) != (mode == STALE)) return none; // nothing laid over the layer leaves it as it is
   Ray h = rays[rayAt(P, F)]; if (h.s < -1e8 || (h.info & WATER)) return none; bool voxel = isVoxel(h), wall = in.n.z < 0.5, more = mode == GROWING;
   float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE); if (abs(dot(p - in.foot, in.n)) > 2.5) return none;
   // Whole texels, like everything else here.
