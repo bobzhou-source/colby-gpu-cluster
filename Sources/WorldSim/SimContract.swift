@@ -20,7 +20,10 @@ public enum SizeClass: UInt8, Sendable, CaseIterable { case person, vehicle, gia
 public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, striking, staggered, grabbed, down, rising, climbing, wading, seated, working, dead
     /// Without a leg to stand on, pulling itself along by the arms. On the ground against its will: held down and struggling
     /// (`phase` runs), or dragged away by a comrade (`phase` stands still).
-    case crawling, pinned }
+    case crawling, pinned
+    /// One of the horde on its knees over a fallen soldier, facing the body: `phase` runs while it tears and chews, and stands
+    /// still while it looks up.
+    case feeding }
 
 /// What did the hurting.
 public enum Wound: UInt8, Sendable { case bullet, bite, claw, blast, crush }
@@ -78,9 +81,11 @@ public struct CrowdPose: Sendable, Equatable {
     /// A row of kind `limb` is a part torn off: `health` holds which `Part` in bits 0-2 and the raw kind of whoever lost it in bits
     /// 4-7, `look` is that body's, `phase` how far it has tumbled.
     public var health, generation: UInt8
-    /// Bits 0-5: lost parts, see `Part.mark`. Bits 8-11: how bloody, 0 to 15. The rest is zero.
+    /// Bits 0-5: lost parts, see `Part.mark`; one zombie in eight has no legs from the start. Bits 8-11: how bloody, 0 to 15.
+    /// Bits 12-14: how far a fallen soldier is eaten, 0 to 7, never less until it rises whole. The rest is zero.
     public var reserved: UInt16 = 0
     public var blood: Int { Int(reserved >> 8 & 15) }
+    public var eaten: Int { Int(reserved >> 12 & 7) }
     public func lost(_ part: Part) -> Bool { reserved & part.mark != 0 }
 }
 

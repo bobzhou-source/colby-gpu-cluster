@@ -19,6 +19,7 @@ struct Frame {
     let cells: UnsafeMutablePointer<Int32>, cellOfNode: Footing.Cells
     /// Where the living are thickest: the infected far from any scent go there, round walls and through breaches.
     let prey: GoalID?
+    let dread: Dread
 }
 
 /// How a kind of body moves. Units and seconds.
