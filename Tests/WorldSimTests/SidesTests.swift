@@ -153,6 +153,7 @@ final class SidesTests: XCTestCase {
             let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t)
             t.held = [.init(job: 1, machine: doors[one % doors.count], gigabytes: 300, mine: false), .init(job: 2, machine: doors[other % doors.count], gigabytes: 60, mine: true)]; t.waiting = [.init(job: 3, gigabytes: 200, mine: true)]
             let input = SimInput(truth: t); run(w, box, input, 1500)
+            w.step(input) // Takes in the last hole; the test's own town allocates when asked what changed.
             XCTAssertEqual(try Allocations.count { for _ in 0..<600 { w.step(input) } }, 0, "doors \(one) and \(other)")
         }
     }
