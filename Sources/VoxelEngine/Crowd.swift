@@ -138,8 +138,7 @@ final class CrowdPass {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
             if poses[i].carvedAt == latest { let r = world.store.resolve(n, 0); poses[i].sheet.record = r.level == 0 ? UInt32(r.record) : 0; if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } } else { poses[i].sheet.record = 0 }
             guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
-            // No room for the finest at all? Then a figure in blurred cloth is still better than a plain block.
-            if r.level != 0, dyed.contains(poses[i].id), !world.store.hasGivenUp(n, 0) { missing = true; continue }
+            if r.level != 0, dyed.contains(poses[i].id) { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if orders.count == Self.tracesPerFrame { missing = true; break }
             let b = world.store.bounds(n), span = SIMD2(max(abs(b.low.x), abs(b.high.x)), max(abs(b.low.y), abs(b.high.y))), reach = hypot(span.x, span.y) * Float(2).squareRoot(), side = Int((reach * 5.5 / texels / cell).rounded(.up)) + 1
             let up = Int(((reach * 3.4 + max(0, b.high.z) * 5.5) / texels / cell).rounded(.up)) + 1, down = Int(((reach * 3.4 - min(0, b.low.z) * 5.5) / texels / cell).rounded(.up)) + 1, w = side * 2 + 1, h = up + down + 1, cells = w * h * 16
