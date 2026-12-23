@@ -107,13 +107,13 @@ import simd
     }
 
     /// Every picture says what it is.
-    private static func stamped(_ image: CGImage) -> CGImage {
+    static func stamped(_ image: CGImage, _ text: String = "TEST SCENARIO: idle and waiting jobs are invented") -> CGImage {
         let c = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
         c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         c.setFillColor(CGColor(gray: 0, alpha: 0.7)); c.fill(CGRect(x: 0, y: 0, width: image.width, height: 34))
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
-        ("TEST SCENARIO: idle and waiting jobs are invented" as NSString).draw(at: CGPoint(x: 12, y: 7), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 17), .foregroundColor: NSColor.white])
+        (text as NSString).draw(at: CGPoint(x: 12, y: 7), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 17), .foregroundColor: NSColor.white])
         NSGraphicsContext.restoreGraphicsState(); return c.makeImage()! }
 
     /// Fifteen pictures a second.

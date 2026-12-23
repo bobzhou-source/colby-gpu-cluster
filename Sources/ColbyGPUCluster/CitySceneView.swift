@@ -1311,6 +1311,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
+            if CityEngine.chosen { world.watch(feeder.life.road) }
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
                                             reduceMotion: reduceMotion, preview: choice, lod: CityEngine.chosen ? nil : lod)
@@ -1813,7 +1814,9 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset() }
+        feed.road = life.road
         let changes = feed.update(input), targets = feed.targets
+        life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval)
         // New models are unpacked here, before the main thread meets them.
         box.withLockUnchecked { b in b.walls.note(changes); return b.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }

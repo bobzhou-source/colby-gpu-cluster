@@ -176,6 +176,7 @@ final class Movers {
             if m.kind == .foot || m.kind == .paw { b.landed = b.landed || known && !b.isStill && m.isStill }
             else if !known || b.isStill && !m.isStill && b.out == 0 && b.aboard == 0 { b.aboard = m.isStill || !b.isCar ? 0 : 1 + Int32(Keyed.mix(m.id) & 1) }
             b.isStill = m.isStill
+            if b.wear.isTipped { b.half.y = m.tall / 2; b.tall = m.half.y * 2 } // on its side
             if known, simd_distance(b.road, m.at) < max(Self.jump, 2 * Float(steps)) { b.to = m.at; b.toward = m.heading; b.left = left }
             else { b.road = m.at; b.to = m.at; b.heading = m.heading; b.toward = m.heading; b.left = 0; b.velocity = .zero; b.at = m.at }
             spare[n] = b; n += 1

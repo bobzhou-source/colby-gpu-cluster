@@ -1,0 +1,84 @@
+import AppKit
+import os
+@testable import VoxelEngine
+@testable import WorldSim
+import XCTest
+import simd
+@testable import ColbyGPUCluster
+
+/// The real city with its traffic and its people in one space.
+@MainActor final class OneSpaceCityTests: XCTestCase {
+    /// The city as the app runs it, with a clock turned by hand: traffic hears where people stand, people hear where the cars are.
+    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, sample: CityPalette.Sample
+        let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, listens = true
+        var life: SimDriver { feeder.life }
+        @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
+            scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
+            feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
+        @MainActor func frame() -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: showcase, demo: true) }
+        @MainActor func tell() { if listens { old.watch(life.road) }
+            feeder.step(.init(scape: scape, paths: paths, frame: frame(), sample: sample, stages: old.stages, date: start + t, density: density, pulse: nil)) }
+        /// A thirtieth of a second. The traffic is told about twelve times a second.
+        @MainActor func beat() { t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp() }
+        @MainActor func open(_ solids: SolidWorld? = nil) throws -> CrowdWorld { tell(); life.show(); life.catchUp()
+            return try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld) } }
+
+    /// Ten minutes of an ordinary day.
+    func testNobodyIsInsideACar() throws {
+        let city = try City(), world = SolidWorld(); city.feeder.populate(world); let w = try city.open(), c = w.store.columns
+        var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, went: Float = 0, cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
+        let people = w.population
+        for n in 0..<18_000 { city.beat(); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
+            for case let .edit(id, e) in w.events { XCTFail("the quiet city was damaged at \(n): \(id) \(e)") }
+            guard n % 10 == 0, n > 60 else { continue }; looks += 1
+            for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isCar, !b.isStill else { continue }
+                cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
+                if b.isBlocked { met += 1 } }
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
+                w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
+                    let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; print("ONE inside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
+        print("ONE ten minutes, listening \(city.listens): \(cars.count) cars went \(went), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)")
+        XCTAssertEqual(inside, 0); XCTAssertEqual(w.population, people)
+    }
+
+    /// TEST SCENARIO, NOT CLUSTER DATA. Pictures: a street of an ordinary day, a car that an outbreak invented here has caught, a giant called for the picture.
+    func testPicturesOfOneSpace() throws {
+        guard let folder = ProcessInfo.processInfo.environment["CGC_ONE_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_ONE_OUT") }
+        let out = URL(fileURLWithPath: folder), parts = Set((ProcessInfo.processInfo.environment["CGC_ONE_PARTS"] ?? "street,car,giant").split(separator: ",").map(String.init)), stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
+        let size = CGSize(width: 560, height: 380), scale: CGFloat = 2
+        func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String) throws {
+            city.density = zoom * scale; city.tell(); stage.apply(city.feeder.take())
+            let flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
+            var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
+            let scene = EngineScene(frame: city.frame(), date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette,
+                                    ground: try XCTUnwrap(CityGroundPlate.render(request)), camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
+            var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
+            let picture = try XCTUnwrap(image); try CityRenderHarness.save(note.isEmpty ? picture : BattleCityTests.stamped(picture, note), to: out.appendingPathComponent(name + ".png")) }
+
+        let city = try City(); city.feeder.populate(stage.world); let w = try city.open(); for _ in 0..<300 { city.beat() }
+        let c = w.store.columns
+        /// How many people are near each car on its way.
+        func crowded(_ k: Int, _ r: Float) -> Int { let b = w.movers.bodies[k]; return (0..<w.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.posture[$1] != .working && simd_distance(c.place[$1], SIMD2(b.at.x, b.at.y)) < r ? 1 : 0) } }
+        func moving() -> [Int] { (0..<w.movers.count).filter { w.movers.bodies[$0].kind == .car && !w.movers.bodies[$0].isStill } }
+        if parts.contains("street") { var best = 0, seen = 0
+            for n in 0..<2400 { city.beat(); guard n % 30 == 0 else { continue }
+                for k in moving() { let near = crowded(k, 7), b = w.movers.bodies[k]; if near + (b.isBlocked ? 20 : 0) > best + 2, seen < 8 { best = near + (b.isBlocked ? 20 : 0); seen += 1; print("ONE street \(near) people, blocked \(b.isBlocked) at \(b.at)"); try shot(city, b.at, 11, "street-\(seen)", ""); break } } } }
+        if parts.contains("car") { let note = "TEST SCENARIO: this outbreak is invented"
+            // Zombies on the road ahead of a few cars.
+            let picked = moving().sorted { crowded($0, 14) > crowded($1, 14) }.prefix(5).map { w.movers.bodies[$0] }
+            for b in picked { let p = b.world([b.half.x + 5, 0]); print("ONE outbreak ahead of a \(b.kind) at \(b.at)"); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 45)) }
+            var taken: [String: Int] = [:]
+            for n in 0..<4500 { city.beat()
+                func take(_ name: String, _ p: SIMD3<Float>, _ zoom: CGFloat = 15) throws { guard taken[name, default: 0] < 3 else { return }; taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, p, zoom, "\(name)-\(taken[name]!)", note) }
+                for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car != 0, let m = w.movers.index(s.car) else { continue }; let b = w.movers.bodies[m]
+                    if s.stage == .hauling, s.fists > 0, [50, 95].contains(s.work) { try take("dragged", b.at) } }
+                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b.at) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { try take("ridden", b.at) } else if b.held > 40, b.horde > 6 { try take("held", b.at) } } }
+                if n % 900 == 0 { print("ONE \(Int(city.t)) s: \(w.movers.tally) \(w.windows.tally), stops \(city.life.road.stops.count), worn \(city.life.road.cars.count)") } }
+            print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
+        if parts.contains("giant") { city.showcase = .kaijuBeam; var seen = 0, was = w.movers.tally.crushed
+            for n in 0..<3600 where seen < 6 { city.beat(); guard let k = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }) else { continue }; let b = w.movers.bodies[k]
+                if n == 30 { city.life.play(.outbreak(at: b.at + SIMD3(b.heading.x, b.heading.y, 0) * 5, count: 120)) }
+                if w.movers.tally.crushed > was || n % 600 == 500 { was = w.movers.tally.crushed; seen += 1; print("ONE giant at \(b.at), \(w.movers.tally)"); try shot(city, b.at, 7, "giant-\(seen)", "TEST SCENARIO: this giant and outbreak are called for the picture") } } }
+    }
+}
