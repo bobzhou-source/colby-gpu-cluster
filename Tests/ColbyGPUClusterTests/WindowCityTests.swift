@@ -29,7 +29,7 @@ import simd
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
             feeder.step(input(t)); stage.apply(feeder.take())
-            let p = s.site.pane.at, flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
+            let p = s.site.pane.at, flat = IsoProjection.project(p + SIMD3(0, 0, 0.2)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
             let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
             var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
             let scene = EngineScene(frame: frame(t), date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
@@ -38,9 +38,12 @@ import simd
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: t); usleep(40_000) }
             try CityRenderHarness.save(try XCTUnwrap(image), to: out.appendingPathComponent(name + ".png"))
             print("WINDOW \(name) at \(String(format: "%.1f", t)) s: \(s.stage), \(s.look), out \(s.out), work \(s.work), \(s.fists) at it, sill \(p.z - s.foot.z) up") }
-        var taken: [String: Int] = [:]
+        // Nothing stands between the window and the eye.
+        func isSeen(_ s: Site) -> Bool { let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz)); return [Float(0.35), 0.9].allSatisfy { d in let p = s.point(d, 0, 0.3); return w.frame.solids.trace(from: p, to: p + eye * 60) == nil } }
+        var taken: [String: Int] = [:], shot = Set<SIMD3<Float>>()
         for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
-            if n == 60 { print("WINDOW \(w.windows.book.sites.count) windows known") }
+            if n == 60 { let seen = w.windows.book.sites.filter { w.staff[Int($0.machine)].inside > 0 && isSeen($0) && w.frame.solids.support($0.point(1.2)).z > $0.pane.at.z - 0.9 }; print("WINDOW \(w.windows.book.sites.count) windows known, \(seen.count) of them low and in plain view")
+                for s in stride(from: 0, to: seen.count, by: max(1, seen.count / 6)) { let p = seen[s].point(1.4); life.play(.outbreak(at: [p.x, p.y, w.frame.solids.support(p).z], count: 30)) } }
             for k in 0..<Windows.most { let s = w.windows.slots[k]; var name: String?
                 switch s.stage {
                 case .hanging where s.look == .cracked && s.work > 100: name = "hanging"
@@ -53,7 +56,7 @@ import simd
                 case .left where s.look == .boarded: name = "boarded"
                 case .left where s.look == .broken: name = "broken"
                 default: break }
-                if let name, taken[name, default: 0] < 3 { taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
+                if let name, taken[name, default: 0] < 3, isSeen(s.site), !shot.contains(s.site.pane.at) || taken[name] == nil { shot.insert(s.site.pane.at); taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
             if taken["pulled", default: 0] == 3, taken.count == 9 || n > 2400 { break } }
         print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0)
     }
