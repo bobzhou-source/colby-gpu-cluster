@@ -68,7 +68,7 @@ extension Life {
             if l > 1e-6 { q.front = simd_normalize(q.front * 0.4 + pull / l * 0.6 + SIMD2(1e-5, 0)) }
             // Give ground when they are nearly on us and too many to stop, or when shot at from the side.
             if q.bound == 0, close > Int(q.count) * 2 || q.flanked == 1, let next = retreat(f, at, q) {
-                q.anchor = next; q.bound = 40; q.half = 0; q.moves += 1
+                q.anchor = next; q.bound = 40; q.half = 0; q.moves &+= 1
             }
         }
         if all == 0 || close == 0 && Int(q.seeing) * 4 < Int(q.count), sides.isAwake, case let i = lead(s), sides.group(i, f.c.generation[i]) != nil {

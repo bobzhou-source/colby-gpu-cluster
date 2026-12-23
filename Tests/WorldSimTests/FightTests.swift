@@ -334,6 +334,13 @@ final class SquadTests: XCTestCase {
         b.step(60); XCTAssertGreaterThan(b.life.squads[0].moves, 0, "shot at from behind and stayed")
     }
 
+    /// The count of moves begins again after the last number there is.
+    func testASquadMayMoveMoreOftenThanItsCounterCounts() {
+        let a = Arena(); for k in 0..<6 { a.put(.rifle, 60, 48 + Float(k) * 0.6) }; a.step(5); for s in 0..<a.life.squadCount { a.life.squads[s].moves = .max }
+        for k in 0..<150 { a.put(.zombie, 70 + Float(k % 10) * 0.5, 44 + Float(k / 10) * 0.7) }
+        a.step(300); XCTAssertLessThan(a.life.squads[0].moves, 100, "nobody moved, or nothing was counted")
+    }
+
     func testCiviliansRunFromTheShooting() {
         let a = Arena(); a.w.addSpot([20, 50, 0]); a.w.addSpot([100, 50, 0]); a.w.addSpot([180, 50, 0])
         for k in 0..<60 { let i = a.put(.civilian, 70 + Float(k % 10), 47 + Float(k / 10)); a.c.goal[i] = 1 }
