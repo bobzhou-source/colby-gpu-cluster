@@ -539,9 +539,10 @@ final class Windows {
         w.life.cut(s.site.pane.instance, .restore(fraction: 1))
     }
 
-    /// Nobody stays halfway through a window: before time is skipped, and when the theatre is over.
+    /// Nobody stays on a wall or halfway through a window: before time is skipped, and when the theatre is over.
     func release(_ f: Frame, _ w: CrowdWorld) {
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && w.life.isOnWall(f, i) && !RoofView.isUp(f.c.goal[i]) { let p = f.c.place[i]
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && w.life.minds[i].act == .climb { let p = f.c.place[i]
+            if RoofView.isUp(f.c.goal[i]) { f.c.goal[i] = Store.none }
             f.c.height[i] = f.solids.support([p.x, p.y, f.c.height[i] + 0.3]).z; f.c.flags[i].remove(.limp); f.c.posture[i] = .standing; w.life.dismiss(f, i); f.settle(i) }
         guard used > 0 else { return }
         for k in 0..<Self.most where slots[k].isBusy { drop(f, w, k) }

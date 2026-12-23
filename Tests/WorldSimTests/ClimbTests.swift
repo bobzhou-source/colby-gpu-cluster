@@ -58,6 +58,17 @@ final class ClimbTests: XCTestCase {
             XCTAssertNotEqual(c.posture[i], .working); if c.posture[i] == .working { return } }
     }
 
+    /// The city was out of sight for a few seconds while the horde hung on the walls, one of the residents among them.
+    func testNobodyHangsOnTheWallAfterTimeIsSkipped() {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns, input = SimInput(truth: t), k = siege(w, box, t, 250); var up: [Int] = []
+        for _ in 0..<2700 where up.count < 4 { step(w, box, input); up = climbers(w).filter { c.height[$0] > w.life.minds[$0].post.y + 1.5 } }
+        XCTAssertGreaterThanOrEqual(up.count, 4); guard let first = up.first else { return }; c.home[first] = UInt16(k)
+        let ids = up.map { w.store.id($0) }; w.wake(after: 5, input: input)
+        for id in ids where w.store.contains(id) { let i = Int(id.index); XCTAssertNotEqual(c.posture[i], .working)
+            XCTAssertLessThan(c.height[i] - box.support([c.place[i].x, c.place[i].y, c.height[i] + 0.3]).z, 0.4, "hangs in the air") }
+        for _ in 0..<90 { step(w, box, input) }
+    }
+
     func testTheSameClimbOnAnyNumberOfThreads() {
         let boxes = (0..<3).map { _ in BoxWorld() }, worlds = zip(boxes, [1, 2, 4]).map { world($0, threads: $1) }, t = town(boxes[0]); var seen = 0
         for (b, w) in zip(boxes, worlds) { _ = siege(w, b, t, 150) }
