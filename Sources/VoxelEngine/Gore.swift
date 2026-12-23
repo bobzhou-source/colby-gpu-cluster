@@ -36,6 +36,9 @@ struct GoreThrow: Equatable {
     var bit: Bit { Bit(rawValue: what.x & 255)! }
 }
 
+/// World units to the projected plane, as projectWorld in the shaders.
+private func projected(_ p: SIMD3<Float>) -> SIMD2<Float> { SIMD2((p.x - p.y) * 5.5 + 250, (p.x + p.y) * 3.4 - p.z * 5.5 + 30) }
+
 /// Blood, shots, splinters, smoke and fire, and the marks they leave. Bits and stains live in rings on the GPU and the oldest are replaced, so a battle never costs more
 /// than a full ring. The simulation's thread says what happened; drawing copies the newest throws and nothing else. When a fight is long over all of it is given back.
 public final class Gore: @unchecked Sendable {
