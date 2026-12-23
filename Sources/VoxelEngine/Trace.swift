@@ -77,7 +77,10 @@ struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = 
 
 public final class EngineRenderer: VoxelRenderer {
     private enum Need { static let trace: UInt8 = 1, sun: UInt8 = 2, light: UInt8 = 4, bare: UInt8 = 8, now: UInt8 = 16 } // bare: no picture at all yet; now: something would be missing if it had to wait
-    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; public let crowd: CrowdSteps; private let answers: EngineQuery, volumes: VolumesPass, crowdPass: CrowdPass; var passes: [EnginePass] = []
+    let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; public let crowd: CrowdSteps
+    /// Blood, shots and blasts. Whoever steps the simulation tells it what happened.
+    public let gore: Gore
+    private let answers: EngineQuery, volumes: VolumesPass, crowdPass: CrowdPass; var passes: [EnginePass] = []
     private let pipes: [String: MTLComputePipelineState], over: MTLRenderPipelineState, arena: FrameArena, builder = DispatchQueue(label: "voxel.lists", qos: .userInitiated), lock = NSLock()
     // The kept surface and its lit picture.
     private var view: View?, rays, spare, layer: MTLBuffer?, picture, bolt: MTLTexture?, torus = SIMD2<Int>.zero, needs: [UInt8] = [], moverTiles: [SIMD2<Int>] = []
@@ -105,7 +108,7 @@ public final class EngineRenderer: VoxelRenderer {
         let lib = try library ?? device.makeLibrary(source: ShaderSource.world(), options: nil); var p: [String: MTLComputePipelineState] = [:]; for n in ["traceView", "traceSun", "traceMovers", "reproject", "confirmSky", "lightTiles"] { p[n] = try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }; pipes = p
         let d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "pictureCorner"); d.fragmentFunction = lib.makeFunction(name: "pictureOver"); let c = d.colorAttachments[0]!; c.pixelFormat = Self.format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store); volumes = try VolumesPass(device: device, library: lib, format: Self.format)
-        crowdPass = try CrowdPass(device: device, library: lib, format: Self.format); crowd = crowdPass.steps
+        crowdPass = try CrowdPass(device: device, library: lib, format: Self.format); crowd = crowdPass.steps; gore = try Gore(device: device, library: lib, format: Self.format)
         passes = [try WaterPass(device: device, library: lib, format: Self.format), volumes, try WeatherPass(device: device, library: lib, format: Self.format)] }
 
     /// The world's shaders, compiled from source. Slow the first time on a Mac: call it off the main thread.
@@ -121,10 +124,10 @@ public final class EngineRenderer: VoxelRenderer {
         return crowdPass.pick(at, pixel: Float(1 / (camera.scale * camera.displayScale)), behind: scene).flatMap { hit in place(ofRow: hit.row, generation: hit.generation).map { (hit.row, hit.generation, $0) } } }
     /// Where a person is in the newest step on screen; nil once somebody else has the row or nobody.
     public func place(ofRow row: Int, generation: UInt8) -> SIMD3<Float>? { guard let step = crowd.held() else { return nil }; defer { crowd.finished(nil, step) }
-        guard row >= 0, row < step.count else { return nil }; let b = step.rows[row]; return b.generation == generation && b.flags & 1 == 0 ? SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64 : nil }
+        guard row >= 0, row < step.count else { return nil }; let b = step.rows[row]; return b.generation == generation ? SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64 : nil }
     /// For logs: aims at the chest of up to 200 people in view and says whom the click finds.
     public func pickCheck(camera: Camera) -> String { guard let step = crowd.held() else { return "nobody" }; defer { crowd.finished(nil, step) }; var aimed = 0, right = 0, other = 0
-        for (row, b) in step.rows.enumerated() where b.generation != 0 && b.flags & 1 == 0 && aimed < 200 { let p = SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64, q = Extent(low: p * texels, high: p * texels).projected.low
+        for (row, b) in step.rows.enumerated() where b.generation != 0 && aimed < 200 { let p = SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64, q = Extent(low: p * texels, high: p * texels).projected.low
             let at = CGPoint(x: CGFloat(q.x) * camera.scale + camera.translation.width, y: CGFloat(q.y - 20 * 5.5 / texels) * camera.scale + camera.translation.height); guard at.x > 4, at.y > 4, at.x < camera.viewport.width - 4, at.y < camera.viewport.height - 4 else { continue }
             aimed += 1; if let hit = pickCrowd(at, camera: camera) { if hit.row == row { right += 1 } else { other += 1 } } }
         return "aimed at \(aimed) in view: \(right) found, \(other) somebody in front, \(aimed - right - other) hidden or missed" }
@@ -141,10 +144,10 @@ public final class EngineRenderer: VoxelRenderer {
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
     private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0, thinned = false
-    public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep() }
+    public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
-        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count), levels due \(world.due), unmarked \(marks.count)" }
     var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !answers.isBusy && !waiting && lists.cells != nil }
@@ -315,16 +318,17 @@ public final class EngineRenderer: VoxelRenderer {
         let changed = traced + bare, touched = list(changed), context = PassContext(commands: commands, frame: F, scene: scene.0, sceneOffset: scene.1, resources: resources, rays: rays!, layer: layer!, tiles: tb, tilesOffset: to, sky: world.sky, time: time, viewport: v.size / v.side, traced: touched.0, tracedOffset: touched.1, tracedCount: changed.count); if !changed.isEmpty { for p in passes { p.afterTrace(context) } }
         if !order.isEmpty { let t = list(order), a = block.put(run), b = block.put(movers); pass("traceMovers", order.count) { tiled($0, t); $0.setBuffer(layer, offset: 0, index: 5); $0.setBuffer(a.0, offset: a.1, index: 6); $0.setBuffer(b.0, offset: b.1, index: 7) } }
         if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; var sky = world.table.values; if !bakeLightning { sky[SkyTable.flashField].x = 0 }; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); sky.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1); e.setTexture(bolt, index: 2); var half: UInt32 = thin ? 1 : 0; e.setBytes(&half, length: 4, index: 9) } }
+        gore.land(context, pixel: v.sample * Float(v.side), block); let among: ((MTLRenderCommandEncoder) -> Void)? = gore.isLive ? { [gore, world] in gore.fly(context, $0, world.table) } : nil
         let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = target; d.colorAttachments[0].loadAction = .load; d.colorAttachments[0].storeAction = .store
         func over(_ name: String, _ body: (MTLRenderCommandEncoder) -> Void) { let e = commands.render(name, d)!; body(e); e.endEncoding() }
         func lay(_ p: EnginePass) { over("\(type(of: p))") { p.overPicture(context, $0) } }
         func drawPicture(_ e: MTLRenderCommandEncoder) { e.setRenderPipelineState(self.over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); var k = sharp; e.setFragmentBytes(&k, length: 4, index: 1); e.setFragmentTexture(picture, index: 0); e.setFragmentTexture(bolt, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
         // People stand over the lit picture and the water, under smoke and rain. Their poses are traced on their own, so no tile is retraced for them.
         var crowdMissing = false
-        if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block); passes.dropFirst().forEach(lay) }
-        else if crowd.isEmpty { over("picture") { e in drawPicture(e); for p in passes { p.overPicture(context, e) } } }
-        else { over("picture") { e in drawPicture(e); passes[0].overPicture(context, e) }
-            crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block)
+        if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); if gore.isLive { over("gore") { gore.paint(context, $0, world.table) } }; crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among); passes.dropFirst().forEach(lay) }
+        else if crowd.isEmpty, !gore.isLive { over("picture") { e in drawPicture(e); for p in passes { p.overPicture(context, e) } } }
+        else { over("picture") { e in drawPicture(e); passes[0].overPicture(context, e); gore.paint(context, e, world.table) }
+            crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among)
             over("air") { e in for p in passes.dropFirst() { p.overPicture(context, e) } } }
         phase("encode")
         // 7. Learn what a tile costs, so the next frame can keep its budget.
@@ -340,7 +344,7 @@ public final class EngineRenderer: VoxelRenderer {
         report.refining = waiting || mending || sunMoved || unsharp || again || world.due > 0 || !marks.isEmpty || world.bodies.contains(where: \.listed)
         report.unfinished = Float(all.count { let i = at($0); return needs[i] != 0 || !blocky.isEmpty && blocky[i] }) / Float(max(1, all.count))
         if world.due > 0 || !marks.isEmpty { report.unfinished = max(report.unfinished, 0.01) } // how much of the view these will touch is not known yet
-        report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
+        report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || gore.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
         phase("report"); report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
     /// Is a body whose picture or shadow is in view not at the level it was asked for? A level the pool has no room for does not count: the picture is as sharp as it can be.
