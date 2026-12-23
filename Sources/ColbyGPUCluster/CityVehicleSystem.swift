@@ -1867,10 +1867,6 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
   private func facing(_ at: CGFloat) -> CGVector { let leg = lane, h = leg.tangent(at)
     return leg.reversing ? h.cityScaled(-1) : h }
   var heading: CGVector { yaw.map { .init(dx: cos($0), dy: sin($0)) } ?? facing(s) }
-  /// Whether a car that keeps this bearing still looks as if it drives along its lane: one drawn step off in a bend, none on a straight.
-  fileprivate func follows(_ bearing: CGVector) -> Bool { let course = facing(s)
-    return lane.curvature != 0 ? abs(bearing.turn(to: course)) <= 2 * .pi / CGFloat(CityVoxelStack.directions.count)
-      : CityVehicleHeading(direction: bearing) == CityVehicleHeading(direction: course) }
   var finished: Bool { !path.loops && distance >= path.length }
   var station: CGFloat { lane.origin + s }
   func pose(_ ahead: CGFloat) -> (CGPoint, CGVector) { if ahead > 0, !finished, ahead < lane.length - s { return (lane.point(s + ahead), facing(s + ahead)) }
@@ -2916,20 +2912,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
               i != j && candidate.conflicts(with: cars[j], entering: false, at: q, otherAt: nearby.positions[j])
             } || (!limits[i].originOverlap && obstacles.gap(candidate, at: q, heading: candidate.heading).overlap)
           }
-          var conflict = blocked(c)
-          if conflict, CityVehicleHeading(direction: c.heading).angle != CityVehicleHeading(direction: cars[i].heading).angle {
-            // One 22.5° sprite turn sweeps more corner clearance than a substep
-            // translates. Keep the old bearing until there is room to steer;
-            // never advance either hull through real traffic to finish a turn,
-            // and never slide along the lane sideways: wait for the room instead.
-            let old = cars[i].heading
-            if c.follows(old), !nearby.contains(near: q, radius: 4, where: { j in
-              i != j && c.hits((q, c.heading), cars[j], (nearby.positions[j], cars[j].heading))
-            }) {
-              c.yaw = atan2(old.dy, old.dx)
-              conflict = blocked(c)
-            }
-          }
+          // A car that cannot face the leg it is about to drive has not moved (Lane.advance turns it in place), so whatever is in the way stops it until there is room.
+          let conflict = blocked(c)
           if conflict { c = cars[i]
             (c.speed, c.brake) = (0, 0.25)
           } else { nearby.positions[i] = q } }
