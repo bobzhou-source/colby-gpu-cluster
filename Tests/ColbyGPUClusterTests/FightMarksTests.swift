@@ -41,7 +41,7 @@ final class FightMarksTests: XCTestCase {
             XCTAssertEqual(Set(seen).count, 5, "\(k)"); var clean = body(k, .down); clean.phase = 0; XCTAssertEqual(seen[0], try figure(clean), "\(k) lies whole until somebody eats")
             XCTAssertLessThan(try XCTUnwrap(boxes[seen[4]]?.map(\.high.z).max()), 12) }
         var crawler = body(.zombie, .crawling); crawler.look = 3 << 8; let whole = try figure(crawler); crawler.flags = Part.leftLeg.mark; XCTAssertEqual(try figure(crawler), whole); crawler.flags = legs; XCTAssertNotEqual(try figure(crawler), whole)
-        XCTAssertEqual(Set(try (0..<8).map { var b = body(.zombie); b.look = $0 << 8; return try figure(b) }).count, 8)
+        XCTAssertEqual(Set(try (UInt16(0)..<8).map { var b = body(.zombie); b.look = $0 << 8; return try figure(b) }).count, 8)
         XCTAssertNotEqual(try figure(body(.zombie, .feeding)), try figure(body(.zombie))) }
 
     func testFireNeedsACharredHoleOrTheBurnt() { var marks = FightMarks(), rows = [body(.zombie)]
