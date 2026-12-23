@@ -1,4 +1,3 @@
-import ImageIO
 import Metal
 import XCTest
 import simd
@@ -65,13 +64,4 @@ final class GoreTests: XCTestCase {
             func middle(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
             for (k, side) in ["peace", "war"].enumerated() { let names = Set(gpu[k].map(\.name)).sorted(); print("GORE COST \(scale) \(side): main thread \(String(format: "%.3f", middle(cpu[k]))) ms; GPU " + names.map { n in "\(n) \(String(format: "%.3f", middle(gpu[k].filter { $0.name == n }.map(\.ms))))" }.joined(separator: ", ")) }
             print("GORE COST \(scale) holds \(war.engine.gore.counts)") } }
-
-    /// Only for looking: every burst on its own piece of street. CGC_GORE_OUT names a folder.
-    func testSheet() throws { guard let out = ProcessInfo.processInfo.environment["CGC_GORE_OUT"] else { throw XCTSkip("for looking") }
-        for (name, kinds) in [("blood", [.spray, .stump, .pool, .smear, .drip]), ("impacts", [.stone, .wood, .metal, .glass, .soil, .water]), ("fire", [.shot, .casing, .dust]), ("blast", [.blast])] as [(String, [Burst.Kind])] {
-            for night in [false, true] { let s = try Street(scale: 3.4, width: 1280, height: 800); if night { s.sky.night = 1; s.engine.apply([.sky(s.sky)]) }; s.settle()
-                for (i, k) in kinds.enumerated() { let f = Float(i) - Float(kinds.count - 1) / 2; for n in 0..<(k == .spray ? 3 : 1) { s.engine.gore.add([Burst(k, at: SIMD3(1.2 + f * 1.8, 5.2 - f * 1.8 + 0.01 * Float(n), k == .pool || k == .smear ? 0.3 : 0.75), along: k == .casing ? SIMD3(0.5, 0.5, 1.5) : SIMD3(1.6, -0.4, 0), normal: k.rawValue >= Burst.Kind.stone.rawValue && k.rawValue <= Burst.Kind.glass.rawValue ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1), force: k == .blast ? 3 : 1, dark: false)], at: s.time, over: 0) } }
-                var t = 0.0; for at in [0.03, 0.12, 0.3, 0.8, 2.0, 12.0] { while t < at - 0.001 { let d = min(at - t, 0.1); s.frame(d); t += d }; try save(s, "\(out)/\(name)-\(night ? "night" : "day")-\(at).png") } } } }
-    private func save(_ s: Street, _ path: String) throws { var p = s.picture; let c = CGContext(data: &p, width: s.width, height: s.height, bitsPerComponent: 8, bytesPerRow: s.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-        let d = try XCTUnwrap(CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)); CGImageDestinationAddImage(d, c.makeImage()!, nil); XCTAssertTrue(CGImageDestinationFinalize(d)) }
 }
