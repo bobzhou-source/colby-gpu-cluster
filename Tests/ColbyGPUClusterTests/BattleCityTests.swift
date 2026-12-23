@@ -70,7 +70,7 @@ import simd
                     wrong += 1; if wrong < 5 { print("BATTLE wrong at \(t): \(m), measured \(z) and \(s)") } } } }
         if pulse != nil, let w = crowd { // The soldiers have some way to go. The film begins where the first shots fall.
             var first: SIMD3<Float>?, near: [SIMD3<Float>] = [], busy = Set<Int>(), told = false
-            while from < 240, near.count < 12 || from < (Double(ProcessInfo.processInfo.environment["CGC_BATTLE_FROM"] ?? "") ?? 20.1) { from += 1.0 / 30; advance(to: from)
+            while from < 240, near.count < 12 || from < (Double(ProcessInfo.processInfo.environment["CGC_BATTLE_FROM"] ?? "") ?? 20.1) { from += 1.0 / 30; if Int((from * 30).rounded()) % 5 == 0 { old.watch(life.road); feeder.step(input(from)) }; advance(to: from)
                 for case let .shot(a, b, _) in w.events { near.append((a + b) / 2) }
                 // Rows are not used again within this while: whoever falls lies there for longer than it lasts, or is counted once more.
                 for i in 0..<w.store.rows where Life.isArmed(w.store.columns.kind[i]) && w.store.columns.flags[i].contains(.alive) && (w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(w.store.columns.kind[i]).magazine) { busy.insert(i) }
@@ -109,7 +109,7 @@ import simd
         return (camera, try XCTUnwrap(CityGroundPlate.render(request))) }
         var (camera, plate) = try look(zoom)
         func moment(_ t: Double) -> (EngineScene, CityEngineFeed.Input) {
-            let date = start + t, frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
+            old.watch(life.road); let date = start + t, frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
             return (EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette,
                                 ground: plate, camera: camera, band: ZoomBand(scale: camera.scale), viewport: size, scale: scale, selected: nil, tip: nil),
                     .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: zoom * scale, pulse: pulse)) }
@@ -168,7 +168,7 @@ import simd
                     let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, paletteBucket: 0, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
                     var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: close); request.unlit = true
                     let ground = try XCTUnwrap(CityGroundPlate.render(request)), RT = t + 2.0 / 30, date = start + RT
-                    let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
+                    old.watch(life.road); let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
                     let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
                     feeder.step(.init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: close * ss, pulse: pulse)); life.look(at: scene.closeUp); stage.apply(feeder.take())
                     // The same step three times: everybody, only the chosen one, nobody.

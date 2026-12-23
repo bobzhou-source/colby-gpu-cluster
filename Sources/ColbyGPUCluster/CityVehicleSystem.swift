@@ -1873,24 +1873,34 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
     var future = self
     future.advance(ahead)
     return (future.position, future.heading) }
+  /// Moves along the lane. A car turns at a bounded rate, so wherever its heading cannot yet face the leg it is about to drive — a sharp corner, the start of a replanned connector — it stops and turns in place instead of sliding sideways.
   mutating func advance(_ travel: CGFloat, dt: CGFloat? = nil, grip: CGFloat = 1) { let travel = min(travel, roadGap)
     guard travel > 0, !finished, !path.edges.isEmpty else { return }
     let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate * grip } ?? .infinity
     var left = dt == nil && path.loops ? CGFloat(Motion.cycle(Double(travel), period: Double(path.length))) : travel
-    var budget = maximum, moved: CGFloat = 0, shift = false
-    while left > 0 { let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
+    var budget = maximum, moved: CGFloat = 0, shift = false, dir = h
+    func face(_ target: CGVector) -> Bool { let need = dir.turn(to: target), angle = abs(need)
+      if angle <= budget + 1e-9 { budget = max(0, budget - angle); dir = target; return true }
+      let a = atan2(dir.dy, dir.dx) + (need < 0 ? -budget : budget); dir = .init(dx: cos(a), dy: sin(a)); budget = 0; return false }
+    while left > 0 {
+      if s >= lane.length { let reverse = lane.reversing
+        let next: Int, wrap: Bool
+        if edge + 1 < path.edges.count { (next, wrap) = (edge + 1, false) } else if path.loops { (next, wrap) = (0, true) } else { break }
+        let arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0)
+        if dt != nil { if moved > 0 { break }; if !face(arriving) { break } }
+        if wrap { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { edge = next }
+        (s, shift) = (0, dt != nil && reverse != lane.reversing)
+        if shift { break }
+        continue }
+      let target = facing(s)
+      if dt != nil, dir != target, !face(target) { break }
+      let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
       (s, distance, moved, budget) = (s + step, distance + step, moved + step, max(0, budget - step * k))
-      guard step == room else { break }
-      s = leg.length
-      let reverse = leg.reversing
-      if edge + 1 < path.edges.count { edge += 1 } else if path.loops { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { (distance, unused) = (path.length, left)
-        break }
-      (s, shift) = (0, dt != nil && reverse != lane.reversing)
-      if shift { break } }
+      if dt != nil { dir = facing(s) }
+      guard step == room else { break } }
     yaw = nil
-    if let dt { let target = facing(s)
-      if h != target { let angle = h.turn(to: target)
-        if abs(angle) > maximum + 1e-9 { yaw = atan2(h.dy, h.dx) + min(maximum, max(-maximum, angle)) } }
+    if let dt { let natural = facing(s)
+      if dir != natural { yaw = atan2(dir.dy, dir.dx) }
       speed = finished || shift ? 0 : moved / dt
     } }
   mutating func advance(toward limit: CityTrafficControl.Limit, dt: TimeInterval, grip: CGFloat = 1) {
@@ -2902,19 +2912,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
               i != j && candidate.conflicts(with: cars[j], entering: false, at: q, otherAt: nearby.positions[j])
             } || (!limits[i].originOverlap && obstacles.gap(candidate, at: q, heading: candidate.heading).overlap)
           }
-          var conflict = blocked(c)
-          if conflict, CityVehicleHeading(direction: c.heading).angle != CityVehicleHeading(direction: cars[i].heading).angle {
-            // One 22.5° sprite turn sweeps more corner clearance than a substep
-            // translates. Keep the old bearing until there is room to steer;
-            // never advance either hull through real traffic to finish a turn.
-            let old = cars[i].heading
-            if !nearby.contains(near: q, radius: 4, where: { j in
-              i != j && c.hits((q, c.heading), cars[j], (nearby.positions[j], cars[j].heading))
-            }) {
-              c.yaw = atan2(old.dy, old.dx)
-              conflict = blocked(c)
-            }
-          }
+          // A car that cannot face the leg it is about to drive has not moved (Lane.advance turns it in place), so whatever is in the way stops it until there is room.
+          let conflict = blocked(c)
           if conflict { c = cars[i]
             (c.speed, c.brake) = (0, 0.25)
           } else { nearby.positions[i] = q } }
@@ -2948,18 +2947,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
       guard crew.role.isVehicle, crew.air == nil, !wrecked.contains(crew.id) else { return nil }
       let p = crew.position(world.alpha)
-      var h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
-      // At alpha zero this is still the incoming pose, even when the controller
-      // has already moved to the next leg. Turn with the vehicle, not a tick early.
-      if crew.prevS == 0, crew.s > 0, world.alpha < 1 {
-        let returning = crew.phase == .returning
-        let index = crew.edge + (returning ? 1 : -1)
-        if crew.route.indices.contains(index), crew.route[index].length > 0 {
-          let prior = crew.route[index]
-          let incoming = returning ? prior.end.cityUnit(to: prior.start) : prior.tangent(prior.length)
-          h = incoming.turning(to: h, alpha: world.alpha)
-        }
-      }
+      // The heading follows the station it is drawn at, so it matches the way it moved this frame even across a corner.
+      let h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
       let parked = crew.phase == .idle || crew.phase == .onScene || crew.phase == .working
       let status = crew.phase == .idle ? "In compound" : crew.phase == .returning ? "Returning to compound" : parked ? "On scene" : "Responding"
       return Car(id: crew.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),

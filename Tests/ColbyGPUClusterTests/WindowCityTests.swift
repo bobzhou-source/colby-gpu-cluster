@@ -52,7 +52,7 @@ import simd
         for (k, b) in best.sorted(by: { $0.value.room > $1.value.room }).prefix(2) { print("WINDOW outbreak below the roof of \(k) at \(b.foot)"); life.play(.outbreak(at: b.foot, count: 60)) }
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
-            feeder.step(input(t)); stage.apply(feeder.take())
+            old.watch(life.road); feeder.step(input(t)); stage.apply(feeder.take())
             let p = s.site.pane.at, z = s.high ? zoom * 0.85 : zoom, flat = IsoProjection.project(p + SIMD3(0, 0, s.high ? -0.15 : 0.2)), camera = CityCamera(scale: z, translation: CGSize(width: size.width / 2 - flat.x * z, height: size.height / 2 - flat.y * z))
             let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: z), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
             var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: z); request.unlit = true
@@ -94,7 +94,7 @@ import simd
             let near = seated.min { abs($0.1.pane.at.z - z) < abs($1.1.pane.at.z - z) }!, up = near.1.pane.at.z - z
             return up < -0.5 ? "tooHigh(\(String(format: "%.1f", up)))" : up > 1.7 ? "below(\(String(format: "%.1f", up)))" : "inReach(\(String(format: "%.1f", up)))"
         }
-        for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
+        for n in 0..<3600 { beat(); if n % 15 == 0 { old.watch(life.road); feeder.step(input(t)); stage.apply(feeder.take()) }
             if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: SIMD2(s.point(Windows.hold).x, s.point(Windows.hold).y)).nonzeroBitCount }.max()! }
                 print("WINDOW \(high.count) further up; places on the wall 0, 1, 2, 3 at \((0...3).map { k in room.filter { $0 == k }.count })")
                 for k in 0..<w.staff.count where w.roofs.view.count[k] > 0 { print("WINDOW machine \(k): \(w.roofs.view.count[k]) roof places, \(w.roofs.view.prey[k]) on the roof, \(w.staff[k].inside) inside, door \(w.staff[k].door)") } }
