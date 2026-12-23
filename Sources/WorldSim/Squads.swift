@@ -195,7 +195,7 @@ extension Life {
         }
         guard let to else { return }
         watch(f, i, best); watch(f, best, i); minds[best].post = to; minds[i].stoop = 0; minds[best].stoop = 0; minds[best].burst = 0
-        begin(f, best, .dragging, 150); begin(f, i, .dragged, 0); minds[i].marks |= Mind.helped; tally.dragged += 1
+        begin(f, best, .dragging, 150); begin(f, i, .dragged, 0); tally.dragged += 1
     }
     /// Whether the one who pulls still does.
     func helper(_ f: Frame, _ i: Int) -> Bool { target(f, i).map { minds[$0].act == .dragging && Int(minds[$0].target) == i } ?? false }
@@ -210,7 +210,8 @@ extension Life {
         let c = f.c
         guard let j = target(f, i), minds[j].act == .dragged, Int(minds[j].target) == i else { minds[i].act = .none; minds[i].target = -1; return }
         let p = c.place[i], to = minds[i].post - p, far = simd_length(to), rope = p - c.place[j], l = simd_length(rope)
-        if done || far < 0.35 || l > 2.8 { minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
+        // Once is enough for anyone, but a rescue the horde broke off was none: only here does it count.
+        if done || far < 0.35 || l > 2.8 { minds[j].marks |= Mind.helped; minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
         order(f, i, l > 0.7 ? .zero : to / far * 0.75); c.posture[i] = .walking; if l > 0.05 { f.turn(i, -rope, 0.4) }
         order(f, j, l > 0.4 ? rope / l * min(1.1, (l - 0.4) * 5) : .zero); c.posture[j] = .pinned; if l > 0.05 { f.turn(j, rope, 0.3) }
     }

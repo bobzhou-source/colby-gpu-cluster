@@ -55,8 +55,9 @@ extension Life {
         let to = c.place[j] - p, far = simd_length(to)
         guard far < Self.whiff + 3, abs(c.height[j] - c.height[i]) < 0.8 else { leave(f, i); return }
         if minds[j].burst == Self.hauled, minds[j].target == Int32(i) { haul(f, w, i, j); return }
-        // Not on top of it: each stays on the side it came from.
-        if far > 0.4 { order(f, i, to / far * min(1.1, 0.3 + (far - 0.4) * 3)); c.posture[i] = .walking; f.turn(i, to, 0.4); return }
+        // Not on top of it: each stays on the side it came from. Once down it stays down while its arms still reach,
+        // or the least nudge from the crowd would have it up and walking again.
+        if far > (c.posture[i] == .feeding ? 0.55 : 0.4) { order(f, i, to / far * min(1.1, 0.3 + (far - 0.4) * 3)); c.posture[i] = .walking; f.turn(i, to, 0.4); return }
         order(f, i, .zero); c.posture[i] = .feeding; if far > 0.03 { f.turn(i, to, 0.4) }
         if minds[j].burst == Self.undecided { minds[j].burst = Self.settled; if draw(f, j, 14) % 3 == 0 { drag(f, i, j, away: far > 0.03 ? -to / far : f.facing(i)) } }
         if minds[i].clock > 0 { return }      // Looking up.
