@@ -335,25 +335,29 @@ final class FoeMap {
     /// Bodies in the cell: (armed of the city, horde, armed rivals, unarmed living).
     let count: UnsafeMutablePointer<SIMD4<UInt16>>
     let taken: UnsafeMutablePointer<UInt32>
-    /// See `Dread`: (nearest cell of the horde, bearing away, height of that cell's or `none`).
-    private let fears: UnsafeMutablePointer<SIMD4<Float>>, level: UnsafeMutablePointer<Float>; private var isFeared = false
+    /// See `Dread`: (nearest cell of the horde, bearing away, height of that cell's or `none`), first for the street, then for those
+    /// on walls and roofs; and the horde of each cell in the same two layers: (how many, height).
+    private let fears: UnsafeMutablePointer<SIMD4<Float>>, horde: UnsafeMutablePointer<SIMD2<Float>>; private var isFeared = false
     var dread: Dread { Dread(low: low, width: width, depth: depth, cells: fears, isThere: isFeared) }
     init(low: SIMD2<Float>, high: SIMD2<Float>) {
         self.low = low; width = Int(((high.x - low.x) / Life.mapCell).rounded(.up)); depth = Int(((high.y - low.y) / Life.mapCell).rounded(.up))
-        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth); fears = Life.zeroed(width * depth); level = Life.zeroed(width * depth)
+        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth); fears = Life.zeroed(2 * width * depth); horde = Life.zeroed(2 * width * depth)
     }
-    deinit { count.deallocate(); taken.deallocate(); fears.deallocate(); level.deallocate() }
-    var bytes: Int { width * depth * 32 }
+    deinit { count.deallocate(); taken.deallocate(); fears.deallocate(); horde.deallocate() }
+    var bytes: Int { width * depth * 60 }
 
     @inline(__always) func cell(_ p: SIMD2<Float>) -> SIMD2<Int> {
         let q = (p - low) / Life.mapCell
         return SIMD2(min(width - 1, max(0, Int(q.x))), min(depth - 1, max(0, Int(q.y))))
     }
     func build(_ f: Frame, _ minds: UnsafeMutablePointer<Mind>) {
-        count.update(repeating: .zero, count: width * depth)
+        count.update(repeating: .zero, count: width * depth); if isFeared { horde.update(repeating: .zero, count: 2 * width * depth) }
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && Life.isPerson(f.c.kind[i]) && (!f.c.flags[i].contains(.limp) || f.c.posture[i] == .climbing) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
-            if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1; level[k] = f.c.height[i] }
+            if f.traits[Int(f.c.kind[i].rawValue)].infected {
+                let e = RoofView.isUp(f.c.goal[i]) || f.c.posture[i] == .climbing ? width * depth + k : k
+                count[k].y &+= 1; horde[e] = [horde[e].x + 1, f.c.height[i]]
+            }
             else if Life.isArmed(f.c.kind[i]) { if minds[i].side == 2 { count[k].z &+= 1 } else { count[k].x &+= 1 } }
             else { count[k].w &+= 1 }
         }
@@ -361,22 +365,22 @@ final class FoeMap {
     }
     private func frighten() {
         let n = width * depth
-        if isFeared { fears.update(repeating: .zero, count: n); isFeared = false }
+        if isFeared { fears.update(repeating: .zero, count: 2 * n); isFeared = false }
         // First the sum of the ways away, and the nearest cell by its number; bearings at the end.
-        for k in 0..<n where count[k].y > 0 {
-            isFeared = true; let x = k % width, y = k / width, much = Float(min(12, count[k].y))
+        for h in 0..<2 * n where horde[h].x > 0 {
+            isFeared = true; let k = h % n, layer = h - k, x = k % width, y = k / width, much = min(12, horde[h].x)
             for v in max(0, y - Dread.reach)...min(depth - 1, y + Dread.reach) { for u in max(0, x - Dread.reach)...min(width - 1, x + Dread.reach) {
-                let d = SIMD2(Float(u - x), Float(v - y)), l2 = simd_length_squared(d), e = v * width + u; guard l2 <= Float(Dread.reach * Dread.reach) else { continue }
+                let d = SIMD2(Float(u - x), Float(v - y)), l2 = simd_length_squared(d), e = layer + v * width + u; guard l2 <= Float(Dread.reach * Dread.reach) else { continue }
                 let near = SIMD2(Float(Int(fears[e].w) % width), Float(Int(fears[e].w) / width)), own = SIMD2(Float(u), Float(v))
                 if fears[e].z == 0 || l2 < simd_length_squared(near - own) { fears[e].w = Float(k) }
                 let push = d * (much / (1 + l2 * l2.squareRoot())); fears[e].x += push.x; fears[e].y += push.y; fears[e].z += much
             } }
         }
         guard isFeared else { return }
-        for e in 0..<n {
+        for e in 0..<2 * n {
             guard fears[e].z > 0 else { fears[e].w = Dread.none; continue }
             let k = Int(fears[e].w), at = low + (SIMD2(Float(k % width), Float(k / width)) + 0.5) * Life.mapCell
-            fears[e] = SIMD4(at.x, at.y, atan2(fears[e].y, fears[e].x), level[k])
+            fears[e] = SIMD4(at.x, at.y, atan2(fears[e].y, fears[e].x), horde[e / n * n + k].y)
         }
     }
     @inline(__always) func foes(_ k: Int, of side: UInt8) -> Int {

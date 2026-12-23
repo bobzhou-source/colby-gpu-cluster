@@ -186,9 +186,9 @@ extension Frame {
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
         if RoofView.isUp(c.goal[i]) {
-            let up = dread.at(p, z)
             // The street under a low roof is not up here. Only a horde within reach of this floor.
-            if up.far < Dread.heard, abs(up.high - z) < Dread.onTheRoof {
+            let up = dread.at(p, z, within: Dread.onTheRoof)
+            if up.far < Dread.heard {
                 flags.remove(.lingering); posture = .running
                 return (alongEdge(p, z, up.away), trait.run * (0.72 + 0.5 * vigour))
             }
