@@ -12,6 +12,7 @@ extension Life {
 
     func melee(_ f: Frame, _ w: CrowdWorld) {
         for k in 0..<busyCount { let i = Int(busy[k]); act(f, w, i); if minds[i].has(Mind.legs) { creep(f, i) } }
+        invite(f)
         for k in 0..<armedCount where f.c.flags[Int(armed[k])].contains(.fighting) { shove(f, w, Int(armed[k])) }
         besiege(f, w)
     }
@@ -39,6 +40,7 @@ extension Life {
             f.turn(i, to, 0.4); order(f, i, to * 1.5); c.posture[i] = .striking
             if done { sink(f, w, i, j) }
         case .held: struggle(f, i)
+        case .feeding: feed(f, w, i)
         case .dragging: drag(f, i, done)
         case .dragged: if !(helper(f, i)) { release(f, i) }
         case .recover, .stagger, .shove:

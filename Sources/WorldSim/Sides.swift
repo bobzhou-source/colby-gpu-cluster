@@ -32,7 +32,8 @@ final class Sides {
     private var wounds: [Wound] = []
     /// Where the soldiers gather, the way there, and the way to where the horde is thickest.
     private(set) var camp: SIMD3<Float>?
-    private var home: GoalID?, quarry: GoalID?, thick: [SIMD3<Float>] = [], others: [SIMD3<Float>] = []
+    private(set) var quarry: GoalID?
+    private var home: GoalID?, thick: [SIMD3<Float>] = [], others: [SIMD3<Float>] = []
     private(set) var hordeCount = 0, campCount = 0
     /// While jobs are held: the doors the horde comes out of, and where the soldiers come up around them. Until the way to the doors
     /// is known the posts are still being chosen, for `patience` steps at most.

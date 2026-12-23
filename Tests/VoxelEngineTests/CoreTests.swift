@@ -21,17 +21,17 @@ final class CoreTests: XCTestCase {
         var slab = Instance(model: "slab", position: SIMD3(-2, -2, 0)); slab.flat = true; list.append(.put(1, slab)); var tower = Instance(model: "tower", position: SIMD3(1, 1, 0)); tower.tag = 77; list.append(.put(2, tower))
         for i in 0..<6 { list.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 3, 7, 0)))) }; list.append(.put(20, Instance(model: "tree", position: SIMD3(-5, 2, 0), yaw: 3))); return list }
 
-    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0
-        init(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ changes: [SceneChange], scale: CGFloat) throws { engine = try EngineRenderer(device: g.0, store: XCTUnwrap(BrickPool(device: g.0, bake: nil, cache: nil, megabytes: 24)), library: g.2); queue = g.1
-            let size = CGSize(width: 160, height: 140); camera = Camera(scale: scale, translation: CGSize(width: 80 - 260 * scale, height: 90 - 30 * scale), viewport: size, displayScale: 2)
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 280, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
+    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0, budget = 100.0
+        init(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ changes: [SceneChange], scale: CGFloat, size: CGSize = CGSize(width: 160, height: 140)) throws { engine = try EngineRenderer(device: g.0, store: XCTUnwrap(BrickPool(device: g.0, bake: nil, cache: nil, megabytes: 24)), library: g.2); queue = g.1
+            camera = Camera(scale: scale, translation: CGSize(width: size.width / 2 - 260 * scale, height: size.height / 2 + 20 - 30 * scale), viewport: size, displayScale: 2)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: Int(size.width) * 2, height: Int(size.height) * 2, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
         @discardableResult func frame(_ dt: Double = 1.0 / 60) -> FrameReport { time += dt; let c = queue.makeCommandBuffer()!, p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].storeAction = .store; c.makeRenderCommandEncoder(descriptor: p)!.endEncoding()
-            let r = engine.render(into: target, camera: camera, time: time, budget: 100, commands: c); c.commit(); c.waitUntilCompleted(); return r }
+            let r = engine.render(into: target, camera: camera, time: time, budget: budget, commands: c); c.commit(); c.waitUntilCompleted(); return r }
         func settle(file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<600 { if !frame(0.1).refining && engine.isSettled && !engine.world.bodies.contains(where: \.moving) { return }; usleep(1000) }; XCTFail("never settled: \(engine.unsettled)", file: file, line: line) }
-        var picture: [UInt32] { var p = [UInt32](repeating: 0, count: 320 * 280); target.getBytes(&p, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 280), mipmapLevel: 0); return p } }
+        var picture: [UInt32] { var p = [UInt32](repeating: 0, count: target.width * target.height); target.getBytes(&p, bytesPerRow: target.width * 4, from: MTLRegionMake2D(0, 0, target.width, target.height), mipmapLevel: 0); return p } }
 
     private func assertFresh(_ r: Rig, _ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ now: [SceneChange], _ what: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        r.settle(file: file, line: line); let fresh = try Rig(g, now, scale: r.camera.scale); fresh.camera = r.camera; fresh.engine.world.finishEdits(); fresh.settle(file: file, line: line)
+        r.settle(file: file, line: line); let fresh = try Rig(g, now, scale: r.camera.scale, size: r.camera.viewport); fresh.camera = r.camera; fresh.engine.world.finishEdits(); fresh.settle(file: file, line: line)
         XCTAssertEqual(zip(r.picture, fresh.picture).filter { $0 != $1 }.count, 0, "\(what): pixels differ from a fresh redraw", file: file, line: line) }
 
     func testMovingPanningAndRemovingEqualAFreshRedraw() throws { let g = try gear()
@@ -40,6 +40,24 @@ final class CoreTests: XCTestCase {
             r.engine.apply([.remove(20)]); for _ in 0..<12 { r.camera.translation.width -= 3; r.camera.translation.height += 2; r.frame() }
             var now = town().filter { if case .put(20, _) = $0 { return false }; return true }; for i in 0..<6 { now.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 2, 5.5, 0), yaw: 4))) }
             try assertFresh(r, g, now, "move, remove and pan at \(scale)"); XCTAssertNotEqual(r.picture, before) } }
+
+    /// Chores spread over many frames end in the same picture, and no frame on the way misses a body that stands still.
+    func testChoresSpreadOverFramesLeaveNoHoleAndNoTrace() throws { let g = try gear()
+        func post(_ i: Int, _ off: Float) -> Instance { Instance(model: "post", position: SIMD3(Float(i % 30) * 0.7 - 10 + off, Float(i / 30) * 0.7 - 10, 0)) }
+        let posts = (0..<900).map { SceneChange.put(UInt64(1000 + $0), post($0, 0)) }
+        // As few tiles a frame as it ever draws, so that whatever may wait does wait. Few bodies change place at a time, or as many as ever do.
+        for (scale, chore) in [(0.6, 0), (2.55, 0), (0.6, 50), (2.55, 50)] as [(CGFloat, Double)] { let r = try Rig(g, town() + posts, scale: scale, size: CGSize(width: 480, height: 400)); r.settle(); let before = r.picture; r.engine.blocks = false; r.engine.chore = chore; r.budget = 0
+            var spread = 0, worst = 0
+            func unlike(_ a: [UInt32], _ b: [UInt32]) -> Int { zip(a, b).filter { p, q in (0..<3).contains { abs(Int(p >> ($0 * 8) & 255) - Int(q >> ($0 * 8) & 255)) > 48 } }.count }
+            func step() { r.frame(0.1); if r.engine.world.due > 0 || r.engine.unsettled.contains("unmarked 0") == false { spread += 1 } }
+            // A hair's breadth: they all leave the kept picture and join it again, and it must look the same all along.
+            r.engine.apply((0..<900).map { .move(UInt64(1000 + $0), to: post($0, 0.0005).position, yaw: 0, duration: 0.05) })
+            var frames = 0; repeat { step(); worst = max(worst, unlike(before, r.picture)); frames += 1; usleep(500) } while frames < 2000 && (frames < 5 || !r.engine.isSettled || r.engine.world.bodies.contains(where: \.moving))
+            print("spread at \(scale), share \(chore): \(spread) of \(frames) frames had work left, at most \(worst) pixels unlike the still picture"); if chore == 0 { XCTAssertGreaterThan(spread, 5) }; XCTAssertLessThan(worst, 450)
+            // Then real changes, on the way while the view pans.
+            r.engine.apply((0..<300).map { .move(UInt64(1000 + $0), to: post($0, 0.3).position, yaw: 0, duration: 0) } + (300..<600).map { .remove(UInt64(1000 + $0)) }); for _ in 0..<12 { r.camera.translation.width -= 3; r.camera.translation.height += 2; step() }
+            let now = town() + (0..<300).map { .put(UInt64(1000 + $0), post($0, 0.3)) } + (600..<900).map { .put(UInt64(1000 + $0), post($0, 0.0005)) }
+            try assertFresh(r, g, now, "spread chores at \(scale)") } }
 
     func testDamageChangesPictureAndSolidityTogether() throws { let g = try gear(), r = try Rig(g, town(), scale: 2.55); r.settle(); let before = r.picture, hole = SIMD3<Float>(3.4, 3.1, 4)
         XCTAssertTrue(r.engine.query.isSolid(hole)); let blow = SceneChange.edit(2, .sphere(center: hole, radius: 0.6, char: false)); r.engine.apply([blow]); r.engine.world.finishEdits(); r.settle()
@@ -122,8 +140,8 @@ final class CoreTests: XCTestCase {
     func testCrowdShowsOnOpenGroundAndHidesBehindATower() throws { let g = try gear()
         for scale in [0.3, 0.6, 2.55] as [CGFloat] { let r = try crowded(g, scale: scale), empty = r.picture, traced = r.engine.tally.traced
             stand(r, 4.5, 0.5); finish(r); let k = scale * 2, foot = Extent(low: SIMD3(4.5, 0.5, 11 / 64) * texels, high: SIMD3(4.5, 0.5, 11 / 64) * texels).projected.low, x = CGFloat(foot.x) * k + r.camera.translation.width * 2, y = CGFloat(foot.y) * k + r.camera.translation.height * 2
-            let seen = r.picture.indices.filter { r.picture[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody on open ground at \(scale)")
-            let red = seen.filter { let c = r.picture[$0], (cr, cg) = (Int(c >> 16 & 255), Int(c >> 8 & 255)); return cr > cg * 2 }; XCTAssertFalse(red.isEmpty, "no red coat at \(scale)")
+            let shown = r.picture, seen = shown.indices.filter { shown[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody on open ground at \(scale)")
+            let red = seen.filter { let c = shown[$0], (cr, cg) = (Int(c >> 16 & 255), Int(c >> 8 & 255)); return cr > cg * 2 }; XCTAssertFalse(red.isEmpty, "no red coat at \(scale)")
             for i in seen { XCTAssertEqual(CGFloat(i % 320), x, accuracy: 9 * k + 3); XCTAssertEqual(CGFloat(i / 320), y - 2 * k, accuracy: 7 * k + 3) }
             stand(r, 0.5, 0.5); finish(r); XCTAssertEqual(zip(r.picture, empty).filter { $0 != $1 }.count, 0, "drawn through the tower at \(scale)")
             XCTAssertEqual(r.engine.tally.traced, traced, "the crowd traced tiles at \(scale)") } }

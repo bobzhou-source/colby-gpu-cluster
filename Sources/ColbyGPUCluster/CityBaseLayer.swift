@@ -171,7 +171,7 @@ struct CitySnowSnapshot: Sendable {
         }
         let wear = request.roadCondition?.frontageWear ?? []
         for (i, span) in request.staticPaths.roadFrontages.spans.enumerated() {
-            let gain: Float = span.protected ? 1 : 0.85 * (1 - Curve.ss(0, 0.25, wear.isEmpty ? Float.zero : wear[i]))
+            let gain: Float = span.protected ? 1 : 0.85 * (1 - Curve.ss(0, 0.25, i < wear.count ? wear[i] : Float.zero))
             clear(span.segment, gain)
         }
         for r in request.scape.roadNetwork.segments where !r.isGrid || r.layer == .country { clear(r, 0.56) }
@@ -574,6 +574,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             let drift = sin(x * 0.17 + sin(y * 0.19)) + sin(y * 0.13 - x * 0.09), tone = Int((drift + 2 + CGFloat(seed >> 60) / 8) / 2)
             let reach = 3.4 + CGFloat((seed >> 26) & 15) * 0.28, lift = 1.1 + CGFloat((seed >> 12) & 7) * 0.25
             let lean: CGFloat = seed & 8 == 0 ? -1 : 1
+            guard paths.terrain.openness(x, y) * 256 > CGFloat(seed >> 48 & 255) else { return }
             wash.addWedge(&washes[tone], .init(x: p.x - reach, y: p.y - lean * lift), .init(x: p.x + reach * 0.35, y: p.y - lift * 0.85),
                           .init(x: p.x + reach, y: p.y + lean * lift), .init(x: p.x - reach * 0.3, y: p.y + lift * 0.7)) }
         let bladeWindow = world.cityInset(-2).intersection(bounds)
@@ -584,6 +585,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             forEachTurfCell(in: bladeWindow, step: step, cull: visible.cityInset(-7), grain: true) { x, y, seed, p in
                 let site = CGPoint(x: x, y: y).citySquare(0.25)
                 guard paths.terrain.elevation(x, y) == 0, !paths.groundCover.parcels.intersectsAny(site), chasm?.intersects(site) != true else { return }
+                // The hills carry fewer, stouter tussocks: the painted grass thins out towards them.
+                guard 0.25 + 0.75 * paths.terrain.openness(x, y) > CGFloat(seed >> 48 & 255) / 256 else { return }
                 let height = (2 + CGFloat((seed >> 18) & 3)) * grid.pitch
                 let left = CGPoint(x: p.x - height * 0.65, y: p.y - height * 0.68), right = CGPoint(x: p.x + height * 0.55, y: p.y - height * 0.8)
                 let tip = CGPoint(x: p.x + height * 0.15, y: p.y - height)
@@ -645,6 +648,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()
         }
+        // The old frame painted the airfield itself, under the landing pads. It is kept swept, so it lies over the snow.
+        if request.unlit { drawAirfield() }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
     /// Worn earth from the avenue to both crossings and along the far bank between them.
     private func drawTrails() { let crossings = chasm?.crossings ?? []
@@ -668,6 +673,10 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill((hatch, yellow), (border, white))
         }
     }
+    private func drawAirfield() { let apron = paths.airfield
+        guard visible.intersects(apron.bounds) else { return }
+        fill((apron.foot, night(cityRGB(0x47545E))), (apron.curb, night(cityRGB(0xCFD0BF))), (apron.concrete, night(cityRGB(0x979FA1))))
+        fill((apron.joint, night(cityRGB(0x666F76)).opacity(0.55)), (apron.lane, night(cityRGB(0x7C868E))), (apron.guides, night(cityRGB(0xF4CB5D)))) }
     private func drawRoadNetwork() { let asphalt = paving(0x54585E), sidewalk = paving(0xB6B1A5), curb = paving(0xC8C2B5), curbLip = paving(0x98948B)
         let chippedConcrete = paving(0xA9A18C), chalkStone = paving(0xB8AB98), gold = paving(0xE0B652), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * (request.unlit ? 0 : sample.night), joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
@@ -679,7 +688,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         for b in roadPaint {
             let t = Curve.ss(0.025, 0.175, b.wear)
             fill((b.paint.curb, t == 0 ? curb : t == 1 ? chalkStone : weathered(0xC8C2B5, 0xB8AB98, t)), (b.paint.curbLip, curbLip)) }
-        let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(grade.vegetation(Style.leafDeep))
+        let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x42464B)), weed = night(grade.vegetation(Style.leafDeep))
         let mossInk = grade.vegetation(cityRGB(0x575B56))
         for batch in roadPaint {
             let stain = Double(Curve.ss(0, 0.15, batch.wear)), moss = Double(Curve.ss(0.15, 0.35, batch.wear))

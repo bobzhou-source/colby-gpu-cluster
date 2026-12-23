@@ -97,8 +97,8 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 ## Cast (kept simple: WorldSim will replace it)
 | Kind | Drawn in | Feed | Status |
 |---|---|---|---|
-| People and dogs | `enqueueAgents`, `drawVoxelActor` (CityVoxelActors) | `people` | sent, one P model per pose |
-| Stretcher, breath, spores, mutation | `enqueueAgents`, `contagion`, `drawAgentEffect` | `people` | sent |
+| People, dogs, zombies, soldiers | `enqueueAgents`, `drawVoxelActor` (CityVoxelActors) | `CityWardrobe`, drawn from WorldSim's crowd rows | sent once as models `crowd.*`; soldiers `crowd.guard.*`, zombies `crowd.sick.*` |
+| Stretcher, breath, spores, mutation | `enqueueAgents`, `contagion`, `drawAgentEffect` | | gap: went with the old people when WorldSim's crowd took over |
 | Far-away marks for people and cars | `enqueueAgents`, `enqueueRoadBodies` (CityVehicleSystem) | | effect: engine detail levels |
 | Cars, trucks, ambulances | `enqueueRoadBodies`, `drawVehicle` | `vehicles` | sent |
 | Ferry, rowboat, ducks; wakes; horn | `enqueueVoxelFerry`, `enqueueVoxelRowboat`, `enqueueWatercraft`, `ducks`, `drawFerryFX` | `vehicles` | sent; wakes are a gap for the water pass |
@@ -109,7 +109,8 @@ State owner: Snap = snapshot and ledgers (`power.sites`, telemetry, facts), Worl
 | Cthulhu, limbs, rim, monoliths, mist; Yellow King | `enqueueEldritch.ground` | `giants` | sent; abyss veil and brine rings are gaps |
 | Helicopters, shuttle, slings, ropes, cones; air shadows | `enqueueAirHull`, `enqueueShuttle`, `enqueueAirSpan`, `enqueueAirShadow` | `crews` | sent; shadows are engine shadows |
 | Cordon walls, towers, floodlights; wrecked cars | `enqueueIncidents` | `crews` | sent |
-| Shots, contacts, parcels, blasts, field fires | `volley`, `enqueueParcels`, `enqueueBlast`, `fire` | `combat`, `moving` | sent |
+| Shots, contacts, parcels, blasts, field fires | `volley`, `enqueueParcels`, `enqueueBlast`, `fire` | `combat`, `moving`; the simulated fight's shots, impacts and dust: `FightEffects` | sent. A tracer shows a shot's first step only, because that is all WorldSim reports |
+| Loose pieces of wall | (new) | `WallChunks`, six models `crowd.chunk.*` in the wall's colour | sent |
 
 ## On top
 | Kind | Drawn in | Status |
@@ -132,7 +133,7 @@ signal, building, fire or the hour changes. The fitted view uses the painter's f
 | Live snapshot, all gear turning | 9,310 | 373 ms | 1.4 / 2.2 ms | not split out |
 A held frame gives an empty list. Pictures against the old renderer, detail engine/old, with sharpening on: fitted night 1.14, wrecks 1.68.
 Model lists: `--engine-models OUT.boxes --city-scenario SNAPSHOT.json` (to ship) and `--engine-live-models` (a cold open of that snapshot).
-Pulse: `PulseWatch` asks the hub every 30 s while a live city is on screen. People at work use it; zombies, soldiers and crashes are read but not shown.
+Pulse: `PulseWatch` asks the hub every 30 s while a live city is on screen. People at work use it; zombies, soldiers and crashes reach WorldSim as `held`, `waiting` and `ended`.
 
 ## Damage: edit or authored
 | Case | How | Why |
@@ -158,8 +159,8 @@ With the node pulse (`CityPulse`): at work = measured memory in use; zombies = G
 Priority; crashes, memory kills, node failures and timeouts burst once. A host without a fresh reading is unknown. Nothing fetches the pulse yet.
 
 ## Pose or part
-- People: one model per pose. A walk is a few dozen whole-texel poses shared by everyone dressed alike, so a step costs one put. Parts would cost
-  six instances each and joints the art does not have. Below six pixels a person has a single pose.
+- People: WorldSim's crowd rows, drawn by the engine from one sheet per pose (`CityWardrobe`). A walk is a few whole-texel poses shared by everyone dressed
+  alike; dyes tell townspeople apart.
 - Giants: parts, because the art is already jointed (kaiju 9, golem 1 or 3) and each part is large.
 - Vehicles, boats, aircraft: one model per look.
 

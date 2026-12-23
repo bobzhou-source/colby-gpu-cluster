@@ -4551,13 +4551,14 @@ extension CityEngineFeed {
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
     // The open meadow as the ground painter shows it (CityGroundPlatePainter.meadow). Raw pigment: the engine brings season and light, the ink brings snow.
-    let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
+    // Towards a hill it takes the hill's own green, in steps too small to see.
+    let grass = (0...16).map { pigment(.meadow, CityVoxelCivic.mix(CityTerrainField.turf, 0x639B47, Double($0) / 16)) }, bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
         heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
-      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
+      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass[Int((t.openness(p.x, p.y) * 16).rounded())]); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
   static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
     case .moss, .grass, .grassLight: .meadow
@@ -5548,22 +5549,105 @@ extension CityEngineFeed {
     return models.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
 }
 
+// MARK: The look of a fight
+/// Muzzle flashes, tracers and dust, laid over the city's own plumes for a moment. Picture only: nothing here reaches the city.
+struct FightEffects {
+  private struct Burst { let plume: Plume, born, life: Double }
+  /// A siege fires faster than anyone can see, so a step shows a sample of it.
+  static let limit = 72, perStep = 10, firstID: UInt64 = 0xF16A << 40
+  private var bursts: [Burst] = [], city: [Plume] = [], next: UInt64 = 0, showing = false
+  private mutating func add(_ kind: Plume.Kind, _ at: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Float, _ r1: Float, _ strength: Float = 1, color: UInt32 = 0, beam: Bool = false, born: Double, life: Double) {
+    guard bursts.count < Self.limit else { return }
+    next = (next + 1) % 4096
+    bursts.append(.init(plume: .init(id: Self.firstID + next, kind: kind, base: at, reach: reach, radius: .init(r0, r1), strength: strength, rate: 1, color: color, age: beam ? -1 : 0), born: born, life: life)) }
+  /// `time`: when the step these happened in is drawn.
+  mutating func add(_ events: [SimEvent], at time: Double) {
+    let shots = events.reduce(0) { if case .shot = $1 { $0 + 1 } else { $0 } }, every = max(1, (shots + Self.perStep - 1) / Self.perStep); var n = 0
+    for e in events { switch e {
+      case let .shot(from, to, hit): n += 1
+        guard n % every == 0 else { continue }
+        add(.glow, from, .init(repeating: 0.05), 0.15, 0.06, color: 0xFFC75A, born: time, life: 0.13)
+        add(.glow, from, to - from, 0.05, 0.035, color: 0xFFE9A0, beam: true, born: time, life: 0.13)
+        if hit { add(.dust, to, .init(0.3, 0.3, 0.35), 0.07, 0.16, born: time, life: 0.35) }
+      // Bites and blows between bodies are too small to raise dust.
+      case let .strike(at, force) where force > 0.5: let r = min(1.6, 0.35 + 0.18 * force)
+        add(.dust, at, .init(r, r, r * 0.8), 0.12, 0.35 * r, born: time, life: 0.55)
+      case let .edit(_, .sphere(center, radius, _)): add(.dust, center, .init(radius * 1.6, radius * 1.6, 0.5), 0.08, 0.2, 0.9, born: time, life: 0.4)
+      case let .edit(_, .box(low, high, _)): let r = min(1.8, simd_reduce_max(high - low) * 0.7)
+        add(.dust, (low + high) / 2, .init(r, r, 0.6), 0.15, 0.4 * r, born: time, life: 0.6)
+      default: break } } }
+  /// The changes as they came, or with the fight added to the city's plumes while there is one, and once more without it when it ends.
+  mutating func lay(over changes: [SceneChange], at now: Double) -> [SceneChange] {
+    for case let .plumes(all) in changes { city = all }
+    bursts.removeAll { now - $0.born >= $0.life }
+    let live = bursts.compactMap { b -> Plume? in let u = Float((now - b.born) / b.life); guard u >= 0 else { return nil }
+      var p = b.plume; if p.age >= 0 { p.age = u } else { p.strength *= 1 - 0.6 * u }; return p }
+    guard showing || !live.isEmpty else { return changes }
+    showing = !live.isEmpty
+    return changes.filter { if case .plumes = $0 { false } else { true } } + [.plumes(city + live)] }
+}
+/// Pieces of wall among the crowd's rows. The simulation says how long a piece is; the building it was cut from says what colour.
+struct WallChunks {
+  private var paints: [InstanceID: UInt8] = [:], tones: [Int: (generation: UInt8, tone: UInt8)] = [:]
+  /// Walls by building, from the paint in a tower's model name.
+  mutating func note(_ changes: [SceneChange]) { for c in changes { switch c {
+    case let .put(id, body) where body.model.hasPrefix("pavilion:"):
+      guard let at = body.model.range(of: ":paint"), let paint = UInt32(body.model[at.upperBound...].prefix { $0.isNumber }) else { continue }
+      paints[id] = CityWardrobe.wallTone(paint)
+    case let .remove(id): paints[id] = nil
+    default: break } } }
+  /// Rewrites `look` of every piece to its size and colour in `CityWardrobe`.
+  mutating func dress(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, _ events: [SimEvent]) {
+    var cuts: [(foot: SIMD3<Float>, tone: UInt8)] = []
+    for case let .edit(id, .box(low, high, _)) in events { cuts.append((.init((low.x + high.x) / 2, (low.y + high.y) / 2, low.z), paints[id] ?? 0)) }
+    for i in 0..<count where rows[i].kind == BodyKind.debris.rawValue && rows[i].generation != 0 { let b = rows[i], foot = SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64
+      // A piece waits where it was cut until its bricks are gone, so its cut finds it there.
+      if let c = cuts.first(where: { simd_reduce_max(abs($0.foot - foot)) < 0.1 }) { tones[i] = (b.generation, c.tone) }
+      let tone = tones[i].flatMap { $0.generation == b.generation ? $0.tone : nil } ?? 0
+      rows[i].look = UInt16(CityWardrobe.chunkSize(Float(b.look) / 64)) << 8 | UInt16(tone)
+      rows[i].yaw = UInt8(truncatingIfNeeded: i &* 97) } }
+}
+
 // MARK: The crowd's clothes
 /// The figures the simulated crowd is drawn with: ordinary models the engine keeps, and which of them a body wears in each posture.
 /// Few cuts and many dyes: what sets people apart is their colours, and every pose on screen costs the engine a sheet.
 struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   static let shared = CityWardrobe()
+  /// Wall colours a loose piece may have; the first stands for walls nobody named.
+  private static let walls: [UInt32] = [0x969081, 0xB8BEC6, 0xC4CDD2, 0xD1C7B2, 0xC68A78, 0xD6A184, 0xE2C691, 0xA9B89A, 0x8FA8B8, 0xA59BB5, 0x7C8794, 0xE6E0D4]
+  static func wallTone(_ paint: UInt32) -> UInt8 { func far(_ c: UInt32) -> Int { [UInt32(16), 8, 0].reduce(0) { let d = Int(paint >> $1 & 255) - Int(c >> $1 & 255); return $0 + d * d } }
+    return UInt8(walls.indices.min { far(walls[$0]) < far(walls[$1]) }!) }
+  /// Longest side of a piece in world units, by build.
+  private static let chunks: [Float] = [0.5, 1, 1.5, 2, 3, 4.5]
+  static func chunkSize(_ side: Float) -> Int { chunks.indices.min { abs(chunks[$0] - side) < abs(chunks[$1] - side) }! }
+  /// Soldiers in the crowd wear navy under a white helmet. Olive is close to what the sick wear, and from above both were one green mass.
+  /// The sick are green from head to hem, with blood on them, and nobody in town wears green: that is what tells them apart in a street.
+  private static func sickCloth(_ c: UInt32) -> UInt32 { switch c {
+    case 0x485543: 0x7DB344
+    case 0x474255, 0x555942: 0x6A9F4C
+    case 0x778355: 0xB0302A
+    case 0x393F36, 0x343B35: 0x47662F
+    case 0xB7D778, 0xCADF90, 0x91A461: 0xBDF55A
+    default: c } }
+  private static func guardCloth(_ c: UInt32) -> UInt32 { switch c {
+    case 0x2B392C: return 0xBFC9D8
+    case 0x647744: return 0xF4F7FB
+    case 0x92A760: return 0x4D86F0
+    default: let r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255; guard g > r, g > b else { return c }
+      let v = g * 7 / 10; return (v * 45 / 100) << 16 | (v * 60 / 100) << 8 | v } }
   private init() { typealias Figure = CityVoxelActors
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = []
-    let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
+    let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
-    func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, _ builds: [[Figure]]) {
-      let frames = builds.map { $0.map { f -> ModelID in let id = "crowd." + f.key
+    func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, _ builds: [[Figure]]) {
+      let frames = builds.map { $0.map { f -> ModelID in let id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth
+          if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
+          if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
           models.append(.define(id, boxes)) }
         return id } }
-      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : [])) } } }
+      for k in kinds { for p in postures { costumes.append(.init(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
@@ -5580,16 +5664,24 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     wear([.dog], [.standing, .seated], [0, 1].map { [.init(crowd: .corgi, .sit, seed: $0)] })
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     let ill = [0, 3, 5, 10]
-    wear([.zombie, .runner], [.standing], ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
-    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
-    wear([.zombie, .runner], [.down, .dead, .rising], ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
+    wear([.zombie, .runner], [.standing], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
+    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.down, .dead, .rising], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
-      func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, [2, 7].map(make)) }
+      func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }
       all([.aiming, .striking, .working]) { v in cycle(duty == .fire ? 2 : 1) { .init(crowd: .worker, duty == .fire ? .work : .idle, seed: v, frame: $0, of: 2, duty: duty, hazmat: suit, aiming: duty == .fire) } }
       all([.walking, .wading, .climbing]) { v in cycle(8) { .init(crowd: .worker, .walk, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.running]) { v in cycle(8) { .init(crowd: .worker, .sprintPanic, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.down, .dead]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] } }
+    // Broken masonry in the wall's colour, but for its raw edge and a bent bar.
+    let pieces = Self.chunks.enumerated().map { i, side -> [ModelID] in let id = "crowd.chunk.\(i)", h = side * Float(CityScale.groundTexelsPerWorldUnit) / 2, raw: UInt32 = 0x6B655C
+      func part(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: UInt32, _ m: VoxelEngine.Material = .stone) -> VoxelEngine.Box { .init(low: (a * h).rounded(.down), high: (b * h).rounded(.up), color: c, material: m) }
+      var boxes = [part([-1, -0.7, 0], [1, 0.6, 0.5], CrowdCostume.coat), part([-0.95, -0.65, 0.5], [0.4, 0.5, 0.75], CrowdCostume.coat), part([0.4, -0.7, 0.1], [0.75, 0.3, 0.95], CrowdCostume.coat),
+        part([-1, 0.6, 0.05], [0.7, 0.8, 0.4], raw), part([-0.7, -0.3, 0.75], [0.1, 0.2, 0.9], raw)]
+      if i > 1 { boxes.append(part([0.9, -0.1, 0.25], [1.35, -0.02, 0.33], 0x4A4F58, .metal)) }
+      models.append(.define(id, boxes)); return [id] }
+    for p in [Posture.standing, .dead] { costumes.append(.init(kind: BodyKind.debris.rawValue, posture: p.rawValue, frames: pieces, cloth: Self.walls.map { SIMD2($0, $0) })) }
     let reach = CityWindowWear.reaching(models, costumes); costumes.removeAll { c in reach.costumes.contains { $0.kind == c.kind && $0.posture == c.posture } }
     (self.models, self.costumes) = (models + reach.models, costumes + reach.costumes) }
 }
