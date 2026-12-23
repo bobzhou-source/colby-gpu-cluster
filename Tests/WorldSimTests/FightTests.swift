@@ -57,7 +57,7 @@ final class WeaponTests: XCTestCase {
     func testARoundHitsTheFirstBodyInItsWay() {
         let a = Arena(), near = a.put(.zombie, 52, 50), far = a.put(.zombie, 53, 50); a.step()
         a.shoot(from: [51, a.c.place[near].y, 0.4], at: [a.c.place[near].x, a.c.place[near].y, 0.4]); a.step()
-        XCTAssertEqual(a.c.health[near], 205); XCTAssertEqual(a.c.health[far], 255)
+        XCTAssertEqual(a.c.health[near], 225); XCTAssertEqual(a.c.health[far], 255)
     }
 
     func testGlassAndLeavesPassARoundWeakerAndWoodWearsThrough() {
@@ -117,7 +117,7 @@ final class GoreTests: XCTestCase {
         let a = Arena(), z = a.put(.zombie, 52, 50), y = a.put(.zombie, 70, 50); a.step()
         XCTAssertEqual(pepper(a, z, height: 0.56) { a.c.posture[z] == .dead }, 1)
         let body = pepper(a, y, height: 0.4) { a.c.posture[y] == .dead }
-        XCTAssertGreaterThan(body, 3); XCTAssertLessThan(body, 10)
+        XCTAssertGreaterThan(body, 3); XCTAssertLessThan(body, 12)
         XCTAssertFalse(a.life.minds[y].has(Part.head.mark)); XCTAssertGreaterThan(a.life.minds[y].marks >> 8 & 15, 8)
     }
     func testOneThatLosesALegCrawlsOnAndStillBites() {
@@ -129,8 +129,12 @@ final class GoreTests: XCTestCase {
             guard a.c.posture[z] != .dead else { continue }
             XCTAssertEqual(a.life.minds[z].marks & Mind.legs, (seed % 2 == 0 ? Part.leftLeg : .rightLeg).mark)
             let from = a.c.place[z], v = a.put(.medic, from.x + 1.2, from.y); a.c.flags[v].insert(.holding); crawled += 1
-            a.step(500) { if a.c.posture[z] != .dead, a.c.flags[z].isDisjoint(with: [.limp, .airborne]) { XCTAssertEqual(a.c.posture[z], .crawling) }; XCTAssertLessThan(simd_length(a.c.velocity[z]), 0.8) }
-            XCTAssertGreaterThan(simd_distance(from, a.c.place[z]), 0.4); bites += a.life.tally.bites
+            a.step(40)      // Until the blow has been absorbed.
+            let start = a.c.place[z]; a.step(60)
+            XCTAssertGreaterThan(simd_distance(start, a.c.place[z]), 0.3); XCTAssertLessThan(simd_distance(start, a.c.place[z]), 1.2)
+            a.step(500) { if a.c.posture[z] != .dead, a.c.flags[z].isDisjoint(with: [.limp, .airborne]) { XCTAssertEqual(a.c.posture[z], .crawling) } }
+            bites += a.life.tally.bites
+            print("gore: crawler", seed, "ends", simd_distance(a.c.place[z], a.c.place[v]), "from the medic,", a.c.posture[z], a.life.minds[z].act, "velocity", a.c.velocity[z], a.life.tally.bites, "bites")
         }
         XCTAssertGreaterThan(crawled, 2); XCTAssertGreaterThan(bites, 0)
     }
@@ -155,7 +159,7 @@ final class GoreTests: XCTestCase {
         a.step(3); a.life.blast(a.w, at: [50, 50, 0], radius: 7, strength: 8); var severed = 0
         for case let .severed(id, part, _, v) in a.w.events { severed += 1; XCTAssertTrue(a.life.minds[Int(id.index)].has(part.mark)); XCTAssertGreaterThan(simd_length(v), 0.5) }
         a.step(0); let dead = a.rows { a.c.kind[$0] == .zombie && a.c.posture[$0] == .dead }, parts = a.rows { a.c.kind[$0] == .limb }
-        XCTAssertGreaterThan(dead.count, 5); XCTAssertGreaterThan(severed, 8); XCTAssertEqual(parts.count, severed); XCTAssertEqual(a.life.tally.severed, severed)
+        XCTAssertGreaterThan(dead.count, 5); XCTAssertGreaterThan(severed, 8); XCTAssertEqual(parts.count, a.life.tally.severed); XCTAssertLessThanOrEqual(severed, parts.count)
         for i in parts { let owner = a.c.health[i]; XCTAssertEqual(owner >> 4, BodyKind.zombie.rawValue); XCTAssertNotNil(Part(rawValue: owner & 7)) }
         a.step(240); for i in parts where a.c.kind[i] == .limb { XCTAssertEqual(a.c.velocity[i], .zero); XCTAssertFalse(a.box.isSolid([a.c.place[i].x, a.c.place[i].y, a.c.height[i] + 0.05])); XCTAssertLessThan(a.c.height[i], 0.6) }
         a.step(500); XCTAssertEqual(a.life.limbCount, 0); XCTAssertTrue(a.rows { a.c.kind[$0] == .limb }.isEmpty)

@@ -176,7 +176,7 @@ extension Life {
     private func callForHelp(_ f: Frame, _ i: Int) {
         let c = f.c, s = Int(minds[i].squad), p = c.place[i], z = c.height[i]
         guard s < squadCount, c.health[i] < 170, !minds[i].has(Mind.helped), minds[i].act == .none || minds[i].act == .stagger, squads[s].threat < 14,
-              c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]), c.infection[i] == 0 else { return }
+              c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) else { return }
         var best = -1, near: Float = 2.5
         f.grid.near(p, 2.5) { k in
             guard k != i, Self.isArmed(c.kind[k]), minds[k].side == minds[i].side, minds[k].generation == c.generation[k], minds[k].act == .none, !minds[k].has(Mind.lame),
@@ -200,7 +200,10 @@ extension Life {
     /// Whether the one who pulls still does.
     func helper(_ f: Frame, _ i: Int) -> Bool { target(f, i).map { minds[$0].act == .dragging && Int(minds[$0].target) == i } ?? false }
     /// On his own again: he stays where he lies and goes on from there.
-    func release(_ f: Frame, _ i: Int) { minds[i].act = .none; minds[i].target = -1; minds[i].post = f.c.place[i]; order(f, i, .zero); f.c.posture[i] = .rising; f.c.timer[i] = 18 }
+    func release(_ f: Frame, _ i: Int) {
+        minds[i].act = .none; minds[i].target = -1; minds[i].post = f.c.place[i]; order(f, i, .zero)
+        if f.c.infection[i] == 0 { f.c.posture[i] = .rising; f.c.timer[i] = 18 } else { begin(f, i, .stagger, 18) }
+    }
 
     /// Backwards, bent over the one he has hold of.
     func drag(_ f: Frame, _ i: Int, _ done: Bool) {

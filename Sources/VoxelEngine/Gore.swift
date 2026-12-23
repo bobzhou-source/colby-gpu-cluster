@@ -19,7 +19,7 @@ public struct Burst: Sendable, Equatable {
     public var dark: Bool
     public init(_ kind: Kind, at: SIMD3<Float>, along: SIMD3<Float> = .zero, normal: SIMD3<Float> = .init(0, 0, 1), force: Float = 1, dark: Bool = false) { (self.kind, self.at, self.along, self.normal, self.force, self.dark) = (kind, at, along, normal, force, dark) }
     /// Fresh and older, people's and the sick's.
-    public static let red: (UInt32, UInt32) = (0xB0121A, 0x7E0A12), black: (UInt32, UInt32) = (0x4E0A18, 0x2E0710)
+    public static let red: (UInt32, UInt32) = (0xB0121A, 0x7E0A12), black: (UInt32, UInt32) = (0x5E0E1E, 0x3C0914)
 }
 
 /// Many bits that start together. The GPU works out where each flies and lands, once. Mirrors GoreThrow in TraceGore.metal.
@@ -143,7 +143,7 @@ extension Gore {
         let chips: (UInt32, UInt32) = (0x9A9184, 0x6F6960), dust: (UInt32, UInt32) = (0xBDB3A2, 0x9C9284)
         switch b.kind {
         case .spray:
-            put(.drop, 15 * k, way + up * 0.22, 3.6 * k, spread: 0.38, size: (1, 2.6), blood, stains: 2, .spatter, SIMD4(6 * k, 13 * k, 1, 0))
+            put(.drop, 15 * k, way + up * 0.22, 3.6 * k, spread: 0.38, size: (1, 2.6), blood, stains: 1, .spatter, SIMD4(6 * k, 11 * k, 1, 0))
             put(.drop, 5 * k, -way + up * 0.5, 1.7, spread: 0.6, size: (1, 2), blood, stains: 1, .drop, SIMD4(1.4, 2.8, 0.3, 0))
             puff(2, way, 1.3 * k, spread: 0.3, 2.2, 6 * k, life: 0.3, rise: -0.3, blood)
         case .stump:
@@ -154,7 +154,7 @@ extension Gore {
         case .smear: lay(.smear, 2.2, 3.6, stretch: length * unit, -up, blood); out[0].0.normal = SIMD4(way, 0)
         case .drip: put(.drop, 2, -up, 0.6, spread: 0.7, size: (1, 2), blood, stains: 1, .drop, SIMD4(1.2, 2.6, 0.2, 0))
         case .shot:
-            put(.flash, 1, way, 0, spread: 0, size: (3.4, 4.8), life: 0.075, last: 2.7 * unit, (0xFFD27A, 0xFFD27A)); if length > 0.8 { put(.tracer, 1, way, 105, spread: 0, size: (1, 1), life: length / 105, (0xFFF0B4, 0xFFF0B4)) }
+            put(.flash, 1, way, 0, spread: 0, size: (3.4, 4.8), life: 0.1, last: 2.7 * unit, (0xFFD27A, 0xFFD27A)); if length > 0.8 { put(.tracer, 1, way, 60, spread: 0, size: (1.4, 1.4), life: length / 60, (0xFFF0B4, 0xFFF0B4)) }
             puff(1, way + up * 0.2, 1.1, spread: 0.3, 1.8, 6, life: 1.1, rise: 0.35, (0xD6D2CA, 0xB4B0AA))
         case .casing: put(.chip, 1, way, length, spread: 0.12, size: (1.1, 1.5), life: 18, last: 8, (0xE2B34C, 0xB07F2C))
         case .stone: put(.chip, 5 * k, b.normal + up * 0.3, 2.6, spread: 0.75, size: (1, 2.4), life: 6, last: 8, chips, flags: T.borrows, lift: 0.05); puff(2, b.normal, 1.3, spread: 0.5, 2, 8, life: 0.75, rise: 0.15, dust, lift: 0.05); lay(.pock, 1.5, 2.6, -b.normal, (0x26221F, 0x26221F), lift: 0.12)

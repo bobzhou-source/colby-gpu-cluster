@@ -30,7 +30,7 @@ public enum Mangle {
     }
 
     /// One of the sick on its feet. `joints`: belt, neck and lean of the chest; `sway`: how far the chest leans sideways in this frame.
-    public static func sick(_ boxes: [Box], joints: SIMD3<Float>, sway: Float, look: Int, skin: UInt32, scale: Float) -> [Box] {
+    public static func sick(_ boxes: [Box], joints: SIMD3<Float>, sway: Float, look: Int, skin: UInt32, scale: Float = 1) -> [Box] {
         let w = joints.x, h = joints.y, l = joints.z, mirrored = look % 2 == 1; var c = Carver(boxes, scale: scale, mirrored: mirrored); let sy = mirrored ? -sway : sway, mid = (l / 2).rounded(.towardZero), top = min(w + 8, h), far: Float = 60
         // Everybody has eaten before: mouth, bib and hands are caked.
         c.tint((l + 3)...far, -2...2, h...(h + 2), dried); c.tint((l + 1)...(l + 3), (-2 + sy)...(2 + sy), (w + 4)...far, dried)
@@ -69,7 +69,7 @@ public enum Mangle {
         return c.boxes }
 
     /// Pulls itself along by its arms, dragging its insides. `beat` of 4.
-    public static func crawler(look: Int, beat: Int, dress d: Dress, scale: Float) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let pull: [Float] = [0, 1, 2, 1], b = beat & 3, lift = pull[b] * 0.5
+    public static func crawler(look: Int, beat: Int, dress d: Dress, scale: Float = 1) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let pull: [Float] = [0, 1, 2, 1], b = beat & 3, lift = pull[b] * 0.5
         c.add(-6, -3, 1, 2, 6, 3, flesh); c.add(-7, -2, 1, 1, 1.5, 1.5, bone); c.add(-7, 1, 1, 1, 1.5, 1.5, bone) // where the legs were
         c.add(-4, -3, 0, 5, 6, 4, d.trousers); c.add(-1, -3, 1, 5, 6, 4 + lift, d.coat); c.add(3, -3, 2 + lift, 4, 6, 5, d.coat); c.add(5, -3, 6 + lift, 2, 6, 1, d.skin)
         if look % 3 == 0 { c.cut(-2...4, 0...4, 3...12); c.add(-2, 0, 2, 6, 1, 3, deep); for x: Float in [-2, 0, 2] { c.add(x, 0, 5 + lift, 1, 3, 1, bone); c.add(x, 2, 3, 1, 1, 3, bone) } }
@@ -82,7 +82,7 @@ public enum Mangle {
         let w: Float = b % 2 == 0 ? 0 : 1; c.rope([(-8, -1), (-11, -1 + w), (-11, 2), (-15, 2 - w)]); c.add(-9, 1, 0, 3, 1, 1, gutDark); return c.boxes }
 
     /// On its knees with its hands in somebody: digs, tears, chews, digs with the other hand.
-    public static func feeding(look: Int, beat: Int, dress d: Dress, scale: Float) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let b = beat & 3, dip: Float = [3, 0, 1, 3][b]
+    public static func feeding(look: Int, beat: Int, dress d: Dress, scale: Float = 1) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let b = beat & 3, dip: Float = [3, 0, 1, 3][b]
         for y: Float in [-3, 1] { c.add(-8, y, 0, 8, 2, 2, d.trousers); c.add(-10, y, 0, 3, 2, 2, ink); c.add(-2, y, 1, 3, 2, 5, d.trousers) }
         c.add(-2, -3, 5, 4, 6, 3, d.trousers); c.add(-1, -3, 7, 5, 6, 3, d.coat); c.add(1, -3, 9, 5, 6, 4 - dip / 3, d.coat)
         if look % 3 == 0 { c.tint(-2...7, -1.5...1.5, 7...14, flesh); c.add(-1.6, -0.5, 7, 1, 1, 4, bone); c.add(0, -0.5, 10, 4, 1, 3.6 - dip / 3, bone) } else if look % 3 == 1 { c.cut(-2...4, 1.5...4, 7...11); c.add(-1, 1, 7, 4, 1, 4, deep); for z: Float in [7, 9] { c.add(-1, 2, z, 4, 1, 1, bone) } }

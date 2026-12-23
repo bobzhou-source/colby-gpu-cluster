@@ -4551,13 +4551,14 @@ extension CityEngineFeed {
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
     // The open meadow as the ground painter shows it (CityGroundPlatePainter.meadow). Raw pigment: the engine brings season and light, the ink brings snow.
-    let grass = pigment(.meadow, 0x639B47), bed = pigment(.stone, 0x6E7568)
+    // Towards a hill it takes the hill's own green, in steps too small to see.
+    let grass = (0...16).map { pigment(.meadow, CityVoxelCivic.mix(CityTerrainField.turf, 0x639B47, Double($0) / 16)) }, bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
     for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
         heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
-      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
+      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass[Int((t.openness(p.x, p.y) * 16).rounded())]); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
   static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
     case .moss, .grass, .grassLight: .meadow
@@ -4773,7 +4774,7 @@ extension CityEngineFeed {
       let w = CityScale.texels(p.w), d = CityScale.texels(p.d), h = CityScale.texels(slab), trade = detailed ? economy : .none
       place(.podium, "podium." + id, model("plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)" + trade.key) {
         .sculpt(Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed)) { $0.tenancy(trade, ground: true) } }, at(p.footprint.origin), snow: snow, casts: false, solid: true, flat: true, hit: hit)
-      verge("verge." + id, p.footprint, slab, trade, form: nil, snow: snow)
+      verge("verge." + id, p.footprint, slab, trade, form: nil)
       if !cleared, court != nil || tier == .collapsed && wear < 0.25 { let seed = CityRandom.stringHash(id)
         for side in [false, true] { let length = side ? p.d : p.w, along = length * ((side ? 0.29 : 0.55) + CGFloat((side ? seed >> 7 : seed) % 19) / 100), n = (seed &+ (side ? 819 : 0)) & 31
           let foot = side ? CGPoint(x: p.x + p.w, y: p.y + along) : CGPoint(x: p.x + along, y: p.y + p.d), scale = CityScale.texels(min(1.32, length * 0.15)), drop = CityScale.texels(slab)
@@ -4839,10 +4840,10 @@ extension CityEngineFeed {
     if let tier = look.ruin, r.power.wear(for: id) < 0.10, r.ruinTier(for: p) != nil { smoulder(s, p, b, v, tier, name) }
     if let site = v.plan.scaffold { scaffold(s, p, b, site, dark, name) } }
 
-  private func verge(_ name: String, _ rect: CGRect, _ z: CGFloat, _ economy: SiteState.Economy, form: CivicLandform?, snow: UInt8, tilt: SIMD2<Float> = .zero, at p: SIMD3<Float>? = nil) {
+  private func verge(_ name: String, _ rect: CGRect, _ z: CGFloat, _ economy: SiteState.Economy, form: CivicLandform?, tilt: SIMD2<Float> = .zero, at p: SIMD3<Float>? = nil) {
     guard let share = economy.verge, share > 0 else { return }
     let scale = CityScale.successionScale, w = CityScale.texels(rect.width / scale), d = CityScale.texels(rect.height / scale)
-    place(.verge, name, model("verge.\(w).\(d).\(form.map { String(describing: $0.kind) } ?? "street").\(share)") { CityVoxelProps.verge(width: w, depth: d, form: form, fraction: share) }, p ?? at(rect.origin, z), scale: scale, tilt: tilt, snow: snow, casts: false) }
+    place(.verge, name, model("verge.\(w).\(d).\(form.map { String(describing: $0.kind) } ?? "street").\(share)") { CityVoxelProps.verge(width: w, depth: d, form: form, fraction: share) }, p ?? at(rect.origin, z), scale: scale, tilt: tilt, casts: false) }
   private func storefront(_ name: String, _ economy: SiteState.Economy, _ face: CityScale.ShopFront, origin: CGPoint, dark: Bool, pose: SitePose? = nil) {
     guard let share = economy.aperture, !dark else { return }
     let p = CGPoint(x: origin.x + face.x, y: origin.y + face.y), z = pose.map { $0.plane.height(p) + face.z } ?? face.z
@@ -4927,7 +4928,7 @@ extension CityEngineFeed {
       let v = cityStableByteHash(id) & 3, w = CityScale.texels(p.w / Lot.scale), d = CityScale.texels(p.d / Lot.scale), layout = wear.footingsOnly ? type : nil
       put(.verge, "succession", 0, model("site.ground.\(w).\(d).\(wear.wearByte).true.\(v).\(layout?.rawValue ?? "")") { let f = CityScale.density(Lot.scale); func texels(_ q: CGRect) -> CGRect { .init(x: q.minX * f, y: q.minY * f, width: q.width * f, height: q.height * f) }
         return Lot.ground(width: w, depth: d, civic: true, wear: wear, variant: v, foundations: layout?.halls.map { texels($0.footprint) } ?? [], silo: layout.map { texels($0.silo.footprint) }) }, deck(0, 0), scale: Lot.scale, casts: false) }
-    if economy.dark { verge("verge." + id, p.footprint, 0, economy, form: form, snow: snow, tilt: tilt, at: deck(0, 0)) }
+    if economy.dark { verge("verge." + id, p.footprint, 0, economy, form: form, tilt: tilt, at: deck(0, 0)) }
     else {
       if !down, !rebuilding { if form.kind == .survey { signal(s, p, pose, deck(p.w - 2.4, 2.4)) }
         if let pallet = form.pallet, plan != nil { let n = CityRenderer.cargoCount(pose, cpu: p.facts.cpuFraction ?? 0), c = pallet.cityCenter; if n > 0 { put(.islandGear, "pallet", 0, model("island.pallet.\(n)") { Props.cargoPallet(n) }, deck(c.x, c.y)) } }
@@ -5653,27 +5654,29 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     case 0x92A760: return 0x4D86F0
     default: let r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255; guard g > r, g > b else { return c }
       let v = g * 7 / 10; return (v * 45 / 100) << 16 | (v * 60 / 100) << 8 | v } }
+  /// What is done to a figure, by build and frame: a suffix for its name and its boxes afterwards. The number is how much larger than a texel the boxes are.
+  private typealias Wreck = @Sendable (CityVoxelActors, Int, Int, [VoxelEngine.Box], Float) -> (String, [VoxelEngine.Box])
   /// A body on the ground, frame by frame further eaten. It keeps its own colours, which are read off its chest, legs, head and hair.
-  private static func eaten(dyed: Bool) -> (CityVoxelActors, Int, Int, [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) { { f, look, stage, boxes in guard stage > 0, !boxes.isEmpty else { return (stage > 0 ? ":eaten\(look & 3).\(stage)" : "", boxes) }
-    func colour(_ x: Float, _ z: Float) -> UInt32 { boxes.last { $0.low.x < x && $0.high.x > x && $0.low.y < 0.5 && $0.high.y > 0.5 && $0.low.z < z && $0.high.z > z }?.color ?? 0x6B4A3A }
-    return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: f.variant & 1 == 0 ? 1 : -1, dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8, 3), hair: colour(12, 6)), scale: Float(f.bodyScale))) } }
+  private static func eaten(dyed: Bool) -> Wreck { { f, look, stage, boxes, scale in guard stage > 0, !boxes.isEmpty else { return (stage > 0 ? ":eaten\(look & 3).\(stage)" : "", boxes) }
+    func colour(_ x: Float, _ z: Float) -> UInt32 { let p = SIMD3(x, 0.5, z) * scale; return boxes.last { all($0.low .< p) && all($0.high .> p) }?.color ?? 0x6B4A3A }
+    return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: f.variant & 1 == 0 ? 1 : -1, dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8, 3), hair: colour(12, 6)), scale: scale)) } }
   private init() { typealias Figure = CityVoxelActors
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:], recipes: [ModelID: FineFigure.Recipe] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
-    func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: ((Figure, Int, Int, [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]))? = nil, _ builds: [[Figure]]) {
-      let frames = builds.enumerated().map { look, run in run.enumerated().map { beat, f -> ModelID in var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, []).0 }
+    func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: Wreck? = nil, _ builds: [[Figure]]) {
+      let frames = builds.enumerated().map { look, run in run.enumerated().map { beat, f -> ModelID in var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, [], 1).0 }
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth; joints[id] = f.cuts
-          if postures.contains(.dead) { boxes.removeAll { Figure.stains.contains($0.color) } }
+          if postures.contains(.dead) || postures.contains(.down) { boxes.removeAll { Figure.stains.contains($0.color) } }
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
-          if let wreck { boxes = wreck(f, look, beat, boxes).1 }
-          if let j = f.cuts, j.x > 0 { recipes[id] = .init(coarse: boxes, joints: j, seed: f.variant) }
+          if let j = f.cuts, j.x > 0 { recipes[id] = .init(coarse: boxes, joints: j, seed: sick ? f.variant + look : f.variant, wreck: wreck.map { w in { w(f, look, beat, $0, $1).1 } }) }
+          if let wreck { boxes = wreck(f, look, beat, boxes, 1).1 }
           models.append(.define(id, boxes)) }
         return id } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
-        if sick { c.blood = Burst.black.0 }; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
+        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
@@ -5691,16 +5694,16 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     wear([.dog], [.standing, .seated], [0, 1].map { [.init(crowd: .corgi, .sit, seed: $0)] })
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     // Eight ways to be mangled, in every posture the same. The second eight are those without legs: they only ever crawl.
-    let ill = (0..<Mangle.sickLooks).map { [0, 3, 5, 10][$0 & 3] }, sickly = Mangle.Dress(coat: 0x7DB344, trousers: 0x47662F, skin: 0xBDF55A, hair: 0x244F30), hurt = { (f: Figure, look: Int, _: Int, b: [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) in
-      (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, skin: sickly.skin, scale: Float(f.bodyScale))) }
-    let torn = { (f: Figure, look: Int, _: Int, b: [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: Float(f.bodyScale))) }
+    let ill = (0..<Mangle.sickLooks).map { [0, 3, 5, 10][$0 & 3] }, sickly = Mangle.Dress(coat: 0x7DB344, trousers: 0x47662F, skin: 0xBDF55A, hair: 0x244F30), hurt: Wreck = { f, look, _, b, scale in
+      (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, skin: sickly.skin, scale: scale)) }
+    let torn: Wreck = { f, look, _, b, scale in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: scale)) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
     let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
     func pose(_ name: String, _ joints: SIMD3<Float>, _ make: (Int, Int) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)"; models.append(.define(id, make(look, beat))); known.insert(id); figureJoints[id] = joints; return id } } }
-    let size = Float(lying[0][0].bodyScale), crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly, scale: size) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly, scale: size) }
+    let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly) }
     for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.dead.rawValue }!
-      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames) = (p.rawValue, frames); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id] }; costumes.append(c) } }
+      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged) = (p.rawValue, frames, true); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id] }; costumes.append(c) } }
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }

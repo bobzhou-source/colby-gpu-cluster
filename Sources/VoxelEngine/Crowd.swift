@@ -14,6 +14,8 @@ public struct CrowdCostume: Sendable, Equatable {
     public static let coat: UInt32 = 0xFF00FE, trousers: UInt32 = 0xFE00FF
     /// What runs in the veins, for wounds and stumps.
     public var blood: UInt32 = Burst.red.0
+    /// A thin light edge on the side the sky shines on, for a kind that must stand out from ground as dark as itself.
+    public var edged = false
     /// Where a figure comes apart, in texels: belt, neck, lean of the chest. A belt below 0 says it lies along +x. Models not named here are cut by their height.
     public var joints: [ModelID: SIMD3<Float>] = [:]
     /// How to make the finer figure shown close up. Models not named here keep their one figure.
@@ -96,7 +98,7 @@ final class CrowdPass {
     private func lay() { closeUps.empty(); poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
-            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth
+            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth.map { SIMD2($0.x | (c.edged ? 1 << 24 : 0), $0.y) }
             for f in c.frames where !f.isEmpty { let run = f.map { id -> UInt32 in if let n = known[id] { return n }; known[id] = UInt32(poses.count); poses.append(Pose(id: id, joints: c.joints[id], recipe: c.close[id])); return UInt32(poses.count - 1) }
                 builds.append(SIMD2(UInt32(runs.count), UInt32(run.count))); runs += run; entries[entries.count - 1].y += 1 }
             outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }

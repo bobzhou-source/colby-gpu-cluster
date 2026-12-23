@@ -56,10 +56,10 @@ import simd
         var edits = 0, steps: [Double] = [], slow: [(Double, String)] = [], given = 0, struck = 0, from = pulse == nil ? 5.0 : 0, mid = near, wrong = 0; _ = life.report()
         let crowd = Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld; crowd?.timed = true
         // The driver's own report runs on the clock turned by hand, so the time is taken here: one step with its bricks and its rows for the GPU.
-        /// Where it hurt or banged in the last second.
+        /// Where somebody was hurt in the last second.
         var hot: [(at: Double, place: SIMD2<Float>)] = [], wounds = 0
         func advance(to t: Double) { clock.withLock { $0 = t }; let began = CACurrentMediaTime(); life.catchUp(); let ms = (CACurrentMediaTime() - began) * 1000; steps.append(ms)
-            for e in crowd?.events ?? [] { switch e { case let .wound(_, p, _, _, _): wounds += 1; hot.append((t, SIMD2(p.x, p.y))); case let .shot(a, _, _): hot.append((t, SIMD2(a.x, a.y))); default: break } }; hot.removeAll { $0.at < t - 1 }
+            for e in crowd?.events ?? [] { switch e { case let .wound(_, p, _, _, _): wounds += 1; hot.append((t, SIMD2(p.x, p.y))); default: break } }; hot.removeAll { $0.at < t - 1 }
             if ms > 8 { slow.append((ms, String(format: "%.1f ms at %.2f s, after %d changes to the scene and %d wall edits: ", ms, t, given, struck) + "\((crowd?.phases).map { "\($0)" } ?? "")")) }; given = 0; struck = 0
             // Whatever the fight does, both sides are what the pulse says.
             if let pulse, let m = life.muster { let z = pulse.held.reduce(0) { $0 + $1.gigabytes }, s = pulse.waiting.reduce(0) { $0 + $1.gigabytes }
@@ -78,13 +78,16 @@ import simd
             // Where most of the latest shots are, not wherever the very last one fell.
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
-        /// Turns to the thickest of the last second's wounds and shots, among those no building hides: the middle of them, and only so much of the way at once.
+        /// Turns to where the two sides are at each other's throats: the last second's wounds that no building hides, those with both close by first, and only so much of the way at once.
         func aim(_ part: Float = 1) { guard pulse != nil else { return }; let q = stage.world.query
             /// Nothing stands between this body and whoever looks at the picture.
             func open(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where q.isSolid(chest + eye * Float(k)) { return false }; return true }
-            let all = hot.map(\.place), seen = all.filter(open); var best: (at: SIMD2<Float>, count: Int)?
-            for p in seen.prefix(400) { let n = seen.count { simd_distance($0, p) < 4 }; if n > best?.count ?? 0 { best = (p, n) } }
-            guard let best else { return }; let near = seen.filter { simd_distance($0, best.at) < 6 }, x = near.map(\.x).sorted()[near.count / 2], y = near.map(\.y).sorted()[near.count / 2], old = SIMD2(Float(mid.x), Float(mid.y)), new = old + (SIMD2(x, y) - old) * part
+            guard let w = crowd else { return }; let c = w.store.columns, up = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .dead && c.posture[$0] != .down }
+            let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, old = SIMD2(Float(mid.x), Float(mid.y))
+            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < 5 } }
+            var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(open)
+            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), score = Float(min(12, close(seen, p).count) + 4 * min(12, both)) * (part < 1 && simd_distance(p, old) < 9 ? 2 : 1); if score > best?.score ?? 0 { best = (p, score) } }
+            guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = old + (there.reduce(.zero, +) / Float(there.count) - old) * part
             mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
         func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
@@ -105,7 +108,7 @@ import simd
                     for n in 1...22 { t += 1.0 / 15; try autoreleasepool { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); advance(to: t - 1.0 / 30); advance(to: t)
                         stage.apply(feeder.take().map { if case .sky(var s) = $0, let air { s[keyPath: air] = 0.9; if air == \.rain { s.wet = 0.9; s.overcast = 0.8 } else { s.snow = 0.9 }; return .sky(s) }; return $0 })
                         if n == 22 { for _ in 0..<50 { _ = stage.image(scene, time: t); usleep(30_000) }; let picture = try XCTUnwrap(stage.image(scene, time: t)), file = "\(name)-\(sky)-\(close < 2 ? "street" : "close").png"
-                            print("BATTLE still \(file) at \(mid): \(hot.count) wounds and shots in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
+                            print("BATTLE still \(file) at \(mid): \(hot.count) wounds in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
 
         // Models nobody has seen before are still being built: the film waits for them.
         do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }

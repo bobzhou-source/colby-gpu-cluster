@@ -19,7 +19,7 @@ public enum FineFigure {
         @inline(__always) static func at(_ x: Int, _ y: Int, _ z: Int) -> Int? { let a = x + middle, b = y + middle; return a >= 0 && a < side && b >= 0 && b < side && z >= 0 && z < tall ? (z * side + b) * side + a : nil }
         subscript(_ p: SIMD3<Int>) -> UInt64 { get { Self.at(p.x, p.y, p.z).map { cells[$0] } ?? 0 } set { if let i = Self.at(p.x, p.y, p.z) { cells[i] = newValue } } }
         /// Rounds like `Slab`, so the coarse figure and this one are cut from the same solid.
-        init(_ boxes: [Box]) { for b in boxes { var lo = SIMD3<Int>.zero, hi = lo; for k in 0..<3 { let a = b.low[k].rounded(); lo[k] = Int(a) * grain; hi[k] = Int(max(b.high[k].rounded(), a + 1)) * grain }
+        init(_ boxes: [Box], grain: Int = FineFigure.grain) { for b in boxes { var lo = SIMD3<Int>.zero, hi = lo; for k in 0..<3 { let a = b.low[k].rounded(); lo[k] = Int(a) * grain; hi[k] = Int(max(b.high[k].rounded(), a + 1)) * grain }
             let v = Self.pack(b.color, b.material, b.emission); for z in lo.z..<hi.z { for y in lo.y..<hi.y { for x in lo.x..<hi.x { self[SIMD3(x, y, z)] = v } } } } }
         /// Few boxes for the same cells: runs along x, joined along y, then z.
         func boxes() -> [Box] { var left = cells, out: [Box] = []; let s = Self.side; for z in 0..<Self.tall { for y in 0..<s { var x = 0; while x < s { let i = (z * s + y) * s + x, v = left[i]; guard v != 0 else { x += 1; continue }
@@ -48,9 +48,32 @@ public enum FineFigure {
     static func corner(_ b: Box) -> SIMD3<Int> { SIMD3(Int(b.low.x.rounded()), Int(b.low.y.rounded()), Int(b.low.z.rounded())) &* grain }
 
     /// What the finer figure is made from: the coarse one as it is drawn, and where it bends. Made only when somebody looks closely.
-    public struct Recipe: Sendable, Equatable { public var coarse: [Box], joints: SIMD3<Float>, seed: Int
-        public init(coarse: [Box], joints: SIMD3<Float>, seed: Int) { (self.coarse, self.joints, self.seed) = (coarse, joints, seed) }
-        func boxes() -> [Box] { FineFigure.upright(coarse, joints: joints, seed: seed) } }
+    /// `wreck`: what was done to the figure, at any scale; the coarse boxes are those before it.
+    public struct Recipe: Sendable, Equatable { public typealias Wreck = @Sendable (_ boxes: [Box], _ scale: Float) -> [Box]
+        public var coarse: [Box], joints: SIMD3<Float>, seed: Int, wreck: Wreck?
+        public init(coarse: [Box], joints: SIMD3<Float>, seed: Int, wreck: Wreck? = nil) { (self.coarse, self.joints, self.seed, self.wreck) = (coarse, joints, seed, wreck) }
+        /// Two wrecks cannot be compared, but no two share a model's name, and recipes are kept by it.
+        public static func == (a: Recipe, b: Recipe) -> Bool { a.seed == b.seed && a.joints == b.joints && (a.wreck == nil) == (b.wreck == nil) && a.coarse == b.coarse }
+        public func boxes() -> [Box] { let whole = FineFigure.upright(coarse, joints: joints, seed: seed); guard let wreck else { return whole }
+            return FineFigure.wounded(whole, plain: coarse, wreck(coarse.map { var b = $0; b.low *= Float(grain); b.high *= Float(grain); return b }, Float(grain)), seed: seed) } }
+
+    /// Puts the wounds of a wrecked figure on the finer one. Where the wreck left the plain figure alone the finer one shows, dried blood stains it, and everything else is the wreck's.
+    static func wounded(_ whole: [Box], plain: [Box], _ wreck: [Box], seed: Int) -> [Box] {
+        let fine = Clay(whole, grain: 1), before = Clay(plain), after = Clay(wreck, grain: 1); var out = after; let n = out.cells.count; var hurt = [Bool](repeating: false, count: n)
+        func colour(_ v: UInt64) -> UInt32 { UInt32(v & 0xFFFFFF) }
+        for i in 0..<n { if after.cells[i] == before.cells[i] { out.cells[i] = fine.cells[i] }
+            else if after.cells[i] != 0, colour(after.cells[i]) == Mangle.dried { let f = fine.cells[i], c = colour(f), dyed = c & 0xFF0FFF; out.cells[i] = f == 0 ? 0 : c == teeth || c == ink || f >> 32 & 255 >= 60 ? f : Clay.pack(mix(dyed == CrowdCostume.coat || dyed == CrowdCostume.trousers ? 0x4A3A3A : c, Mangle.dried, 0.72)) }
+            else { hurt[i] = true } }
+        let near = [1, -1, Clay.side, -Clay.side, Clay.side * Clay.side, -Clay.side * Clay.side], worked = out.cells
+        for i in Clay.side * Clay.side..<(n - Clay.side * Clay.side) where worked[i] != 0 { let x = i % Clay.side, y = i / Clay.side % Clay.side, z = i / (Clay.side * Clay.side), c = colour(worked[i])
+            if !hurt[i] { // Whole cloth or skin beside a wound: its edge is torn, two cells on, one off.
+                guard near.contains(where: { hurt[i + $0] && colour(worked[i + $0]) != Mangle.bone }), (x + y + z + seed) % 3 != 0 else { continue }; out.cells[i] = Clay.pack(Mangle.deep); continue }
+            switch c {
+            case Mangle.bone: if colour(worked[i - Clay.side * Clay.side]) != Mangle.bone && colour(worked[i + Clay.side * Clay.side]) == Mangle.bone { out.cells[i] = Clay.pack(Mangle.oldBone) } // lit from above, so a rib is round
+            case Mangle.flesh: let strand = (y + (z >> 2)) & 3; if strand == 0 { out.cells[i] = Clay.pack(0x74101A) } else if strand == 2, z & 7 > 2 { out.cells[i] = Clay.pack(0xC63B42) } // strands of muscle
+            case Mangle.gut, Mangle.gutDark: if (x + y + z) % 4 == 0 { out.cells[i] = Clay.pack(mix(c, Mangle.deep, 0.5)) } else if (x + y + z) % 4 == 2, worked[i + Clay.side * Clay.side] == 0 { out.cells[i] = Clay.pack(mix(c, 0xFFE2DC, 0.35)) }
+            default: break } }
+        return out.boxes() }
 
     /// One figure that stands, walks or runs. `joints`: belt, neck, lean of the chest in texels. The result is in cells: twice as large as the coarse figure.
     public static func upright(_ boxes: [Box], joints: SIMD3<Float>, seed: Int) -> [Box] {
@@ -74,8 +97,8 @@ public enum FineFigure {
         s.tint(f, 0...11, 0...9, (d - 1)...(d - 1), skin); s.draw(f, 0...11, 9...9, from: d, to: d - 1, hair); if seed & 1 == 0 { s.draw(f, 0...4, 8...8, from: d, to: d - 1, hair) } else { s.draw(f, 6...11, 8...8, from: d, to: d - 1, hair) }
         for u in [0, 11] { s.tint(f, u...u, 6...9, (d - 5)...(d - 1), hair) }
         // Soft corners, so that a head is no crate.
-        for u in [0, 11] { s.cut(f, u...u, 0...0, 0...(d - 1)); s.cut(f, u...u, 13...13, -2...(d - 1)) }; s.cut(f, 0...11, 13...13, (d - 1)...(d + 1)); s.cut(f, 0...11, 13...13, -2...(-2))
-        for u in 0...11 where (u + seed) % 4 == 1 { s.tint(f, u...u, 12...13, -2...(d - 1), shaded(hair, 2)) }
+        for u in [0, 11] { s.cut(f, u...u, 0...0, 0...(d - 1)); s.cut(f, u...u, 13...13, -2...(d - 1)) }; s.cut(f, 0...11, 13...13, (d - 1)...(d + 1))
+        for u in 0...11 where (u + seed) % 6 < 2 { s.tint(f, u...u, 10...13, -2...(d - 1), shaded(hair, 1)) }
         for u in [-1, 12] { s.put(f, u...u, 3...6, 3...4, skin); s.put(f, u...u, 4...5, 3...3, dark) }
         for u in [1, 8] { s.put(f, u...(u + 2), 4...5, (d - 1)...(d - 1), white); s.put(f, (u + 1)...(u + 1), 4...5, (d - 1)...(d - 1), iris); s.put(f, u...(u + 2), 7...7, (d - 1)...(d - 1), shaded(hair, -1)) }
         s.put(f, 5...6, 3...4, d...d, skin); s.put(f, 5...6, 2...2, (d - 1)...(d - 1), dark)
@@ -92,6 +115,7 @@ public enum FineFigure {
         for u in [-1, 12] { s.put(f, u...u, 0...7, 4...5, strap) }; s.put(f, 0...11, -1...(-1), 5...6, strap)
         // Shell: a rim that stands out, a band, a ridge and round shoulders.
         s.tint(f, -4...15, 8...8, -6...(d + 5), rim); s.tint(f, -4...15, 9...11, -6...(d + 5), 0xD9E1EC); for u in [-4, 14] { for w in [-6, d + 4] { s.cut(f, u...(u + 1), 8...11, w...(w + 1)) } }
+        s.cut(f, -4...15, 8...11, (d + 2)...(d + 5)) // short at the front: one looks down on them, and there is a face below
         s.tint(f, -2...13, 12...15, -4...(d + 1), shell); s.tint(f, -2...13, 12...12, -4...(d + 1), 0x4D86F0); for u in [-2, 13] { s.cut(f, u...u, 14...15, -4...(d + 1)) }; s.cut(f, -2...13, 15...15, -4...(-4)); s.cut(f, -2...13, 15...15, (d - 1)...(d + 1))
         s.put(f, 4...7, 9...11, (d + 2)...(d + 2), 0x4D86F0); s.put(f, 5...6, 9...10, (d + 3)...(d + 3), shell) }
 
@@ -126,7 +150,7 @@ public enum FineFigure {
             s.draw(t, 5...6, 3...(n - 1), from: -1, to: 0, dark); s.draw(t, 0...11, (n - 2)...(n - 1), from: -1, to: 0, light)
         case .soldier: // Straps over the shoulders, pouches with flaps, belt, pack with a roll.
             s.draw(b, 0...11, 0...1, from: 11, to: 6, 0x3B3326); s.draw(b, 5...6, 0...1, from: 11, to: 6, 0xB9BFC8, .metal)
-            let g = Spot(o: SIMD3(corner(up).x, corner(up).y, belt)); for u in [1, 9] { s.tint(g, u...(u + 1), 12...(n - 1), 0...8, 0x3A4A6E); s.put(g, u...(u + 1), n...n, 0...7, 0x3A4A6E) }
+            let g = Spot(o: SIMD3(corner(up).x, corner(up).y, belt)); s.draw(g, 1...10, 3...(n - 2), from: 9, to: 7, 0x46587F); for v in [6, 10] { s.draw(g, 1...10, v...v, from: 9, to: 7, 0x2C3A5C) }; for u in [1, 9] { s.tint(g, u...(u + 1), 12...(n - 1), 0...8, 0x3A4A6E); s.put(g, u...(u + 1), n...n, 0...7, 0x3A4A6E) }
             for p in boxes where p.color == 0x958957 { let o = Spot(o: corner(p)); s.tint(o, 0...3, 5...7, 0...3, 0xB5A974); s.tint(o, 0...3, 5...5, 3...3, 0x6E6540); s.put(o, 1...2, 4...4, 3...3, 0x3D3823); s.cut(o, 3...3, 0...7, 3...3); s.tint(o, 0...3, 0...0, 0...3, 0x6E6540) }
             for p in boxes where p.color == 0x192138 { let o = Spot(o: corner(p)); s.draw(o, 2...13, 7...7, from: 0, to: 1, 0x3A4A6E); for u in [4, 11] { s.draw(o, u...(u + 1), 0...7, from: 0, to: 1, 0x958957); s.put(o, u...u, 3...4, -1...(-1), 0xB9BFC8, .metal) }; for u in [0, 15] { s.cut(o, u...u, 0...0, 0...1); s.cut(o, u...u, 11...11, 0...1) } }
             for p in boxes where p.color == 0x2C3A62 { let o = Spot(o: corner(p)); for u in [2, 8] { s.tint(o, u...(u + 1), 0...3, 0...3, 0x958957) }; s.tint(o, 0...0, 1...2, 1...2, 0x8A97BD); s.tint(o, 11...11, 1...2, 1...2, 0x8A97BD) }
