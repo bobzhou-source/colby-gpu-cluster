@@ -5717,7 +5717,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
         return id }
       let frames: [[ModelID]] = builds.enumerated().map { look, run in run.enumerated().map { model(look, $0.offset, $0.element) } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
-        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; c.fallen = p == .dead || sick && p == .down; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
+        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead); c.clings = p == .climbing }; c.fallen = p == .dead || sick && p == .down; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
