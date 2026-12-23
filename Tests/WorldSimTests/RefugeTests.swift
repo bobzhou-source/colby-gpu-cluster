@@ -36,13 +36,13 @@ final class RefugeTests: XCTestCase {
     func testSoldiersFireDownFromRoofsAndComeDownWhenItIsOver() {
         let box = BoxWorld(), w = world(box); var t = town(box); let c = w.store.columns; step(w, box, SimInput(truth: t))
         t.held = [6, 12].map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 80, mine: false) }; t.waiting = [.init(job: 3, gigabytes: 240, mine: true)]
-        var fromAbove = 0, struck = 0, wrong = 0, most = 0
+        var fromAbove = 0, wrong = 0, most = 0
         func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
         for k in 0..<900 { step(w, box, SimInput(truth: t)); most = max(most, up())
-            for case let .shot(a, _, hit) in w.events where a.z > 2.2 { fromAbove += 1; if hit { struck += 1 } }
+            for case let .shot(a, _, _) in w.events where a.z > 2.2 { fromAbove += 1 }
             let m = w.muster(); if k > 60, m.soldiers.shown != 240 || m.zombies.shown != 160 { wrong += 1 } }
-        print("LOOKOUT \(w.sides.lookouts.count) places, \(most) soldiers on roofs, \(fromAbove) shots from there, \(struck) hits, \(w.life.tally)")
-        XCTAssertGreaterThan(most, 5); XCTAssertGreaterThan(fromAbove, 20); XCTAssertGreaterThan(struck, 5); XCTAssertEqual(wrong, 0)
+        print("LOOKOUT \(w.sides.lookouts.count) places, \(most) soldiers on roofs, \(fromAbove) shots from there, \(w.life.tally.above) hits, \(w.life.tally)")
+        XCTAssertGreaterThan(most, 5); XCTAssertGreaterThan(fromAbove, 20); XCTAssertGreaterThan(w.life.tally.above, 5); XCTAssertEqual(wrong, 0)
         XCTAssertLessThan(w.life.tally.friendly * 25, w.life.tally.hits, "a friend is hit too often")
         t.held = []; for _ in 0..<60 { step(w, box, SimInput(truth: t)) }
         XCTAssertEqual(up(), 0); XCTAssertEqual(w.muster().soldiers.shown, 240)

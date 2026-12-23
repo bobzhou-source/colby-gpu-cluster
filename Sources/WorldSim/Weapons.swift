@@ -252,6 +252,8 @@ extension Life {
                 else { wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) } }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
+                let o = Int(r.owner)
+                if o >= 0, o < f.rows, f.c.generation[o] == r.generation, RoofView.isUp(f.c.goal[o]) { tally.above += 1 }
                 if side(f, j) == r.side { tally.friendly += 1 }
                 pierce(f, w, j, Float(r.damage) * s.force, at: s.end, r.velocity)
                 continue
