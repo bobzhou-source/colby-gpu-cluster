@@ -132,7 +132,7 @@ func odds(_ zombies: Int, _ soldiers: Int) {
         t.held = [.init(job: 1, machine: UInt32(open[door % open.count]), gigabytes: zombies, mine: false)]; t.waiting = [.init(job: 2, gigabytes: soldiers, mine: true)]
         var first = -1, line = "door \(door):", total: [Double] = [], n = 0; let clock = ContinuousClock()
         while n < 3000, first < 0 || n - first <= 1500 {
-            let start = clock.now; w.step(SimInput(truth: t)); total.append(milliseconds(clock.now - start)); for case let .edit(id, e) in w.events { box.apply(e, to: id) }
+            let start = clock.now; w.step(SimInput(truth: t)); total.append(milliseconds(clock.now - start))      // Walls stay whole: boxes cut to pieces would only slow the box world.
             if first < 0, w.life.tally.shots > 0 { first = n }
             if first >= 0, (n - first) % 150 == 0 { let m = w.muster(); line += String(format: "  %ds %.0f/%.0f", (n - first) / 30, 100 * Double(m.zombies.shown - m.zombies.lying) / Double(zombies), 100 * Double(m.soldiers.shown - m.soldiers.lying) / Double(soldiers)) }
             n += 1

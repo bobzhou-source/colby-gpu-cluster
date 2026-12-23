@@ -129,11 +129,13 @@ extension Life {
         // Lead the target by the time the round takes, and aim at the chest.
         let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), high = tall(j, c)
         // At the chest; from near by and with a steady hand often at the head, which is all that stops the horde for good.
-        let calm = !moving && far < 9 && minds[i].suppression < 60 && draw(f, i, 10) % 100 < Self.headAim
+        let calm = !moving && far > 4 && far < 9 && minds[i].suppression < 60 && draw(f, i, 10) % 100 < Self.headAim
         let aim = SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, reach = simd_length(aim)
         guard reach > 0.05 else { return }
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }
+        // Hands shake with something reaching for them.
+        spread = spread * Self.nerves + max(0, 5 - far) * Self.shake
         let ahead = aim / reach
         guard laneIsClear(f, i, muzzle, ahead, min(reach + 16, 38), spread) else { minds[i].cooldown = 5; return }
         guard roundCount < Self.maxRounds else { return }
@@ -175,8 +177,11 @@ extension Life {
         if minds[i].stoop != 0 { return 0.36 }
         switch c.posture[i] { case .down, .crawling, .pinned, .dead: return 0.2; default: return 0.62 }
     }
-    /// Of a hundred shots from near by, how many are meant for the head.
-    static let headAim: UInt64 = 35
+    /// How the fight is balanced: with these about 60 of a hundred of the horde still stand 20 s after the first shot, and the
+    /// line gives way here and there (crowd-trial odds). How much wider than on the range the living shoot, and wider still per
+    /// unit nearer than five; of a hundred shots from near by, how many are meant for the head; the share of a round's damage
+    /// a dead trunk feels; how many steps it reels; of a hundred heavy hits, how many take the leg or the arm off.
+    static let nerves: Float = 3, shake: Float = 0.035, headAim: UInt64 = 15, trunk: Float = 0.3, reel = 3, legsOff: UInt64 = 15, armsOff: UInt64 = 40
 
     /// What a round that comes to `p` along `way` strikes; nil is the trunk.
     func part(_ f: Frame, _ j: Int, at p: SIMD3<Float>, _ way: SIMD2<Float>) -> Part? {
@@ -193,12 +198,12 @@ extension Life {
     private func pierce(_ f: Frame, _ w: CrowdWorld, _ j: Int, _ damage: Float, at p: SIMD3<Float>, _ v: SIMD3<Float>) {
         let way = simd_normalize(SIMD2(v.x, v.y) + SIMD2(1e-6, 0)), part = part(f, j, at: p, way), dead = side(f, j) == 1; var share: Float
         switch part {
-        case nil, .waist: share = dead ? 0.5 : 1
+        case nil, .waist: share = dead ? Self.trunk : 1
         case .head: share = damage < 30 ? 1 : (dead || !Self.isArmed(f.c.kind[j]) ? 4 : 1.6); tally.heads += 1       // Helmets help a little.
         case .leftArm, .rightArm: share = dead ? 0.4 : 0.5
         case .leftLeg, .rightLeg: share = dead ? 0.4 : 0.6
         }
-        let along = simd_normalize(v), loose = dead && damage > 50 && draw(f, j, 12) % 100 < 45
+        let along = simd_normalize(v), loose = dead && damage > 50 && draw(f, j, 12) % 100 < (part == .leftLeg || part == .rightLeg ? Self.legsOff : Self.armsOff)
         hurt(f, w, j, Int(damage * share), push: way * (0.011 * damage), .bullet, at: p, along: along, part: part)
         guard loose, f.c.posture[j] != .dead, let part, part != .head else { return }
         sever(f, w, j, part, along * 1.6 + SIMD3(0, 0, 0.7))

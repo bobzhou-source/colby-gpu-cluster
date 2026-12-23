@@ -73,8 +73,10 @@ import simd
                 for i in 0..<w.store.rows where Life.isArmed(w.store.columns.kind[i]) && w.store.columns.flags[i].contains(.alive) && (w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(w.store.columns.kind[i]).magazine) { busy.insert(i) }
                 if !told, from >= 20 { told = true; print("BATTLE after 20 s: \(busy.count) soldiers have fired or taken cover, \(near.count) shots, \(w.sides.posts.count) posts, \(w.life.tally)") }
                 if first == nil, let p = near.first { first = p; print(String(format: "BATTLE first shot after %.1f s at %.0f, %.0f", from, p.x, p.y)) }
-                if Int(from * 30) % 900 == 0, let m = life.muster { print("BATTLE at \(Int(from)) s: \(m), camp \(w.sides.camp ?? .zero)") } }
-            XCTAssertNotNil(first, "nobody met anybody"); if let p = near.last { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
+                if Int((from * 30).rounded()) % 150 == 0, let m = life.muster { print("BATTLE standing after \(Int(from.rounded())) s: \(m.zombies.shown - m.zombies.lying) of \(m.zombies.shown) zombies, \(m.soldiers.shown - m.soldiers.lying) of \(m.soldiers.shown) soldiers") } }
+            XCTAssertNotNil(first, "nobody met anybody"); 
+            // Where most of the latest shots are, not wherever the very last one fell.
+            let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
         /// Turns to the thickest of the last second's wounds and shots, among those no building hides: the middle of them, and only so much of the way at once.
         func aim(_ part: Float = 1) { guard pulse != nil else { return }; let q = stage.world.query
