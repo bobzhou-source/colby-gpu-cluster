@@ -148,15 +148,16 @@ public final class Gore: @unchecked Sendable {
         let side = Int(c.frame.origin.z), w = size.x / side, h = size.y / side, now = Float(c.time - epoch), snow = Int(c.sky.snow * 8); var all = anew || kept == nil || kept!.colour.width != w || kept!.colour.height != h || snow != soaked || now - base.x > 1200 || wash - base.y > 1200
         if kept == nil || kept!.colour.width != w || kept!.colour.height != h { func made(_ f: MTLPixelFormat) -> MTLTexture? { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; return device.makeTexture(descriptor: d) }
             guard let a = made(.rgba8Unorm), let b = made(.rg16Float) else { kept = nil; return }; kept = (a, b); all = true }
-        let total = lock.withLock { laidDone }, new = all ? 0 : min(Self.stains, max(0, total - paintedTotal)), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
+        // The counter is read directly: the GPU has written the marks this render pass will read, even if the handler has not run yet.
+        let written = Int(lying.contents().advanced(by: Self.stains * Self.stainBytes + 4096 * 4).assumingMemoryBound(to: UInt32.self).pointee)
+        let total = max(lock.withLock { laidDone }, written), new = all ? 0 : min(Self.stains, max(0, total - paintedTotal)), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
         // What spreads is served in turns, eight in a quarter of a second.
         var turns: [(Int, Double)] = []; if !all, before < growing { turn += min(8, max(0, (c.time - before) * 32)); if c.time >= growing { turn = 8 }; while turn >= 1 { turn -= 1; let k = served.indices.min { served[$0] < served[$1] }!; turns.append((k, served[k])); served[k] = c.time } }
         guard all || !stale.isEmpty || new > 0 || !turns.isEmpty, let kept else { return }
         if all { (base, soaked, served) = (SIMD2(now - 200, wash - 200), snow, .init(repeating: c.time, count: 8)) }; paintedTotal = total
         let d = MTLRenderPassDescriptor(); for (i, t) in [kept.colour, kept.birth].enumerated() { d.colorAttachments[i].texture = t; d.colorAttachments[i].loadAction = all ? .clear : .load; d.colorAttachments[i].storeAction = .store }
-        guard let e = c.commands.render("gore keep", d) else { return }; var mask = [UInt8](repeating: 0, count: size.x / 16 * (size.y / 16)); for t in stale { mask[t.y % (size.y / 16) * (size.x / 16) + t.x % (size.x / 16)] = 1 }
-        let (m, wiped) = (block.put(mask), stale.isEmpty ? nil : block.put(stale.map { SIMD2(UInt32($0.x), UInt32($0.y)) })); c.use(e)
-        e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.rays, offset: 0, index: 5); e.setVertexBuffer(m.0, offset: m.1, index: 9); e.setFragmentBuffer(m.0, offset: m.1, index: 9)
+        guard let e = c.commands.render("gore keep", d) else { return }; c.use(e)
+        e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.rays, offset: 0, index: 5)
         // The view lies on the torus in up to four pieces.
         let a = SIMD2(from.x >> 4, from.y >> 4) &* 16, b = (SIMD2(to.x + 15, to.y + 15) / 16) &* 16; var see = view; see.target.x = Float(w); see.target.y = Float(h)
         for y in a.y / size.y...(b.y - 1) / size.y { for x in a.x / size.x...(b.x - 1) / size.x { let origin = SIMD2(x, y) &* size, lo = pointwiseMax(a, origin) &- origin, hi = pointwiseMin(b, origin &+ size) &- origin; guard hi.x > lo.x, hi.y > lo.y else { continue }
@@ -165,9 +166,14 @@ public final class Gore: @unchecked Sendable {
             func paint(_ mode: Float, since: Double, group: Int = 0, count: Int) { guard count > 0 else { return }; see.span = SIMD4(Float(since - epoch), base.x, base.y, mode); see.ring = SIMD4(UInt32(total) % 8000, UInt32(Self.stains), UInt32(group), UInt32(count)); e.setVertexBuffer(lying, offset: 0, index: 3)
                 e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setFragmentBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count) }
             let lain = min(total, Self.stains)
-            if let wiped { e.setRenderPipelineState(wiping); e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setVertexBuffer(wiped.0, offset: wiped.1, index: 3); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: stale.count) }
-            e.setRenderPipelineState(staining); if all { paint(3, since: c.time, count: lain); continue }; if !stale.isEmpty { paint(0, since: c.time, count: lain) }
-            paint(1, since: before, count: new); for (k, since) in turns { paint(2, since: since, group: k, count: Self.stains / 8) } } }
+            let full = MTLScissorRect(x: lo.x / side, y: lo.y / side, width: (hi.x - lo.x) / side, height: (hi.y - lo.y) / side)
+            e.setRenderPipelineState(staining); if all { paint(2, since: c.time, count: lain); continue }
+            paint(0, since: before, count: new); for (k, since) in turns { paint(1, since: since, group: k, count: Self.stains / 8) }
+            // A tile traced anew starts afresh: everything is painted on it again, alone, so no mark is ever laid twice.
+            for t in stale { let s0 = pointwiseMax(lo, SIMD2(t.x * 16, t.y * 16) &- origin), s1 = pointwiseMin(hi, SIMD2(t.x * 16 + 16, t.y * 16 + 16) &- origin); guard s1.x > s0.x, s1.y > s0.y else { continue }
+                e.setScissorRect(MTLScissorRect(x: s0.x / side, y: s0.y / side, width: (s1.x - s0.x) / side, height: (s1.y - s0.y) / side))
+                e.setRenderPipelineState(wiping); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4); e.setRenderPipelineState(staining); paint(2, since: c.time, count: lain) }
+            e.setScissorRect(full) } }
         e.endEncoding() }
 
     /// The stains and the light of shots, on the lit picture and the water, under the people.
@@ -176,12 +182,13 @@ public final class Gore: @unchecked Sendable {
         // Lights: what started together near one another is one light; the nearest to the middle of the picture are drawn.
         if !pending.isEmpty { lights += pending.map { (at: $0.at, born: $0.born, life: $0.life, reach: $0.reach, colour: rgb($0.colour), strength: 1) }; pending = [] }
         lights.removeAll { c.time - $0.born >= $0.life * 1.6 || c.time < $0.born - 0.05 }; var groups: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: SIMD4<Float>, strength: Float)] = []
-        for l in lights.sorted(by: { $0.born < $1.born }) { if let k = groups.firstIndex(where: { abs($0.born - l.born) < 0.05 && simd_distance($0.at, l.at) < 2 }) { let s = groups[k].strength + 0.7, w = 0.7 / s; groups[k] = (groups[k].at * (1 - w) + l.at * w, groups[k].born, max(groups[k].life, l.life), max(groups[k].reach, l.reach), groups[k].colour + l.colour * w, min(3, s)) } else { groups.append(l) } }
+        // Shots at about the same moment whose lights touch become one light: one read of the ground instead of several over the same pixels.
+        for l in lights.sorted(by: { $0.born < $1.born }) { if let k = groups.firstIndex(where: { let gap = l.born - $0.born; return gap > -0.05 && gap < 0.12 && simd_distance($0.at, l.at) < ($0.reach + l.reach) * 0.75 / 36 }) { let s = groups[k].strength + 0.7, w = 0.7 / s, d = simd_distance(groups[k].at, l.at) * 36, r = max(groups[k].reach, l.reach); groups[k] = (groups[k].at * (1 - w) + l.at * w, min(groups[k].born, l.born), max(groups[k].life, l.life), min(Self.wide, max(r, d + r * 0.5)), groups[k].colour + l.colour * w, min(3, s)) } else { groups.append(l) } }
         let mid = SIMD2<Float>(Float(c.viewport.x) / 2, Float(c.viewport.y) / 2), reach = Float(c.viewport.x) / 2, px = Float(c.frame.cam.z) / max(Float(1), c.frame.look.z)
         var shownLights: [(score: Float, light: GoreL)] = []
         for g in groups { let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)); if left <= 0 { continue }
             let off = projected(g.at * 36) - mid, score = simd_length(off) - g.reach * px * 0.3; if score > reach + 400 { continue }
-            shownLights.append((score, GoreL(from: SIMD4(g.at, 0), colour: g.colour * (left * min(2.2, g.strength)), r: g.reach))) }
+            shownLights.append((score, GoreL(from: SIMD4(g.at * 36, 0), colour: g.colour * (left * min(2.2, g.strength)), r: g.reach))) }
         shownLights.sort { $0.score < $1.score }; shown = shownLights.prefix(Self.most).map(\.light)
         if !shown.isEmpty { e.setRenderPipelineState(glowing); e.setVertexBytes(&view, length: MemoryLayout<View>.stride, index: 4); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
     private func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 1) }

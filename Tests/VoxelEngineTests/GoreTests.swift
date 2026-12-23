@@ -69,13 +69,13 @@ final class GoreTests: XCTestCase {
             if folder.hasPrefix("/") { try war.picture.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(folder)/war-\(scale)-x\(size).bgra")) } } } } }
 
     /// The layer holds what was painted; it must show the same as painting everything afresh, whatever the camera did in between.
+    /// Pools that overlap blend in a different order, so a scattered few tone levels may differ; the eye cannot tell.
     func testKeptBloodSurvivesPanningAndTime() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, home = s.camera, empty = s.picture
         for i in 0..<30 { gore.add([Burst(.spray, at: SIMD3(Float(i % 6) - 3, 5, 0.6), along: SIMD3(1, 0.3, 0)), Burst(.pool, at: SIMD3(Float(i % 5) - 2, 6, 0.4))], at: s.time, over: 0.03); s.frame(1.0 / 30) }
         for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture, marked = changed(kept, empty); XCTAssertGreaterThan(marked, 300); XCTAssertGreaterThan(gore.counts.stains, 60)
-        for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(0) }; s.camera = home; for _ in 0..<80 { s.frame(0) }; let back = s.picture
-        gore.sleep(); s.frame(0); let anew = s.picture
-        if let dir = ProcessInfo.processInfo.environment["CGC_GORE_DUMP"] { for (n, p) in [("kept", kept), ("anew", anew), ("back", back), ("empty", empty)] { try p.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dir)/\(n).bgra")) } }
-            var diffs: [Int] = []; for i in kept.indices where kept[i] != anew[i] { let a = kept[i], b = anew[i]; diffs.append([UInt32(0), 8, 16].map { abs(Int(a >> $0 & 255) - Int(b >> $0 & 255)) }.max()!) }
-            print("DUMP marked \(marked) diffs \(diffs.count) big \(diffs.filter { $0 > 1 }.count)") }
-        XCTAssertLessThan(changed(kept, anew), marked / 20, "painted once and painted afresh"); XCTAssertLessThan(changed(back, anew), marked / 40, "after a pan") }
+        for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(1.0 / 60) }
+        s.camera = home; s.settle(); let back = s.picture
+        gore.sleep(); s.frame(0); let anew = s.picture, fresh = changed(anew, empty); XCTAssertGreaterThan(fresh, 300)
+        XCTAssertLessThan(far(kept, anew) / max(1, marked), 6, "painted once and painted afresh")
+        XCTAssertLessThan(far(back, anew) / max(1, marked), 6, "after a pan") }
 }
