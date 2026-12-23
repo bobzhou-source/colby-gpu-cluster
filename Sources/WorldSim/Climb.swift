@@ -13,11 +13,12 @@ struct Walls {
     private var known: [Siege?] = [], version = -1
     /// Somebody up there still runs as the fight told him to.
     var unsettled = false
-    init() { feet.reserveCapacity(4096); near.reserveCapacity(64) }
+    init() { feet.reserveCapacity(16_384); near.reserveCapacity(128); known.reserveCapacity(512); busy.reserveCapacity(512) }
 
     mutating func look(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c, roofs = w.roofs
-        if version != roofs.version { version = roofs.version; feet.removeAll(keepingCapacity: true); known = Array(repeating: nil, count: roofs.pieces); busy = Array(repeating: false, count: roofs.pieces) }
+        if version != roofs.version { version = roofs.version; feet.removeAll(keepingCapacity: true); known.removeAll(keepingCapacity: true); busy.removeAll(keepingCapacity: true)
+            for _ in 0..<roofs.pieces { known.append(nil); busy.append(false) } }
         for k in busy.indices { busy[k] = false }
         for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && !f.traits[Int(c.kind[i].rawValue)].infected {
             if let p = f.roofs.place(UInt16(RoofView.roof(c.goal[i])), c.seat[i]) { busy[Int(p.piece)] = true } }
