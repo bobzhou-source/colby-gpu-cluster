@@ -4774,7 +4774,7 @@ extension CityEngineFeed {
       let w = CityScale.texels(p.w), d = CityScale.texels(p.d), h = CityScale.texels(slab), trade = detailed ? economy : .none
       place(.podium, "podium." + id, model("plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)" + trade.key) {
         .sculpt(Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed)) { $0.tenancy(trade, ground: true) } }, at(p.footprint.origin), snow: snow, casts: false, solid: true, flat: true, hit: hit)
-      verge("verge." + id, p.footprint, slab, trade, form: nil, snow: snow)
+      verge("verge." + id, p.footprint, slab, trade, form: nil)
       if !cleared, court != nil || tier == .collapsed && wear < 0.25 { let seed = CityRandom.stringHash(id)
         for side in [false, true] { let length = side ? p.d : p.w, along = length * ((side ? 0.29 : 0.55) + CGFloat((side ? seed >> 7 : seed) % 19) / 100), n = (seed &+ (side ? 819 : 0)) & 31
           let foot = side ? CGPoint(x: p.x + p.w, y: p.y + along) : CGPoint(x: p.x + along, y: p.y + p.d), scale = CityScale.texels(min(1.32, length * 0.15)), drop = CityScale.texels(slab)
@@ -4840,10 +4840,10 @@ extension CityEngineFeed {
     if let tier = look.ruin, r.power.wear(for: id) < 0.10, r.ruinTier(for: p) != nil { smoulder(s, p, b, v, tier, name) }
     if let site = v.plan.scaffold { scaffold(s, p, b, site, dark, name) } }
 
-  private func verge(_ name: String, _ rect: CGRect, _ z: CGFloat, _ economy: SiteState.Economy, form: CivicLandform?, snow: UInt8, tilt: SIMD2<Float> = .zero, at p: SIMD3<Float>? = nil) {
+  private func verge(_ name: String, _ rect: CGRect, _ z: CGFloat, _ economy: SiteState.Economy, form: CivicLandform?, tilt: SIMD2<Float> = .zero, at p: SIMD3<Float>? = nil) {
     guard let share = economy.verge, share > 0 else { return }
     let scale = CityScale.successionScale, w = CityScale.texels(rect.width / scale), d = CityScale.texels(rect.height / scale)
-    place(.verge, name, model("verge.\(w).\(d).\(form.map { String(describing: $0.kind) } ?? "street").\(share)") { CityVoxelProps.verge(width: w, depth: d, form: form, fraction: share) }, p ?? at(rect.origin, z), scale: scale, tilt: tilt, snow: snow, casts: false) }
+    place(.verge, name, model("verge.\(w).\(d).\(form.map { String(describing: $0.kind) } ?? "street").\(share)") { CityVoxelProps.verge(width: w, depth: d, form: form, fraction: share) }, p ?? at(rect.origin, z), scale: scale, tilt: tilt, casts: false) }
   private func storefront(_ name: String, _ economy: SiteState.Economy, _ face: CityScale.ShopFront, origin: CGPoint, dark: Bool, pose: SitePose? = nil) {
     guard let share = economy.aperture, !dark else { return }
     let p = CGPoint(x: origin.x + face.x, y: origin.y + face.y), z = pose.map { $0.plane.height(p) + face.z } ?? face.z
@@ -4928,7 +4928,7 @@ extension CityEngineFeed {
       let v = cityStableByteHash(id) & 3, w = CityScale.texels(p.w / Lot.scale), d = CityScale.texels(p.d / Lot.scale), layout = wear.footingsOnly ? type : nil
       put(.verge, "succession", 0, model("site.ground.\(w).\(d).\(wear.wearByte).true.\(v).\(layout?.rawValue ?? "")") { let f = CityScale.density(Lot.scale); func texels(_ q: CGRect) -> CGRect { .init(x: q.minX * f, y: q.minY * f, width: q.width * f, height: q.height * f) }
         return Lot.ground(width: w, depth: d, civic: true, wear: wear, variant: v, foundations: layout?.halls.map { texels($0.footprint) } ?? [], silo: layout.map { texels($0.silo.footprint) }) }, deck(0, 0), scale: Lot.scale, casts: false) }
-    if economy.dark { verge("verge." + id, p.footprint, 0, economy, form: form, snow: snow, tilt: tilt, at: deck(0, 0)) }
+    if economy.dark { verge("verge." + id, p.footprint, 0, economy, form: form, tilt: tilt, at: deck(0, 0)) }
     else {
       if !down, !rebuilding { if form.kind == .survey { signal(s, p, pose, deck(p.w - 2.4, 2.4)) }
         if let pallet = form.pallet, plan != nil { let n = CityRenderer.cargoCount(pose, cpu: p.facts.cpuFraction ?? 0), c = pallet.cityCenter; if n > 0 { put(.islandGear, "pallet", 0, model("island.pallet.\(n)") { Props.cargoPallet(n) }, deck(c.x, c.y)) } }
