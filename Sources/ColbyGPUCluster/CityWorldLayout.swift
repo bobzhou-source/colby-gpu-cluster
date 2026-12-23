@@ -5665,16 +5665,18 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: Wreck? = nil, _ builds: [[Figure]]) {
-      let frames = builds.enumerated().map { look, run in run.enumerated().map { beat, f -> ModelID in var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, [], 1).0 }
+      func model(_ look: Int, _ beat: Int, _ f: Figure) -> ModelID { var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, [], 1).0 }
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth; joints[id] = f.cuts
           if postures.contains(.dead) || postures.contains(.down) { boxes.removeAll { Figure.stains.contains($0.color) } }
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
-          if let j = f.cuts, j.x > 0 { recipes[id] = .init(coarse: boxes, joints: j, seed: sick ? f.variant + look : f.variant, wreck: wreck.map { w in { w(f, look, beat, $0, $1).1 } }) }
+          if let j = f.cuts { var again: FineFigure.Recipe.Wreck?; if let wreck { again = { wreck(f, look, beat, $0, $1).1 } }
+            recipes[id] = FineFigure.Recipe(coarse: boxes, joints: j, seed: sick ? f.variant + look : f.variant, wreck: again) }
           if let wreck { boxes = wreck(f, look, beat, boxes, 1).1 }
           models.append(.define(id, boxes)) }
-        return id } }
+        return id }
+      let frames: [[ModelID]] = builds.enumerated().map { look, run in run.enumerated().map { model(look, $0.offset, $0.element) } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
         if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
@@ -5700,10 +5702,11 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
     let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
-    func pose(_ name: String, _ joints: SIMD3<Float>, _ make: (Int, Int) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)"; models.append(.define(id, make(look, beat))); known.insert(id); figureJoints[id] = joints; return id } } }
-    let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly) }
+    func pose(_ name: String, _ joints: SIMD3<Float>, _ make: @escaping @Sendable (Int, Int, Float) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)", boxes = make(look, beat, 1); models.append(.define(id, boxes)); known.insert(id); figureJoints[id] = joints
+      recipes[id] = .init(coarse: boxes, joints: simd_abs(joints), seed: look, wreck: { make(look, beat, $1) }); return id } } }
+    let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly, scale: $2) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly, scale: $2) }
     for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.dead.rawValue }!
-      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged) = (p.rawValue, frames, true); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id] }; costumes.append(c) } }
+      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged) = (p.rawValue, frames, true); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } }
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }

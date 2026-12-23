@@ -21,7 +21,7 @@ final class CoreTests: XCTestCase {
         var slab = Instance(model: "slab", position: SIMD3(-2, -2, 0)); slab.flat = true; list.append(.put(1, slab)); var tower = Instance(model: "tower", position: SIMD3(1, 1, 0)); tower.tag = 77; list.append(.put(2, tower))
         for i in 0..<6 { list.append(.put(UInt64(10 + i), Instance(model: "post", position: SIMD3(Float(i) * 1.5 - 3, 7, 0)))) }; list.append(.put(20, Instance(model: "tree", position: SIMD3(-5, 2, 0), yaw: 3))); return list }
 
-    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue, target: MTLTexture; var camera: Camera, time = 0.0
+    private final class Rig { let engine: EngineRenderer, queue: MTLCommandQueue; var target: MTLTexture; var camera: Camera, time = 0.0
         init(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), _ changes: [SceneChange], scale: CGFloat) throws { engine = try EngineRenderer(device: g.0, store: XCTUnwrap(BrickPool(device: g.0, bake: nil, cache: nil, megabytes: 24)), library: g.2); queue = g.1
             let size = CGSize(width: 160, height: 140); camera = Camera(scale: scale, translation: CGSize(width: 80 - 260 * scale, height: 90 - 30 * scale), viewport: size, displayScale: 2)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 280, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared; target = g.0.makeTexture(descriptor: d)!; engine.apply(changes) }
@@ -150,4 +150,19 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(zip(plain.picture, fine.picture).filter { $0 != $1 }.count, 0, "changed at \(scale)") }
         for scale in [4.6, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1); XCTAssertNotEqual(plain.picture, fine.picture, "no finer figure at \(scale)")
             let share = Double(plain.seen.symmetricDifference(fine.seen).count) / Double(max(1, plain.seen.count)); print("outline at \(scale): \(share * 100)% of \(plain.seen.count) pixels differ"); XCTAssertLessThanOrEqual(share, 0.05, "outline at \(scale)") } }
+
+    /// A measurement, not a check: 40 different bodies at the closest zoom, coarse, finer, and with finer ones traced to sheets like the coarse. Set CGC_FINE_COST to run it.
+    func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
+        func cost(_ close: Bool, traced: Bool) throws -> (gpu: Double, first: Double, bytes: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
+            let recipes = (0..<40).map { k in FineFigure.Recipe(coarse: Self.neighbour, joints: joints, seed: k, wreck: k % 2 == 0 ? nil : { Mangle.sick($0, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: $1) }) }
+            let r = try Rig(g, town() + zip(ids, recipes).map { .define($0, traced ? $1.boxes() : $1.wreck?($1.coarse, 1) ?? $1.coarse) }, scale: scale)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: tall, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; r.target = try XCTUnwrap(g.0.makeTexture(descriptor: d))
+            let middle = Extent(low: SIMD3(6, -4, 0) * texels, high: SIMD3(6, -4, 0) * texels).projected.low; r.camera = Camera(scale: scale, translation: CGSize(width: 450 - CGFloat(middle.x) * scale, height: 300 - CGFloat(middle.y) * scale), viewport: CGSize(width: 900, height: 600), displayScale: 2)
+            r.engine.costumes = [CrowdCostume(kind: 1, posture: 0, frames: ids.map { [$0] }, cloth: [SIMD2(0xD02020, 0x2020D0)], joints: Dictionary(uniqueKeysWithValues: ids.map { ($0, joints) }))]
+            if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let before = r.engine.residentBytes; r.time = 100
+            XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = CrowdBody(x: Int16((3 + Float(i % 8) * 0.9) * 64), y: Int16((-6 + Float(i / 8) * 0.9) * 64), z: 11, look: UInt16(i) << 8, kind: 1, generation: 1) }; return 40 })
+            var peak = 0.0; for _ in 0..<600 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
+            r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort(); return (all[60], peak, r.engine.residentBytes - before) }
+        var load = [0.0, 0, 0]; for round in 1...3 { getloadavg(&load, 3)
+            for (name, close, traced) in [("coarse", false, false), ("finer, drawn directly", true, false), ("finer, traced to sheets", false, true)] { let c = try cost(close, traced: traced); print(String(format: "cost %d %@: %.3f ms a frame, %.2f ms at worst while they appear, %.1f MB, load %.0f", round, name, c.gpu, c.first, Double(c.bytes) / 1_048_576, load[0])) } } }
 }

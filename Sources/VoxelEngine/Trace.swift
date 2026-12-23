@@ -128,6 +128,8 @@ public final class EngineRenderer: VoxelRenderer {
     public var crowdCensus: String { rays == nil ? "nothing drawn yet" : crowdPass.census(view, world, keptRays()) }
     /// How many finer figures are kept for close views.
     var closeFigures: Int { crowdPass.closeUps.count }
+    /// What the last finished picture took on the graphics card.
+    var lastFrameMilliseconds: Double { lock.withLock { lastGPU } }
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     /// Do the slow part of `apply` for new models on another thread first. `all`: nothing is on screen yet.
     public nonisolated func prepare(_ changes: [SceneChange], all: Bool = false) { world.prepare(changes, all: all) }
