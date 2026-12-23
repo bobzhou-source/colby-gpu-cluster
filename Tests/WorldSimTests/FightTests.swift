@@ -537,6 +537,7 @@ final class BalanceTests: XCTestCase {
     /// the fallen are eaten, and nobody goes missing meanwhile.
     func testTheHordeStillStandsAfterTwentySecondsAndEatsTheFallen() {
         var sum = 0.0, meals = 0, bones = 0, near = 0, calm = 0, soldiers = 0, idle = 0
+        var calmWho: [String: Int] = [:]
         for door in [2, 6, 11, 17] {
             let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000), c = w.store.columns
             var t = Truth(); t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
@@ -547,6 +548,7 @@ final class BalanceTests: XCTestCase {
                 w.step(SimInput(truth: t)); n += 1; if first < 0, w.life.tally.shots > 0 { first = n }
                 if first >= 0, n == first + 30 || (n - first) % 150 == 0, n - first <= 900, n > first { let q = w.nerves(); near += q.near; calm += q.calm
                     if n - first >= 150 { soldiers += q.soldiers; idle += q.idle }
+                    for (who, many) in q.who { calmWho[who, default: 0] += many }
                     print("BALANCE nerves door \(door) after \((n - first) / 30) s: \(q.near) people near the horde, \(q.calm) of them not running, \(q.toward) towards it, \(q.hidden) indoors beyond those at work; \(q.idle) of \(q.soldiers) soldiers idle: \(q.why.sorted { $0.value > $1.value }) calm: \(q.who.sorted { $0.value > $1.value }.prefix(5))") }
                 if n % 10 == 0 { if (0..<w.store.rows).reduce(0, { $0 + (c.flags[$1].contains(.alive) && c.home[$1] != Store.none ? 1 : 0) }) != people { missing += 1 }
                     kneeling = max(kneeling, (0..<w.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.posture[$1] == .feeding ? 1 : 0) }) }
@@ -559,7 +561,7 @@ final class BalanceTests: XCTestCase {
             print("BALANCE door \(door):\(line) % standing (horde/soldiers), up to \(kneeling) kneeling at once, \(w.life.tally)")
         }
         print("BALANCE: \(sum) % after 20 s, \(meals) kneeling, \(bones) bodies more than half eaten; \(calm) of \(near) near the horde not running, \(idle) of \(soldiers) soldiers idle")
-        XCTAssertGreaterThan(near, 50); XCTAssertLessThan(calm * 50, near); XCTAssertLessThan(idle * 10, soldiers)
+        XCTAssertGreaterThan(near, 50); XCTAssertLessThan(calm * 50, near, "\(calmWho)"); XCTAssertLessThan(idle * 10, soldiers)
         XCTAssertGreaterThan(sum, 45); XCTAssertLessThan(sum, 65); XCTAssertGreaterThan(meals, 0)
     }
 }
