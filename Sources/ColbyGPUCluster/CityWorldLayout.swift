@@ -5671,7 +5671,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
-          if let j = f.cuts { var again: FineFigure.Recipe.Wreck?; if let wreck { again = { wreck(f, look, beat, $0, $1).1 } }
+          if let j = f.cuts ?? (f.role == .corgi ? .zero : nil) { var again: FineFigure.Recipe.Wreck?; if let wreck { again = { wreck(f, look, beat, $0, $1).1 } }
             recipes[id] = FineFigure.Recipe(coarse: boxes, joints: j, seed: sick ? f.variant + look : f.variant, wreck: again) }
           if let wreck { boxes = wreck(f, look, beat, boxes, 1).1 }
           models.append(.define(id, boxes)) }

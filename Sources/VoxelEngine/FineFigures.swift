@@ -87,7 +87,8 @@ public enum FineFigure {
     /// One figure that stands, walks or runs. `joints`: belt, neck, lean of the chest in texels. The result is in cells: twice as large as the coarse figure.
     public static func upright(_ boxes: [Box], joints: SIMD3<Float>, seed: Int) -> [Box] {
         var s = Sculptor(clay: Clay(boxes)); let belt = Int(joints.x.rounded()) * grain
-        guard let h = boxes.first(where: { skins.contains($0.color) && size($0).y == 6 && size($0).x >= 5 && size($0).z >= 5 }) else { return s.clay.boxes() }
+        guard let h = boxes.first(where: { skins.contains($0.color) && size($0).y == 6 && size($0).x >= 5 && size($0).z >= 5 }) else {
+            if boxes.contains(where: { $0.color == 0x132334 }) { suited(&s, boxes) } else if boxes.contains(where: { $0.color == 0xED973F }) { dog(&s, boxes) }; return s.clay.boxes() }
         let skin = h.color, sick = skin == 0xBDF55A, soldier = boxes.contains { $0.color == 0xF4F7FB && size($0).x == 7 }, sort: Sort = sick ? .sick : soldier ? .soldier : .civilian
         let head = Spot(o: corner(h)), depth = size(h).x * grain, high = size(h).z * grain
         let hair = boxes.last { size($0).x == 2 && size($0).y == 6 && corner($0).z >= corner(h).z && corner($0).x <= corner(h).x }?.color ?? 0x42303B
@@ -167,6 +168,32 @@ public enum FineFigure {
         // A cheek torn down to the muscle, an ear left of two.
         let cheek = bad == 1 ? 11 : 0; s.tint(f, cheek...cheek, 1...4, (d - 6)...(d - 2), 0xA5121C); s.tint(f, cheek...cheek, 2...2, (d - 6)...(d - 3), 0xD4606C); s.tint(f, cheek...cheek, 4...4, (d - 5)...(d - 4), teeth)
         let ear = bad == 1 ? -1 : 12; s.put(f, ear...ear, 4...7, 3...4, pale); s.put(f, ear...ear, 5...5, 3...3, bruise) }
+
+    /// A yellow protective suit: a face behind the window, two filters, a zip, a bright band, tanks with straps, fingers.
+    private static func suited(_ s: inout Sculptor, _ boxes: [Box]) { for b in boxes { let o = Spot(o: corner(b)), n = size(b) &* grain, at = (n.x, n.y, n.z), all = 0...(n.y - 1), up = 0...(n.z - 1), out = 0...(n.x - 1)
+        switch (b.color, at) {
+        case (0x25455C, (2, 12, 6)): let face: UInt32 = 0xB9805A; s.tint(o, 1...10, 0...3, 1...1, face); for u in [2, 7] { s.tint(o, u...(u + 2), 1...2, 1...1, white); s.tint(o, (u + 1)...(u + 1), 1...2, 1...1, 0x3B2A20); s.tint(o, u...(u + 2), 3...3, 1...1, 0x42303B) }
+        case (0x515B44, (4, 8, 4)): for u in [0, 5] { s.tint(o, u...(u + 2), up, 2...3, 0x262C22); s.tint(o, (u + 1)...(u + 1), 1...2, 3...3, 0xAEB89E) }; for v in [0, 3] { for u in [0, 7] { s.cut(o, u...u, v...v, 3...3) } }
+        case (0xFFCF16, (16, 20, 14)): for u in [0, 19] { for w in [0, 15] { s.cut(o, u...u, up, w...w) } }; s.tint(o, all, 0...1, out, 0xC99712); s.tint(o, 9...10, up, 0...0, 0xC99712)
+        case (0xBDCED7, (8, 6, 16)): for u in [0, 5] { s.cut(o, u...u, up, 0...0) }; s.tint(o, all, 14...15, out, 0x8FA3AE); s.tint(o, all, 0...1, out, 0x8FA3AE); s.tint(o, 2...3, 11...12, 0...0, 0xC4412E)
+        case (0xFFD328, (8, 12, 10)): s.draw(o, 5...6, up, from: 9, to: 6, 0xA87C10); s.draw(o, all, 3...4, from: 9, to: 6, 0xE9EEF0); s.draw(o, 8...10, 6...8, from: 9, to: 6, 0xC99712)
+        case (0x211E30, (4, 4, 4)) where o.o.x > 0: for v in [1, 3] { s.tint(o, all, v...v, 1...3, 0x4C475C) }
+        case (0x211E30, (6, 4, 2)): s.tint(o, all, 0...0, out, 0x6B675F); s.tint(o, 1...2, 1...1, 3...4, 0x4C475C)
+        case (0xBE9D1E, (6, 4, 8)): s.draw(o, all, 0...1, from: n.x, to: 0, 0x8E7414); if o.o.z < 8 { s.draw(o, all, 5...6, from: n.x, to: 0, 0xE9EEF0) }
+        case (0x315467, (22, 4, 4)): for w in stride(from: 4, to: 20, by: 4) { s.tint(o, all, up, w...(w + 1), 0x223B49) }; for u in [0, 3] { s.cut(o, u...u, 0...0, 6...(n.x - 1)) }
+        default: break } } }
+
+    /// Eyes with a glint, a nose, a mouth with a tongue, pointed ears, toes, a tag on the collar.
+    private static func dog(_ s: inout Sculptor, _ boxes: [Box]) { let coat: UInt32 = 0xED973F, cream: UInt32 = 0xFFF2CE; for b in boxes { let o = Spot(o: corner(b)), n = size(b) &* grain
+        switch (b.color, (n.x, n.y, n.z)) {
+        case (0x211E30, (2, 2, 2)): s.tint(o, 0...1, 0...1, 0...1, 0x2B1B14); s.tint(o, 1...1, 1...1, 0...1, white)
+        case (0x211E30, (2, 4, 2)): s.cut(o, 0...0, 0...0, 1...1); s.cut(o, 3...3, 0...0, 1...1); s.tint(o, 1...1, 1...1, 0...1, 0x6B6478)
+        case (cream, (4, 8, 4)): s.draw(o, 1...6, 1...1, from: 3, to: 2, 0x3A2420); s.draw(o, 3...4, 0...1, from: 3, to: 2, 0xE0707C); for u in [0, 7] { s.cut(o, u...u, 0...0, 3...3) }
+        case (coat, (4, 4, 4)): let outer = o.o.y < 0 ? 0 : 3; s.cut(o, outer...outer, 3...3, 0...3); s.cut(o, 0...3, 3...3, 3...3)
+        case (cream, (6, 4, 2)): s.tint(o, 1...1, 0...1, 4...5, 0xB9A27C); s.tint(o, 3...3, 0...1, 4...5, 0xB9A27C)
+        case (0xBA4141, _) where n.y == 12: s.put(o, 5...6, -1...0, n.x...n.x, 0xE8C04A, .metal)
+        case (coat, _) where n.x >= 10 && n.y == 12: for w in stride(from: 1, to: n.x - 1, by: 4) { s.tint(o, 4...7, (n.z - 1)...(n.z - 1), w...(w + 1), 0xD27E34) }
+        default: break } } }
 
     // MARK: Bodies
     private static func torso(_ s: inout Sculptor, _ boxes: [Box], belt: Int, neck: Int, _ sort: Sort, _ seed: Int) {
