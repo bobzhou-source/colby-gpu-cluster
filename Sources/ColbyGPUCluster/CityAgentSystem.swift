@@ -2243,6 +2243,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       // have pushed long enough turn their shoulders, until they are past each other.
       let shoulders = inStripe && ordinary && a.moving && !a.course.turning && !paused(a) && (a.progress.unmet >= 20 * radius
         || streetStarts.contains(near: origin, radius: CGFloat(1.9 * radius), where: { $0 != i && abs(walkers[$0].body.prev.z - start.z) < 0.7 }))
+      // The longer the push, the narrower they make themselves: no crowd can lock for ever.
+      let room = shoulders ? min(0.5, 10 * radius / max(a.progress.unmet, radius)) : 1
       // Compare relative segments at the same interpolation time. Later
       // walkers still own their starting spot until they take their turn.
       func conflicts(_ delta: SIMD3<Float>) -> Bool {
@@ -2253,7 +2255,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           let d = start - other.prev, v = j < i ? delta - (other.p - other.prev) : delta
           let l2 = v.x*v.x + v.y*v.y, approach = -(d.x*v.x + d.y*v.y)
           guard approach > 0, l2 > 0 else { return false }
-          let q = d + v * min(1, approach / l2), gap = (radius + other.kind.trait.radius) * (shoulders ? 0.5 : 1)
+          let q = d + v * min(1, approach / l2), gap = (radius + other.kind.trait.radius) * room
           return q.x*q.x + q.y*q.y < gap*gap
         }
       }
