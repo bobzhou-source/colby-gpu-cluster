@@ -2341,7 +2341,7 @@ enum CityScale {
     static let kaijuReach = world(58) * kaijuScale // Maximum forward claw socket in rig space.
     }
 struct CityCamera: Equatable, Sendable { var scale: CGFloat, translation: CGSize
-    static let scaleRange: ClosedRange<CGFloat> = 0.6...8.0, minimumScale: CGFloat = 0.000_001
+    static let scaleRange: ClosedRange<CGFloat> = 0.6...14.0, minimumScale: CGFloat = 0.000_001
     func apply(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * scale + translation.width, y: p.y * scale + translation.height) }
     func invert(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - translation.width) / scale, y: (p.y - translation.height) / scale) }
     func placing(_ r: CGRect) -> CGRect { CGRect(origin: apply(r.origin), size: CGSize(width: r.width * scale, height: r.height * scale)) }

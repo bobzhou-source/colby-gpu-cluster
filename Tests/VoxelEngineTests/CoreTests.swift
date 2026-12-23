@@ -134,4 +134,20 @@ final class CoreTests: XCTestCase {
         let middle = try still(-0.5), end = try still(-1.5); XCTAssertNotEqual(middle, end)
         for (next, wanted, what) in [(1 as UInt8, middle, "the same body stands halfway"), (2, end, "a new body is where it is")] { let r = try crowded(g, scale: scale); stand(r, 4.5, 0.5); finish(r)
             stand(r, 4.5, -1.5, generation: next, duration: 1); r.frame(0.5); XCTAssertEqual(zip(r.picture, wanted).filter { $0 != $1 }.count, 0, what) } }
+
+    /// Somebody with a face, 24 texels tall like the city's people.
+    private static let neighbour = [Box(low: SIMD3(-2, -3, 0), high: SIMD3(2, -1, 9), color: CrowdCostume.trousers, material: .matte), Box(low: SIMD3(-2, 1, 0), high: SIMD3(2, 3, 9), color: CrowdCostume.trousers, material: .matte),
+        Box(low: SIMD3(-2, -3, 9), high: SIMD3(2, 3, 17), color: CrowdCostume.coat, material: .matte), Box(low: SIMD3(-3, -3, 17), high: SIMD3(3, 3, 23), color: 0xFFCE9B, material: .matte)]
+    private func meet(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), scale: CGFloat, close: Bool) throws -> (seen: Set<Int>, picture: [UInt32], figures: Int) {
+        let r = try Rig(g, town() + [.define("neighbour", Self.neighbour)], scale: scale); var c = CrowdCostume(kind: 1, posture: 0, frames: [["neighbour"]], cloth: [SIMD2(0xD02020, 0x2020D0)])
+        c.joints["neighbour"] = SIMD3(9, 17, 0); if close { c.close["neighbour"] = .init(coarse: Self.neighbour, joints: SIMD3(9, 17, 0), seed: 0) }
+        let foot = Extent(low: SIMD3(4.5, 0.5, 11 / 64) * texels, high: SIMD3(4.5, 0.5, 11 / 64) * texels).projected.low; r.camera.translation = CGSize(width: 80 - CGFloat(foot.x) * scale, height: 70 - CGFloat(foot.y) * scale)
+        r.engine.costumes = [c]; r.settle(); r.time = 100; r.frame(0); let empty = r.picture; stand(r, 4.5, 0.5); finish(r)
+        return (Set(r.picture.indices.filter { r.picture[$0] != empty[$0] }), r.picture, r.engine.closeFigures) }
+    /// Below the switch nothing is made and no pixel differs. Just above it the finer figure covers what the coarse one did, and shows more.
+    func testTheFinerFigureTakesOverWithoutAJump() throws { let g = try gear()
+        for scale in [0.6, 2.55, 4.4] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertFalse(plain.seen.isEmpty); XCTAssertEqual(fine.figures, 0, "made at \(scale)")
+            XCTAssertEqual(zip(plain.picture, fine.picture).filter { $0 != $1 }.count, 0, "changed at \(scale)") }
+        for scale in [4.6, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1); XCTAssertNotEqual(plain.picture, fine.picture, "no finer figure at \(scale)")
+            let share = Double(plain.seen.symmetricDifference(fine.seen).count) / Double(max(1, plain.seen.count)); print("outline at \(scale): \(share * 100)% of \(plain.seen.count) pixels differ"); XCTAssertLessThanOrEqual(share, 0.05, "outline at \(scale)") } }
 }

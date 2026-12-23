@@ -5658,7 +5658,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     func colour(_ x: Float, _ z: Float) -> UInt32 { boxes.last { $0.low.x < x && $0.high.x > x && $0.low.y < 0.5 && $0.high.y > 0.5 && $0.low.z < z && $0.high.z > z }?.color ?? 0x6B4A3A }
     return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: f.variant & 1 == 0 ? 1 : -1, dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8, 3), hair: colour(12, 6)), scale: Float(f.bodyScale))) } }
   private init() { typealias Figure = CityVoxelActors
-    var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:]
+    var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:], recipes: [ModelID: FineFigure.Recipe] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: ((Figure, Int, Int, [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]))? = nil, _ builds: [[Figure]]) {
@@ -5669,10 +5669,11 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }
           if let wreck { boxes = wreck(f, look, beat, boxes).1 }
+          if let j = f.cuts, j.x > 0 { recipes[id] = .init(coarse: boxes, joints: j, seed: f.variant) }
           models.append(.define(id, boxes)) }
         return id } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
-        if sick { c.blood = Burst.black.0 }; for id in frames.joined() { c.joints[id] = joints[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
+        if sick { c.blood = Burst.black.0 }; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
