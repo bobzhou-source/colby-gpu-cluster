@@ -247,13 +247,16 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     /// Give back every brick nobody will ask about soon: after a survey of the whole city hardly any is needed again.
     public func rest() { for m in models.values { m.shape?.forget() }; for case let o? in owners { o.base.forget(); o.shape.forget() } }
 
+    /// How far around a change the ground is looked at again, in units: a giant's reach and the cells it may have to pass.
+    static let around: Float = 8
     /// Every shape about the things these changes name, still uncut. Whoever looks at the ground there again will ask about all of them.
     public func uncut(about changes: [SceneChange]) -> [Uncut] { uncut(about: changes, near: []) }
     /// Every shape within these boxes, in units, still uncut.
     public func uncut(near boxes: [(low: SIMD2<Float>, high: SIMD2<Float>)]) -> [Uncut] { uncut(about: [], near: boxes) }
     private func uncut(about changes: [SceneChange], near boxes: [(low: SIMD2<Float>, high: SIMD2<Float>)]) -> [Uncut] { var out: [Uncut] = [], seen = Set<ObjectIdentifier>()
         func add(_ s: Shape?) { if let s, !s.isCut, seen.insert(ObjectIdentifier(s)).inserted { out.append(Uncut(shape: s)) } }
-        func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - 3 * texels), Self.slot(low.y - 3 * texels)), b = SIMD2(Self.slot(high.x + 3 * texels), Self.slot(high.y + 3 * texels))
+        let margin = (changes.isEmpty ? 3 : Self.around) * texels
+        func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - margin), Self.slot(low.y - margin)), b = SIMD2(Self.slot(high.x + margin), Self.slot(high.y + margin))
             for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
         func place(_ i: Instance) { guard i.solid, let s = shape(i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
         for b in boxes { about(SIMD3(b.low * texels, 0), SIMD3(b.high * texels, 0)) }

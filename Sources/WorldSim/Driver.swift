@@ -198,7 +198,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Hand changes to the solids, once the bricks around them are there.
     private func take(_ news: [SceneChange]) {
         held += news; guard !held.isEmpty else { return }
-        if world != nil, automatic, !cutFirst({ solids.uncut(about: held) }) { return }
+        if world != nil, !cutFirst({ solids.uncut(about: held) }) { return }
         solids.apply(held); held = [] }
     /// True when nothing is left to cut. Otherwise the masons begin, and it is worth asking again at the next beat.
     private func cutFirst(_ list: () -> [SolidWorld.Uncut]) -> Bool {

@@ -375,7 +375,7 @@ public final class CrowdWorld: Simulation {
     public var details: [BodyDetail] { life.details(store, in: focus) }
     public var focus: (low: SIMD2<Float>, high: SIMD2<Float>)? { didSet { posed = false } }
 
-    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8
+    static let spotLimit = 96, doorLimit = 56, walk: Float = .infinity, homes = 4096, noWay: Float = 100_000, nowhere: Float = -1000, impulseLimit = 32, chunk = 256, pathWork = 30_000, editLimit = 8, editSide: Float = 8, editArea: Float = 100
 
     /// `streets` are points known to be on the ground: everywhere reachable from them is walkable. `survey` comes from an earlier
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
@@ -428,17 +428,26 @@ public final class CrowdWorld: Simulation {
             phases[keyPath: slot] = Self.ms(d)
         }
         if solids.revision != seenRevision {
-            waiting += solids.dirty(since: seenRevision); seenRevision = solids.revision
+            // In pieces, so that a house coming down does not have to be walked around in a single step.
+            for r in solids.dirty(since: seenRevision) {
+                let size = r.high - r.low, nx = max(1, Int((size.x / Self.editSide).rounded(.up))), ny = max(1, Int((size.y / Self.editSide).rounded(.up)))
+                for y in 0..<ny { for x in 0..<nx {
+                    let a = SIMD2(Float(x) / Float(nx), Float(y) / Float(ny)), b = SIMD2(Float(x + 1) / Float(nx), Float(y + 1) / Float(ny))
+                    waiting.append((r.low + size * SIMD3(a, 0), r.low + size * SIMD3(b, 1))) } }
+            }
+            seenRevision = solids.revision
         }
         if !waiting.isEmpty {
             // A collapse is taken in over several steps, first come first served.
-            for r in waiting.prefix(Self.editLimit) {
+            var taken = 0, area: Float = 0
+            while taken < min(waiting.count, Self.editLimit), area < Self.editArea {
+                let r = waiting[taken]; taken += 1; area += (r.high.x - r.low.x) * (r.high.y - r.low.y)
                 let a = SIMD2(r.low.x, r.low.y), b = SIMD2(r.high.x, r.high.y)
                 // Opening a wall may let new ground behind it be reached, so the region that changed can be larger than the edit.
                 let grown = footing.rebake(solids, low: a, high: b)
                 mood.survey(footing, low: grown.low, high: grown.high); streams.survey(footing, low: grown.low, high: grown.high)
             }
-            waiting.removeFirst(min(waiting.count, Self.editLimit)); groundMoved = true
+            waiting.removeFirst(taken); groundMoved = true
         }
         lap(\.ground)
         paths.refresh(solids, work: Self.pathWork)

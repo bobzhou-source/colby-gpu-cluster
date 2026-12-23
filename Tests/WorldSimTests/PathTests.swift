@@ -313,6 +313,27 @@ final class PathTests: XCTestCase {
         }
     }
 
+    /// A deck over most of the yard is taken in over many small steps. Until the last one everybody reads the old ground whole.
+    func testALargeChangeIsBoundedPerStepAndNeverSeenHalfDone() {
+        let y = Self.yard(4), s = Self.surface(y), old = Self.surface(y), f = Fields(surface: s), goal = f.goal([[2, 2, 0]]), work = 2000
+        for size in SizeClass.allCases { f.prepare(goal, size) }
+        f.refresh(y, work: .max)
+        y.put(.init(low: [1, 1, 2.2], high: [Self.side - 1, Self.side - 1, 2.4]))
+        let fresh = Self.surface(y)
+        XCTAssertNotNil(fresh.difference(from: old))
+        var steps = 0, most = 0
+        while s.isBehind(y), steps < 5000 {
+            f.refresh(y, work: work); steps += 1
+            if s.isBehind(y) { most = max(most, f.lastWork)
+                if let d = s.difference(from: old) { return XCTFail("half done in step \(steps): \(d)") } }
+        }
+        print("PATHS a large change took \(steps) steps, at most \(most) for \(work)")
+        XCTAssertGreaterThan(steps, 5)
+        // A step may finish the row of 16 cells it is in. The dearest cell tries 24 places twice.
+        XCTAssertLessThan(most, work + 16 * 60 * Surface.question)
+        XCTAssertNil(s.difference(from: fresh))
+    }
+
     /// Every way is the best one by the distances the ways themselves add up to, and ways are open from both ends.
     private func fault(_ f: Fields, _ g: GoalID, _ size: SizeClass) -> String? {
         let s = f.surface, w = f.ways(g, size), c = Int(size.rawValue)

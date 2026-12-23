@@ -295,11 +295,12 @@ public final class Fields: Pathing {
             }
             let next = waiting()
             if surface.isBehind(solids), !tookIn || next < 0 {
-                surface.update(solids, limit: 8); portals.update()
+                let (done, spent) = surface.takeIn(solids, limit: .max, work: work - used)
+                used += spent; guard done else { break }
+                portals.update()
                 for i in planes.indices { doubtful[i] = table[i] == nil ? 0 : 1 }
                 repairs = 0; tookIn = true
-                // A sampled cell costs about as much as ten visited ones.
-                used += surface.sampledCells * 10
+                used += 160
                 continue
             }
             guard next >= 0 else { break }

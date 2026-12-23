@@ -73,6 +73,14 @@ public final class Surface {
     private static let phases = 9
     private let rects: UnsafeMutablePointer<SIMD4<UInt8>>
     private var marked: [[Int32]] = Array(repeating: [], count: phases)
+    /// Where the work stands: phase, tile in its list, row in that tile. And how many questions the solids and the columns were asked.
+    private var phase = 0, item = 0, line = 0, asked = 0
+    /// A second surface, in use only around the regions being taken in. It gets there over many steps while everybody goes on
+    /// reading the old state here; ways, floors and regions that do not fit together must never be seen.
+    private lazy var draft = Surface(draftOf: self)
+    private var drafted: [Int32] = [], isDrafting = false
+    /// A question to the solids costs about as much as this many visited cells of a field: 0.83 to 0.08 µs in the real city.
+    static let question = 10
 
     /// How far down each tile is searched for floors: `low.z`, and less near `deep` points.
     private let bottom: UnsafeMutablePointer<Float>
@@ -91,6 +99,7 @@ public final class Surface {
         floor = Self.reserve(n); roof = Self.reserve(n); water = Self.reserve(n); fit = Self.reserve(n); anchor = Self.reserve(n)
         open = Self.reserve(n * 3); near = Self.reserve(n * 2); touched = Self.reserve(n)
         rects = Self.reserve(tiles * Self.phases)
+        touchedTile = Self.reserve(tiles)
         bottom = .allocate(capacity: tiles); bottom.initialize(repeating: low.z, count: tiles)
         for i in 0..<tiles * Self.floors { directory[i] = -1 }
         for i in 0..<tiles * Self.phases { rects[i] = [255, 255, 0, 0] }
@@ -101,9 +110,21 @@ public final class Surface {
         for t in 0..<tiles { _ = sheet(t, 0) }
     }
 
+    private init(draftOf s: Surface) {
+        (low, high, columns, rows, tiles, width, depth, capacity, rises) = (s.low, s.high, s.columns, s.rows, s.tiles, s.width, s.depth, s.capacity, s.rises)
+        let n = capacity * 256
+        rules = .allocate(capacity: 3); rules.initialize(from: s.rules, count: 3)
+        directory = Self.reserve(tiles * Self.floors); sheetTile = Self.reserve(capacity); sheetRank = Self.reserve(capacity)
+        floor = Self.reserve(n); roof = Self.reserve(n); water = Self.reserve(n); fit = Self.reserve(n); anchor = Self.reserve(n)
+        open = Self.reserve(n * 3); near = Self.reserve(n * 2); touched = Self.reserve(n)
+        rects = Self.reserve(tiles * Self.phases); for i in 0..<tiles * Self.phases { rects[i] = [255, 255, 0, 0] }
+        touchedTile = Self.reserve(1); bottom = .allocate(capacity: tiles); bottom.initialize(from: s.bottom, count: tiles)
+        for p in marked.indices { marked[p].reserveCapacity(tiles) }
+    }
+
     deinit {
         bottom.deallocate(); rules.deallocate(); directory.deallocate(); sheetTile.deallocate(); sheetRank.deallocate(); floor.deallocate(); roof.deallocate()
-        water.deallocate(); fit.deallocate(); anchor.deallocate(); open.deallocate(); near.deallocate(); touched.deallocate(); rects.deallocate()
+        water.deallocate(); fit.deallocate(); anchor.deallocate(); open.deallocate(); near.deallocate(); touched.deallocate(); rects.deallocate(); touchedTile.deallocate()
     }
 
     /// Zeroed memory the system hands over page by page as it is touched.
@@ -113,7 +134,7 @@ public final class Surface {
     }
 
     /// Bytes in use by sheets that exist.
-    public var bytes: Int { sheets * 256 * (2 + 2 + 1 + 1 + 1 + 3 + 4 + 1) + tiles * (Self.floors * 4 + Self.phases * 4) }
+    public var bytes: Int { (sheets + draftTiles * sheets / tiles) * 256 * (2 + 2 + 1 + 1 + 1 + 3 + 4 + 1) + tiles * (Self.floors * 4 + Self.phases * 4) }
     var nodes: Int { sheets * 256 }
 
     // MARK: Nodes
@@ -238,8 +259,8 @@ public final class Surface {
     public func rebuildAll(_ solids: any Solids) {
         rebuilds += 1
         for t in 0..<tiles { mark(.sample, tile: t) }
-        revision = solids.revision
-        run(solids)
+        revision = solids.revision; isDrafting = false
+        begin(); _ = run(solids)
     }
 
     func save(_ w: inout SurveyWriter) {
@@ -256,7 +277,7 @@ public final class Surface {
         // Every sheet belongs where the directory says, and the other way round.
         for i in 0..<tiles * Self.floors where directory[i] != -1 { let s = Int(directory[i]); guard s >= 0, s < sheets, Int(sheetTile[s]) * Self.floors + Int(sheetRank[s]) == i else { return false } }
         for s in 0..<sheets { guard sheetTile[s] >= 0, Int(sheetTile[s]) < tiles, sheetRank[s] < Self.floors, directory[Int(sheetTile[s]) * Self.floors + Int(sheetRank[s])] == s else { return false } }
-        rebuilds += 1
+        rebuilds += 1; isDrafting = false
         return true
     }
     /// Sample `regions` again, where the solids are not as they were when this surface was saved.
@@ -267,11 +288,55 @@ public final class Surface {
 
     /// Edits seen but not taken in yet, oldest first.
     private var waiting: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []
-    var hasWaiting: Bool { !waiting.isEmpty }
-    func isBehind(_ solids: any Solids) -> Bool { solids.revision != revision || !waiting.isEmpty }
+    var hasWaiting: Bool { !waiting.isEmpty || isDrafting }
+    func isBehind(_ solids: any Solids) -> Bool { solids.revision != revision || hasWaiting }
 
     /// Take in the edits since the last call, at most `limit` of them. Returns false when nothing changed.
     @discardableResult public func update(_ solids: any Solids, limit most: Int = .max) -> Bool {
+        precondition(!isDrafting, "one or the other way")
+        guard hear(solids, most, in: self) else { return false }
+        begin(); _ = run(solids)
+        return true
+    }
+
+    /// The same, a piece at a time: at most about `work` visited cells' worth, more only to finish a row of a tile. Nothing here
+    /// changes until all of it is done; then `done` is true and `changed` tells what is new.
+    func takeIn(_ solids: any Solids, limit most: Int, work: Int) -> (done: Bool, used: Int) {
+        if !isDrafting {
+            guard hear(solids, most, in: draft) else { return (true, 0) }
+            // Everything a phase reads or writes lies this close to a sampled cell.
+            let reach = (2 * Int((rules[2].radius / Self.cell).rounded(.up)) + 8 + 15) / 16
+            draft.adopt(self); drafted.reserveCapacity(tiles)
+            for t in draft.marked[0] { let x = Int(t) % columns, y = Int(t) / columns
+                for j in max(0, y - reach)...min(rows - 1, y + reach) { for i in max(0, x - reach)...min(columns - 1, x + reach) {
+                    let k = j * columns + i; if touchedTile[k] & 1 == 0 { touchedTile[k] |= 1; drafted.append(Int32(k)) } } } }
+            for t in drafted { draft.copy(tile: Int(t), from: self); if touchedTile[Int(t)] & 2 == 0 { touchedTile[Int(t)] = 3; draftTiles += 1 } }
+            draft.begin(); isDrafting = true
+            (rebuiltTiles, sampledCells) = (draft.rebuiltTiles, draft.sampledCells)
+        }
+        let before = draft.asked, done = draft.run(solids, budget: max(0, work) / Self.question + 1)
+        if done {
+            adopt(draft); for t in drafted { copy(tile: Int(t), from: draft); touchedTile[Int(t)] = 2 }
+            drafted.removeAll(keepingCapacity: true); swap(&changed, &draft.changed); isDrafting = false
+        }
+        return (done, (draft.asked - before) * Self.question)
+    }
+    /// Bit 0: in the draft now, bit 1: has been before, so its memory is in use.
+    private let touchedTile: UnsafeMutablePointer<UInt8>
+    private var draftTiles = 0
+
+    private func adopt(_ s: Surface) {
+        sheets = s.sheets; droppedFloors = s.droppedFloors
+        memcpy(directory, s.directory, tiles * Self.floors * 4); memcpy(sheetTile, s.sheetTile, sheets * 4); memcpy(sheetRank, s.sheetRank, sheets)
+    }
+    private func copy(tile: Int, from o: Surface) {
+        for r in 0..<Self.floors { let s = Int(directory[tile * Self.floors + r]); if s < 0 { break }
+            func take<T>(_ to: UnsafeMutablePointer<T>, _ from: UnsafeMutablePointer<T>, _ each: Int = 1) { let n = 256 * each; memcpy(to + s * n, from + s * n, n * MemoryLayout<T>.stride) }
+            take(floor, o.floor); take(roof, o.roof); take(water, o.water); take(fit, o.fit); take(anchor, o.anchor); take(open, o.open, 3); take(near, o.near, 2); take(touched, o.touched) }
+    }
+
+    /// Mark on `s` what the solids say has changed. False when there is nothing.
+    private func hear(_ solids: any Solids, _ most: Int, in s: Surface) -> Bool {
         if solids.revision != revision { waiting += solids.dirty(since: revision); revision = solids.revision }
         guard !waiting.isEmpty else { for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }; return false }
         let limit = SIMD2(Float(width), Float(depth))
@@ -279,10 +344,9 @@ public final class Surface {
             // One cell more on each side: an edit on a cell's rim may round into its neighbour.
             let a = simd_clamp((SIMD2(r.low.x, r.low.y) - SIMD2(low.x, low.y)) / Self.cell - 1, .zero - 2, limit + 2)
             let b = simd_clamp((SIMD2(r.high.x, r.high.y) - SIMD2(low.x, low.y)) / Self.cell + 1, .zero - 2, limit + 2)
-            mark(.sample, Int(a.x.rounded(.down)), Int(a.y.rounded(.down)), Int(b.x.rounded(.down)), Int(b.y.rounded(.down)))
+            s.mark(.sample, Int(a.x.rounded(.down)), Int(a.y.rounded(.down)), Int(b.x.rounded(.down)), Int(b.y.rounded(.down)))
         }
         waiting.removeFirst(min(waiting.count, most))
-        run(solids)
         return true
     }
 
@@ -302,22 +366,28 @@ public final class Surface {
         } }
     }
 
-    /// Visit the marked cells tile by tile and carry the mark, grown, into the next phase.
-    private func each(_ phase: Phase, then next: Phase?, grow: Int, _ body: (Int, Int, Int) -> Void) {
-        for i in 0..<marked[phase.rawValue].count {
-            let t = Int(marked[phase.rawValue][i]), r = rects[phase.rawValue * tiles + t]
-            rects[phase.rawValue * tiles + t] = [255, 255, 0, 0]
-            let ox = (t % columns) << 4, oy = (t / columns) << 4
-            for y in Int(r.y)...Int(r.w) { for x in Int(r.x)...Int(r.z) { body(t, ox + x, oy + y) } }
+    /// Visit the marked cells tile by tile and carry the mark, grown, into the next phase. False when `end` questions came first.
+    private func each(_ now: Phase, then next: Phase?, grow: Int, until end: Int, _ body: (Int, Int, Int) -> Void) -> Bool {
+        guard phase == now.rawValue else { return true }
+        while item < marked[phase].count {
+            let t = Int(marked[phase][item]), at = phase * tiles + t, r = rects[at], ox = (t % columns) << 4, oy = (t / columns) << 4
+            line = max(line, Int(r.y))
+            while line <= Int(r.w) {
+                if asked >= end { return false }
+                for x in Int(r.x)...Int(r.z) { asked += 1; body(t, ox + x, oy + line) }
+                line += 1
+            }
+            rects[at] = [255, 255, 0, 0]; line = 0; item += 1
             if let next { mark(next, ox + Int(r.x) - grow, oy + Int(r.y) - grow, ox + Int(r.z) + grow, oy + Int(r.w) + grow) }
         }
-        marked[phase.rawValue].removeAll(keepingCapacity: true)
+        marked[phase].removeAll(keepingCapacity: true); item = 0; phase += 1
+        return true
     }
 
-    private func run(_ solids: any Solids) {
+    private func begin() {
+        phase = 0; item = 0; line = 0; asked = 0
         for c in 0..<3 { changed[c].removeAll(keepingCapacity: true) }
         rebuiltTiles = marked[0].count; sampledCells = 0
-        let small = Int((max(rules[0].radius, rules[1].radius) / Self.cell + 1).rounded(.up))
         let large = Int((rules[2].radius / Self.cell).rounded(.up))
         // The giants' first phase grows from the same samples.
         for i in 0..<marked[0].count {
@@ -325,15 +395,19 @@ public final class Surface {
             sampledCells += (Int(r.z) - Int(r.x) + 1) * (Int(r.w) - Int(r.y) + 1)
             mark(.fitGiant, ox + Int(r.x) - large, oy + Int(r.y) - large, ox + Int(r.z) + large, oy + Int(r.w) + large)
         }
-        each(.sample, then: .fitSmall, grow: small) { t, x, y in sample(solids, t, x, y) }
-        each(.fitSmall, then: .straightSmall, grow: 1) { _, x, y in measure(solids, x, y) }
-        each(.straightSmall, then: .diagonalSmall, grow: 1) { _, x, y in link(solids, x, y, giant: false) }
-        each(.diagonalSmall, then: .reportSmall, grow: 1) { _, x, y in corner(solids, x, y, giant: false) }
-        each(.reportSmall, then: nil, grow: 0) { _, x, y in report(x, y, 0..<2) }
-        each(.fitGiant, then: .straightGiant, grow: 1) { _, x, y in measureGiant(x, y) }
-        each(.straightGiant, then: .diagonalGiant, grow: 1) { _, x, y in link(solids, x, y, giant: true) }
-        each(.diagonalGiant, then: .reportGiant, grow: 1) { _, x, y in corner(solids, x, y, giant: true) }
-        each(.reportGiant, then: nil, grow: 0) { _, x, y in report(x, y, 2..<3) }
+    }
+    /// False when `budget` questions were not enough; call it again. The phases go in the order of their numbers.
+    private func run(_ solids: any Solids, budget: Int = .max) -> Bool {
+        let small = Int((max(rules[0].radius, rules[1].radius) / Self.cell + 1).rounded(.up)), end = budget == .max ? .max : asked + budget
+        return each(.sample, then: .fitSmall, grow: small, until: end) { t, x, y in sample(solids, t, x, y) }
+            && each(.fitSmall, then: .straightSmall, grow: 1, until: end) { _, x, y in measure(solids, x, y) }
+            && each(.straightSmall, then: .diagonalSmall, grow: 1, until: end) { _, x, y in link(solids, x, y, giant: false) }
+            && each(.diagonalSmall, then: .reportSmall, grow: 1, until: end) { _, x, y in corner(solids, x, y, giant: false) }
+            && each(.reportSmall, then: nil, grow: 0, until: end) { _, x, y in report(x, y, 0..<2) }
+            && each(.fitGiant, then: .straightGiant, grow: 1, until: end) { _, x, y in measureGiant(x, y) }
+            && each(.straightGiant, then: .diagonalGiant, grow: 1, until: end) { _, x, y in link(solids, x, y, giant: true) }
+            && each(.diagonalGiant, then: .reportGiant, grow: 1, until: end) { _, x, y in corner(solids, x, y, giant: true) }
+            && each(.reportGiant, then: nil, grow: 0, until: end) { _, x, y in report(x, y, 2..<3) }
     }
 
     private func middle(_ x: Int, _ y: Int) -> SIMD2<Float> { SIMD2(low.x, low.y) + (SIMD2(Float(x), Float(y)) + 0.5) * Self.cell }
@@ -344,6 +418,7 @@ public final class Surface {
         var found = (SIMD8<Float>(repeating: 0), SIMD8<Float>(repeating: 0)), count = 0
         var from = high.z, ceiling = Float(500)
         while count < 8 {
+            asked += 3
             let z = solids.support([p.x, p.y, from]).z
             guard z > deepest else { break }
             if ceiling - z >= least { found.0[count] = z; found.1[count] = ceiling; count += 1 }
@@ -372,11 +447,11 @@ public final class Surface {
     }
 
     @inline(__always) private func clear(_ solids: any Solids, _ p: SIMD2<Float>, _ z: Float, _ r: Float, _ rule: BodyRule) -> Bool {
-        solids.press(on: [p.x, p.y, z + rule.over], radius: r, height: max(0.1, rule.height - rule.over)) == nil }
+        asked += 1; return solids.press(on: [p.x, p.y, z + rule.over], radius: r, height: max(0.1, rule.height - rule.over)) == nil }
 
     /// Height of the ground at `p` if one step reaches it from both heights.
     @inline(__always) private func level(_ solids: any Solids, _ p: SIMD2<Float>, _ a: Float, _ b: Float, _ step: Float) -> Float? {
-        let z = solids.support([p.x, p.y, max(a, b) + 0.3]).z
+        asked += 1; let z = solids.support([p.x, p.y, max(a, b) + 0.3]).z
         return z >= max(a, b) - step - 0.02 && z <= min(a, b) + step + 0.02 ? z : nil
     }
 
@@ -538,6 +613,7 @@ public final class Surface {
         for k in 0..<7 {
             // Halves, quarters, then eighths, so a wall is met early.
             let t = Float(0x7531_624 >> (4 * k) & 15) / 8, at = s + (e - s) * t, z = solids.support([at.x, at.y, top + 0.3]).z
+            self.asked += 1
             for c in 0..<2 where ways >> UInt8(c) & 1 != 0 {
                 let rule = rules[c]
                 // Tested at the height the body will have there: a kerb it clears from above may stop it from below.
