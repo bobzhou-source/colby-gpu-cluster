@@ -81,7 +81,9 @@ final class CrowdPass {
     private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 32), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
     /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
-    private static let room = 20 << 20, tracesPerFrame = 12
+    /// The sheets grow by `share` whenever the poses on screen need more, up to `most`.
+    private static let share = 20 << 20, most = 60 << 20, tracesPerFrame = 12
+    private var room = CrowdPass.share
     private(set) var tally = (drawn: 0, traced: 0)
 
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device; steps = CrowdSteps(device)
@@ -103,7 +105,7 @@ final class CrowdPass {
         for k in 0..<256 where outfit[k * 32] != 0 { for p in 1..<32 where outfit[k * 32 + p] == 0 { outfit[k * 32 + p] = outfit[k * 32] } } }
     private var runs: [UInt32] = []
     private func clear() { used = 0; seen = -1; for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1 } }
-    func sleep() { steps.sleep(); sheets = nil; depth = nil; lay() }
+    func sleep() { steps.sleep(); sheets = nil; room = Self.share; depth = nil; lay() }
     var bytes: Int { steps.bytes + (sheets?.length ?? 0) }
     /// Models the brick store must keep at full detail for the poses on screen.
     var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && ($0.level != 0 || $0.carvedAt == latest) }.map { ($0.number, 0) } }
@@ -133,14 +135,17 @@ final class CrowdPass {
             if orders.count == Self.tracesPerFrame { missing = true; break }
             let b = world.store.bounds(n), span = SIMD2(max(abs(b.low.x), abs(b.high.x)), max(abs(b.low.y), abs(b.high.y))), reach = hypot(span.x, span.y) * Float(2).squareRoot(), side = Int((reach * 5.5 / texels / cell).rounded(.up)) + 1
             let up = Int(((reach * 3.4 + max(0, b.high.z) * 5.5) / texels / cell).rounded(.up)) + 1, down = Int(((reach * 3.4 - min(0, b.low.z) * 5.5) / texels / cell).rounded(.up)) + 1, w = side * 2 + 1, h = up + down + 1, cells = w * h * 16
-            guard w < 512, h < 512, cells * 8 <= Self.room else { continue }
-            if poses[i].sheet.offset == .max { if (used + cells) * 8 > Self.room {
+            guard w < 512, h < 512, cells * 8 <= Self.share else { continue }
+            if poses[i].sheet.offset == .max { if (used + cells) * 8 > room, room < Self.most { room += Self.share }
+                if (used + cells) * 8 > room {
                     // Start over with what is on screen now. If that alone is too much, the rest stays flat.
                     if poses.contains(where: { $0.sheet.offset != .max && $0.wantedAt != latest }) { clear(); orders = []; missing = true; break }; continue }
                 let tall = b.high.z, j = poses[i].joints ?? SIMD3(tall * 0.36, tall * 0.72, 0)
                 poses[i].sheet = Sheet(offset: UInt32(used), size: UInt32(w | h << 16), foot: UInt32(side | up << 16), record: poses[i].sheet.record, body: SIMD4(tall, j.x, j.y, j.z)); used += cells }
             poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } }
-        if !orders.isEmpty { if sheets == nil { sheets = device.makeBuffer(length: Self.room, options: .storageModePrivate) }; tally.traced += orders.count
+        if !orders.isEmpty { tally.traced += orders.count
+            if sheets?.length ?? 0 < room { let old = sheets; sheets = device.makeBuffer(length: room, options: .storageModePrivate)
+                if let old, let sheets, let b = c.commands.makeBlitCommandEncoder() { b.copy(from: old, sourceOffset: 0, to: sheets, destinationOffset: 0, size: old.length); b.endEncoding() } }
             let e = c.commands.compute("crowd poses")!; e.setComputePipelineState(tracing); c.use(e); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(sheets, offset: 0, index: 2)
             for var o in orders { e.setBytes(&o, length: MemoryLayout<Order>.stride, index: 3); e.dispatchThreads(MTLSize(width: Int(o.size & 0xFFFF), height: Int(o.size >> 16), depth: 16), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)) }; e.endEncoding() }
         return missing }
