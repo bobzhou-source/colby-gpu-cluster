@@ -173,7 +173,7 @@ final class CoreTests: XCTestCase {
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
         func cost(_ close: Bool, traced: Bool) throws -> (gpu: Double, first: Double, bytes: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
             var recipes: [FineFigure.Recipe] = [], changes = town()
-            for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: size) } }
+            for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, scale: size) } }
                 let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], traced ? r.boxes() : coarse)); recipes.append(r) }
             let r = try Rig(g, changes, scale: scale)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: tall, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; r.target = try XCTUnwrap(g.0.makeTexture(descriptor: d))

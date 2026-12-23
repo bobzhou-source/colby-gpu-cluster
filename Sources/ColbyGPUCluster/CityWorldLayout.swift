@@ -5697,7 +5697,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     // Eight ways to be mangled, in every posture the same. The second eight are those without legs: they only ever crawl.
     let ill = (0..<Mangle.sickLooks).map { [0, 3, 5, 10][$0 & 3] }, sickly = Mangle.Dress(coat: 0x7DB344, trousers: 0x47662F, skin: 0xBDF55A, hair: 0x244F30), hurt: Wreck = { f, look, _, b, scale in
-      (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, skin: sickly.skin, scale: scale)) }
+      (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, scale: scale)) }
     let torn: Wreck = { f, look, _, b, scale in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: scale)) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
