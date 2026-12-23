@@ -195,8 +195,24 @@ extension Life {
         }
         guard let to else { return }
         watch(f, i, best); watch(f, best, i); minds[best].post = to; minds[i].stoop = 0; minds[best].stoop = 0; minds[best].burst = 0
-        begin(f, best, .dragging, 150); begin(f, i, .dragged, 0); minds[i].marks |= Mind.helped; tally.dragged += 1
+        begin(f, best, .dragging, 150); begin(f, i, .dragged, 0); tally.dragged += 1
     }
+    /// One hand has hold of the comrade, the other keeps the horde off: twice a second, whoever is closest to either of them.
+    private func fend(_ f: Frame, _ i: Int, _ j: Int) {
+        let c = f.c, p = c.place[i], q = c.place[j]; var best = -1, near = Self.elbow
+        for at in 0..<2 { let o = at == 0 ? p : q
+            f.grid.near(o, Self.elbow) { k in
+                guard side(f, k) == 1, c.posture[k] != .dead, c.flags[k].isDisjoint(with: [.limp, .airborne]), abs(c.height[k] - c.height[i]) < 0.6, f.traits[Int(c.kind[k].rawValue)].mass < 100 else { return true }
+                let d = simd_distance(o, c.place[k]); if d < near { near = d; best = k }
+                return true
+            }
+        }
+        guard best >= 0, isOpen(f, i, best) else { return }
+        let away = c.place[best] - (simd_distance(p, c.place[best]) < simd_distance(q, c.place[best]) ? p : q), l = simd_length(away)
+        if minds[best].act == .feeding { return }
+        letGo(f, best); reel(f, best, 18); c.velocity[best] += (l > 0.01 ? away / l : f.apart(best, i)) * 1.6
+    }
+    private static let elbow: Float = 0.8, beat: UInt8 = 15
     /// Whether the one who pulls still does.
     func helper(_ f: Frame, _ i: Int) -> Bool { target(f, i).map { minds[$0].act == .dragging && Int(minds[$0].target) == i } ?? false }
     /// On his own again: he stays where he lies and goes on from there.
@@ -210,7 +226,9 @@ extension Life {
         let c = f.c
         guard let j = target(f, i), minds[j].act == .dragged, Int(minds[j].target) == i else { minds[i].act = .none; minds[i].target = -1; return }
         let p = c.place[i], to = minds[i].post - p, far = simd_length(to), rope = p - c.place[j], l = simd_length(rope)
-        if done || far < 0.35 || l > 2.8 { minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
+        // Once is enough for anyone, but a rescue the horde broke off was none: only here does it count.
+        if done || far < 0.35 || l > 2.8 { minds[j].marks |= Mind.helped; minds[i].act = .none; minds[i].target = -1; minds[i].post = p; order(f, i, .zero); c.posture[i] = .standing; release(f, j); return }
+        if minds[i].clock % Self.beat == Self.beat - 1 { fend(f, i, j) }
         order(f, i, l > 0.7 ? .zero : to / far * 0.75); c.posture[i] = .walking; if l > 0.05 { f.turn(i, -rope, 0.4) }
         order(f, j, l > 0.4 ? rope / l * min(1.1, (l - 0.4) * 5) : .zero); c.posture[j] = .pinned; if l > 0.05 { f.turn(j, rope, 0.3) }
     }
