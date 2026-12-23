@@ -106,9 +106,9 @@ public enum FineFigure {
         guard sick else { s.put(f, 4...7, 1...1, w...w, mix(skin, 0x6A2420, 0.5)); s.put(f, 5...6, 3...3, w...w, mix(skin, 0x6A2420, 0.25)); return }
         s.put(f, 2...9, 1...4, w...w, ink); for u in [3, 7] { s.put(f, u...(u + 1), 3...4, w...w, teeth) }; s.put(f, 5...6, 1...2, w...w, teeth) }
 
-    /// Three fingers, the last one beside the old hand. A hand taller than long hangs from the wrist, any other points forward.
+    /// Three short fingers on a hand one cell wider than the old one. A hand taller than long hangs from the wrist, any other points forward.
     private static func claw(_ s: inout Sculptor, _ o: Spot, _ n: SIMD3<Int>) { let hangs = n.z > n.x, v = 0...(hangs ? n.z / 2 - 1 : n.z - 1), w = (hangs ? 0 : n.x / 2)...(n.x - 1), c = s.clay[o(0, 0, n.x - 1)]
-        for u in [1, 3] { s.cut(o, u...u, v, w) }; s.put(o, 4...4, v, w, UInt32(c & 0xFFFFFF), glow: UInt8(c >> 32 & 255)) }
+        s.put(o, 4...4, v, w, UInt32(c & 0xFFFFFF), glow: UInt8(c >> 32 & 255)); for u in [1, 3] { s.cut(o, u...u, hangs ? 0...1 : v, hangs ? w : (n.x - 2)...(n.x - 1)) } }
 
     /// A thin barrel and a stock cut free below, so that it is a rifle and no beam.
     private static func rifle(_ s: inout Sculptor, _ gun: [Box]) { guard let muzzle = gun.max(by: { $0.high.x < $1.high.x }), let butt = gun.min(by: { $0.low.x < $1.low.x }) else { return }

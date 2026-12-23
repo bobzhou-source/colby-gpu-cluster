@@ -39,7 +39,7 @@ public enum Mangle {
         func side(_ k: Float, _ a: Float, _ b: Float) -> ClosedRange<Float> { k > 0 ? a...b : -b...(-a) }
         func noArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut(-far...far, r, (w - 1)...(h + 6)); c.add(l - 1, k > 0 ? 3 + sy : -4 + sy, w + 4, 3, 1, 3, flesh); c.add(l, k > 0 ? 4 + sy : -5 + sy, w + 5, 1, 1, 1, bone); c.tint((l - 3)...(l + 3), side(k, 1 + k * sy, 3.1 + k * sy), (w + 1)...(w + 6), flesh) }
         func boneArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut((l + 1)...far, r, (w - 1)...(h + 6)); c.add(l + 1, k > 0 ? 4 + sy : -5 + sy, w + 5, 9, 1, 1, bone); c.add(l + 1, k > 0 ? 3 + sy : -5 + sy, w + 4, 1, 2, 3, flesh)
-            for f in 0..<3 { c.add(l + 9, (k > 0 ? 3 : -6) + sy + Float(f) * 1.5, w + 4, 2, 0.8, 1, oldBone) } }
+            let y = (k > 0 ? 3 : -6) + sy; c.add(l + 9, y, w + 4, 1, 4, 1, oldBone); for f in [0, 1.5, 3] as [Float] { c.add(l + 10, y + f, w + 4, 1, 1, 1, oldBone) } }
         func boneLeg(_ k: Float) { c.tint(-far...far, side(k, 0.9, 3.1), 2...(w - 2), bone); c.cut(-far...far, side(k, 2, 3.2), 2...(w - 3)); c.tint(-far...far, side(k, 0.9, 3.1), (w - 3)...(w - 1), flesh) }
         func hole() { c.tint((mid - 3)...(l + 3), -3...3, w...(w + 6), flesh); c.cut(-far...far, -2...2, (w + 1)...(w + 5)); c.add(mid - 1, -1, w, 2, 2, 6, bone); c.add(mid - 1, -2, w - 3, 1, 1, 4, gut); c.add(mid + 1, 1, w - 4, 1, 1, 5, gutDark) }
         func ribs() { let y0 = -3 + sy; c.cut(l...(l + 2.1), y0...(y0 + 6), (w + 2)...top); c.add(l - 1, y0, w + 2, 1, 6, top - w - 2, deep); c.add(l, -1 + sy, w + 3, 1, 2, 2, fresh)
@@ -108,10 +108,10 @@ public enum Mangle {
         // Bones and rags. What is left of the clothes lies under them.
         let boots = boxes.filter { $0.high.x <= -8.9 * scale && abs($0.low.y) < 6 * scale }, things = boxes.filter { $0.low.x > 11.5 * scale && $0.low.y < -4 * scale || $0.low.y > 5.5 * scale && $0.low.x < -3.5 * scale }; c.boxes = boots; c.tint(-12...far, -far...far, 0...far, d.trousers); c.cut(-far...far, -far...far, 1.6...far); c.boxes += things
         c.add(-5, -4, 0, 5, 4, 1, d.trousers); c.add(0, -5, 0, 5, 5, 1, d.coat); c.add(3, 1, 0, 5, 5, 1, d.coat); c.add(-3, 1, 0, 6, 4, 1, deep); c.add(1, 6, 0, 3, 2, 1, d.coat); c.add(-8, other ? -6 : 5, 0, 3, 3, 1, d.trousers)
-        c.add(-5, 0, 1, 12, 1, 1.5, bone); c.add(-6, -3, 1, 2.5, 7, 2, bone); c.add(-5, -1, 1.5, 1, 3, 2, flesh); cage(1, 1, 6, 4) // spine, hips, ribs
-        c.add(2, -1.5, 1, 3, 3, 1, flesh)
-        c.add(-11, 2, 1, 6, 1, 1, bone); c.add(-12, 1.5, 0.5, 1.5, 2, 2, oldBone); if other { c.add(-9, -9, 0, 1, 6, 1, bone); c.add(-9.5, -10, 0, 2, 2, 1.5, oldBone) } else { c.add(-11, -3, 1, 6, 1, 1, bone); c.add(-12, -3.5, 0.5, 1.5, 2, 2, oldBone) }
+        c.add(-5, 0, 1, 12, 1, 1, bone); c.add(-6, -3, 1, 3, 7, 2, bone); c.add(-5, -1, 2, 1, 3, 2, flesh); cage(1, 1, 6, 4) // spine, hips, ribs
+        c.add(2, -1, 1, 3, 3, 1, flesh)
+        c.add(-11, 2, 1, 6, 1, 1, bone); c.add(-12, 1, 0, 1, 2, 2, oldBone); if other { c.add(-9, -9, 0, 1, 6, 1, bone); c.add(-10, -10, 0, 2, 2, 1, oldBone) } else { c.add(-11, -3, 1, 6, 1, 1, bone); c.add(-12, -4, 0, 1, 2, 2, oldBone) }
         c.add(6, 4, 0, 1, 6, 1, bone); c.add(1, 9, 0, 6, 1, 1, bone); c.add(6, -8, 0, 1, 5, 1, bone); c.add(6, -9, 0, 6, 1, 1, bone); c.add(12, -10, 0, 2, 3, 1, oldBone)
-        let y = t + (other ? 2 : -1); c.add(8, y - 2.5, 0.5, 5, 5, 5, bone); c.add(13, y - 2, 0, 1.5, 4, 1.5, oldBone); c.add(12.4, y - 2, 2.5, 1, 1.5, 1.6, ink); c.add(12.4, y + 0.5, 2.5, 1, 1.5, 1.6, ink); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1.5, 5, 2.7, oldBone)
+        let y = (t + (other ? 2 : -1)).rounded() + 0.5; c.add(8, y - 2.5, 0, 5, 5, 5, bone); c.add(13, y - 1.5, 0, 1, 3, 1, oldBone); c.add(12.4, y - 2, 2.5, 1, 1.5, 1.6, ink); c.add(12.4, y + 0.5, 2.5, 1, 1.5, 1.6, ink); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1, 5, 2, oldBone)
         scraps(3); return c.boxes }
 }
