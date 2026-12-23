@@ -63,7 +63,7 @@ extension Life {
         watch(f, i, best); order(f, i, .zero); begin(f, i, .windup, Self.windup + Int(draw(f, i, 3) % 5))
     }
 
-    @inline(__always) private func isOpen(_ f: Frame, _ i: Int, _ j: Int) -> Bool {
+    @inline(__always) func isOpen(_ f: Frame, _ i: Int, _ j: Int) -> Bool {
         let c = f.c
         if f.ground.clear[f.ground.cellOf(c.place[i])] > 256 { return true }     // No wall within reach.
         return f.solids.trace(from: SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.42), to: SIMD3(c.place[j].x, c.place[j].y, c.height[j] + 0.42)) == nil
