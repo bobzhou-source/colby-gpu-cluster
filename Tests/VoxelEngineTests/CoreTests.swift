@@ -175,6 +175,15 @@ final class CoreTests: XCTestCase {
             if scale > 4.5 { let fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1, "no finer figure at \(scale)"); XCTAssertFalse(fine.seen.isEmpty, "no pixels of the finer person at \(scale)")
                 XCTAssertGreaterThan(fine.seen.symmetricDifference(plain.seen).count, 0, "the finer person drew nothing new at \(scale)") } } }
 
+    /// Where many coats are worn, each is muted from afar and exactly itself from 1.8 up. A kind with one suit keeps it at every zoom.
+    func testManyCoatsAreQuietFromAfarOnly() throws { let g = try gear(), coat = SIMD2<UInt32>(0xD02020, 0x2020D0)
+        func worn(_ cloth: [SIMD2<UInt32>], _ scale: CGFloat) throws -> (picture: [UInt32], colour: Int) { let r = try crowded(g, scale: scale); r.engine.costumes[0].cloth = cloth; r.frame(0); let empty = r.picture; stand(r, 4.5, 0.5); finish(r)
+            let seen = r.picture.indices.filter { r.picture[$0] != empty[$0] }; XCTAssertFalse(seen.isEmpty, "nobody at \(scale)")
+            // The loudest pixel: an average would count the shadow on the ground as well, which stays as it is.
+            return (r.picture, seen.map { let c = r.picture[$0], v = [Int(c & 255), Int(c >> 8 & 255), Int(c >> 16 & 255)]; return v.max()! - v.min()! }.max() ?? 0) }
+        for (scale, most) in [(0.3, 0.7), (0.6, 0.7), (1.2, 0.85)] as [(CGFloat, Double)] { let one = try worn([coat], scale), many = try worn([coat, coat], scale); XCTAssertLessThan(Double(many.colour), Double(one.colour) * most, "still loud at \(scale)") }
+        for scale in [1.8, 2.6, 4.2] as [CGFloat] { let one = try worn([coat], scale), many = try worn([coat, coat], scale); XCTAssertEqual(zip(one.picture, many.picture).filter { $0 != $1 }.count, 0, "changed at \(scale)") } }
+
     /// A measurement, not a check: 40 different bodies at the closest zoom, coarse and with the finer ones traced to sheets, alternating in one run. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
         func make(_ close: Bool, flags: UInt16 = 0) throws -> (rig: Rig, peakGPU: Double, peakCPU: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)

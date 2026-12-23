@@ -4,7 +4,7 @@ struct CrowdBody { short x, y, z; uchar yaw, phase, kind, posture; ushort look; 
 // close: the finer model's sheet: y = width, height << 16, z = foot cell, w = model (0 = none); its directions are in the ways table
 struct CrowdSheet { uint offset, size, foot, record; float4 body; uint4 close; };       // first cell, ~0 = not traced yet | width, height << 16 | foot cell | model, 0 = not at hand | height, belt (below 0 = lies along +x), neck, lean in texels
 struct CrowdOrder { uint record, offset, size, foot; float cell; float pad0; uint way; float pad2; float4 pad3; };
-struct CrowdView { float4 step; float4 target; uint4 counts; };            // blend, sheet cell, device pixel in projected units | target pixels | rows before, rows now
+struct CrowdView { float4 step; float4 target; uint4 counts; };            // blend, sheet cell, device pixel in projected units, how calm the clothes are | target pixels | rows before, rows now
 constant uint COAT = 0xFF00FE, TROUSERS = 0xFE00FF, TORN_OFF = 0xFFFF; // an outfit of its own: a part of somebody
 
 static inline float crowdHash(uint x) { x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16; return float(x >> 8) / 16777216; }
@@ -40,6 +40,10 @@ kernel void crowdSheet(device const Scene& S [[buffer(1)]], device uint2* sheets
     o = uint2(a, uint(clamp(-f.t * 4 + 32768, 0.0, 65535.0)) | f.face << 16 | key << 18 | 1u << 31); }
   uint w = O.size & 0xFFFF, h = O.size >> 16; sheets[O.offset + (g.z * h + g.y) * w + g.x] = o; }
 
+// Somebody in a crowd of many coats, seen from afar: the coat's hue, muted, and nearly as bright as everyone else's. Bit 27 of the coat, as bit 26 says it hangs on a wall.
+static inline bool manyCoats(uint coat) { return (coat >> 27) & 1; }
+static inline float3 quietCoat(uint coat) { float3 c = rgbOf(coat); float l = dot(c, float3(0.3, 0.59, 0.11)); return mix(c, float3(l), 0.6) * mix(1.0, 100 / l, 0.7); }
+
 struct CrowdV { float4 at [[position]]; float3 foot [[flat]]; int2 cell0 [[flat]]; uint first [[flat]]; uint size [[flat]]; float2 turn [[flat]]; float lit [[flat]]; uint2 cloth [[flat]]; float3 flat_ [[flat]]; uint hurt [[flat]], blood [[flat]], record [[flat]], seed [[flat]], root [[flat]]; int part [[flat]]; float4 body [[flat]]; float2 tumble [[flat]]; float grain [[flat]]; uint cling [[flat]]; }; // hurt: CrowdBody.flags; root: the sheet's foot cell; cling: row + 1 of a body hanging on a wall, 0 for all others
 struct CrowdSpot { float3 foot; float height; uint pose; uint2 cloth; uint blood; int part; bool here; };
 static inline CrowdSpot crowdSpot(uint i, constant CrowdView& C, device const CrowdBody* before, device const CrowdBody* now, device const ushort* outfit, device const uint4* entries, device const uint2* builds, device const CrowdSheet* poses, device const uint2* cloth) {
@@ -74,7 +78,8 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   int2 at = int2(floor((c - F.cam.xy) / F.cam.z)); Ray under = {0, 0, -1e9, 0}; if (all(at >= F.origin.xy) && all(at < F.origin.xy + int2(C.target.xy) * F.origin.z)) under = seenAt(uint2(at), F, rays, layer, tiles);
   if (abs(under.s * RISE - b.foot.z) < 8) o.lit = (under.info & LIT) ? 1 : 0;
   // Far away a body is one flat colour, lit once.
-  if (small) { Surface m = {mix(rgbOf(b.cloth.x), rgbOf(b.blood), torn ? 0.8 : float((row.flags >> 8) & 15) / 24), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false};
+  if (small) { float3 coat = rgbOf(b.cloth.x); if (C.step.w > 0 && manyCoats(b.cloth.x)) coat = mix(coat, quietCoat(b.cloth.x), C.step.w);
+    Surface m = {mix(coat, rgbOf(b.blood), torn ? 0.8 : float((row.flags >> 8) & 15) / 24), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false};
     o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky);
     if ((b.cloth.x >> 25) & 1) { if (torn) o.flat_ *= 0.62; else o.flat_ = mix(mix(o.flat_, float3(dot(o.flat_, float3(0.3, 0.59, 0.11))), 0.4) * 0.6, float3(96, 52, 46), 0.2); } // mounds of the fallen, well below those on their feet
     o.flat_ = mix(o.flat_, float3(110, 117, 142), 0.85 * sky.air.x); } // after dark everyone is nearly one soft tone, see crowdBody
@@ -121,14 +126,21 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
       s = (float(a.y & 0xFFFF) - 32768) / 4; n = crowdFace((a.y >> 16) & 3, in.turn); if (in.hurt & 0xF00) at = o3 - s * turnBack(float3(-1, -1, -RISE), in.turn) - turnBack(n, in.turn) * 0.3; }
     s += in.foot.z / RISE; }
   if (near > s + (in.part >= 0 ? 3 : 0.5)) discard_fragment();
-  uint paint = a.x & 0xFFFFFF, key = in.part >= 0 || (in.hurt & 63) ? (paint == COAT ? 1 : paint == TROUSERS ? 2 : 0) : (a.y >> 18) & 3; float3 rgb = key ? rgbOf(key == 1 ? in.cloth.x : in.cloth.y) : rgbOf(a.x);
+  uint paint = a.x & 0xFFFFFF, key = in.part >= 0 || (in.hurt & 63) ? (paint == COAT ? 1 : paint == TROUSERS ? 2 : 0) : (a.y >> 18) & 3; float3 rgb = key ? rgbOf(key == 1 ? in.cloth.x : in.cloth.y) : rgbOf(a.x); float ao = float(a.x >> 28) * 17;
+  // One tone from head to knee, lit from one side, on dark feet.
+  if (C.step.w > 0 && manyCoats(in.cloth.x)) { bool feet = in.part < 0 && in.body.y > 0 && (projectWorld(in.foot).y - pp.y) * TEXELS / 5.5 < 0.22 * in.body.x;
+    rgb = mix(rgb, quietCoat(in.cloth.x) * (feet ? 0.5 : 1), 0.88 * C.step.w); n = normalize(mix(n, float3(0.5, -0.3, 0.8), 0.75 * C.step.w)); ao *= 1 - C.step.w; }
   if (raw) rgb = rawFlesh(at, in.blood); else if (bloodied(at, in.part >= 0 ? max(in.hurt, 0x500u) : in.hurt, in.seed, in.body)) rgb = rgbOf(in.blood) * (crowdHash(uint(int(at.x) * 31 + int(at.z) * 57)) * 0.3 + 0.8);
   if (in.part >= 0) { rgb = mix(rgb, float3(dot(rgb, float3(0.3, 0.59, 0.11))), 0.35) * (raw ? 0.72 : 0.6); n = normalize(n + float3(0, 0, 1)); } // torn parts step back behind those on their feet
   else if ((in.cloth.x >> 25) & 1) { rgb = mix(rgb, float3(dot(rgb, float3(0.3, 0.59, 0.11))), 0.45) * (raw ? 0.7 : 0.58); n = normalize(n + float3(0, 0, 1)); } // a body at rest has lost its colour and lies in the shade of those on their feet
   else if (!raw) { int w = int(in.size & 0xFFFF), h = int(in.size >> 16); if (l.x + 1 >= w || l.y + 1 >= h || !(sheets[in.first + uint(l.y * w + l.x + 1)].y >> 31) || !(sheets[in.first + uint((l.y + 1) * w + l.x)].y >> 31)) rgb *= 0.5; } // only the living have a dark outline, on the side away from the light, so one stands out from the next in a crush
   if (((in.cloth.x >> 24) & 1) && in.part < 0 && !raw && (l.x == 0 || l.y == 0 || !(sheets[in.first + uint(l.y * int(in.size & 0xFFFF) + l.x - 1)].y >> 31) || !(sheets[in.first + uint((l.y - 1) * int(in.size & 0xFFFF) + l.x)].y >> 31))) rgb = mix(rgb, float3(236, 255, 196), 0.5);
-  Surface m = {rgb, raw ? 0 : min((a.x >> 24) & 15, 8u), n, raw ? 0 : float(a.x >> 28) * 17, 0, 0, false};
-  float3 p = float3(groundOf(pp), 0) + s * float3(1, 1, RISE); o.colour = float4(haze(shade(m, sky, 0, 1, c, p, S.lamps, crowdLamps(pp, F, S), in.lit, false), p.z, c, sky) / 255, 1); o.depth = crowdDepth(s); return o; }
+  Surface m = {rgb, raw ? 0 : min((a.x >> 24) & 15, 8u), n, raw ? 0 : ao, 0, 0, false};
+  float3 p = float3(groundOf(pp), 0) + s * float3(1, 1, RISE); float3 seen = shade(m, sky, 0, 1, c, p, S.lamps, crowdLamps(pp, F, S), in.lit, false);
+  // After dark the moon draws a thin cold line along the top and its own side of whoever is up, at least a pixel wide. What a lamp lights better stays as it is.
+  if (sky.air.x > 0 && in.part < 0 && !raw && !((in.cloth.x >> 25) & 1)) { int w = int(in.size & 0xFFFF), r = max(close ? 2 : 1, int(ceil(C.step.z / step))), x = l.x + (sky.sun.x > sky.sun.y ? r : -r), y = l.y - r;
+    if (y < 0 || !(sheets[in.first + uint(y * w + l.x)].y >> 31) || x < 0 || x >= w || !(sheets[in.first + uint(l.y * w + x)].y >> 31)) seen += max(0.0, float3(126, 158, 208) - seen) * (0.5 * sky.air.x * (1 - 0.5 * sky.air.y)); }
+  o.colour = float4(haze(seen, p.z, c, sky) / 255, 1); o.depth = crowdDepth(s); return o; }
 
 struct CrowdF { float4 at [[position]]; float3 foot [[flat]]; float2 lean [[flat]]; float r [[flat]]; };
 vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const CrowdBody* before [[buffer(2)]], device const CrowdBody* now [[buffer(3)]], constant CrowdView& C [[buffer(4)]], device const ushort* outfit [[buffer(8)]],

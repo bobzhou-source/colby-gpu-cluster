@@ -110,7 +110,7 @@ final class CrowdPass {
     private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
-            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0), $0.y) }
+            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0), $0.y) }
             for f in c.frames where !f.isEmpty { let run = f.map { id -> UInt32 in if let n = known[id] { return n }; known[id] = UInt32(poses.count); poses.append(Pose(id: id, joints: c.joints[id], recipe: c.close[id])); return UInt32(poses.count - 1) }
                 builds.append(SIMD2(UInt32(runs.count), UInt32(run.count))); runs += run; entries[entries.count - 1].y += 1 }
             outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }
@@ -214,9 +214,11 @@ final class CrowdPass {
         if depth == nil || depth!.width != target.width || depth!.height != target.height { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: target.width, height: target.height, mipmapped: false); d.usage = .renderTarget; d.storageMode = .memoryless; depth = device.makeTexture(descriptor: d) }
         let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = target; p.colorAttachments[0].loadAction = .load; p.colorAttachments[0].storeAction = .store; p.depthAttachment.texture = depth; p.depthAttachment.loadAction = .clear; p.depthAttachment.clearDepth = 1; p.depthAttachment.storeAction = .dontCare
         guard let e = c.commands.render("crowd", p) else { return missing }; if let now { drawBodies(e, c, v, table, block, now) }; among?(e); e.endEncoding(); return missing }
+    /// From afar a crowd in many coats is confetti, so there everyone wears one quiet tone. All of it up to a zoom of 0.8, two thirds at 1.2, where heads and legs begin to show, nothing from 1.8.
+    static func calm(_ zoom: Float) -> Float { let t = simd_clamp(1.8 - zoom, 0, 1); return t * t * (3 - 2 * t) }
     private func drawBodies(_ e: MTLRenderCommandEncoder, _ c: PassContext, _ v: View, _ table: SkyTable, _ block: FrameArena.Block, _ now: (from: CrowdSteps.Step?, to: CrowdSteps.Step, u: Float)) {
         let (from, to, u) = now, blank = sheets ?? c.rays; c.use(e); tally.drawn = to.count
-        var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), 0), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
+        var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), Self.calm(v.zoom)), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
         let tables = [block.put(outfit), block.put(entries), block.put(builds), block.put(runs.map { poses[Int($0)].sheet }), block.put(cloth)], old = from ?? to
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBytes(&V, length: MemoryLayout<View2>.stride, index: 4); e.setFragmentBytes(&V, length: MemoryLayout<View2>.stride, index: 4)
         if wayDirty || wayTable == nil {

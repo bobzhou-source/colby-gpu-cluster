@@ -56,11 +56,11 @@ final class FrameArena: @unchecked Sendable { let device: MTLDevice; private var
 }
 
 /// The view as a lattice of samples. The lattice is fixed to the projected plane, so a pan keeps every address.
-struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = SIMD2<Int>.zero, size = SIMD2<Int>.zero // size in samples
+struct View: Equatable { var sample: Float, lattice: Float, side: Int, zoom: Float, origin = SIMD2<Int>.zero, size = SIMD2<Int>.zero // size in samples
     static let base = SIMD2<Float>(-4096, -4096)
     /// Four rays per pixel where a pixel holds many texels, one ray on art-pixel centres where texels are visible.
     init(_ c: Camera) { let pixel = Float(1 / (c.scale * c.displayScale)), texel = Float(5.5 / 36) / pixel // device pixels per texel
-        let smooth = texel < 0.5; side = smooth ? 2 : 1; sample = pixel / Float(side); lattice = smooth ? 0 : Float(5.5 / 36) * (texel >= 0.9 ? 1 : 2)
+        let smooth = texel < 0.5; side = smooth ? 2 : 1; zoom = Float(c.scale); sample = pixel / Float(side); lattice = smooth ? 0 : Float(5.5 / 36) * (texel >= 0.9 ? 1 : 2)
         let corner = SIMD2(Float(-c.translation.width / c.scale), Float(-c.translation.height / c.scale)), w = Int((c.viewport.width * c.displayScale).rounded()), h = Int((c.viewport.height * c.displayScale).rounded())
         origin = SIMD2(Int(((corner.x - Self.base.x) / pixel).rounded()), Int(((corner.y - Self.base.y) / pixel).rounded())) &* side; size = SIMD2(w, h) &* side }
     /// Traced samples: a little beyond the view. The sharpened picture reads one pixel past its edge, and the outline there looks up to eight samples further.
