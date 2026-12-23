@@ -285,6 +285,16 @@ final class BrickSolidsTests: XCTestCase {
             print("BRICKBENCH \(what): \(w.population) people; quiet \(say(t[..<420])) ms; with an outbreak \(say(t[420...])) ms; survey \(w.opening)") }
     }
 
+    /// A thing of a new model comes with its model in the same news, and neither it nor its neighbours are cut inside a step.
+    func testEverythingAboutANewModelIsCutBeforehand() {
+        let solid = SolidWorld(bake: nil)
+        solid.apply([.define("old", [Box(low: .zero, high: SIMD3(36, 36, 72), color: 0, material: .stone)]), .put(1, Instance(model: "old", position: SIMD3(10, 10, 0)))])
+        let news: [SceneChange] = [.define("new", [Box(low: .zero, high: SIMD3(72, 36, 36), color: 0, material: .stone)]), .put(2, Instance(model: "new", position: SIMD3(12, 10, 0)))]
+        let list = solid.uncut(about: news); XCTAssertEqual(list.count, 2, "the new one and its neighbour"); for u in list { u.cut() }
+        solid.apply(news); XCTAssertTrue(solid.uncut(near: [(low: SIMD2(8, 8), high: SIMD2(16, 14))]).isEmpty)
+        XCTAssertTrue(solid.isSolid(SIMD3(13, 10.5, 0.5)))
+    }
+
     /// A wall across the only bridge shuts it; the simulation's own blow opens it again, for walkers as for eyes.
     func testAHoleTheSimulationMakesIsAWay() {
         let solid = SolidWorld(bake: nil), scene = Self.city(BoxWorld()); solid.apply(scene)

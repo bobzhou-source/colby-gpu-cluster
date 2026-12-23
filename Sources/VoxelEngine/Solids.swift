@@ -260,6 +260,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
         func place(_ i: Instance) { guard i.solid, let s = shape(i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
         for b in boxes { about(SIMD3(b.low * texels, 0), SIMD3(b.high * texels, 0)) }
+        // A model that comes with these changes has to be known, or neither it nor what stands around it would be found.
+        for case let .define(id, boxes) in changes where models[id] == nil && !boxes.isEmpty { models[id] = model(boxes, id) }
         for c in changes { switch c {
             case let .put(id, i): if let r = rows[id] { let o = owners[r]!.latest; if o.model == i.model, o.position == i.position, o.yaw == i.yaw, o.scale == i.scale, o.tilt == i.tilt { continue }; about(solids[r].low, solids[r].high) }; place(i)
             case let .move(id, to, yaw, _): if let r = rows[id] { about(solids[r].low, solids[r].high); var i = owners[r]!.latest; i.position = to; i.yaw = yaw; place(i) }
@@ -317,7 +319,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private func model(_ boxes: [Box]?, _ id: ModelID) -> Model? { let s = boxes.map { $0.compactMap(Slab.init) } ?? bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs(); return s.flatMap { $0.isEmpty ? nil : Model($0, bake) } }
     private func define(_ id: ModelID, _ boxes: [Box]) {
         if boxes.isEmpty { guard models.removeValue(forKey: id) != nil else { return }; for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id { remove(k) }; return }
-        let known = models[id] != nil; models[id] = model(boxes, id)
+        let known = models[id] != nil, new = model(boxes, id)
+        if !known || new?.key != models[id]?.key { models[id] = new }        // The same again keeps the bricks already cut.
         if known { for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id && owners[r]!.cuts.isEmpty { change(k, r, owners[r]!.latest) } } }
     private func shape(_ id: ModelID) -> Shape? {
         if models[id] == nil { models[id] = model(nil, id) }
