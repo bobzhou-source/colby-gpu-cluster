@@ -59,7 +59,7 @@ final class WeaponTests: XCTestCase {
     func testARoundHitsTheFirstBodyInItsWay() {
         let a = Arena(), near = a.put(.zombie, 52, 50), far = a.put(.zombie, 53, 50); a.step()
         a.shoot(from: [51, a.c.place[near].y, 0.4], at: [a.c.place[near].x, a.c.place[near].y, 0.4]); a.step()
-        XCTAssertEqual(a.c.health[near], 225); XCTAssertEqual(a.c.health[far], 255)
+        XCTAssertEqual(a.c.health[near], 255 - UInt8(100 * Life.trunk)); XCTAssertEqual(a.c.health[far], 255)
     }
 
     func testGlassAndLeavesPassARoundWeakerAndWoodWearsThrough() {
@@ -182,7 +182,7 @@ final class GoreTests: XCTestCase {
     /// Going down is a struggle one can watch, and the badly hurt are pulled out of it.
     func testSoldiersArePulledDownLimpAndAreDraggedAway() {
         var pulled = 0, dragged = 0, limping = 0, struggles: [Int] = [], moved: Float = 0
-        for seed in 1...4 {
+        for seed in 1...8 {
             let a = Arena(seed: UInt64(seed)); a.step(1, [.soldiers(at: [60, 50, 0], facing: [1, 0], count: 40), .outbreak(at: [74, 50, 0], count: 260)])
             var down: [Int: Int] = [:], from: [Int: SIMD2<Float>] = [:]
             a.step(1500) { for i in a.standing(.rifle, .heavy) { let m = a.life.minds[i]

@@ -485,15 +485,18 @@ final class CoreTests: XCTestCase {
 /// Counts heap allocations made by the calling thread, through the hook malloc offers to profilers.
 enum Allocations {
     typealias Logger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
-    nonisolated(unsafe) static var made = 0, thread = pthread_self()
+    nonisolated(unsafe) static var made = 0, thread = pthread_self(), depth: Int32 = 0
+    /// Who asked for the first one.
+    nonisolated(unsafe) static let stack = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 24)
 
     static func count(_ body: () -> Void) throws -> Int {
         let hook = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger")).assumingMemoryBound(to: Logger?.self)
         let before = hook.pointee
         made = 0; thread = pthread_self()
-        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1 } }
+        hook.pointee = { type, _, _, _, _, _ in if type & 2 != 0, pthread_equal(pthread_self(), Allocations.thread) != 0 { Allocations.made += 1; if Allocations.made == 1 { Allocations.depth = backtrace(Allocations.stack, 24) } } }
         body()
         hook.pointee = before
+        if made > 0, let names = backtrace_symbols(stack, depth) { print("line: \(made) allocations, the first by"); for k in 0..<Int(depth) { print("line: ", names[k].map { String(cString: $0) } ?? "?") }; free(names) }
         return made
     }
 }
