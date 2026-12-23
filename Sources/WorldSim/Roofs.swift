@@ -4,13 +4,18 @@ import VoxelEngine
 // Flat tops of buildings as ground of their own. Nobody walks up from the street: a machine's people go in at their door below
 // and come out on top. Whoever has no room in the streets spends the day up there.
 
-/// What a phase may know about the roofs. A person's roof is the one of the machine it lives in; `Columns.seat` is its place there.
+/// What a phase may know about the roofs. `Columns.goal` says whose roof somebody is on, `Columns.seat` is the place there.
 struct RoofView: @unchecked Sendable {
     /// `out`: the way off the roof for those who stand near the edge, or zero.
     struct Place { var at: SIMD2<Float>, z: Float, node: Int32, out: SIMD2<Float> }
     let places: UnsafeMutablePointer<Place>, first, count: UnsafeMutablePointer<Int32>
-    /// In `Columns.goal`: up on the roof.
-    static let goal = UInt16.max - 1
+    /// Free places, and the living up there who can be got at, as last counted.
+    let room, prey: UnsafeMutablePointer<Int32>
+    /// In `Columns.goal`: up on the roof of a machine. No place in the streets has such a number.
+    private static let base: UInt16 = 61_000
+    @inline(__always) static func goal(_ home: Int) -> UInt16 { base + UInt16(home) }
+    @inline(__always) static func isUp(_ goal: UInt16) -> Bool { goal >= base && Int(goal) < Int(base) + CrowdWorld.homes }
+    @inline(__always) static func roof(_ goal: UInt16) -> Int { Int(goal - base) }
     @inline(__always) func place(_ home: UInt16, _ seat: UInt16) -> Place? {
         guard Int(home) < CrowdWorld.homes, Int32(seat) < count[Int(home)] else { return nil }
         return places[Int(first[Int(home)]) + Int(seat)]
@@ -29,13 +34,14 @@ final class Roofs {
     private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = []
 
     init() {
-        view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes))
+        view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes), room: .allocate(capacity: CrowdWorld.homes), prey: .allocate(capacity: CrowdWorld.homes))
+        view.room.initialize(repeating: 0, count: CrowdWorld.homes); view.prey.initialize(repeating: 0, count: CrowdWorld.homes)
         view.places.initialize(repeating: .init(at: .zero, z: 0, node: 0, out: .zero), count: Self.limit)
         view.first.initialize(repeating: 0, count: CrowdWorld.homes); view.count.initialize(repeating: 0, count: CrowdWorld.homes)
         taken = .allocate(capacity: Self.limit); taken.initialize(repeating: false, count: Self.limit)
     }
-    deinit { view.places.deallocate(); view.first.deallocate(); view.count.deallocate(); taken.deallocate() }
-    var bytes: Int { Self.limit * (MemoryLayout<RoofView.Place>.stride + 1) + CrowdWorld.homes * 8 }
+    deinit { view.places.deallocate(); view.first.deallocate(); view.count.deallocate(); view.room.deallocate(); view.prey.deallocate(); taken.deallocate() }
+    var bytes: Int { Self.limit * (MemoryLayout<RoofView.Place>.stride + 1) + CrowdWorld.homes * 16 }
 
     /// Look for roofs on machines that have none yet, whose ground rose or sank, or that lost a part. A roof that got smaller is
     /// looked at again after a while: it may have been mended.
@@ -93,14 +99,21 @@ final class Roofs {
         return (places, area)
     }
 
-    /// A free place on the roof of `home`, looked for from place `from` on.
-    func free(_ home: Int, from: Int) -> Int? {
+    /// A free place on the roof of `home`, looked for from place `from` on; away from the edge first if `inner`.
+    func free(_ home: Int, from: Int, inner: Bool = false) -> Int? {
         let n = Int(view.count[home]); guard n > 0 else { return nil }
         let base = Int(view.first[home])
+        if inner { for t in 0..<n { let s = (from + t) % n; if !taken[base + s], view.places[base + s].out == .zero { return s } } }
         for t in 0..<n { let s = (from + t) % n; if !taken[base + s] { return s } }
         return nil
     }
-    func take(_ home: Int, _ seat: Int) { taken[Int(view.first[home]) + seat] = true }
+    func isTaken(_ home: Int, _ seat: Int) -> Bool { taken[Int(view.first[home]) + seat] }
+    func take(_ home: Int, _ seat: Int) { let k = Int(view.first[home]) + seat; if !taken[k] { taken[k] = true; view.room[home] -= 1 } }
+    /// Before everyone is counted again.
+    func clear() {
+        taken.update(repeating: false, count: used)
+        for k in area.indices { view.room[k] = view.count[k]; view.prey[k] = 0 }
+    }
 }
 
 extension Frame {
@@ -108,13 +121,14 @@ extension Frame {
     func rooftop(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ ease: Float, _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
         guard c.seat[i] != Seat.none else { posture = .standing; return (.zero, 0) }         // `assign` will answer.
         let n = ground.node(ground.cellOf(p), z)
-        guard n >= 0, ground.high[n], let place = roofs.place(c.home[i], c.seat[i]) else {   // Thrown off, or the roof is gone.
+        guard n >= 0, ground.high[n], let place = roofs.place(UInt16(RoofView.roof(c.goal[i])), c.seat[i]) else {   // Thrown off, or the roof is gone.
             flags.remove(.lingering); c.timer[i] = 0; posture = .standing; ask(i); return (.zero, 0) }
         let to = place.at - p, l = simd_length(to)
         if !flags.contains(.lingering) {
             if l > 0.2, c.timer[i] < 90 { c.timer[i] += simd_length_squared(c.velocity[i]) < 0.02 ? 4 : 1; posture = .walking; return (to / l, min(0.7, l + 0.15)) }
             flags.insert(.lingering); c.timer[i] = UInt16(90 + keyed.bits(i, c.generation[i], step, .linger) % 500)
         }
+        if isAlarmed(p) { hide(i, p, &posture); return (.zero, 0) }
         guard c.timer[i] > 0 else { flags.remove(.lingering); c.seat[i] = Seat.none; posture = .standing; return (.zero, 0) }
         c.timer[i] -= 1; posture = ease > 0.6 ? .seated : .standing
         if place.out != .zero { turn(i, place.out, 0.3) }
@@ -124,13 +138,13 @@ extension Frame {
 
 extension CrowdWorld {
     /// Out on top of the building. False when it has no roof or no room up there.
-    func goUp(_ i: Int) -> Bool {
-        let c = store.columns, k = Int(c.home[i]), lead = frame.leader(i), r = keyed.bits(i, c.generation[i], stepCount, .post)
-        let beside = lead != i && c.goal[lead] == RoofView.goal && c.seat[lead] <= Seat.last
-        guard let s = roofs.free(k, from: beside ? Int(c.seat[lead]) + 1 : Int(r % 65_536)), let p = roofs.view.place(UInt16(k), UInt16(s)) else { return false }
+    func goUp(_ i: Int, _ roof: Int? = nil) -> Bool {
+        let c = store.columns, k = roof ?? Int(c.home[i]), lead = frame.leader(i), r = keyed.bits(i, c.generation[i], stepCount, .post)
+        let beside = lead != i && c.goal[lead] == RoofView.goal(k) && c.seat[lead] <= Seat.last
+        guard let s = roofs.free(k, from: beside ? Int(c.seat[lead]) + 1 : Int(r % 65_536), inner: roof != nil), let p = roofs.view.place(UInt16(k), UInt16(s)) else { return false }
         roofs.take(k, s)
         c.posture[i] = .standing; c.flags[i] = [.alive, .lingering]; c.place[i] = p.at; c.height[i] = p.z; c.velocity[i] = .zero
-        c.goal[i] = RoofView.goal; c.seat[i] = UInt16(s); c.timer[i] = UInt16(20 + (r >> 20) % 570)
+        c.goal[i] = RoofView.goal(k); c.seat[i] = UInt16(s); c.timer[i] = UInt16(20 + (r >> 20) % 570)
         return true
     }
     /// Another place on the same roof that lies in plain sight.

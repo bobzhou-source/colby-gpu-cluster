@@ -179,7 +179,7 @@ extension Frame {
     /// The healthy: errands, pauses, and running when fear outgrows nerve.
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
-        if c.goal[i] == RoofView.goal { return rooftop(i, p, z, ease, &flags, &posture) }
+        if RoofView.isUp(c.goal[i]) { return rooftop(i, p, z, ease, &flags, &posture) }
         let g = c.generation[i], calm = c.fear[i] == 0 && mood.here(p).x < 0.2
         let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = min(255, m.value.x * 45)
         var fear = Float(c.fear[i])
@@ -189,9 +189,12 @@ extension Frame {
         if fear > (running ? limit * 0.55 : limit) {
             // Pick a refuge on breaking, and another one when fear has got there first.
             let k = Int(c.goal[i])
-            if !running || ((step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || spots[k].fear > m.value.x)) {
-                c.goal[i] = refuges[Int(keyed.bits(i, g, step, .errand) % 4)]; c.seat[i] = Seat.none
+            if !running || ((step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || spots[k].fear > m.value.x || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0)) {
+                if c.home[i] != Store.none, let door = shelter(p, z, fear: m.value.x) { c.goal[i] = door; c.seat[i] = Seat.shelter }
+                else { c.goal[i] = refuges[Int(keyed.bits(i, g, step, .errand) % 4)]; c.seat[i] = Seat.none }
             }
+            if c.seat[i] == Seat.shelter, case let door = spots[Int(c.goal[i])].at, simd_distance_squared(SIMD2(door.x, door.y), p) < 2.2, abs(z - door.z) < 1 {
+                c.seat[i] = Seat.atShelter; flags.remove(.lingering); posture = .running; return (.zero, 0) }
             flags.remove(.lingering); posture = .running
             var away = SIMD2(-m.dx.x, -m.dy.x); let l = simd_length(away); away = l > 1e-6 ? away / l : .zero
             let near = min(1, m.value.x * 0.25), h = heading(i, p, z) ?? .zero

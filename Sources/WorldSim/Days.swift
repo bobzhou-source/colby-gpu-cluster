@@ -17,7 +17,7 @@ struct Spot {
 }
 
 /// What `Columns.seat` says besides a number at a resting place.
-enum Seat { static let none = UInt16.max, homeward = UInt16.max - 1, atDoor = UInt16.max - 2, last = UInt16.max - 3 }
+enum Seat { static let none = UInt16.max, homeward = UInt16.max - 1, atDoor = UInt16.max - 2, last = UInt16.max - 6 }
 
 extension Frame {
     static let knot = 5, mostCells = 1600
@@ -49,7 +49,7 @@ extension CrowdWorld {
         let c = store.columns; var out = Array(repeating: Residency(), count: truth.machines.count)
         for i in 0..<store.rows where c.flags[i].contains(.alive) && Int(c.home[i]) < out.count {
             let k = Int(c.home[i]); out[k].residents += 1
-            if c.posture[i] == .working { out[k].inside += 1 } else { out[k].outside += 1; if c.goal[i] == RoofView.goal { out[k].roof += 1 } }
+            if c.posture[i] == .working { out[k].inside += 1 } else { out[k].outside += 1; if RoofView.isUp(c.goal[i]) { out[k].roof += 1 } }
         }
         for k in out.indices { out[k].waiting = max(0, out[k].inside - min(truth.machines[k].atWork, truth.machines[k].residents)) }
         return out
@@ -106,7 +106,7 @@ extension CrowdWorld {
         c.fear[i] = 0; c.timer[i] = 0; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.height[i] = Self.nowhere
         if door >= 0 { c.place[i] = SIMD2(spots[door].at.x, spots[door].at.y) }
     }
-    private func stepOut(_ i: Int, at p: SIMD2<Float>, _ z: Float) {
+    func stepOut(_ i: Int, at p: SIMD2<Float>, _ z: Float) {
         let c = store.columns
         c.posture[i] = .standing; c.flags[i] = .alive; c.place[i] = p; c.height[i] = z; c.velocity[i] = .zero; c.timer[i] = 0
     }
@@ -183,8 +183,8 @@ extension CrowdWorld {
     /// The roofs changed: whoever has no floor or no place there any more is in the building again.
     private func comeIn() {
         let c = store.columns
-        for i in 0..<store.rows where c.goal[i] == RoofView.goal && c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.limp, .airborne]) {
-            if c.seat[i] != Seat.none && roofs.view.place(c.home[i], c.seat[i]) == nil || !isOnRoof(i) { goIn(i) }
+        for i in 0..<store.rows where RoofView.isUp(c.goal[i]) && c.home[i] != Store.none && c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.limp, .airborne]) {
+            if c.seat[i] != Seat.none && roofs.view.place(UInt16(RoofView.roof(c.goal[i])), c.seat[i]) == nil || !isOnRoof(i) { goIn(i) }
         }
     }
 
@@ -194,10 +194,14 @@ extension CrowdWorld {
     @discardableResult private func count() -> Int {
         let c = store.columns; var asked = 0
         for s in 0..<spotCount { spots[s].taken = 0 }
-        roofs.taken.update(repeating: false, count: roofs.used)
+        roofs.clear()
         for k in staff.indices { staff[k].inside = 0; staff[k].coming = 0; staff[k].next = -1; staff[k].first = -1 }
         staff.withUnsafeMutableBufferPointer { staff in
-            for i in 0..<store.rows where c.home[i] != Store.none && c.flags[i].contains(.alive) {
+            for i in 0..<store.rows where (c.home[i] != Store.none || RoofView.isUp(c.goal[i])) && c.flags[i].contains(.alive) {
+                if RoofView.isUp(c.goal[i]) { let r = RoofView.roof(c.goal[i])
+                    if !traits[Int(c.kind[i].rawValue)].infected, c.posture[i] != .dead { roofs.view.prey[r] += 1 }
+                    if roofs.view.place(UInt16(r), c.seat[i]) != nil { roofs.take(r, Int(c.seat[i])); continue }
+                    if c.home[i] == Store.none { continue } }
                 let k = Int(c.home[i])
                 if c.posture[i] == .working {
                     staff[k].inside += 1
@@ -205,7 +209,7 @@ extension CrowdWorld {
                     continue
                 }
                 let g = Int(c.goal[i]), seat = c.seat[i]
-                if g == Int(RoofView.goal), roofs.view.place(UInt16(k), seat) != nil { roofs.take(k, Int(seat)); continue }
+                if seat == Seat.atShelter { asking[asked] = Int32(i); asked += 1; continue }
                 if seat == Seat.homeward { staff[k].coming += 1 }
                 if g < spotCount { if seat <= Seat.last { spots[g].taken += 1 } }
                 else if c.kind[i] == .civilian, c.infection[i] == 0, c.posture[i] == .standing || c.posture[i] == .walking,
@@ -221,9 +225,14 @@ extension CrowdWorld {
         let c = store.columns, asked = count(), f = frame
         for a in 0..<asked {
             let i = Int(asking[a]), k = Int(c.home[i])
-            if c.goal[i] == RoofView.goal || isOnRoof(i) {    // Another place up there, or down and in.
+            if c.seat[i] == Seat.atShelter {      // Up, if nobody was faster.
+                let h = Int(spots[Int(c.goal[i])].home); if h >= 0, goUp(i, h) { continue }
+                c.goal[i] = f.refuges[a & 3]; c.seat[i] = Seat.none; continue
+            }
+            if RoofView.isUp(c.goal[i]), RoofView.roof(c.goal[i]) != k { goDown(i, RoofView.roof(c.goal[i])); continue }
+            if RoofView.isUp(c.goal[i]) || isOnRoof(i) {    // Another place up there, or down and in.
                 let r = keyed.bits(i, c.generation[i], stepCount, .errand)
-                if c.goal[i] != RoofView.goal || r >> 62 == 0 || !strollRoof(i, r) { goIn(i); staff[k].inside += 1 }
+                if !RoofView.isUp(c.goal[i]) || r >> 62 == 0 || !strollRoof(i, r) { goIn(i); staff[k].inside += 1 }
                 continue
             }
             guard c.goal[i] == Store.none else { continue }      // Already sent along with a companion.
@@ -248,7 +257,7 @@ extension CrowdWorld {
         }
         // Whoever is needed at work is called down from the roof first.
         for k in staff.indices where staff[k].inside + staff[k].coming < staff[k].atWork && roofs.view.count[k] > 0 {
-            for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
+            for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal(k) && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
         }
         // Fewer inside than at work: the measured number comes first, so people set off for the building at once, the near ones first.
         for k in staff.indices where staff[k].door >= 0 && staff[k].inside + staff[k].coming < staff[k].atWork {

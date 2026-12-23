@@ -118,6 +118,8 @@ final class Life {
             let p = map.low + (SIMD2(Float(best % map.width), Float(best / map.width)) + 0.5) * Self.mapCell; var at: SIMD3<Float>?
             f.grid.near(p, Self.mapCell / 2 - 0.01) { j in
                 guard side(f, j) != 1, f.c.flags[j].isDisjoint(with: [.limp, .stray, .airborne]) else { return true }
+                // To somebody on a roof the way ends at the door below.
+                if RoofView.isUp(f.c.goal[j]) { let door = w.staff[RoofView.roof(f.c.goal[j])].door; at = door >= 0 ? w.spots[door].at : nil; return at == nil }
                 at = SIMD3(f.c.place[j].x, f.c.place[j].y, f.c.height[j]); return false
             }
             guard let at else { continue }

@@ -37,6 +37,8 @@ final class Sides {
     /// While jobs are held: the doors the horde comes out of, and where the soldiers come up around them. Until the way to the doors
     /// is known the posts are still being chosen, for `patience` steps at most.
     private var doors: [SIMD3<Float>] = [], choosing = 0; private(set) var posts: [SIMD3<Float>] = []
+    /// Roofs and places on them with a view of the doors.
+    var lookouts: [SIMD2<UInt16>] = []
     static let ring: ClosedRange<Float> = 25...40, longest = 40
     /// The city was out of sight: whoever is still far from the fight is there when it is seen again.
     private var unseen = false, moved = false
@@ -46,7 +48,7 @@ final class Sides {
     init(capacity: Int) {
         self.capacity = capacity; member = .allocate(capacity: capacity); stamp = Life.zeroed(capacity)
         member.initialize(repeating: Self.none, count: capacity)
-        groups.reserveCapacity(64); shown.reserveCapacity(256); doors.reserveCapacity(16); posts.reserveCapacity(32); wounds.reserveCapacity(64); thick.reserveCapacity(16); others.reserveCapacity(16)
+        groups.reserveCapacity(64); shown.reserveCapacity(256); doors.reserveCapacity(16); posts.reserveCapacity(32); lookouts.reserveCapacity(48); wounds.reserveCapacity(64); thick.reserveCapacity(16); others.reserveCapacity(16)
     }
     deinit { member.deallocate(); stamp.deallocate() }
     var bytes: Int { capacity * 6 }
@@ -107,7 +109,7 @@ final class Sides {
             if let k = behind.firstIndex(where: { $0.at == at }) { behind[k].count += groups[g].want } else { behind.append((at, groups[g].want)) } }
         behind.sort { ($0.count, $0.at.x, $0.at.y) > ($1.count, $1.at.x, $1.at.y) }
         let now = behind.prefix(16).map(\.at); guard now != doors else { return }
-        doors = now; posts.removeAll(keepingCapacity: true); choosing = 0
+        doors = now; posts.removeAll(keepingCapacity: true); choosing = 0; comeDown(w); lookOut(w, doors)
         guard !doors.isEmpty else { return }
         choosing = Self.longest; thick.removeAll(keepingCapacity: true); thick += doors
         if let quarry { w.paths.move(quarry, to: doors) } else { quarry = w.paths.goal(doors) }
@@ -225,7 +227,7 @@ final class Sides {
         // Squad by squad to the next post; the risen, and whoever found his post full, to any.
         if !horde, !posts.isEmpty { at = posts[(old != nil || again > 0 ? Int(r >> 40) &+ again : campCount / 8) % posts.count]; wide = min(wide, 8) }
         let kind = old.map { c.kind[$0] } ?? (horde ? (Keyed.unit(r) < 0.12 ? .runner : .zombie) : (r % 9 == 4 ? .heavy : .rifle))
-        guard let id = w.spawn(kind, near: at, spread: wide, room: 5.5, again: again) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
+        guard let id = (horde ? nil : post(w, kind, r)) ?? w.spawn(kind, near: at, spread: wide, room: 5.5, again: again) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
         // Known to the fight at once: it may be told to go before anyone has looked round.
         let i = Int(id.index); join(c, i, g); w.life.greet(w.frame, i)
         if let old { c.look[i] = c.look[old] }

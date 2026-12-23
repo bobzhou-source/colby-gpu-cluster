@@ -29,9 +29,9 @@ extension Life {
             }
             squads[s].count += 1; squads[s].middle += c.place[i]; if minds[i].act == .reload { squads[s].reloading += 1 }
         }
-        for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none { enlist(f, Int(armed[k])) }
+        for k in 0..<armedCount where minds[Int(armed[k])].squad == Store.none && !RoofView.isUp(c.goal[Int(armed[k])]) { enlist(f, Int(armed[k])) }
         for s in 0..<squadCount where squads[s].count > 0 && (Int(f.step) + s) % 10 == 0 { decide(f, s, sides) }
-        for k in 0..<armedCount { obey(f, Int(armed[k])) }
+        for k in 0..<armedCount { let i = Int(armed[k]); if RoofView.isUp(c.goal[i]) { hold(f, i) } else { obey(f, i) } }
     }
 
     /// Joins the nearest squad with room, or starts one.

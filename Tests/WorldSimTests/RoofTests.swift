@@ -12,7 +12,7 @@ final class RoofTests: XCTestCase {
     /// So many people that the streets cannot take them.
     private func town(_ box: BoxWorld, each: Int = 480, atWork: Int = 60) -> Truth { var t = Truth()
         t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: each, atWork: atWork, low: p.low, high: p.high) }; return t }
-    private func up(_ w: CrowdWorld) -> [Int] { let c = w.store.columns; return (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.goal[$0] == RoofView.goal } }
+    private func up(_ w: CrowdWorld) -> [Int] { let c = w.store.columns; return (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && RoofView.isUp(c.goal[$0]) } }
 
     func testRoofsAreLevelWideOpenAndKeepOffTheEdge() {
         let box = BoxWorld(), w = world(box), t = town(box); w.step(SimInput(truth: t)); let v = w.roofs.view; var found = 0
@@ -35,7 +35,7 @@ final class RoofTests: XCTestCase {
         XCTAssertEqual(wrong, 0); XCTAssertGreaterThan(roof, 1000); XCTAssertTrue(seated); XCTAssertTrue(walked)
         for k in 0..<40 { XCTAssertTrue(r[k].waiting < 5 || r[k].roof >= Int(w.roofs.view.count[k]) - 5, "machine \(k): \(r[k]) of \(w.roofs.view.count[k])") }
         var places = Set<UInt32>(); let c = w.store.columns
-        for i in up(w) where c.seat[i] <= Seat.last { XCTAssertTrue(places.insert(UInt32(c.home[i]) << 16 | UInt32(c.seat[i])).inserted, "two on one place") }
+        for i in up(w) where c.seat[i] <= Seat.last { XCTAssertTrue(places.insert(UInt32(c.goal[i]) << 16 | UInt32(c.seat[i])).inserted, "two on one place") }
     }
 
     /// More is measured at work: those on the roof go down at once.

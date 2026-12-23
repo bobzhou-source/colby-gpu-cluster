@@ -137,8 +137,8 @@ extension Frame {
     /// Distance kept from walls, and the least that still counts as standing free.
     static let room: Float = 0.27, bare: Float = 0.22
 
-    /// On a roof without living in the city: only residents have a door to go down by.
-    @inline(__always) func isStranded(_ i: Int, _ n: Int) -> Bool { ground.high[n] && c.home[i] == Store.none }
+    /// On a roof by accident: only residents and those with a place there have a door to go down by.
+    @inline(__always) func isStranded(_ i: Int, _ n: Int) -> Bool { ground.high[n] && c.home[i] == Store.none && !RoofView.isUp(c.goal[i]) }
 
     /// Off the walkable surface: swim or walk straight back, over whatever is in the way.
     func stray(_ i: Int) {
