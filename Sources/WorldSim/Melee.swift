@@ -65,7 +65,7 @@ extension Life {
         watch(f, i, best); order(f, i, .zero); begin(f, i, .windup, Self.windup + Int(draw(f, i, 3) % 5))
     }
 
-    @inline(__always) private func isOpen(_ f: Frame, _ i: Int, _ j: Int) -> Bool {
+    @inline(__always) func isOpen(_ f: Frame, _ i: Int, _ j: Int) -> Bool {
         let c = f.c
         // Two people with a car between them do not reach each other.
         if f.movers.count > 0, f.movers.hides(SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.3), SIMD3(c.place[j].x, c.place[j].y, c.height[j] + 0.3)) { return false }

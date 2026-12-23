@@ -3,7 +3,8 @@ import VoxelEngine
 
 // Running from the horde: where it is, which way is away from it, and where to hide.
 
-/// For every cell of the foe map with a horde near: the nearest of its cells and the way away from all of them.
+/// For every cell of the foe map with a horde near: the nearest of its cells and the way away from all of them. The horde in the
+/// street and the one on walls and roofs are kept apart, so that a climber close by does not hide the street full of them behind him.
 /// Without a horde it costs nothing.
 struct Dread: @unchecked Sendable {
     /// Cells of the horde count this far; people run from nearer than `heard` and lose no sleep over what is beyond `faint`.
@@ -13,14 +14,16 @@ struct Dread: @unchecked Sendable {
     let low: SIMD2<Float>, width, depth: Int, cells: UnsafeMutablePointer<SIMD4<Float>>, isThere: Bool
 
     /// How far the horde is from `p`, and the way from it. One far below or above, at the foot of the roof or on another deck, is none.
-    @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float) -> (far: Float, away: SIMD2<Float>, high: Float) {
-        guard isThere else { return (.infinity, .zero, Dread.none) }
-        let q = (p - low) / Life.mapCell, e = cells[min(depth - 1, max(0, Int(q.y))) * width + min(width - 1, max(0, Int(q.x)))]
-        guard e.w > Dread.none, abs(e.w - z) < Dread.storeys else { return (.infinity, .zero, Dread.none) }
+    @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float, within band: Float = Dread.storeys) -> (far: Float, away: SIMD2<Float>) {
+        guard isThere else { return (.infinity, .zero) }
+        let q = (p - low) / Life.mapCell, k = min(depth - 1, max(0, Int(q.y))) * width + min(width - 1, max(0, Int(q.x)))
+        let street = cells[k], up = cells[width * depth + k]
+        let d0 = abs(street.w - z) < band ? simd_distance(p, SIMD2(street.x, street.y)) : .infinity, d1 = abs(up.w - z) < band ? simd_distance(p, SIMD2(up.x, up.y)) : .infinity
+        let far = min(d0, d1), e = d0 <= d1 ? street : up; guard far < .infinity else { return (.infinity, .zero) }
         // Close up the nearest of them decides, further off all of them together.
-        let d = p - SIMD2(e.x, e.y), far = simd_length(d), all = Frame.bearing(e.z)
+        let d = p - SIMD2(e.x, e.y), all = Frame.bearing(e.z)
         let near = max(0, 1 - far / 10), way = all * (1 - near) + (far > 0.1 ? d / far : all) * near, l = simd_length(way)
-        return (far, l > 0.05 ? way / l : all, e.w)
+        return (far, l > 0.05 ? way / l : all)
     }
     /// Fear, 0...255, of a horde this far off.
     static let none: Float = -9999

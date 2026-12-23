@@ -5,8 +5,8 @@ import simd
 
 /// Roofs while there is a fight: people hide on them, soldiers fire from them.
 final class RefugeTests: XCTestCase {
-    private func world(_ box: BoxWorld, threads: Int = 1) -> CrowdWorld {
-        CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 52, capacity: 12_000, threads: threads) }
+    private func world(_ box: BoxWorld, threads: Int = 1, seed: UInt64 = 52) -> CrowdWorld {
+        CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: seed, capacity: 12_000, threads: threads) }
     private func town(_ box: BoxWorld, each: Int = 40) -> Truth { var t = Truth()
         t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: each, atWork: 5, low: p.low, high: p.high) }; return t }
     private func step(_ w: CrowdWorld, _ box: BoxWorld, _ input: SimInput) { w.step(input); for case let .edit(id, e) in w.events { box.apply(e, to: id) } }
@@ -33,19 +33,32 @@ final class RefugeTests: XCTestCase {
         XCTAssertEqual(guests(), 0, "still hiding two minutes after: \(up().filter { RoofView.roof(c.goal[$0]) != Int(c.home[$0]) }.prefix(4).map { "\(c.posture[$0]) flags \(c.flags[$0].rawValue) infection \(c.infection[$0]) seat \(c.seat[$0]) timer \(c.timer[$0]) act \(w.life.minds[$0].act) fear \(c.fear[$0]) height \(c.height[$0])" })"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
     }
 
+    /// One friendly hit in twenty-five at most, over the first ten seeds together, and no single fight above 6 %. One seed says little:
+    /// friendly hits of all hits over 14 seeds, before the soldiers' posts were searched over several steps and after:
+    /// 52: 20/656 13/644, 1: 26/566 7/597, 2: 8/690 22/610, 3: 24/653 15/665, 5: 14/673 9/623, 8: 17/752 36/761, 13: 19/703 20/685,
+    /// 21: 16/743 36/806, 34: 21/694 34/758, 55: 16/633 24/711, 89: 26/799 30/753, 144: 22/626 17/596, 233: 22/709 13/698,
+    /// 377: 16/502 20/553; together 2.8 % and 3.1 %.
     func testSoldiersFireDownFromRoofsAndComeDownWhenItIsOver() {
-        let box = BoxWorld(), w = world(box); var t = town(box); let c = w.store.columns; step(w, box, SimInput(truth: t))
-        t.held = [6, 12].map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 80, mine: false) }; t.waiting = [.init(job: 3, gigabytes: 240, mine: true)]
-        var fromAbove = 0, wrong = 0, most = 0
-        func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
-        for k in 0..<900 { step(w, box, SimInput(truth: t)); most = max(most, up())
-            for case let .shot(a, _, _) in w.events where a.z > 2.2 { fromAbove += 1 }
-            let m = w.muster(); if k > 60, m.soldiers.shown != 240 || m.zombies.shown != 160 { wrong += 1 } }
-        print("LOOKOUT \(w.sides.lookouts.count) places, \(most) soldiers on roofs, \(fromAbove) shots from there, \(w.life.tally.above) hits, \(w.life.tally)")
-        XCTAssertGreaterThan(most, 5); XCTAssertGreaterThan(fromAbove, 20); XCTAssertGreaterThan(w.life.tally.above, 5); XCTAssertEqual(wrong, 0)
-        XCTAssertLessThan(w.life.tally.friendly * 25, w.life.tally.hits, "a friend is hit too often")
-        t.held = []; for _ in 0..<60 { step(w, box, SimInput(truth: t)) }
-        XCTAssertEqual(up(), 0); XCTAssertEqual(w.muster().soldiers.shown, 240)
+        var friendly = 0, hits = 0, shots = 0, above = 0
+        for seed in 0..<10 as Range<UInt64> {
+            let box = BoxWorld(), w = world(box, seed: seed); var t = town(box); let c = w.store.columns; step(w, box, SimInput(truth: t))
+            t.held = [6, 12].map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 80, mine: false) }; t.waiting = [.init(job: 3, gigabytes: 240, mine: true)]
+            var fromAbove = 0, wrong = 0, most = 0
+            func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
+            for k in 0..<900 { step(w, box, SimInput(truth: t)); most = max(most, up())
+                for case let .shot(a, _, _) in w.events where a.z > 2.2 { fromAbove += 1 }
+                let m = w.muster(); if k > 60, m.soldiers.shown != 240 || m.zombies.shown != 160 { wrong += 1 } }
+            print("LOOKOUT seed \(seed): \(w.sides.lookouts.count) places, \(most) soldiers on roofs, \(fromAbove) shots from there, \(w.life.tally.above) hits, \(w.life.tally)")
+            XCTAssertGreaterThan(most, 5); XCTAssertEqual(wrong, 0)
+            shots += fromAbove; above += w.life.tally.above; friendly += w.life.tally.friendly; hits += w.life.tally.hits
+            XCTAssertLessThan(Double(w.life.tally.friendly), 0.06 * Double(w.life.tally.hits), "seed \(seed)")
+            t.held = []; for _ in 0..<60 { step(w, box, SimInput(truth: t)) }
+            XCTAssertEqual(up(), 0); XCTAssertEqual(w.muster().soldiers.shown, 240)
+        }
+        print("LOOKOUT friendly \(friendly) of \(hits) hits over ten seeds")
+        // Not every fight has a roof with a view of it, so what comes from up there is counted together too.
+        XCTAssertGreaterThan(shots, 200); XCTAssertGreaterThan(above, 50)
+        XCTAssertLessThan(friendly * 25, hits, "a friend is hit too often")
     }
 
     /// A horde in the street under a low roof does not make the people up there run.

@@ -112,16 +112,18 @@ extension Life {
         let c = f.c, z = c.height[i], isUp = RoofView.isUp(c.goal[i]); var blocked = false, below = 0; onWalls += 1
         let aim = isUp ? nil : w.windows.spot(minds[i])
         if let aim {
+            minds[i].post.x = aim.z
+            if w.windows.arrived(minds[i]) { cling(f, i); return }
             // Up where he is, and across once he is nearly as high.
-            let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to); minds[i].post.x = aim.z
-            if l > 1e-3, z > aim.z - 0.3 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
-            if l < 0.06, abs(z - aim.z) < 0.02 { w.windows.arrive(&minds[i]); return }
+            let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to)
+            if l > 1e-3, z > aim.z - 1.2 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
+            if let d = w.windows.miss(minds[i], c.place[i], z), abs(d.u) < 0.05, abs(d.up) < 0.02, abs(d.out) < 0.3 { w.windows.arrive(&minds[i]); cling(f, i); return }
         }
         let p = c.place[i], top = minds[i].post.x
-        f.grid.near(p, 0.3) { j in
-            guard j != i, c.posture[j] != .dead, simd_distance_squared(c.place[j], p) < 0.09 else { return true }
+        f.grid.near(p, 0.15) { j in
+            guard j != i, c.posture[j] != .dead, simd_distance_squared(c.place[j], p) < 0.0225 else { return true }
             let d = c.height[j] - z
-            if minds[j].act == .climb, d > 0 || d == 0 && j < i, d < 0.62 { blocked = true }
+            if minds[j].act == .climb, d > 0 || d == 0 && j < i, d < 0.5 { blocked = true }
             if d <= 0 { below += 1 }
             return true
         }
@@ -129,13 +131,11 @@ extension Life {
         if isUp { guard f.roofs.prey[RoofView.roof(c.goal[i])] > 0 else { drop(f, i, .zero); return } }
         // Nothing more to be had at the window: they let go one after another.
         else if aim == nil { if draw(f, i, 24) % 12 == 0 { drop(f, i, .zero) }; return }
-        if z > top, aim != nil { c.height[i] = max(top, z - Self.climbing * Frame.dt); c.stride[i] &+= 1300; return }
+        if z > top, aim != nil { c.height[i] = max(top, z - Self.climbing * Frame.dt); c.stride[i] &+= 1300; cling(f, i); return }
         guard !blocked else { return }
         let onBacks = below > 1 && z - minds[i].post.y < 1.2
-        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300
+        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300; cling(f, i)
         if aim != nil { c.height[i] = min(top, c.height[i]); return }
-        // Who is bound for a window is led to his place there; the wall only guides those on the way to the roof.
-        cling(f, i)
         if Int((z - minds[i].post.y) / Self.storey) != Int((c.height[i] - minds[i].post.y) / Self.storey), w.windows.pass(f, w, i) { return }
         guard c.height[i] > top - 0.15 else { return }
         // Over the edge, if there is floor behind it.

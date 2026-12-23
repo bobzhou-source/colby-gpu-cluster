@@ -71,19 +71,18 @@ import simd
             return min(cos(a), sin(a)) < -0.7 && c.height[$0] > world.life.minds[$0].post.y + 0.4 && isSeen([c.place[$0].x, c.place[$0].y, c.height[$0] + 0.5]) } }
         func climbers() -> [Int] { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .climbing && RoofView.isUp(c.goal[$0]) } }
         life.play(.outbreak(at: source, count: 220)); let before = upThere(); var fled = before
-        while from < 40, fled < before + 8 { from += 1.0 / 30; advance(to: from); fled = max(fled, upThere()) }
-        print("ROOFS fled up \(scape.blocks[k].node.name): \(before) before, \(fled) after \(from - 10) s, \(view.count[k]) places, outbreak \(simd_distance(source, door)) from the door")
+        print("ROOFS outbreak \(simd_distance(source, door)) from the door of \(scape.blocks[k].node.name), \(before) of \(view.count[k]) places taken")
         var most = 0, reached: Double?, shot = false, wrong = 0
-        while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count)
-            if Int(from * 30) % 300 == 0 { let w = world.life.walls, near = (0..<world.store.rows).filter { i in c.flags[i].contains(.alive) && (c.kind[i] == .zombie || c.kind[i] == .runner) && w.near.contains { c.place[i].x > $0.low.x && c.place[i].y > $0.low.y && c.place[i].x < $0.high.x && c.place[i].y < $0.high.y } }.count
-                print("ROOFS \(Int(from)) s: \(w.feet.count) places to climb at \(w.near.count) roofs, \(w.feet.filter { $0.into.x + $0.into.y < 0 && isSeen([$0.at.x, $0.at.y, $0.z + 2]) }.count) in sight; \(world.life.tally.horde) in the horde, \(near) near, \(now.count) climbing, \(inSight().count) in sight") }
+        while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count); fled = max(fled, upThere())
+            if Int((from * 30).rounded()) % 90 == 0 { let w = world.life.walls, near = (0..<world.store.rows).filter { i in c.flags[i].contains(.alive) && (c.kind[i] == .zombie || c.kind[i] == .runner) && w.near.contains { c.place[i].x > $0.low.x && c.place[i].y > $0.low.y && c.place[i].x < $0.high.x && c.place[i].y < $0.high.y } }.count
+                print("ROOFS \(Int(from)) s: \(w.feet.count) places to climb at \(w.near.count) roofs, \(w.feet.filter { $0.into.x + $0.into.y < 0 && isSeen([$0.at.x, $0.at.y, $0.z + 2]) }.count) in sight; \(world.life.tally.horde) in the horde, \(near) near, \(now.count) climbing, \(inSight().count) in sight; \(upThere()) people up there, \(world.roofs.view.horde[k]) of the horde") }
             let r = world.residency(); if zip(r, homes).contains(where: { $0.residents != $1.residents || $0.inside + $0.outside != $0.residents }) { wrong += 1 }
             if !shot { let seen = inSight(), top = world.life.minds
                 // Five and more of them side by side, with the edge of the roof in the picture.
                 for i in seen where top[i].post.x - c.height[i] < 6 { let group = seen.filter { simd_distance(c.place[$0], c.place[i]) < 5 && top[$0].post.x - c.height[$0] < 7 }; guard group.count > 4 else { continue }
                     shot = true; print("ROOFS picture at \(from) s: \(group.count) on the wall in sight, \(upThere()) people up there"); try shoot([c.place[i].x, c.place[i].y, top[i].post.x - 1.5], "siege-climbing"); break } }
             if reached == nil, let up = homes.indices.first(where: { world.roofs.view.horde[$0] > 2 }) { _ = up; reached = from } }
-        print("ROOFS siege of \(scape.blocks[k].node.name), \(middle(k).z - door.z) units high: \(most) on the walls at once, on a roof after \(reached.map { "\($0 - 10) s" } ?? "never"), \(world.life.tally)")
+        print("ROOFS siege of \(scape.blocks[k].node.name), \(middle(k).z - door.z) units high: \(most) on the walls at once, on a roof after \(reached.map { "\($0 - 10) s" } ?? "never"), \(fled) people up there at most, \(world.life.tally)")
         XCTAssertGreaterThan(most, 5); XCTAssertNotNil(reached); XCTAssertEqual(wrong, 0); XCTAssertTrue(shot, "never five in sight at once")
     }
 }
