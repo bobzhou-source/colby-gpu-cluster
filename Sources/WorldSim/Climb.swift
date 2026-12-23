@@ -117,7 +117,7 @@ extension Life {
             // Up where he is, and across once he is nearly as high.
             let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to)
             if l > 1e-3, z > aim.z - 0.3 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
-            if l < 0.06, abs(z - aim.z) < 0.02 { w.windows.arrive(&minds[i]); cling(f, i); return }
+            if let d = w.windows.miss(minds[i], c.place[i], z), abs(d.u) < 0.05, abs(d.up) < 0.02, abs(d.out) < 0.3 { w.windows.arrive(&minds[i]); cling(f, i); return }
         }
         let p = c.place[i], top = minds[i].post.x
         f.grid.near(p, 0.3) { j in

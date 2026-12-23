@@ -153,8 +153,8 @@ final class Windows {
 
     // MARK: On the wall
     //
-    // Up to three at one window further up, moved by `Life.haul`: the first beside it, who breaks it and takes hold, the second on its other
-    // side, the third below. In a climber's clock: which place is his, whether he has got `there`, and whether he had got to one before.
+    // Up to three at one window further up, moved by `Life.haul`: they hang below the sill with their arms over it, two side by side
+    // and the third below them. In a climber's clock: which place is his, whether he has got `there`, and whether he had got to one before.
 
     private static let there: UInt8 = 0x80, before: UInt8 = 0x40
     /// How far either side of the middle of the window two of them hang below its sill.
@@ -166,6 +166,11 @@ final class Windows {
 
     /// Where somebody on the wall belongs, or nil when there is nothing more for him at that window.
     func spot(_ m: Mind) -> SIMD3<Float>? { guard let k = slot(m), slots[k].stage != .falling || slots[k].pushed else { return nil }; return Self.place(slots[k].site, slots[k].side, Int(m.clock & 3)) }
+    /// How far somebody on the wall still is from his place: along the wall, out from it (positive nearer), and below it.
+    func miss(_ m: Mind, _ p: SIMD2<Float>, _ z: Float) -> (u: Float, out: Float, up: Float)? {
+        guard let k = slot(m) else { return nil }
+        let s = slots[k], q = Self.place(s.site, s.side, Int(m.clock & 3)), along = SIMD2(-s.out.y, s.out.x), d = q.xy - p
+        return (simd_dot(d, along), simd_dot(d, s.out), q.z - z) }
     func arrived(_ m: Mind) -> Bool { m.clock & Self.there != 0 }
     func arrive(_ m: inout Mind) { if m.clock & Self.before == 0 { tally.climbed += 1 }; m.clock |= Self.there | Self.before }
 
@@ -206,8 +211,8 @@ final class Windows {
         else if at.spare < 0 { mark("noSpare"); return false }
         // A climber on his way to the roof is not turned away because the ground floor of the same house is busy.
         let to = p - site.pane.at.xy, side: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1, room = seats(f, site, side, from: p); guard room != 0 else { mark("noSeat"); return false }
-        let k = at.here >= 0 ? at.here : at.spare
-        take(f, w, i, k, site, foot: SIMD3(p.x, p.y, life.minds[i].post.y), side: side, seats: room); hang(f, life, i, k, 0, foot: life.minds[i].post.y); tally.turned += 1; return true
+        let k = at.here >= 0 ? at.here : at.spare, ground = life.minds[i].post.y
+        take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; return true
     }
 
     /// Everybody sent to a window goes there, and counts once they are at it.
