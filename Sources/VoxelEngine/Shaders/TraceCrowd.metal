@@ -76,7 +76,7 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   // Far away a body is one flat colour, lit once.
   if (small) { Surface m = {mix(rgbOf(b.cloth.x), rgbOf(b.blood), torn ? 0.8 : float((row.flags >> 8) & 15) / 24), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false};
     o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky);
-    if ((b.cloth.x >> 25) & 1) { if (torn) o.flat_ *= 0.62; else { o.flat_ = mix(o.flat_, float3(188, 170, 142), 0.24) * 0.72; o.flat_ = mix(o.flat_, float3(120, 64, 52), 0.28); } } // mounds of the fallen, a shade lighter than the blood they lie in
+    if ((b.cloth.x >> 25) & 1) { if (torn) o.flat_ *= 0.62; else o.flat_ = mix(mix(o.flat_, float3(dot(o.flat_, float3(0.3, 0.59, 0.11))), 0.4) * 0.6, float3(96, 52, 46), 0.2); } // mounds of the fallen, well below those on their feet
     o.flat_ = mix(o.flat_, float3(110, 117, 142), 0.85 * sky.air.x); } // after dark everyone is nearly one soft tone, see crowdBody
   o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); return o; }
 
@@ -111,8 +111,8 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
   uint paint = a.x & 0xFFFFFF, key = in.part >= 0 || (in.hurt & 63) ? (paint == COAT ? 1 : paint == TROUSERS ? 2 : 0) : (a.y >> 18) & 3; float3 rgb = key ? rgbOf(key == 1 ? in.cloth.x : in.cloth.y) : rgbOf(a.x);
   if (raw) rgb = rawFlesh(at, in.blood); else if (bloodied(at, in.part >= 0 ? max(in.hurt, 0x500u) : in.hurt, in.seed, in.body)) rgb = rgbOf(in.blood) * (crowdHash(uint(int(at.x) * 31 + int(at.z) * 57)) * 0.3 + 0.8);
   if (in.part >= 0) { rgb = mix(rgb, float3(dot(rgb, float3(0.3, 0.59, 0.11))), 0.35) * (raw ? 0.72 : 0.6); n = normalize(n + float3(0, 0, 1)); } // torn parts step back behind those on their feet
-  else if ((in.cloth.x >> 25) & 1) { rgb = mix(rgb, float3(dot(rgb, float3(0.3, 0.59, 0.11))), 0.24) * (raw ? 0.82 : 0.72); n = normalize(n + float3(0, 0, 1)); // a body at rest: a step lighter, with a pale dusty edge so it reads against its own blood
-    if (!raw && l.x < int(in.size & 0xFFFF) && l.y < int(in.size >> 16) && (l.x == 0 || l.y == 0 || !(sheets[in.first + uint(l.y * int(in.size & 0xFFFF) + l.x - 1)].y >> 31) || !(sheets[in.first + uint((l.y - 1) * int(in.size & 0xFFFF) + l.x)].y >> 31))) rgb = mix(rgb, float3(214, 202, 184), 0.42); }
+  else if ((in.cloth.x >> 25) & 1) { rgb = mix(rgb, float3(dot(rgb, float3(0.3, 0.59, 0.11))), 0.45) * (raw ? 0.7 : 0.58); n = normalize(n + float3(0, 0, 1)); } // a body at rest has lost its colour and lies in the shade of those on their feet
+  else if (!raw) { int w = int(in.size & 0xFFFF), h = int(in.size >> 16); if (l.x + 1 >= w || l.y + 1 >= h || !(sheets[in.first + uint(l.y * w + l.x + 1)].y >> 31) || !(sheets[in.first + uint((l.y + 1) * w + l.x)].y >> 31)) rgb *= 0.5; } // only the living have a dark outline, on the side away from the light, so one stands out from the next in a crush
   if (((in.cloth.x >> 24) & 1) && in.part < 0 && !raw && (l.x == 0 || l.y == 0 || !(sheets[in.first + uint(l.y * int(in.size & 0xFFFF) + l.x - 1)].y >> 31) || !(sheets[in.first + uint((l.y - 1) * int(in.size & 0xFFFF) + l.x)].y >> 31))) rgb = mix(rgb, float3(236, 255, 196), 0.5);
   Surface m = {rgb, raw ? 0 : min((a.x >> 24) & 15, 8u), n, raw ? 0 : float(a.x >> 28) * 17, 0, 0, false};
   float3 p = float3(groundOf(pp), 0) + s * float3(1, 1, RISE); o.colour = float4(haze(shade(m, sky, 0, 1, c, p, S.lamps, crowdLamps(pp, F, S), in.lit, false), p.z, c, sky) / 255, 1); o.depth = crowdDepth(s); return o; }
