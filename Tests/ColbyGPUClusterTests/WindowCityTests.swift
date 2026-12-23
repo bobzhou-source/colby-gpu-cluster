@@ -29,7 +29,7 @@ import simd
             print("WINDOW \(w.staff[k].inside) inside machine \(k), door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
         let homes = w.residency()
         for k in homes.indices.filter({ homes[$0].roof > 0 && w.staff[$0].door >= 0 && !busiest.contains($0) }).sorted(by: { homes[$0].roof > homes[$1].roof }).prefix(2) {
-            let m = w.truth.machines[k], door = w.spots[w.staff[k].door].at, x = Float(m.high.x) + 1.2, y = Float(m.high.y) + 1.2, g = w.frame.solids.support(SIMD3(x, y, door.z + 4)).z, at = SIMD3(x, y, g)
+            let m = w.truth.machines[k], door = w.spots[w.staff[k].door].at, x = Float(m.high.x) + 1.2, y = Float(m.high.y) + 1.2, g = w.frame.solids.support(SIMD3(x, y, door.z + 0.8)).z, at = SIMD3(x, y, g)
             print("WINDOW machine \(k) has \(homes[k].roof) on its roof, \(w.staff[k].inside) inside; bounds \(m.low) to \(m.high), door \(door); outbreak by its corner at \(at)"); life.play(.outbreak(at: at, count: 60)) }
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
