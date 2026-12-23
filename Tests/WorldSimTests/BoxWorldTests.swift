@@ -1,4 +1,4 @@
-@testable import VoxelEngine
+import VoxelEngine
 @testable import WorldSim
 import XCTest
 import simd
@@ -39,14 +39,17 @@ final class BoxWorldTests: XCTestCase {
         }
 
         compare("whole")
-        for _ in 0..<40 { for (id, low) in walls { cut(.sphere([low.x + 1.5 + unit() * 5, low.y + 0.1 + unit() * 0.2, 0.15 + unit() * 0.9], 0.24, char: false), id) } }
+        for _ in 0..<40 { for (id, low) in walls {
+            let along = 1.5 + unit() * 5, deep = 0.1 + unit() * 0.2, up = 0.15 + unit() * 0.9
+            cut(.sphere(center: low * [1, 1, 0] + [along, deep, up], radius: 0.24, char: false), id)
+        } }
         compare("shot at")
         XCTAssertLessThan(joined.boxes.count * 2, loose.boxes.count)
         for (id, low) in walls { cut(.box(low: low + [2, -0.1, 0.1], high: low + [3, 0.6, 1], char: false), id) }
         compare("broken into")
-        for (id, _) in walls { cut(.restore(0.5), id) }
+        for (id, _) in walls { cut(.restore(fraction: 0.5), id) }
         compare("half mended")
-        for (id, _) in walls { cut(.restore(1), id) }
+        for (id, _) in walls { cut(.restore(fraction: 1), id) }
         compare("mended")
     }
 }
