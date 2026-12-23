@@ -194,7 +194,7 @@ final class Life {
         guard c.posture[i] != .dead else { return }
         let l = simd_length(push), way = along ?? (l > 1e-3 ? SIMD3(push.x, push.y, 0) / l : SIMD3(0, 0, cause == .crush ? -1 : 1)), force = Float(damage) / 100
         minds[i].bleed(damage < 40 ? 1 : 2 + damage / 80)
-        w.note(.wound(f.id(i), at: at ?? SIMD3(c.place[i].x, c.place[i].y, c.height[i] + tall(i, c) * 0.65), along: way, force: force, cause: cause))
+        remark(w, .wound(f.id(i), at: at ?? SIMD3(c.place[i].x, c.place[i].y, c.height[i] + tall(i, c) * 0.65), along: way, force: force, cause: cause), 130)
         let left = Int(c.health[i]) - damage
         if left <= 0 { fell(f, w, i, push: push); tear(f, w, i, cause, part, way, force); return }
         c.health[i] = UInt8(left)
@@ -202,7 +202,7 @@ final class Life {
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
         // Struck hard one reels; the living also flinch from less.
-        if minds[i].act != .held, damage >= (living ? 20 : 30) { letGo(f, i); begin(f, i, .stagger, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4); order(f, i, .zero); c.posture[i] = .staggered }
+        if minds[i].act != .held, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
     }
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.
@@ -234,6 +234,10 @@ final class Life {
     /// The fight decides where this body wants to go; the crowd still decides where it gets to.
     @inline(__always) func order(_ f: Frame, _ i: Int, _ wish: SIMD2<Float>) {
         f.c.flags[i].insert(.ordered); f.wish(i, wish, simd_length(wish))
+    }
+    /// Thrown off its stride. Without legs there is no stride: it stays on its belly.
+    @inline(__always) func reel(_ f: Frame, _ i: Int, _ steps: Int) {
+        begin(f, i, .stagger, steps); order(f, i, .zero); f.c.posture[i] = minds[i].has(Mind.legs) ? .crawling : .staggered
     }
     @inline(__always) func dismiss(_ f: Frame, _ i: Int) {
         minds[i].act = .none; if !Self.isArmed(f.c.kind[i]) { f.c.flags[i].remove(.ordered) }

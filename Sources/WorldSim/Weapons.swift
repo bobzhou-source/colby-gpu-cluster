@@ -151,7 +151,7 @@ extension Life {
         if minds[i].burst >= arm.burst { minds[i].burst = 0; minds[i].cooldown = arm.breath + UInt8(r >> 40 & 7) } else { minds[i].cooldown = arm.pause }
         if !moving { c.stride[i] = 0xFF00 }
         let throwOut = 0.7 + 0.5 * Keyed.unit(r << 10)
-        remark(w, .casing(at: SIMD3(tip.x - face.x * 0.16, tip.y - face.y * 0.16, muzzle.z), velocity: SIMD3(face.y * throwOut, -face.x * throwOut, 1.1)), 110)
+        remark(w, .casing(at: SIMD3(tip.x - face.x * 0.16, tip.y - face.y * 0.16, muzzle.z), velocity: SIMD3(face.y * throwOut, -face.x * throwOut, 1.1)), 90)
         w.alarm(at: tip, fear: 2.5, noise: 1.2)
     }
 
@@ -207,7 +207,7 @@ extension Life {
         hurt(f, w, j, Int(damage * share), push: way * (0.011 * damage), .bullet, at: p, along: along, part: part)
         guard loose, f.c.posture[j] != .dead, let part, part != .head else { return }
         sever(f, w, j, part, along * 1.6 + SIMD3(0, 0, 0.7))
-        letGo(f, j); begin(f, j, .stagger, 14); order(f, j, .zero); f.c.posture[j] = minds[j].has(Mind.legs) ? .crawling : .staggered
+        letGo(f, j); reel(f, j, 14)
     }
 
     /// For what is only looked at: dropped early in a busy step, so that what matters still finds room.
@@ -223,8 +223,8 @@ extension Life {
             var r = rounds[k]; let s = strikes[k]
             if r.fresh != 0 { w.note(.shot(from: r.at, to: s.end, hit: s.body >= 0)); r.fresh = 0 }
             for m in 0..<4 where s.near[m] >= 0 { rattle(f, Int(s.near[m]), r) }
-            if s.wet { remark(w, .impact(at: s.wall, normal: [0, 0, 1], along: simd_normalize(r.velocity), stuff: .water), 150) }
-            if s.struck { remark(w, .impact(at: s.wall, normal: s.normal, along: simd_normalize(r.velocity), stuff: s.material.stuff), 150)
+            if s.wet { remark(w, .impact(at: s.wall, normal: [0, 0, 1], along: simd_normalize(r.velocity), stuff: .water), 110) }
+            if s.struck { remark(w, .impact(at: s.wall, normal: s.normal, along: simd_normalize(r.velocity), stuff: s.material.stuff), 110)
                 wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
