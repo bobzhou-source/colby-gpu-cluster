@@ -52,14 +52,16 @@ import simd
         let c = world.store.columns, k = try XCTUnwrap(homes.indices.filter { world.staff[$0].door >= 0 && view.count[$0] > 14 }.max { view.count[$0] < view.count[$1] }), door = world.spots[world.staff[k].door].at
         let source = (0..<world.spotCount).map { world.spots[$0].at }.filter { abs($0.z - door.z) < 1 && simd_distance($0, door) > 16 }.min { simd_distance($0, door) < simd_distance($1, door) } ?? door
         func upThere() -> Int { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) && RoofView.roof(c.goal[$0]) == k && c.kind[$0] == .civilian && world.isOnRoof($0) }.count }
+        /// On a wall that faces the camera, well off the ground.
+        func inSight() -> [Int] { climbers().filter { let a = Float(c.yaw[$0]) * (2 * .pi / 65536); return min(cos(a), sin(a)) < -0.7 && c.height[$0] > world.life.minds[$0].post.y + 0.4 } }
         func climbers() -> [Int] { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .climbing && RoofView.isUp(c.goal[$0]) } }
         life.play(.outbreak(at: source, count: 220)); let before = upThere(); var fled = before
-        while from < 40, fled < 20 { from += 1.0 / 30; advance(to: from); fled = max(fled, upThere()) }
+        while from < 40, fled < before + 8 { from += 1.0 / 30; advance(to: from); fled = max(fled, upThere()) }
         print("ROOFS fled up \(scape.blocks[k].node.name): \(before) before, \(fled) after \(from - 10) s, \(view.count[k]) places, outbreak \(simd_distance(source, door)) from the door"); try shoot(middle(k), "siege-hiding")
         var most = 0, reached: Double?, shot = false, wrong = 0
         while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count)
             let r = world.residency(); if zip(r, homes).contains(where: { $0.residents != $1.residents || $0.inside + $0.outside != $0.residents }) { wrong += 1 }
-            if !shot, now.count > 5 { shot = true; let i = now[now.count / 2]; try shoot([c.place[i].x, c.place[i].y, c.height[i]], "siege-climbing") }
+            let seen = shot ? [] : inSight(); if seen.count > 6 { shot = true; let i = seen[seen.count / 2]; try shoot([c.place[i].x, c.place[i].y, c.height[i]], "siege-climbing") }
             if reached == nil, let up = homes.indices.first(where: { world.roofs.view.horde[$0] > 2 }) { reached = from; try shoot(middle(up), "siege-reached") } }
         print("ROOFS siege of \(scape.blocks[k].node.name), \(middle(k).z - door.z) units high: \(most) on the walls at once, on a roof after \(reached.map { "\($0 - 14) s" } ?? "never"), \(world.life.tally)")
         XCTAssertGreaterThan(most, 5); XCTAssertNotNil(reached); XCTAssertEqual(wrong, 0)

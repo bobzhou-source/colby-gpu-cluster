@@ -21,15 +21,15 @@ final class ClimbTests: XCTestCase {
 
     func testTheHordeClimbsHandOverHandAndReachesTheRoof() {
         let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns, input = SimInput(truth: t); _ = siege(w, box, t, 250)
-        var last: [Int: (generation: UInt32, z: Float)] = [:], fastest: Float = 0, slowest: Float = 9, tallest: Float = 0, climbed = Set<Int>(), arrived = 0, wrong = 0, fast = 0, steady = 0
-        for _ in 0..<2700 { step(w, box, input); let now = climbers(w); climbed.formUnion(now); var next: [Int: (UInt32, Float)] = [:]
+        var last: [Int: (generation: UInt32, z: Float)] = [:], fastest: Float = 0, slowest: Float = 9, tallest: Float = 0, atOnce = 0, climbed = Set<Int>(), arrived = 0, wrong = 0, fast = 0, steady = 0
+        for _ in 0..<2700 { step(w, box, input); let now = climbers(w); climbed.formUnion(now); atOnce = max(atOnce, now.count); var next: [Int: (UInt32, Float)] = [:]
             for i in now { if let l = last[i], l.generation == c.generation[i] { let v = (c.height[i] - l.z) * 30; fastest = max(fastest, v); if v > 0.01 { slowest = min(slowest, v); if v > 1 { fast += 1 } else { steady += 1 } } }
                 next[i] = (c.generation[i], c.height[i]); tallest = max(tallest, w.life.minds[i].post.x - w.life.minds[i].post.y)
                 if box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.35]) { wrong += 1 } }
             last = next; arrived = max(arrived, (0..<w.roofs.area.count).reduce(0) { $0 + Int(w.roofs.view.horde[$1]) })
             if w.residency().contains(where: { $0.residents != 400 || $0.inside + $0.outside != 400 }) { wrong += 1 } }
-        print("CLIMB \(climbed.count) climbed, \(arrived) on roofs at once, \(slowest)...\(fastest) units/s, \(steady) steady and \(fast) quick steps, up to \(tallest) units, \(w.life.tally)")
-        XCTAssertGreaterThan(climbed.count, 10); XCTAssertGreaterThan(arrived, 0); XCTAssertEqual(wrong, 0); XCTAssertGreaterThan(w.life.tally.bites, 0)
+        print("CLIMB \(climbed.count) climbed, \(atOnce) at once, \(arrived) on roofs at once, \(slowest)...\(fastest) units/s, \(steady) steady and \(fast) quick steps, up to \(tallest) units, \(w.life.tally)")
+        XCTAssertGreaterThan(climbed.count, 10); XCTAssertGreaterThan(atOnce, 15, "one after another"); XCTAssertGreaterThan(arrived, 0); XCTAssertEqual(wrong, 0); XCTAssertGreaterThan(w.life.tally.bites, 0)
         XCTAssertEqual(slowest, 0.9, accuracy: 0.05); XCTAssertLessThan(fastest, 1.7); XCTAssertLessThan(tallest, 14)
     }
 

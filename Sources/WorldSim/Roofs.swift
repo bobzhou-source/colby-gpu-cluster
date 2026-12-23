@@ -7,7 +7,7 @@ import VoxelEngine
 /// What a phase may know about the roofs. `Columns.goal` says whose roof somebody is on, `Columns.seat` is the place there.
 struct RoofView: @unchecked Sendable {
     /// `out`: the way off the roof for those who stand near the edge, or zero.
-    struct Place { var at: SIMD2<Float>, z: Float, node: Int32, out: SIMD2<Float> }
+    struct Place { var at: SIMD2<Float>, z: Float, node: Int32, out: SIMD2<Float>, piece: UInt16 = 0 }
     let places: UnsafeMutablePointer<Place>, first, count: UnsafeMutablePointer<Int32>
     /// Free places, the living up there and the horde up there, as last counted.
     let room, prey, horde: UnsafeMutablePointer<Int32>
@@ -31,9 +31,13 @@ final class Roofs {
     private(set) var used = 0
     /// Square units of roof found for each machine, its ground when it was looked at, and when.
     private(set) var area: [Float] = []
-    /// Whose roof a node belongs to, plus one.
-    private var owner: [UInt16] = []
-    func over(_ node: Int) -> Int? { node < owner.count && owner[node] > 0 ? Int(owner[node]) - 1 : nil }
+    /// Which piece of roof a node belongs to, with the slopes that lead up to it, plus one; and whose each piece is.
+    private var owner: [UInt16] = [], homes: [UInt16] = []
+    func piece(_ node: Int) -> Int? { node < owner.count && owner[node] > 0 ? Int(owner[node]) - 1 : nil }
+    func home(_ piece: Int) -> Int { Int(homes[piece]) }
+    var pieces: Int { homes.count }
+    /// Goes up whenever roofs were looked for again.
+    private(set) var version = 0
     private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = []
 
     init() {
@@ -54,11 +58,12 @@ final class Roofs {
         for k in area.indices where k < machines.count {
             let lost = (0..<Int(view.count[k])).contains { let p = view.places[Int(view.first[k]) + $0]; return abs(Float(v.z[Int(p.node)]) - p.z) > 0.05 }
             guard area[k] < 0 || lost || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
-            if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if area[k] > 0 { for n in owner.indices where owner[n] == UInt16(k + 1) { owner[n] = 0 } }
+            if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if area[k] > 0 { for n in owner.indices where owner[n] > 0 && homes[Int(owner[n]) - 1] == UInt16(k) { owner[n] = 0 } }
             let before = area[k]; (news[k], area[k]) = find(w, machines[k], k)
             short[k] = area[k] < before; level[k] = machines[k].low.z; looked[k] = w.stepCount
         }
         guard !news.isEmpty else { return }
+        version += 1
         var all: [RoofView.Place] = []; all.reserveCapacity(Self.limit)
         for k in area.indices {
             let list = news[k] ?? (0..<Int(view.count[k])).map { view.places[Int(view.first[k]) + $0] }, n = min(list.count, Self.limit - all.count)
@@ -95,15 +100,21 @@ final class Roofs {
                 for (d, ok) in [(1, x + 1 < across), (-1, x > 0), (across, true), (-across, true)] where ok && node.indices.contains(c + d) && node[c + d] >= 0 && abs(Float(v.z[node[c + d]]) - z) < 0.15 { piece.append(c + d); node[c + d] = -1 } }
             // The middle of the narrowest roof is a unit and a quarter from its edge.
             guard Float(piece.count) * 0.25 >= Self.width * Self.width, Float(widest) / 256 >= Self.width / 2 - 0.3 else { continue }
-            area += Float(piece.count) * 0.25; for c in piece { owner[own[c]] = UInt16(k + 1) }
+            guard homes.count < Int(UInt16.max) - 1 else { break }
+            homes.append(UInt16(k)); let mark = UInt16(homes.count); area += Float(piece.count) * 0.25; for c in piece { owner[own[c]] = mark }
             for c in piece where (x0 + c % across) & 1 == 0 && (y0 + c / across) & 1 == 0 {
                 let n = own[c], q = v.center(w.footing.cell(of: n)), z = Float(v.z[n]); guard v.clear[n] >= 160 else { continue }
                 let r = w.keyed.bits(n, 0, 0, .place), away = v.clearance(q, z).away
                 let at = q + SIMD2(Keyed.unit(r) - 0.5, Keyed.unit(r << 24) - 0.5) * 0.5
                 // The lattice knows an edge only to half a cell.
                 if v.clear[n] < 270, [SIMD2<Float>(0.35, 0), [-0.35, 0], [0, 0.35], [0, -0.35]].contains(where: { abs(s.support([at.x + $0.x, at.y + $0.y, z + 0.3]).z - z) > 0.05 }) { continue }
-                places.append(.init(at: at, z: z, node: Int32(n), out: v.clear[n] < 270 ? -away : .zero))
+                places.append(.init(at: at, z: z, node: Int32(n), out: v.clear[n] < 270 ? -away : .zero, piece: mark - 1))
             }
+            // The slopes about it: nobody's place, but the horde comes up over them.
+            at = 0
+            while at < piece.count { let c = piece[at], x = c % across, z = Float(v.z[own[c]]); at += 1
+                for (d, ok) in [(1, x + 1 < across), (-1, x > 0), (across, true), (-across, true)] where ok && own.indices.contains(c + d) && own[c + d] >= 0 && owner[own[c + d]] == 0 && abs(Float(v.z[own[c + d]]) - z) < 0.4 {
+                    owner[own[c + d]] = mark; piece.append(c + d) } }
         }
         return (places, area)
     }
@@ -137,6 +148,8 @@ extension Frame {
             if l > 0.2, c.timer[i] < 90 { c.timer[i] += simd_length_squared(c.velocity[i]) < 0.02 ? 4 : 1; posture = .walking; return (to / l, min(0.7, l + 0.15)) }
             flags.insert(.lingering); c.timer[i] = UInt16(90 + keyed.bits(i, c.generation[i], step, .linger) % 500)
         }
+        // Pushed off one's place: back to it.
+        if l > 0.6 { flags.remove(.lingering); c.timer[i] = 0; posture = .walking; return (to / l, 0.7) }
         if isAlarmed(p) { hide(i, p, &posture); return (.zero, 0) }
         guard c.timer[i] > 0 else { flags.remove(.lingering); c.seat[i] = Seat.none; posture = .standing; return (.zero, 0) }
         c.timer[i] -= 1; posture = ease > 0.6 ? .seated : .standing
@@ -146,8 +159,9 @@ extension Frame {
 }
 
 extension CrowdWorld {
-    /// One in four would rather go up on the roof than out on the street.
-    @inline(__always) func likesRoofs(_ r: UInt64) -> Bool { (r >> 40) & 3 == 0 }
+    /// One in four would rather go up on the roof than out on the street, as long as half of it stays free for those who flee.
+    @inline(__always) func likesRoofs(_ i: Int, _ r: UInt64) -> Bool {
+        let k = Int(store.columns.home[i]); return (r >> 40) & 3 == 0 && roofs.view.room[k] * 2 > roofs.view.count[k] }
     /// Out on top of the building. False when it has no roof or no room up there.
     func goUp(_ i: Int, _ roof: Int? = nil) -> Bool {
         let c = store.columns, k = roof ?? Int(c.home[i]), lead = frame.leader(i), r = keyed.bits(i, c.generation[i], stepCount, .post)

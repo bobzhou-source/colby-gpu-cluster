@@ -170,6 +170,7 @@ extension Life {
             defer { i += 8 }
             guard c.flags[i].contains(.alive), f.traits[Int(c.kind[i].rawValue)].infected, minds[i].act == .none, !minds[i].has(Mind.legs), !RoofView.isUp(c.goal[i]), f.traits[Int(c.kind[i].rawValue)].mass < 100,
                   c.flags[i].isDisjoint(with: [.airborne, .stray, .limp, .fighting]), c.posture[i] != .down, c.posture[i] != .rising else { continue }
+            if mount(f, w, i) { continue }
             let p = c.place[i], z = c.height[i], cell = f.ground.cellOf(p)
             // Only those against a wall that are getting nowhere, or were already sent there.
             let sent = c.flags[i].contains(.ordered)

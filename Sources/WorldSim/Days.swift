@@ -130,7 +130,7 @@ extension CrowdWorld {
                     spots[Int(c.goal[i])].taken += 1; spare -= 1; continue
                 }
             }
-            if likesRoofs(r), goUp(i) { spare -= 1; continue }
+            if likesRoofs(i, r), goUp(i) { spare -= 1; continue }
             guard let goal = freest(from: door, r) else { if goUp(i) { spare -= 1; continue }; break }
             let slot = UInt16(keyed.bits(i, c.generation[i], stepCount, .errand) % UInt64(spots[goal].room))
             var there = r >> 63 == 0
@@ -248,7 +248,7 @@ extension CrowdWorld {
                 continue
             }
             let r = keyed.bits(i, c.generation[i], stepCount, .errand), door = staff[k].door
-            if wasAtDoor, likesRoofs(r), goUp(i) { continue }
+            if wasAtDoor, likesRoofs(i, r), goUp(i) { continue }
             if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28, f.way(c.place[i], c.height[i], spots[door].goal) != nil {
                 c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
             }
@@ -294,7 +294,7 @@ extension CrowdWorld {
         let at = spots[staff[k].door].at, v = footing.view, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { return false }
         stepOut(i, at: [at.x, at.y], Float(v.z[n]))
         let r = keyed.bits(i, store.columns.generation[i], stepCount, .errand)
-        guard likesRoofs(r) && goUp(i) || choose(i, r) || goUp(i) else { goIn(i); return false }
+        guard likesRoofs(i, r) && goUp(i) || choose(i, r) || goUp(i) else { goIn(i); return false }
         staff[k].turn = i; staff[k].next = -1; staff[k].first = -1; staff[k].inside -= 1
         return true
     }

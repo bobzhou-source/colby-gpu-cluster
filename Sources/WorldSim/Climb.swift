@@ -3,23 +3,85 @@ import VoxelEngine
 
 // Up the wall, hand over hand, when somebody hides on the roof. Whoever is hit up there loses his hold and may take others along.
 
+/// Where the horde can go up to the people on the roofs. Looked for only while it is about, one piece of roof a step.
+struct Walls {
+    struct Foot { var at: SIMD2<Float>, z: Float, into: SIMD2<Float> }
+    struct Siege { var low, high: SIMD2<Float>, first, count: Int }
+    private(set) var feet: [Foot] = [], near: [Siege] = []
+    /// Per piece of roof, whether any of the living are up there.
+    private(set) var busy: [Bool] = []
+    private var known: [Siege?] = [], version = -1
+
+    mutating func look(_ f: Frame, _ w: CrowdWorld) {
+        let c = f.c, roofs = w.roofs
+        if version != roofs.version { version = roofs.version; feet.removeAll(keepingCapacity: true); known = Array(repeating: nil, count: roofs.pieces); busy = Array(repeating: false, count: roofs.pieces) }
+        for k in busy.indices { busy[k] = false }
+        for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && !f.traits[Int(c.kind[i].rawValue)].infected {
+            if let p = f.roofs.place(UInt16(RoofView.roof(c.goal[i])), c.seat[i]) { busy[Int(p.piece)] = true } }
+        near.removeAll(keepingCapacity: true); var looked = false
+        for k in busy.indices where busy[k] {
+            if known[k] == nil, !looked { looked = true; known[k] = find(f, w, k) }
+            if let s = known[k], s.count > 0 { near.append(s) }
+        }
+    }
+
+    /// The ground below the edge of a piece of roof, every half unit where somebody can stand.
+    private mutating func find(_ f: Frame, _ w: CrowdWorld, _ piece: Int) -> Siege {
+        let g = f.ground, home = w.roofs.home(piece), low = w.truth.machines[home].low, high = w.truth.machines[home].high, first = feet.count
+        let a = g.cellOf([low.x, low.y]), b = g.cellOf([high.x, high.y]); var lo = SIMD2<Float>(repeating: .infinity), hi = -lo
+        func mine(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < g.width, y < g.depth else { return nil }
+            let n = w.footing.highNode(y * g.width + x); return n >= 0 && w.roofs.piece(n) == piece ? n : nil }
+        for y in a / g.width...b / g.width { for x in a % g.width...b % g.width { guard let n = mine(x, y) else { continue }
+            let p = g.center(y * g.width + x), top = Float(g.z[n])
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] where mine(x + dx, y + dy) == nil { let out = SIMD2(Float(dx), Float(dy))
+                for far: Float in [0.5, 1, 1.5, 2] { let q = p + out * far, z = f.solids.support([q.x, q.y, top + 0.4]).z
+                    guard z < top - 1, z > top - Life.highest else { continue }
+                    let m = g.node(g.cellOf(q), z); guard m >= 0, g.clearance(q, z).d >= Frame.room else { continue }
+                    feet.append(.init(at: q, z: z, into: -out)); lo = simd_min(lo, q); hi = simd_max(hi, q); break } } } }
+        return Siege(low: lo - 12, high: hi + 12, first: first, count: feet.count - first)
+    }
+}
+
 extension Life {
     /// Units a second, how high the horde climbs, and how much faster it goes over the backs of those at the foot.
     static let climbing: Float = 0.9, highest: Float = 14, heap: Float = 1.8
 
     /// At the foot of a wall with prey on the roof behind it: begins to climb. `into` points at the wall.
-    func scale(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ foot: SIMD3<Float>, _ into: SIMD2<Float>) -> Bool {
+    func scale(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ foot: SIMD3<Float>, _ into: SIMD2<Float>, least: Float = 1) -> Bool {
         let c = f.c, p = c.place[i], z = c.height[i]
         guard draw(f, i, 21) % 3 == 0, !minds[i].has(Mind.arms) else { return false }
         // The first roof cell behind the face of the wall; a parapet may stand between.
         for far: Float in [0.35, 0.7, 1.05] {
             let q = SIMD2(foot.x, foot.y) + into * far, n = w.footing.highNode(f.ground.cellOf(q)); guard n >= 0, f.ground.clear[n] >= 60 else { continue }
-            let top = Float(f.ground.z[n]); guard top > z + 1, top < z + Self.highest, let k = w.roofs.over(n), f.roofs.prey[k] > 0 else { return false }
+            let top = Float(f.ground.z[n]); guard top > z + least, top < z + Self.highest, let piece = w.roofs.piece(n), piece < walls.busy.count, walls.busy[piece] else { return false }
+            let k = w.roofs.home(piece)
             // Straight up in the open, with no balcony overhead.
             guard f.solids.trace(from: [p.x, p.y, z + 0.6], to: [p.x, p.y, top + 0.7]) == nil else { return false }
             order(f, i, .zero); c.flags[i].insert(.limp); c.posture[i] = .climbing; c.velocity[i] = .zero; f.turn(i, into, 1)
             minds[i].act = .climb; minds[i].post = [top, z]; c.goal[i] = RoofView.goal(k); c.seat[i] = Seat.none
             return true
+        }
+        return false
+    }
+
+    /// Half the horde about a building with people on its roof spreads out along its walls and goes up there. False for everyone else.
+    func mount(_ f: Frame, _ w: CrowdWorld, _ i: Int) -> Bool {
+        let c = f.c, own = f.keyed.bits(i, c.generation[i], 0, .post); guard own & 1 == 0, !walls.near.isEmpty else { return false }
+        let p = c.place[i], z = c.height[i], r = f.keyed.bits(i, c.generation[i], f.step >> 8, .post)
+        for s in walls.near where p.x > s.low.x && p.y > s.low.y && p.x < s.high.x && p.y < s.high.y {
+            var best = -1, near = Float.infinity
+            for t in 0..<4 { let k = s.first + Int((r >> UInt64(8 + t * 12)) & 4095) % s.count, d = simd_distance(walls.feet[k].at, p)
+                if d < near, abs(walls.feet[k].z - z) < 1.5 { near = d; best = k } }
+            guard best >= 0 else { continue }
+            let foot = walls.feet[best]
+            if near < 0.45 {
+                let chest = SIMD3(p.x, p.y, z + 0.42)
+                f.turn(i, foot.into, 0.6); order(f, i, foot.into * 0.6); c.posture[i] = .striking
+                if let hit = f.solids.trace(from: chest, to: chest + SIMD3(foot.into.x, foot.into.y, 0) * 0.8), abs(hit.normal.z) < 0.5 { _ = scale(f, w, i, hit.point, foot.into) }
+                return true
+            }
+            guard f.open(p, z, to: foot.at) else { continue }
+            let way = (foot.at - p) / near; order(f, i, way * f.traits[Int(c.kind[i].rawValue)].run * 0.8); f.turn(i, way, 0.5); return true
         }
         return false
     }
@@ -68,13 +130,14 @@ extension Life {
 
     /// Once a step, in row order: the people of a roof the horde has come up to run from it, and a horde that finds nobody up there any
     /// more goes back down the short way.
-    func roofs(_ f: Frame) {
+    func roofs(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c; guard tally.horde > 0 else { return }
+        walls.look(f, w)
         for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) {
             let k = RoofView.roof(c.goal[i])
             if side(f, i) == 1 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { continue }
-                if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, i) }
+                if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
             } else if !Self.isArmed(c.kind[i]), minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising {
                 if f.roofs.horde[k] > 0, flee(f, i) { continue }
                 if c.flags[i].contains(.ordered) { c.flags[i].remove([.ordered, .lingering]); c.wish[i] = .zero; c.timer[i] = 0; c.posture[i] = .standing }
@@ -83,16 +146,20 @@ extension Life {
     }
 
     /// No paths lead about on a roof: straight at the nearest of the living up there.
-    private func chase(_ f: Frame, _ i: Int) {
+    private func chase(_ f: Frame, _ w: CrowdWorld, _ i: Int) {
         guard (f.step &+ UInt64(i)) & 3 == 0 else { return }
         let c = f.c, p = c.place[i], z = c.height[i]; var near: Float = 12, best = -1
         f.grid.near(p, 12) { j in
-            guard side(f, j) != 1, Self.isPerson(c.kind[j]), c.posture[j] != .dead, abs(c.height[j] - z) < 0.6 else { return true }
+            guard side(f, j) != 1, Self.isPerson(c.kind[j]), c.posture[j] != .dead, abs(c.height[j] - z) < 1.6 else { return true }
             let d = simd_distance(p, c.place[j]); if d < near { near = d; best = j }
             return true
         }
         guard best >= 0, near > 0.05 else { order(f, i, .zero); return }
-        let way = (c.place[best] - p) / near; order(f, i, way * f.traits[Int(c.kind[i].rawValue)].pace); f.turn(i, way, 0.4); c.posture[i] = .walking
+        let way = (c.place[best] - p) / near
+        // Held up at a step in the roof: over it, hand over hand.
+        if near > 0.8, simd_length_squared(c.velocity[i]) < 0.04, let hit = f.solids.trace(from: [p.x, p.y, z + 0.3], to: [p.x + way.x * 0.8, p.y + way.y * 0.8, z + 0.3]), abs(hit.normal.z) < 0.5,
+           scale(f, w, i, hit.point, -SIMD2(hit.normal.x, hit.normal.y), least: 0.3) { return }
+        order(f, i, way * f.traits[Int(c.kind[i].rawValue)].pace); f.turn(i, way, 0.4); c.posture[i] = .walking
     }
 
     /// As far as the roof goes, and over the edge when there is nowhere left. False when none of the horde is near.

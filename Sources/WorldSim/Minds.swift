@@ -34,6 +34,8 @@ struct Mind {
 final class Life {
     static let crowdLimit = 48, maxRounds = 2048, maxCuts = 64, maxSquads = 2048, strains = 1024, mapCell: Float = 4
     let capacity: Int, minds: UnsafeMutablePointer<Mind>
+    /// Where the horde goes up to people on the roofs.
+    var walls = Walls()
     let rounds: UnsafeMutablePointer<Round>, strikes: UnsafeMutablePointer<Strike>, strain: UnsafeMutablePointer<Strain>
     var roundCount = 0, cutCount = 0
     let cuts: UnsafeMutablePointer<Cut>
@@ -101,7 +103,7 @@ final class Life {
         if armedCount > 0 { command(f, w.sides); aim(f, w) }
         if roundCount > 0 { fly(f, w) }
         melee(f, w)
-        roofs(f)
+        roofs(f, w)
     }
 
     func after(_ w: CrowdWorld) {
