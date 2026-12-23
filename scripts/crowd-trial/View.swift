@@ -138,7 +138,7 @@ final class Picture {
         else { coat = [SIMD3(0.96, 0.9, 0.8), SIMD3(0.95, 0.62, 0.2), SIMD3(0.9, 0.42, 0.5)][Int(c.look[i] >> 5) % 3]; legs = [0.3, 0.3, 0.38] }
         if posture == .dead { coat *= 0.6; skin *= 0.7 }
         let red = Float(m.marks >> 8 & 15) / 15 * 0.55, gone = { (p: Part) in m.has(p.mark) || (p.rawValue < 3 && m.has(Part.waist.mark)) }
-        coat += (SIMD3(0.55, 0.05, 0.05) - coat) * red
+        coat += (SIMD3(0.55, 0.05, 0.05) - coat) * max(red, Float(m.eaten) / 7)
         let f = world.frame.facing(i), a = SIMD3(f.x, f.y, 0), s = SIMD3(f.y, -f.x, 0), up = SIMD3<Float>(0, 0, 1)
         dim([p.x, p.y, world.solids.support([p.x, p.y, p.z + 0.3]).z], 0.17)
         if m.doll != Store.none {
@@ -153,7 +153,7 @@ final class Picture {
             if posture != .dead { if !gone(.leftArm) { limb(q + a * 0.18 - s * 0.09, q + a * (0.34 + wave) - s * 0.12, 0.03, skin) }; if !gone(.rightArm) { limb(q + a * 0.18 + s * 0.09, q + a * (0.34 - wave) + s * 0.12, 0.03, skin) } }
             return
         }
-        let low: Float = m.stoop != 0 || posture == .seated ? 0.58 : (posture == .rising ? 0.75 : 1), swing = sin(Float(c.stride[i]) * (2 * .pi / 65536)) * min(0.12, simd_length(c.velocity[i]) * 0.1)
+        let low: Float = m.stoop != 0 || posture == .seated || posture == .feeding ? 0.58 : (posture == .rising ? 0.75 : 1), swing = sin(Float(c.stride[i]) * (2 * .pi / 65536)) * min(0.12, simd_length(c.velocity[i]) * 0.1)
         let hip = p + up * (0.27 * low), neck = p + up * (0.47 * low) + a * (horde || posture == .running ? 0.05 : 0), head = neck + up * 0.085
         if rough { box(p - SIMD3(0.06, 0.06, 0), SIMD3(p.x + 0.06, p.y + 0.06, hip.z), legs); box(hip - SIMD3(0.09, 0.09, 0), SIMD3(hip.x + 0.09, hip.y + 0.09, neck.z), coat); box(head - 0.065, head + 0.065, skin)
             if armed { limb(neck - up * 0.05 + a * 0.05, neck - up * 0.05 + a * 0.3, 0.025, [0.1, 0.1, 0.12]) } else if posture == .striking { limb(neck - up * 0.03, neck + a * 0.24, 0.03, skin) }

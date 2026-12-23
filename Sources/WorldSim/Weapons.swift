@@ -175,7 +175,7 @@ extension Life {
     /// Height of the part of a body a round can hit.
     @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float {
         if minds[i].stoop != 0 { return 0.36 }
-        switch c.posture[i] { case .down, .crawling, .pinned, .dead: return 0.2; default: return 0.62 }
+        switch c.posture[i] { case .down, .crawling, .pinned, .dead: return 0.2; case .feeding: return 0.42; default: return 0.62 }
     }
     /// How the fight is balanced: with these about 60 of a hundred of the horde still stand 20 s after the first shot, and the
     /// line gives way here and there (crowd-trial odds). How much wider than on the range the living shoot, and wider still per
@@ -300,10 +300,10 @@ extension Life {
 
     /// A round went by close enough to hear.
     private func rattle(_ f: Frame, _ j: Int, _ r: Round) {
-        guard side(f, j) != 1 else { return }
+        guard side(f, j) != 1 || minds[j].act == .feeding else { return }
         // One's own side firing past an ear is unpleasant; being shot at is another matter.
         let much = side(f, j) == r.side ? 4 : 70
-        if Self.isArmed(f.c.kind[j]) { minds[j].suppression = UInt8(min(255, Int(minds[j].suppression) + much)) }
+        if Self.isArmed(f.c.kind[j]) || minds[j].act == .feeding { minds[j].suppression = UInt8(min(255, Int(minds[j].suppression) + much)) }
         else { f.c.fear[j] = UInt8(min(255, Int(f.c.fear[j]) + much)) }
     }
 

@@ -25,6 +25,8 @@ final class Arena {
     @discardableResult func put(_ kind: BodyKind, _ x: Float, _ y: Float, side: UInt8 = 0) -> Int {
         let i = Int(w.store.spawn(kind, at: [x, y], height: 0)!.index)
         if side != 0 { life.greet(w.frame, i); life.minds[i].side = side }
+        // Whole, so that a test may say itself what is missing.
+        if kind == .zombie { life.greet(w.frame, i); life.minds[i].marks = 0 }
         return i
     }
     func shoot(from: SIMD3<Float>, at: SIMD3<Float>, side: UInt8 = 0) {
@@ -164,7 +166,7 @@ final class GoreTests: XCTestCase {
         let a = Arena(), z = a.put(.zombie, 52, 50); a.step()
         a.life.sever(a.w.frame, a.w, z, .leftArm, [1, 0, 1]); a.life.minds[z].marks |= Mind.lame | Mind.pinned | Mind.helped
         a.life.sever(a.w.frame, a.w, z, .leftArm, [1, 0, 1]); XCTAssertEqual(a.life.limbCount, 1); a.step()
-        a.w.withCrowd { XCTAssertTrue($0[z].lost(.leftArm)); XCTAssertFalse($0[z].lost(.rightArm)); XCTAssertEqual($0[z].blood, 5); XCTAssertEqual($0[z].reserved & ~0x0F3F, 0) }
+        a.w.withCrowd { XCTAssertTrue($0[z].lost(.leftArm)); XCTAssertFalse($0[z].lost(.rightArm)); XCTAssertEqual($0[z].blood, 5); XCTAssertEqual($0[z].reserved & 0x80C0, 0) }
     }
     /// The city's own get up again with everything they had.
     func testWhoeverRisesIsWholeAndClean() {
@@ -458,5 +460,53 @@ final class DebrisTests: XCTestCase {
         let a = table([60]); let i = a.put(.medic, 58.5, 49.5); a.c.flags[i].insert(.holding); a.step(2)
         a.box.apply(.box(low: [59.5, 49.5, 1], high: [61.5, 51.5, 2], char: false), to: 8); a.step(200)
         XCTAssertTrue(a.c.health[i] < 255)
+    }
+}
+
+final class FeedingTests: XCTestCase {
+    /// A dead soldier with `n` of the horde around him, and nobody living for miles.
+    private func table(_ n: Int, seed: UInt64 = 41, threads: Int = 1, kind: BodyKind = .rifle) -> (Arena, Int) {
+        let a = Arena(threads: threads, seed: seed), v = a.put(kind, 60, 50)
+        for k in 0..<n { let t = Float(k) / Float(n) * 2 * .pi; a.put(.zombie, 60 + cos(t) * (2 + Float(k % 3)), 50 + sin(t) * (2 + Float(k % 3))) }
+        a.step(); a.life.fell(a.w.frame, a.w, v, push: .zero); a.life.minds[v].rest = 5000; return (a, v)
+    }
+    private func eaters(_ a: Arena, _ v: Int) -> [Int] { a.rows { a.life.minds[$0].act == .feeding && Int(a.life.minds[$0].target) == v } }
+
+    func testAFewGatherAndABodyIsEatenLevelByLevel() {
+        var most = 0, dragged = 0
+        for seed in 1...6 {
+            let (a, v) = table(12, seed: UInt64(seed)), want = 2 + Int(a.c.look[v] % 4), from = a.c.place[v]; var level = 0, knelt = 0
+            a.step(900) {
+                let e = a.life.minds[v].eaten; XCTAssertTrue(e == level || e == level + 1, "\(level) to \(e)"); level = e
+                let n = eaters(a, v).count; XCTAssertLessThanOrEqual(n, want); most = max(most, n)
+                knelt = max(knelt, a.rows { a.c.posture[$0] == .feeding }.count)
+            }
+            XCTAssertEqual(level, 7); XCTAssertGreaterThan(knelt, 1); XCTAssertEqual(a.c.posture[v], .dead)
+            XCTAssertFalse(a.box.isSolid([a.c.place[v].x, a.c.place[v].y, a.c.height[v] + 0.1]))
+            if simd_distance(from, a.c.place[v]) > 1 { dragged += 1 }
+            a.w.withCrowd { XCTAssertEqual($0[v].eaten, 7) }
+        }
+        print("gore: up to \(most) at one body, \(dragged) of 6 bodies dragged off"); XCTAssertGreaterThan(most, 2)
+    }
+    func testLivingPreyOrARoundCloseByEndsTheMeal() {
+        let (a, v) = table(8); a.step(240); XCTAssertFalse(eaters(a, v).isEmpty)
+        let p = a.c.place[v]; a.put(.medic, p.x + 3, p.y); a.step(12); XCTAssertTrue(eaters(a, v).isEmpty)
+        let (b, u) = table(8); b.step(240); let z = eaters(b, u)[0]
+        for _ in 0..<6 { let q = b.c.place[z]; b.shoot(from: [q.x - 1.2, q.y + 0.25, 0.4], at: [q.x + 2, q.y + 0.25, 0.4]); b.step() }
+        XCTAssertNotEqual(b.life.minds[z].act, .feeding)
+    }
+    func testNobodyKneelsWhileThereIsLivingPreyAndTheHordeIsNotEaten() {
+        let a = Arena(), v = a.put(.zombie, 60, 50); for k in 0..<8 { a.put(.zombie, 58 + Float(k) * 0.5, 52) }
+        a.step(); a.life.fell(a.w.frame, a.w, v, push: .zero); a.step(200); XCTAssertEqual(a.life.minds[v].eaten, 0); XCTAssertTrue(eaters(a, v).isEmpty)
+    }
+    func testAMealIsTheSameOnAnyNumberOfThreads() {
+        let runs = [1, 2, 4].map { n -> [UInt64] in let (a, _) = table(12, threads: n); return (0..<20).map { _ in a.step(20); return a.w.stateHash } }
+        XCTAssertEqual(runs[0], runs[1]); XCTAssertEqual(runs[0], runs[2])
+    }
+    func testOneInEightComesWithoutLegs() {
+        let a = Arena(); a.step(1, [.outbreak(at: [60, 50, 0], count: 800)]); a.step(2)
+        let all = a.standing(.zombie), low = all.filter { a.life.minds[$0].marks & Mind.legs == Mind.legs }
+        XCTAssertGreaterThan(all.count, 400); XCTAssertEqual(Double(low.count) / Double(all.count), 0.125, accuracy: 0.05)
+        a.step(30); XCTAssertTrue(low.allSatisfy { a.c.posture[$0] == .crawling || a.c.posture[$0] == .rising || a.c.posture[$0] == .dead || a.life.minds[$0].act != .none })
     }
 }

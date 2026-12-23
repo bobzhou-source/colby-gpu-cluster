@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 
 /// What a body is in the middle of. Everything takes a counted number of steps and happens at a moment, not "during".
-enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged }
+enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, feeding }
 
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
@@ -23,6 +23,8 @@ struct Mind {
     static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 15
     @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
     @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
+    @inline(__always) var eaten: Int { Int(marks >> 12 & 7) }
+    @inline(__always) mutating func eat() { if eaten < 7 { marks += 1 << 12 } }
 }
 
 /// Everything that fights, on top of the crowd: it gives orders before the crowd moves and settles what fell after.
@@ -166,6 +168,8 @@ final class Life {
     func greet(_ f: Frame, _ i: Int) {
         var m = Mind(); m.generation = f.c.generation[i]; m.post = f.c.place[i]
         m.magazine = Arm.of(f.c.kind[i]).magazine
+        // One in eight has lost its legs long ago.
+        if f.c.kind[i] == .zombie, Keyed.mix(f.keyed.bits(i, m.generation, 0, .look)) & 7 == 0 { m.marks = Mind.legs }
         minds[i] = m
         if Self.isArmed(f.c.kind[i]) { f.c.flags[i].insert([.holding, .ordered]) }
     }
@@ -210,7 +214,7 @@ final class Life {
         let c = f.c
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
-        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
+        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].heat = 0; minds[i].burst = 0; minds[i].target = -1; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
         // The bitten do not lie for long.
         minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
         // Those who stand for a gigabyte are back within half a minute.
@@ -261,7 +265,8 @@ final class Life {
             c.kind[i] = .civilian; c.health[i] = 255; c.infection[i] = 0; c.fear[i] = 0
             c.flags[i].remove([.limp, .ordered, .holding]); c.posture[i] = .rising; c.timer[i] = 18
             let g = c.generation[i], home = minds[i].side; minds[i] = Mind(); minds[i].generation = g; minds[i].side = home
-            f.settle(i)
+            // Back at the machine they belong to; the day lets them out again.
+            if w.hasDoor(i) { w.goIn(i) } else { f.settle(i) }
         }
     }
 
@@ -271,7 +276,7 @@ final class Life {
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working {
-            if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
+            if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .feeding || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
             f.c.flags[i].remove([.ordered, .limp]); f.c.health[i] = 255
             let g = f.c.generation[i]; minds[i] = Mind(); minds[i].generation = g; minds[i].post = f.c.place[i]; minds[i].magazine = Arm.of(f.c.kind[i]).magazine
         }
