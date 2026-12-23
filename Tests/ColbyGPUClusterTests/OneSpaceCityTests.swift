@@ -145,7 +145,7 @@ import simd
                     if seen == 3 { city.storm = true; rainShot = true }
                     seen += 1; was = w.movers.tally.crushed; last = b.at; lastBeat = n
                     print("ONE giant at \(b.at) speed \(simd_length(b.velocity)), cars \(cars) people \(people) aircraft \(aircraft), \(w.movers.tally), rain \(city.storm)")
-                    try shot(city, b.at, 1.7, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture", lift: 200)
+                    try shot(city, b.at, 1.7, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture", lift: -220)
                     if seen == 3 { city.storm = false } } }
             print("ONE giant shots \(seen), \(w.movers.tally)"); XCTAssertGreaterThan(seen, 0); if parts.contains("car") { XCTAssertGreaterThan(w.movers.tally.mended, 0) } }
     }
