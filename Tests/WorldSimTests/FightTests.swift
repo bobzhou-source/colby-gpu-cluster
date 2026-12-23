@@ -479,7 +479,7 @@ final class FeedingTests: XCTestCase {
     func testAFewGatherAndABodyIsEatenLevelByLevel() {
         var most = 0, dragged = 0
         for seed in 1...6 {
-            let (a, v) = table(12, seed: UInt64(seed)), want = 2 + Int(a.c.look[v] % 4), from = a.c.place[v]; var level = 0, knelt = 0
+            let (a, v) = table(12, seed: UInt64(seed)), want = Life.places(a.w.frame.id(v)), from = a.c.place[v]; var level = 0, knelt = 0
             a.step(900) {
                 let e = a.life.minds[v].eaten; XCTAssertTrue(e == level || e == level + 1, "\(level) to \(e)"); level = e
                 let n = eaters(a, v).count; XCTAssertLessThanOrEqual(n, want); most = max(most, n)
@@ -508,7 +508,7 @@ final class FeedingTests: XCTestCase {
         XCTAssertEqual(runs[0], runs[1]); XCTAssertEqual(runs[0], runs[2])
     }
     func testOneInEightComesWithoutLegs() {
-        let a = Arena(); a.step(1, [.outbreak(at: [60, 50, 0], count: 800)]); a.step(2)
+        let a = Arena(); a.step(1, [.outbreak(at: [60, 50, 0], count: 800)]); a.step(300)
         let all = a.standing(.zombie), low = all.filter { a.life.minds[$0].marks & Mind.legs == Mind.legs }
         XCTAssertGreaterThan(all.count, 400); XCTAssertEqual(Double(low.count) / Double(all.count), 0.125, accuracy: 0.05)
         a.step(30); XCTAssertTrue(low.allSatisfy { a.c.posture[$0] == .crawling || a.c.posture[$0] == .rising || a.c.posture[$0] == .dead || a.life.minds[$0].act != .none })
@@ -532,7 +532,7 @@ final class BalanceTests: XCTestCase {
                     kneeling = max(kneeling, (0..<w.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.posture[$1] == .feeding ? 1 : 0) }) }
                 guard first >= 0, (n - first) % 300 == 0 else { continue }
                 let m = w.muster(), z = 100 * Double(m.zombies.shown - m.zombies.lying) / 584, s = 100 * Double(m.soldiers.shown - m.soldiers.lying) / 240
-                line += String(format: " %d s %.0f/%.0f", (n - first) / 30, z, s); if n - first == 600 { sum += z / 4; XCTAssertGreaterThan(z, 40); XCTAssertLessThan(z, 70) }
+                line += String(format: " %d s %.0f/%.0f", (n - first) / 30, z, s); if n - first == 600 { sum += z / 4; XCTAssertGreaterThan(z, 45); XCTAssertLessThan(z, 65) }
                 let levels = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .dead }.map { w.life.minds[$0].eaten }; bones += levels.filter { $0 >= 4 }.count
             }
             meals += kneeling; XCTAssertEqual(missing, 0)

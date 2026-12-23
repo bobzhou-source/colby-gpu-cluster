@@ -8,12 +8,21 @@ import VoxelEngine
 /// whether it has been dragged off yet, and `post` is where to.
 extension Life {
     /// How far a meal is worth walking for; bites to a level, one every fourth step from each mouth.
-    static let whiff: Float = 6, mouthfuls: UInt8 = 34
+    static let whiff: Float = 6, mouthfuls: UInt8 = 20
     private static let undecided: UInt8 = 0, settled: UInt8 = 1, hauled: UInt8 = 2
 
-    /// Whether anyone living is within a cell or so, four to eight units.
-    private func prowls(_ p: SIMD2<Float>) -> Bool {
-        var any = false; map.search(p, 1, rings: 1) { _, _ in any = true; return false }; return any
+    /// How many find room at one body, two to five.
+    static func places(_ id: BodyID) -> Int { 2 + Int(Keyed.mix(UInt64(id.index) << 32 | UInt64(id.generation)) >> 40 & 3) }
+
+    /// Whether anyone living is within five steps. The counts of the cells around say so at once nearly everywhere.
+    private func prowls(_ f: Frame, _ p: SIMD2<Float>, _ z: Float) -> Bool {
+        var any = false; map.search(p, 1, rings: 1) { _, _ in any = true; return false }
+        guard any else { return false }; any = false
+        f.grid.near(p, 4.5) { j in
+            any = f.c.flags[j].contains(.alive) && Self.isPerson(f.c.kind[j]) && f.c.posture[j] != .dead && f.c.posture[j] != .working && side(f, j) != 1 && abs(f.c.height[j] - z) < 2
+            return !any
+        }
+        return any
     }
 
     /// The nearest free mouth for each fallen body that still wants one. One at a time, so they come up one after the other.
@@ -21,7 +30,7 @@ extension Life {
         let c = f.c
         for k in 0..<busyCount { let j = Int(busy[k])
             guard minds[j].act == .dead, (f.step &+ UInt64(j)) & 7 == 0, minds[j].doll == Store.none, side(f, j) != 1, c.velocity[j] == .zero else { continue }
-            let p = c.place[j], z = c.height[j]; guard !prowls(p) else { continue }
+            let p = c.place[j], z = c.height[j]; guard !prowls(f, p, z) else { continue }
             var have = 0, best = -1, near = Self.whiff, hauler = false
             f.grid.near(p, Self.whiff) { i in
                 guard i != j, side(f, i) == 1, minds[i].generation == c.generation[i] else { return true }
@@ -32,7 +41,7 @@ extension Life {
                 return true
             }
             if minds[j].burst == Self.hauled, !hauler { minds[j].burst = Self.settled }
-            guard best >= 0, have < 2 + Int(c.look[j] % 4) else { continue }
+            guard best >= 0, have < Self.places(f.id(j)) else { continue }
             watch(f, best, j); begin(f, best, .feeding, 0)
         }
     }
@@ -42,7 +51,7 @@ extension Life {
         let c = f.c, j = Int(minds[i].target), p = c.place[i]
         minds[i].suppression -= min(minds[i].suppression, 2)
         guard j >= 0, c.generation[j] == minds[i].targetGeneration, c.flags[j].contains(.alive), minds[j].act == .dead, !c.flags[i].contains(.fighting), minds[i].suppression < 120,
-              (f.step &+ UInt64(i)) & 7 != 0 || !prowls(p) else { leave(f, i); return }
+              (f.step &+ UInt64(i)) & 7 != 0 || !prowls(f, p, c.height[i]) else { leave(f, i); return }
         let to = c.place[j] - p, far = simd_length(to)
         guard far < Self.whiff + 3, abs(c.height[j] - c.height[i]) < 0.8 else { leave(f, i); return }
         if minds[j].burst == Self.hauled, minds[j].target == Int32(i) { haul(f, w, i, j); return }
@@ -65,7 +74,7 @@ extension Life {
 
     /// Two or three units, if the ground allows it.
     private func drag(_ f: Frame, _ i: Int, _ j: Int, away: SIMD2<Float>) {
-        let c = f.c, p = c.place[j], z = c.height[j], n = f.ground.node(f.ground.cellOf(p + away * 2.6), z), q = p + away * (1.8 + Float(c.look[j] % 8) * 0.1)
+        let c = f.c, p = c.place[j], z = c.height[j], n = f.ground.node(f.ground.cellOf(p + away * 2.6), z), q = p + away * (1.8 + Float(draw(f, j, 13) % 8) * 0.1)
         guard n >= 0, f.ground.clear[n] > 100, f.solids.trace(from: [p.x, p.y, z + 0.35], to: [p.x + away.x * 2.6, p.y + away.y * 2.6, Float(f.ground.z[n]) + 0.35]) == nil else { return }
         minds[j].burst = Self.hauled; minds[j].post = q; watch(f, j, i)
     }

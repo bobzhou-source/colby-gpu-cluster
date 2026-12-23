@@ -181,7 +181,7 @@ extension Life {
     /// line gives way here and there (crowd-trial odds). How much wider than on the range the living shoot, and wider still per
     /// unit nearer than five; of a hundred shots from near by, how many are meant for the head; the share of a round's damage
     /// a dead trunk feels; how many steps it reels; of a hundred heavy hits, how many take the leg or the arm off.
-    static let nerves: Float = 3, shake: Float = 0.035, headAim: UInt64 = 15, trunk: Float = 0.3, reel = 3, legsOff: UInt64 = 15, armsOff: UInt64 = 40
+    static let nerves: Float = 3, shake: Float = 0.03, headAim: UInt64 = 15, trunk: Float = 0.3, reel = 3, legsOff: UInt64 = 15, armsOff: UInt64 = 40
 
     /// What a round that comes to `p` along `way` strikes; nil is the trunk.
     func part(_ f: Frame, _ j: Int, at p: SIMD3<Float>, _ way: SIMD2<Float>) -> Part? {
