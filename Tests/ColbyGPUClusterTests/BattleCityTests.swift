@@ -127,20 +127,22 @@ import simd
             func fits(_ b: CrowdBody, _ tag: String) -> Bool { guard b.generation != 0, let kind = BodyKind(rawValue: b.kind), let posture = Posture(rawValue: b.posture), posture != .dead, posture != .down else { return false }
                 let sick = kind == .zombie || kind == .runner, look = Int(b.look >> 8) % Mangle.sickLooks
                 switch tag { case "soldier": return Life.isArmed(kind); case "civilian": return kind == .civilian; case "feeding": return sick && posture == .feeding; default: return sick && posture != .feeding && look == 0 } }
-            func candidates(_ tag: String, _ rows: [CrowdBody]) -> [(row: Int, score: Float)] { let living = rows.indices.filter { rows[$0].generation != 0 }
-                return living.filter { fits(rows[$0], tag) }.compactMap { i in let p = place(rows[i]), q = flat(rows[i])
-                    guard [SIMD2<Float>(0, 0), [0.8, 0], [-0.8, 0]].allSatisfy({ o in let from = p + SIMD3(o.x, o.y, 0.5); return w.frame.solids.trace(from: from + eye * 0.2, to: from + eye * 60) == nil }) else { return nil }
-                    var beside = 0, before = 0
-                    for j in living where j != i { let o = place(rows[j]), lies = rows[j].posture == Posture.dead.rawValue || rows[j].posture == Posture.down.rawValue; guard simd_distance(o, p) < 8 else { continue }
-                        if simd_distance(o, p) < 1.5, !lies { beside += 1 }; let s = flat(rows[j]); if o.x + o.y > p.x + p.y, abs(s.x - q.x) < 2.2, s.y - q.y < 4, !lies { before += 1 } }
-                    let turn = Float(rows[i].yaw) * .pi / 128, towards = (cos(turn) + sin(turn)) / 2.squareRoot()
+            func candidates(_ tag: String, _ rows: [CrowdBody]) -> [(row: Int, score: Float)] { let living = rows.indices.filter { rows[$0].generation != 0 }; var out: [(row: Int, score: Float)] = []
+                func lies(_ b: CrowdBody) -> Bool { b.posture == Posture.dead.rawValue || b.posture == Posture.down.rawValue }
+                func hidden(_ p: SIMD3<Float>) -> Bool { for side: Float in [0, 0.8, -0.8] { let from = SIMD3<Float>(p.x + side, p.y, p.z + 0.5); if w.frame.solids.trace(from: from + eye * 0.2, to: from + eye * 60) != nil { return true } }; return false }
+                for i in living where fits(rows[i], tag) { let p = place(rows[i]), q = flat(rows[i]); if hidden(p) { continue }
+                    var beside: Float = 0, before: Float = 0
+                    for j in living where j != i && !lies(rows[j]) { let o = place(rows[j]), far = simd_distance(o, p); if far >= 8 { continue }
+                        if far < 1.5 { beside += 1 }; let s = flat(rows[j]); if o.x + o.y > p.x + p.y, abs(s.x - q.x) < 2.2, s.y - q.y < 4 { before += 1 } }
+                    let turn = Float(rows[i].yaw) * Float.pi / 128, towards: Float = (cos(turn) + sin(turn)) * 0.7071
                     let aims: Float = rows[i].posture == Posture.aiming.rawValue ? 1 : 0, pose: Float = tag == "soldier" ? aims - abs(towards - 0.5) : towards
-                    return (i, pose - 3 * Float(before) - 2 * Float(beside)) }.sorted { $0.score > $1.score } }
+                    out.append((row: i, score: pose - 3 * before - 2 * beside)) }
+                return out.sorted { $0.score > $1.score } }
             func pixels(_ image: CGImage) -> [UInt32] { let w = image.width, h = image.height; var p = [UInt32](repeating: 0, count: w * h)
                 p.withUnsafeMutableBytes { buf in let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
                     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)) }
                 return p }
-            func alike(_ a: UInt32, _ b: UInt32) -> Bool { [0, 8, 16].allSatisfy { abs(Int(a >> $0 & 255) - Int(b >> $0 & 255)) <= 12 } }
+            func alike(_ a: UInt32, _ b: UInt32) -> Bool { for k: UInt32 in [0, 8, 16] where abs(Int((a >> k) & 255) - Int((b >> k) & 255)) > 12 { return false }; return true }
             var t = startAt
             while !want.isEmpty, t <= endAt { advance(to: t)
                 for tag in want { for cand in candidates(tag, bodies()).prefix(2) where cand.score > -4 {
