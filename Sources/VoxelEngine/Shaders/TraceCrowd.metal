@@ -47,7 +47,8 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   int2 at = int2(floor((c - F.cam.xy) / F.cam.z)); Ray under = {0, 0, -1e9, 0}; if (all(at >= F.origin.xy) && all(at < F.origin.xy + int2(C.target.xy) * F.origin.z)) under = seenAt(uint2(at), F, rays, layer, tiles);
   if (abs(under.s * RISE - b.foot.z) < 8) o.lit = (under.info & LIT) ? 1 : 0;
   // Far away a body is one flat colour, lit once.
-  if (small) { Surface m = {rgbOf(b.cloth.x), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false}; o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky); }
+  if (small) { Surface m = {rgbOf(b.cloth.x), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false}; o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky);
+    o.flat_ += max(0.0, float3(88, 98, 140) - o.flat_) * (0.85 * sky.air.x); } // after dark everyone stands a shade above the ground and less blue than it, so a group reads as people and neither as holes nor as sparks
   o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); return o; }
 
 struct CrowdP { float4 colour [[color(0)]]; float depth [[depth(any)]]; };
