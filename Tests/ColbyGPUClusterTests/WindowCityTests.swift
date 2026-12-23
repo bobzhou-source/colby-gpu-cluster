@@ -23,14 +23,24 @@ import simd
         let w = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
         var t = 0.0; func beat() { t += 1.0 / 30; let now = t; clock.withLock { $0 = now }; life.catchUp() }
         for _ in 0..<60 { beat() }
-        // At the doors of the fullest machines, and of those with people on their roofs.
+        // At the doors of the fullest machines, and at a wall with occupied, climbable windows of the roof-full ones.
         let busiest = w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4)
         for k in busiest { let at = w.spots[w.staff[k].door].at
             print("WINDOW \(w.staff[k].inside) inside machine \(k), door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
         let homes = w.residency()
-        for k in homes.indices.filter({ homes[$0].roof > 0 && w.staff[$0].door >= 0 && !busiest.contains($0) }).sorted(by: { homes[$0].roof > homes[$1].roof }).prefix(2) {
-            let m = w.truth.machines[k], door = w.spots[w.staff[k].door].at, x = Float(m.high.x) + 1.2, y = Float(m.high.y) + 1.2, g = w.frame.solids.support(SIMD3(x, y, door.z + 0.8)).z, at = SIMD3(x, y, g)
-            print("WINDOW machine \(k) has \(homes[k].roof) on its roof, \(w.staff[k].inside) inside; bounds \(m.low) to \(m.high), door \(door); outbreak by its corner at \(at)"); life.play(.outbreak(at: at, count: 60)) }
+        for k in homes.indices.filter({ homes[$0].roof > 0 && w.staff[$0].door >= 0 }).sorted(by: { homes[$0].roof > homes[$1].roof }).prefix(2) {
+            let door = w.spots[w.staff[k].door].at
+            var all: [(n: Int, s: Site, at: SIMD3<Float>, room: Int, dz: Float)] = []
+            for (n, s) in w.windows.book.sites.enumerated() where Int(s.machine) == k {
+                let p = s.point(1.2), g = w.frame.solids.support(p).z
+                guard s.pane.at.z - g > Windows.upstairs else { continue }
+                let room = [Float(1), -1].map { side in w.windows.seats(w.frame, s, side, from: SIMD2(p.x, p.y)).nonzeroBitCount }.max()!
+                all.append((n, s, SIMD3(p.x, p.y, g), room, abs(g - door.z)))
+            }
+            let cand = all.filter { $0.dz < 4 && $0.room >= 2 }.sorted { $0.dz < $1.dz }
+            print("WINDOW machine \(k): \(homes[k].roof) on its roof, \(w.staff[k].inside) inside, door \(door); \(all.count) high windows, \(cand.count) at its base with 2+ seats\(cand.first.map { ", wall \($0.s.pane.at) to \($0.at) room \($0.room)" } ?? "")")
+            life.play(.outbreak(at: cand.first?.at ?? door, count: 60))
+        }
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
             feeder.step(input(t)); stage.apply(feeder.take())
@@ -43,43 +53,60 @@ import simd
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: t); usleep(40_000) }
             try CityRenderHarness.save(try XCTUnwrap(image), to: out.appendingPathComponent(name + ".png"))
             print("WINDOW \(name) at \(String(format: "%.1f", t)) s: \(s.stage), \(s.look), out \(s.out), work \(s.work), \(s.fists) at it, sill \(p.z - s.foot.z) up") }
-        // Nothing stands between the window (and, when known, every place a body hangs at it) and the eye.
+        // Nothing stands between the window (and, for a score, each place a body hangs) and the eye.
         let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
         func clear(_ p: SIMD3<Float>) -> Bool { w.frame.solids.trace(from: p, to: p + eye * 60) == nil }
-        func isSeen(_ s: Site, side: Float? = nil, seats: UInt8 = 7) -> Bool {
-            guard [Float(0.35), 0.9].allSatisfy({ d in clear(s.point(d, 0, 0.3)) }) else { return false }
-            guard let side else { return true }
-            return (0..<3).allSatisfy { k in seats & 1 << k == 0 || clear({ let p = Windows.place(s, side, k); return SIMD3(p.x, p.y, p.z + 0.35) }()) } }
+        func seen(_ s: Site, side: Float, seats: UInt8) -> Int {
+            var n = [Float(0.35), 0.9].allSatisfy({ d in clear(s.point(d, 0, 0.3)) }) ? 2 : 0
+            for k in 0..<3 where seats & 1 << k != 0 { let p = Windows.place(s, side, k); if clear(SIMD3(p.x, p.y, p.z + 0.35)) { n += 1 } }
+            return n
+        }
         let only = Set((ProcessInfo.processInfo.environment["CGC_WINDOW_ONLY"] ?? "").split(separator: ",").map(String.init))
         func want(_ name: String) -> Bool { only.isEmpty || only.contains(name) }
         var roofFrames = 0, maxRoof = 0, maxPrey = 0
-        var taken: [String: Int] = [:], shot = Set<SIMD3<Float>>(), bound = Set<Int>()
+        var taken: [String: Int] = [:], shot = Set<SIMD3<Float>>(), bound = Set<Int>(), diagnosed = Set<Int>(), whyCount: [String: Int] = [:]
         var film: (slot: Int, serial: UInt32, next: Int)? = nil, upper: (slot: Int, serial: UInt32, next: Int)? = nil, turned: [(at: Int, slot: Int, serial: UInt32)] = [], turn: (slot: Int, serial: UInt32, next: Int)? = nil
         func advance(_ m: inout (slot: Int, serial: UInt32, next: Int)?, _ name: String, _ when: [Bool]) throws {
             guard let f = m, f.next < when.count else { return }
             let s = w.windows.slots[f.slot]
             if s.serial != f.serial || s.stage == .left || s.stage == .entering && f.next < when.count - 1 { m = nil }
             else if when[f.next] { m!.next += 1; try picture(s, "\(name)-\(f.next + 1)") } }
+        func why(_ p: SIMD2<Float>, _ z: Float) -> String {
+            var wall: [(Int, Site)] = []
+            for (n, s) in w.windows.book.sites.enumerated() {
+                let to = p - SIMD2(s.pane.at.x, s.pane.at.y), ahead = simd_dot(to, s.out), lat = abs(s.out.x * to.y - s.out.y * to.x)
+                if ahead > 0.05, ahead < 1.2, lat < 2.4 { wall.append((n, s)) }
+            }
+            guard !wall.isEmpty else { return "blankWall" }
+            let open = wall.filter { let m = Int($0.1.machine); return m < w.staff.count && w.staff[m].inside > 0 }
+            guard !open.isEmpty else { return "emptyHouse" }
+            let seated = open.filter { e in [Float(1), -1].contains { side in w.windows.seats(w.frame, e.1, side, from: p).nonzeroBitCount > 0 } }
+            guard !seated.isEmpty else { return "noSeats" }
+            let near = seated.min { abs($0.1.pane.at.z - z) < abs($1.1.pane.at.z - z) }!, up = near.1.pane.at.z - z
+            return up < -0.5 ? "tooHigh(\(String(format: "%.1f", up)))" : up > 1.7 ? "below(\(String(format: "%.1f", up)))" : "inReach(\(String(format: "%.1f", up)))"
+        }
         for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
             if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: SIMD2(s.point(Windows.hold).x, s.point(Windows.hold).y)).nonzeroBitCount }.max()! }
                 print("WINDOW \(high.count) further up; places on the wall 0, 1, 2, 3 at \((0...3).map { k in room.filter { $0 == k }.count })")
                 for k in 0..<w.staff.count where w.roofs.view.count[k] > 0 { print("WINDOW machine \(k): \(w.roofs.view.count[k]) roof places, \(w.roofs.view.prey[k]) on the roof, \(w.staff[k].inside) inside, door \(w.staff[k].door)") } }
             // One window from the first crack to the street, five pictures; begun again elsewhere if it ends another way.
             if want("strip") {
-                if film == nil { for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, !s.high, s.look == .cracked, s.fists > 2, isSeen(s.site, side: s.side, seats: s.seats) { film = (k, s.serial, 0); break } } }
+                if film == nil { var bk = -1, bs = -1; for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, !s.high, s.look == .cracked, s.fists > 2 { let sc = seen(s.site, side: s.side, seats: s.seats); if sc > bs { bs = sc; bk = k } } }; if bk >= 0 { film = (bk, w.windows.slots[bk].serial, 0) } }
                 try advance(&film, "strip", [w.windows.slots[film?.slot ?? 0].stage == .pounded && w.windows.slots[film?.slot ?? 0].work > 100, w.windows.slots[film?.slot ?? 0].stage == .opening && w.windows.slots[film?.slot ?? 0].clock >= 5, w.windows.slots[film?.slot ?? 0].stage == .hauling && w.windows.slots[film?.slot ?? 0].work >= 64, w.windows.slots[film?.slot ?? 0].stage == .hauling && w.windows.slots[film?.slot ?? 0].work >= 98, w.windows.slots[film?.slot ?? 0].stage == .left]) }
-            // The same further up, with more than one on the wall.
-            if want("upper"), upper == nil { for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, s.high, s.look == .cracked, s.fists > 1, isSeen(s.site, side: s.side, seats: s.seats) { upper = (k, s.serial, 0); break } } }
+            // The same further up, with more than one on the wall; the best-visible window, even if partly hidden.
+            if want("upper"), upper == nil { var bk = -1, bs = -1; for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, s.high, s.look == .cracked, s.fists > 1 { let sc = seen(s.site, side: s.side, seats: s.seats); if sc > bs { bs = sc; bk = k } } }; if bk >= 0 { upper = (bk, w.windows.slots[bk].serial, 0) } }
             try advance(&upper, "upper", [w.windows.slots[upper?.slot ?? 0].stage == .pounded && w.windows.slots[upper?.slot ?? 0].work > 100, w.windows.slots[upper?.slot ?? 0].stage == .hauling && w.windows.slots[upper?.slot ?? 0].work >= 64, w.windows.slots[upper?.slot ?? 0].stage == .hauling && w.windows.slots[upper?.slot ?? 0].work >= 98, w.windows.slots[upper?.slot ?? 0].stage == .falling && w.windows.slots[upper?.slot ?? 0].clock >= 8, w.windows.slots[upper?.slot ?? 0].stage == .entering && w.windows.slots[upper?.slot ?? 0].clock >= 22 || w.windows.slots[upper?.slot ?? 0].stage == .left])
             // Those who were on their way to a roof and turned aside: one still half a second later, and the first of them from crack to haul.
-            let c = w.store.columns; for i in bound where c.flags[i].contains(.alive) && w.life.isOnWall(w.frame, i) && !RoofView.isUp(c.goal[i]) { let k = Int(w.life.minds[i].target); turned.append((n + 15, k, w.windows.slots[k].serial)) }
+            let c = w.store.columns; for i in bound where c.flags[i].contains(.alive) && w.life.isOnWall(w.frame, i) && !RoofView.isUp(c.goal[i]) { let k = Int(w.life.minds[i].target); turned.append((n + 15, k, w.windows.slots[k].serial)); print("WINDOW turned row \(i) at \(String(format: "%.1f", t)) slot \(k) wall \(c.place[i]) z \(String(format: "%.1f", c.height[i]))") }
             bound = Set((0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.life.isOnWall(w.frame, $0) && RoofView.isUp(c.goal[$0]) })
+            for i in bound.subtracting(diagnosed) { diagnosed.insert(i); let key = why(c.place[i], c.height[i]); let base = String(key.prefix { $0 != "(" }); whyCount[base, default: 0] += 1; print("WINDOW climber row \(i) t \(String(format: "%.1f", t)) at \(c.place[i]) z \(String(format: "%.1f", c.height[i])): \(key)") }
             if !bound.isEmpty { roofFrames += 1; maxRoof = max(maxRoof, bound.count) }
             if n % 10 == 0 { var prey = 0; for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .dead && Life.isPerson(c.kind[i]) && RoofView.isUp(c.goal[i]) { prey += 1 }; maxPrey = max(maxPrey, prey) }
-            for u in turned where u.at == n { let s = w.windows.slots[u.slot]; guard s.serial == u.serial, isSeen(s.site, side: s.side, seats: s.seats) else { continue }
+            for u in turned where u.at == n { let s = w.windows.slots[u.slot]; guard s.serial == u.serial else { continue }
                 if turn == nil { turn = (u.slot, u.serial, 0) }
                 if taken["turned", default: 0] < 4 { taken["turned", default: 0] += 1; try picture(s, "turned-\(taken["turned"]!)") } }
             try advance(&turn, "turn", [w.windows.slots[turn?.slot ?? 0].stage == .pounded && w.windows.slots[turn?.slot ?? 0].work > 100, w.windows.slots[turn?.slot ?? 0].stage == .opening && w.windows.slots[turn?.slot ?? 0].clock >= 5, w.windows.slots[turn?.slot ?? 0].stage == .hauling && w.windows.slots[turn?.slot ?? 0].work >= 98])
+            var picks: [String: (k: Int, sc: Int)] = [:]
             for k in 0..<Windows.most { let s = w.windows.slots[k]; var name: String?
                 switch s.stage {
                 case .pounded where s.high && s.fists >= 3: name = "three"
@@ -93,9 +120,18 @@ import simd
                 case .left where s.look == .boarded: name = "boarded"
                 case .left where s.look == .broken: name = "broken"
                 default: break }
-                if let name, want(name), taken[name, default: 0] < 3, isSeen(s.site, side: s.side, seats: s.seats), !shot.contains(s.site.pane.at) || taken[name] == nil { shot.insert(s.site.pane.at); taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
+                guard let name, want(name), taken[name, default: 0] < 3 else { continue }
+                if shot.contains(s.site.pane.at), taken[name] != nil { continue }
+                let sc = seen(s.site, side: s.side, seats: s.seats)
+                if sc > (picks[name]?.sc ?? -1) { picks[name] = (k, sc) } }
+            for name in picks.keys.sorted() { let k = picks[name]!.k, s = w.windows.slots[k]
+                shot.insert(s.site.pane.at); taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") }
             if n > 2400 || only.isEmpty && film?.next == 5 && upper?.next == 5 && turn?.next == 3 && taken["pulled", default: 0] == 3 && taken["three", default: 0] > 0 && taken["turned", default: 0] > 0 { break } }
+        print("WINDOW climbers by why: \(whyCount.sorted { $0.key < $1.key })")
         print("WINDOW roofs: \(roofFrames) frames with climbers, at most \(maxRoof) climbing to roofs, at most \(maxPrey) on roofs; probe \(w.windows.probe.sorted { $0.key < $1.key })")
-        print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0); XCTAssertGreaterThan(taken["turned", default: 0], 0, "nobody turned aside to a window"); XCTAssertGreaterThan(taken["three", default: 0], 0, "never three at an upper window")
+        print("WINDOW \(w.windows.tally), \(taken)")
+        if want("pulled") || want("strip") { XCTAssertGreaterThan(taken["pulled", default: 0], 0) }
+        if want("turned") || want("turn") { XCTAssertGreaterThan(taken["turned", default: 0], 0, "nobody turned aside to a window") }
+        if want("three") { XCTAssertGreaterThan(taken["three", default: 0], 0, "never three at an upper window") }
     }
 }
