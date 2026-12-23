@@ -1887,7 +1887,7 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
         let next: Int, wrap: Bool
         if edge + 1 < path.edges.count { (next, wrap) = (edge + 1, false) } else if path.loops { (next, wrap) = (0, true) } else { break }
         let arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0)
-        if dt != nil, !face(arriving) { break }
+        if dt != nil { if moved > 0 { break }; if !face(arriving) { break } }
         if wrap { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { edge = next }
         (s, shift) = (0, dt != nil && reverse != lane.reversing)
         if shift { break }
