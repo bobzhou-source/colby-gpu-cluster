@@ -51,15 +51,18 @@ struct WindowBook: Sendable {
         return best
     }
 
-    /// The nearest window beside somebody who hangs on the wall at height `z`.
-    func beside(_ p: SIMD2<Float>, _ z: Float) -> Int? {
-        let q = (p - low) / Self.cell; guard !sites.isEmpty, q.x > -1, q.y > -1, q.x < Float(across) + 1, q.y < Float(deep) + 1 else { return nil }
-        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var best: Int?, near: Float = 2
+    /// Every window beside somebody who hangs on the wall at height `z`: a bay either side of him, a storey above or below.
+    /// Stops at the first one `visit` takes; allocates nothing.
+    @discardableResult func forBeside(_ p: SIMD2<Float>, _ z: Float, _ visit: (Int) -> Bool) -> Bool {
+        let q = (p - low) / Self.cell; guard !sites.isEmpty, q.x > -1, q.y > -1, q.x < Float(across) + 1, q.y < Float(deep) + 1 else { return false }
+        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var found = false
         for v in max(0, y - 1)..<max(max(0, y - 1), min(deep, y + 2)) { for u in max(0, x - 1)..<max(max(0, x - 1), min(across, x + 2)) {
             for k in Int(starts[v * across + u])..<Int(starts[v * across + u + 1]) {
                 let s = sites[k], to = p - SIMD2(s.pane.at.x, s.pane.at.y), up = s.pane.at.z - z, d = simd_length(SIMD3(to.x, to.y, up))
-                if simd_dot(to, s.out) > 0.1, abs(s.out.x * to.y - s.out.y * to.x) < 1.3, up > -0.2, up < 1.4, d < near { near = d; best = k } } } }
-        return best
+                guard simd_dot(to, s.out) > 0.05, abs(s.out.x * to.y - s.out.y * to.x) < 2.4, up > -0.5, up < 1.7, d < 3.2 else { continue }
+                found = true
+                if visit(k) { return true } } } }
+        return found
     }
 }
 
@@ -76,7 +79,9 @@ final class Windows {
     /// How deep the opening goes into the wall.
     static let recess: Float = 0.5
     /// Sills above the ground that have to be climbed to, and the highest of them; how far from the wall and how far below the sill one hangs.
-    static let upstairs: Float = 1.2, reach: Float = 14, hold: Float = 0.3, hang: Float = 0.15
+    static let upstairs: Float = 1.2, reach: Float = 14, hold: Float = 0.3
+    /// How far below the sill those at a high window keep their feet, and how much lower the third one hangs.
+    static let under: Float = 0.58, lower: Float = 0.6
 
     /// `falling`: whoever was pulled out further up has not hit the ground yet.
     /// `left`: nobody is busy there now, and the damage waits to be mended or used again.
@@ -160,16 +165,25 @@ final class Windows {
 
     // MARK: On the wall
     //
-    // Up to three at one window further up, moved by `Life.haul`: the first beside it, who breaks it and takes hold, the second on its other
-    // side, the third below. In a climber's clock: which place is his, whether he has got `there`, and whether he had got to one before.
+    // Up to three at one window further up, moved by `Life.haul`: they hang below the sill with their arms over it, two side by side
+    // and the third below them. In a climber's clock: which place is his, whether he has got `there`, and whether he had got to one before.
 
     private static let there: UInt8 = 0x80, before: UInt8 = 0x40
-    private static func place(_ s: Site, _ side: Float, _ seat: Int) -> SIMD3<Float> {
-        switch seat { case 0: s.point(hold, side * aside, -hang); case 1: s.point(hold, side * -0.62, -0.35); default: s.point(hold, side * 0.16, -0.85) } }
+    /// How far either side of the middle of the window two of them hang below its sill.
+    private static func spread(_ s: Site) -> Float { min(0.17, max(0.11, s.pane.wide / 2 - 0.11)) }
+    static func place(_ s: Site, _ side: Float, _ seat: Int) -> SIMD3<Float> {
+        let u = spread(s)
+        return switch seat { case 0: s.point(hold, side * u, -under); case 1: s.point(hold, -side * u, -under - 0.03); default: s.point(hold, side * u * 0.25, -under - lower) } }
     private func slot(_ m: Mind) -> Int? { let k = Int(m.target); return k >= 0 && k < Self.most && slots[k].serial == m.targetGeneration && slots[k].isBusy && slots[k].high ? k : nil }
 
     /// Where somebody on the wall belongs, or nil when there is nothing more for him at that window.
     func spot(_ m: Mind) -> SIMD3<Float>? { guard let k = slot(m), slots[k].stage != .falling || slots[k].pushed else { return nil }; return Self.place(slots[k].site, slots[k].side, Int(m.clock & 3)) }
+    /// How far somebody on the wall still is from his place: along the wall, out from it (positive nearer), and below it.
+    func miss(_ m: Mind, _ p: SIMD2<Float>, _ z: Float) -> (u: Float, out: Float, up: Float)? {
+        guard let k = slot(m) else { return nil }
+        let s = slots[k], q = Self.place(s.site, s.side, Int(m.clock & 3)), along = SIMD2(-s.out.y, s.out.x), d = q.xy - p
+        return (simd_dot(d, along), simd_dot(d, s.out), q.z - z) }
+    func arrived(_ m: Mind) -> Bool { m.clock & Self.there != 0 }
     func arrive(_ m: inout Mind) { if m.clock & Self.before == 0 { tally.climbed += 1 }; m.clock |= Self.there | Self.before }
 
     /// The first free place at a window, or nil.
@@ -198,17 +212,28 @@ final class Windows {
     /// On the way to a roof: now and then somebody looks in at a window beside him, and stays there if there are people behind it.
     func pass(_ f: Frame, _ w: CrowdWorld, _ i: Int) -> Bool {
         let c = f.c, life = w.life, p = c.place[i], z = c.height[i]
-        guard life.draw(f, i, 34) % 3 == 0, let n = book.beside(p, z) else { return false }
-        let site = book.sites[n], m = Int(site.machine); guard m < w.staff.count, w.staff[m].inside > 0 else { return false }
-        let at = find(site)
-        if at.here >= 0 { let s = slots[at.here]
-            if s.high, s.isManned, !s.pushed { guard s.crew < s.room, let q = seat(s) else { return false }; slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; return true }
-            guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { return false } }
-        else if at.spare < 0 { return false }
-        guard at.house < Self.perHouse else { return false }
-        let to = p - site.pane.at.xy, side: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1, room = seats(f, site, side, from: p); guard room != 0 else { return false }
-        let k = at.here >= 0 ? at.here : at.spare
-        take(f, w, i, k, site, foot: SIMD3(p.x, p.y, life.minds[i].post.y), side: side, seats: room); hang(f, life, i, k, 0, foot: life.minds[i].post.y); tally.turned += 1; return true
+        guard life.draw(f, i, 34) % 3 == 0 else { return false }
+        var done = false
+        book.forBeside(p, z) { n in
+            let site = book.sites[n], m = Int(site.machine)
+            guard m < w.staff.count else { return false }
+            guard w.staff[m].inside > 0 else { return false }
+            let at = find(site)
+            if at.here >= 0 { let s = slots[at.here]
+                if s.high, s.isManned, !s.pushed {
+                    guard s.crew < s.room, let q = seat(s) else { return false }
+                    slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; done = true; return true }
+                guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { return false } }
+            else if at.spare < 0 { return false }
+            // A climber on his way to the roof is not turned away because the ground floor of the same house is busy.
+            let to = p - site.pane.at.xy, near: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1
+            var side = near, room = seats(f, site, side, from: p)
+            if room == 0 { side = -near; room = seats(f, site, side, from: p) }
+            guard room != 0 else { return false }
+            let k = at.here >= 0 ? at.here : at.spare, ground = life.minds[i].post.y
+            take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; done = true; return true
+        }
+        return done
     }
 
     /// Everybody sent to a window goes there, and counts once they are at it.
@@ -250,9 +275,9 @@ final class Windows {
         if q == 0, holds(f, life, slots[k].lead, k, .hauled) == nil { slots[k].lead = Row(index: Int32(i), generation: c.generation[i]) }
         guard life.minds[i].clock & Self.there != 0 else { return }
         slots[k].fists += 1
-        // Beside the window they lean over to it.
-        let s = slots[k], along = SIMD2(-s.out.y, s.out.x) * s.side * (q == 1 ? 1 : -1)
-        f.turn(i, q == 2 ? -s.out : along * (s.stage == .hauling ? 1.2 : 0.6) - s.out, 0.3); c.posture[i] = q == 0 || q == 1 && s.stage == .hauling ? .striking : .climbing; c.stride[i] &+= q == 2 ? 500 : 1900
+        // Below the sill, arms over it, face to the wall.
+        let s = slots[k]
+        f.turn(i, -s.out, 0.4); c.posture[i] = .climbing; c.stride[i] &+= q == 2 ? 500 : 1900
     }
 
     private func leave(_ k: Int, _ step: UInt64) { slots[k].last = step; slots[k].victim = Row(); slots[k].lead = Row(); slots[k].clock = 0; slots[k].stage = .left; if slots[k].look == .whole || slots[k].car != 0 { free(k) } }
@@ -276,6 +301,8 @@ final class Windows {
                 // Boards across, and a shove for whoever still leans on them.
                 slots[k].look = .boarded; tally.boarded += 1
                 for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.minds[i].act == .window, Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { life.reel(f, i, 24); c.velocity[i] += s.out * 1.2 } }
+                // Upstairs the boards are laid and everybody hanging at that window lets go.
+                for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.isOnWall(f, i), !RoofView.isUp(c.goal[i]), Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { life.drop(f, i, .zero) } }
                 leave(k, f.step)
             } else if s.work >= Self.burst, life.cutCount < Life.maxCuts || car {
                 if car { w.movers.show(s.mover, s.flank, .broken) } else {
@@ -337,11 +364,12 @@ final class Windows {
         c.place[i] = Self.place(s.site, s.side, 0).xy
         life.dismiss(f, i); c.flags[i].remove(.limp); life.launch(f, i, s.out * 0.9 * f.traits[Int(c.kind[i].rawValue)].mass, 0.3)
     }
-    private static let aside: Float = 0.34
-
     /// Up in front of the wall, then over the sill. `u` from the ground outside to the room.
     private func climb(_ f: Frame, _ i: Int, _ s: Slot, _ u: Float) {
-        let c = f.c, up = min(1, u * 1.7), into = max(0, u * 1.7 - 0.7), far = s.high ? Self.hold : simd_dot(s.foot.xy - s.site.pane.at.xy, s.out), from = s.high ? s.site.pane.at.z - Self.hang : s.foot.z, p = s.site.point(far + (-0.24 - far) * into, s.high ? s.side * Self.aside * (1 - up) : 0)
+        let c = f.c, up = min(1, u * 1.7), into = max(0, u * 1.7 - 0.7), along = SIMD2(-s.out.y, s.out.x)
+        let seat = Self.place(s.site, s.side, 0), far = s.high ? Self.hold : simd_dot(s.foot.xy - s.site.pane.at.xy, s.out)
+        let from = s.high ? seat.z : s.foot.z, u0 = s.high ? simd_dot(seat.xy - s.site.pane.at.xy, along) : 0
+        let p = s.site.point(far + (-0.24 - far) * into, u0 * (1 - up))
         c.place[i] = p.xy; c.height[i] = from + (s.site.pane.at.z + 0.01 - from) * up; c.posture[i] = .climbing; c.stride[i] &+= 1500; c.velocity[i] = .zero
         f.turn(i, s.stage == .leaving ? s.out : -s.out, 1)
     }
@@ -381,7 +409,7 @@ final class Windows {
         guard work > 0 else { life.dismiss(f, i); w.goIn(i); if s.car != 0 { w.movers.back(s.mover) }; tally.saved += 1; after(f, w, k); return }
         let u = Float(work - Self.gripped) / Float(Self.over - Self.gripped), fall = min(1, max(0, Float(work - Self.over) / Float(Self.landed - Self.over)))
         // Out past whoever hangs beside the window, on the other side of it.
-        let off = s.high && !s.pushed ? -0.1 * s.side : 0, away = SIMD2(-s.out.y, s.out.x) * off * 4
+        let off = s.high && !s.pushed ? -0.08 * s.side : 0, away = SIMD2(-s.out.y, s.out.x) * off * 5
         if s.high, work >= Self.over {
             // Nothing below but the street.
             tally.hauled += 1; let q = s.site.point(Self.hold + 0.06, off); c.place[i] = q.xy; c.height[i] = q.z
