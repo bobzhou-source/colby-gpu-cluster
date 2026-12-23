@@ -34,7 +34,7 @@ final class WindowTests: XCTestCase {
             most = max(most, w.windows.broken)
             for i in 0..<w.store.rows where w.life.minds[i].act == .hauled && c.flags[i].contains(.alive) && c.posture[i] != .working {
                 if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 }
-                if c.home[i] != Store.none { out.insert(i); if c.posture[i] == .pinned { lying += 1 } } }
+                if c.home[i] != Store.none { out.insert(i); if c.posture[i] == .crawling { lying += 1 } } }
             for i in out where c.health[i] < 255 || c.infection[i] > 0 { wounded.insert(i) }
             if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
         }
@@ -57,7 +57,7 @@ final class WindowTests: XCTestCase {
             // The step after it hit the ground.
             for d in down where d.step == k - 1 && c.health[d.row] == 255 { unhurt += 1 }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.height[i] > -500 && c.kind[i] != .limb {
-                if w.life.minds[i].act == .hauled { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i]) } }
+                if w.life.minds[i].act == .hauled { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i] - BoxWorld.ground(c.place[i].x, c.place[i].y)) } }
             if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
         }
         let t = w.windows.tally; print("windows upstairs: \(t), \(landed) landed")
@@ -90,7 +90,8 @@ final class WindowTests: XCTestCase {
             while n < 4000, !hauled() { s.step(1); n += 1 }
             XCTAssertTrue(hauled())
             if asleep { w.wake(after: 5, input: SimInput(truth: s.t)); XCTAssertFalse(hauled()) } else {
-                var quiet = s; quiet.t.held = []; quiet.step(60, [.calm]); XCTAssertFalse(hauled()); XCTAssertEqual(w.windows.used, 0); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) }) }
+                var quiet = s, told = Set<Int>(); quiet.t.held = []; for k in 0..<Windows.most where w.windows.slots[k].told != .whole { told.insert(k) }
+                quiet.step(60, [.calm]) { _ in for case let .pane(k, _, look) in w.events where look == .whole { told.remove(k) } }; XCTAssertEqual(told, [], "still drawn broken"); XCTAssertFalse(hauled()); XCTAssertEqual(w.windows.used, 0); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) }) }
             XCTAssertEqual(residents(w), Array(repeating: 30, count: 40)) }
     }
 

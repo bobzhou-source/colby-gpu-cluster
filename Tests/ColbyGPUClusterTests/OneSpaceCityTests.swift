@@ -40,7 +40,8 @@ import simd
             for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isCar, !b.isStill else { continue }
                 cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; d0[b.id] = d < 0.01; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
                 if b.isBlocked { met += 1; waited = max(waited, Int(b.waited) / 30)
-                    if let i = (0..<w.store.rows).first(where: { c.place[$0] == b.stop && c.flags[$0].contains(.alive) }) { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")", default: 0] += 1 } } }
+                    var i = -1, near: Float = 1; for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { let l = simd_distance_squared(c.place[j], b.stop); if l < near { near = l; i = j } }
+                    if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")", default: 0] += 1 } } }
             for m in calm.movers where !m.isStill && (m.kind == .car || m.kind == .truck) { if let was = before[m.id] { let d = simd_distance(was, m.at); if d < 3 { free += d } }; before[m.id] = m.at }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
