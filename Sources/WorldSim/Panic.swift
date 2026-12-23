@@ -8,17 +8,19 @@ import VoxelEngine
 struct Dread: @unchecked Sendable {
     /// Cells of the horde count this far; people run from nearer than `heard` and lose no sleep over what is beyond `faint`.
     static let reach = 6, heard: Float = 18, faint: Float = 23, storeys: Float = 3.5
+    /// A horde this far below a roof is still in the street, not on the roof.
+    static let onTheRoof: Float = 1.2
     let low: SIMD2<Float>, width, depth: Int, cells: UnsafeMutablePointer<SIMD4<Float>>, isThere: Bool
 
     /// How far the horde is from `p`, and the way from it. One far below or above, at the foot of the roof or on another deck, is none.
-    @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float) -> (far: Float, away: SIMD2<Float>) {
-        guard isThere else { return (.infinity, .zero) }
+    @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float) -> (far: Float, away: SIMD2<Float>, high: Float) {
+        guard isThere else { return (.infinity, .zero, Dread.none) }
         let q = (p - low) / Life.mapCell, e = cells[min(depth - 1, max(0, Int(q.y))) * width + min(width - 1, max(0, Int(q.x)))]
-        guard e.w > Dread.none, abs(e.w - z) < Dread.storeys else { return (.infinity, .zero) }
+        guard e.w > Dread.none, abs(e.w - z) < Dread.storeys else { return (.infinity, .zero, Dread.none) }
         // Close up the nearest of them decides, further off all of them together.
         let d = p - SIMD2(e.x, e.y), far = simd_length(d), all = Frame.bearing(e.z)
         let near = max(0, 1 - far / 10), way = all * (1 - near) + (far > 0.1 ? d / far : all) * near, l = simd_length(way)
-        return (far, l > 0.05 ? way / l : all)
+        return (far, l > 0.05 ? way / l : all, e.w)
     }
     /// Fear, 0...255, of a horde this far off.
     static let none: Float = -9999
@@ -27,6 +29,14 @@ struct Dread: @unchecked Sendable {
 
 extension Frame {
     @inline(__always) static func bearing(_ a: Float) -> SIMD2<Float> { SIMD2(cos(a), sin(a)) }
+
+    /// Along the edge when the way off it points over the drop. Nobody chooses to go over.
+    @inline(__always) func alongEdge(_ p: SIMD2<Float>, _ z: Float, _ away: SIMD2<Float>) -> SIMD2<Float> {
+        let wall = ground.clearance(p, z)
+        guard wall.d < 0.9, simd_dot(away, wall.away) < 0, simd_length_squared(wall.away) > 1e-8 else { return away }
+        let along = SIMD2(-wall.away.y, wall.away.x)
+        return simd_normalize(along * (simd_dot(away, along) >= 0 ? 1 : -1) + wall.away * 0.3)
+    }
 
     /// Where to run: their own door when it is near and not past the horde, or else the place that lies best away from it.
     func haven(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ away: SIMD2<Float>) -> (goal: UInt16, seat: UInt16) {

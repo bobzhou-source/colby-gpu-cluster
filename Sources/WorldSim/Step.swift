@@ -181,8 +181,11 @@ extension Frame {
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
         if RoofView.isUp(c.goal[i]) {
             let up = dread.at(p, z)
-            // A horde at this height, on the wall or already up, is not something to sit through.
-            if up.far < Dread.heard { flags.remove(.lingering); posture = .running; return (up.away, trait.run) }
+            // The street under a low roof is not up here. Only a horde within reach of this floor.
+            if up.far < Dread.heard, abs(up.high - z) < Dread.onTheRoof {
+                flags.remove(.lingering); posture = .running
+                return (alongEdge(p, z, up.away), trait.run * (0.72 + 0.5 * vigour))
+            }
             return rooftop(i, p, z, ease, &flags, &posture)
         }
         let g = c.generation[i], terror = dread.at(p, z), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
