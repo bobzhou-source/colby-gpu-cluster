@@ -24,7 +24,7 @@ struct Mind {
 /// Anything that changes a second body runs on the calling thread in row order. Only tracing is shared out, in fixed chunks
 /// that write their own answers.
 final class Life {
-    static let crowdLimit = 48, maxRounds = 2048, maxCuts = 64, maxSquads = 512, strains = 1024, mapCell: Float = 4
+    static let crowdLimit = 48, maxRounds = 2048, maxCuts = 64, maxSquads = 2048, strains = 1024, mapCell: Float = 4
     let capacity: Int, minds: UnsafeMutablePointer<Mind>
     let rounds: UnsafeMutablePointer<Round>, strikes: UnsafeMutablePointer<Strike>, strain: UnsafeMutablePointer<Strain>
     var roundCount = 0, cutCount = 0
@@ -88,7 +88,7 @@ final class Life {
         if f.step % 4 == 0 { map.build(f, minds) }
         if f.step % 152 == 0, tally.horde > 0 { scout(f, w) }
         if !giants.isEmpty { stride(f, w) }
-        if armedCount > 0 { command(f); aim(f, w) }
+        if armedCount > 0 { command(f, w.sides); aim(f, w) }
         if roundCount > 0 { fly(f, w) }
         melee(f, w)
     }
@@ -98,7 +98,7 @@ final class Life {
         tumble(f, w)
         crumble(f, w)
         rest(f, w)
-        for k in 0..<min(cutCount, 6) { w.note(.edit(cuts[k].instance, cuts[k].edit)) }
+        for k in 0..<min(cutCount, 6) { w.note(.edit(cuts[k].instance, cuts[k].edit)); w.sides.wounded(cuts[k].instance, cuts[k].edit, f.step) }
         if cutCount > 0 { let n = min(cutCount, 6); for k in n..<cutCount { cuts[k - n] = cuts[k] }; cutCount -= n }
     }
 
@@ -196,6 +196,8 @@ final class Life {
         minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none
         // The bitten do not lie for long.
         minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
+        // Those who stand for a gigabyte are back within half a minute.
+        if w.sides.group(i, c.generation[i]) != nil { minds[i].rest = UInt16(450 + draw(f, i, 1) % 450) }
         // The blow that killed carries on through the body.
         c.velocity[i] = push * 1.6; c.lift[i] = simd_length(push) * 0.6
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
@@ -235,6 +237,7 @@ final class Life {
                 minds[i] = Mind(); minds[i].generation = g; minds[i].side = own; minds[i].turned = 1
                 f.settle(i); continue
             }
+            if let g = w.sides.group(i, c.generation[i]) { _ = w.sides.replace(w, i, g); continue }
             if c.home[i] == Store.none { tally.removed += 1; w.remove(f.id(i)); continue }
             tally.recovered += 1
             c.kind[i] = .civilian; c.health[i] = 255; c.infection[i] = 0; c.fear[i] = 0

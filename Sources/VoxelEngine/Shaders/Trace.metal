@@ -26,8 +26,8 @@ static inline bool sunPast(float3 p, constant Frame& F, device const Scene& S, f
   for (uint i = S.sunStart[k]; i < S.sunStart[k + 1]; i++) { uint id = S.sunList[i]; if (S.slots[id].low.z < highest && shades(id, S, p, F.sunRay.xyz)) return false; }
   return true; }
 bool sunReaches(float3 p, constant Frame& F, device const Scene& S) { return F.sunRay.w == 0 || sunPast(p, F, S, 1e9); }
-Found alongMirror(float3 p, constant Frame& F, device const Scene& S) {
-  Found best = {1e9, 0, 0, 0, 0}; float3 d = float3(-1, -1, RISE); uint k = directionCell(p, d.xy / RISE, F);
+Found alongMirror(float3 p, float limit, constant Frame& F, device const Scene& S) {
+  Found best = {limit, 0, 0, 0, 0}; float3 d = float3(-1, -1, RISE); uint k = directionCell(p, d.xy / RISE, F);
   for (uint i = S.mirrorStart[k]; i < S.mirrorStart[k + 1]; i++) { uint id = S.mirrorList[i]; if (S.slots[id].high.z > p.z && crossesBox(S.slots[id], p, d, best.t)) trySlot(id, S, p, d, 0, best); }
   return best; }
 Ray describe(Found f, device const Scene& S) {
@@ -65,6 +65,19 @@ static inline GroundHit groundAlong(float2 g, device const Scene& S) {
     } else above = false;
     float2 rest = q - float2(c); float run = min(rest.x, rest.y) + 1e-4; q -= run; s -= run * cell; c = int2(floor(q)); }
   return {-1e9, 0}; }
+
+// Water mirrors rock as one tone: its courses, repeated in the water, would rule it with lines.
+constant uint MIRRORED_ROCK = (1u << 24) | 0x5E646Bu;
+// The canyon is ground, not a model, so a mirrored ray has to be stopped by it here. Otherwise the water shows what lies behind the cliff.
+Ray rockAlongMirror(float3 p, float limit, device const Scene& S) {
+  int2 n = int2(S.landSize.xy); if (n.x == 0) return {0, 0, 0, 0};
+  float cell = 1 / S.land.z, t = 0; limit = min(limit, (S.land.w - p.z) / RISE); float2 q = (p.xy - S.land.xy) * S.land.z; int2 c = int2(floor(q));
+  for (int i = 0; i < 120; i++) { float2 rest = q - float2(c); bool alongX = rest.x <= rest.y; float run = (alongX ? rest.x : rest.y) + 1e-4;
+    q -= run; t += run * cell; c = int2(floor(q)); if (t >= limit || any(c < 0) || any(c >= n)) break;
+    float2 h = S.ground[c.y * n.x + c.x]; float z = p.z + t * RISE; uint face = alongX ? 1 : 2;
+    if (z < h.x - 0.04) return {MIRRORED_ROCK, FACE_NORMAL, -t, face};
+    if (z < h.y - 0.04) return {0, 0, -t, face}; } // the side of higher water
+  return {0, 0, 0, 0}; }
 
 static inline bool binOf(float2 p, constant Frame& F, thread uint& k) { int2 c = int2(floor((p - F.bins.xy) * F.bins.z)); if (any(c < 0) || c.x >= int(F.size.z) || c.y >= int(F.size.w)) return false; k = c.y * F.size.z + c.x; return true; }
 static inline Ray look(float2 pp, constant Frame& F, device const Scene& S) {

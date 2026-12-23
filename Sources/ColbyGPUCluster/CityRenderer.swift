@@ -4865,6 +4865,7 @@ enum CityWhyText {
     case let .resident(host): guard let node = scape.blocks.first(where: { $0.node.name == host })?.node, let memory = node.memoryMB, let total = memory.total else { return nil }
       func gb(_ mb: Int) -> Int { Int((Double(mb) / 1024).rounded()) }
       return "Resident of \(host) · 1 of its \(gb(total)) GB of memory" + (memory.allocated.map { " · \(gb($0)) GB allocated" } ?? "")
+    case let .fighter(f): return f.text
     case .worksGate: guard let first = frame.cpuPending.first else { return "Works Gate · no CPU jobs queued" }
       let count = frame.cpuPending.count
       return "\(count) CPU \(count == 1 ? "job" : "jobs") queued · \(first.reason)"
@@ -5092,6 +5093,7 @@ extension CityRenderer {
     guard compact else { return node.name }
     if let trouble = trouble(node) { return "\(node.name)  \(trouble)" }
     return free > 0 && !plot.isCivic ? "\(node.name)  \(free) free" : node.name }
+  private static let labelPointer: CGFloat = 6
   private func drawLabels(_ overlay: CanvasInk, _ pass: Pass, avoiding exclusionRects: [CGRect]) { let scale = pass.camera.scale, viewport = pass.visible
     let compact = pass.opacity < 0.5
     let screen = region(0, 0, viewport.width * scale, viewport.height * scale).cityInset(5), rasterScale = max(1, overlay.displayScale.rounded(.up))
@@ -5124,8 +5126,19 @@ extension CityRenderer {
       let minimum = SiteState.compactNameScale, factor = minimum + (1 - minimum) * pass.opacity
       let size = CGSize(width: (plate.size.width * factor).rounded(), height: (plate.size.height * factor).rounded())
       func spot(_ dx: CGFloat, _ dy: CGFloat) -> CGRect { region((foot.x - size.width * 0.5 + dx).rounded(), (foot.y + dy).rounded(), size.width, size.height) }
-      var best: CGRect?
-      if !compact { best = spot(0, 2) } else {
+      var best: CGRect?, tip: CGPoint?
+      if !compact {
+        // Close in, neighbours stand shoulder to shoulder: the name hangs over its own roof and points at it. When the
+        // roof is out of view or taken, it slides down the front of the same building.
+        let roof = drawnBuildingSolids(for: plot).max { $0.maxZ < $1.maxZ }.map { Iso.project($0.footprint.cityCenter.x, $0.footprint.cityCenter.y, max(z, $0.maxZ)) } ?? Iso.project(plot.middle, z)
+        let top = pass.camera.apply(roof), base = pass.camera.apply(Iso.project(plot.middle, z)), reach = Self.labelPointer
+        let first = max(top.y, screen.minY + size.height + reach)
+        for step in 0..<6 where best == nil && first <= max(top.y, base.y) {
+          let y = (first + (max(first, base.y) - first) * CGFloat(step) / 5).rounded(), x = top.x + (base.x - top.x) * CGFloat(step) / 5
+          let left = min(max((x - size.width / 2).rounded(), screen.minX), screen.maxX - size.width), frame = region(left, y - reach - size.height, size.width, size.height)
+          guard x > frame.minX + 6, x < frame.maxX - 6, screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
+          (best, tip) = (frame, xy(x, y)) }
+      } else {
         let ground = grounds[own], others = grounds.filter { $0.key != own }.values, step = size.height * 0.75
         var score = CGFloat.infinity
         for row in -5...2 { for column in -2...2 {
@@ -5137,6 +5150,7 @@ extension CityRenderer {
           if cost < score { (best, score) = (frame, cost) } } } }
       guard let frame = best, screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { continue }
       reserved.append(frame.padded(compact ? 3 : 6, compact ? 2 : 3))
+      if let tip { layer.pixels(Paint.paper.color.opacity(0.94)) { $0.addLines([xy(tip.x - 4, frame.maxY - 1), xy(tip.x + 4, frame.maxY - 1), tip]); $0.closeSubpath() } }
       layer.draw(plate.image, in: frame, interpolation: compact ? .low : .none) } }
 
   func drawWhyBubble(context: inout CityInk, text: String, at anchor: CGPoint, size: CGSize, avoiding hud: [CGRect], opacity: Double = 1, pointer: Bool = false) {
@@ -5246,6 +5260,12 @@ enum CityHitTarget: Equatable {
   case ferryPier, ferryTicketBooth, abyssMonolith, fantasy(CityFantasyKind), meteor(String)
   /// One of the simulated people, by the host whose memory they stand for.
   case resident(String)
+  /// A zombie or a soldier, by the job whose gigabytes they stand for.
+  case fighter(Fighter)
+  struct Fighter: Equatable { let job, host: String?, waits: Bool, gigabytes, perBody: Int, mine: Bool
+    var text: String { let whose = mine ? "your job" : "somebody else's job", name = job.map { "\(whose) \($0)" } ?? "jobs the hub did not name"
+      return (waits ? "Soldier · \(name) \(job == nil ? "wait" : "waits") for \(gigabytes) GB" : "Zombie · \(name) holds \(gigabytes) GB\(host.map { " on \($0)" } ?? "") and does not use it")
+        + (perBody > 1 ? " · one figure for \(perBody) GB" : " · one figure for each GB") } }
   var plotID: String? { switch self {
     case let .plot(id), let .civicIsland(id): id
     default: nil } } }
