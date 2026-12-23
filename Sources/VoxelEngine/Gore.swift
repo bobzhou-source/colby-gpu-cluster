@@ -164,7 +164,7 @@ public final class Gore: @unchecked Sendable {
             e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0)
             func paint(_ mode: Float, since: Double, group: Int = 0, count: Int) { guard count > 0 else { return }; see.span = SIMD4(Float(since - epoch), base.x, base.y, mode); see.ring = SIMD4(UInt32(total) % 8000, UInt32(Self.stains), UInt32(group), UInt32(count)); e.setVertexBuffer(lying, offset: 0, index: 3)
                 e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setFragmentBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count) }
-            let lain = min(stainHead, Self.stains)
+            let lain = min(total, Self.stains)
             if let wiped { e.setRenderPipelineState(wiping); e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setVertexBuffer(wiped.0, offset: wiped.1, index: 3); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: stale.count) }
             e.setRenderPipelineState(staining); if all { paint(3, since: c.time, count: lain); continue }; if !stale.isEmpty { paint(0, since: c.time, count: lain) }
             paint(1, since: before, count: new); for (k, since) in turns { paint(2, since: since, group: k, count: Self.stains / 8) } } }

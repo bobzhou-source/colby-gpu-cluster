@@ -74,5 +74,8 @@ final class GoreTests: XCTestCase {
         for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture, marked = changed(kept, empty); XCTAssertGreaterThan(marked, 300); XCTAssertGreaterThan(gore.counts.stains, 60)
         for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(0) }; s.camera = home; for _ in 0..<80 { s.frame(0) }; let back = s.picture
         gore.sleep(); s.frame(0); let anew = s.picture
+        if let dir = ProcessInfo.processInfo.environment["CGC_GORE_DUMP"] { for (n, p) in [("kept", kept), ("anew", anew), ("back", back), ("empty", empty)] { try p.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dir)/\(n).bgra")) } }
+            var diffs: [Int] = []; for i in kept.indices where kept[i] != anew[i] { let a = kept[i], b = anew[i]; diffs.append([UInt32(0), 8, 16].map { abs(Int(a >> $0 & 255) - Int(b >> $0 & 255)) }.max()!) }
+            print("DUMP marked \(marked) diffs \(diffs.count) big \(diffs.filter { $0 > 1 }.count)") }
         XCTAssertLessThan(changed(kept, anew), marked / 20, "painted once and painted afresh"); XCTAssertLessThan(changed(back, anew), marked / 40, "after a pan") }
 }
