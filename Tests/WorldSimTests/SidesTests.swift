@@ -148,10 +148,13 @@ final class SidesTests: XCTestCase {
     }
 
     func testAWarmStepWithBothSidesAllocatesNothing() throws {
-        let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t)
-        t.held = [.init(job: 1, machine: doors[0], gigabytes: 300, mine: false), .init(job: 2, machine: doors[5], gigabytes: 60, mine: true)]; t.waiting = [.init(job: 3, gigabytes: 200, mine: true)]
-        let input = SimInput(truth: t); run(w, box, input, 1500)
-        XCTAssertEqual(try Allocations.count { for _ in 0..<600 { w.step(input) } }, 0)
+        // Several doors: what grows does so only in some fights.
+        for (one, other) in [(0, 5), (2, 7), (6, 1), (11, 3)] {
+            let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t)
+            t.held = [.init(job: 1, machine: doors[one % doors.count], gigabytes: 300, mine: false), .init(job: 2, machine: doors[other % doors.count], gigabytes: 60, mine: true)]; t.waiting = [.init(job: 3, gigabytes: 200, mine: true)]
+            let input = SimInput(truth: t); run(w, box, input, 1500)
+            XCTAssertEqual(try Allocations.count { for _ in 0..<600 { w.step(input) } }, 0, "doors \(one) and \(other)")
+        }
     }
 
     /// Through the driver, on bricks: the fight's hole is mended, the hole the app shows stays, and a click finds the job.
