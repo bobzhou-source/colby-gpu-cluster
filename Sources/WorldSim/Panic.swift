@@ -62,6 +62,8 @@ extension CrowdWorld {
         for k in staff.indices { n.hidden += max(0, staff[k].inside - staff[k].atWork) }
         for i in 0..<store.rows where c.flags[i].contains(.alive) && Life.isPerson(c.kind[i]) && !traits[Int(c.kind[i].rawValue)].infected && c.infection[i] == 0 {
             let post = c.posture[i]; guard post != .working, post != .dead, post != .down, post != .rising, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) else { continue }
+            // Up on a roof the horde has not come up to they keep down instead of running.
+            if RoofView.isUp(c.goal[i]), roofs.view.horde[RoofView.roof(c.goal[i])] == 0 { continue }
             var best = horde[0], far = Float.infinity; let p = c.place[i]
             for z in horde { let d = simd_distance_squared(SIMD2(z.x, z.y), p) + (abs(z.z - c.height[i]) < Dread.storeys ? 0 : 1e6); if d < far { far = d; best = z } }
             far = far.squareRoot(); let to = SIMD2(best.x, best.y) - p, v = c.velocity[i]
