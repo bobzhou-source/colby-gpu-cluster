@@ -2947,18 +2947,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
       guard crew.role.isVehicle, crew.air == nil, !wrecked.contains(crew.id) else { return nil }
       let p = crew.position(world.alpha)
-      var h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
-      // At alpha zero this is still the incoming pose, even when the controller
-      // has already moved to the next leg. Turn with the vehicle, not a tick early.
-      if crew.prevS == 0, crew.s > 0, world.alpha < 1 {
-        let returning = crew.phase == .returning
-        let index = crew.edge + (returning ? 1 : -1)
-        if crew.route.indices.contains(index), crew.route[index].length > 0 {
-          let prior = crew.route[index]
-          let incoming = returning ? prior.end.cityUnit(to: prior.start) : prior.tangent(prior.length)
-          h = incoming.turning(to: h, alpha: world.alpha)
-        }
-      }
+      // The heading follows the station it is drawn at, so it matches the way it moved this frame even across a corner.
+      let h = crew.lane.tangent(crew.prevS + (crew.s - crew.prevS) * world.alpha)
       let parked = crew.phase == .idle || crew.phase == .onScene || crew.phase == .working
       let status = crew.phase == .idle ? "In compound" : crew.phase == .returning ? "Returning to compound" : parked ? "On scene" : "Responding"
       return Car(id: crew.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
