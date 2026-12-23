@@ -50,10 +50,12 @@ final class WindowTests: XCTestCase {
 
     /// Up at the first floor one climbs, and whoever is pulled out up there really falls: seen in the air, hurt on the ground, still one of the town.
     func testWhoeverIsPulledOutUpstairsFallsAndIsHurt() {
-        let s = fight(sill: 2.1), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40); var hung = 0, stuck = 0, flying = Set<Int>(), landed = 0, unhurt = 0, low: Float = 9
+        let s = fight(sill: 2.1), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40); var hung = 0, stuck = 0, flying = Set<Int>(), down: [(row: Int, step: Int)] = [], landed = 0, unhurt = 0, low: Float = 9
         s.step(5400) { k in
             for n in 0..<Windows.most where w.windows.slots[n].stage == .falling { let i = Int(w.windows.slots[n].victim.index); if c.height[i] > 0.5 { flying.insert(i) } }
-            for i in flying where c.height[i] < 0.4 && c.flags[i].isDisjoint(with: [.airborne, .limp]) { flying.remove(i); landed += 1; if c.health[i] == 255 { unhurt += 1 } }
+            for i in flying where c.height[i] < 0.4 && c.flags[i].isDisjoint(with: [.airborne, .limp]) { flying.remove(i); landed += 1; down.append((i, k)) }
+            // The step after it hit the ground.
+            for d in down where d.step == k - 1 && c.health[d.row] == 255 { unhurt += 1 }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.height[i] > -500 && c.kind[i] != .limb {
                 if w.life.minds[i].act == .hauled { if c.height[i] > 1 { hung += 1 }; if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 } } else if c.home[i] != Store.none { low = min(low, c.height[i]) } }
             if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
