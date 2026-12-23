@@ -27,20 +27,29 @@ import simd
         let busiest = w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4)
         for k in busiest { let at = w.spots[w.staff[k].door].at
             print("WINDOW \(w.staff[k].inside) inside machine \(k), door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
-        let homes = w.residency()
-        for k in homes.indices.filter({ homes[$0].roof > 0 && w.staff[$0].door >= 0 }).sorted(by: { homes[$0].roof > homes[$1].roof }).prefix(2) {
-            let door = w.spots[w.staff[k].door].at
-            var all: [(n: Int, s: Site, at: SIMD3<Float>, room: Int, dz: Float)] = []
-            for (n, s) in w.windows.book.sites.enumerated() where Int(s.machine) == k {
-                let p = s.point(1.2), g = w.frame.solids.support(p).z
-                guard s.pane.at.z - g > Windows.upstairs else { continue }
-                let room = [Float(1), -1].map { side in w.windows.seats(w.frame, s, side, from: SIMD2(p.x, p.y)).nonzeroBitCount }.max()!
-                all.append((n, s, SIMD3(p.x, p.y, g), room, abs(g - door.z)))
-            }
-            let cand = all.filter { $0.dz < 4 && $0.room >= 2 }.sorted { $0.dz < $1.dz }
-            print("WINDOW machine \(k): \(homes[k].roof) on its roof, \(w.staff[k].inside) inside, door \(door); \(all.count) high windows, \(cand.count) at its base with 2+ seats\(cand.first.map { ", wall \($0.s.pane.at) to \($0.at) room \($0.room)" } ?? "")")
-            life.play(.outbreak(at: cand.first?.at ?? door, count: 60))
+        // Where the way up to people on a roof leads past a window somebody can break: the foot with most such windows, per machine.
+        var walls = Walls(); for _ in 0..<max(1, w.roofs.pieces) { walls.look(w.frame, w) }
+        let homes = w.residency(); var best: [Int: (foot: SIMD3<Float>, room: Int)] = [:], tried: [Int: (feet: Int, beside: Int, usable: Int)] = [:]
+        for foot in walls.feet {
+            var top: Float?, home = -1
+            for far: Float in [0.6, 1, 1.5, 2, 2.4] where top == nil {
+                let n = w.footing.highNode(w.frame.ground.cellOf(foot.at + foot.into * far)); guard n >= 0, let piece = w.roofs.piece(n) else { continue }
+                top = Float(w.frame.ground.z[n]); home = w.roofs.home(piece) }
+            guard let top else { continue }
+            var beside = 0, room = 0, z = foot.z + Life.storey
+            while z < top {
+                w.windows.book.forBeside(foot.at, z) { k in
+                    let site = w.windows.book.sites[k]; beside += 1
+                    if w.staff[Int(site.machine)].inside > 0, [Float(1), -1].contains(where: { w.windows.seats(w.frame, site, $0, from: foot.at) != 0 }) { room += 1 }
+                    return false }
+                z += Life.storey }
+            var t = tried[home] ?? (0, 0, 0); t.feet += 1; if beside > 0 { t.beside += 1 }; if room > 0 { t.usable += 1 }; tried[home] = t
+            if room > (best[home]?.room ?? 0) { best[home] = (SIMD3(foot.at.x, foot.at.y, foot.z), room) }
         }
+        for k in homes.indices where homes[k].roof > 0 {
+            let own = w.windows.book.sites.filter { Int($0.machine) == k }, t = tried[k] ?? (0, 0, 0)
+            print("WINDOW machine \(k): \(homes[k].roof) on its roof, \(own.count) windows; \(t.feet) places to climb from, \(t.beside) past a window, \(t.usable) past one that can be broken") }
+        for (k, b) in best.sorted(by: { $0.value.room > $1.value.room }).prefix(2) { print("WINDOW outbreak below the roof of \(k) at \(b.foot)"); life.play(.outbreak(at: b.foot, count: 60)) }
 
         func picture(_ s: Windows.Slot, _ name: String) throws {
             feeder.step(input(t)); stage.apply(feeder.take())
