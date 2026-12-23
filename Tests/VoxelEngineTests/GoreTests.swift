@@ -74,6 +74,11 @@ final class GoreTests: XCTestCase {
         for i in 0..<30 { gore.add([Burst(.spray, at: SIMD3(Float(i % 6) - 3, 5, 0.6), along: SIMD3(1, 0.3, 0)), Burst(.pool, at: SIMD3(Float(i % 5) - 2, 6, 0.4))], at: s.time, over: 0.03); s.frame(1.0 / 30) }
         for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture, marked = changed(kept, empty); XCTAssertGreaterThan(marked, 300); XCTAssertGreaterThan(gore.counts.stains, 60)
         for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(1.0 / 60) }
+        // Blood stays where it fell as the view slides over more than a layer width: at every stop what is kept must match a fresh paint there.
+        var stops: [(CGFloat, CGFloat, [UInt32])] = []
+        for i in 1...30 { let w = home.translation.width + CGFloat(i * 10), h = home.translation.height - CGFloat(i * 4); s.camera.translation.width = w; s.camera.translation.height = h; s.frame(1.0 / 60)
+            if i % 5 == 0 { s.settle(); stops.append((w, h, s.picture)) } }
+        for (w, h, seen) in stops { s.camera.translation.width = w; s.camera.translation.height = h; gore.sleep(); s.frame(0); XCTAssertLessThan(far(seen, s.picture) / max(1, marked), 6, "slid to \(Int(w - home.translation.width)) points") }
         s.camera = home; s.settle(); let back = s.picture
         gore.sleep(); s.frame(0); let anew = s.picture, fresh = changed(anew, empty); XCTAssertGreaterThan(fresh, 300)
         XCTAssertLessThan(far(kept, anew) / max(1, marked), 6, "painted once and painted afresh")

@@ -90,7 +90,8 @@ import simd
             let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, lying = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && (c.posture[$0] == .dead || c.posture[$0] == .down) }.map { c.place[$0] }
             func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>, _ r: Float = reach) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < r } }
             var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(open)
-            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), crush = close(sick, p, 1.5).count + close(lying, p, 1.5).count, score = Float(min(12, close(seen, p).count) + 4 * min(12, both) - 2 * max(0, crush - 6)); if score > best?.score ?? -.infinity { best = (p, score) } }
+            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), crush = close(sick, p, 1.5).count + close(lying, p, 1.5).count, bodies = close(lying, p).count
+                let score = Float(min(12, close(seen, p).count) + 4 * min(12, both) - 3 * max(0, crush - 4)) - 1.5 * Float(bodies); if score > best?.score ?? -.infinity { best = (p, score) } }
             guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = there.reduce(.zero, +) / Float(there.count)
             mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
         func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))

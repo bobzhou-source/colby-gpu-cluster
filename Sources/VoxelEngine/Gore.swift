@@ -89,7 +89,10 @@ public final class Gore: @unchecked Sendable {
     /// What happened in one step, drawn from `time` on, spread over `duration`. From any thread.
     public func add(_ bursts: [Burst], at time: Double, over duration: Double) { guard !bursts.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
-        var made: [(GoreThrow, Double)] = []; for b in bursts { seed &+= 0x9E37_79B9; let start = time + duration * Double(seed >> 8 & 0xFFFF) / 65536; for (t, delay) in Self.throws(b, seed) { made.append((t, start + Double(delay))) } }
+        // Pools that touch in one step become one bigger pool, so a burst of them reads as a soaked patch and not as copies of one blot.
+        var merged: [Burst] = []; for b in bursts { if b.kind == .pool, let k = merged.firstIndex(where: { $0.kind == .pool && $0.dark == b.dark && abs($0.at.z - b.at.z) < 0.6 && simd_length(SIMD2(($0.at.x - b.at.x) * 5.5, ($0.at.y - b.at.y) * 3.4)) < 15 * ($0.force + b.force) * 0.8 }) {
+                let w1 = merged[k].force * merged[k].force, w2 = b.force * b.force, d = simd_length(SIMD2((merged[k].at.x - b.at.x) * 5.5, (merged[k].at.y - b.at.y) * 3.4)) / 5.5; merged[k].at = (merged[k].at * w1 + b.at * w2) / (w1 + w2); merged[k].force = min(4, max(merged[k].force, b.force) + 0.45 * d / 15) } else { merged.append(b) } }
+        var made: [(GoreThrow, Double)] = []; for b in merged { seed &+= 0x9E37_79B9; let start = time + duration * Double(seed >> 8 & 0xFFFF) / 65536; for (t, delay) in Self.throws(b, seed) { made.append((t, start + Double(delay))) } }
         // A siege throws more than anyone can see: every throw of a crowded step gives up the same share.
         // What starts out of sight throws nothing but its stains, and the middle of the picture goes first.
         var want = [0, 0, 0], marks = 0; for i in made.indices { let t = made[i].0; if let eye, t.bit != .tracer { let p = projected(SIMD3(t.at.x, t.at.y, t.at.z) / 36), half = (eye.high - eye.low) / 2, off = simd_abs(p - eye.low - half); if off.x > half.x + 25 || off.y > half.y + 25 { made[i].0.ring.y = 0 } else if made.count > 60, t.bit.ring < 2 { made[i].0.ring.y = min(t.ring.y, max(1, UInt32(Float(t.ring.y) * (1 - 0.6 * min(1, simd_length(off / half)))))) } }
@@ -189,7 +192,8 @@ public final class Gore: @unchecked Sendable {
         var shownLights: [(score: Float, light: GoreL)] = []
         for g in groups { let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)); if left <= 0 { continue }
             let off = projected(g.at * 36) - mid, score = simd_length(off) - g.reach * px * 0.3; if score > reach + 400 { continue }
-            shownLights.append((score, GoreL(from: SIMD4(g.at * 36, 0), colour: g.colour * (left * min(2.2, g.strength)), r: g.reach))) }
+            let far = 1 + 1.4 * min(1, max(0, (view.target.z - 0.42) / 0.2))
+            shownLights.append((score, GoreL(from: SIMD4(g.at * 36, 0), colour: g.colour * (left * min(2.2, g.strength) * (1 + 0.4 * (far - 1))), r: min(Self.wide, g.reach * far)))) }
         shownLights.sort { $0.score < $1.score }; shown = shownLights.prefix(Self.most).map(\.light)
         if !shown.isEmpty { e.setRenderPipelineState(glowing); e.setVertexBytes(&view, length: MemoryLayout<View>.stride, index: 4); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
     private func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 1) }
@@ -229,8 +233,8 @@ extension Gore {
             put(.flash, 1, way, 0, spread: 0, size: (3.4, 4.8), life: 0.1, last: 2.7 * unit, (0xFFD27A, 0xFFD27A)); if length > 0.8 { put(.tracer, 1, way, 60, spread: 0, size: (1.4, 1.4), life: length / 60, (0xFFF0B4, 0xFFF0B4)) }
             puff(1, way + up * 0.2, 1.1, spread: 0.3, 1.8, 6, life: 1.1, rise: 0.35, (0xD6D2CA, 0xB4B0AA))
         case .casing: put(.chip, 1, way, length, spread: 0.12, size: (1.1, 1.5), life: 18, last: 8, (0xE2B34C, 0xB07F2C))
-        case .stone: put(.chip, 5 * k, b.normal + up * 0.3, 2.6, spread: 0.75, size: (1, 2.4), life: 6, last: 8, chips, flags: T.borrows, lift: 0.05); puff(2, b.normal, 1.3, spread: 0.5, 2, 8, life: 0.75, rise: 0.15, dust, lift: 0.05); lay(.pock, 1.5, 2.6, -b.normal, (0x26221F, 0x26221F), lift: 0.12)
-        case .wood: put(.chip, 6 * k, b.normal + up * 0.4, 2.8, spread: 0.8, size: (1, 2.6), life: 8, last: 7, (0xC79A5C, 0x8E6535), lift: 0.05); puff(1, b.normal, 0.9, spread: 0.4, 1.5, 5, life: 0.5, (0xC9A97C, 0xB08E60), lift: 0.05); lay(.pock, 1.3, 2.2, -b.normal, (0x2A1B10, 0x2A1B10), lift: 0.12)
+        case .stone: put(.chip, 5 * k, b.normal + up * 0.3, 2.6, spread: 0.75, size: (1, 2.4), life: 6, last: 8, chips, flags: T.borrows, lift: 0.05); puff(2, b.normal, 1.3, spread: 0.5, 2, 8, life: 0.75, rise: 0.15, dust, lift: 0.05); lay(.pock, 1.2, 3.4, -b.normal, (0x26221F, 0x26221F), lift: 0.12)
+        case .wood: put(.chip, 6 * k, b.normal + up * 0.4, 2.8, spread: 0.8, size: (1, 2.6), life: 8, last: 7, (0xC79A5C, 0x8E6535), lift: 0.05); puff(1, b.normal, 0.9, spread: 0.4, 1.5, 5, life: 0.5, (0xC9A97C, 0xB08E60), lift: 0.05); lay(.pock, 1.0, 2.8, -b.normal, (0x2A1B10, 0x2A1B10), lift: 0.12)
         case .metal: let back = way - 2 * simd_dot(way, b.normal) * b.normal
             put(.spark, 8 * k, b.normal * 0.6 + back, 4.2, spread: 0.6, size: (1, 1.4), life: 0.45, last: 7, (0xFFE08A, 0xFFAE42), lift: 0.05); put(.flash, 1, .zero, 0, spread: 0, size: (1.6, 2.2), life: 0.05, last: 1.1 * unit, (0xFFD890, 0xFFD890), lift: 0.06)
             if seed & 3 == 0 { put(.tracer, 1, back + up * 0.2, 60, spread: 0.2, size: (1, 1), life: 0.09, (0xFFDD90, 0xFFDD90), lift: 0.05) }; lay(.pock, 1, 1.8, -b.normal, (0x1C2026, 0x1C2026), lift: 0.12)

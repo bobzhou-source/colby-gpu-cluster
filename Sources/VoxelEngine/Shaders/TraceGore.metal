@@ -76,7 +76,7 @@ vertex GoreV goreCorner(uint v [[vertex_id]], uint i [[instance_id]], constant F
   GoreV o = {}; o.at = float4(-2, -2, 0, 1); GoreBit b = bits[V.ring.x + (V.ring.z + i) % V.ring.y]; float a = V.time.x - b.from.w, life = b.last.w; if (a < 0 || a >= life || b.rest.w <= 0) return o;
   uint kind = b.look.y; if (kind <= SPARK && crowdHash(b.look.z + 77) < ramp(2, 4, V.target.z * TEXELS / 5.5)) return o; // thinned out with distance, before all of them are left away
   float cell = V.target.w, u = a / life, size = b.rest.w, unit = 5.5 / TEXELS; float3 p = gorePlace(b, a, V), q = p; if (kind < PUFF || kind == TRACER) q = gorePlace(b, max(0.0, a - (kind == TRACER ? 0.05 : kind == SPARK ? 0.045 : 0.028)), V);
-  if (kind == PUFF || kind == FIRE) size = mix(size, as_type<float>(b.look.w), 1 - (1 - u) * (1 - u)) * 2;
+  if (kind == PUFF || kind == FIRE) size = mix(size, as_type<float>(b.look.w), 1 - (1 - u) * (1 - u)) * 2 * (1 + 1.2 * ramp(0.42, 0.62, V.target.z));
   float2 h = projectWorld(p), t = projectWorld(q), pad; float r = max(size * 0.5 * unit, 0.5 * cell); if (r < cell) { h = (floor(h / cell) + 0.5) * cell; t = (floor(t / cell) + 0.5) * cell; r = 0.55 * cell; }
   o.s = p.z / RISE; o.r = r; o.age = u; o.kind = kind; o.seed = b.look.z; o.head = h; o.tail = t; pad = r + cell;
   if (kind == MUZZLE) { float2 way = projectWorld(p + b.speed.xyz * 10) - projectWorld(p); o.tail = length(way) > 1e-3 ? normalize(way) : 0; pad = r * 5 + cell; t = h; }
@@ -143,14 +143,19 @@ fragment GoreK goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]],
   float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE); if (abs(dot(p - in.foot, in.n)) > 2.5) return none;
   // Whole texels, like everything else here.
   float3 d = floor(p - in.n * 0.01) + 0.5 - in.foot; d -= in.n * dot(d, in.n); float3 side = cross(in.n, in.way); float a = dot(d, in.way), b = dot(d, side), r = in.r, far = length(d), grain = goreCell(float2(a, b), in.seed), tone = 0.93 + 0.1 * grain, alpha = 0.84, soft = 0; bool in1 = false, halo = false; float3 rgb = in.colour;
-  if (in.kind == SPOT) { float w = length(float2(a / (1 + in.stretch), b)); in1 = w < r - 0.8 * grain; halo = w < r + 1.5; }
-  else if (in.kind == POOL) { float g = atan2(b, a), s = float(in.seed & 255), lobes = 0.84 + 0.1 * sin(3 * g + s) + 0.07 * sin(5 * g + s * 1.7), edge = r * lobes; bool rim = in.done && far > edge - 2; // a rim dries on it once it has stopped
-    float prev = in.before * lobes - max(0.7 * grain, 2.0), stop = edge - (in.done ? 0.7 * grain : max(0.7 * grain, 2.0)); in1 = far < stop && far >= prev; halo = in.done && far < edge + 2.5 * grain && far > edge - 2; if (rim) tone *= 0.84; else if (goreCell(d.xy / float2(3, 1.5), in.seed + 5) > 0.9) tone = 1.2; } // only the ring since the last turn, so no texel is painted twice
-  else if (in.kind == SPATTER) { if (in.share < 0.5) { b = 0; a = far; } float reach = r * 2.2, w = length(float2((a - 0.12 * r) / 1.3, b)); in1 = in.share < 0.5 ? far < r * 0.42 - 0.8 * grain : w < r * 0.4 - 0.8 * grain; halo = w < r * 0.4 + 1.5; soft = 0.55 * (1 - ramp(0.45, 1.1, in.share < 0.5 ? far / r : length(float2((a - 0.5 * r) / 1.4, b)) / r));
-    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, b); if (!in1 && a > -0.3 * r && a < reach && abs(b) < 0.3 * r + 0.6 * max(0.0, a)) { float g = 4.6; float2 id = floor(q / g); float x = goreCell(id, in.seed), z = goreCell(id, in.seed + 7); float2 e = q - (id + 0.5) * g; e.x *= 0.7; in1 = x < 0.62 * (1 - a / reach) && length(e) < g * (0.22 + 0.3 * z); } }
+  float s0 = crowdHash(in.seed + 101), s1 = crowdHash(in.seed + 733), s2 = crowdHash(in.seed + 1619);
+  if (in.kind == SPOT) { float asp = 0.68 + 0.8 * s0, g = atan2(b, a * asp), lobes = 0.8 + 0.22 * sin(2 * g + s1 * 6.283) + 0.12 * sin(3 * g + s2 * 6.283), rr = length(float2(a / (asp * (1 + in.stretch)), b * asp)) / max(0.35, lobes); in1 = rr < r - (0.4 + 1.3 * s1) * grain; halo = rr < r + 1.5; }
+  else if (in.kind == POOL) { // a puddle: oval in its own random direction, lobed and frayed by two grains; overlaps simply become one darker pool
+    float asp = 0.72 + 0.62 * s0, g = atan2(b / asp, a * asp), lobes = 0.74 + 0.17 * sin(2 * g + s1 * 6.283) + 0.12 * sin(3 * g + s2 * 6.283) + 0.06 * sin(5 * g + (s0 + s1) * 6.283), ee = length(float2(a / asp, b * asp)), fray = (0.6 + 1.2 * s2) * grain, edge = r * lobes - fray, edge0 = in.before * lobes - fray; bool rim = in.done && ee > edge - 2;
+    float prev = edge0 - max(0.7 * grain, 2.0), stop = edge - (in.done ? 0.7 * grain * (1 - s1) : max(0.7 * grain, 2.0)); in1 = ee < stop && ee >= prev; halo = in.done && ee < edge + 2.5 * grain && ee > edge - 2; tone = 0.84 + 0.07 * grain; alpha = 0.88; if (rim) tone *= 0.92; }
+  else if (in.kind == SPATTER) { // a thrown spatter: its reach, width, wobble and drops all come from its seed
+    if (in.share < 0.5) { b = 0; a = far; } float reach = r * (1.8 + 1.6 * s0), wid = 0.28 + 0.24 * s1, wob = in.share < 0.5 ? 0 : 0.2 * r * sin(a * 0.8 / max(1.0, r) + s0 * 6.283) * smoothstep(0.0, r * 0.4, a), bb = b - wob, w = length(float2((a - 0.12 * r) / (1.15 + 0.7 * s0), bb)); in1 = in.share < 0.5 ? far < r * (0.36 + 0.12 * s2) - 0.8 * grain : w < r * wid - 0.8 * grain; halo = w < r * wid + 1.5; soft = 0.55 * (1 - ramp(0.45, 1.1, in.share < 0.5 ? far / r : length(float2((a - 0.5 * r) / 1.4, bb)) / r));
+    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, bb); if (!in1 && a > -0.3 * r && a < reach && abs(bb) < r * wid + 0.6 * max(0.0, a)) { float g = 3.2 + 2.8 * s2; float2 id = floor(q / g); float x = goreCell(id, in.seed), z = goreCell(id, in.seed + 7); float2 e = q - (id + 0.5) * g; e.x *= 0.65 + 0.3 * s1; in1 = x < (0.45 + 0.35 * s0) * (1 - a / reach) && length(e) < g * (0.16 + 0.36 * z); } }
   else if (in.kind == SMEAR) { in1 = a > -r && a < in.stretch + r && abs(b) < r * (0.65 + 0.35 * goreCell(float2(a / 4, 0), in.seed)) && goreCell(float2(a / 7, b), in.seed + 3) > 0.3; alpha = 0.85; }
-  else if (in.kind == SCORCH) { float w = far / r + 0.25 * (goreCell(d.xy / 5, in.seed) - 0.5); in1 = grain < 1.25 * (1 - ramp(0.3, 1, w)); alpha = 0.4 + 0.45 * (1 - ramp(0.2, 0.9, w)); }
-  else { in1 = far < r; if (far > r * 0.62) { rgb = voxel ? rgbOf(h.a) * 0.62 : in.colour * 2; } alpha = 0.85; }
+  else if (in.kind == SCORCH) { // soot blown out from a blast: soft, ragged and never square; thin at the edge with holes in it
+    float g = atan2(b, a), lobes = 0.78 + 0.2 * sin(3 * g + s0 * 6.283) + 0.13 * sin(5 * g + s1 * 6.283), wob = 0.22 * (sin(a * 0.55 + s0 * 6.283) * sin(b * 0.72 + s1 * 6.283) + 0.7 * sin((a - b) * 0.31 + s2 * 6.283)), w = far / max(0.35, r * lobes) + wob + 0.16 * (grain - 0.5); in1 = w < 1.0; alpha = (0.34 + 0.42 * (1 - ramp(0.15, 1.0, w))) * (0.75 + 0.25 * grain); }
+  else { // a hole knocked in a surface: jagged, never a perfect circle
+    float g = atan2(b, a), lobes = 0.84 + 0.2 * sin(3 * g + s0 * 6.283) + 0.13 * sin(4 * g + s1 * 6.283), rr = far / max(0.4, lobes) + 0.7 * (grain - 0.5); in1 = rr < r; if (rr > r * 0.66) { rgb = voxel ? rgbOf(h.a) * 0.62 : in.colour * 2; } alpha = 0.85; }
   if (more && in.kind != POOL) in1 = false;
   if (!in1 && wall && in.kind <= SPATTER && r > 1.6) { float lane = floor(dot(d, side) + dot(d, in.way) * abs(in.way.x + in.way.y)), x = goreCell(float2(lane, 0), in.seed + 11), long_ = (x - 0.5) * 30; float3 across = cross(in.n, float3(0, 0, 1)); float fell = -d.z - r * 0.4;
     in1 = x > 0.5 && abs(dot(d, across)) < r * 0.5 && d.z < 0 && fell < long_ * (1 - exp(-in.age / 4)) && !(more && fell < long_ * (1 - exp(-in.last / 4))); halo = halo && !more; }
@@ -165,10 +170,18 @@ fragment GoreK goreWipe() { return {0, 0}; }
 
 // The layer in the light of this moment, once per pixel however much was shed there. What moves in front of it hides it.
 fragment float4 goreBlood(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]], texture2d<float> blood [[texture(0)]], texture2d<float> birth [[texture(1)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), q = (P % F.size.xy) / uint(F.origin.z); float4 k = blood.read(q); if (k.a < 0.004) return 0; float2 when = birth.read(q).xy; if (when.x < 2e4 && V.time.x < when.x + V.span.y) return 0; // laid ahead of its landing: shows when it falls
-  float alpha = k.a * V.time.z * (1 - ramp(8, 34, V.time.y - V.span.z - when.y)); if (alpha < 0.004) return 0;
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), q = (P % F.size.xy) / uint(F.origin.z); float4 k = blood.read(q); float2 when = birth.read(q).xy; if (when.x < 2e4 && V.time.x < when.x + V.span.y) return 0; // laid ahead of its landing: shows when it falls
+  float alpha = k.a * V.time.z * (1 - ramp(8, 34, V.time.y - V.span.z - when.y)), ft = ramp(0.42, 0.62, V.target.z); float3 rgb = k.a > 0.004 ? k.rgb / k.a * 255 : float3(0);
+  if (ft > 0) { // whole town in view: soft red ground tint from the same layer instead of small sharp drops
+    int2 dim = int2(F.size.xy / uint(F.origin.z)), cq = int2(q); int sp0 = int(1.0 + 3.0 * ft);
+    int2 p0 = cq + int2(sp0, sp0), p1 = cq + int2(-sp0, sp0), p2 = cq + int2(sp0, -sp0), p3 = cq + int2(-sp0, -sp0);
+    p0 = p0 % dim; p1 = (p1 % dim + dim) % dim; p2 = (p2 % dim + dim) % dim; p3 = (p3 % dim + dim) % dim;
+    float4 acc = blood.read(q) + blood.read(uint2(p0)) + blood.read(uint2(p1)) + blood.read(uint2(p2)) + blood.read(uint2(p3));
+    float ta = min(0.76, acc.a / 5 * (2.8 + 1.8 * ft)) * V.time.z * (1 - ramp(8, 34, V.time.y - V.span.z - when.y)); if (ta < 0.004 && alpha < 0.004) return 0;
+    rgb = mix(rgb, acc.rgb / max(acc.a, 1e-4) * 255, ft); alpha = mix(alpha, ta, ft); }
+  if (alpha < 0.004) return 0;
   Ray h = seenAt(P, F, rays, layer, tiles); if (abs(h.s - rays[rayAt(P, F)].s) > 0.01) return 0; bool voxel = isVoxel(h); float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), n = voxel ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1);
-  float3 rgb = k.rgb / k.a * 255; if (when.y < 2e4) rgb *= mix(float3(1), float3(0.68, 0.7, 0.66), ramp(1, 20, V.time.x - V.span.y - when.x)); // it dries fast, so only fresh blood catches the eye
+  if (when.y < 2e4) rgb *= mix(float3(1), float3(0.68, 0.7, 0.66), ramp(1, 20, V.time.x - V.span.y - when.x) * (1 - ft)); // it dries fast, so only fresh blood catches the eye
   int2 cell = cellOf(P, F); bool sunny = h.info & LIT, onBuildings = F.look.x > 0, flat = !voxel || ((S.slots[slotOf(h)].wear.x >> 8) & 8); uint2 run = crowdLamps(pp, F, S);
   Surface m = {rgb, 0, n, 0, 0, 0, false}; float3 c = shade(m, sky, 0, 1, cell, p, S.lamps, run, voxel && onBuildings && !sunny ? 0 : 1, false);
   if (flat) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !(voxel && onBuildings)) c = mix(c, F.ink.xyz, F.ink.w); }
