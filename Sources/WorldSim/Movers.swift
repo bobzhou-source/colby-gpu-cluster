@@ -114,7 +114,9 @@ final class Movers {
                     let sx: Float = l.x < 0 ? -1 : 1, sy: Float = l.y < 0 ? -1 : 1, x = b.half.x + r + 0.002, y = b.half.y + r + 0.002
                     let ways = in_.x < in_.y ? (SIMD2(sx * x, l.y), SIMD2(l.x, sy * y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y)) : (SIMD2(l.x, sy * y), SIMD2(sx * x, l.y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y))
                     @inline(__always) func fits(_ m: SIMD2<Float>) -> Bool { let a = b.world(m); guard ground.clearance(a, z).d >= Frame.bare else { return false }; q = a; return true }
-                    guard fits(ways.0) || fits(ways.1) || fits(ways.2) || fits(ways.3) else { return }
+                    // Between walls there is only the road behind it, or else ahead of it.
+                    let back: Float = simd_dot(b.velocity, b.heading) > 0 ? -x : x
+                    guard fits(ways.0) || fits(ways.1) || fits(ways.2) || fits(ways.3) || fits([back, 0]) || fits([-back, 0]) else { return }
                     moved = true; again = true }
                 if !again { break } }
             return moved ? q : nil
@@ -298,6 +300,8 @@ final class Movers {
                 let l = b.local(c.place[j]), m = b.local(c.place[j] + c.velocity[j] * 0.5), wide = b.half.y + Self.berth
                 guard min(abs(l.y), abs(m.y)) < wide || l.y * m.y < 0 else { return true }
                 let far = l.x - b.half.x; if far > -0.3, far < near { near = far; bodies[k].stop = c.place[j]; bodies[k].isBlocked = true }
+                // Whoever stands about there hears the horn and goes on their way.
+                if far > -0.3, far < Self.look, b.waited > Self.patience, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
             bodies[k].waited = bodies[k].isBlocked && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0

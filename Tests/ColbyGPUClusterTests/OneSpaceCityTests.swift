@@ -27,21 +27,26 @@ import simd
     func testNobodyIsInsideACar() throws {
         let city = try City(), feed = CityEngineFeed(), solids = SolidWorld(), first = city.input(); solids.apply(feed.update(first)); let ground = CityEngineFeed.ground(first), truth = CityEngineFeed.truth(first)
         let w = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2), c = w.store.columns; w.drive(feed.movers, over: 0); w.step(.init(truth: truth))
-        func beat(_ n: Int) { city.t += 1.0 / 30; if n % 5 == 0 || n % 5 == 2 { let road = w.road; city.old.watch(road); feed.road = road; let changes = feed.update(city.input()); for u in solids.uncut(about: changes) { u.cut() }; solids.apply(changes); w.drive(feed.movers, over: 1.0 / 12) }
+        // The same traffic with nobody about, for comparison.
+        let alone = try City(), calm = CityEngineFeed(); var free: Float = 0, before: [InstanceID: SIMD3<Float>] = [:]
+        func beat(_ n: Int) { alone.t = city.t + 1.0 / 30; if n % 5 == 0 { _ = calm.update(alone.input()) }
+            city.t += 1.0 / 30; if n % 5 == 0 || n % 5 == 2 { let road = w.road; city.old.watch(road); feed.road = road; let changes = feed.update(city.input()); for u in solids.uncut(about: changes) { u.cut() }; solids.apply(changes); w.drive(feed.movers, over: 1.0 / 12) }
             solids.tick(); w.step(.init(truth: truth)) }
-        var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, found = "", went: Float = 0, cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
+        var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, found = "", went: Float = 0, waited = 0, causes: [String: Int] = [:], d0: [InstanceID: Bool] = [:], cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
         let people = w.population
         for n in 0..<18_000 { beat(n); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
             for case let .edit(id, e) in w.events { XCTFail("the quiet city was damaged at \(n): \(id) \(e)") }
             guard n % 10 == 0, n > 60 else { continue }; looks += 1
             for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isCar, !b.isStill else { continue }
-                cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
-                if b.isBlocked { met += 1 } }
+                cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; d0[b.id] = d < 0.01; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
+                if b.isBlocked { met += 1; waited = max(waited, Int(b.waited) / 30)
+                    if let i = (0..<w.store.rows).first(where: { c.place[$0] == b.stop && c.flags[$0].contains(.alive) }) { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")", default: 0] += 1 } } }
+            for m in calm.movers where !m.isStill && (m.kind == .car || m.kind == .truck) { if let was = before[m.id] { let d = simd_distance(was, m.at); if d < 3 { free += d } }; before[m.id] = m.at }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
                     let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; found += ("\ninside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
-        print("ONE ten minutes: \(cars.count) cars went \(went), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)")
-        XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
+        let news = "ONE ten minutes: \(cars.count) cars went \(went), \(free) with nobody about, waited at most \(waited) s for people \(causes), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)"; print(news)
+        XCTAssertGreaterThan(went, free * 0.6, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
     }
 
     /// TEST SCENARIO, NOT CLUSTER DATA. Pictures: a street of an ordinary day, a car that an outbreak invented here has caught, a giant called for the picture.
