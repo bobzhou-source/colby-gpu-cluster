@@ -76,7 +76,7 @@ struct View: Equatable { var sample: Float, lattice: Float, side: Int, origin = 
 }
 
 public final class EngineRenderer: VoxelRenderer {
-    private enum Need { static let trace: UInt8 = 1, sun: UInt8 = 2, light: UInt8 = 4, bare: UInt8 = 8 } // bare: no picture at all yet
+    private enum Need { static let trace: UInt8 = 1, sun: UInt8 = 2, light: UInt8 = 4, bare: UInt8 = 8, now: UInt8 = 16 } // bare: no picture at all yet; now: something would be missing if it had to wait
     let device: MTLDevice, world: World, store: BrickStore; public var query: any WorldQuery { answers }; public let crowd: CrowdSteps
     /// Blood, shots and blasts. Whoever steps the simulation tells it what happened.
     public let gore: Gore
@@ -89,7 +89,14 @@ public final class EngineRenderer: VoxelRenderer {
     private var lists = Lists(), building = false, listedAt = -1.0; private nonisolated(unsafe) var arrived: (Lists, [Int: Double], Int)?
     private var lampRuns: (start: MTLBuffer, lamps: MTLBuffer, bins: ObjectIdentifier)?, ground2: (MTLBuffer, MTLBuffer)?
     private nonisolated(unsafe) var lastGPU = 0.0, perTile = 0.004, fixed = 1.5
-    private var levelsFor: (View, Int, Int)?, unsharp = false, described = false, roomy = 0
+    private var levelsFor: (View, Int)?, again = false
+    /// Changes whose tiles are still to be marked. Until then those tiles keep their last picture.
+    private var marks: [(box: Extent, relit: Bool)] = []
+    /// What each long chore may take of a frame, in milliseconds, when frames must not block.
+    var chore = 4.0
+    // The store is told what to keep on a thread of its own, because it may have to wait for a loader. `kept` counts the frames in which every body had its level.
+    private let keeper = DispatchQueue(label: "voxel.keep", qos: .userInitiated); private nonisolated(unsafe) var keeping = false; private var kept = 0
+    private var unsharp = false, described = false, roomy = 0
     /// Work done since launch, for tests and tools: list builds, and tiles traced, given sun, lit, and drawn over by movers.
     private(set) var tally = (lists: 0, traced: 0, sunned: 0, lit: 0, movers: 0)
     private lazy var blank: MTLTexture = { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.format, width: 1, height: 1, mipmapped: false); d.usage = .shaderRead; return device.makeTexture(descriptor: d)! }()
@@ -136,18 +143,18 @@ public final class EngineRenderer: VoxelRenderer {
     /// Until the first picture is shown: models that still have to be built stay out of sight instead of standing there as blocks, and come in when they are ready.
     public var opening: Bool { get { world.opening } set { world.opening = newValue; store.hurry(newValue) } }
     /// Whether a frame may hold the calling thread until its lists and levels are worked out. Off for a view on the main thread.
-    public var blocks = true
+    public var blocks = true { didSet { store.waits = blocks } }
     public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
     private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0, thinned = false
-    public func sleep() { (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
+    public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
         for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
-    var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count)" }
-    var isSettled: Bool { !building && described && !answers.isBusy && !waiting && lists.cells != nil }
+    var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count), levels due \(world.due), unmarked \(marks.count)" }
+    var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !answers.isBusy && !waiting && lists.cells != nil }
     /// Has a tile in view still something to do? What is left over beyond the view does not count.
     private var waiting: Bool { guard let v = view else { return false }; var found = false; tiles(v, v.from, v.to) { if needs[at($0)] != 0 { found = true } }; return found }
 
@@ -157,7 +164,27 @@ public final class EngineRenderer: VoxelRenderer {
     private func at(_ t: SIMD2<Int>) -> Int { let n = torus / 16; return (t.y % n.y) * n.x + t.x % n.x }
     private func tiles(_ v: View, _ a: SIMD2<Int>, _ b: SIMD2<Int>, _ visit: (SIMD2<Int>) -> Void) { let lo = pointwiseMax(a, v.from), hi = pointwiseMin(b, v.to) &- 1; guard lo.x <= hi.x, lo.y <= hi.y else { return }
         for y in lo.y >> 4...hi.y >> 4 { for x in lo.x >> 4...hi.x >> 4 { visit(SIMD2(x, y)) } } }
-    private func flag(_ v: View, _ e: Extent, _ need: UInt8) { let r = v.samples(e.projected); tiles(v, r.0, r.1) { needs[at($0)] |= need } }
+    private func flag(_ v: View, _ e: Extent, _ need: UInt8) { let r = v.samples(e.projected), a = pointwiseMax(r.0, v.from), b = pointwiseMin(r.1, v.to) &- 1, w = torus.x / 16, h = torus.y / 16; guard a.x <= b.x, a.y <= b.y else { return }
+        needs.withUnsafeMutableBufferPointer { for y in a.y >> 4...b.y >> 4 { let row = y % h * w; for x in a.x >> 4...b.x >> 4 { $0[row + x % w] |= need } } } }
+    private func tileCount(_ v: View, _ e: Extent) -> Int { let r = v.samples(e.projected), a = pointwiseMax(r.0, v.from), b = pointwiseMin(r.1, v.to); guard a.x < b.x, a.y < b.y else { return 0 }; let s = (b &- a) / 16 &+ 1; return s.x * s.y }
+    /// Mark the tiles that show a changed box, or its shadow, or its reflection.
+    private func mark(_ v: View, _ e: Extent, _ extra: UInt8 = 0) { let casts = world.drawn.shadowOpacity > 0; flag(v, e, Need.trace | Need.sun | Need.light | extra)
+        if casts { for part in e.shaded(world.drawn.shadow, floor: world.terrain.lowest) { flag(v, part, Need.sun | Need.light | extra) } }
+        // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
+        if e.high.z > world.terrain.sea { for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light | extra) } } }
+    /// Mark what changed, nearest the middle first, for as long as its share lasts. `anew`: every tile in view is traced again anyway.
+    private func markChanges(_ v: View, _ changed: [Extent], _ relit: [Extent], anew: Bool, _ focus: Focus, _ share: Share) {
+        // Bodies join the kept surface only as fast as their tiles can be traced in the same frame. The others stay movers, which look the same.
+        let joining = world.joining, whole = anew || share.isEndless || world.opening; var taken = 0
+        for k in whole ? Array(joining.indices) : focus.order(joining.lazy.map { self.world.bodies[$0].box }) { let n = joining[k], e = world.bodies[n].box
+            if whole { marks.append((e, false)) } else { let mine = tileCount(v, e) + (world.drawn.shadowOpacity > 0 ? e.shaded(world.drawn.shadow, floor: world.terrain.lowest).reduce(0) { $0 + tileCount(v, $1) } / 2 : 0); taken += mine; if taken > 96, taken > mine { break }; mark(v, e, Need.now) }
+            world.join(n); if !whole, share.isSpent { break } }
+        marks += changed.map { ($0, false) } + relit.map { ($0, true) }; guard !marks.isEmpty else { return }
+        let all = Need.trace | Need.sun | Need.light; var waits = anew; if !waits, marks.count > 64 { waits = true; tiles(v, v.from, v.to) { if needs[at($0)] & all != all { waits = false } } }
+        if waits { marks = []; return }
+        if !share.isEndless, marks.count > 64 { let list = marks; marks = focus.order(list.lazy.map(\.box)).map { list[$0] } }
+        var n = 0; while n < marks.count { let m = marks[n]; if m.relit { flag(v, m.box, Need.light) } else { mark(v, m.box) }; n += 1; if n % 8 == 0, share.isSpent { break } }
+        marks.removeFirst(n) }
     private func flagAll(_ need: UInt8) { if let v = view { tiles(v, v.from, v.to) { needs[at($0)] |= need } } }
     /// Does a tile that left the view share its place in the torus with one now in view?
     private func shares(_ t: SIMD2<Int>, _ v: View) -> Bool { let n = SIMD2(torus.x / 16, torus.y / 16), a = SIMD2(v.from.x >> 4, v.from.y >> 4), b = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4), x = a.x + ((t.x - a.x) % n.x + n.x) % n.x, y = a.y + ((t.y - a.y) % n.y + n.y) % n.y; return x <= b.x && y <= b.y }
@@ -170,15 +197,21 @@ public final class EngineRenderer: VoxelRenderer {
     private func rebuildLists(_ v: View, wait: Bool, patience: Double = EngineRenderer.patience) { guard !building else { return }; building = true; listedAt = clock; tally.lists += 1
         let joining = Dictionary(uniqueKeysWithValues: world.resting(patience).map { (world.bodies[$0].slot, world.bodies[$0].settledAt) }), number = world.beginLists(), entries = world.bodies.indices.compactMap { n in !world.bodies[n].moving || joining[world.bodies[n].slot] != nil ? ViewBins.Entry(slot: world.bodies[n].slot, box: world.bodies[n].box, casts: world.bodies[n].instance.castsShadow) : nil }, lean = world.drawn.shadow, margin = (v.high - v.low) / 2, low = v.low - margin, high = v.high + margin, size = v.sample * Float(v.side) * 24
         let device = device, work = { [self] in var all = Extent(); for e in entries { all.add(e.box) }; let r = all.isEmpty ? (low: SIMD2<Float>.zero, high: SIMD2<Float>.one) : all.projected
-            let made = Lists(wide: ViewBins(device, entries, low: r.low - 8, high: r.high + 8, size: max(r.high.x - r.low.x, r.high.y - r.low.y, 1) / 96), near: ViewBins(device, entries, low: low, high: high, size: size), cells: DirectionCells(device, entries, lean: lean)); lock.withLock { arrived = (made, joining, number) } }
+            // Three independent sorts of the same boxes, side by side.
+            nonisolated(unsafe) var made = Lists(); let gate = NSLock()
+            DispatchQueue.concurrentPerform(iterations: 3) { k in switch k {
+                case 0: let b = ViewBins(device, entries, low: r.low - 8, high: r.high + 8, size: max(r.high.x - r.low.x, r.high.y - r.low.y, 1) / 96); gate.withLock { made.wide = b }
+                case 1: let b = ViewBins(device, entries, low: low, high: high, size: size); gate.withLock { made.near = b }
+                default: let c = DirectionCells(device, entries, lean: lean); gate.withLock { made.cells = c } } }
+            lock.withLock { arrived = (made, joining, number) } }
         if wait { work() } else { builder.async(execute: work) } }
     private func takeLists(_ v: View) { guard let (l, joining, number) = lock.withLock({ defer { arrived = nil }; return arrived }) else { return }
         building = false; let turned = lists.cells?.lean != l.cells?.lean; lists = l; lampRuns = nil; world.settle(joining, lists: number); if turned { flagAll(Need.sun | Need.light) } }
 
     // MARK: Frame
     public func render(into target: MTLTexture, camera: Camera, time: Double, budget: Double, commands: MTLCommandBuffer) -> FrameReport {
-        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport(), since = begin
-        func phase(_ name: String) { guard PassClock.shared != nil else { return }; let t = DispatchTime.now().uptimeNanoseconds; report.phases.append((name, Double(t - since) / 1e6)); since = t }
+        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport(), since = begin, worked = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        func phase(_ name: String) { guard PassClock.shared != nil else { return }; let t = DispatchTime.now().uptimeNanoseconds, w = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); report.phases.append((name, Double(t - since) / 1e6, Double(w - worked) / 1e6)); (since, worked) = (t, w) }
         phase("step")
         if turning { turnedAt = time }; lastScale = camera.scale
         // Sharpening waits for the zoom to end and then grows in, so that it neither shimmers nor pops.
@@ -189,7 +222,8 @@ public final class EngineRenderer: VoxelRenderer {
         if view == nil || rays == nil { torus = need; rays = nil }
         need = v.torus; let oldTorus = torus
         if zoomedFrom != nil { spare = spare?.length == need.x * need.y * 16 ? spare : device.makeBuffer(length: need.x * need.y * 16); swap(&rays, &spare) } else if rays == nil { rays = device.makeBuffer(length: need.x * need.y * 16) }
-        if zoomedFrom != nil || needs.count != need.x * need.y / 256 { torus = need; needs = [UInt8](repeating: 0, count: need.x * need.y / 256); moverTiles = []; tiles(v, v.from, v.to) { needs[at($0)] = Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0) } }
+        let anew = zoomedFrom != nil || rays == nil || needs.count != need.x * need.y / 256
+        if anew { torus = need; needs = [UInt8](repeating: 0, count: need.x * need.y / 256); moverTiles = []; tiles(v, v.from, v.to) { needs[at($0)] = Need.trace | Need.sun | Need.light | (zoomedFrom == nil ? Need.bare : 0) } }
         else if let old = view, old.origin != v.origin { let a = old.from, b = old.to &- 1; tiles(v, v.from, v.to) { t in if t.x < a.x >> 4 || t.y < a.y >> 4 || t.x > b.x >> 4 || t.y > b.y >> 4 { needs[at(t)] = 15 } }
             // What left the view is forgotten: it is traced afresh when it comes back.
             tiles(old, old.from, old.to) { t in if t.x < v.from.x >> 4 || t.y < v.from.y >> 4 || t.x > (v.to.x - 1) >> 4 || t.y > (v.to.y - 1) >> 4, !shares(t, v) { needs[at(t)] = 0 } } }
@@ -214,19 +248,25 @@ public final class EngineRenderer: VoxelRenderer {
         var chosen = false; let low = world.terrain.lowest, lean = world.drawn.shadow, casts = world.drawn.shadowOpacity > 0
         let pad = SIMD2<Float>(repeating: 32 * v.sample)
         func level(_ b: Body) -> Int { let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)); return min(5, max(0, l + (seen ? 0 : 2))) }
-        // Anything the store moved must be looked up again at once; a body that only came or changed is looked up alone.
+        // Anything the store moved must be looked up again; a body that only came or changed is looked up alone. One round is finished before the next begins, so that the far ones get their turn.
         let version = store.version
-        if levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan() { chosen = true; world.show(level, waits: blocks); levelsFor = (v, version, world.bodies.count) }
-        else if world.bodies.indices.contains(where: { world.bodies[$0].shown < 0 }) { world.showNew(level) }
+        again = again || levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan()
+        let focus = Focus(middle: (v.low + v.high) / 2, reach: max(1, simd_length(v.high - v.low) / 2)), share = Share(blocks ? nil : chore); chosen = again || world.due > 0
+        if again, world.due == 0 { again = false; world.figures = crowdPass.worn; world.choose(level, waits: blocks); levelsFor = (v, version) }
+        world.take(level, focus, share)
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
+        phase("choice of levels")
         let (short, blocky) = shortOfLevel(v, lean, low, casts); unsharp = short || world.isPlanning
+        phase("shortfall")
         let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
-        if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0 { store.keep(shown: world.bodies.map { ($0.number, max(0, $0.shown)) }, wanted: world.bodies.filter { $0.shown != $0.wanted }.map { ($0.number, $0.wanted) } + figures, frame: world.frame) }
-        phase("levels")
-        for e in ch.traced + world.changes.traced { flag(v, e, Need.trace | Need.sun | Need.light); if casts { for part in e.shaded(lean, floor: low) { flag(v, part, Need.sun | Need.light) } }
-            // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
-            for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where e.high.z > world.terrain.sea && world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light) } }
-        for e in ch.relit { flag(v, e, Need.light) }; world.changes.traced = []
+        if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0, blocks || lock.withLock({ if keeping { return false }; keeping = true; return true }) {
+            let shown = world.bodies.map { (number: $0.number, level: max(0, $0.shown)) }, wanted = figures + world.bodies.filter { $0.shown != $0.wanted }.map { (number: $0.number, level: $0.wanted) }
+            // While levels are due somebody may still show bricks the store has replaced, so none of them may come to rest.
+            if world.due == 0 { kept += 1 }; let store = store, kept = kept
+            if blocks { keeper.sync { store.keep(shown: shown, wanted: wanted, frame: kept) } } else { nonisolated(unsafe) let store = store; keeper.async { [self] in store.keep(shown: shown, wanted: wanted, frame: kept); lock.withLock { keeping = false } } } }
+        phase("keep")
+        markChanges(v, ch.traced + world.changes.traced, ch.relit, anew: anew || ch.everything, focus, Share(blocks ? nil : chore)); world.changes.traced = []
+        phase("changed tiles")
         // 4. Movers: the tiles that show or shade one now, and those that did a frame ago.
         var slotTable = [UInt16](repeating: 0, count: needs.count), order: [SIMD2<Int>] = [], latest: [UInt32] = [], pairs: [(tile: Int, slot: UInt32)] = [], run: [UInt32] = [0], movers: [UInt32] = []
         for n in world.bodies.indices where world.bodies[n].moving && world.bodies[n].record > 0 && world.bodies[n].instance.opacity > 0 { let e = world.bodies[n].box, slot = UInt32(world.bodies[n].slot), shades = casts && world.bodies[n].instance.castsShadow
@@ -235,18 +275,26 @@ public final class EngineRenderer: VoxelRenderer {
         if !order.isEmpty { run = [UInt32](repeating: 0, count: order.count + 1); for p in pairs { run[p.tile + 1] += 1 }; for k in 0..<order.count { run[k + 1] += run[k] }; var next = run; movers = [UInt32](repeating: 0, count: pairs.count); for p in pairs { movers[Int(next[p.tile])] = p.slot; next[p.tile] += 1 } }
         let first16 = SIMD2(v.from.x >> 4, v.from.y >> 4), last16 = SIMD2((v.to.x - 1) >> 4, (v.to.y - 1) >> 4); func inView(_ t: SIMD2<Int>) -> Bool { t.x >= first16.x && t.y >= first16.y && t.x <= last16.x && t.y <= last16.y }
         let stale = moverTiles.filter { inView($0) && slotTable[at($0)] == 0 }; for t in stale { needs[at(t)] |= Need.light }; moverTiles = order
+        phase("mover tiles")
         // 5. Choose tiles: empty ones first, then what changed, nearest the middle first, as many as the budget allows.
         // While the zoom moves every tile is lit anew each frame, so two of its four rays must do. The first frame at rest lights them all.
         let thin = v.side == 2 && turning; if thinned, !thin { flagAll(Need.light) }; thinned = thin
-        var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
-        tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { work.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
+        var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], urgent: [SIMD2<Int>] = [], sunNow: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
+        tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { if n & Need.now != 0 { urgent.append(t) } else { work.append(t) } } else if n & Need.now != 0 { sunNow.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
         func away(_ t: SIMD2<Int>) -> Int { let d = t &- middle; return d.x * d.x + d.y * d.y }
         // The second limit: a cheap past must not promise too much.
         let room = max(48, Int(min(max(0.4, budget - fixed) / perTile, budget * 110))); let coarse = bare.count > room ? bare : []; if coarse.isEmpty { work = bare + work } else { work = bare }
         if let z = zoomedFrom { let k = v.sample / z.sample, rim = Float(View.rim), a = (z.low - v.low) / v.sample - rim / k, b = a + (SIMD2<Float>(z.size) + 2 * rim) / k; bare = all.filter { let p = SIMD2<Float>($0 &* 16 &- v.origin); return p.x < a.x || p.y < a.y || p.x + 16 > b.x || p.y + 16 > b.y } } else { bare = coarse }
-        // Only a choice needs an order.
-        if work.count > room { work.sort { away($0) < away($1) } }; let traced = Array(work.prefix(room)), left = max(0, room - traced.count); if sunOnly.count > left { sunOnly.sort { away($0) < away($1) } }; let sunned = Array(sunOnly.prefix(left))
-        for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~Need.sun | Need.light }
+        /// The `n` tiles nearest the middle, in no order. Counted by distance, because sorting a whole view takes longer than lighting it.
+        func nearest(_ list: [SIMD2<Int>], _ n: Int) -> [SIMD2<Int>] { guard list.count > n else { return list }; guard n > 0 else { return [] }
+            var rings = [Int](repeating: 0, count: 256); func ring(_ t: SIMD2<Int>) -> Int { min(255, Int(Double(away(t)).squareRoot())) }
+            for t in list { rings[ring(t)] += 1 }
+            var last = 0, sum = rings[0]; while sum < n { last += 1; sum += rings[last] }
+            var spare = n - (sum - rings[last]), out: [SIMD2<Int>] = []; out.reserveCapacity(n)
+            for t in list { let k = ring(t); if k < last { out.append(t) } else if k == last, spare > 0 { spare -= 1; out.append(t) } }
+            return out }
+        let traced = urgent + nearest(work, max(0, room - urgent.count)), sunned = sunNow + nearest(sunOnly, max(0, room - traced.count - sunNow.count))
+        for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~(Need.sun | Need.now) | Need.light }
         // Outlines read their neighbours, so a retraced tile relights the ring around it. A mover's tiles already reach that far beyond it.
         var ring = [Bool](repeating: false, count: needs.count); for t in traced { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] where inView(t &+ d) { ring[at(t &+ d)] = true } }
         for t in all { let i = at(t); if needs[i] & Need.light != 0 || slotTable[i] != 0 || ring[i] || zoomedFrom != nil { lit.append(t); needs[i] &= ~Need.light } }
@@ -293,21 +341,24 @@ public final class EngineRenderer: VoxelRenderer {
         if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies, world.frame % 15 == 0 { described = false }
         if !described { described = answers.describe(world, on: builder) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         phase("answers")
-        report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
+        report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
         report.dressing = crowdMissing
-        report.refining = waiting || mending || sunMoved || unsharp
-        report.unfinished = Float(all.count { needs[at($0)] != 0 || blocky.contains(at($0)) }) / Float(max(1, all.count))
+        report.refining = waiting || mending || sunMoved || unsharp || again || world.due > 0 || !marks.isEmpty || world.bodies.contains(where: \.listed)
+        report.unfinished = Float(all.count { let i = at($0); return needs[i] != 0 || !blocky.isEmpty && blocky[i] }) / Float(max(1, all.count))
+        if world.due > 0 || !marks.isEmpty { report.unfinished = max(report.unfinished, 0.01) } // how much of the view these will touch is not known yet
         report.moving = world.bodies.indices.contains(where: { world.bodies[$0].moving }) || passes.contains(where: { $0.isMoving }) || crowdPass.steps.isMoving(time) || gore.isMoving(time) || crowdMissing || (v.side == 2 && rest < 1)
-        report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
+        phase("report"); report.cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6; return report }
 
     /// Is a body whose picture or shadow is in view not at the level it was asked for? A level the pool has no room for does not count: the picture is as sharp as it can be.
     /// The tiles are those where it shows: one level short is only a little soft, two or more are blocks.
-    private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> (Bool, blocky: Set<Int>) { var short = false, blocky = Set<Int>()
-        for b in world.bodies where b.shown != b.wanted && !store.hasGivenUp(b.number, b.wanted) {
+    private func shortOfLevel(_ v: View, _ lean: SIMD2<Float>, _ low: Float, _ casts: Bool) -> (Bool, blocky: [Bool]) { var short = false, blocky: [Bool] = []; let late = world.bodies.indices.filter { world.bodies[$0].shown != world.bodies[$0].wanted }; guard !late.isEmpty else { return (false, []) }
+        // A store that is busy has not said no: ask again next frame.
+        let out = store.haveGivenUp(late.map { (world.bodies[$0].number, world.bodies[$0].wanted) })
+        for (k, n) in late.enumerated() where out?[k] != true { let b = world.bodies[n]
             if !short { short = b.box.shaded(casts ? lean : .zero, floor: low).contains { let r = $0.projected; return r.high.x > v.low.x && r.high.y > v.low.y && r.low.x < v.high.x && r.low.y < v.high.y } }
-            if b.shown > b.wanted + 1 { let r = v.samples(b.box.projected); tiles(v, r.0, r.1) { blocky.insert(at($0)) } } }
+            if b.shown > b.wanted + 1 { let r = v.samples(b.box.projected); if blocky.isEmpty { blocky = [Bool](repeating: false, count: needs.count) }; tiles(v, r.0, r.1) { blocky[at($0)] = true } } }
         return (short, blocky) }
     /// Width in texels of the app's drawn pixel at this zoom: how wide outlines and folds are.
     private func stampTexels(_ v: View) -> Float { if v.lattice > 0 { return v.lattice * 36 / 5.5 }; let texel = 1 / (v.texelsPerSample * Float(v.side)), face = texel; return max(2, min(16, (0.36 / max(0.001, face * 3.4 / 5.5)).rounded(.down)), texel < 0.125 ? 6 : texel < 0.25 ? 3 : texel < 0.45 ? 2 : 1) }

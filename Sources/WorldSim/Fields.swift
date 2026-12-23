@@ -90,7 +90,7 @@ public final class Fields: Pathing {
         let s = slots.firstIndex { !$0.alive } ?? slots.count
         if s == slots.count {
             guard s < Self.slots else { preconditionFailure("more than \(Self.slots) goals alive") }
-            slots.append(Slot()); for _ in 0..<3 { planes.append(Plane()) }
+            slots.append(Slot()); for _ in 0..<3 { var p = Plane(); p.goals.reserveCapacity(32); planes.append(p) }
         }
         slots[s] = Slot(alive: true, crowded: crowded, measured: measured, points: points)
         if reach < 1e6 { slots[s].reach = Int32(reach / Surface.cell * Float(Way.straight)) }

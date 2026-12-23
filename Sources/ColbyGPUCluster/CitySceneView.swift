@@ -2132,11 +2132,11 @@ private struct EngineCity: NSViewRepresentable {
             feeder?.life.show()
             let tick = link.targetTimestamp, publish = tick + 0.0005 >= due
             if publish { due += period; if due <= tick { due = tick + period } }
-            let begun = CACurrentMediaTime()
+            let begun = CACurrentMediaTime(), worked = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             pulse?(publish, FrameTime(target: tick, mediaNow: begun, wallNow: .now))
             var costs = EngineLog.Costs(); costs.pulse = (CACurrentMediaTime() - begun) * 1000
             draw(tick, &costs)
-            log?.frame(costs, late: last > 0 ? (begun - last) * 1000 : 0); last = begun
+            costs.busy = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - worked) / 1e6; log?.frame(costs, late: last > 0 ? (begun - last) * 1000 : 0); last = begun
             // Between simulation steps nothing here moves by itself, so the link slows down to them.
             let quick = !revealed && stage != nil || gliding || tracking != nil || tick < moving || rig?.isBusy == true, rate = quick ? 60 : Float(max(1, 1 / period))
             if link.preferredFrameRateRange.preferred != rate { link.preferredFrameRateRange = .init(minimum: min(rate, 30), maximum: quick ? 120 : rate, preferred: rate) }
@@ -2177,10 +2177,11 @@ private struct EngineCity: NSViewRepresentable {
             let asked = CACurrentMediaTime(), drawable = revealed ? metal.nextDrawable() : nil
             costs.drawable = (CACurrentMediaTime() - asked) * 1000
             guard let target = revealed ? drawable?.texture : hidden(stage.engine), let commands = stage.engine.queue.makeCommandBuffer() else { return }
-            let start = CACurrentMediaTime(), report = stage.draw(scene, into: target, time: tick, budget: revealed ? 6 : 24, commands)
+            let start = CACurrentMediaTime(), report = stage.draw(scene, into: target, time: tick, budget: revealed ? 6 : 120, commands)
             // Coarse tiles are on screen: come back next refresh and finish them.
             dirty = report.refining
             // Finished, so the next frame is the first one shown. If something never finishes, show what there is.
+            if !revealed, stage.populated { log?.mark(String(format: "frame %.1f%% unfinished", report.unfinished * 100), since: opened) }
             if !revealed, stage.populated, report.unfinished < 0.005 && stage.isInked || start - opened > Self.patience { log?.opening(since: opened, unfinished: report.unfinished); reveal(); moving = tick + 0.05 }
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
@@ -2204,11 +2205,15 @@ private struct EngineCity: NSViewRepresentable {
     private weak var stage: EngineStage?
     init() { timer = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.report() } } }
     private var kinds: [String: Int] = [:], steps = 0
-    /// Milliseconds one turn of the display link spent on the main thread, by part.
-    struct Costs { var pulse = 0.0, apply = 0.0, drawable = 0.0, draw = 0.0, world = 0.0, changes = 0, phases: [(name: String, ms: Double)] = []; var total: Double { pulse + apply + drawable + draw } }
+    /// Milliseconds one turn of the display link spent on the main thread, by part. `busy`: what of it the thread was running; the rest it waited for a lock, a page or a core.
+    struct Costs { var busy = 0.0, pulse = 0.0, apply = 0.0, drawable = 0.0, draw = 0.0, world = 0.0, changes = 0, phases: [(name: String, ms: Double, busy: Double)] = []; var total: Double { pulse + apply + drawable + draw } }
     private var worst: [(cost: Costs, late: Double, at: Double)] = [], defined = 0
     private let born = CACurrentMediaTime()
-    func frame(_ c: Costs, late: Double) { worst.append((c, late, CACurrentMediaTime() - born)); worst.sort { $0.cost.total > $1.cost.total }; if worst.count > 3 { worst.removeLast() } }
+    func frame(_ c: Costs, late: Double) { worst.append((c, late, CACurrentMediaTime() - born)); worst.sort { $0.cost.total > $1.cost.total }; if worst.count > 3 { worst.removeLast() }
+        if c.total > 12 || c.changes >= 60 { print("engine: turn", line(c, late: late, at: CACurrentMediaTime() - born)) } }
+    private func line(_ c: Costs, late: Double, at: Double) -> String {
+        String(format: "%.1f ms (%.1f busy) at %.1f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f (%@); %.0f ms after the one before",
+               c.total, c.busy, at, c.pulse, c.apply, c.changes, c.drawable, c.draw, c.world, c.phases.filter { $0.ms > 1 }.map { String(format: $0.ms > $0.busy + 1 ? "%@ %.1f of which busy %.1f" : "%@ %.1f", $0.name, $0.ms, $0.busy) }.joined(separator: ", "), late) }
     /// Steps that held at least one change of a kind: a sky or a lamp list in every step relights far more than a walker does.
     func count(_ changes: [SceneChange]) { steps += 1
         for kind in Set(changes.map { change in switch change {
@@ -2229,8 +2234,7 @@ private struct EngineCity: NSViewRepresentable {
         print(String(format: "engine: %d frames, cpu p50 %.2f max %.2f ms, gpu p50 %.2f max %.2f ms, sky %d tags %d redraws, process %.1f%% of a core",
                      cpu.count, mid(cpu), cpu.max() ?? 0, mid(gpu), gpu.max() ?? 0, redraws.sky, redraws.tags, (used - last) / (now - at) * 100))
         print("engine: of \(steps) steps, with", kinds.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
-        for w in worst { print(String(format: "engine: worst turn %.1f ms at %.0f s: publish %.1f, apply %.1f (%d changes), drawable %.1f, draw %.1f of which world %.1f (%@); %.0f ms after the one before",
-                                       w.cost.total, w.at, w.cost.pulse, w.cost.apply, w.cost.changes, w.cost.drawable, w.cost.draw, w.cost.world, w.cost.phases.filter { $0.ms > 1 }.map { String(format: "%@ %.1f", $0.name, $0.ms) }.joined(separator: ", "), w.late)) }
+        for w in worst { print("engine: worst turn", line(w.cost, late: w.late, at: w.at)) }
         if let passes = EngineStage.passes, !passes.isEmpty { print("engine: gpu per frame:", passes) }
         fflush(stdout)
         steps = 0; kinds.removeAll(); cpu.removeAll(); gpu.removeAll(); (last, at) = (used, now)

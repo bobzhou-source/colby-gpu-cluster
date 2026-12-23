@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 
 /// What a body is in the middle of. Everything takes a counted number of steps and happens at a moment, not "during".
-enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged }
+enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, feeding }
 
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
@@ -23,6 +23,8 @@ struct Mind {
     static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 15
     @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
     @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
+    @inline(__always) var eaten: Int { Int(marks >> 12 & 7) }
+    @inline(__always) mutating func eat() { if eaten < 7 { marks += 1 << 12 } }
 }
 
 /// Everything that fights, on top of the crowd: it gives orders before the crowd moves and settles what fell after.
@@ -166,6 +168,8 @@ final class Life {
     func greet(_ f: Frame, _ i: Int) {
         var m = Mind(); m.generation = f.c.generation[i]; m.post = f.c.place[i]
         m.magazine = Arm.of(f.c.kind[i]).magazine
+        // One in eight has lost its legs long ago.
+        if f.c.kind[i] == .zombie, Keyed.mix(f.keyed.bits(i, m.generation, 0, .look)) & 7 == 0 { m.marks = Mind.legs }
         minds[i] = m
         if Self.isArmed(f.c.kind[i]) { f.c.flags[i].insert([.holding, .ordered]) }
     }
@@ -210,7 +214,7 @@ final class Life {
         let c = f.c
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
-        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
+        minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].heat = 0; minds[i].burst = 0; minds[i].target = -1; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
         // The bitten do not lie for long.
         minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
         // Those who stand for a gigabyte are back within half a minute.
@@ -265,7 +269,8 @@ final class Life {
             c.kind[i] = .civilian; c.health[i] = 255; c.infection[i] = 0; c.fear[i] = 0
             c.flags[i].remove([.limp, .ordered, .holding]); c.posture[i] = .rising; c.timer[i] = 18
             let g = c.generation[i], home = minds[i].side; minds[i] = Mind(); minds[i].generation = g; minds[i].side = home
-            f.settle(i)
+            // Back at the machine they belong to; the day lets them out again.
+            if w.hasDoor(i) { w.goIn(i) } else { f.settle(i) }
         }
     }
 
@@ -275,7 +280,7 @@ final class Life {
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working {
-            if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
+            if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .feeding || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
             f.c.flags[i].remove([.ordered, .limp]); f.c.health[i] = 255
             let g = f.c.generation[i]; minds[i] = Mind(); minds[i].generation = g; minds[i].post = f.c.place[i]; minds[i].magazine = Arm.of(f.c.kind[i]).magazine
         }
@@ -314,12 +319,15 @@ final class FoeMap {
     /// Bodies in the cell: (armed of the city, horde, armed rivals, unarmed living).
     let count: UnsafeMutablePointer<SIMD4<UInt16>>
     let taken: UnsafeMutablePointer<UInt32>
+    /// See `Dread`: (nearest cell of the horde, bearing away, height of that cell's or `none`).
+    private let fears: UnsafeMutablePointer<SIMD4<Float>>, level: UnsafeMutablePointer<Float>; private var isFeared = false
+    var dread: Dread { Dread(low: low, width: width, depth: depth, cells: fears, isThere: isFeared) }
     init(low: SIMD2<Float>, high: SIMD2<Float>) {
         self.low = low; width = Int(((high.x - low.x) / Life.mapCell).rounded(.up)); depth = Int(((high.y - low.y) / Life.mapCell).rounded(.up))
-        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth)
+        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth); fears = Life.zeroed(width * depth); level = Life.zeroed(width * depth)
     }
-    deinit { count.deallocate(); taken.deallocate() }
-    var bytes: Int { width * depth * 12 }
+    deinit { count.deallocate(); taken.deallocate(); fears.deallocate(); level.deallocate() }
+    var bytes: Int { width * depth * 32 }
 
     @inline(__always) func cell(_ p: SIMD2<Float>) -> SIMD2<Int> {
         let q = (p - low) / Life.mapCell
@@ -329,9 +337,30 @@ final class FoeMap {
         count.update(repeating: .zero, count: width * depth)
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && !f.c.flags[i].contains(.limp) && Life.isPerson(f.c.kind[i]) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
-            if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1 }
+            if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1; level[k] = f.c.height[i] }
             else if Life.isArmed(f.c.kind[i]) { if minds[i].side == 2 { count[k].z &+= 1 } else { count[k].x &+= 1 } }
             else { count[k].w &+= 1 }
+        }
+        frighten()
+    }
+    private func frighten() {
+        let n = width * depth
+        if isFeared { fears.update(repeating: .zero, count: n); isFeared = false }
+        // First the sum of the ways away, and the nearest cell by its number; bearings at the end.
+        for k in 0..<n where count[k].y > 0 {
+            isFeared = true; let x = k % width, y = k / width, much = Float(min(12, count[k].y))
+            for v in max(0, y - Dread.reach)...min(depth - 1, y + Dread.reach) { for u in max(0, x - Dread.reach)...min(width - 1, x + Dread.reach) {
+                let d = SIMD2(Float(u - x), Float(v - y)), l2 = simd_length_squared(d), e = v * width + u; guard l2 <= Float(Dread.reach * Dread.reach) else { continue }
+                let near = SIMD2(Float(Int(fears[e].w) % width), Float(Int(fears[e].w) / width)), own = SIMD2(Float(u), Float(v))
+                if fears[e].z == 0 || l2 < simd_length_squared(near - own) { fears[e].w = Float(k) }
+                let push = d * (much / (1 + l2 * l2.squareRoot())); fears[e].x += push.x; fears[e].y += push.y; fears[e].z += much
+            } }
+        }
+        guard isFeared else { return }
+        for e in 0..<n {
+            guard fears[e].z > 0 else { fears[e].w = Dread.none; continue }
+            let k = Int(fears[e].w), at = low + (SIMD2(Float(k % width), Float(k / width)) + 0.5) * Life.mapCell
+            fears[e] = SIMD4(at.x, at.y, atan2(fears[e].y, fears[e].x), level[k])
         }
     }
     @inline(__always) func foes(_ k: Int, of side: UInt8) -> Int {
