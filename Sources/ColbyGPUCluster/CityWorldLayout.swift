@@ -5576,7 +5576,7 @@ extension CityEngineFeed {
     let input = Input(scape: scape, paths: paths, frame: sim.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: false), sample: sample, stages: sim.stages, date: date)
     let scene = CityEngineFeed().update(input), land = ground(input), told = truth(input)
     func open() -> SimDriver { var hooks = SimDriver.Hooks(now: { CACurrentMediaTime() }) { _, _, _ in }; hooks.cache = folder
-      let life = SimDriver(hooks, automatic: false); life.post(scene, whole: true); life.tell(told); life.settle(on: land); life.show(); life.stepOnce(); return life }
+      let life = SimDriver(hooks, automatic: false); life.post(scene, whole: true); life.tell(told, on: land); life.show(); life.stepOnce(); return life }
     let first = open(); first.save(); let again = open()
     guard again.report().recalled else { throw GroundRefused() }
     return "first opening: \(first.opening)\nnext opening: \(again.opening)\nwrote \(folder.path)" }

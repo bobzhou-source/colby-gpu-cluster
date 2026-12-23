@@ -1822,8 +1822,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         box.withLockUnchecked { b in b.cars = cars; b.walls.note(changes); return b.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }
         life.post(changes, whole: restart)
-        life.tell(CityEngineFeed.truth(input))
-        if layout != input.paths.agentLayoutID { layout = input.paths.agentLayoutID; life.settle(on: CityEngineFeed.ground(input)) }
+        life.tell(CityEngineFeed.truth(input), on: layout == input.paths.agentLayoutID ? nil : CityEngineFeed.ground(input)); layout = input.paths.agentLayoutID
         let hosts = input.scape.blocks.map(\.node.name) // in the order of `truth`
         let named = (input.pulse?.held.map(\.job) ?? []) + (input.pulse?.waiting.compactMap(\.job) ?? []), jobs = Dictionary(named.map { (CityEngineFeed.job($0), $0) }, uniquingKeysWith: { a, _ in a })
         box.withLockUnchecked { b in b.targets = targets; b.hosts = hosts; b.jobs = jobs
