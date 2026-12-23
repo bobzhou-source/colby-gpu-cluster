@@ -75,7 +75,8 @@ final class CrowdPass {
     private struct Sheet { var offset: UInt32 = .max, size: UInt32 = 0, foot: UInt32 = 0, record: UInt32 = 0, body = SIMD4<Float>(40, 14, 28, 0), close = SIMD4<UInt32>.zero }
     private struct Order { var record, offset, size, foot: UInt32; var cell: Float; var pad = SIMD3<Float>.zero }
     private struct View2 { var step: SIMD4<Float>, target: SIMD4<Float>, counts: SIMD4<UInt32> }
-    private struct Pose { let id: ModelID, joints: SIMD3<Float>?, recipe: FineFigure.Recipe?; var number = -1, level = -1, sheet = Sheet(), wantedAt = -1, carvedAt = -1 }
+    private struct Pose { let id: ModelID, joints: SIMD3<Float>?, recipe: FineFigure.Recipe?; var number = -1, level = -1, sheet = Sheet(), wantedAt = -1, carvedAt = -1
+        var fineNumber = 0, fineRecord: UInt32 = 0, fineOffset: UInt32 = .max, fineSize: UInt32 = 0, fineFoot: UInt32 = 0, fineLevel = -1 }
 
     let steps: CrowdSteps
     var costumes: [CrowdCostume] = [] { didSet { if costumes != oldValue { lay() } } }
@@ -84,7 +85,7 @@ final class CrowdPass {
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
     /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
     /// The sheets grow by `share` whenever the poses on screen need more, up to `most`.
-    private static let share = 20 << 20, most = 60 << 20, tracesPerFrame = 12
+    private static let share = 20 << 20, most = 60 << 20, tracesPerFrame = 12, finePerFrame = 1
     private var room = CrowdPass.share
     private(set) var tally = (drawn: 0, traced: 0)
 
@@ -108,7 +109,7 @@ final class CrowdPass {
             outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }
         for k in 0..<256 where outfit[k * 32] != 0 { for p in 1..<32 where outfit[k * 32 + p] == 0 { outfit[k * 32 + p] = outfit[k * 32] } } }
     private var runs: [UInt32] = []
-    private func clear() { used = 0; seen = -1; for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1 } }
+    private func clear() { used = 0; seen = -1; for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1; poses[i].fineOffset = .max; poses[i].fineSize = 0; poses[i].fineFoot = 0; poses[i].fineRecord = 0; poses[i].fineLevel = -1 } }
     func sleep() { steps.sleep(); sheets = nil; room = Self.share; depth = nil; lay() }
     var bytes: Int { steps.bytes + (sheets?.length ?? 0) }
     /// The models of all poses on screen, traced or not.
@@ -150,10 +151,28 @@ final class CrowdPass {
                 let tall = b.high.z, j = poses[i].joints ?? SIMD3(tall * 0.36, tall * 0.72, 0)
                 poses[i].sheet = Sheet(offset: UInt32(used), size: UInt32(w | h << 16), foot: UInt32(side | up << 16), record: poses[i].sheet.record, body: SIMD4(tall, j.x, j.y, j.z)); used += cells }
             poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } }
-        // Close up, whoever is on screen gets the finer figure as soon as it is made; until then the sheet serves.
+        // Close up: the finer figure traced to sheets of its own at half the cell, a few a frame. Until its sheet is traced the coarse figure stands.
+        var fineOrders: [Order] = []
         if CloseFigures.shows(v) { let asked = poses.indices.filter { poses[$0].wantedAt == latest && poses[$0].recipe != nil }, ready = closeUps.serve(asked.map { (poses[$0].id, poses[$0].recipe!) }, world.store, frame: frame)
-            for i in poses.indices { poses[i].sheet.close = .zero }; for (k, i) in asked.enumerated() { poses[i].sheet.close.x = UInt32(ready.records[k]) }; missing = missing || ready.missing
+            missing = missing || ready.missing
+            for i in poses.indices { poses[i].sheet.close = .zero }
+            for (k, i) in asked.enumerated() { let n = ready.numbers[k]; guard n != 0 else { continue }
+                if poses[i].fineNumber != n { poses[i].fineNumber = n; poses[i].fineOffset = .max; poses[i].fineSize = 0; poses[i].fineFoot = 0; poses[i].fineRecord = 0; poses[i].fineLevel = -1 }
+                if poses[i].fineOffset != .max, poses[i].fineLevel == 0 { poses[i].sheet.close = SIMD4(poses[i].fineOffset, poses[i].fineSize, poses[i].fineFoot, poses[i].fineRecord); continue }
+                let r = world.store.resolve(n, 0); guard r.record != 0, r.level == 0 else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
+                if poses[i].fineOffset == .max {
+                    guard fineOrders.count < Self.finePerFrame else { missing = true; continue }
+                    let fineCell = cell * 0.5, b = world.store.bounds(n), span = SIMD2(max(abs(b.low.x), abs(b.high.x)), max(abs(b.low.y), abs(b.high.y))), reach = hypot(span.x, span.y) * Float(2).squareRoot(), side = Int((reach * 5.5 / texels / fineCell).rounded(.up)) + 1
+                    let up = Int(((reach * 3.4 + max(0, b.high.z) * 5.5) / texels / fineCell).rounded(.up)) + 1, down = Int(((reach * 3.4 - min(0, b.low.z) * 5.5) / texels / fineCell).rounded(.up)) + 1, w = side * 2 + 1, h = up + down + 1, cells = w * h * 16
+                    guard w < 512, h < 512, cells * 8 <= Self.share else { continue }
+                    if (used + cells) * 8 > room, room < Self.most { room += Self.share }
+                    guard (used + cells) * 8 <= room else { continue }
+                    poses[i].fineOffset = UInt32(used); poses[i].fineSize = UInt32(w | h << 16); poses[i].fineFoot = UInt32(side | up << 16); used += cells }
+                poses[i].fineRecord = UInt32(r.record); poses[i].fineLevel = 0
+                fineOrders.append(Order(record: UInt32(r.record), offset: poses[i].fineOffset, size: poses[i].fineSize, foot: poses[i].fineFoot, cell: cell * 0.5, pad: SIMD3(0.5, 0, 0)))
+                poses[i].sheet.close = SIMD4(poses[i].fineOffset, poses[i].fineSize, poses[i].fineFoot, poses[i].fineRecord) }
         } else if closeUps.isInUse { closeUps.rest(); for i in poses.indices { poses[i].sheet.close = .zero } }
+        orders += fineOrders
         if !orders.isEmpty { tally.traced += orders.count
             if sheets?.length ?? 0 < room { let old = sheets; sheets = device.makeBuffer(length: room, options: .storageModePrivate)
                 if let old, let sheets, let b = c.commands.makeBlitCommandEncoder() { b.copy(from: old, sourceOffset: 0, to: sheets, destinationOffset: 0, size: old.length); b.endEncoding() } }

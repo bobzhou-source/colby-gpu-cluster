@@ -169,21 +169,22 @@ final class CoreTests: XCTestCase {
         for scale in [4.6, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1); XCTAssertNotEqual(plain.picture, fine.picture, "no finer figure at \(scale)")
             let share = Double(plain.seen.symmetricDifference(fine.seen).count) / Double(max(1, plain.seen.count)); print("outline at \(scale): \(share * 100)% of \(plain.seen.count) pixels differ"); XCTAssertLessThanOrEqual(share, 0.05, "outline at \(scale)") } }
 
-    /// A measurement, not a check: 40 different bodies at the closest zoom, coarse, finer, and with finer ones traced to sheets like the coarse. Set CGC_FINE_COST to run it.
+    /// A measurement, not a check: 40 different bodies at the closest zoom, coarse then with the finer ones traced to sheets. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
-        func cost(_ close: Bool, traced: Bool) throws -> (gpu: Double, first: Double, bytes: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
+        func cost(_ close: Bool) throws -> (gpu: Double, first: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
             var recipes: [FineFigure.Recipe] = [], changes = town()
             for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, scale: size) } }
-                let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], traced ? r.boxes() : coarse)); recipes.append(r) }
+                let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], coarse)); recipes.append(r) }
             let r = try Rig(g, changes, scale: scale)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: tall, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; r.target = try XCTUnwrap(g.0.makeTexture(descriptor: d))
             let middle = Extent(low: SIMD3(6, -4, 0) * texels, high: SIMD3(6, -4, 0) * texels).projected.low; r.camera = Camera(scale: scale, translation: CGSize(width: 450 - CGFloat(middle.x) * scale, height: 300 - CGFloat(middle.y) * scale), viewport: CGSize(width: 900, height: 600), displayScale: 2)
             r.engine.costumes = [CrowdCostume(kind: 1, posture: 0, frames: ids.map { [$0] }, cloth: [SIMD2(0xD02020, 0x2020D0)])]; r.engine.costumes[0].joints = Dictionary(uniqueKeysWithValues: ids.map { ($0, joints) })
-            if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let before = r.engine.residentBytes; r.time = 100
+            if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let metal0 = r.engine.residentBytes, store0 = r.engine.store.residentBytes; r.time = 100
             let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1) }
             XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = people[i] }; return 40 })
-            var peak = 0.0; for _ in 0..<600 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
-            r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort(); return (all[60], peak, r.engine.residentBytes - before) }
+            var peak = 0.0; for _ in 0..<900 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
+            r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort()
+            return (all[60], peak, r.engine.residentBytes - metal0, r.engine.store.residentBytes - store0) }
         var load = [0.0, 0, 0]; for round in 1...3 { getloadavg(&load, 3)
-            for (name, close, traced) in [("coarse", false, false), ("finer, drawn directly", true, false), ("finer, traced to sheets", false, true)] { let c = try cost(close, traced: traced); print(String(format: "cost %d %@: %.3f ms a frame, %.2f ms at worst while they appear, %.1f MB, load %.0f", round, name, c.gpu, c.first, Double(c.bytes) / 1_048_576, load[0])) } } }
+            for (name, close) in [("coarse", false), ("finer, traced to sheets", true)] { let c = try cost(close); print(String(format: "cost %d %@: %.3f ms a frame, %.2f ms at worst while they appear, %.1f MB metal, %.1f MB store, load %.0f", round, name, c.gpu, c.first, Double(c.metal) / 1_048_576, Double(c.store) / 1_048_576, load[0])) } } }
 }
