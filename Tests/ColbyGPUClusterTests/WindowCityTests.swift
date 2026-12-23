@@ -135,12 +135,13 @@ import simd
                 if sc > (picks[name]?.sc ?? -1) { picks[name] = (k, sc) } }
             for name in picks.keys.sorted() { let k = picks[name]!.k, s = w.windows.slots[k]
                 shot.insert(s.site.pane.at); taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") }
-            if n > 2400 || only.isEmpty && film?.next == 5 && upper?.next == 5 && turn?.next == 3 && taken["pulled", default: 0] == 3 && taken["three", default: 0] > 0 && taken["turned", default: 0] > 0 { break } }
+            if n > 2400 || only.isEmpty && film?.next == 5 && upper?.next == 5 && (best.isEmpty || turn?.next == 3 && taken["turned", default: 0] > 0) && taken["pulled", default: 0] == 3 && taken["three", default: 0] > 0 { break } }
         print("WINDOW climbers by why: \(whyCount.sorted { $0.key < $1.key })")
         print("WINDOW roofs: \(roofFrames) frames with climbers, at most \(maxRoof) climbing to roofs, at most \(maxPrey) on roofs")
         print("WINDOW \(w.windows.tally), \(taken)")
         if want("pulled") || want("strip") { XCTAssertGreaterThan(taken["pulled", default: 0], 0) }
-        if want("turned") || want("turn") { XCTAssertGreaterThan(taken["turned", default: 0], 0, "nobody turned aside to a window") }
+        // Only where the way up to a roof passes a window that can be broken; the survey above says where that is.
+        if want("turned") || want("turn") { if best.isEmpty { print("WINDOW no way up to a roof passes a window that can be broken: nobody can turn aside here") } else { XCTAssertGreaterThan(taken["turned", default: 0], 0, "nobody turned aside to a window") } }
         if want("three") { XCTAssertGreaterThan(taken["three", default: 0], 0, "never three at an upper window") }
     }
 }
