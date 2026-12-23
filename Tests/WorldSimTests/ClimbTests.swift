@@ -48,12 +48,13 @@ final class ClimbTests: XCTestCase {
             XCTAssertLessThan(c.height[i] - box.support([c.place[i].x, c.place[i].y, c.height[i] + 0.3]).z, 0.4, "hangs in the air") }
     }
 
-    /// One of the residents who has turned climbs his own house while it is short of people at work.
-    func testNobodyIsCalledToWorkOffTheWall() throws {
+    /// One of the residents who has turned is up on his own house while it is short of people at work, climbing a step in its roof.
+    func testNobodyWhoHasTurnedIsCalledToWork() throws {
         let box = BoxWorld(), w = world(box), c = w.store.columns; var t = town(box); let k = siege(w, box, t, 250); var found: Int?
-        for _ in 0..<2700 where found == nil { step(w, box, SimInput(truth: t)); found = climbers(w).first { RoofView.roof(c.goal[$0]) == k && w.isOnRoof($0) } }
-        let i = try XCTUnwrap(found, "nobody came up to the edge"), id = w.store.id(i)
+        for _ in 0..<2700 where found == nil { step(w, box, SimInput(truth: t)); found = (0..<w.store.rows).first { c.flags[$0].contains(.alive) && c.kind[$0] == .zombie && c.posture[$0] != .dead && c.goal[$0] == RoofView.goal(k) && w.life.minds[$0].act == .none && w.isOnRoof($0) } }
+        let i = try XCTUnwrap(found, "nobody came up"), id = w.store.id(i)
         c.home[i] = UInt16(k); t.machines[k].atWork = 400
+        w.life.minds[i].act = .climb; w.life.minds[i].clock = 0; w.life.minds[i].target = -1; w.life.minds[i].post = [c.height[i] + 0.4, c.height[i]]; c.flags[i].insert(.limp)
         for _ in 0..<30 { step(w, box, SimInput(truth: t)); guard w.store.contains(id) else { break }
             XCTAssertNotEqual(c.posture[i], .working); if c.posture[i] == .working { return } }
     }
