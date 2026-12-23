@@ -568,13 +568,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       let scarf: UInt32 = variant & 1 == 0 ? 0xAC5147 : 0x327C87
       s.box(lean - 4, sway - 3, headZ - 1, 7, 6, 3, scarf)
       s.box(lean - 5, sway + 1, headZ - 5, 2, 2, 5, scarf) }
-    if state == .umbrellaWalk { umbrella(&s) }
-    if state == .climb { Self.wallShadow(&s) } }
-  /// A contact shadow on the wall a climber hangs on: stepped dark slabs just before the wall face, behind and under the body.
-  private static func wallShadow(_ s: inout Voxels) {
-    s.box(6, -7, -6, 1, 14, 26, 0x252B33)
-    s.box(5, -5, -4, 1, 10, 19, 0x181C22)
-    s.box(4, -4, -3, 1, 8, 10, 0x0E1014) }
+    if state == .umbrellaWalk { umbrella(&s) } }
   private func head(_ s: inout Voxels) { let x = lean + joints.reach, z = headZ, y = sway
     if hazmat { s.stamp(Self.hazmatHood, x: x, z: z); return }
     if pallid {
