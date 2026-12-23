@@ -177,7 +177,7 @@ final class CoreTests: XCTestCase {
 
     /// A measurement, not a check: 40 different bodies at the closest zoom, coarse and with the finer ones traced to sheets, alternating in one run. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
-        func make(_ close: Bool) throws -> (rig: Rig, peakGPU: Double, peakCPU: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
+        func make(_ close: Bool, flags: UInt16 = 0) throws -> (rig: Rig, peakGPU: Double, peakCPU: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
             var recipes: [FineFigure.Recipe] = [], changes = town()
             for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, scale: size) } }
                 let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], coarse)); recipes.append(r) }
@@ -186,7 +186,7 @@ final class CoreTests: XCTestCase {
             let middle = Extent(low: SIMD3(6, -4, 0) * texels, high: SIMD3(6, -4, 0) * texels).projected.low; r.camera = Camera(scale: scale, translation: CGSize(width: 450 - CGFloat(middle.x) * scale, height: 300 - CGFloat(middle.y) * scale), viewport: CGSize(width: 900, height: 600), displayScale: 2)
             r.engine.costumes = [CrowdCostume(kind: 1, posture: 0, frames: ids.map { [$0] }, cloth: [SIMD2(0xD02020, 0x2020D0)])]; r.engine.costumes[0].joints = Dictionary(uniqueKeysWithValues: ids.map { ($0, joints) })
             if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let metal0 = r.engine.residentBytes, store0 = r.engine.store.residentBytes; r.time = 100
-            let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1) }
+            let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1, flags: flags) }
             XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = people[i] }; return 40 })
             var peakGPU = 0.0, peakCPU = 0.0; for _ in 0..<2400 { let f = r.frame(0); peakGPU = max(peakGPU, f.gpuMilliseconds); peakCPU = max(peakCPU, f.cpuMilliseconds); if !f.moving && (!close || (!f.dressing && r.engine.closeFigures == 40)) { break }; usleep(1000) }
             r.frame(0); r.frame(0)
@@ -194,12 +194,14 @@ final class CoreTests: XCTestCase {
         func median(_ a: [Double]) -> Double { let s = a.sorted(); return s[s.count / 2] }
         let coarse = try make(false), fine = try make(true); XCTAssertEqual(coarse.rig.engine.closeFigures, 0); XCTAssertEqual(fine.rig.engine.closeFigures, 40)
         print(String(format: "cost while they appear: coarse %.1f ms gpu / %.1f ms cpu, finer %.1f ms gpu / %.1f ms cpu; metal %.1f vs %.1f MB (+%.1f), store %.1f vs %.1f MB", coarse.peakGPU, coarse.peakCPU, fine.peakGPU, fine.peakCPU, Double(coarse.metal) / 1_048_576, Double(fine.metal) / 1_048_576, Double(fine.metal - coarse.metal) / 1_048_576, Double(coarse.store) / 1_048_576, Double(fine.store) / 1_048_576))
-        var best = (cg: Double.infinity, cc: Double.infinity, fg: Double.infinity, fc: Double.infinity)
-        for round in 1...5 { var cg: [Double] = [], cc: [Double] = [], fg: [Double] = [], fc: [Double] = []
-            // Each goes first half the time: the graphics card clocks up during the first picture of a pair.
-            for n in 0..<80 { if n % 4 == 0 || n % 4 == 3 { let a = coarse.rig.frame(0); cg.append(a.gpuMilliseconds); cc.append(a.cpuMilliseconds) } else { let b = fine.rig.frame(0); fg.append(b.gpuMilliseconds); fc.append(b.cpuMilliseconds) } }
-            let (cgm, ccm, fgm, fcm) = (median(cg), median(cc), median(fg), median(fc)); best = (cg: min(best.cg, cgm), cc: min(best.cc, ccm), fg: min(best.fg, fgm), fc: min(best.fc, fcm))
-            var load = [0.0, 0, 0]; getloadavg(&load, 3)
-            print(String(format: "cost %d: coarse %.3f gpu / %.3f cpu ms, finer %.3f gpu / %.3f cpu ms, load %.0f", round, cgm, ccm, fgm, fcm, load[0])) }
-        print(String(format: "cost best of 5: coarse %.3f gpu / %.3f cpu ms, finer %.3f gpu / %.3f cpu ms, extra +%.3f gpu / +%.3f cpu ms", best.cg, best.cc, best.fg, best.fc, best.fg - best.cg, best.fc - best.cc)) }
+        // With an arm lost a body is cut out of the finer model ray by ray instead of read from its sheet: that is what drawing them directly costs.
+        let direct = try make(true, flags: 2); XCTAssertEqual(direct.rig.engine.closeFigures, 40)
+        let rigs: [(name: String, rig: Rig)] = [("coarse", coarse.rig), ("finer", fine.rig), ("finer drawn directly", direct.rig)]; var best = [SIMD2<Double>](repeating: SIMD2(repeating: .infinity), count: 3)
+        for round in 1...8 { var gpu = [[Double]](repeating: [], count: 3), cpu = gpu
+            // Each goes first a third of the time: the graphics card clocks up during the first pictures of a round.
+            for n in 0..<60 { for k in 0..<3 { let i = (n + k) % 3, f = rigs[i].rig.frame(0); gpu[i].append(f.gpuMilliseconds); cpu[i].append(f.cpuMilliseconds) } }
+            var load = [0.0, 0, 0]; getloadavg(&load, 3); var line = "cost \(round):"
+            for i in 0..<3 { let m = SIMD2(median(gpu[i]), median(cpu[i])); best[i] = simd_min(best[i], m); line += " " + rigs[i].name + String(format: " %.3f gpu / %.3f cpu ms;", m.x, m.y) }
+            print(line + String(format: " load %.0f", load[0])) }
+        for i in 0..<3 { print("cost best of 8: " + rigs[i].name + String(format: " %.3f gpu / %.3f cpu ms, extra %+.3f gpu / %+.3f cpu ms", best[i].x, best[i].y, best[i].x - best[0].x, best[i].y - best[0].y)) } }
 }
