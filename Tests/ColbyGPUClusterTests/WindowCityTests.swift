@@ -98,6 +98,10 @@ import simd
             if n == 60 { let high = w.windows.book.sites.filter { $0.pane.at.z - w.frame.solids.support($0.point(1.2)).z > Windows.upstairs }, room = high.map { s in [Float(1), -1].map { w.windows.seats(w.frame, s, $0, from: SIMD2(s.point(Windows.hold).x, s.point(Windows.hold).y)).nonzeroBitCount }.max()! }
                 print("WINDOW \(high.count) further up; places on the wall 0, 1, 2, 3 at \((0...3).map { k in room.filter { $0 == k }.count })")
                 for k in 0..<w.staff.count where w.roofs.view.count[k] > 0 { print("WINDOW machine \(k): \(w.roofs.view.count[k]) roof places, \(w.roofs.view.prey[k]) on the roof, \(w.staff[k].inside) inside, door \(w.staff[k].door)") } }
+            // In front of low windows with people behind them: doors and roof walls alone may bring nobody there.
+            if n == 60 { let low = w.windows.book.sites.filter { s in w.staff[Int(s.machine)].inside > 0 && [Float(0.35), 0.9].allSatisfy { clear(s.point($0, 0, 0.3)) } && w.frame.solids.support(s.point(1.2)).z > s.pane.at.z - 0.9 }
+                print("WINDOW \(w.windows.book.sites.count) windows known, \(low.count) of them low and in plain view")
+                for k in stride(from: 0, to: low.count, by: max(1, low.count / 6)) { let p = low[k].point(1.4); life.play(.outbreak(at: [p.x, p.y, w.frame.solids.support(p).z], count: 30)) } }
             // One window from the first crack to the street, five pictures; begun again elsewhere if it ends another way.
             if want("strip") {
                 if film == nil { var bk = -1, bs = -1; for k in 0..<Windows.most { let s = w.windows.slots[k]; if s.stage == .pounded, !s.high, s.look == .cracked, s.fists > 2 { let sc = seen(s.site, side: s.side, seats: s.seats); if sc > bs { bs = sc; bk = k } } }; if bk >= 0 { film = (bk, w.windows.slots[bk].serial, 0) } }
