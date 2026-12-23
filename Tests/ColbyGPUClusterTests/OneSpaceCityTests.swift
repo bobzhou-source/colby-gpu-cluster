@@ -63,9 +63,9 @@ import simd
         setvbuf(stdout, nil, _IOLBF, 0)
         let out = URL(fileURLWithPath: folder), parts = Set((ProcessInfo.processInfo.environment["CGC_ONE_PARTS"] ?? "street,car,giant").split(separator: ",").map(String.init)), stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
         let size = CGSize(width: 920, height: 620), scale: CGFloat = 2
-        func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String) throws {
+        func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String, lift: CGFloat = 0) throws {
             city.density = zoom * scale; city.tell(); stage.apply(city.feeder.take())
-            let flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
+            let flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom - lift))
             let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
             var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
             let scene = EngineScene(frame: city.frame(), date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette,
@@ -106,28 +106,38 @@ import simd
                 if n % 900 == 0 { print("ONE \(Int(city.t)) s: \(w.movers.tally) \(w.windows.tally), stops \(city.life.road.stops.count), worn \(city.life.road.cars.count)") } }
             print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
         if parts.contains("giant") {
-            // TEST SCENARIO: a hot machine's telemetry lures the real kaiju, who walks to it.
-            guard let node = city.snapshot.nodes.first(where: { $0.kind != .cpu }) ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
-            func heat() { let now = city.start + city.t, d = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 94, memoryUsedMiB: 8_000, memoryTotalMiB: 80_000, powerDrawWatts: 650, temperatureCelsius: 94, powerLimitWatts: 700)
+            // TEST SCENARIO: a hot machine's telemetry lures the real kaiju, who walks across the city to it.
+            func heat(_ node: ClusterNode) { let now = city.start + city.t, d = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 94, memoryUsedMiB: 8_000, memoryTotalMiB: 80_000, powerDrawWatts: 650, temperatureCelsius: 94, powerLimitWatts: 700)
                 city.old.reconcile(scape: city.scape, date: now, reduceMotion: false, observation: WorldObservation(snapshot: city.snapshot, telemetry: GPUTelemetrySnapshot(sampledAt: now, nodes: [node.name: .init(name: node.name, devices: [d])]))) }
             func giantSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [5, 0], [-5, 0], [0, 5], [0, -5]].allSatisfy { m in let q = SIMD2(b.at.x, b.at.y) + m, p = SIMD3(q.x, q.y, b.at.z + 0.5); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 90) == nil } }
-            heat(); var seen = 0, was = w.movers.tally.crushed, last = SIMD3<Float>.zero, lastBeat = 0, rainShot = false, lit = false, fired = false
+            // The kaiju starts at home; lure him to the machine farthest from there, so he crosses streets.
+            city.beat()
+            guard let start = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }).map({ w.movers.bodies[$0].at }) else { return XCTFail("no giant to follow") }
+            let plots = Dictionary(uniqueKeysWithValues: city.scape.plots.map { ($0.node.name, $0.footprint) })
+            let nodes = city.snapshot.nodes.filter { $0.kind != .cpu }
+            func reach(_ node: ClusterNode) -> Float { guard let f = plots[node.name] else { return 0 }; return simd_distance(SIMD2(Float(f.midX), Float(f.midY)), SIMD2(start.x, start.y)) }
+            guard let node = nodes.max(by: { reach($0) < reach($1) }) ?? nodes.first ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
+            heat(node); var seen = 0, was = w.movers.tally.crushed, last = start, lastBeat = 0, rainShot = false, fired = false
             for n in 0..<7200 where seen < 4 {
-                if n % 30 == 0 { heat() }
+                if n % 30 == 0 { heat(node) }
                 city.beat()
                 guard let k = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }) else { continue }
                 let b = w.movers.bodies[k]
-                if n % 240 == 120 { let p = b.world([6, 0]); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 70)) }
-                if !fired, n > 60, simd_length(b.velocity) > 0.5 { fired = true; city.life.play(.soldiers(at: b.at - SIMD3(b.heading.x, b.heading.y, 0) * 10, facing: b.heading, count: 16)) }
-                let moved = simd_distance(b.at, last) > 3
-                if n - lastBeat < 45 { continue }
-                let clear = seen < 3 && moved && giantSeen(b) && (w.movers.tally.crushed > was + 1 || n % 120 == 0)
-                if clear || (!rainShot && seen == 3 && moved && giantSeen(b)) {
+                if n % 120 == 60 { let p = b.world([8, 0]); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 50)) }
+                if !fired, simd_length(b.velocity) > 0.5 { fired = true; city.life.play(.soldiers(at: b.at - SIMD3(b.heading.x, b.heading.y, 0) * 10, facing: b.heading, count: 16)) }
+                let moved = simd_distance(b.at, last) > 0.6
+                if n - lastBeat < 8 || !moved { continue }
+                var cars = 0, people = 0, aircraft = 0
+                for j in 0..<w.movers.count { let o = w.movers.bodies[j], d = simd_distance(SIMD2(o.at.x, o.at.y), SIMD2(b.at.x, b.at.y)); if o.kind == .car, d < 22 { cars += 1 }; if o.kind == .aircraft, d < 14 { aircraft += 1 } }
+                for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { if simd_distance(c.place[j], SIMD2(b.at.x, b.at.y)) < 16 { people += 1 } }
+                let good = cars >= 1 && people >= 6 && aircraft == 0 && giantSeen(b)
+                let clear = seen < 3 && good && (w.movers.tally.crushed > was || n - lastBeat >= 30)
+                if clear || (!rainShot && seen == 3 && good) {
                     if seen == 3 { city.storm = true; rainShot = true }
                     seen += 1; was = w.movers.tally.crushed; last = b.at; lastBeat = n
-                    print("ONE giant at \(b.at) speed \(simd_length(b.velocity)), \(w.movers.tally), rain \(city.storm)")
-                    try shot(city, b.at, 3.2, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture")
+                    print("ONE giant at \(b.at) speed \(simd_length(b.velocity)), cars \(cars) people \(people) aircraft \(aircraft), \(w.movers.tally), rain \(city.storm)")
+                    try shot(city, b.at, 2.4, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture", lift: 170)
                     if seen == 3 { city.storm = false } } }
-            print("ONE giant shots \(seen), \(w.movers.tally)"); XCTAssertGreaterThan(seen, 0); XCTAssertGreaterThan(w.movers.tally.mended, 0) }
+            print("ONE giant shots \(seen), \(w.movers.tally)"); XCTAssertGreaterThan(seen, 0); if parts.contains("car") { XCTAssertGreaterThan(w.movers.tally.mended, 0) } }
     }
 }
