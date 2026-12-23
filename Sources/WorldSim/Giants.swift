@@ -60,10 +60,10 @@ extension Life {
         let p = g.to, at = SIMD2(p.x, p.y)
         // The golem treads carefully: it is on the city's side.
         let gentle = kind == .golem
-        w.impulse(at: p, radius: gentle ? 2.5 : 7, strength: gentle ? 1.5 : 8); w.note(.step(at: p, mass: mass))
+        if gentle { w.impulse(at: p, radius: 2.5, strength: 1.5) } else { blast(w, at: p, radius: 7, strength: 8) }; w.note(.step(at: p, mass: mass))
         f.grid.near(at, 1) { j in
             guard f.traits[Int(f.c.kind[j].rawValue)].mass < 100, f.c.posture[j] != .dead, abs(f.c.height[j] - p.z) < 1, simd_distance(f.c.place[j], at) < 0.9, !gentle || side(f, j) == 1 else { return true }
-            hurt(f, w, j, 200, push: .zero); return true
+            hurt(f, w, j, 260, push: .zero, .crush); return true
         }
         if f.solids.water(at: at).map({ $0 > p.z + 0.2 }) ?? false { w.note(.splash(at: p)) }
     }
@@ -127,7 +127,7 @@ extension Life {
             let c = SIMD2(at.x, at.y) + way * 3
             cut(hit.instance, .box(low: [c.x - 2.6, c.y - 2.6, at.z + 0.3], high: [c.x + 2.6, c.y + 2.6, at.z + 10.5], char: false))
         } }
-        if n > 0 { w.note(.strike(at: at + SIMD3(way.x * 3, way.y * 3, 4), force: 8)); w.impulse(at: at + SIMD3(way.x * 3, way.y * 3, 0), radius: 4.5, strength: 5) }
+        if n > 0 { w.note(.strike(at: at + SIMD3(way.x * 3, way.y * 3, 4), force: 8)); blast(w, at: at + SIMD3(way.x * 3, way.y * 3, 0), radius: 4.5, strength: 5) }
     }
 
     /// The densest foes in reach, as a direction. The golem never swings where the living stand.
@@ -153,7 +153,7 @@ extension Life {
                 let d = c.place[j] - p, l = simd_length(d)
                 guard l < Self.arms, simd_dot(d, g.heading) > 0.15 * l, abs(c.height[j] - z) < 3 else { return true }
                 let way = (g.heading + left * 0.8) * 4.5
-                hurt(f, w, j, 110, push: way * 0.6); launch(f, j, way, 2.2)
+                hurt(f, w, j, 110, push: way * 0.6, .crush); launch(f, j, way, 2.2)
                 return true
             }
             w.note(.strike(at: [p.x + g.heading.x * 4, p.y + g.heading.y * 4, z + 1], force: 6)); w.alarm(at: p, fear: 60, noise: 60)

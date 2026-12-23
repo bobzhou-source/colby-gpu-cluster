@@ -109,7 +109,7 @@ public struct CrowdBody: Sendable, Equatable {
     public var health: UInt8
     /// 0 marks an empty row. A row is blended between two steps only while its generation stays the same.
     public var generation: UInt8
-    /// Zero until a use is agreed.
+    /// What a body has lost and how bloody it is; the same bits as the simulation's `CrowdPose.reserved`.
     public var flags: UInt16
     public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
         (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
