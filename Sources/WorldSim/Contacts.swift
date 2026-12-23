@@ -20,6 +20,8 @@ struct Frame {
     /// Where the living are thickest: the infected far from any scent go there, round walls and through breaches.
     let prey: GoalID?
     let dread: Dread
+    /// Read only here: who is at a meal, so the horde's push leaves them to finish it. Nobody writes a mind in this phase.
+    let minds: UnsafePointer<Mind>
 }
 
 /// How a kind of body moves. Units and seconds.
@@ -79,7 +81,10 @@ extension Frame {
 
     /// How far apart two of the horde stand, whose arms reach out before them. Over a meal or up a wall they stay shoulder to shoulder.
     static let arms: Float = 0.4
-    @inline(__always) func reaches(_ i: Int) -> Bool { c.posture[i] != .feeding && c.posture[i] != .climbing }
+    /// Shoulder to shoulder up a wall, and all through a meal: from the invitation until they leave it, which includes the walk there.
+    @inline(__always) func reaches(_ i: Int) -> Bool {
+        c.posture[i] != .climbing && !(minds[i].generation == c.generation[i] && minds[i].act == .feeding)
+    }
 
     /// Two bodies on the same spot part along a direction both agree on.
     @inline(__always) func apart(_ i: Int, _ j: Int) -> SIMD2<Float> {
