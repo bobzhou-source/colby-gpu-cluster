@@ -37,9 +37,35 @@ final class RefugeTests: XCTestCase {
         let box = BoxWorld(), w = world(box); var t = town(box); let c = w.store.columns; step(w, box, SimInput(truth: t))
         t.held = [6, 12].map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 80, mine: false) }; t.waiting = [.init(job: 3, gigabytes: 240, mine: true)]
         var fromAbove = 0, struck = 0, wrong = 0, most = 0
+        // A shot event only knows the first 3.5 units. Rounds from a roof land later, so follow those.
+        struct Bolt { var owner: Int32; var x, y, z, vx, vy, vz, born: Float }
+        var aloft: [Bolt] = []
         func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
-        for k in 0..<900 { step(w, box, SimInput(truth: t)); most = max(most, up())
+        for k in 0..<900 {
+            let before = (0..<w.store.rows).map { c.health[$0] }
+            step(w, box, SimInput(truth: t)); most = max(most, up())
             for case let .shot(a, _, hit) in w.events where a.z > 2.2 { fromAbove += 1; if hit { struck += 1 } }
+            var taken = [Bool](repeating: false, count: w.life.roundCount); var next: [Bolt] = []
+            for bolt in aloft {
+                let n = (0..<w.life.roundCount).first { i in !taken[i] && w.life.rounds[i].owner == bolt.owner
+                    && abs(w.life.rounds[i].vx - bolt.vx) < 0.02 && abs(w.life.rounds[i].vy - bolt.vy) < 0.02 && abs(w.life.rounds[i].vz - bolt.vz) < 0.02 }
+                if let n {
+                    taken[n] = true; let r = w.life.rounds[n]
+                    next.append(Bolt(owner: r.owner, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz, born: bolt.born))
+                } else if bolt.born > 2.2 {
+                    let a = SIMD3(bolt.x, bolt.y, bolt.z), b = a + SIMD3(bolt.vx, bolt.vy, bolt.vz) * Frame.dt
+                    let ab = b - a, den = max(simd_length_squared(ab), 1e-4)
+                    for i in 0..<w.store.rows where c.health[i] < before[i] {
+                        let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.4), t = min(1, max(0, simd_dot(p - a, ab) / den))
+                        if simd_distance(p, a + ab * t) < 0.55 { struck += 1; break }
+                    }
+                }
+            }
+            for n in 0..<w.life.roundCount where !taken[n] {
+                let r = w.life.rounds[n], born = r.z - r.vz * Frame.dt
+                if born > 2.2 { next.append(Bolt(owner: r.owner, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz, born: born)) }
+            }
+            aloft = next
             let m = w.muster(); if k > 60, m.soldiers.shown != 240 || m.zombies.shown != 160 { wrong += 1 } }
         print("LOOKOUT \(w.sides.lookouts.count) places, \(most) soldiers on roofs, \(fromAbove) shots from there, \(struck) hits, \(w.life.tally)")
         XCTAssertGreaterThan(most, 5); XCTAssertGreaterThan(fromAbove, 20); XCTAssertGreaterThan(struck, 5); XCTAssertEqual(wrong, 0)
