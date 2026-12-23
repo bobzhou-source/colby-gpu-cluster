@@ -165,7 +165,7 @@ extension Life {
     private func chase(_ f: Frame, _ w: CrowdWorld, _ i: Int) {
         guard (f.step &+ UInt64(i)) & 3 == 0 else { return }
         let c = f.c, p = c.place[i], z = c.height[i]; var near: Float = 12, best = -1
-        f.grid.near(p, 15.0) { j in
+        f.grid.near(p, 12) { j in
             guard side(f, j) != 1, Self.isPerson(c.kind[j]), c.posture[j] != .dead, abs(c.height[j] - z) < 1.6 else { return true }
             let d = simd_distance(p, c.place[j]); if d < near { near = d; best = j }
             return true
