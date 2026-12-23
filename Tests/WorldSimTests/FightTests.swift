@@ -547,7 +547,7 @@ final class BalanceTests: XCTestCase {
                 w.step(SimInput(truth: t)); n += 1; if first < 0, w.life.tally.shots > 0 { first = n }
                 if first >= 0, n == first + 30 || (n - first) % 150 == 0, n - first <= 900, n > first { let q = w.nerves(); near += q.near; calm += q.calm
                     if n - first >= 150 { soldiers += q.soldiers; idle += q.idle }
-                    print("BALANCE nerves door \(door) after \((n - first) / 30) s: \(q.near) people near the horde, \(q.calm) of them not running, \(q.toward) towards it, \(q.hidden) hidden; \(q.idle) of \(q.soldiers) soldiers idle: \(q.why.sorted { $0.value > $1.value }) calm: \(q.who.sorted { $0.value > $1.value }.prefix(5))") }
+                    print("BALANCE nerves door \(door) after \((n - first) / 30) s: \(q.near) people near the horde, \(q.calm) of them not running, \(q.toward) towards it, \(q.hidden) indoors beyond those at work; \(q.idle) of \(q.soldiers) soldiers idle: \(q.why.sorted { $0.value > $1.value }) calm: \(q.who.sorted { $0.value > $1.value }.prefix(5))") }
                 if n % 10 == 0 { if (0..<w.store.rows).reduce(0, { $0 + (c.flags[$1].contains(.alive) && c.home[$1] != Store.none ? 1 : 0) }) != people { missing += 1 }
                     kneeling = max(kneeling, (0..<w.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.posture[$1] == .feeding ? 1 : 0) }) }
                 guard first >= 0, (n - first) % 300 == 0 else { continue }

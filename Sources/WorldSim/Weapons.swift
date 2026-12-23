@@ -92,10 +92,9 @@ extension Life {
     /// The nearest foe that can be seen. Neighbours choose differently, or a whole line would shoot at one.
     private func seek(_ f: Frame, _ i: Int) {
         let c = f.c, p = c.place[i], mine = side(f, i), eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle)
-        // Lines of sight cost the most: whoever saw nobody the last time tries only the two nearest every other time.
-        let most = minds[i].target >= 0 || (f.step &+ UInt64(i)) & 8 == 0 ? 4 : 2; var best = -1, worth = Arm.range, tries = 0, first = 99
+        var best = -1, worth = Arm.range, tries = 0, first = 99
         map.search(p, mine, rings: Int(Arm.range / Self.mapCell)) { cell, ring in
-            if ring > first + 1 || tries >= most { return false }
+            if ring > first + 1 || tries >= 4 { return false }
             let a = map.low + SIMD2(Float(cell.x), Float(cell.y)) * Self.mapCell
             var pick = -1, near = worth
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
