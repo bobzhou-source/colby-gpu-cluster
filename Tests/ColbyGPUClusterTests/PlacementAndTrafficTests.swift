@@ -94,35 +94,42 @@ final class TrafficTests: XCTestCase {
         XCTAssertGreaterThan(slowest, 0.9, "a smooth joint must not cost speed")
     }
 
-    /// Two junctions with less than a car's length to wait between them: a car on its way out of the first
-    /// must not run into the second while somebody crosses there.
+    /// Two junctions with less than a car's length to wait between them: a car that turned off at the first
+    /// must not run into the second while the traffic there has its green.
     func testCarsTakeCloseJunctionsWithoutWedging() {
         let control = self.control, lines = control.approaches, start = Date(timeIntervalSinceReferenceDate: 0)
-        var driven = 0, touched: Set<String> = [], stuck = 0
-        for (b, second) in lines.enumerated() {
+        func isAcross(_ a: CGVector, _ b: CGVector) -> Bool { abs(a.dot(b)) < 0.1 }
+        func lane(_ points: [CGPoint]) -> Locomotion.Lane {
+            .init(path: .init(.init(points.map { ($0.x, $0.y) })), style: .sedan, cruise: 3.4, start: .distantPast) }
+        var driven = 0, touched: Set<String> = [], stuck: Set<String> = []
+        for second in lines {
+            let way = second.direction
             guard let first = lines.first(where: { a in let d = a.stopLine.toward(second.stopLine)
-                      return a.control != second.control && a.direction == second.direction && (1..<9).contains(d.dot(a.direction)) && abs(d.cross(a.direction)) < 0.1 }),
-                  let across = lines.first(where: { $0.control == second.control && abs($0.direction.dot(second.direction)) < 0.1 }) else { continue }
-            func lane(_ from: CGPoint, _ to: CGPoint, _ d: CGVector) -> Locomotion.Lane {
-                let a = from.cityShift(d, -9), b = to.cityShift(d, 14)
-                return .init(path: .init(.init([(a.x, a.y), (b.x, b.y)])), style: .sedan, cruise: 3.4, start: .distantPast) }
-            driven += 1
-            for offset in stride(from: 0, to: CityTrafficControl.cycle, by: 2.3) {
-                var cars = [lane(first.stopLine, second.stopLine, first.direction), lane(across.stopLine, across.stopLine, across.direction)]
-                var state = CityTrafficControl.RoadState()
-                for n in 0..<720 where !cars.allSatisfy(\.finished) {
-                    let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
-                                                at: start + offset + Double(n) / 12, dt: 1 / 12)
-                    for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
-                    if cars.allSatisfy({ !$0.finished }), trafficBodiesOverlap(cars[0].position, cars[0].heading, cars[0].style.length, cars[0].style.width,
-                                                                               cars[1].position, cars[1].heading, cars[1].style.length, cars[1].style.width) { touched.insert("\(b) at \(offset)") }
+                      return a.control != second.control && a.direction == way && (1..<9).contains(d.dot(way)) && abs(d.cross(way)) < 0.1 }) else { continue }
+            for side in lines where side.control == first.control && isAcross(side.direction, way) {
+                let corner = side.stopLine.cityShift(side.direction, side.stopLine.toward(second.stopLine).dot(side.direction))
+                for across in lines where across.control == second.control && isAcross(across.direction, way) {
+                    driven += 1
+                    for back in [9, 14, 19] as [CGFloat] { for offset in stride(from: 0, to: CityTrafficControl.cycle, by: 3.1) {
+                        var cars = [lane([side.stopLine.cityShift(side.direction, -9), corner, second.stopLine.cityShift(way, 14)]),
+                                    lane([across.stopLine.cityShift(across.direction, -back), across.stopLine.cityShift(across.direction, 14)])]
+                        var state = CityTrafficControl.RoadState()
+                        let name = "\(side.stopLine) to \(second.stopLine), \(across.stopLine) from \(back) at \(offset)"
+                        for n in 0..<720 where !cars.allSatisfy(\.finished) {
+                            let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
+                                                        at: start + offset + Double(n) / 12, dt: 1 / 12)
+                            for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
+                            if cars.allSatisfy({ !$0.finished }), trafficBodiesOverlap(cars[0].position, cars[0].heading, cars[0].style.length, cars[0].style.width,
+                                                                                       cars[1].position, cars[1].heading, cars[1].style.length, cars[1].style.width) { touched.insert(name) }
+                        }
+                        if !cars.allSatisfy(\.finished) { stuck.insert(name) }
+                    } }
                 }
-                if !cars.allSatisfy(\.finished) { stuck += 1 }
             }
         }
         XCTAssertGreaterThan(driven, 0, "the city has no such pair")
-        XCTAssertEqual(touched, [], "cars driving through each other")
-        XCTAssertEqual(stuck, 0, "somebody waits for ever")
+        XCTAssertEqual(touched.count, 0, "cars driving through each other: \(touched.sorted().prefix(3))")
+        XCTAssertEqual(stuck.count, 0, "somebody waits for ever: \(stuck.sorted().prefix(3))")
     }
 
     /// A response truck out and back over a route with corners: even steps along each stretch, and home where it started.

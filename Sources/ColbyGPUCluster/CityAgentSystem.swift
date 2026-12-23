@@ -2288,7 +2288,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
              point.cityDistance(waypoint) >= origin.cityDistance(waypoint), !inStripe && !retry { continue }
           guard !conflicts(d), graph.permits(origin, point, exiting: true),
                 inStripe || clearStride(origin, point, deck: deck, field: world.field) || recover && graph.returnsToPavement(from: origin, to: point),
-                Self.onStripe(point, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
+                Self.onStripe(point, from: origin, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
                 stimuli.canTraverse(from: origin, to: point), !entersHull(d) else { continue }
           // A rotated stride is no longer climbing the original step.
           let floor = world.motion.support(end, world.field)
@@ -2314,11 +2314,15 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   }
   // Neither initial steering nor a last-moment sidestep may carry a
   // crossing walker out of the painted band before reaching the curb.
-  private static func onStripe(_ p: CGPoint, _ stripe: Int?, _ traffic: CityTrafficControl) -> Bool {
+  // Who got onto the road beside it may step over to it, but no further out.
+  private static func onStripe(_ p: CGPoint, from o: CGPoint, _ stripe: Int?, _ traffic: CityTrafficControl) -> Bool {
     guard let stripe else { return true }
     let z = traffic.crosswalks[stripe], band = z.band
     let inRoad = z.crossesHorizontal ? p.y > band.minY && p.y < band.maxY : p.x > band.minX && p.x < band.maxX
-    return !inRoad || band.contains(p)
+    guard inRoad, !band.contains(p) else { return true }
+    func beside(_ q: CGPoint) -> CGFloat { z.crossesHorizontal ? max(band.minX - q.x, q.x - band.maxX) : max(band.minY - q.y, q.y - band.maxY) }
+    func out(_ q: CGPoint) -> CGFloat { z.crossesHorizontal ? min(q.y - band.minY, band.maxY - q.y) : min(q.x - band.minX, band.maxX - q.x) }
+    return beside(p) < beside(o) && out(p) <= max(0, out(o)) + 0.001
   }
   // A waiting figure still occupies a disc. Check the local bin even on a hold, without
   // sweeping a stationary body through the whole field when nobody is touching it.
@@ -2331,7 +2335,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let origin = CGPoint(city: before)
     func allowed(_ q: SIMD3<Float>) -> Bool {
       let end = CGPoint(city: q)
-      return onStripe(end, stripe, traffic) && traffic.permitsStep(from: origin, to: end, at: date, vehiclesInCrosswalks: occupied) }
+      return onStripe(end, from: origin, stripe, traffic) && traffic.permitsStep(from: origin, to: end, at: date, vehiclesInCrosswalks: occupied) }
     guard body.panic == 0, body.p != before, !allowed(body.p) else { return true }
     let trait = body.kind.trait, delta = body.p - before
     func safe(_ q: SIMD3<Float>) -> Bool {
@@ -2342,7 +2346,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     if planned != before, planned != body.p, safe(planned) { body.p = planned; return true }
     // Who reached the kerb beside the markings has to step over to them first: straight on would leave them.
     func ontoStripe() -> SIMD3<Float>? {
-      guard let stripe, !onStripe(CGPoint(city: planned), stripe, traffic) else { return nil }
+      guard let stripe, !onStripe(CGPoint(city: planned), from: origin, stripe, traffic) else { return nil }
       let z = traffic.crosswalks[stripe], band = z.band.cityInset(CGFloat(trait.radius) / 2), reach = min(trait.vmax, pace ?? trait.vmax) * dt
       let side = z.crossesHorizontal ? max(band.minX, min(band.maxX, origin.x)) - origin.x : max(band.minY, min(band.maxY, origin.y)) - origin.y
       let step = max(-reach, min(reach, Float(side)))
