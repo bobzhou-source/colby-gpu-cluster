@@ -179,7 +179,12 @@ extension Frame {
     /// The healthy: errands, pauses, and running when fear outgrows nerve.
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
-        if RoofView.isUp(c.goal[i]) { return rooftop(i, p, z, ease, &flags, &posture) }
+        if RoofView.isUp(c.goal[i]) {
+            let up = dread.at(p, z)
+            // A horde at this height, on the wall or already up, is not something to sit through.
+            if up.far < Dread.heard { flags.remove(.lingering); posture = .running; return (up.away, trait.run) }
+            return rooftop(i, p, z, ease, &flags, &posture)
+        }
         let g = c.generation[i], terror = dread.at(p, z), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
         let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = max(min(255, m.value.x * 45), Dread.fear(terror.far))
         var fear = Float(c.fear[i])
