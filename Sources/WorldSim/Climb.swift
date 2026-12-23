@@ -39,7 +39,9 @@ struct Walls {
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] where mine(x + dx, y + dy) == nil { let out = SIMD2(Float(dx), Float(dy))
                 for far: Float in [0.5, 1, 1.5, 2] { let q = p + out * far, z = f.solids.support([q.x, q.y, top + 0.4]).z
                     guard z < top - 1, z > top - Life.highest else { continue }
-                    let m = g.node(g.cellOf(q), z); guard m >= 0, g.clearance(q, z).d >= Frame.room else { continue }
+                    let m = g.node(g.cellOf(q), z); guard m >= 0, g.clearance(q, z).d >= Frame.room,
+                          // A ledge overhead would stop whoever climbs here.
+                          f.solids.trace(from: [q.x, q.y, z + 0.6], to: [q.x, q.y, top + 0.7]) == nil else { continue }
                     feet.append(.init(at: q, z: z, into: -out)); lo = simd_min(lo, q); hi = simd_max(hi, q); break } } } }
         return Siege(low: lo - 12, high: hi + 12, first: first, count: feet.count - first)
     }
@@ -79,7 +81,7 @@ extension Life {
             let foot = walls.feet[best]
             if near < 0.45 {
                 let chest = SIMD3(p.x, p.y, z + 0.42)
-                f.turn(i, foot.into, 0.6); order(f, i, foot.into * 0.6); c.posture[i] = .striking
+                f.turn(i, foot.into, 0.6); order(f, i, (foot.at - p) * 2 + foot.into * 0.3); c.posture[i] = .striking
                 if let hit = f.solids.trace(from: chest, to: chest + SIMD3(foot.into.x, foot.into.y, 0) * 0.8), abs(hit.normal.z) < 0.5 { _ = scale(f, w, i, hit.point, foot.into) }
                 return true
             }
