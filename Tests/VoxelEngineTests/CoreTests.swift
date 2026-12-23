@@ -169,9 +169,9 @@ final class CoreTests: XCTestCase {
         for scale in [4.6, 14] as [CGFloat] { let plain = try meet(g, scale: scale, close: false), fine = try meet(g, scale: scale, close: true); XCTAssertEqual(fine.figures, 1); XCTAssertNotEqual(plain.picture, fine.picture, "no finer figure at \(scale)")
             let share = Double(plain.seen.symmetricDifference(fine.seen).count) / Double(max(1, plain.seen.count)); print("outline at \(scale): \(share * 100)% of \(plain.seen.count) pixels differ"); XCTAssertLessThanOrEqual(share, 0.05, "outline at \(scale)") } }
 
-    /// A measurement, not a check: 40 different bodies at the closest zoom, coarse then with the finer ones traced to sheets. Set CGC_FINE_COST to run it.
+    /// A measurement, not a check: 40 different bodies at the closest zoom, coarse and with the finer ones traced to sheets, alternating in one run. Set CGC_FINE_COST to run it.
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
-        func cost(_ close: Bool) throws -> (gpu: Double, first: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
+        func make(_ close: Bool) throws -> (rig: Rig, peakGPU: Double, peakCPU: Double, metal: Int, store: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
             var recipes: [FineFigure.Recipe] = [], changes = town()
             for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, scale: size) } }
                 let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], coarse)); recipes.append(r) }
@@ -182,9 +182,17 @@ final class CoreTests: XCTestCase {
             if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let metal0 = r.engine.residentBytes, store0 = r.engine.store.residentBytes; r.time = 100
             let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1) }
             XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = people[i] }; return 40 })
-            var peak = 0.0; for _ in 0..<2400 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
-            r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort()
-            return (all[60], peak, r.engine.residentBytes - metal0, r.engine.store.residentBytes - store0) }
-        var load = [0.0, 0, 0]; for round in 1...3 { getloadavg(&load, 3)
-            for (name, close) in [("coarse", false), ("finer, traced to sheets", true)] { let c = try cost(close); print(String(format: "cost %d %@: %.3f ms a frame, %.2f ms at worst while they appear, %.1f MB metal, %.1f MB store, load %.0f", round, name, c.gpu, c.first, Double(c.metal) / 1_048_576, Double(c.store) / 1_048_576, load[0])) } } }
+            var peakGPU = 0.0, peakCPU = 0.0; for _ in 0..<2400 { let f = r.frame(0); peakGPU = max(peakGPU, f.gpuMilliseconds); peakCPU = max(peakCPU, f.cpuMilliseconds); if !f.moving && (!close || (!f.dressing && r.engine.closeFigures == 40)) { break }; usleep(1000) }
+            r.frame(0); r.frame(0)
+            return (r, peakGPU, peakCPU, r.engine.residentBytes - metal0, r.engine.store.residentBytes - store0) }
+        func median(_ a: [Double]) -> Double { let s = a.sorted(); return s[s.count / 2] }
+        let coarse = try make(false), fine = try make(true)
+        print(String(format: "cost while they appear: coarse %.1f ms gpu / %.1f ms cpu, finer %.1f ms gpu / %.1f ms cpu; metal %.1f vs %.1f MB (+%.1f), store %.1f vs %.1f MB", coarse.peakGPU, coarse.peakCPU, fine.peakGPU, fine.peakCPU, Double(coarse.metal) / 1_048_576, Double(fine.metal) / 1_048_576, Double(fine.metal - coarse.metal) / 1_048_576, Double(coarse.store) / 1_048_576, Double(fine.store) / 1_048_576))
+        var best = (cg: Double.infinity, cc: Double.infinity, fg: Double.infinity, fc: Double.infinity)
+        for round in 1...5 { var cg: [Double] = [], cc: [Double] = [], fg: [Double] = [], fc: [Double] = []
+            for _ in 0..<40 { let a = coarse.rig.frame(0); cg.append(a.gpuMilliseconds); cc.append(a.cpuMilliseconds); let b = fine.rig.frame(0); fg.append(b.gpuMilliseconds); fc.append(b.cpuMilliseconds) }
+            let (cgm, ccm, fgm, fcm) = (median(cg), median(cc), median(fg), median(fc)); best = (cg: min(best.cg, cgm), cc: min(best.cc, ccm), fg: min(best.fg, fgm), fc: min(best.fc, fcm))
+            var load = [0.0, 0, 0]; getloadavg(&load, 3)
+            print(String(format: "cost %d: coarse %.3f gpu / %.3f cpu ms, finer %.3f gpu / %.3f cpu ms, load %.0f", round, cgm, ccm, fgm, fcm, load[0])) }
+        print(String(format: "cost best of 5: coarse %.3f gpu / %.3f cpu ms, finer %.3f gpu / %.3f cpu ms, extra +%.3f gpu / +%.3f cpu ms", best.cg, best.cc, best.fg, best.fc, best.fg - best.cg, best.fc - best.cc)) }
 }
