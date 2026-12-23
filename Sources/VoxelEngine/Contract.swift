@@ -140,7 +140,7 @@ public struct Camera: Sendable, Equatable {
 }
 
 public struct FrameReport: Sendable {
-    public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0, residentBytes = 0
+    public var gpuMilliseconds = 0.0, cpuMilliseconds = 0.0, tracedPixels = 0
     /// True while tiles still show a coarser level; ask for another frame.
     public var refining = false
     /// How much of the view is still missing or blocky, 0...1. In a living city something small is always on its way.
@@ -150,7 +150,7 @@ public struct FrameReport: Sendable {
     /// True while water, smoke, weather or a mover is in motion: a frame is due at display rate. Both false means nothing is due.
     public var moving = false
     /// What the main thread did, in order. Empty unless a `PassClock` runs.
-    public var phases: [(name: String, ms: Double)] = []
+    public var phases: [(name: String, ms: Double, busy: Double)] = []
     public init() {}
 }
 

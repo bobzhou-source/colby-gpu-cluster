@@ -95,7 +95,9 @@ final class CrowdPass {
         func state(_ f: MTLCompareFunction) -> MTLDepthStencilState { let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = f; d.isDepthWriteEnabled = true; return device.makeDepthStencilState(descriptor: d)! }
         (nearer, once) = (state(.lessEqual), state(.less)) }
 
-    private func lay() { poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
+    /// Cloth is dyed by its key colour, and coarser levels hold only averages of that: such a figure waits for the finest.
+    private var dyed: Set<ModelID> = []
+    private func lay() { dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
             entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth.map { SIMD2($0.x | (c.edged ? 1 << 24 : 0), $0.y) }
@@ -107,6 +109,8 @@ final class CrowdPass {
     private func clear() { used = 0; seen = -1; for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1 } }
     func sleep() { steps.sleep(); sheets = nil; room = Self.share; depth = nil; lay() }
     var bytes: Int { steps.bytes + (sheets?.length ?? 0) }
+    /// The models of all poses on screen, traced or not.
+    var worn: [Int] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 }.map(\.number) }
     /// Models the brick store must keep at full detail for the poses on screen.
     var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && ($0.level != 0 || $0.carvedAt == latest) }.map { ($0.number, 0) } }
 
@@ -132,6 +136,8 @@ final class CrowdPass {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
             if poses[i].carvedAt == latest { let r = world.store.resolve(n, 0); poses[i].sheet.record = r.level == 0 ? UInt32(r.record) : 0; if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } } else { poses[i].sheet.record = 0 }
             guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
+            // No room for the finest at all? Then a figure in blurred cloth is still better than a plain block.
+            if r.level != 0, dyed.contains(poses[i].id), !world.store.hasGivenUp(n, 0) { missing = true; continue }
             if orders.count == Self.tracesPerFrame { missing = true; break }
             let b = world.store.bounds(n), span = SIMD2(max(abs(b.low.x), abs(b.high.x)), max(abs(b.low.y), abs(b.high.y))), reach = hypot(span.x, span.y) * Float(2).squareRoot(), side = Int((reach * 5.5 / texels / cell).rounded(.up)) + 1
             let up = Int(((reach * 3.4 + max(0, b.high.z) * 5.5) / texels / cell).rounded(.up)) + 1, down = Int(((reach * 3.4 - min(0, b.low.z) * 5.5) / texels / cell).rounded(.up)) + 1, w = side * 2 + 1, h = up + down + 1, cells = w * h * 16

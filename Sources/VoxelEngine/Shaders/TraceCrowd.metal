@@ -70,7 +70,9 @@ vertex CrowdV crowdCorner(uint v [[vertex_id]], uint i [[instance_id]], constant
   int2 at = int2(floor((c - F.cam.xy) / F.cam.z)); Ray under = {0, 0, -1e9, 0}; if (all(at >= F.origin.xy) && all(at < F.origin.xy + int2(C.target.xy) * F.origin.z)) under = seenAt(uint2(at), F, rays, layer, tiles);
   if (abs(under.s * RISE - b.foot.z) < 8) o.lit = (under.info & LIT) ? 1 : 0;
   // Far away a body is one flat colour, lit once.
-  if (small) { Surface m = {mix(rgbOf(b.cloth.x), rgbOf(b.blood), torn ? 0.8 : float((row.flags >> 8) & 15) / 24), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false}; o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky); }
+  if (small) { Surface m = {mix(rgbOf(b.cloth.x), rgbOf(b.blood), torn ? 0.8 : float((row.flags >> 8) & 15) / 24), 0, normalize(float3(0.5, -0.3, 0.8)), 0, 0, 0, false};
+    o.flat_ = haze(shade(m, sky, 0, 1, int2(0), b.foot + float3(0, 0, b.height * 0.7), S.lamps, crowdLamps(c, F, S), o.lit, false), b.foot.z, int2(0), sky);
+    o.flat_ = mix(o.flat_, float3(110, 117, 142), 0.85 * sky.air.x); } // after dark everyone is nearly one soft tone, see crowdBody
   o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); return o; }
 
 struct CrowdP { float4 colour [[color(0)]]; float depth [[depth(any)]]; };
@@ -83,7 +85,9 @@ static inline bool bloodied(float3 q, uint hurt, uint seed, float4 body) { float
 static inline float3 rawFlesh(float3 q, uint blood) { float n = crowdHash(uint(int(floor(q.x)) * 73856093 + int(floor(q.y)) * 19349663 + int(floor(q.z)) * 83492791)); return n > 0.82 ? float3(226, 208, 180) : rgbOf(blood) * (n > 0.4 ? 1.12 : 0.7) + float3(14, 0, 2); }
 fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const uint2* sheets [[buffer(2)]], constant CrowdView& C [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); float near = seenAt(P, F, rays, layer, tiles).s; CrowdP o; float2 pp = (in.at.xy * float(F.origin.z) + float2(F.origin.xy)) * F.cam.z + F.cam.xy;
-  if (in.first == ~0u) { float s = in.foot.z / RISE + (projectWorld(in.foot).y - pp.y) * TEXELS / 6.8; if (near > s + 6) discard_fragment(); o.colour = float4(in.flat_ / 255, 1); o.depth = crowdDepth(s); return o; }
+  if (in.first == ~0u) { float s = in.foot.z / RISE + (projectWorld(in.foot).y - pp.y) * TEXELS / 6.8; if (near > s + 6) discard_fragment(); 
+    // After dark a far body is laid thinly over what it stands on, so it is a shade lighter than lawn and road alike: a group reads as people, and nobody is a hole or a spark.
+    o.colour = float4(in.flat_ / 255, 1 - 0.6 * sky.air.x); o.depth = crowdDepth(s); return o; }
   int2 c = int2(floor(pp / C.step.y)), l = c - in.cell0; uint2 a = 0; float s = 0; float3 n = float3(0, 0, 1), at = 0; bool raw = false; Found f; device const Model& M = S.models[in.record];
   if (in.part >= 0) { // A part on its own turns freely, so it is traced here, a few hundred pixels at a time.
     float4 B = in.body; float3 middle = in.part == 0 ? float3(1, 0, B.z + 3) : in.part == 5 ? float3(B.w, 0, B.y + 7) : in.part < 3 ? float3(B.w + 1, in.part == 1 ? -4 : 4, (B.y + B.z) / 2) : float3(0, in.part == 3 ? -2 : 2, B.y / 2);

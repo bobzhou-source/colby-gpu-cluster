@@ -46,7 +46,9 @@ protocol BrickStore: AnyObject {
     /// Finest resident level no finer than `level`, else the nearest finer one: index into `models` and the level it is.
     /// The answer stays valid, and its bricks stay put, until three frames after the last `keep` that named it.
     func resolve(_ number: Int, _ level: Int) -> (record: Int, level: Int)
-    /// Called once per frame: what is on screen, and what the view would like, most urgent first. Loads in the background.
+    /// The same for many at once, and whether each model is still being built. Nil when the store is busy and need not be waited for (`waits`).
+    func resolve(_ asked: [(number: Int, level: Int)]) -> [(record: Int, level: Int, building: Bool)]?
+    /// Called about once per frame, from any thread but one at a time; may wait for a loader: what is on screen, and what the view would like, most urgent first. Loads in the background.
     func keep(shown: [(number: Int, level: Int)], wanted: [(number: Int, level: Int)], frame: Int)
     /// Bricks one level occupies. 0 when the model is not defined.
     func bricks(_ number: Int, level: Int) -> Int
@@ -58,10 +60,14 @@ protocol BrickStore: AnyObject {
     func fill(_ want: [Int: Int]) -> Float
     /// There was no room for this level, or its data is damaged.
     func hasGivenUp(_ number: Int, _ level: Int) -> Bool
+    /// The same for many at once. Nil as for `resolve`.
+    func haveGivenUp(_ asked: [(number: Int, level: Int)]) -> [Bool]?
     /// The model was in no file and is still being made from its boxes. Until then only a rough stand-in is there.
     func isBuilding(_ number: Int) -> Bool
     /// Load with more threads, because someone is waiting for the first picture.
     func hurry(_ on: Bool)
+    /// Whether a question about many models may hold its caller while a model is being loaded.
+    var waits: Bool { get set }
     /// Share of the pool in use, 0...1. Cheap.
     var load: Float { get }
 
