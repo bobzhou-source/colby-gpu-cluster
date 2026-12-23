@@ -6,7 +6,7 @@ import simd
 /// The test city joins the pieces its holes leave. It must answer as the city that keeps every piece does.
 final class BoxWorldTests: XCTestCase {
     func testJoinedPiecesAnswerAsTheLoosePiecesDo() {
-        let joined = BoxWorld(), loose = BoxWorld(joins: false)
+        let joined = BoxWorld(), loose = BoxWorld(joins: false, bucket: 4)
         var seed: UInt64 = 77
         func unit() -> Float { seed = Keyed.mix(seed &+ 0x9E37_79B9_7F4A_7C15); return Keyed.unit(seed) }
         func cut(_ e: Edit, _ id: InstanceID) { joined.apply(e, to: id); loose.apply(e, to: id) }

@@ -25,14 +25,15 @@ final class BoxWorld: Solids, @unchecked Sendable {
     private var authored: [Block] = []
     private var log: [(revision: UInt64, low: SIMD3<Float>, high: SIMD3<Float>)] = []
 
-    // Boxes by 4-unit bucket, as one flat list with offsets.
-    private static let bucket: Float = 4, columns = 50, rows = 63
-    private var starts: [Int32] = [], members: [Int32] = []
+    // Boxes by square bucket, as one flat list with offsets.
+    private let bucket: Float, columns, rows: Int
+    private var starts: [Int32] = [], members: [Block] = []
 
     /// `open` leaves out every building: bare land on both shores, for scenes that bring their own walls.
     /// Without `joins` the pieces of a cut stay as they fall: the same city, slower with every hole.
-    init(open: Bool = false, joins: Bool = true) {
-        self.joins = joins; if !open { build() }
+    init(open: Bool = false, joins: Bool = true, bucket: Float = 0.5) {
+        self.joins = joins; self.bucket = bucket; columns = Int((Self.high.x / bucket).rounded(.up)); rows = Int((Self.high.y / bucket).rounded(.up))
+        if !open { build() }
         for k in boxes.indices { boxes[k].part = k }
         authored = boxes; index()
     }
@@ -194,26 +195,26 @@ final class BoxWorld: Solids, @unchecked Sendable {
     }
 
     private func index() {
-        var count = [Int32](repeating: 0, count: Self.columns * Self.rows + 1)
+        var count = [Int32](repeating: 0, count: columns * rows + 1)
         func each(_ b: Block, _ f: (Int) -> Void) {
-            let (x0, y0) = Self.cell(b.low.x, b.low.y), (x1, y1) = Self.cell(b.high.x, b.high.y)
-            for y in y0...y1 { for x in x0...x1 { f(y * Self.columns + x) } }
+            let (x0, y0) = cell(b.low.x, b.low.y), (x1, y1) = cell(b.high.x, b.high.y)
+            for y in y0...y1 { for x in x0...x1 { f(y * columns + x) } }
         }
         for b in boxes { each(b) { count[$0 + 1] += 1 } }
         for i in 1..<count.count { count[i] += count[i - 1] }
-        starts = count; members = [Int32](repeating: 0, count: Int(count.last!))
-        for (i, b) in boxes.enumerated() { each(b) { members[Int(count[$0])] = Int32(i); count[$0] += 1 } }
+        starts = count; members = Array(repeating: Block(low: .zero, high: .zero, material: .meadow, instance: 0), count: Int(count.last!))
+        for b in boxes { each(b) { members[Int(count[$0])] = b; count[$0] += 1 } }
     }
 
-    private static func cell(_ x: Float, _ y: Float) -> (Int, Int) {
+    private func cell(_ x: Float, _ y: Float) -> (Int, Int) {
         (min(columns - 1, max(0, Int((x / bucket).rounded(.down)))), min(rows - 1, max(0, Int((y / bucket).rounded(.down)))))
     }
 
     @inline(__always) private func near(_ low: SIMD2<Float>, _ high: SIMD2<Float>, _ f: (Block) -> Void) {
-        let (x0, y0) = Self.cell(low.x, low.y), (x1, y1) = Self.cell(high.x, high.y)
+        let (x0, y0) = cell(low.x, low.y), (x1, y1) = cell(high.x, high.y)
         for y in y0...y1 { for x in x0...x1 {
-            let c = y * Self.columns + x
-            for i in Int(starts[c])..<Int(starts[c + 1]) { f(boxes[Int(members[i])]) }
+            let c = y * columns + x
+            for i in Int(starts[c])..<Int(starts[c + 1]) { f(members[i]) }
         } }
     }
 
