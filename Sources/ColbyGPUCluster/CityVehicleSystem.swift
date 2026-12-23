@@ -2260,7 +2260,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     for i in cars.indices {
       var limit = Limit(speed: cars[i].desiredSpeed, heading: cars[i].heading)
       constrain(i, &cars[i], &limit)
-      let p = nearby.positions[i], spot = state.spots[ids[i]].flatMap { $0.at.cityDistance(p) < cars[i].style.length ? $0 : nil } ?? (p, 0)
+      let p = nearby.positions[i], spot = state.spots[ids[i]].flatMap { $0.at.cityDistance(p) < cars[i].style.length ? $0 : nil } ?? (at: p, time: 0)
       state.spots[ids[i]] = (spot.at, spot.time + dt); limit.patient = spot.time > Self.patience
       limits.append(limit)
     }
