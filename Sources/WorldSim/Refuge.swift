@@ -37,7 +37,7 @@ extension Frame {
 extension CrowdWorld {
     /// Out of the building again by the door below.
     func goDown(_ i: Int, _ roof: Int) {
-        let c = store.columns, v = footing.view; guard staff[roof].door >= 0 else { goIn(i); return }
+        let c = store.columns, v = footing.view; guard staff[roof].door >= 0 else { if c.home[i] != Store.none { goIn(i) }; return }
         let at = spots[staff[roof].door].at, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { if c.home[i] != Store.none { goIn(i) }; return }
         stepOut(i, at: [at.x, at.y], Float(v.z[n])); c.goal[i] = Store.none; c.seat[i] = Seat.none
     }
@@ -50,7 +50,7 @@ extension Sides {
     /// Places near the edge of a roof from where a door of the horde can be fired at.
     func lookOut(_ w: CrowdWorld, _ doors: [SIMD3<Float>]) {
         lookouts.removeAll(keepingCapacity: true); let v = w.roofs.view
-        for k in w.staff.indices where v.count[k] > 0 && lookouts.count < 48 {
+        for k in w.staff.indices where v.count[k] > 0 && w.staff[k].door >= 0 && lookouts.count < 48 {
             var here = 0
             for s in 0..<Int(v.count[k]) where here < 8 && lookouts.count < 48 { let p = v.place(UInt16(k), UInt16(s))!; guard p.out != .zero else { continue }
                 for d in doors.prefix(8) { let far = simd_distance(SIMD2(d.x, d.y), p.at)
