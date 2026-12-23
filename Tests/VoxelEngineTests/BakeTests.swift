@@ -183,7 +183,8 @@ final class BakeTests: XCTestCase {
         let p = try pool(megabytes: 1), huge = try XCTUnwrap(p.define("huge", [box(0, 0, 0, 1, 1, 1, 1), box(210, 210, 300, 1, 1, 1, 2)])), hold = try XCTUnwrap(p.define("hold", [box(0, 0, 0, 1, 1, 1, 3), box(200, 200, 150, 1, 1, 1, 4)])), other = try XCTUnwrap(p.define("other", house(4))); var frame = 0
         bring(p, hold, 0, &frame)
         until("the other model") { frame += 1; p.keep(shown: [(hold, 0)], wanted: [(huge, 0), (other, 0)], frame: frame); return p.resolve(other, 0).level == 0 }
-        XCTAssertEqual(p.resolve(hold, 0).level, 0); XCTAssertNotEqual(p.resolve(huge, 0).level, 0); XCTAssertTrue(p.hasGivenUp(huge, 0)) }
+        XCTAssertEqual(p.resolve(hold, 0).level, 0); XCTAssertNotEqual(p.resolve(huge, 0).level, 0)
+        until("the next coarser level in its place") { frame += 1; p.keep(shown: [(hold, 0), (other, 0)], wanted: [(huge, 0)], frame: frame); return p.resolve(huge, 0).level == 1 }; XCTAssertTrue(p.hasGivenUp(huge, 0)) }
 
     /// A picture waits for what is late and not for what cannot come.
     func testOnlyALevelThatCannotComeCountsAsGivenUp() throws {
@@ -208,7 +209,7 @@ final class BakeTests: XCTestCase {
     func testBricksOfARecentFrameAreNotReused() throws {
         let p = try pool(megabytes: 1), a = try XCTUnwrap(p.define("a", rubble(1))), b = try XCTUnwrap(p.define("b", rubble(2))); var frame = 0; bring(p, a, 0, &frame)
         p.keep(shown: [(a, 0)], wanted: [], frame: 1000)
-        for f in 1000...1003 { p.keep(shown: [], wanted: [(b, 0)], frame: f); usleep(20_000); XCTAssertEqual(p.evicted, 0, "evicted at frame \(f)") }
+        for f in 1000...1003 { p.keep(shown: [], wanted: [(b, 0)], frame: f); usleep(20_000); XCTAssertEqual(p.evicted, 0, "evicted at frame \(f)"); if f > 1000 { XCTAssertFalse(p.hasGivenUp(b, 0), "room comes as soon as a has rested") } }
         XCTAssertNotEqual(p.resolve(b, 0).level, 0, "the pool must be too small for both"); frame = 1003; bring(p, b, 0, &frame); XCTAssertGreaterThan(p.evicted, 0) }
 
     func testSleepLetsGoAndEverythingComesBack() throws {

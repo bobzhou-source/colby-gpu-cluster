@@ -171,7 +171,7 @@ struct CitySnowSnapshot: Sendable {
         }
         let wear = request.roadCondition?.frontageWear ?? []
         for (i, span) in request.staticPaths.roadFrontages.spans.enumerated() {
-            let gain: Float = span.protected ? 1 : 0.85 * (1 - Curve.ss(0, 0.25, wear.isEmpty ? Float.zero : wear[i]))
+            let gain: Float = span.protected ? 1 : 0.85 * (1 - Curve.ss(0, 0.25, i < wear.count ? wear[i] : Float.zero))
             clear(span.segment, gain)
         }
         for r in request.scape.roadNetwork.segments where !r.isGrid || r.layer == .country { clear(r, 0.56) }

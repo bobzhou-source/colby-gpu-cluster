@@ -77,6 +77,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private final class Unit: @unchecked Sendable { let hash: ContentHash, frame: Frame3, base: Unit?; var source: Source
         var entries = [Entry?](repeating: nil, count: 6), loading: UInt8 = 0, broken: UInt8 = 0, refs = 0, idle = false, gaveUp: UInt8 = 0, placed = -1
         var outOfReach: UInt8 { gaveUp | broken }
+        func isOut(_ k: Int) -> Bool { (outOfReach | (base?.outOfReach ?? 0)) >> UInt8(k) & 1 != 0 }
+        func has(_ k: Int) -> Bool { entries[k] != nil || patches[k].isEmpty && base?.entries[k] != nil }
         var held: [Slab]?, solid: Solid?, askedSolid = false, stale = false
         var cuts: [Cut] = [], patches = [[Int32: Patch]](repeating: [:], count: 6), dirty: (low: SIMD3<Int>, high: SIMD3<Int>)?
         init(_ h: ContentHash, _ f: Frame3, _ s: Source, base: Unit? = nil) { (hash, frame, source, self.base) = (h, f, s, base) } }
@@ -88,9 +90,10 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private var free: [[Range<Int>]] = [], records: [Int] = [], live: [ObjectIdentifier: Entry] = [:]
     private var units: [Int: Unit] = [:], ids: [ModelID: Int] = [:], contents: [ContentHash: Unit] = [:], nextNumber = 0
     /// What every frame asks. A lock of its own, held for a moment only, so that no loader can keep the drawing thread waiting.
-    private let posted = OSAllocatedUnfairLock(initialState: (version: 0, used: 0))
+    private let posted = OSAllocatedUnfairLock(initialState: (version: 0, full: Float(0), leaving: [Int]()))
     private var changes = 0 { didSet { let n = changes; posted.withLock { $0.version = n } } }
-    private var used = 0 { didSet { let n = used; posted.withLock { $0.used = n } } }
+    private var used = 0
+    private var taken = [0, 0, 0, 0] { didSet { let f = (0..<4).map { Float(taken[$0]) / Float(capacity[$0]) }.max()!; posted.withLock { $0.full = f } } }
     private var frame = 0, queue: [(Unit, Int)] = [], workers = 0, mostWorkers = 3, writers = 0, owed: [Unit] = [], asleep = false, solidBytes = 0, solidClock = 0
     private var heldBytes = 0, memory = 0, memoryAt = -1
     private var waiting: [Unit] = [], building = 0, missed: [Miss] = [], missedAt: [ContentHash: Int] = [:], finished = 0, told = 0
@@ -105,11 +108,14 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     func isBuilding(_ number: Int) -> Bool { locked { guard let u = units[number], case .building = (u.base ?? u).source else { return false }; return true } }
     func hurry(_ on: Bool) { locked { mostWorkers = on ? max(3, ProcessInfo.processInfo.activeProcessorCount - 2) : 3 } }
     nonisolated(unsafe) var waits = true // set before the first frame
-    var load: Float { Float(posted.withLock { $0.used }) / Float(limit) }
+    /// How full the fullest buffer is.
+    var load: Float { posted.withLock { $0.full } }
     func hasGivenUp(_ number: Int, _ level: Int) -> Bool { locked { isOut(number, level) } }
     func haveGivenUp(_ asked: [(number: Int, level: Int)]) -> [Bool]? { guard enter() else { return nil }; defer { gate.unlock() }; return asked.map { isOut($0.number, $0.level) } }
-    private func isOut(_ number: Int, _ level: Int) -> Bool { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; return (u.outOfReach | (u.base?.outOfReach ?? 0)) >> UInt8(level) & 1 != 0 }
-    private func enter() -> Bool { if waits { gate.lock(); return true }; return gate.tryLock() }
+    private func isOut(_ number: Int, _ level: Int) -> Bool { guard let u = units[number], level >= 0, level < Bricks.levels else { return false }; guard u.isOut(level) else { return false }
+        // What comes in its place counts too: until that is there, the picture still gets better.
+        return (level + 1..<Bricks.levels).first { !u.isOut($0) }.map(u.has) ?? true }
+    private func enter() -> Bool { if waits { gate.lock() } else if !gate.tryLock() { return false }; letGo(); return true }
     private static let recordCount = 16384, solidLimit = 16 << 20
 
     /// `cache` keeps models built while running; nil keeps them in memory only.
@@ -135,10 +141,10 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     private var indexWords: UnsafeMutablePointer<UInt16> { indices.contents().assumingMemoryBound(to: UInt16.self) }
     private var modelRecords: UnsafeMutablePointer<ModelRecord> { models.contents().assumingMemoryBound(to: ModelRecord.self) }
     private static let unit = [4, 136, 8, 2]
-    private func locked<T>(_ body: () throws -> T) rethrows -> T { gate.lock(); defer { gate.unlock() }; return try body() }
+    private func locked<T>(_ body: () throws -> T) rethrows -> T { gate.lock(); defer { gate.unlock() }; letGo(); return try body() }
 
     private func clear() { refusedAsks = []
-        free = [[0..<capacity[0]], [2..<capacity[1] + 2], [0..<capacity[2]], [0..<capacity[3]]]; records = Array((1..<Self.recordCount).reversed()); live = [:]; used = 0
+        free = [[0..<capacity[0]], [2..<capacity[1] + 2], [0..<capacity[2]], [0..<capacity[3]]]; records = Array((1..<Self.recordCount).reversed()); live = [:]; used = 0; taken = [0, 0, 0, 0]
         memset(bricks.contents(), 0, 272); memset(bricks.contents() + 136, 255, 64) // brick 0 is empty, 1 solid and never seen
         modelRecords[0] = ModelRecord(origin: SIMD4(0, 0, 0, 1), dims: .zero, base: .zero) }
     /// Coarsest levels stay for good, so they are packed at the low end and all others come from the high end: one that
@@ -147,8 +153,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         guard n > 0 else { return 0..<0 }; guard let i = stays ? free[k].firstIndex(where: { $0.count >= n }) : free[k].lastIndex(where: { $0.count >= n }) else { return nil }
         let r = free[k][i], got = stays ? r.lowerBound..<r.lowerBound + n : r.upperBound - n..<r.upperBound
         if r.count == n { free[k].remove(at: i) } else { free[k][i] = stays ? got.upperBound..<r.upperBound : r.lowerBound..<got.lowerBound }
-        used += n * Self.unit[k]; return got }
-    private func give(_ k: Int, _ r: Range<Int>) { guard !r.isEmpty else { return }; used -= r.count * Self.unit[k]
+        used += n * Self.unit[k]; taken[k] += n; return got }
+    private func give(_ k: Int, _ r: Range<Int>) { guard !r.isEmpty else { return }; used -= r.count * Self.unit[k]; taken[k] -= r.count
         var lo = 0, hi = free[k].count; while lo < hi { let m = (lo + hi) / 2; if free[k][m].lowerBound < r.lowerBound { lo = m + 1 } else { hi = m } }
         let joinsNext = lo < free[k].count && free[k][lo].lowerBound == r.upperBound, joinsLast = lo > 0 && free[k][lo - 1].upperBound == r.lowerBound
         switch (joinsLast, joinsNext) {
@@ -164,6 +170,8 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
     /// Room for one block; the longest unseen blocks make way. Nil when everything left is on screen or the last parent of something.
     /// What found no room this frame. Searching again would walk every live entry for the same answer.
     private var refusedAsks: [[Int]] = []
+    /// The last search failed only because blocks that have left the screen are still at rest: a few frames on there may be room.
+    private var roomSoon = false
     private func reserve(_ ask: [Int], _ level: Int) -> (runs: [Range<Int>], record: Int)? {
         for k in 0..<4 where ask[k] > capacity[k] { refused += 1; return nil }
         // Only what is no smaller in any buffer must fail too: a model that lacked grid says nothing about one that needs bricks.
@@ -175,8 +183,9 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
                 if got.count == 4 { records.removeLast(); return (got, record) }
                 for (k, r) in got.enumerated() { give(k, r) } }
             if leaving == nil { leaving = live.values.filter { rested($0) && !isPinned($0) }.sorted { $0.stamp > $1.stamp } }
-            guard let old = leaving!.popLast() else { refused += 1; refusedAsks.append(ask); return nil }
+            guard let old = leaving!.popLast() else { refused += 1; refusedAsks.append(ask); roomSoon = live.values.contains { $0.stamp < frame && $0.dependents == 0 && !isPinned($0) }; return nil }
             if !old.users.isEmpty { evicted += 1; changes += 1 }; drop(old) } }
+    private func giveUp(_ u: Unit, _ k: Int, _ need: [Int]) { let bit = UInt8(1) << UInt8(k); if !roomSoon || (0..<4).contains(where: { need[$0] > capacity[$0] }) { u.gaveUp |= bit } else { u.gaveUp &= ~bit } }
     private func attach(_ e: Entry, _ u: Unit) { detach(u, e.level); e.users.append(u); u.entries[e.level] = e; u.gaveUp &= ~(1 << UInt8(e.level)); changes += 1 }
     private func detach(_ u: Unit, _ k: Int) { guard let e = u.entries[k] else { return }; e.users.removeAll { $0 === u }; u.entries[k] = nil; changes += 1 }
     private func announce(_ runs: [Range<Int>], _ record: Int, _ level: Int, base: Entry? = nil) -> Entry { let e = Entry(runs, record, level, frame, base: base); base?.dependents += 1; live[ObjectIdentifier(e)] = e; return e }
@@ -207,7 +216,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         switch u.source {
         case .building(let slabs): guard k == Bricks.coarsest else { return }; packed = Packed(Bricks.rough(slabs, u.frame))
         case .ready(let m): packed = m.levels[k] }
-        guard let room = reserve(ask(packed.shape), k) else { u.gaveUp |= 1 << UInt8(k); return }
+        let need = ask(packed.shape); guard let room = reserve(need, k) else { giveUp(u, k, need); return }
         u.loading |= 1 << UInt8(k); writers += 1; if !hold { gate.unlock() }
         let good = write(packed, room)
         if !hold { gate.lock() }; writers -= 1; u.loading &= ~(1 << UInt8(k)); gate.broadcast()
@@ -232,7 +241,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         let from = modelRecords[e.record]; var n = 0, paints = 0
         for p in list.values where p.occupied != .zero && !p.isBuried { n += 1; paints += p.paints.count }
         e.dependents += 1; defer { e.dependents -= 1 } // must not leave to make room for its own copy
-        guard let r = reserve([e.runs[0].count, n, paints, 0], k) else { u.gaveUp |= 1 << UInt8(k); return false }
+        let need = [e.runs[0].count, n, paints, 0]; guard let r = reserve(need, k) else { giveUp(u, k, need); return false }
         let g = gridWords + r.runs[0].lowerBound; memcpy(g, gridWords + e.runs[0].lowerBound, e.runs[0].count * 4)
         var b = r.runs[1].lowerBound, a = r.runs[2].lowerBound
         // Bricks are numbered from 2 upwards from the record's base; 0 is empty and 1 is solid. New bricks may lie below the authored ones, so count from whichever comes first.
@@ -251,7 +260,7 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
 
     private func startWorkers() { while workers < mostWorkers, queue.count > workers { workers += 1; DispatchQueue.global(qos: .userInitiated).async { self.work() } } }
     private func work() { gate.lock(); defer { workers -= 1; gate.broadcast(); gate.unlock() }
-        while let (u, k) = queue.popLast() { if u.refs > 0 { fetch(u, k) } } }
+        while let (u, k) = queue.popLast() { if u.refs > 0, !fetch(u, k), k + 1 < Bricks.coarsest, u.isOut(k) { queue.append((u, k + 1)) } } } // no room: the next coarser level, not the stand-in
 
     /// Gate held.
     private func build(_ u: Unit) { waiting.append(u); if building < 2 { building += 1; // A model that is missing from the shipped file may take its time, unless someone waits for the first picture.
@@ -352,14 +361,16 @@ final class BrickPool: BrickStore, @unchecked Sendable { // all mutable state is
         tell(); startWorkers() } }
 
     /// A defined model stays usable after this, it only stops holding its coarsest level. A damaged copy is gone for good.
-    func release(_ number: Int) { locked { guard let u = units[number] else { return }
-        if u.base == nil { u.idle = true } else { units[number] = nil; leave(u) } } }
+    /// Happens at the next turn at the lock, so that nobody waits for it.
+    func release(_ number: Int) { posted.withLock { $0.leaving.append(number) } }
+    private func letGo() { let gone = posted.withLock { p in defer { if !p.leaving.isEmpty { p.leaving = [] } }; return p.leaving }
+        for n in gone { guard let u = units[n] else { continue }; if u.base == nil { u.idle = true } else { units[n] = nil; leave(u) } } }
 
     func sleep() { locked { guard !asleep else { return }
         repeat { queue = []; if writers > 0 || workers > 0 { gate.wait() } } while writers > 0 || workers > 0
         asleep = true; owed = []
         for u in units.values { u.entries = .init(repeating: nil, count: 6) }; for u in contents.values { u.entries = .init(repeating: nil, count: 6); u.solid = nil; u.askedSolid = false; u.held = nil; memory += 1 }
-        for e in live.values { e.users = [] }; live = [:]; used = 0; solidBytes = 0; changes += 1
+        for e in live.values { e.users = [] }; live = [:]; used = 0; taken = [0, 0, 0, 0]; solidBytes = 0; changes += 1
         for b in [grid, bricks, attrs, indices, models] { b.setPurgeableState(.empty) } } }
 
     // MARK: Solidity

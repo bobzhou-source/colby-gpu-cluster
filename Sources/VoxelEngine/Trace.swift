@@ -202,8 +202,8 @@ public final class EngineRenderer: VoxelRenderer {
 
     // MARK: Frame
     public func render(into target: MTLTexture, camera: Camera, time: Double, budget: Double, commands: MTLCommandBuffer) -> FrameReport {
-        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport(), since = begin
-        func phase(_ name: String) { guard PassClock.shared != nil else { return }; let t = DispatchTime.now().uptimeNanoseconds; report.phases.append((name, Double(t - since) / 1e6)); since = t }
+        let begin = DispatchTime.now().uptimeNanoseconds; clock = time; world.step(to: time); let turning = lastScale != nil && lastScale! != camera.scale, v = View(camera), block = arena.block(); var report = FrameReport(), since = begin, worked = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        func phase(_ name: String) { guard PassClock.shared != nil else { return }; let t = DispatchTime.now().uptimeNanoseconds, w = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); report.phases.append((name, Double(t - since) / 1e6, Double(w - worked) / 1e6)); (since, worked) = (t, w) }
         phase("step")
         if turning { turnedAt = time }; lastScale = camera.scale
         // Sharpening waits for the zoom to end and then grows in, so that it neither shimmers nor pops.
@@ -240,11 +240,14 @@ public final class EngineRenderer: VoxelRenderer {
         var chosen = false; let low = world.terrain.lowest, lean = world.drawn.shadow, casts = world.drawn.shadowOpacity > 0
         let pad = SIMD2<Float>(repeating: 32 * v.sample)
         func level(_ b: Body) -> Int { let r = b.box.projected, seen = r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y, l = Int(log2(max(1, v.texelsPerSample / b.instance.scale)).rounded(.down)); return min(5, max(0, l + (seen ? 0 : 2))) }
+        /// Only what shows, shades or is mirrored in the view needs its bricks when room runs out.
+        func near(_ b: Body) -> Bool { func shows(_ e: Extent) -> Bool { let r = e.projected; return r.high.x > v.low.x - pad.x && r.high.y > v.low.y - pad.y && r.low.x < v.high.x + pad.x && r.low.y < v.high.y + pad.y }
+            return shows(b.box) || casts && b.box.shaded(lean, floor: low).contains(where: shows) || shows(Extent(low: SIMD3(b.box.low.xy, 2 * min(0, b.box.low.z) - b.box.high.z), high: b.box.high)) }
         // Anything the store moved must be looked up again; a body that only came or changed is looked up alone. One round is finished before the next begins, so that the far ones get their turn.
         let version = store.version
         again = again || levelsFor == nil || levelsFor!.0 != v || levelsFor!.1 != version || ch.settled || !ch.traced.isEmpty || world.hasPlan()
         let focus = Focus(middle: (v.low + v.high) / 2, reach: max(1, simd_length(v.high - v.low) / 2)), share = Share(blocks ? nil : chore); chosen = again || world.due > 0
-        if again, world.due == 0 { again = false; world.choose(level, waits: blocks); levelsFor = (v, version) }
+        if again, world.due == 0 { again = false; world.figures = crowdPass.worn; world.choose(level, near: near, waits: blocks); levelsFor = (v, version) }
         world.take(level, focus, share)
         // Levels arrive on their own thread, so a body can fall short between choices. Check every frame: a stuck one would keep the picture unfinished forever.
         phase("choice of levels")
@@ -252,7 +255,7 @@ public final class EngineRenderer: VoxelRenderer {
         phase("shortfall")
         let figures = crowdPass.needed // people are no bodies of the world, so nobody else asks for their bricks
         if chosen || unsharp || !figures.isEmpty || world.frame % 15 == 0, blocks || lock.withLock({ if keeping { return false }; keeping = true; return true }) {
-            let shown = world.bodies.map { (number: $0.number, level: max(0, $0.shown)) }, wanted = world.bodies.filter { $0.shown != $0.wanted }.map { (number: $0.number, level: $0.wanted) } + figures
+            let shown = world.bodies.map { (number: $0.number, level: max(0, $0.shown)) }, late = world.bodies.filter { $0.shown != $0.wanted }, wanted = figures + (late.filter(\.near) + late.filter { !$0.near }).map { (number: $0.number, level: $0.wanted) }
             // While levels are due somebody may still show bricks the store has replaced, so none of them may come to rest.
             if world.due == 0 { kept += 1 }; let store = store, kept = kept
             if blocks { keeper.sync { store.keep(shown: shown, wanted: wanted, frame: kept) } } else { nonisolated(unsafe) let store = store; keeper.async { [self] in store.keep(shown: shown, wanted: wanted, frame: kept); lock.withLock { keeping = false } } } }
@@ -332,7 +335,7 @@ public final class EngineRenderer: VoxelRenderer {
         if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies, world.frame % 15 == 0 { described = false }
         if !described { described = answers.describe(world, on: builder) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         phase("answers")
-        report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256; report.residentBytes = residentBytes
+        report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
         let mending = world.bodies.indices.contains(where: { world.bodies[$0].busy > 0 }), sunMoved = lists.cells?.lean != world.drawn.shadow
         report.dressing = crowdMissing
