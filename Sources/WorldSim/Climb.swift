@@ -116,14 +116,14 @@ extension Life {
             if w.windows.arrived(minds[i]) { cling(f, i); return }
             // Up where he is, and across once he is nearly as high.
             let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to)
-            if l > 1e-3, z > aim.z - 0.3 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
+            if l > 1e-3, z > aim.z - 1.2 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
             if let d = w.windows.miss(minds[i], c.place[i], z), abs(d.u) < 0.05, abs(d.up) < 0.02, abs(d.out) < 0.3 { w.windows.arrive(&minds[i]); cling(f, i); return }
         }
         let p = c.place[i], top = minds[i].post.x
-        f.grid.near(p, 0.3) { j in
-            guard j != i, c.posture[j] != .dead, simd_distance_squared(c.place[j], p) < 0.09 else { return true }
+        f.grid.near(p, 0.15) { j in
+            guard j != i, c.posture[j] != .dead, simd_distance_squared(c.place[j], p) < 0.0225 else { return true }
             let d = c.height[j] - z
-            if minds[j].act == .climb, d > 0 || d == 0 && j < i, d < 0.62 { blocked = true }
+            if minds[j].act == .climb, d > 0 || d == 0 && j < i, d < 0.5 { blocked = true }
             if d <= 0 { below += 1 }
             return true
         }

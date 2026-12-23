@@ -51,17 +51,19 @@ struct WindowBook: Sendable {
         return best
     }
 
-    /// Every window beside somebody who hangs on the wall at height `z`, nearest first: a bay either side of him, a storey above or below.
-    func nearby(_ p: SIMD2<Float>, _ z: Float) -> [Int] {
-        let q = (p - low) / Self.cell; guard !sites.isEmpty, q.x > -1, q.y > -1, q.x < Float(across) + 1, q.y < Float(deep) + 1 else { return [] }
-        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var hits: [(Float, Int)] = []
+    /// Every window beside somebody who hangs on the wall at height `z`: a bay either side of him, a storey above or below.
+    /// Stops at the first one `visit` takes; allocates nothing.
+    @discardableResult func forBeside(_ p: SIMD2<Float>, _ z: Float, _ visit: (Int) -> Bool) -> Bool {
+        let q = (p - low) / Self.cell; guard !sites.isEmpty, q.x > -1, q.y > -1, q.x < Float(across) + 1, q.y < Float(deep) + 1 else { return false }
+        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var found = false
         for v in max(0, y - 1)..<max(max(0, y - 1), min(deep, y + 2)) { for u in max(0, x - 1)..<max(max(0, x - 1), min(across, x + 2)) {
             for k in Int(starts[v * across + u])..<Int(starts[v * across + u + 1]) {
                 let s = sites[k], to = p - SIMD2(s.pane.at.x, s.pane.at.y), up = s.pane.at.z - z, d = simd_length(SIMD3(to.x, to.y, up))
-                if simd_dot(to, s.out) > 0.05, abs(s.out.x * to.y - s.out.y * to.x) < 2.4, up > -0.5, up < 1.7, d < 3.2 { hits.append((d, k)) } } } }
-        return hits.sorted { $0.0 < $1.0 }.map(\.1)
+                guard simd_dot(to, s.out) > 0.05, abs(s.out.x * to.y - s.out.y * to.x) < 2.4, up > -0.5, up < 1.7, d < 3.2 else { continue }
+                found = true
+                if visit(k) { return true } } } }
+        return found
     }
-    func beside(_ p: SIMD2<Float>, _ z: Float) -> Int? { nearby(p, z).first }
 }
 
 /// The windows something is happening at, forty at most.
@@ -203,26 +205,28 @@ final class Windows {
         let c = f.c, life = w.life, p = c.place[i], z = c.height[i]
         mark("asked")
         guard life.draw(f, i, 34) % 3 == 0 else { mark("luck"); return false }
-        let hits = book.nearby(p, z); guard !hits.isEmpty else { mark("besideNil"); return false }
-        for n in hits {
+        var done = false
+        let any = book.forBeside(p, z) { n in
             let site = book.sites[n], m = Int(site.machine)
-            guard m < w.staff.count else { mark("noMachine"); continue }
-            guard w.staff[m].inside > 0 else { mark("insideZero"); continue }
+            guard m < w.staff.count else { mark("noMachine"); return false }
+            guard w.staff[m].inside > 0 else { mark("insideZero"); return false }
             let at = find(site)
             if at.here >= 0 { let s = slots[at.here]
                 if s.high, s.isManned, !s.pushed {
-                    guard s.crew < s.room, let q = seat(s) else { mark("hereFull"); continue }
-                    slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; mark("joined"); return true }
-                guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { mark("hereStage"); continue } }
-            else if at.spare < 0 { mark("noSpare"); continue }
+                    guard s.crew < s.room, let q = seat(s) else { mark("hereFull"); return false }
+                    slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; mark("joined"); done = true; return true }
+                guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { mark("hereStage"); return false } }
+            else if at.spare < 0 { mark("noSpare"); return false }
             // A climber on his way to the roof is not turned away because the ground floor of the same house is busy.
             let to = p - site.pane.at.xy, near: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1
             var side = near, room = seats(f, site, side, from: p)
             if room == 0 { side = -near; room = seats(f, site, side, from: p) }
-            guard room != 0 else { mark("noSeat"); continue }
+            guard room != 0 else { mark("noSeat"); return false }
             let k = at.here >= 0 ? at.here : at.spare, ground = life.minds[i].post.y
-            take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; mark("taken"); return true
+            take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; mark("taken"); done = true; return true
         }
+        if done { return true }
+        if !any { mark("besideNil") }
         return false
     }
 
