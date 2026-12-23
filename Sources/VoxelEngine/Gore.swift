@@ -173,10 +173,12 @@ public final class Gore: @unchecked Sendable {
         if !pending.isEmpty { lights += pending.map { (at: $0.at, born: $0.born, life: $0.life, reach: $0.reach, colour: rgb($0.colour), strength: 1) }; pending = [] }
         lights.removeAll { c.time - $0.born >= $0.life * 1.6 || c.time < $0.born - 0.05 }; var groups: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: SIMD4<Float>, strength: Float)] = []
         for l in lights.sorted(by: { $0.born < $1.born }) { if let k = groups.firstIndex(where: { abs($0.born - l.born) < 0.05 && simd_distance($0.at, l.at) < 2 }) { let s = groups[k].strength + 0.7, w = 0.7 / s; groups[k] = (groups[k].at * (1 - w) + l.at * w, groups[k].born, max(groups[k].life, l.life), max(groups[k].reach, l.reach), groups[k].colour + l.colour * w, min(3, s)) } else { groups.append(l) } }
-        let mid = SIMD2<Float>(Float(c.viewport.x) / 2, Float(c.viewport.y) / 2), reach = Float(c.viewport.x) / 2, px = Float(c.frame.cam.z) / max(1, c.frame.look.z) // camera scale to projected units
-        shown = groups.map { g in let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)), p = projectWorld(g.at * 36), off = p - mid, d = simd_length(off)
-            return (score: d - Float(g.reach) * px * 0.3, g: g, left: left) }.filter { $0.left > 0 && $0.score < reach + 400 }.sorted { $0.score < $1.score }.prefix(Self.most).map { s in
-            let g = s.g; return GoreL(from: SIMD4(g.at, 0), colour: g.colour * (s.left * min(2.2, g.strength)), r: g.reach) }
+        let mid = SIMD2<Float>(Float(c.viewport.x) / 2, Float(c.viewport.y) / 2), reach = Float(c.viewport.x) / 2, px = Float(c.frame.cam.z) / max(Float(1), c.frame.look.z)
+        var shownLights: [(score: Float, light: GoreL)] = []
+        for g in groups { let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)); if left <= 0 { continue }
+            let off = projected(g.at * 36) - mid, score = simd_length(off) - g.reach * px * 0.3; if score > reach + 400 { continue }
+            shownLights.append((score, GoreL(from: SIMD4(g.at, 0), colour: g.colour * (left * min(2.2, g.strength)), r: g.reach))) }
+        shownLights.sort { $0.score < $1.score }; shown = shownLights.prefix(Self.most).map(\.light)
         if !shown.isEmpty { e.setRenderPipelineState(glowing); e.setVertexBytes(&view, length: MemoryLayout<View>.stride, index: 4); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
     private func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 1) }
     /// Everything in the air, among the people and tested against them.
