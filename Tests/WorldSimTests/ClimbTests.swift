@@ -87,4 +87,12 @@ final class ClimbTests: XCTestCase {
         XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 }); step(w, box, SimInput(truth: t))
         XCTAssertEqual(w.residency().count, 40); XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 })
     }
+
+    /// Over a low wall one climbs with no roof and no window in mind. A round takes him off it all the same.
+    func testWhoIsHitOnALowWallFallsToo() {
+        let a = Arena(), z = a.put(.zombie, 60, 50); a.step()
+        a.life.minds[z].act = .climb; a.life.minds[z].target = -1; a.life.minds[z].post = [0.9, 0]; a.c.flags[z].insert(.limp); a.c.height[z] = 0.6
+        a.life.hurt(a.w.frame, a.w, z, 34, push: [0.1, 0], .bullet); XCTAssertFalse(a.c.flags[z].contains(.limp)); a.step(60)
+        XCTAssertFalse(a.c.flags[z].contains(.limp), "froze"); XCTAssertLessThan(a.c.height[z], 0.1); XCTAssertNotEqual(a.c.posture[z], .dead)
+    }
 }
