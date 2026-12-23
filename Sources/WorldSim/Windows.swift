@@ -102,9 +102,6 @@ final class Windows {
         var leading: Act { high ? .climb : .window }
         var out: SIMD2<Float> { site.pane.out } }
     private(set) var slots: UnsafeMutablePointer<Slot>
-    /// Diagnostics, removed once the city scenario is measured.
-    var probe: [String: Int] = [:]
-    func mark(_ k: String) { probe[k, default: 0] += 1 }
     private(set) var used = 0
     private(set) var book = WindowBook()
     /// The state of the buildings the book was made of, and how many machines there were.
@@ -203,31 +200,28 @@ final class Windows {
     /// On the way to a roof: now and then somebody looks in at a window beside him, and stays there if there are people behind it.
     func pass(_ f: Frame, _ w: CrowdWorld, _ i: Int) -> Bool {
         let c = f.c, life = w.life, p = c.place[i], z = c.height[i]
-        mark("asked")
-        guard life.draw(f, i, 34) % 3 == 0 else { mark("luck"); return false }
+        guard life.draw(f, i, 34) % 3 == 0 else { return false }
         var done = false
-        let any = book.forBeside(p, z) { n in
+        book.forBeside(p, z) { n in
             let site = book.sites[n], m = Int(site.machine)
-            guard m < w.staff.count else { mark("noMachine"); return false }
-            guard w.staff[m].inside > 0 else { mark("insideZero"); return false }
+            guard m < w.staff.count else { return false }
+            guard w.staff[m].inside > 0 else { return false }
             let at = find(site)
             if at.here >= 0 { let s = slots[at.here]
                 if s.high, s.isManned, !s.pushed {
-                    guard s.crew < s.room, let q = seat(s) else { mark("hereFull"); return false }
-                    slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; mark("joined"); done = true; return true }
-                guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { mark("hereStage"); return false } }
-            else if at.spare < 0 { mark("noSpare"); return false }
+                    guard s.crew < s.room, let q = seat(s) else { return false }
+                    slots[at.here].crew += 1; hang(f, life, i, at.here, q, foot: life.minds[i].post.y); tally.turned += 1; done = true; return true }
+                guard s.stage == .left, s.look != .boarded, f.step - s.last > 150 else { return false } }
+            else if at.spare < 0 { return false }
             // A climber on his way to the roof is not turned away because the ground floor of the same house is busy.
             let to = p - site.pane.at.xy, near: Float = to.y * site.out.x - to.x * site.out.y < 0 ? -1 : 1
             var side = near, room = seats(f, site, side, from: p)
             if room == 0 { side = -near; room = seats(f, site, side, from: p) }
-            guard room != 0 else { mark("noSeat"); return false }
+            guard room != 0 else { return false }
             let k = at.here >= 0 ? at.here : at.spare, ground = life.minds[i].post.y
-            take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; mark("taken"); done = true; return true
+            take(f, w, i, k, site, foot: stand(f, site, p, ground) ?? SIMD3(p.x, p.y, ground), side: side, seats: room); hang(f, life, i, k, 0, foot: ground); tally.turned += 1; done = true; return true
         }
-        if done { return true }
-        if !any { mark("besideNil") }
-        return false
+        return done
     }
 
     /// Everybody sent to a window goes there, and counts once they are at it.
