@@ -514,3 +514,31 @@ final class FeedingTests: XCTestCase {
         a.step(30); XCTAssertTrue(low.allSatisfy { a.c.posture[$0] == .crawling || a.c.posture[$0] == .rising || a.c.posture[$0] == .dead || a.life.minds[$0].act != .none })
     }
 }
+
+final class BalanceTests: XCTestCase {
+    /// Robert's fight: 20 s after the first shot about half to two thirds of the horde still stand, at whichever door it starts,
+    /// the fallen are eaten, and nobody goes missing meanwhile.
+    func testTheHordeStillStandsAfterTwentySecondsAndEatsTheFallen() {
+        var sum = 0.0, meals = 0, bones = 0
+        for door in [2, 6, 11, 17] {
+            let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000), c = w.store.columns
+            var t = Truth(); t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
+            w.step(SimInput(truth: t)); let open = w.staff.indices.filter { w.staff[$0].door >= 0 }
+            t.held = [.init(job: 1, machine: UInt32(open[door % open.count]), gigabytes: 584, mine: false)]; t.waiting = [.init(job: 2, gigabytes: 240, mine: true)]
+            let people = w.staff.reduce(0) { $0 + $1.residents }; var first = -1, n = 0, missing = 0, line = "", kneeling = 0
+            while n < 3000, first < 0 || n - first < 1500 {     // Walls stay whole: boxes cut to pieces only slow the box world.
+                w.step(SimInput(truth: t)); n += 1; if first < 0, w.life.tally.shots > 0 { first = n }
+                if n % 10 == 0 { if (0..<w.store.rows).reduce(0, { $0 + (c.flags[$1].contains(.alive) && c.home[$1] != Store.none ? 1 : 0) }) != people { missing += 1 }
+                    kneeling = max(kneeling, (0..<w.store.rows).reduce(0) { $0 + (c.flags[$1].contains(.alive) && c.posture[$1] == .feeding ? 1 : 0) }) }
+                guard first >= 0, (n - first) % 300 == 0 else { continue }
+                let m = w.muster(), z = 100 * Double(m.zombies.shown - m.zombies.lying) / 584, s = 100 * Double(m.soldiers.shown - m.soldiers.lying) / 240
+                line += String(format: " %d s %.0f/%.0f", (n - first) / 30, z, s); if n - first == 600 { sum += z / 4; XCTAssertGreaterThan(z, 40); XCTAssertLessThan(z, 70) }
+                let levels = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .dead }.map { w.life.minds[$0].eaten }; bones += levels.filter { $0 >= 4 }.count
+            }
+            meals += kneeling; XCTAssertEqual(missing, 0)
+            print("BALANCE door \(door):\(line) % standing (horde/soldiers), up to \(kneeling) kneeling at once, \(w.life.tally)")
+        }
+        print("BALANCE: \(sum) % after 20 s, \(meals) kneeling, \(bones) bodies more than half eaten")
+        XCTAssertGreaterThan(sum, 45); XCTAssertLessThan(sum, 65); XCTAssertGreaterThan(meals, 0)
+    }
+}
