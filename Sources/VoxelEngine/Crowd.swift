@@ -215,7 +215,12 @@ final class CrowdPass {
         var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), 0), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
         let tables = [block.put(outfit), block.put(entries), block.put(builds), block.put(runs.map { poses[Int($0)].sheet }), block.put(cloth)], old = from ?? to
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBytes(&V, length: MemoryLayout<View2>.stride, index: 4); e.setFragmentBytes(&V, length: MemoryLayout<View2>.stride, index: 4)
-        if wayDirty || wayTable == nil { wayTable = ways.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; wayDirty = false }
+        if wayDirty || wayTable == nil {
+            // The shader numbers poses by `runs`, while the ways are kept by costume pose: hand it the table in its own order.
+            var table: [UInt32] = []; table.reserveCapacity(runs.count * 16)
+            for i in runs { let p = Int(i) * 16; table += ways[p..<(p + 16)] }
+            wayTable = table.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; wayDirty = false
+        }
         for (i, b) in [(c.scene, c.sceneOffset), (old.buffer, 0), (to.buffer, 0)].enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 1) }
         for (i, b) in ([(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)] + tables).enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 5) }
         e.setVertexBuffer(wayTable!, offset: 0, index: 14)
