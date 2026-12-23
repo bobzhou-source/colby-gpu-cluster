@@ -134,6 +134,8 @@ extension Life {
         guard reach > 0.05 else { return }
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }
+        // On a roof the arm is rested on the edge.
+        if RoofView.isUp(c.goal[i]) { spread *= 0.5 }
         // Hands shake with something reaching for them.
         spread = spread * Self.nerves + max(0, 5 - far) * Self.shake
         let ahead = aim / reach
@@ -228,6 +230,8 @@ extension Life {
                 wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
+                let o = Int(r.owner)
+                if o >= 0, o < f.rows, f.c.generation[o] == r.generation, RoofView.isUp(f.c.goal[o]) { tally.above += 1 }
                 if side(f, j) == r.side { tally.friendly += 1 }
                 pierce(f, w, j, Float(r.damage) * s.force, at: s.end, r.velocity)
                 continue

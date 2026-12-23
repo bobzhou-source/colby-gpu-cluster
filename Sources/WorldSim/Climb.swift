@@ -13,11 +13,12 @@ struct Walls {
     private var known: [Siege?] = [], version = -1
     /// Somebody up there still runs as the fight told him to.
     var unsettled = false
-    init() { feet.reserveCapacity(4096); near.reserveCapacity(64) }
+    init() { feet.reserveCapacity(16_384); near.reserveCapacity(128); known.reserveCapacity(512); busy.reserveCapacity(512) }
 
     mutating func look(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c, roofs = w.roofs
-        if version != roofs.version { version = roofs.version; feet.removeAll(keepingCapacity: true); known = Array(repeating: nil, count: roofs.pieces); busy = Array(repeating: false, count: roofs.pieces) }
+        if version != roofs.version { version = roofs.version; feet.removeAll(keepingCapacity: true); known.removeAll(keepingCapacity: true); busy.removeAll(keepingCapacity: true)
+            for _ in 0..<roofs.pieces { known.append(nil); busy.append(false) } }
         for k in busy.indices { busy[k] = false }
         for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && !f.traits[Int(c.kind[i].rawValue)].infected {
             if let p = f.roofs.place(UInt16(RoofView.roof(c.goal[i])), c.seat[i]) { busy[Int(p.piece)] = true } }
@@ -49,7 +50,7 @@ struct Walls {
 
 extension Life {
     /// Units a second, how high the horde climbs, and how much faster it goes over the backs of those at the foot.
-    static let climbing: Float = 0.9, highest: Float = 14, heap: Float = 1.8
+    static let climbing: Float = 0.9, armsLength: Float = 0.2, highest: Float = 14, heap: Float = 1.8
     /// So many hang on walls at once, bound for a roof or a window. The last third is kept for the roofs.
     static let mostOnWalls = 120
     /// Units a second sideways, and from one height to the next at which somebody looks for a window beside him.
@@ -98,15 +99,25 @@ extension Life {
         return false
     }
 
+    /// Hands and feet on the wall: in to it where it falls back, and out round what juts from it, a little at a time.
+    func cling(_ f: Frame, _ i: Int) {
+        let c = f.c, into = f.facing(i), p = c.place[i], z = c.height[i]; var gap = Float.infinity
+        for up: Float in [0.08, 0.45, 0.8] { let from = SIMD3(p.x, p.y, z + up)
+            if let hit = f.solids.trace(from: from, to: from + SIMD3(into.x, into.y, 0)) { gap = min(gap, simd_dot(SIMD2(hit.point.x, hit.point.y) - p, into)) } }
+        if gap < .infinity { c.place[i] = p + into * max(-0.04, min(0.04, gap - Self.armsLength)) }
+    }
+
     /// One step further up. Nobody climbs through the one above.
     func haul(_ f: Frame, _ w: CrowdWorld, _ i: Int) {
         let c = f.c, z = c.height[i], isUp = RoofView.isUp(c.goal[i]); var blocked = false, below = 0; onWalls += 1
         let aim = isUp ? nil : w.windows.spot(minds[i])
         if let aim {
+            minds[i].post.x = aim.z
+            if w.windows.arrived(minds[i]) { cling(f, i); return }
             // Up where he is, and across once he is nearly as high.
-            let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to); minds[i].post.x = aim.z
+            let to = SIMD2(aim.x, aim.y) - c.place[i], l = simd_length(to)
             if l > 1e-3, z > aim.z - 0.3 - l * 1.3 { c.place[i] += to * min(1, Self.edging * Frame.dt / l) }
-            if l < 0.06, abs(z - aim.z) < 0.02 { w.windows.arrive(&minds[i]); return }
+            if l < 0.06, abs(z - aim.z) < 0.02 { w.windows.arrive(&minds[i]); cling(f, i); return }
         }
         let p = c.place[i], top = minds[i].post.x
         f.grid.near(p, 0.3) { j in
@@ -120,10 +131,10 @@ extension Life {
         if isUp { guard f.roofs.prey[RoofView.roof(c.goal[i])] > 0 else { drop(f, i, .zero); return } }
         // Nothing more to be had at the window: they let go one after another.
         else if aim == nil { if draw(f, i, 24) % 12 == 0 { drop(f, i, .zero) }; return }
-        if z > top, aim != nil { c.height[i] = max(top, z - Self.climbing * Frame.dt); c.stride[i] &+= 1300; return }
+        if z > top, aim != nil { c.height[i] = max(top, z - Self.climbing * Frame.dt); c.stride[i] &+= 1300; cling(f, i); return }
         guard !blocked else { return }
         let onBacks = below > 1 && z - minds[i].post.y < 1.2
-        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300
+        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300; cling(f, i)
         if aim != nil { c.height[i] = min(top, c.height[i]); return }
         if Int((z - minds[i].post.y) / Self.storey) != Int((c.height[i] - minds[i].post.y) / Self.storey), w.windows.pass(f, w, i) { return }
         guard c.height[i] > top - 0.15 else { return }
@@ -166,7 +177,7 @@ extension Life {
                 if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
             } else if !Self.isArmed(c.kind[i]), c.flags[i].contains(.ordered) || f.roofs.horde[k] > 0 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { walls.unsettled = true; continue }
-                if f.roofs.horde[k] > 0, flee(f, i) { continue }
+                if f.roofs.horde[k] > 0, flee(f, i) { walls.unsettled = true; continue }
                 if c.flags[i].contains(.ordered) { c.flags[i].remove([.ordered, .lingering]); c.wish[i] = .zero; c.timer[i] = 0; c.posture[i] = .standing }
             }
         }
@@ -189,19 +200,16 @@ extension Life {
         order(f, i, way * f.traits[Int(c.kind[i].rawValue)].pace); f.turn(i, way, 0.4); c.posture[i] = .walking
     }
 
-    /// As far from the nearest of the horde as the roof lets one go, along the edge when cornered. False when none is near.
+    /// As far as the roof goes. Cornered people run along the edge; nobody jumps off. False when none of the horde is near.
     private func flee(_ f: Frame, _ i: Int) -> Bool {
-        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest: Float = 4
-        f.grid.near(p, 4) { j in
-            guard side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - z) < 0.6 else { return true }
-            let d = p - c.place[j], l = simd_length(d); if l < 4 { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
+        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest = Dread.heard
+        f.grid.near(p, Dread.heard) { j in
+            guard side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - z) < Dread.onTheRoof else { return true }
+            let d = p - c.place[j], l = simd_length(d); if l < Dread.heard { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
             return true
         }
-        guard nearest < 4 else { return false }
-        let l = simd_length(away), wall = f.ground.clearance(p, z), run = f.traits[Int(c.kind[i].rawValue)].run; away = l > 1e-4 ? away / l : f.facing(i)
-        // Along the edge rather than against it.
-        if wall.d < 0.9, simd_dot(away, wall.away) < 0 {
-            let along = SIMD2(-wall.away.y, wall.away.x); away = simd_normalize(along * (simd_dot(away, along) >= 0 ? 1 : -1) + wall.away * 0.3) }
-        order(f, i, away * run); c.posture[i] = .running; c.flags[i].remove(.lingering); return true
+        guard nearest < Dread.heard else { return false }
+        let l = simd_length(away), run = f.traits[Int(c.kind[i].rawValue)].run; away = l > 1e-4 ? away / l : f.facing(i)
+        order(f, i, f.alongEdge(p, z, away) * run); c.posture[i] = .running; c.flags[i].remove(.lingering); return true
     }
 }

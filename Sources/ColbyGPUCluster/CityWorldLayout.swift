@@ -5665,7 +5665,8 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     let ill = [0, 3, 5, 10]
     wear([.zombie, .runner], [.standing], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
-    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.walking, .running, .striking, .wading], sick: true, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.climbing], sick: true, ill.map { v in cycle(4) { .init(crowd: .visitor, .climb, seed: v, frame: $0, of: 4) } })
     wear([.zombie, .runner], [.down, .dead, .rising], sick: true, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] })
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }

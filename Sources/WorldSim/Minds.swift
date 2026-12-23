@@ -61,7 +61,7 @@ final class Life {
     /// Everyone is in exactly one of the first four; the rest only ever count up.
     struct Tally: Equatable {
         var healthy = 0, bitten = 0, horde = 0, fallen = 0
-        var shots = 0, hits = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
+        var shots = 0, hits = 0, above = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
         var heads = 0, severed = 0, pulled = 0, dragged = 0
     }
 
@@ -345,7 +345,7 @@ final class FoeMap {
     }
     func build(_ f: Frame, _ minds: UnsafeMutablePointer<Mind>) {
         count.update(repeating: .zero, count: width * depth)
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && !f.c.flags[i].contains(.limp) && Life.isPerson(f.c.kind[i]) {
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && Life.isPerson(f.c.kind[i]) && (!f.c.flags[i].contains(.limp) || f.c.posture[i] == .climbing) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
             if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1; level[k] = f.c.height[i] }
             else if Life.isArmed(f.c.kind[i]) { if minds[i].side == 2 { count[k].z &+= 1 } else { count[k].x &+= 1 } }

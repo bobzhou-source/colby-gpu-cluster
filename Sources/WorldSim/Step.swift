@@ -179,7 +179,15 @@ extension Frame {
     /// The healthy: errands, pauses, and running when fear outgrows nerve.
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
-        if RoofView.isUp(c.goal[i]) { return rooftop(i, p, z, ease, &flags, &posture) }
+        if RoofView.isUp(c.goal[i]) {
+            let up = dread.at(p, z)
+            // The street under a low roof is not up here. Only a horde within reach of this floor.
+            if up.far < Dread.heard, abs(up.high - z) < Dread.onTheRoof {
+                flags.remove(.lingering); posture = .running
+                return (alongEdge(p, z, up.away), trait.run * (0.72 + 0.5 * vigour))
+            }
+            return rooftop(i, p, z, ease, &flags, &posture)
+        }
         let g = c.generation[i], terror = dread.at(p, z), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
         let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = max(min(255, m.value.x * 45), Dread.fear(terror.far))
         var fear = Float(c.fear[i])
@@ -190,11 +198,12 @@ extension Frame {
             // Pick a refuge on breaking, and another one when fear has got there first.
             let k = Int(c.goal[i])
             let isNear = terror.far < Dread.faint
-            func isSpoiled() -> Bool { k >= spotCount || (isNear ? dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard : spots[k].fear > m.value.x) || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0 }
+            func isSpoiled() -> Bool { k >= spotCount || (c.seat[i] == Seat.shelter ? !reaches(p, k) : isNear ? dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard : spots[k].fear > m.value.x) || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0 }
             if !running || (step &+ UInt64(i)) & 28 == 0 && isSpoiled() {
-                if c.home[i] != Store.none, let door = shelter(p, z, fear: m.value.x, isNear ? terror.away : .zero) { (c.goal[i], c.seat[i]) = (door, Seat.shelter) }
-                else if isNear { (c.goal[i], c.seat[i]) = haven(i, p, z, terror.away) }
-                else { c.goal[i] = refuges[Int(keyed.bits(i, g, step, .errand) % 4)]; c.seat[i] = Seat.none }
+                // Every other one who can make it home does; the rest go up on the nearest roof.
+                let refuge = isNear ? haven(i, p, z, terror.away) : (goal: refuges[Int(keyed.bits(i, g, step, .errand) % 4)], seat: Seat.none)
+                if c.home[i] != Store.none, refuge.seat != Seat.homeward || keyed.bits(i, g, 0, .errand) & 1 == 0, let door = shelter(p, z, fear: m.value.x, isNear ? terror.away : .zero) { (c.goal[i], c.seat[i]) = (door, Seat.shelter) }
+                else { (c.goal[i], c.seat[i]) = refuge }
             }
             if c.seat[i] == Seat.shelter, case let door = spots[Int(c.goal[i])].at, simd_distance_squared(SIMD2(door.x, door.y), p) < 2.2, abs(z - door.z) < 1 {
                 c.seat[i] = Seat.atShelter; flags.remove(.lingering); posture = .running; return (.zero, 0) }
