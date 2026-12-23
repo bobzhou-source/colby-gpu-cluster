@@ -286,9 +286,9 @@ extension CrowdWorld {
             }
             choose(i, r)
         }
-        // Whoever is needed at work is called down from the roof first.
+        // Whoever is needed at work is called down from the roof first; not those of them who have turned, or hang on its wall.
         for k in staff.indices where staff[k].inside < staff[k].atWork && roofs.view.count[k] > 0 {
-            for i in 0..<store.rows where staff[k].inside < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal(k) && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
+            for i in 0..<store.rows where staff[k].inside < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal(k) && c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.limp, .airborne]) && !traits[Int(c.kind[i].rawValue)].infected && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
         }
         // Fewer inside than at work: the measured number comes first, so people set off for the building at once, the near ones first.
         for k in staff.indices where staff[k].door >= 0 && staff[k].inside + staff[k].coming < staff[k].atWork {
