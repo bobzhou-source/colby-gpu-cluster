@@ -192,11 +192,12 @@ final class CoreTests: XCTestCase {
             r.frame(0); r.frame(0)
             return (r, peakGPU, peakCPU, r.engine.residentBytes - metal0, r.engine.store.residentBytes - store0) }
         func median(_ a: [Double]) -> Double { let s = a.sorted(); return s[s.count / 2] }
-        let coarse = try make(false), fine = try make(true)
+        let coarse = try make(false), fine = try make(true); XCTAssertEqual(coarse.rig.engine.closeFigures, 0); XCTAssertEqual(fine.rig.engine.closeFigures, 40)
         print(String(format: "cost while they appear: coarse %.1f ms gpu / %.1f ms cpu, finer %.1f ms gpu / %.1f ms cpu; metal %.1f vs %.1f MB (+%.1f), store %.1f vs %.1f MB", coarse.peakGPU, coarse.peakCPU, fine.peakGPU, fine.peakCPU, Double(coarse.metal) / 1_048_576, Double(fine.metal) / 1_048_576, Double(fine.metal - coarse.metal) / 1_048_576, Double(coarse.store) / 1_048_576, Double(fine.store) / 1_048_576))
         var best = (cg: Double.infinity, cc: Double.infinity, fg: Double.infinity, fc: Double.infinity)
         for round in 1...5 { var cg: [Double] = [], cc: [Double] = [], fg: [Double] = [], fc: [Double] = []
-            for _ in 0..<40 { let a = coarse.rig.frame(0); cg.append(a.gpuMilliseconds); cc.append(a.cpuMilliseconds); let b = fine.rig.frame(0); fg.append(b.gpuMilliseconds); fc.append(b.cpuMilliseconds) }
+            // Each goes first half the time: the graphics card clocks up during the first picture of a pair.
+            for n in 0..<80 { if n % 4 == 0 || n % 4 == 3 { let a = coarse.rig.frame(0); cg.append(a.gpuMilliseconds); cc.append(a.cpuMilliseconds) } else { let b = fine.rig.frame(0); fg.append(b.gpuMilliseconds); fc.append(b.cpuMilliseconds) } }
             let (cgm, ccm, fgm, fcm) = (median(cg), median(cc), median(fg), median(fc)); best = (cg: min(best.cg, cgm), cc: min(best.cc, ccm), fg: min(best.fg, fgm), fc: min(best.fc, fcm))
             var load = [0.0, 0, 0]; getloadavg(&load, 3)
             print(String(format: "cost %d: coarse %.3f gpu / %.3f cpu ms, finer %.3f gpu / %.3f cpu ms, load %.0f", round, cgm, ccm, fgm, fcm, load[0])) }
