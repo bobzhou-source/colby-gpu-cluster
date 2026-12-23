@@ -125,7 +125,7 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
   Surface m = {rgb, raw ? 0 : min((a.x >> 24) & 15, 8u), n, raw ? 0 : ao, 0, 0, false};
   float3 p = float3(groundOf(pp), 0) + s * float3(1, 1, RISE); float3 seen = shade(m, sky, 0, 1, c, p, S.lamps, crowdLamps(pp, F, S), in.lit, false);
   // After dark the moon draws a thin cold line along the top and its own side of whoever is up, at least a pixel wide. What a lamp lights better stays as it is.
-  if (sky.air.x > 0 && in.part < 0 && !raw && !((in.cloth.x >> 25) & 1)) { int w = int(in.size & 0xFFFF), r = max(close ? 2 : 1, int(round(C.step.z / step))), x = l.x + (sky.sun.x > sky.sun.y ? r : -r), y = l.y - r;
+  if (sky.air.x > 0 && in.part < 0 && !raw && !((in.cloth.x >> 25) & 1)) { int w = int(in.size & 0xFFFF), r = max(close ? 2 : 1, int(ceil(C.step.z / step))), x = l.x + (sky.sun.x > sky.sun.y ? r : -r), y = l.y - r;
     if (y < 0 || !(sheets[in.first + uint(y * w + l.x)].y >> 31) || x < 0 || x >= w || !(sheets[in.first + uint(l.y * w + x)].y >> 31)) seen += max(0.0, float3(126, 158, 208) - seen) * (0.5 * sky.air.x * (1 - 0.5 * sky.air.y)); }
   o.colour = float4(haze(seen, p.z, c, sky) / 255, 1); o.depth = crowdDepth(s); return o; }
 
