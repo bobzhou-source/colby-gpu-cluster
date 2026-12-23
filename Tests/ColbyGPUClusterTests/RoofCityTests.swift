@@ -8,7 +8,11 @@ import simd
 
 /// The quiet live city at noon with its people on the roofs: how many there are, and pictures of the fullest. CGC_ROOF_OUT names the folder.
 @MainActor final class RoofCityTests: XCTestCase {
-    func testPeopleOnTheRoofsOfTheRealCity() throws {
+    func testPeopleOnTheRoofsOfTheRealCity() throws { try show(siege: false) }
+    /// TEST SCENARIO, NOT CLUSTER DATA: an outbreak played at the door of a house whose roof is full.
+    func testTheHordeClimbsToARoofOfTheRealCity() throws { try show(siege: true) }
+
+    private func show(siege: Bool) throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_ROOF_OUT"] else { throw XCTSkip("pictures; set CGC_ROOF_OUT") }
         let out = URL(fileURLWithPath: folder); try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")), stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
@@ -16,7 +20,7 @@ import simd
         old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
         let sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample, size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom: CGFloat = 2.6
         func frame(_ t: Double) -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true) }
-        func input(_ t: Double, _ f: CityWorldFrame) -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: f, sample: sample, stages: old.stages, date: start + t, density: zoom * scale, pulse: nil) }
+        func input(_ t: Double, _ f: CityFrameState) -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: f, sample: sample, stages: old.stages, date: start + t, density: zoom * scale, pulse: nil) }
         let clock = OSAllocatedUnfairLock(initialState: 0.0), feeder = EngineFeeder(clock: { clock.withLock { $0 } }), life = feeder.life; var steps: [Double] = []
         feeder.populate(stage.world); feeder.step(input(0, frame(0))); life.show(); life.catchUp()
         let world = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
@@ -28,8 +32,8 @@ import simd
         print(String(format: "ROOFS steps median %.2f p95 %.2f worst %.2f ms, %d over 10", steps[steps.count / 2], steps[steps.count * 95 / 100], steps.last!, steps.filter { $0 > 10 }.count))
         for k in order where homes[k].residents > 0 { print("ROOFS \(scape.blocks[k].node.name): \(homes[k].roof) up of \(view.count[k]) places on \(Int(world.roofs.area[k])) units, \(homes[k].waiting) waiting inside, door \(world.staff[k].door)") }
         var from = 10.0
-        for (n, k) in order.prefix(3).enumerated() where homes[k].roof > 0 {
-            let all = (0..<Int(view.count[k])).map { view.place(UInt16(k), UInt16($0))! }, mid = all.reduce(SIMD3<Float>.zero) { $0 + SIMD3($1.at.x, $1.at.y, $1.z) } / Float(all.count)
+        /// Four seconds of the city with that point in the middle, and a picture of the last.
+        func shoot(_ mid: SIMD3<Float>, _ name: String) throws {
             let at = IsoProjection.project(CGFloat(mid.x), CGFloat(mid.y), CGFloat(mid.z)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
             let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
             var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
@@ -38,7 +42,21 @@ import simd
                 let scene = EngineScene(frame: f, date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: plate, camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
                 feeder.step(input(t, f)); life.look(at: scene.closeUp); for half in 1...2 { advance(to: t + Double(half) / 30) }
                 stage.apply(feeder.take()); picture = try XCTUnwrap(stage.image(scene, time: t + 2.0 / 30)) } }
-            try CityRenderHarness.save(XCTUnwrap(picture), to: out.appendingPathComponent("roof-\(n)-\(scape.blocks[k].node.name).png"))
+            try CityRenderHarness.save(XCTUnwrap(picture), to: out.appendingPathComponent(name + ".png"))
         }
+        func middle(_ k: Int) -> SIMD3<Float> {
+            let all = (0..<Int(world.roofs.view.count[k])).map { world.roofs.view.place(UInt16(k), UInt16($0))! }; return all.reduce(SIMD3<Float>.zero) { $0 + SIMD3($1.at.x, $1.at.y, $1.z) } / Float(all.count) }
+        guard siege else { for (n, k) in order.prefix(3).enumerated() where homes[k].roof > 0 { try shoot(middle(k), "roof-\(n)-\(scape.blocks[k].node.name)") }; return }
+
+        let c = world.store.columns, k = try XCTUnwrap(order.first { homes[$0].roof > 14 && world.staff[$0].door >= 0 && middle($0).z - world.spots[world.staff[$0].door].at.z < 9 }), door = world.spots[world.staff[k].door].at
+        func climbers() -> [Int] { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .climbing && RoofView.isUp(c.goal[$0]) } }
+        life.play(.outbreak(at: door, count: 220)); try shoot(middle(k), "siege-hiding")
+        var most = 0, reached: Double?, shot = false, wrong = 0
+        while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count)
+            let r = world.residency(); if zip(r, homes).contains(where: { $0.residents != $1.residents || $0.inside + $0.outside != $0.residents }) { wrong += 1 }
+            if !shot, now.count > 5 { shot = true; let i = now[now.count / 2]; try shoot([c.place[i].x, c.place[i].y, c.height[i]], "siege-climbing") }
+            if reached == nil, let up = homes.indices.first(where: { world.roofs.view.horde[$0] > 2 }) { reached = from; try shoot(middle(up), "siege-reached") } }
+        print("ROOFS siege of \(scape.blocks[k].node.name), \(middle(k).z - door.z) units high: \(most) on the walls at once, on a roof after \(reached.map { "\($0 - 14) s" } ?? "never"), \(world.life.tally)")
+        XCTAssertGreaterThan(most, 5); XCTAssertNotNil(reached); XCTAssertEqual(wrong, 0)
     }
 }
