@@ -94,6 +94,33 @@ final class TrafficTests: XCTestCase {
         XCTAssertGreaterThan(slowest, 0.9, "a smooth joint must not cost speed")
     }
 
+    /// A response truck out and back over a route with corners: even steps along each stretch, and home where it started.
+    func testTruckDrivesEachStretchEvenlyAndComesHome() {
+        let corners = [CGPoint(x: 0, y: 0), .init(x: 10.3, y: 0), .init(x: 10.3, y: 8.7), .init(x: 21.9, y: 8.7)]
+        let route = CityPathGraph.Edge.rounded(zip(corners, corners.dropFirst()).map { .init($0, $1, reversing: false) })
+        var truck = Crew(slot: 0, role: .fire, reserve: 0, lane: route[0])
+        truck.approach(route, nearby: false)
+        XCTAssertEqual(route.filter { $0.curvature != 0 }.count, 2)
+        func drive(until end: Crew.Phase) -> [[CGFloat]] {
+            var stretches: [[CGFloat]] = [], last = truck.lane.id
+            for n in 1...200 where truck.phase != end {
+                Locomotion.step(&truck, at: Double(n) * WorldClock.dt)
+                if truck.phase == end { break }
+                if stretches.isEmpty || truck.lane.id != last { stretches.append([]); last = truck.lane.id }
+                stretches[stretches.count - 1].append(truck.s - truck.prevS)
+            }
+            return stretches
+        }
+        for end in [Crew.Phase.onScene, .idle] {
+            let stretches = drive(until: end)
+            XCTAssertEqual(truck.phase, end)
+            XCTAssertEqual(stretches.count, route.count)
+            for steps in stretches { XCTAssertEqual(steps.min()!, steps.max()!, accuracy: 0.001, "a hitch at a joint") }
+            if end == .onScene { truck.depart(0) }
+        }
+        XCTAssertLessThan(truck.position(1).cityDistance(corners[0]), 0.001)
+    }
+
     func testLocalLaneClearanceAndBridgeGrounding() {
         let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
         for role in [CityLocalStreetRole.block, .civic] {

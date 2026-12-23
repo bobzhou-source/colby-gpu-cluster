@@ -720,8 +720,11 @@ extension Locomotion {
       if case .lane(let current) = c.body.ctl, current.lane.start == c.lane.start, current.lane.end == c.lane.end, current.s == c.s {
         rail = current
       } else { rail = .init(path: .init(edges: [c.lane]), style: c.role.style, cruise: speed, start: Motion.date(c.since), s: c.s, distance: c.s) }
+      // A step ends with its stretch. Spread the stretch evenly over the steps it takes, so no joint shows as a hitch.
+      let bend = abs(c.lane.curvature), pace = (bend == 0 ? speed : min(speed, Lane.maxYawRate / bend)) * WorldClock.dt
+      let room = c.lane.length - c.s, steps = max(1, (room / pace - 1e-6).rounded(.up))
       for _ in 0..<4 {
-        let p = c.lane.point(rail.s), distance = speed * WorldClock.dt / 4
+        let p = c.lane.point(rail.s), part = room / steps / 4, rest = c.lane.length - rail.s, distance = rest < part * 1.001 ? rest : part
         let gap = motion?.occupancy.gap(rail, at: p, heading: c.lane.tangent(rail.s), walkersOnly: true).stop ?? .infinity
         rail.advance(min(distance, gap), dt: WorldClock.dt / 4) }
       c.body.ctl = .lane(rail); c.s = rail.s }
