@@ -167,6 +167,13 @@ final class Footing {
     }
     private let tileCell: UnsafeMutablePointer<Int32>
 
+    /// Look carefully in and around this tile: its cells hold more than one height, or that of a roof and not of the street.
+    private func mark(_ cell: Int) {
+        let x = (cell % width) >> 4, y = (cell / width) >> 4
+        for v in max(0, y - 1)...min((depth - 1) >> 4, y + 1) { for u in max(0, x - 1)...min((width - 1) >> 4, x + 1)
+            where view.upper[v * view.tilesAcross + u] == -1 { view.upper[v * view.tilesAcross + u] = -2 } }
+    }
+
     /// Try to stand in `cell` near `height`; adds the node when the ground, water and headroom allow it.
     private func settle(_ cell: Int, _ height: Float, _ solids: any Solids, high: Bool = false) -> Int? {
         let p = view.center(cell), s = solids.support([p.x, p.y, height + Self.step]).z
@@ -187,12 +194,12 @@ final class Footing {
             if view.upper[t] < 0 {
                 guard upperUsed < upperTiles else { return nil }
                 view.upper[t] = Int32(base + upperUsed * 256); tileCell[upperUsed] = Int32((y & ~15) * width + (x & ~15)); upperUsed += 1
-                for v in max(0, (y >> 4) - 1)...min((depth - 1) >> 4, (y >> 4) + 1) { for u in max(0, (x >> 4) - 1)...min((width - 1) >> 4, (x >> 4) + 1)
-                    where view.upper[v * view.tilesAcross + u] == -1 { view.upper[v * view.tilesAcross + u] = -2 } }
+                mark(cell)
             }
             n = upperNode(cell)!
             guard view.z[n] == -.infinity else { return nil }
         }
+        if high { mark(cell) }
         view.high[n] = high; view.z[n] = Float16(s); raw[n] = Int16(max(-0.25, d) * 256)
         return n
     }
@@ -399,7 +406,7 @@ final class MoodField {
         let p = cellOf(a - 4), q = cellOf(b + 4), z = footing.view.z
         for y in p / width...q / width { for x in p % width...q % width {
             var n: Float = 0
-            for v in y * 4..<min(footing.depth, y * 4 + 4) { for u in x * 4..<min(footing.width, x * 4 + 4) where z[v * footing.width + u] > -.infinity { n += 1 / 16 } }
+            for v in y * 4..<min(footing.depth, y * 4 + 4) { for u in x * 4..<min(footing.width, x * 4 + 4) where z[v * footing.width + u] > -.infinity && !footing.view.high[v * footing.width + u] { n += 1 / 16 } }
             open[y * width + x] = n
         } }
     }

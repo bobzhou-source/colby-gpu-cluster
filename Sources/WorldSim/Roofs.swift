@@ -73,7 +73,9 @@ final class Roofs {
         guard nx > 1, ny > 1 else { return ([], 0) }
         // From the sky down, one look for each square unit; a wall or a mast is no start, only what is level all round.
         var tops = Array(repeating: -Float.infinity, count: nx * ny)
-        for y in 0..<ny { for x in 0..<nx { let p = corner + SIMD2(Float(x), Float(y)) + 0.5; tops[y * nx + x] = s.support([p.x, p.y, m.high.z + 1]).z } }
+        for y in 0..<ny { for x in 0..<nx { let p = corner + SIMD2(Float(x), Float(y)) + 0.5; var sky = SIMD3(p.x, p.y, m.high.z + 1)
+            while s.isSolid(sky), sky.z < m.high.z + 30 { sky.z += 1 }                // Taller than it says.
+            tops[y * nx + x] = s.support(sky).z } }
         var seeds: [SIMD3<Float>] = []
         for y in 1..<max(1, ny - 1) { for x in 1..<max(1, nx - 1) { let z = tops[y * nx + x]
             if z > m.low.z + Self.lowest, [1, -1, nx, -nx].allSatisfy({ abs(tops[y * nx + x + $0] - z) < 0.1 }) { seeds.append([corner.x + Float(x) + 0.5, corner.y + Float(y) + 0.5, z]) } } }
@@ -97,7 +99,10 @@ final class Roofs {
             for c in piece where (x0 + c % across) & 1 == 0 && (y0 + c / across) & 1 == 0 {
                 let n = own[c], q = v.center(w.footing.cell(of: n)), z = Float(v.z[n]); guard v.clear[n] >= 160 else { continue }
                 let r = w.keyed.bits(n, 0, 0, .place), away = v.clearance(q, z).away
-                places.append(.init(at: q + SIMD2(Keyed.unit(r) - 0.5, Keyed.unit(r << 24) - 0.5) * 0.5, z: z, node: Int32(n), out: v.clear[n] < 270 ? -away : .zero))
+                let at = q + SIMD2(Keyed.unit(r) - 0.5, Keyed.unit(r << 24) - 0.5) * 0.5
+                // The lattice knows an edge only to half a cell.
+                if v.clear[n] < 270, [SIMD2<Float>(0.35, 0), [-0.35, 0], [0, 0.35], [0, -0.35]].contains(where: { abs(s.support([at.x + $0.x, at.y + $0.y, z + 0.3]).z - z) > 0.05 }) { continue }
+                places.append(.init(at: at, z: z, node: Int32(n), out: v.clear[n] < 270 ? -away : .zero))
             }
         }
         return (places, area)

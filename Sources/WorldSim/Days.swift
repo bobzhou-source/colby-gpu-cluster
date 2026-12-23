@@ -59,7 +59,7 @@ extension CrowdWorld {
     func fullest(_ most: Int) -> [String] {
         struct Cell { var all = 0, resting = 0, stuck = 0, homeward = 0, ground: Float = 0, low = Float.infinity, high = -Float.infinity, goals: [Int: Int] = [:] }
         let c = store.columns, f = footing.view; var cells: [SIMD2<Int32>: Cell] = [:]
-        for n in 0..<f.base where f.z[n] > -.infinity { cells[simd_int((f.center(n) / 8).rounded(.down)), default: Cell()].ground += 0.25 }
+        for n in 0..<f.base where f.z[n] > -.infinity && !f.high[n] { cells[simd_int((f.center(n) / 8).rounded(.down)), default: Cell()].ground += 0.25 }
         for i in 0..<store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
             let k = simd_int((c.place[i] / 8).rounded(.down)); var e = cells[k, default: Cell()]
             e.all += 1; e.low = min(e.low, c.height[i]); e.high = max(e.high, c.height[i]); e.goals[Int(c.goal[i]), default: 0] += 1
