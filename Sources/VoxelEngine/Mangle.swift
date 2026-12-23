@@ -112,6 +112,6 @@ public enum Mangle {
         c.add(2, -1, 1, 3, 3, 1, flesh)
         c.add(-11, 2, 1, 6, 1, 1, bone); c.add(-12, 1, 0, 1, 2, 2, oldBone); if other { c.add(-9, -9, 0, 1, 6, 1, bone); c.add(-10, -10, 0, 2, 2, 1, oldBone) } else { c.add(-11, -3, 1, 6, 1, 1, bone); c.add(-12, -4, 0, 1, 2, 2, oldBone) }
         c.add(6, 4, 0, 1, 6, 1, bone); c.add(1, 9, 0, 6, 1, 1, bone); c.add(6, -8, 0, 1, 5, 1, bone); c.add(6, -9, 0, 6, 1, 1, bone); c.add(12, -10, 0, 2, 3, 1, oldBone)
-        let y = (t + (other ? 2 : -1)).rounded() + 0.5; c.add(8, y - 2.5, 0, 5, 5, 5, bone); c.add(13, y - 1.5, 0, 1, 3, 1, oldBone); c.add(12.4, y - 2, 2.5, 1, 1.5, 1.6, ink); c.add(12.4, y + 0.5, 2.5, 1, 1.5, 1.6, ink); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1, 5, 2, oldBone)
+        let y = (t + (other ? 2 : -1)).rounded() + 0.5; c.add(8, y - 2.5, 0, 5, 5, 5, bone); c.add(13, y - 1.5, 0, 1, 3, 1, oldBone); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1, 5, 2, oldBone)
         scraps(3); return c.boxes }
 }
