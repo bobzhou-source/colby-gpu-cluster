@@ -189,7 +189,7 @@ extension Life {
         order(f, i, way * f.traits[Int(c.kind[i].rawValue)].pace); f.turn(i, way, 0.4); c.posture[i] = .walking
     }
 
-    /// As far as the roof goes, and over the edge when there is nowhere left. False when none of the horde is near.
+    /// As far from the nearest of the horde as the roof lets one go, along the edge when cornered. False when none is near.
     private func flee(_ f: Frame, _ i: Int) -> Bool {
         let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest: Float = 4
         f.grid.near(p, 4) { j in
@@ -199,13 +199,6 @@ extension Life {
         }
         guard nearest < 4 else { return false }
         let l = simd_length(away), wall = f.ground.clearance(p, z), run = f.traits[Int(c.kind[i].rawValue)].run; away = l > 1e-4 ? away / l : f.facing(i)
-        // Cornered at the edge: some jump, and land hard but alive.
-        if nearest < 1.3, wall.d < 0.7, draw(f, i, 23) % 100 < 3 {
-            let out = -wall.away, over = p + out * (wall.d + 0.5)
-            if f.solids.trace(from: [p.x, p.y, z + 0.5], to: [over.x, over.y, z + 0.5]) == nil, f.solids.support([over.x, over.y, z + 0.3]).z < z - 0.6 {
-                c.goal[i] = Store.none; c.seat[i] = Seat.none; c.flags[i].remove(.ordered); launch(f, i, out * 1.7 * f.traits[Int(c.kind[i].rawValue)].mass, f.traits[Int(c.kind[i].rawValue)].mass); return true
-            }
-        }
         // Along the edge rather than against it.
         if wall.d < 0.9, simd_dot(away, wall.away) < 0 {
             let along = SIMD2(-wall.away.y, wall.away.x); away = simd_normalize(along * (simd_dot(away, along) >= 0 ? 1 : -1) + wall.away * 0.3) }
