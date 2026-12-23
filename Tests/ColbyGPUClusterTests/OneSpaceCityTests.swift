@@ -10,25 +10,28 @@ import simd
 @MainActor final class OneSpaceCityTests: XCTestCase {
     /// The city as the app runs it, with a clock turned by hand: traffic hears where people stand, people hear where the cars are.
     private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, sample: CityPalette.Sample
-        let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, listens = true
+        let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1
         var life: SimDriver { feeder.life }
         @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
             feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         @MainActor func frame() -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: showcase, demo: true) }
-        @MainActor func tell() { if listens { old.watch(life.road) }
-            feeder.step(.init(scape: scape, paths: paths, frame: frame(), sample: sample, stages: old.stages, date: start + t, density: density, pulse: nil)) }
+        @MainActor func tell() { old.watch(life.road); feeder.step(input()) }
+        @MainActor func input() -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: frame(), sample: sample, stages: old.stages, date: start + t, density: density, pulse: nil) }
         /// A thirtieth of a second. The traffic is told about twelve times a second.
         @MainActor func beat() { t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp() }
-        @MainActor func open(_ solids: SolidWorld? = nil) throws -> CrowdWorld { tell(); life.show(); life.catchUp()
+        @MainActor func open() throws -> CrowdWorld { tell(); life.show(); life.catchUp()
             return try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld) } }
 
     /// Ten minutes of an ordinary day.
     func testNobodyIsInsideACar() throws {
-        let city = try City(), world = SolidWorld(); city.feeder.populate(world); let w = try city.open(), c = w.store.columns
+        let city = try City(), feed = CityEngineFeed(), solids = SolidWorld(), first = city.input(); solids.apply(feed.update(first)); let ground = CityEngineFeed.ground(first), truth = CityEngineFeed.truth(first)
+        let w = CrowdWorld(solids: solids, low: ground.low, high: ground.high, streets: ground.streets, seed: ground.seed, threads: 2), c = w.store.columns; w.drive(feed.movers, over: 0); w.step(.init(truth: truth))
+        func beat(_ n: Int) { city.t += 1.0 / 30; if n % 5 == 0 || n % 5 == 2 { let road = w.road; city.old.watch(road); feed.road = road; let changes = feed.update(city.input()); for u in solids.uncut(about: changes) { u.cut() }; solids.apply(changes); w.drive(feed.movers, over: 1.0 / 12) }
+            solids.tick(); w.step(.init(truth: truth)) }
         var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, went: Float = 0, cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
         let people = w.population
-        for n in 0..<18_000 { city.beat(); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
+        for n in 0..<18_000 { beat(n); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
             for case let .edit(id, e) in w.events { XCTFail("the quiet city was damaged at \(n): \(id) \(e)") }
             guard n % 10 == 0, n > 60 else { continue }; looks += 1
             for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isCar, !b.isStill else { continue }
@@ -37,7 +40,7 @@ import simd
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
                     let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; print("ONE inside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
-        print("ONE ten minutes, listening \(city.listens): \(cars.count) cars went \(went), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)")
+        print("ONE ten minutes: \(cars.count) cars went \(went), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)")
         XCTAssertEqual(inside, 0); XCTAssertEqual(w.population, people)
     }
 
