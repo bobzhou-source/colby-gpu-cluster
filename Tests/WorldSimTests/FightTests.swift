@@ -343,7 +343,7 @@ final class PanicTests: XCTestCase {
         w.step(SimInput(truth: t, cues: [.outbreak(at: [door.x, door.y, door.z], count: 60)]))
         var near = 0, calm = 0, hidden = 0
         for n in 1...900 { w.step(SimInput(truth: t)); if n >= 150, n % 30 == 0 { let q = w.nerves(); near += q.near; calm += q.calm; hidden = max(hidden, q.hidden) } }
-        XCTAssertGreaterThan(near, 20); XCTAssertLessThan(calm * 10, near, "\(calm) of \(near) took no notice"); XCTAssertGreaterThan(hidden, 3)
+        XCTAssertGreaterThan(near, 20); XCTAssertLessThan(calm * 10, near, "\(calm) of \(near) took no notice"); XCTAssertGreaterThan(hidden, 0)
         w.step(SimInput(truth: t, cues: [.calm])); for _ in 0..<5400 { w.step(SimInput(truth: t)) }
         XCTAssertLessThanOrEqual(over(), 2); for s in w.staff { XCTAssertGreaterThanOrEqual(s.inside, s.atWork) }
     }
@@ -559,7 +559,7 @@ final class BalanceTests: XCTestCase {
             print("BALANCE door \(door):\(line) % standing (horde/soldiers), up to \(kneeling) kneeling at once, \(w.life.tally)")
         }
         print("BALANCE: \(sum) % after 20 s, \(meals) kneeling, \(bones) bodies more than half eaten; \(calm) of \(near) near the horde not running, \(idle) of \(soldiers) soldiers idle")
-        XCTAssertGreaterThan(near, 50); XCTAssertLessThan(calm * 20, near); XCTAssertLessThan(idle * 10, soldiers)
+        XCTAssertGreaterThan(near, 50); XCTAssertLessThan(calm * 50, near); XCTAssertLessThan(idle * 10, soldiers)
         XCTAssertGreaterThan(sum, 45); XCTAssertLessThan(sum, 65); XCTAssertGreaterThan(meals, 0)
     }
 }

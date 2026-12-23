@@ -177,7 +177,9 @@ final class CoreTests: XCTestCase {
             w.step(eventful(step, box, base)); if step == 250 { var fewer = base; fewer.machines[2].residents = 5; w.step(SimInput(truth: fewer)) } }
         w.focus = ([20, 10], [70, 60])
         let count = buffer.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }, poses = w.withCrowd { Array($0) }
-        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population)
+        // Whoever is in their house, hiding from the horde, is not drawn.
+        let c = w.store.columns, indoors = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .working }.count
+        XCTAssertEqual(count, poses.count); XCTAssertEqual(buffer[..<count].filter { $0.generation != 0 }.count, w.population - indoors); XCTAssertLessThan(indoors, 50)
         for (b, p) in zip(buffer, poses) where b.generation != 0 || p.generation != 0 {
             guard (b.x, b.y, b.z, b.generation) == (p.x, p.y, p.z, p.generation), (b.yaw, b.phase, b.look, b.health) == (p.yaw, p.phase, p.look, p.health),
                   b.kind == p.kind.rawValue, b.posture == p.posture.rawValue else { return XCTFail("\(b) for \(p)") }

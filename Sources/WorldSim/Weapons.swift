@@ -75,7 +75,8 @@ extension Life {
                 continue
             }
             guard act == .none else { continue }
-            if (f.step &+ UInt64(i)) & 7 == 0 { seek(f, i) }
+            // Every look costs up to four lines of sight: whoever saw nobody the last time looks half as often.
+            let turn = f.step &+ UInt64(i); if turn & 7 == 0, minds[i].target >= 0 || turn & 8 == 0 { seek(f, i) }
             guard let j = target(f, i) else { minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
             let arm = Arm.of(c.kind[i]), to = c.place[j] - c.place[i], far = simd_length(to)
             guard far < Arm.range + 2 else { minds[i].target = -1; continue }
