@@ -7,20 +7,21 @@ import VoxelEngine
 /// Without a horde it costs nothing.
 struct Dread: @unchecked Sendable {
     /// Cells of the horde count this far; people run from nearer than `heard` and lose no sleep over what is beyond `faint`.
-    static let reach = 6, heard: Float = 18, faint: Float = 23
+    static let reach = 6, heard: Float = 18, faint: Float = 23, storeys: Float = 3.5
     let low: SIMD2<Float>, width, depth: Int, cells: UnsafeMutablePointer<SIMD4<Float>>, isThere: Bool
 
-    /// How far the horde is from `p`, and the way from it.
-    @inline(__always) func at(_ p: SIMD2<Float>) -> (far: Float, away: SIMD2<Float>) {
+    /// How far the horde is from `p`, and the way from it. One far below or above, at the foot of the roof or on another deck, is none.
+    @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float) -> (far: Float, away: SIMD2<Float>) {
         guard isThere else { return (.infinity, .zero) }
         let q = (p - low) / Life.mapCell, e = cells[min(depth - 1, max(0, Int(q.y))) * width + min(width - 1, max(0, Int(q.x)))]
-        guard e.w > 0 else { return (.infinity, .zero) }
+        guard e.w > Dread.none, abs(e.w - z) < Dread.storeys else { return (.infinity, .zero) }
         // Close up the nearest of them decides, further off all of them together.
         let d = p - SIMD2(e.x, e.y), far = simd_length(d), all = Frame.bearing(e.z)
         let near = max(0, 1 - far / 10), way = all * (1 - near) + (far > 0.1 ? d / far : all) * near, l = simd_length(way)
         return (far, l > 0.05 ? way / l : all)
     }
     /// Fear, 0...255, of a horde this far off.
+    static let none: Float = -9999
     @inline(__always) static func fear(_ far: Float) -> Float { far >= faint ? 0 : far <= heard ? 255 - 100 * far / heard : 155 * (faint - far) / (faint - heard) }
 }
 
@@ -31,8 +32,8 @@ extension Frame {
     func haven(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ away: SIMD2<Float>) -> (goal: UInt16, seat: UInt16) {
         var best = -1, worth: Float = 0.1, seat = Seat.none
         func look(_ k: Int, _ bonus: Float) {
-            let s = SIMD2(spots[k].at.x, spots[k].at.y), to = s - p, l = simd_length(to); guard l > 3, dread.at(s).far > Dread.heard else { return }
-            let along = simd_dot(to / l, away), luck = Float(Keyed.mix(UInt64(i) << 16 | UInt64(k)) & 0xFF) * (0.4 / 255)
+            let s = SIMD2(spots[k].at.x, spots[k].at.y), to = s - p, l = simd_length(to); guard l > 3 || bonus > 0, dread.at(s, spots[k].at.z).far > Dread.heard else { return }
+            let along = l > 3 ? simd_dot(to / l, away) : 0, luck = Float(Keyed.mix(UInt64(i) << 16 | UInt64(k)) & 0xFF) * (0.4 / 255)
             let v = along - abs(l - 30) / 100 + luck + bonus; guard along > -0.1, v > worth, let way = way(p, z, spots[k].goal), simd_dot(way, away) > -0.3 || way == .zero else { return }
             worth = v; best = k; seat = bonus > 0 ? Seat.homeward : Seat.none
         }
@@ -62,7 +63,7 @@ extension CrowdWorld {
         for i in 0..<store.rows where c.flags[i].contains(.alive) && Life.isPerson(c.kind[i]) && !traits[Int(c.kind[i].rawValue)].infected && c.infection[i] == 0 {
             let post = c.posture[i]; guard post != .working, post != .dead, post != .down, post != .rising, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) else { continue }
             var best = horde[0], far = Float.infinity; let p = c.place[i]
-            for z in horde { let d = simd_distance_squared(SIMD2(z.x, z.y), p); if d < far { far = d; best = z } }
+            for z in horde { let d = simd_distance_squared(SIMD2(z.x, z.y), p) + (abs(z.z - c.height[i]) < Dread.storeys ? 0 : 1e6); if d < far { far = d; best = z } }
             far = far.squareRoot(); let to = SIMD2(best.x, best.y) - p, v = c.velocity[i]
             if Life.isArmed(c.kind[i]) {
                 n.soldiers += 1

@@ -319,15 +319,15 @@ final class FoeMap {
     /// Bodies in the cell: (armed of the city, horde, armed rivals, unarmed living).
     let count: UnsafeMutablePointer<SIMD4<UInt16>>
     let taken: UnsafeMutablePointer<UInt32>
-    /// See `Dread`: (nearest cell of the horde, bearing away, how much there is of it).
-    private let fears: UnsafeMutablePointer<SIMD4<Float>>; private var isFeared = false
+    /// See `Dread`: (nearest cell of the horde, bearing away, height of that cell's or `none`).
+    private let fears: UnsafeMutablePointer<SIMD4<Float>>, level: UnsafeMutablePointer<Float>; private var isFeared = false
     var dread: Dread { Dread(low: low, width: width, depth: depth, cells: fears, isThere: isFeared) }
     init(low: SIMD2<Float>, high: SIMD2<Float>) {
         self.low = low; width = Int(((high.x - low.x) / Life.mapCell).rounded(.up)); depth = Int(((high.y - low.y) / Life.mapCell).rounded(.up))
-        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth); fears = Life.zeroed(width * depth)
+        count = Life.zeroed(width * depth); taken = Life.zeroed(width * depth); fears = Life.zeroed(width * depth); level = Life.zeroed(width * depth)
     }
-    deinit { count.deallocate(); taken.deallocate(); fears.deallocate() }
-    var bytes: Int { width * depth * 28 }
+    deinit { count.deallocate(); taken.deallocate(); fears.deallocate(); level.deallocate() }
+    var bytes: Int { width * depth * 32 }
 
     @inline(__always) func cell(_ p: SIMD2<Float>) -> SIMD2<Int> {
         let q = (p - low) / Life.mapCell
@@ -337,7 +337,7 @@ final class FoeMap {
         count.update(repeating: .zero, count: width * depth)
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && !f.c.flags[i].contains(.limp) && Life.isPerson(f.c.kind[i]) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
-            if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1 }
+            if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1; level[k] = f.c.height[i] }
             else if Life.isArmed(f.c.kind[i]) { if minds[i].side == 2 { count[k].z &+= 1 } else { count[k].x &+= 1 } }
             else { count[k].w &+= 1 }
         }
@@ -357,9 +357,10 @@ final class FoeMap {
             } }
         }
         guard isFeared else { return }
-        for e in 0..<n where fears[e].z > 0 {
+        for e in 0..<n {
+            guard fears[e].z > 0 else { fears[e].w = Dread.none; continue }
             let k = Int(fears[e].w), at = low + (SIMD2(Float(k % width), Float(k / width)) + 0.5) * Life.mapCell
-            fears[e] = SIMD4(at.x, at.y, atan2(fears[e].y, fears[e].x), fears[e].z)
+            fears[e] = SIMD4(at.x, at.y, atan2(fears[e].y, fears[e].x), level[k])
         }
     }
     @inline(__always) func foes(_ k: Int, of side: UInt8) -> Int {

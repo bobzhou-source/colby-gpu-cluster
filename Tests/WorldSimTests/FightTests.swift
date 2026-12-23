@@ -332,6 +332,23 @@ final class SquadTests: XCTestCase {
     }
 }
 
+final class PanicTests: XCTestCase {
+    /// The horde comes up the street: those near it run, some of them into their houses, and once it is gone all is as before.
+    func testPeopleRunFromTheHordeHideAtHomeAndComeOutAgain() {
+        let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 5, capacity: 8000)
+        var t = Truth(); t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: 20, atWork: 5, low: p.low, high: p.high) }
+        for _ in 0..<900 { w.step(SimInput(truth: t)) }
+        func over() -> Int { w.staff.reduce(0) { $0 + max(0, $1.inside - $1.atWork) } }
+        XCTAssertLessThanOrEqual(over(), 2); let door = w.spots[w.staff[w.staff.indices.filter { w.staff[$0].door >= 0 }[4]].door].at
+        w.step(SimInput(truth: t, cues: [.outbreak(at: [door.x, door.y, door.z], count: 60)]))
+        var near = 0, calm = 0, hidden = 0
+        for n in 1...900 { w.step(SimInput(truth: t)); if n >= 150, n % 30 == 0 { let q = w.nerves(); near += q.near; calm += q.calm; hidden = max(hidden, q.hidden) } }
+        XCTAssertGreaterThan(near, 20); XCTAssertLessThan(calm * 10, near, "\(calm) of \(near) took no notice"); XCTAssertGreaterThan(hidden, 3)
+        w.step(SimInput(truth: t, cues: [.calm])); for _ in 0..<5400 { w.step(SimInput(truth: t)) }
+        XCTAssertLessThanOrEqual(over(), 2); for s in w.staff { XCTAssertGreaterThanOrEqual(s.inside, s.atWork) }
+    }
+}
+
 final class BodyTests: XCTestCase {
     func testTheHeavierTheShorterTheFlight() {
         func thrown(_ kind: BodyKind) -> Float {

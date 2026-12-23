@@ -179,7 +179,7 @@ extension Frame {
     /// The healthy: errands, pauses, and running when fear outgrows nerve.
     @inline(__always) func live(_ i: Int, _ lead: Int, _ p: SIMD2<Float>, _ z: Float, _ trait: Trait, _ vigour: Float, _ nerve: Float, _ ease: Float,
                                 _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
-        let g = c.generation[i], terror = dread.at(p), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
+        let g = c.generation[i], terror = dread.at(p, z), calm = c.fear[i] == 0 && mood.here(p).x < 0.2
         let m = calm ? (value: .zero, dx: .zero, dy: .zero) : mood.at(p), felt = max(min(255, m.value.x * 45), Dread.fear(terror.far))
         var fear = Float(c.fear[i])
         fear = felt > fear ? fear + (felt - fear) * 0.7 + 1 : max(felt, fear - 3.6)
@@ -189,7 +189,7 @@ extension Frame {
             // Pick a refuge on breaking, and another one when fear has got there first.
             let k = Int(c.goal[i])
             if terror.far < Dread.faint {
-                if !running || (step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || dread.at(SIMD2(spots[k].at.x, spots[k].at.y)).far < Dread.heard) { (c.goal[i], c.seat[i]) = haven(i, p, z, terror.away) }
+                if !running || (step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard) { (c.goal[i], c.seat[i]) = haven(i, p, z, terror.away) }
             } else if !running || ((step &+ UInt64(i)) & 28 == 0 && (k >= spotCount || spots[k].fear > m.value.x)) {
                 c.goal[i] = refuges[Int(keyed.bits(i, g, step, .errand) % 4)]; c.seat[i] = Seat.none
             }
