@@ -9,7 +9,8 @@ final class DriverTests: XCTestCase {
     private final class Dummy: Simulation {
         var steps = 0, woken: [Double] = [], cues = 0, takes = 0.0, blows: [SimEvent] = []
         var focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, details: [BodyDetail] = [], events: [SimEvent] = [], stateHash: UInt64 = 0
-        func step(_ input: SimInput) { steps += 1; cues += input.cues.count; events = blows; blows = []; if takes > 0 { Thread.sleep(forTimeInterval: takes) } }
+        var told: ((SimInput) -> Void)?
+        func step(_ input: SimInput) { steps += 1; cues += input.cues.count; told?(input); events = blows; blows = []; if takes > 0 { Thread.sleep(forTimeInterval: takes) } }
         func withCrowd<R>(_ body: (UnsafeBufferPointer<CrowdPose>) -> R) -> R { body(.init(start: nil, count: 0)) }
         func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int { 0 }
         func wake(after seconds: Double, input: SimInput) { woken.append(seconds); step(input) }
@@ -36,6 +37,22 @@ final class DriverTests: XCTestCase {
         let b = Bench(); b.driver.show(); b.driver.beat(); b.time += 3; b.driver.beat(); XCTAssertEqual(b.world.steps, 3)
         for _ in 0..<10 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 13); XCTAssertGreaterThan(b.driver.report().dropped, 80)
         XCTAssertTrue(zip(b.shown, b.shown.dropFirst()).allSatisfy { $1.time > $0.time })
+    }
+
+    /// The step that hears of a fight finds every brick around it cut: cutting them took 93 of the 94 ms of such a step.
+    func testNewsOfAFightWaitsForTheBricksAroundIt() {
+        for automatic in [false, true] {
+            let b = Bench(automatic: automatic), near = [(low: SIMD2<Float>(1, 1), high: SIMD2<Float>(6, 6))], heard = OSAllocatedUnfairLock(initialState: (cues: [Int](), held: [Int]()))
+            b.world.told = { [unowned b] input in let left = b.solids.uncut(near: near).count
+                heard.withLock { if !input.cues.isEmpty { $0.cues.append(left) }; if !input.truth.held.isEmpty, $0.held.isEmpty { $0.held.append(left) } } }
+            func wait(_ done: () -> Bool) { for _ in 0..<200 where !done() { if automatic { usleep(20_000) } else { b.time += SimDriver.dt; b.driver.beat() } } }
+            // One quiet beat first; the bricks are given back when the world is made.
+            b.driver.show(); wait { b.driver.report().steps > 0 }
+            if !automatic { XCTAssertFalse(b.solids.uncut(near: near).isEmpty, "nothing to wait for: the test would prove nothing") }
+            var t = Truth(); t.machines = [.init(id: 7, site: .busy, load: 1, residents: 9, atWork: 9, low: SIMD3(1, 1, 0), high: SIMD3(3, 3, 2))]; t.held = [.init(job: 1, machine: 7, gigabytes: 5, mine: true)]
+            b.driver.tell(t); b.driver.play(.outbreak(at: SIMD3(2, 2, 0), count: 5)); wait { heard.withLock { !$0.cues.isEmpty && !$0.held.isEmpty } }
+            b.driver.hide(); heard.withLock { XCTAssertEqual($0.cues, [0], "each cue once, and nothing left to cut"); XCTAssertEqual($0.held, [0]) }
+        }
     }
 
     func testReducedMotionStandsStill() {

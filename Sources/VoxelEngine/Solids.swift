@@ -248,11 +248,15 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     public func rest() { for m in models.values { m.shape?.forget() }; for case let o? in owners { o.base.forget(); o.shape.forget() } }
 
     /// Every shape about the things these changes name, still uncut. Whoever looks at the ground there again will ask about all of them.
-    public func uncut(about changes: [SceneChange]) -> [Uncut] { var out: [Uncut] = [], seen = Set<ObjectIdentifier>()
+    public func uncut(about changes: [SceneChange]) -> [Uncut] { uncut(about: changes, near: []) }
+    /// Every shape within these boxes, in units, still uncut.
+    public func uncut(near boxes: [(low: SIMD2<Float>, high: SIMD2<Float>)]) -> [Uncut] { uncut(about: [], near: boxes) }
+    private func uncut(about changes: [SceneChange], near boxes: [(low: SIMD2<Float>, high: SIMD2<Float>)]) -> [Uncut] { var out: [Uncut] = [], seen = Set<ObjectIdentifier>()
         func add(_ s: Shape?) { if let s, !s.isCut, seen.insert(ObjectIdentifier(s)).inserted { out.append(Uncut(shape: s)) } }
         func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - 3 * texels), Self.slot(low.y - 3 * texels)), b = SIMD2(Self.slot(high.x + 3 * texels), Self.slot(high.y + 3 * texels))
             for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
         func place(_ i: Instance) { guard i.solid, let s = shape(i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
+        for b in boxes { about(SIMD3(b.low * texels, 0), SIMD3(b.high * texels, 0)) }
         for c in changes { switch c {
             case let .put(id, i): if let r = rows[id] { let o = owners[r]!.latest; if o.model == i.model, o.position == i.position, o.yaw == i.yaw, o.scale == i.scale, o.tilt == i.tilt { continue }; about(solids[r].low, solids[r].high) }; place(i)
             case let .move(id, to, yaw, _): if let r = rows[id] { about(solids[r].low, solids[r].high); var i = owners[r]!.latest; i.position = to; i.yaw = yaw; place(i) }
