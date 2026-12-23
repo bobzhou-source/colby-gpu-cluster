@@ -61,8 +61,9 @@ extension Frame {
         // A horde keeps its bodies apart on its own too, or nobody could tell them from each other.
         guard close || mine.infected || flags.contains(.fighting) else { return }
         // Searching every neighbour of every infected body each step costs more than the fight may spend.
-        // A quarter of them each step, by row, so no single step bears the whole horde.
-        if mine.infected && !close && !flags.contains(.fighting) && ((step &+ UInt64(i)) & 3) != 0 { return }
+        // A quarter of them each step, by row, so no single step bears the whole horde. Whoever is at a meal is not
+        // parted by it and is not carried by an old push either: they work theirs out anew every step.
+        if mine.infected && !close && !flags.contains(.fighting) && reaches(i) && ((step &+ UInt64(i)) & 3) != 0 { return }
         let z = c.height[i], reach = Trait.reach
         var push = SIMD2<Float>.zero, foes = 0
         grid.near(p, reach) { j in
