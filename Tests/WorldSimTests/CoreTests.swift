@@ -69,7 +69,8 @@ final class CoreTests: XCTestCase {
             w.step(eventful(step, box, base))
             if step % 100 == 50 { w.impulse(at: [80, 95, 0], radius: 9, strength: 7) }
             guard step % 3 == 0 else { continue }
-            for i in 0..<w.store.rows where c.flags[i].contains(.alive) {
+            // Whoever has gone into their building is not in the world.
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 // A lost arm is a hand's breadth thick and lies closer to a wall than anyone can stand.
                 if c.kind[i] == .limb { parts += 1; if box.isSolid(p + [0, 0, 0.04]) { stuck += 1 }; continue }
