@@ -303,13 +303,13 @@ final class CityCameraTests: XCTestCase {
     }
 
     func testAnchorInvariantZoomRemainsTrueWhenScaleIsClamped() {
-        var camera = CityCamera(scale: 7.9, translation: CGSize(width: 24, height: -51))
+        var camera = CityCamera(scale: 13.9, translation: CGSize(width: 24, height: -51))
         let anchor = CGPoint(x: 212, y: 144)
         let worldAtAnchor = camera.invert(anchor)
 
         camera.zoom(by: 3, anchor: anchor)
 
-        XCTAssertEqual(camera.scale, 8, accuracy: 1e-9)
+        XCTAssertEqual(camera.scale, 14, accuracy: 1e-9)
         XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
         XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
     }

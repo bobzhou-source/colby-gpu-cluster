@@ -151,7 +151,7 @@ public final class EngineRenderer: VoxelRenderer {
     public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
-        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + gore.keptBytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + gore.keptBytes + crowdPass.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count), levels due \(world.due), unmarked \(marks.count)" }
     var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !answers.isBusy && !waiting && lists.cells != nil }

@@ -115,7 +115,60 @@ import simd
                         if n == 22 { for _ in 0..<50 { _ = stage.image(scene, time: t); usleep(30_000) }; let picture = try XCTUnwrap(stage.image(scene, time: t)), file = "\(name)-\(sky)-\(close < 2 ? "street" : "close").png"
                             print("BATTLE still \(file) at \(mid): \(hot.count) wounds in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
 
+        /// Four stills at the closest zoom, by day, 1840 wide: a soldier, a civilian, a feeding zombie and one that lost an arm. Set CGC_BATTLE_MOMENTS.
+        /// Whoever has nobody in front and few others within 1.5 units is tried first. The finished picture decides: drawn alone, the figure must be in
+        /// the middle third, and at least 80 % of its pixels must look the same in the full picture. It searches the battle up to 60 s.
+        func momentStills(_ startAt: Double, until endAt: Double) throws { sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
+            guard let w = crowd else { return }; let view = CGSize(width: 920, height: 620), ss: CGFloat = 2, W = Int(view.width * ss), H = Int(view.height * ss), close: CGFloat = 14
+            var want = ["soldier", "civilian", "feeding", "torn-arm"]; let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
+            func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64 }
+            func flat(_ b: CrowdBody) -> CGPoint { let p = place(b), q = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)); return CGPoint(x: q.x, y: q.y - CGFloat(p.z) * IsoProjection.fz) }
+            func bodies() -> [CrowdBody] { var rows = [CrowdBody](repeating: CrowdBody(), count: SimDriver.capacity); let n = rows.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }; return Array(rows.prefix(n)) }
+            func fits(_ b: CrowdBody, _ tag: String) -> Bool { guard b.generation != 0, let kind = BodyKind(rawValue: b.kind), let posture = Posture(rawValue: b.posture), posture != .dead, posture != .down else { return false }
+                let sick = kind == .zombie || kind == .runner, look = Int(b.look >> 8) % Mangle.sickLooks
+                switch tag { case "soldier": return Life.isArmed(kind); case "civilian": return kind == .civilian; case "feeding": return sick && posture == .feeding; default: return sick && posture != .feeding && posture != .crawling && look == 0 } }
+            func candidates(_ tag: String, _ rows: [CrowdBody]) -> [(row: Int, score: Float)] { let living = rows.indices.filter { rows[$0].generation != 0 }; var out: [(row: Int, score: Float)] = []
+                func lies(_ b: CrowdBody) -> Bool { b.posture == Posture.dead.rawValue || b.posture == Posture.down.rawValue }
+                func hidden(_ p: SIMD3<Float>) -> Bool { for side: Float in [0, 0.8, -0.8] { let from = SIMD3<Float>(p.x + side, p.y, p.z + 0.5); if w.frame.solids.trace(from: from + eye * 0.2, to: from + eye * 60) != nil { return true } }; return false }
+                for i in living where fits(rows[i], tag) { let p = place(rows[i]), q = flat(rows[i]); if hidden(p) { continue }
+                    var beside: Float = 0, before: Float = 0
+                    for j in living where j != i && !lies(rows[j]) { let o = place(rows[j]), far = simd_distance(o, p); if far >= 8 { continue }
+                        if far < 1.5 { beside += 1 }; let s = flat(rows[j]); if o.x + o.y > p.x + p.y, abs(s.x - q.x) < 2.2, s.y - q.y < 4 { before += 1 } }
+                    let turn = Float(rows[i].yaw) * Float.pi / 128, towards: Float = (cos(turn) + sin(turn)) * 0.7071
+                    // Faces and wounds are on the front; a feeder bends over its meal and is let off.
+                    if tag != "feeding", towards < 0.35 { continue }
+                    let aims: Float = rows[i].posture == Posture.aiming.rawValue ? 1 : 0, pose: Float = tag == "soldier" ? aims - abs(towards - 0.8) : towards
+                    out.append((row: i, score: pose - 3 * before - 2 * beside)) }
+                return out.sorted { $0.score > $1.score } }
+            func pixels(_ image: CGImage) -> [UInt32] { let w = image.width, h = image.height; var p = [UInt32](repeating: 0, count: w * h)
+                p.withUnsafeMutableBytes { buf in let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+                    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)) }
+                return p }
+            func alike(_ a: UInt32, _ b: UInt32) -> Bool { for k: UInt32 in [0, 8, 16] where abs(Int((a >> k) & 255) - Int((b >> k) & 255)) > 12 { return false }; return true }
+            var t = startAt, saved: [String: Int] = [:]
+            while !want.isEmpty, t <= endAt { advance(to: t)
+                for tag in want { for cand in candidates(tag, bodies()).prefix(2) where cand.score > (tag == "feeding" ? -14 : -4) {
+                    let at = flat(bodies()[cand.row]), cam = CityCamera(scale: close, translation: CGSize(width: view.width / 2 - at.x * close, height: view.height / 2 - (at.y - 2) * close))
+                    let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, paletteBucket: 0, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+                    var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: close); request.unlit = true
+                    let ground = try XCTUnwrap(CityGroundPlate.render(request)), RT = t + 2.0 / 30, date = start + RT
+                    let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
+                    let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
+                    feeder.step(.init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: close * ss, pulse: pulse)); life.look(at: scene.closeUp); stage.apply(feeder.take())
+                    // The same step three times: everybody, only the chosen one, nobody.
+                    let rows = bodies(), steps = stage.world.crowd; guard cand.row < rows.count, rows[cand.row].generation != 0 else { continue }
+                    func drawn(_ frames: Int, _ show: (Int) -> Bool) throws -> CGImage? { guard steps.step(capacity: rows.count, at: RT, duration: 0, fill: { buf in for i in rows.indices { buf[i] = show(i) ? rows[i] : CrowdBody() }; return rows.count }) else { return nil }
+                        for _ in 1..<frames { _ = stage.image(scene, time: RT); usleep(30_000) }; return stage.image(scene, time: RT) }
+                    guard let picture = try drawn(100, { _ in true }), let one = try drawn(3, { $0 == cand.row }), let none = try drawn(3, { _ in false }) else { print("BATTLE moment \(tag): no step buffer free"); continue }
+                    let full = pixels(picture), only = pixels(one), empty = pixels(none); var total = 0, middle = 0, seen = 0
+                    for y in 0..<H { for x in 0..<W { let k = y * W + x; if only[k] != empty[k] { total += 1; if x >= W / 3, x < 2 * W / 3, y >= H / 3, y < 2 * H / 3 { middle += 1 }; if alike(full[k], only[k]) { seen += 1 } } } }
+                    let good = middle >= 2000 && seen * 5 >= total * 4; print("BATTLE moment \(tag) at \(place(rows[cand.row])) at \(t) s: \(total) pixels of the figure, \(middle) in the middle third, \(total == 0 ? 0 : seen * 100 / total) % unobscured, score \(cand.score)\(good ? ", saved" : "")")
+                    if good { try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent("\(name)-moment-\(tag)-\(saved[tag, default: 0] + 1).png")); saved[tag, default: 0] += 1; if saved[tag] == 3 { want.removeAll { $0 == tag } }; break } } }
+                t += 0.5 }
+            for tag in want where saved[tag] == nil { print("BATTLE no moment for \(tag) up to \(endAt) s") } }
+
         // Models nobody has seen before are still being built: the film waits for them.
+        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] == "only" { try momentStills(from, until: from + 60); return }
         do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
         let wanted = ProcessInfo.processInfo.environment["CGC_BATTLE_STILLS"]; if wanted == "first" { try stills(after: 0, ["day", "snow"]); return }
         aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
@@ -139,6 +192,7 @@ import simd
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
             if n % 60 == 45 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(Double(n) / 30).png")) } } }
         if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
+        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from + seconds, until: from + seconds + 60) }
         if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
         steps.sort()
         let end = life.report()
