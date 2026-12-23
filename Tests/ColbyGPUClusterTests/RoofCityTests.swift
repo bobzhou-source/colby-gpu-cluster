@@ -16,7 +16,7 @@ import simd
         old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
         let sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample, size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom: CGFloat = 2.6
         func frame(_ t: Double) -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true) }
-        func input(_ t: Double, _ f: CityWorldFrame) -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: f, sample: sample, stages: old.stages, date: start + t, density: zoom * scale, pulse: nil) }
+        func input(_ t: Double, _ f: CityFrameState) -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: f, sample: sample, stages: old.stages, date: start + t, density: zoom * scale, pulse: nil) }
         let clock = OSAllocatedUnfairLock(initialState: 0.0), feeder = EngineFeeder(clock: { clock.withLock { $0 } }), life = feeder.life; var steps: [Double] = []
         feeder.populate(stage.world); feeder.step(input(0, frame(0))); life.show(); life.catchUp()
         let world = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
