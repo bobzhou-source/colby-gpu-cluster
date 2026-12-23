@@ -154,7 +154,7 @@ extension Life {
                 if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
             } else if !Self.isArmed(c.kind[i]), c.flags[i].contains(.ordered) || f.roofs.horde[k] > 0 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { walls.unsettled = true; continue }
-                if f.roofs.horde[k] > 0, flee(f, i) { continue }
+                if f.roofs.horde[k] > 0, flee(f, i) { walls.unsettled = true; continue }
                 if c.flags[i].contains(.ordered) { c.flags[i].remove([.ordered, .lingering]); c.wish[i] = .zero; c.timer[i] = 0; c.posture[i] = .standing }
             }
         }
@@ -179,13 +179,13 @@ extension Life {
 
     /// As far as the roof goes, and over the edge when there is nowhere left. False when none of the horde is near.
     private func flee(_ f: Frame, _ i: Int) -> Bool {
-        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest: Float = 4
-        f.grid.near(p, 4) { j in
+        let c = f.c, p = c.place[i], z = c.height[i]; var away = SIMD2<Float>.zero, nearest: Float = 12
+        f.grid.near(p, 12) { j in
             guard side(f, j) == 1, c.posture[j] != .dead, abs(c.height[j] - z) < 0.6 else { return true }
-            let d = p - c.place[j], l = simd_length(d); if l < 4 { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
+            let d = p - c.place[j], l = simd_length(d); if l < 12 { nearest = min(nearest, l); if l > 0.01 { away += d / (l * l) } }
             return true
         }
-        guard nearest < 4 else { return false }
+        guard nearest < 12 else { return false }
         let l = simd_length(away), wall = f.ground.clearance(p, z), run = f.traits[Int(c.kind[i].rawValue)].run; away = l > 1e-4 ? away / l : f.facing(i)
         // Cornered at the edge: some jump, and land hard but alive.
         if nearest < 1.3, wall.d < 0.7, draw(f, i, 23) % 100 < 3 {

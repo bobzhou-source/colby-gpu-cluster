@@ -22,8 +22,8 @@ extension Frame {
             if d < near, d < 3 || simd_dot(at - p, away) > -0.1 * d, reaches(p, k) { near = d; best = k } }
         return best >= 0 && way(p, z, spots[best].goal) != nil ? UInt16(best) : nil
     }
-    /// Is something going on down there, or up here?
-    @inline(__always) func isAlarmed(_ p: SIMD2<Float>) -> Bool { let m = mood.here(p); return m.x > 0.2 || m.z > 0.02 }
+    /// Is something going on down there, or up here? What the horde leaves in the air counts only while there is one.
+    @inline(__always) func isAlarmed(_ p: SIMD2<Float>) -> Bool { let m = mood.here(p); return m.x > 0.2 || (dread.isThere && m.z > 0.02) }
 
     /// Hidden on a roof: down low, now and then up for a look, and some wave for help.
     func hide(_ i: Int, _ p: SIMD2<Float>, _ posture: inout Posture) {
