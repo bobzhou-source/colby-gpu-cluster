@@ -77,4 +77,14 @@ final class ClimbTests: XCTestCase {
             if k % 30 == 0 { XCTAssertEqual(Set(worlds.map(\.stateHash)).count, 1, "step \(k)") } }
         XCTAssertGreaterThan(seen, 0)
     }
+
+    /// The machine under siege leaves the list, together with whoever is on its roof, and comes back later.
+    func testAMachineThatIsGoneTakesItsPeopleFromTheRoof() {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns; for _ in 0..<60 { step(w, box, SimInput(truth: t)) }
+        let r = w.residency(), k = r.indices.last { r[$0].roof > 60 }!, door = w.spots[w.staff[k].door].at; var fewer = t; fewer.machines.removeLast(40 - k)
+        step(w, box, SimInput(truth: fewer, cues: [.outbreak(at: door, count: 100)])); for _ in 0..<60 { step(w, box, SimInput(truth: fewer)) }
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && Int(c.home[$0]) >= k }, "people of a machine that is gone")
+        XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 }); step(w, box, SimInput(truth: t))
+        XCTAssertEqual(w.residency().count, 40); XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 })
+    }
 }

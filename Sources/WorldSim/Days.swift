@@ -83,15 +83,17 @@ extension CrowdWorld {
         while staff.count < min(machines.count, Self.homes) { staff.append(Staff()) }
         if groundMoved { keepPlaces(machines); roofs.survey(self, machines); comeIn() }
         groundMoved = false
-        for (k, m) in machines.enumerated() where k < Self.homes { house(k, m) }
-    }
-    private func house(_ k: Int, _ m: Truth.Machine) {
-        let c = store.columns
-        if staff[k].residents > m.residents {
-            for i in stride(from: store.rows - 1, through: 0, by: -1) where staff[k].residents > m.residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); staff[k].residents -= 1 }
+        for k in staff.indices {
+            if k < machines.count { house(k, machines[k].residents, atWork: machines[k].atWork) } else if staff[k].residents > 0 { house(k, 0, atWork: 0) }      // A machine that is gone takes its people along.
         }
-        staff[k].atWork = min(m.atWork, m.residents)
-        let new = m.residents - staff[k].residents; guard new > 0 else { return }
+    }
+    private func house(_ k: Int, _ residents: Int, atWork: Int) {
+        let c = store.columns
+        if staff[k].residents > residents {
+            for i in stride(from: store.rows - 1, through: 0, by: -1) where staff[k].residents > residents && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) { remove(store.id(i)); staff[k].residents -= 1 }
+        }
+        staff[k].atWork = min(atWork, residents)
+        let new = residents - staff[k].residents; guard new > 0 else { return }
         for _ in 0..<new {
             guard let id = dress(store.spawn(.civilian, at: .zero, height: Self.nowhere)) else { break }
             c.home[Int(id.index)] = UInt16(k); goIn(Int(id.index)); staff[k].residents += 1
@@ -115,7 +117,7 @@ extension CrowdWorld {
         case .ways: paths.refresh(solids, work: work); done = paths.lastWork < work
         case .lengths: for b in k..<min(spotCount, k + 8) { measure(b) }; done = k + 8 >= spotCount
         case .roofs: done = roofs.survey(self, list, most: 8)
-        case .people: if k < list.count { house(k, list[k]) }; done = k + 1 >= list.count
+        case .people: if k < list.count { house(k, list[k].residents, atWork: list[k].atWork) }; done = k + 1 >= list.count
         }
         moving!.next = done ? 0 : k + (moving!.stage == .lengths ? 8 : 1)
         guard done else { return false }
