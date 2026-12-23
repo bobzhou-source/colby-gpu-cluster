@@ -186,8 +186,9 @@ struct CityCourse: Sendable {
       // the same blocked corridor. Wait for clearance or take another exit;
       // a fresh assignment or an emergency can legitimately retrace it.
       if let retracing {
-        if simd_dot(desired, retracing) > 0.5 { return false }
-        self.retracing = nil
+        // Clearance that has not come after two long looks round will not come.
+        if simd_dot(desired, retracing) > 0.5, sweep < 4 * .pi { return false }
+        newAssignment()
       }
       if dot < -0.25 {
         if let bend, let previousBend, simd_distance(here, previousBend) < 4 * radius,
@@ -2240,7 +2241,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       let inStripe = traffic.isOnCrosswalk(origin)
       // Nobody may leave the markings to get round a crowd coming the other way. People who
       // have pushed long enough turn their shoulders, until they are past each other.
-      let shoulders = inStripe && ordinary && retry && (a.progress.unmet >= 20 * radius
+      let shoulders = inStripe && ordinary && a.moving && !a.course.turning && !paused(a) && (a.progress.unmet >= 20 * radius
         || streetStarts.contains(near: origin, radius: CGFloat(1.9 * radius), where: { $0 != i && abs(walkers[$0].body.prev.z - start.z) < 0.7 }))
       // Compare relative segments at the same interpolation time. Later
       // walkers still own their starting spot until they take their turn.
@@ -2264,17 +2265,19 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       }
       // Collision separation must not become a heading order. Sweep an
       // alternate chord toward the same exit before considering a pivot.
-      let correcting = ordinary && a.moving && a.course.backsUp(stride) && !a.course.backsUp(a.intendedStride)
+      // Stepping over to the markings from beside them is part of the way.
+      let zebra = a.node.flatMap { zebraLegs[$0] }.flatMap { $0.to == a.walk.next ? $0.stripe : nil }
+      let steppingOver = !Self.onStripe(CGPoint(city: start + a.intendedStride), from: origin, zebra, traffic)
+      let correcting = ordinary && a.moving && !steppingOver && a.course.backsUp(stride) && !a.course.backsUp(a.intendedStride)
       if correcting || shoulders || retry && proposed == start || conflicts(stride) || entersHull(stride) {
-        let leg = a.node.flatMap { zebraLegs[$0] }, stripe = leg?.to == a.walk.next ? leg?.stripe : nil
-        let deck = a.node.map { Int(graph.nodes[$0].deckOrd) } ?? 0
+        let stripe = zebra, deck = a.node.map { Int(graph.nodes[$0].deckOrd) } ?? 0
         let recover = deck == 0 && stripe == nil && !a.waiting && a.unspent >= 2 * radius
         let waypoint = a.bypass.last.map(CGPoint.init(city:)) ?? a.walk.next.map(nodePoint)
         // At contact the separation solver may have consumed the entire
         // proposed stride. A zero vector has no tangent. Derive it from the
         // active leg, then sweep each trial against the real neighbours.
         var forward = correcting ? a.intendedStride : stride
-        if retry, let waypoint, waypoint != origin {
+        if retry || shoulders, let waypoint, waypoint != origin {
           let dir = origin.cityUnit(to: waypoint)
           forward = SIMD3(Float(dir.dx), Float(dir.dy), 0) * min(Float(speed(a)) * dt, Float(origin.cityDistance(waypoint)))
         }
