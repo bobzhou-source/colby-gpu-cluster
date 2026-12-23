@@ -113,6 +113,12 @@ final class Movers {
 
         /// A free place beside every hull for somebody at `p`, or nil when `p` already is one. Never into a wall: then the next side is tried.
         @inline(__always) func out(_ p: SIMD2<Float>, _ z: Float, _ r: Float, _ ground: Footing.View) -> SIMD2<Float>? {
+            // Asked twice a step for everybody, and nearly always there is nothing about.
+            guard count > 0 else { return nil }
+            let at = p - low, c = line(at.y) * width + column(at.x)
+            return starts[c + 1] > starts[c] ? pushed(p, z, r, ground) : nil
+        }
+        private func pushed(_ p: SIMD2<Float>, _ z: Float, _ r: Float, _ ground: Footing.View) -> SIMD2<Float>? {
             var q = p, moved = false
             for _ in 0..<2 { var again = false
                 near(q) { k in let b = bodies[k]; guard b.isThere, b.meets(z) else { return }
