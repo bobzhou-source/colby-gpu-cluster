@@ -396,7 +396,10 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(bad, 0, when); XCTAssertGreaterThan(r[40].outside, 200, when); XCTAssertGreaterThan(r[41].outside, 200, when)
             XCTAssertEqual(r[40].inside, 100 + r[40].waiting, when); XCTAssertGreaterThan(r[40].waiting, 0, "there cannot be room for all \(when)")
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] >= 40 && c.home[i] < 42 && c.posture[i] != .working {
-                XCTAssertLessThan(abs(c.height[i] - (c.home[i] == 40 ? -16.75 : 6)), 0.4, "left the island \(when)")
+                // On its ground, or on the roof of the house that stands there (Revision 11c).
+                let home = Int(c.home[i]), p = SIMD3(c.place[i].x, c.place[i].y, c.height[i]), isUp = home == 40 && w.staff[40].door >= 0 && c.goal[i] == RoofView.goal(40)
+                    && w.isOnRoof(i) && p.x > 210 && p.x < 230 && p.y > 64 && p.y < 80 && abs(p.z + 10) < 0.4
+                XCTAssertTrue(isUp || abs(p.z - (home == 40 ? -16.75 : 6)) < 0.4, "left the island \(when)")
             }
             print("islands \(when): \(r[40]) \(r[41])")
         }

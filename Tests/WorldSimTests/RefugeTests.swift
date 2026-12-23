@@ -11,20 +11,21 @@ final class RefugeTests: XCTestCase {
         t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: each, atWork: 5, low: p.low, high: p.high) }; return t }
     private func step(_ w: CrowdWorld, _ box: BoxWorld, _ input: SimInput) { w.step(input); for case let .edit(id, e) in w.events { box.apply(e, to: id) } }
 
-    /// The streets have room for everyone, so whoever is on a roof fled there. When it is over they come down again.
+    /// Some live on their own roof on a quiet day; in a fight more go up, also on other people's, and those come down again.
     func testPeopleNearAFightHideOnRoofsAndComeDownAfterwards() {
         let box = BoxWorld(), w = world(box), t = town(box), input = SimInput(truth: t), c = w.store.columns
         for _ in 0..<60 { step(w, box, input) }
         func up() -> [Int] { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) } }
-        let before = up().count, door = w.spots[w.staff[6].door].at; var most = 0, wrong = 0, crouched = 0
-        for k in 0..<900 { step(w, box, k == 0 ? SimInput(truth: t, cues: [.outbreak(at: door, count: 60)]) : input); let now = up(); most = max(most, now.count)
+        func guests() -> Int { up().filter { RoofView.roof(c.goal[$0]) != Int(c.home[$0]) }.count }
+        XCTAssertEqual(guests(), 0); let before = up().count, door = w.spots[w.staff[6].door].at; var most = 0, wrong = 0, crouched = 0, visiting = 0
+        for k in 0..<900 { step(w, box, k == 0 ? SimInput(truth: t, cues: [.outbreak(at: door, count: 60)]) : input); let now = up(); most = max(most, now.count); visiting = max(visiting, guests())
             var places = Set<UInt32>(); for i in now where c.seat[i] <= Seat.last { if !places.insert(UInt32(c.goal[i]) << 16 | UInt32(c.seat[i])).inserted { wrong += 1 } }
             crouched = max(crouched, now.filter { c.posture[$0] == .seated }.count)
             if w.residency().contains(where: { $0.residents != 40 || $0.inside + $0.outside != 40 }) { wrong += 1 } }
-        print("REFUGE \(before) up before, \(most) at most, \(crouched) down low, \(w.life.tally)")
-        XCTAssertEqual(before, 0); XCTAssertGreaterThan(most, 10); XCTAssertGreaterThan(crouched, 3); XCTAssertEqual(wrong, 0)
+        print("REFUGE \(before) up before, \(most) at most, \(visiting) on others' roofs, \(crouched) down low, \(w.life.tally)")
+        XCTAssertGreaterThan(most, before + 10); XCTAssertGreaterThan(visiting, 3); XCTAssertGreaterThan(crouched, 3); XCTAssertEqual(wrong, 0)
         step(w, box, SimInput(truth: t, cues: [.calm])); for _ in 0..<3600 { step(w, box, input) }
-        XCTAssertEqual(up().count, 0, "still hiding two minutes after"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
+        XCTAssertEqual(guests(), 0, "still hiding two minutes after"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
     }
 
     func testSoldiersFireDownFromRoofsAndComeDownWhenItIsOver() {

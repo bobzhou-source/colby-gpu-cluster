@@ -231,13 +231,10 @@ extension CrowdWorld {
                 c.goal[i] = f.refuges[a & 3]; c.seat[i] = Seat.none; continue
             }
             if RoofView.isUp(c.goal[i]), RoofView.roof(c.goal[i]) != k { goDown(i, RoofView.roof(c.goal[i])); continue }
-            if RoofView.isUp(c.goal[i]) || isOnRoof(i) {    // Another place up there, or down and in.
-                let r = keyed.bits(i, c.generation[i], stepCount, .errand)
-                if !RoofView.isUp(c.goal[i]) || r >> 62 == 0 || !strollRoof(i, r) { goIn(i); staff[k].inside += 1 }
-                continue
-            }
+            if RoofView.isUp(c.goal[i]) || isOnRoof(i) { leaveRoof(i, k); continue }
             guard c.goal[i] == Store.none else { continue }      // Already sent along with a companion.
-            if c.seat[i] == Seat.atDoor {
+            let wasAtDoor = c.seat[i] == Seat.atDoor
+            if wasAtDoor {
                 c.seat[i] = Seat.none
                 // In for somebody who comes out, so that exactly as many are at work as the machine says.
                 if staff[k].inside < staff[k].atWork { goIn(i); staff[k].inside += 1; continue }
@@ -251,14 +248,15 @@ extension CrowdWorld {
                 continue
             }
             let r = keyed.bits(i, c.generation[i], stepCount, .errand), door = staff[k].door
+            if wasAtDoor, likesRoofs(r), goUp(i) { continue }
             if door >= 0, staff[k].inside + staff[k].coming < staff[k].atWork || r >> 56 < 28, f.way(c.place[i], c.height[i], spots[door].goal) != nil {
                 c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
             }
             choose(i, r)
         }
         // Whoever is needed at work is called down from the roof first.
-        for k in staff.indices where staff[k].inside + staff[k].coming < staff[k].atWork && roofs.view.count[k] > 0 {
-            for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal(k) && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
+        for k in staff.indices where staff[k].inside < staff[k].atWork && roofs.view.count[k] > 0 {
+            for i in 0..<store.rows where staff[k].inside < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal(k) && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
         }
         // Fewer inside than at work: the measured number comes first, so people set off for the building at once, the near ones first.
         for k in staff.indices where staff[k].door >= 0 && staff[k].inside + staff[k].coming < staff[k].atWork {
@@ -275,6 +273,19 @@ extension CrowdWorld {
             // The city is full: look again in a second.
             if !relieve(k) { staff[k].again = stepCount + 30 }
         }
+    }
+
+    /// Somebody on their own roof has been there long enough: mostly another place up there, else down to work in turn, or out by
+    /// the door. More than are at work go in only where people wait inside anyway.
+    private func leaveRoof(_ i: Int, _ k: Int) {
+        let c = store.columns, r = keyed.bits(i, c.generation[i], stepCount, .errand), isUp = RoofView.isUp(c.goal[i])
+        if isUp, r >> 62 != 0, strollRoof(i, r) { return }
+        if staff[k].inside < staff[k].atWork || staff[k].inside > 0 && staff[k].atWork > 0 && relieve(k) { goIn(i); staff[k].inside += 1; return }
+        let at = c.place[i], z = c.height[i], goal = c.goal[i], seat = c.seat[i]; goDown(i, k)
+        if c.posture[i] == .working { staff[k].inside += 1; return }
+        if choose(i, r) { return }
+        guard isUp, staff[k].inside <= staff[k].atWork else { goIn(i); staff[k].inside += 1; return }
+        c.place[i] = at; c.height[i] = z; c.goal[i] = goal; c.seat[i] = seat; c.flags[i].insert(.lingering); c.timer[i] = UInt16(150 + (r >> 20) % 300)
     }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
