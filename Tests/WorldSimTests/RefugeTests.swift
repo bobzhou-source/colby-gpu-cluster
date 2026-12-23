@@ -30,7 +30,7 @@ final class RefugeTests: XCTestCase {
         print("REFUGE \(before) up before, \(most) at most, \(there.count) came up, \(same.count) without the fight, \(visiting) on others' roofs, \(crouched) down low, \(w.life.tally)")
         XCTAssertGreaterThan(there.count, same.count + 10, "\(there.count) came up in the fight, \(same.count) without"); XCTAssertGreaterThan(visiting, 3); XCTAssertGreaterThan(crouched, 3); XCTAssertEqual(wrong, 0)
         step(w, box, SimInput(truth: t, cues: [.calm])); for _ in 0..<3600 { step(w, box, input) }
-        XCTAssertEqual(guests(), 0, "still hiding two minutes after"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
+        XCTAssertEqual(guests(), 0, "still hiding two minutes after: \(up().filter { RoofView.roof(c.goal[$0]) != Int(c.home[$0]) }.prefix(4).map { "\(c.posture[$0]) flags \(c.flags[$0].rawValue) infection \(c.infection[$0]) seat \(c.seat[$0]) timer \(c.timer[$0]) act \(w.life.minds[$0].act) fear \(c.fear[$0]) height \(c.height[$0])" })"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
     }
 
     func testSoldiersFireDownFromRoofsAndComeDownWhenItIsOver() {

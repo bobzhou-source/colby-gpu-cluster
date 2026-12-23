@@ -138,8 +138,9 @@ extension Life {
     func roofs(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c; guard tally.horde > 0 || walls.unsettled else { return }
         walls.unsettled = tally.horde > 0; walls.look(f, w)
-        for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) {
+        for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead {
             let k = RoofView.roof(c.goal[i])
+            guard c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) else { if side(f, i) != 1 { walls.unsettled = true }; continue }
             if side(f, i) == 1 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { continue }
                 if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
