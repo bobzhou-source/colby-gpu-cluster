@@ -5656,6 +5656,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   /// A body on the ground, frame by frame further eaten. It keeps its own colours, which are read off its chest, legs, head and hair.
   private static func eaten(dyed: Bool) -> (CityVoxelActors, Int, Int, [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) { { f, look, stage, boxes in guard stage > 0, !boxes.isEmpty else { return (stage > 0 ? ":eaten\(look & 3).\(stage)" : "", boxes) }
     func colour(_ x: Float, _ z: Float) -> UInt32 { boxes.last { $0.low.x < x && $0.high.x > x && $0.low.y < 0.5 && $0.high.y > 0.5 && $0.low.z < z && $0.high.z > z }?.color ?? 0x6B4A3A }
+    return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: f.variant & 1 == 0 ? 1 : -1, dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8, 3), hair: colour(12, 6)), scale: Float(f.bodyScale))) } }
   private init() { typealias Figure = CityVoxelActors
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
@@ -5691,6 +5692,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     // Eight ways to be mangled, in every posture the same. The second eight are those without legs: they only ever crawl.
     let ill = (0..<Mangle.sickLooks).map { [0, 3, 5, 10][$0 & 3] }, sickly = Mangle.Dress(coat: 0x7DB344, trousers: 0x47662F, skin: 0xBDF55A, hair: 0x244F30), hurt = { (f: Figure, look: Int, _: Int, b: [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) in
       (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, skin: sickly.skin, scale: Float(f.bodyScale))) }
+    let torn = { (f: Figure, look: Int, _: Int, b: [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: Float(f.bodyScale))) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
     let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
