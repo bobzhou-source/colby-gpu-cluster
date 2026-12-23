@@ -9,6 +9,9 @@ extension Seat {
 }
 
 extension Frame {
+    /// Will somebody at `p` be in at this door well before the horde is?
+    @inline(__always) func reaches(_ p: SIMD2<Float>, _ k: Int) -> Bool {
+        let at = SIMD2(spots[k].at.x, spots[k].at.y); return dread.at(at, spots[k].at.z).far > min(Dread.heard, 4 + 0.8 * simd_distance(at, p)) }
     /// The nearest door with a free place on its roof, no more frightening than here and near enough to make it. `away`: from the
     /// horde, if it is near; no door towards it will do.
     func shelter(_ p: SIMD2<Float>, _ z: Float, fear: Float, _ away: SIMD2<Float>) -> UInt16? {
@@ -16,7 +19,7 @@ extension Frame {
         for k in 0..<spotCount { let h = Int(spots[k].home); guard h >= 0 else { break }      // Doors come first.
             guard roofs.room[h] > 0, spots[k].fear <= fear else { continue }
             let at = SIMD2(spots[k].at.x, spots[k].at.y), d = simd_distance(at, p)
-            if d < near, d < 3 || simd_dot(at - p, away) > -0.1 * d, dread.at(at, spots[k].at.z).far > Dread.heard { near = d; best = k } }
+            if d < near, d < 3 || simd_dot(at - p, away) > -0.1 * d, reaches(p, k) { near = d; best = k } }
         return best >= 0 && way(p, z, spots[best].goal) != nil ? UInt16(best) : nil
     }
     /// Is something going on down there, or up here?

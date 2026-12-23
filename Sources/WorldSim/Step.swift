@@ -190,7 +190,7 @@ extension Frame {
             // Pick a refuge on breaking, and another one when fear has got there first.
             let k = Int(c.goal[i])
             let isNear = terror.far < Dread.faint
-            func isSpoiled() -> Bool { k >= spotCount || (isNear ? dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard : spots[k].fear > m.value.x) || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0 }
+            func isSpoiled() -> Bool { k >= spotCount || (c.seat[i] == Seat.shelter ? !reaches(p, k) : isNear ? dread.at(SIMD2(spots[k].at.x, spots[k].at.y), spots[k].at.z).far < Dread.heard : spots[k].fear > m.value.x) || c.seat[i] == Seat.shelter && roofs.room[max(0, Int(spots[k].home))] <= 0 }
             if !running || (step &+ UInt64(i)) & 28 == 0 && isSpoiled() {
                 // Every other one who can make it home does; the rest go up on the nearest roof.
                 let refuge = isNear ? haven(i, p, z, terror.away) : (goal: refuges[Int(keyed.bits(i, g, step, .errand) % 4)], seat: Seat.none)

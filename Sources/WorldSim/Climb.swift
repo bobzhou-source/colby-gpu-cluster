@@ -49,7 +49,7 @@ struct Walls {
 
 extension Life {
     /// Units a second, how high the horde climbs, and how much faster it goes over the backs of those at the foot.
-    static let climbing: Float = 0.9, highest: Float = 14, heap: Float = 1.8
+    static let climbing: Float = 0.9, armsLength: Float = 0.2, highest: Float = 14, heap: Float = 1.8
 
     /// At the foot of a wall with prey on the roof behind it: begins to climb. `into` points at the wall.
     func scale(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ foot: SIMD3<Float>, _ into: SIMD2<Float>, least: Float = 1) -> Bool {
@@ -91,6 +91,14 @@ extension Life {
         return false
     }
 
+    /// Hands and feet on the wall: in to it where it falls back, and out round what juts from it, a little at a time.
+    func cling(_ f: Frame, _ i: Int) {
+        let c = f.c, into = f.facing(i), p = c.place[i], z = c.height[i]; var gap = Float.infinity
+        for up: Float in [0.08, 0.45, 0.8] { let from = SIMD3(p.x, p.y, z + up)
+            if let hit = f.solids.trace(from: from, to: from + SIMD3(into.x, into.y, 0)) { gap = min(gap, simd_dot(SIMD2(hit.point.x, hit.point.y) - p, into)) } }
+        if gap < .infinity { c.place[i] = p + into * max(-0.04, min(0.04, gap - Self.armsLength)) }
+    }
+
     /// One step further up. Nobody climbs through the one above.
     func haul(_ f: Frame, _ w: CrowdWorld, _ i: Int) {
         let c = f.c, p = c.place[i], z = c.height[i], top = minds[i].post.x, k = RoofView.roof(c.goal[i]); var blocked = false, below = 0
@@ -105,7 +113,7 @@ extension Life {
         guard f.roofs.prey[k] > 0 else { drop(f, i, .zero); return }
         guard !blocked else { return }
         let onBacks = below > 1 && z - minds[i].post.y < 1.2
-        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300
+        c.height[i] = z + Self.climbing * (onBacks ? Self.heap : 1) * Frame.dt; c.stride[i] &+= 1300; cling(f, i)
         guard c.height[i] > top - 0.15 else { return }
         // Over the edge, if there is floor behind it.
         let into = f.facing(i)
