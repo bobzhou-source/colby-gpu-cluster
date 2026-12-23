@@ -11,7 +11,7 @@ final class EffectsTests: XCTestCase {
 
     override func setUpWithError() throws {
         guard let d = MTLCreateSystemDefaultDevice(), d.supportsFamily(.apple7) else { throw XCTSkip("needs an Apple GPU") }
-        let shaders = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/VoxelEngine/Shaders")
+        let shaders = try XCTUnwrap(EngineShaders.folder)
         let library = try Self.library ?? d.makeLibrary(source: ShaderSource.world(shaders), options: nil); Self.library = library
         device = d; queue = try XCTUnwrap(d.makeCommandQueue())
         water = try WaterPass(device: d, library: library, format: .bgra8Unorm); volumes = try VolumesPass(device: d, library: library, format: .bgra8Unorm); weather = try WeatherPass(device: d, library: library, format: .bgra8Unorm) }

@@ -82,16 +82,16 @@ import simd
             // Where most of the latest shots are, not wherever the very last one fell.
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
-        /// Turns to where the two sides are at each other's throats: the last second's wounds that no building hides, those with both close by first, and only so much of the way at once.
-        func aim(_ part: Float = 1, within reach: Float = 5) { guard pulse != nil else { return }; let q = stage.world.query
+        /// Turns to where the two sides are at each other's throats, but at the edge of the crush, where one can still tell them apart: the last second's wounds that no building hides, those with both sides close by first.
+        func aim() { guard pulse != nil else { return }; let q = stage.world.query, reach: Float = 5
             /// Nothing stands between this body and whoever looks at the picture.
             func open(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where q.isSolid(chest + eye * Float(k)) { return false }; return true }
             guard let w = crowd else { return }; let c = w.store.columns, up = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .dead && c.posture[$0] != .down }
-            let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, old = SIMD2(Float(mid.x), Float(mid.y))
-            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < reach } }
+            let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, lying = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && (c.posture[$0] == .dead || c.posture[$0] == .down) }.map { c.place[$0] }
+            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>, _ r: Float = reach) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < r } }
             var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(open)
-            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), score = Float(min(12, close(seen, p).count) + 4 * min(12, both)) * (part < 1 && simd_distance(p, old) < 9 ? 2 : 1); if score > best?.score ?? 0 { best = (p, score) } }
-            guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = old + (there.reduce(.zero, +) / Float(there.count) - old) * part
+            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), crush = close(sick, p, 1.5).count + close(lying, p, 1.5).count, score = Float(min(12, close(seen, p).count) + 4 * min(12, both) - 2 * max(0, crush - 6)); if score > best?.score ?? -.infinity { best = (p, score) } }
+            guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = there.reduce(.zero, +) / Float(there.count)
             mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
         func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
@@ -120,20 +120,23 @@ import simd
         aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
         if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
         let film = try Film(out.appendingPathComponent("\(name)-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
-        for n in 0..<Int(seconds * 15) { let t = from + Double(n) / 15; try autoreleasepool {
-            let part = views[n * views.count / Int(seconds * 15)], cut = part != zoom, reach: Float = part > 4.5 ? 2.5 : 5; zoom = part
-            if n > 0, pulse != nil { let was = mid; aim(cut ? 1 : 0.05, within: reach); if cut || mid != was { (camera, plate) = try look(zoom) } }
-            if cut { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
+        for n in 0..<Int(seconds * 30) { let t = from + Double(n) / 30; try autoreleasepool {
+            // Each view stands still. The next one is a cut to wherever the fight is by then.
+            let part = views[n * views.count / Int(seconds * 30)], cut = n > 0 && part != views[(n - 1) * views.count / Int(seconds * 30)]
+            if cut { zoom = part; aim(); (camera, plate) = try look(zoom); let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
-            for half in 1...2 { advance(to: t + Double(half) / 30) }
+            advance(to: t + 1.0 / 30)
             let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
             stage.apply(changes)
-            let picture = try XCTUnwrap(stage.image(scene, time: t + 2.0 / 30)), marked = Self.stamped(picture)
+            let picture = try XCTUnwrap(stage.image(scene, time: t + 1.0 / 30)), marked = Self.stamped(picture)
             try film.add(marked)
-            if n % 75 == 0, let w = crowd { let c = w.store.columns
+            if n % 75 == 0, let w = crowd { let c = w.store.columns, here = SIMD2(Float(mid.x), Float(mid.y))
+                let sick = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && (c.kind[$0] == .zombie || c.kind[$0] == .runner) && c.posture[$0] != .dead && c.posture[$0] != .down && simd_distance(c.place[$0], here) < 8 }.map { c.place[$0] }
+                let gaps = sick.indices.map { i in sick.indices.reduce(Float(9)) { $1 == i ? $0 : min($0, simd_distance(sick[i], sick[$1])) } }.sorted()
+                if !gaps.isEmpty { print("BATTLE gaps between \(gaps.count) sick on their feet: nearest neighbour median \(gaps[gaps.count / 2]), a tenth under \(gaps[gaps.count / 10]) units") }
                 let armed = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && Life.isArmed(c.kind[$0]) && c.posture[$0] != .dead }, middle = armed.reduce(SIMD2<Float>.zero) { $0 + c.place[$1] } / Float(max(1, armed.count))
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
-            if n % 75 == 60 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(n / 15).png")) } } }
+            if n % 60 == 45 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(Double(n) / 30).png")) } } }
         if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
         if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
         steps.sort()
@@ -174,6 +177,6 @@ import simd
             let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpace(name: CGColorSpace.sRGB)!,
                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             c?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            XCTAssertTrue(feed.append(b, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 15))); n += 1 }
+            XCTAssertTrue(feed.append(b, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 30))); n += 1 }
         func finish() { input.markAsFinished(); let done = DispatchSemaphore(value: 0); writer.finishWriting { done.signal() }; done.wait() } }
 }
