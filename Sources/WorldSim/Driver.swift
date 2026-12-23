@@ -19,6 +19,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public static let dt = 1.0 / 30
     /// Rows the crowd may use.
     public static let capacity = 24_000
+    /// The things drawn at windows are numbered from here; the app's own numbers are hashes of names.
+    static let panes: InstanceID = 0xFFFF_FFFF_FFFF_0000
     public struct Hooks: Sendable {
         /// The clock frames are drawn by.
         public var now: @Sendable () -> Double
@@ -29,19 +31,25 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 /// A world on these solids. With a survey only `changed` need be asked about again.
         public var make: @Sendable (_ solids: any Solids, _ ground: SimGround, _ survey: Data?, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)]) -> any Simulation = {
             CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2, survey: $2, changed: $3) }
+        /// What is drawn at a window that is no longer whole, in texels from the middle of the glass's lower edge, `y` into the open. Nil: nothing.
+        public var dress: @Sendable (_ pane: Pane, _ look: PaneLook) -> (model: ModelID, boxes: [Box])? = { _, _ in nil }
         /// Folder for the surveyed ground, so that the next launch need not walk the city again. Nil: none is kept.
         public var cache: URL?
         public init(now: @escaping @Sendable () -> Double, calendar: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) * 1e-9 },
                     show: @escaping @Sendable (any Simulation, Double, Double) -> Void) { (self.now, self.calendar, self.show) = (now, calendar, show) }
     }
     /// What the last second or so cost, in milliseconds.
-    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
+    public struct Report: Sendable { public var steps = 0, dropped = 0, worst = 0.0, total = 0.0, told = 0.0, built = 0.0, moving = 0.0, piece = 0.0, first = 0.0, recalled = false, bytes = 0, solidBytes = 0, population = 0 }
 
     private struct Inbox { var solid: [SceneChange] = [], drawn: [SceneChange] = [], alive: Set<InstanceID> = [], own: [InstanceID: [Edit]] = [:]
         /// `own`: the damage the app itself shows, by thing. Things it once damaged stay listed, with nothing.
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report()
+        /// Everything the app moves, by number, how long it takes to get there, and what drivers must know in return.
+        var movers: (list: [Mover], over: Float)?, road = RoadNews()
         /// By row: home machine << 8 | generation. Renewed twice a second.
         var homes: [UInt32] = []
+        /// What hangs at windows now, for a reader that begins again.
+        var panes: [InstanceID: [SceneChange]] = [:]
         /// By row: place in `sides` << 8 | generation, and what each side's groups stand for. Empty while there are none.
         var claims: [UInt32] = [], sides: [Claim] = [] }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
@@ -54,6 +62,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Changes whose bricks are being cut elsewhere, so that no step has to. They keep their order; the picture has them already.
     private var held: [SceneChange] = []
     private let cutting = OSAllocatedUnfairLock(initialState: false)
+    private let glazed = OSAllocatedUnfairLock<WindowBook?>(initialState: nil); private var looked = 0
     private static let masons = DispatchQueue(label: "world.bricks", qos: .userInitiated)
     private static let disk = DispatchQueue(label: "world.survey", qos: .utility)
 
@@ -78,7 +87,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             case let .edit(id, .restore(f)) where f >= 1: b.own[id] = []
             case let .edit(id, e): b.own[id, default: []].append(e)
             default: break } }
-        b.drawn += before; b.drawn += changes
+        b.drawn += before; b.drawn += changes; if whole { for id in b.panes.keys.sorted() { b.drawn += b.panes[id]! } }
         b.solid += before; for c in changes { switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } } } }
     /// Changes the renderer has not had yet.
     public func drain() -> [SceneChange] { inbox.withLockUnchecked { b in defer { b.drawn = [] }; return b.drawn } }
@@ -86,6 +95,10 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     // MARK: What the app tells
 
     public func tell(_ truth: Truth) { inbox.withLockUnchecked { $0.truth = truth } }
+    /// Everything solid that the app moves, in the order of its numbers, and the seconds until it gets there. What is not named is gone.
+    public func drive(_ movers: [Mover], over seconds: Float) { inbox.withLockUnchecked { $0.movers = (movers, seconds) } }
+    /// Who stands in the way of cars, and how the cars look that were fought over.
+    public var road: RoadNews { inbox.withLockUnchecked { $0.road } }
     public func play(_ cue: Cue) { inbox.withLockUnchecked { $0.cues.append(cue) } }
     /// Another ground is another city: its people start afresh.
     public func settle(on ground: SimGround) { inbox.withLockUnchecked { $0.ground = ground } }
@@ -116,9 +129,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Both sides as measured and as they stand. Waits for a step under way, so only for logs and tests.
     public var muster: (zombies: CrowdWorld.Muster, soldiers: CrowdWorld.Muster)? { queue.sync { (world as? CrowdWorld)?.muster() } }
     /// How long the city took to come alive.
-    public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.first) } }
+    public var opening: String { inbox.withLockUnchecked { String(format: "scene %.0f ms, ground %.0f ms (%@), people %.0f ms in pieces of %.0f at most, first step %.0f ms", $0.report.told, $0.report.built, $0.report.recalled ? "from disk" : "surveyed", $0.report.moving, $0.report.piece, $0.report.first) } }
     /// Costs since the last call.
-    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(told: b.report.told, built: b.report.built, first: b.report.first, recalled: b.report.recalled, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
+    public func report() -> Report { inbox.withLockUnchecked { b in defer { b.report = Report(told: b.report.told, built: b.report.built, moving: b.report.moving, piece: b.report.piece, first: b.report.first, recalled: b.report.recalled, bytes: b.report.bytes, solidBytes: b.report.solidBytes, population: b.report.population) }; return b.report } }
 
     // MARK: The beat
 
@@ -128,22 +141,26 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func stepOnce() { queue.sync { let all = burst; burst = 1; beat(); burst = all } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
-        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?)
+        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?, movers: (list: [Mover], over: Float)?)
         guard let mail = inbox.withLockUnchecked({ b -> Mail? in guard b.visible else { return nil }
             // Until there is a world to act in, cues wait.
-            defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = [] } }
-            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left) }) else { return }
+            defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = []; b.movers = nil } }
+            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers) }) else { return }
         let begun = hooks.now(); take(mail.changes); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
         if let g = mail.ground, g != ground, !solids.isEmpty { let start = hooks.now()
             ground = g; let prints = hooks.cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(hooks.cache, g)
             // A city that is mostly another one is surveyed afresh.
             let changed = old.flatMap { SolidWorld.changes($0.prints, prints) }.flatMap { c in c.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) } < 0.3 * (g.high.x - g.low.x) * (g.high.y - g.low.y) ? c : nil }
+            inbox.withLockUnchecked { b in b.drawn += b.panes.keys.sorted().map { .remove($0) }; b.panes = [:] }
             world = hooks.make(solids, g, changed == nil ? nil : old?.survey, changed ?? []); cut = true
             solids.rest() // The survey asked about every brick of the city; from here on only a few are.
             let recalled = (world as? CrowdWorld)?.recalled ?? false; kept = recalled ? old?.prints ?? [] : []; unsaved = !recalled || changed?.isEmpty == false
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
+        if let w = world as? CrowdWorld, !moveIn(w) {       // What was said meanwhile waits for the first step.
+            inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.left = b.left ?? mail.left }; return }
+        if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) } }
         world.focus = mail.focus
         var input = SimInput(truth: truth, cues: mail.cues)
         if let left = mail.left { cut = true
@@ -158,11 +175,20 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
         if due < now { let late = Int(((now - due) / Self.dt).rounded(.up)); due += Double(late) * Self.dt; inbox.withLockUnchecked { $0.report.dropped += late } }
+        if beats & 1 == 0, let w = world as? CrowdWorld { let road = w.road; inbox.withLockUnchecked { $0.road = road } }
         if beats % 15 == 0, let w = world as? CrowdWorld { let c = w.store.columns, homes = (0..<w.store.rows).map { c.flags[$0].contains(.alive) ? UInt32(c.home[$0]) << 8 | c.generation[$0] & 255 : UInt32(Store.none) << 8 }; let sides = w.sides.isAwake ? w.claims() : []
             let claims = sides.isEmpty ? [] : (0..<w.store.rows).map { i in UInt32(c.flags[i].contains(.alive) ? w.sides.group(i, c.generation[i]) ?? Int(Sides.none) : Int(Sides.none)) << 8 | c.generation[i] & 255 }
             inbox.withLockUnchecked { ($0.homes, $0.claims, $0.sides) = (homes, claims, sides) } }
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
+    }
+    /// The people move in over as many beats as it takes. Without `automatic` nobody waits for a beat, so it is done at once.
+    private func moveIn(_ w: CrowdWorld) -> Bool {
+        guard !w.settled, !truth.machines.isEmpty else { return true }
+        let begun = hooks.now(); var last = begun, piece = 0.0, done = false
+        repeat { done = w.open(truth.machines, work: 20_000); let now = hooks.now(); piece = max(piece, now - last); last = now } while !done && (!automatic || last - begun < Self.dt / 2)
+        inbox.withLockUnchecked { $0.report.moving += (last - begun) * 1000; $0.report.piece = max($0.report.piece, piece * 1000) }
+        return done
     }
     /// Hand changes to the solids, once the bricks around them are there.
     private func take(_ news: [SceneChange]) {
@@ -171,6 +197,14 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             let todo = solids.uncut(about: held)
             if !todo.isEmpty { cutting.withLock { $0 = true }; Self.masons.async { [cutting] in for u in todo { u.cut() }; cutting.withLock { $0 = false } }; return } }
         solids.apply(held); held = [] }
+    /// Look for the windows again when the buildings changed and somebody is about who breaks them; every ten seconds at most.
+    private func glaze(_ w: CrowdWorld) {
+        if let b = glazed.withLock({ b in defer { b = nil }; return b }) { w.windows.open(b) }
+        guard w.windows.isWanted, w.windows.made != solids.built || w.windows.machines != truth.machines.count, w.windows.made == nil || steps - looked >= 300 else { return }
+        w.windows.made = solids.built; w.windows.machines = truth.machines.count; looked = steps
+        let things = solids.glazing(), machines = truth.machines
+        if automatic { Self.masons.async { [glazed] in let b = WindowBook(things.panes(), machines); glazed.withLock { $0 = b } } } else { w.windows.open(WindowBook(things.panes(), machines)) }
+    }
     /// Write the ground down if it is news. On `queue`, between steps; the disk has its own.
     private func keep() { guard let cache = hooks.cache, let g = ground, let w = world as? CrowdWorld else { return }
         let prints = solids.fingerprints(); guard unsaved || prints != kept else { return }
@@ -180,6 +214,12 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func save() { queue.sync { keep() }; Self.disk.sync {} }
     /// The step's own blows go into the list like any other change. The solid world takes them in before the next step.
     private func finish(_ world: any Simulation) {
+        for case let .pane(k, pane, look) in world.events {
+            let id = Self.panes + UInt64(k), art = look == .whole ? nil : hooks.dress(pane, look)
+            let turn = pane.out.y > 0.5 ? 0 : pane.out.x < -0.5 ? 4 : pane.out.y < -0.5 ? 8 : 12
+            let news: [SceneChange] = art.map { a in var i = Instance(model: a.model, position: pane.at, yaw: UInt8(turn)); (i.solid, i.castsShadow, i.outline) = (false, false, false); return [.define(a.model, a.boxes), .put(id, i)] } ?? []
+            inbox.withLockUnchecked { b in let had = b.panes.removeValue(forKey: id) != nil
+                if news.isEmpty { if had { b.drawn.append(.remove(id)) } } else { b.panes[id] = news; b.drawn += news } } }
         let blows = world.events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
         guard !blows.isEmpty else { return }
         // Nothing comes down because a wall was made whole.

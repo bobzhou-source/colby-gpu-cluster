@@ -221,6 +221,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private var clock = 0
 
     public private(set) var revision: UInt64 = 0
+    /// Rises whenever something as tall as a storey comes, goes or changes its model.
+    public private(set) var built: UInt64 = 0
     public init() { bake = BakeFile.bundled(); solids = .allocate(capacity: capacity) }
     init(bake: BakeFile?) { self.bake = bake; solids = .allocate(capacity: capacity) }
     deinit { solids.deallocate() }
@@ -359,9 +361,9 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         let rect = SIMD4(at(e.low.x), at(e.low.y), at(e.high.x), at(e.high.y))
         (solids + r).initialize(to: Solid(view: o.shape.view, shape: .passUnretained(o.shape), cut: o.shape.cut, pivot: i.position * texels, cos: cos(a), sin: sin(a), scale: i.scale, tilt: i.tilt, low: e.low, high: e.high, rect: rect, id: id))
         for y in rect.y...rect.w { for x in rect.x...rect.z { cells[Int(y * Self.side + x)].append(Int32(r)) } }
-        batch.append(e) }
+        if e.high.z - e.low.z > texels { built += 1 }; batch.append(e) }
     private func lift(_ r: Int) { let s = solids[r]; for y in s.rect.y...s.rect.w { for x in s.rect.x...s.rect.z { cells[Int(y * Self.side + x)].removeAll { $0 == Int32(r) } } }
-        batch.append(Extent(low: s.low, high: s.high)) }
+        if s.high.z - s.low.z > texels { built += 1 }; batch.append(Extent(low: s.low, high: s.high)) }
 
     /// Turn what this batch touched into a few regions.
     private func note() { guard !batch.isEmpty else { return }
@@ -523,4 +525,52 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         for y in y0...y1 { for x in x0...x1 { let h = terrain.surface[y * terrain.columns + x].x; if h <= z0 - r { continue }
             let low = terrain.origin + SIMD2(Float(x), Float(y)) * terrain.cell, d = SIMD3(p.xy - simd_clamp(p.xy, low, low + terrain.cell), max(0, z0 - h)), l = simd_length(d); if l > 0, l < best { best = l; away = d } } }
         return best < first ? (r - best, away / best * (r - best)) : nil }
+}
+
+// MARK: Windows
+
+/// One window's glass: `at` is the middle of its lower edge on the outside, in world units, and `out` points into the open.
+public struct Pane: Sendable, Equatable {
+    public var instance: InstanceID, at: SIMD3<Float>, out: SIMD2<Float>, wide, tall: Float
+    /// How high it lies over the ground in front, once somebody stands there.
+    public var sill: Float = 0
+    public init(instance: InstanceID, at: SIMD3<Float>, out: SIMD2<Float>, wide: Float, tall: Float) { (self.instance, self.at, self.out, self.wide, self.tall) = (instance, at, out, wide, tall) }
+}
+
+extension SolidWorld {
+    /// Everything tall as it stands now, to look for windows in on another thread.
+    public func glazing() -> Glazing {
+        var out: [Glazing.Thing] = []
+        for r in owners.indices { guard let o = owners[r], solids[r].high.z - solids[r].low.z > texels, o.taken.scale == 1, o.taken.tilt == .zero, o.taken.yaw & 3 == 0, let m = models[o.taken.model] else { continue }
+            out.append(.init(id: solids[r].id, at: o.taken.position, turn: Int(o.taken.yaw & 15) / 4, content: m.content, slabs: m.slabs)) }
+        return Glazing(things: out, bake: bake) }
+}
+
+/// Where the glass is in things as they stood at one moment. A window is read from the model itself, so there is no second list to keep right.
+public struct Glazing: Sendable {
+    struct Thing: Sendable { let id: InstanceID, at: SIMD3<Float>, turn: Int, content: ContentHash, slabs: [Slab]? }
+    let things: [Thing], bake: BakeFile?
+    /// Texels: smaller glass is a light over a door or a glint on a pane.
+    private static let least = SIMD2<Int16>(12, 14)
+
+    public func panes() -> [Pane] {
+        var known: [ContentHash: [Pane]] = [:], out: [Pane] = []
+        for t in things {
+            let own = known[t.content] ?? Self.find(t.slabs ?? bake?.model(t.content)?.slabs.slabs() ?? []); known[t.content] = own
+            for var p in own { p.instance = t.id; p.out = Self.turn(p.out, t.turn); let q = Self.turn(SIMD2(p.at.x, p.at.y), t.turn); p.at = t.at + SIMD3(q.x, q.y, p.at.z); out.append(p) } }
+        return out }
+    private static func turn(_ v: SIMD2<Float>, _ quarters: Int) -> SIMD2<Float> { switch quarters & 3 { case 0: v; case 1: SIMD2(-v.y, v.x); case 2: -v; default: SIMD2(v.y, -v.x) } }
+
+    /// Thin upright glass with the building on one side of it and air on the other.
+    static func find(_ slabs: [Slab]) -> [Pane] { var out: [Pane] = []
+        for g in slabs where g.paint >> 24 & 15 == UInt64(Material.glass.rawValue) {
+            let size = g.high &- g.low, k = size.x == 1 ? 0 : 1; guard size[k] == 1, size[1 - k] >= least.x, size.z >= least.y else { continue }
+            // Off the middle, where a bar may cross the pane, and beyond the frame.
+            var p = SIMD3<Int16>(g.low.x &+ size.x / 4, g.low.y &+ size.y / 4, g.low.z &+ size.z * 2 / 3); let face = g.low[k]
+            func full(_ d: Int16) -> Bool { p[k] = face &+ d; return slabs.contains { all($0.low .<= p) && all(p .< $0.high) } }
+            let front = full(6), back = full(-6); guard front != back else { continue }
+            var way = SIMD2<Float>.zero; way[k] = front ? -1 : 1
+            var at = SIMD3(Float(g.low.x) + Float(size.x) / 2, Float(g.low.y) + Float(size.y) / 2, Float(g.low.z)); at[k] = Float(front ? g.low[k] : g.high[k])
+            out.append(Pane(instance: 0, at: at / texels, out: way, wide: Float(size[1 - k]) / texels, tall: Float(size.z) / texels)) }
+        return out }
 }

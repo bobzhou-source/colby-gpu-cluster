@@ -37,7 +37,11 @@ final class Sides {
     private(set) var hordeCount = 0, campCount = 0
     /// While jobs are held: the doors the horde comes out of, and where the soldiers come up around them. Until the way to the doors
     /// is known the posts are still being chosen, for `patience` steps at most.
-    private var doors: [SIMD3<Float>] = [], choosing = 0; private(set) var posts: [SIMD3<Float>] = []
+    private var doors: [SIMD3<Float>] = [], choosing = 0, looked = 0; private(set) var posts: [SIMD3<Float>] = []
+    /// Ground found for posts so far. It is looked for over several steps, `glances` places in each.
+    private var ground: [(at: SIMD3<Float>, door: Int, cost: Float)] = []; private static let glances = 32
+    /// Roofs and places on them with a view of the doors.
+    var lookouts: [SIMD2<UInt16>] = []
     static let ring: ClosedRange<Float> = 25...40, longest = 40
     /// The city was out of sight: whoever is still far from the fight is there when it is seen again.
     private var unseen = false, moved = false
@@ -47,7 +51,7 @@ final class Sides {
     init(capacity: Int) {
         self.capacity = capacity; member = .allocate(capacity: capacity); stamp = Life.zeroed(capacity)
         member.initialize(repeating: Self.none, count: capacity)
-        groups.reserveCapacity(64); shown.reserveCapacity(256); doors.reserveCapacity(16); posts.reserveCapacity(32); wounds.reserveCapacity(64); thick.reserveCapacity(16); others.reserveCapacity(16)
+        groups.reserveCapacity(64); shown.reserveCapacity(256); doors.reserveCapacity(16); posts.reserveCapacity(32); lookouts.reserveCapacity(48); ground.reserveCapacity(8 * 24 * 4); wounds.reserveCapacity(64); thick.reserveCapacity(16); others.reserveCapacity(16)
     }
     deinit { member.deallocate(); stamp.deallocate() }
     var bytes: Int { capacity * 6 }
@@ -70,7 +74,7 @@ final class Sides {
         count(w)
         for g in groups.indices where groups[g].have > groups[g].want { dismiss(w, g) }
         if moved || doors.isEmpty && groups.contains(where: { $0.isHorde && $0.want > 0 }) { moved = false; surround(w) }
-        if choosing > 0 { choosing -= 1; if truth.reduceMotion || choosing == 0 || w.paths.isReady(quarry!, .person) { choosing = 0; choose(w) } }
+        if choosing > 0 { choosing -= 1; if truth.reduceMotion || choosing == 0 || looked > 0 || w.paths.isReady(quarry!, .person) { choosing = choose(w, truth.reduceMotion ? .max : Self.glances) ? 0 : 1 } }
         if unseen { arrive(w) }
         fill(w, atOnce: truth.reduceMotion)
         if w.stepCount % 300 == 7, choosing == 0 { track(w) }
@@ -108,7 +112,7 @@ final class Sides {
             if let k = behind.firstIndex(where: { $0.at == at }) { behind[k].count += groups[g].want } else { behind.append((at, groups[g].want)) } }
         behind.sort { ($0.count, $0.at.x, $0.at.y) > ($1.count, $1.at.x, $1.at.y) }
         let now = behind.prefix(16).map(\.at); guard now != doors else { return }
-        doors = now; posts.removeAll(keepingCapacity: true); choosing = 0
+        doors = now; posts.removeAll(keepingCapacity: true); choosing = 0; looked = 0; ground.removeAll(keepingCapacity: true); comeDown(w); lookOut(w, doors)
         guard !doors.isEmpty else { return }
         choosing = Self.longest; thick.removeAll(keepingCapacity: true); thick += doors
         if let quarry { w.paths.move(quarry, to: doors) } else { quarry = w.paths.goal(doors) }
@@ -116,33 +120,41 @@ final class Sides {
     }
 
     /// Open ground 25 to 40 units from a door and no nearer to any other, a short walk away on the same land, on as many sides of
-    /// it as there are; where the door can be seen from first.
-    private func choose(_ w: CrowdWorld) {
-        guard let quarry else { return }
+    /// it as there are; where the door can be seen from first. Every place asks the bricks and walks the whole way, so a step looks
+    /// at a few; true when all have been looked at and the posts are chosen.
+    private func choose(_ w: CrowdWorld, _ most: Int) -> Bool {
+        guard let quarry else { return true }
         let known = w.paths.isReady(quarry, .person), v = w.footing.view, soldiers = groups.reduce(0) { $0 + ($1.isHorde ? 0 : $1.want) }
-        var open: [(at: SIMD3<Float>, door: Int, cost: Float)] = []
-        for (d, door) in doors.prefix(8).enumerated() { for k in 0..<24 { for far: Float in [26, 29.5, 33, 36.5] {
-            let a = Float(k) * .pi / 12, q = SIMD2(door.x, door.y) + SIMD2(cos(a), sin(a)) * far
-            guard let p = outside(w, q, door.z), doors.allSatisfy({ simd_distance(SIMD2($0.x, $0.y), q) >= Self.ring.lowerBound }), w.paths.portals.connected(p, door, .person) else { continue }
+        let places = min(8, doors.count) * 24 * 4; var left = most
+        while looked < places, left > 0 {
+            let d = looked / 96, door = doors[d], a = Float(looked / 4 % 24) * .pi / 12, far = 26 + Float(looked & 3) * 3.5, q = SIMD2(door.x, door.y) + SIMD2(cos(a), sin(a)) * far
+            looked += 1
+            // What costs little is asked first.
+            guard doors.allSatisfy({ simd_distance(SIMD2($0.x, $0.y), q) >= Self.ring.lowerBound }) else { continue }
+            let middle = v.node(v.cellOf(q), door.z); guard middle >= 0 else { continue }
             var room = 0
-            for t in 0..<8 { let b = Float(t) * .pi / 4, s = q + SIMD2(cos(b), sin(b)) * 2.5, n = v.node(v.cellOf(s), p.z); if n >= 0, v.clear[n] >= 90 { room += 1 } }
+            for t in 0..<8 { let b = Float(t) * .pi / 4, s = q + SIMD2(cos(b), sin(b)) * 2.5, n = v.node(v.cellOf(s), Float(v.z[middle])); if n >= 0, v.clear[n] >= 90 { room += 1 } }
             guard room >= 5 else { continue }
+            left -= 1
+            guard let p = outside(w, q, door.z), w.paths.portals.connected(p, door, .person) else { continue }
             var cost = far; if known { guard let way = w.paths.distance(from: p, goal: quarry, size: .person), way < 75 else { continue }; cost = way }
             if w.solids.trace(from: p + SIMD3(0, 0, 0.6), to: door + SIMD3(0, 0, 0.6)) != nil { cost += 10 }
-            open.append((p, d, cost))
-        } } }
+            ground.append((p, d, cost))
+        }
+        guard looked == places else { return false }
         let most = max(3, min(24, (soldiers + 23) / 24)); var taken = Array(repeating: 0, count: doors.count)
-        while posts.count < most, !open.isEmpty {
+        while posts.count < most, !ground.isEmpty {
             var best = -1, worth = Float.infinity
-            for k in open.indices {
-                var c = open[k].cost + Float(taken[open[k].door]) * 6
-                for p in posts { c += 3 * max(0, 16 - simd_distance(p, open[k].at)) }
+            for k in ground.indices {
+                var c = ground[k].cost + Float(taken[ground[k].door]) * 6
+                for p in posts { c += 3 * max(0, 16 - simd_distance(p, ground[k].at)) }
                 if c < worth { worth = c; best = k }
             }
-            let o = open.remove(at: best)
+            let o = ground.remove(at: best)
             guard !posts.contains(where: { simd_distance($0, o.at) < 5 }), !known || isDry(w, o.at, quarry) else { continue }
             posts.append(o.at); taken[o.door] += 1
         }
+        looked = 0; ground.removeAll(keepingCapacity: true); return true
     }
     /// Ground under the open sky, and no water there.
     private func outside(_ w: CrowdWorld, _ q: SIMD2<Float>, _ z: Float) -> SIMD3<Float>? {
@@ -226,7 +238,7 @@ final class Sides {
         // Squad by squad to the next post; the risen, and whoever found his post full, to any.
         if !horde, !posts.isEmpty { at = posts[(old != nil || again > 0 ? Int(r >> 40) &+ again : campCount / 8) % posts.count]; wide = min(wide, 8) }
         let kind = old.map { c.kind[$0] } ?? (horde ? (Keyed.unit(r) < 0.12 ? .runner : .zombie) : (r % 9 == 4 ? .heavy : .rifle))
-        guard let id = w.spawn(kind, near: at, spread: wide, room: 5.5, again: again) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
+        guard let id = (horde ? nil : post(w, kind, r)) ?? w.spawn(kind, near: at, spread: wide, room: 5.5, again: again) else { groups[g].wide = min(60, groups[g].wide + 0.5); return false }
         // Known to the fight at once: it may be told to go before anyone has looked round.
         let i = Int(id.index); join(c, i, g); w.life.greet(w.frame, i)
         if let old { c.look[i] = c.look[old] }
@@ -330,7 +342,7 @@ final class Sides {
     private func mend(_ w: CrowdWorld) {
         guard w.stepCount % 30 == 11, !wounds.isEmpty else { return }
         let c = w.store.columns, g = w.grid.view
-        for k in wounds.indices where w.stepCount - wounds[k].last > Self.calm {
+        for k in wounds.indices where w.stepCount - wounds[k].last > Self.calm && !w.windows.isKept(wounds[k].instance, w.stepCount) {
             let a = wounds[k], low = SIMD2(a.low.x, a.low.y) - 0.3, high = SIMD2(a.high.x, a.high.y) + 0.3, middle = (low + high) / 2; var blocked = false
             if w.stepCount - a.last < Self.patience {
                 g.near(middle, (high - low).max() / 2) { j in

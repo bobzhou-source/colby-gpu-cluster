@@ -24,10 +24,10 @@ final class GoreTests: XCTestCase {
     /// How far a picture is from another in all, so half a stain counts half.
     private func far(_ a: [UInt32], _ b: [UInt32]) -> Int { zip(a, b).reduce(0) { s, p in [UInt32(0), 8, 16].reduce(s) { $0 + abs(Int(p.0 >> $1 & 255) - Int(p.1 >> $1 & 255)) } } }
 
-    func testStructsMatchTheShader() { XCTAssertEqual(MemoryLayout<GoreThrow>.stride, 112); XCTAssertEqual(MemoryLayout<Gore.View>.stride, 64) }
+    func testStructsMatchTheShader() { XCTAssertEqual(MemoryLayout<GoreThrow>.stride, 112); XCTAssertEqual(MemoryLayout<Gore.View>.stride, 80) }
 
     func testAQuietStreetDrawsNothing() throws { let s = try Street(); s.settle(); let before = s.picture
-        s.engine.gore.add([], at: s.time, over: 0.03); XCTAssertFalse(s.frame().moving); XCTAssertFalse(s.engine.gore.isLive); XCTAssertEqual(s.engine.gore.bytes, 0); XCTAssertEqual(s.picture, before) }
+        s.engine.gore.add([], at: s.time, over: 0.03); XCTAssertFalse(s.frame().moving); XCTAssertFalse(s.engine.gore.isLive); XCTAssertEqual(s.engine.gore.bytes + s.engine.gore.keptBytes, 0); XCTAssertEqual(s.picture, before) }
 
     func testABattleNeverOverfillsTheRings() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, busy = Burst.Kind.allCases.flatMap { k in (0..<40).map { Burst(k, at: SIMD3(Float($0 % 8) - 4, 5, 0.5), along: SIMD3(2, 0, 0)) } }
         var most = ([0, 0, 0], 0)
@@ -40,7 +40,7 @@ final class GoreTests: XCTestCase {
         for _ in 0..<40 { s.frame(0.4) }; let stained = s.picture; XCTAssertGreaterThan(changed(stained, before), 150); XCTAssertFalse(s.frame().moving, "dry stains ask for none")
         s.frame(fought + 89 - s.time); XCTAssertEqual(gore.strength, 1); let old = far(s.picture, before); XCTAssertGreaterThan(old, 0)
         s.frame(fought + 95.5 - s.time); XCTAssertTrue(s.frame().moving); XCTAssertLessThan(far(s.picture, before), old * 7 / 10)
-        s.frame(fought + 101 - s.time); XCTAssertFalse(gore.isLive); XCTAssertEqual(gore.bytes, 0); XCTAssertEqual(s.picture, before); XCTAssertFalse(s.frame().moving) }
+        s.frame(fought + 101 - s.time); XCTAssertFalse(gore.isLive); XCTAssertEqual(gore.bytes + gore.keptBytes, 0); XCTAssertEqual(s.picture, before); XCTAssertFalse(s.frame().moving) }
 
     /// Fresh stains are laid again and again by a battle that lasts; the first must not be gone before the last is over.
     func testStainsCountFromTheEndOfTheFight() throws { let s = try Street(); s.settle(); let gore = s.engine.gore; gore.add([Burst(.pool, at: SIMD3(-1, 4, 0.4))], at: s.time, over: 0); s.frame()
@@ -53,15 +53,34 @@ final class GoreTests: XCTestCase {
 
     func testAPoolBehindTheTowerStaysHidden() throws { let s = try Street(); s.settle(); let before = s.picture; s.engine.gore.add([Burst(.pool, at: SIMD3(0.4, 0.4, 0.4), force: 0.5)], at: s.time, over: 0); for _ in 0..<30 { s.frame(0.5) }; XCTAssertEqual(changed(s.picture, before), 0) }
 
-    /// A full fight at street zoom against the same street in peace, by turns so the Mac's other work falls on both. CGC_GORE_COST asks for it.
-    func testCost() throws { guard ProcessInfo.processInfo.environment["CGC_GORE_COST"] != nil else { throw XCTSkip("a measurement") }
+    /// A full fight against the same street in peace, by turns so the Mac's other work falls on both, and then a fight ten times as large. CGC_GORE_COST asks for it;
+    /// it may name a folder for the last pictures, to hold two versions of the shaders against each other. CGC_GORE_SCALES picks other zooms.
+    func testCost() throws { let env = ProcessInfo.processInfo.environment; guard let folder = env["CGC_GORE_COST"] else { throw XCTSkip("a measurement") }
         let clock = try XCTUnwrap(GoreTests.shared.flatMap { PassClock($0.0) }); PassClock.shared = clock; defer { PassClock.shared = nil }
-        for scale in [1.6, 2.6] as [CGFloat] { let peace = try Street(scale: scale, width: 1280, height: 800), war = try Street(scale: scale, width: 1280, height: 800); peace.settle(); war.settle(); _ = clock.take()
-            func fight(_ i: Int) -> [Burst] { func p(_ k: Int) -> SIMD3<Float> { SIMD3(Float((i * 7 + k * 13) % 160) / 10 - 8, Float((i * 11 + k * 5) % 120) / 10 - 2, 0.6) }
-                return (0..<4).map { Burst(.shot, at: p($0), along: SIMD3(4, 1, 0)) } + (4..<8).map { Burst(.spray, at: p($0), along: SIMD3(1, 0, 0), dark: $0 & 1 == 0) } + [Burst(.stone, at: p(8)), Burst(.casing, at: p(9), along: SIMD3(0, 1, 1)), Burst(.pool, at: p(10))] + (i % 60 == 0 ? [Burst(.blast, at: p(11), force: 2)] : []) }
+        for scale in (env["CGC_GORE_SCALES"] ?? "1.6,2.6").split(separator: ",").compactMap({ Double($0) }).map({ CGFloat($0) }) { for size in [1, 10] {
+            let peace = try Street(scale: scale, width: 1280, height: 800), war = try Street(scale: scale, width: 1280, height: 800); peace.settle(); war.settle(); (peace.time, war.time) = (1000, 1000); _ = clock.take()
+            func fight(_ i: Int) -> [Burst] { (0..<size).flatMap { n -> [Burst] in func p(_ k: Int) -> SIMD3<Float> { SIMD3(Float((i * 7 + k * 13 + n * 37) % 160) / 10 - 8, Float((i * 11 + k * 5 + n * 29) % 120) / 10 - 2, 0.6) }
+                return (0..<4).map { Burst(.shot, at: p($0), along: SIMD3(4, 1, 0)) } + (4..<8).map { Burst(.spray, at: p($0), along: SIMD3(1, 0, 0), dark: $0 & 1 == 0) } + [Burst(.stone, at: p(8)), Burst(.casing, at: p(9), along: SIMD3(0, 1, 1)), Burst(.pool, at: p(10))] + (i % 60 == 0 ? [Burst(.blast, at: p(11), force: 2)] : []) } }
             for i in 0..<900 { war.engine.gore.add(fight(i), at: war.time, over: 1.0 / 30); war.frame(1.0 / 30); if i % 100 == 0 { usleep(1000) } }; _ = clock.take(); var gpu: [[(name: String, ms: Double)]] = [[], []], cpu: [[Double]] = [[], []]
-            for i in 0..<240 { peace.frame(1.0 / 30); gpu[0] += clock.take(); cpu[0].append(peace.frame(0).cpuMilliseconds); _ = clock.take(); war.engine.gore.add(fight(i), at: war.time, over: 1.0 / 30); let r = war.frame(1.0 / 30); gpu[1] += clock.take(); cpu[1].append(r.cpuMilliseconds) }
+            for i in 900..<1050 { peace.frame(1.0 / 30); gpu[0] += clock.take(); cpu[0].append(peace.frame(0).cpuMilliseconds); _ = clock.take(); war.engine.gore.add(fight(i), at: war.time, over: 1.0 / 30); let r = war.frame(1.0 / 30); gpu[1] += clock.take(); cpu[1].append(r.cpuMilliseconds) }
             func middle(_ a: [Double]) -> Double { a.isEmpty ? 0 : a.sorted()[a.count / 2] }
-            for (k, side) in ["peace", "war"].enumerated() { let names = Set(gpu[k].map(\.name)).sorted(); print("GORE COST \(scale) \(side): main thread \(String(format: "%.3f", middle(cpu[k]))) ms; GPU " + names.map { n in "\(n) \(String(format: "%.3f", middle(gpu[k].filter { $0.name == n }.map(\.ms))))" }.joined(separator: ", ")) }
-            print("GORE COST \(scale) holds \(war.engine.gore.counts)") } }
+            for (k, side) in ["peace", "war"].enumerated() { let names = Set(gpu[k].map(\.name)).sorted(); print("GORE COST \(scale) x\(size) \(side): main thread \(String(format: "%.3f", middle(cpu[k]))) ms; GPU " + names.map { n in "\(n) \(String(format: "%.3f", middle(gpu[k].filter { $0.name == n }.map(\.ms))))" }.joined(separator: ", ")) }
+            print("GORE COST \(scale) x\(size) holds \(war.engine.gore.counts), \(war.engine.gore.keptBytes >> 20) MB kept")
+            if folder.hasPrefix("/") { try war.picture.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(folder)/war-\(scale)-x\(size).bgra")) } } } } }
+
+    /// The layer holds what was painted; it must show the same as painting everything afresh, whatever the camera did in between.
+    /// Pools that overlap blend in a different order, so a scattered few tone levels may differ; the eye cannot tell.
+    func testKeptBloodSurvivesPanningAndTime() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, home = s.camera, empty = s.picture
+        for i in 0..<30 { gore.add([Burst(.spray, at: SIMD3(Float(i % 6) - 3, 5, 0.6), along: SIMD3(1, 0.3, 0)), Burst(.pool, at: SIMD3(Float(i % 5) - 2, 6, 0.4))], at: s.time, over: 0.03); s.frame(1.0 / 30) }
+        for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture, marked = changed(kept, empty); XCTAssertGreaterThan(marked, 300); XCTAssertGreaterThan(gore.counts.stains, 60)
+        for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(1.0 / 60) }
+        // Blood stays where it fell as the view slides over more than a layer width: at every stop what is kept must match a fresh paint there.
+        var stops: [(CGFloat, CGFloat, [UInt32])] = []
+        for i in 1...30 { let w = home.translation.width + CGFloat(i * 10), h = home.translation.height - CGFloat(i * 4); s.camera.translation.width = w; s.camera.translation.height = h; s.frame(1.0 / 60)
+            if i % 5 == 0 { s.settle(); stops.append((w, h, s.picture)) } }
+        for (w, h, seen) in stops { s.camera.translation.width = w; s.camera.translation.height = h; gore.sleep(); s.frame(0); XCTAssertLessThan(far(seen, s.picture) / max(1, marked), 6, "slid to \(Int(w - home.translation.width)) points") }
+        s.camera = home; s.settle(); let back = s.picture
+        gore.sleep(); s.frame(0); let anew = s.picture, fresh = changed(anew, empty); XCTAssertGreaterThan(fresh, 300)
+        XCTAssertLessThan(far(kept, anew) / max(1, marked), 6, "painted once and painted afresh")
+        XCTAssertLessThan(far(back, anew) / max(1, marked), 6, "after a pan") }
 }

@@ -3,6 +3,7 @@ import Foundation
 import os
 import simd
 import SwiftUI
+import WorldSim
 struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8, burn: UInt8 }
 extension SiteState {
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
@@ -613,9 +614,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         // The previous frame published lane end poses after the last
         // physics step. Admit freight against those poses, not stale hulls.
         motion.indexBodies(crews)
-        let occupancy = motion.occupancy
+        let occupancy = motion.occupancy, people = motion.people
         fleet!.step(dt: WorldClock.dt, population: labor.cap, ioBytesPerSecond: ioRate, workplaces: workLots, freight: freight,
-                    closures: closures, emergencyEdges: emergency, occupied: { CityFleet.overlaps($0, in: occupancy) }) { v in
+                    closures: closures, emergencyEdges: emergency, occupied: { CityFleet.overlaps($0, in: occupancy) || CityFleet.reaches($0, people) }) { v in
             if let id = drivers[v.id] { return labor.people[id] != nil }
             // Planning does not claim a person. Only a departure can debit the unplaced pool.
             if v.target == nil { return true }
@@ -2465,6 +2466,9 @@ final class CityWorldSimulation {
     typealias ByPlot<T> = [String: T]
     nonisolated static let exitPuffDuration = 1.45, arrivalDuration = 2.4
     private enum Cue { case gentleExit(String), hazardExit(String), arrival(String) }
+    /// Who of the crowd stands in the way of cars. Their drivers see it at the next tick.
+    func watch(_ road: RoadNews) { guard worldState != nil else { return }; func points(_ a: [SIMD2<Float>]) -> [CGPoint] { a.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) } }
+        (worldState.motion.people, worldState.motion.honks) = (points(road.stops), points(road.honks)) }
     private var presentation: [(Cue, Date)] = []
     private var pendingCrashes: [Crash] = []
     private(set) var ferryHorn: Date?

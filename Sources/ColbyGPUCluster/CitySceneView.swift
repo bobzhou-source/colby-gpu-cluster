@@ -1311,6 +1311,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         director.submit { [band, reduceMotion, cadence, choice = preview?.choice, lod = navigation.crowdLOD, feeder = navigation.feeder,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
+            if CityEngine.chosen { world.watch(feeder.life.road) }
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: CityEngine.chosen ? .street : band,
                                             reduceMotion: reduceMotion, preview: choice, lod: CityEngine.chosen ? nil : lod)
@@ -1786,7 +1787,7 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks() }
+    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks(), cars: [InstanceID: SIMD3<Float>] = [:] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
@@ -1801,21 +1802,24 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
             let events = world.events // valid until the next step
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration) { rows in let n = world.writeCrowd(into: rows)
+                if let sim = world as? CrowdWorld { let cars = box.withLockUnchecked { b in b.cars }; sim.hold(rows, n, cars) }
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n) }
                 return n }
         }
-        hooks.cache = Self.ground
+        hooks.cache = Self.ground; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset() }
-        let changes = feed.update(input), targets = feed.targets
+        feed.road = life.road
+        let changes = feed.update(input), targets = feed.targets, cars = feed.drawnCars
+        life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval)
         // New models are unpacked here, before the main thread meets them.
-        box.withLockUnchecked { b in b.walls.note(changes); return b.world }?.prepare(changes)
+        box.withLockUnchecked { b in b.cars = cars; b.walls.note(changes); return b.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input))

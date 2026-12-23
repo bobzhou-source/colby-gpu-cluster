@@ -31,6 +31,8 @@ struct Strike {
     var body: Int32 = -1, instance: InstanceID = 0
     var material = Material.matte, struck = false, stopped = false, force: Float = 0
     var near = SIMD4<Int32>(repeating: -1), wet = false
+    /// The car it met, if it was one.
+    var mover: Int32 = -1
 }
 
 /// How much a spot of a wall has taken: 24 bytes. It recovers slowly, so one pair of fists gets nowhere.
@@ -76,7 +78,7 @@ extension Life {
             }
             guard act == .none else { continue }
             if (f.step &+ UInt64(i)) & 7 == 0 { seek(f, i) }
-            guard let j = target(f, i) else { minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
+            guard let j = target(f, i) else { if menace(f, w, i) { continue }; minds[i].burst = 0; if c.posture[i] == .aiming { c.posture[i] = .standing }; continue }
             let arm = Arm.of(c.kind[i]), to = c.place[j] - c.place[i], far = simd_length(to)
             guard far < Arm.range + 2 else { minds[i].target = -1; continue }
             let moving = c.wish[i] != .zero
@@ -92,14 +94,14 @@ extension Life {
     /// The nearest foe that can be seen. Neighbours choose differently, or a whole line would shoot at one.
     private func seek(_ f: Frame, _ i: Int) {
         let c = f.c, p = c.place[i], mine = side(f, i), eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle)
-        var best = -1, worth = Arm.range, tries = 0, first = 99
-        map.search(p, mine, rings: Int(Arm.range / Self.mapCell)) { cell, ring in
+        let sight = Arm.range * f.sight; var best = -1, worth = sight, tries = 0, first = 99
+        map.search(p, mine, rings: Int(sight / Self.mapCell)) { cell, ring in
             if ring > first + 1 || tries >= 4 { return false }
             let a = map.low + SIMD2(Float(cell.x), Float(cell.y)) * Self.mapCell
             var pick = -1, near = worth
             f.grid.near(a + Self.mapCell / 2, Self.mapCell / 2 - 0.01) { j in
                 let his = side(f, j)
-                guard his != mine, !c.flags[j].contains(.limp), his == 1 || Self.isArmed(c.kind[j]) else { return true }
+                guard his != mine, !c.flags[j].contains(.limp) || minds[j].act == .mount || minds[j].act == .climb, his == 1 || Self.isArmed(c.kind[j]) else { return true }
                 // Whoever has a comrade in his hands comes first.
                 let d = simd_distance(p, c.place[j]) - (minds[j].act == .grabbing ? 3 : 0) + Keyed.unit(Keyed.mix(UInt64(j) << 32 | UInt64(i))) * 2.5
                 if d < near { near = d; pick = j }
@@ -116,6 +118,7 @@ extension Life {
     /// Whether anything solid stands between a point and a body's chest or head.
     @inline(__always) func sees(_ f: Frame, _ eye: SIMD3<Float>, _ j: Int) -> Bool {
         let q = SIMD3(f.c.place[j].x, f.c.place[j].y, f.c.height[j] + 0.42)
+        if f.movers.hides(eye, q) { return false }
         guard let hit = f.solids.trace(from: eye, to: q) else { return true }
         // A shot through leaves or a window still counts as seeing.
         return hit.material.give >= 0.8 && simd_distance(hit.point, q) < 6
@@ -125,15 +128,35 @@ extension Life {
         let c = f.c, face = f.facing(i), hand = SIMD2(-face.y, face.x) * -0.05
         let eye = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + Arm.muzzle), tip = c.place[i] + face * 0.28 + hand
         let muzzle = SIMD3(tip.x, tip.y, eye.z)
-        if f.solids.trace(from: eye, to: muzzle) != nil { minds[i].cooldown = 6; return }
+        if f.solids.trace(from: eye, to: muzzle) != nil || f.movers.hides(eye, muzzle) { minds[i].cooldown = 6; return }
         // Lead the target by the time the round takes, and aim at the chest.
         let lead = c.place[j] + c.velocity[j] * (far / Arm.speed), high = tall(j, c)
         // At the chest; from near by and with a steady hand often at the head, which is all that stops the horde for good.
         let calm = !moving && far > 4 && far < 9 && minds[i].suppression < 60 && draw(f, i, 10) % 100 < Self.headAim
-        let aim = SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, reach = simd_length(aim)
+        shoot(f, w, i, arm, from: muzzle, tip, SIMD3(lead.x, lead.y, c.height[j] + high * (high < 0.3 ? 0.6 : high < 0.5 ? 0.72 : calm ? 0.9 : 0.645)) - muzzle, far, moving)
+    }
+
+    /// Nobody of the horde in sight, but a kaiju: they fire at its legs.
+    private func menace(_ f: Frame, _ w: CrowdWorld, _ i: Int) -> Bool {
+        let c = f.c, p = c.place[i]; guard side(f, i) == 0, let leg = w.movers.leg(near: p, within: Arm.range * f.sight) else { return false }
+        let eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle), to = SIMD2(leg.x, leg.y) - p, far = simd_length(to), moving = c.wish[i] != .zero
+        guard far > 3, f.solids.trace(from: eye, to: leg) == nil else { return false }
+        // The squad faces it, and takes cover from that side.
+        let s = Int(minds[i].squad); if s < squadCount { squads[s].front = to / far }
+        f.turn(i, to, 0.45); if !moving { if c.posture[i] != .aiming { c.stride[i] = 0 }; c.posture[i] = .aiming }
+        let face = f.facing(i); guard minds[i].cooldown == 0, minds[i].magazine > 0, simd_dot(face, to) > 0.97 * far else { return true }
+        let tip = p + face * 0.28 + SIMD2(-face.y, face.x) * -0.05, muzzle = SIMD3(tip.x, tip.y, eye.z)
+        if f.solids.trace(from: eye, to: muzzle) != nil || f.movers.hides(eye, muzzle) { minds[i].cooldown = 6; return true }
+        shoot(f, w, i, Arm.of(c.kind[i]), from: muzzle, tip, leg - muzzle, far, moving); return true
+    }
+
+    private func shoot(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ arm: Arm, from muzzle: SIMD3<Float>, _ tip: SIMD2<Float>, _ aim: SIMD3<Float>, _ far: Float, _ moving: Bool) {
+        let c = f.c, face = f.facing(i), reach = simd_length(aim)
         guard reach > 0.05 else { return }
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }
+        // On a roof the arm is rested on the edge.
+        if RoofView.isUp(c.goal[i]) { spread *= 0.5 }
         // Hands shake with something reaching for them.
         spread = spread * Self.nerves + max(0, 5 - far) * Self.shake
         let ahead = aim / reach
@@ -225,9 +248,12 @@ extension Life {
             for m in 0..<4 where s.near[m] >= 0 { rattle(f, Int(s.near[m]), r) }
             if s.wet { remark(w, .impact(at: s.wall, normal: [0, 0, 1], along: simd_normalize(r.velocity), stuff: .water), 110) }
             if s.struck { remark(w, .impact(at: s.wall, normal: s.normal, along: simd_normalize(r.velocity), stuff: s.material.stuff), 110)
-                wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) }
+                if s.mover >= 0 { w.movers.hit(Int(s.mover), s.wall, Float(r.damage) * r.force, isGlass: s.material == .glass) }
+                else { wear(f, at: s.wall, inward: -s.normal, s.material, s.instance, Float(r.damage) * r.force, hole: 0.24) } }
             if s.body >= 0 {
                 let j = Int(s.body); tally.hits += 1
+                let o = Int(r.owner)
+                if o >= 0, o < f.rows, f.c.generation[o] == r.generation, RoofView.isUp(f.c.goal[o]) { tally.above += 1 }
                 if side(f, j) == r.side { tally.friendly += 1 }
                 pierce(f, w, j, Float(r.damage) * s.force, at: s.end, r.velocity)
                 continue
@@ -254,6 +280,10 @@ extension Life {
         if !open, s.end.z < 1, let level = f.solids.water(at: [s.end.x, s.end.y]), a.z > level, s.end.z <= level {
             s.end = a + (s.end - a) * ((a.z - level) / (a.z - s.end.z)); s.wall = s.end; s.struck = false; s.stopped = true; s.wet = true
         }
+        // A car stops it with its doors and lets it through its windows with half its force.
+        if let m = f.movers.trace(a, s.end) { let p = a + (s.end - a) * m.t
+            s.struck = true; s.wall = p; s.normal = m.normal; s.material = m.isGlass ? .glass : .metal; s.instance = .max; s.mover = Int32(m.body); s.wet = false
+            if m.isGlass { s.force = min(s.force, r.force * 0.5); s.stopped = s.force < 0.1 } else { s.end = p; s.force = 0; s.stopped = true } }
         // Someone may stand before the wall; whoever stands behind a wall it went through is met with what force is left.
         let end = SIMD2(s.end.x, s.end.y), d = end - from, l = simd_length(d)
         guard l > 1e-4 else { return s }

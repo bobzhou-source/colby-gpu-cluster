@@ -11,7 +11,7 @@ final class InkTests: XCTestCase {
 
     override func setUpWithError() throws {
         guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple7) else { throw XCTSkip("needs an Apple GPU") }
-        let shaders = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/VoxelEngine/Shaders/Ink.metal")
+        let shaders = try XCTUnwrap(EngineShaders.folder).appendingPathComponent("Ink.metal")
         queue = try XCTUnwrap(device.makeCommandQueue())
         ink = try InkRenderer(queue: queue, library: device.makeLibrary(source: String(contentsOf: shaders, encoding: .utf8), options: nil)) }
 

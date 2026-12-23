@@ -234,6 +234,18 @@ final class CoreTests: XCTestCase {
         return true
     }
 
+    func testMovingInPieceByPieceIsTheSameCity() {
+        func history(_ work: Int?, threads: Int = 1) -> (pieces: Int, hashes: [UInt64]) {
+            let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000, threads: threads)
+            var input = SimInput(truth: truth(box, 2400), cues: [.outbreak(at: [40, 23, 0], count: 300)]), pieces = 0
+            if let work { repeat { pieces += 1; XCTAssertEqual(w.stepCount, 0) } while !w.open(input.truth.machines, work: work); XCTAssertEqual(w.population, 2400) }
+            return (pieces, (0..<120).map { _ in w.step(input); input.cues = []; return w.stateHash })
+        }
+        let whole = history(nil), fine = history(20_000), coarse = history(300_000), wide = history(20_000, threads: 4)
+        XCTAssertGreaterThan(fine.pieces, coarse.pieces); XCTAssertGreaterThan(fine.pieces, 40)
+        XCTAssertEqual(fine.hashes, whole.hashes); XCTAssertEqual(coarse.hashes, whole.hashes); XCTAssertEqual(wide.hashes, whole.hashes)
+    }
+
     func testAWorldFromASurveyIsTheWorldThatAskedEverything() {
         let streets: [SIMD3<Float>] = [[40, 23, 0], [40, 230, 0]]
         func make(_ box: BoxWorld, _ survey: Data? = nil, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) -> CrowdWorld {
@@ -400,7 +412,10 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(bad, 0, when); XCTAssertGreaterThan(r[40].outside, 200, when); XCTAssertGreaterThan(r[41].outside, 200, when)
             XCTAssertEqual(r[40].inside, 100 + r[40].waiting, when); XCTAssertGreaterThan(r[40].waiting, 0, "there cannot be room for all \(when)")
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] >= 40 && c.home[i] < 42 && c.posture[i] != .working {
-                XCTAssertLessThan(abs(c.height[i] - (c.home[i] == 40 ? -16.75 : 6)), 0.4, "left the island \(when)")
+                // On its ground, or on the roof of the house that stands there (Revision 11c).
+                let home = Int(c.home[i]), p = SIMD3(c.place[i].x, c.place[i].y, c.height[i]), isUp = home == 40 && w.staff[40].door >= 0 && c.goal[i] == RoofView.goal(40)
+                    && w.isOnRoof(i) && p.x > 210 && p.x < 230 && p.y > 64 && p.y < 80 && abs(p.z + 10) < 0.4
+                XCTAssertTrue(isUp || abs(p.z - (home == 40 ? -16.75 : 6)) < 0.4, "left the island \(when)")
             }
             print("islands \(when): \(r[40]) \(r[41])")
         }

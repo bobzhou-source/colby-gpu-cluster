@@ -1232,8 +1232,11 @@ struct CityVoxelTitan {
     let eyePower = wink ? 1 : (0.20 + 0.72 * load) * Float(lidStage) / 4, offset = Texel(0, 3, 2), near = light(eye(1) &+ offset, 0xFFAC42, 15, eyePower)
     if wink { return [heart, near] }
     return [heart, near, light(eye(-1) &+ offset, 0xFFAC42, 14, 0.85 * eyePower)] }
-  private func leg(_ c: inout Carving, _ side: Int) { let x = side * 24, step = side * (stride ?? 0), h = step > 0 ? 10 : 0
-    let y = stride == nil ? 24 - 6 * side : 3 + step * 19, knee = 22 + rise * 2 + h
+  /// Where a boot stands, in texels from the middle: to the side, ahead, and off the ground.
+  func boot(_ side: Int) -> SIMD3<Float> { let step = side * (stride ?? 0); return .init(Float(side * 24), Float(stride == nil ? 24 - 6 * side : 3 + step * 19), step > 0 ? 10 : 0) }
+  static let sole: Float = 17
+  private func leg(_ c: inout Carving, _ side: Int) { let b = boot(side), x = Int(b.x), y = Int(b.y), h = Int(b.z)
+    let knee = 22 + rise * 2 + h
     if stride == nil { for (u, v, r) in [(47, -32, 17), (61, -21, 13), (70, -9, 8), (75, 1, 5), (62, 14, 6)] { c.rock(side * u, v, r - 1, r, r - 1, r, 0x747685) } }
     c.stack.joint(.init(x - 10, y / 2 - 14, h + 9, 20, 21, knee, 0x3A3E49), .init(x - 12, -19 + y / 4, knee, 24, 22, core - knee - 9, 0x515662))
     c.rocks((x, y, h + 9, 16, 19, 10, 0x737C83), (x, y / 2 + 4, knee, 15, 15, 13, 0x959C9D))

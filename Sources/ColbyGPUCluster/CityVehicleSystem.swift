@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 import SwiftUI
+import WorldSim
 
 /// Alternate sculpts over the shared service-truck collision hull.
 enum RoadStyle: String, Sendable {
@@ -660,6 +661,9 @@ struct CityFleet: Sendable {
     return trafficBodiesOverlap(a.center, a.heading, a.style.length, a.style.width,
                                 b.center, axis, b.style.length, b.style.width, padding: parallel ? shoulderMargin : 0.05)
   }
+  /// Would the car reach somebody of the crowd?
+  static func reaches(_ hull: Locomotion.VehicleHull, _ people: [CGPoint]) -> Bool { let side = hull.heading.cityNormal
+    return people.contains { p in let d = hull.center.toward(p), along = d.dot(hull.heading); return along > 0 && along < hull.style.length / 2 + 0.4 && abs(d.dot(side)) < hull.style.width / 2 + 0.3 } }
   static func overlaps(_ hull: Locomotion.VehicleHull, in occupancy: WorldSpace) -> Bool {
     let p = SIMD3(Float(hull.center.x), Float(hull.center.y), hull.z)
     return occupancy.visitHulls(near: p, radius: Float(CityScale.Vehicle.maximumTurningRadius)) { other, _ in
@@ -3020,6 +3024,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       citizenStart = obstacles.positions.count
       for b in world.motion.citizens where b.surface == .ground && !b.winching {
         if b.panic > 0 || (b.kind != .civilian && b.kind != .dog) { obstacles.insert(b) } }
+      // Drivers brake for people of the crowd as for anybody who runs into the road.
+      for (i, p) in world.motion.people.enumerated() { obstacles.insert(p, .init(id: CityIdentity.pedestrian.id(UInt32(i)), kind: .civilian, radius: 0.35, panic: true)) }
       citizenEnd = obstacles.positions.count
       for c in world.crews where c.role.isWalker { obstacles.insertCrew(c) }
       for (i, tip) in world.tentacles.enumerated() {
@@ -3287,6 +3293,34 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? { guard night > 0.25 else { return nil }
     let p = CityVoxelWatercraft.ferryLanternPoint(ferry)
     return .world(.init(Float(p.x), Float(p.y), Float(p.z)), CityVoxelWatercraft.ferryLanternColor, 4.2, 1.25) }
+  static func key(_ w: CarWear) -> String { w.isWhole ? "" : ".wear.\(w.left.rawValue)\(w.right.rawValue)\(w.dents)\(w.door)\(w.isFlat ? 1 : 0)\(w.isDark ? 1 : 0)\(w.isTipped ? 1 : 0)" }
+  /// The car itself with what a fight left on it: dents, cracked and broken windows, a door torn off, a flat tire, a burst headlight.
+  static func fought(_ body: CityVoxelStack, _ wear: CarWear, _ style: CityScale.Vehicle) -> CityVoxelStack {
+    guard !wear.isWhole else { return body }
+    let e = style.lengthTexels / 2 - 2, w = style.widthTexels / 2 - 2, h = style.heightTexels, isTruck = style == .serviceTruck
+    // The window people reach through: its middle, its lower edge, and how far out the glass is.
+    let x = isTruck ? e * 6 / 10 : style == .van ? 14 : 3, z = isTruck ? h - 12 : style == .van ? 19 : 16, glass = isTruck || style == .van ? w - 1 : w - 3, dark: UInt32 = 0x17191F, bare: UInt32 = 0x8D9296, shard: UInt32 = 0xD6E6E8
+    let marked = CityVoxelStack.sculpt(body) { s in
+      func side(_ n: Int, _ y: Int, _ depth: Int) -> Int { n == 0 ? y - depth : -y } // measured from the outside in
+      for (n, look) in [wear.left, wear.right].enumerated() { switch look {
+        case .whole: break
+        case .cracked: // White veins on the pane.
+          for (u, v, a, b) in [(-1, 2, 2, 2), (-5, 3, 4, 1), (1, 4, 5, 1), (-3, 5, 2, 1), (3, 1, 3, 1), (0, 0, 1, 2)] { s.box(x + u, side(n, glass + 1, 1), z + v, a, 1, b, shard, material: .glass) }
+        case .broken:
+          s.carve(x: x - 7, y: side(n, w + 1, 7), z: z, w: 14, d: 7, h: 6)
+          s.box(x - 7, side(n, glass - 5, 1), z, 14, 1, 6, dark)
+          for (u, v, a, b) in [(-7, 0, 2, 3), (-4, 0, 1, 1), (0, 0, 2, 2), (4, 0, 1, 1), (6, 0, 1, 4), (-7, 5, 3, 1)] { s.box(x + u, side(n, glass, 1), z + v, a, 1, b, shard, material: .glass) }
+        case .boarded: s.box(x - 8, side(n, glass + 2, 1), z, 16, 1, 6, 0x9F7652, material: .wood) } }
+      if wear.door > 0 { let n = Int(wear.door) - 1 // The hole down to the sill, the seat inside, and the door on the road.
+        s.carve(x: x - 8, y: side(n, w + 2, 8), z: 8, w: 16, d: 8, h: z - 7)
+        s.box(x - 8, side(n, w - 6, 1), 8, 16, 1, z - 7, dark); s.box(x - 6, side(n, w - 2, 4), 9, 7, 4, 3, 0x5A4636)
+        s.box(x - 12, side(n, w + 18, 11), 0, 16, 11, 1, bare, material: .metal); s.box(x - 9, side(n, w + 17, 4), 1, 10, 4, 1, 0x41616D, material: .glass) }
+      if wear.dents > 0 { s.carve(x: e - 5, y: w - 7, z: 12, w: 8, d: 9, h: 3, char: 0x55504C); s.box(-4, -w - 1, 10, 7, 1, 3, 0x55504C, material: .metal) }
+      if wear.dents > 1 { s.carve(x: e - 3, y: -w - 1, z: 9, w: 6, d: 11, h: 4, char: 0x4A4440); s.box(-e / 2 - 4, w, 11, 9, 1, 3, bare, material: .metal) }
+      if wear.dents > 2 { s.carve(x: e - 14, y: -5, z: isTruck ? h - 14 : 15, w: 9, d: 10, h: 3, char: 0x3A3532); s.carve(x: -e - 1, y: -6, z: 12, w: 4, d: 13, h: 4, char: 0x4A4440) }
+      if wear.isDark { s.carve(x: e - 1, y: w - 7, z: 10, w: 4, d: 7, h: 4, char: dark); s.box(e - 1, w - 5, 12, 1, 2, 1, shard, material: .glass) }
+      if wear.isFlat { s.box(axle(style) - 7, w, 0, 14, 3, 2, rubber); s.carve(x: axle(style) - 6, y: w + 1, z: 8, w: 12, d: 3, h: 4) } }
+    return wear.isTipped ? marked.tipped(half: Float(w + 2)) : marked }
   static func appearance(for car: CityVehicle, headlightsOn: Bool = false, hazardOn: Bool = false, braking: Bool = false) -> Appearance {
     let hash = car.roadStyleHash, style = CityVehicle.roadStyle(forHash: hash), paint: UInt32, jobVehicle: Bool
     let pennant = car.staging?.own == true

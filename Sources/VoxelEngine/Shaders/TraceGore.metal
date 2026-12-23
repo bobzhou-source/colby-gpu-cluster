@@ -1,11 +1,12 @@
 #include "Layout.h"
 // What a fight throws about and what it leaves behind. Gore.swift says what starts; goreLand works out once where each bit lands, and from then on its place is a formula of the clock.
-// Stains are no objects: they are drawn on whatever surface the kept rays show at their place, so they can neither float nor shine through a wall.
+// Stains are no objects: they are painted on whatever surface the kept rays show at their place, so they can neither float nor shine through a wall. Each is painted once, into a
+// layer that lies under the view like the kept rays do. A frame only lights that layer, so blood costs what is seen of it and not what was shed.
 struct GoreThrow { float4 at, along, normal, looks; uint4 ring, what; float4 mark; }; // see Gore.swift
 struct GoreBit { float4 from, speed, hop, rest, last; uint4 look; };                  // birth | first flight, its seconds | second flight, its seconds | where it touches, size | where it stays, life | colour, kind, seed, gravity or last size
 struct GoreMark { float4 at, normal, along, more; uint4 look; };                      // birth | radius | stretch | seconds to grow, rain so far, how flat it struck | colour, kind, seed
-struct GoreView { float4 time, target; uint4 ring; float4 air; };                     // now, rain so far, what the end of the fight leaves, night | pixels, pixel, cell | first slot, slots, oldest, count | snow, wind, wet
-static_assert(sizeof(GoreThrow) == 112 && sizeof(GoreBit) == 96 && sizeof(GoreMark) == 80 && sizeof(GoreView) == 64, "Gore.swift counts on these");
+struct GoreView { float4 time, target; uint4 ring; float4 air, span; };               // now, rain so far, what the end of the fight leaves, night | pixels, pixel, cell | first slot, slots, oldest, count | snow, wind, wet | painted until, where kept times and rain start, which stains
+static_assert(sizeof(GoreThrow) == 112 && sizeof(GoreBit) == 96 && sizeof(GoreMark) == 80 && sizeof(GoreView) == 80, "Gore.swift counts on these");
 enum : uint { DROP, CHIP, SPARK, PUFF, FIRE, TRACER, MUZZLE, LAY };
 enum : uint { NONE, SPOT, SPATTER, POOL, SMEAR, SCORCH, POCK };
 constant uint BORROWS = 1u << 16, FLAT = 1u << 17;
@@ -35,9 +36,12 @@ static GoreHit goreFlight(float3 o, float3 v, float g, float limit, constant Fra
   h.at = a; return h; }
 
 // How full a patch of ground is, as the moment it has room again: six stains at once, then one every five seconds. What falls on a soaked patch changes nothing anyone can see.
-constant uint PATCHES = 4096;
+constant uint PATCHES = 4096; // the word behind them counts the stains laid
 static inline bool goreRoom(device atomic_uint* patches, float3 at, float birth) { int3 c = int3(floor(at / 22)); device atomic_uint& p = patches[uint(c.x * 73856093 ^ c.y * 19349663 ^ c.z * 83492791) % PATCHES]; uint now = uint(max(0.0, birth) * 1000), full = max(now, atomic_load_explicit(&p, memory_order_relaxed));
   if (full > now + 24000) return false; atomic_fetch_max_explicit(&p, full + 12000, memory_order_relaxed); return true; }
+
+// Only what really lies there takes a place in the ring, so 8000 are enough for a long siege.
+static inline void goreKeep(device GoreMark* marks, device atomic_uint* patches, GoreMark m) { marks[atomic_fetch_add_explicit(&patches[PATCHES], 1, memory_order_relaxed) % 8000] = m; }
 
 kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device GoreBit* bits [[buffer(2)]], device GoreMark* marks [[buffer(3)]], device const GoreThrow* list [[buffer(4)]], constant GoreView& V [[buffer(5)]], device atomic_uint* patches [[buffer(6)]], uint2 g [[thread_position_in_grid]]) {
   GoreThrow T = list[g.y]; uint i = g.x; if (i >= max(T.ring.y, T.ring.w)) return;
@@ -46,7 +50,7 @@ kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   if (T.what.x & BORROWS) { GoreHit from = goreFlight(at + T.normal.xyz * 4, -T.normal.xyz * 40, 0, 1, F, S); if (from.found && !from.wet) colour = gorePack(rgbOf(from.colour) * (0.7 + 0.45 * r0)); }
   GoreMark m = {}; m.look = uint4(colour, mark, seed, 0); m.more = float4(T.mark.w, V.time.y, 1, 0); float radius = mix(T.mark.x, T.mark.y, r1);
   if (kind == LAY) { GoreHit h = goreFlight(at, T.along.xyz * 50, 0, 1, F, S); if (h.found && !h.wet && !h.edge && (mark == SCORCH || goreRoom(patches, h.at, birth))) { float3 way = mark == SMEAR ? T.normal.xyz : float3(cos(r0 * 6.28), sin(r0 * 6.28), 0); way -= h.n * dot(way, h.n);
-      m.at = float4(h.at, birth); m.normal = float4(h.n, radius); m.along = float4(length(way) > 1e-3 ? normalize(way) : float3(0, 0, 1), T.mark.z); } marks[(T.ring.z + i) % 8000] = m; return; }
+      m.at = float4(h.at, birth); m.normal = float4(h.n, radius); m.along = float4(length(way) > 1e-3 ? normalize(way) : float3(0, 0, 1), T.mark.z); goreKeep(marks, patches, m); } return; }
   uint slot = kind == DROP ? (T.ring.x + i) % 6000 : kind <= SPARK ? 6000 + (T.ring.x + i) % 6000 : 12000 + (T.ring.x + i) % 4000;
   // The bit whose stain is the largest flies down the middle of the spray.
   float3 dir = T.along.xyz + goreBall(seed) * T.normal.w * (first && mark == SPATTER ? 0.35 : 1); if (T.what.x & FLAT) { float a = (float(i) + r0) / float(max(T.ring.y, 1u)) * 2 * M_PI_F; dir = float3(cos(a), sin(a), 0.05); }
@@ -59,8 +63,7 @@ kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
   else { float3 out = struck - n * dot(struck, n); out = out * 0.55 - n * dot(struck, n) * (0.28 + 0.2 * r0); b.hop.xyz = out; GoreHit h2 = goreFlight(h.at + n * 0.6, out, T.looks.w, 1.4, F, S); b.hop.w = h2.t; b.last.xyz = h2.at; if (!h2.found || h2.wet) b.last.w = min(b.last.w, h.t + h2.t);
     lies = h2.found && !h2.wet && !h2.edge; stain = h2.at; n = h2.n; birth += h2.t; struck = out; }
   if (i < T.ring.y) bits[slot] = b;
-  if (i < T.ring.w) { if (lies && goreRoom(patches, stain, birth)) { float3 way = struck - n * dot(struck, n); float share = length(way) / max(1.0, length(struck)); m.at = float4(stain, birth + h.t); m.normal = float4(n, radius * (first || mark != SPATTER ? 1 : 0.6)); m.along = float4(length(way) > 1e-2 ? normalize(way) : n.z > 0.5 ? float3(1, 0, 0) : float3(0, 0, -1), T.mark.z * share); m.more.z = share; }
-    marks[(T.ring.z + i) % 8000] = m; } }
+  if (i < T.ring.w) { if (lies && goreRoom(patches, stain, birth)) { float3 way = struck - n * dot(struck, n); float share = length(way) / max(1.0, length(struck)); m.at = float4(stain, birth + h.t); m.normal = float4(n, radius * (first || mark != SPATTER ? 1 : 0.6)); m.along = float4(length(way) > 1e-2 ? normalize(way) : n.z > 0.5 ? float3(1, 0, 0) : float3(0, 0, -1), T.mark.z * share); m.more.z = share; goreKeep(marks, patches, m); } } }
 
 static inline float3 gorePlace(GoreBit b, float a, constant GoreView& V) { uint kind = b.look.y; float g = as_type<float>(b.look.w);
   if (kind == PUFF || kind == FIRE) { float k = b.hop.x; float3 p = b.from.xyz + b.speed.xyz * ((1 - exp(-k * a)) / k); p.z += b.hop.y * a; p.xy += V.air.yz * (a * a / (a + 1.5) * 12); return p; }
@@ -71,8 +74,9 @@ static inline float3 gorePlace(GoreBit b, float a, constant GoreView& V) { uint 
 struct GoreV { float4 at [[position]]; float2 head [[flat]], tail [[flat]]; float r [[flat]], s [[flat]], age [[flat]]; float3 colour [[flat]]; uint kind [[flat]], seed [[flat]]; };
 vertex GoreV goreCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const GoreBit* bits [[buffer(3)]], constant GoreView& V [[buffer(4)]], constant SkyTable& sky [[buffer(13)]]) {
   GoreV o = {}; o.at = float4(-2, -2, 0, 1); GoreBit b = bits[V.ring.x + (V.ring.z + i) % V.ring.y]; float a = V.time.x - b.from.w, life = b.last.w; if (a < 0 || a >= life || b.rest.w <= 0) return o;
-  uint kind = b.look.y; float cell = V.target.w, u = a / life, size = b.rest.w, unit = 5.5 / TEXELS; float3 p = gorePlace(b, a, V), q = p; if (kind < PUFF || kind == TRACER) q = gorePlace(b, max(0.0, a - (kind == TRACER ? 0.05 : kind == SPARK ? 0.045 : 0.028)), V);
-  if (kind == PUFF || kind == FIRE) size = mix(size, as_type<float>(b.look.w), 1 - (1 - u) * (1 - u)) * 2;
+  uint kind = b.look.y; if (kind <= SPARK && crowdHash(b.look.z + 77) < ramp(2, 4, V.target.z * TEXELS / 5.5)) return o; // thinned out with distance, before all of them are left away
+  float cell = V.target.w, u = a / life, size = b.rest.w, unit = 5.5 / TEXELS; float3 p = gorePlace(b, a, V), q = p; if (kind < PUFF || kind == TRACER) q = gorePlace(b, max(0.0, a - (kind == TRACER ? 0.05 : kind == SPARK ? 0.045 : 0.028)), V);
+  if (kind == PUFF || kind == FIRE) size = mix(size, as_type<float>(b.look.w), 1 - (1 - u) * (1 - u)) * 2 * (1 + 1.2 * ramp(0.42, 0.62, V.target.z));
   float2 h = projectWorld(p), t = projectWorld(q), pad; float r = max(size * 0.5 * unit, 0.5 * cell); if (r < cell) { h = (floor(h / cell) + 0.5) * cell; t = (floor(t / cell) + 0.5) * cell; r = 0.55 * cell; }
   o.s = p.z / RISE; o.r = r; o.age = u; o.kind = kind; o.seed = b.look.z; o.head = h; o.tail = t; pad = r + cell;
   if (kind == MUZZLE) { float2 way = projectWorld(p + b.speed.xyz * 10) - projectWorld(p); o.tail = length(way) > 1e-3 ? normalize(way) : 0; pad = r * 5 + cell; t = h; }
@@ -99,44 +103,86 @@ fragment CrowdP goreAir(GoreV in [[stage_in]], constant Frame& F [[buffer(0)]], 
 
 // The light of a shot or a blast on whatever surface is near it, for the frame or two it lasts.
 struct GoreG { float4 at [[position]]; float3 from [[flat]], colour [[flat]]; float r [[flat]]; };
-vertex GoreG goreGlowCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreBit* bits [[buffer(3)]], constant GoreView& V [[buffer(4)]]) {
-  GoreG o = {}; o.at = float4(-2, -2, 0, 1); GoreBit b = bits[V.ring.x + (V.ring.z + i) % V.ring.y]; float a = V.time.x - b.from.w, life = b.last.w * 1.6; if (b.look.y != MUZZLE || a < 0 || a >= life) return o;
-  o.from = b.from.xyz; o.r = as_type<float>(b.look.w); float left = 1 - a / life; o.colour = rgbOf(b.look.x) * (left * (0.4 + 0.6 * V.time.w)); float2 c = projectWorld(o.from), pad = o.r * float2(5.5 * 1.42, 5.5 * 1.3) / TEXELS, q0 = crowdPixel(c - pad, F), q1 = crowdPixel(c + pad, F);
+/// One light from the app: shots and blasts of a group and moment merged, the nearest to the middle of the picture first. See Gore.lights.
+struct GoreL { float4 from; float4 colour; float r; };
+vertex GoreG goreGlowCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreL* list [[buffer(3)]], constant GoreView& V [[buffer(4)]]) {
+  GoreG o = {}; o.at = float4(-2, -2, 0, 1); GoreL l = list[i]; o.from = l.from.xyz; o.r = l.r; o.colour = l.colour.xyz * (0.4 + 0.6 * V.time.w); float2 c = projectWorld(o.from), pad = o.r * float2(5.5 * 1.43, 5.5 * 1.1) / TEXELS, q0 = crowdPixel(c - pad, F), q1 = crowdPixel(c + pad, F);
   if (any(q1 < 0) || any(q0 > V.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), V.target.xy); return o; }
 fragment float4 goreGlow(GoreG in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray h = seenAt(P, F, rays, layer, tiles); if (h.s < -1e8) discard_fragment(); float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE), d = in.from - p; float f = 1 - dot(d, d) / (in.r * in.r); if (f <= 0) discard_fragment();
-  float3 n = isVoxel(h) ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1), own = isVoxel(h) ? rgbOf(h.a) / 255 : 0.5; return float4(in.colour / 255 * (f * f * (0.3 + 0.7 * max(0.0, dot(n, d) / max(1.0, length(d)))) * (0.25 + 0.75 * own)), 0); }
+  // Outside the light's own circle no surface can be reached by it: tested before the ray is read, which is what most of a glow quad spends its time on.
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); float2 pp = projectedOf(P, F), off = (pp - projectWorld(in.from)) * float2(1, 1.3); if (dot(off, off) > in.r * in.r * 5.5 * 5.5 * 2.02 / (TEXELS * TEXELS)) discard_fragment();
+  Ray h = rays[rayAt(P, F)]; if (h.s < -1e8) discard_fragment(); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), d = in.from - p; float f = 1 - dot(d, d) / (in.r * in.r); if (f <= 0) discard_fragment();
+  float3 n = isVoxel(h) ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1), own = isVoxel(h) ? rgbOf(h.a) / 255 : 0.5; return float4(clamp(in.colour / 255 * (f * f * (0.3 + 0.7 * max(0.0, dot(n, d) / max(1.0, length(d)))) * (0.25 + 0.75 * own)), 0.0, 1.0), 0); }
 
-struct GoreS { float4 at [[position]]; float3 foot [[flat]], n [[flat]], way [[flat]], colour [[flat]]; float r [[flat]], stretch [[flat]], age [[flat]], power [[flat]], share [[flat]]; uint kind [[flat]], seed [[flat]]; };
+// ---- The kept layer ----
+struct GoreS { float4 at [[position]]; float3 foot [[flat]], n [[flat]], way [[flat]], colour [[flat]]; float r [[flat]], before [[flat]], stretch [[flat]], age [[flat]], last [[flat]], power [[flat]], share [[flat]], far [[flat]]; float2 when [[flat]]; uint kind [[flat]], seed [[flat]], done [[flat]]; };
+struct GoreK { float4 colour [[color(0)]]; float2 when [[color(1)]]; }; // premultiplied and dry of light | the latest birth and the rain that had fallen by then
+enum : uint { LANDED, GROWING, ALL }; // what landed since; what still spreads, an eighth at a time; everything everywhere
+static inline float gorePool(float r, float a, float seconds) { float g = saturate(a / max(0.1, seconds)); return a <= 0 ? 0 : r * (0.25 + 0.75 * (1 - (1 - g) * (1 - g))); }
+static inline uint goreTile(int2 t, constant Frame& F) { int2 n = int2(F.size.xy >> 4); return uint(((t.y % n.y + n.y) % n.y) * F.origin.w + (t.x % n.x + n.x) % n.x); }
 vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const GoreMark* marks [[buffer(3)]], constant GoreView& V [[buffer(4)]]) {
-  GoreS o = {}; o.at = float4(-2, -2, 0, 1); GoreMark m = marks[(V.ring.z + i) % V.ring.y]; float a = V.time.x - m.at.w, r = m.normal.w; if (r <= 0 || a < 0) return o; uint kind = m.look.y;
-  // The oldest make room gently. Rain takes blood away, soot more slowly, and leaves holes alone.
-  float power = V.time.z * min(1.0, float(i + 8000 - min(V.ring.w, 8000u)) / 800) * (kind == POCK ? 1 : 1 - ramp(8, kind == SCORCH ? 70 : 34, V.time.y - m.more.y)); if (power <= 0.01) return o;
-  if (kind == POOL) { float g = saturate(a / max(0.1, m.more.x)); r *= 0.25 + 0.75 * (1 - (1 - g) * (1 - g)); }
-  o.foot = m.at.xyz; o.n = m.normal.xyz; o.way = m.along.xyz; o.r = r; o.stretch = m.along.w; o.age = a; o.power = power; o.share = m.more.z; o.kind = kind; o.seed = m.look.z; o.colour = rgbOf(m.look.x);
-  if (kind <= SMEAR) o.colour = mix(o.colour, o.colour * float3(0.76, 0.76, 0.7), ramp(12, 70, a));
-  float e = kind == SPATTER ? r * 2.3 : kind == SMEAR ? r + m.along.w : r * (1 + m.along.w) + 3; bool wall = o.n.z < 0.5; float3 x = wall ? normalize(cross(o.n, float3(0, 0, 1))) : float3(1, 0, 0), y = wall ? float3(0, 0, 1) : float3(0, 1, 0); float down = wall && kind <= SPATTER ? 16 : 0; float2 reach2 = e; float3 mid = o.foot;
-  if (kind == SPATTER && o.share >= 0.5) { float3 side = cross(o.n, o.way); mid += o.way * r * 0.9; reach2 = (abs(float2(dot(o.way, x), dot(o.way, y))) + abs(float2(dot(side, x), dot(side, y)))) * r * 1.35 + 1; } // it all lies ahead
-  float3 ex = x * reach2.x, low = y * (reach2.y + down), top = y * reach2.y; float2 c[4] = {projectWorld(mid - ex - low), projectWorld(mid + ex - low), projectWorld(mid - ex + top), projectWorld(mid + ex + top)}, q0 = floor(crowdPixel(min(min(c[0], c[1]), min(c[2], c[3])), F)) - 1, q1 = ceil(crowdPixel(max(max(c[0], c[1]), max(c[2], c[3])), F)) + 1;
-  if (any(q1 < 0) || any(q0 > V.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), V.target.xy); return o; }
+  GoreS o = {}; o.at = float4(-2, -2, 0, 1); uint mode = uint(V.span.w), head = V.ring.x % 8000, slot = mode == GROWING ? i * 8 + V.ring.z : (head + 8000 - V.ring.w + i) % 8000; GoreMark m = marks[slot]; float a = V.time.x - m.at.w, last = V.span.x - m.at.w, r = m.normal.w; if (r <= 0 || a < 0 && mode == GROWING) return o; // one painted into the layer ahead of its landing shows only when it lands, see goreBlood
+  uint kind = m.look.y; bool wall = m.normal.z < 0.5, pool = kind == POOL, runs = wall && kind <= SPATTER; if (mode == LANDED ? pool : mode == GROWING ? !(pool && last < m.more.x) && !(runs && last < 14) : false) return o;
+  float px = V.target.z * TEXELS / 5.5, away = ramp(1.6, 3.6, px); // the oldest make room gently; from afar a drop is less than a pixel and only the large ones count
+  o.power = min(1.0, float((slot + 8000 - head) % 8000 + 1) / 800) * (kind == SPOT || kind == POCK ? 1 - away * (1 - ramp(0.5, 1.2, r / px)) : 1); if (o.power <= 0.01) return o;
+  o.before = 0; o.done = !pool || a >= m.more.x; if (pool) { o.before = mode == GROWING ? gorePool(r, last, m.more.x) : 0; r = gorePool(r, a, m.more.x); }
+  o.foot = m.at.xyz; o.n = m.normal.xyz; o.way = m.along.xyz; o.r = r; o.stretch = m.along.w; o.age = a; o.last = mode == GROWING ? max(0.0, last) : 0; o.share = m.more.z; o.far = away; o.kind = kind; o.seed = m.look.z; o.colour = rgbOf(m.look.x);
+  o.when = float2(m.at.w - V.span.y, m.more.y - V.span.z + (kind == POCK ? 3e4 : kind == SCORCH ? 18 : 0)); // rain takes soot more slowly and leaves holes alone
+  // The quad lies on the surface itself, turned the way the blood went: the smaller it is, the fewer pixels are looked at for nothing.
+  bool ahead = kind == SPATTER && o.share >= 0.5; float3 x = o.way, y = cross(o.n, o.way), mid = o.foot; float2 e = kind == SPATTER ? r * 2.3 : pool ? r + 3 : kind == SPOT ? float2(r * (1 + m.along.w), r) + 1.5 : r * 1.13 + 1; float down = 0;
+  if (ahead) { mid += x * r * 0.9; e = r * 1.35 + 1; } else if (kind == SMEAR) { mid += x * m.along.w * 0.5; e = float2(m.along.w * 0.5 + r, r); }
+  if (runs) { float3 u = normalize(cross(o.n, float3(0, 0, 1))), z = float3(0, 0, 1); e = abs(float2(dot(x, u), dot(x, z))) * e.x + abs(float2(dot(y, u), dot(y, z))) * e.y; x = u; y = z; down = 16; } // it runs down a wall
+  e += 1.5 + V.target.z * TEXELS / 4.8; float3 ex = x * e.x, low = y * (e.y + down), top = y * e.y; float2 c[4] = {crowdPixel(projectWorld(mid - ex - low), F), crowdPixel(projectWorld(mid + ex - low), F), crowdPixel(projectWorld(mid - ex + top), F), crowdPixel(projectWorld(mid + ex + top), F)};
+  float2 q0 = min(min(c[0], c[1]), min(c[2], c[3])), q1 = max(max(c[0], c[1]), max(c[2], c[3])); if (any(q1 < 0) || any(q0 > V.target.xy)) return o;
+  o.at = crowdClip(c[v], V.target.xy); return o; }
 
 static inline float goreCell(float2 q, uint seed) { int2 c = int2(floor(q)); return crowdHash(seed + uint(c.x * 374761393) + uint(c.y * 668265263)); }
-fragment float4 goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray h = seenAt(P, F, rays, layer, tiles); if (h.s < -1e8 || (h.info & WATER)) discard_fragment(); bool voxel = isVoxel(h);
-  float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), n = voxel ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1); bool wall = in.n.z < 0.5;
-  if (abs(dot(p - in.foot, in.n)) > 2.5 || dot(n, in.n) < 0.6) discard_fragment();
+fragment GoreK goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]]) {
+  GoreK none = {float4(0), float2(0)}; uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); uint mode = uint(V.span.w);
+  Ray h = rays[rayAt(P, F)]; if (h.s < -1e8 || (h.info & WATER)) return none; bool voxel = isVoxel(h), wall = in.n.z < 0.5, more = mode == GROWING;
+  float3 p = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE); if (abs(dot(p - in.foot, in.n)) > 2.5) return none;
   // Whole texels, like everything else here.
-  float3 d = floor(p - n * 0.01) + 0.5 - in.foot; d -= in.n * dot(d, in.n); float3 side = cross(in.n, in.way); float a = dot(d, in.way), b = dot(d, side), r = in.r, far = length(d), grain = goreCell(float2(a, b), in.seed), tone = 0.86 + 0.24 * grain, alpha = 0.93; bool in1 = false, halo = false; float3 rgb = in.colour;
-  if (in.kind == SPOT) { float w = length(float2(a / (1 + in.stretch), b)); in1 = w < r - 0.8 * grain; halo = w < r + 1.5; }
-  else if (in.kind == POOL) { float g = atan2(b, a), s = float(in.seed & 255), edge = r * (0.84 + 0.1 * sin(3 * g + s) + 0.07 * sin(5 * g + s * 1.7)); in1 = far < edge - 0.7 * grain; halo = far < edge + 2.5 * grain; if (far > edge - 2) tone *= 0.84; else if (goreCell(d.xy / float2(3, 1.5), in.seed + 5) > 0.9 && in.age < 60) tone = 1.75; }
-  else if (in.kind == SPATTER) { if (in.share < 0.5) { b = 0; a = far; } float reach = r * 2.2, w = length(float2((a - 0.12 * r) / 1.3, b)); in1 = in.share < 0.5 ? far < r * 0.42 - 0.8 * grain : w < r * 0.4 - 0.8 * grain; halo = w < r * 0.4 + 1.5;
-    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, b); if (!in1 && a > -0.3 * r && a < reach && abs(b) < 0.3 * r + 0.6 * max(0.0, a)) { float g = 4.6; float2 id = floor(q / g); float x = goreCell(id, in.seed), z = goreCell(id, in.seed + 7); float2 e = q - (id + 0.5) * g; e.x *= 0.7; in1 = x < 0.62 * (1 - a / reach) && length(e) < g * (0.22 + 0.3 * z); } }
+  float3 d = floor(p - in.n * 0.01) + 0.5 - in.foot; d -= in.n * dot(d, in.n); float3 side = cross(in.n, in.way); float a = dot(d, in.way), b = dot(d, side), r = in.r, far = length(d), grain = goreCell(float2(a, b), in.seed), tone = 0.93 + 0.1 * grain, alpha = 0.84, soft = 0; bool in1 = false, halo = false; float3 rgb = in.colour;
+  float s0 = crowdHash(in.seed + 101), s1 = crowdHash(in.seed + 733), s2 = crowdHash(in.seed + 1619);
+  if (in.kind == SPOT) { float asp = 0.68 + 0.8 * s0, g = atan2(b, a * asp), lobes = 0.8 + 0.22 * sin(2 * g + s1 * 6.283) + 0.12 * sin(3 * g + s2 * 6.283), rr = length(float2(a / (asp * (1 + in.stretch)), b * asp)) / max(0.35, lobes); in1 = rr < r - (0.4 + 1.3 * s1) * grain; halo = rr < r + 1.5; }
+  else if (in.kind == POOL) { // a puddle: oval in its own random direction, lobed and frayed by two grains; overlaps simply become one darker pool
+    float asp = 0.72 + 0.62 * s0, g = atan2(b / asp, a * asp), lobes = 0.74 + 0.17 * sin(2 * g + s1 * 6.283) + 0.12 * sin(3 * g + s2 * 6.283) + 0.06 * sin(5 * g + (s0 + s1) * 6.283), ee = length(float2(a / asp, b * asp)), fray = (0.6 + 1.2 * s2) * grain, edge = r * lobes - fray, edge0 = in.before * lobes - fray; bool rim = in.done && ee > edge - 2;
+    float prev = edge0 - max(0.7 * grain, 2.0), stop = edge - (in.done ? 0.7 * grain * (1 - s1) : max(0.7 * grain, 2.0)); in1 = ee < stop && ee >= prev; halo = in.done && ee < edge + 2.5 * grain && ee > edge - 2; tone = 0.84 + 0.07 * grain; alpha = 0.88; if (rim) tone *= 0.92; }
+  else if (in.kind == SPATTER) { // a thrown spatter: its reach, width, wobble and drops all come from its seed
+    if (in.share < 0.5) { b = 0; a = far; } float reach = r * (1.8 + 1.6 * s0), wid = 0.28 + 0.24 * s1, wob = in.share < 0.5 ? 0 : 0.2 * r * sin(a * 0.8 / max(1.0, r) + s0 * 6.283) * smoothstep(0.0, r * 0.4, a), bb = b - wob, w = length(float2((a - 0.12 * r) / (1.15 + 0.7 * s0), bb)); in1 = in.share < 0.5 ? far < r * (0.36 + 0.12 * s2) - 0.8 * grain : w < r * wid - 0.8 * grain; halo = w < r * wid + 1.5; soft = 0.55 * (1 - ramp(0.45, 1.1, in.share < 0.5 ? far / r : length(float2((a - 0.5 * r) / 1.4, bb)) / r));
+    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, bb); if (!in1 && a > -0.3 * r && a < reach && abs(bb) < r * wid + 0.6 * max(0.0, a)) { float g = 3.2 + 2.8 * s2; float2 id = floor(q / g); float x = goreCell(id, in.seed), z = goreCell(id, in.seed + 7); float2 e = q - (id + 0.5) * g; e.x *= 0.65 + 0.3 * s1; in1 = x < (0.45 + 0.35 * s0) * (1 - a / reach) && length(e) < g * (0.16 + 0.36 * z); } }
   else if (in.kind == SMEAR) { in1 = a > -r && a < in.stretch + r && abs(b) < r * (0.65 + 0.35 * goreCell(float2(a / 4, 0), in.seed)) && goreCell(float2(a / 7, b), in.seed + 3) > 0.3; alpha = 0.85; }
-  else if (in.kind == SCORCH) { float w = far / r + 0.25 * (goreCell(d.xy / 5, in.seed) - 0.5); in1 = grain < 1.25 * (1 - ramp(0.3, 1, w)); alpha = 0.4 + 0.45 * (1 - ramp(0.2, 0.9, w)); }
-  else { in1 = far < r; if (far > r * 0.62) { rgb = voxel ? rgbOf(h.a) * 0.62 : in.colour * 2; } alpha = 0.85; }
-  if (!in1 && wall && in.kind <= SPATTER && r > 1.6) { float lane = floor(dot(d, side) + dot(d, in.way) * abs(in.way.x + in.way.y)), x = goreCell(float2(lane, 0), in.seed + 11), run = (x - 0.5) * 30 * (1 - exp(-in.age / 4)); float3 across = cross(in.n, float3(0, 0, 1)); in1 = x > 0.5 && abs(dot(d, across)) < r * 0.5 && d.z < 0 && -d.z < r * 0.4 + run; }
-  if (!in1) { if (!(halo && in.kind <= POOL && V.air.x > 0.25) || grain > 0.6) discard_fragment(); rgb = mix(rgb, float3(236, 200, 206), 0.55); alpha = 0.55 * min(1.0, V.air.x * 1.5); } // soaked snow
-  int2 b2 = cellOf(P, F); bool sunny = h.info & LIT, onBuildings = F.look.x > 0, flat = !voxel || ((S.slots[slotOf(h)].wear.x >> 8) & 8); uint2 run = crowdLamps(pp, F, S);
-  Surface m = {rgb * tone, 0, n, 0, 0, 0, false}; float3 c = shade(m, sky, 0, 1, b2, p, S.lamps, run, voxel && onBuildings && !sunny ? 0 : 1, false);
+  else if (in.kind == SCORCH) { // soot blown out from a blast: soft, ragged and never square; thin at the edge with holes in it
+    float g = atan2(b, a), lobes = 0.78 + 0.2 * sin(3 * g + s0 * 6.283) + 0.13 * sin(5 * g + s1 * 6.283), wob = 0.22 * (sin(a * 0.55 + s0 * 6.283) * sin(b * 0.72 + s1 * 6.283) + 0.7 * sin((a - b) * 0.31 + s2 * 6.283)), w = far / max(0.35, r * lobes) + wob + 0.16 * (grain - 0.5); in1 = w < 1.0; alpha = (0.34 + 0.42 * (1 - ramp(0.15, 1.0, w))) * (0.75 + 0.25 * grain); }
+  else { // a hole knocked in a surface: jagged, never a perfect circle
+    float g = atan2(b, a), lobes = 0.84 + 0.2 * sin(3 * g + s0 * 6.283) + 0.13 * sin(4 * g + s1 * 6.283), rr = far / max(0.4, lobes) + 0.7 * (grain - 0.5); in1 = rr < r; if (rr > r * 0.66) { rgb = voxel ? rgbOf(h.a) * 0.62 : in.colour * 2; } alpha = 0.85; }
+  if (more && in.kind != POOL) in1 = false;
+  if (!in1 && wall && in.kind <= SPATTER && r > 1.6) { float lane = floor(dot(d, side) + dot(d, in.way) * abs(in.way.x + in.way.y)), x = goreCell(float2(lane, 0), in.seed + 11), long_ = (x - 0.5) * 30; float3 across = cross(in.n, float3(0, 0, 1)); float fell = -d.z - r * 0.4;
+    in1 = x > 0.5 && abs(dot(d, across)) < r * 0.5 && d.z < 0 && fell < long_ * (1 - exp(-in.age / 4)) && !(more && fell < long_ * (1 - exp(-in.last / 4))); halo = halo && !more; }
+  if (in.far > 0 && in.kind == SPATTER && !more) { alpha = mix(in1 ? alpha : 0.0, soft, in.far); if (alpha < 0.01) return none; }
+  else if (!in1) { if (!(halo && in.kind <= POOL && V.air.x > 0.25) || grain > 0.6) return none; rgb = mix(rgb, float3(236, 200, 206), 0.55); alpha = 0.55 * min(1.0, V.air.x * 1.5); in.when.x = 3e4; } // soaked snow, which never dries
+  if (dot(voxel ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1), in.n) < 0.6) return none;
+  alpha *= in.power; return {float4(min(rgb * tone, 255.0) / 255 * alpha, alpha), in.when}; }
+
+// A tile traced anew starts without a stain.
+vertex float4 goreWipeCorner(uint v [[vertex_id]]) { float2 q = float2(v & 1, (v >> 1) & 1); return float4(q.x * 2 - 1, 1 - q.y * 2, 0, 1); } // the whole layer; a scissor trims it to a tile
+fragment GoreK goreWipe() { return {0, 0}; }
+
+// The layer in the light of this moment, once per pixel however much was shed there. What moves in front of it hides it.
+fragment float4 goreBlood(Screen in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], constant GoreView& V [[buffer(4)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]], texture2d<float> blood [[texture(0)]], texture2d<float> birth [[texture(1)]]) {
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), q = (P % F.size.xy) / uint(F.origin.z); float4 k = blood.read(q); float2 when = birth.read(q).xy; if (when.x < 2e4 && V.time.x < when.x + V.span.y) return 0; // laid ahead of its landing: shows when it falls
+  float alpha = k.a * V.time.z * (1 - ramp(8, 34, V.time.y - V.span.z - when.y)), ft = ramp(0.42, 0.62, V.target.z); float3 rgb = k.a > 0.004 ? k.rgb / k.a * 255 : float3(0);
+  if (ft > 0) { // whole town in view: soft red ground tint from the same layer instead of small sharp drops
+    int2 dim = int2(F.size.xy / uint(F.origin.z)), cq = int2(q); int sp0 = int(1.0 + 3.0 * ft);
+    int2 p0 = cq + int2(sp0, sp0), p1 = cq + int2(-sp0, sp0), p2 = cq + int2(sp0, -sp0), p3 = cq + int2(-sp0, -sp0);
+    p0 = p0 % dim; p1 = (p1 % dim + dim) % dim; p2 = (p2 % dim + dim) % dim; p3 = (p3 % dim + dim) % dim;
+    float4 acc = blood.read(q) + blood.read(uint2(p0)) + blood.read(uint2(p1)) + blood.read(uint2(p2)) + blood.read(uint2(p3));
+    float ta = min(0.76, acc.a / 5 * (2.8 + 1.8 * ft)) * V.time.z * (1 - ramp(8, 34, V.time.y - V.span.z - when.y)); if (ta < 0.004 && alpha < 0.004) return 0;
+    rgb = mix(rgb, acc.rgb / max(acc.a, 1e-4) * 255, ft); alpha = mix(alpha, ta, ft); }
+  if (alpha < 0.004) return 0;
+  Ray h = seenAt(P, F, rays, layer, tiles); if (abs(h.s - rays[rayAt(P, F)].s) > 0.01) return 0; bool voxel = isVoxel(h); float2 pp = projectedOf(P, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), n = voxel ? normalOf(h, S.slots[slotOf(h)]) : float3(0, 0, 1);
+  if (when.y < 2e4) rgb *= mix(float3(1), float3(0.68, 0.7, 0.66), ramp(1, 20, V.time.x - V.span.y - when.x) * (1 - ft)); // it dries fast, so only fresh blood catches the eye
+  int2 cell = cellOf(P, F); bool sunny = h.info & LIT, onBuildings = F.look.x > 0, flat = !voxel || ((S.slots[slotOf(h)].wear.x >> 8) & 8); uint2 run = crowdLamps(pp, F, S);
+  Surface m = {rgb, 0, n, 0, 0, 0, false}; float3 c = shade(m, sky, 0, 1, cell, p, S.lamps, run, voxel && onBuildings && !sunny ? 0 : 1, false);
   if (flat) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !(voxel && onBuildings)) c = mix(c, F.ink.xyz, F.ink.w); }
-  alpha *= in.power; return float4(haze(c, p.z, b2, sky) / 255 * alpha, alpha); }
+  return float4(haze(c, p.z, cell, sky) / 255 * alpha, alpha); }

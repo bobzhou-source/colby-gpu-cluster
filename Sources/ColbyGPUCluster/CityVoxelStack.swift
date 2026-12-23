@@ -223,6 +223,12 @@ struct CityVoxelStack: Sendable {
                     output.boxes.append(b); output.bottom = min(output.bottom, b.low.z); output.top = max(output.top, b.high.z)
                     low = high } } }
     }
+    /// Rolled onto its left side, about its own long axis. `half`: how wide it is from there.
+    func tipped(half: Float) -> Self { .sculpt(.init(baseZ: Int(baseZ))) { output in
+        let middle = (heightRange.lowerBound + heightRange.upperBound) / 2
+        for var b in boxes { let (a, c) = (b.low, b.high)
+            b.low = SIMD3(a.x, middle - c.z, max(0, a.y + half)); b.high = SIMD3(c.x, middle - a.z, max(b.low.z + 0.5, c.y + half)); b.normal = b.normal.map { SIMD3($0.x, -$0.z, $0.y) }
+            output.boxes.append(b); output.bottom = min(output.bottom, b.low.z); output.top = max(output.top, b.high.z) } } }
     func scorched(char: Float, top limit: Float, density: Float = 1, canopy: Float = .infinity, seed: UInt32 = 0) -> Self {
         guard char > 0 || density < 1 else { return self }
         return .sculpt(.init(baseZ: Int(baseZ))) { output in

@@ -1231,7 +1231,7 @@ enum CitySoundscape {
         private var head = 0, count = 0, next: UInt32 = 0
         private var lastBeat: Double?, lastFlash = false, lastRoar = false
         private var kaijuPhase: CGFloat?, golemStep: Int?, horn: Date?
-        private var lastRifleTime = -Double.infinity
+        private var lastRifleTime = -Double.infinity, lastHonk = -Double.infinity
         private var activeShuttleSlots = Set<Int>()
         private var brakeIDs = Set<String>()
         private var fade: UInt32 = 0, fadeLength = 144_000
@@ -1256,7 +1256,7 @@ enum CitySoundscape {
             guard time != lastBeat else { return }
             if let lastBeat, time < lastBeat {
                 count = 0; kaijuPhase = nil; golemStep = nil; lastFlash = false; lastRoar = false; horn = nil
-                lastRifleTime = -.infinity; brakeIDs.removeAll(keepingCapacity: true)
+                lastRifleTime = -.infinity; lastHonk = -.infinity; brakeIDs.removeAll(keepingCapacity: true)
                 activeShuttleSlots.removeAll(keepingCapacity: true)
             }
             let near = IsoProjection.project(frame.kaiju.x, frame.kaiju.y)
@@ -1288,6 +1288,8 @@ enum CitySoundscape {
             }
             brakeIDs = braking
             let world = frame.directives.world
+            // One horn at a time, however many are stuck.
+            if let p = world.motion.honks.first, time - lastHonk >= 0.9 { record(build.event(.horn, at: IsoProjection.project(p.x, p.y), level: 0.8)); lastHonk = time }
             if let shot = world.motion.events.last(where: { $0.kind == .rifle }) {
                 let fired = world.simTime - Double(world.step - shot.step) * WorldClock.dt
                 if time - fired <= 0.25, fired - lastRifleTime >= 1.0 / 6 {

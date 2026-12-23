@@ -82,47 +82,18 @@ import simd
             // Where most of the latest shots are, not wherever the very last one fell.
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
-        /// Nothing stands between this spot and whoever looks at the picture along the view ray: no roof, tree or canopy.
-        let query = stage.world.query
-        func unblocked(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where query.isSolid(chest + eye * Float(k)) { return false }; return true }
-        /// Turns to where the two sides are at each other's throats: the last second's wounds that no building hides, those with both close by first, and only so much of the way at once.
-        func aim(_ part: Float = 1, within reach: Float = 5) { guard pulse != nil else { return }
+        /// Turns to where the two sides are at each other's throats, but at the edge of the crush, where one can still tell them apart: the last second's wounds that no building hides, those with both sides close by first.
+        func aim() { guard pulse != nil else { return }; let q = stage.world.query, reach: Float = 5
+            /// Nothing stands between this body and whoever looks at the picture.
+            func open(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where q.isSolid(chest + eye * Float(k)) { return false }; return true }
             guard let w = crowd else { return }; let c = w.store.columns, up = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .dead && c.posture[$0] != .down }
-            let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, old = SIMD2(Float(mid.x), Float(mid.y))
-            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < reach } }
-            var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(unblocked)
-            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), score = Float(min(12, close(seen, p).count) + 4 * min(12, both)) * (part < 1 && simd_distance(p, old) < 9 ? 2 : 1); if score > best?.score ?? 0 { best = (p, score) } }
-            guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = old + (there.reduce(.zero, +) / Float(there.count) - old) * part
+            let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, lying = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && (c.posture[$0] == .dead || c.posture[$0] == .down) }.map { c.place[$0] }
+            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>, _ r: Float = reach) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < r } }
+            var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(open)
+            for p in seen { let both = min(close(sick, p).count, close(armed, p).count), crush = close(sick, p, 1.5).count + close(lying, p, 1.5).count, bodies = close(lying, p).count
+                let score = Float(min(12, close(seen, p).count) + 4 * min(12, both) - 3 * max(0, crush - 4)) - 1.5 * Float(bodies); if score > best?.score ?? -.infinity { best = (p, score) } }
+            guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = there.reduce(.zero, +) / Float(there.count)
             mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
-        /// A body's middle on screen, raised so the whole figure sits near the middle of the view, as a world point to centre on.
-        func above(_ p: SIMD2<Float>, _ lift: CGFloat = 1.9) -> CGPoint { let q = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), u = IsoProjection.unproject(CGPoint(x: q.x, y: q.y - lift)); return CGPoint(x: u.x, y: u.y) }
-        enum Moment: String, CaseIterable { case faceOff, feeding, tornArm, reloading }
-        /// How many people stand in a view of this size centred on a projected point.
-        func peopleInView(_ at: CGPoint, zoom: CGFloat, size: CGSize) -> Int { guard let w = crowd else { return 99 }; let c = w.store.columns; var n = 0
-            for i in 0..<w.store.rows where c.generation[i] != 0 && c.kind[i].rawValue <= BodyKind.medic.rawValue { let q = IsoProjection.project(CGFloat(c.place[i].x), CGFloat(c.place[i].y)); let dx = (q.x - at.x) * zoom, dy = (q.y - at.y) * zoom
-                if abs(dx) <= size.width / 2 + zoom && dy >= -size.height / 2 - zoom && dy <= size.height / 2 + zoom { n += 1 } }
-            return n }
-        /// The nearest body (to where we look now) in the wanted situation that can be seen whole and has few neighbours in view; nil if none.
-        func spot(_ m: Moment, zoom: CGFloat, size: CGSize, old: SIMD2<Float>) -> CGPoint? { guard let w = crowd else { return nil }; let c = w.store.columns, minds = w.life.minds
-            let up = (0..<w.store.rows).filter { c.generation[$0] != 0 && c.flags[$0].contains(.alive) && c.posture[$0] != .dead }
-            let armed = up.filter { Life.isArmed(c.kind[$0]) }, sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }
-            var cands: [(mid: CGPoint, checks: [SIMD2<Float>], where: SIMD2<Float>)] = []
-            switch m {
-            case .faceOff:
-                for i in armed where c.posture[i] != .down && minds[i].act != .reload { let p = c.place[i]; var near: (Float, Int)?
-                    for j in sick { let d = simd_distance(c.place[j], p); if d <= 3, near == nil || d < near!.0 { near = (d, j) } }
-                    if let (_, j) = near { let q = c.place[j]; cands.append((above((p + q) / 2, 2.3), [p, q], p)) } }
-            case .feeding:
-                for i in sick where c.posture[i] == .feeding || minds[i].act == .grabbing { cands.append((above(c.place[i], 2.4), [c.place[i]], c.place[i])) }
-            case .tornArm:
-                for i in sick { let look = Int(c.look[i] >> 8) % Mangle.sickLooks; if look == 0 || look == 5 || minds[i].has(Mind.arms) { cands.append((above(c.place[i]), [c.place[i]], c.place[i])) } }
-            case .reloading:
-                for i in armed where minds[i].act == .reload { cands.append((above(c.place[i]), [c.place[i]], c.place[i])) } }
-            for k in cands.sorted(by: { simd_distance($0.where, old) < simd_distance($1.where, old) }) {
-                let at = IsoProjection.project(CGFloat(k.mid.x), CGFloat(k.mid.y))
-                guard k.checks.allSatisfy(unblocked), peopleInView(at, zoom: zoom, size: size) <= 8 else { continue }
-                return k.mid }
-            return nil }
         func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
                                          content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
@@ -144,76 +115,53 @@ import simd
                         if n == 22 { for _ in 0..<50 { _ = stage.image(scene, time: t); usleep(30_000) }; let picture = try XCTUnwrap(stage.image(scene, time: t)), file = "\(name)-\(sky)-\(close < 2 ? "street" : "close").png"
                             print("BATTLE still \(file) at \(mid): \(hot.count) wounds in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
 
-        /// One still of each kind of moment at the closest zoom, by day, 1840 wide, and one a little wider. Set CGC_BATTLE_MOMENTS.
-        /// The camera is the one OneSpaceCityTests uses, on the body itself (not its feet raised), and it is drawn at the newest
-        /// crowd step. Each candidate is proved on the finished picture: the people pass alone draws the chosen figure, and its
-        /// pixels are counted in the middle third; too few and the next candidate is tried. It searches the battle up to 60 s.
+        /// Four stills at the closest zoom, by day, 1840 wide: a soldier, a civilian, a feeding zombie and one that lost an arm. Set CGC_BATTLE_MOMENTS.
+        /// Whoever has nobody in front and few others within 1.5 units is tried first. The finished picture decides: drawn alone, the figure must be in
+        /// the middle third, and at least 80 % of its pixels must look the same in the full picture. It searches the battle up to 60 s.
         func momentStills(_ startAt: Double, until endAt: Double) throws { sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
-            let view = CGSize(width: 920, height: 620), ss: CGFloat = 2, W = Int(view.width * ss), H = Int(view.height * ss)
-            var want: [(String, Moment, CGFloat)] = [("face-off", .faceOff, 14), ("feeding", .feeding, 14), ("torn-arm", .tornArm, 14), ("reloading", .reloading, 14), ("wide", .faceOff, 9)]
-            let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
-            func visible(_ p: SIMD2<Float>) -> Bool { guard let w = crowd else { return false }
-                return [SIMD2<Float>(0, 0), [0.8, 0], [-0.8, 0]].allSatisfy { o in let q = SIMD3(p.x + o.x, p.y + o.y, 0.5); return w.frame.solids.trace(from: q + eye * 0.2, to: q + eye * 60) == nil } }
-            struct Candidate { let middle: SIMD2<Float>, row: Int, subject: SIMD2<Float>, score: Float }
-            func candidates(_ m: Moment) -> [Candidate] { guard let w = crowd else { return [] }
-                let c = w.store.columns, minds = w.life.minds, old = SIMD2<Float>(Float(mid.x), Float(mid.y))
-                let up = (0..<w.store.rows).filter { c.generation[$0] != 0 && c.flags[$0].contains(.alive) && c.posture[$0] != .dead }
-                let armed = up.filter { Life.isArmed(c.kind[$0]) }, sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }
-                var out: [Candidate] = []
-                func add(_ row: Int, _ middle: SIMD2<Float>, _ subject: SIMD2<Float>, _ score: Float) { let seen = visible(subject)
-                    out.append(.init(middle: middle, row: row, subject: subject, score: score + (seen ? 1000 : 0) - 0.05 * simd_distance(c.place[row], old))) }
-                switch m {
-                case .faceOff:
-                    for i in armed where c.posture[i] != .down && minds[i].act != .reload { let p = c.place[i]; var near: (Float, Int)?
-                        for j in sick { let d = simd_distance(c.place[j], p); if d <= 3, near == nil || d < near!.0 { near = (d, j) } }
-                        if let (d, j) = near { let q = c.place[j]; add(i, (p + q) / 2, p, 2 - d - (visible(q) ? 0 : 500)) } }
-                case .feeding: for i in sick where c.posture[i] == .feeding || minds[i].act == .grabbing { add(i, c.place[i], c.place[i], c.posture[i] == .feeding ? 1 : 0) }
-                case .tornArm: for i in sick { let look = Int(c.look[i] >> 8) % Mangle.sickLooks; if look == 0 || look == 5 || minds[i].has(Mind.arms) { add(i, c.place[i], c.place[i], look == 0 || look == 5 ? 1 : 0) } }
-                case .reloading: for i in armed where minds[i].act == .reload { add(i, c.place[i], c.place[i], 0) } }
-                return out.sorted { $0.score > $1.score } }
+            guard let w = crowd else { return }; let view = CGSize(width: 920, height: 620), ss: CGFloat = 2, W = Int(view.width * ss), H = Int(view.height * ss), close: CGFloat = 14
+            var want = ["soldier", "civilian", "feeding", "torn-arm"]; let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
+            func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) / 64 }
+            func flat(_ b: CrowdBody) -> CGPoint { let p = place(b), q = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)); return CGPoint(x: q.x, y: q.y - CGFloat(p.z) * IsoProjection.fz) }
+            func bodies() -> [CrowdBody] { var rows = [CrowdBody](repeating: CrowdBody(), count: SimDriver.capacity); let n = rows.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }; return Array(rows.prefix(n)) }
+            func fits(_ b: CrowdBody, _ tag: String) -> Bool { guard b.generation != 0, let kind = BodyKind(rawValue: b.kind), let posture = Posture(rawValue: b.posture), posture != .dead, posture != .down else { return false }
+                let sick = kind == .zombie || kind == .runner, look = Int(b.look >> 8) % Mangle.sickLooks
+                switch tag { case "soldier": return Life.isArmed(kind); case "civilian": return kind == .civilian; case "feeding": return sick && posture == .feeding; default: return sick && posture != .feeding && look == 0 } }
+            func candidates(_ tag: String, _ rows: [CrowdBody]) -> [(row: Int, score: Float)] { let living = rows.indices.filter { rows[$0].generation != 0 }
+                return living.filter { fits(rows[$0], tag) }.compactMap { i in let p = place(rows[i]), q = flat(rows[i])
+                    guard [SIMD2<Float>(0, 0), [0.8, 0], [-0.8, 0]].allSatisfy({ o in let from = p + SIMD3(o.x, o.y, 0.5); return w.frame.solids.trace(from: from + eye * 0.2, to: from + eye * 60) == nil }) else { return nil }
+                    var beside = 0, before = 0
+                    for j in living where j != i { let o = place(rows[j]), lies = rows[j].posture == Posture.dead.rawValue || rows[j].posture == Posture.down.rawValue; guard simd_distance(o, p) < 8 else { continue }
+                        if simd_distance(o, p) < 1.5, !lies { beside += 1 }; let s = flat(rows[j]); if o.x + o.y > p.x + p.y, abs(s.x - q.x) < 2.2, s.y - q.y < 4, !lies { before += 1 } }
+                    let turn = Float(rows[i].yaw) * .pi / 128, towards = (cos(turn) + sin(turn)) / 2.squareRoot()
+                    let aims: Float = rows[i].posture == Posture.aiming.rawValue ? 1 : 0, pose: Float = tag == "soldier" ? aims - abs(towards - 0.5) : towards
+                    return (i, pose - 3 * Float(before) - 2 * Float(beside)) }.sorted { $0.score > $1.score } }
             func pixels(_ image: CGImage) -> [UInt32] { let w = image.width, h = image.height; var p = [UInt32](repeating: 0, count: w * h)
                 p.withUnsafeMutableBytes { buf in let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
                     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)) }
                 return p }
+            func alike(_ a: UInt32, _ b: UInt32) -> Bool { [0, 8, 16].allSatisfy { abs(Int(a >> $0 & 255) - Int(b >> $0 & 255)) <= 12 } }
             var t = startAt
             while !want.isEmpty, t <= endAt { advance(to: t)
-                for (tag, kind, close) in want { var done = false
-                    for cand in candidates(kind).prefix(3) {
-                        let flat = IsoProjection.project(CGFloat(cand.middle.x), CGFloat(cand.middle.y))
-                        let cam = CityCamera(scale: close, translation: CGSize(width: view.width / 2 - flat.x * close, height: view.height / 2 - flat.y * close))
-                        let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, paletteBucket: 0, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-                        var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: close); request.unlit = true
-                        let ground = try XCTUnwrap(CityGroundPlate.render(request)), RT = t + 2.0 / 30, date = start + RT
-                        let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
-                        let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
-                        let input = CityEngineFeed.Input(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: close * ss, pulse: pulse)
-                        feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take())
-                        var image: CGImage?
-                        for _ in 0..<100 { image = try XCTUnwrap(stage.image(scene, time: RT)); usleep(30_000) }
-                        guard let picture = image, let w = crowd else { continue }
-                        let normal = pixels(picture)
-                        // The people pass's own image of this one figure: the same rows, all empty but this one; then all empty.
-                        var rows = [CrowdBody](repeating: CrowdBody(), count: SimDriver.capacity)
-                        let count = rows.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }
-                        guard cand.row < count, rows[cand.row].generation != 0 else { continue }
-                        let chosen = rows[cand.row], steps = stage.world.crowd
-                        guard steps.step(capacity: count, at: RT, duration: 0, fill: { buf in for i in 0..<count { buf[i] = i == cand.row ? chosen : CrowdBody() }; return count }) else { continue }
-                        let only = pixels(try XCTUnwrap(stage.image(scene, time: RT)))
-                        let pushedEmpty = steps.step(capacity: 1, at: RT, duration: 0) { _ in 0 }
-                        let none = pixels(try XCTUnwrap(stage.image(scene, time: RT)))
-                        let restored = steps.step(capacity: count, at: RT, duration: 0) { buf in for i in 0..<count { buf[i] = rows[i] }; return count }
-                        guard pushedEmpty, restored else { print("BATTLE moment \(tag): no step buffer free"); continue }
-                        var total = 0, middle = 0, seen = 0
-                        let x0 = W / 3, x1 = 2 * W / 3, y0 = H / 3, y1 = 2 * H / 3
-                        for y in 0..<H { let a = y * W; for x in 0..<W { let k = a + x; if only[k] != none[k] { total += 1; if x >= x0, x < x1, y >= y0, y < y1 { middle += 1; if normal[k] != none[k] { seen += 1 } } } } }
-                        print("BATTLE moment \(tag) at \(cand.subject) at \(t)s zoom \(close): \(total) pixels of the figure, \(middle) in the middle third, \(seen) in the picture")
-                        if middle >= 300, seen >= 200 {
-                            let file = "\(name)-moment-\(tag).png"; try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file))
-                            print("BATTLE still \(file) at \(cand.subject) at \(t)s zoom \(close), \(middle) pixels in the middle third")
-                            done = true; break } }
-                    if done { want.removeAll { $0.0 == tag } } }
-                if !want.isEmpty { t += 0.5 } }
-            for (tag, _, _) in want { print("BATTLE no moment for \(tag) up to \(endAt)s") } }
+                for tag in want { for cand in candidates(tag, bodies()).prefix(2) where cand.score > -4 {
+                    let at = flat(bodies()[cand.row]), cam = CityCamera(scale: close, translation: CGSize(width: view.width / 2 - at.x * close, height: view.height / 2 - (at.y - 2) * close))
+                    let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, paletteBucket: 0, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+                    var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: close); request.unlit = true
+                    let ground = try XCTUnwrap(CityGroundPlate.render(request)), RT = t + 2.0 / 30, date = start + RT
+                    let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
+                    let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
+                    feeder.step(.init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: close * ss, pulse: pulse)); life.look(at: scene.closeUp); stage.apply(feeder.take())
+                    // The same step three times: everybody, only the chosen one, nobody.
+                    let rows = bodies(), steps = stage.world.crowd; guard cand.row < rows.count, rows[cand.row].generation != 0 else { continue }
+                    func drawn(_ frames: Int, _ show: (Int) -> Bool) throws -> CGImage? { guard steps.step(capacity: rows.count, at: RT, duration: 0, fill: { buf in for i in rows.indices { buf[i] = show(i) ? rows[i] : CrowdBody() }; return rows.count }) else { return nil }
+                        for _ in 1..<frames { _ = stage.image(scene, time: RT); usleep(30_000) }; return stage.image(scene, time: RT) }
+                    guard let picture = try drawn(100, { _ in true }), let one = try drawn(3, { $0 == cand.row }), let none = try drawn(3, { _ in false }) else { print("BATTLE moment \(tag): no step buffer free"); continue }
+                    let full = pixels(picture), only = pixels(one), empty = pixels(none); var total = 0, middle = 0, seen = 0
+                    for y in 0..<H { for x in 0..<W { let k = y * W + x; if only[k] != empty[k] { total += 1; if x >= W / 3, x < 2 * W / 3, y >= H / 3, y < 2 * H / 3 { middle += 1 }; if alike(full[k], only[k]) { seen += 1 } } } }
+                    let good = middle >= 2000 && seen * 5 >= total * 4; print("BATTLE moment \(tag) at \(place(rows[cand.row])) at \(t) s: \(total) pixels of the figure, \(middle) in the middle third, \(total == 0 ? 0 : seen * 100 / total) % unobscured, score \(cand.score)\(good ? ", saved" : "")")
+                    if good { try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent("\(name)-moment-\(tag).png")); want.removeAll { $0 == tag }; break } } }
+                t += 0.5 }
+            for tag in want { print("BATTLE no moment for \(tag) up to \(endAt) s") } }
 
         // Models nobody has seen before are still being built: the film waits for them.
         if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] == "only" { try momentStills(from, until: from + 60); return }
@@ -222,27 +170,23 @@ import simd
         aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
         if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
         let film = try Film(out.appendingPathComponent("\(name)-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
-        var holdUntil = -100.0, prevPart: CGFloat?
-        for n in 0..<Int(seconds * 15) { let t = from + Double(n) / 15; try autoreleasepool {
-            let part = views[n * views.count / Int(seconds * 15)], cut = prevPart != nil && part != prevPart, reach: Float = part > 4.5 ? 2.5 : 5; prevPart = part; zoom = part
-            if part > 4.5, pulse != nil {
-                // Close up the camera settles on one concrete moment and holds it for two and a half seconds.
-                if cut || n == 0 { let m = Moment.allCases[(n / 15) % Moment.allCases.count], old = SIMD2(Float(mid.x), Float(mid.y))
-                    if let p = spot(m, zoom: part, size: size, old: old) ?? spot(.faceOff, zoom: part, size: size, old: old) ?? spot(.feeding, zoom: part, size: size, old: old) {
-                        mid = p; holdUntil = t + 2.5; (camera, plate) = try look(part); print("BATTLE moment \(m.rawValue) at \(mid) from \(String(format: "%.1f", t)) s") } }
-                else if t >= holdUntil { let was = mid; aim(0.05, within: reach); if mid != was { (camera, plate) = try look(part) } }
-            } else if n > 0, pulse != nil { let was = mid; aim(cut ? 1 : 0.05, within: reach); if cut || mid != was { (camera, plate) = try look(zoom) } }
-            if cut { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
+        for n in 0..<Int(seconds * 30) { let t = from + Double(n) / 30; try autoreleasepool {
+            // Each view stands still. The next one is a cut to wherever the fight is by then.
+            let part = views[n * views.count / Int(seconds * 30)], cut = n > 0 && part != views[(n - 1) * views.count / Int(seconds * 30)]
+            if cut { zoom = part; aim(); (camera, plate) = try look(zoom); let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
-            for half in 1...2 { advance(to: t + Double(half) / 30) }
+            advance(to: t + 1.0 / 30)
             let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
             stage.apply(changes)
-            let picture = try XCTUnwrap(stage.image(scene, time: t + 2.0 / 30)), marked = Self.stamped(picture)
+            let picture = try XCTUnwrap(stage.image(scene, time: t + 1.0 / 30)), marked = Self.stamped(picture)
             try film.add(marked)
-            if n % 75 == 0, let w = crowd { let c = w.store.columns
+            if n % 75 == 0, let w = crowd { let c = w.store.columns, here = SIMD2(Float(mid.x), Float(mid.y))
+                let sick = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && (c.kind[$0] == .zombie || c.kind[$0] == .runner) && c.posture[$0] != .dead && c.posture[$0] != .down && simd_distance(c.place[$0], here) < 8 }.map { c.place[$0] }
+                let gaps = sick.indices.map { i in sick.indices.reduce(Float(9)) { $1 == i ? $0 : min($0, simd_distance(sick[i], sick[$1])) } }.sorted()
+                if !gaps.isEmpty { print("BATTLE gaps between \(gaps.count) sick on their feet: nearest neighbour median \(gaps[gaps.count / 2]), a tenth under \(gaps[gaps.count / 10]) units") }
                 let armed = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && Life.isArmed(c.kind[$0]) && c.posture[$0] != .dead }, middle = armed.reduce(SIMD2<Float>.zero) { $0 + c.place[$1] } / Float(max(1, armed.count))
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
-            if n % 75 == 60 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(n / 15).png")) } } }
+            if n % 60 == 45 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(Double(n) / 30).png")) } } }
         if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
         if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from + seconds, until: from + seconds + 60) }
         if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
@@ -261,13 +205,13 @@ import simd
         return (0..<image.width * image.height).count { let r = Int(p[$0 * 4]), g = Int(p[$0 * 4 + 1]), b = Int(p[$0 * 4 + 2]); return r > 40 && r < 190 && r > 2 * g + 12 && r > 2 * b - 10 } }
 
     /// Every picture says what it is.
-    private static func stamped(_ image: CGImage) -> CGImage {
+    static func stamped(_ image: CGImage, _ text: String = "TEST SCENARIO: idle and waiting jobs are invented") -> CGImage {
         let c = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
         c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         c.setFillColor(CGColor(gray: 0, alpha: 0.7)); c.fill(CGRect(x: 0, y: 0, width: image.width, height: 34))
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
-        ("TEST SCENARIO: idle and waiting jobs are invented" as NSString).draw(at: CGPoint(x: 12, y: 7), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 17), .foregroundColor: NSColor.white])
+        (text as NSString).draw(at: CGPoint(x: 12, y: 7), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 17), .foregroundColor: NSColor.white])
         NSGraphicsContext.restoreGraphicsState(); return c.makeImage()! }
 
     /// Fifteen pictures a second.
@@ -284,6 +228,6 @@ import simd
             let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpace(name: CGColorSpace.sRGB)!,
                               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             c?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-            XCTAssertTrue(feed.append(b, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 15))); n += 1 }
+            XCTAssertTrue(feed.append(b, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 30))); n += 1 }
         func finish() { input.markAsFinished(); let done = DispatchSemaphore(value: 0); writer.finishWriting { done.signal() }; done.wait() } }
 }

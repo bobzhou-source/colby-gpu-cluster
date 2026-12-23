@@ -54,7 +54,7 @@ public struct Truth: Sendable, Equatable {
     public struct Ended: Sendable, Equatable { public enum Kind: UInt8, Sendable { case outOfMemory, crash, timeout }
         public var job: UInt64, machine: UInt32, kind: Kind
         public init(job: UInt64, machine: UInt32, kind: Kind) { (self.job, self.machine, self.kind) = (job, machine, kind) } }
-    public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, reduceMotion = false
+    public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, snow: Float = 0, reduceMotion = false
     /// Empty when nothing fresh was measured: never a guess.
     public var held: [Held] = [], waiting: [Waiting] = [], ended: [Ended] = []
     public init() {}
@@ -106,6 +106,8 @@ public enum SimEvent: Sendable, Equatable {
     /// A round that met something solid, or the water. `normal` points out of it.
     case impact(at: SIMD3<Float>, normal: SIMD3<Float>, along: SIMD3<Float>, stuff: Stuff)
     case casing(at: SIMD3<Float>, velocity: SIMD3<Float>)
+    /// How a window looks from now on, told once per change. The number is its own as long as it is not `whole`.
+    case pane(Int, Pane, PaneLook)
 }
 
 /// The bricks as the simulation sees them. Implemented by the engine; tests use simple boxes.

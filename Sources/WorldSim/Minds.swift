@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 
 /// What a body is in the middle of. Everything takes a counted number of steps and happens at a moment, not "during".
-enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, feeding }
+enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, shove, climb, limp, dead, dragging, dragged, feeding, window, hauled, mount }
 
 /// What a row remembers of the fight: 40 bytes without gaps, so its memory can be hashed as it is.
 struct Mind {
@@ -22,6 +22,7 @@ struct Mind {
     /// A leg that hurts; pulled down; already brought to safety once.
     static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 15
     @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
+    @inline(__always) mutating func rinse() { if marks & 0x0F00 != 0 { marks -= 0x0100 } }
     @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
     @inline(__always) var eaten: Int { Int(marks >> 12 & 7) }
     @inline(__always) mutating func eat() { if eaten < 7 { marks += 1 << 12 } }
@@ -36,6 +37,10 @@ struct Mind {
 final class Life {
     static let crowdLimit = 48, maxRounds = 2048, maxCuts = 64, maxSquads = 2048, strains = 1024, mapCell: Float = 4
     let capacity: Int, minds: UnsafeMutablePointer<Mind>
+    /// Where the horde goes up to people on the roofs.
+    var walls = Walls()
+    /// How many are on a wall in this step.
+    var onWalls = 0
     let rounds: UnsafeMutablePointer<Round>, strikes: UnsafeMutablePointer<Strike>, strain: UnsafeMutablePointer<Strain>
     var roundCount = 0, cutCount = 0
     let cuts: UnsafeMutablePointer<Cut>
@@ -57,7 +62,7 @@ final class Life {
     /// Everyone is in exactly one of the first four; the rest only ever count up.
     struct Tally: Equatable {
         var healthy = 0, bitten = 0, horde = 0, fallen = 0
-        var shots = 0, hits = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
+        var shots = 0, hits = 0, above = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
         var heads = 0, severed = 0, pulled = 0, dragged = 0
     }
 
@@ -103,7 +108,14 @@ final class Life {
         if armedCount > 0 { command(f, w.sides); aim(f, w) }
         if roundCount > 0 { fly(f, w) }
         melee(f, w)
+        roofs(f, w)
+        w.windows.step(f, w)
+        if w.movers.count > 0 { w.movers.strike(f, w); w.movers.tend(f, w) }
+        w.movers.strand(f, w)
     }
+
+    /// Rain washes everybody clean, a little at a time: each has their turn every eight seconds.
+    func rinse(_ f: Frame) { for i in Swift.stride(from: Int(f.step & 255), to: f.rows, by: 256) where minds[i].generation == f.c.generation[i] && Float(draw(f, i, 40) % 100) < 100 * f.wet { minds[i].rinse() } }
 
     func after(_ w: CrowdWorld) {
         let f = w.frame
@@ -131,6 +143,8 @@ final class Life {
             let p = map.low + (SIMD2(Float(best % map.width), Float(best / map.width)) + 0.5) * Self.mapCell; var at: SIMD3<Float>?
             f.grid.near(p, Self.mapCell / 2 - 0.01) { j in
                 guard side(f, j) != 1, f.c.flags[j].isDisjoint(with: [.limp, .stray, .airborne]) else { return true }
+                // To somebody on a roof the way ends at the door below.
+                if RoofView.isUp(f.c.goal[j]) { let door = w.staff[RoofView.roof(f.c.goal[j])].door; at = door >= 0 ? w.spots[door].at : nil; return at == nil }
                 at = SIMD3(f.c.place[j].x, f.c.place[j].y, f.c.height[j]); return false
             }
             guard let at else { continue }
@@ -202,16 +216,17 @@ final class Life {
         let left = Int(c.health[i]) - damage
         if left <= 0 { fell(f, w, i, push: push); tear(f, w, i, cause, part, way, force); return }
         c.health[i] = UInt8(left)
+        if isOnWall(f, i) { drop(f, i, push); return }
         c.velocity[i] += push / f.traits[Int(c.kind[i].rawValue)].mass
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }
         // Struck hard one reels; the living also flinch from less.
-        if minds[i].act != .held, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
+        if minds[i].act != .held, minds[i].act != .hauled, minds[i].act != .mount, damage >= (living ? 20 : 30) { letGo(f, i); reel(f, i, !living && cause == .bullet ? Self.reel : damage >= 40 ? 8 : 4) }
     }
 
     /// Nobody is deleted: the fallen lie where they fell, and what becomes of them is decided when they have rested.
     func fell(_ f: Frame, _ w: CrowdWorld, _ i: Int, push: SIMD2<Float>) {
-        let c = f.c
+        let c = f.c, hung = isOnWall(f, i)
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
         minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].heat = 0; minds[i].burst = 0; minds[i].target = -1; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
@@ -222,6 +237,7 @@ final class Life {
         // The blow that killed carries on through the body.
         let share = 1.6 / f.traits[Int(c.kind[i].rawValue)].mass
         c.velocity[i] = push * share; c.lift[i] = simd_length(push) * share * 0.4
+        if hung { slip(f, i) }
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
         w.note(.fell(f.id(i)))
     }
@@ -335,7 +351,7 @@ final class FoeMap {
     }
     func build(_ f: Frame, _ minds: UnsafeMutablePointer<Mind>) {
         count.update(repeating: .zero, count: width * depth)
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && !f.c.flags[i].contains(.limp) && Life.isPerson(f.c.kind[i]) {
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && Life.isPerson(f.c.kind[i]) && (!f.c.flags[i].contains(.limp) || f.c.posture[i] == .climbing) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
             if f.traits[Int(f.c.kind[i].rawValue)].infected { count[k].y &+= 1; level[k] = f.c.height[i] }
             else if Life.isArmed(f.c.kind[i]) { if minds[i].side == 2 { count[k].z &+= 1 } else { count[k].x &+= 1 } }

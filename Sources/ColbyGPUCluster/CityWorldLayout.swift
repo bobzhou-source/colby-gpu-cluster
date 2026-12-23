@@ -729,7 +729,7 @@ extension Locomotion {
 // The high nibble is a namespace; the low 28 bits are local to one world.
 // Routes may reuse serials next step. Live bodies must not reuse a serial.
 enum CityIdentity: UInt32, CaseIterable {
-  case resident = 0, worker, rider, vehicle, responder, hull, sheltered, tip, foot, convoy, visitor, route = 13
+  case resident = 0, worker, rider, vehicle, responder, hull, sheltered, tip, foot, convoy, visitor, route = 13, pedestrian
   private static let shift = 28
   private static let mask: UInt32 = (1 << shift) - 1
   func id(_ serial: UInt32) -> UInt32 {
@@ -791,6 +791,10 @@ struct Locomotion: Sendable {
   var citizens: [Body] {
     _read { yield table.street }
     _modify { yield &table.street } }
+  /// Where a car would drive into somebody of the crowd that WorldSim moves. Those people are not bodies here; drivers only have to stop for them.
+  var people: [CGPoint] = []
+  /// Cars whose drivers honk.
+  var honks: [CGPoint] = []
   var plans = PlanQueue(), occupancy = WorldSpace(), planted: [CGPoint] = []
   private var threats = WorldSpace(pitch: 12)
   private var orderHeads: [Int] = [], orderNext: [Int] = []
@@ -4270,6 +4274,11 @@ final class CityEngineFeed {
   private var gear: [Int: Gear] = [:], fixed: [Cell: [Plume]] = [:], motion: [(Step) -> Void] = []
   private struct Gear { let bounds: CGRect, moves: [(Step) -> Void]; var resting = false }
   private var interval: Float = 0
+  /// Everything solid that moves, as it was placed in the last step, for the people who have to get out of its way. And what those did to the cars.
+  private(set) var movers: [Mover] = []
+  /// Where each car's middle is drawn this step, by its number: a tell ahead of the car the simulation holds.
+  private(set) var drawnCars: [InstanceID: SIMD3<Float>] = [:]
+  var road = RoadNews()
 
   /// Everything one step reads.
   struct Step { let input: Input, field: CityVoxelFrame; var r: CityRenderer
@@ -4318,7 +4327,7 @@ final class CityEngineFeed {
         wounds[i] = wound(s, i) } } }
     timed("gear") { turn(s, plots.count) }
     timed("moving") { build(.moving) { moving(s) } }
-    timed("cast") { build(.cast) { cast(s) } }
+    timed("cast") { movers.removeAll(keepingCapacity: true); drawnCars.removeAll(keepingCapacity: true); build(.cast) { cast(s) }; movers.sort { $0.id < $1.id } }
     for i in plots.indices { if let all = fixed[.gear(i)] { plumes += all } }
     // Lamps that stand still are gathered on world ticks; the rest every step. Same rules as the painter: gatherLights.
     let p = wholePlan(input)
@@ -5212,8 +5221,18 @@ extension CityEngineFeed {
 
   /// One model per look: paint, cargo and which lamps are on. Wheels never turned in the old art either.
   private func car(_ s: Step, _ c: CityVehicle, _ hit: CityHitTarget?) { let on = c.queueLights(night: s.field.policy.headlightLamp > 0, at: Motion.date(s.frame.beat), still: s.still)
-    let look = CityVoxelVehicles.appearance(for: c, headlightsOn: on.headlights, hazardOn: on.hazards, braking: c.braking)
-    place(.vehicle, "car." + c.id, pose(look.cacheKey, look.build), at(c.pose.foot), yaw: c.pose.angle, scale: CityScale.Vehicle.scale, hit: hit) }
+    let name = "car." + c.id, id = Self.id(name), hull = c.roadHull, d = c.voxelHeading.direction, way = SIMD2(Float(d.dx), Float(d.dy)), trailer = Float(c.trailerLength)
+    let isTruck = c.roadStyle == .serviceTruck || c.response != nil || trailer > 0, at = at(c.pose.foot)
+    drawnCars[id] = at - SIMD3(way.x, way.y, 0) * trailer / 2
+    movers.append(.init(id: id, kind: isTruck ? .truck : .car, at: at - SIMD3(way.x, way.y, 0) * trailer / 2, heading: way, half: .init(Float(hull.length) + trailer, Float(hull.width)) / 2, tall: Float(hull.height), isStill: c.parked))
+    guard let wear = road.cars[id] else { let look = CityVoxelVehicles.appearance(for: c, headlightsOn: on.headlights, hazardOn: on.hazards, braking: c.braking)
+      return place(.vehicle, name, pose(look.cacheKey, look.build), at, yaw: c.pose.angle, scale: CityScale.Vehicle.scale, hit: hit) }
+    // Fought over: the same car with the marks of it, where it has jerked to, leaning on its springs.
+    let look = CityVoxelVehicles.appearance(for: c, headlightsOn: on.headlights && !wear.isDark, hazardOn: on.hazards || wear.alarm, braking: c.braking), foot = at + SIMD3(way.x, way.y, 0) * wear.lurch
+    let lean = (wear.rock + (wear.isFlat && !wear.isTipped ? [-0.03, 0.03] : .zero)), tilt = SIMD2(way.x * lean.x - way.y * lean.y, way.y * lean.x + way.x * lean.y)
+    place(.vehicle, name, pose(look.cacheKey + CityVoxelVehicles.key(wear)) { CityVoxelVehicles.fought(look.build(), wear, c.roadStyle) }, foot, yaw: c.pose.angle, scale: CityScale.Vehicle.scale, tilt: tilt, hit: hit)
+    let hood = foot + SIMD3(way.x * Float(hull.length) * 0.32, way.y * Float(hull.length) * 0.32, Float(hull.height) * 0.6)
+    if wear.smoke > 1 { fire(s, name + ".fire", hood, size: 0.42, strength: 0.9) } else if wear.smoke > 0 { vapor(s, name + ".smoke", hood, rise: 2.6, strength: 0.6, rate: 0.6, .smoke) } }
   private func vehicles(_ s: Step) { let fleet = s.frame.vehicles, bay = s.input.paths.canyon?.bay
     for p in s.input.scape.sortedPlots { for c in fleet.commuteByPlotID[p.id] ?? [] where bay?.contains(c.worldPosition) != true { car(s, c, .commuteCar(c.id)) } }
     for c in fleet.ambient where !s.r.isCivicRoadPoint((c.x, c.y), chasm: bay) { car(s, c, nil) }
@@ -5223,12 +5242,20 @@ extension CityEngineFeed {
     func person(_ a: CityAgentFrame) -> CityVoxelActors { .init(agent: a, field: s.field, reduceMotion: s.still) }
     let port = crew.portPassenger.map(person), starboard = crew.starboardPassenger.map(person), yaw = Boat.ferryHeading(f) * 8 / .pi, turn = Int(yaw.rounded()), trim = Int((yaw * 4).rounded()) - turn * 4
     place(.boat, "ferry", pose("vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-").\(trim)") { Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: CGFloat(trim) * .pi / 32) }, at(f.worldPosition, water), yaw: turn, hit: .ferry)
+    float("ferry", at(f.worldPosition, water), Float(Boat.ferryHeading(f)), CityScale.Watercraft.ferry)
     let lantern = Boat.ferryLanternPoint(f)
     if let t = CityWorldSimulation.eventProgress(since: s.frame.ferryHorn, duration: 1.2, at: s.input.date) { plume("ferry.horn", .steam, Self.at(lantern.x, lantern.y, lantern.z), .init(0, 0, 2.4), 0.2, 0.6, strength: 0.6 * (1 - t), rate: 0, age: t) }
     if let boat = s.frame.rowboat, let rower = crew.rower { let n = rower.state == .sit ? boat.frame : nil, who = CityVoxelActors(agent: rower, field: s.field, reduceMotion: s.still, oarGripX: n.map(Boat.rowerGripX(frame:)))
-      place(.boat, "rowboat", pose("vehicle.rowboat.voxel.\(n ?? -1).\(who.key)") { Boat.rowboat(frame: n, rower: who) }, at(boat.position, boat.water), yaw: boat.angle) }
+      place(.boat, "rowboat", pose("vehicle.rowboat.voxel.\(n ?? -1).\(who.key)") { Boat.rowboat(frame: n, rower: who) }, at(boat.position, boat.water), yaw: boat.angle)
+      float("rowboat", at(boat.position, boat.water), Float(boat.angle) * .pi / 8, CityScale.Watercraft.rowboat) }
     for (i, d) in s.frame.wildlife.ducks.enumerated() where !CityRiverLife.isNearBridge(x: d.center.x, y: d.center.y) { let drake = i.isMultiple(of: 2)
       place(.creature, "duck", i, model(drake ? "river.duck.drake" : "river.duck.hen") { Boat.duck(drake: drake) }, at(d.center, d.z + d.bob), yaw: CityVoxelStack.angleStep(heading: atan2(d.ahead.y - d.behind.y, d.ahead.x - d.behind.x)), casts: false, hit: .duck(i)) } }
+
+  private func float(_ name: String, _ at: SIMD3<Float>, _ yaw: Float, _ e: CityScale.Extent) { let scale = Float(CityVoxelWatercraft.scale)
+    movers.append(.init(id: Self.id(name), kind: .boat, at: at, heading: .init(cos(yaw), sin(yaw)), half: .init(Float(e.length), Float(e.width)) * scale / 2, tall: Float(e.height) * scale)) }
+  /// A sole as a solid. It is `still` while it carries weight.
+  private func tread(_ name: String, _ index: Int, _ kind: Mover.Kind, _ at: SIMD3<Float>, _ heading: SIMD2<Float>, radius: Float, tall: Float, down: Bool) {
+    movers.append(.init(id: Self.id(name, index), kind: kind, at: at, heading: heading, half: .init(radius, radius), tall: tall, isStill: down)) }
 
   private func leisure(_ s: Step) { typealias Props = CityVoxelProps; typealias Extent = CityScale.Prop
     guard s.frame.policy.lawnLeisureOpacity > 0 else { return }
@@ -5247,10 +5274,17 @@ extension CityEngineFeed {
   private func giants(_ s: Step) { typealias F = CityVoxelFantasy; typealias E = CityVoxelEldritch; typealias Air = CityVoxelAerial; typealias Gulls = CityBirdModels
     let frame = s.frame, f = frame.fantasy, k = frame.kaiju, rig = KaijuRig(k, still: s.still, night: s.night); var n = 0
     rig.forEachPart { key, m, p in place(.giant, "kaiju", n, model(key) { m.stack }, p, yaw: m.angle, scale: m.scale, hit: .kaiju); n += 1 }
+    // The soles that the old world crushes cars with. People get out of their way, and those of the crowd who stand under one are crushed.
+    for (i, near) in [true, false].enumerated() { let p = rig.footContact(near: near), down = k.stride == 0 || (k.step < 0.5) == near
+      tread("kaiju.foot", i, .foot, at(p, s.input.scape.groundZ(x: p.x, y: p.y)), .init(cos(Float(k.heading)), sin(Float(k.heading))), radius: CityScale.footRadius, tall: CityScale.footRadius * 2, down: down) }
     if f.kaiju.target != nil, f.kaiju.skyBeam > 0.025 { beam("kaiju.beam", rig.mouth, rig.beamTip, 0.5, 1.2, 0x17D4FF, min(1, Double(f.kaiju.skyBeam) * 1.25)) }
     let golem = f.golem, guardian = frame.warden(in: s.input.scape, at: s.input.date), foot = at(guardian.pose.foot)
     let titan = CityVoxelTitan(wake: guardian.wake, load: max(frame.titanLoad, golem.runes), winking: guardian.wink != nil, beat: frame.beat, reduceMotion: s.still, yaw: guardian.pose.angle, gait: golem.gait, step: guardian.pose.phase, braced: golem.ward > 0)
     for (i, part) in ([titan.body] + (titan.legs.map { [$0.far, $0.near] } ?? [])).enumerated() { place(.giant, "titan", i, model(part.key) { part.model.stack }, foot, yaw: titan.yaw, scale: CityVoxelTitan.scale, hit: .titan) }
+    // The guardian stands on both feet, and on one of them while he walks. He is careful: only the infected are ever under it.
+    let right = CityVoxelStack.directions[titan.yaw & 15], ahead = SIMD2(-right.y, right.x), texel = Float(CityVoxelTitan.scale / CityScale.groundTexelsPerWorldUnit)
+    for (i, side) in [-1, 1].enumerated() { let boot = titan.boot(side), p = (right * boot.x + ahead * boot.y) * texel, sole = CityVoxelTitan.sole * texel
+      tread("titan.foot", i, .paw, foot + SIMD3(p.x, p.y, 0), ahead, radius: sole, tall: sole * 2, down: boot.z == 0) }
     meadow(s, foot)
     let u = frame.ufo
     if u.visible { let p = Self.at(u.x, u.y, u.altitude), phase = Air.ufoFrame(at: frame.beat, reduceMotion: s.still), scale = Air.ufoScale
@@ -5311,15 +5345,20 @@ extension CityEngineFeed {
     let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { let r = CityScale.titanRadius * 0.45
       motes("golem.aura", titan, size: 0.18, over: Self.at(r, r, CityScale.titanHeight * 0.36), strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
 
+  /// The body of a helicopter without its rotor and tail.
+  private func craft(_ name: String, _ at: SIMD3<Float>, _ h: CGVector, landed: Bool) { let n = max(0.001, Float(hypot(h.dx, h.dy))), unit = Float(CityScale.world(1) * CityScale.rotorcraftScale)
+    movers.append(.init(id: Self.id(name), kind: .aircraft, at: at, heading: .init(Float(h.dx), Float(h.dy)) / n, half: .init(20, 9) * unit, tall: 20 * unit, isStill: landed)) }
   private func crews(_ s: Step) { let w = s.world, beat = s.still ? 0 : w.beat, field = w.field
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }
       let h = air.bearing, yaw = CityVoxelStack.angleStep(heading: atan2(h.dy, h.dx)), p = at(c.position(w.alpha), c.height(w.alpha))
       if c.role == .shuttle { let m = CityVoxelSkiff(beat: beat, still: s.still, crates: c.job == 1 && !c.deployed ? Int(c.crates) : 0); place(.aircraft, c.id, pose(m.key, m.sculpt), p, yaw: yaw, scale: CityVoxelSkiff.scale)
+        craft(c.id, p, h, landed: c.phase == .idle)
         if c.deployed, let foot = air.stations.first, c.job == 1 && c.crates > 0 || c.job == 3 { let z = w.surfaceZ(ordinal: field.ordinal[c.plot] ?? 0, at: foot), end = c.job == 3 ? at(foot, z - 1) : at(foot, z + (CGFloat(p.z) - z) * air.lift(w.beat))
           rope("sling." + c.id, p, end, 0x282B36); if c.job != 3 { spark("load." + c.id, end, 0xB98A52, texels: 12, glow: 0) } }
         continue }
       let spin = c.phase == .idle ? Curve.ss(0.15, 0.55, c.commit) : 1, m = CityVoxelHelicopter(fire: c.role == .fire, beat: beat * spin, still: s.still, hover: c.deployed)
       place(.aircraft, c.id, pose(m.key, m.sculpt), p, yaw: yaw, scale: CityVoxelHelicopter.scale)
+      craft(c.id, p, h, landed: c.phase == .idle)
       if c.role == .military, c.deployed, let aim = air.gunAim ?? c.thermal { let lens = m.socket(13, 0, 4, at: c.position(w.alpha).cityAnchor(c.height(w.alpha)), angle: yaw); beam("cone." + c.id, at(lens), at(aim), 0.05, 1.1, 0xFCFFD1, 0.39 * (0.35 + 0.65 * s.night)) } }
     for (i, base) in field.barrierBases { let c = field.center(i), mask = field.barrierMask(i), ring = field.perimeterRects[Int(field.barrierOwner[i] ?? 0)]
       for axis in 0..<2 { guard let (lo, hi) = field.barrierStrip(mask, axis: axis) else { continue }
@@ -5364,7 +5403,7 @@ extension CityEngineFeed {
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
-    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion)
+    (t.machines, t.night, t.rain, t.snow, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), Float(i.frame.atmosphere.frozen), i.reduceMotion)
     if let pulse = i.pulse { fight(&t, i.scape, pulse) }; return t }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
   static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
@@ -5678,7 +5717,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
         return id }
       let frames: [[ModelID]] = builds.enumerated().map { look, run in run.enumerated().map { model(look, $0.offset, $0.element) } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
-        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
+        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; c.fallen = p == .dead || sick && p == .down; for id in frames.joined() { c.joints[id] = joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
@@ -5700,13 +5739,14 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, scale: scale)) }
     let torn: Wreck = { f, look, _, b, scale in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: scale)) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
-    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.walking, .running, .striking, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.climbing], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .climb, seed: v, frame: $0, of: 4) } })
     let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
     func pose(_ name: String, _ joints: SIMD3<Float>, _ make: @escaping @Sendable (Int, Int, Float) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)", boxes = make(look, beat, 1); models.append(.define(id, boxes)); known.insert(id); figureJoints[id] = joints
       recipes[id] = .init(coarse: boxes, wreck: { make(look, beat, $1) }); return id } } }
     let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly, scale: $2) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly, scale: $2) }
     for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.dead.rawValue }!
-      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged) = (p.rawValue, frames, true); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } }
+      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged, c.fallen) = (p.rawValue, frames, true, false); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } }
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }
@@ -5724,5 +5764,69 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       models.append(.define(id, boxes)); return [id] }
     for p in [Posture.standing, .dead] { costumes.append(.init(kind: BodyKind.debris.rawValue, posture: p.rawValue, frames: pieces, cloth: Self.walls.map { SIMD2($0, $0) })) }
     costumes.append(.tornOff(kind: BodyKind.limb.rawValue))
-    (self.models, self.costumes) = (models, costumes) }
+    let reach = CityWindowWear.reaching(models, costumes); costumes.removeAll { c in reach.costumes.contains { $0.kind == c.kind && $0.posture == c.posture } }
+    (self.models, self.costumes) = (models + reach.models, costumes + reach.costumes) }
+}
+
+/// What a fight leaves at a window: cracks over the glass, teeth of glass round a dark hole, or boards nailed across from inside.
+/// Texels from the middle of the glass's lower edge, `y` into the open. The hole itself is cut from the building.
+enum CityWindowWear {
+  static func model(_ pane: Pane, _ look: PaneLook) -> (model: VoxelEngine.ModelID, boxes: [VoxelEngine.Box])? {
+    let w = Int((pane.wide * 36).rounded()), h = Int((pane.tall * 36).rounded()), kind = abs(Int(pane.at.x * 7) &+ Int(pane.at.y * 13) &+ Int(pane.at.z * 5)) % 3
+    var out: [VoxelEngine.Box] = [], seed = UInt64(kind * 97 + w * 31 + h * 7 + 1)
+    func draw(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int(seed >> 33) % max(1, n) }
+    func lay(_ x: Int, _ y: Int, _ z: Int, _ a: Int, _ d: Int, _ b: Int, _ color: UInt32, _ m: VoxelEngine.Material) {
+      out.append(.init(low: SIMD3(Float(x), Float(y), Float(z)), high: SIMD3(Float(x + a), Float(y + d), Float(z + b)), color: color, material: m)) }
+    let left = -w / 2
+    switch look {
+    case .whole: return nil
+    case .cracked:
+      // A star where the fists land, its rays bending as they run to the frame.
+      let cx = left + w / 2 + draw(5) - 2, cz = h / 2 + draw(5) - 2; lay(cx - 1, 0, cz - 1, 3, 1, 3, 0xF4FAFB, .matte)
+      for k in 0..<9 { var x = Float(cx), z = Float(cz), a = Float(k) * 2 * .pi / 9 + Float(draw(40)) / 100
+        while true { x += cos(a); z += sin(a); let u = Int(x.rounded()), v = Int(z.rounded()); guard u >= left, u < left + w, v >= 0, v < h else { break }
+          lay(u, 0, v, 1, 1, 1, 0xE3EEF1, .matte); if draw(5) == 0 { a += Float(draw(100) - 50) / 80 } } }
+    case .broken:
+      // Teeth of glass all round, the long ones in the corners; low ones on the sill, where bodies go over.
+      let pale: [UInt32] = [0xF2FCFD, 0xCFE9EF, 0xE2F5F8]
+      func edge(_ n: Int, _ least: Int, _ most: Int, _ put: (Int, Int, UInt32) -> Void) { var at = 0
+        while at < n { let wide = 4 + draw(4), corner = at < 3 || at + wide > n - 3, tall = corner ? most + 2 : least + draw(most - least + 1), tip = draw(wide), c = pale[draw(3)]
+          for i in 0..<min(wide, n - at) { let far = abs(i - tip), d = tall - far * tall / wide; if d > 0 { put(at + i, d, c) } }
+          at += wide } }
+      edge(w, 0, 3) { lay(left + $0, -1, 0, 1, 1, $1, $2, .matte) }
+      edge(w, 3, 9) { lay(left + $0, -1, h - $1, 1, 1, $1, $2, .matte) }
+      edge(h, 1, 5) { lay(left, -1, $0, $1, 1, 1, $2, .matte) }
+      edge(h, 1, 5) { lay(left + w - $1, -1, $0, $1, 1, 1, $2, .matte) }
+      // And what fell out, on the ground in front.
+      let ground = -Int((pane.sill * 36).rounded()), spread = 16 + min(20, -ground / 8)
+      if ground < 0 { for _ in 0..<22 { let a = 1 + draw(3), d = 1 + draw(3); lay(left - 6 + draw(w + 12), 8 + draw(spread), ground, a, d, 1, pale[draw(3)], .matte) } }
+    case .boarded:
+      let woods: [UInt32] = [0x9A7145, 0x86603A, 0xA57C4E], n = max(2, h / 10)
+      for k in 0..<n { let z = 1 + k * h / n, lean = draw(5) - 2, reach = draw(4), c = woods[(k + kind) % 3]
+        for part in 0..<3 { lay(left - 3 - reach + part * (w + 6 + reach) / 3, 1 + k % 2, z + max(0, lean * (part - 1) + 1), (w + 6 + reach) / 3 + 1, 2, 6, c, .wood) }
+        for x in [left - 1, left + w - 1] { lay(x, 3 + k % 2, z + 3, 1, 1, 1, 0x3A3632, .metal) } }
+    }
+    return ("window.\(look).\(w).\(h).\(kind)" + (look == .broken ? ".\(Int((pane.sill * 36).rounded()))" : ""), out) }
+
+  /// Somebody on their belly over a sill, or on the ground, with the head up and both arms reaching ahead: `.crawling` for those who live here.
+  /// In the colours, and at the size, of the same person lying down.
+  static func reaching(_ models: [SceneChange], _ costumes: [CrowdCostume]) -> (models: [SceneChange], costumes: [CrowdCostume]) {
+    var made: [SceneChange] = [], out: [CrowdCostume] = []
+    for kind in [BodyKind.civilian, .worker] { guard let lying = costumes.last(where: { $0.kind == kind.rawValue && $0.posture == Posture.down.rawValue }) else { continue }
+      let dyed = !lying.cloth.isEmpty; var worn = lying; worn.posture = Posture.crawling.rawValue
+      worn.frames = lying.frames.enumerated().map { look, frames in
+        var body: [VoxelEngine.Box] = []; for case let .define(id, boxes) in models where id == frames.first { body = boxes }
+        let k = max(1, ((body.map(\.high.x).max() ?? 13) / 13).rounded())
+        func colour(_ x: Float, _ z: Float, _ other: UInt32) -> UInt32 { body.last { $0.low.x < x * k && $0.high.x > x * k && $0.low.y < 0.5 * k && $0.high.y > 0.5 * k && $0.low.z < z * k && $0.high.z > z * k }?.color ?? other }
+        let coat = dyed ? CrowdCostume.coat : colour(-0.5, 5.5, 0xC49A3A), trousers = dyed ? CrowdCostume.trousers : colour(-4, 2, 0x343951), skin = colour(8, 3, 0xD9A67E), hair = colour(12, 6, 0x3A2A22)
+        return (0..<4).map { beat in let id = "crowd.reach.\(kind.rawValue).\(look).\(beat)", pull: [Float] = [0, 1, 2, 1], a = pull[beat]; var boxes: [VoxelEngine.Box] = []
+          func add(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ d: Float, _ h: Float, _ c: UInt32) { boxes.append(.init(low: SIMD3(x, y, z) * k, high: SIMD3(x + w, y + d, z + h) * k, color: c, material: .matte)) }
+          for y: Float in [-3, 1] { add(-14, y, 0, 11, 2, 2.5, trousers); add(-16, y, 0, 2, 2, 3, 0x2A2529) }
+          add(-4, -3, 0, 6, 6, 4, coat); add(1, -3, 1, 5, 6, 5 + a * 0.5, coat)
+          let head = 5 + a * 0.5; add(5, -3, head, 5, 6, 6, skin); add(4, -3, head + 2, 2, 6, 5, hair); add(4, -3, head + 5, 5, 6, 2, hair)
+          for y: Float in [-2, 1] { add(9.6, y, head + 2.5, 0.8, 1, 1.5, 0x241C22) }; add(9.6, -1, head + 0.5, 0.8, 2, 1.5, 0x5A1F22)
+          for (y, up) in [(Float(-5), a), (3, 2 - a)] { add(3, y, 3, 3, 2, 3, coat); add(5, y, 3 + up, 6, 2, 2, coat); add(11, y, 3 + up * 1.5, 4, 2, 2, skin) }
+          made.append(.define(id, boxes)); return id } }
+      out.append(worn) }
+    return (made, out) }
 }
