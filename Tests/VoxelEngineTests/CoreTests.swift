@@ -140,7 +140,7 @@ final class CoreTests: XCTestCase {
         Box(low: SIMD3(-2, -3, 9), high: SIMD3(2, 3, 17), color: CrowdCostume.coat, material: .matte), Box(low: SIMD3(-3, -3, 17), high: SIMD3(3, 3, 23), color: 0xFFCE9B, material: .matte)]
     private func meet(_ g: (MTLDevice, MTLCommandQueue, MTLLibrary), scale: CGFloat, close: Bool) throws -> (seen: Set<Int>, picture: [UInt32], figures: Int) {
         let r = try Rig(g, town() + [.define("neighbour", Self.neighbour)], scale: scale); var c = CrowdCostume(kind: 1, posture: 0, frames: [["neighbour"]], cloth: [SIMD2(0xD02020, 0x2020D0)])
-        c.joints["neighbour"] = SIMD3(9, 17, 0); if close { c.close["neighbour"] = .init(coarse: Self.neighbour, joints: SIMD3(9, 17, 0), seed: 0) }
+        c.joints["neighbour"] = SIMD3(9, 17, 0); if close { c.close["neighbour"] = .init(coarse: Self.neighbour) }
         let foot = Extent(low: SIMD3(4.5, 0.5, 11 / 64) * texels, high: SIMD3(4.5, 0.5, 11 / 64) * texels).projected.low; r.camera.translation = CGSize(width: 80 - CGFloat(foot.x) * scale, height: 70 - CGFloat(foot.y) * scale)
         r.engine.costumes = [c]; r.settle(); r.time = 100; r.frame(0); let empty = r.picture; stand(r, 4.5, 0.5); finish(r)
         return (Set(r.picture.indices.filter { r.picture[$0] != empty[$0] }), r.picture, r.engine.closeFigures) }
@@ -155,7 +155,7 @@ final class CoreTests: XCTestCase {
     func testCostOfFortyFinerFigures() throws { guard ProcessInfo.processInfo.environment["CGC_FINE_COST"] != nil else { throw XCTSkip("a measurement; set CGC_FINE_COST") }; let g = try gear(), scale: CGFloat = 14, wide = 1800, tall = 1200
         func cost(_ close: Bool, traced: Bool) throws -> (gpu: Double, first: Double, bytes: Int) { let ids = (0..<40).map { "person\($0)" }, joints = SIMD3<Float>(9, 17, 0)
             var recipes: [FineFigure.Recipe] = [], changes = town()
-            for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour, joints: joints, seed: k); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: size) } }
+            for k in 0..<40 { var r = FineFigure.Recipe(coarse: Self.neighbour); if k % 2 == 1 { r.wreck = { boxes, size in Mangle.sick(boxes, joints: joints, sway: 0, look: k / 2 % 8, skin: 0xBDF55A, scale: size) } }
                 let coarse: [Box] = r.wreck?(r.coarse, 1) ?? r.coarse; changes.append(.define(ids[k], traced ? r.boxes() : coarse)); recipes.append(r) }
             let r = try Rig(g, changes, scale: scale)
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: tall, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; r.target = try XCTUnwrap(g.0.makeTexture(descriptor: d))
