@@ -479,6 +479,15 @@ final class CoreTests: XCTestCase {
         box.apply(.box(low: low, high: high, char: false), to: 4000); for _ in 0..<60 { w.step(input) }; XCTAssertGreaterThan(w.spots[s].room, 0, "closed for good")
     }
 
+    /// Half a minute later the living are further along their way. The dead are not.
+    func testTheFallenStayWhereTheyLieWhileNobodyLooks() {
+        let box = BoxWorld(), w = world(box), input = SimInput(truth: truth(box, 1200)), c = w.store.columns; for _ in 0..<60 { w.step(input) }
+        let hit = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .walking && c.goal[$0] != Store.none && !RoofView.isUp(c.goal[$0]) }.prefix(20); XCTAssertEqual(hit.count, 20)
+        for i in hit { w.life.hurt(w.frame, w, i, 255, push: .zero, .bullet) }; for _ in 0..<60 { w.step(input) }
+        let lying = hit.filter { c.posture[$0] == .dead }, was = lying.map { c.place[$0] }; XCTAssertGreaterThan(lying.count, 10); w.wake(after: 30, input: input)
+        for (i, p) in zip(lying, was) { XCTAssertLessThan(simd_distance(c.place[i], p), 0.3, "\(c.posture[i]) slid along the street") }
+    }
+
     func testWakingIsPlausibleAndRepeatable() {
         func wake(_ seconds: Double) -> (UInt64, Int) {
             let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns
