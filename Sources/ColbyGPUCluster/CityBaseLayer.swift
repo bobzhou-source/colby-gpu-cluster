@@ -648,6 +648,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             context.draw(snow, in: CGRect(x: 0, y: 0, width: snow.width, height: snow.height))
             context.restoreGState()
         }
+        // The old frame painted the airfield itself, under the landing pads. It is kept swept, so it lies over the snow.
+        if request.unlit { drawAirfield() }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
     /// Worn earth from the avenue to both crossings and along the far bank between them.
     private func drawTrails() { let crossings = chasm?.crossings ?? []
@@ -671,6 +673,10 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             fill((hatch, yellow), (border, white))
         }
     }
+    private func drawAirfield() { let apron = paths.airfield
+        guard visible.intersects(apron.bounds) else { return }
+        fill((apron.foot, night(cityRGB(0x47545E))), (apron.curb, night(cityRGB(0xCFD0BF))), (apron.concrete, night(cityRGB(0x979FA1))))
+        fill((apron.joint, night(cityRGB(0x666F76)).opacity(0.55)), (apron.lane, night(cityRGB(0x7C868E))), (apron.guides, night(cityRGB(0xF4CB5D)))) }
     private func drawRoadNetwork() { let asphalt = paving(0x54585E), sidewalk = paving(0xB6B1A5), curb = paving(0xC8C2B5), curbLip = paving(0x98948B)
         let chippedConcrete = paving(0xA9A18C), chalkStone = paving(0xB8AB98), gold = paving(0xE0B652), marking = night(Style.paper, 0.75)
         let zebraOpacity = 0.85 - 0.25 * (request.unlit ? 0 : sample.night), joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
