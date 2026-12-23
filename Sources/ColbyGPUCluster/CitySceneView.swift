@@ -1803,7 +1803,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration) { rows in let n = world.writeCrowd(into: rows)
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
-                    if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) } }
+                    if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n) }
                 return n }
         }
         hooks.cache = Self.ground

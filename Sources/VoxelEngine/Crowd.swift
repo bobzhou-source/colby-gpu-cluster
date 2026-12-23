@@ -76,7 +76,7 @@ final class CrowdPass {
     let steps: CrowdSteps
     var costumes: [CrowdCostume] = [] { didSet { if costumes != oldValue { lay() } } }
     private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState
-    private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 16), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
+    private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 32), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
     /// 8 bytes a cell. A pose takes about 300 KB where every texel shows, less further out; an ordinary crowd wears about sixty.
     private static let room = 20 << 20, tracesPerFrame = 12
@@ -91,14 +91,14 @@ final class CrowdPass {
         func state(_ f: MTLCompareFunction) -> MTLDepthStencilState { let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = f; d.isDepthWriteEnabled = true; return device.makeDepthStencilState(descriptor: d)! }
         (nearer, once) = (state(.lessEqual), state(.less)) }
 
-    private func lay() { poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 16); var known: [ModelID: UInt32] = [:]; clear()
-        for c in costumes where c.frames.isEmpty { for p in 0..<16 { outfit[Int(c.kind) * 16 + p] = Self.tornOff } }
-        for c in costumes where c.posture < 16 && c.frames.contains(where: { !$0.isEmpty }) {
+    private func lay() { poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
+        for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
+        for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
             entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth
             for f in c.frames where !f.isEmpty { let run = f.map { id -> UInt32 in if let n = known[id] { return n }; known[id] = UInt32(poses.count); poses.append(Pose(id: id, joints: c.joints[id])); return UInt32(poses.count - 1) }
                 builds.append(SIMD2(UInt32(runs.count), UInt32(run.count))); runs += run; entries[entries.count - 1].y += 1 }
-            outfit[Int(c.kind) * 16 + Int(c.posture)] = UInt16(entries.count) }
-        for k in 0..<256 where outfit[k * 16] != 0 { for p in 1..<16 where outfit[k * 16 + p] == 0 { outfit[k * 16 + p] = outfit[k * 16] } } }
+            outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }
+        for k in 0..<256 where outfit[k * 32] != 0 { for p in 1..<32 where outfit[k * 32 + p] == 0 { outfit[k * 32 + p] = outfit[k * 32] } } }
     private var runs: [UInt32] = []
     private func clear() { used = 0; seen = -1; for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1 } }
     func sleep() { steps.sleep(); sheets = nil; depth = nil; lay() }
@@ -107,11 +107,11 @@ final class CrowdPass {
     var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && ($0.level != 0 || $0.carvedAt == latest) }.map { ($0.number, 0) } }
 
     /// Which model a body wears now. The shader picks by the same arithmetic.
-    func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 16 + Int(min(b.posture, 15))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.health >> 4) * 16] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
+    func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
         let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (phase * Int(f.y)) >> 8]) }
     private static let tornOff = UInt16.max
     /// Bodies that lack something, and the parts themselves, are traced on the spot and need their bricks as long as they are seen.
-    private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || outfit[Int(b.kind) * 16] == Self.tornOff }
+    private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || outfit[Int(b.kind) * 32] == Self.tornOff }
     private static func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) * (texels / 64) }
 
     /// Trace the poses this frame needs and does not have. Returns whether any is still missing.
