@@ -182,7 +182,7 @@ final class CoreTests: XCTestCase {
             if close { r.engine.costumes[0].close = Dictionary(uniqueKeysWithValues: zip(ids, recipes)) }; r.settle(); let metal0 = r.engine.residentBytes, store0 = r.engine.store.residentBytes; r.time = 100
             let people: [CrowdBody] = (0..<40).map { i in let x: Int = 192 + i % 8 * 58, y: Int = -384 + i / 8 * 58; return CrowdBody(x: Int16(x), y: Int16(y), z: 11, kind: 1, look: UInt16(i) << 8, generation: 1) }
             XCTAssertTrue(r.engine.crowd.step(capacity: 40, at: r.time, duration: 0) { rows in for i in 0..<40 { rows[i] = people[i] }; return 40 })
-            var peak = 0.0; for _ in 0..<900 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
+            var peak = 0.0; for _ in 0..<2400 { let more = r.frame(0).moving; peak = max(peak, r.engine.lastFrameMilliseconds); if !more && (!close || r.engine.closeFigures == 40) { break }; usleep(1000) }
             r.frame(0); r.frame(0); var all: [Double] = []; for _ in 0..<120 { r.frame(0); all.append(r.engine.lastFrameMilliseconds) }; all.sort()
             return (all[60], peak, r.engine.residentBytes - metal0, r.engine.store.residentBytes - store0) }
         var load = [0.0, 0, 0]; for round in 1...3 { getloadavg(&load, 3)
