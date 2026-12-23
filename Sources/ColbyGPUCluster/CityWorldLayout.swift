@@ -5665,7 +5665,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: ((Figure, Int, Int, [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]))? = nil, _ builds: [[Figure]]) {
       let frames = builds.enumerated().map { look, run in run.enumerated().map { beat, f -> ModelID in var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, []).0 }
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth; joints[id] = f.cuts
-          if postures.contains(.dead) { boxes.removeAll { Figure.stains.contains($0.color) } }
+          if postures.contains(.dead) || postures.contains(.down) { boxes.removeAll { Figure.stains.contains($0.color) } }
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
           if dyed { for i in boxes.indices { if own.coat.contains(boxes[i].color) { boxes[i].color = CrowdCostume.coat } else if own.trousers.contains(boxes[i].color) { boxes[i].color = CrowdCostume.trousers } } }

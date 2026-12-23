@@ -35,7 +35,7 @@ final class FightMarksTests: XCTestCase {
 
     /// The figure a body wears follows from how far it is eaten and what it has lost, for every kind that can fall prey.
     func testTheEatenAndTheLeglessWearTheirOwnFigures() throws { let legs = Part.leftLeg.mark | Part.rightLeg.mark, costumes = CityWardrobe.shared.costumes, boxes = Dictionary(CityWardrobe.shared.models.compactMap { if case let .define(id, b) = $0 { (id, b) } else { nil } }, uniquingKeysWith: { a, _ in a })
-        func figure(_ b: CrowdBody) throws -> ModelID { var rows = [b]; rows.withUnsafeMutableBufferPointer { FightMarks.dress($0, 1) }; let r = rows[0], c = try XCTUnwrap(costumes.last { $0.kind == r.kind && $0.posture == r.posture }), run = c.frames[Int(r.look >> 8) % c.frames.count]; return run[Int(r.phase) * run.count >> 8] }
+        func figure(_ b: CrowdBody) throws -> ModelID { var rows = [b]; rows.withUnsafeMutableBufferPointer { FightMarks.dress($0, 1) }; let r = rows[0], c = try XCTUnwrap(costumes.last { $0.kind == r.kind && $0.posture == r.posture }), run = c.frames[Int(r.look >> 8) % c.frames.count]; return run[(Int(r.phase) * run.count) >> 8] }
         for k in [BodyKind.civilian, .worker, .rifle, .heavy, .hazmat, .firefighter, .medic] { var seen: [ModelID] = []
             for eaten in [UInt16(0), 2, 4, 6, 7] { var b = body(k, .dead); b.phase = 200; b.flags = eaten << 12; seen.append(try figure(b)) }
             XCTAssertEqual(Set(seen).count, 5, "\(k)"); var clean = body(k, .down); clean.phase = 0; XCTAssertEqual(seen[0], try figure(clean), "\(k) lies whole until somebody eats")
