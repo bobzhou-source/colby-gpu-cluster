@@ -1877,31 +1877,34 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
     var future = self
     future.advance(ahead)
     return (future.position, future.heading) }
+  /// Moves along the lane. A car turns at a bounded rate, so wherever its heading cannot yet face the leg it is about to drive — a sharp corner, the start of a replanned connector — it stops and turns in place instead of sliding sideways.
   mutating func advance(_ travel: CGFloat, dt: CGFloat? = nil, grip: CGFloat = 1) { let travel = min(travel, roadGap)
     guard travel > 0, !finished, !path.edges.isEmpty else { return }
     let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate * grip } ?? .infinity
     var left = dt == nil && path.loops ? CGFloat(Motion.cycle(Double(travel), period: Double(path.length))) : travel
-    var budget = maximum, moved: CGFloat = 0, shift = false, halted: (from: CGVector, to: CGVector, need: CGFloat)?
-    while left > 0 { let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
-      (s, distance, moved, budget) = (s + step, distance + step, moved + step, max(0, budget - step * k))
-      guard step == room else { break }
-      s = leg.length
-      let reverse = leg.reversing
-      let next: Int
-      if edge + 1 < path.edges.count { next = edge + 1 } else if path.loops { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length }; next = 0 } else { (distance, unused) = (path.length, left)
-        break }
-      // A corner the car cannot face yet is taken from a standstill: it turns in place, never slides sideways along the next leg.
-      let leaving = reverse ? leg.tangent(leg.length).cityScaled(-1) : leg.tangent(leg.length), arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0), from = moved > 0 ? leaving : h
-      let need = from.turn(to: arriving)
-      if dt != nil, abs(need) > budget + 1e-9 { halted = (from, arriving, need); break }
-      edge = next
-      (s, shift) = (0, dt != nil && reverse != lane.reversing)
-      if shift { break } }
-    yaw = nil
-    if let dt { if let halted { let r = min(budget, abs(halted.need)); yaw = atan2(halted.from.dy, halted.from.dx) + (halted.need < 0 ? -r : r); speed = 0; return }
+    var budget = maximum, moved: CGFloat = 0, shift = false, dir = h
+    func face(_ target: CGVector) -> Bool { let need = dir.turn(to: target), angle = abs(need)
+      if angle <= budget + 1e-9 { budget = max(0, budget - angle); dir = target; return true }
+      let a = atan2(dir.dy, dir.dx) + (need < 0 ? -budget : budget); dir = .init(dx: cos(a), dy: sin(a)); budget = 0; return false }
+    while left > 0 {
+      if s >= lane.length { let reverse = lane.reversing
+        let next: Int, wrap: Bool
+        if edge + 1 < path.edges.count { (next, wrap) = (edge + 1, false) } else if path.loops { (next, wrap) = (0, true) } else { break }
+        let arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0)
+        if dt != nil, !face(arriving) { break }
+        if wrap { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { edge = next }
+        (s, shift) = (0, dt != nil && reverse != lane.reversing)
+        if shift { break }
+        continue }
       let target = facing(s)
-      if h != target { let angle = h.turn(to: target)
-        if abs(angle) > maximum + 1e-9 { yaw = atan2(h.dy, h.dx) + min(maximum, max(-maximum, angle)) } }
+      if dt != nil, dir != target, !face(target) { break }
+      let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
+      (s, distance, moved, budget) = (s + step, distance + step, moved + step, max(0, budget - step * k))
+      if dt != nil { dir = facing(s) }
+      guard step == room else { break } }
+    yaw = nil
+    if let dt { let natural = facing(s)
+      if dir != natural { yaw = atan2(dir.dy, dir.dx) }
       speed = finished || shift ? 0 : moved / dt
     } }
   mutating func advance(toward limit: CityTrafficControl.Limit, dt: TimeInterval, grip: CGFloat = 1) {
