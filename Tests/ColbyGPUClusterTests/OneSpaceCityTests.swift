@@ -113,7 +113,7 @@ import simd
             // The kaiju starts at home; lure him to the machine farthest from there, so he crosses streets.
             city.beat()
             guard let start = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }).map({ w.movers.bodies[$0].at }) else { return XCTFail("no giant to follow") }
-            let plots = Dictionary(uniqueKeysWithValues: city.scape.plots.map { ($0.node.name, $0.footprint) })
+            let plots = Dictionary(city.scape.plots.map { ($0.node.name, $0.footprint) }, uniquingKeysWith: { a, _ in a })
             let nodes = city.snapshot.nodes.filter { $0.kind != .cpu }
             func reach(_ node: ClusterNode) -> Float { guard let f = plots[node.name] else { return 0 }; return simd_distance(SIMD2(Float(f.midX), Float(f.midY)), SIMD2(start.x, start.y)) }
             guard let node = nodes.max(by: { reach($0) < reach($1) }) ?? nodes.first ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
