@@ -17,14 +17,18 @@ final class RefugeTests: XCTestCase {
         for _ in 0..<60 { step(w, box, input); step(quiet, calm, input) }
         func up() -> [Int] { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) } }
         func guests() -> Int { up().filter { RoofView.roof(c.goal[$0]) != Int(c.home[$0]) }.count }
-        XCTAssertEqual(guests(), 0); let before = up().count, door = w.spots[w.staff[6].door].at; var most = 0, more = 0, wrong = 0, crouched = 0, visiting = 0
+        XCTAssertEqual(guests(), 0); let before = up().count, door = w.spots[w.staff[6].door].at; var most = 0, wrong = 0, crouched = 0, visiting = 0
+        // Everyone who came up counts, also those the horde has caught up there since.
+        struct Arrivals { var up: Set<Int> = [], count = 0
+            mutating func look(_ w: CrowdWorld) { let c = w.store.columns, now = Set((0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) }); count += now.subtracting(up).count; up = now } }
+        var there = Arrivals(), same = Arrivals(); there.look(w); same.look(quiet); there.count = 0; same.count = 0
         for k in 0..<900 { step(w, box, k == 0 ? SimInput(truth: t, cues: [.outbreak(at: door, count: 60)]) : input); let now = up(); most = max(most, now.count)
-            step(quiet, calm, input); more = max(more, now.count - quiet.residency().reduce(0) { $0 + $1.roof }); visiting = max(visiting, guests())
+            step(quiet, calm, input); there.look(w); same.look(quiet); visiting = max(visiting, guests())
             var places = Set<UInt32>(); for i in now where c.seat[i] <= Seat.last { if !places.insert(UInt32(c.goal[i]) << 16 | UInt32(c.seat[i])).inserted { wrong += 1 } }
             crouched = max(crouched, now.filter { c.posture[$0] == .seated }.count)
             if w.residency().contains(where: { $0.residents != 40 || $0.inside + $0.outside != 40 }) { wrong += 1 } }
-        print("REFUGE \(before) up before, \(most) at most, \(more) more than without the fight, \(visiting) on others' roofs, \(crouched) down low, \(w.life.tally)")
-        XCTAssertGreaterThan(more, 10); XCTAssertGreaterThan(visiting, 3); XCTAssertGreaterThan(crouched, 3); XCTAssertEqual(wrong, 0)
+        print("REFUGE \(before) up before, \(most) at most, \(there.count) came up, \(same.count) without the fight, \(visiting) on others' roofs, \(crouched) down low, \(w.life.tally)")
+        XCTAssertGreaterThan(there.count, same.count + 10, "\(there.count) came up in the fight, \(same.count) without"); XCTAssertGreaterThan(visiting, 3); XCTAssertGreaterThan(crouched, 3); XCTAssertEqual(wrong, 0)
         step(w, box, SimInput(truth: t, cues: [.calm])); for _ in 0..<3600 { step(w, box, input) }
         XCTAssertEqual(guests(), 0, "still hiding two minutes after"); XCTAssertEqual(w.residency().reduce(0) { $0 + $1.residents }, 1600)
     }
