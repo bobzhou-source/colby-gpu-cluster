@@ -8,7 +8,7 @@ enum Act: UInt8 { case none, windup, recover, grabbing, held, stagger, reload, s
 struct Mind {
     /// Where a soldier belongs. `turned`: already counted among the turned. `cover`: something solid shields the crouching.
     var post = SIMD2<Float>.zero, turned: UInt8 = 0, cover: UInt8 = 0
-    /// Bits 0-5 lost parts, bits 8-11 how bloody: what the picture gets. The others are the fight's own, see below.
+    /// Bits 0-5 lost parts, bits 8-11 how bloody, bits 12-14 how far eaten: what the picture gets. The others are the fight's own, see below.
     var marks: UInt16 = 0
     var generation: UInt32 = 0, target: Int32 = -1, targetGeneration: UInt32 = 0
     /// Steps left lying down; squad slot; ragdoll slot.
@@ -18,9 +18,9 @@ struct Mind {
     var heat: UInt8 = 0, suppression: UInt8 = 0, grip: UInt8 = 0, side: UInt8 = 0
     var stoop: UInt8 = 0, burst: UInt8 = 0
 
-    static let shown: UInt16 = 0x0F3F, arms = Part.leftArm.mark | Part.rightArm.mark, legs = Part.leftLeg.mark | Part.rightLeg.mark
+    static let shown: UInt16 = 0x7F3F, arms = Part.leftArm.mark | Part.rightArm.mark, legs = Part.leftLeg.mark | Part.rightLeg.mark
     /// A leg that hurts; pulled down; already brought to safety once.
-    static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 12
+    static let lame: UInt16 = 1 << 6, pinned: UInt16 = 1 << 7, helped: UInt16 = 1 << 15
     @inline(__always) func has(_ m: UInt16) -> Bool { marks & m != 0 }
     @inline(__always) mutating func bleed(_ n: Int) { let b = min(15, Int(marks >> 8 & 15) + n); marks = marks & ~0x0F00 | UInt16(b) << 8 }
 }
