@@ -132,6 +132,13 @@ final class MoversTests: XCTestCase {
             if kind == .foot { XCTAssertGreaterThan(w.life.tally.shots, 5) } else { XCTAssertEqual(w.life.tally.shots, 0) } }
     }
 
+    func testABlastBreaksTheGlassAndLaterItIsWholeAgain() {
+        let w = field(), t = Truth(), near = car(900, [60, 40, 0], still: true), far = car(901, [80, 40, 0], still: true); w.drive([near, far], over: 0); w.step(.init(truth: t))
+        w.life.blast(w, at: [60, 41, 0], radius: 7, strength: 8); w.step(.init(truth: t)); w.step(.init(truth: t))
+        XCTAssertEqual(Array(w.road.cars.keys), [900]); XCTAssertEqual(w.road.cars[900]?[0], .broken); XCTAssertEqual(w.road.cars[900]?.isFlat, false)
+        for _ in 0..<(Int(Movers.mended) + 10) { w.step(.init(truth: t)) }; XCTAssertTrue(w.road.cars.isEmpty)
+    }
+
     func testADriverHonksAtPeopleWhoStandInTheRoad() {
         let w = field(); var honked = false, waited = 0
         for k in 0..<6 { let id = w.spawn(.rifle, near: [63, 39 + Float(k) * 0.35, 0], spread: 0.1)!; w.store.columns.flags[Int(id.index)].insert(.holding) }

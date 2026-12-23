@@ -48,6 +48,12 @@ import simd
                     let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; found += ("\ninside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
         let news = "ONE ten minutes: \(cars.count) cars went \(went), \(free) with nobody about, waited at most \(waited) s for people \(causes), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)"; print(news)
         XCTAssertGreaterThan(went, free * 0.6, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
+        // What it costs: in turns of a second with everything that moves and without, first on an ordinary day, then with a horde about.
+        for horde in [0, 300] { var ms: [[Double]] = [[], []]
+            for k in 0..<horde { let s = ground.streets[k % ground.streets.count]; w.spawn(.zombie, near: s, spread: 8) }
+            for n in 0..<3600 { let off = n / 30 & 1, cars = off == 1 ? [] : feed.movers; if n % 3 == 0 { w.drive(cars, over: 0.1) }; let t = ContinuousClock().measure { w.step(.init(truth: truth)) }; if n % 30 > 3 { ms[off].append(Double(t.components.attoseconds) * 1e-15) } }
+            let m = ms.map { $0.sorted() }; func at(_ a: [Double], _ q: Double) -> String { String(format: "%.2f", a[Int(Double(a.count) * q)]) }
+            print("ONE cost, \(w.life.tally.horde) of the horde, \(w.movers.count) movers or none: median \(at(m[0], 0.5)) or \(at(m[1], 0.5)) ms, p95 \(at(m[0], 0.95)) or \(at(m[1], 0.95)), mean \(m[0].reduce(0, +) / Double(m[0].count)) or \(m[1].reduce(0, +) / Double(m[1].count)); \(w.movers.tally)") }
     }
 
     /// TEST SCENARIO, NOT CLUSTER DATA. Pictures: a street of an ordinary day, a car that an outbreak invented here has caught, a giant called for the picture.

@@ -202,6 +202,7 @@ extension Life {
     func blast(_ w: CrowdWorld, at p: SIMD3<Float>, radius: Float, strength: Float) {
         w.impulse(at: p, radius: radius, strength: strength)
         let f = w.frame, c = f.c, middle = SIMD2(p.x, p.y), reach = min(3.5, radius * 0.5), most = min(strength, 4) * 130
+        w.movers.shake(p, reach, most)
         f.grid.near(middle, reach) { j in
             let d = c.place[j] - middle, l = simd_length(d)
             guard c.flags[j].contains(.alive), minds[j].generation == c.generation[j], Self.isPerson(c.kind[j]), l < reach, c.posture[j] != .dead, c.posture[j] != .working, abs(c.height[j] - p.z) < 2 else { return true }

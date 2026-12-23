@@ -428,6 +428,13 @@ final class Movers {
     func hit(_ k: Int, _ at: SIMD3<Float>, _ damage: Float, isGlass: Bool) { guard bodies[k].isCar else { return }
         bodies[k].blows += Int32(damage / 12); if isGlass { let side = bodies[k].local(SIMD2(at.x, at.y)).y > 0 ? 0 : 1; bodies[k].wear[side] = bodies[k].wear[side] == .whole ? .cracked : .broken } }
 
+    /// A blast near by dents them and breaks the glass on that side. The tires hold: nobody at the wheel is stranded by it.
+    func shake(_ p: SIMD3<Float>, _ reach: Float, _ most: Float) {
+        for k in 0..<count where bodies[k].isCar && abs(bodies[k].at.z - p.z) < 1.5 { let b = bodies[k], l = b.local(SIMD2(p.x, p.y)), d = simd_length(simd_max(simd_abs(l) - b.half, .zero)); guard d < reach else { continue }
+            let force = most * (1 - d / reach); guard force > 60 else { continue }
+            bodies[k].blows = max(b.blows, min(Self.flat, b.blows + Int32(force / 2))); let side = l.y > 0 ? 0 : 1
+            bodies[k].wear[side] = force > 250 || b.wear[side] != .whole ? .broken : .cracked } }
+
     // MARK: Told to the app, and to the hash
 
     func news() -> RoadNews { var r = RoadNews()
