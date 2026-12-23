@@ -31,7 +31,7 @@ import simd
         let out = URL(fileURLWithPath: folder), seconds = Double(ProcessInfo.processInfo.environment["CGC_BATTLE_SECONDS"] ?? "") ?? 40
         let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))
         let stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
-        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape), old = CityWorldSimulation(), start = snapshot.generatedAt
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape), start = snapshot.generatedAt; var old = CityWorldSimulation(), lies: CitySnowSnapshot?, lift: CGFloat = 0
         old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
         let blocks = Self.idle.compactMap { job in scape.blocks.first { $0.node.name == job.node } }
         XCTAssertEqual(blocks.count, Self.idle.count)
@@ -93,11 +93,19 @@ import simd
             for p in seen { let both = min(close(sick, p).count, close(armed, p).count), crush = close(sick, p, 1.5).count + close(lying, p, 1.5).count, bodies = close(lying, p).count
                 let score = Float(min(12, close(seen, p).count) + 4 * min(12, both) - 3 * max(0, crush - 4)) - 1.5 * Float(bodies); if score > best?.score ?? -.infinity { best = (p, score) } }
             guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = there.reduce(.zero, +) / Float(there.count)
-            mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)) }
-        func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
+            mid = CGPoint(x: CGFloat(new.x), y: CGFloat(new.y)); lift = 0 }
+        /// Turns to a window that is about to burst with the infected at it, one that nothing hides: further up for choice, where they hang on the wall. The fight goes on until there is one, half a minute at most.
+        func aimAtWindow(_ t: inout Double) { guard let w = crowd else { return }; let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz)), until = t + 30; var best: (at: SIMD3<Float>, score: Float, said: String)?
+            func clear(_ p: SIMD3<Float>) -> Bool { w.frame.solids.trace(from: p, to: p + eye * 60) == nil }
+            while t < until { for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car == 0, s.stage == .pounded, s.look == .cracked, s.work > Windows.burst - 25, s.fists > 1, clear(s.site.point(0.35, 0, 0.3)), clear(s.site.point(0.9, 0, 0.3)) else { continue }
+                    let places = s.high ? (0..<3).filter { s.seats & 1 << $0 != 0 }.map { Windows.place(s.site, s.side, $0) }.filter { clear(SIMD3($0.x, $0.y, $0.z + 0.35)) }.count : 1, score = Float(places) + (s.high ? 3 : 0) + Float(min(3, s.fists)) + Float(s.crew) / 5
+                    if score > best?.score ?? 0 { best = (s.site.pane.at, score, "\(s.high ? "high" : "low"), \(s.fists) at it, \(places) places seen") } }
+                if let best, best.score > 5 || t > until - 20 { break }; t += 1.0 / 30; advance(to: t) }
+            if let best { mid = CGPoint(x: CGFloat(best.at.x), y: CGFloat(best.at.y)); lift = CGFloat(best.at.z) - 0.6; print("BATTLE window shot at \(best.at) at \(t) s: \(best.said); \(w.windows.tally)") } else { print("BATTLE no window to film; \(w.windows.tally)"); aim() } }
+        func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - (at.y - lift * IsoProjection.fz) * zoom))
         let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
                                          content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-        var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
+        var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true; request.snow = lies
         return (camera, try XCTUnwrap(CityGroundPlate.render(request))) }
         var (camera, plate) = try look(zoom)
         func moment(_ t: Double) -> (EngineScene, CityEngineFeed.Input) {
@@ -106,14 +114,22 @@ import simd
                                 ground: plate, camera: camera, band: ZoomBand(scale: camera.scale), viewport: size, scale: scale, selected: nil, tip: nil),
                     .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: zoom * scale, pulse: pulse)) }
 
+        /// Draws the same moment until the picture stands still: bricks load and levels are planned on their own time, and a cut has none.
+        func stand(_ t: Double, _ name: String) { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); var n = 0, left = (stage.world as? EngineRenderer)?.unsettled ?? "no renderer"
+            while n < 600 { n += 1; _ = stage.image(scene, time: t); if let r = stage.world as? EngineRenderer { left = r.unsettled; if r.isSettled && n > 2 { break } }; usleep(30_000) }
+            _ = stage.image(scene, time: t); print("BATTLE \(name) settled after \(n) pictures; left: \(left)") }
+
         /// The fight goes on under other skies, a second and a half each, seen from the street and from close by.
         func stills(after: Double, _ skies: Set<String>) throws { var t = from + after
-            for (sky, day, air) in [("day", 0.5, nil), ("night", 0.0, nil), ("rain", 0.42, \Sky.rain), ("snow", 0.44, \Sky.snowfall)] as [(String, Double, WritableKeyPath<Sky, Float>?)] where skies.contains(sky) { sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
+            for (sky, day, air) in [("day", 0.5, nil), ("night", 0.0, nil), ("rain", 0.42, \Sky.rain), ("snow", 0.44, \Sky.snowfall)] as [(String, Double, WritableKeyPath<Sky, Float>?)] where skies.contains(sky) { try CityPalette.$pinnedDayOfYear.withValue(sky == "snow" ? 20 : CityPalette.midsummer) { sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
+                // Snow falls on the twentieth of January, on what has fallen since November: bare trees, and roofs and ground under it.
+                if sky == "snow" { old = CityWorldSimulation(); old.reconcile(scape: scape, date: start + t - 60, reduceMotion: false, observation: snapshot.fixtureObservation()); var f: CityFrameState?; for i in 0...240 { f = old.frame(scape: scape, staticPaths: paths, date: start + t - 60 + Double(i) / 4, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: false) }
+                    if let f { lies = CitySnowSnapshot(f.directives.world.field); print("BATTLE winter: \(f.atmosphere.snowCover) of the ground under snow, plate \(lies == nil ? "bare" : "white")") } }
                 for close in [CGFloat(1.6), 3.4] { aim(); (camera, plate) = try look(close)
                     for n in 1...22 { t += 1.0 / 15; try autoreleasepool { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); advance(to: t - 1.0 / 30); advance(to: t)
                         stage.apply(feeder.take().map { if case .sky(var s) = $0, let air { s[keyPath: air] = 0.9; if air == \.rain { s.wet = 0.9; s.overcast = 0.8 } else { s.snow = 0.9 }; return .sky(s) }; return $0 })
                         if n == 22 { for _ in 0..<50 { _ = stage.image(scene, time: t); usleep(30_000) }; let picture = try XCTUnwrap(stage.image(scene, time: t)), file = "\(name)-\(sky)-\(close < 2 ? "street" : "close").png"
-                            print("BATTLE still \(file) at \(mid): \(hot.count) wounds in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } }
+                            print("BATTLE still \(file) at \(mid): \(hot.count) wounds in the last second, \(wounds) wounds so far, \((stage.world as? EngineRenderer)?.gore.counts as Any), \(Self.redness(picture)) pixels of blood"); try CityRenderHarness.save(Self.stamped(picture), to: out.appendingPathComponent(file)) } } } } } } }
 
         /// Four stills at the closest zoom, by day, 1840 wide: a soldier, a civilian, a feeding zombie and one that lost an arm. Set CGC_BATTLE_MOMENTS.
         /// Whoever has nobody in front and few others within 1.5 units is tried first. The finished picture decides: drawn alone, the figure must be in
@@ -169,15 +185,15 @@ import simd
 
         // Models nobody has seen before are still being built: the film waits for them.
         if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] == "only" { try momentStills(from, until: from + 60); return }
-        do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
+        do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); var n = 0; while n < 600 { n += 1; _ = stage.image(scene, time: from); if (stage.world as? EngineRenderer)?.isSettled == true, n > 2 { break }; usleep(30_000) }; print("BATTLE start settled after \(n) pictures") }
         let wanted = ProcessInfo.processInfo.environment["CGC_BATTLE_STILLS"]; if wanted == "first" { try stills(after: 0, ["day", "snow"]); return }
-        aim(); (camera, plate) = try look(zoom); do { let (scene, input) = moment(from); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: from); usleep(30_000) } }
+        aim(); (camera, plate) = try look(zoom); stand(from, "first view"); var skipped = 0.0
         if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
         let film = try Film(out.appendingPathComponent("\(name)-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
-        for n in 0..<Int(seconds * 30) { let t = from + Double(n) / 30; try autoreleasepool {
-            // Each view stands still. The next one is a cut to wherever the fight is by then.
+        for n in 0..<Int(seconds * 30) { var t = from + skipped + Double(n) / 30; try autoreleasepool {
+            // Each view stands still. The next one is a cut to wherever the fight is by then; the second one waits for a window about to burst.
             let part = views[n * views.count / Int(seconds * 30)], cut = n > 0 && part != views[(n - 1) * views.count / Int(seconds * 30)]
-            if cut { zoom = part; aim(); (camera, plate) = try look(zoom); let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
+            if cut { zoom = part; if part == views[1], views.count > 2 { let at = t; aimAtWindow(&t); skipped += t - at } else { aim() }; (camera, plate) = try look(zoom); stand(t, "view at \(zoom)") }
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
             advance(to: t + 1.0 / 30)
             let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
@@ -192,8 +208,8 @@ import simd
                 print("BATTLE at \(Int(t)) s: \(armed.count) soldiers about \(middle), looking at \(mid), \(w.life.tally)") }
             if n % 60 == 45 { try CityRenderHarness.save(marked, to: out.appendingPathComponent("\(name)-\(Double(n) / 30).png")) } } }
         if let passes = EngineStage.passes { print("BATTLE COST GPU ms a frame at zoom \(zoom): \(passes)"); PassClock.shared = nil }
-        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from + seconds, until: from + seconds + 60) }
-        if wanted != nil { try stills(after: seconds, ["day", "night", "rain", "snow"]) }
+        if ProcessInfo.processInfo.environment["CGC_BATTLE_MOMENTS"] != nil { try momentStills(from + seconds + skipped, until: from + seconds + skipped + 60) }
+        if wanted != nil { try stills(after: seconds + skipped, ["day", "night", "rain", "snow"]) }
         steps.sort()
         let end = life.report()
         print(String(format: "BATTLE (invented jobs) on the live city: %d people before, %d bodies after; %d wall edits in %.0f s; one step with bricks and rows, two threads: median %.2f p95 %.2f worst %.2f ms",

@@ -69,7 +69,7 @@ public final class Gore: @unchecked Sendable {
     /// For tests and logs.
     var counts: (bits: [Int], stains: Int) { ((0..<3).map { min(heads[$0] - tails[$0], Self.bits[$0]) }, min(stainHead, Self.stains)) }
     /// Stains in the layer as far as the last finished frame knows, and how many have been painted; guarded by `lock`.
-    private var laidDone = 0, paintedTotal = 0
+    private var laidDone = 0, paintedTotal = 0, paintedWhole = 0
     var strength: Float { fade }
     var bytes: Int { (flying?.length ?? 0) + (lying?.length ?? 0) }
     var keptBytes: Int { (kept?.colour.allocatedSize ?? 0) + (kept?.birth.allocatedSize ?? 0) }
@@ -110,7 +110,7 @@ public final class Gore: @unchecked Sendable {
     func isMoving(_ time: Double) -> Bool { if lock.withLock({ !waiting.isEmpty }) { return true }; return isLive && (time < until || time > last + Self.lasting) }
     /// Bits are gone in seconds anyway. Stains stay: nobody could make them again.
     func sleep() { lock.withLock { waiting = []; fresh = []; eye = nil }; pending = []; lights = []; kept = nil; if stainHead == 0 { forget() } else { flying = nil; tails = heads; ends = [[], [], []]; drawnAt = nil } }
-    private func forget() { (flying, lying, heads, tails, stainHead, ends, isLive, wash, fade, drawnAt) = (nil, nil, [0, 0, 0], [0, 0, 0], 0, [[], [], []], false, 0, 0, nil); (kept, laidDone, paintedTotal, growing) = (nil, 0, 0, 0) }
+    private func forget() { (flying, lying, heads, tails, stainHead, ends, isLive, wash, fade, drawnAt) = (nil, nil, [0, 0, 0], [0, 0, 0], 0, [[], [], []], false, 0, 0, nil); (kept, laidDone, paintedTotal, paintedWhole, growing) = (nil, 0, 0, 0, 0) }
 
     /// Lets the newest throws fly and land. Before anything of this frame is drawn. `pixel`: projected units.
     func land(_ c: PassContext, pixel: Float, _ block: FrameArena.Block) {
@@ -148,7 +148,8 @@ public final class Gore: @unchecked Sendable {
 
     /// Paints what landed since the last frame into the kept layer, and everything that lies on tiles that were traced anew. `size`: samples of the torus the layer lies on, `from..<to` those under the view.
     func keep(_ c: PassContext, size: SIMD2<Int>, from: SIMD2<Int>, to: SIMD2<Int>, traced: [SIMD2<Int>], anew: Bool, _ block: FrameArena.Block) { guard isLive, let lying, stainHead > 0 else { return }
-        let side = Int(c.frame.origin.z), w = size.x / side, h = size.y / side, now = Float(c.time - epoch), snow = Int(c.sky.snow * 8); var all = anew || kept == nil || kept!.colour.width != w || kept!.colour.height != h || snow != soaked || now - base.x > 1200 || wash - base.y > 1200
+        let written = Int(lying.contents().advanced(by: Self.stains * Self.stainBytes + 4096 * 4).assumingMemoryBound(to: UInt32.self).pointee)
+        let side = Int(c.frame.origin.z), w = size.x / side, h = size.y / side, now = Float(c.time - epoch), snow = Int(c.sky.snow * 8); let lapped = written > Self.stains && written - paintedWhole >= 200; var all = anew || lapped || kept == nil || kept!.colour.width != w || kept!.colour.height != h || snow != soaked || now - base.x > 1200 || wash - base.y > 1200
         if kept == nil || kept!.colour.width != w || kept!.colour.height != h { func made(_ f: MTLPixelFormat) -> MTLTexture? { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; return device.makeTexture(descriptor: d) }
             guard let a = made(.rgba8Unorm), let b = made(.rg16Float) else { kept = nil; return }; kept = (a, b); all = true }
         // The counter is read directly: the GPU has written the marks this render pass will read, even if the handler has not run yet.
@@ -158,12 +159,11 @@ public final class Gore: @unchecked Sendable {
         for y in a.y / size.y...(b.y - 1) / size.y { for x in a.x / size.x...(b.x - 1) / size.x { let origin = SIMD2(x, y) &* size, lo = pointwiseMax(a, origin) &- origin, hi = pointwiseMin(b, origin &+ size) &- origin; guard hi.x > lo.x, hi.y > lo.y else { continue }
             var F = c.frame; F.origin.x = Int32(origin.x); F.origin.y = Int32(origin.y); pieces.append((origin, lo, hi, F)) } }
         let origins = pieces.map(\.origin); if let was = viewWas, was.origin != origins || abs(from.x - was.from.x) > was.span.x / 2 || abs(from.y - was.from.y) > was.span.y / 2 { all = true }; viewWas = (origins, from, to &- from)
-        let written = Int(lying.contents().advanced(by: Self.stains * Self.stainBytes + 4096 * 4).assumingMemoryBound(to: UInt32.self).pointee)
-        let total = max(lock.withLock { laidDone }, written), new = all ? 0 : min(Self.stains, max(0, total - paintedTotal)), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
+        let total = max(lock.withLock { laidDone }, written), coming = min(256, max(0, stainHead - total)), new = all ? 0 : min(Self.stains, max(0, total - paintedTotal)), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
         // What spreads is served in turns, eight in a quarter of a second.
         var turns: [(Int, Double)] = []; if !all, before < growing { turn += min(8, max(0, (c.time - before) * 32)); if c.time >= growing { turn = 8 }; while turn >= 1 { turn -= 1; let k = served.indices.min { served[$0] < served[$1] }!; turns.append((k, served[k])); served[k] = c.time } }
         guard all || !stale.isEmpty || new > 0 || !turns.isEmpty, let kept else { return }
-        if all { (base, soaked, served) = (SIMD2(now - 200, wash - 200), snow, .init(repeating: c.time, count: 8)) }; paintedTotal = total
+        if all { paintedWhole = total; (base, soaked, served) = (SIMD2(now - 200, wash - 200), snow, .init(repeating: c.time, count: 8)) }; paintedTotal = total
         let d = MTLRenderPassDescriptor(); for (i, t) in [kept.colour, kept.birth].enumerated() { d.colorAttachments[i].texture = t; d.colorAttachments[i].loadAction = all ? .clear : .load; d.colorAttachments[i].storeAction = .store }
         guard let e = c.commands.render("gore keep", d) else { return }
         // The view lies on the torus in up to four pieces; all of them paint the same torus-sized layer.
@@ -171,14 +171,15 @@ public final class Gore: @unchecked Sendable {
         func use(_ p: (origin: SIMD2<Int>, lo: SIMD2<Int>, hi: SIMD2<Int>, frame: FrameConstants)) { var F = p.frame; e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setScissorRect(MTLScissorRect(x: p.lo.x / side, y: p.lo.y / side, width: (p.hi.x - p.lo.x) / side, height: (p.hi.y - p.lo.y) / side)) }
         func paint(_ mode: Float, since: Double, group: Int = 0, count: Int) { guard count > 0 else { return }; see.span = SIMD4(Float(since - epoch), base.x, base.y, mode); see.ring = SIMD4(UInt32(total) % 8000, UInt32(Self.stains), UInt32(group), UInt32(count)); e.setVertexBuffer(lying, offset: 0, index: 3)
             e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setFragmentBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count) }
-        let lain = min(total, Self.stains)
+        let lain = min(total, Self.stains); func turnsNow() { let at = served.map { Float($0 - epoch) }; e.setVertexBytes(at, length: 32, index: 6) }; turnsNow()
+        func everything() { paint(2, since: c.time, count: lain); paint(3, since: c.time, count: coming) }
         e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.rays, offset: 0, index: 5); c.use(e); e.setRenderPipelineState(staining)
-        for p in pieces { use(p); if all { paint(2, since: c.time, count: lain); continue }; paint(0, since: before, count: new); for (k, since) in turns { paint(1, since: since, group: k, count: Self.stains / 8) } }
-        // A tile traced anew starts afresh: wiped and painted with everything that lies on it, in every piece, so no mark is ever laid twice.
+        for p in pieces { use(p); if all { everything(); continue }; paint(0, since: before, count: new); for (k, since) in turns { paint(1, since: since, group: k, count: Self.stains / 8) } }
+        // A tile traced anew starts afresh: wiped and painted with everything that lies on it. Only as part of the piece it is in: in another piece the same tile stands for a place a whole torus away, and the blood shed there would fill it up to its four straight edges.
         let tiles = size / 16, tw = max(1, 16 / side)
-        for t in stale { let tx = ((t.x % tiles.x + tiles.x) % tiles.x) * tw, ty = ((t.y % tiles.y + tiles.y) % tiles.y) * tw
+        for t in stale { guard let p = pieces.first(where: { let at = t &* 16 &- $0.origin; return at.x >= $0.lo.x && at.y >= $0.lo.y && at.x < $0.hi.x && at.y < $0.hi.y }) else { continue }; let tx = ((t.x % tiles.x + tiles.x) % tiles.x) * tw, ty = ((t.y % tiles.y + tiles.y) % tiles.y) * tw
             e.setScissorRect(MTLScissorRect(x: tx, y: ty, width: tw, height: tw)); e.setRenderPipelineState(wiping); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4); e.setRenderPipelineState(staining)
-            for p in pieces { var F = p.frame; e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); paint(2, since: c.time, count: lain) } }
+            var F = p.frame; e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); everything() }
         e.endEncoding() }
     /// The stains and the light of shots, on the lit picture and the water, under the people.
     func paint(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { guard isLive else { return }; bind(c, e, table)
