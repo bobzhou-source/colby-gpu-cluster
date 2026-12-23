@@ -61,13 +61,15 @@ public final class Gore: @unchecked Sendable {
     // Stains as they lie under the view, each painted once: colour, and when it fell. Rows of the ring that may still land, and until when; when each eighth of the growing ones was last served.
     private var pending: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: UInt32)] = [], lights: [(at: SIMD3<Float>, born: Double, life: Double, reach: Float, colour: SIMD4<Float>, strength: Float)] = [], shown: [GoreL] = []
     private struct GoreL { var from, colour: SIMD4<Float>; var r: Float; var pad = SIMD3<Float>.zero }
-    private var kept: (colour: MTLTexture, birth: MTLTexture)?, landings: [(count: Int, until: Double)] = [], paintedAt = 0.0, served = [Double](repeating: 0, count: 8), turn = 0.0, growing = 0.0, base = SIMD2<Float>.zero, soaked = -1
+    private var kept: (colour: MTLTexture, birth: MTLTexture)?, paintedAt = 0.0, served = [Double](repeating: 0, count: 8), turn = 0.0, growing = 0.0, base = SIMD2<Float>.zero, soaked = -1
     /// Where the last picture looked, in projected units: what flies elsewhere is not worth a bit. Guarded by `lock`.
     private var eye: (low: SIMD2<Float>, high: SIMD2<Float>)?
     /// Something to draw, now or soon.
     private(set) var isLive = false
     /// For tests and logs.
     var counts: (bits: [Int], stains: Int) { ((0..<3).map { min(heads[$0] - tails[$0], Self.bits[$0]) }, min(stainHead, Self.stains)) }
+    /// Stains in the layer as far as the last finished frame knows, and how many have been painted; guarded by `lock`.
+    private var laidDone = 0, paintedTotal = 0
     var strength: Float { fade }
     var bytes: Int { (flying?.length ?? 0) + (lying?.length ?? 0) }
     var keptBytes: Int { (kept?.colour.allocatedSize ?? 0) + (kept?.birth.allocatedSize ?? 0) }
@@ -105,7 +107,7 @@ public final class Gore: @unchecked Sendable {
     func isMoving(_ time: Double) -> Bool { if lock.withLock({ !waiting.isEmpty }) { return true }; return isLive && (time < until || time > last + Self.lasting) }
     /// Bits are gone in seconds anyway. Stains stay: nobody could make them again.
     func sleep() { lock.withLock { waiting = []; fresh = []; eye = nil }; pending = []; lights = []; kept = nil; if stainHead == 0 { forget() } else { flying = nil; tails = heads; ends = [[], [], []]; drawnAt = nil } }
-    private func forget() { (flying, lying, heads, tails, stainHead, ends, isLive, wash, fade, drawnAt) = (nil, nil, [0, 0, 0], [0, 0, 0], 0, [[], [], []], false, 0, 0, nil); (kept, landings, growing) = (nil, [], 0) }
+    private func forget() { (flying, lying, heads, tails, stainHead, ends, isLive, wash, fade, drawnAt) = (nil, nil, [0, 0, 0], [0, 0, 0], 0, [[], [], []], false, 0, 0, nil); (kept, laidDone, paintedTotal, growing) = (nil, 0, 0, 0) }
 
     /// Lets the newest throws fly and land. Before anything of this frame is drawn. `pixel`: projected units.
     func land(_ c: PassContext, pixel: Float, _ block: FrameArena.Block) {
@@ -117,17 +119,19 @@ public final class Gore: @unchecked Sendable {
         view = View(time: SIMD4(Float(c.time - epoch), wash, fade, c.sky.night), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), pixel, max(pixel, c.frame.cam.w)), air: SIMD4(c.sky.snow, c.sky.wind.x, c.sky.wind.y, c.sky.wet))
         for r in 0..<3 { while let e = ends[r].first, e.at < c.time { tails[r] = e.head; ends[r].removeFirst() } }
         guard !new.isEmpty else { return }
-        if flying == nil { flying = device.makeBuffer(length: Self.bits.reduce(0, +) * Self.bitBytes, options: .storageModePrivate); tails = heads }; if lying == nil { lying = device.makeBuffer(length: Self.stains * Self.stainBytes + Self.patchBytes, options: .storageModePrivate)
+        if flying == nil { flying = device.makeBuffer(length: Self.bits.reduce(0, +) * Self.bitBytes, options: .storageModePrivate); tails = heads }; if lying == nil { lying = device.makeBuffer(length: Self.stains * Self.stainBytes + Self.patchBytes, options: .storageModeShared)
             if let lying, let b = c.commands.makeBlitCommandEncoder() { b.fill(buffer: lying, range: 0..<lying.length, value: 0); b.endEncoding() } }
         guard let flying, let lying else { return }
         var list: [GoreThrow] = []; list.reserveCapacity(new.count); var room = Self.bits, bed = Self.stains
         for (t, at) in new { var t = t; let r = t.bit.ring, n = t.bit == .lay ? 0 : min(Int(t.ring.y), room[r], Self.perThrow), m = min(Int(t.ring.w), bed, Self.perThrow); guard n + m > 0 else { continue }
-            if m > 0 { landings.append((m, at + 3.4)); growing = max(growing, at + 18) }
+            if m > 0 { growing = max(growing, at + 18) }
             room[r] -= n; bed -= m; t.at.w = Float(at - epoch); t.ring = SIMD4(UInt32(heads[r] % Self.bits[r]), UInt32(n), UInt32(stainHead % Self.stains), UInt32(m)); heads[r] += n; stainHead += m
             if n > 0 { ends[r].append((heads[r], at + Double(max(t.looks.z, t.bit == .drop ? 1.9 : 0)))); tails[r] = max(tails[r], heads[r] - Self.bits[r]) }; list.append(t) }
         guard !list.isEmpty, let e = c.commands.compute("gore land") else { return }
         var F = c.frame; let l = block.put(list); e.setComputePipelineState(landing); c.use(e); e.setBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(flying, offset: 0, index: 2); e.setBuffer(lying, offset: 0, index: 3)
-        e.setBuffer(l.0, offset: l.1, index: 4); e.setBuffer(lying, offset: Self.stains * Self.stainBytes, index: 6); e.setBytes(&view, length: MemoryLayout<View>.stride, index: 5); e.dispatchThreads(MTLSize(width: Self.perThrow, height: list.count, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding() }
+        e.setBuffer(l.0, offset: l.1, index: 4); e.setBuffer(lying, offset: Self.stains * Self.stainBytes, index: 6); e.setBytes(&view, length: MemoryLayout<View>.stride, index: 5); e.dispatchThreads(MTLSize(width: Self.perThrow, height: list.count, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1)); e.endEncoding()
+        let at = Self.stains * Self.stainBytes + 4096 * 4, done = lying
+        c.commands.addCompletedHandler { [weak self] _ in let p = done.contents().advanced(by: at).assumingMemoryBound(to: UInt32.self).pointee; self?.lock.withLock { self?.laidDone = max(self?.laidDone ?? 0, Int(p)) } } }
 
     private func bind(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { c.use(e); var F = c.frame
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1)
@@ -144,21 +148,21 @@ public final class Gore: @unchecked Sendable {
         let side = Int(c.frame.origin.z), w = size.x / side, h = size.y / side, now = Float(c.time - epoch), snow = Int(c.sky.snow * 8); var all = anew || kept == nil || kept!.colour.width != w || kept!.colour.height != h || snow != soaked || now - base.x > 1200 || wash - base.y > 1200
         if kept == nil || kept!.colour.width != w || kept!.colour.height != h { func made(_ f: MTLPixelFormat) -> MTLTexture? { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private; return device.makeTexture(descriptor: d) }
             guard let a = made(.rgba8Unorm), let b = made(.rg16Float) else { kept = nil; return }; kept = (a, b); all = true }
-        landings.removeAll { $0.until < paintedAt }; let new = min(Self.stains, landings.reduce(0) { $0 + $1.count }), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
+        let total = lock.withLock { laidDone }, new = all ? 0 : min(Self.stains, max(0, total - paintedTotal)), before = paintedAt, stale = all ? [] : traced; paintedAt = c.time
         // What spreads is served in turns, eight in a quarter of a second.
         var turns: [(Int, Double)] = []; if !all, before < growing { turn += min(8, max(0, (c.time - before) * 32)); if c.time >= growing { turn = 8 }; while turn >= 1 { turn -= 1; let k = served.indices.min { served[$0] < served[$1] }!; turns.append((k, served[k])); served[k] = c.time } }
         guard all || !stale.isEmpty || new > 0 || !turns.isEmpty, let kept else { return }
-        if all { (base, soaked, served) = (SIMD2(now - 200, wash - 200), snow, .init(repeating: c.time, count: 8)) }
+        if all { (base, soaked, served) = (SIMD2(now - 200, wash - 200), snow, .init(repeating: c.time, count: 8)) }; paintedTotal = total
         let d = MTLRenderPassDescriptor(); for (i, t) in [kept.colour, kept.birth].enumerated() { d.colorAttachments[i].texture = t; d.colorAttachments[i].loadAction = all ? .clear : .load; d.colorAttachments[i].storeAction = .store }
         guard let e = c.commands.render("gore keep", d) else { return }; var mask = [UInt8](repeating: 0, count: size.x / 16 * (size.y / 16)); for t in stale { mask[t.y % (size.y / 16) * (size.x / 16) + t.x % (size.x / 16)] = 1 }
-        let (m, wiped) = (block.put(mask), stale.isEmpty ? nil : block.put(stale.map { SIMD2(UInt32($0.x), UInt32($0.y)) })); c.use(e); e.setVertexBuffer(lying, offset: Self.stains * Self.stainBytes + 4096 * 4, index: 8)
+        let (m, wiped) = (block.put(mask), stale.isEmpty ? nil : block.put(stale.map { SIMD2(UInt32($0.x), UInt32($0.y)) })); c.use(e)
         e.setFragmentBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setFragmentBuffer(c.rays, offset: 0, index: 5); e.setVertexBuffer(m.0, offset: m.1, index: 9); e.setFragmentBuffer(m.0, offset: m.1, index: 9)
         // The view lies on the torus in up to four pieces.
         let a = SIMD2(from.x >> 4, from.y >> 4) &* 16, b = (SIMD2(to.x + 15, to.y + 15) / 16) &* 16; var see = view; see.target.x = Float(w); see.target.y = Float(h)
         for y in a.y / size.y...(b.y - 1) / size.y { for x in a.x / size.x...(b.x - 1) / size.x { let origin = SIMD2(x, y) &* size, lo = pointwiseMax(a, origin) &- origin, hi = pointwiseMin(b, origin &+ size) &- origin; guard hi.x > lo.x, hi.y > lo.y else { continue }
             var F = c.frame; F.origin.x = Int32(origin.x); F.origin.y = Int32(origin.y); e.setScissorRect(MTLScissorRect(x: lo.x / side, y: lo.y / side, width: (hi.x - lo.x) / side, height: (hi.y - lo.y) / side))
             e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0)
-            func paint(_ mode: Float, since: Double, group: Int = 0, count: Int) { guard count > 0 else { return }; see.span = SIMD4(Float(since - epoch), base.x, base.y, mode); see.ring = SIMD4(0, UInt32(Self.stains), UInt32(group), UInt32(count)); e.setVertexBuffer(lying, offset: 0, index: 3)
+            func paint(_ mode: Float, since: Double, group: Int = 0, count: Int) { guard count > 0 else { return }; see.span = SIMD4(Float(since - epoch), base.x, base.y, mode); see.ring = SIMD4(UInt32(total) % 8000, UInt32(Self.stains), UInt32(group), UInt32(count)); e.setVertexBuffer(lying, offset: 0, index: 3)
                 e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setFragmentBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count) }
             let lain = min(stainHead, Self.stains)
             if let wiped { e.setRenderPipelineState(wiping); e.setVertexBytes(&see, length: MemoryLayout<View>.stride, index: 4); e.setVertexBuffer(wiped.0, offset: wiped.1, index: 3); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: stale.count) }
