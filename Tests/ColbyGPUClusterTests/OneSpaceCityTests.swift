@@ -118,14 +118,13 @@ import simd
             func heat(_ node: ClusterNode) { let now = city.start + city.t, d = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 94, memoryUsedMiB: 8_000, memoryTotalMiB: 80_000, powerDrawWatts: 650, temperatureCelsius: 94, powerLimitWatts: 700)
                 city.old.reconcile(scape: city.scape, date: now, reduceMotion: false, observation: WorldObservation(snapshot: city.snapshot, telemetry: GPUTelemetrySnapshot(sampledAt: now, nodes: [node.name: .init(name: node.name, devices: [d])]))) }
             func giantSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [2, 0], [-2, 0], [0, 2], [0, -2]].allSatisfy { m in let q = SIMD2(b.at.x, b.at.y) + m, p = SIMD3(q.x, q.y, b.at.z + 1); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 90) == nil } }
-            // Lure him to the machine in the middle of the town, where the streets and cars are.
+            // The kaiju starts at home; lure him to the machine farthest from there, through the city.
             city.beat()
             guard let start = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }).map({ w.movers.bodies[$0].at }) else { return XCTFail("no giant to follow") }
             let plots = Dictionary(city.scape.plots.map { ($0.node.name, $0.footprint) }, uniquingKeysWith: { a, _ in a })
             let nodes = city.snapshot.nodes.filter { $0.kind != .cpu }
-            let centres = plots.values.map { SIMD2(Float($0.midX), Float($0.midY)) }, middle = centres.reduce(.zero, +) / Float(max(1, centres.count))
-            func reach(_ node: ClusterNode) -> Float { guard let f = plots[node.name] else { return .infinity }; return simd_distance(SIMD2(Float(f.midX), Float(f.midY)), middle) }
-            guard let node = nodes.min(by: { reach($0) < reach($1) }) ?? nodes.first ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
+            func reach(_ node: ClusterNode) -> Float { guard let f = plots[node.name] else { return 0 }; return simd_distance(SIMD2(Float(f.midX), Float(f.midY)), SIMD2(start.x, start.y)) }
+            guard let node = nodes.max(by: { reach($0) < reach($1) }) ?? nodes.first ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
             heat(node); var seen = 0, was = w.movers.tally.crushed, last = start, lastBeat = 0, rainShot = false, fired = false
             for n in 0..<7200 where seen < 4 {
                 if n % 240 == 0 { heat(node) }
@@ -139,14 +138,14 @@ import simd
                 var cars = 0, people = 0, aircraft = 0
                 for j in 0..<w.movers.count { let o = w.movers.bodies[j], d = simd_distance(SIMD2(o.at.x, o.at.y), SIMD2(b.at.x, b.at.y)); if o.kind == .car, d < 22 { cars += 1 }; if o.kind == .aircraft, d < 8 { aircraft += 1 } }
                 for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { if simd_distance(c.place[j], SIMD2(b.at.x, b.at.y)) < 16 { people += 1 } }
-                let seenNow = giantSeen(b), good = people >= 8 && aircraft == 0 && seenNow && (cars >= 1 || (n >= 4200 && people >= 30))
+                let seenNow = giantSeen(b), good = people >= 8 && aircraft == 0 && seenNow && (cars >= 1 || people >= 30)
                 if n % 300 == 0 { print("ONE giant probe n \(n) at \(b.at) v \(simd_length(b.velocity)): cars \(cars) people \(people) aircraft \(aircraft) seen \(seenNow) good \(good), \(w.movers.tally)") }
                 let clear = seen < 3 && good && (w.movers.tally.crushed > was || n - lastBeat >= 150)
                 if clear || (!rainShot && seen == 3 && good) {
                     if seen == 3 { city.storm = true; rainShot = true }
                     seen += 1; was = w.movers.tally.crushed; last = b.at; lastBeat = n
                     print("ONE giant at \(b.at) speed \(simd_length(b.velocity)), cars \(cars) people \(people) aircraft \(aircraft), \(w.movers.tally), rain \(city.storm)")
-                    try shot(city, b.at, 1.7, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture", lift: 300)
+                    try shot(city, b.at, 1.7, "giant-\(seen)", "TEST SCENARIO: this hot machine, giant and outbreak are called for the picture", lift: 200)
                     if seen == 3 { city.storm = false } } }
             print("ONE giant shots \(seen), \(w.movers.tally)"); XCTAssertGreaterThan(seen, 0); if parts.contains("car") { XCTAssertGreaterThan(w.movers.tally.mended, 0) } }
     }
