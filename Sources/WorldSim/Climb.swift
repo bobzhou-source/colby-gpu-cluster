@@ -11,6 +11,9 @@ struct Walls {
     /// Per piece of roof, whether any of the living are up there.
     private(set) var busy: [Bool] = []
     private var known: [Siege?] = [], version = -1
+    /// Somebody up there still runs as the fight told him to.
+    var unsettled = false
+    init() { feet.reserveCapacity(4096); near.reserveCapacity(64) }
 
     mutating func look(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c, roofs = w.roofs
@@ -131,14 +134,15 @@ extension Life {
     /// Once a step, in row order: the people of a roof the horde has come up to run from it, and a horde that finds nobody up there any
     /// more goes back down the short way.
     func roofs(_ f: Frame, _ w: CrowdWorld) {
-        let c = f.c; guard tally.horde > 0 else { return }
-        walls.look(f, w)
+        let c = f.c; guard tally.horde > 0 || walls.unsettled else { return }
+        walls.unsettled = tally.horde > 0; walls.look(f, w)
         for i in 0..<f.rows where RoofView.isUp(c.goal[i]) && c.flags[i].contains(.alive) && c.posture[i] != .dead && c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]) {
             let k = RoofView.roof(c.goal[i])
             if side(f, i) == 1 {
                 guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { continue }
                 if f.roofs.prey[k] == 0 { if f.step % 30 == 0 { c.goal[i] = Store.none; c.flags[i].remove(.ordered); c.flags[i].insert(.stray) } } else { chase(f, w, i) }
-            } else if !Self.isArmed(c.kind[i]), minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising {
+            } else if !Self.isArmed(c.kind[i]), c.flags[i].contains(.ordered) || f.roofs.horde[k] > 0 {
+                guard minds[i].act == .none, c.posture[i] != .down, c.posture[i] != .rising else { walls.unsettled = true; continue }
                 if f.roofs.horde[k] > 0, flee(f, i) { continue }
                 if c.flags[i].contains(.ordered) { c.flags[i].remove([.ordered, .lingering]); c.wish[i] = .zero; c.timer[i] = 0; c.posture[i] = .standing }
             }
