@@ -54,7 +54,7 @@ public struct Truth: Sendable, Equatable {
     public struct Ended: Sendable, Equatable { public enum Kind: UInt8, Sendable { case outOfMemory, crash, timeout }
         public var job: UInt64, machine: UInt32, kind: Kind
         public init(job: UInt64, machine: UInt32, kind: Kind) { (self.job, self.machine, self.kind) = (job, machine, kind) } }
-    public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, reduceMotion = false
+    public var machines: [Machine] = [], night: Float = 0, rain: Float = 0, snow: Float = 0, reduceMotion = false
     /// Empty when nothing fresh was measured: never a guess.
     public var held: [Held] = [], waiting: [Waiting] = [], ended: [Ended] = []
     public init() {}

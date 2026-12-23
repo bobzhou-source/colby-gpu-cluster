@@ -122,7 +122,7 @@ final class MoversTests: XCTestCase {
         let w = field(); var t = Truth(); let id = w.spawn(.civilian, near: [60, 40, 0], spread: 1)!, i = Int(id.index)
         w.step(.init(truth: t)); w.life.minds[i].generation = id.generation; w.life.minds[i].bleed(6); let far = w.frame.sight
         for _ in 0..<600 { w.step(.init(truth: t)) }; XCTAssertEqual(w.life.minds[i].marks >> 8 & 15, 6)
-        (t.rain, t.night) = (1, 1); for _ in 0..<2400 { w.step(.init(truth: t)) }
+        (t.rain, t.snow, t.night) = (0.5, 0.5, 1); for _ in 0..<2400 { w.step(.init(truth: t)) }
         XCTAssertEqual(w.life.minds[i].marks >> 8 & 15, 0); XCTAssertLessThan(w.frame.sight, far * 0.7)
     }
 

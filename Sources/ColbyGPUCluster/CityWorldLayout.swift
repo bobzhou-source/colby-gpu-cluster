@@ -5400,7 +5400,7 @@ extension CityEngineFeed {
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
-    (t.machines, t.night, t.rain, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), i.reduceMotion)
+    (t.machines, t.night, t.rain, t.snow, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), Float(i.frame.atmosphere.frozen), i.reduceMotion)
     if let pulse = i.pulse { fight(&t, i.scape, pulse) }; return t }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
   static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay

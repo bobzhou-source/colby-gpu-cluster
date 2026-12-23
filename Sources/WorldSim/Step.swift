@@ -455,7 +455,7 @@ public final class CrowdWorld: Simulation {
         lap(\.assign)
         for k in 0..<4 { stroll(Int(stepCount) * 4 + k) }
         lap(\.stroll)
-        if truth.rain > 0 { life.rinse(f) }
+        if truth.rain + truth.snow > 0 { life.rinse(f) }
         impulseCount = 0; stepCount += 1
     }
 
@@ -479,7 +479,7 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: life.map.dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain)))
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: life.map.dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain + truth.snow)))
     }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.

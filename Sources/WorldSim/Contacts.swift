@@ -21,7 +21,7 @@ struct Frame {
     let prey: GoalID?
     let dread: Dread
     let movers: Movers.View
-    /// Night and rain, 0 to 1, as the sky shows them.
+    /// Night, and rain or snow, 0 to 1, as the sky shows them.
     let dark: Float, wet: Float
     /// How far one sees now, as a share of a clear day, and how fast one gets on over wet ground.
     var sight: Float { (1 - 0.35 * dark) * (1 - 0.2 * wet) }
