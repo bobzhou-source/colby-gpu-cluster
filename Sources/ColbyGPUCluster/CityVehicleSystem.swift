@@ -2085,8 +2085,12 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
   struct RoadState { /// `left`: the way to go until the car must be inside; the claim ends once it is out again.
     struct Owner { let driver: String, slot: Int; var left: CGFloat
       func index(in ids: [String]) -> Int? { ids.indices.contains(slot) && ids[slot] == driver ? slot : ids.firstIndex(of: driver) } }
-    var owners: [Int: Owner] = [:], waiting: [String: (Int, Date)] = [:] }
-  struct Limit { var speed: CGFloat, gap: CGFloat = .infinity, committed = false
+    var owners: [Int: Owner] = [:], waiting: [String: (Int, Date)] = [:]
+    /// Where each car last got on by its own length, and how long ago.
+    var spots: [String: (at: CGPoint, time: Double)] = [:] }
+  /// No light and no queue in order holds a car this long. From here on it goes by what is really in its way.
+  static let patience = 2 * cycle
+  struct Limit { var speed: CGFloat, gap: CGFloat = .infinity, committed = false, patient = false
     fileprivate var heading: CGVector = .zero, forecast: (CGPoint, CGVector) = (.zero, .zero)
     fileprivate var originOverlap = false, originZebra: Bool?
     mutating func stop(_ d: CGFloat, leader: CGFloat = 0) { (speed, gap) = (min(speed, safeSpeed(d, leader: leader)), min(gap, max(0, d))) } }
@@ -2256,9 +2260,16 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     for i in cars.indices {
       var limit = Limit(speed: cars[i].desiredSpeed, heading: cars[i].heading)
       constrain(i, &cars[i], &limit)
+      let p = nearby.positions[i], spot = state.spots[ids[i]].flatMap { $0.at.cityDistance(p) < cars[i].style.length ? $0 : nil } ?? (p, 0)
+      state.spots[ids[i]] = (spot.at, spot.time + dt); limit.patient = spot.time > Self.patience
       limits.append(limit)
     }
+    if state.spots.count > ids.count { let present = Set(ids); state.spots = state.spots.filter { present.contains($0.key) } }
     for (j, var o) in state.owners { if let i = o.index(in: ids) {
+        // Whoever was let in and cannot go gives the junction back, behind all who wait for it.
+        if limits[i].patient, o.left > 0, !cars[i].overlaps(junctionBoxes[j].cityInset(-Self.zebraReach - 0.06)) {
+          state.owners[j] = nil; state.spots[ids[i]]?.time = 0; state.waiting[ids[i]] = nil
+          continue }
         o.left -= cars[i].speed * dt
         if o.left > -0.5 || cars[i].overlaps(junctionBoxes[j].cityInset(-Self.zebraReach - 0.06)) { limits[i].committed = true; state.owners[j] = o
           continue } }
@@ -2308,9 +2319,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
             let point = hull.0.toward(pedestrian.walker)
             if hypot(max(0, abs(point.dot(heading)) - car.style.length / 2),
                      max(0, abs(point.cross(heading)) - car.style.width / 2)) < Self.walkerBuffer { return true }
-            guard reservesBand else { return false }
+            guard reservesBand, !limit.patient else { return false }
             band = rect
-          case let .approaching(rect): band = rect
+          case let .approaching(rect):
+            guard !limit.patient else { return false }
+            band = rect
           case .loose: return false
           }
           // Yield before the stripe, not when a pedestrian has reached this lane.
@@ -2365,7 +2378,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
             if ahead < 8, side < radius {
               limits[i].stop(ahead - car.style.length / 2 - sqrt(radius * radius - side * side))
             }
-          } else if abs(horizontal ? h.dx : h.dy) > 0.5 {
+          } else if abs(horizontal ? h.dx : h.dy) > 0.5, !limits[i].patient || across < car.style.width / 2 + Self.walkerBuffer {
             let gap = p.toward(band.cityCenter).dot(h) - (abs(h.dx) * band.width + abs(h.dy) * band.height + car.style.length) / 2 - 0.25
             if gap >= -0.2 && gap < 7 { limits[i].stop(gap) }
           }
