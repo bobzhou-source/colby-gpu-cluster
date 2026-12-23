@@ -30,20 +30,17 @@ public enum Mangle {
     }
 
     /// One of the sick on its feet. `joints`: belt, neck and lean of the chest; `sway`: how far the chest leans sideways in this frame.
-    public static func sick(_ boxes: [Box], joints: SIMD3<Float>, sway: Float, look: Int, skin: UInt32, scale: Float = 1) -> [Box] {
+    public static func sick(_ boxes: [Box], joints: SIMD3<Float>, sway: Float, look: Int, scale: Float = 1) -> [Box] {
         let w = joints.x, h = joints.y, l = joints.z, mirrored = look % 2 == 1; var c = Carver(boxes, scale: scale, mirrored: mirrored); let sy = mirrored ? -sway : sway, mid = (l / 2).rounded(.towardZero), top = min(w + 8, h), far: Float = 60
-        // Everybody has eaten before: mouth, bib and hands are caked.
-        c.tint((l + 3)...far, -2...2, h...(h + 2), dried); c.tint((l + 1)...(l + 3), (-2 + sy)...(2 + sy), (w + 4)...far, dried)
+        // One big wound each, or none can be read. Everybody has eaten before: mouth, bib and hands are caked.
+        c.tint((l + 3)...far, -2...2, h...(h + 2), dried); c.tint((l + 1)...(l + 3), (-2 + sy)...(2 + sy), (w + 4)...h, dried)
         c.tint((l + 6)...far, -far...(-2.9 + sy), (w - 2)...(h + 6), dried); c.tint((l + 6)...far, (2.9 + sy)...far, (w - 2)...(h + 6), dried)
         /// `y`: +1 the near side, -1 the other.
         func side(_ k: Float, _ a: Float, _ b: Float) -> ClosedRange<Float> { k > 0 ? a...b : -b...(-a) }
         func noArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut(-far...far, r, (w - 1)...(h + 6)); c.add(l - 1, k > 0 ? 3 + sy : -4 + sy, w + 4, 3, 1, 3, flesh); c.add(l, k > 0 ? 4 + sy : -5 + sy, w + 5, 1, 1, 1, bone); c.tint((l - 3)...(l + 3), side(k, 1 + k * sy, 3.1 + k * sy), (w + 1)...(w + 6), flesh) }
         func boneArm(_ k: Float) { let r = side(k, 2.9 + k * sy, far); c.cut((l + 1)...far, r, (w - 1)...(h + 6)); c.add(l + 1, k > 0 ? 4 + sy : -5 + sy, w + 5, 9, 1, 1, bone); c.add(l + 1, k > 0 ? 3 + sy : -5 + sy, w + 4, 1, 2, 3, flesh)
-            for f in 0..<3 { c.add(l + 9, (k > 0 ? 3 : -6) + sy + Float(f) * 1.5, w + 4, 3, 0.8, 1, bone) } }
-        func noHands() { for k: Float in [-1, 1] { c.cut((l + 5)...far, side(k, 2.9 + k * sy, far), (w - 2)...(h + 6)); c.add(l + 4, k > 0 ? 3 + sy : -5 + sy, w + 4, 1, 2, 3, flesh); c.add(l + 5, k > 0 ? 4 + sy : -5 + sy, w + 5, 2, 1, 1, bone) } }
+            let y = (k > 0 ? 3 : -6) + sy; c.add(l + 9, y, w + 4, 1, 4, 1, oldBone); for f in [0, 1.5, 3] as [Float] { c.add(l + 10, y + f, w + 4, 1, 1, 1, oldBone) } }
         func boneLeg(_ k: Float) { c.tint(-far...far, side(k, 0.9, 3.1), 2...(w - 2), bone); c.cut(-far...far, side(k, 2, 3.2), 2...(w - 3)); c.tint(-far...far, side(k, 0.9, 3.1), (w - 3)...(w - 1), flesh) }
-        func belly() { c.cut(mid...far, -2...2, w...(w + 4)); c.add(mid - 1, -2, w, 1, 4, 4, deep); c.tint((mid - 2)...(mid + 2), -3...3, (w + 3)...(w + 5), flesh); c.tint((mid - 2)...(mid + 2), -3...3, (w - 1)...w, flesh)
-            c.add(mid, -2, w, 3, 2, 2, gut); c.add(mid + 1, 0, w + 1, 2, 2, 2, gutDark); c.add(mid + 2, -2, w - 5, 1, 2, 6, gut); c.add(mid + 2, 0, w - 3, 2, 1, 4, gutDark); c.add(mid + 2, 1, w - 7, 1, 1, 8, gut) }
         func hole() { c.tint((mid - 3)...(l + 3), -3...3, w...(w + 6), flesh); c.cut(-far...far, -2...2, (w + 1)...(w + 5)); c.add(mid - 1, -1, w, 2, 2, 6, bone); c.add(mid - 1, -2, w - 3, 1, 1, 4, gut); c.add(mid + 1, 1, w - 4, 1, 1, 5, gutDark) }
         func ribs() { let y0 = -3 + sy; c.cut(l...(l + 2.1), y0...(y0 + 6), (w + 2)...top); c.add(l - 1, y0, w + 2, 1, 6, top - w - 2, deep); c.add(l, -1 + sy, w + 3, 1, 2, 2, fresh)
             for z in stride(from: w + 2, to: top, by: 2) { c.add(l + 1, y0, z, 1, 2, 1, bone); c.add(l + 1, y0 + 4, z, 1, 2, 1, bone); c.add(l, y0, z, 1, 1, 1, bone); c.add(l, y0 + 5, z, 1, 1, 1, bone) }
@@ -54,18 +51,15 @@ public enum Mangle {
             c.add(mid, k > 0 ? 2 : -4, w - 6, 2, 2, 7, gut); c.add(mid - 2, k > 0 ? 2 : -3, w - 3, 1, 1, 4, gutDark) }
         func halfHead(_ k: Float) { let y = side(k, k > 0 ? sy : -sy, 5); c.cut(-far...far, y, (h + 2)...(h + 9)); c.add(l, k > 0 ? sy : -2 + sy, h + 2, 4, 2, 1, gut); c.add(l, k > 0 ? sy : -1 + sy, h + 2, 5, 1, 4, flesh); c.tint((l - 2)...far, side(k, k > 0 ? sy : -sy, 4), h...(h + 2), flesh)
             c.add(l + 4, k > 0 ? 1 + sy : -3 + sy, h + 1, 1, 2, 1, bone) }
-        func jaw() { c.cut((l + 2)...far, (-3 + sy)...(3 + sy), (h - 1)...(h + 2)); c.add(l + 1, -3 + sy, h, 1, 6, 2, deep); c.add(l + 2, -2 + sy, h + 1, 3, 4, 1, bone); c.add(l + 3, -2 + sy, h - 3, 2, 3, 1, bone); c.add(l + 2, 0 + sy, h - 3, 1, 1, 3, flesh); c.add(l + 3, 0 + sy, h - 1, 2, 1, 1, gut) }
-        func skull() { let x = (l + 3.9)...far; c.tint(x, (-3 + sy)...(1 + sy), h...(h + 6), bone); c.tint((l + 1)...(l + 4), (-3.1 + sy)...(-1 + sy), h...(h + 5), bone); for y: Float in [-2, 0.5] { c.add(l + 4.6, y + sy, h + 2, 0.6, 1.5, 2, ink) }; for y: Float in [-3, -1.5, 0] { c.add(l + 4.6, y + sy, h, 0.6, 0.6, 1, ink) }; c.tint(x, (1 + sy)...(3 + sy), h...(h + 4), flesh) }
-        func bareChest() { c.tint((l - 3)...(l + 3), (-3.1 + sy)...(0 + sy), (w + 2)...top, skin); c.tint((mid - 3)...(l + 3), (1 + sy)...(3.1 + sy), w...(w + 2), skin) }
         func bitten(_ k: Float) { c.cut(-far...far, side(k, 1.5 + k * sy, 9), (w + 6)...(h + 1)); c.add(l - 2, k > 0 ? 1 + sy : -3 + sy, w + 5, 4, 2, 1, flesh); c.add(l - 1, k > 0 ? 2 + sy : -3 + sy, w + 6, 2, 1, 1, bone) }
-        switch look % 8 { case 0: belly(); noArm(1)
-        case 1: ribs(); jaw()
-        case 2: halfHead(1); boneLeg(-1); bareChest()
-        case 3: noHands(); bitten(1); skull()
-        case 4: bareChest(); hole()
-        case 5: boneArm(1); skull(); belly()
-        case 6: flank(1); noArm(1)
-        default: boneLeg(1); noArm(-1); jaw(); bareChest() }
+        switch look % 8 { case 0: noArm(1)
+        case 1: ribs()
+        case 2: halfHead(1)
+        case 3: bitten(1)
+        case 4: hole()
+        case 5: boneArm(1)
+        case 6: flank(1)
+        default: boneLeg(1) }
         return c.boxes }
 
     /// Pulls itself along by its arms, dragging its insides. `beat` of 4.
@@ -98,27 +92,26 @@ public enum Mangle {
         let mirrored = look % 2 == 1, other = look >= 2; var c = Carver(boxes, scale: scale, mirrored: mirrored); let far: Float = 60, t = mirrored ? -turned : turned
         /// Three pairs of ribs standing up out of an open chest, some broken off.
         func cage(_ low: Float, _ from: Float, _ to: Float, _ height: Float) { var i = 0; for x in stride(from: from, through: to, by: 2) { let broken = (i + look) % 3 == 2; c.add(x, -3, low, 1, 1, height, bone); if !broken { c.add(x, -3, low + height, 1, 2, 1, bone) }; c.add(x, 3, low, 1, 1, broken ? height * 0.5 : height, bone); if !broken || other { c.add(x, 2, low + height, 1, 2, 1, bone) }; i += 1 } }
-        func scraps(_ n: Int) { let p: [(Float, Float)] = [(5, 9), (-6, 8), (10, -7), (-2, -10), (-11, 6), (2, 12), (14, 6), (-9, -8)]; for i in 0..<n { let q = p[(i + look * 3) % 8]; c.add(q.0, q.1, 0, i % 2 == 0 ? 2 : 1, i % 3 == 0 ? 2 : 1, 1, i % 4 == 1 ? bone : i % 4 == 3 ? d.coat : flesh) } }
+        func scraps(_ n: Int) { let p: [(Float, Float)] = [(5, 9), (-6, 8), (10, -7), (-2, -10), (-11, 6), (2, 12), (14, 6), (-9, -8)]; for i in 0..<n { let q = p[(i + look * 3) % 8]; c.add(q.0, q.1, 0, i % 2 == 0 ? 2 : 1, i % 3 == 0 ? 2 : 1, 1, i % 4 == 1 ? bone : flesh) } }
         if stage < 4 {
             // The belly first.
             c.cut(-4...2.5, -2.5...3, 3...far); c.add(-4, -2, 2, 6, 5, 1, deep); c.tint(-5...4, -3.1...4.1, 2...far, flesh); c.add(-3, -2, 3, 3, 2, 1, gut); c.add(0, 0, 3, 2, 3, 1, gutDark); c.add(-2, 1, 3, 2, 1, 2, gut)
             c.rope(other ? [(-1, 3), (-1, 8), (-5, 8), (-5, 11)] : [(0, 3), (0, 7), (4, 7), (4, 10)])
-            if stage == 1 { c.cut(11...far, (t - 3.1)...(t), 3...far); c.add(10.5, t - 3, 2, 1.5, 3, 2, flesh); scraps(2) }
             if stage >= 2 { // The chest lies open to the back, and a thigh is down to the bone.
                 c.cut(2...7.1, -2.2...3.2, 3...far); c.add(2, -2, 2, 5, 5, 1, deep); c.add(3, -1, 3, 2, 2, 1, fresh); cage(3, 2, 6, 3); c.add(-4, 0, 2.5, 11, 1, 1, bone)
                 let k: Float = other ? -1 : 1; c.cut(-9...(-4), k > 0 ? 0...far : -far...0, 1...far); c.add(-9, k > 0 ? 1.5 : -2.5, 1, 6, 1, 1.4, bone); c.add(-10, k > 0 ? 0.5 : -3, 0.5, 2, 2.5, 3, flesh); c.add(-5, k > 0 ? 0.5 : -3, 1, 1, 2.5, 3, flesh)
-                c.rope(other ? [(1, -4), (1, -8), (6, -8), (6, -11)] : [(-3, -4), (-3, -8), (-7, -8), (-7, -11)]); c.tint(10...far, (t - 3.1)...(t + 0.5), 3...far, flesh); scraps(4) }
+                scraps(1) }
             if stage == 3 { // One arm and half the face have gone the same way.
                 let k: Float = other ? 1 : -1; c.cut(-2...far, k > 0 ? 3.9...far : -far...(-3.1), 0.9...far); c.add(3, k > 0 ? 4 : -9, 0, 1, 5, 1, bone); c.add(3, k > 0 ? 8 : -9, 0, 6, 1, 1, bone); c.add(4, k > 0 ? 3 : -4, 1, 2, 1, 3, flesh)
-                c.cut(9...far, (t - 3.1)...(t + 3.1), 5...far); c.tint(8...far, (t - 3.1)...(t + 3.1), 3...far, bone); c.add(10, t - 2, 4.5, 1.5, 1.5, 1, ink); c.add(10, t + 0.5, 4.5, 1.5, 1.5, 1, ink); c.add(12, t - 2, 2, 1.2, 4, 1, ink); c.tint(7...9, -4...4, 1...far, flesh); scraps(7) }
+                c.cut(9...far, (t - 3.1)...(t + 3.1), 5...far); c.tint(8...far, (t - 3.1)...(t + 3.1), 3...far, bone); c.add(10, t - 2, 4.5, 1.5, 1.5, 1, ink); c.add(10, t + 0.5, 4.5, 1.5, 1.5, 1, ink); c.add(12, t - 2, 2, 1.2, 4, 1, ink); c.tint(7...9, -4...4, 1...far, flesh); scraps(2) }
             return c.boxes }
         // Bones and rags. What is left of the clothes lies under them.
         let boots = boxes.filter { $0.high.x <= -8.9 * scale && abs($0.low.y) < 6 * scale }, things = boxes.filter { $0.low.x > 11.5 * scale && $0.low.y < -4 * scale || $0.low.y > 5.5 * scale && $0.low.x < -3.5 * scale }; c.boxes = boots; c.tint(-12...far, -far...far, 0...far, d.trousers); c.cut(-far...far, -far...far, 1.6...far); c.boxes += things
         c.add(-5, -4, 0, 5, 4, 1, d.trousers); c.add(0, -5, 0, 5, 5, 1, d.coat); c.add(3, 1, 0, 5, 5, 1, d.coat); c.add(-3, 1, 0, 6, 4, 1, deep); c.add(1, 6, 0, 3, 2, 1, d.coat); c.add(-8, other ? -6 : 5, 0, 3, 3, 1, d.trousers)
-        c.add(-5, 0, 1, 12, 1, 1.5, bone); c.add(-6, -3, 1, 2.5, 7, 2, bone); c.add(-5, -1, 1.5, 1, 3, 2, flesh); cage(1, 1, 6, 4) // spine, hips, ribs
-        c.add(2, -1.5, 1, 3, 3, 1, flesh)
-        c.add(-11, 2, 1, 6, 1, 1, bone); c.add(-12, 1.5, 0.5, 1.5, 2, 2, oldBone); if other { c.add(-9, -9, 0, 1, 6, 1, bone); c.add(-9.5, -10, 0, 2, 2, 1.5, oldBone) } else { c.add(-11, -3, 1, 6, 1, 1, bone); c.add(-12, -3.5, 0.5, 1.5, 2, 2, oldBone) }
+        c.add(-5, 0, 1, 12, 1, 1, bone); c.add(-6, -3, 1, 3, 7, 2, bone); c.add(-5, -1, 2, 1, 3, 2, flesh); cage(1, 1, 6, 4) // spine, hips, ribs
+        c.add(2, -1, 1, 3, 3, 1, flesh)
+        c.add(-11, 2, 1, 6, 1, 1, bone); c.add(-12, 1, 0, 1, 2, 2, oldBone); if other { c.add(-9, -9, 0, 1, 6, 1, bone); c.add(-10, -10, 0, 2, 2, 1, oldBone) } else { c.add(-11, -3, 1, 6, 1, 1, bone); c.add(-12, -4, 0, 1, 2, 2, oldBone) }
         c.add(6, 4, 0, 1, 6, 1, bone); c.add(1, 9, 0, 6, 1, 1, bone); c.add(6, -8, 0, 1, 5, 1, bone); c.add(6, -9, 0, 6, 1, 1, bone); c.add(12, -10, 0, 2, 3, 1, oldBone)
-        let y = t + (other ? 2 : -1); c.add(8, y - 2.5, 0.5, 5, 5, 5, bone); c.add(13, y - 2, 0, 1.5, 4, 1.5, oldBone); c.add(12.4, y - 2, 2.5, 1, 1.5, 1.6, ink); c.add(12.4, y + 0.5, 2.5, 1, 1.5, 1.6, ink); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1.5, 5, 2.7, oldBone)
-        scraps(8); return c.boxes }
+        let y = (t + (other ? 2 : -1)).rounded() + 0.5; c.add(8, y - 2.5, 0, 5, 5, 5, bone); c.add(13, y - 1.5, 0, 1, 3, 1, oldBone); c.add(12.4, y - 2, 2.5, 1, 1.5, 1.6, ink); c.add(12.4, y + 0.5, 2.5, 1, 1.5, 1.6, ink); c.add(10, y - 1.8, 5, 1.6, 1.4, 0.7, ink); c.add(10, y + 0.5, 5, 1.6, 1.4, 0.7, ink); c.add(8, y - 2.5, 3, 1, 5, 2, oldBone)
+        scraps(3); return c.boxes }
 }

@@ -133,6 +133,10 @@ public final class EngineRenderer: VoxelRenderer {
         return "aimed at \(aimed) in view: \(right) found, \(other) somebody in front, \(aimed - right - other) hidden or missed" }
     /// For logs: how many people arrived, are dressed, and stand where they can be seen. Call it when the GPU has finished.
     public var crowdCensus: String { rays == nil ? "nothing drawn yet" : crowdPass.census(view, world, keptRays()) }
+    /// How many finer figures are kept for close views.
+    var closeFigures: Int { crowdPass.closeUps.count }
+    /// What the last finished picture took on the graphics card.
+    var lastFrameMilliseconds: Double { lock.withLock { lastGPU } }
     public var costumes: [CrowdCostume] { get { crowdPass.costumes } set { crowdPass.costumes = newValue } }
     /// Do the slow part of `apply` for new models on another thread first. `all`: nothing is on screen yet.
     public nonisolated func prepare(_ changes: [SceneChange], all: Bool = false) { world.prepare(changes, all: all) }
@@ -147,7 +151,7 @@ public final class EngineRenderer: VoxelRenderer {
     public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
     var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
-        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + gore.keptBytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count), levels due \(world.due), unmarked \(marks.count)" }
     var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !answers.isBusy && !waiting && lists.cells != nil }
@@ -318,7 +322,7 @@ public final class EngineRenderer: VoxelRenderer {
         let changed = traced + bare, touched = list(changed), context = PassContext(commands: commands, frame: F, scene: scene.0, sceneOffset: scene.1, resources: resources, rays: rays!, layer: layer!, tiles: tb, tilesOffset: to, sky: world.sky, time: time, viewport: v.size / v.side, traced: touched.0, tracedOffset: touched.1, tracedCount: changed.count); if !changed.isEmpty { for p in passes { p.afterTrace(context) } }
         if !order.isEmpty { let t = list(order), a = block.put(run), b = block.put(movers); pass("traceMovers", order.count) { tiled($0, t); $0.setBuffer(layer, offset: 0, index: 5); $0.setBuffer(a.0, offset: a.1, index: 6); $0.setBuffer(b.0, offset: b.1, index: 7) } }
         if !lit.isEmpty { let t = list(lit); var g = ground.map { SIMD4(Float($0.origin.x), Float($0.origin.y), Float($0.texelsPerUnit), 1) } ?? .zero; var sky = world.table.values; if !bakeLightning { sky[SkyTable.flashField].x = 0 }; pass("lightTiles", lit.count) { e in tiled(e, t); e.setBuffer(layer, offset: 0, index: 5); e.setBuffer(tb, offset: to, index: 6); sky.withUnsafeBytes { e.setBytes($0.baseAddress!, length: $0.count, index: 7) }; e.setBytes(&g, length: 16, index: 8); e.setTexture(picture, index: 0); e.setTexture(ground?.texture ?? blank, index: 1); e.setTexture(bolt, index: 2); var half: UInt32 = thin ? 1 : 0; e.setBytes(&half, length: 4, index: 9) } }
-        gore.land(context, pixel: v.sample * Float(v.side), block); let among: ((MTLRenderCommandEncoder) -> Void)? = gore.isLive ? { [gore, world] in gore.fly(context, $0, world.table) } : nil
+        gore.land(context, pixel: v.sample * Float(v.side), block); gore.keep(context, size: torus, from: v.from, to: v.to, traced: changed, anew: anew || ch.everything, block); let among: ((MTLRenderCommandEncoder) -> Void)? = gore.isLive ? { [gore, world] in gore.fly(context, $0, world.table) } : nil
         let d = MTLRenderPassDescriptor(); d.colorAttachments[0].texture = target; d.colorAttachments[0].loadAction = .load; d.colorAttachments[0].storeAction = .store
         func over(_ name: String, _ body: (MTLRenderCommandEncoder) -> Void) { let e = commands.render(name, d)!; body(e); e.endEncoding() }
         func lay(_ p: EnginePass) { over("\(type(of: p))") { p.overPicture(context, $0) } }
