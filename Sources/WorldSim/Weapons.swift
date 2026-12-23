@@ -135,7 +135,7 @@ extension Life {
         var spread = arm.spread + Float(minds[i].heat) * (0.045 / 255) + Float(minds[i].suppression) * (0.07 / 255)
         if moving { spread += 0.035 }
         // On a roof the arm is rested on the edge.
-        if RoofView.isUp(c.goal[i]) { spread *= 0.5 }
+        if RoofView.isUp(c.goal[i]) { spread *= 0.45 }
         // Hands shake with something reaching for them.
         spread = spread * Self.nerves + max(0, 5 - far) * Self.shake
         let ahead = aim / reach
