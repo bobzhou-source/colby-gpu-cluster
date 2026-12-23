@@ -159,17 +159,18 @@ public final class EngineRenderer: VoxelRenderer {
         for y in lo.y >> 4...hi.y >> 4 { for x in lo.x >> 4...hi.x >> 4 { visit(SIMD2(x, y)) } } }
     private func flag(_ v: View, _ e: Extent, _ need: UInt8) { let r = v.samples(e.projected), a = pointwiseMax(r.0, v.from), b = pointwiseMin(r.1, v.to) &- 1, w = torus.x / 16, h = torus.y / 16; guard a.x <= b.x, a.y <= b.y else { return }
         needs.withUnsafeMutableBufferPointer { for y in a.y >> 4...b.y >> 4 { let row = y % h * w; for x in a.x >> 4...b.x >> 4 { $0[row + x % w] |= need } } } }
+    private func tileCount(_ v: View, _ e: Extent) -> Int { let r = v.samples(e.projected), a = pointwiseMax(r.0, v.from), b = pointwiseMin(r.1, v.to); guard a.x < b.x, a.y < b.y else { return 0 }; let s = (b &- a) / 16 &+ 1; return s.x * s.y }
     /// Mark the tiles that show a changed box, or its shadow, or its reflection.
     private func mark(_ v: View, _ e: Extent, _ extra: UInt8 = 0) { let casts = world.drawn.shadowOpacity > 0; flag(v, e, Need.trace | Need.sun | Need.light | extra)
-        if casts { for part in e.shaded(world.drawn.shadow, floor: world.terrain.lowest) { flag(v, part, Need.sun | Need.light) } }
+        if casts { for part in e.shaded(world.drawn.shadow, floor: world.terrain.lowest) { flag(v, part, Need.sun | Need.light | extra) } }
         // Water shows it too, as far down the picture as it stands tall. The mirrored ray is found together with the view ray.
-        if e.high.z > world.terrain.sea { for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light) } } }
+        if e.high.z > world.terrain.sea { for part in e.shaded(Self.mirrored, floor: world.terrain.sea) where world.terrain.isWet(part) { flag(v, part, Need.trace | Need.sun | Need.light | extra) } } }
     /// Mark what changed, nearest the middle first, for as long as its share lasts. `anew`: every tile in view is traced again anyway.
     private func markChanges(_ v: View, _ changed: [Extent], _ relit: [Extent], anew: Bool, _ focus: Focus, _ share: Share) {
         // Bodies join the kept surface only as fast as their tiles can be traced in the same frame. The others stay movers, which look the same.
         let joining = world.joining, whole = anew || share.isEndless || world.opening; var taken = 0
         for k in whole ? Array(joining.indices) : focus.order(joining.lazy.map { self.world.bodies[$0].box }) { let n = joining[k], e = world.bodies[n].box
-            if whole { marks.append((e, false)) } else { let r = v.samples(e.projected), a = pointwiseMax(r.0, v.from), b = pointwiseMin(r.1, v.to); if a.x < b.x, a.y < b.y { let s = (b &- a) / 16 &+ 1; taken += s.x * s.y; if taken > 96, taken > s.x * s.y { break } }; mark(v, e, Need.now) }
+            if whole { marks.append((e, false)) } else { let mine = tileCount(v, e) + (world.drawn.shadowOpacity > 0 ? e.shaded(world.drawn.shadow, floor: world.terrain.lowest).reduce(0) { $0 + tileCount(v, $1) } / 2 : 0); taken += mine; if taken > 96, taken > mine { break }; mark(v, e, Need.now) }
             world.join(n); if !whole, share.isSpent { break } }
         marks += changed.map { ($0, false) } + relit.map { ($0, true) }; guard !marks.isEmpty else { return }
         let all = Need.trace | Need.sun | Need.light; var waits = anew; if !waits, marks.count > 64 { waits = true; tiles(v, v.from, v.to) { if needs[at($0)] & all != all { waits = false } } }
@@ -271,8 +272,8 @@ public final class EngineRenderer: VoxelRenderer {
         // 5. Choose tiles: empty ones first, then what changed, nearest the middle first, as many as the budget allows.
         // While the zoom moves every tile is lit anew each frame, so two of its four rays must do. The first frame at rest lights them all.
         let thin = v.side == 2 && turning; if thinned, !thin { flagAll(Need.light) }; thinned = thin
-        var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], urgent: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
-        tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.now != 0 { urgent.append(t) } else if n & Need.trace != 0 { work.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
+        var bare: [SIMD2<Int>] = [], work: [SIMD2<Int>] = [], sunOnly: [SIMD2<Int>] = [], urgent: [SIMD2<Int>] = [], sunNow: [SIMD2<Int>] = [], lit: [SIMD2<Int>] = [], all: [SIMD2<Int>] = []; let middle = (v.origin &+ v.size / 2) / 16
+        tiles(v, v.from, v.to) { t in all.append(t); let n = needs[at(t)]; if n & Need.bare != 0 { bare.append(t) } else if n & Need.trace != 0 { if n & Need.now != 0 { urgent.append(t) } else { work.append(t) } } else if n & Need.now != 0 { sunNow.append(t) } else if n & Need.sun != 0 { sunOnly.append(t) } }
         func away(_ t: SIMD2<Int>) -> Int { let d = t &- middle; return d.x * d.x + d.y * d.y }
         // The second limit: a cheap past must not promise too much.
         let room = max(48, Int(min(max(0.4, budget - fixed) / perTile, budget * 110))); let coarse = bare.count > room ? bare : []; if coarse.isEmpty { work = bare + work } else { work = bare }
@@ -285,8 +286,8 @@ public final class EngineRenderer: VoxelRenderer {
             var spare = n - (sum - rings[last]), out: [SIMD2<Int>] = []; out.reserveCapacity(n)
             for t in list { let k = ring(t); if k < last { out.append(t) } else if k == last, spare > 0 { spare -= 1; out.append(t) } }
             return out }
-        let traced = urgent + nearest(work, max(0, room - urgent.count)), sunned = nearest(sunOnly, max(0, room - traced.count))
-        for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~Need.sun | Need.light }
+        let traced = urgent + nearest(work, max(0, room - urgent.count)), sunned = sunNow + nearest(sunOnly, max(0, room - traced.count - sunNow.count))
+        for t in bare { needs[at(t)] = Need.trace | Need.sun | Need.light }; for t in traced { needs[at(t)] = Need.light }; for t in sunned { needs[at(t)] = needs[at(t)] & ~(Need.sun | Need.now) | Need.light }
         // Outlines read their neighbours, so a retraced tile relights the ring around it. A mover's tiles already reach that far beyond it.
         var ring = [Bool](repeating: false, count: needs.count); for t in traced { for d in [SIMD2(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] where inView(t &+ d) { ring[at(t &+ d)] = true } }
         for t in all { let i = at(t); if needs[i] & Need.light != 0 || slotTable[i] != 0 || ring[i] || zoomedFrom != nil { lit.append(t); needs[i] &= ~Need.light } }
