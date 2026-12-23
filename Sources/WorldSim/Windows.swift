@@ -278,6 +278,8 @@ final class Windows {
                 // Boards across, and a shove for whoever still leans on them.
                 slots[k].look = .boarded; tally.boarded += 1
                 for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.minds[i].act == .window, Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { life.reel(f, i, 24); c.velocity[i] += s.out * 1.2 } }
+                // Upstairs the boards are laid and everybody hanging at that window lets go.
+                for b in 0..<life.busyCount { let i = Int(life.busy[b]); if life.isOnWall(f, i), !RoofView.isUp(c.goal[i]), Int(life.minds[i].target) == k, life.minds[i].targetGeneration == s.serial { drop(f, i, .zero) } }
                 leave(k, f.step)
             } else if s.work >= Self.burst, life.cutCount < Life.maxCuts {
                 // A flower box goes with the glass.
