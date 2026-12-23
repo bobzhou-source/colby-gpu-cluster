@@ -63,7 +63,8 @@ final class CoreTests: XCTestCase {
 
     func testNobodyIsEverInsideASolid() {
         let box = BoxWorld(), w = world(box), base = truth(box, 3600), c = w.store.columns
-        var inside = 0, tight = 0, flights = 0, parts = 0, stuck = 0
+        var inside = 0, tight = 0, flights = 0, parts = 0, stuck = 0, who: [String] = []
+        func note(_ what: String, _ step: Int, _ i: Int) { if who.count < 6 { who.append("\(what) in step \(step): \(c.kind[i]) \(c.posture[i]) \(w.life.minds[i].act) doll \(w.life.minds[i].doll) flags \(c.flags[i].rawValue) at \(c.place[i]) \(c.height[i])") } }
         for step in 0..<1500 {
             w.step(eventful(step, box, base))
             if step % 100 == 50 { w.impulse(at: [80, 95, 0], radius: 9, strength: 7) }
@@ -72,13 +73,13 @@ final class CoreTests: XCTestCase {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 // A lost arm is a hand's breadth thick and lies closer to a wall than anyone can stand.
                 if c.kind[i] == .limb { parts += 1; if box.isSolid(p + [0, 0, 0.04]) { stuck += 1 }; continue }
-                if box.isSolid(p + [0, 0, 0.3]) { inside += 1 }
+                if box.isSolid(p + [0, 0, 0.3]) { inside += 1; note("waist", step, i) }
                 if c.flags[i].contains(.airborne) || w.life.minds[i].doll != Store.none { flights += 1; continue }
                 if c.flags[i].contains(.stray) { continue }
-                if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1 }
+                if box.depenetrate(p + [0, 0, 0.31], radius: 0.15, height: 0.36) != nil { tight += 1; note("tight", step, i) }
             }
         }
-        XCTAssertEqual(inside, 0, "waists inside a solid"); XCTAssertEqual(tight, 0, "bodies too close to one"); XCTAssertEqual(stuck, 0, "of \(parts) lost parts in a solid")
+        XCTAssertEqual(inside, 0, "waists inside a solid: \(who)"); XCTAssertEqual(tight, 0, "bodies too close to one: \(who)"); XCTAssertEqual(stuck, 0, "of \(parts) lost parts in a solid")
         XCTAssertGreaterThan(flights, 1000)
     }
 

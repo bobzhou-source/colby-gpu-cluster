@@ -92,9 +92,15 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       uint paint = face ? h.a : S.paint[t.y * int(S.landSize.x) + t.x];
       // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
-      if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE; }
-      bool deep = p.z < -16 * TEXELS; c = shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
+      float3 own = 0; float kept = 0;
+      if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
+        m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE;
+        // Pale paint, the lip along the cliffs and the road marks, keeps some of its own colour after dark, so the coast stays legible. Snow is paint too, but much bluer; the cream flowers of the meadow are yellower and paler than any of it.
+        float pale = dot(own, float3(0.3, 0.59, 0.11)); kept = 0.32 * sky.air.x * over.a * ramp(194, 206, pale) * (1 - ramp(14, 28, own.z - own.x)) * (1 - ramp(214, 222, pale) * ramp(26, 36, own.x - own.z));
+        if (all(abs(own - float3(149, 157, 160)) < 11)) kept = 0.6 * sky.air.x * over.a; } // the airfield's concrete stands in its own floodlight
+      bool deep = p.z < -16 * TEXELS; c = mix(shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false), own, kept); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
       ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
+      if (face == 0 && !(h.info & WATER) && p.z < -8 * TEXELS) c += max(0.0, float3(126, 158, 208) - c) * (0.26 * sky.air.x);
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; Surface seen = {rgbOf(r.a), min((r.a >> 24) & 15, 8u), float3(0, 0, 1), 0, 0, 0, false, true}; if (slotOf(r)) { seen = surfaceOf(r, S, sky); seen.ao = 0; } // slot 0 is the canyon wall
         if (slotOf(r) && (r.info & 7) == 3) seen.n = 0; // a mirrored ray climbs, so it meets undersides, never tops: no sun, half the sky
         back = shade(seen, sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
@@ -110,6 +116,12 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       if (fold > 0.6) m.ao = max(m.ao, (fold > 5 ? 88 : fold > 2.5 ? 65 : fold > 1.2 ? 42 : 24) / scale);
       c = shade(m, sky, float(I.wear.x & 15), scale, cell, p, S.lamps, run, onBuildings && !sunny ? 0 : 1, S.models[uint(I.high.w)].origin.w > 1);
       if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = mix(c, F.ink.xyz, shadowed); ssum += shadowed; } }
+      // After dark the bay keeps its shapes. Foam at the water's level stays pale, as white water does; and moonlight runs along the upper edge of what stands there, so dark wrecks part from dark water. It is cold, and lit rooms and plants are left alone.
+      if (sky.air.x > 0 && m.glow == 0) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 land = S.ground[t.y * int(S.landSize.x) + t.x];
+        if (m.material == 0 && land.y >= land.x && land.y < 0 && abs(p.z - land.y) < 2.5 * TEXELS && dot(m.albedo, float3(0.3, 0.59, 0.11)) > 210) c = mix(c, m.albedo, 0.42 * sky.air.x);
+        else if (land.x < -8 * TEXELS) { // the moon also lies on every deck, floor and ruin top down here, or the lower half of the picture sinks into one dark tone
+          bool edge = m.material != FOLIAGE && m.material != MEADOW && !same[2] && e[2].s < h.s;
+          c += max(0.0, float3(126, 158, 208) - c) * ((edge ? 0.64 : 0.26 * ramp(0.4, 0.9, m.n.z)) * sky.air.x); } }
       ksum += flashFactor(m.n, m.rim / (255 * max(1.0, scale))); }
     sum += float4(haze(c, p.z, cell, sky), 255); }
   uint2 at = uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side); float n = float(thin ? side : side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
