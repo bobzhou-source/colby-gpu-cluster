@@ -94,6 +94,36 @@ final class TrafficTests: XCTestCase {
         XCTAssertGreaterThan(slowest, 0.9, "a smooth joint must not cost speed")
     }
 
+    /// Two junctions with less than a car's length to wait between them: a car on its way out of the first
+    /// must not run into the second while somebody crosses there.
+    func testCarsShareNoJunctionEvenWhenTheNextOneIsClose() {
+        let control = self.control, lines = control.approaches, start = Date(timeIntervalSinceReferenceDate: 0)
+        var driven = 0, shared: Set<String> = [], stuck = 0
+        for (b, second) in lines.enumerated() {
+            guard let first = lines.first(where: { a in let d = a.stopLine.toward(second.stopLine)
+                      return a.control != second.control && a.direction == second.direction && (1..<9).contains(d.dot(a.direction)) && abs(d.cross(a.direction)) < 0.1 }),
+                  let across = lines.first(where: { $0.control == second.control && abs($0.direction.dot(second.direction)) < 0.1 }) else { continue }
+            func lane(_ from: CGPoint, _ to: CGPoint, _ d: CGVector) -> Locomotion.Lane {
+                let a = from.cityShift(d, -9), b = to.cityShift(d, 14)
+                return .init(path: .init(.init([(a.x, a.y), (b.x, b.y)])), style: .sedan, cruise: 3.4, start: .distantPast) }
+            driven += 1
+            for offset in stride(from: 0, to: CityTrafficControl.cycle, by: 2.3) {
+                var cars = [lane(first.stopLine, second.stopLine, first.direction), lane(across.stopLine, across.stopLine, across.direction)]
+                var state = CityTrafficControl.RoadState()
+                for n in 0..<720 where !cars.allSatisfy(\.finished) {
+                    let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
+                                                at: start + offset + Double(n) / 12, dt: 1 / 12)
+                    for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
+                    for j in [first.control, second.control] where cars.allSatisfy({ !$0.finished && $0.overlaps(control.controls[j].intersection.conflictBox) }) { shared.insert("\(b) at \(offset)") }
+                }
+                if !cars.allSatisfy(\.finished) { stuck += 1 }
+            }
+        }
+        XCTAssertGreaterThan(driven, 0, "the city has no such pair")
+        XCTAssertEqual(shared, [])
+        XCTAssertEqual(stuck, 0, "somebody waits for ever")
+    }
+
     /// A response truck out and back over a route with corners: even steps along each stretch, and home where it started.
     func testTruckDrivesEachStretchEvenlyAndComesHome() {
         let corners = [CGPoint(x: 0, y: 0), .init(x: 10.3, y: 0), .init(x: 10.3, y: 8.7), .init(x: 21.9, y: 8.7)]
