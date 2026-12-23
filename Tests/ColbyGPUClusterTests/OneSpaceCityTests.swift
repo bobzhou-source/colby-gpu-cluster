@@ -133,14 +133,14 @@ import simd
                 let b = w.movers.bodies[k]
                 if n % 120 == 60 { let p = b.world([8, 0]); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 50)) }
                 if !fired, simd_length(b.velocity) > 0.5 { fired = true; city.life.play(.soldiers(at: b.at - SIMD3(b.heading.x, b.heading.y, 0) * 10, facing: b.heading, count: 16)) }
-                let moved = simd_distance(b.at, last) > 0.6
+                let moved = simd_distance(b.at, last) > 0.6 || w.movers.tally.crushed > was || n - lastBeat >= 150
                 if n - lastBeat < 8 || !moved { continue }
                 var cars = 0, people = 0, aircraft = 0
                 for j in 0..<w.movers.count { let o = w.movers.bodies[j], d = simd_distance(SIMD2(o.at.x, o.at.y), SIMD2(b.at.x, b.at.y)); if o.kind == .car, d < 22 { cars += 1 }; if o.kind == .aircraft, d < 8 { aircraft += 1 } }
                 for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { if simd_distance(c.place[j], SIMD2(b.at.x, b.at.y)) < 16 { people += 1 } }
-                let seenNow = giantSeen(b), good = cars >= 1 && people >= 6 && aircraft == 0 && seenNow
+                let seenNow = giantSeen(b), good = people >= 12 && aircraft == 0 && seenNow && (cars >= 1 || people >= 30)
                 if n % 300 == 0 { print("ONE giant probe n \(n) at \(b.at) v \(simd_length(b.velocity)): cars \(cars) people \(people) aircraft \(aircraft) seen \(seenNow) good \(good), \(w.movers.tally)") }
-                let clear = seen < 3 && good && (w.movers.tally.crushed > was || n - lastBeat >= 30)
+                let clear = seen < 3 && good && (w.movers.tally.crushed > was || n - lastBeat >= 150)
                 if clear || (!rainShot && seen == 3 && good) {
                     if seen == 3 { city.storm = true; rainShot = true }
                     seen += 1; was = w.movers.tally.crushed; last = b.at; lastBeat = n
