@@ -171,7 +171,7 @@ final class Windows {
     }
 
     /// The places at a window where a body has room, wall behind it and no ledge in its way. Without the first one there is none.
-    private func seats(_ f: Frame, _ s: Site, _ side: Float, from p: SIMD2<Float>) -> UInt8 {
+    func seats(_ f: Frame, _ s: Site, _ side: Float, from p: SIMD2<Float>) -> UInt8 {
         var out: UInt8 = 0
         for k in 0..<3 {
             let q = Self.place(s, side, k), along = SIMD2(-s.out.y, s.out.x)
