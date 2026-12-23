@@ -20,6 +20,7 @@ extension Frame {
         let shown = bearing(i)
         var posture = c.posture[i], way = SIMD2<Float>.zero, speed: Float = 0
 
+        let sick = trait.infected       // Whoever turns only now still has the push of the healthy.
         if c.infection[i] > 0, !trait.infected { posture = sicken(i, posture); trait = traits[Int(c.kind[i].rawValue)] }
         if posture == .down || posture == .rising {
             if c.infection[i] == 0 || trait.infected {
@@ -91,7 +92,7 @@ extension Frame {
         // Shoulder to shoulder, one is carried along.
         if near.value.x > 3, near.value.y * way.x + near.value.z * way.y >= 0 { u += (SIMD2(near.value.y, near.value.z) / near.value.x - u) * min(0.12, 0.02 * (near.value.x - 3)) }
         var moved = u * dt + give * dt
-        if flags.contains(.fighting) { moved += SIMD2(Float(c.push[i].x), Float(c.push[i].y)) }
+        if sick || flags.contains(.fighting) { moved += SIMD2(Float(c.push[i].x), Float(c.push[i].y)) }
         let m2 = simd_length_squared(moved); if m2 > 0.0196 { moved *= 0.14 / m2.squareRoot() }
 
         // Walls: slide along, never in.

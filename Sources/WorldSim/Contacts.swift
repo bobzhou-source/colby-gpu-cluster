@@ -50,7 +50,8 @@ extension Frame {
         let here = density.cells[density.locate(p).0]
         // Someone of the other side can only be in reach where the field holds both.
         let close = here.w > 0.02 && here.x - here.w > 0.02
-        guard close || flags.contains(.fighting) else { return }
+        // A horde keeps its bodies apart on its own too, or nobody could tell them from each other.
+        guard close || mine.infected || flags.contains(.fighting) else { return }
         let z = c.height[i], reach = Trait.reach
         var push = SIMD2<Float>.zero, foes = 0
         grid.near(p, reach) { j in
@@ -59,10 +60,11 @@ extension Frame {
             guard d2 < reach * reach, abs(c.height[j] - z) < 0.6, c.posture[j] != .dead else { return true }
             let theirs = traits[Int(c.kind[j].rawValue)]
             if theirs.infected != mine.infected { foes += 1 }
-            let room = mine.radius + theirs.radius
+            let kin = mine.infected && theirs.infected, room = kin && reaches(i) && reaches(j) ? Self.arms : mine.radius + theirs.radius
             if d2 < room * room {
                 let d = d2.squareRoot()
-                push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * theirs.mass / (mine.mass + theirs.mass))
+                // Softly among themselves: in a pack everyone is pushed from all sides at once.
+                push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * (kin ? 0.2 : theirs.mass / (mine.mass + theirs.mass)))
             }
             return true
         }
@@ -71,6 +73,10 @@ extension Frame {
         c.push[i] = SIMD2(Float16(push.x), Float16(push.y))
         if foes > 0 { c.flags[i].insert(.fighting) } else { c.flags[i].remove(.fighting) }
     }
+
+    /// How far apart two of the horde stand, whose arms reach out before them. Over a meal or up a wall they stay shoulder to shoulder.
+    static let arms: Float = 0.4
+    @inline(__always) func reaches(_ i: Int) -> Bool { c.posture[i] != .feeding && c.posture[i] != .climbing }
 
     /// Two bodies on the same spot part along a direction both agree on.
     @inline(__always) func apart(_ i: Int, _ j: Int) -> SIMD2<Float> {
@@ -161,11 +167,11 @@ extension Frame {
     /// the present places, so it moves as smoothly as they do and the history does not know it exists.
     func spread(_ i: Int) -> SIMD2<Float> {
         guard c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) else { return .zero }
-        let p = c.place[i], z = c.height[i], r = traits[Int(c.kind[i].rawValue)].radius
+        let p = c.place[i], z = c.height[i], r = traits[Int(c.kind[i].rawValue)].radius, sick = traits[Int(c.kind[i].rawValue)].infected && r < 1 && reaches(i)
         var push = SIMD2<Float>.zero
-        grid.near(p, 0.28) { j in
+        grid.near(p, sick ? Self.arms : 0.28) { j in
             guard j != i, abs(c.height[j] - z) < 0.6 else { return true }
-            let away = p - c.place[j], d2 = simd_length_squared(away), room = r + min(0.14, traits[Int(c.kind[j].rawValue)].radius)
+            let away = p - c.place[j], d2 = simd_length_squared(away), theirs = traits[Int(c.kind[j].rawValue)], room = sick && theirs.infected && theirs.mass < 100 && reaches(j) ? Self.arms : r + min(0.14, theirs.radius)
             if d2 < room * room { let d = d2.squareRoot(); push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * 0.5) }
             return true
         }
