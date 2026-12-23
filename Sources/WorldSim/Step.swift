@@ -425,7 +425,7 @@ public final class CrowdWorld: Simulation {
         @inline(__always) func lap(_ slot: WritableKeyPath<Phases, Double>) {
             guard timed else { return }
             let now = clock.now, d = now - last; last = now
-            phases[keyPath: slot] = Double(d.components.attoseconds) * 1e-15
+            phases[keyPath: slot] = Self.ms(d)
         }
         if solids.revision != seenRevision {
             waiting += solids.dirty(since: seenRevision); seenRevision = solids.revision
@@ -687,7 +687,7 @@ public final class CrowdWorld: Simulation {
             put(i, CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
                              posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0))
         } }
-        if timed { phases.poses = Double((clock.now - start).components.attoseconds) * 1e-15 }
+        if timed { phases.poses = Self.ms(clock.now - start) }
     }
 
     /// Where everything solid that moves will be `seconds` from now, in the order of the numbers. What is not named is gone.
