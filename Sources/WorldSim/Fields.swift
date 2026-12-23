@@ -51,6 +51,8 @@ public final class Fields: Pathing {
     private var stage = Stage.idle, plane = 0, cursor = 0, orphanCount = 0, whole = false
     private var ring = Ring(), seeds = Heap(), front: Int32 = 0
     private var repairs = Int.max, tookIn = false
+    /// While the ground changes: how much more work went into first fields than into the change. Neither gets ahead by more than one piece.
+    private var ahead = 0
 
     /// Cells visited by the last refresh.
     public private(set) var lastWork = 0
@@ -288,15 +290,25 @@ public final class Fields: Pathing {
             if slots[i / 3].alive { ask(i) }
         }
         while used < work {
-            if stage != .idle { used += advance(work - used); continue }
-            if repairs < planes.count {
-                if table[repairs] != nil { used += beginRepair(repairs) }
-                repairs += 1; continue
+            if stage != .idle {
+                let first = whole && table[plane] == nil, spent = advance(work - used)
+                used += spent; ahead = first ? ahead + spent : max(-work, ahead - spent); continue
             }
             let next = waiting()
+            // A large change takes long. Meanwhile a goal without any field gets one of the ground as it is, for half of the work:
+            // whoever is sent there would stand still until then.
+            if surface.isDrafting || repairs < planes.count, ahead <= 0, next >= 0, table[next] == nil {
+                beginBuild(next); used += surface.nodes / 32; ahead += surface.nodes / 32; continue
+            }
+            if repairs < planes.count {
+                // What was built since the change needs none.
+                if table[repairs] != nil, doubtful[repairs] != 0 { let spent = beginRepair(repairs); used += spent; ahead = max(-work, ahead - spent) }
+                repairs += 1; continue
+            }
             if surface.isBehind(solids), !tookIn || next < 0 {
+                if !surface.isDrafting { ahead = 0 }
                 let (done, spent) = surface.takeIn(solids, limit: .max, work: work - used)
-                used += spent; guard done else { break }
+                used += spent; ahead = max(-work, ahead - spent); guard done else { break }
                 portals.update()
                 for i in planes.indices { doubtful[i] = table[i] == nil ? 0 : 1 }
                 repairs = 0; tookIn = true
