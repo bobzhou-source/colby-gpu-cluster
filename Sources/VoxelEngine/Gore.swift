@@ -177,7 +177,7 @@ public final class Gore: @unchecked Sendable {
         shown = groups.map { g in let age = c.time - g.born, left = Float(1 - age / (g.life * 1.6)), p = projectWorld(g.at * 36), off = p - mid, d = simd_length(off)
             return (score: d - Float(g.reach) * px * 0.3, g: g, left: left) }.filter { $0.left > 0 && $0.score < reach + 400 }.sorted { $0.score < $1.score }.prefix(Self.most).map { s in
             let g = s.g; return GoreL(from: SIMD4(g.at, 0), colour: g.colour * (s.left * min(2.2, g.strength)), r: g.reach) }
-        if !shown.isEmpty { e.setRenderPipelineState(glowing); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
+        if !shown.isEmpty { e.setRenderPipelineState(glowing); e.setVertexBytes(&view, length: MemoryLayout<View>.stride, index: 4); shown.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }; e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: shown.count) } }
     private func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 1) }
     /// Everything in the air, among the people and tested against them.
     func fly(_ c: PassContext, _ e: MTLRenderCommandEncoder, _ table: SkyTable) { guard isLive, let flying, counts.bits.contains(where: { $0 > 0 }) else { return }; bind(c, e, table); e.setVertexBuffer(flying, offset: 0, index: 3)

@@ -69,10 +69,10 @@ final class GoreTests: XCTestCase {
             if folder.hasPrefix("/") { try war.picture.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(folder)/war-\(scale)-x\(size).bgra")) } } } } }
 
     /// The layer holds what was painted; it must show the same as painting everything afresh, whatever the camera did in between.
-    func testKeptBloodSurvivesPanningAndTime() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, home = s.camera
+    func testKeptBloodSurvivesPanningAndTime() throws { let s = try Street(); s.settle(); let gore = s.engine.gore, home = s.camera, empty = s.picture
         for i in 0..<30 { gore.add([Burst(.spray, at: SIMD3(Float(i % 6) - 3, 5, 0.6), along: SIMD3(1, 0.3, 0)), Burst(.pool, at: SIMD3(Float(i % 5) - 2, 6, 0.4))], at: s.time, over: 0.03); s.frame(1.0 / 30) }
-        for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture
+        for _ in 0..<600 { s.frame(1.0 / 30) }; let kept = s.picture, marked = changed(kept, empty); XCTAssertGreaterThan(marked, 300); XCTAssertGreaterThan(gore.counts.stains, 60)
         for i in 1...40 { s.camera.translation.width = home.translation.width + CGFloat(i * 9); s.camera.translation.height = home.translation.height - CGFloat(i * 5); s.frame(0) }; s.camera = home; for _ in 0..<80 { s.frame(0) }; let back = s.picture
-        gore.sleep(); s.frame(0); let anew = s.picture, before = far(kept, [UInt32](repeating: 0, count: kept.count)); XCTAssertGreaterThan(gore.counts.stains, 60)
-        XCTAssertLessThan(far(kept, anew), before / 200, "painted once and painted afresh"); XCTAssertLessThan(far(back, anew), before / 400, "after a pan") }
+        gore.sleep(); s.frame(0); let anew = s.picture
+        XCTAssertLessThan(changed(kept, anew), marked / 20, "painted once and painted afresh"); XCTAssertLessThan(changed(back, anew), marked / 40, "after a pan") }
 }
