@@ -1,0 +1,143 @@
+import simd
+import VoxelEngine
+
+// Flat tops of buildings as ground of their own. Nobody walks up from the street: a machine's people go in at their door below
+// and come out on top. Whoever has no room in the streets spends the day up there.
+
+/// What a phase may know about the roofs. A person's roof is the one of the machine it lives in; `Columns.seat` is its place there.
+struct RoofView: @unchecked Sendable {
+    /// `out`: the way off the roof for those who stand near the edge, or zero.
+    struct Place { var at: SIMD2<Float>, z: Float, node: Int32, out: SIMD2<Float> }
+    let places: UnsafeMutablePointer<Place>, first, count: UnsafeMutablePointer<Int32>
+    /// In `Columns.goal`: up on the roof.
+    static let goal = UInt16.max - 1
+    @inline(__always) func place(_ home: UInt16, _ seat: UInt16) -> Place? {
+        guard Int(home) < CrowdWorld.homes, Int32(seat) < count[Int(home)] else { return nil }
+        return places[Int(first[Int(home)]) + Int(seat)]
+    }
+}
+
+final class Roofs {
+    /// The least width of a roof, the least headroom, and how far above its machine's ground it starts.
+    static let width: Float = 3, headroom: Float = 1.8, lowest: Float = 1.5, limit = 16_384
+    let view: RoofView
+    /// Per place, whether somebody has it. Counted anew every step.
+    let taken: UnsafeMutablePointer<Bool>
+    private(set) var used = 0
+    /// Square units of roof found for each machine, its ground when it was looked at, and when.
+    private(set) var area: [Float] = []
+    private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = []
+
+    init() {
+        view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes))
+        view.places.initialize(repeating: .init(at: .zero, z: 0, node: 0, out: .zero), count: Self.limit)
+        view.first.initialize(repeating: 0, count: CrowdWorld.homes); view.count.initialize(repeating: 0, count: CrowdWorld.homes)
+        taken = .allocate(capacity: Self.limit); taken.initialize(repeating: false, count: Self.limit)
+    }
+    deinit { view.places.deallocate(); view.first.deallocate(); view.count.deallocate(); taken.deallocate() }
+    var bytes: Int { Self.limit * (MemoryLayout<RoofView.Place>.stride + 1) + CrowdWorld.homes * 8 }
+
+    /// Look for roofs on machines that have none yet, whose ground rose or sank, or that lost a part. A roof that got smaller is
+    /// looked at again after a while: it may have been mended.
+    func survey(_ w: CrowdWorld, _ machines: [Truth.Machine]) {
+        let v = w.footing.view; var news: [Int: [RoofView.Place]] = [:]
+        while area.count < min(machines.count, CrowdWorld.homes) { area.append(-1); level.append(0); looked.append(0); short.append(false) }
+        for k in area.indices where k < machines.count {
+            let lost = (0..<Int(view.count[k])).contains { let p = view.places[Int(view.first[k]) + $0]; return abs(Float(v.z[Int(p.node)]) - p.z) > 0.05 }
+            guard area[k] < 0 || lost || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
+            let before = area[k]; (news[k], area[k]) = find(w, machines[k])
+            short[k] = area[k] < before; level[k] = machines[k].low.z; looked[k] = w.stepCount
+        }
+        guard !news.isEmpty else { return }
+        var all: [RoofView.Place] = []; all.reserveCapacity(Self.limit)
+        for k in area.indices {
+            let list = news[k] ?? (0..<Int(view.count[k])).map { view.places[Int(view.first[k]) + $0] }, n = min(list.count, Self.limit - all.count)
+            view.first[k] = Int32(all.count); view.count[k] = Int32(n); all += list.prefix(n)
+        }
+        for (i, p) in all.enumerated() { view.places[i] = p }
+        used = all.count
+    }
+
+    private func find(_ w: CrowdWorld, _ m: Truth.Machine) -> ([RoofView.Place], Float) {
+        let s = w.solids, size = SIMD2(m.high.x - m.low.x, m.high.y - m.low.y), corner = SIMD2(m.low.x, m.low.y), nx = Int(size.x), ny = Int(size.y)
+        guard nx > 1, ny > 1 else { return ([], 0) }
+        // From the sky down, one look for each square unit; a wall or a mast is no start, only what is level all round.
+        var tops = Array(repeating: -Float.infinity, count: nx * ny)
+        for y in 0..<ny { for x in 0..<nx { let p = corner + SIMD2(Float(x), Float(y)) + 0.5; tops[y * nx + x] = s.support([p.x, p.y, m.high.z + 1]).z } }
+        var seeds: [SIMD3<Float>] = []
+        for y in 1..<max(1, ny - 1) { for x in 1..<max(1, nx - 1) { let z = tops[y * nx + x]
+            if z > m.low.z + Self.lowest, [1, -1, nx, -nx].allSatisfy({ abs(tops[y * nx + x + $0] - z) < 0.1 }) { seeds.append([corner.x + Float(x) + 0.5, corner.y + Float(y) + 0.5, z]) } } }
+        guard !seeds.isEmpty else { return ([], 0) }
+        w.extend(seeds, high: true)
+        // Pieces of level roof, each wide enough.
+        let v = w.footing.view, c0 = v.cellOf(corner), c1 = v.cellOf(corner + size), x0 = c0 % v.width, y0 = c0 / v.width, across = c1 % v.width - x0 + 1, deep = c1 / v.width - y0 + 1
+        var node = Array(repeating: -1, count: across * deep), places: [RoofView.Place] = [], area: Float = 0
+        for y in 0..<deep { for x in 0..<across { let n = w.footing.highNode((y0 + y) * v.width + x0 + x)
+            guard n >= 0, Float(v.z[n]) > m.low.z + Self.lowest else { continue }
+            let p = v.center(w.footing.cell(of: n)), z = Float(v.z[n])
+            if s.trace(from: [p.x, p.y, z + 0.4], to: [p.x, p.y, z + Self.headroom]) == nil { node[y * across + x] = n } } }
+        let own = node; var piece: [Int] = []
+        for start in node.indices where node[start] >= 0 {
+            piece.removeAll(keepingCapacity: true); piece.append(start); var at = 0, widest: Int16 = 0; node[start] = -1
+            while at < piece.count { let c = piece[at], x = c % across, z = Float(v.z[own[c]]); at += 1; widest = max(widest, v.clear[own[c]])
+                for (d, ok) in [(1, x + 1 < across), (-1, x > 0), (across, true), (-across, true)] where ok && node.indices.contains(c + d) && node[c + d] >= 0 && abs(Float(v.z[node[c + d]]) - z) < 0.15 { piece.append(c + d); node[c + d] = -1 } }
+            // The middle of the narrowest roof is a unit and a quarter from its edge.
+            guard Float(piece.count) * 0.25 >= Self.width * Self.width, Float(widest) / 256 >= Self.width / 2 - 0.3 else { continue }
+            area += Float(piece.count) * 0.25
+            for c in piece where (x0 + c % across) & 1 == 0 && (y0 + c / across) & 1 == 0 {
+                let n = own[c], q = v.center(w.footing.cell(of: n)), z = Float(v.z[n]); guard v.clear[n] >= 160 else { continue }
+                let r = w.keyed.bits(n, 0, 0, .place), away = v.clearance(q, z).away
+                places.append(.init(at: q + SIMD2(Keyed.unit(r) - 0.5, Keyed.unit(r << 24) - 0.5) * 0.5, z: z, node: Int32(n), out: v.clear[n] < 270 ? -away : .zero))
+            }
+        }
+        return (places, area)
+    }
+
+    /// A free place on the roof of `home`, looked for from place `from` on.
+    func free(_ home: Int, from: Int) -> Int? {
+        let n = Int(view.count[home]); guard n > 0 else { return nil }
+        let base = Int(view.first[home])
+        for t in 0..<n { let s = (from + t) % n; if !taken[base + s] { return s } }
+        return nil
+    }
+    func take(_ home: Int, _ seat: Int) { taken[Int(view.first[home]) + seat] = true }
+}
+
+extension Frame {
+    /// Up on a roof: stroll to one's place, stand at the edge or sit about, and after a while ask for a change.
+    func rooftop(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ ease: Float, _ flags: inout Flags, _ posture: inout Posture) -> (SIMD2<Float>, Float) {
+        guard c.seat[i] != Seat.none else { posture = .standing; return (.zero, 0) }         // `assign` will answer.
+        let n = ground.node(ground.cellOf(p), z)
+        guard n >= 0, ground.high[n], let place = roofs.place(c.home[i], c.seat[i]) else {   // Thrown off, or the roof is gone.
+            flags.remove(.lingering); c.timer[i] = 0; posture = .standing; ask(i); return (.zero, 0) }
+        let to = place.at - p, l = simd_length(to)
+        if !flags.contains(.lingering) {
+            if l > 0.2, c.timer[i] < 90 { c.timer[i] += simd_length_squared(c.velocity[i]) < 0.02 ? 4 : 1; posture = .walking; return (to / l, min(0.7, l + 0.15)) }
+            flags.insert(.lingering); c.timer[i] = UInt16(90 + keyed.bits(i, c.generation[i], step, .linger) % 500)
+        }
+        guard c.timer[i] > 0 else { flags.remove(.lingering); c.seat[i] = Seat.none; posture = .standing; return (.zero, 0) }
+        c.timer[i] -= 1; posture = ease > 0.6 ? .seated : .standing
+        if place.out != .zero { turn(i, place.out, 0.3) }
+        return (.zero, 0)
+    }
+}
+
+extension CrowdWorld {
+    /// Out on top of the building. False when it has no roof or no room up there.
+    func goUp(_ i: Int) -> Bool {
+        let c = store.columns, k = Int(c.home[i]), lead = frame.leader(i), r = keyed.bits(i, c.generation[i], stepCount, .post)
+        let beside = lead != i && c.goal[lead] == RoofView.goal && c.seat[lead] <= Seat.last
+        guard let s = roofs.free(k, from: beside ? Int(c.seat[lead]) + 1 : Int(r % 65_536)), let p = roofs.view.place(UInt16(k), UInt16(s)) else { return false }
+        roofs.take(k, s)
+        c.posture[i] = .standing; c.flags[i] = [.alive, .lingering]; c.place[i] = p.at; c.height[i] = p.z; c.velocity[i] = .zero
+        c.goal[i] = RoofView.goal; c.seat[i] = UInt16(s); c.timer[i] = UInt16(20 + (r >> 20) % 570)
+        return true
+    }
+    /// Another place on the same roof that lies in plain sight.
+    func strollRoof(_ i: Int, _ r: UInt64) -> Bool {
+        let c = store.columns, k = Int(c.home[i]), f = frame
+        for t in 0..<4 { guard let s = roofs.free(k, from: Int((r >> UInt64(t * 12)) % 65_536)), let p = roofs.view.place(UInt16(k), UInt16(s)) else { return false }
+            if f.open(c.place[i], c.height[i], to: p.at) { roofs.take(k, s); c.seat[i] = UInt16(s); c.timer[i] = 0; return true } }
+        return false
+    }
+}

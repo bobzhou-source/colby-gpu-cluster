@@ -43,13 +43,13 @@ extension Frame {
 
 extension CrowdWorld {
     /// How many of a machine's people are out in the city and how many are in the building. `waiting` of those inside would go
-    /// out if there were room for them.
-    public struct Residency: Sendable, Equatable { public var residents = 0, outside = 0, inside = 0, waiting = 0 }
+    /// out if there were room for them. `roof` of those outside are on top of the building.
+    public struct Residency: Sendable, Equatable { public var residents = 0, outside = 0, inside = 0, waiting = 0, roof = 0 }
     public func residency() -> [Residency] {
         let c = store.columns; var out = Array(repeating: Residency(), count: truth.machines.count)
         for i in 0..<store.rows where c.flags[i].contains(.alive) && Int(c.home[i]) < out.count {
             let k = Int(c.home[i]); out[k].residents += 1
-            if c.posture[i] == .working { out[k].inside += 1 } else { out[k].outside += 1 }
+            if c.posture[i] == .working { out[k].inside += 1 } else { out[k].outside += 1; if c.goal[i] == RoofView.goal { out[k].roof += 1 } }
         }
         for k in out.indices { out[k].waiting = max(0, out[k].inside - min(truth.machines[k].atWork, truth.machines[k].residents)) }
         return out
@@ -82,6 +82,7 @@ extension CrowdWorld {
         while staff.count < min(machines.count, Self.homes) { staff.append(Staff()) }
         let first = !settled
         if first { layOut(machines); paths.refresh(solids, work: .max); measure() } else if groundMoved { keepPlaces(machines) }
+        if first || groundMoved { roofs.survey(self, machines); if !first { comeIn() } }
         groundMoved = false; settled = true
         let c = store.columns
         for (k, m) in machines.enumerated() where k < Self.homes {
@@ -129,7 +130,7 @@ extension CrowdWorld {
                     spots[Int(c.goal[i])].taken += 1; spare -= 1; continue
                 }
             }
-            guard let goal = freest(from: door, r) else { break }
+            guard let goal = freest(from: door, r) else { if goUp(i) { spare -= 1; continue }; break }
             let slot = UInt16(keyed.bits(i, c.generation[i], stepCount, .errand) % UInt64(spots[goal].room))
             var there = r >> 63 == 0
             if !there {
@@ -178,12 +179,22 @@ extension CrowdWorld {
         return best >= 0 ? best : nil
     }
 
+    func isOnRoof(_ i: Int) -> Bool { let c = store.columns, v = footing.view, n = v.node(v.cellOf(c.place[i]), c.height[i]); return n >= 0 && v.high[n] }
+    /// The roofs changed: whoever has no floor or no place there any more is in the building again.
+    private func comeIn() {
+        let c = store.columns
+        for i in 0..<store.rows where c.goal[i] == RoofView.goal && c.flags[i].contains(.alive) && c.flags[i].isDisjoint(with: [.limp, .airborne]) {
+            if c.seat[i] != Seat.none && roofs.view.place(c.home[i], c.seat[i]) == nil || !isOnRoof(i) { goIn(i) }
+        }
+    }
+
     // MARK: Every step
 
     /// Count who is where: people at or bound for each place, and in each building. Collects those who ask for something to do.
     @discardableResult private func count() -> Int {
         let c = store.columns; var asked = 0
         for s in 0..<spotCount { spots[s].taken = 0 }
+        roofs.taken.update(repeating: false, count: roofs.used)
         for k in staff.indices { staff[k].inside = 0; staff[k].coming = 0; staff[k].next = -1; staff[k].first = -1 }
         staff.withUnsafeMutableBufferPointer { staff in
             for i in 0..<store.rows where c.home[i] != Store.none && c.flags[i].contains(.alive) {
@@ -194,6 +205,7 @@ extension CrowdWorld {
                     continue
                 }
                 let g = Int(c.goal[i]), seat = c.seat[i]
+                if g == Int(RoofView.goal), roofs.view.place(UInt16(k), seat) != nil { roofs.take(k, Int(seat)); continue }
                 if seat == Seat.homeward { staff[k].coming += 1 }
                 if g < spotCount { if seat <= Seat.last { spots[g].taken += 1 } }
                 else if c.kind[i] == .civilian, c.infection[i] == 0, c.posture[i] == .standing || c.posture[i] == .walking,
@@ -208,7 +220,13 @@ extension CrowdWorld {
         guard !staff.isEmpty, spotCount > 0 else { return }
         let c = store.columns, asked = count(), f = frame
         for a in 0..<asked {
-            let i = Int(asking[a]), k = Int(c.home[i]); guard c.goal[i] == Store.none else { continue }      // Already sent along with a companion.
+            let i = Int(asking[a]), k = Int(c.home[i])
+            if c.goal[i] == RoofView.goal || isOnRoof(i) {    // Another place up there, or down and in.
+                let r = keyed.bits(i, c.generation[i], stepCount, .errand)
+                if c.goal[i] != RoofView.goal || r >> 62 == 0 || !strollRoof(i, r) { goIn(i); staff[k].inside += 1 }
+                continue
+            }
+            guard c.goal[i] == Store.none else { continue }      // Already sent along with a companion.
             if c.seat[i] == Seat.atDoor {
                 c.seat[i] = Seat.none
                 // In for somebody who comes out, so that exactly as many are at work as the machine says.
@@ -227,6 +245,10 @@ extension CrowdWorld {
                 c.goal[i] = UInt16(door); c.seat[i] = Seat.homeward; staff[k].coming += 1; continue
             }
             choose(i, r)
+        }
+        // Whoever is needed at work is called down from the roof first.
+        for k in staff.indices where staff[k].inside + staff[k].coming < staff[k].atWork && roofs.view.count[k] > 0 {
+            for i in 0..<store.rows where staff[k].inside + staff[k].coming < staff[k].atWork && c.home[i] == UInt16(k) && c.goal[i] == RoofView.goal && c.flags[i].contains(.alive) && isOnRoof(i) { goIn(i); staff[k].inside += 1 }
         }
         // Fewer inside than at work: the measured number comes first, so people set off for the building at once, the near ones first.
         for k in staff.indices where staff[k].door >= 0 && staff[k].inside + staff[k].coming < staff[k].atWork {
@@ -250,7 +272,7 @@ extension CrowdWorld {
         let i = staff[k].next >= 0 ? staff[k].next : staff[k].first; guard i >= 0, staff[k].door >= 0 else { return false }
         let at = spots[staff[k].door].at, v = footing.view, n = v.node(v.cellOf([at.x, at.y]), at.z); guard n >= 0 else { return false }
         stepOut(i, at: [at.x, at.y], Float(v.z[n]))
-        guard choose(i, keyed.bits(i, store.columns.generation[i], stepCount, .errand)) else { goIn(i); return false }
+        guard choose(i, keyed.bits(i, store.columns.generation[i], stepCount, .errand)) || goUp(i) else { goIn(i); return false }
         staff[k].turn = i; staff[k].next = -1; staff[k].first = -1; staff[k].inside -= 1
         return true
     }
@@ -285,7 +307,7 @@ extension CrowdWorld {
         func ground(_ p: SIMD2<Float>) -> Int {
             guard p.x > v.low.x, p.y > v.low.y, p.x < v.low.x + Float(v.width) * Footing.cell, p.y < v.low.y + Float(v.depth) * Footing.cell else { return -1 }
             let cell = v.cellOf(p)
-            for dz: Float in [0, 0.6, -0.6, 1.2, -1.2] { let n = v.node(cell, m.low.z + dz); if n >= 0, v.clear[n] >= 90 { return n } }
+            for dz: Float in [0, 0.6, -0.6, 1.2, -1.2] { let n = v.node(cell, m.low.z + dz); if n >= 0, v.clear[n] >= 90, !v.high[n] { return n } }
             return -1
         }
         for turn in 0..<4 {
@@ -312,8 +334,8 @@ extension CrowdWorld {
         return nil
     }
 
-    private func extend(_ seeds: [SIMD3<Float>]) {
-        guard let new = footing.extend(solids, from: seeds) else { return }
+    func extend(_ seeds: [SIMD3<Float>], high: Bool = false) {
+        guard let new = footing.extend(solids, from: seeds, high: high) else { return }
         survey(low: new.low, high: new.high)
     }
 
@@ -341,7 +363,7 @@ extension CrowdWorld {
         // One cell in nine is looked at.
         var ground: [(at: SIMD3<Float>, quarter: Int, open: Float, near: Float)] = []
         for y in stride(from: 1, to: v.depth, by: 3) { for x in stride(from: 1, to: v.width, by: 3) {
-            let c = y * v.width + x; guard v.z[c] > -.infinity, v.clear[c] > 130 else { continue }
+            let c = y * v.width + x; guard v.z[c] > -.infinity, v.clear[c] > 130, !v.high[c] else { continue }
             let p = v.center(c), at = SIMD3(p.x, p.y, Float(v.z[c])), i = island(at)
             if i >= 0, let q = quarters.firstIndex(where: { $0.island == i }) { ground.append((at, q, min(2.5, Float(v.clear[c]) / 256), 60)) }
         } }

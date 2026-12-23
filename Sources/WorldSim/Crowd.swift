@@ -5,7 +5,8 @@ import VoxelEngine
 // Everything here shares one lattice of half-unit cells.
 
 /// Where a person can stand: walkable cells with their height and the distance to the nearest wall or drop,
-/// found by walking outward from known ground, so roofs and sealed rooms never appear. Two storeys per cell.
+/// found by walking outward from known ground, so sealed rooms never appear, and roofs only where `extend` is told of one. Two
+/// storeys per cell.
 final class Footing {
     static let cell: Float = 0.5, step: Float = 0.35, wade: Float = 0.3, tile = 16
     /// Nodes are lattice cells, followed by tiles of 256 cells for second storeys.
@@ -29,6 +30,8 @@ final class Footing {
         let back: UnsafeMutablePointer<SIMD2<Int8>>
         /// First node of a tile's second storey, or -1. -2: a neighbouring tile has one, so look carefully here too.
         let upper: UnsafeMutablePointer<Int32>
+        /// Found from a roof: no way leads there from the street, and nobody is sent there as the nearest ground.
+        let high: UnsafeMutablePointer<Bool>
 
         @inline(__always) func cellOf(_ p: SIMD2<Float>) -> Int {
             let q = simd_clamp(simd_int((p - low) * (1 / Footing.cell)), .zero, SIMD2(Int32(width - 1), Int32(depth - 1)))
@@ -62,14 +65,15 @@ final class Footing {
         }
     }
 
-    init(low: SIMD2<Float>, high: SIMD2<Float>, upperTiles: Int = 128) {
+    init(low: SIMD2<Float>, high: SIMD2<Float>, upperTiles: Int = 256) {
         self.low = low; self.upperTiles = upperTiles
         tileCell = .allocate(capacity: upperTiles); tileCell.initialize(repeating: 0, count: upperTiles)
         width = Int(((high.x - low.x) / Self.cell).rounded(.up)); depth = Int(((high.y - low.y) / Self.cell).rounded(.up))
         base = width * depth; nodes = base + upperTiles * 256
         let across = (width + 15) / 16, tiles = across * ((depth + 15) / 16)
         view = View(low: low, width: width, depth: depth, base: base, tilesAcross: across, z: .allocate(capacity: nodes),
-                    clear: .allocate(capacity: nodes), back: .allocate(capacity: base), upper: .allocate(capacity: tiles))
+                    clear: .allocate(capacity: nodes), back: .allocate(capacity: base), upper: .allocate(capacity: tiles), high: .allocate(capacity: nodes))
+        view.high.initialize(repeating: false, count: nodes)
         view.z.initialize(repeating: -.infinity, count: nodes); view.clear.initialize(repeating: -64, count: nodes)
         view.back.initialize(repeating: .zero, count: base); view.upper.initialize(repeating: -1, count: tiles)
         raw = .allocate(capacity: nodes); raw.initialize(repeating: -64, count: nodes)
@@ -78,21 +82,21 @@ final class Footing {
         column = .allocate(capacity: depth); rowLow = .allocate(capacity: depth); rowHigh = .allocate(capacity: depth)
         column.initialize(repeating: 0, count: depth); rowLow.initialize(repeating: 0, count: depth); rowHigh.initialize(repeating: 0, count: depth)
     }
-    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
+    deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); view.high.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
 
-    var bytes: Int { nodes * (2 + 2 + 2 + 4) + base * 4 + depth * 12 }
+    var bytes: Int { nodes * (2 + 2 + 2 + 4 + 1) + base * 4 + depth * 12 }
 
     func save(_ w: inout SurveyWriter) {
         let used = base + upperUsed * 256, tiles = view.tilesAcross * ((depth + 15) / 16)
         for v in [width, depth, upperTiles, upperUsed, farthest] { w.put(v) }
-        w.put(view.z, used); w.put(view.clear, used); w.put(raw, used); w.put(view.back, base); w.put(nearestRow, base); w.put(view.upper, tiles); w.put(tileCell, upperUsed)
+        w.put(view.z, used); w.put(view.clear, used); w.put(raw, used); w.put(view.high, used); w.put(view.back, base); w.put(nearestRow, base); w.put(view.upper, tiles); w.put(tileCell, upperUsed)
     }
     /// False leaves a footing nobody may use.
     func load(_ r: inout SurveyReader) -> Bool {
         let tiles = view.tilesAcross * ((depth + 15) / 16)
         guard r.get() == width, r.get() == depth, r.get() == upperTiles, let more = r.get(), let far = r.get(), 0...upperTiles ~= more, far >= 0, far <= width + depth else { return false }
         let used = base + more * 256
-        guard r.get(view.z, used), r.get(view.clear, used), r.get(raw, used), r.get(view.back, base), r.get(nearestRow, base), r.get(view.upper, tiles), r.get(tileCell, more) else { return false }
+        guard r.get(view.z, used), r.get(view.clear, used), r.get(raw, used), r.get(UnsafeMutableRawPointer(view.high).assumingMemoryBound(to: UInt8.self), used), r.get(view.back, base), r.get(nearestRow, base), r.get(view.upper, tiles), r.get(tileCell, more) else { return false }
         for t in 0..<tiles { let u = Int(view.upper[t]); guard u == -1 || u == -2 || (u >= base && u + 256 <= used && (u - base) % 256 == 0) else { return false } }
         for i in 0..<more where tileCell[i] < 0 || Int(tileCell[i]) >= base { return false }
         for c in 0..<base where nearestRow[c] < -2 || Int(nearestRow[c]) >= depth { return false }
@@ -109,9 +113,10 @@ final class Footing {
     }
 
     /// Ground the first walk could not reach, such as an island that came or moved later. Answers which region is new, if any.
-    func extend(_ solids: any Solids, from seeds: [SIMD3<Float>]) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
+    /// `high`: the seeds lie on a roof.
+    func extend(_ solids: any Solids, from seeds: [SIMD3<Float>], high: Bool = false) -> (low: SIMD2<Float>, high: SIMD2<Float>)? {
         var count = 0
-        for s in seeds { let c = view.cellOf([s.x, s.y]); if view.node(c, s.z) < 0, let n = settle(c, s.z, solids) { queue[count] = Int32(n); count += 1 } }
+        for s in seeds { let c = view.cellOf([s.x, s.y]); if view.node(c, s.z) < 0, let n = settle(c, s.z, solids, high: high) { queue[count] = Int32(n); count += 1 } }
         guard count > 0 else { return nil }
         let grown = flood(solids, count)
         measure(max(0, grown.0 - 9), max(0, grown.1 - 9), min(width - 1, grown.2 + 9), min(depth - 1, grown.3 + 9))
@@ -142,8 +147,14 @@ final class Footing {
         return (low + SIMD2(Float(min(x0, grown.0)), Float(min(y0, grown.1))) * Self.cell, low + SIMD2(Float(max(x1, grown.2) + 1), Float(max(y1, grown.3) + 1)) * Self.cell)
     }
 
-    private func drop(_ n: Int) { view.z[n] = -.infinity; view.clear[n] = -64; raw[n] = -64 }
+    private func drop(_ n: Int) { view.high[n] = false; view.z[n] = -.infinity; view.clear[n] = -64; raw[n] = -64 }
 
+    /// The roof over a lattice cell, or -1.
+    func highNode(_ c: Int) -> Int {
+        if view.high[c], view.z[c] > -.infinity { return c }
+        if let u = upperNode(c), view.high[u], view.z[u] > -.infinity { return u }
+        return -1
+    }
     private func upperNode(_ c: Int) -> Int? {
         let x = c % width, y = c / width, t = view.upper[(y >> 4) * view.tilesAcross + (x >> 4)]
         return t >= 0 ? Int(t) + (y & 15) << 4 + (x & 15) : nil
@@ -157,7 +168,7 @@ final class Footing {
     private let tileCell: UnsafeMutablePointer<Int32>
 
     /// Try to stand in `cell` near `height`; adds the node when the ground, water and headroom allow it.
-    private func settle(_ cell: Int, _ height: Float, _ solids: any Solids) -> Int? {
+    private func settle(_ cell: Int, _ height: Float, _ solids: any Solids, high: Bool = false) -> Int? {
         let p = view.center(cell), s = solids.support([p.x, p.y, height + Self.step]).z
         guard s > height - Self.step, s < height + Self.step - 0.001 else { return nil }
         if let level = solids.water(at: p), level - s > Self.wade { return nil }
@@ -182,7 +193,7 @@ final class Footing {
             n = upperNode(cell)!
             guard view.z[n] == -.infinity else { return nil }
         }
-        view.z[n] = Float16(s); raw[n] = Int16(max(-0.25, d) * 256)
+        view.high[n] = high; view.z[n] = Float16(s); raw[n] = Int16(max(-0.25, d) * 256)
         return n
     }
 
@@ -197,7 +208,7 @@ final class Footing {
                 // Two cells whose walls are nearer than the gap between them may have a thin wall in it.
                 let q = view.center(v * width + u), p = view.center(c)
                 if raw[n] < 90, solids.trace(from: [p.x, p.y, h + 0.4], to: [q.x, q.y, h + 0.4]) != nil { continue }
-                if let m = settle(v * width + u, h, solids) { queue[tail] = Int32(m); tail += 1 }
+                if let m = settle(v * width + u, h, solids, high: view.high[n]) { queue[tail] = Int32(m); tail += 1 }
             }
         }
         return box
@@ -247,10 +258,10 @@ final class Footing {
     /// The nearest roomy cell of the same column for each cell of it, and which rows see a change.
     private func climb(_ x: Int) {
         var last = -1
-        for y in 0..<depth { if view.clear[y * width + x] > 80 { last = y }; column[y] = Int32(last) }
+        for y in 0..<depth { if view.clear[y * width + x] > 80, !view.high[y * width + x] { last = y }; column[y] = Int32(last) }
         last = -1
         for y in stride(from: depth - 1, through: 0, by: -1) {
-            let c = y * width + x; if view.clear[c] > 80 { last = y }
+            let c = y * width + x; if view.clear[c] > 80, !view.high[c] { last = y }
             let above = Int(column[y])
             let best = above < 0 ? last : (last < 0 || y - above <= last - y ? above : last)
             if nearestRow[c] != Int16(best) { nearestRow[c] = Int16(best); rowLow[y] = min(rowLow[y], Int32(x)); rowHigh[y] = max(rowHigh[y], Int32(x)) }
