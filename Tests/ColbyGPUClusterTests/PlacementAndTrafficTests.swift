@@ -73,6 +73,27 @@ final class TrafficTests: XCTestCase {
         }
     }
 
+    /// Drives random one-way trips on an empty road. A trip's length is a sum of rounded pieces: arriving must
+    /// not depend on the steps adding up to it exactly, and a car must keep its speed where a straight runs into a bend.
+    func testTripsArriveAndKeepTheirSpeedThroughBends() {
+        var random = SplitMix64(state: 7), stuck = 0, slowest: CGFloat = 1
+        let dt: CGFloat = 1 / 16
+        func leg() -> CGFloat { 4 + CGFloat(random.next() >> 40) / 16_777_216 * 9 }
+        for trip in 0..<300 {
+            var points = [(CGFloat, CGFloat)](), x: CGFloat = 0, y: CGFloat = 0
+            for i in 0..<5 { points.append((x, y)); if i.isMultiple(of: 2) { x += leg() } else { y += random.next().isMultiple(of: 2) ? leg() : -leg() } }
+            var car = Locomotion.Lane(path: .init(.init(points)), style: .sedan, cruise: 3 + CGFloat(trip % 5), start: .distantPast)
+            for _ in 0..<2_000 where !car.finished {
+                let target = min(car.desiredSpeed, car.speed + 2.4 * dt)
+                car.advance(target * dt, dt: dt)
+                if !car.finished { slowest = min(slowest, car.speed / target) }
+            }
+            if !car.finished { stuck += 1 }
+        }
+        XCTAssertEqual(stuck, 0, "trips that never arrive")
+        XCTAssertGreaterThan(slowest, 0.9, "a smooth joint must not cost speed")
+    }
+
     func testLocalLaneClearanceAndBridgeGrounding() {
         let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
         for role in [CityLocalStreetRole.block, .civic] {
