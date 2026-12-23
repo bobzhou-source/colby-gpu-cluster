@@ -9,7 +9,8 @@ import simd
 ///
 /// The two towns meet only at the bridge, x 77...83. Not safe to edit while another thread asks.
 final class BoxWorld: Solids, @unchecked Sendable {
-    struct Block: Equatable { var low, high: SIMD3<Float>, material: Material, instance: InstanceID }
+    /// `part` names the authored box a piece was cut from.
+    struct Block: Equatable { var low, high: SIMD3<Float>, material: Material, instance: InstanceID, part = -1 }
 
     static let low = SIMD2<Float>(0, 0), high = SIMD2<Float>(200, 250)
     static let waterLevel: Float = -0.25, bayFloor: Float = -2
@@ -29,7 +30,13 @@ final class BoxWorld: Solids, @unchecked Sendable {
     private var starts: [Int32] = [], members: [Int32] = []
 
     /// `open` leaves out every building: bare land on both shores, for scenes that bring their own walls.
-    init(open: Bool = false) { if !open { build() }; authored = boxes; index() }
+    /// Without `joins` the pieces of a cut stay as they fall: the same city, slower with every hole.
+    init(open: Bool = false, joins: Bool = true) {
+        self.joins = joins; if !open { build() }
+        for k in boxes.indices { boxes[k].part = k }
+        authored = boxes; index()
+    }
+    private let joins: Bool
 
     // MARK: Layout
 
@@ -116,13 +123,15 @@ final class BoxWorld: Solids, @unchecked Sendable {
 
     func apply(_ edit: Edit, to id: InstanceID) {
         switch edit {
-        case let .box(low, high, _): carve(low, high, id); note(low, high)
+        case let .box(low, high, _):
+            let parts = parts(low, high, id); carve(low, high, id); join(parts); note(low, high)
         case let .sphere(c, r, _):      // Six slabs, as a brick world would step it.
+            let parts = parts(c - r, c + r, id)
             for i in 0..<6 {
                 let z0 = -r + Float(i) * r / 3, mid = z0 + r / 6, w = (r * r - mid * mid).squareRoot() * 0.89
                 carve([c.x - w, c.y - w, c.z + z0], [c.x + w, c.y + w, c.z + z0 + r / 3], id)
             }
-            note(c - r, c + r)
+            join(parts); note(c - r, c + r)
         case let .restore(fraction):
             let whole = authored.filter { $0.instance == id }.sorted { ($0.low.z, $0.low.x, $0.low.y) < ($1.low.z, $1.low.x, $1.low.y) }
             guard !whole.isEmpty else { return }
@@ -136,7 +145,7 @@ final class BoxWorld: Solids, @unchecked Sendable {
 
     /// Put a new box in the world, such as a barricade.
     func place(low: SIMD3<Float>, high: SIMD3<Float>, material: Material, instance: InstanceID) {
-        let b = Block(low: low, high: high, material: material, instance: instance)
+        let b = Block(low: low, high: high, material: material, instance: instance, part: authored.count)
         boxes.append(b); authored.append(b); note(low, high); index()
     }
 
@@ -155,6 +164,33 @@ final class BoxWorld: Solids, @unchecked Sendable {
             }
         }
         boxes = out
+    }
+
+    /// The authored boxes that a cut there goes into.
+    private func parts(_ low: SIMD3<Float>, _ high: SIMD3<Float>, _ id: InstanceID) -> Set<Int> {
+        joins ? Set(boxes.lazy.filter { $0.instance == id && all($0.low .< high) && all($0.high .> low) }.map(\.part)) : []
+    }
+
+    /// Pieces of one authored box that share a whole face become one again. The solid stays what it was; sorted, so every run agrees.
+    private func join(_ parts: Set<Int>) {
+        guard !parts.isEmpty else { return }
+        var mine = boxes.filter { parts.contains($0.part) }, before = 0
+        boxes.removeAll { parts.contains($0.part) }
+        repeat {
+            before = mine.count
+            for a in [2, 0, 1] {
+                let o = (a + 1) % 3, q = (a + 2) % 3
+                mine.sort { ($0.part, $0.low[o], $0.high[o], $0.low[q], $0.high[q], $0.low[a]) < ($1.part, $1.low[o], $1.high[o], $1.low[q], $1.high[q], $1.low[a]) }
+                var out: [Block] = []; out.reserveCapacity(mine.count)
+                for b in mine {
+                    if let l = out.last, l.part == b.part, l.low[o] == b.low[o], l.high[o] == b.high[o], l.low[q] == b.low[q], l.high[q] == b.high[q], l.high[a] == b.low[a] {
+                        out[out.count - 1].high[a] = b.high[a]
+                    } else { out.append(b) }
+                }
+                mine = out
+            }
+        } while mine.count < before
+        boxes += mine
     }
 
     private func index() {
