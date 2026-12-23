@@ -71,7 +71,8 @@ import simd
                 for i in 0..<w.store.rows where Life.isArmed(w.store.columns.kind[i]) && w.store.columns.flags[i].contains(.alive) && (w.life.minds[i].cover != 0 || w.life.minds[i].magazine < Arm.of(w.store.columns.kind[i]).magazine) { busy.insert(i) }
                 if !told, from >= 20 { told = true; print("BATTLE after 20 s: \(busy.count) soldiers have fired or taken cover, \(near.count) shots, \(w.sides.posts.count) posts, \(w.life.tally)") }
                 if first == nil, let p = near.first { first = p; print(String(format: "BATTLE first shot after %.1f s at %.0f, %.0f", from, p.x, p.y)) }
-                if Int((from * 30).rounded()) % 150 == 0, let m = life.muster { print("BATTLE standing after \(Int(from.rounded())) s: \(m.zombies.shown - m.zombies.lying) of \(m.zombies.shown) zombies, \(m.soldiers.shown - m.soldiers.lying) of \(m.soldiers.shown) soldiers") } }
+                if Int((from * 30).rounded()) % 150 == 0, let m = life.muster { print("BATTLE standing after \(Int(from.rounded())) s: \(m.zombies.shown - m.zombies.lying) of \(m.zombies.shown) zombies, \(m.soldiers.shown - m.soldiers.lying) of \(m.soldiers.shown) soldiers")
+                    let q = w.nerves(); print("BATTLE nerves after \(Int(from.rounded())) s: \(q.near) people near the horde, \(q.calm) of them not running, \(q.toward) towards it, \(q.hidden) hidden; \(q.idle) of \(q.soldiers) soldiers idle: \(q.why.sorted { $0.value > $1.value }) calm: \(q.who.sorted { $0.value > $1.value }.prefix(6))") } }
             XCTAssertNotNil(first, "nobody met anybody")
             // Where most of the latest shots are, not wherever the very last one fell.
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
