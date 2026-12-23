@@ -19,6 +19,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public static let dt = 1.0 / 30
     /// Rows the crowd may use.
     public static let capacity = 24_000
+    /// The things drawn at windows are numbered from here; the app's own numbers are hashes of names.
+    static let panes: InstanceID = 0xFFFF_FFFF_FFFF_0000
     public struct Hooks: Sendable {
         /// The clock frames are drawn by.
         public var now: @Sendable () -> Double
@@ -29,6 +31,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 /// A world on these solids. With a survey only `changed` need be asked about again.
         public var make: @Sendable (_ solids: any Solids, _ ground: SimGround, _ survey: Data?, _ changed: [(low: SIMD3<Float>, high: SIMD3<Float>)]) -> any Simulation = {
             CrowdWorld(solids: $0, low: $1.low, high: $1.high, streets: $1.streets, seed: $1.seed, capacity: capacity, threads: 2, survey: $2, changed: $3) }
+        /// What is drawn at a window that is no longer whole, in texels from the middle of the glass's lower edge, `y` into the open. Nil: nothing.
+        public var dress: @Sendable (_ pane: Pane, _ look: PaneLook) -> (model: ModelID, boxes: [Box])? = { _, _ in nil }
         /// Folder for the surveyed ground, so that the next launch need not walk the city again. Nil: none is kept.
         public var cache: URL?
         public init(now: @escaping @Sendable () -> Double, calendar: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) * 1e-9 },
@@ -42,6 +46,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report()
         /// By row: home machine << 8 | generation. Renewed twice a second.
         var homes: [UInt32] = []
+        /// What hangs at windows now, for a reader that begins again.
+        var panes: [InstanceID: [SceneChange]] = [:]
         /// By row: place in `sides` << 8 | generation, and what each side's groups stand for. Empty while there are none.
         var claims: [UInt32] = [], sides: [Claim] = [] }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
@@ -54,6 +60,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Changes whose bricks are being cut elsewhere, so that no step has to. They keep their order; the picture has them already.
     private var held: [SceneChange] = []
     private let cutting = OSAllocatedUnfairLock(initialState: false)
+    private let glazed = OSAllocatedUnfairLock<WindowBook?>(initialState: nil); private var looked = 0
     private static let masons = DispatchQueue(label: "world.bricks", qos: .userInitiated)
     private static let disk = DispatchQueue(label: "world.survey", qos: .utility)
 
@@ -78,7 +85,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             case let .edit(id, .restore(f)) where f >= 1: b.own[id] = []
             case let .edit(id, e): b.own[id, default: []].append(e)
             default: break } }
-        b.drawn += before; b.drawn += changes
+        b.drawn += before; b.drawn += changes; if whole { for id in b.panes.keys.sorted() { b.drawn += b.panes[id]! } }
         b.solid += before; for c in changes { switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } } } }
     /// Changes the renderer has not had yet.
     public func drain() -> [SceneChange] { inbox.withLockUnchecked { b in defer { b.drawn = [] }; return b.drawn } }
@@ -139,11 +146,13 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             ground = g; let prints = hooks.cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(hooks.cache, g)
             // A city that is mostly another one is surveyed afresh.
             let changed = old.flatMap { SolidWorld.changes($0.prints, prints) }.flatMap { c in c.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) } < 0.3 * (g.high.x - g.low.x) * (g.high.y - g.low.y) ? c : nil }
+            inbox.withLockUnchecked { b in b.drawn += b.panes.keys.sorted().map { .remove($0) }; b.panes = [:] }
             world = hooks.make(solids, g, changed == nil ? nil : old?.survey, changed ?? []); cut = true
             solids.rest() // The survey asked about every brick of the city; from here on only a few are.
             let recalled = (world as? CrowdWorld)?.recalled ?? false; kept = recalled ? old?.prints ?? [] : []; unsaved = !recalled || changed?.isEmpty == false
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
+        if let w = world as? CrowdWorld { glaze(w) }
         world.focus = mail.focus
         var input = SimInput(truth: truth, cues: mail.cues)
         if let left = mail.left { cut = true
@@ -171,6 +180,14 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             let todo = solids.uncut(about: held)
             if !todo.isEmpty { cutting.withLock { $0 = true }; Self.masons.async { [cutting] in for u in todo { u.cut() }; cutting.withLock { $0 = false } }; return } }
         solids.apply(held); held = [] }
+    /// Look for the windows again when the buildings changed and somebody is about who breaks them; every ten seconds at most.
+    private func glaze(_ w: CrowdWorld) {
+        if let b = glazed.withLock({ b in defer { b = nil }; return b }) { w.windows.open(b) }
+        guard w.windows.isWanted, w.windows.made != solids.built || w.windows.machines != truth.machines.count, w.windows.made == nil || steps - looked >= 300 else { return }
+        w.windows.made = solids.built; w.windows.machines = truth.machines.count; looked = steps
+        let things = solids.glazing(), machines = truth.machines
+        if automatic { Self.masons.async { [glazed] in let b = WindowBook(things.panes(), machines); glazed.withLock { $0 = b } } } else { w.windows.open(WindowBook(things.panes(), machines)) }
+    }
     /// Write the ground down if it is news. On `queue`, between steps; the disk has its own.
     private func keep() { guard let cache = hooks.cache, let g = ground, let w = world as? CrowdWorld else { return }
         let prints = solids.fingerprints(); guard unsaved || prints != kept else { return }
@@ -180,6 +197,12 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func save() { queue.sync { keep() }; Self.disk.sync {} }
     /// The step's own blows go into the list like any other change. The solid world takes them in before the next step.
     private func finish(_ world: any Simulation) {
+        for case let .pane(k, pane, look) in world.events {
+            let id = Self.panes + UInt64(k), art = look == .whole ? nil : hooks.dress(pane, look)
+            let turn = pane.out.y > 0.5 ? 0 : pane.out.x < -0.5 ? 4 : pane.out.y < -0.5 ? 8 : 12
+            let news: [SceneChange] = art.map { a in var i = Instance(model: a.model, position: pane.at, yaw: UInt8(turn)); (i.solid, i.castsShadow, i.outline) = (false, false, false); return [.define(a.model, a.boxes), .put(id, i)] } ?? []
+            inbox.withLockUnchecked { b in let had = b.panes.removeValue(forKey: id) != nil
+                if news.isEmpty { if had { b.drawn.append(.remove(id)) } } else { b.panes[id] = news; b.drawn += news } } }
         let blows = world.events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
         guard !blows.isEmpty else { return }
         // Nothing comes down because a wall was made whole.

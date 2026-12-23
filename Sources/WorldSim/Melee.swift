@@ -20,6 +20,7 @@ extension Life {
         let c = f.c
         guard minds[i].act != .dead, minds[i].act != .limp, minds[i].act != .reload else { return }
         if minds[i].act == .climb { climb(f, i); return }
+        if minds[i].act == .hauled { return }        // The window has them.
         if !c.flags[i].isDisjoint(with: [.airborne, .stray, .limp]) || c.posture[i] == .down || c.posture[i] == .rising {
             letGo(f, i); if minds[i].act != .none { dismiss(f, i) }
             return

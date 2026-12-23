@@ -1,0 +1,57 @@
+import os
+@testable import VoxelEngine
+@testable import WorldSim
+import XCTest
+import simd
+@testable import ColbyGPUCluster
+
+/// TEST SCENARIO, NOT CLUSTER DATA. An outbreak invented here on the live city, to see what happens at its windows.
+/// Runs only when CGC_WINDOW_OUT names a folder for its pictures.
+@MainActor final class WindowCityTests: XCTestCase {
+    func testWindowsOfTheRealCity() throws {
+        guard let folder = ProcessInfo.processInfo.environment["CGC_WINDOW_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_WINDOW_OUT") }
+        let out = URL(fileURLWithPath: folder), zoom = CGFloat(Double(ProcessInfo.processInfo.environment["CGC_WINDOW_ZOOM"] ?? "") ?? 12)
+        let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))
+        let stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape), old = CityWorldSimulation(), start = snapshot.generatedAt
+        old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
+        let size = CGSize(width: 480, height: 320), scale: CGFloat = 2, sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
+        func frame(_ t: Double) -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true) }
+        func input(_ t: Double) -> CityEngineFeed.Input { .init(scape: scape, paths: paths, frame: frame(t), sample: sample, stages: old.stages, date: start + t, density: zoom * scale, pulse: nil) }
+        let clock = OSAllocatedUnfairLock(initialState: 0.0), feeder = EngineFeeder(clock: { clock.withLock { $0 } }), life = feeder.life
+        feeder.populate(stage.world); feeder.step(input(0)); life.show(); life.catchUp()
+        let w = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld)
+        var t = 0.0; func beat() { t += 1.0 / 30; let now = t; clock.withLock { $0 = now }; life.catchUp() }
+        for _ in 0..<60 { beat() }
+        // At the doors of the fullest machines.
+        for k in w.staff.indices.filter({ w.staff[$0].door >= 0 }).sorted(by: { w.staff[$0].inside > w.staff[$1].inside }).prefix(4) { let at = w.spots[w.staff[k].door].at
+            print("WINDOW \(w.staff[k].inside) inside machine \(k), door at \(at)"); life.play(.outbreak(at: at, count: 60)) }
+
+        func picture(_ s: Windows.Slot, _ name: String) throws {
+            feeder.step(input(t)); stage.apply(feeder.take())
+            let p = s.site.pane.at, flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+            var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
+            let scene = EngineScene(frame: frame(t), date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
+                                    camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
+            // The bricks of a new hole are cut on their own time; the picture is taken when they are there.
+            var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: t); usleep(40_000) }
+            try CityRenderHarness.save(try XCTUnwrap(image), to: out.appendingPathComponent(name + ".png"))
+            print("WINDOW \(name) at \(String(format: "%.1f", t)) s: \(s.stage), \(s.look), out \(s.out), work \(s.work), \(s.fists) at it, sill \(p.z - s.foot.z) up") }
+        var taken: [String: Int] = [:]
+        for n in 0..<3600 { beat(); if n % 15 == 0 { feeder.step(input(t)); stage.apply(feeder.take()) }
+            if n == 60 { print("WINDOW \(w.windows.book.sites.count) windows known") }
+            for k in 0..<Windows.most { let s = w.windows.slots[k]; var name: String?
+                switch s.stage {
+                case .hauling where s.work >= 100 && s.work < 110 && s.fists > 0: name = "pulled"
+                case .hauling where s.work >= 60 && s.work < 66 && s.fists > 0: name = "tipped"
+                case .pounded where s.look == .cracked && s.work > 100 && s.fists > 1: name = "cracked"
+                case .entering where s.clock == 22: name = "climbing"
+                case .left where s.look == .boarded: name = "boarded"
+                case .left where s.look == .broken: name = "broken"
+                default: break }
+                if let name, taken[name, default: 0] < 3 { taken[name, default: 0] += 1; try picture(s, "\(name)-\(taken[name]!)") } }
+            if taken["pulled", default: 0] == 3, taken.count == 6 || n > 2400 { break } }
+        print("WINDOW \(w.windows.tally), \(taken)"); XCTAssertGreaterThan(taken["pulled", default: 0], 0)
+    }
+}

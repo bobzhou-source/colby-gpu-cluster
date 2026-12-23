@@ -101,6 +101,8 @@ public enum SimEvent: Sendable, Equatable {
     /// A round that met something solid, or the water. `normal` points out of it.
     case impact(at: SIMD3<Float>, normal: SIMD3<Float>, along: SIMD3<Float>, stuff: Stuff)
     case casing(at: SIMD3<Float>, velocity: SIMD3<Float>)
+    /// How a window looks from now on, told once per change. The number is its own as long as it is not `whole`.
+    case pane(Int, Pane, PaneLook)
 }
 
 /// The bricks as the simulation sees them. Implemented by the engine; tests use simple boxes.

@@ -1,0 +1,109 @@
+import XCTest
+import simd
+import VoxelEngine
+@testable import WorldSim
+
+final class WindowTests: XCTestCase {
+    /// Windows along the south front of every hall but where its doors are, as high above the street as the city's.
+    private func panes(_ box: BoxWorld, sill: Float = 0.4) -> [Pane] { box.plots.enumerated().flatMap { k, p in
+        stride(from: p.low.x + 2, to: p.high.x - 2, by: 2.2).compactMap { x -> Pane? in
+            guard (0..<5).allSatisfy({ box.isSolid([x - 0.4 + Float($0) * 0.2, p.low.y + 0.2, 0.8]) }) else { return nil }
+            return Pane(instance: InstanceID(k), at: [x, p.low.y, sill], out: [0, -1], wide: 0.6, tall: 0.9) } } }
+    private func town(_ box: BoxWorld, _ people: Int, atWork: Int) -> Truth { var t = Truth()
+        t.machines = box.plots.enumerated().map { k, p in .init(id: UInt32(k), site: .busy, load: 0.5, residents: people / 40, atWork: atWork, low: p.low, high: p.high) }; return t }
+    private struct Scene { let box: BoxWorld, w: CrowdWorld; var t: Truth, glass: [Pane] = []
+        func step(_ n: Int, _ cues: [Cue] = [], _ each: (Int) -> Void = { _ in }) { for k in 0..<n { w.step(SimInput(truth: t, cues: k == 0 ? cues : [])); for case let .edit(id, e) in w.events { box.apply(e, to: id) }; each(k) } } }
+    /// A town whose two first machines have let their jobs out into the street.
+    private func fight(threads: Int = 1, people: Int = 1200, atWork: Int = 18, gigabytes: Int = 160, glazed: Bool = true) -> Scene {
+        let box = BoxWorld(), w = CrowdWorld(solids: box, low: BoxWorld.low, high: BoxWorld.high, streets: [[40, 23, 0], [40, 230, 0]], seed: 41, capacity: 8000, threads: threads)
+        var s = Scene(box: box, w: w, t: town(box, people, atWork: atWork)); s.step(1)
+        let doors = w.staff.indices.filter { w.staff[$0].door >= 0 }
+        s.glass = panes(box); if glazed { w.windows.open(WindowBook(s.glass, s.t.machines)) }
+        s.t.held = [.init(job: 1, machine: UInt32(doors[0]), gigabytes: gigabytes, mine: false), .init(job: 2, machine: UInt32(doors[1]), gigabytes: gigabytes, mine: true)]
+        return s
+    }
+    private func residents(_ w: CrowdWorld) -> [Int] { let c = w.store.columns; var out = Array(repeating: 0, count: 40)
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] != Store.none { out[Int(c.home[i])] += 1 }; return out }
+    private func isWhole(_ s: Scene, _ p: Pane) -> Bool { s.box.isSolid(Site(pane: p, machine: 0).point(-0.2, 0, 0.3)) }
+
+    /// Every ending happens in a long fight, everybody is still there afterwards, nobody is ever inside a wall, and all of it is mended.
+    func testPeopleArePulledOutAndNobodyIsLost() {
+        let s = fight(), w = s.w, c = w.store.columns; let want = Array(repeating: 30, count: 40)
+        var most = 0, stuck = 0, lying = 0, wounded = Set<Int>(), out = Set<Int>()
+        s.step(5400) { k in
+            most = max(most, w.windows.broken)
+            for i in 0..<w.store.rows where w.life.minds[i].act == .hauled && c.flags[i].contains(.alive) && c.posture[i] != .working {
+                if s.box.isSolid([c.place[i].x, c.place[i].y, c.height[i] + 0.12]) { stuck += 1 }
+                if c.home[i] != Store.none { out.insert(i); if c.posture[i] == .pinned { lying += 1 } } }
+            for i in out where c.health[i] < 255 || c.infection[i] > 0 { wounded.insert(i) }
+            if k % 30 == 0 { XCTAssertEqual(residents(w), want, "step \(k)") }
+        }
+        let t = w.windows.tally; print("windows: \(t), at most \(most) broken, \(out.count) at a window, \(wounded.count) of them hurt")
+        XCTAssertGreaterThan(t.hauled, 0); XCTAssertGreaterThan(t.entered, 0); XCTAssertGreaterThan(t.boarded, 0); XCTAssertGreaterThan(t.saved, 0)
+        XCTAssertGreaterThan(wounded.count, 0, "nobody pulled out was ever bitten"); XCTAssertGreaterThan(lying, 0)
+        XCTAssertGreaterThan(most, 0); XCTAssertLessThanOrEqual(most, 40); XCTAssertEqual(stuck, 0)
+        XCTAssertEqual(w.muster().zombies.shown, 320 / w.sides.hordeScale, "one that climbed in was lost")
+        var after = s; after.t.held = []; after.step(9000)
+        XCTAssertEqual(w.windows.used, 0); XCTAssertEqual(residents(w), want); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) }, "a window stayed broken")
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && w.life.minds[$0].act == .hauled })
+    }
+
+    /// Without the infected, and where nobody is inside, glass stays whole.
+    func testNothingBreaksInQuietTimesOrInEmptyHouses() {
+        var calm = fight(); calm.t.held = []; var told = 0
+        calm.step(600) { _ in for case .pane in calm.w.events { told += 1 } }
+        let empty = fight(people: 0, atWork: 0); empty.step(1200, [.outbreak(at: [40, 23, 0], count: 200)]) { _ in for case .pane in empty.w.events { told += 1 } }
+        XCTAssertGreaterThan(empty.w.life.tally.horde, 0); XCTAssertEqual(told, 0)
+    }
+
+    func testTheSameWindowsBreakOnAnyNumberOfThreads() {
+        let all = [1, 2, 4].map { fight(threads: $0) }
+        for _ in 0..<12 { for s in all { s.step(100) }; let h = all.map { $0.w.stateHash }; XCTAssertEqual(h[1], h[0]); XCTAssertEqual(h[2], h[0]) }
+        XCTAssertGreaterThan(all[0].w.windows.tally.burst, 0)
+    }
+
+    /// Stopped in the middle of it, by the end of the theatre or a closed lid, nobody hangs in a window.
+    func testStoppingHalfwayLeavesNobodyInAWindow() {
+        for asleep in [false, true] {
+            let s = fight(), w = s.w, c = w.store.columns; var n = 0
+            func hauled() -> Bool { (0..<w.store.rows).contains { c.flags[$0].contains(.alive) && w.life.minds[$0].act == .hauled } }
+            while n < 4000, !hauled() { s.step(1); n += 1 }
+            XCTAssertTrue(hauled())
+            if asleep { w.wake(after: 5, input: SimInput(truth: s.t)); XCTAssertFalse(hauled()) } else {
+                var quiet = s; quiet.t.held = []; quiet.step(60, [.calm]); XCTAssertFalse(hauled()); XCTAssertEqual(w.windows.used, 0); XCTAssertTrue(s.glass.allSatisfy { isWhole(s, $0) }) }
+            XCTAssertEqual(residents(w), Array(repeating: 30, count: 40)) }
+    }
+
+    /// Glass is found in the model itself, whichever way the house is turned; a glint, a door light and a pane inside a wall are not windows.
+    func testWindowsAreReadFromTheModel() {
+        func box(_ low: SIMD3<Float>, _ high: SIMD3<Float>, _ m: Material) -> Box { Box(low: low, high: high, color: 0x808080, material: m) }
+        let house = [box([-60, -40, 0], [60, 40, 90], .stone), box([10, 40, 16], [32, 41, 46], .glass), box([10, 41, 30], [32, 42, 32], .wood), box([-40, 40, 40], [-20, 41, 46], .glass),
+                     box([60, -10, 16], [61, 12, 46], .glass), box([-10, 0, 16], [12, 1, 46], .glass)]
+        for (yaw, front, right): (UInt8, SIMD2<Float>, SIMD2<Float>) in [(0, [0, 1], [1, 0]), (4, [-1, 0], [0, 1]), (8, [0, -1], [-1, 0]), (12, [1, 0], [0, -1])] {
+            let s = SolidWorld(); s.apply([.define("house", house), .put(5, Instance(model: "house", position: [20, 30, 0], yaw: yaw))])
+            let found = s.glazing().panes(); XCTAssertEqual(found.count, 2)
+            for (out, along) in [(front, Float(21)), (right, 1)] { guard let p = found.first(where: { $0.out == out }) else { XCTFail("none faces \(out)"); continue }
+                XCTAssertEqual(p.instance, 5); XCTAssertEqual(p.wide, 22 / 36, accuracy: 1e-4); XCTAssertEqual(p.tall, 30 / 36, accuracy: 1e-4); XCTAssertEqual(p.at.z, 16 / 36, accuracy: 1e-4)
+                // Glass is at the point, and nothing just beyond it.
+                let e = SIMD3(out.x, out.y, 0); XCTAssertTrue(s.isSolid(p.at - e * 0.01 + [0, 0, 0.1])); XCTAssertFalse(s.isSolid(p.at + e * 0.04 + [0, 0, 0.1]))
+                let q = SIMD2(p.at.x - 20, p.at.y - 30), side = out == front ? SIMD2(out.y, -out.x) : SIMD2(-out.y, out.x); XCTAssertEqual(simd_dot(q, side) * 36, along, accuracy: 0.01) } }
+    }
+
+    /// Steps of a fight at the windows ask for no memory.
+    func testAStepAtTheWindowsTakesNoMemory() throws {
+        let s = fight(); s.step(900); let w = s.w; var n = 0, input = SimInput(truth: s.t); input.cues = []
+        XCTAssertGreaterThan(w.windows.used, 0); let f = w.frame
+        n = try Allocations.count { for _ in 0..<30 { w.windows.step(f, w) } }
+        XCTAssertEqual(n, 0)
+    }
+
+    /// What it costs: the same fight with windows and without.
+    func testTheCostOfWindows() {
+        for glazed in [false, true] {
+            let s = fight(people: 2400, atWork: 30, gigabytes: 1000, glazed: glazed), w = s.w; s.step(900); var ms: [Double] = [], own = 0.0; let clock = ContinuousClock()
+            func took(_ body: () -> Void) -> Double { let d = clock.measure(body); return Double(d.components.attoseconds) * 1e-15 }
+            for _ in 0..<600 { ms.append(took { s.step(1) }) }
+            let f = w.frame; own = took { for _ in 0..<50 { w.windows.step(f, w) } } / 50
+            ms.sort(); print(String(format: "windows %@: step median %.3f ms, 95%% %.3f ms, of which windows %.4f ms; %d infected, %d in use", glazed ? "on" : "off", ms[300], ms[570], own, w.life.tally.horde, w.windows.used)) }
+    }
+}

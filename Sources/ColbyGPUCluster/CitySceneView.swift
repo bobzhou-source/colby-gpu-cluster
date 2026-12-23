@@ -1806,7 +1806,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration) { rows in let n = world.writeCrowd(into: rows)
                 box.withLockUnchecked { $0.walls.dress(rows, n, events) }; return n }
         }
-        hooks.cache = Self.ground
+        hooks.cache = Self.ground; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
