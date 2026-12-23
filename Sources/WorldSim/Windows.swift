@@ -90,6 +90,8 @@ final class Windows {
     private(set) var tally = Tally()
     /// Somebody is about who would break one.
     private(set) var isWanted = false
+    /// The last window was given up, and whoever draws it has not heard yet.
+    private var isUntold = false
 
     init() { slots = .allocate(capacity: Self.most); slots.initialize(repeating: Slot(site: Site(pane: Pane(instance: 0, at: .zero, out: .zero, wide: 0, tall: 0), machine: -1)), count: Self.most) }
     deinit { slots.deallocate() }
@@ -112,14 +114,14 @@ final class Windows {
     /// After the melee, on the calling thread, in the order of rows and windows.
     func step(_ f: Frame, _ w: CrowdWorld) {
         isWanted = w.life.tally.horde > 0
-        guard isWanted || used > 0 else { return }
+        guard isWanted || used > 0 || isUntold else { return }
         if used > 0 {
             gather(f, w)
             for k in 0..<Self.most where slots[k].isBusy { let s = slots[k]; run(f, w, k); if s.high, !slots[k].isBusy { loosen(f, w.life, s, k) } }
             tend(f, w, Int(f.step % UInt64(Self.most)))
         }
         if isWanted, !book.sites.isEmpty { claim(f, w) }
-        if used > 0 { for k in 0..<Self.most where slots[k].told != slots[k].look { slots[k].told = slots[k].look; w.note(.pane(k, slots[k].site.pane, slots[k].look)) } }
+        if used > 0 || isUntold { isUntold = false; for k in 0..<Self.most where slots[k].told != slots[k].look { slots[k].told = slots[k].look; w.note(.pane(k, slots[k].site.pane, slots[k].look)) } }
     }
 
     private func holds(_ f: Frame, _ life: Life, _ r: Row, _ k: Int, _ act: Act) -> Int? {
@@ -148,7 +150,7 @@ final class Windows {
     }
 
     private func leave(_ k: Int, _ step: UInt64) { slots[k].last = step; slots[k].victim = Row(); slots[k].lead = Row(); slots[k].clock = 0; slots[k].stage = .left; if slots[k].look == .whole { free(k) } }
-    private func free(_ k: Int) { slots[k].stage = .free; slots[k].look = .whole; used -= 1 }
+    private func free(_ k: Int) { slots[k].stage = .free; slots[k].look = .whole; used -= 1; isUntold = true }
 
     private func run(_ f: Frame, _ w: CrowdWorld, _ k: Int) {
         let c = f.c, life = w.life; slots[k].clock += 1
@@ -271,7 +273,7 @@ final class Windows {
         if s.work >= Self.over { slots[k].work += 2 }       // Past the edge there is no holding on.
         else if s.pushed { slots[k].work += 2 }
         else if s.fists == 0 { slots[k].work -= 3 }
-        else { slots[k].work += max(-2, min(2, 2 * s.fists - friends)) - (s.clock > 180 ? 2 : 0) }
+        else { slots[k].work += max(-2, min(2, 2 * (s.fists - friends))) - (s.clock > 180 ? 2 : 0) }
         let work = slots[k].work
         // One hand on the wall, beside the window.
         if s.high, !s.pushed, let j = holds(f, life, s.lead, k, .hauled) { let q = s.site.point(Self.hold, Self.aside).xy; c.place[j] += (q - c.place[j]) * 0.12; c.posture[j] = .climbing; c.stride[j] &+= 900 }
