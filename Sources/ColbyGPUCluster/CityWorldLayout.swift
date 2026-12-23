@@ -5731,7 +5731,8 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, skin: sickly.skin)) }
     let torn = { (f: Figure, look: Int, _: Int, b: [VoxelEngine.Box]) -> (String, [VoxelEngine.Box]) in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly)) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
-    wear([.zombie, .runner], [.walking, .running, .striking, .climbing, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.walking, .running, .striking, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
+    wear([.zombie, .runner], [.climbing], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .climb, seed: v, frame: $0, of: 4) } })
     let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
     func pose(_ name: String, _ joints: SIMD3<Float>, _ make: (Int, Int) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)"; models.append(.define(id, make(look, beat))); known.insert(id); figureJoints[id] = joints; return id } } }
     let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly) }

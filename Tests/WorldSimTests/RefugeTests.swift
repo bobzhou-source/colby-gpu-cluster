@@ -48,6 +48,53 @@ final class RefugeTests: XCTestCase {
         XCTAssertEqual(up(), 0); XCTAssertEqual(w.muster().soldiers.shown, 240)
     }
 
+    /// A horde in the street under a low roof does not make the people up there run.
+    func testAHordeInTheStreetDoesNotSendALowRoofRunning() {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns, input = SimInput(truth: t)
+        for _ in 0..<60 { step(w, box, input) }
+        func on(_ k: Int) -> [Int] { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && RoofView.isUp(c.goal[$0]) && RoofView.roof(c.goal[$0]) == k } }
+        let roofs = (0..<w.staff.count).filter { w.roofs.view.count[$0] > 0 && !on($0).isEmpty }
+        let k = roofs.min { w.roofs.view.place(UInt16($0), 0)!.z < w.roofs.view.place(UInt16($1), 0)!.z }!
+        let floor = w.roofs.view.place(UInt16(k), 0)!.z
+        XCTAssertLessThan(floor, 3.2, "the lowest occupied roof is not the low one")
+        step(w, box, SimInput(truth: t, cues: [.outbreak(at: w.spots[w.staff[k].door].at, count: 40)]))
+        var running = 0, watched = 0
+        for _ in 0..<180 {
+            step(w, box, input)
+            let close = (0..<w.store.rows).contains { c.flags[$0].contains(.alive) && w.traits[Int(c.kind[$0].rawValue)].infected && abs(c.height[$0] - floor) < Dread.onTheRoof }
+            if close { break }
+            watched += 1
+            running += on(k).filter { c.posture[$0] == .running }.count
+        }
+        XCTAssertGreaterThan(watched, 30, "the horde was on the roof at once")
+        XCTAssertEqual(running, 0, "\(running) steps of running from a horde still in the street")
+    }
+
+    /// Cornered on a roof, a resident runs along the edge or is caught. Nobody goes over it by choice.
+    func testCorneredPeopleStayOnTheRoofUnlessPulled() {
+        let box = BoxWorld(), w = world(box), t = town(box, each: 80), c = w.store.columns, input = SimInput(truth: t)
+        for _ in 0..<60 { step(w, box, input) }
+        let roofs = (0..<w.staff.count).filter { w.roofs.view.count[$0] > 4 }
+        let k = roofs.max { w.roofs.view.count[$0] < w.roofs.view.count[$1] }!
+        step(w, box, SimInput(truth: t, cues: [.outbreak(at: w.spots[w.staff[k].door].at, count: 80)]))
+        var jumped = 0, cornered = 0, onRoof = 0, was = Set<Int>()
+        for _ in 0..<900 {
+            step(w, box, input); var here = 0
+            for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.home[i] != Store.none && !w.traits[Int(c.kind[i].rawValue)].infected {
+                if RoofView.isUp(c.goal[i]), RoofView.roof(c.goal[i]) == k {
+                    was.insert(i); here += 1
+                    if w.frame.ground.clearance(c.place[i], c.height[i]).d < 0.9, w.roofs.view.horde[k] > 0 { cornered += 1 }
+                }
+                // A jump clears the roof goal in the same step, so remember who was up there.
+                // Nothing in this scene may throw a resident: no giant, and only a climber loses his hold.
+                if was.contains(i), c.flags[i].contains(.airborne) { jumped += 1 }
+            }
+            onRoof = max(onRoof, here)
+        }
+        print("STAY \(onRoof) on the roof, \(cornered) cornered steps, \(jumped) went over")
+        XCTAssertGreaterThan(onRoof, 4); XCTAssertGreaterThan(cornered, 20, "nobody was cornered at the edge"); XCTAssertEqual(jumped, 0)
+    }
+
     func testTheSameRefugeOnAnyNumberOfThreads() {
         let boxes = (0..<3).map { _ in BoxWorld() }, worlds = zip(boxes, [1, 2, 4]).map { world($0, threads: $1) }; var t = town(boxes[0])
         t.held = [.init(job: 1, machine: 6, gigabytes: 80, mine: false)]; t.waiting = [.init(job: 3, gigabytes: 160, mine: true)]
