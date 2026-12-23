@@ -308,7 +308,9 @@ final class Movers {
         let c = f.c, b = bodies[k], life = w.life; bodies[k].isBlocked = false
         if !b.isStill {
             // Whoever is in the way, or will have stepped into it in half a second.
-            var near = Self.look
+            // A driver who has waited long enough creeps up: he only looks as far as he needs to stop.
+            let reach = b.waited > Self.patience ? min(Self.look, 1 + simd_length(b.velocity)) : Self.look
+            var near = reach
             f.grid.near(b.world([b.half.x + Self.look / 2, 0]), Self.look / 2 + b.half.y + Self.berth) { j in
                 guard c.flags[j].contains(.alive), b.meets(c.height[j]), life.minds[j].act != .mount else { return true }
                 let l = b.local(c.place[j]), m = b.local(c.place[j] + c.velocity[j] * 0.5), wide = b.half.y + Self.berth
@@ -319,7 +321,7 @@ final class Movers {
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
             if simd_length(b.velocity) > 0.1 { bodies[k].wants = true; bodies[k].idle = 0 } else if !bodies[k].isBlocked { bodies[k].idle = min(60, b.idle + 4); if bodies[k].idle == 60 { bodies[k].wants = false } }
-            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
+            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : max(0, min(b.waited, Self.patience + 180) - 4)
         }
         guard horde else { bodies[k].horde = 0; return }
         if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
