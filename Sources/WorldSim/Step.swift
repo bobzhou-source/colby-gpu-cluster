@@ -326,7 +326,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs = Roofs()
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs: Roofs
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -363,6 +363,7 @@ public final class CrowdWorld: Simulation {
         let clock = ContinuousClock(), start = clock.now
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
         let known = survey.flatMap { Self.recall($0, low: low, high: high, streets: streets, surface: blank) }
+        roofs = known?.2 ?? Roofs(); for r in changed { roofs.forget(low: r.low, high: r.high) }
         streetPoints = streets; bounds = high; recalled = known != nil
         footing = known?.0 ?? Footing(low: low, high: high); seenRevision = solids.revision
         if known == nil { footing.bake(solids, from: streets) } else {

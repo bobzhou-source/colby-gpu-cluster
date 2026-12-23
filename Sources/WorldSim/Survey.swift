@@ -9,7 +9,7 @@ import VoxelEngine
 
 public struct SurveyWriter {
     /// Raise it whenever the footing, the surface or the way they are measured changes.
-    public static let version: UInt64 = 3
+    public static let version: UInt64 = 4
     static let magic: UInt64 = 0x5956_5255_5343_4743
     private(set) var body = Data()
     init(reserve: Int) { body.reserveCapacity(reserve) }
@@ -60,17 +60,17 @@ extension CrowdWorld {
     public func survey() -> Data {
         guard !isTakingIn else { return Data() }
         var w = SurveyWriter(reserve: 32 << 20)
-        footing.save(&w); paths.surface.save(&w)
+        footing.save(&w); paths.surface.save(&w); roofs.save(&w)
         return w.sealed(SurveyWriter.key(footing.low, bounds, streetPoints))
     }
 
     /// The ground from a survey, or nil when it is not one for this map.
-    static func recall(_ data: Data, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], surface: () -> Surface) -> (Footing, Surface)? {
+    static func recall(_ data: Data, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], surface: () -> Surface) -> (Footing, Surface, Roofs)? {
         data.withUnsafeBytes { raw in
             guard var r = SurveyReader(raw, key: SurveyWriter.key(low, high, streets)) else { return nil }
-            let f = Footing(low: low, high: high), s = surface()
-            guard f.load(&r), s.load(&r), r.isDone else { return nil }
-            return (f, s)
+            let f = Footing(low: low, high: high), s = surface(), t = Roofs()
+            guard f.load(&r), s.load(&r), t.load(&r, nodes: f.nodes), r.isDone else { return nil }
+            return (f, s, t)
         }
     }
 }

@@ -51,7 +51,8 @@ final class RoofTests: XCTestCase {
         for step in 0..<240 { for w in worlds { w.step(SimInput(truth: t)) }; if step % 20 == 0 { XCTAssertEqual(Set(worlds.map(\.stateHash)).count, 1, "step \(step)") } }
         let kept = worlds[0].survey(), again = world(BoxWorld(), survey: kept), fresh = world(BoxWorld()); XCTAssertTrue(again.recalled)
         for _ in 0..<60 { again.step(SimInput(truth: t)); fresh.step(SimInput(truth: t)) }
-        XCTAssertEqual(again.residency(), fresh.residency()); XCTAssertEqual(again.roofs.used, fresh.roofs.used)
+        XCTAssertEqual(again.residency(), fresh.residency()); XCTAssertEqual(again.roofs.used, fresh.roofs.used); XCTAssertEqual(again.stateHash, fresh.stateHash)
+        XCTAssertEqual(again.roofs.version, 0, "looked at roofs the file knows"); XCTAssertGreaterThan(fresh.roofs.version, 0)
         var old = kept; old.withUnsafeMutableBytes { $0.storeBytes(of: SurveyWriter.version - 1, toByteOffset: 8, as: UInt64.self) }
         XCTAssertFalse(world(BoxWorld(), survey: old).recalled, "a file from before there were roofs")
     }

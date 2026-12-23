@@ -38,7 +38,7 @@ final class Roofs {
     var pieces: Int { homes.count }
     /// Goes up whenever roofs were looked for again.
     private(set) var version = 0
-    private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = []
+    private var level: [Float] = [], looked: [UInt64] = [], short: [Bool] = [], ground: [SIMD4<Float>] = []
 
     init() {
         view = RoofView(places: .allocate(capacity: Self.limit), first: .allocate(capacity: CrowdWorld.homes), count: .allocate(capacity: CrowdWorld.homes), room: .allocate(capacity: CrowdWorld.homes), prey: .allocate(capacity: CrowdWorld.homes), horde: .allocate(capacity: CrowdWorld.homes))
@@ -54,13 +54,14 @@ final class Roofs {
     /// looked at again after a while: it may have been mended.
     func survey(_ w: CrowdWorld, _ machines: [Truth.Machine]) {
         let v = w.footing.view; var news: [Int: [RoofView.Place]] = [:]
-        while area.count < min(machines.count, CrowdWorld.homes) { area.append(-1); level.append(0); looked.append(0); short.append(false) }
+        while area.count < min(machines.count, CrowdWorld.homes) { area.append(-1); level.append(0); looked.append(0); short.append(false); ground.append(.zero) }
         for k in area.indices where k < machines.count {
             let lost = (0..<Int(view.count[k])).contains { let p = view.places[Int(view.first[k]) + $0]; return abs(Float(v.z[Int(p.node)]) - p.z) > 0.05 }
-            guard area[k] < 0 || lost || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
-            if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if area[k] > 0 { for n in owner.indices where owner[n] > 0 && homes[Int(owner[n]) - 1] == UInt16(k) { owner[n] = 0 } }
+            let bounds = SIMD4(machines[k].low.x, machines[k].low.y, machines[k].high.x, machines[k].high.y)
+            guard area[k] < 0 || lost || ground[k] != bounds || abs(level[k] - machines[k].low.z) > 0.01 || short[k] && w.stepCount >= looked[k] + 600 else { continue }
+            if owner.isEmpty { owner = Array(repeating: 0, count: w.footing.nodes) } else if homes.contains(UInt16(k)) { for n in owner.indices where owner[n] > 0 && homes[Int(owner[n]) - 1] == UInt16(k) { owner[n] = 0 } }
             let before = area[k]; (news[k], area[k]) = find(w, machines[k], k)
-            short[k] = area[k] < before; level[k] = machines[k].low.z; looked[k] = w.stepCount
+            short[k] = area[k] < before; level[k] = machines[k].low.z; ground[k] = bounds; looked[k] = w.stepCount
         }
         guard !news.isEmpty else { return }
         version += 1
@@ -129,6 +130,29 @@ final class Roofs {
     }
     func isTaken(_ home: Int, _ seat: Int) -> Bool { taken[Int(view.first[home]) + seat] }
     func take(_ home: Int, _ seat: Int) { let k = Int(view.first[home]) + seat; if !taken[k] { taken[k] = true; view.room[home] -= 1 } }
+    /// All of it, so that the next opening need not look at every roof again.
+    func save(_ w: inout SurveyWriter) {
+        let marked = owner.indices.filter { owner[$0] > 0 }
+        w.put(area.count); w.put(used); w.put(homes.count); w.put(marked.count)
+        w.put(area, area.count); w.put(level, level.count); w.put(ground, ground.count); w.put(homes, homes.count)
+        w.put(view.first, area.count); w.put(view.count, area.count); w.put(view.places, used)
+        w.put(marked.map { Int32($0) }, marked.count); w.put(marked.map { owner[$0] }, marked.count)
+    }
+    /// `nodes` of the ground it was found on.
+    func load(_ r: inout SurveyReader, nodes: Int) -> Bool {
+        guard let n = r.get(), let places = r.get(), let pieces = r.get(), let marked = r.get(), (0...CrowdWorld.homes).contains(n), (0...Self.limit).contains(places), (0..<Int(UInt16.max)).contains(pieces), (0...nodes).contains(marked) else { return false }
+        area = Array(repeating: 0, count: n); level = area; ground = Array(repeating: .zero, count: n); homes = Array(repeating: 0, count: pieces)
+        looked = Array(repeating: 0, count: n); short = Array(repeating: false, count: n); used = places
+        var at = Array(repeating: Int32(0), count: marked), mark = Array(repeating: UInt16(0), count: marked)
+        guard r.get(&area, n), r.get(&level, n), r.get(&ground, n), r.get(&homes, pieces), r.get(view.first, n), r.get(view.count, n), r.get(view.places, places), r.get(&at, marked), r.get(&mark, marked) else { return false }
+        if n > 0 { owner = Array(repeating: 0, count: nodes) }
+        for (n, m) in zip(at, mark) { guard n >= 0, n < nodes, m <= pieces else { return false }; owner[Int(n)] = m }
+        return true
+    }
+    /// What stood there has changed since it was saved.
+    func forget(low: SIMD3<Float>, high: SIMD3<Float>) {
+        for k in area.indices where low.x <= ground[k].z && low.y <= ground[k].w && high.x >= ground[k].x && high.y >= ground[k].y { area[k] = -1 }
+    }
     /// Before everyone is counted again.
     func clear() {
         taken.update(repeating: false, count: used)
