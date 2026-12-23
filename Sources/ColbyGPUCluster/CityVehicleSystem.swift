@@ -1883,7 +1883,7 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
     var future = self
     future.advance(ahead)
     return (future.position, future.heading) }
-  /// Moves along the lane. A car turns at a bounded rate, so wherever its heading cannot yet face the leg it is about to drive — a sharp corner, the start of a replanned connector — it stops and turns in place instead of sliding sideways.
+  /// Moves along the lane. A car turns at a bounded rate, so at a joint sharper than one step's turn it stops and turns in place instead of sliding sideways. Bends and slight joints cost no time.
   mutating func advance(_ travel: CGFloat, dt: CGFloat? = nil, grip: CGFloat = 1) { let travel = min(travel, roadGap)
     guard travel > 0, !finished, !path.edges.isEmpty else { return }
     let h = dt == nil ? .zero : heading, maximum = dt.map { $0 * Self.maxYawRate * grip } ?? .infinity
@@ -1892,23 +1892,17 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
     func face(_ target: CGVector) -> Bool { let need = dir.turn(to: target), angle = abs(need)
       if angle <= budget + 1e-9 { budget = max(0, budget - angle); dir = target; return true }
       let a = atan2(dir.dy, dir.dx) + (need < 0 ? -budget : budget); dir = .init(dx: cos(a), dy: sin(a)); budget = 0; return false }
-    while left > 0 {
-      if s >= lane.length { let reverse = lane.reversing
-        let next: Int, wrap: Bool
-        if edge + 1 < path.edges.count { (next, wrap) = (edge + 1, false) } else if path.loops { (next, wrap) = (0, true) } else { break }
-        let arriving = path.edges[next].reversing ? path.edges[next].tangent(0).cityScaled(-1) : path.edges[next].tangent(0)
-        // A joint the car can take in this step costs nothing. A sharper one is turned on from a standstill.
-        if dt != nil { if moved > 0, abs(dir.turn(to: arriving)) > budget + 1e-9 { break }; if !face(arriving) { break } }
-        if wrap { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { edge = next }
-        (s, shift) = (0, dt != nil && reverse != lane.reversing)
-        if shift { break }
-        continue }
-      let target = facing(s)
+    while left > 0 { let target = facing(s)
       if dt != nil, dir != target, !face(target) { break }
       let leg = lane, room = leg.length - s, k = abs(leg.curvature), step = Locomotion.consume(&left, upTo: k == 0 ? room : min(room, budget / k))
       (s, distance, moved, budget) = (s + step, distance + step, moved + step, max(0, budget - step * k))
       if dt != nil { dir = facing(s) }
-      guard step == room else { break } }
+      guard step == room else { break }
+      s = leg.length
+      if edge + 1 < path.edges.count { edge += 1 } else if path.loops { (edge, distance) = (0, 0); obstruction = obstruction.map { $0 - path.length } } else { (distance, unused) = (path.length, left)
+        break }
+      (s, shift) = (0, dt != nil && leg.reversing != lane.reversing)
+      if shift { break } }
     yaw = nil
     if let dt { let natural = facing(s)
       if dir != natural { yaw = atan2(dir.dy, dir.dx) }
