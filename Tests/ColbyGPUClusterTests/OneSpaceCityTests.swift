@@ -24,6 +24,22 @@ import simd
         @MainActor func open() throws -> CrowdWorld { tell(); life.show(); life.catchUp()
             return try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld) } }
 
+    /// On a straight a car goes where it points. A bend and the second after it are left out, and so are cars that were damaged.
+    func testCarsPointWhereTheyGo() throws {
+        let city = try City(); var last: [String: CGPoint] = [:], ways: [String: [CGVector]] = [:], looks = 0, went: CGFloat = 0, wrong: [String: (looks: Int, worst: Double, at: CGPoint)] = [:], cars = Set<String>()
+        for n in 0..<3600 { city.t = Double(n) / 12; let f = city.frame().vehicles
+            for c in f.commuteByPlotID.values.joined() + f.ambient + f.queue { if case .ferry = c.kind { continue }
+                let p = CGPoint(x: c.x, y: c.y); defer { last[c.id] = p }; guard let was = last[c.id] else { continue }
+                let d = CGVector(dx: p.x - was.x, dy: p.y - was.y), far = hypot(d.dx, d.dy); guard far > 0.02, far < 3 else { if far >= 3 { ways[c.id] = nil }; continue }
+                went += far; cars.insert(c.id); let way = CGVector(dx: d.dx / far, dy: d.dy / far); ways[c.id, default: []].append(way); if ways[c.id]!.count > 12 { ways[c.id]!.removeFirst() }
+                guard ways[c.id]!.count == 12, ways[c.id]!.allSatisfy({ $0.dx * way.dx + $0.dy * way.dy > 0.9998 }) else { continue }
+                // Backing out of a bay is straight too.
+                let h = c.voxelHeading.direction, off = acos(min(1, abs(h.dx * way.dx + h.dy * way.dy))) * 180 / .pi; looks += 1
+                if off > 20 { let w = wrong[c.id] ?? (0, 0, p); wrong[c.id] = (w.looks + 1, max(w.worst, off), off > w.worst ? p : w.at) } } }
+        let news = "ONE headings: \(cars.count) cars went \(went), \(looks) looks on straights, \(wrong.values.reduce(0) { $0 + $1.looks }) of them sideways by \(wrong.count) cars \(wrong)"; print(news)
+        XCTAssertGreaterThan(looks, 1000, news); XCTAssert(wrong.isEmpty, news)
+    }
+
     /// Ten minutes of an ordinary day.
     func testNobodyIsInsideACar() throws {
         let city = try City(), feed = CityEngineFeed(), solids = SolidWorld(), first = city.input(); solids.apply(feed.update(first)); let ground = CityEngineFeed.ground(first), truth = CityEngineFeed.truth(first)
