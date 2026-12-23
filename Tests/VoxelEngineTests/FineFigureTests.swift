@@ -12,7 +12,7 @@ final class FineFigureTests: XCTestCase {
         for k in 0..<8 { let people = crowd(k); var served = 0
             for _ in 0..<4000 { frame += 1; served = close.serve(people, store, frame: frame).numbers.filter { $0 != 0 }.count; store.keep(shown: [], wanted: close.wanted, frame: frame); XCTAssertLessThanOrEqual(close.count, CloseFigures.most); if served == 40 { break }; usleep(2000) }
             XCTAssertEqual(served, 40, "crowd \(k)"); frame += 200 }
-        let grown = Double(store.residentBytes - before) / 1_048_576; print("320 finer figures passed by: \(close.count) kept, \(grown) MB more"); XCTAssertLessThanOrEqual(grown, 15)
+        let grown = Double(store.residentBytes - before) / 1_048_576; print("320 finer figures passed by: \(close.count) kept, \(grown) MB more"); XCTAssertLessThanOrEqual(grown, 10)
         close.rest(); XCTAssertTrue(close.wanted.isEmpty); close.empty(); XCTAssertEqual(close.count, 0) }
 
     /// The same recipe gives the same figure, or the copy kept on disk would never be found again.
