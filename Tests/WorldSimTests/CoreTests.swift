@@ -472,6 +472,13 @@ final class CoreTests: XCTestCase {
         XCTAssertGreaterThan((0..<w.spotCount).filter { w.spots[$0].room > 0 }.count, 0)
     }
 
+    func testAPlaceThatWasBuriedOpensAgain() throws {
+        let box = BoxWorld(), w = world(box), input = SimInput(truth: truth(box, 1200)); w.step(input)
+        let s = try XCTUnwrap((0..<w.spotCount).first { w.spots[$0].home < 0 && w.spots[$0].room > 0 }), at = w.spots[s].at, low = at - SIMD3(20, 20, 1), high = at + SIMD3(20, 20, 30)
+        box.place(low: low, high: high, material: .stone, instance: 4000); for _ in 0..<60 { w.step(input) }; XCTAssertEqual(w.spots[s].room, 0)
+        box.apply(.box(low: low, high: high, char: false), to: 4000); for _ in 0..<60 { w.step(input) }; XCTAssertGreaterThan(w.spots[s].room, 0, "closed for good")
+    }
+
     func testWakingIsPlausibleAndRepeatable() {
         func wake(_ seconds: Double) -> (UInt64, Int) {
             let box = BoxWorld(), w = world(box), base = truth(box, 2000), c = w.store.columns

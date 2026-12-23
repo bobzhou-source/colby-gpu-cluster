@@ -482,7 +482,7 @@ extension CrowdWorld {
             }
             var lost = 0
             for i in 0..<Int(spots[s].cells) where v.z[Int(cells[s * Frame.mostCells + i])] == -.infinity { lost += 1 }
-            guard !stands(at) || lost * 10 > Int(spots[s].cells) else { continue }
+            guard !stands(at) || lost * 10 > Int(spots[s].cells) || spots[s].room == 0 else { continue }      // No room: it was lost, and is there again.
             var new = at
             if !stands(at) {
                 new.z = solids.support([at.x, at.y, at.z + 6]).z
