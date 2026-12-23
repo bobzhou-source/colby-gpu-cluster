@@ -92,7 +92,7 @@ import simd
                 func take(_ name: String, _ b: Movers.Body, _ zoom: CGFloat = 22) throws { guard taken[name, default: 0] < 3, isSeen(b), shown[name, default: []].insert(b.id).inserted else { return }; taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, b.at, zoom, "\(name)-\(taken[name]!)", note) }
                 for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car != 0, let m = w.movers.index(s.car) else { continue }; let b = w.movers.bodies[m]
                     if s.stage == .hauling, s.fists > 0, s.out.x + s.out.y > 0, 84...100 ~= s.work { try take("dragged", b) } }
-                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { try take("ridden", b) } else if b.held > 40, b.horde > 6 { try take("held", b) } } }
+                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { let i = Int(b.riders.0.row); if n % 100 == 0 { print("ONE rider \(c.posture[i]) at \(c.place[i]) \(c.height[i]) on \(b.kind) at \(b.at)") }; try take("ridden", b) } else if b.held > 40, b.horde > 6 { try take("held", b) } } }
                 if n % 900 == 0 { print("ONE \(Int(city.t)) s: \(w.movers.tally) \(w.windows.tally), stops \(city.life.road.stops.count), worn \(city.life.road.cars.count)") } }
             print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
         if parts.contains("giant") { city.showcase = .kaijuBeam; var seen = 0, was = w.movers.tally.crushed

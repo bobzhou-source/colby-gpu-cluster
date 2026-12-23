@@ -77,12 +77,13 @@ final class MoversTests: XCTestCase {
         return (w, { more in w.step(SimInput(truth: t, cues: first ? [.outbreak(at: [44, 23, 0], count: 60), .outbreak(at: [36, 23, 0], count: 40)] : more)); first = false
             for case let .edit(id, e) in w.events { box.apply(e, to: id) } }) }
     func testTheHordeDragsPeopleOutOfACar() {
-        let (w, step) = siege(), c = w.store.columns; var pulled = 0, rode = 0, worst = CarWear(), bad = 0
+        let (w, step) = siege(), c = w.store.columns; var pulled = 0, rode = 0, up = 0, off = 0, worst = CarWear(), bad = 0
         for n in 0..<3600 { step([]); bad += n % 5 == 0 ? inside(w) : 0; if let k = w.road.cars[900] { if k.dents >= worst.dents { worst = k } }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) { if w.life.minds[i].act == .hauled { pulled += 1 }; if w.life.minds[i].act == .mount { rode += 1 } }
+            for k in 0..<w.movers.count { let b = w.movers.bodies[k]; for r in [b.riders.0, b.riders.1] where r.row >= 0 && r.clock > 30 { let i = Int(r.row), l = simd_abs(b.local(c.place[i])); up += 1; if l.x > b.half.x || l.y > b.half.y || c.height[i] < b.at.z + 0.3 || w.life.minds[i].act != .mount { off += 1 } } }
             if n % 60 == 0 { XCTAssertEqual(residents(w), 1200, "step \(n)") } }
         print("car: \(w.movers.tally) \(w.windows.tally) \(worst), \(rode) steps on it, \(pulled) in the window")
-        XCTAssertGreaterThan(w.windows.tally.hauled, 0); XCTAssertGreaterThan(pulled, 0); XCTAssertGreaterThan(rode, 0); XCTAssertGreaterThan(worst.dents, 0); XCTAssertEqual(bad, 0)
+        XCTAssertGreaterThan(w.windows.tally.hauled, 0); XCTAssertGreaterThan(pulled, 0); XCTAssertGreaterThan(rode, 0); XCTAssertGreaterThan(worst.dents, 0); XCTAssertEqual(bad, 0); XCTAssertEqual(off, 0, "of \(up) steps up there")
         XCTAssertTrue(worst.left == .broken || worst.right == .broken)
         step([.calm]); for _ in 0..<120 { step([]) }
         XCTAssertTrue(w.road.cars.isEmpty); XCTAssertEqual(residents(w), 1200); XCTAssertEqual(w.windows.used, 0)
