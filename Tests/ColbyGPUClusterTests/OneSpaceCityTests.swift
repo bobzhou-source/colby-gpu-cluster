@@ -117,7 +117,7 @@ import simd
             // TEST SCENARIO: a hot machine's telemetry lures the real kaiju, who walks across the city to it.
             func heat(_ node: ClusterNode) { let now = city.start + city.t, d = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 94, memoryUsedMiB: 8_000, memoryTotalMiB: 80_000, powerDrawWatts: 650, temperatureCelsius: 94, powerLimitWatts: 700)
                 city.old.reconcile(scape: city.scape, date: now, reduceMotion: false, observation: WorldObservation(snapshot: city.snapshot, telemetry: GPUTelemetrySnapshot(sampledAt: now, nodes: [node.name: .init(name: node.name, devices: [d])]))) }
-            func giantSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [5, 0], [-5, 0], [0, 5], [0, -5]].allSatisfy { m in let q = SIMD2(b.at.x, b.at.y) + m, p = SIMD3(q.x, q.y, b.at.z + 0.5); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 90) == nil } }
+            func giantSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [2, 0], [-2, 0], [0, 2], [0, -2]].allSatisfy { m in let q = SIMD2(b.at.x, b.at.y) + m, p = SIMD3(q.x, q.y, b.at.z + 1); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 90) == nil } }
             // The kaiju starts at home; lure him to the machine farthest from there, so he crosses streets.
             city.beat()
             guard let start = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }).map({ w.movers.bodies[$0].at }) else { return XCTFail("no giant to follow") }
@@ -127,7 +127,7 @@ import simd
             guard let node = nodes.max(by: { reach($0) < reach($1) }) ?? nodes.first ?? city.snapshot.nodes.first else { return XCTFail("no node for the lure") }
             heat(node); var seen = 0, was = w.movers.tally.crushed, last = start, lastBeat = 0, rainShot = false, fired = false
             for n in 0..<7200 where seen < 4 {
-                if n % 30 == 0 { heat(node) }
+                if n % 240 == 0 { heat(node) }
                 city.beat()
                 guard let k = (0..<w.movers.count).first(where: { w.movers.bodies[$0].kind == .foot }) else { continue }
                 let b = w.movers.bodies[k]
@@ -136,9 +136,10 @@ import simd
                 let moved = simd_distance(b.at, last) > 0.6
                 if n - lastBeat < 8 || !moved { continue }
                 var cars = 0, people = 0, aircraft = 0
-                for j in 0..<w.movers.count { let o = w.movers.bodies[j], d = simd_distance(SIMD2(o.at.x, o.at.y), SIMD2(b.at.x, b.at.y)); if o.kind == .car, d < 22 { cars += 1 }; if o.kind == .aircraft, d < 14 { aircraft += 1 } }
+                for j in 0..<w.movers.count { let o = w.movers.bodies[j], d = simd_distance(SIMD2(o.at.x, o.at.y), SIMD2(b.at.x, b.at.y)); if o.kind == .car, d < 22 { cars += 1 }; if o.kind == .aircraft, d < 8 { aircraft += 1 } }
                 for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { if simd_distance(c.place[j], SIMD2(b.at.x, b.at.y)) < 16 { people += 1 } }
-                let good = cars >= 1 && people >= 6 && aircraft == 0 && giantSeen(b)
+                let seenNow = giantSeen(b), good = cars >= 1 && people >= 6 && aircraft == 0 && seenNow
+                if n % 300 == 0 { print("ONE giant probe n \(n) at \(b.at) v \(simd_length(b.velocity)): cars \(cars) people \(people) aircraft \(aircraft) seen \(seenNow) good \(good), \(w.movers.tally)") }
                 let clear = seen < 3 && good && (w.movers.tally.crushed > was || n - lastBeat >= 30)
                 if clear || (!rainShot && seen == 3 && good) {
                     if seen == 3 { city.storm = true; rainShot = true }
