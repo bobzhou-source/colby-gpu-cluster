@@ -112,6 +112,19 @@ final class DriverTests: XCTestCase {
         let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
+    /// New models at every beat, each slow to cut: what came first goes in all the same, and a fight begins.
+    func testNewsWithoutEndHoldsNothingBack() {
+        let b = Bench(automatic: true); b.driver.show(); usleep(200_000); let solids = b.solids, before = solids.revision; var k = 0
+        // Big enough to take the masons longer than a beat.
+        func news() -> [SceneChange] { k += 1; let id = "n\(k)"; return [.define(id, (0..<4000).map { i in let p = SIMD3<Float>(Float(i % 20), Float(i / 20 % 20), Float(i / 400)) * 14; return Box(low: p, high: p + 13, color: 0, material: i % 2 == 0 ? .stone : .wood) }), .put(100 + UInt64(k), Instance(model: id, position: SIMD3(1, 1, 3)))] }
+        let end = ProcessInfo.processInfo.systemUptime + 2; var first: Double?, played: Double?; let begun = ProcessInfo.processInfo.systemUptime
+        b.driver.play(.fire(at: SIMD3(2, 2, 0)))
+        while ProcessInfo.processInfo.systemUptime < end { b.driver.post(news()); usleep(15_000); _ = b.driver.census; let t = ProcessInfo.processInfo.systemUptime - begun
+            if first == nil, solids.revision != before { first = t }; if played == nil, b.world.cues > 0 { played = t } }
+        b.driver.hide(); _ = b.driver.census; print("driver: \(k) models, the first in after \(first ?? -1) s, the fire after \(played ?? -1) s")
+        XCTAssertNotNil(first, "no change ever arrived"); XCTAssertNotNil(played, "the fire never began")
+    }
+
     /// A step that takes a tenth of a second must not hold up whoever draws.
     func testASlowStepNeverHoldsUpAFrame() {
         let b = Bench(automatic: true); b.world.takes = 0.1; b.driver.show(); let end = ProcessInfo.processInfo.systemUptime + 1.2; var worst = 0.0, frames = 0

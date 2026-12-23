@@ -63,6 +63,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     private var kept: [UInt64] = [], unsaved = false
     /// Changes whose bricks are being cut elsewhere, so that no step has to. They keep their order; the picture has them already.
     private var held: [SceneChange] = []
+    /// How many of them the masons are at work for, and whether a fight was kept waiting for the masons at the last beat.
+    private var sent = 0, isFightWaiting = false
     private let cutting = OSAllocatedUnfairLock(initialState: false)
     private let glazed = OSAllocatedUnfairLock<WindowBook?>(initialState: nil); private var looked = 0
     /// How far from the place it starts at a fight looks for walls in its first moments, in units.
@@ -200,9 +202,13 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     }
     /// Hand changes to the solids, once the bricks around them are there. `atOnce`: a new city is about to be built on them.
     private func take(_ news: [SceneChange], atOnce: Bool) {
-        held += news; guard !held.isEmpty else { return }
-        if !atOnce, !cutFirst({ solids.uncut(about: held) }) { return }
-        solids.apply(held); held = [] }
+        held += news; let fight = isFightWaiting; isFightWaiting = false
+        if atOnce { sent = held.count } else if cutting.withLock({ $0 }) { return }
+        // What the masons were sent for goes in now, whatever has come since: news without end must not keep everything waiting.
+        if sent > 0 { solids.apply(Array(held.prefix(sent))); held.removeFirst(sent); sent = 0 }
+        // The masons take turns between news and fights.
+        guard !held.isEmpty, !fight else { return }
+        if cutFirst({ solids.uncut(about: held) }) { solids.apply(held); held = [] } else { sent = held.count } }
     /// True when nothing is left to cut. Otherwise the masons begin, and it is worth asking again at the next beat.
     private func cutFirst(_ list: () -> [SolidWorld.Uncut]) -> Bool {
         if cutting.withLock({ $0 }) { return false }
@@ -216,7 +222,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         func machine(_ id: UInt32) { if let m = truth.machines.first(where: { $0.id == id }) { add(m.low, m.high) } }
         for h in truth.held { machine(h.machine) }
         for c in cues { switch c { case let .outbreak(p, _), let .fire(p), let .crash(p), let .saucer(p), let .soldiers(p, _, _): add(p, p); case let .kaiju(id): machine(id); case .calm: break } }
-        return cutFirst { solids.uncut(near: at) } }
+        let done = cutFirst { solids.uncut(near: at) }; isFightWaiting = !done; return done }
     /// Look for the windows again when the buildings changed and somebody is about who breaks them; every ten seconds at most.
     private func glaze(_ w: CrowdWorld) {
         if let b = glazed.withLock({ b in defer { b = nil }; return b }) { w.windows.open(b) }
