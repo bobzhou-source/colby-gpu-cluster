@@ -141,6 +141,8 @@ extension Life {
         let c = f.c, p = c.place[i]; guard side(f, i) == 0, let leg = w.movers.leg(near: p, within: Arm.range * f.sight) else { return false }
         let eye = SIMD3(p.x, p.y, c.height[i] + Arm.muzzle), to = SIMD2(leg.x, leg.y) - p, far = simd_length(to), moving = c.wish[i] != .zero
         guard far > 3, f.solids.trace(from: eye, to: leg) == nil else { return false }
+        // The squad faces it, and takes cover from that side.
+        let s = Int(minds[i].squad); if s < squadCount { squads[s].front = to / far }
         f.turn(i, to, 0.45); if !moving { if c.posture[i] != .aiming { c.stride[i] = 0 }; c.posture[i] = .aiming }
         let face = f.facing(i); guard minds[i].cooldown == 0, minds[i].magazine > 0, simd_dot(face, to) > 0.97 * far else { return true }
         let tip = p + face * 0.28 + SIMD2(-face.y, face.x) * -0.05, muzzle = SIMD3(tip.x, tip.y, eye.z)

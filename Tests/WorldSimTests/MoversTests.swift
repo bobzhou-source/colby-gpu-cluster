@@ -142,7 +142,7 @@ final class MoversTests: XCTestCase {
     func testADriverHonksAtPeopleWhoStandInTheRoad() {
         let w = field(); var honked = false, waited = 0
         for k in 0..<6 { let id = w.spawn(.rifle, near: [63, 39 + Float(k) * 0.35, 0], spread: 0.1)!; w.store.columns.flags[Int(id.index)].insert(.holding) }
-        for n in 0..<400 { w.drive([car(900, [60, 40, 0])], over: 0.1); w.step(.init(truth: Truth())); if !w.road.honks.isEmpty, !honked { honked = true; waited = n } }
+        for n in 0..<400 { w.drive([car(900, [min(60, 57 + Float(n) * 0.1), 40, 0])], over: 0.1); w.step(.init(truth: Truth())); if !w.road.honks.isEmpty, !honked { honked = true; waited = n } }
         XCTAssertTrue(honked); XCTAssertGreaterThan(waited, 90)
     }
 }

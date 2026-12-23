@@ -62,6 +62,8 @@ final class Movers {
         var aboard: Int32 = 0, out: Int32 = 0, blows: Int32 = 0, horde: Int32 = 0, fists: Int32 = 0, held: Int32 = 0, quiet: Int32 = 0, tired: Int32 = 0
         var wear = CarWear(), riders = (Rider(), Rider())
         var stop = SIMD2<Float>.zero, isBlocked = false, waited: Int32 = 0
+        /// On its way, not standing about for reasons of its own: only then a driver minds that people pass in front.
+        var wants = false, idle: Int32 = 0
         /// Whoever hid in this parked car. At home on paper, like everybody who sits in one.
         var guest: Int32 = -1, guestSerial: UInt32 = 0
         var honks: Bool { isCar && !isStill && (held > 0 && aboard > 0 && out == 0 ? held % 75 < 24 : waited > Movers.patience && waited % 90 < 12) }
@@ -103,6 +105,12 @@ final class Movers {
             return way
         }
 
+        /// Whether another hull than `but` stands on `p`.
+        func covers(_ p: SIMD2<Float>, _ z: Float, but: Int) -> Bool { var found = false
+            near(p) { k in guard k != but, !found else { return }; let b = bodies[k]; guard b.isThere, b.meets(z) else { return }
+                let l = b.local(p); found = b.isFoot ? simd_length(l) < b.half.x : abs(l.x) < b.half.x && abs(l.y) < b.half.y }
+            return found }
+
         /// A free place beside every hull for somebody at `p`, or nil when `p` already is one. Never into a wall: then the next side is tried.
         @inline(__always) func out(_ p: SIMD2<Float>, _ z: Float, _ r: Float, _ ground: Footing.View) -> SIMD2<Float>? {
             var q = p, moved = false
@@ -113,7 +121,7 @@ final class Movers {
                     let in_ = b.half + r - simd_abs(l); guard in_.x > 0, in_.y > 0 else { return }
                     let sx: Float = l.x < 0 ? -1 : 1, sy: Float = l.y < 0 ? -1 : 1, x = b.half.x + r + 0.002, y = b.half.y + r + 0.002
                     let ways = in_.x < in_.y ? (SIMD2(sx * x, l.y), SIMD2(l.x, sy * y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y)) : (SIMD2(l.x, sy * y), SIMD2(sx * x, l.y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y))
-                    @inline(__always) func fits(_ m: SIMD2<Float>) -> Bool { let a = b.world(m); guard ground.clearance(a, z).d >= Frame.bare else { return false }; q = a; return true }
+                    @inline(__always) func fits(_ m: SIMD2<Float>) -> Bool { let a = b.world(m); guard ground.clearance(a, z).d >= Frame.bare, !covers(a, z, but: k) else { return false }; q = a; return true }
                     // Between walls there is only the road behind it, or else ahead of it.
                     let back: Float = simd_dot(b.velocity, b.heading) > 0 ? -x : x
                     guard fits(ways.0) || fits(ways.1) || fits(ways.2) || fits(ways.3) || fits([back, 0]) || fits([-back, 0]) else { return }
@@ -304,7 +312,8 @@ final class Movers {
                 if far > -0.3, far < Self.look, b.waited > Self.patience, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
-            bodies[k].waited = bodies[k].isBlocked && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
+            if simd_length(b.velocity) > 0.1 { bodies[k].wants = true; bodies[k].idle = 0 } else if !bodies[k].isBlocked { bodies[k].idle = min(60, b.idle + 4); if bodies[k].idle == 60 { bodies[k].wants = false } }
+            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
         }
         guard horde else { bodies[k].horde = 0; return }
         if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
