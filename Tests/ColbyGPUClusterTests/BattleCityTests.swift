@@ -37,7 +37,9 @@ import simd
         XCTAssertEqual(blocks.count, Self.idle.count)
 
         // The view: the street in front of the first idle machine, wide enough for both sides.
-        let f = blocks[0].footprint, near = CGPoint(x: f.midX + 8, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2, zoom = CGFloat(Double(ProcessInfo.processInfo.environment["CGC_BATTLE_ZOOM"] ?? "") ?? 2.6)
+        let f = blocks[0].footprint, near = CGPoint(x: f.midX + 8, y: f.maxY + 3), size = CGSize(width: 640, height: 400), scale: CGFloat = 2
+        // Several, separated by commas, share the film between them.
+        let zooms = (ProcessInfo.processInfo.environment["CGC_BATTLE_ZOOM"] ?? "").split(separator: ",").compactMap { Double($0).map { CGFloat($0) } }, parts = zooms.isEmpty ? [2.6] : zooms; var zoom = parts[0]
         var sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
         func input(_ t: Double) -> CityEngineFeed.Input { let date = start + t
             return CityEngineFeed.Input(scape: scape, paths: paths, frame: old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true),
@@ -79,12 +81,12 @@ import simd
             let last = near.suffix(200); if let p = last.max(by: { a, b in last.count { simd_distance($0, a) < 8 } < last.count { simd_distance($0, b) < 8 } }) { mid = CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) } }
 
         /// Turns to where the two sides are at each other's throats: the last second's wounds that no building hides, those with both close by first, and only so much of the way at once.
-        func aim(_ part: Float = 1) { guard pulse != nil else { return }; let q = stage.world.query
+        func aim(_ part: Float = 1, within reach: Float = 5) { guard pulse != nil else { return }; let q = stage.world.query
             /// Nothing stands between this body and whoever looks at the picture.
             func open(_ p: SIMD2<Float>) -> Bool { let eye = SIMD3<Float>(0.5, 0.5, 0.62), chest = SIMD3<Float>(p.x, p.y, 0.9); for k in 2..<80 where q.isSolid(chest + eye * Float(k)) { return false }; return true }
             guard let w = crowd else { return }; let c = w.store.columns, up = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .dead && c.posture[$0] != .down }
             let sick = up.filter { c.kind[$0] == .zombie || c.kind[$0] == .runner }.map { c.place[$0] }, armed = up.filter { Life.isArmed(c.kind[$0]) }.map { c.place[$0] }, old = SIMD2(Float(mid.x), Float(mid.y))
-            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < 5 } }
+            func close(_ a: [SIMD2<Float>], _ p: SIMD2<Float>) -> [SIMD2<Float>] { a.filter { simd_distance($0, p) < reach } }
             var best: (at: SIMD2<Float>, score: Float)?; let seen = hot.suffix(300).map(\.place).filter(open)
             for p in seen { let both = min(close(sick, p).count, close(armed, p).count), score = Float(min(12, close(seen, p).count) + 4 * min(12, both)) * (part < 1 && simd_distance(p, old) < 9 ? 2 : 1); if score > best?.score ?? 0 { best = (p, score) } }
             guard let best else { return }; let there = [close(sick, best.at), close(armed, best.at), [best.at]].filter { !$0.isEmpty }.map { $0.reduce(.zero, +) / Float($0.count) }, new = old + (there.reduce(.zero, +) / Float(there.count) - old) * part
@@ -117,7 +119,9 @@ import simd
         if ProcessInfo.processInfo.environment["CGC_BATTLE_COST"] != nil { PassClock.shared = PassClock(stage.engine.queue.device) }; defer { PassClock.shared = nil }
         let film = try Film(out.appendingPathComponent("\(name)-TEST-SCENARIO.mp4"), width: Int(size.width * scale), height: Int(size.height * scale)); defer { film.finish() }
         for n in 0..<Int(seconds * 15) { let t = from + Double(n) / 15; try autoreleasepool {
-            if n > 0, pulse != nil { let was = mid; aim(0.05); if mid != was { (camera, plate) = try look(zoom) } }
+            let part = parts[n * parts.count / Int(seconds * 15)], cut = part != zoom, reach: Float = part > 4.5 ? 2.5 : 5; zoom = part
+            if n > 0, pulse != nil { let was = mid; aim(cut ? 1 : 0.05, within: reach); if cut || mid != was { (camera, plate) = try look(zoom) } }
+            if cut { let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp); stage.apply(feeder.take()); for _ in 0..<80 { _ = stage.image(scene, time: t); usleep(30_000) } }
             let (scene, input) = moment(t); feeder.step(input); life.look(at: scene.closeUp)
             for half in 1...2 { advance(to: t + Double(half) / 30) }
             let changes = feeder.take(); for case .edit in changes { edits += 1; struck += 1 }; given = changes.count
