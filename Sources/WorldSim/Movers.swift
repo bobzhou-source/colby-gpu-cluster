@@ -348,7 +348,7 @@ final class Movers {
         ride(f, w, &b)
         // Gone: those still in it drive on. A car that was left waits for the tow truck, and is back as it was.
         if b.quiet > Self.clear, b.aboard > 0, !b.wear.isFlat || b.isStill { b.held = 0 }
-        if b.quiet > Self.mended { drop(f, w, &b); b.aboard = b.isStill ? 0 : 1 + Int32(luck & 1); b.out = 0; b.blows = 0; b.held = 0; b.wear = CarWear(); tally.mended += 1 }
+        if b.quiet > Self.mended { if !b.wear.isWhole || b.out > 0 || b.blows > 0 || b.held > 0 { drop(f, w, &b); b.aboard = b.isStill ? 0 : 1 + Int32(luck & 1); b.out = 0; b.blows = 0; b.held = 0; b.wear = CarWear(); tally.mended += 1 }; b.quiet = 0 }
         b.fists = 0
     }
 

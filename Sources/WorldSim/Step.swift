@@ -654,6 +654,23 @@ public final class CrowdWorld: Simulation {
         return store.rows
     }
 
+    /// Whoever holds on to a car (riders, and those at its windows) is drawn where the car is drawn: `drawn` is where each car's middle stands in the picture, which can be a tell ahead of the car the simulation has.
+    public func hold(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int, _ drawn: [InstanceID: SIMD3<Float>]) {
+        guard !drawn.isEmpty, n > 0 else { return }
+        let f = frame, c = f.c, bodies = movers.bodies
+        func put(_ i: Int, _ k: Int) {
+            guard i >= 0, i < n, i < f.rows, rows[i].generation == UInt8(truncatingIfNeeded: c.generation[i]) else { return }
+            let b = bodies[k]; guard let to = drawn[b.id] else { return }
+            let d = to - b.at; guard simd_length(d) > 0.001 else { return }
+            let p = c.place[i] + SIMD2(d.x, d.y), z = c.height[i] + d.z
+            @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, (v * 64).rounded())))) }
+            rows[i].x = fixed(p.x); rows[i].y = fixed(p.y); rows[i].z = fixed(z) }
+        for k in 0..<movers.count { let b = bodies[k]; guard b.isCar else { continue }
+            for r in [b.riders.0, b.riders.1] where r.row >= 0 && c.generation[Int(r.row)] == r.generation { put(Int(r.row), k) } }
+        for k in 0..<Windows.most { let s = windows.slots[k]; guard s.car != 0, s.isBusy, let m = movers.index(s.car) else { continue }
+            for r in [s.lead, s.victim] where r.index >= 0 && c.generation[Int(r.index)] == r.generation { put(Int(r.index), m) } }
+    }
+
     /// Every row as it should be drawn, in chunks over the threads.
     @inline(__always) private func present(_ put: (Int, CrowdBody) -> Void, empty: (Int) -> Void) {
         let clock = ContinuousClock(), start = clock.now

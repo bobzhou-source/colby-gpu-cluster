@@ -4276,6 +4276,8 @@ final class CityEngineFeed {
   private var interval: Float = 0
   /// Everything solid that moves, as it was placed in the last step, for the people who have to get out of its way. And what those did to the cars.
   private(set) var movers: [Mover] = []
+  /// Where each car's middle is drawn this step, by its number: a tell ahead of the car the simulation holds.
+  private(set) var drawnCars: [InstanceID: SIMD3<Float>] = [:]
   var road = RoadNews()
 
   /// Everything one step reads.
@@ -4325,7 +4327,7 @@ final class CityEngineFeed {
         wounds[i] = wound(s, i) } } }
     timed("gear") { turn(s, plots.count) }
     timed("moving") { build(.moving) { moving(s) } }
-    timed("cast") { movers.removeAll(keepingCapacity: true); build(.cast) { cast(s) }; movers.sort { $0.id < $1.id } }
+    timed("cast") { movers.removeAll(keepingCapacity: true); drawnCars.removeAll(keepingCapacity: true); build(.cast) { cast(s) }; movers.sort { $0.id < $1.id } }
     for i in plots.indices { if let all = fixed[.gear(i)] { plumes += all } }
     // Lamps that stand still are gathered on world ticks; the rest every step. Same rules as the painter: gatherLights.
     let p = wholePlan(input)
@@ -5221,6 +5223,7 @@ extension CityEngineFeed {
   private func car(_ s: Step, _ c: CityVehicle, _ hit: CityHitTarget?) { let on = c.queueLights(night: s.field.policy.headlightLamp > 0, at: Motion.date(s.frame.beat), still: s.still)
     let name = "car." + c.id, id = Self.id(name), hull = c.roadHull, d = c.voxelHeading.direction, way = SIMD2(Float(d.dx), Float(d.dy)), trailer = Float(c.trailerLength)
     let isTruck = c.roadStyle == .serviceTruck || c.response != nil || trailer > 0, at = at(c.pose.foot)
+    drawnCars[id] = at - SIMD3(way.x, way.y, 0) * trailer / 2
     movers.append(.init(id: id, kind: isTruck ? .truck : .car, at: at - SIMD3(way.x, way.y, 0) * trailer / 2, heading: way, half: .init(Float(hull.length) + trailer, Float(hull.width)) / 2, tall: Float(hull.height), isStill: c.parked))
     guard let wear = road.cars[id] else { let look = CityVoxelVehicles.appearance(for: c, headlightsOn: on.headlights, hazardOn: on.hazards, braking: c.braking)
       return place(.vehicle, name, pose(look.cacheKey, look.build), at, yaw: c.pose.angle, scale: CityScale.Vehicle.scale, hit: hit) }
