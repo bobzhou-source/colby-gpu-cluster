@@ -35,10 +35,10 @@ public enum FineFigure {
         func callAsFunction(_ a: Int, _ b: Int, _ c: Int) -> SIMD3<Int> { o &+ u &* a &+ v &* b &+ w &* c } }
 
     struct Sculptor { var clay: Clay
-        /// Colours what is there.
-        mutating func tint(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, _ w: ClosedRange<Int>, _ c: UInt32, _ m: Material = .matte, glow: UInt8 = 0) { for a in u { for b in v { for d in w { let p = s(a, b, d); if clay[p] != 0 { clay[p] = Clay.pack(c, m, glow) } } } } }
+        /// Colours what is there. `on`: only cells of this material.
+        mutating func tint(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, _ w: ClosedRange<Int>, _ c: UInt32, _ m: Material = .matte, glow: UInt8 = 0, on: Material? = nil) { for a in u { for b in v { for d in w { let p = s(a, b, d), was = clay[p]; if was != 0, on == nil || UInt8(was >> 24 & 255) == on!.rawValue { clay[p] = Clay.pack(c, m, glow) } } } } }
         mutating func put(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, _ w: ClosedRange<Int>, _ c: UInt32, _ m: Material = .matte, glow: UInt8 = 0) { for a in u { for b in v { for d in w { clay[s(a, b, d)] = Clay.pack(c, m, glow) } } } }
-        mutating func cut(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, _ w: ClosedRange<Int>) { for a in u { for b in v { for d in w { clay[s(a, b, d)] = 0 } } } }
+        mutating func cut(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, _ w: ClosedRange<Int>, on: Material? = nil) { for a in u { for b in v { for d in w { let p = s(a, b, d); if on == nil || UInt8(clay[p] >> 24 & 255) == on!.rawValue { clay[p] = 0 } } } } }
         /// Paints the outermost cell seen from the front (or, with `w` running down, from the back) within a depth. What stands before or behind stays clean.
         mutating func draw(_ s: Spot, _ u: ClosedRange<Int>, _ v: ClosedRange<Int>, from w0: Int, to w1: Int, _ c: UInt32, only: UInt32? = nil, _ m: Material = .matte, glow: UInt8 = 0) { let step = w1 >= w0 ? 1 : -1
             for a in u { for b in v { for d in stride(from: w0, through: w1, by: step) { let p = s(a, b, d), was = clay[p]; guard was != 0 else { continue }; if only == nil || UInt32(was & 0xFFFFFF) == only! { clay[p] = Clay.pack(c, m, glow) }; break } } } }
@@ -62,9 +62,12 @@ public enum FineFigure {
         let fine = Clay(whole, grain: 1), before = Clay(plain), after = Clay(wreck, grain: 1); var out = after; let n = out.cells.count; var hurt = [Bool](repeating: false, count: n)
         func colour(_ v: UInt64) -> UInt32 { UInt32(v & 0xFFFFFF) }
         for i in 0..<n { if after.cells[i] == before.cells[i] { out.cells[i] = fine.cells[i] }
-            else if after.cells[i] != 0, colour(after.cells[i]) == Mangle.dried { let f = fine.cells[i], c = colour(f), dyed = c & 0xFF0FFF; out.cells[i] = f == 0 ? 0 : c == teeth || c == ink || f >> 32 & 255 >= 60 ? f : Clay.pack(mix(dyed == CrowdCostume.coat || dyed == CrowdCostume.trousers ? 0x4A3A3A : c, Mangle.dried, 0.72)) }
+            else if after.cells[i] != 0, colour(after.cells[i]) == Mangle.dried { let f = fine.cells[i], c = colour(f), dyed = c & 0xFF0FFF; out.cells[i] = f == 0 ? 0 : c == teeth || c == ink || f >> 32 & 255 >= 60 ? f : Clay.pack(mix(dyed == CrowdCostume.coat || dyed == CrowdCostume.trousers ? 0x4A3A3A : c, Mangle.dried, 0.88)) }
             else { hurt[i] = true } }
-        let near = [1, -1, Clay.side, -Clay.side, Clay.side * Clay.side, -Clay.side * Clay.side], worked = out.cells
+        let near = [1, -1, Clay.side, -Clay.side, Clay.side * Clay.side, -Clay.side * Clay.side]
+        // Fine work next to a wound would hang in the air or fall to crumbs: there the wreck's own shape stands.
+        for i in 3 * Clay.side * Clay.side..<(n - 3 * Clay.side * Clay.side) where !hurt[i] && (fine.cells[i] == 0) != (before.cells[i] == 0) { if near.contains(where: { hurt[i + $0] || hurt[i + 2 * $0] || hurt[i + 3 * $0] }) { out.cells[i] = after.cells[i] } }
+        let worked = out.cells
         for i in Clay.side * Clay.side..<(n - Clay.side * Clay.side) where worked[i] != 0 { let x = i % Clay.side, y = i / Clay.side % Clay.side, z = i / (Clay.side * Clay.side), c = colour(worked[i])
             if !hurt[i] { // Whole cloth or skin beside a wound: its edge is torn, two cells on, one off.
                 guard near.contains(where: { hurt[i + $0] && colour(worked[i + $0]) != Mangle.bone }), (x + y + z + seed) % 3 != 0 else { continue }; out.cells[i] = Clay.pack(Mangle.deep); continue }
@@ -177,22 +180,24 @@ public enum FineFigure {
 
     /// Every hand gets fingers along the way it points, and a cuff behind it.
     private static func hands(_ s: inout Sculptor, _ boxes: [Box], belt: Int, skin: UInt32, _ sort: Sort, front: Int) {
-        for (i, b) in boxes.enumerated() where i > 0 && size(b).y == 2 && corner(b).z >= belt - 4 && b.material == .matte && (sort == .soldier ? b.color == 0x211E30 && size(b).x == 2 : b.color == skin) { let sleeve = boxes[i - 1], n = size(b) &* grain, o = Spot(o: corner(b)), dark = sort == .soldier ? 0x3D3947 : shaded(skin, -3)
+        for (i, b) in boxes.enumerated() where i > 0 && size(b).y == 2 && corner(b).z >= belt - 4 && b.material == .matte && (sort == .soldier ? b.color == 0x211E30 && size(b).x == 2 : b.color == skin) { let sleeve = boxes[i - 1], n = size(b) &* grain, o = Spot(o: corner(b)), dark = sort == .soldier ? 0x5E4F36 : shaded(skin, -3)
             let reach = Spot(o: corner(sleeve)), m = size(sleeve) &* grain, level = size(sleeve).x >= size(sleeve).z
-            if sort == .sick { // Claws: four fingers with gaps between them, a thumb, black nails.
-                for v in 0..<n.z where v % 2 == 1 { s.cut(o, 0...3, v...v, 3...(n.x - 1)) }; for v in stride(from: 0, to: n.z, by: 2) { let short = v == 0 || v == n.z - 2 ? 1 : 0; if short == 1 { s.cut(o, 0...3, v...v, (n.x - 1)...(n.x - 1)) }; s.cut(o, 0...0, v...v, 3...(n.x - 1)); s.cut(o, 3...3, v...v, 3...(n.x - 1)); s.tint(o, 1...2, v...v, (n.x - 1 - short)...(n.x - 1 - short), 0x2B2A1C) }
-                s.tint(o, 0...3, 0...(n.z - 1), 2...2, dark); s.put(o, 1...2, n.z...n.z, 1...3, skin); s.tint(o, 1...2, n.z...n.z, 3...3, 0x2B2A1C)
+            if sort == .sick { let nail: UInt32 = 0xD8CFA0 // Claws: fingers with gaps between them, a thumb, long yellow nails.
+                for v in 0..<n.z where v % 2 == 1 { s.cut(o, 0...3, v...v, 3...(n.x - 1)) }; for v in stride(from: 0, to: n.z, by: 2) { let short = v == 0 || v == n.z - 2 ? 1 : 0; if short == 1 { s.cut(o, 0...3, v...v, (n.x - 1)...(n.x - 1)) }; s.cut(o, 0...0, v...v, 3...(n.x - 1)); s.cut(o, 3...3, v...v, 3...(n.x - 1)); s.tint(o, 1...2, v...v, (n.x - 1 - short)...(n.x - 1 - short), nail) }
+                s.tint(o, 0...3, 0...(n.z - 1), 2...2, dark); s.put(o, 1...2, n.z...n.z, 1...3, skin); s.tint(o, 1...2, n.z...n.z, 3...3, nail)
                 for u in 0...3 { let f = (u * 5 + i) % 3; s.tint(reach, u...u, 0...(m.z - 1), (m.x - 1 - f)...(m.x - 1), f == 0 ? shaded(sleeve.color, -4) : skin) }
                 s.tint(reach, 0...3, (m.z - 1)...(m.z - 1), 2...3, 0x8E1A20) }
-            else { let tip = max(1, n.x / 2); if level { for v in stride(from: 1, to: n.z, by: 2) { s.tint(o, 0...3, v...v, tip...(n.x - 1), dark) }; for u in [1] { s.tint(o, u...u, (n.z - 1)...(n.z - 1), tip...(n.x - 1), dark) }; s.tint(reach, 0...3, 0...(m.z - 1), (m.x - 1)...(m.x - 1), sort == .soldier ? 0x3A4A6E : shaded(sleeve.color, -2)) }
+            else { let tip = max(1, n.x / 2); if sort == .soldier { s.tint(o, 0...(n.y - 1), 0...(n.z - 1), 0...(n.x - 1), 0xA58C62, on: .matte) } // tan gloves, so that they stand out from the rifle
+                if level { for v in stride(from: 1, to: n.z, by: 2) { s.tint(o, 0...3, v...v, tip...(n.x - 1), dark) }; for u in [1] { s.tint(o, u...u, (n.z - 1)...(n.z - 1), tip...(n.x - 1), dark) }; s.tint(reach, 0...3, 0...(m.z - 1), (m.x - 1)...(m.x - 1), sort == .soldier ? 0x3A4A6E : shaded(sleeve.color, -2)) }
                 else { for w in stride(from: 1, to: n.x, by: 2) { s.tint(o, 0...3, 0...1, w...w, dark) }; s.tint(o, 1...1, 0...1, 0...(n.x - 1), dark); s.tint(reach, 0...3, 0...0, 0...(m.x - 1), shaded(sleeve.color, -2)) } } } }
 
     /// Butt, receiver, magazine, handguard and barrel, a sight on top.
     private static func rifle(_ s: inout Sculptor, _ boxes: [Box]) { let gun = boxes.filter { $0.material == .metal }; guard let muzzle = gun.max(by: { $0.high.x < $1.high.x }), let butt = gun.min(by: { $0.low.x < $1.low.x }), gun.count >= 5 else { return }
         let m = Spot(o: corner(muzzle)), n = size(muzzle) &* grain, black: UInt32 = 0x17171D, grey: UInt32 = 0x4A5160
         s.cut(m, 0...3, 0...(n.z - 1), 0...(n.x - 1)); s.put(m, 1...2, 1...2, 0...(n.x - 1), grey, .metal); s.put(m, 1...2, 1...2, (n.x - 2)...(n.x - 1), black, .metal); s.put(m, 1...1, 3...3, 1...1, black, .metal)
-        let k = Spot(o: corner(butt)), q = size(butt) &* grain; s.tint(k, 0...(q.y - 1), 0...(q.z - 1), 0...1, 0x6A4A30, .wood); s.tint(k, 0...(q.y - 1), 0...(q.z - 1), 2...(q.x - 3), 0x8A603C, .wood); s.cut(k, 0...(q.y - 1), 0...2, 3...(q.x - 4))
-        for b in gun where b.color == 0x202A38 { let o = Spot(o: corner(b)), z = size(b) &* grain; s.tint(o, 0...(z.y - 1), 0...(z.z - 1), 0...(z.x - 1), black, .metal); if corner(b).x + z.x == corner(muzzle).x { for w in stride(from: 1, to: z.x - 1, by: 2) { s.tint(o, 0...(z.y - 1), 3...4, w...w, grey, .metal) }; s.cut(o, 0...(z.y - 1), 0...1, 0...(z.x - 1)) } }
+        let k = Spot(o: corner(butt)), q = size(butt) &* grain; s.tint(k, 0...(q.y - 1), 0...(q.z - 1), 0...1, black, .metal); s.tint(k, 0...(q.y - 1), 0...(q.z - 1), 2...(q.x - 3), 0x59637A, .metal); s.cut(k, 0...(q.y - 1), 0...2, 3...(q.x - 4))
+        for b in gun where b.color == 0x202A38 { let o = Spot(o: corner(b)), z = size(b) &* grain; s.tint(o, 0...(z.y - 1), 0...(z.z - 1), 0...(z.x - 1), black, .metal, on: .metal); s.tint(o, 0...(z.y - 1), (z.z - 1)...(z.z - 1), 0...(z.x - 1), 0x6A7488, .metal, on: .metal)
+            if corner(b).x + z.x == corner(muzzle).x { for w in stride(from: 1, to: z.x - 1, by: 2) { s.tint(o, 0...(z.y - 1), 3...4, w...w, grey, .metal, on: .metal) }; s.cut(o, 0...(z.y - 1), 0...1, 0...(z.x - 1), on: .metal) } }
         for b in gun where b.color == 0x344256 { let o = Spot(o: corner(b)), z = size(b) &* grain; s.tint(o, 0...3, 0...5, 0...(z.x - 1), 0x596377, .metal); for v in [1, 3] { s.tint(o, 0...3, v...v, 0...(z.x - 1), 0x343C4C, .metal) } }
         for b in gun where b.color == 0x768996 { let o = Spot(o: corner(b)), z = size(b) &* grain; s.tint(o, 0...3, 0...(z.z - 1), 0...(z.x - 1), black, .metal); s.tint(o, 0...3, 0...(z.z - 1), (z.x - 1)...(z.x - 1), 0x5FC4D8, .glass); s.cut(o, 0...0, 0...(z.z - 1), 0...(z.x - 1)); s.cut(o, 3...3, 0...(z.z - 1), 0...(z.x - 1)) } }
 }
