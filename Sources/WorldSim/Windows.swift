@@ -390,7 +390,8 @@ final class Windows {
         }
         let end = landing(s), p = s.site.point(max(-0.22, -0.2 + 0.4 * min(1, u)), off).xy, sill = s.site.pane.at.z + 0.01
         c.place[i] = p + (end - p) * fall; c.height[i] = sill + (s.foot.z - sill) * fall * fall; c.velocity[i] = .zero
-        c.posture[i] = u > 0.3 ? .crawling : .grabbed; c.stride[i] &+= 2600; f.turn(i, s.out + away, 0.5)
+        // Nobody stands up in a car: head and arms come first, the legs are still inside.
+        c.posture[i] = u > 0.3 || s.car != 0 ? .crawling : .grabbed; c.stride[i] &+= 2600; f.turn(i, s.out + away, 0.5)
         guard work >= Self.landed else { return }
         // Outside, and from here on like anybody else who is pulled down in the street.
         if s.car != 0 { w.movers.tear(s.mover, s.flank) }

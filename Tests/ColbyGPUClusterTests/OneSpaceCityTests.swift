@@ -61,7 +61,7 @@ import simd
         guard let folder = ProcessInfo.processInfo.environment["CGC_ONE_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_ONE_OUT") }
         setvbuf(stdout, nil, _IOLBF, 0)
         let out = URL(fileURLWithPath: folder), parts = Set((ProcessInfo.processInfo.environment["CGC_ONE_PARTS"] ?? "street,car,giant").split(separator: ",").map(String.init)), stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU")
-        let size = CGSize(width: 560, height: 380), scale: CGFloat = 2
+        let size = CGSize(width: 920, height: 620), scale: CGFloat = 2
         func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String) throws {
             city.density = zoom * scale; city.tell(); stage.apply(city.feeder.take())
             let flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
@@ -84,12 +84,15 @@ import simd
             // Zombies on the road ahead of a few cars.
             let picked = moving().sorted { crowded($0, 14) > crowded($1, 14) }.prefix(5).map { w.movers.bodies[$0] }
             for b in picked { let p = b.world([b.half.x + 5, 0]); print("ONE outbreak ahead of a \(b.kind) at \(b.at)"); city.life.play(.outbreak(at: [p.x, p.y, b.at.z], count: 45)) }
-            var taken: [String: Int] = [:]
-            for n in 0..<4500 where taken["dragged", default: 0] < 3 || taken["held"] == nil || taken["tipped"] == nil && n < 3000 { city.beat()
-                func take(_ name: String, _ p: SIMD3<Float>, _ zoom: CGFloat = 15) throws { guard taken[name, default: 0] < 3 else { return }; taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, p, zoom, "\(name)-\(taken[name]!)", note) }
+            var taken: [String: Int] = [:], shown: [String: Set<InstanceID>] = [:]
+            // From where the camera looks, nothing may stand before it: neither roof nor bridge.
+            let eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz))
+            func isSeen(_ b: Movers.Body) -> Bool { [SIMD2<Float>(0, 0), [0.8, 0], [-0.8, 0]].allSatisfy { m in let q = b.world(b.half * m), p = SIMD3(q.x, q.y, b.at.z + 0.5); return w.frame.solids.trace(from: p + eye * 0.2, to: p + eye * 60) == nil } }
+            for n in 0..<4500 where taken["dragged", default: 0] < 3 || taken["held", default: 0] < 2 || taken["tipped"] == nil && n < 3000 { city.beat()
+                func take(_ name: String, _ b: Movers.Body, _ zoom: CGFloat = 22) throws { guard taken[name, default: 0] < 3, isSeen(b), shown[name, default: []].insert(b.id).inserted else { return }; taken[name, default: 0] += 1; print("ONE \(name) at \(city.t)"); try shot(city, b.at, zoom, "\(name)-\(taken[name]!)", note) }
                 for k in 0..<Windows.most { let s = w.windows.slots[k]; guard s.car != 0, let m = w.movers.index(s.car) else { continue }; let b = w.movers.bodies[m]
-                    if s.stage == .hauling, s.fists > 0, [50, 95].contains(s.work) { try take("dragged", b.at) } }
-                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b.at) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { try take("ridden", b.at) } else if b.held > 40, b.horde > 6 { try take("held", b.at) } } }
+                    if s.stage == .hauling, s.fists > 0, s.out.x + s.out.y > 0, 84...100 ~= s.work { try take("dragged", b) } }
+                if n % 20 == 0 { for m in 0..<w.movers.count { let b = w.movers.bodies[m]; if b.wear.isTipped { try take("tipped", b) } else if b.riders.0.row >= 0, b.riders.0.clock > 40 { try take("ridden", b) } else if b.held > 40, b.horde > 6 { try take("held", b) } } }
                 if n % 900 == 0 { print("ONE \(Int(city.t)) s: \(w.movers.tally) \(w.windows.tally), stops \(city.life.road.stops.count), worn \(city.life.road.cars.count)") } }
             print("ONE \(taken) \(w.movers.tally) \(w.windows.tally)"); XCTAssertGreaterThan(taken["dragged", default: 0], 0) }
         if parts.contains("giant") { city.showcase = .kaijuBeam; var seen = 0, was = w.movers.tally.crushed
