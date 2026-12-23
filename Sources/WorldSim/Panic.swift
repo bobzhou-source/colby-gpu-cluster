@@ -75,7 +75,9 @@ extension CrowdWorld {
             // Up on a roof the horde has not come up to they keep down instead of running.
             if RoofView.isUp(c.goal[i]), roofs.view.horde[RoofView.roof(c.goal[i])] == 0 { continue }
             var best = horde[0], far = Float.infinity; let p = c.place[i]
-            for z in horde { let d = simd_distance_squared(SIMD2(z.x, z.y), p) + (abs(z.z - c.height[i]) < Dread.storeys ? 0 : 1e6); if d < far { far = d; best = z } }
+            // On a roof only a horde within reach of this floor counts. A street horde under a low roof does not.
+            let band = RoofView.isUp(c.goal[i]) ? Dread.onTheRoof : Dread.storeys
+            for z in horde { let d = simd_distance_squared(SIMD2(z.x, z.y), p) + (abs(z.z - c.height[i]) < band ? 0 : 1e6); if d < far { far = d; best = z } }
             far = far.squareRoot(); let to = SIMD2(best.x, best.y) - p, v = c.velocity[i]
             if Life.isArmed(c.kind[i]) {
                 n.soldiers += 1
