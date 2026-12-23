@@ -51,14 +51,14 @@ struct WindowBook: Sendable {
         return best
     }
 
-    /// The nearest window beside somebody who hangs on the wall at height `z`.
+    /// The nearest window beside somebody who hangs on the wall at height `z`. A bay either side of him, and a storey above or below.
     func beside(_ p: SIMD2<Float>, _ z: Float) -> Int? {
         let q = (p - low) / Self.cell; guard !sites.isEmpty, q.x > -1, q.y > -1, q.x < Float(across) + 1, q.y < Float(deep) + 1 else { return nil }
-        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var best: Int?, near: Float = 2
+        let x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); var best: Int?, near: Float = 3.2
         for v in max(0, y - 1)..<max(max(0, y - 1), min(deep, y + 2)) { for u in max(0, x - 1)..<max(max(0, x - 1), min(across, x + 2)) {
             for k in Int(starts[v * across + u])..<Int(starts[v * across + u + 1]) {
                 let s = sites[k], to = p - SIMD2(s.pane.at.x, s.pane.at.y), up = s.pane.at.z - z, d = simd_length(SIMD3(to.x, to.y, up))
-                if simd_dot(to, s.out) > 0.1, abs(s.out.x * to.y - s.out.y * to.x) < 1.3, up > -0.2, up < 1.4, d < near { near = d; best = k } } } }
+                if simd_dot(to, s.out) > 0.1, abs(s.out.x * to.y - s.out.y * to.x) < 2.4, up > -0.5, up < 1.7, d < near { near = d; best = k } } } }
         return best
     }
 }
