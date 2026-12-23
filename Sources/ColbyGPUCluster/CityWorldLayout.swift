@@ -5673,7 +5673,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
           models.append(.define(id, boxes)) }
         return id } }
       for k in kinds { for p in postures { var c = CrowdCostume(kind: k.rawValue, posture: p.rawValue, frames: frames, cloth: dyed ? cloth : armed ? [SIMD2(0xD5E0F2, 0x2A3550)] : sick ? [SIMD2(0x8FC84A, 0x47662F)] : [])
-        if sick { c.blood = Burst.black.0 }; for id in frames.joined() { c.joints[id] = joints[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
+        if sick { c.blood = Burst.black.0; c.edged = !postures.contains(.dead) }; for id in frames.joined() { c.joints[id] = joints[id] }; costumes.append(c) } } } // undyed: the colour of a figure too far off to have a shape
     func cycle(_ n: Int, _ make: (Int) -> Figure) -> [Figure] { (0..<n).map(make) }
     // Everyone keeps their cut in every posture, so the lists below are in one order.
     typealias Cut = (role: AgentArchetype, seed: Int)
@@ -5700,7 +5700,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     func pose(_ name: String, _ joints: SIMD3<Float>, _ make: (Int, Int) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)"; models.append(.define(id, make(look, beat))); known.insert(id); figureJoints[id] = joints; return id } } }
     let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly) }
     for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.dead.rawValue }!
-      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames) = (p.rawValue, frames); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id] }; costumes.append(c) } }
+      for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged) = (p.rawValue, frames, true); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id] }; costumes.append(c) } }
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
       all([.standing]) { [.init(crowd: .worker, .wait, seed: $0, duty: duty, hazmat: suit)] }

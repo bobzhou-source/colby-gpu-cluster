@@ -37,7 +37,7 @@ static GoreHit goreFlight(float3 o, float3 v, float g, float limit, constant Fra
 // How full a patch of ground is, as the moment it has room again: six stains at once, then one every five seconds. What falls on a soaked patch changes nothing anyone can see.
 constant uint PATCHES = 4096;
 static inline bool goreRoom(device atomic_uint* patches, float3 at, float birth) { int3 c = int3(floor(at / 22)); device atomic_uint& p = patches[uint(c.x * 73856093 ^ c.y * 19349663 ^ c.z * 83492791) % PATCHES]; uint now = uint(max(0.0, birth) * 1000), full = max(now, atomic_load_explicit(&p, memory_order_relaxed));
-  if (full > now + 25000) return false; atomic_fetch_max_explicit(&p, full + 5000, memory_order_relaxed); return true; }
+  if (full > now + 24000) return false; atomic_fetch_max_explicit(&p, full + 12000, memory_order_relaxed); return true; }
 
 kernel void goreLand(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device GoreBit* bits [[buffer(2)]], device GoreMark* marks [[buffer(3)]], device const GoreThrow* list [[buffer(4)]], constant GoreView& V [[buffer(5)]], device atomic_uint* patches [[buffer(6)]], uint2 g [[thread_position_in_grid]]) {
   GoreThrow T = list[g.y]; uint i = g.x; if (i >= max(T.ring.y, T.ring.w)) return;
@@ -71,7 +71,7 @@ static inline float3 gorePlace(GoreBit b, float a, constant GoreView& V) { uint 
 struct GoreV { float4 at [[position]]; float2 head [[flat]], tail [[flat]]; float r [[flat]], s [[flat]], age [[flat]]; float3 colour [[flat]]; uint kind [[flat]], seed [[flat]]; };
 vertex GoreV goreCorner(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const GoreBit* bits [[buffer(3)]], constant GoreView& V [[buffer(4)]], constant SkyTable& sky [[buffer(13)]]) {
   GoreV o = {}; o.at = float4(-2, -2, 0, 1); GoreBit b = bits[V.ring.x + (V.ring.z + i) % V.ring.y]; float a = V.time.x - b.from.w, life = b.last.w; if (a < 0 || a >= life || b.rest.w <= 0) return o;
-  uint kind = b.look.y; float cell = V.target.w, u = a / life, size = b.rest.w, unit = 5.5 / TEXELS; float3 p = gorePlace(b, a, V), q = p; if (kind < PUFF || kind == TRACER) q = gorePlace(b, max(0.0, a - (kind == TRACER ? 0.013 : kind == SPARK ? 0.045 : 0.028)), V);
+  uint kind = b.look.y; float cell = V.target.w, u = a / life, size = b.rest.w, unit = 5.5 / TEXELS; float3 p = gorePlace(b, a, V), q = p; if (kind < PUFF || kind == TRACER) q = gorePlace(b, max(0.0, a - (kind == TRACER ? 0.05 : kind == SPARK ? 0.045 : 0.028)), V);
   if (kind == PUFF || kind == FIRE) size = mix(size, as_type<float>(b.look.w), 1 - (1 - u) * (1 - u)) * 2;
   float2 h = projectWorld(p), t = projectWorld(q), pad; float r = max(size * 0.5 * unit, 0.5 * cell); if (r < cell) { h = (floor(h / cell) + 0.5) * cell; t = (floor(t / cell) + 0.5) * cell; r = 0.55 * cell; }
   o.s = p.z / RISE; o.r = r; o.age = u; o.kind = kind; o.seed = b.look.z; o.head = h; o.tail = t; pad = r + cell;
@@ -114,7 +114,7 @@ vertex GoreS goreStainCorner(uint v [[vertex_id]], uint i [[instance_id]], const
   float power = V.time.z * min(1.0, float(i + 8000 - min(V.ring.w, 8000u)) / 800) * (kind == POCK ? 1 : 1 - ramp(8, kind == SCORCH ? 70 : 34, V.time.y - m.more.y)); if (power <= 0.01) return o;
   if (kind == POOL) { float g = saturate(a / max(0.1, m.more.x)); r *= 0.25 + 0.75 * (1 - (1 - g) * (1 - g)); }
   o.foot = m.at.xyz; o.n = m.normal.xyz; o.way = m.along.xyz; o.r = r; o.stretch = m.along.w; o.age = a; o.power = power; o.share = m.more.z; o.kind = kind; o.seed = m.look.z; o.colour = rgbOf(m.look.x);
-  if (kind <= SMEAR) o.colour = mix(o.colour, o.colour * float3(0.6, 0.62, 0.55), ramp(12, 70, a));
+  if (kind <= SMEAR) o.colour = mix(o.colour, o.colour * float3(0.76, 0.76, 0.7), ramp(12, 70, a));
   float e = kind == SPATTER ? r * 2.3 : kind == SMEAR ? r + m.along.w : r * (1 + m.along.w) + 3; bool wall = o.n.z < 0.5; float3 x = wall ? normalize(cross(o.n, float3(0, 0, 1))) : float3(1, 0, 0), y = wall ? float3(0, 0, 1) : float3(0, 1, 0); float down = wall && kind <= SPATTER ? 16 : 0; float2 reach2 = e; float3 mid = o.foot;
   if (kind == SPATTER && o.share >= 0.5) { float3 side = cross(o.n, o.way); mid += o.way * r * 0.9; reach2 = (abs(float2(dot(o.way, x), dot(o.way, y))) + abs(float2(dot(side, x), dot(side, y)))) * r * 1.35 + 1; } // it all lies ahead
   float3 ex = x * reach2.x, low = y * (reach2.y + down), top = y * reach2.y; float2 c[4] = {projectWorld(mid - ex - low), projectWorld(mid + ex - low), projectWorld(mid - ex + top), projectWorld(mid + ex + top)}, q0 = floor(crowdPixel(min(min(c[0], c[1]), min(c[2], c[3])), F)) - 1, q1 = ceil(crowdPixel(max(max(c[0], c[1]), max(c[2], c[3])), F)) + 1;
@@ -130,7 +130,7 @@ fragment float4 goreStain(GoreS in [[stage_in]], constant Frame& F [[buffer(0)]]
   if (in.kind == SPOT) { float w = length(float2(a / (1 + in.stretch), b)); in1 = w < r - 0.8 * grain; halo = w < r + 1.5; }
   else if (in.kind == POOL) { float g = atan2(b, a), s = float(in.seed & 255), edge = r * (0.84 + 0.1 * sin(3 * g + s) + 0.07 * sin(5 * g + s * 1.7)); in1 = far < edge - 0.7 * grain; halo = far < edge + 2.5 * grain; if (far > edge - 2) tone *= 0.84; else if (goreCell(d.xy / float2(3, 1.5), in.seed + 5) > 0.9 && in.age < 60) tone = 1.75; }
   else if (in.kind == SPATTER) { if (in.share < 0.5) { b = 0; a = far; } float reach = r * 2.2, w = length(float2((a - 0.12 * r) / 1.3, b)); in1 = in.share < 0.5 ? far < r * 0.42 - 0.8 * grain : w < r * 0.4 - 0.8 * grain; halo = w < r * 0.4 + 1.5;
-    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, b); if (!in1 && a > -0.3 * r && a < reach && abs(b) < 0.3 * r + 0.6 * max(0.0, a)) for (int k = 0; k < 2 && !in1; k++) { float g = k ? 2.2 : 4.6; float2 id = floor(q / g); float x = goreCell(id, in.seed + uint(k)), z = goreCell(id, in.seed + 7 + uint(k)); float2 e = q - (id + 0.5) * g; e.x *= 0.7; in1 = x < 0.8 * (1 - a / reach) && length(e) < g * (0.22 + 0.3 * z); } }
+    float2 q = in.share < 0.5 ? float2(dot(d, in.way), dot(d, side)) : float2(a, b); if (!in1 && a > -0.3 * r && a < reach && abs(b) < 0.3 * r + 0.6 * max(0.0, a)) { float g = 4.6; float2 id = floor(q / g); float x = goreCell(id, in.seed), z = goreCell(id, in.seed + 7); float2 e = q - (id + 0.5) * g; e.x *= 0.7; in1 = x < 0.62 * (1 - a / reach) && length(e) < g * (0.22 + 0.3 * z); } }
   else if (in.kind == SMEAR) { in1 = a > -r && a < in.stretch + r && abs(b) < r * (0.65 + 0.35 * goreCell(float2(a / 4, 0), in.seed)) && goreCell(float2(a / 7, b), in.seed + 3) > 0.3; alpha = 0.85; }
   else if (in.kind == SCORCH) { float w = far / r + 0.25 * (goreCell(d.xy / 5, in.seed) - 0.5); in1 = grain < 1.25 * (1 - ramp(0.3, 1, w)); alpha = 0.4 + 0.45 * (1 - ramp(0.2, 0.9, w)); }
   else { in1 = far < r; if (far > r * 0.62) { rgb = voxel ? rgbOf(h.a) * 0.62 : in.colour * 2; } alpha = 0.85; }
