@@ -5087,10 +5087,9 @@ extension CityEngineFeed {
     for (i, plot) in scape.plots.enumerated() where w.field.meltSteam.indices.contains(i + 1) { let melt = w.field.meltSteam[i + 1], strength = Double(Curve.phi(melt / 0.18))
       if strength > 0.01 { vapor(s, "melt", i, at(plot.footprint.cityCenter, slab), rise: 0.35 + log1p(Double(melt)), strength: strength) } }
     // Fires the field is really burning.
-    for f in w.fires where f.intensity > 0.025 && !w.field.islands.contains(f.plotID) { let n = Double(SplitMix64.mix(UInt64(truncatingIfNeeded: f.cell)) & 255) / 255
-      fire(s, "fire", f.id, at(w.anchor(f.cell)), size: (1.35 + 0.62 * Curve.unit(f.mass / 3)) * (0.48 + 0.29 * n) * sqrt(f.intensity), strength: f.intensity) }
+    for f in w.fires where f.intensity > 0.025 && !w.field.islands.contains(f.plotID) { fire(s, "fire", f.id, at(w.anchor(f.cell)), size: Self.flame(f), strength: f.intensity) }
     for raw in w.field.active { let i = Int(raw); guard w.field.fire[i] > 6, w.field.plot[i] != 0, w.field.islands.contains(w.field.plotIDs[Int(w.field.plot[i]) - 1]) else { continue }
-      let n = Double(SplitMix64.mix(UInt64(i)) & 255) / 255, power = Double(w.field.fire[i]) / 255; fire(s, "fire.cell", i, at(w.anchor(i)), size: (1.25 - 0.55 * Curve.unit(Double(w.field.water[i]) / 72)) * (0.48 + 0.29 * n) * sqrt(power), strength: power) }
+      fire(s, "fire.cell", i, at(w.anchor(i)), size: Self.flame(w.field, i), strength: Double(w.field.fire[i]) / 255) }
     telemetry(s)
     if !shroud { for (i, crew) in w.crews.enumerated() where crew.deployed && crew.air == nil && s.frame.kaiju.strike != nil { if let t = crew.thermal { let a = at(crew.position(1), 1.25), b = at(t)
       if hypot(a.x - b.x, a.y - b.y) <= 24 { beam("spot", i, a, b, s) } } } } }
@@ -5351,9 +5350,9 @@ extension CityEngineFeed {
     let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { let r = CityScale.titanRadius * 0.45
       motes("golem.aura", titan, size: 0.18, over: Self.at(r, r, CityScale.titanHeight * 0.36), strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
 
-  /// The body of a helicopter without its rotor and tail.
-  private func craft(_ name: String, _ at: SIMD3<Float>, _ h: CGVector, landed: Bool) { let n = max(0.001, Float(hypot(h.dx, h.dy))), unit = Float(CityScale.world(1) * CityScale.rotorcraftScale)
-    movers.append(.init(id: Self.id(name), kind: .aircraft, at: at, heading: .init(Float(h.dx), Float(h.dy)) / n, half: .init(20, 9) * unit, tall: 20 * unit, isStill: landed)) }
+  /// The body of a helicopter without its rotor and tail. One that has not flown yet has no bearing and stands as it is drawn.
+  private func craft(_ name: String, _ at: SIMD3<Float>, _ h: CGVector, landed: Bool) { let yaw = Float(atan2(h.dy, h.dx)), unit = Float(CityScale.world(1) * CityScale.rotorcraftScale)
+    movers.append(.init(id: Self.id(name), kind: .aircraft, at: at, heading: .init(cos(yaw), sin(yaw)), half: .init(20, 9) * unit, tall: 20 * unit, isStill: landed)) }
   private func crews(_ s: Step) { let w = s.world, beat = s.still ? 0 : w.beat, field = w.field
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }
       let h = air.bearing, yaw = CityVoxelStack.angleStep(heading: atan2(h.dy, h.dx)), p = at(c.position(w.alpha), c.height(w.alpha))
@@ -5411,6 +5410,24 @@ extension CityEngineFeed {
   static func truth(_ i: Input) -> Truth { var t = Truth()
     (t.machines, t.night, t.rain, t.snow, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), Float(i.frame.atmosphere.frozen), i.reduceMotion)
     if let pulse = i.pulse { fight(&t, i.scape, pulse) }; return t }
+  /// What falls, burns or hovers in the picture of this moment, for the people beneath it. With reduced motion nobody runs, so nobody is told.
+  static func perils(_ i: Input) -> [Peril] { guard !i.reduceMotion else { return [] }
+    let f = i.frame, w = f.directives.world
+    // It razes the block it comes down on; the blow begins at the edge of that.
+    let blocks = f.fantasy.meteors.isEmpty ? [:] : Dictionary(i.scape.plots.map { ($0.id, min($0.footprint.width, $0.footprint.height) / 2) }, uniquingKeysWith: { a, _ in a })
+    var all = f.fantasy.meteors.compactMap { m -> Peril? in guard let plot = m.plotID else { return nil } // a staged one lies there already
+      let r = Blast.reach(Blast.meteor(m.grand)), core = Float(blocks[plot] ?? 0); return Peril(id: id("meteor." + plot), kind: .meteor(landed: m.fall == nil), at: at(m.site.x, m.site.y, m.z), reach: r * 1.25, clear: core + r * 3, core: core) }
+    let u = f.ufo; if u.visible { let notice = WorldSpace.Hazards.Notice(ufo: u)
+      all.append(.init(id: id("ufo"), kind: .saucer(beam: notice != nil), at: at(u.x, u.y, i.scape.groundZ(x: u.x, y: u.y)), reach: Float(CityVoxelAerial.beamRadius), clear: Float(notice?.radius ?? CityVoxelAerial.ufoWorld(CityVoxelAerial.ufoRadius)))) }
+    if let p = f.fantasy.kaiju.target, f.fantasy.kaiju.skyBeam > 0.025 { all.append(.init(id: id("kaiju.beam"), kind: .ray, at: at(p.x, p.y, f.fantasy.kaiju.targetZ), reach: 0, clear: 10)) }
+    // The same flames as in `gear`: the field's fires on land, and each burning cell on an island.
+    func burns(_ cell: Int, _ size: Double) { let a = w.anchor(cell), r = Float(0.52 * size) + 0.2; all.append(.init(id: UInt64(cell), kind: .fire, at: at(a.x, a.y, a.z), reach: r, clear: r + 1.8)) }
+    for fire in w.fires where fire.intensity > 0.025 && !w.field.islands.contains(fire.plotID) { burns(fire.cell, flame(fire)) }
+    for raw in w.field.active { let k = Int(raw); if w.field.fire[k] > 6, w.field.plot[k] != 0, w.field.islands.contains(w.field.plotIDs[Int(w.field.plot[k]) - 1]) { burns(k, flame(w.field, k)) } }
+    return all }
+  /// How large a fire is drawn: one front on land, and one burning cell on an island.
+  static func flame(_ f: FireCluster) -> Double { (1.35 + 0.62 * Curve.unit(f.mass / 3)) * (0.48 + 0.29 * Double(SplitMix64.mix(UInt64(truncatingIfNeeded: f.cell)) & 255) / 255) * sqrt(f.intensity) }
+  static func flame(_ f: WorldField, _ i: Int) -> Double { (1.25 - 0.55 * Curve.unit(Double(f.water[i]) / 72)) * (0.48 + 0.29 * Double(SplitMix64.mix(UInt64(i)) & 255) / 255) * sqrt(Double(f.fire[i]) / 255) }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
   static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
     let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)

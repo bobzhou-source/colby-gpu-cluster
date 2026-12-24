@@ -479,9 +479,9 @@ final class Movers {
 
     // MARK: Told to the app, and to the hash
 
-    func news() -> RoadNews { var r = RoadNews()
+    func news(_ perils: Perils) -> RoadNews { var r = RoadNews()
         for k in 0..<count where bodies[k].isCar { let b = bodies[k]
-            if b.held > 0 || b.wear.isTipped || b.wear.isFlat { let p = SIMD2(b.road.x, b.road.y) + b.heading * (b.half.x + 0.05); r.stops.append(p) } else if b.isBlocked { r.stops.append(b.stop) }
+            if b.held > 0 || b.wear.isTipped || b.wear.isFlat || perils.halts(SIMD2(b.at.x, b.at.y), b.heading) { let p = SIMD2(b.road.x, b.road.y) + b.heading * (b.half.x + 0.05); r.stops.append(p) } else if b.isBlocked { r.stops.append(b.stop) }
             if b.honks { r.honks.append(SIMD2(b.at.x, b.at.y)) }
             if b.wear != CarWear() { r.cars[b.id] = b.wear } }
         return r }

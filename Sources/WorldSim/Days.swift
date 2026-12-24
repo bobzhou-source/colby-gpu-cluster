@@ -322,7 +322,7 @@ extension CrowdWorld {
         guard isUp, staff[k].inside <= staff[k].atWork else { goIn(i); staff[k].inside += 1; return }
         c.place[i] = at; c.height[i] = z; c.goal[i] = goal; c.seat[i] = seat; c.flags[i].insert(.lingering); c.timer[i] = UInt16(150 + (r >> 20) % 300)
     }
-    private func isDreaded(_ k: Int) -> Bool { staff[k].door >= 0 && life.map.dread.at(SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y), spots[staff[k].door].at.z).far < Dread.faint }
+    private func isDreaded(_ k: Int) -> Bool { staff[k].door >= 0 && dread.at(SIMD2(spots[staff[k].door].at.x, spots[staff[k].door].at.y), spots[staff[k].door].at.z).far < Dread.faint }
 
     /// One comes out of the building, in turn. False when there is nowhere to go.
     func relieve(_ k: Int) -> Bool {

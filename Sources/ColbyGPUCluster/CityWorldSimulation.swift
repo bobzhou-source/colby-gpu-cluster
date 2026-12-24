@@ -292,8 +292,11 @@ struct Blast: Sendable {
     var mossSeed: Float = 0
     init(o: SIMD3<Float>, e: Float, heat: Float, couple: Float, id: UInt32, mossSeed: Float = 0) {
         self.o = o; self.e = e; self.heat = heat; self.couple = couple; self.id = id; self.mossSeed = mossSeed
-        let k = cbrtf(e); r0 = 1.6 * k; rMax = r0 * cbrtf(max(0, k / 0.05 - 1)); (r, rPrev, age) = (0, 0, 0) }
+        let k = cbrtf(e); r0 = Self.reach(e); rMax = r0 * cbrtf(max(0, k / 0.05 - 1)); (r, rPrev, age) = (0, 0, 0) }
     var bowl: Float { 0.55 * r0 }
+    /// The energy of a meteor, and how far its blast is still strong.
+    static func meteor(_ grand: Bool) -> Float { grand ? 64 : 27 }
+    static func reach(_ e: Float) -> Float { 1.6 * cbrtf(e) }
     func pressure(_ d: Float) -> Float { let u = d / r0; return (r0 / 1.6) / (1 + u * u * u) }
 }
 struct Fixtures: Sendable {
@@ -988,7 +991,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             guard let rect = field.bounds[sibling], plots[sibling]?.locked == false else { continue }
             lob(i, at: p, z: z + 0.5, to: rect.cityCenter, mass: 160)
         }
-        blast(at: .init(Float(p.x), Float(p.y), Float(z)), e: grand ? 64 : 27, heat: 0, couple: 1, mossSeed: 128)
+        blast(at: .init(Float(p.x), Float(p.y), Float(z)), e: Blast.meteor(grand), heat: 0, couple: 1, mossSeed: 128)
         if !handoff { seedZone(id, strength: payload?.violent == false ? 0.55 : 1) } }
     mutating func blast(at o: SIMD3<Float>, e: Float, heat: Float, couple: Float, mossSeed: Float = 0) {
         guard e > 0 else { return }

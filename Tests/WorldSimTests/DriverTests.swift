@@ -33,6 +33,11 @@ final class DriverTests: XCTestCase {
         b.time += SimDriver.dt; b.driver.beat(); XCTAssertEqual(b.world.woken.count, 1)
     }
 
+    /// A beat that comes before the next step is due must not swallow what it was told.
+    func testAnEarlyBeatKeepsACueForTheNextStep() {
+        let b = Bench(); b.driver.show(); b.driver.beat(); b.driver.play(.calm); b.driver.beat(); XCTAssertEqual(b.world.steps, 1); XCTAssertEqual(b.world.cues, 0)
+        b.time += SimDriver.dt; b.driver.beat(); XCTAssertEqual(b.world.steps, 2); XCTAssertEqual(b.world.cues, 1) }
+
     func testASlowMomentIsNotFollowedByARush() {
         let b = Bench(); b.driver.show(); b.driver.beat(); b.time += 3; b.driver.beat(); XCTAssertEqual(b.world.steps, 3)
         for _ in 0..<10 { b.time += SimDriver.dt; b.driver.beat() }; XCTAssertEqual(b.world.steps, 13); XCTAssertGreaterThan(b.driver.report().dropped, 80)

@@ -193,6 +193,8 @@ extension Frame {
             // The street under a low roof is not up here. Only a horde within reach of this floor.
             let up = dread.at(p, z, within: Dread.onTheRoof)
             if up.far < Dread.heard {
+                // As far off as the roof goes: stand and wait. Before a horde they never give up.
+                if !dread.isThere, isCornered(i, p, z, up.away) { flags.remove(.lingering); posture = .standing; return (.zero, 0) }
                 flags.remove(.lingering); posture = .running
                 return (alongEdge(p, z, up.away), trait.run * (0.72 + 0.5 * vigour))
             }
@@ -212,7 +214,7 @@ extension Frame {
             if !running || (step &+ UInt64(i)) & 28 == 0 && isSpoiled() {
                 // Every other one who can make it home does; the rest go up on the nearest roof.
                 let refuge = isNear ? haven(i, p, z, terror.away) : (goal: refuges[Int(keyed.bits(i, g, step, .errand) % 4)], seat: Seat.none)
-                if c.home[i] != Store.none, refuge.seat != Seat.homeward || keyed.bits(i, g, 0, .errand) & 1 == 0, let door = shelter(p, z, fear: m.value.x, isNear ? terror.away : .zero) { (c.goal[i], c.seat[i]) = (door, Seat.shelter) }
+                if c.home[i] != Store.none, !isNear || dread.isThere, refuge.seat != Seat.homeward || keyed.bits(i, g, 0, .errand) & 1 == 0, let door = shelter(p, z, fear: m.value.x, isNear ? terror.away : .zero) { (c.goal[i], c.seat[i]) = (door, Seat.shelter) }
                 else { (c.goal[i], c.seat[i]) = refuge }
             }
             if c.seat[i] == Seat.shelter, case let door = spots[Int(c.goal[i])].at, simd_distance_squared(SIMD2(door.x, door.y), p) < 2.2, abs(z - door.z) < 1 {
@@ -283,7 +285,7 @@ extension Frame {
             let to = c.place[lead] - p, l = simd_length(to)
             if l > 0.45, l < 8 { way += to / l * 0.6; pace *= simd_dot(to, h) > 0 ? 1.35 : 0.7 }
         }
-        return (way, pace)
+        return (dread.perils.map { $0.round(p, z, way) } ?? way, pace)
     }
 
     /// The thickest crowd an arm's length away, on any side.
@@ -353,7 +355,7 @@ public final class CrowdWorld: Simulation {
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs: Roofs, windows = Windows(), movers: Movers
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs: Roofs, windows = Windows(), movers: Movers, perils = Perils()
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -502,8 +504,11 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: life.map.dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain + truth.snow)), minds: life.minds)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain + truth.snow)), minds: life.minds)
     }
+
+    /// The horde, and what the app shows falling or burning.
+    var dread: Dread { var d = life.map.dread; if perils.count > 0 { d.perils = perils.view }; return d }
 
     /// Lay every body into the density lattice, in strips: first the even ones, then the odd ones, so neighbours never write together.
     private func splat() {
@@ -705,7 +710,9 @@ public final class CrowdWorld: Simulation {
 
     /// Where everything solid that moves will be `seconds` from now, in the order of the numbers. What is not named is gone.
     public func drive(_ list: [Mover], over seconds: Float) { movers.tell(list, steps: Int((seconds / Frame.dt).rounded(.up))) }
-    public var road: RoadNews { movers.news() }
+    public var road: RoadNews { movers.news(perils) }
+    /// Everything that falls, burns or hovers right now. What is not named is gone.
+    public func warn(_ list: [Peril]) { perils.tell(list, stepCount) }
 
     /// Computed when asked for. Covers every column that shapes the future.
     public var stateHash: UInt64 {
@@ -718,13 +725,13 @@ public final class CrowdWorld: Simulation {
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
         h = movers.fold(windows.fold(sides.fold(life.fold(h, rows: n), rows: n)))
-        return fold(h, mood.now, mood.width * mood.depth * 16)
+        h = perils.fold(h); return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 
     /// After a long absence the day has simply gone on: walkers are further along or elsewhere, and theatre is over.
     public func wake(after seconds: Double, input: SimInput) {
         guard seconds > 0.5 else { return }
-        windows.release(frame, self); movers.release(frame, self)
+        windows.release(frame, self); movers.release(frame, self); perils.forget()
         if seconds > 60 { play(.calm) } else { life.wake(frame) }
         sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)

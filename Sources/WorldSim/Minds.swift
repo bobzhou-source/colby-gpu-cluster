@@ -107,6 +107,7 @@ final class Life {
         if !giants.isEmpty { stride(f, w) }
         if armedCount > 0 { command(f, w.sides); aim(f, w) }
         if roundCount > 0 { fly(f, w) }
+        w.perils.step(f, w)
         melee(f, w)
         roofs(f, w)
         w.windows.step(f, w)
