@@ -1759,7 +1759,7 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable { let onScroll: (CGPo
 // MARK: - Engine host
 /// The device, queue and shaders. Made once per process, off the main thread, because a first launch compiles for up to two seconds.
 final class CityEngine: @unchecked Sendable { // immutable
-    static let chosen = CommandLine.arguments.contains("--engine") || UserDefaults.standard.bool(forKey: "cityEngine")
+    static let chosen = CommandLine.arguments.contains("--engine") || UserDefaults.standard.object(forKey: "cityEngine") as? Bool ?? true
     private static let shared = Task.detached(priority: .utility) { CityEngine() }
     let queue: MTLCommandQueue, ink, world: MTLLibrary
     struct Parts { let sky, tags: InkRenderer, world: EngineRenderer }
