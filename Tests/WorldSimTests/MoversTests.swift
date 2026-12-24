@@ -42,6 +42,16 @@ final class MoversTests: XCTestCase {
         XCTAssertTrue(w.road.cars.isEmpty)
     }
 
+    /// People keep standing about in front of a car. It waits a few seconds, then they step aside and it gets through, over nobody.
+    func testPeopleMakeWayForACarThatHasWaited() {
+        let w = field(), t = Truth(); var x: Float = 36, most = 0, free = 0
+        for n in 0..<900 { if n % 60 == 0 { w.spawn(.civilian, near: [44.5, 23, 0], spread: 1) }
+            if n % 3 == 0 { if n < 60 || !w.movers.bodies[0].isBlocked { x = min(n < 60 ? 41 : 60, x + 0.25) }; w.drive([car([x, 23, 0])], over: 0.1) }
+            w.step(SimInput(truth: t)); most = max(most, inside(w)); if x >= 60, free == 0 { free = n } }
+        print("way made: at \(x), through after \(free) steps, waited \(w.movers.bodies[0].waited)")
+        XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)
+    }
+
     func testARoundStopsAtATruckAndGoesThroughAWindow() {
         let w = field(), t = Truth(); w.spawn(.zombie, near: [44, 23, 0], spread: 0.05); w.drive([car(1, [42, 23, 0], [0, 1], .truck, still: true)], over: 0.1); w.step(SimInput(truth: t))
         func shoot(_ z: Float) { w.life.rounds[w.life.roundCount] = Round(x: 40, y: 23, z: z, vx: Arm.speed, vy: 0, vz: 0, owner: 1999, generation: 99, force: 1, life: 14, damage: 100, side: 0, fresh: 1); w.life.roundCount += 1 }

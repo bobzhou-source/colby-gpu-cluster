@@ -48,6 +48,10 @@ extension Frame {
             wish(i, way, speed)
         }
 
+        // A car that has waited long enough gets its lane.
+        if movers.count > 0, !trait.infected, posture != .down, posture != .rising, posture != .working, flags.isDisjoint(with: [.ordered, .holding, .fighting]), let a = movers.aside(p, z, trait.radius, way) {
+            way = a.way; speed = a.isIn ? max(speed, trait.pace) : way == .zero ? 0 : speed; if a.isIn, posture != .running { posture = .walking } }
+
         // The crowd: what is around, and what lies ahead to the left and right.
         let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
         let hull = movers.out(p, z, trait.radius, ground)
