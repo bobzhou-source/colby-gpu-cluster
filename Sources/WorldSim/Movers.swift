@@ -142,10 +142,13 @@ final class Movers {
                     let in_ = b.half + r - simd_abs(l); guard in_.x > 0, in_.y > 0 else { return }
                     let sx: Float = l.x < 0 ? -1 : 1, sy: Float = l.y < 0 ? -1 : 1, x = b.half.x + r + 0.002, y = b.half.y + r + 0.002
                     let ways = in_.x < in_.y ? (SIMD2(sx * x, l.y), SIMD2(l.x, sy * y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y)) : (SIMD2(l.x, sy * y), SIMD2(sx * x, l.y), SIMD2(l.x, -sy * y), SIMD2(-sx * x, l.y))
-                    @inline(__always) func fits(_ m: SIMD2<Float>) -> Bool { let a = b.world(m); guard ground.clearance(a, z).d >= Frame.bare, !covers(a, z, but: k) else { return false }; q = a; return true }
+                    @inline(__always) func fits(_ m: SIMD2<Float>, _ room: Float = Frame.bare) -> Bool { let a = b.world(m); guard ground.clearance(a, z).d >= room, !covers(a, z, but: k) else { return false }; q = a; return true }
                     // Between walls there is only the road behind it, or else ahead of it.
                     let back: Float = simd_dot(b.velocity, b.heading) > 0 ? -x : x
-                    guard fits(ways.0) || fits(ways.1) || fits(ways.2) || fits(ways.3) || fits([back, 0]) || fits([-back, 0]) else { return }
+                    guard fits(ways.0) || fits(ways.1) || fits(ways.2) || fits(ways.3) || fits([back, 0]) || fits([-back, 0])
+                        // Hemmed in by a turning truck: round its corner, or else flat against its side.
+                        || fits([sx * x, sy * y]) || fits([-sx * x, sy * y]) || fits([sx * x, -sy * y]) || fits([-sx * x, -sy * y])
+                        || fits([l.x, sy * (b.half.y + 0.002)], 0) || fits([sx * (b.half.x + 0.002), l.y], 0) else { return }
                     moved = true; again = true }
                 if !again { break } }
             return moved ? q : nil
