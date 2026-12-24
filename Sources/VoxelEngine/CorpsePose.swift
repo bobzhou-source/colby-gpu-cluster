@@ -27,9 +27,13 @@ public enum CorpsePose {
 
     static let table: [[Placed]] = (0..<count).map(make)
 
-    /// For the shader: the rooms, then for every skeleton and piece the way back to the stretched-out figure.
+    /// What of a room is looked for on screen: the flesh with a little air, and all of the room for what lies loose, which the shader cuts to the figure's own size.
+    static var drawn: [(low: SIMD3<Float>, high: SIMD3<Float>)] { room.indices.map { k in guard k < litter else { return room[k] }; var high = simd_min(solid[k].high + 1.2, room[k].high); if k < head { high.z = room[k].high.z }
+        return (simd_max(solid[k].low - 1.2, room[k].low), high) } }
+
+    /// For the shader: the rooms, then for every skeleton and piece the way back to the stretched-out figure, then what is drawn of the rooms.
     static func packed() -> [SIMD4<Float>] { room.flatMap { [SIMD4($0.low, 0), SIMD4($0.high, 0)] } + table.joined().flatMap { p in
-        [p.turn.columns.0, p.turn.columns.1, p.turn.columns.2].map { SIMD4($0, -simd_dot($0, p.move)) } } }
+        [p.turn.columns.0, p.turn.columns.1, p.turn.columns.2].map { SIMD4($0, -simd_dot($0, p.move)) } } + drawn.flatMap { [SIMD4($0.low, 0), SIMD4($0.high, 0)] } }
 
     static func corners(_ k: Int, _ p: Placed) -> [SIMD3<Float>] { let b = solid[k]; return (0..<8).map { p([$0 & 1 == 0 ? b.low.x : b.high.x, $0 & 2 == 0 ? b.low.y : b.high.y, $0 & 4 == 0 ? b.low.z : b.high.z]) } }
     static func lowest(_ k: Int, _ p: Placed) -> Float { corners(k, p).reduce(Float.infinity) { min($0, $1.z) } }

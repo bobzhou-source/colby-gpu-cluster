@@ -86,7 +86,7 @@ final class CrowdPass {
 
     let steps: CrowdSteps
     var costumes: [CrowdCostume] = [] { didSet { if costumes != oldValue { lay() } } }
-    private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState, corpses: MTLBuffer
+    private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, fallen, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState, corpses: MTLBuffer
     private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 32), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
     /// The finer poses are kept one direction at a time (a sixteenth of a sheet each), traced only for the directions the bodies in view
@@ -101,9 +101,9 @@ final class CrowdPass {
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device; steps = CrowdSteps(device)
         guard let laid = CorpsePose.packed().withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { throw CocoaError(.featureUnsupported) }; corpses = laid
         tracing = try device.makeComputePipelineState(function: EffectPipes.function("crowdSheet", library))
-        func pipe(_ a: String, _ b: String) throws -> MTLRenderPipelineState { let d = MTLRenderPipelineDescriptor(); d.vertexFunction = try EffectPipes.function(a, library); d.fragmentFunction = try EffectPipes.function(b, library); d.depthAttachmentPixelFormat = .depth32Float
+        func pipe(_ a: String, _ b: String, fallen: Bool = false) throws -> MTLRenderPipelineState { let d = MTLRenderPipelineDescriptor(); d.vertexFunction = try EffectPipes.function(a, library); let k = MTLFunctionConstantValues(); var only = fallen; k.setConstantValue(&only, type: .bool, index: 20); d.fragmentFunction = try library.makeFunction(name: b, constantValues: k); d.depthAttachmentPixelFormat = .depth32Float
             let c = d.colorAttachments[0]!; c.pixelFormat = format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha; return try device.makeRenderPipelineState(descriptor: d) }
-        (bodies, feet) = (try pipe("crowdCorner", "crowdBody"), try pipe("crowdShade", "crowdFoot"))
+        (bodies, fallen, feet) = (try pipe("crowdCorner", "crowdBody"), try pipe("corpseCorner", "crowdBody", fallen: true), try pipe("crowdShade", "crowdFoot"))
         // Every foot shadow lies at one depth and is drawn only where none lies yet, so a dense crowd does not blacken the ground.
         func state(_ f: MTLCompareFunction) -> MTLDepthStencilState { let d = MTLDepthStencilDescriptor(); d.depthCompareFunction = f; d.isDepthWriteEnabled = true; return device.makeDepthStencilState(descriptor: d)! }
         (nearer, once) = (state(.lessEqual), state(.less)) }
@@ -153,7 +153,10 @@ final class CrowdPass {
         for i in poses.indices where poses[i].wantedAt == latest {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
             if poses[i].carvedAt == latest { let r = world.store.resolve(n, 0); poses[i].sheet.record = r.level == 0 ? UInt32(r.record) : 0; if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } } else { poses[i].sheet.record = 0 }
-            if poses[i].isLaid { poses[i].sheet.body = SIMD4(8, poses[i].joints!.x, poses[i].joints!.y, 0); continue }
+            if poses[i].isLaid { poses[i].sheet.body = SIMD4(8, poses[i].joints!.x, poses[i].joints!.y, 0); let b = world.store.bounds(n)
+                // How far the figure reaches with what lies loose beside it.
+                func byte(_ v: Float, _ r: FloatingPointRoundingRule) -> UInt32 { UInt32(min(255, max(0, (v + 64).rounded(r)))) }
+                poses[i].sheet.size = byte(b.low.x, .down) | byte(b.high.x, .up) << 8 | byte(b.low.y, .down) << 16 | byte(b.high.y, .up) << 24; poses[i].sheet.foot = UInt32(max(0, b.high.z.rounded(.up))); continue }
             guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if r.level != 0, dyed.contains(poses[i].id) { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if orders.count == Self.tracesPerFrame { missing = true; break }
@@ -233,11 +236,14 @@ final class CrowdPass {
         }
         for (i, b) in [(c.scene, c.sceneOffset), (old.buffer, 0), (to.buffer, 0)].enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 1) }
         for (i, b) in ([(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)] + tables).enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 5) }
-        e.setVertexBuffer(wayTable!, offset: 0, index: 14)
+        e.setVertexBuffer(wayTable!, offset: 0, index: 14); e.setVertexBuffer(corpses, offset: 0, index: 15)
         table.values.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 13); e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 13) }
         for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; e.setFragmentBuffer(corpses, offset: 0, index: 9); for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
-        if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer) }
+        if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer)
+        guard poses.contains(where: \.isLaid) else { return }; var rows: [UInt32] = []; for (i, b) in to.rows.enumerated() where b.generation != 0 { if let p = pose(b), poses[p].isLaid { rows.append(UInt32(i)) } }
+        guard !rows.isEmpty, let list = device.makeBuffer(bytes: rows, length: rows.count * 4, options: .storageModeShared) else { return }
+        e.setVertexBuffer(list, offset: 0, index: 16); e.setRenderPipelineState(fallen); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: CorpsePose.pieces * 6, instanceCount: rows.count) }
 
     /// What became of the newest step on its way to the picture. The GPU must be idle.
     func census(_ v: View?, _ world: World, _ ray: (Int, Int) -> Ray) -> String {
