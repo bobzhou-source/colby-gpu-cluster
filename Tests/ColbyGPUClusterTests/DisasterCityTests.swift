@@ -75,10 +75,21 @@ import simd
             let c = city.world.store.columns, near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(p.x, p.y)) < 14 }
             print("DISASTER \(name) at \(city.t): \(near.count) about, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { c.posture[$0] == .running }) running, \(near.count { c.flags[$0].isDisjoint(with: [.airborne, .limp]) == false && c.posture[$0] != .dead }) in the air") }
         guard city.launch(), let id = city.falling.first, let m = city.frame.fantasy.meteors.first(where: { $0.plotID == id }) else { return XCTFail("nothing falls") }
-        let site = CityEngineFeed.at(m.site.x, m.site.y, m.z); try shoot("0-before", site)
-        city.run(1.3); try shoot("1-falling", site); while city.landed.isEmpty { city.beat() }; city.run(0.2); try shoot("2-impact", site)
-        city.run(1.8); try shoot("3-two-seconds", site); city.run(18); try shoot("4-twenty-seconds", site)
-        if let f = CityEngineFeed.perils(city.input()).first(where: { $0.kind == .fire }) { try shoot("5-fire", f.at) }
-        city.showcase = .alien; city.run(0.5); if let s = CityEngineFeed.perils(city.input()).first(where: { if case .saucer = $0.kind { true } else { false } }) { try shoot("6-saucer", s.at); city.run(3); try shoot("7-saucer", s.at) } else { XCTFail("no saucer") }
+        let site = CityEngineFeed.at(m.site.x, m.site.y, m.z), c = city.world.store.columns, reach = CityEngineFeed.perils(city.input()).first { if case .meteor = $0.kind { true } else { false } }?.reach ?? 0
+        let about = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(site.x, site.y)) < reach * 1.5 }.map { city.world.store.id($0) }
+        func far(_ i: Int) -> Float { simd_distance(c.place[i], SIMD2(site.x, site.y)) }
+        func trace(_ when: String) { print("DISASTER \(when), reach \(reach): " + about.map { let i = Int($0.index); return "\(i) \(c.posture[i]) \(city.world.life.minds[i].act) \(c.health[i]) at \(Int(far(i))) up \(Int(c.height[i]))" }.joined(separator: "; ")) }
+        /// Where most lie, or the place itself.
+        func fallen() -> SIMD3<Float> { let down = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < reach * 2 && c.height[$0] < site.z + 1 }
+            func beside(_ i: Int) -> Int { down.reduce(0) { $0 + (simd_distance(c.place[i], c.place[$1]) < 4 ? 1 : 0) } }
+            return down.max { beside($0) < beside($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site }
+        trace("before"); city.run(1); trace("falling"); while (city.frame.fantasy.meteors.first { $0.plotID == id }?.fall ?? 1) < 0.9 { city.beat() }; try shoot("1-falling", site)
+        while city.landed.isEmpty { city.beat() }; city.run(0.2); trace("impact"); let spot = fallen(); try shoot("2-impact", site); try shoot("2-impact-people", spot)
+        city.run(1.8); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen()); city.run(18); trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
+        for k in 0..<90 { let told = CityEngineFeed.perils(city.input())
+            if k == 0, let f = told.filter({ $0.kind == .fire }).max(by: { $0.reach < $1.reach }) { try shoot("5-fire", f.at) }
+            if let s = told.first(where: { $0.kind == .saucer(beam: true) }) { try shoot("6-saucer", s.at); city.run(1); try shoot("7-saucer", s.at); return }
+            city.run(1) }
+        XCTFail("no saucer")
     }
 }

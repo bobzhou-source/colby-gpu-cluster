@@ -5414,7 +5414,7 @@ extension CityEngineFeed {
   static func perils(_ i: Input) -> [Peril] { guard !i.reduceMotion else { return [] }
     let f = i.frame, w = f.directives.world
     var all = f.fantasy.meteors.compactMap { m -> Peril? in guard let plot = m.plotID else { return nil } // a staged one lies there already
-      let r = Blast.reach(Blast.meteor(m.grand)); return Peril(id: id("meteor." + plot), kind: .meteor(landed: m.fall == nil), at: at(m.site.x, m.site.y, m.z), reach: r * 1.7, clear: r * 3.4) }
+      let r = Blast.reach(Blast.meteor(m.grand)); return Peril(id: id("meteor." + plot), kind: .meteor(landed: m.fall == nil), at: at(m.site.x, m.site.y, m.z), reach: r * 2.2, clear: r * 4) }
     let u = f.ufo; if u.visible { let notice = WorldSpace.Hazards.Notice(ufo: u)
       all.append(.init(id: id("ufo"), kind: .saucer(beam: notice != nil), at: at(u.x, u.y, i.scape.groundZ(x: u.x, y: u.y)), reach: Float(CityVoxelAerial.beamRadius), clear: Float(notice?.radius ?? CityVoxelAerial.ufoWorld(CityVoxelAerial.ufoRadius)))) }
     if let p = f.fantasy.kaiju.target, f.fantasy.kaiju.skyBeam > 0.025 { all.append(.init(id: id("kaiju.beam"), kind: .ray, at: at(p.x, p.y, f.fantasy.kaiju.targetZ), reach: 0, clear: 10)) }
