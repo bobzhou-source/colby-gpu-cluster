@@ -65,11 +65,11 @@ final class MoversTests: XCTestCase {
         XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)
     }
 
-    /// Somebody stands beside the nose of a truck and cannot get further away, as between it and a wall. The driver waits, then creeps past.
+    /// Somebody stands beside the nose of a truck and cannot get further away, as between it and a wall: 0.2 from its side, as seen on the live city. The driver waits, then creeps past.
     func testATruckThatHasWaitedCreepsPastSomebodyBesideIt() {
-        let w = field(), t = Truth(), c = w.store.columns; var x: Float = 36, most = 0; w.spawn(.civilian, near: [44, 23.8, 0], spread: 0.05)
+        let w = field(), t = Truth(), c = w.store.columns; var x: Float = 36, most = 0; w.spawn(.civilian, near: [44, 23.85, 0], spread: 0.05)
         let i = (0..<w.store.rows).first { c.flags[$0].contains(.alive) }!
-        for n in 0..<900 { c.place[i] = [44, 23.8]; c.velocity[i] = .zero
+        for n in 0..<900 { c.place[i] = [44, 23.85]; c.velocity[i] = .zero
             if n % 3 == 0 { if !w.movers.bodies[0].isBlocked { x = min(60, x + 0.25) }; w.drive([car(1, [x, 23, 0], [1, 0], .truck)], over: 0.1) }
             w.step(SimInput(truth: t)); most = max(most, inside(w)) }
         XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)

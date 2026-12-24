@@ -63,7 +63,7 @@ import simd
                 cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; d0[b.id] = d < 0.01; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
                 if d0[b.id] == false { away.insert(b.id) }
                 held[b.id] = d0[b.id] == true && b.isBlocked && away.contains(b.id) ? held[b.id, default: 0] + 1 : 0; if held[b.id]! > 0 { stuck += 1 } else if d0[b.id] == true, b.isBlocked { idle += 1 }
-                if held[b.id]! > most[b.id]?.looks ?? 0 { most[b.id] = (held[b.id]!, "\(b.kind) at \(Int(b.at.x)) \(Int(b.at.y)) until \(n / 30) wants \(b.wants) way \(b.way)") }
+                if held[b.id]! > most[b.id]?.looks ?? 0 { most[b.id] = (held[b.id]!, "\(b.kind) at \(Int(b.at.x)) \(Int(b.at.y)) until \(n / 30) way \(b.way)") }
                 if b.isBlocked { met += 1; waited = max(waited, Int(b.waited) / 30)
                     var i = -1, near: Float = 1; for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { let l = simd_distance_squared(c.place[j], b.stop); if l < near { near = l; i = j } }
                     if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")\(held[b.id]! > 180 ? " over a minute at \(Int(b.at.x)) \(Int(b.at.y)), \(c.kind[i]), flags \(c.flags[i].rawValue)" : "")", default: 0] += 1 } } }

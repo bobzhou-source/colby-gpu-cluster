@@ -45,8 +45,6 @@ final class Movers {
     static let clear: Int32 = 90, mended: Int32 = 1800
     /// Steps a driver waits for people who stand about on the road before they are asked to move, louder and louder.
     static let patience: Int32 = 120
-    /// The same for a car that had been standing anyway, at a light or behind another. Whether it could go on now only shows once nobody is in front.
-    static let doubt: Int32 = 900
     /// So close beside somebody a driver creeps past who has waited. Between his car and a wall nobody can get further away.
     static let squeeze: Float = 0.16
     /// Blows until each kind of damage. Fists alone.
@@ -68,8 +66,6 @@ final class Movers {
         var stop = SIMD2<Float>.zero, isBlocked = false, waited: Int32 = 0
         /// Steps it still has its lane to itself, because it has waited long enough.
         var way: Int32 = 0
-        /// On its way, not standing about for reasons of its own: only then a driver soon minds that people pass in front.
-        var wants = false, idle: Int32 = 0
         /// Whoever hid in this parked car. At home on paper, like everybody who sits in one.
         var guest: Int32 = -1, guestSerial: UInt32 = 0
         var honks: Bool { isCar && !isStill && (held > 0 && aboard > 0 && out == 0 ? held % 75 < 24 : isPatient && (waited + way) % 90 < 12) }
@@ -349,9 +345,8 @@ final class Movers {
                 if far > -0.3, far < Self.look, b.isPatient, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
-            if simd_length(b.velocity) > 0.1 { bodies[k].wants = true; bodies[k].idle = 0 } else if !bodies[k].isBlocked { bodies[k].idle = min(60, b.idle + 4); if bodies[k].idle == 60 { bodies[k].wants = false } }
             bodies[k].waited = bodies[k].isBlocked && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
-            bodies[k].way = bodies[k].waited > (bodies[k].wants ? Self.patience : Self.doubt) ? Self.patience : max(0, b.way - 4)
+            bodies[k].way = bodies[k].waited > Self.patience ? Self.patience : max(0, b.way - 4)
         }
         guard horde else { bodies[k].horde = 0; return }
         if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
