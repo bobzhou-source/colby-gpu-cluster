@@ -267,13 +267,20 @@ public final class Fields: Pathing {
 
     @inline(__always) private static func unit(_ d: Int) -> SIMD2<Float> {
         SIMD2(Float(Way.dx(d)), Float(Way.dy(d))) * (d & 1 == 0 ? 1 : 0.70710678) }
-    @inline(__always) private func extra(_ n: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
-        Int32(crowd[n]) + (surface.water[n] == 0 ? 0 : Way.wet) }
     /// What a person pays for a cell beside a wall or a drop, so routes keep a body's width off corners. A price, not a ban: a
     /// narrow door costs a little more and stays open.
     static let wall: Int32 = 3
+    /// A gap with walls on two opposite sides lets one body through at a time, and two streams meeting in it lock. So it costs as much as
+    /// four units of open street: whoever has another way that is not much longer takes it.
+    static let gap: Int32 = 40
+    /// The most a cell may cost beyond the step and the water, or a single move would not fit in the ring.
+    static let dearest: Int32 = 50
+    /// The price of a cell by its open ways and the people in it.
+    @inline(__always) private static func toll(_ open: UInt8, _ crowd: UInt8) -> Int32 {
+        if open == 255 { return Int32(crowd) }
+        return min(dearest, Int32(crowd) + wall + ((open | open >> 4) & 15 != 15 ? gap : 0)) }
     @inline(__always) private func price(_ n: Int, _ c: Int, _ crowd: UnsafeMutablePointer<UInt8>) -> Int32 {
-        extra(n, crowd) + (c == 0 && surface.open[n * 3] != 255 ? Self.wall : 0) }
+        (surface.water[n] == 0 ? 0 : Way.wet) + (c == 0 ? Self.toll(surface.open[n * 3], crowd[n]) : Int32(crowd[n])) }
     /// Equal ways are told apart by the cell, not by a fixed order: crossing an open square, people then keep every direction
     /// instead of all following one edge.
     @inline(__always) private static func rank(_ n: Int, _ d: Int) -> Int { (d + (n & 15) * 5 + (n >> 4 & 15) * 3) & 7 }
@@ -482,7 +489,7 @@ public final class Fields: Pathing {
                 let d = mask.trailingZeroBitCount; mask &= mask - 1
                 let m = plain ? n + Way.dx(d) + Way.dy(d) << 4 : steps.around(n, d), old = length(m)
                 if old < t + Way.cost(d) { continue }
-                let sum = t + Way.cost(d) + Int32(crowd[m]) + (water[m] == 0 ? 0 : Way.wet) + (c == 0 && open[m * 3] != 255 ? Self.wall : 0)
+                let sum = t + Way.cost(d) + (water[m] == 0 ? 0 : Way.wet) + (c == 0 ? Self.toll(open[m * 3], crowd[m]) : Int32(crowd[m]))
                 if sum < old { distance[m] = sum; way[m] = UInt8(d ^ 4) + 1; ring.push(sum, Int32(m)) }
                 else if sum == old, way[m] != Way.arrived, Self.rank(m, d ^ 4) < Self.rank(m, Int(way[m]) - 1) { way[m] = UInt8(d ^ 4) + 1 }
             }
@@ -555,7 +562,7 @@ struct Pile {
     func free() { base.deallocate() }
 }
 
-/// Open cells by distance, one pile for each value within reach of the front. The dearest single move costs 52, so 64 suffice.
+/// Open cells by distance, one pile for each value within reach of the front. The dearest single move costs 62, so 64 suffice.
 private struct Ring {
     private let piles: UnsafeMutablePointer<Pile>
     private(set) var bits: UInt64 = 0

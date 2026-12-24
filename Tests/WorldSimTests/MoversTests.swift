@@ -35,6 +35,19 @@ final class MoversTests: XCTestCase {
         XCTAssertEqual(found, 0, "in \(seen) looks"); XCTAssertEqual(w.life.tally.fallen, 0); XCTAssertEqual(residents(w), 1200); XCTAssertEqual(w.movers.tally.ranOver, 0)
     }
 
+    /// Somebody comes out of the door, or appears in the street, just as a truck passes there.
+    func testNobodyStepsOutIntoATruck() {
+        let (_, w, t) = town(), c = w.store.columns, doors = w.staff.indices.filter { w.staff[$0].door >= 0 && w.staff[$0].first >= 0 }.prefix(12)
+        w.drive(doors.enumerated().map { n, k in car(900 + UInt64(n), w.spots[w.staff[k].door].at, [1, 0], .truck) }, over: 0); w.step(SimInput(truth: t))
+        XCTAssertEqual(inside(w), 0); XCTAssertGreaterThan(doors.count, 5); var out = 0
+        for k in doors { let at = w.spots[w.staff[k].door].at
+            guard let i = (0..<w.store.rows).first(where: { Int(c.home[$0]) == k && c.flags[$0].contains(.alive) && c.posture[$0] == .working }) else { continue }
+            out += 1; w.stepOut(i, at: [at.x, at.y], at.z) }
+        XCTAssertGreaterThan(out, 5); XCTAssertEqual(inside(w), 0)
+        let b = w.movers.bodies[0]; for _ in 0..<20 { XCTAssertNotNil(w.spawn(.civilian, near: b.at, spread: 0.5)) }
+        XCTAssertEqual(inside(w), 0)
+    }
+
     func testADriverIsToldOfWhoeverStandsInFront() {
         let w = field(), t = Truth(); w.spawn(.civilian, near: [44, 23, 0], spread: 0.1); w.drive([car([40, 23, 0]), car(901, [40, 60, 0])], over: 0.1)
         for _ in 0..<8 { w.step(SimInput(truth: t)) }
