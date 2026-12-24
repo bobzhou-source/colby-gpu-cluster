@@ -30,7 +30,7 @@ final class PerilTests: XCTestCase {
     func testPeopleRunWhileItFallsAndItKillsWhereItLands() {
         let p = crowded(), near = about(p, 12).filter { far(Int($0.index), p) > 2 }, before = near.map { far(Int($0.index), p) }
         XCTAssertGreaterThan(near.count, 12); run(66, [meteor(p, landed: false)]) { self.whole() }
-        let gained = zip(near, before).filter { w.store.contains($0) }.map { far(Int($0.index), p) - $1 }
+        let gained = zip(near, before).filter { a, _ in w.store.contains(a) }.map { far(Int($0.index), p) - $1 }
         print("PERIL falling: \(near.count) near, gained \(gained.reduce(0, +) / Float(gained.count))"); XCTAssertGreaterThan(gained.reduce(0, +) / Float(gained.count), 1.5, "they stay under it")
         XCTAssertTrue(dead.isEmpty, "killed before it landed")
         let ring = about(p, 10), under = about(p, 2.5), indoors = living.filter { c.posture[$0] == .working && far($0, p) < 6 }.map { w.store.id($0) }; var flew = Set<BodyID>()
