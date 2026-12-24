@@ -5,8 +5,8 @@ import VoxelEngine
 
 /// One such thing, told anew with every publication. What is no longer named is gone.
 public struct Peril: Sendable, Equatable {
-    /// `landed`: the picture shows it on the ground. `beam`: the light that lifts people is on.
-    public enum Kind: Sendable, Equatable { case meteor(landed: Bool), fire, saucer(beam: Bool) }
+    /// `landed`: the picture shows it on the ground. `beam`: the light that lifts people is on. `ray`: a giant's, on a roof; it only frightens, the fires it leaves burn.
+    public enum Kind: Sendable, Equatable { case meteor(landed: Bool), fire, saucer(beam: Bool), ray }
     /// The same thing keeps its number for as long as it is told of.
     public var id: UInt64, kind: Kind
     /// Where it comes down, burns, or is overhead. `reach`: how far it hurts; `clear`: how far people keep from it.
@@ -14,7 +14,7 @@ public struct Peril: Sendable, Equatable {
     public init(id: UInt64, kind: Kind, at: SIMD3<Float>, reach: Float, clear: Float) { (self.id, self.kind, self.at, self.reach, self.clear) = (id, kind, at, reach, clear) }
 
     /// How far below and above its place it matters. What comes from the sky threatens the roofs as well.
-    var storeys: ClosedRange<Float> { if case .fire = kind { -1...1.5 } else { -2...16 } }
+    var storeys: ClosedRange<Float> { switch kind { case .fire: -1...1.5; case .ray: -16...4; default: -2...16 } }
 }
 
 /// The perils of this moment. A meteor strikes once: when one that was seen falling is told to have landed.
