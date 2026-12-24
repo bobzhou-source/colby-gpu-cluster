@@ -617,7 +617,7 @@ public final class CrowdWorld: Simulation {
         for t in 0..<(room < .infinity ? 6 : 64) {
             let r = keyed.bits(store.rows &+ store.live << 20, UInt32(t &+ again &* 64), stepCount, .place), a = Keyed.unit(r) * 2 * .pi, far = Keyed.unit(r << 24).squareRoot() * spread * (1 + Float(t) / 16)
             let p = SIMD2(at.x, at.y) + SIMD2(sin(a), cos(a)) * far, n = v.node(v.cellOf(p), at.z)
-            if n >= 0, v.clear[n] >= clear, v.clearance(p, Float(v.z[n])).d >= Frame.room, room == .infinity || density.view.glance(p).x < room { return dress(store.spawn(kind, at: p, height: Float(v.z[n]))) }
+            if n >= 0, v.clear[n] >= clear, v.clearance(p, Float(v.z[n])).d >= Frame.room, room == .infinity || density.view.glance(p).x < room, movers.view.out(p, Float(v.z[n]), traits[Int(kind.rawValue)].radius, v) == nil { return dress(store.spawn(kind, at: p, height: Float(v.z[n]))) }
         }
         return nil
     }
