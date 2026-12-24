@@ -62,14 +62,16 @@ final class Movers {
         var aboard: Int32 = 0, out: Int32 = 0, blows: Int32 = 0, horde: Int32 = 0, fists: Int32 = 0, held: Int32 = 0, quiet: Int32 = 0, tired: Int32 = 0
         var wear = CarWear(), riders = (Rider(), Rider())
         var stop = SIMD2<Float>.zero, isBlocked = false, waited: Int32 = 0
+        /// Steps it still has its lane to itself, because it has waited long enough.
+        var way: Int32 = 0
         /// On its way, not standing about for reasons of its own: only then a driver minds that people pass in front.
         var wants = false, idle: Int32 = 0
         /// Whoever hid in this parked car. At home on paper, like everybody who sits in one.
         var guest: Int32 = -1, guestSerial: UInt32 = 0
-        var honks: Bool { isCar && !isStill && (held > 0 && aboard > 0 && out == 0 ? held % 75 < 24 : waited > Movers.patience && waited % 90 < 12) }
+        var honks: Bool { isCar && !isStill && (held > 0 && aboard > 0 && out == 0 ? held % 75 < 24 : isPatient && (waited + way) % 90 < 12) }
         var isCar: Bool { kind == .car || kind == .truck }
         /// Its driver has waited long enough for people in front: they make way now.
-        var isPatient: Bool { isCar && !isStill && held == 0 && waited > Movers.patience }
+        var isPatient: Bool { isCar && !isStill && held == 0 && way > 0 }
         var isFoot: Bool { kind == .foot || kind == .paw }
         /// In the way of people right now.
         var isThere: Bool { !isFoot || isStill }
@@ -260,7 +262,7 @@ final class Movers {
     func shadow(_ d: DensityField.View, _ ground: Footing.View) {
         for k in 0..<count { let b = bodies[k]; if b.kind == .aircraft, !b.isStill, aloft(b, ground) > Self.wash { continue }
             guard !b.isStill || b.isFoot, b.isThere, b.kind != .boat else { continue }
-            let urge = Float(min(3, max(0, b.waited - Self.patience) / 60)), ahead = b.isFoot ? 0 : min(4, 1 + simd_length(b.velocity) + urge), lo = SIMD2(-b.half.x - 0.2, -b.half.y - 0.2), hi = SIMD2(b.half.x + 0.2 + ahead, b.half.y + 0.2)
+            let urge: Float = b.isPatient ? 3 : 0, ahead = b.isFoot ? 0 : min(4, 1 + simd_length(b.velocity) + urge), lo = SIMD2(-b.half.x - 0.2, -b.half.y - 0.2), hi = SIMD2(b.half.x + 0.2 + ahead, b.half.y + 0.2)
             let middle = b.world((lo + hi) / 2), r = simd_abs(b.heading) * (hi.x - lo.x) / 2 + SIMD2(abs(b.heading.y), abs(b.heading.x)) * (hi.y - lo.y) / 2
             let a = simd_clamp(simd_int((middle - r - d.low) / Footing.cell), .zero, SIMD2(Int32(d.width - 1), Int32(d.depth - 1))), e = simd_clamp(simd_int((middle + r - d.low) / Footing.cell), .zero, SIMD2(Int32(d.width - 1), Int32(d.depth - 1)))
             for y in Int(a.y)...Int(e.y) { for x in Int(a.x)...Int(e.x) { let l = b.local(d.low + (SIMD2(Float(x), Float(y)) + 0.5) * Footing.cell)
@@ -325,7 +327,7 @@ final class Movers {
         if !b.isStill {
             // Whoever is in the way, or will have stepped into it in half a second.
             // A driver who has waited long enough creeps up: he only looks as far as he needs to stop.
-            let reach = b.waited > Self.patience ? min(Self.look, 1 + simd_length(b.velocity)) : Self.look
+            let reach = b.isPatient ? min(Self.look, 1 + simd_length(b.velocity)) : Self.look
             var near = reach
             f.grid.near(b.world([b.half.x + Self.look / 2, 0]), Self.look / 2 + b.half.y + Self.berth) { j in
                 guard c.flags[j].contains(.alive), b.meets(c.height[j]), life.minds[j].act != .mount else { return true }
@@ -333,11 +335,12 @@ final class Movers {
                 guard min(abs(l.y), abs(m.y)) < wide || l.y * m.y < 0 else { return true }
                 let far = l.x - b.half.x; if far > -0.3, far < near { near = far; bodies[k].stop = c.place[j]; bodies[k].isBlocked = true }
                 // Whoever stands about there hears the horn and goes on their way.
-                if far > -0.3, far < Self.look, b.waited > Self.patience, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
+                if far > -0.3, far < Self.look, b.isPatient, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
             if simd_length(b.velocity) > 0.1 { bodies[k].wants = true; bodies[k].idle = 0 } else if !bodies[k].isBlocked { bodies[k].idle = min(60, b.idle + 4); if bodies[k].idle == 60 { bodies[k].wants = false } }
-            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : max(0, min(b.waited, Self.patience + 180) - 4)
+            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
+            bodies[k].way = bodies[k].waited > Self.patience ? Self.patience : max(0, b.way - 4)
         }
         guard horde else { bodies[k].horde = 0; return }
         if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
