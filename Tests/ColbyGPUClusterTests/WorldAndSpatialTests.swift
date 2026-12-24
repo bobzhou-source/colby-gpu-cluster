@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxelEngine
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -309,31 +310,6 @@ final class CivicGeometryTests: XCTestCase {
         XCTAssertEqual(plan.masses.map(\.civicPart), parts.map(Optional.some), message, file: file, line: line)
     }
 
-    private func hasCivicPaint(_ image: CGImage, pixels: Data) -> Bool {
-        // CityInk.image produces little-endian premultiplied-first (BGRA).
-        for row in 0..<image.height {
-            let start = row * image.bytesPerRow
-            if stride(from: start + 3, to: start + image.width * 4, by: 4).contains(where: { pixels[$0] != 0 }) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func drawCivicMasses(_ renderer: CityRenderer, _ plot: CityPlot, shadow: Bool, look: BuildingPlan.Look,
-                                            _ masses: [(offset: Int, element: BuildingPlan.Mass)]) throws -> CGImage {
-        let size = CGSize(width: 440, height: 400), sample = CityPalette.sample(t: 0.5)
-        let center = IsoProjection.project(plot.w / 2, plot.d / 2)
-        return try XCTUnwrap(CityInk.image(size: size, scale: 1) { context in
-            // The island pass draws civic masses in plot-local projected space.
-            var local = context
-            local.translateBy(x: size.width / 2 - center.x, y: size.height / 2 - center.y)
-            for (index, mass) in masses {
-                renderer.drawVoxelCivicMass(&local, plot, sample, shadow: shadow, index: index, mass: mass, look: look)
-            }
-        })
-    }
-
     func testLandformShrinkDoesNotDrawOrphanedMasses() throws {
         let scape = SmallCity.scape, frame = SmallCity.frame
         let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "c1" })
@@ -351,7 +327,7 @@ final class CivicGeometryTests: XCTestCase {
         XCTAssertTrue(stale.matches(civicPlot: bastion))
         XCTAssertFalse(stale.matches(civicPlot: plot))
 
-        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: frame, time: 0, flash: 0, cameraScale: 1)
         var renderer = CityRenderer(scape: scape, staticPaths: SmallCity.paths, reduceMotion: true).configured(frame, field)
         let installed = try XCTUnwrap(renderer.civicPlan(for: plot))
         assertCivicPlan(installed, matches: plot, "Consistent installed plan")
@@ -361,11 +337,7 @@ final class CivicGeometryTests: XCTestCase {
         assertCivicPlan(fresh, matches: plot, "Renderer must not pair a three-group plan with a zero-group plot")
         XCTAssertEqual(fresh.masses.count, halls + 1)
 
-        let hall = try XCTUnwrap(fresh.masses.first)
-        let orphan = BuildingPlan.Mass(form: .intact(40), footprint: hall.footprint, solids: hall.solids, civicPart: nil)
-        let image = try drawCivicMasses(renderer, plot, shadow: false, look: fresh.look, [(halls + 5, orphan)])
-        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
-        XCTAssertFalse(hasCivicPaint(image, pixels: pixels), "An untagged, out-of-range mass must not paint")
+        XCTAssertNil(CityVoxelCivic.untaggedPart(at: halls + 5, for: plot), "An untagged, out-of-range mass must not be built")
 
         // Missing is not stale: a live frame with no plan still suppresses the building.
         renderer.buildingPlans[id] = nil
@@ -373,25 +345,11 @@ final class CivicGeometryTests: XCTestCase {
     }
 
     func testCivicLandmarkClampsExcessiveHeatWithoutOverflow() throws {
-        let frame = SmallCity.frame
         let plot = try XCTUnwrap(SmallCity.scape.plots.first { $0.node.name == "c2" })
         XCTAssertEqual(plot.civicLandform.kind, .mesa)
         let group = try XCTUnwrap(plot.civicLandform.groups.first { $0.role == .landmark })
-        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
-        var renderer = CityRenderer(scape: SmallCity.scape, staticPaths: SmallCity.paths, reduceMotion: true).configured(frame, field)
-        let pose = try XCTUnwrap(frame.sitePoses[plot.id]), plan = try XCTUnwrap(renderer.civicPlan(for: plot))
-        let landmark = try XCTUnwrap(plan.masses.enumerated().first { $0.element.civicPart == .landmark(group) })
-
-        func paint(theta: CGFloat) throws -> Data {
-            renderer.sitePoses[plot.id] = SitePose(site: pose.site, deckZ: pose.deckZ, h: pose.h, theta: theta, wreck: pose.wreck, tilt: pose.tilt)
-            let image = try drawCivicMasses(renderer, plot, shadow: false, look: plan.look, [landmark])
-            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
-            XCTAssertTrue(hasCivicPaint(image, pixels: pixels), "The mesa landmark must paint at heat \(theta)")
-            return pixels
-        }
-
-        // Before clamping, 2.5 rounds to heat bucket 8, whose glass emission overflows a byte.
-        let excessive = try paint(theta: 2.5)
-        XCTAssertTrue(excessive == (try paint(theta: 1)), "Excess heat must saturate at the hottest normal landmark appearance")
+        func works(heat: Int) -> [VoxelEngine.Box] { CityVoxelCivic.works(plot.civicLandform, group, fill: 0, heat: heat, cut: nil).engineBoxes() }
+        XCTAssertNotEqual(works(heat: 3), works(heat: 0))
+        XCTAssertEqual(works(heat: 8), works(heat: 3), "Excess heat must saturate at the hottest normal landmark appearance")
     }
 }

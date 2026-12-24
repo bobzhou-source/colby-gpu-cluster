@@ -3,7 +3,7 @@ import SwiftUI
 enum WorldTempo { static let meteorFall = 2.2, reclaim = 7_200.0 }
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
-    let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
+    let panicElapsed: TimeInterval?, celebrationPulse: Double
     let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives
     private(set) var power: CityBlockPower
     let hazards: WorldSpace.Hazards
@@ -163,7 +163,7 @@ enum CityWorldDirector {
         func sample(at date: Date, over duration: TimeInterval) -> Value { let t = Value(min(1, max(0, date.timeIntervalSince(start) / duration)))
             return from + (to - from) * t * t * (3 - 2 * t) } }
     static let panicDuration = 7.5, meteorFallDuration = Double(WorldState.fallSteps) * WorldClock.dt, meteorAcceleration = 1.35
-    static let dragonFlight = 56.0, scoutTexels = 22, completionStarBurst = 8.0
+    static let dragonFlight = 56.0, completionStarBurst = 8.0
     static let handoffDelay = 12.0
     static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let t = 1 - CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
@@ -217,7 +217,7 @@ enum CityWorldDirector {
         (kaiju.skyBeam, kaiju.dorsalCharge, kaiju.glance) = (f.kaiju.skyBeam, max(pose.dorsalCharge, f.kaiju.charge), abs(cross) < 1 ? 0 : cross > 0 ? 1 : -1)
         return .init(fantasy: f, kaiju: kaiju, ufo: ufo, balloon: balloon, focalPoint: IsoProjection.project(x, y, z),
             focalGroundPoint: .init(x: x, y: y), panicSources: panic, panicElapsed: elapsed, celebrationPulse: pulse,
-            celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(world: world,
+            ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(world: world,
             ruinTiers: s.ruinTiers, events: events, date: date, notice: notice, reduceMotion: still, sites: sites,
             abyssEdge: f.cthulhu?.edge), hazards: hazards,
             shroud: s.shroud, world: world, closing: closing, skyOmens: world.omens) }
@@ -478,8 +478,7 @@ struct CityFantasyLayout: Sendable {
     func eldritchViolations(bounds: CGRect) -> [String] {
         abyss.map { $0.y > bounds.maxY ? [] : ["cthulhu: intersects the world slab"] } ?? ["cthulhu: no abyss site"] } }
 extension CityWorldDirector {
-    struct Tint: Equatable, Sendable { let red, green, blue, opacity: Double
-        var color: Color { Color(red: red, green: green, blue: blue).opacity(opacity) } }
+    struct Tint: Equatable, Sendable { let red, green, blue: Double }
     struct RouteMetrics: Equatable, Sendable {
         struct Segment: Equatable, Sendable { let startX, startY, endX, endY, length, prefixLength: CGFloat
             var tangent: CGVector { .init(dx: endX - startX, dy: endY - startY) } }
@@ -508,12 +507,12 @@ extension CityWorldDirector {
             return (a.cityShift(s.tangent, (d - s.prefixLength) / s.length), s.tangent) } }
     struct Balloon: Equatable, Sendable { let x, y, z, bob: CGFloat, tint: Tint, celebration: Double
         var wind = 0.0, sway: CGFloat = 0, burner = 0.0, burnerProgress: Double? }
-    struct Spark: Equatable, Sendable { let x, y, z, radius: CGFloat, opacity: Double, tint: Tint }
+    struct Spark: Equatable, Sendable { let x, y, z, radius: CGFloat, opacity: Double }
     static func balloon(date: Date, beat t: Double, reduceMotion still: Bool, celebration: Double = 0, wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
         let gust = min(1, max(0, wind)), base = Motion.cycle(t, period: 70) / 70
         let p = still ? 0.4 : base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi), sway = still ? 0 : Motion.wave(t, hz: 0.1 + gust * 0.064) * gust
         let burst = CityWorldSimulation.eventProgress(since: burnerSince, duration: 3.2, at: date), climb = burst.map { pow(sin($0 * .pi), 0.75) } ?? 0
-        let tint = still || Int(floor(t / 70)).isMultiple(of: 2) ? Tint(red: 1, green: 0.58, blue: 0.24, opacity: 0.92) : Tint(red: 0.96, green: 0.34, blue: 0.28, opacity: 0.92)
+        let tint = still || Int(floor(t / 70)).isMultiple(of: 2) ? Tint(red: 1, green: 0.58, blue: 0.24) : Tint(red: 0.96, green: 0.34, blue: 0.28)
         return .init(x: -10 + 180 * p, y: 110 - 60 * p, z: 20 + (still ? 0 : 5.5 * climb), bob: still ? 0 : 2 * sin(p * .pi * 6) + sway * 0.8,
             tint: tint, celebration: min(1, max(0, celebration)), wind: gust, sway: sway, burner: burst.map { min(1, (1 - $0) * 2.4) } ?? 0, burnerProgress: burst)
     }
@@ -523,7 +522,7 @@ extension CityWorldDirector {
             let s = seed(""), angle = (still ? s : Motion.cycle(t * (0.35 + s * 0.4) + s * 7, period: 1)) * .pi * 2
             let blink = still ? 0.7 : 0.35 + 0.65 * pow(0.5 + 0.5 * Motion.wave(t, hz: 0.35 + s * 0.32, phase: s * 20), 2)
             return .init(x: a.x + cos(angle) * (1.2 + seed("-orbit-x") * 1.6), y: a.y + sin(angle * 1.3) * (0.9 + seed("-orbit-y") * 1.2),
-                z: 0.9 + (0.5 + 0.5 * sin(angle * 2 + s * 9)), radius: 0.14, opacity: blink, tint: .init(red: 0.78, green: 0.98, blue: 0.52, opacity: blink)) }
+                z: 0.9 + (0.5 + 0.5 * sin(angle * 2 + s * 9)), radius: 0.14, opacity: blink) }
     }
     static func searchlightAngle(plotID: String, beat: Double) -> Angle {
         .radians(-0.85 + Motion.wave(beat, hz: 1 / 14, phase: unitSeed("\(plotID):searchlight") * .pi * 2) * 0.7) }
@@ -663,7 +662,6 @@ extension CityWorldDirector {
         var tint: UFOBeamTint = .cyan, reasonText = "", visible = true
         static let absent = Self(x: 0, y: 0, altitude: 0, beam: 0, visible: false)
         var worldCenter: CGPoint { CGPoint(x: x, y: y) }
-        var projectedCenter: CGPoint { IsoProjection.project(x, y, altitude) }
         var groundLight: CityPixelLight { let d = Float(CityScale.groundTexelsPerWorldUnit)
             return .init(position: SIMD3(Float(x), Float(y), 3.5) * d, color: tint.rgb, radius: (6 + 3 * Float(beam)) * d, intensity: 1.45 * Float(beam)) }
     }

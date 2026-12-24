@@ -79,7 +79,6 @@ final class CivicLandform: Sendable {
     let outline: WorldSpace.Statics.Polygon, sockets: [Socket], groups: [Group], vents: [CGPoint]
     static let palletRadius = CityScale.world(27)
     let pallet: CGRect?
-    let deckClip: Path
     var lakeRadius: CGFloat { 1.5 + 0.25 * CGFloat(banks) }
     private static let yard = CGRect(x: 1.2, y: 1.7, width: 21.5, height: 14.8)
     private static let serviceGap: CGFloat = 0.6, lanternRadius: CGFloat = 0.85
@@ -91,9 +90,6 @@ final class CivicLandform: Sendable {
         (self.kind, self.w, self.d, banks, modules) = (kind, w, d, b, m)
         let outline = WorldSpace.Statics.Polygon(points: Self.perimeter(kind, w, d), tag: .plot)
         self.outline = outline
-        var clip = Path()
-        clip.cityFill(outline.points.map(\.cityProjection))
-        deckClip = clip
         // Reserve the actual offset polyline, not just the outline. A tower
         // that fits the rock can still turn the promenade into a dead end.
         let promenade = Self.promenade(outline.points)
@@ -556,15 +552,6 @@ extension SiteState {
         static let fan = Code.active.scene.pigment.enamel, heat = Code.hot.scene.pigment.enamel
         static let owner = Code.mine.scene.pigment.enamel, stalled = Code.stalled.scene.pigment.enamel
         static let door = Code.active.scene.pigment.inks.paper
-        static func diode(_ state: SiteState.BuildingUse, stalled: Bool, heat: Float) -> Color? {
-            switch state {
-            case .free: Code.idle.scene.pigment.color
-            case .building: Code.starting.scene.pigment.color
-            case .allocated: stalled ? Code.stalled.scene.pigment.color :
-                RGB.mix(cityRGB(Int(fan)), cityRGB(Int(Self.heat)), Double(min(1, max(0, heat)))).color
-            case .drained, .unknown: nil
-            }
-        }
     }
     static let lensBands = 4
     static let compactNameScale: CGFloat = 0.65
@@ -1795,17 +1782,16 @@ struct CityWaterway: Sendable {
         while hi - lo > 1 { let m = (lo + hi) / 2; if lane[m].along <= l { lo = m } else { hi = m } }
         return lane[lo].point.cityBlend(lane[hi].point, (l - lane[lo].along) / max(0.001, lane[hi].along - lane[lo].along)) } }
 extension CGPoint { func cityBlend(_ b: Self, _ t: CGFloat) -> Self { .init(x: x + (b.x - x) * t, y: y + (b.y - y) * t) } }
-struct CachedCGPath: @unchecked Sendable { let cg: CGPath }
 struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CGFloat = -17.5
     private let grid: CanyonGrid
     let bay: CityBay
     var rim: CGRect { grid.rim }
-    let landingSites: [String: LandingSite], opening: Path, openingNormCG: CachedCGPath, depthClip: Path, depthClipCG: CachedCGPath, paint: CanyonArtwork, waterway: CityWaterway
+    let landingSites: [String: LandingSite], opening, depthClip: Path, paint: CanyonArtwork, waterway: CityWaterway
     init(bay: CityBay, plots: [CityPlot]) {
         let civic = plots.lazy.filter(\.isCivic), sites = Array(civic.map(LandingSite.init(plot:)))
         self.bay = bay
         landingSites = Dictionary(uniqueKeysWithValues: zip(civic.map(\.id), sites))
-        (opening, openingNormCG, depthClip, depthClipCG) = (bay.opening, CachedCGPath(cg: bay.opening.cgPath.normalized(using: .winding)), bay.depthClip, CachedCGPath(cg: bay.depthClip.cgPath))
+        (opening, depthClip) = (bay.opening, bay.depthClip)
         grid = CanyonGrid(bay, sites: sites)
         waterway = CityWaterway(bay: bay, grid: grid, sites: sites)
         paint = CanyonArtwork(grid: grid, bay: bay, sites: sites) }
@@ -1843,8 +1829,7 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
             for other in civic.prefix(index) { if let neighbor = terrain.landingSites[other.id], site.sweptFootprint.intersects(neighbor.sweptFootprint) { faults += 1 } }
         }
         return faults } }
-extension CityWorldAnchor { var cityFoot: CGPoint { CGPoint(x: x, y: y) }
-    var cityProjected: CGPoint { IsoProjection.project(x, y, z) } }
+extension CityWorldAnchor { var cityFoot: CGPoint { CGPoint(x: x, y: y) } }
 struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ, floatingDepth: CGFloat, powerAnchor: CityWorldAnchor, spill: CGPoint?
     var restingDeckZ: CGFloat { bedrockContactZ + CityVoxelProps.settledIslandDepth }
     static let lift: CGFloat = 3.5, eastReach: CGFloat = 2.5, southReach: CGFloat = 2.1
@@ -1958,8 +1943,6 @@ struct CityBridge: Sendable { static let shared = CityBridge()
     func projectedSurface(in rect: CGRect) -> [CGPoint] {
         func edge(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, surfaceZ(alongY: y)) }
         return Self.profileStations(in: rect.minY...rect.maxY).cityRibbon({ edge(rect.minX, $0) }, { edge(rect.maxX, $0) }) }
-    static let approachRamps = [deck.minY - rampLength, deck.maxY].map {
-        CGRect(x: deck.minX, y: $0, width: deck.width, height: rampLength) }
     static let modelScale = CityScale.bridgeScale
 
     static let parapetDepth: CGFloat = 0.5
@@ -2001,10 +1984,6 @@ extension CitySceneStaticPaths.Campground { var headingStep: Int { CityVoxelStac
     func world(_ local: CGPoint) -> CGPoint { local.applying(CGAffineTransform(translationX: center.x, y: center.y).rotated(by: quantizedHeading)) }
     func worldRect(_ part: CityCampgroundLayout.Part) -> CGRect {
         world(part.center).cityRotated(halfWidth: part.half.width, halfDepth: part.half.height, angle: quantizedHeading) }
-    func tentHearthClearance(_ paddedTent: CGRect) -> CGFloat {
-        let hearth = worldRect(CityCampgroundLayout.hearth)
-        return hypot(max(0, hearth.minX - paddedTent.maxX, paddedTent.minX - hearth.maxX),
-                     max(0, hearth.minY - paddedTent.maxY, paddedTent.minY - hearth.maxY)) }
     var obstacles: [CGRect] { CityCampgroundLayout.tents.map { worldRect($0).cityInset(-CityCampgroundLayout.guyRopePadding) } + CityCampgroundLayout.gear.map(worldRect) }
 }
 enum CityCampgroundLayout {
@@ -2012,7 +1991,7 @@ enum CityCampgroundLayout {
         var backpack: Part { let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
             return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) } }
 
-    static let guyRopePadding: CGFloat = 0.25, hearthClearance: CGFloat = 1
+    static let guyRopePadding: CGFloat = 0.25
     private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
         Part(center: CGPoint(x: CGFloat(pivot.0) / CityScale.density(CityScale.campgroundScale), y: CGFloat(pivot.1) / CityScale.density(CityScale.campgroundScale)),
              half: CGSize(width: extent.length / 2, height: extent.width / 2), height: extent.height + raisedBy) }
@@ -2150,14 +2129,9 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
     static func project(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> CGPoint { CGPoint(x: (x - y) * s + ox, y: (x + y) * fy - z * fz + oy) }
     static func project(_ p: SIMD3<Float>) -> CGPoint { project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
     static func project(_ p: CGPoint, _ z: CGFloat) -> CGPoint { project(p.x, p.y, z) }
-    static func project(_ a: CityAgentFrame) -> CGPoint { project(a.x, a.y, a.z) }
     static func project(_ line: CityLine) -> [CGPoint] { line.map { project($0.0, $0.1) } }
     static func corners(_ r: CGRect, z: CGFloat = 0) -> [CGPoint] {
         [project(r.minX, r.minY, z), project(r.maxX, r.minY, z), project(r.maxX, r.maxY, z), project(r.minX, r.maxY, z)] }
-    static func socket(_ local: SIMD3<Float>, scale: CGFloat, at anchor: CGPoint) -> CGPoint {
-        let pitch = CityScale.pitch(scale), offset = project(CGFloat(local.x) * pitch, CGFloat(local.y) * pitch, CGFloat(local.z) * pitch)
-        return CGPoint(x: anchor.x + (offset.x - ox), y: anchor.y + (offset.y - oy))
-    }
     static func axes(_ cosine: Float, _ sine: Float) -> (SIMD2<Float>, SIMD2<Float>) {
         let pitch = Float(fy / s)
         return (SIMD2(cosine - sine, pitch * (cosine + sine)), SIMD2(-sine - cosine, pitch * (cosine - sine)))
@@ -2167,17 +2141,6 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
         guard !rect.isNull else { return .null }
         return CGRect(x: anchor.x + rect.minX * scale, y: anchor.y + rect.minY * scale,
                       width: rect.width * scale, height: rect.height * scale)
-    }
-    static func bounds(_ car: CityVehicle) -> CGRect {
-        let hull = car.roadHull, d = car.voxelHeading.direction, p = project(car.worldPosition, car.surfaceZ)
-        let slope = abs(d.dx + d.dy), rise = abs(d.dx - d.dy)
-        let x = (rise * hull.length + slope * hull.width) * s / 2
-        let y = (slope * hull.length + rise * hull.width) * fy / 2, h = hull.height * fz
-        let rect = CGRect(x: p.x - x, y: p.y - y - h, width: x * 2, height: y * 2 + h).cityInset(-CityScale.projectedTexel)
-        guard let staging = car.staging else { return rect }
-        let end = project(car.worldPosition.cityShift(d, -car.trailerLength), car.surfaceZ)
-        return rect.union(rect.offsetBy(dx: end.x - p.x, dy: end.y - p.y))
-            .insetBy(dx: 0, dy: -fz * CityScale.world(staging.own ? 20 : 10) * CityScale.Vehicle.scale)
     }
     static func bounds(_ box: CityWorldBox) -> CGRect {
         let top = project(box.minX, box.minY, box.maxZ).y, bottom = project(box.maxX, box.maxY, box.minZ).y
@@ -2198,16 +2161,9 @@ enum IsoProjection { static let s: CGFloat = 5.5, fy: CGFloat = 3.4, fz: CGFloat
     static func sortKey(x: CGFloat, y: CGFloat, z: CGFloat = 0, plane: Plane = .body) -> CGFloat {
         x + y + z / raySlope + plane.rawValue
     }
-    static func sortKey(_ point: CGPoint, z: CGFloat = 0, plane: Plane = .body) -> CGFloat {
-        sortKey(x: point.x, y: point.y, z: z, plane: plane)
-    }
-    static func sortKey(_ box: CityWorldBox, plane: Plane = .body) -> CGFloat {
-        sortKey(x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2, z: box.minZ, plane: plane)
-    }
 }
 extension CityWorldAnchor { var projected: CGPoint { IsoProjection.project(x, y, z) } }
 extension CityWorldBox {
-    var centroidKey: CGFloat { IsoProjection.sortKey(self) }
     var projectedBounds: CGRect { IsoProjection.bounds(self) }
 }
 enum CityScale {
@@ -2243,7 +2199,6 @@ enum CityScale {
     static let tapeHeightTexels = voxels(metres: 1)
     static let tapeStripeTexels = voxels(metres: 0.3)
     static let gateHalfSpan = voxels(metres: 0.85)
-    static let gateHeight = tapeHeightTexels + 4
     enum Block {
         static let curbReach: CGFloat = 3.5
         static let apron = humanHeight / 2, grass = humanHeightTexels / 4
@@ -2252,7 +2207,6 @@ enum CityScale {
     struct ShopFront {
         let x, y, z: CGFloat, width, height: Int
     }
-    static let gateRadius = world(gateHalfSpan + 3)
     static let woodBirdScale: CGFloat = 0.8
     static let flightDeckFanScale: CGFloat = 2
     static let flightDeckFan = Extent(30, 18, 2)
@@ -2305,7 +2259,7 @@ enum CityScale {
         var length: CGFloat { extent.length * Self.scale }
         var width: CGFloat { extent.width * Self.scale }
         var height: CGFloat { extent.height * Self.scale } }
-    enum Watercraft { static let ferry = Extent(120, 40, 60), rowboat = Extent(60, 28, 14), duck = Extent(10, 4, 5) }
+    enum Watercraft { static let ferry = Extent(120, 40, 60), rowboat = Extent(60, 28, 14)}
     enum Prop { static let hydrant = Extent(10, 10, 10), mailbox = Extent(14, 10, 18), bench = Extent(28, 10, 15)
         static let planter = Extent(16, 16, 15), streetLamp = Extent(16, 16, 94)
         static let serverRack = Extent(20, 20, 32), loadingPallet = Extent(28, 24, 20)
@@ -2313,7 +2267,7 @@ enum CityScale {
         static let campLogBench = Extent(22, 8, CityScale.campLogBenchSeatHeightTexels)
         static let campMug = Extent(3, 2, 2), campBedroll = Extent(14, 10, 3), campfire = Extent(16, 14, 13)
         static let fountain = Extent(96, 96, 30), cart = Extent(46, 46, 56), picnicBlanket = Extent(50, 40, 2)
-        static let picnicBasket = Extent(10, 8, 8), kite = Extent(12, 2, 12), playBall = Extent(6, 6, 6)
+        static let picnicBasket = Extent(10, 8, 8)
         static let gardenBed = Extent(28, 16, 8), wateringCan = Extent(8, 6, 6)
         static let bistroTable = Extent(16, 16, 11), bistroChair = Extent(8, 8, 12) }
     static let benchSeatHeightTexels = 7, campLogBenchSeatHeightTexels = benchSeatHeightTexels

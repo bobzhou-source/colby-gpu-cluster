@@ -98,15 +98,18 @@ struct FeedReplay {
     func testFittedViewMinute() { run("colby fit", CityScenario.fixture(.colby, date: SmallCity.now), density: 0.5); run("demo fit", CityScenario.fixture(.demo, date: SmallCity.now), density: 0.5) }
     /// Street zoom looks at one block: gear elsewhere must rest.
     func testStreetViewMinute() { run("colby street", CityScenario.fixture(.colby, date: SmallCity.now), density: 5.2, block: true) }
-    /// Fewer boxes, same picture. Only islands are big enough to be joined, and they always stand at heading 0;
-    /// between headings a joined edge may round a few pixels differently.
+    /// Fewer boxes, same voxels. Only islands are big enough to be joined.
     func testJoinedBoxesLookTheSame() throws { let url = URL(fileURLWithPath: "/tmp/cgc-live-snap.json"), snapshot = (try? CityScenario.readSnapshot(url)) ?? CityScenario.fixture(.colby, date: SmallCity.now)
-        let city = City(snapshot), input = city.input(0), r = CityRenderer(scape: input.scape, staticPaths: input.paths, reduceMotion: false).configured(input.frame, .init(sample: input.sample, frame: input.frame, time: 0, flash: 0, cameraScale: 4, interacting: false, preparing: true))
+        let city = City(snapshot), input = city.input(0), r = CityRenderer(scape: input.scape, staticPaths: input.paths, reduceMotion: false).configured(input.frame, .init(sample: input.sample, frame: input.frame, time: 0, flash: 0, cameraScale: 4))
         for p in input.scape.plots where p.isCivic { let whole = r.engineIsland(p, r.sitePose(for: p), waterfall: false).model.build(), less = whole.joined()
             if whole.boxCount > 20_000 { print("JOINED \(p.id): \(whole.boxCount) -> \(less.boxCount) boxes") }
-            for angle in [0] { let a = whole.rasterize(angle: angle), b = less.rasterize(angle: angle)
-                XCTAssertEqual(a.pixels.count, b.pixels.count); let odd = zip(a.pixels, b.pixels).reduce(0) { $0 + ($1.0.matchesStyle($1.1) && abs($1.0.z - $1.1.z) < 0.001 ? 0 : 1) }
-                XCTAssertEqual(odd, 0, "\(p.id) heading \(angle)") } } }
+            let a = whole.engineBoxes().compactMap(Slab.init), b = less.engineBoxes().compactMap(Slab.init), frame = Frame3(a)
+            XCTAssertEqual(Frame3(b).low, frame.low); XCTAssertEqual(Frame3(b).high, frame.high)
+            let one = Level(a, origin: frame.origin, dims: frame.dims(0)), two = Level(b, origin: frame.origin, dims: frame.dims(0)); var odd = 0
+            for i in one.ref.indices { let at = SIMD3(i % one.dims.x, i / one.dims.x % one.dims.y, i / one.dims.x / one.dims.y) &* 8
+                if one.ref[i] == -1, two.ref[i] == -1 { continue }
+                for z in 0..<8 { for y in 0..<8 { for x in 0..<8 where one.at(at.x + x, at.y + y, at.z + z) != two.at(at.x + x, at.y + y, at.z + z) { odd += 1 } } } }
+            XCTAssertEqual(odd, 0, p.id) } }
     func testColbyNight() { run("colby night", CityScenario.fixture(.colby, date: SmallCity.now), t: 0.95) }
     func testDemoMinute() { run("demo", CityScenario.fixture(.demo, date: SmallCity.now)) }
     func testLiveMinute() throws { let url = URL(fileURLWithPath: "/tmp/cgc-live-snap.json")

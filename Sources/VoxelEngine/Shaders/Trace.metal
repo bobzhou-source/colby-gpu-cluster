@@ -41,7 +41,7 @@ Ray describe(Found f, device const Scene& S) {
 // ---- Ground: a height field met along the view ray ----
 // A side met below z = 0 is rock. face 1 is the +x side, 2 the +y side; 0 is a top, or a miss when s is -1e9.
 struct GroundHit { float s; uint face; };
-// The old painter's bands. The band is the first seam at or above the hit, in world units. Anything below -16 uses the -16 pigment.
+// Rock lies in bands. The band is the first seam at or above the hit, in world units. Anything below -16 uses the -16 pigment.
 static inline uint cliffColour(float worldZ, uint face) {
   if (worldZ > -1.0 / TEXELS) return (7u << 24) | 0x6C7F50u; // one texel of sod where the wall meets z = 0
   int band = 0; if (worldZ > -16) { float seams[11] = {-16, -14, -12, -10, -9, -7.5, -6, -4.5, -3, -1.5, 0};

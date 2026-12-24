@@ -92,9 +92,9 @@ import simd
         if torn { city.run(3) } else { city.run(1.5); for (i, _) in put { w.life.minds[i].marks = 0 }; city.run(0.2) }
         print("DISASTER \(name): \(put.count) placed, \(put.count { c.posture[$0.0] == .dead }) dead at \(centre)")
         for zoom in [1.2, 2.5, 4, 6, 14] as [CGFloat] { stage.apply(city.feeder.take()); let flat = IsoProjection.project(centre), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
-            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
-            var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
-            let scene = EngineScene(frame: city.frame, date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
+            let request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, key: key, cameraScale: zoom)
+            let scene = EngineScene(frame: city.frame, date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, ground: try XCTUnwrap(CityGroundPlate.render(request)),
                                     camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
             try CityRenderHarness.save(try XCTUnwrap(image), to: URL(fileURLWithPath: folder).appendingPathComponent("\(name)-dead-\(zoom).png")) }
@@ -107,9 +107,9 @@ import simd
         city.density = 14 * scale; city.feeder.populate(stage.world); city.run(6)
         func shoot(_ name: String, _ p: SIMD3<Float>, _ zooms: [CGFloat] = [6, 14]) throws { for zoom in zooms {
             stage.apply(city.feeder.take()); let flat = IsoProjection.project(p), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
-            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
-            var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
-            let scene = EngineScene(frame: city.frame, date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
+            let request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, key: key, cameraScale: zoom)
+            let scene = EngineScene(frame: city.frame, date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, ground: try XCTUnwrap(CityGroundPlate.render(request)),
                                     camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
             try CityRenderHarness.save(try XCTUnwrap(image), to: URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(Int(zoom)).png")) }

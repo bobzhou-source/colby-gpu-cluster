@@ -54,9 +54,9 @@ import simd
         func picture(_ s: Windows.Slot, _ name: String) throws {
             old.watch(life.road); feeder.step(input(t)); stage.apply(feeder.take())
             let p = s.site.pane.at, z = s.high ? zoom * 0.85 : zoom, flat = IsoProjection.project(p + SIMD3(0, 0, s.high ? -0.15 : 0.2)), camera = CityCamera(scale: z, translation: CGSize(width: size.width / 2 - flat.x * z, height: size.height / 2 - flat.y * z))
-            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: z), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-            var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: z); request.unlit = true
-            let scene = EngineScene(frame: frame(t), date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: z), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+            let request = CityGroundPlateRequest(scape: scape, staticPaths: paths, key: key, cameraScale: z)
+            let scene = EngineScene(frame: frame(t), date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, ground: try XCTUnwrap(CityGroundPlate.render(request)),
                                     camera: camera, band: ZoomBand(scale: z), viewport: size, scale: scale, selected: nil, tip: nil)
             // The bricks of a new hole are cut on their own time; the picture is taken when they are there.
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: t); usleep(40_000) }

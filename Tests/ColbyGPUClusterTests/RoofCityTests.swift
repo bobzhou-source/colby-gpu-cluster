@@ -35,11 +35,11 @@ import simd
         /// Four seconds of the city with that point in the middle, and a picture of the last.
         func shoot(_ mid: SIMD3<Float>, _ name: String) throws {
             let at = IsoProjection.project(CGFloat(mid.x), CGFloat(mid.y), CGFloat(mid.z)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - at.y * zoom))
-            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-            var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+            let request = CityGroundPlateRequest(scape: scape, staticPaths: paths, key: key, cameraScale: zoom)
             let plate = try XCTUnwrap(CityGroundPlate.render(request)); var picture: CGImage?
             for _ in 0..<(siege ? 15 : 60) { try autoreleasepool { old.watch(life.road); let t = from, f = frame(t); from += 1.0 / 15
-                let scene = EngineScene(frame: f, date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: plate, camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
+                let scene = EngineScene(frame: f, date: start + t, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, ground: plate, camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
                 feeder.step(input(t, f)); life.look(at: scene.closeUp); for half in 1...2 { advance(to: t + Double(half) / 30) }
                 stage.apply(feeder.take()); picture = try XCTUnwrap(stage.image(scene, time: t + 2.0 / 30)) } }
             try CityRenderHarness.save(XCTUnwrap(picture), to: out.appendingPathComponent(name + ".png"))

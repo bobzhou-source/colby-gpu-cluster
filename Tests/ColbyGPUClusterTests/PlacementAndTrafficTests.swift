@@ -171,19 +171,19 @@ final class TrafficTests: XCTestCase {
             XCTAssertGreaterThan(lane - halfVehicle, 0.015, "opposing pickups must clear the safe swept-body margin")
             XCTAssertLessThan(lane + halfVehicle, half, "a pickup must not ride the outer curb")
         }
-        let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
+        let crown = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
         let heading = CGVector(dx: 0, dy: 1)
         let coat = RGB(r: 90, g: 100, b: 115)
         let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .pickup,
                                          .ambient(direction: heading, forward: true, brightness: 1)]
         for kind in kinds {
-            let north = CityBridge.approachRamps[0], south = CityBridge.approachRamps[1]
-            let stations = [north.minY - 0.1, north.midY, north.maxY, deck.y, south.minY, south.midY, south.maxY + 0.1]
+            let deck = CityBridge.deck, ramp = CityBridge.rampLength
+            let north = CGRect(x: deck.minX, y: deck.minY - ramp, width: deck.width, height: ramp), south = CGRect(x: deck.minX, y: deck.maxY, width: deck.width, height: ramp)
+            let stations = [north.minY - 0.1, north.midY, north.maxY, crown.y, south.minY, south.midY, south.maxY + 0.1]
             let heights = stations.map { y -> CGFloat in
-                let car = CityVehicle(id: "crossing", x: deck.x, y: y, kind: kind)
+                let car = CityVehicle(id: "crossing", x: crown.x, y: y, kind: kind)
                 let z = CityBridge.shared.surfaceZ(at: car.worldPosition)
                 XCTAssertEqual(car.surfaceZ, z, accuracy: 0.000_01)
-                XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, z, accuracy: 0.000_01)
                 return car.surfaceZ
             }
             XCTAssertEqual(heights[0], 0)
@@ -195,8 +195,8 @@ final class TrafficTests: XCTestCase {
             XCTAssertGreaterThan(heights[5], 0)
             XCTAssertEqual(heights[6], 0)
         }
-        let passingFerry = CityVehicle(id: "ferry", x: deck.x, y: deck.y,
-                                       kind: .ferry(ahead: deck, behind: deck, station: 0.5))
+        let passingFerry = CityVehicle(id: "ferry", x: crown.x, y: crown.y,
+                                       kind: .ferry(ahead: crown, behind: crown, station: 0.5))
         XCTAssertEqual(passingFerry.surfaceZ, 0)
     }
 

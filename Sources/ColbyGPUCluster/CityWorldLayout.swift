@@ -645,11 +645,8 @@ struct CrewFlight: Sendable { let home: CGPoint
     let foot = stations[member], socket = c.position(1), u = lift(beat)
     return .init(Float(foot.x + (socket.x - foot.x) * u), Float(foot.y + (socket.y - foot.y) * u), Float(deck + (c.height(1) - deck) * u)) }
   /// Physical heli spot bound (W37 §9.2): horizontal reach and 3D slant length of the beam.
-  static let spotReach: CGFloat = 28, spotLength: CGFloat = 36
+  static let spotReach: CGFloat = 28
   static func withinSpot(_ heli: CGPoint, _ target: CGPoint) -> Bool { heli.cityDistance(target) <= spotReach - 6 }
-  static func spotReaches(from lens: SIMD3<Float>, to tip: SIMD3<Float>) -> Bool {
-    let d = tip - lens, flat = simd_length(SIMD2(d.x, d.y))
-    return CGFloat(flat) <= spotReach && CGFloat(simd_length(d)) <= spotLength && d.z < 0 }
   mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
     let p = crew.phase == .idle ? home : crew.position(1)
     if crew.role == .ufo && crew.phase == .idle { crew.body.p.z = Float(skyCruise); crew.body.prev = crew.body.p }
@@ -1532,8 +1529,7 @@ struct Locomotion: Sendable {
     let b = bodies.remove(at: index); retire(b, kind, at: b.p, step: step)
     guard let i = f.index(CGPoint(city: b.p)) else { return }
     if kind == .absorb { f.moss[i] = max(f.moss[i], 200) }
-    else { f.moss[i] = UInt8(clamping: Int(f.moss[i]) + 96); f.blight[i] = UInt8(clamping: Int(f.blight[i]) + 32) }
-    f.markDecals() }
+    else { f.moss[i] = UInt8(clamping: Int(f.moss[i]) + 96); f.blight[i] = UInt8(clamping: Int(f.blight[i]) + 32) } }
   private mutating func streetContact(_ f: WorldField, step: Int) {
     guard !table.street.isEmpty else { return }
     // Only live, indexed zombies can initiate contact. Transfers add
@@ -1922,7 +1918,6 @@ struct WorldField: Sendable {
     }
   }
   static let barrier: UInt8 = 64, walled: UInt8 = 128
-  enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool), gouge(Int), blood(UInt32, Bool) }
   // The last navigation cells are padded to full pitch. They are not extra
   // land: a hull centred there can step off the survey and get trapped.
   let groundBounds: CGRect
@@ -2046,24 +2041,11 @@ struct WorldField: Sendable {
   var bloodInk: [UInt32]
   mutating func depositBlood(_ i: Int, _ intensity: Float, ink: UInt32) {
     let next = LogByte.add(blood[i], intensity)
-    if next > blood[i] { blood[i] = next; bloodInk[i] = ink; activate(i); markDecals() }
+    if next > blood[i] { blood[i] = next; bloodInk[i] = ink; activate(i) }
   }
   var infection: [UInt8] { didSet { infectionChanged = true } }
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
-  private(set) var revision = 0, closures = WorldSpace.Closures.empty
-  typealias Decals = [UInt16: [DecalLevel: (Path, CGRect)]]
-  private final class DecalFrame: Sendable {
-    private let build: @Sendable () -> Decals
-    private let cached = OSAllocatedUnfairLock(initialState: Decals?.none)
-    init(_ build: @escaping @Sendable () -> Decals) { self.build = build }
-    var paths: Decals { cached.withLock { value in
-      if let value { return value }
-      let paths = build(); value = paths; return paths
-    } }
-  }
-  private var decalFrame: DecalFrame?
-  var decals: Decals { decalFrame?.paths ?? [:] }
-  private var lastDecals = -Double.infinity, dirtyDecals = false
+  private(set) var closures = WorldSpace.Closures.empty
   private static func pitch(_ r: CGRect) -> CGFloat { max(2, ceil(max(r.width, r.height) / CGFloat(maxCells) * 4) / 4) }
   func matches(_ scape: CityScape, _ paths: CitySceneStaticPaths) -> Bool { let r = paths.groundWorldBounds
     return r == groundBounds &&
@@ -2203,13 +2185,7 @@ struct WorldField: Sendable {
     landforms = [nil] + plots.map(\.landform)
     roads = layout.map { scape, paths in scape.roadNetwork.segments.filter { $0.isGrid && $0.visible(above: paths.worldLayout.valley) } } ?? []
     roadCells = flags.indices.filter { flags[$0] & Self.road != 0 }
-    fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 }
-    if layout != nil { _ = Self.decalStamps } }
-  func roofHeight(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
-    let p = CGPoint(x: x, y: y)
-    guard let i = index(p), roof[i] != 0 else { return 0 }
-    let o = Int(plot[i])
-    return CGFloat(roof[i]) * 0.25 + (islandOrd[o] ? deck(o).height(p) : 0) }
+    fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 } }
   func columnHeat(_ i: Int) -> Float {
     var adjacent: UInt8 = 0
     neighbors(i) { adjacent = max(adjacent, heat[$0]) }
@@ -2358,43 +2334,19 @@ struct WorldField: Sendable {
     let prior = gouge[i], blocked = blocksDriving(i)
     guard prior != b else { return }
     gouge[i] = b
-    if WorldField.gougeLevel(prior) != WorldField.gougeLevel(b) { markDecals() }
     if flags[i] & Self.road != 0, blocked != blocksDriving(i) { dirtyRoads = true } }
-  static func gougeLevel(_ b: UInt8) -> Int {
-    switch b { case 0..<13: 0; case 13..<37: 1; case 37..<74: 2; case 74..<123: 3; case 123..<173: 4; default: 5 } }
   mutating func setFire(_ i: Int, _ level: UInt8) { guard fire[i] != level else { return }
     if flags[i] & Self.road != 0, rubble[i] < 128, (fire[i] >= 128) != (level >= 128) { dirtyRoads = true }
     fire[i] = level }
   func isActive(_ i: Int) -> Bool { activeBits[i >> 6] & (1 << (i & 63)) != 0 }
   mutating func activate(_ i: Int) { if !isActive(i) { activeBits[i >> 6] |= 1 << (i & 63); active.append(Int32(i)) } }
-  static func decalLevel(_ value: UInt8) -> Int { value < 32 ? 0 : value < 128 ? 1 : 2 }
-  mutating func markDecals() { dirtyDecals = true }
   mutating func depositRubble(_ i: Int, _ level: UInt8) { if level == 0 || level > rubble[i] { setRubble(i, level) } }
   mutating func clearRubble(_ i: Int, by amount: UInt8) { setRubble(i, rubble[i] - min(rubble[i], amount)) }
   private mutating func setRubble(_ i: Int, _ level: UInt8) { let old = rubble[i]
     guard old != level else { return }
     if (old >= 128) != (level >= 128), flags[i] & Self.road != 0 { dirtyRoads = true }
-    if Self.decalLevel(old) != Self.decalLevel(level) { markDecals() }
     rubble[i] = level }
-  // Join occupied sides; only exposed edges lose ink to the jittered Bayer ramp.
-  // Append projected rect runs directly: CGPath.addPath repeatedly copies the
-  // accumulated destination when a storm wets thousands of adjoining cells.
-  private static let decalStamps: [[CGRect]] = (0..<128).map { style in
-    let sides = style & 15, phase = style >> 4, n = 12
-    if sides == 15 { return [CGRect(x: 0, y: 0, width: 1, height: 1)] }
-    var stamp: [CGRect] = []
-    var rng = SplitMix64(state: UInt64(phase))
-    for y in 0..<n { let dy = min(sides & 4 == 0 ? y : n, sides & 8 == 0 ? n - 1 - y : n)
-      var start: Int?
-      for x in 0...n { let dx = min(sides & 1 == 0 ? x : n, sides & 2 == 0 ? n - 1 - x : n)
-        let ripple = Int(2.3 * sin(Double((dx < dy ? y : x) + phase * 4) * 0.48))
-        let coverage = 10 + 5 * (min(dx, dy) - 3 + ripple) - 4 * max(0, 6 - max(dx, dy)) + Int(rng.next() & 7) - 3
-        if x < n && coverage > CityBayer.rank(x + phase, y + phase / 2) { if start == nil { start = x } }
-        else if let left = start { let pitch = 1 / CGFloat(n)
-          stamp.append(CGRect(x: CGFloat(left) * pitch, y: CGFloat(y) * pitch, width: CGFloat(x - left) * pitch, height: pitch))
-          start = nil } } }
-    return stamp }
-  mutating func refresh(at time: Double) {
+  mutating func refresh() {
     if dirtyRoads {
       dirtyRoads = false
       let deck = CityBridge.deck, pitch = deck.height / CGFloat(max(1, bridgeSpeed.count))
@@ -2411,48 +2363,7 @@ struct WorldField: Sendable {
           let s = road.station(p)
           guard (s - half...s + half).overlaps(road.range) else { return half }
           return min(half, abs(road.cross(p) - road.cross(road.a)) * 0.75) }
-        return half > 0 ? p.citySquare(half) : nil } + logs + spans) }
-    guard dirtyDecals, time - lastDecals >= 0.5 else { return }
-    (dirtyDecals, lastDecals, revision) = (false, time, revision + 1)
-    // Share one immutable revision; catch-up ticks that never paint need no CoreGraphics paths.
-    decalFrame = DecalFrame { [scorch, rubble, blight, moss, infection, waterLevel, water, gouge, blood, bloodInk, plot, origin, cell, w, h] in
-    var paths: [UInt16: [DecalLevel: CGMutablePath]] = [:]
-    let channels: [([UInt8], (Bool) -> DecalLevel)] = [(scorch, DecalLevel.scorch), (rubble, DecalLevel.rubble), (blight, DecalLevel.blight),
-      (moss, DecalLevel.moss), (infection, DecalLevel.infection), (waterLevel, DecalLevel.flood), (water, DecalLevel.wet)]
-    let minimum = SIMD8<UInt8>(32, 32, 32, 32, 32, 32, 1, 13), base = origin.cityProjection, sx = cell * IsoProjection.s, sy = cell * IsoProjection.fy
-    let gougeGrid = CityPixelGrid.detail
-    for i in plot.indices { let levels = SIMD8(scorch[i], rubble[i], blight[i], moss[i], infection[i], waterLevel[i], water[i], gouge[i]), present = levels .>= minimum
-      guard any(present) || blood[i] >= 4 else { continue }
-      let x = i % w, y = i / w, owner = plot[i]
-      let shift = CGAffineTransform(a: sx, b: sy, c: -sx, d: sy, tx: base.x + CGFloat(x - y) * sx, ty: base.y + CGFloat(x + y) * sy)
-      if present[7] {
-        let level = Self.gougeLevel(gouge[i]), key = DecalLevel.gouge(level), path = paths[owner]?[key] ?? CGMutablePath()
-        if path.isEmpty { paths[owner, default: [:]][key] = path }
-        let center = CGPoint(x: shift.tx, y: shift.ty + sy), size = CGFloat(level)
-        if level < 3 {
-          for j in 0..<(level + 2) {
-            let v = CGFloat((i * 13 + j * 7) & 7) - 3.5
-            let rx = (4 + size) / 2, ry = (2 + size) / 2
-            let p = CGPoint(x: center.x + v * sx * 0.15 + rx, y: center.y + CGFloat(j - 1) * sy * 0.18 + ry)
-            gougeGrid.discSpans(at: p, rx: rx, ry: ry) { path.addRect($0) }
-          }
-        } else {
-          let rx = sx * (0.35 + 0.08 * size), ry = sy * (0.35 + 0.08 * size)
-          gougeGrid.discSpans(at: center, rx: rx, ry: ry) { path.addRect($0) }
-        } }
-      for j in channels.indices where present[j] { let (bytes, key) = channels[j], t = minimum[j], level = key(levels[j] >= 128)
-        let sides = Self.cardinalMask(i, x, y, w, h) { bytes[$0] >= t }
-        let stamp = Self.decalStamps[16 * ((x ^ (3 * y) ^ (5 * j) ^ (x >> 3)) & 7) + sides], path = paths[owner]?[level] ?? CGMutablePath()
-        if path.isEmpty { paths[owner, default: [:]][level] = path }
-        path.addRects(stamp, transform: shift) }
-      if blood[i] >= 4 {
-        let level = DecalLevel.blood(bloodInk[i], blood[i] >= 21), path = paths[owner]?[level] ?? CGMutablePath()
-        if path.isEmpty { paths[owner, default: [:]][level] = path }
-        let sides = Self.cardinalMask(i, x, y, w, h) { blood[$0] >= 4 && bloodInk[i] == bloodInk[$0] }
-        let stamp = Self.decalStamps[((x ^ (y * 3)) & 7) * 16 + sides], size: CGFloat = blood[i] >= 21 ? 0.85 : 0.53
-        path.addRects(stamp, transform: shift.scaledBy(x: size, y: size))
-      } }
-    return paths.mapValues { $0.mapValues { let path = Path($0); return (path, path.boundingRect) } } } } }
+        return half > 0 ? p.citySquare(half) : nil } + logs + spans) } } }
 struct CityFootKey: Hashable, Sendable { let x, y: CGFloat
   init(_ point: CGPoint) { (x, y) = point.cityPair } }
 // Cut only at frontage and junction boundaries. Protected mouths preserve through traffic.
@@ -2511,7 +2422,6 @@ struct CityRoadFrontages: Sendable { struct Span: Sendable { let road: Int, segm
   func inactivePropSurfaces(wear: [Wear], reclaimedPlots: Set<String>) -> [CGRect] {
     zip(spans, wear).compactMap { $1 >= 0.25 ? $0.segment.strip(half: $0.segment.verge) : nil } + reclaimedPlots.sorted().compactMap { podiums[$0] } } }
 struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySceneStaticPaths.RoadPaintBatch], lamps: [CityFootKey: Wear], asphalt: Path
-  let puddles: [CityRoadNetwork.Puddle], puddleInk: [CityWeatherFX.PuddleInk], puddleIndex: CitySceneStaticPaths.ProjectedCullIndex
   var closures: WorldSpace.Closures, inactivePropSurfaces: [CGRect] = [], frontageWear: [Wear] = []
   func permitsProp(_ rect: CGRect, attachedTo road: CGPoint? = nil) -> Bool {
     !inactivePropSurfaces.contains { patch in patch.intersects(rect) || road.map { patch.contains($0) } == true } }
@@ -2620,18 +2530,6 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
   fileprivate static func pointKey(_ point: CGPoint) -> Int64 { let qx = Int64((point.x * 100).rounded()), qy = Int64((point.y * 100).rounded())
     return qx &* 1_000_003 &+ qy }
   func asphaltRect(for segment: Segment) -> CGRect { segment.strip(half: segment.half, start: capExtension(of: segment, atStart: true), end: capExtension(of: segment, atStart: false)) }
-  struct Puddle: Equatable, Sendable { let center: CGPoint, radius, z: CGFloat
-    var projected: CGPoint { IsoProjection.project(center.x, center.y, z) }
-    var projectedBounds: CGRect { projected.centered(radius * IsoProjection.s * sqrt(2) + 1, radius * IsoProjection.fy * sqrt(2) + 1) } }
-  func puddles(avoiding chasm: CityBay?) -> [Puddle] { var puddles: [Puddle] = []
-    for (index, road) in segments.enumerated() where road.layer == .city && road.half >= 0.7 {
-      let rect = asphaltRect(for: road), lo = road.station(rect.origin), hi = road.station(rect.cityEnd)
-      let radius = min(0.94, road.half * 0.68), lateral = (road.half - radius) * 0.68, start = lo + 1.2 + CGFloat((index * 13) % 17) * 0.31
-      for (step, along) in stride(from: start, through: hi - radius - 0.15, by: 6.4).enumerated() {
-        let side: CGFloat = (index + step).isMultiple(of: 2) ? 1 : -1, center = road.point(along: along, offset: side * lateral), bounds = center.citySquare(radius)
-        guard rect.contains(bounds.cityInset(-0.08)), chasm?.intersects(bounds) != true else { continue }
-        puddles.append(.init(center: center, radius: radius, z: 0)) } }
-    return puddles }
   static let boulevardPaintHalfWidth: CGFloat = 0.22
   private static let streetPaintHalfWidth: CGFloat = 0.05
   static let travelLaneWidth = CityScale.Vehicle.serviceTruck.width + 0.35, countryTurnaround: CGFloat = 2.0, bridgeThroughOffset = boulevardPaintHalfWidth + CityScale.Vehicle.serviceTruck.width / 2 + 0.05
@@ -2955,8 +2853,7 @@ struct CityPlacementPlan: Sendable, Equatable { private typealias Model = CityVo
     var extent: Extent { kind.extent }
     var heading: CGFloat { CityVoxelStack.heading(angleStep: angleStep) }
     static func angleStep(rear: CGVector) -> Int { CityVoxelStack.angleStep(heading: atan2(rear.dy, rear.dx) - .pi / 2) }
-    var rotatedFootprintRect: CGRect { CGPoint(x: x, y: y).cityRotated(halfWidth: extent.halfX, halfDepth: extent.halfY, angle: heading) }
-    var worldBox: CityWorldBox { rotatedFootprintRect.cityBox(z, z + extent.height) } }
+    var rotatedFootprintRect: CGRect { CGPoint(x: x, y: y).cityRotated(halfWidth: extent.halfX, halfDepth: extent.halfY, angle: heading) } }
   struct TrafficSignalPost: Sendable, Equatable { static let footHalf = CityScale.world(Model.signalFootTexels) / 2
     let approach: Int, position: CGPoint, armDirection: CGVector, armLength: CGFloat
     var footprint: CGRect { position.citySquare(Self.footHalf) }
@@ -2966,9 +2863,7 @@ struct CityPlacementPlan: Sendable, Equatable { private typealias Model = CityVo
     var armTexels: Int { CityScale.texels(armLength) }
     func world(_ x: CGFloat, _ y: CGFloat) -> CGPoint { position.cityShift(armDirection, CityScale.world(1) * x).cityShift(approachDirection, CityScale.world(1) * y) }
     var headPoint: CGPoint { world(CGFloat(armTexels) - CGFloat(Model.signalHousingWidthTexels) / 2, -5) }
-    var mastBox: CityWorldBox { footprint.cityBox(0, CityScale.world(Model.signalMastTopTexels + 1)) }
-    var armBox: CityWorldBox { let a = world(2, -7), b = world(CGFloat(armTexels) + 2, 3)
-      return CGRect.citySpan(a, b).cityBox(CityScale.world(Model.signalHousingBottomTexels - 2), CityScale.world(Model.signalArmZTexels + 3)) } }
+    var mastBox: CityWorldBox { footprint.cityBox(0, CityScale.world(Model.signalMastTopTexels + 1)) } }
   struct StopSignPost: Sendable, Equatable { static let footHalf = CityScale.world(Model.stopFootTexels) / 2
     let approach: Int, position: CGPoint, facing: CGVector
     var footprint: CGRect { position.citySquare(Self.footHalf) }
@@ -3260,18 +3155,18 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
         curbGrid.addPolyline(&curbReturns, throat(side, offset: edge / 2, z: CityScale.world(3)), cells: 3) } } }
   struct Hill: Sendable, Equatable { let x, y, radius, height: CGFloat }
   struct Campground: Sendable, Equatable { let center: CGPoint, heading: CGFloat, seed: Int }
-  let ground: Path, groundCG: CachedCGPath, groundWorldBounds: CGRect, river: Path, roadBatches: [RoadPaintBatch], worldLayout: CityWorldLayout, roadFrontages: CityRoadFrontages, lampFeet: [CGPoint]
-  let lampIndex: ProjectedCullIndex, asphalt: Path, parkingPaint: ParkingPaint, puddleAnchors: [CityRoadNetwork.Puddle], puddleInk: [CityWeatherFX.PuddleInk]
-  let puddleIndex: ProjectedCullIndex, bridgeTop: Path, renderBoundsByPlotID, lightBoundsByPlotID: [String: CGRect], occupancy: WorldSpace.Statics
+  let ground: Path, groundWorldBounds: CGRect, river: Path, roadBatches: [RoadPaintBatch], worldLayout: CityWorldLayout, roadFrontages: CityRoadFrontages, lampFeet: [CGPoint]
+  let lampIndex: ProjectedCullIndex, asphalt: Path, parkingPaint: ParkingPaint
+  let bridgeTop: Path, renderBoundsByPlotID, lightBoundsByPlotID: [String: CGRect], occupancy: WorldSpace.Statics
   let groundCover: GroundCover, placement: CityPlacementPlan, forest: [Tree], campgrounds: [Campground], terrain: CityTerrainField
   var canyon: CanyonTerrain? { terrain.canyon }
   let kaijuHabitat: CityWorldDirector.KaijuHabitat, golemKeepouts: [CGRect]
   private let raisedForest: [CityFootKey: (z: CGFloat, receiver: Path)]
   let hills: [Hill], framedWorldBounds, projectedGroundBounds: CGRect
-  private let layoutID: UUID, forestIndex, forestShadowIndex, propIndex: ProjectedCullIndex, propShadowIndex: ProjectedCullIndex
+  private let layoutID: UUID, forestIndex: ProjectedCullIndex
   init(scape: CityScape, subjectPlots: Set<String> = [], subjectCamp: Bool = false) { let land = scape.groundBounds
     let groundPath = land.citySurface()
-    (groundWorldBounds, ground, groundCG) = (land, groundPath, CachedCGPath(cg: groundPath.cgPath))
+    (groundWorldBounds, ground) = (land, groundPath)
     let civicPlots = scape.plots.filter(\.isCivic), titan = CityVoxelTitan.center(in: land, civicPlots: civicPlots)
     let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2)
     let meadow = CityVoxelGolemMeadow.footprint(center: titanZone.cityCenter)
@@ -3414,10 +3309,9 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
       let bounds = Self.forestTreeProjectedBounds(tree, baseZ: z)
       shadows.append(Self.treeShadow(tree, bounds))
       return bounds }
-    (raisedForest, forestIndex, forestShadowIndex) = (raised, .init(bounds: solids), .init(bounds: shadows))
+    (raisedForest, forestIndex) = (raised, .init(bounds: solids))
     (self.occupancy, groundCover) = (occupancy, .init(occupancy))
-    (puddleAnchors, layoutID) = (scape.roadNetwork.puddles(avoiding: chasm), scape.layoutID)
-    (puddleInk, puddleIndex) = (puddleAnchors.map(CityWeatherFX.puddleInk), .init(bounds: puddleAnchors.map(\.projectedBounds)))
+    layoutID = scape.layoutID
     let graph = navigation.finish(occupancy, depot: .init(scape: scape, placement: placement, occupancy: occupancy,
       bounds: land, valley: chasm, keepouts: golemKeepouts, terrain: terrain, forestIndex: forestIndex))
     pathGraph = graph
@@ -3434,24 +3328,14 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     if let rim = canyon?.rim { slab = slab.union(rim.cityBox(CanyonTerrain.riverbedZ, 0).projectedBounds) }
     projectedGroundBounds = slab.union(terrain.projectedBounds)
     // Fit the machines and their guardian. River, bay and countryside run on past the edge of the panel.
-    framedWorldBounds = canyon == nil ? framedPlots.union(meadow.citySurface().boundingRect) : framedPlots.union(CityVoxelTitan.resting.worldBox(at: titan).projectedBounds)
-    (propIndex, propShadowIndex) = (.init(bounds: placement.props.map(Self.propProjectedBounds)), .init(bounds: placement.props.map(Self.propShadowBounds))) }
+    framedWorldBounds = canyon == nil ? framedPlots.union(meadow.citySurface().boundingRect) : framedPlots.union(CityVoxelTitan.resting.worldBox(at: titan).projectedBounds) }
   func matchesFramedScape(_ scape: CityScape) -> Bool { layoutID == scape.layoutID }
-  func forestIndices(intersecting rect: CGRect) -> [Int] { forestIndex.indices(intersecting: rect) }
   func forestSurfaceZ(_ tree: Tree) -> CGFloat { raisedForest[CityFootKey(tree.worldFoot)]?.z ?? 0 }
-  func forestShadowReceiver(_ tree: Tree) -> Path? { raisedForest[CityFootKey(tree.worldFoot)]?.receiver }
-  func forestShadowIndices(intersecting rect: CGRect) -> [Int] { forestShadowIndex.indices(intersecting: rect) }
-  func propIndices(intersecting rect: CGRect) -> [Int] { propIndex.indices(intersecting: rect) }
-  func propShadowIndices(intersecting rect: CGRect) -> [Int] { propShadowIndex.indices(intersecting: rect) }
   static func forestTreeProjectedBounds(_ tree: Tree, baseZ: CGFloat = 0) -> CGRect { CityVoxelTree.model(for: tree).visualBounds(tree, baseZ: baseZ, includeWind: true).cityInset(-8) }
-  static func forestTreeShadowBounds(_ tree: Tree, baseZ: CGFloat = 0) -> CGRect { treeShadow(tree, forestTreeProjectedBounds(tree, baseZ: baseZ)) }
   private static func treeShadow(_ tree: Tree, _ bounds: CGRect) -> CGRect {
     let foot = IsoProjection.project(tree.x, tree.y, 0), voxel = CityVoxelTree.model(for: tree).visualBounds(tree, includeWind: true)
     let shadow = CityLighting.castShadowMargin(height: voxel.height / IsoProjection.fz)
     return bounds.union(CGRect(origin: foot, size: .zero).insetBy(dx: -shadow.width - 8, dy: -shadow.height - 8)) }
-  static func propProjectedBounds(_ prop: CityPlacementPlan.Prop) -> CGRect { prop.worldBox.projectedBounds.cityInset(-12) }
-  static func propShadowBounds(_ prop: CityPlacementPlan.Prop) -> CGRect { let shadow = CityLighting.castShadowMargin(height: prop.worldBox.maxZ)
-    return propProjectedBounds(prop).insetBy(dx: -shadow.width, dy: -shadow.height) }
   struct GroundCover { let parcels, woodland: ProjectedCullIndex
     init(_ occupancy: WorldSpace.Statics) { let blockers: Set<WorldSpace.Statics.Tag> = [
         .road, .avenue, .bridge, .plotCore, .building, .campground, .campClearing, .terrain, .parkingLot, .parkingDriveway,]
@@ -3493,16 +3377,14 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0
     func encloses(_ rect: CGRect) -> Bool { extent.contains(rect) && visit(rect) { bounds[$0].contains(rect) } }
     func encloses(_ point: CGPoint) -> Bool { extent.contains(point) && buckets[y.cell(point.y) * x.count + x.cell(point.x)].contains { bounds[$0].contains(point) } }
   }
-  static func roadCondition(_ scape: CityScape, _ roadFrontages: CityRoadFrontages, _ puddleAnchors: [CityRoadNetwork.Puddle], _ puddleInk: [CityWeatherFX.PuddleInk],
+  static func roadCondition(_ scape: CityScape, _ roadFrontages: CityRoadFrontages,
                             _ wear: [String: Wear], _ reclaimedPlots: Set<String>, _ previous: WorldSpace.Closures?) -> CityRoadCondition? {
     guard !wear.isEmpty || !reclaimedPlots.isEmpty else { return nil }
     let frontageWear = roadFrontages.wear(wear), lamps = roadFrontages.lampWear(wear, roads: frontageWear)
     let paint = makeRoadPaint(scape: scape, frontages: roadFrontages, frontageWear: frontageWear), asphalt = pavedPath(paint, valley: scape.worldLayout.valley)
-    var puddles: [CityRoadNetwork.Puddle] = [], ink: [CityWeatherFX.PuddleInk] = []
-    for i in puddleAnchors.indices where asphalt.contains(puddleAnchors[i].projected) { puddles.append(puddleAnchors[i]); ink.append(puddleInk[i]) }
     let current = roadFrontages.closures(wear: frontageWear)
     let closures = previous.flatMap { $0 == current ? $0 : nil } ?? current
-    return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt, puddles: puddles, puddleInk: ink, puddleIndex: .init(bounds: puddles.map(\.projectedBounds)),
+    return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt,
       closures: closures, inactivePropSurfaces: roadFrontages.inactivePropSurfaces(wear: frontageWear, reclaimedPlots: reclaimedPlots), frontageWear: frontageWear) }
   private static func pavedPath(_ paint: [RoadPaintBatch], valley: CityBay?) -> Path { var path = Path()
     for batch in paint where !batch.wear.shellLost && batch.visible(above: valley) { path.addPath(batch.paint.asphalt) }
@@ -4335,7 +4217,7 @@ final class CityEngineFeed {
     timed("moving") { build(.moving) { moving(s) } }
     timed("cast") { movers.removeAll(keepingCapacity: true); drawnCars.removeAll(keepingCapacity: true); build(.cast) { cast(s) }; movers.sort { $0.id < $1.id } }
     for i in plots.indices { if let all = fixed[.gear(i)] { plumes += all } }
-    // Lamps that stand still are gathered on world ticks; the rest every step. Same rules as the painter: gatherLights.
+    // Lamps that stand still are gathered on world ticks; the rest every step. The rules are in gatherLights.
     let p = wholePlan(input)
     let quietKey = StillKey(s)
     if changed || stillKey != quietKey { stillKey = quietKey
@@ -4376,7 +4258,7 @@ final class CityEngineFeed {
   static func closeness(_ density: CGFloat) -> Float { Float((Curve.ss(1.2, 3, Double(density)) * 8).rounded() / 8) }
   private func lamps(_ i: Input, _ plan: CityRenderPlan, stationary: Bool) -> [CityPixelLight] {
     func gather(_ density: CGFloat) -> [CityPixelLight] { let f = voxelFrame(i, density: density)
-      renderer(i, f).gatherLights(into: f, plan: plan, frame: i.frame, date: i.date, stationary: stationary); return f.engineLamps }
+      renderer(i, f).gatherLights(into: f, plan: plan, frame: i.frame, date: i.date, stationary: stationary); return f.lamps }
     let near = Self.closeness(i.density)
     if near == 0 { return gather(1) }
     let all = gather(8); if near == 1 { return all }
@@ -4385,7 +4267,7 @@ final class CityEngineFeed {
       return .init(position: l.position, color: l.color, radius: l.radius, intensity: l.intensity * near, beamHeading: l.beamHeading, coneSlope: l.coneSlope) } }
   /// At street scale by default: the engine owns level of detail, so no object is thinned here.
   private func voxelFrame(_ i: Input, density: CGFloat = 8) -> CityVoxelFrame { .init(sample: i.sample, frame: i.frame, time: i.reduceMotion ? 0 : i.frame.beat, flash: i.frame.lightningFlash(reduceMotion: i.reduceMotion),
-          cameraScale: density, interacting: false, displayScale: 1, preparing: true) }
+          cameraScale: density, displayScale: 1) }
   private func renderer(_ i: Input, _ field: CityVoxelFrame) -> CityRenderer {
     CityRenderer(scape: i.scape, staticPaths: i.paths, reduceMotion: i.reduceMotion, densityStages: i.stages).configured(i.frame, field) }
   private func step(_ i: Input) -> Step { let f = voxelFrame(i); return .init(input: i, field: f, r: renderer(i, f)) }
@@ -4515,7 +4397,7 @@ final class CityEngineFeed {
   private func vapor(_ s: Step, _ name: String, _ index: Int, _ p: SIMD3<Float>, rise: Double, strength: Double, rate: Double = 1, _ kind: Plume.Kind = .steam, color: UInt32 = 0) {
     let lean = (s.wind * 16).rounded() / 16
     plume(name, index, kind, p, Self.at(1.7 * lean, -0.384 * lean, rise), 0.11, 0.29, strength: strength * 0.72, rate: 0.39 * rate, color: color) }
-  /// Tongues of flame with the smoke they feed, in the painter's proportions.
+  /// Tongues of flame with the smoke they feed.
   private func fire(_ s: Step, _ name: String, _ index: Int, _ p: SIMD3<Float>, size: Double, strength: Double) {
     let z = Float(size), lean = (s.wind * 16).rounded() / 16
     plume(name, index * 2, .fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength: strength, rate: 1)
@@ -4598,12 +4480,12 @@ extension CityEngineFeed {
     return UInt8((15 * min(1, sum / 9)).rounded()) }
   /// Boulders on the canyon's ledges, and the same conifers and shrubs as everywhere else between them. Size, shape, side and moss differ from one to the next, so the bank does not repeat.
   private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon else { return }; let art = bay.paint
-    // Stand on the ground the engine is given: its cells do not line up with the painter's.
+    // Stand on the ground the engine is given: its cells do not line up with the scape's.
     let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
     func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }
       return at(.init(x: p.x, y: p.y), max(bay.level(at: .init(x: p.x, y: p.y)), min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
     typealias Part = (half: Float, low: Float, high: Float, shift: SIMD2<Float>, top: CanyonArtwork.Tone, east: CanyonArtwork.Tone, south: CanyonArtwork.Tone)
-    // Proportions are the painter's, in units of the model's own width.
+    // Proportions are in units of the model's own width.
     func build(_ width: CGFloat, _ parts: [Part]) -> CityVoxelStack { let u = Float(width * CityScale.groundTexelsPerWorldUnit)
       return .solids(parts.flatMap { p -> [(low: SIMD3<Float>, high: SIMD3<Float>, color: UInt32, material: CityVoxelMaterial)] in
         let l = SIMD3(p.shift.x - p.half, p.shift.y - p.half, p.low) * u, h = SIMD3(p.shift.x + p.half, p.shift.y + p.half, p.high) * u
@@ -4721,7 +4603,7 @@ extension CityEngineFeed {
           part("tent", i, Layout.ringTent(i), .init("camp-tent-\(i % 3)" + (inside ? ".occupied" : "")) { Props.campTent(index: i, occupied: inside) }) } }
       if state.tentCount > 0 { for (i, bench) in Layout.benches.enumerated() { part("bench", i, bench, .init("camp-bench-\(i)") { Props.campBench(index: i) }) }
         part("thermos", 0, Layout.thermos, .init("camp-thermos", Props.campThermos)) }
-      // Shacks around the clearing: one per measured resident-age step, exactly where the painter finds room.
+      // Shacks around the clearing: one per measured resident-age step, where there is room.
       let people = state.entries.reduce(0.0) { $0 + Double($1.people.count) * ($1.pack.map { 1 - Curve.ss(0, 3, $0.distance(to: s.input.date)) } ?? 1) }
       guard people > 0, let age = state.entries.map(\.age).max(), age > 0 else { return }
       var cell = 8, t = paths.terrain
@@ -5016,7 +4898,7 @@ extension CityEngineFeed {
     put(.islandHall, "hall", index, m, deck(pivot.x, pivot.y, 0), 0, 1, 0, true, true, false)
     if let wing, let face = Civic.storefront(type, mass: wing) { storefront("shop.\(wing)." + p.id, economy, face, origin: p.footprint.origin, dark: s.r.power.brownout(p.id), pose: pose) } }
 
-  /// Status light of a CPU machine. Colour is the scheduler state itself, so the rule is the painter's, value for value.
+  /// Status light of a CPU machine. Colour is the scheduler state itself, value for value.
   private func signal(_ s: Step, _ p: CityPlot, _ pose: SitePose, _ q: SIMD3<Float>) { let form = p.civicLandform, kind = form.kind, status = p.facts.outage ?? p.facts.localCode, economy = s.r.power.economy(p.id)
     let dark = p.facts.outage == nil && economy.dark, color = dark ? SiteState.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial, bands = active ? SiteState.louvres(p.facts.scheduledFill) : 0
     let glow = dark ? 0 : SiteState.beacon(status, night: s.night > 0.5), towers = form.sockets.count, turning = economy.powered && active, load = min(1, p.facts.cpuFraction ?? 0)
@@ -5077,7 +4959,7 @@ extension CityEngineFeed {
     (out.horizon, out.tint, out.night) = (.init(Float(p.skyHorizon.r), Float(p.skyHorizon.g), Float(p.skyHorizon.b)), Float(p.tintAmount), Float(p.night))
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
-    (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.enginePools), s.frame.directives.shroud)
+    (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
     (out.wind, out.rain, out.snowfall, out.ash) = (.init(q(a.wind.x), q(a.wind.y)), q(a.liquid), q(a.frozen), q(a.ash))
     return out }
 

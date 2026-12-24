@@ -72,10 +72,6 @@ enum CityVoxelCivic {
     fileprivate static func lamp(_ m: (x: Int, y: Int, z: Int), at base: SIMD3<Float>, power: Float) -> CityPixelLight {
         let center = base + SIMD3(Float(m.x) + 0.5, Float(m.y) + 2.5, Float(m.z) + 4)
         return .init(position: center, color: Prop.lanternLightColor, radius: lanternRadius, intensity: power) }
-    static func siloLanternLights(_ type: CivicArchetype, from pivot: CGPoint, power: Float = lanternPower) -> [CityPixelLight] {
-        guard power > 0 else { return [] }
-        let silo = siloPivot(type), density = Units.groundTexelsPerWorldUnit, shift = SIMD3(Float((silo.x - pivot.x) * density), Float((silo.y - pivot.y) * density), 0)
-        return siloLanternMounts(type).map { lamp($0, at: shift, power: power) } }
     static func massFootprints(_ type: CivicArchetype) -> [CGRect] { layout(type).footprints }
     static func inventory(_ type: CivicArchetype) -> MasonryInventory { layout(type).inventory }
     private static func part(_ mass: CivicMass, pivot: CGPoint) -> Part {
@@ -856,44 +852,6 @@ private extension Mason {
         }
     }
 }
-extension CityRenderer {
-    private func landmark(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample,
-                          _ group: CivicLandform.Group, shadow: Bool, cut: Int?) {
-        guard let first = group.sockets.first else { return }
-        let form = plot.civicLandform, role = group.role, kind = form.kind, at = first.center.cityProjection
-        let liveRAM = role == .reservoir || kind == .atoll, liveHeat = kind == .mesa || (kind == .bastion && role == .units)
-        let fill = liveRAM ? Int(((plot.facts.ramFraction ?? 0) * (kind == .atoll ? 6 : 7)).rounded()) : 0
-        let heat = liveHeat ? Int((sitePose(for: plot).theta * 3).rounded()).clamped(to: 0...3) : 0
-        let key = "foundry.\(kind.rawValue).\(role.rawValue).b\(form.banks).m\(group.sockets.count).f\(fill).t\(heat).c\(cut ?? -1)"
-        let economy = power.economy(plot.id)
-        func build() -> Voxels { .sculpt(Mason.works(form,group,fill:fill,heat:heat,cut:cut)) {
-            $0.tenancy(economy)
-        } }
-        let surface = key + economy.key
-        if shadow { return drawVoxelShadow(context: &context,key:key,at:at,modelKey:surface,build:build) }
-        drawVoxel(context:&context,key:surface,at:at,build:build)
-        if role == .landmark && cut == nil { drawCivicSignal(&context,plot,sample,at:at) }
-    }
-    func drawCivicSignal(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, at: CGPoint) {
-        let form = plot.civicLandform, kind = form.kind, status = plot.facts.outage ?? plot.facts.localCode
-        let dark = plot.facts.outage == nil && power.economy(plot.id).dark
-        let color = dark ? SiteState.Mill.unlit : status.scene.pigment.enamel, active = status == .active || status == .partial
-        let bands = active ? SiteState.louvres(plot.facts.scheduledFill) : 0
-        let glow = dark ? 0 : SiteState.beacon(status, night: sample.night > 0.5)
-        let time = voxelFrame?.time ?? 0, turning = power.economy(plot.id).powered && !reduceMotion && active
-        let phase = turning && kind == .crag ? Int(time / (6 - 4 * min(1,plot.facts.cpuFraction ?? 0))) & 7 : 1
-        let key = "landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(form.sockets.count)"
-        drawVoxel(context:&context,key:key,at:at,angle:kind == .crag ? phase * 2 : 0,nearbyLights:false) {
-            Mason.signal(kind,color,glow,towers:form.sockets.count,bands:bands) }
-        if kind == .pier && active && !reduceMotion {
-            var beam = context; beam.opacity *= 0.35
-            drawVoxel(context:&beam,key:"landmark.pier.beam",at:at,angle:(Int(time) & 7) * 2,nearbyLights:false) {
-                .sculpt(.init(silhouetteInk:false)) { s in
-                    for i in 0..<12 { let r = i + 3
-                        s.paint(Units.PierLens.radius+i*9,-r,Units.PierLens.beam-r/2,9,2*r,r,.glass(0xFFE9A8,UInt8(240-i*15))) } } }
-        }
-    }
-}
 private struct Mason: CityVoxelMason {
     typealias Doorway = (door: Civic.Door, along: Int)
     var stack = Voxels()
@@ -1177,61 +1135,6 @@ private struct Mason: CityVoxelMason {
             box(-c, y, z, 2 * c, 2, h, color(y), material, normal: SIMD3(Float(c), Float(y + 1), lift * Float(radius)), ao: ao) } }
 }
 extension CityRenderer {
-    func civicLampCount(_ plot: CityPlot, _ sample: CityPalette.Sample, powered: Bool) -> Int {
-        civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
-    func drawVoxelCivicMass(_ context: inout CityInk, _ plot: CityPlot, _ sample: CityPalette.Sample, shadow: Bool, index: Int, mass: BuildingPlan.Mass, look planned: BuildingPlan.Look,
-                            accretion: AccretionWord = .zero) {
-        let type = plot.civicArchetype, top: Int?
-        if case let .scaffold(height) = mass.form { top = height } else { top = nil }
-        let silo: Bool, wing: Int?
-        switch mass.civicPart ?? Civic.untaggedPart(at: index, for: plot) {
-        case .landmark(let group)?:
-            return landmark(&context, plot, sample, group, shadow: shadow, cut: top)
-        case .silo?:
-            (silo, wing) = (true, nil)
-        case .hall(let hall)?:
-            guard type.halls.indices.contains(hall) else { return }
-            (silo, wing) = (false, hall)
-        case nil: return
-        }
-        let pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
-        let at = IsoProjection.project(pivot.x, pivot.y), state = planned.state
-        var look = Civic.Look(state: state, entrance: state.acceptsOccupants ? .open : .shut, ruin: planned.ruin, decay: planned.decay)
-        look.foundry = Civic.Foundry(plot.node)
-        let word = silo ? .zero : accretion, suffix = ".part.\(wing ?? type.halls.count)" + (top.map { ".cut.\($0)" } ?? "") + Civic.accretionSuffix(word) + (look.foundry?.key ?? "")
-        let economy = power.economy(plot.id)
-        let key = look.key(type, silo: silo) + suffix + economy.key
-        func build() -> CityVoxelStack { .sculpt(silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, accretion: word)) { stack in
-            stack.tenancy(economy)
-            if let top { let span = Units.texels(max(plot.w, plot.d))
-                stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) } } }
-        if shadow { return drawVoxelShadow(context: &context, key: look.silhouetteKey(type, silo: silo) + suffix, at: at, modelKey: key, build: build) }
-        let lighting = civicLighting(plot, .init(darkness: sample.night), powered: powered, look: look)
-        let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
-        drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
-    /// Draws the cached hospital model at the site's building centre, turned to face its street. Lantern and canopy lights come from `gatherHospitalLights`.
-    func drawHospital(_ context: inout CityInk, site: CityHospitalSite, look: CityVoxelCivic.HospitalLook, sample: CityPalette.Sample,
-                      groundZ: CGFloat = 0, powered: Bool = true, load: Double = 0, shadow: Bool) {
-        let c = site.buildingCenter, at = IsoProjection.project(c.x, c.y, groundZ)
-        func build() -> CityVoxelStack { Civic.hospital(look) }
-        if shadow {
-            return drawVoxelShadow(context: &context, key: "hospital.shell.d\(look.door)", at: at, angle: site.angle,
-                                   elevation: Units.texels(groundZ), modelKey: look.key, build: build)
-        }
-        drawVoxel(context: &context, key: look.key, at: at, angle: site.angle, surfaceZ: groundZ,
-                  emission: Civic.hospitalEmission(night: sample.night, powered: powered), build: build)
-        typealias H = Civic.Hospital
-        let turns = (voxelFrame?.time ?? 0) * (0.5 + 1.5 * Curve.ss(0, 2, load))
-        let spin = reduceMotion || !powered ? 0 : Int((turns.truncatingRemainder(dividingBy: 0.25) * 16).rounded(.down))
-        let z = groundZ + Units.world(H.plantZ + H.plantHeight + 1)
-        for x in H.plantX {
-            let hub = CityVoxelStack.rotated(SIMD3(Float(x + 21), Float(H.plantY + 14), 0), angle: site.angle)
-            let p = IsoProjection.project(c.x + CGFloat(hub.x) / Units.groundTexelsPerWorldUnit,
-                                          c.y + CGFloat(hub.y) / Units.groundTexelsPerWorldUnit, z)
-            drawVoxel(context: &context, key: "hospital.fan", at: p, angle: (site.angle + spin) & 15,
-                      surfaceZ: z, nearbyLights: false, build: H.fan)
-        }
-    }
     private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
         guard powered, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)

@@ -94,9 +94,9 @@ import simd
         func shot(_ city: City, _ p: SIMD3<Float>, _ zoom: CGFloat, _ name: String, _ note: String, lift: CGFloat = 0) throws {
             city.density = zoom * scale; city.tell(); stage.apply(city.feeder.take())
             let flat = IsoProjection.project(CGFloat(p.x), CGFloat(p.y)), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom - lift))
-            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
-            var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
-            let scene = EngineScene(frame: city.frame(), date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette,
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
+            let request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, key: key, cameraScale: zoom)
+            let scene = EngineScene(frame: city.frame(), date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths,
                                     ground: try XCTUnwrap(CityGroundPlate.render(request)), camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
             let picture = try XCTUnwrap(image); try CityRenderHarness.save(note.isEmpty ? picture : BattleCityTests.stamped(picture, note), to: out.appendingPathComponent(name + ".png")) }

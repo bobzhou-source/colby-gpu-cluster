@@ -103,14 +103,14 @@ import simd
                 if let best, best.score > 5 || t > until - 20 { break }; t += 1.0 / 30; advance(to: t) }
             if let best { mid = CGPoint(x: CGFloat(best.at.x), y: CGFloat(best.at.y)); lift = CGFloat(best.at.z) - 0.6; print("BATTLE window shot at \(best.at) at \(t) s: \(best.said); \(w.windows.tally)") } else { print("BATTLE no window to film; \(w.windows.tally)"); aim() } }
         func look(_ zoom: CGFloat) throws -> (CityCamera, CityBaseFrame) { let at = IsoProjection.project(mid.x, mid.y), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - at.x * zoom, height: size.height / 2 - (at.y - lift * IsoProjection.fz) * zoom))
-        let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom),
+        let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size, displayScale: scale, camera: camera, band: ZoomBand(scale: zoom),
                                          content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-        var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: zoom); request.unlit = true; request.snow = lies
+        var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, key: key, cameraScale: zoom); request.snow = lies
         return (camera, try XCTUnwrap(CityGroundPlate.render(request))) }
         var (camera, plate) = try look(zoom)
         func moment(_ t: Double) -> (EngineScene, CityEngineFeed.Input) {
             old.watch(life.road); let date = start + t, frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
-            return (EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette,
+            return (EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths,
                                 ground: plate, camera: camera, band: ZoomBand(scale: camera.scale), viewport: size, scale: scale, selected: nil, tip: nil),
                     .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: zoom * scale, pulse: pulse)) }
 
@@ -165,11 +165,11 @@ import simd
             while !want.isEmpty, t <= endAt { advance(to: t)
                 for tag in want { for cand in candidates(tag, bodies()).prefix(2) where cand.score > (tag == "feeding" ? -14 : -4) {
                     let at = flat(bodies()[cand.row]), cam = CityCamera(scale: close, translation: CGSize(width: view.width / 2 - at.x * close, height: view.height / 2 - (at.y - 2) * close))
-                    let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, paletteBucket: 0, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
-                    var request = CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: close); request.unlit = true
+                    let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: view, displayScale: ss, camera: cam, band: ZoomBand(scale: close), content: CityBaseLayerPolicy.contentBounds(staticPaths: paths))
+                    let request = CityGroundPlateRequest(scape: scape, staticPaths: paths, key: key, cameraScale: close)
                     let ground = try XCTUnwrap(CityGroundPlate.render(request)), RT = t + 2.0 / 30, date = start + RT
                     old.watch(life.road); let frame = old.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample, fantasyShowcase: nil, demo: true)
-                    let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, palette: AppTheme.graphite.palette, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
+                    let scene = EngineScene(frame: frame, date: date, colors: .init(key: 0, sample: sample), skySample: sample, stages: old.stages, scape: scape, paths: paths, ground: ground, camera: cam, band: ZoomBand(scale: close), viewport: view, scale: ss, selected: nil, tip: nil)
                     feeder.step(.init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: date, density: close * ss, pulse: pulse)); life.look(at: scene.closeUp); stage.apply(feeder.take())
                     // The same step three times: everybody, only the chosen one, nobody.
                     let rows = bodies(), steps = stage.world.crowd; guard cand.row < rows.count, rows[cand.row].generation != 0 else { continue }

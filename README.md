@@ -465,33 +465,23 @@ on the same scenario to see the squad at work. For video, add
 `--city-sweep-to milHeli` to pull back, pan from the starting focus and
 zoom in over the island.
 
-### Frame-cost benchmark
+### Simulation benchmark
 
-Measure Release frame cost on fixed scenarios, each in a fresh process:
+Measure the Release simulation on fixed scenarios, each in a fresh process:
 
 ```bash
 swift build -c release
 scripts/city_bench.sh /tmp/city-bench 30
 ```
 
-Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
-`street-day`, `street-night`, `street-storm`, `street-incident`, `pan-sweep-night`) writes
-`<scenario>.json` with the cold first frame, mean, p50 and p95 of the
-steady frames, a per-phase breakdown and voxel cache misses per frame, plus
-the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
-the Colby and demo worlds and reports their grid dimensions.
-Use `sim-tick-outbreak` to measure both worlds during combat with 256 parcels in flight. `worldStepP95Ms`
-measures the fixed-step simulation on frames that actually step the world.
-Fire stops in the tour include `phaseP95Ms` for each rendering phase.
-To run one scenario, use
-`.build/release/ColbyGPUCluster --bench-city street-night --bench-out /tmp/city-bench --bench-frames 30`.
+Each scenario writes `<scenario>.json`. `sim-tick` times 120 simulation ticks
+on the Colby and demo worlds and reports their grid dimensions.
+`sim-tick-outbreak` measures both worlds during combat with 256 parcels in
+flight, and `sim-tick-crowd` a crowded demo. `demo-cycle` plays the whole demo
+and fails if the city breaks one of its own rules. To run one scenario, use
+`.build/release/ColbyGPUCluster --bench-city sim-tick --bench-out /tmp/city-bench --bench-frames 30`.
 
-`--bench-city tour --bench-out /tmp/city-tour` replays scheduler changes, then
-visits incidents at three zoom levels. Inspect `tour.json` and the numbered
-PNGs. Exit status 2 means a scene or frame-budget check failed. To follow
-real events instead, launch with `--city-tour /tmp/live-tour` and keep the
-live city visible. The camera visits a new point every eight seconds and
-records PNGs and `tour.jsonl` in that folder.
+To time the drawing itself, launch the app with `--preview --city-frame-log`.
 
 ## Data contract
 

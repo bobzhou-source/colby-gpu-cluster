@@ -15,7 +15,7 @@ Branch `engine-core`, worktree `/tmp/cgc-e-core`. Contract: `Contract.swift`. Me
 - People as ordinary instances cost too much at fit: 162 walkers take 3 to 4.3 ms of GPU time. The crowd path is meant to replace them.
 - A lightning flash does not relight the city: the picture is kept unflashed, and each pixel is lifted when it is shown. Summer-day at fit: 0.98 ms against 8.8 ms for a full relight. It is an approximation: against the full relight, water differs by 5.2 levels on average (40 at most), land by 0.7 (36 at most).
 - Fit no longer asks for a sub-pixel brick, and when the wanted set does not fit the pool the smaller models step one coarser together. Measured on `city.bricks` (8,058 models, 130 MB pool, 369,924 brick budget): level 0 of everything is 5,459,728 bricks; after the planner, 362,052 bricks, the 1,008 largest models at level 2 and the rest at level 3, none left at level 5. The brick count alone can still fill the palette or the grid; `fill` is the gate once it lands.
-- A heightfield side below z = 0 is rock from the old painter's bands, lit facing up, with one texel of sod at the lip. A closer voxel still wins.
+- A heightfield side below z = 0 is rock in bands, lit facing up, with one texel of sod at the lip. A closer voxel still wins.
 - Ground damage: only instances can be damaged. Ink must be dropped where the ground is no longer the original.
 - Crowds are drawn from `CrowdSteps` over the kept picture, with pose sheets, one shared foot shadow and their own picking. `CoreTests` checks that a body hides behind a tower and that a reused row is not blended.
 - `Instance.opacity` only switches between shown and hidden.

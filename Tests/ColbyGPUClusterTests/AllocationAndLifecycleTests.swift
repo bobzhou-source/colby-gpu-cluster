@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxelEngine
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -126,18 +127,19 @@ final class SiteLifecycleTests: XCTestCase {
                     var stack = CityVoxelStack()
                     stack.box(0, 0, 0, 128, 1, 20, 0xabcdef, material: .glass, emission: 200, emissionGroup: 1)
                     stack.tenancy(economy)
-                    let panes = stack.rasterize().pixels.filter { $0.alpha > 0 && $0.material == .glass }
+                    let panes = stack.engineBoxes().filter { $0.material == .glass }
                     XCTAssertFalse(panes.isEmpty)
-                    let glowing = panes.count { $0.emission == SiteState.Mill.shopGlow }
-                    XCTAssertEqual(Double(glowing) / Double(panes.count), try XCTUnwrap(economy.panes).share, accuracy: 0.02)
+                    func area(_ boxes: [VoxelEngine.Box]) -> Float { boxes.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.z - $1.low.z) } }
+                    let glowing = area(panes.filter { $0.emission == SiteState.Mill.shopGlow })
+                    XCTAssertEqual(Double(glowing / area(panes)), try XCTUnwrap(economy.panes).share, accuracy: 0.02)
                     if economy.panes?.allocated == 0 {
                         XCTAssertEqual(glowing, 0)
                         XCTAssertFalse(panes.contains { $0.color == SiteState.Mill.amber || $0.emission > 0 })
                     }
                     if economy.frontage {
-                        let shop = CityVoxelProps.storefront(economy, width: 128, height: 30).rasterize().pixels
+                        let shop = CityVoxelProps.storefront(economy, width: 128, height: 30).engineBoxes()
                         XCTAssertEqual(shop.contains { $0.emission == SiteState.Mill.shopGlow }, a > 0)
-                        XCTAssertEqual(shop.contains { $0.alpha > 0 && $0.material == .metal }, a < c)
+                        XCTAssertEqual(shop.contains { $0.material == .metal }, a < c)
                     }
                 }
             }

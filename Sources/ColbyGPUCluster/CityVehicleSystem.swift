@@ -53,7 +53,6 @@ struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Se
     if s.wait == .locked { return (false, false) }
     return (s.imminent || s.position == 2 ? pulse : night && s.wait != .held, (s.wait == .starved || yieldingToResponse) && pulse) }
   var isDocked: Bool { switch portCall { case .docked, .halted(berthed: true): true; default: false } }
-  var isHalted: Bool { if case .halted = portCall { true } else { false } }
   var worldPosition: CGPoint { .init(x: x, y: y) }
   var roadStyleHash: Int { if paintRow != nil { return 9 }
     if let response { return response == .utility ? 7 : 9 }
@@ -3450,7 +3449,6 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   static func footprint(center p: CGPoint, heading h: CGVector, length: CGFloat, width: CGFloat, trailing: CGFloat = 0) -> CGRect {
     let x = abs(h.dx), y = abs(h.dy), span = length + trailing, w = x * span + y * width, d = y * span + x * width
     return CGRect(x: p.x - (w + h.dx * trailing) / 2, y: p.y - (d + h.dy * trailing) / 2, width: w, height: d) }
-  static func depthBox(for car: CityVehicle) -> CityWorldBox { car.groundFootprint.cityBox(car.surfaceZ, car.surfaceZ + car.roadHull.height) }
   private static func axle(_ s: CityScale.Vehicle) -> Int { (s.lengthTexels * 8 + 12) / 25 }
   // Merged scanlines of the four-, five- and six-texel wheel discs, relative to the axle.
   private static let wheelBands: [[(z: Int, half: Int, height: Int)]] = [
@@ -3610,99 +3608,3 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
           } }
         if !front && braking && response == nil { s.box(x,-6,z+4,2,12,2,brake, material: .glass, emission: 255) } }
       return s } } }
-extension CityRenderer {
-  enum RoadBodyRole { case commute(chasm: CityBay?), ambient(CityBay?), queued
-    var margin: CGFloat { switch self { case .commute: 19; case .ambient: 16; case .queued: 32 } } }
-  func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CityBay?, frame: CityFrameState,
-              sample: CityPalette.Sample, date: Date, hitSink: CitySceneHitSink?) {
-    let byPlot = frame.vehicles.commuteByPlotID
-    guard !byPlot.isEmpty else { return }
-    let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, grade: frame.atmosphere.grade, sunPeak: frame.atmosphere.sunPeak))
-    enqueueRoadBodies(scape.sortedPlots.lazy.flatMap { byPlot[$0.id] ?? [] }, role: .commute(chasm: chasm),
-                      depth: .init(visible: plan.visibleRect, sink: hitSink), caster: caster, frame: frame, date: date, beat: frame.beat, into: &queue) }
-  func enqueueRoadBodies(_ cars: some Sequence<CityVehicle>, role: RoadBodyRole, depth: CityBodyDepth, caster: CityRenderer,
-                         frame: CityFrameState, date: Date, beat: Double, opacity: Double = 1, into queue: inout CityLiveQueue) {
-    let view = depth.viewport(role.margin), night = frame.policy.headlightLamp > 0
-    let painters = CityBodyDepth.Painters(painter: self, caster: caster)
-    for car in cars {
-      let at = CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ)
-      let scene: CitySceneEntity
-      guard view.contains(at.cityProjected) else { continue }
-      // Fired and queued alerts must remain discoverable. No model, vehicle
-      // lights, occlusion stencil or rig lookup for subpixel road traffic.
-      if let field = voxelFrame {
-        let detail = field.detail, h = car.roadStyle.height
-        switch car.roadDetail(detail) {
-        case .hidden: continue
-        case .mark:
-          let id: String, target: CityHitTarget?
-          switch role {
-          case .commute(let gap):
-            guard gap?.contains(at.cityFoot) != true else { continue }
-            id = "car-\(car.id)"; target = .commuteCar(car.id)
-          case .ambient(let gap):
-            guard !isCivicRoadPoint((at.x, at.y), chasm: gap) else { continue }
-            id = car.id; target = nil
-          case .queued: id = car.id; target = .queuedCar(car.id)
-          }
-          let tint: RGB
-          switch car.kind {
-          case .commute(let c), .queued(let c): tint = c
-          case .ambient, .pickup, .ferry: tint = cityRGB(0x9BADC0)
-          }
-          let gain = opacity * detail.opacity(height: h, seed: car.roadStyleHash)
-          let body = field.sky.surface(tint, 1).color.opacity(gain)
-          let glass = field.sky.surface(cityRGB(0x30404D), 1).color.opacity(gain)
-          let p = detail.pitch, a = at.cityProjected
-          let rect = CGRect(x: a.x - 1.5 * p, y: a.y - 1.5 * p, width: 3 * p, height: 1.5 * p)
-          let entity = depth.entity(id, at, box: CityVoxelVehicles.depthBox(for: car), bounds: rect,
-                                    visual: rect, hit: target, radius: 4)
-          queue.enqueue(entity) { ink in
-            ink.fill(Path(rect), with: .color(body), style: .init(antialiased: false))
-            ink.fill(Path(CGRect(x: rect.minX + p, y: rect.minY, width: p, height: p)),
-                     with: .color(glass), style: .init(antialiased: false))
-          }
-          if CityFrameProfiler.isEnabled { CityFrameProfiler.work.roadBodies += 1 }
-          continue
-        case .full: break
-        }
-      }
-      if case .commute(let chasm) = role {
-        guard chasm?.contains(at.cityFoot) != true else { continue }
-        // Dispatch and commuter trucks share the same visible hull and depth pass.
-        scene = depth.entity("car-\(car.id)", at, box: CityVoxelVehicles.depthBox(for: car), footOrder: true,
-                             visual: IsoProjection.bounds(car), hit: .commuteCar(car.id))
-      } else {
-        let queued: Bool
-        if case .ambient(let chasm) = role {
-          guard !isCivicRoadPoint((at.x, at.y), chasm: chasm) else { continue }; queued = false
-        } else { guard case .queued = car.kind else { continue }; queued = true }
-        let bounds = IsoProjection.bounds(car)
-        guard view.intersects(bounds) else { continue }
-        let anchor = queued ? CityWorldAnchor(x: at.x, y: at.y, z: at.z + 0.5) : at
-        scene = depth.entity(car.id, anchor, box: CityVoxelVehicles.depthBox(for: car), bounds: queued ? nil : bounds,
-                             visual: queued && depth.sink != nil ? bounds : nil, hit: queued ? .queuedCar(car.id) : nil, radius: queued ? 4 : 0)
-      }
-      let lights = car.queueLights(night: night, at: date, still: reduceMotion)
-      if CityFrameProfiler.isEnabled { CityFrameProfiler.work.roadBodies += 1 }
-      painters.paint(&queue, scene, receiver: at.z > 0 ? CityBridgeArtwork.receiverID : nil, opacity: opacity) { painter, ink in
-        painter.drawVehicle(context: &ink, car: car, headlightsOn: lights.headlights, hazardOn: lights.hazards)
-
-      }
-    } }
-  func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
-    CityVoxelWatercraft.ferryBox(center: ferry.worldPosition, angle: CityVoxelWatercraft.ferryAngle(ferry)).projectedBounds.cityInset(-1) }
-  func drawFerryFX(context: inout CityInk, lantern: CGPoint, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?, date: Date) {
-    func toot(_ progress: Double, _ intensity: Double, _ offset: CGFloat = 0) {
-      let t = reduceMotion ? 0.3 : progress, source = CGPoint(x: lantern.x + offset, y: lantern.y - 4)
-      var draw = context
-      draw.opacity *= intensity
-      for i in 0..<4 { let lag = max(0, t - Double(i) * 0.07), spread = 1.3 + lag * 3, p = CGPoint(x: source.x + Double(i - 1) * lag * 6, y: source.y - lag * 21)
-        var steam = Path()
-        CityPixelGrid.detail.addDisc(&steam, at: p, rx: spread, ry: spread, fringe: true)
-        draw.fill(steam, with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))), style: FillStyle(antialiased: false)) }
-      CityWeatherFX.drawHornSpark(context: &draw, at: source, progress: t) }
-    if let manual = CityWorldSimulation.eventProgress(since: horn, duration: 1.2, at: date) { toot(manual, 1) }
-    else if let age = celebrationElapsed, celebration > 0.12, (0..<1.25).contains(age) { if age < 0.8 { toot(age / 0.8, celebration) }
-      if age >= 0.55 { toot((age - 0.55) / 0.7, celebration, 2.5) } }
-} }

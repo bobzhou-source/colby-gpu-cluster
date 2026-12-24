@@ -795,7 +795,7 @@ enum CityVoxelBuildings {
       Self(x: x, y: y, w: w - (side ? inset : 0), d: d - (side ? 0 : inset), z: z, annexCourse: annexCourse) } }
   struct Rows: Sendable { let count, bay, head: Int
     func center(_ row: Int) -> Int { bay * row + bay * 54 / 100 } }
-  // The count pass and the painter must visit exactly the same wings, door bays and corners.
+  // The count pass and the model must visit exactly the same wings, door bays and corners.
   struct Masonry: Sendable {
     struct Hall: Sendable { let shape: HallShape, front, side: Range<Int>
       var span: RoofSpan { shape.span }
@@ -1632,8 +1632,7 @@ struct BuildingPlan: Sendable {
   struct CivicTopology: Equatable, Sendable { let archetype: CivicArchetype, landform: CivicLandform.Identity }
   struct Mass: Equatable, Sendable { let form: Form, footprint: CGRect, solids: [CityWorldBox], civicPart: CivicPart?
     init(form: Form, footprint: CGRect, solids: [CityWorldBox], civicPart: CivicPart? = nil) {
-      (self.form, self.footprint, self.solids, self.civicPart) = (form, footprint, solids, civicPart) }
-    var bounds: CityWorldBox? { BuildingPlan.envelope(solids) } }
+      (self.form, self.footprint, self.solids, self.civicPart) = (form, footprint, solids, civicPart) } }
   static func envelope(_ solids: [CityWorldBox]) -> CityWorldBox? {
     guard let first = solids.first else { return nil }
     return solids.dropFirst().reduce(first) { $0.union($1) } }
