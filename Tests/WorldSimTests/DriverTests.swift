@@ -56,7 +56,8 @@ final class DriverTests: XCTestCase {
             if !automatic { XCTAssertFalse(b.solids.uncut(near: near).isEmpty, "nothing to wait for: the test would prove nothing") }
             var t = Truth(); t.machines = [.init(id: 7, site: .busy, load: 1, residents: 9, atWork: 9, low: SIMD3(1, 1, 0), high: SIMD3(3, 3, 2))]; t.held = [.init(job: 1, machine: 7, gigabytes: 5, mine: true)]
             b.driver.tell(t); b.driver.play(.outbreak(at: SIMD3(2, 2, 0), count: 5)); wait { heard.withLock { !$0.cues.isEmpty && !$0.held.isEmpty } }
-            b.driver.hide(); heard.withLock { XCTAssertEqual($0.cues, [0], "each cue once, and nothing left to cut"); XCTAssertEqual($0.held, [0]) }
+            b.driver.hide(); _ = b.driver.census // A step under way still uses the bench.
+            heard.withLock { XCTAssertEqual($0.cues, [0], "each cue once, and nothing left to cut"); XCTAssertEqual($0.held, [0]) }
         }
     }
 
