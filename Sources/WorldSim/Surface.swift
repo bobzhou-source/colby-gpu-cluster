@@ -78,7 +78,7 @@ public final class Surface {
     /// A second surface, in use only around the regions being taken in. It gets there over many steps while everybody goes on
     /// reading the old state here; ways, floors and regions that do not fit together must never be seen.
     private lazy var draft = Surface(draftOf: self)
-    private var drafted: [Int32] = [], isDrafting = false
+    private var drafted: [Int32] = []; private(set) var isDrafting = false
     /// A question to the solids costs about as much as this many visited cells of a field: 0.83 to 0.08 µs in the real city.
     static let question = 10
 

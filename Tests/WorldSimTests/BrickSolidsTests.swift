@@ -176,6 +176,13 @@ final class BrickSolidsTests: XCTestCase {
         let old = w.revision; for k in 0..<3000 { w.apply([.put(UInt64(k), Instance(model: "b", position: SIMD3(Float(k % 20) - 10, 0, 0)))]) }
         XCTAssertTrue(w.dirty(since: old).contains { $0.low.x <= -500 && $0.high.x >= 500 }); XCTAssertLessThan(w.dirty(since: old).count, 1100) }
 
+    /// Many things moved at once at two ends of the city leave what lies between alone.
+    func testAHundredChangesAreNotTheWholeCity() { let w = SolidWorld(bake: nil); w.apply([land(12), .define("b", [Box(low: .zero, high: SIMD3(9, 9, 9), color: 0, material: .stone)])]); let old = w.revision
+        let at = (0..<200).map { k -> SIMD3<Float> in let x: Float = k % 2 == 0 ? -200 : 200; return SIMD3(x + Float(k % 10) * 2, Float(k / 10) * 2, 0) }
+        w.apply(at.enumerated().map { n, p -> SceneChange in .put(UInt64(n), Instance(model: "b", position: p)) }); let regions = w.dirty(since: old); XCTAssertLessThanOrEqual(regions.count, 64)
+        for p in at { XCTAssertTrue(regions.contains { all($0.low .<= p) && all($0.high .>= p + 0.24) }) }
+        XCTAssertLessThan(regions.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) }, 3000) }
+
     /// The renderer's own answers come from the bricks it draws. Both must agree, blows and partial repairs included.
     func testThePictureAndTheSimulationShareEveryHole() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw XCTSkip("no Metal device") }

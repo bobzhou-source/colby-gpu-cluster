@@ -90,10 +90,11 @@ final class Shape: @unchecked Sendable { // `source` and the bricks change only 
         view = View(top: top, cubes: UnsafeMutableRawPointer(q.cubes.words).assumingMemoryBound(to: UInt32.self), bricks: q.bricks.words, skins: q.skins.words, origin: SIMD3<Int32>(truncatingIfNeeded: f.origin), dims: d, across: a) }
     /// A copy that may be damaged. It shares everything until then.
     convenience init(copy s: Shape) { s.ready(); self.init(s.frame, key: s.key, s.quarry, s.slabs); quarry.gate.withLock { for i in 0..<count { view.top[i] = s.view.top[i]; quarry.holdCube(view.top[i]) } }; damaged = true; cut.pointee.store(true, ordering: .releasing) }
-    deinit { empty(); view.top.deallocate(); cut.deinitialize(count: 1); cut.deallocate() }
-    private func empty() { quarry.gate.withLock { for i in 0..<count { quarry.dropCube(view.top[i]); view.top[i] = 0 } } }
-    /// Give the bricks back until somebody asks again. Not while anybody asks, and never for a damaged copy.
-    func forget() { guard !damaged, cut.pointee.load(ordering: .relaxed) else { return }; cut.pointee.store(false, ordering: .relaxed); empty() }
+    deinit { quarry.gate.withLock { empty() }; view.top.deallocate(); cut.deinitialize(count: 1); cut.deallocate() }
+    /// Under the gate.
+    private func empty() { for i in 0..<count { quarry.dropCube(view.top[i]); view.top[i] = 0 } }
+    /// Give the bricks back until somebody asks again. Not while anybody asks, and never for a damaged copy. Somebody may be cutting them meanwhile.
+    func forget() { quarry.gate.withLock { guard !damaged, cut.pointee.load(ordering: .relaxed) else { return }; cut.pointee.store(false, ordering: .relaxed); empty() } }
     var isCut: Bool { cut.pointee.load(ordering: .acquiring) }
     @inline(__always) func ready() { if !cut.pointee.load(ordering: .acquiring) { build() } }
     @inline(never) private func build() { quarry.gate.withLock { guard !cut.pointee.load(ordering: .relaxed) else { return }; fill(slabs()); quarry.built += 1; cut.pointee.store(true, ordering: .releasing) } }
@@ -377,7 +378,11 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     /// Turn what this batch touched into a few regions.
     private func note() { guard !batch.isEmpty else { return }
-        if batch.count > 64 { batch = [batch.reduce(into: Extent()) { $0.add($1) }] }
+        // Too many: those in one square count as one, in squares as small as will do. One box around all of them could be the whole city.
+        var side: Float = 8 * texels; while batch.count > 64 { var out: [Extent] = [], at: [SIMD2<Int32>: Int] = [:]
+            for e in batch { let k = SIMD2<Int32>(simd_clamp((e.low.xy + e.high.xy) / 2 / side, SIMD2(repeating: -1e6), SIMD2(repeating: 1e6)).rounded(.down))
+                if let i = at[k] { out[i].add(e) } else { at[k] = out.count; out.append(e) } }
+            batch = out; side *= 2 }
         var out: [Extent] = []
         for var e in batch { while let k = out.firstIndex(where: { $0.meets(e) }) { e.add(out.remove(at: k)) }; out.append(e) }
         batch.removeAll(keepingCapacity: true); revision += 1

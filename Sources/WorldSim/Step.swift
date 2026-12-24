@@ -729,7 +729,8 @@ public final class CrowdWorld: Simulation {
         sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)
         let f = frame, c = f.c, room = Frame.room
-        for i in 0..<f.rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
+        // Who lies there, or is held by something, stays where he is.
+        for i in 0..<f.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.limp) && c.posture[i] != .working && c.posture[i] != .dead {
             c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; c.wish[i] = .zero; c.fear[i] = 0; c.flags[i].remove([.airborne, .stray, .fighting])
             let g = c.generation[i], away = Float(min(seconds, 60)), draw = keyed.bits(i, g, stepCount, .place)
             if seconds > 60 || f.ground.node(f.ground.cellOf(c.place[i]), c.height[i]) < 0 {

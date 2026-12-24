@@ -31,7 +31,8 @@ struct Walls {
 
     /// The ground below the edge of a piece of roof, every half unit where somebody can stand.
     private mutating func find(_ f: Frame, _ w: CrowdWorld, _ piece: Int) -> Siege {
-        let g = f.ground, home = w.roofs.home(piece), low = w.truth.machines[home].low, high = w.truth.machines[home].high, first = feet.count
+        let g = f.ground, home = w.roofs.home(piece); guard home < w.truth.machines.count else { return Siege(low: .zero, high: .zero, first: feet.count, count: 0) }
+        let low = w.truth.machines[home].low, high = w.truth.machines[home].high, first = feet.count
         let a = g.cellOf([low.x, low.y]), b = g.cellOf([high.x, high.y]); var lo = SIMD2<Float>(repeating: .infinity), hi = -lo
         func mine(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < g.width, y < g.depth else { return nil }
             let n = w.footing.highNode(y * g.width + x); return n >= 0 && w.roofs.piece(n) == piece ? n : nil }

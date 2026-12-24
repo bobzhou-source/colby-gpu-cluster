@@ -113,4 +113,16 @@ final class RefugeTests: XCTestCase {
         t.held = [.init(job: 1, machine: 6, gigabytes: 80, mine: false)]; t.waiting = [.init(job: 3, gigabytes: 160, mine: true)]
         for k in 0..<450 { for (b, w) in zip(boxes, worlds) { step(w, b, SimInput(truth: t)) }; if k % 15 == 0 { XCTAssertEqual(Set(worlds.map(\.stateHash)).count, 1, "step \(k)") } }
     }
+
+    /// A building may have a roof and no way in. Nobody is posted there, and whoever is there stays up when the others are called down.
+    func testASoldierOnTheRoofOfABuildingWithoutADoor() throws {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns; step(w, box, SimInput(truth: t))
+        var doors: [SIMD3<Float>] = [], k = -1
+        for h in 0..<40 where k < 0 { doors = [w.spots[w.staff[h].door].at]; w.sides.lookOut(w, doors); if let l = w.sides.lookouts.first(where: { Int($0.x) != h }) { k = Int(l.x) } }
+        XCTAssertGreaterThanOrEqual(k, 0); w.staff[k].door = -1
+        w.sides.lookOut(w, doors); XCTAssertFalse(w.sides.lookouts.contains { Int($0.x) == k })
+        let p = try XCTUnwrap(w.roofs.view.place(UInt16(k), 0)), i = Int(try XCTUnwrap(w.dress(w.store.spawn(.rifle, at: p.at, height: p.z))).index)
+        c.goal[i] = RoofView.goal(k); c.seat[i] = 0
+        w.sides.comeDown(w); XCTAssertTrue(c.flags[i].contains(.alive)); XCTAssertEqual(c.height[i], p.z, accuracy: 0.01)
+    }
 }

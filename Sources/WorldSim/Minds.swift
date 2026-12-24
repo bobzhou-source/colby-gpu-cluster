@@ -216,7 +216,7 @@ final class Life {
         let left = Int(c.health[i]) - damage
         if left <= 0 { fell(f, w, i, push: push); tear(f, w, i, cause, part, way, force); return }
         c.health[i] = UInt8(left)
-        if isOnWall(f, i) { drop(f, i, push); return }
+        if minds[i].act == .climb { drop(f, i, push); return }
         c.velocity[i] += push / f.traits[Int(c.kind[i].rawValue)].mass
         let living = side(f, i) != 1
         if living, part == .leftLeg || part == .rightLeg || cause == .blast { minds[i].marks |= Mind.lame }

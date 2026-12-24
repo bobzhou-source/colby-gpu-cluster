@@ -334,6 +334,27 @@ final class PathTests: XCTestCase {
         XCTAssertNil(s.difference(from: fresh))
     }
 
+    /// While a large change is taken in, somebody sent to a new place gets a way there soon, and the change is not put off for long either.
+    func testANewGoalDoesNotWaitForALargeChange() {
+        func steps(_ goals: Int) -> (change: Int, waits: [Int]) {
+            let y = Self.yard(4), s = Self.surface(y), f = Fields(surface: s), work = 2000
+            for k in 0..<6 { f.prepare(f.goal([[2 + Float(k), 2, 0]]), .person) }
+            f.refresh(y, work: .max)
+            y.put(.init(low: [1, 1, 2.2], high: [Self.side - 1, Self.side - 1, 2.4])); f.refresh(y, work: work)
+            let new = (0..<goals).map { f.goal([[2, 3 + Float($0), 0]]) }; for g in new { f.prepare(g, .person) }
+            var waits = [Int](repeating: 0, count: goals), n = 1
+            while !f.isSettled, n < 5000 { f.refresh(y, work: work); n += 1; for k in 0..<goals where waits[k] == 0 && f.isReady(new[k], .person) { waits[k] = n } }
+            // Both ways of building end in the same fields.
+            let anew = Fields(surface: Self.surface(y)); for k in 0..<goals { let g = anew.goal([[2, 3 + Float(k), 0]]); anew.prepare(g, .person); anew.refresh(y, work: .max)
+                for p in stride(from: Float(0.5), to: Self.side, by: 0.7) { for q in stride(from: Float(0.5), to: Self.side, by: 0.7) { XCTAssertEqual(f.distance(from: [p, q, 0], goal: new[k], size: .person), anew.distance(from: [p, q, 0], goal: g, size: .person)) } } }
+            return (n, waits)
+        }
+        let alone = steps(0), some = steps(3)
+        print("PATHS a large change alone \(alone.change) steps; with three new goals \(some.change), ready after \(some.waits)")
+        XCTAssertGreaterThan(alone.change, 40)
+        XCTAssertLessThan(some.waits.max()!, alone.change / 2); XCTAssertGreaterThan(some.waits.min()!, 0); XCTAssertLessThan(some.change, alone.change * 2)
+    }
+
     /// Every way is the best one by the distances the ways themselves add up to, and ways are open from both ends.
     private func fault(_ f: Fields, _ g: GoalID, _ size: SizeClass) -> String? {
         let s = f.surface, w = f.ways(g, size), c = Int(size.rawValue)

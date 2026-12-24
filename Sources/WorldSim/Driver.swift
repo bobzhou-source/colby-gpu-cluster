@@ -57,10 +57,14 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     // Only on `queue`.
     private let solids: SolidWorld
     private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0, steps = 0
+    /// A world that has not taken a step yet, so that it may take its time.
+    private var fresh = true
     /// What the ground on disk is made of, and whether ours is newer.
     private var kept: [UInt64] = [], unsaved = false
     /// Changes whose bricks are being cut elsewhere, so that no step has to. They keep their order; the picture has them already.
     private var held: [SceneChange] = []
+    /// How many of them the masons are at work for, and whether a fight was kept waiting for the masons at the last beat.
+    private var sent = 0, isFightWaiting = false
     private let cutting = OSAllocatedUnfairLock(initialState: false)
     private let glazed = OSAllocatedUnfairLock<WindowBook?>(initialState: nil); private var looked = 0
     /// How far from the place it starts at a fight looks for walls in its first moments, in units.
@@ -96,7 +100,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
     // MARK: What the app tells
 
-    public func tell(_ truth: Truth) { inbox.withLockUnchecked { $0.truth = truth } }
+    /// With the ground that goes with it, if that is another one: no step sees one without the other.
+    public func tell(_ truth: Truth, on ground: SimGround? = nil) { inbox.withLockUnchecked { $0.truth = truth; if let ground { $0.ground = ground } } }
     /// Everything solid that the app moves, in the order of its numbers, and the seconds until it gets there. What is not named is gone.
     public func drive(_ movers: [Mover], over seconds: Float) { inbox.withLockUnchecked { $0.movers = (movers, seconds) } }
     /// Who stands in the way of cars, and how the cars look that were fought over.
@@ -148,9 +153,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             // Until there is a world to act in, cues wait.
             defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = []; b.movers = nil } }
             return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers) }) else { return }
-        let begun = hooks.now(); take(mail.changes); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
+        let begun = hooks.now(), moving = mail.ground != nil && mail.ground != ground; take(mail.changes, atOnce: world == nil || moving); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         // Nobody is told of a fight before the bricks around it are there; everything else goes on meanwhile.
-        if world != nil, steps > 0, mail.truth.map({ $0.held != truth.held }) ?? false || !mail.cues.isEmpty, !isCut(mail.truth ?? truth, mail.cues) {
+        if !fresh, !moving, mail.truth.map({ $0.held != truth.held }) ?? false || !mail.cues.isEmpty, !isCut(mail.truth ?? truth, mail.cues) {
             inbox.withLockUnchecked { b in b.truth = b.truth ?? mail.truth; b.cues = mail.cues + b.cues }; (mail.truth, mail.cues) = (nil, []) }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
         if let g = mail.ground, g != ground, !solids.isEmpty { let start = hooks.now()
@@ -158,12 +163,12 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             // A city that is mostly another one is surveyed afresh.
             let changed = old.flatMap { SolidWorld.changes($0.prints, prints) }.flatMap { c in c.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) } < 0.3 * (g.high.x - g.low.x) * (g.high.y - g.low.y) ? c : nil }
             inbox.withLockUnchecked { b in b.drawn += b.panes.keys.sorted().map { .remove($0) }; b.panes = [:] }
-            world = hooks.make(solids, g, changed == nil ? nil : old?.survey, changed ?? []); cut = true
+            world = hooks.make(solids, g, changed == nil ? nil : old?.survey, changed ?? []); cut = true; fresh = true
             solids.rest() // The survey asked about every brick of the city; from here on only a few are.
             let recalled = (world as? CrowdWorld)?.recalled ?? false; kept = recalled ? old?.prints ?? [] : []; unsaved = !recalled || changed?.isEmpty == false
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
-        if let w = world as? CrowdWorld, !moveIn(w) || steps == 0 && !isCut(truth, mail.cues) {       // What was said meanwhile waits for the first step.
+        if let w = world as? CrowdWorld, !moveIn(w) || fresh && !isCut(truth, mail.cues) {       // What was said meanwhile waits for the first step.
             inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.left = b.left ?? mail.left }; return }
         if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) } }
         world.focus = mail.focus
@@ -175,7 +180,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
         for _ in 0..<burst { guard due <= now + 0.004 else { break } 
             let start = hooks.now()
-            steps += 1; solids.tick(); world.step(input); input.cues = []; finish(world)
+            steps += 1; fresh = false; solids.tick(); world.step(input); input.cues = []; finish(world)
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
@@ -195,11 +200,15 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         inbox.withLockUnchecked { $0.report.moving += (last - begun) * 1000; $0.report.piece = max($0.report.piece, piece * 1000) }
         return done
     }
-    /// Hand changes to the solids, once the bricks around them are there.
-    private func take(_ news: [SceneChange]) {
-        held += news; guard !held.isEmpty else { return }
-        if world != nil, !cutFirst({ solids.uncut(about: held) }) { return }
-        solids.apply(held); held = [] }
+    /// Hand changes to the solids, once the bricks around them are there. `atOnce`: a new city is about to be built on them.
+    private func take(_ news: [SceneChange], atOnce: Bool) {
+        held += news; let fight = isFightWaiting; isFightWaiting = false
+        if atOnce { sent = held.count } else if cutting.withLock({ $0 }) { return }
+        // What the masons were sent for goes in now, whatever has come since: news without end must not keep everything waiting.
+        if sent > 0 { solids.apply(Array(held.prefix(sent))); held.removeFirst(sent); sent = 0 }
+        // The masons take turns between news and fights.
+        guard !held.isEmpty, !fight else { return }
+        if cutFirst({ solids.uncut(about: held) }) { solids.apply(held); held = [] } else { sent = held.count } }
     /// True when nothing is left to cut. Otherwise the masons begin, and it is worth asking again at the next beat.
     private func cutFirst(_ list: () -> [SolidWorld.Uncut]) -> Bool {
         if cutting.withLock({ $0 }) { return false }
@@ -213,7 +222,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         func machine(_ id: UInt32) { if let m = truth.machines.first(where: { $0.id == id }) { add(m.low, m.high) } }
         for h in truth.held { machine(h.machine) }
         for c in cues { switch c { case let .outbreak(p, _), let .fire(p), let .crash(p), let .saucer(p), let .soldiers(p, _, _): add(p, p); case let .kaiju(id): machine(id); case .calm: break } }
-        return cutFirst { solids.uncut(near: at) } }
+        let done = cutFirst { solids.uncut(near: at) }; isFightWaiting = !done; return done }
     /// Look for the windows again when the buildings changed and somebody is about who breaks them; every ten seconds at most.
     private func glaze(_ w: CrowdWorld) {
         if let b = glazed.withLock({ b in defer { b = nil }; return b }) { w.windows.open(b) }

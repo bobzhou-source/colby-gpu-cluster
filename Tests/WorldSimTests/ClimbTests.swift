@@ -48,11 +48,54 @@ final class ClimbTests: XCTestCase {
             XCTAssertLessThan(c.height[i] - box.support([c.place[i].x, c.place[i].y, c.height[i] + 0.3]).z, 0.4, "hangs in the air") }
     }
 
+    /// One of the residents who has turned is up on his own house while it is short of people at work, climbing a step in its roof.
+    func testNobodyWhoHasTurnedIsCalledToWork() throws {
+        let box = BoxWorld(), w = world(box), c = w.store.columns; var t = town(box); let k = siege(w, box, t, 250); var found: Int?
+        for _ in 0..<2700 where found == nil { step(w, box, SimInput(truth: t)); found = (0..<w.store.rows).first { c.flags[$0].contains(.alive) && c.kind[$0] == .zombie && c.posture[$0] != .dead && c.goal[$0] == RoofView.goal(k) && w.life.minds[$0].act == .none && w.isOnRoof($0) } }
+        let i = try XCTUnwrap(found, "nobody came up"), id = w.store.id(i)
+        c.home[i] = UInt16(k); t.machines[k].atWork = 400
+        w.life.minds[i].act = .climb; w.life.minds[i].clock = 0; w.life.minds[i].target = -1; w.life.minds[i].post = [c.height[i] + 0.4, c.height[i]]; c.flags[i].insert(.limp)
+        for _ in 0..<30 { step(w, box, SimInput(truth: t)); guard w.store.contains(id) else { break }
+            XCTAssertNotEqual(c.posture[i], .working); if c.posture[i] == .working { return } }
+    }
+
+    /// The city was out of sight for a few seconds while the horde hung on the walls, one of the residents among them.
+    func testNobodyHangsOnTheWallAfterTimeIsSkipped() {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns, input = SimInput(truth: t), k = siege(w, box, t, 250); var up: [Int] = []
+        for _ in 0..<2700 where up.count < 4 { step(w, box, input); up = climbers(w).filter { c.height[$0] > w.life.minds[$0].post.y + 1.5 } }
+        XCTAssertGreaterThanOrEqual(up.count, 4); guard let first = up.first else { return }; c.home[first] = UInt16(k)
+        let ids = up.map { w.store.id($0) }; w.wake(after: 5, input: input)
+        for id in ids where w.store.contains(id) { let i = Int(id.index); XCTAssertNotEqual(c.posture[i], .working)
+            XCTAssertLessThan(c.height[i] - box.support([c.place[i].x, c.place[i].y, c.height[i] + 0.3]).z, 0.4, "hangs in the air") }
+        for _ in 0..<90 { step(w, box, input) }
+    }
+
     func testTheSameClimbOnAnyNumberOfThreads() {
         let boxes = (0..<3).map { _ in BoxWorld() }, worlds = zip(boxes, [1, 2, 4]).map { world($0, threads: $1) }, t = town(boxes[0]); var seen = 0
         for (b, w) in zip(boxes, worlds) { _ = siege(w, b, t, 150) }
         for k in 0..<900 { for (b, w) in zip(boxes, worlds) { step(w, b, SimInput(truth: t)) }; seen = max(seen, climbers(worlds[0]).count)
             if k % 30 == 0 { XCTAssertEqual(Set(worlds.map(\.stateHash)).count, 1, "step \(k)") } }
         XCTAssertGreaterThan(seen, 0)
+    }
+
+    /// The machine under siege leaves the list, together with whoever is on its roof, and comes back later.
+    func testAMachineThatIsGoneTakesItsPeopleFromTheRoof() {
+        let box = BoxWorld(), w = world(box), t = town(box), c = w.store.columns; for _ in 0..<60 { step(w, box, SimInput(truth: t)) }
+        let r = w.residency(), k = r.indices.last { r[$0].roof > 60 }!, door = w.spots[w.staff[k].door].at; var fewer = t; fewer.machines.removeLast(40 - k)
+        step(w, box, SimInput(truth: fewer, cues: [.outbreak(at: door, count: 100)])); for _ in 0..<60 { step(w, box, SimInput(truth: fewer)) }
+        XCTAssertFalse((0..<w.store.rows).contains { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && Int(c.home[$0]) >= k }, "people of a machine that is gone")
+        XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 }); step(w, box, SimInput(truth: t))
+        XCTAssertEqual(w.residency().count, 40); XCTAssertTrue(w.residency().allSatisfy { $0.residents == 400 })
+    }
+
+    /// Over a low wall one climbs with no roof and no window in mind. A round takes him off it all the same.
+    func testWhoIsHitOnALowWallFallsToo() {
+        let a = Arena(), z = a.put(.zombie, 60, 50); a.step()
+        a.life.minds[z].act = .climb; a.life.minds[z].target = -1; a.life.minds[z].post = [0.9, 0]; a.c.flags[z].insert(.limp); a.c.height[z] = 0.6
+        a.life.hurt(a.w.frame, a.w, z, 34, push: [0.1, 0], .bullet); XCTAssertFalse(a.c.flags[z].contains(.limp))
+        // He tumbles, lies a while and is up again.
+        var up: Int?; for n in 1...600 where up == nil { a.step(); if a.c.flags[z].isDisjoint(with: [.limp, .airborne]), a.c.posture[z] != .rising { up = n } }
+        XCTAssertNotNil(up, "froze: \(a.life.minds[z].act), \(a.c.posture[z])"); print("climb: on his feet after \(up ?? -1) steps"); XCTAssertLessThan(a.c.height[z], 0.1); XCTAssertNotEqual(a.c.posture[z], .dead)
+        XCTAssertNotEqual(a.life.minds[z].act, .climb)
     }
 }

@@ -218,7 +218,7 @@ extension Life {
     }
 
     /// A round in the flesh. The horde feels little: only the head stops it at once, but arms and legs come off.
-    private func pierce(_ f: Frame, _ w: CrowdWorld, _ j: Int, _ damage: Float, at p: SIMD3<Float>, _ v: SIMD3<Float>) {
+    func pierce(_ f: Frame, _ w: CrowdWorld, _ j: Int, _ damage: Float, at p: SIMD3<Float>, _ v: SIMD3<Float>) {
         let way = simd_normalize(SIMD2(v.x, v.y) + SIMD2(1e-6, 0)), part = part(f, j, at: p, way), dead = side(f, j) == 1; var share: Float
         switch part {
         case nil, .waist: share = dead ? Self.trunk : 1
@@ -230,7 +230,8 @@ extension Life {
         hurt(f, w, j, Int(damage * share), push: way * (0.011 * damage), .bullet, at: p, along: along, part: part)
         guard loose, f.c.posture[j] != .dead, let part, part != .head else { return }
         sever(f, w, j, part, along * 1.6 + SIMD3(0, 0, 0.7))
-        letGo(f, j); reel(f, j, 14)
+        // Who rides a car or hangs in a window is held by it, and reels when it lets go.
+        if minds[j].act != .mount, minds[j].act != .hauled { letGo(f, j); reel(f, j, 14) }
     }
 
     /// For what is only looked at: dropped early in a busy step, so that what matters still finds room.

@@ -56,6 +56,17 @@ final class WeaponTests: XCTestCase {
         XCTAssertEqual(a.c.posture[z], .dead, "a round through the hole and the head")
     }
 
+    /// A car and a window keep those who ride it or hang in it, also when an arm comes off.
+    func testALostArmDoesNotTakeAnybodyOffACarOrOutOfAWindow() {
+        let a = Arena(); let all = (0..<40).map { a.put(.zombie, 50 + Float($0 % 8) * 2, 40 + Float($0 / 8) * 2) }; a.step(); let f = a.w.frame; var lost = 0
+        for (n, z) in all.enumerated() { let act: Act = n % 2 == 0 ? .mount : .hauled, face = f.facing(z), p = a.c.place[z] + SIMD2(-face.y, face.x) * 0.12
+            a.life.minds[z].act = act; a.life.minds[z].marks = 0
+            a.life.pierce(f, a.w, z, 100, at: [p.x, p.y, a.c.height[z] + 0.37], SIMD3(face.x, face.y, 0) * 40)
+            guard a.c.posture[z] != .dead else { continue }
+            if a.life.minds[z].marks != 0 { lost += 1 }; XCTAssertEqual(a.life.minds[z].act, act) }
+        XCTAssertGreaterThan(lost, 5)
+    }
+
     func testARoundHitsTheFirstBodyInItsWay() {
         let a = Arena(), near = a.put(.zombie, 52, 50), far = a.put(.zombie, 53, 50); a.step()
         a.shoot(from: [51, a.c.place[near].y, 0.4], at: [a.c.place[near].x, a.c.place[near].y, 0.4]); a.step()
@@ -321,6 +332,13 @@ final class SquadTests: XCTestCase {
         b.step(5); b.put(.zombie, 80, 50); b.step(60)
         for k in 0..<6 { b.put(.rifle, 49, 48 + Float(k), side: 2) }
         b.step(60); XCTAssertGreaterThan(b.life.squads[0].moves, 0, "shot at from behind and stayed")
+    }
+
+    /// The count of moves begins again after the last number there is.
+    func testASquadMayMoveMoreOftenThanItsCounterCounts() {
+        let a = Arena(); for k in 0..<6 { a.put(.rifle, 60, 48 + Float(k) * 0.6) }; a.step(5); for s in 0..<a.life.squadCount { a.life.squads[s].moves = .max }
+        for k in 0..<150 { a.put(.zombie, 70 + Float(k % 10) * 0.5, 44 + Float(k / 10) * 0.7) }
+        a.step(300); XCTAssertLessThan(a.life.squads[0].moves, 100, "nobody moved, or nothing was counted")
     }
 
     func testCiviliansRunFromTheShooting() {

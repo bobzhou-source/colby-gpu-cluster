@@ -15,8 +15,8 @@ final class DriverTests: XCTestCase {
         func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int { 0 }
         func wake(after seconds: Double, input: SimInput) { woken.append(seconds); step(input) }
     }
-    private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
-        init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
+    private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!, beat: (() -> Void)?
+        init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in beat?(); return automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
             h.make = { [unowned self] _, _, _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
             driver.post(Self.scene, whole: true); driver.settle(on: .init(low: .zero, high: SIMD2(8, 8), streets: [])) }
         static let scene: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: 8, heights: .init(repeating: 0, count: 64), paint: .init(repeating: 0, count: 64), water: .init(repeating: -9999, count: 64)),
@@ -112,11 +112,38 @@ final class DriverTests: XCTestCase {
         let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
+    /// Another new model of another shape at every beat, whether it takes a step or not: what came before goes in all the same, and a fight begins.
+    func testNewsWithoutEndHoldsNothingBack() {
+        let b = Bench(automatic: true), solids = b.solids; var k: UInt64 = 0, before: Int?, first: Int?, played: Int?
+        b.world.told = { [unowned b] input in let step = b.world.steps
+            if before == nil { before = solids.count; b.driver.play(.fire(at: SIMD3(2, 2, 0))) }
+            if first == nil, solids.count > before! { first = step }; if played == nil, !input.cues.isEmpty { played = step }
+            if b.beat == nil { b.beat = { [unowned b] in k += 1; b.driver.post([.define("n\(k)", [Box(low: .zero, high: SIMD3(20, 20, 20 + Float(k)), color: 0, material: .stone)]), .put(100 + k, Instance(model: "n\(k)", position: SIMD3(1, 1, 3)))]) } } }
+        b.driver.show(); usleep(2_000_000); b.driver.hide(); _ = b.driver.census
+        print("driver: \(k) models, the first in at step \(first ?? -1), the fire at step \(played ?? -1)")
+        XCTAssertGreaterThan(k, 5); XCTAssertNotNil(first, "no change ever arrived"); XCTAssertNotNil(played, "the fire never began")
+    }
+
     /// A step that takes a tenth of a second must not hold up whoever draws.
     func testASlowStepNeverHoldsUpAFrame() {
         let b = Bench(automatic: true); b.world.takes = 0.1; b.driver.show(); let end = ProcessInfo.processInfo.systemUptime + 1.2; var worst = 0.0, frames = 0
         while ProcessInfo.processInfo.systemUptime < end { let t = ProcessInfo.processInfo.systemUptime; b.driver.post([.sky(Sky())]); _ = b.driver.drain(); b.driver.tell(Truth()); b.driver.look(at: nil); worst = max(worst, ProcessInfo.processInfo.systemUptime - t); frames += 1; usleep(2000) }
         b.driver.hide(); usleep(250_000); let n = b.world.steps; usleep(200_000)
         print("driver: \(n) slow steps, \(frames) frames, worst wait \(worst * 1000) ms"); XCTAssertGreaterThan(n, 4); XCTAssertEqual(b.world.steps, n); XCTAssertLessThan(worst, 0.05)
+    }
+
+    /// A host joins while its jobs change too: the new world stands on the new houses and never hears of the old list.
+    func testANewGroundBeginsWithTheNewHousesAndTheNewList() {
+        let log = OSAllocatedUnfairLock(initialState: (made: [Bool](), steps: 0, counts: [Int]())), solids = SolidWorld(), new = SIMD3<Float>(4, 2, 1)
+        var h = SimDriver.Hooks(now: { ProcessInfo.processInfo.systemUptime }, show: { _, _, _ in })
+        h.make = { s, _, _, _ in log.withLock { $0.made.append(s.isSolid(new)) }; let w = Dummy()
+            w.told = { input in log.withLock { $0.steps += 1; if $0.made.count == 2 { $0.counts.append(input.truth.machines.count) } } }; return w }
+        let d = SimDriver(h, solids: solids, automatic: true); func wait(_ done: () -> Bool) { for _ in 0..<400 where !done() { usleep(10_000) } }
+        func truth(_ n: Int) -> Truth { var t = Truth(); t.machines = (0..<n).map { .init(id: UInt32($0), site: .busy, load: 1, residents: 9, atWork: 9, low: SIMD3(1, 1, 0), high: SIMD3(3, 3, 2)) }
+            t.held = [.init(job: UInt64(n), machine: UInt32(n - 1), gigabytes: 5, mine: true)]; return t }
+        d.post(Bench.scene, whole: true); d.tell(truth(1), on: .init(low: .zero, high: SIMD2(8, 8), streets: [])); d.show(); wait { log.withLock { $0.steps > 2 } }
+        d.post([.define("other", [Box(low: .zero, high: SIMD3(72, 72, 72), color: 0, material: .wood)]), .put(3, Instance(model: "other", position: SIMD3(3, 1, 0)))])
+        d.tell(truth(2), on: .init(low: .zero, high: SIMD2(8, 8), streets: [SIMD3(0, 0, 0)])); wait { log.withLock { $0.counts.count > 5 } }; d.hide()
+        log.withLock { XCTAssertEqual($0.made, [false, true], "built on the old houses"); XCTAssertGreaterThan($0.counts.count, 5); XCTAssertEqual(Set($0.counts), [2], "the old list") }
     }
 }
