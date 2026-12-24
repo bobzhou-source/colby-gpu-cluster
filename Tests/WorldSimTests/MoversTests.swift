@@ -65,6 +65,25 @@ final class MoversTests: XCTestCase {
         XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)
     }
 
+    /// Somebody stands beside the nose of a truck and cannot get further away, as between it and a wall. The driver waits, then creeps past.
+    func testATruckThatHasWaitedCreepsPastSomebodyBesideIt() {
+        let w = field(), t = Truth(), c = w.store.columns; var x: Float = 36, most = 0; w.spawn(.civilian, near: [44, 23.8, 0], spread: 0.05)
+        let i = (0..<w.store.rows).first { c.flags[$0].contains(.alive) }!
+        for n in 0..<900 { c.place[i] = [44, 23.8]; c.velocity[i] = .zero
+            if n % 3 == 0 { if !w.movers.bodies[0].isBlocked { x = min(60, x + 0.25) }; w.drive([car(1, [x, 23, 0], [1, 0], .truck)], over: 0.1) }
+            w.step(SimInput(truth: t)); most = max(most, inside(w)) }
+        XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)
+    }
+
+    /// A car has been standing for a while, at a light, when people begin to pass in front and do not stop. They let it go as well.
+    func testPeopleMakeWayForACarThatHadBeenStanding() {
+        let w = field(), t = Truth(); var x: Float = 36, most = 0
+        for n in 0..<2700 { if n >= 240, n % 60 == 0 { w.spawn(.civilian, near: [44.5, 23, 0], spread: 1) }
+            if n % 3 == 0 { if n < 60 || n >= 300 && !w.movers.bodies[0].isBlocked { x = min(n < 60 ? 41 : 60, x + 0.25) }; w.drive([car([x, 23, 0])], over: 0.1) }
+            w.step(SimInput(truth: t)); most = max(most, inside(w)) }
+        XCTAssertGreaterThan(x, 50); XCTAssertEqual(most, 0)
+    }
+
     func testARoundStopsAtATruckAndGoesThroughAWindow() {
         let w = field(), t = Truth(); w.spawn(.zombie, near: [44, 23, 0], spread: 0.05); w.drive([car(1, [42, 23, 0], [0, 1], .truck, still: true)], over: 0.1); w.step(SimInput(truth: t))
         func shoot(_ z: Float) { w.life.rounds[w.life.roundCount] = Round(x: 40, y: 23, z: z, vx: Arm.speed, vy: 0, vz: 0, owner: 1999, generation: 99, force: 1, life: 14, damage: 100, side: 0, fresh: 1); w.life.roundCount += 1 }

@@ -9,10 +9,10 @@ import simd
 /// The real city with its traffic and its people in one space.
 @MainActor final class OneSpaceCityTests: XCTestCase {
     /// The city as the app runs it, with a clock turned by hand: traffic hears where people stand, people hear where the cars are.
-    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot; var sample: CityPalette.Sample
+    private final class City { let scape: CityScape, paths: CitySceneStaticPaths, old = CityWorldSimulation(), start: Date, snapshot: ClusterSnapshot, isLive: Bool; var sample: CityPalette.Sample
         let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, storm = false
         var life: SimDriver { feeder.life }
-        @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
+        @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now); isLive = live != nil
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt + (Double(ProcessInfo.processInfo.environment["CGC_ONE_START"] ?? "") ?? 0); sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
             feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         @MainActor func frame() -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, moodOverride: storm ? old.mood.withWeatherTier(.storm) : nil, sample: sample, fantasyShowcase: showcase, demo: true) }
@@ -74,8 +74,9 @@ import simd
         let news = "ONE ten minutes: \(cars.count) cars went \(went), \(free) with nobody about, waited at most \(waited) s for people \(causes), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)"; print(news)
         let waits = most.values.sorted { ($0.looks, $0.text) > ($1.looks, $1.text) }; print("ONE held by people: \(stuck) stands in \(looks) looks of cars on their way, \(idle) of cars that never drove; over 60 s \(waits.filter { $0.looks > 180 }.count) cars; longest \(waits.prefix(8).map { "\($0.looks / 3) s \($0.text)" })")
         // Not a share of the free distance alone: that punishes traffic for flowing better with nobody about. So half of it, and a floor
-        // 10 % below the 22007 that the cars of eb9d816 drove among the same people (the fixture city). On average no more than 18 cars may be held.
-        XCTAssertGreaterThan(went, free * 0.5, news); XCTAssertGreaterThan(went, 22_007 * 0.9, news); XCTAssertLessThanOrEqual(Double(stuck) / Double(looks), 18, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
+        // 10 % below the 22007 that the cars of eb9d816 drove among the same people. That floor is a number of the fixture city: a live one has
+        // other cars and other ways, and its cars drive less than the fixture's even with nobody about. On average no more than 18 cars may be held.
+        XCTAssertGreaterThan(went, free * 0.5, news); if !city.isLive { XCTAssertGreaterThan(went, 22_007 * 0.9, news) }; XCTAssertLessThanOrEqual(Double(stuck) / Double(looks), 18, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
         // What it costs: in turns of a second with everything that moves and without, first on an ordinary day, then with a horde about.
         for horde in [0, 300] { var ms: [[Double]] = [[], []]
             for k in 0..<horde { let s = ground.streets[k % ground.streets.count]; w.spawn(.zombie, near: s, spread: 8) }
