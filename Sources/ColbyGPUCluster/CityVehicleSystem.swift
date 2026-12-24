@@ -1908,9 +1908,11 @@ struct Lane: Sendable { static let maxYawRate: CGFloat = 2.4
       if dir != natural { yaw = atan2(dir.dy, dir.dx) }
       speed = finished || shift ? 0 : moved / dt
     } }
-  /// Straight back, as far as this stretch goes.
+  /// Back the way it came.
   mutating func backUp(_ travel: CGFloat) { speed = 0
-    guard yaw == nil, lane.curvature == 0, s > travel, distance > travel else { return }
+    guard yaw == nil, distance > travel else { return }
+    if s <= travel { guard edge > 0, path.edges[edge - 1].reversing == lane.reversing, path.edges[edge - 1].tangent(path.edges[edge - 1].length).dot(lane.tangent(0)) > 0.999 else { return }
+      edge -= 1; s += lane.length }
     (s, distance) = (s - travel, distance - travel) }
   mutating func advance(toward limit: CityTrafficControl.Limit, dt: TimeInterval, grip: CGFloat = 1) {
     let t = CGFloat(dt), next = min(limit.gap / t, max(speed - 9 * t * grip, min(limit.speed * grip.squareRoot(), speed + 2.4 * t * grip)))
@@ -2457,18 +2459,27 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
       } while gap > 0
       limits[i].stop(gap) }
   }
-  /// A turn can need the corner where someone stands on the straight. Whoever is there holds back, or backs up.
+  /// A turn can need the corner where someone stands who has no right of way. Whoever is there holds back, or backs up, and so do those close behind.
+  /// Two that stand in each other's way do the same: the one that has waited long enough goes first, the later of two such cars makes room.
   private func makeRoomForTurns(_ cars: [Locomotion.Lane], _ limits: inout [Limit], _ nearby: WorldSpace) {
-    let stride: CGFloat = 0.2
+    let stride: CGFloat = 0.2, still: CGFloat = 0.08; var backing: [Int] = []
     for (i, car) in cars.enumerated() where limits[i].committed || limits[i].patient {
-      var d = stride
+      let here = (nearby.positions[i], limits[i].heading); var d = stride
       while d < min(2 * car.style.length, car.roadGap) { let q = car.pose(d); d += stride
-        guard car.lane.curvature != 0 || q.1.dot(limits[i].heading) < 0.999 else { continue }
+        guard car.lane.curvature != 0 || q.1.dot(here.1) < 0.999 else { continue }
         _ = nearby.contains(near: q.0, radius: 4) { j in let other = cars[j], h = limits[j].heading, p = nearby.positions[j]
-          guard j != i, !limits[j].committed || limits[i].patient, other.lane.curvature == 0, !other.lane.reversing, q.1.dot(h) < 0.92 else { return false }
-          if car.hits(q, other, (p.cityShift(h, Self.noseGap), h)) { limits[j].backing = other.speed < 0.08; limits[j].stop(0) }
-          else if car.hits(q, other, (p.cityShift(h, Self.noseGap + Self.stopBarWidth), h)) { limits[j].stop(0) }
+          guard j != i, !limits[j].backing, !other.lane.reversing, q.1.dot(h) < 0.92, car.hits(q, other, (p.cityShift(h, Self.noseGap + Self.stopBarWidth), h)) else { return false }
+          let first = limits[i].committed && !limits[j].committed
+          guard first || car.speed < still && other.speed < still && limits[i].patient && (i < j || !limits[j].patient)
+            && other.hits(other.pose(Self.noseGap), car, here) else { return false }
+          limits[j].stop(0)
+          if other.speed < still, car.hits(q, other, (p.cityShift(h, Self.noseGap), h)) { limits[j].backing = true; backing.append(j) }
           return false } } }
+    while let j = backing.popLast() { let h = limits[j].heading, p = nearby.positions[j]
+      _ = nearby.contains(near: p, radius: 4) { k in let h2 = limits[k].heading
+        if k != j, !limits[k].backing, cars[k].speed < still, h.dot(h2) > 0.92, cars[j].hits((p.cityShift(h, -Self.noseGap), h), cars[k], (nearby.positions[k], h2)) {
+          limits[k].stop(0); limits[k].backing = true; backing.append(k) }
+        return false } }
   }
   /// The junctions a car takes in one go from a stop line, with the way to each: those too close together to stop between.
   /// Nil while one of them, or the room behind the last, is taken.
