@@ -41,7 +41,7 @@ import simd
         @MainActor var residents: [Int] { world.residency().map(\.residents) }
         @MainActor func isTold() -> Bool { let c = world.truth; return c.machines.indices.allSatisfy { $0 < residents.count && residents[$0] == c.machines[$0].residents } } }
 
-    func testAMeteorStrikesOnceWhereAndWhenItIsDrawnToLand() throws { let city = try City(); city.run(6); let before = city.life.report.population
+    func testAMeteorStrikesOnceWhereAndWhenItIsDrawnToLand() throws { let city = try City(); city.run(6); let before = city.life.report().population
         guard city.launch() else { return XCTFail("nothing falls") }
         let truth = city.world.truth.machines.map(\.residents); city.run(4)
         print("DISASTER landed \(city.landed), blows \(city.blows), \(city.world.life.tally)")
@@ -49,7 +49,7 @@ import simd
         for (l, b) in zip(city.landed, city.blows) { XCTAssertLessThan(simd_distance(l.site, b.at), 0.01); XCTAssertEqual(l.t, b.t, accuracy: 0.07) }
         XCTAssertEqual(city.world.perils.count, CityEngineFeed.perils(city.input()).filter { if case .meteor = $0.kind { false } else { true } }.count)
         city.run(10); XCTAssertEqual(city.blows.count, city.landed.count, "it struck again")
-        city.run(90); XCTAssertTrue(city.isTold()); XCTAssertEqual(city.world.truth.machines.map(\.residents), truth); print("DISASTER people \(before) -> \(city.life.report.population), \(city.world.life.tally)")
+        city.run(90); XCTAssertTrue(city.isTold()); XCTAssertEqual(city.world.truth.machines.map(\.residents), truth); print("DISASTER people \(before) -> \(city.life.report().population), \(city.world.life.tally)")
         XCTAssertEqual(city.world.life.tally.horde, 0); let c = city.world.store.columns; XCTAssertFalse((0..<city.world.store.rows).contains { c.flags[$0].contains(.alive) && c.posture[$0] == .dead }, "somebody never rose")
         // With reduced motion nobody is told of anything.
         city.isCalm = true; XCTAssertTrue(CityEngineFeed.perils(city.input()).isEmpty) }
