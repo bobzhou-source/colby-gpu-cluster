@@ -475,7 +475,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       s.joint(.init(-10, y, 1, 4, 3, 3, pants), .init(-15, y, 1, 4, 3, 3, pants), .init(-17, y, 1, 2, 3, 4, Self.ink))
       s.joint(.init(5, reach, 8, 4, 2, 3, jacket), .init(0, reach, 8, 4, 2, 2, sick && k == 1 ? flesh : jacket), .init(-2, reach, 8, 2, 2, 2, flesh)) }
     if hazmat { s.box(8, -3, 1, 6, 6, 5, jacket); if !front { s.joint(.init(10, -2, 3, 4, 4, 4, 0x14283C), .init(11, -2, 6, 2, 2, 1, 0x8ADDDC)) }
-      s.joint(.init(-5, 5, 0, 6, 4, 1, 0x569F90), .init(-6, 6, 1, 5, 2, 2, 0xAFBCC6, .metal), .init(-1, 6, 1, 1, 2, 2, Self.ink), .init(2, 7, 0, 2, 2, 1, 0x73C9B5)); return }
+      s.joint(.init(-5, 5, 0, 6, 4, 1, 0x569F90), .init(-1, 6, 1, 1, 2, 2, Self.ink), .init(2, 7, 0, 2, 2, 1, 0x73C9B5)); s.box(-6, 6, 1, 5, 2, 2, 0xAFBCC6, material: .metal); return }
     if front { s.joint(.init(8, -3, 1, 6, 6, 3, flesh), .init(8, -3, 4, 6, 6, 3, locks)) } else { s.joint(.init(8, -3, 1, 6, 6, 5, flesh), .init(11, -3, 5, 3, 6, 2, locks)) }
     if soldier { s.joint(.init(-6, 9, 0, 15, 2, 1, Self.ink), .init(-7, 8, 0, 6, 3, 2, 0x344350), .init(1, 7, 0, 2, 2, 2, Self.ink))
       s.joint(.init(12, -12, 0, 7, 7, 1, 0x2B392C), .init(13, -11, 1, 5, 5, 3, 0x657B46)); if !front { s.box(2, -2, 6, 2, 4, 1, 0x86905C) }
