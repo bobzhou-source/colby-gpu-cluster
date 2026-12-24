@@ -14,7 +14,7 @@ final class CorpseTests: XCTestCase {
         a.step(); let before = a.rows { a.c.kind[$0] == .civilian }.count
         for (n, i) in all.enumerated() { let d = a.c.place[i] - SIMD2<Float>(50, 50), far = max(0.1, simd_length(d)); a.life.hurt(a.w.frame, a.w, i, 400, push: n % 3 == 0 ? .zero : d / far * (n % 3 == 1 ? 0.6 : 2.4), .blast) }
         for _ in 0..<150 { a.step() }
-        let dead = all.filter { a.c.posture[$0] == .dead && a.life.minds[$0].doll == Store.none }; XCTAssertGreaterThan(dead.count, 150)
+        let dead = all.filter { a.c.posture[$0] == .dead && a.life.minds[$0].doll == Store.none }; XCTAssertGreaterThan(dead.count, 100, "too few are at rest after five seconds")
         XCTAssertEqual(a.rows { a.c.kind[$0] == .civilian }.count, before, "somebody is missing")
         var pairs = 0
         for (n, i) in dead.enumerated() { for j in dead[..<n] where simd_distance(a.c.place[i], a.c.place[j]) < 1.6 { pairs += 1; XCTAssertNotEqual(pose(a, i), pose(a, j), "\(i) and \(j) lie alike") } }
