@@ -710,7 +710,7 @@ public final class CrowdWorld: Simulation {
     public func drive(_ list: [Mover], over seconds: Float) { movers.tell(list, steps: Int((seconds / Frame.dt).rounded(.up))) }
     public var road: RoadNews { movers.news(perils) }
     /// Everything that falls, burns or hovers right now. What is not named is gone.
-    public func warn(_ list: [Peril]) { perils.tell(list) }
+    public func warn(_ list: [Peril]) { perils.tell(list, stepCount) }
 
     /// Computed when asked for. Covers every column that shapes the future.
     public var stateHash: UInt64 {

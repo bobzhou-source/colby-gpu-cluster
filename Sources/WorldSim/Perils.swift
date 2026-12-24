@@ -26,8 +26,11 @@ final class Perils {
     static let gust: Float = 1.8, force: Float = 4
     /// Up and outwards in the light of the saucer.
     static let lift: Float = 3, swirl: Float = 0.9
+    /// A saucer that stays in one place frightens for so many steps; then the city has got used to it, and its light leaves people alone.
+    static let novelty: UInt64 = 1200, still: Float = 3
     private let list: UnsafeMutablePointer<Peril>
     private(set) var count = 0
+    private var hovering: (at: SIMD3<Float>, since: UInt64)?
     private var falling: [Peril] = [], landed: [Peril] = [], low = SIMD2<Float>.zero, high = SIMD2<Float>.zero
     init() { list = .allocate(capacity: Self.most) }
     deinit { list.deallocate() }
@@ -53,12 +56,15 @@ final class Perils {
         }
     }
 
-    func tell(_ told: [Peril]) {
+    func tell(_ told: [Peril], _ step: UInt64) {
         guard !told.isEmpty || count > 0 || !falling.isEmpty else { return }
         landed += told.filter { p in p.kind == .meteor(landed: true) && falling.contains { $0.id == p.id } }
         falling = told.filter { $0.kind == .meteor(landed: false) }; count = 0
         (low, high) = (SIMD2(repeating: .infinity), SIMD2(repeating: -.infinity))
-        for p in told where p.kind != .meteor(landed: true) && count < Self.most { (list + count).initialize(to: p); count += 1
+        for p in told where p.kind != .meteor(landed: true) && count < Self.most {
+            if case .saucer = p.kind {
+                if let h = hovering, simd_distance(h.at, p.at) < Self.still { if step &- h.since > Self.novelty { continue } } else { hovering = (p.at, step) } }
+            (list + count).initialize(to: p); count += 1
             let r = p.clear * Dread.faint / Dread.heard, q = SIMD2(p.at.x, p.at.y); low = simd_min(low, q - r); high = simd_max(high, q + r) }
     }
     /// Nobody looked: what was in the air then is over, and what still is will be told of again.
