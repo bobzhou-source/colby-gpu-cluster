@@ -248,6 +248,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   let gait: CityFootfall?
   private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold, hazmat, elevatedAim: Bool
   private let remains: CityAgentFrame.Remains?
+  /// Stretched out in pieces for a pose of its own, on its front or on its back. Nil: the one fixed way to lie.
+  private(set) var onFront: Bool?
   private let laborTeam, laborCarry: UInt8, seniority: Int
   private static let laborColors: [UInt32] = [0xE85D5D, 0xF2994A, 0xF2C94C, 0xA3D65C, 0x4CBF73, 0x3CC8C8,
     0x4FA3F7, 0x6C7CF5, 0xA368F0, 0xE06BD0, 0xD9D9D9, 0xC08A5B]
@@ -326,17 +328,18 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     (aiming, scaffold, hazmat, elevatedAim) = (false, false, false, false)
     (laborTeam, laborCarry, seniority) = (0, 0, -1) }
   /// One figure of the simulated crowd, `frame` of `frames` through its cycle: no weather, no clock.
-  init(crowd role: AgentArchetype, _ state: AgentState, seed: Int, frame: Int = 0, of frames: Int = 1, duty: CityResponse? = nil, hazmat: Bool = false, aiming: Bool = false, remains: CityAgentFrame.Remains? = nil) {
+  init(crowd role: AgentArchetype, _ state: AgentState, seed: Int, frame: Int = 0, of frames: Int = 1, duty: CityResponse? = nil, hazmat: Bool = false, aiming: Bool = false, remains: CityAgentFrame.Remains? = nil, onFront: Bool? = nil) {
     (self.role, self.state, angle, variant, lantern, dress) = (role, state, 0, seed & (role == .corgi ? 1 : 15), false, nil)
     (self.duty, self.hazmat, self.aiming, self.remains, strain) = (duty, hazmat, aiming, remains, state == .shambleZombie ? .outbreak : nil)
     (seatTop, oarGripX, scaffold, elevatedAim) = (nil, nil, false, false)
     (laborTeam, laborCarry, seniority) = (0, 0, -1)
     let pace: CityFootfall.Pace? = role == .corgi || remains != nil ? nil : state == .walk ? .walk : state == .sprintPanic ? .run : nil
+    self.onFront = onFront
     gait = pace.map { CityFootfall($0, seed: seed, distance: CityFootfall.cycleLength($0, seed: seed) * CGFloat(frame) / CGFloat(frames), strength: 1) }
     beat = gait?.phase ?? frame & 3 }
   /// The colours that are cloth, for whoever dyes it.
   var cloth: (coat: Set<UInt32>, trousers: Set<UInt32>) { ([coat, Self.shade(coat), Self.tint(coat)], [0x343951, 0x47506C]) }
-  var key: String { if let remains { return "fallen:\(remains.rawValue):\(variant):\(strain != nil ? "infected" : hazmat ? "suit" : duty?.rawValue ?? "civilian")" }
+  var key: String { if let remains { return "\(onFront.map { $0 ? "laid.front" : "laid.back" } ?? "fallen"):\(remains.rawValue):\(variant):\(strain != nil ? "infected" : hazmat ? "suit" : duty?.rawValue ?? "civilian")" }
     let frame = gait.map { 8 + $0.key } ?? beat
     let pose = "actor:\(role.rawValue):\(variant):\(state.rawValue):\(frame):\(lantern ? 1 : 0)"
     if let dress { return "care:\(role.rawValue):\(variant):\(frame):\(dress.key)" }
@@ -382,7 +385,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     return Scale.humanHeightTexels - 15 + bob + jump - (infected ? 1 : 0) }
   private var headZ: Int { waist + joints.neck - (state == .huddleWalk ? 2 : 0) }
   /// Belt, neck and lean of the chest, where a body can come apart. Somebody lying has no belt height.
-  var cuts: SIMD3<Float>? { role == .corgi ? nil : remains != nil ? [-1, 7, 0] : [Float(waist), Float(headZ), Float(lean)] }
+  var cuts: SIMD3<Float>? { role == .corgi ? nil : remains != nil ? [onFront == nil ? -1 : -2, 7, 0] : [Float(waist), Float(headZ), Float(lean)] }
   /// The dark patch under the fallen. The crowd bleeds for itself.
   static let stains: Set<UInt32> = [0x202E20, 0x61232B, shade(0x202E20), shade(0x61232B)]
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
@@ -462,7 +465,23 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let satchel: VoxelKit = [.init(-3, 3, -2, 3, 2, 3, 0xC9772F), .init(-3, 3, 0, 3, 2, 1, shade(0xC9772F))]
   private static let stole: VoxelKit = [.init(-2, -3, 7, 4, 6, 1, gold), .init(-3, -2, 4, 1, 4, 4, gold)]
   // Local spine follows +X. Ground marks, gear and limbs share the same depth raster.
+  /// Stretched out in pieces, a gap at every joint, for `CorpsePose` to lay down: the same body as `fallen`, on its back or on its front.
+  /// Where each piece must be is written there. What lies loose beside the body keeps to |y| > 4.4.
+  private func stretched(_ s: inout Voxels, front: Bool) {
+    let sick = strain != nil, soldier = duty == .military && !hazmat, jacket: UInt32 = sick ? 0x555942 : coat, flesh: UInt32 = sick ? 0x91A461 : skin
+    let pants: UInt32 = soldier || hazmat ? Self.shade(jacket) : sick ? 0x343B35 : 0x384F71, top: UInt32 = soldier ? 0x333C2D : Self.tint(jacket), locks: UInt32 = sick ? 0x363B2D : hair
+    s.joint(.init(-5, -3, 1, 3, 6, 3, pants), .init(-1, -3, 1, 8, 7, 5, jacket), .init(1, -2, 5, 5, 5, 2, top))
+    for k in [-1, 1] { let y = k * 2 - 1, reach = k > 0 ? 5 : -7
+      s.joint(.init(-10, y, 1, 4, 3, 3, pants), .init(-15, y, 1, 4, 3, 3, pants), .init(-17, y, 1, 2, 3, 4, Self.ink))
+      s.joint(.init(5, reach, 8, 4, 2, 3, jacket), .init(0, reach, 8, 4, 2, 2, sick && k == 1 ? flesh : jacket), .init(-2, reach, 8, 2, 2, 2, flesh)) }
+    if hazmat { s.box(8, -3, 1, 6, 6, 5, jacket); if !front { s.joint(.init(10, -2, 3, 4, 4, 4, 0x14283C), .init(11, -2, 6, 2, 2, 1, 0x8ADDDC)) }
+      s.joint(.init(-5, 5, 0, 6, 4, 1, 0x569F90), .init(-6, 6, 1, 5, 2, 2, 0xAFBCC6, .metal), .init(-1, 6, 1, 1, 2, 2, Self.ink), .init(2, 7, 0, 2, 2, 1, 0x73C9B5)); return }
+    if front { s.joint(.init(8, -3, 1, 6, 6, 3, flesh), .init(8, -3, 4, 6, 6, 3, locks)) } else { s.joint(.init(8, -3, 1, 6, 6, 5, flesh), .init(11, -3, 5, 3, 6, 2, locks)) }
+    if soldier { s.joint(.init(-6, 9, 0, 15, 2, 1, Self.ink), .init(-7, 8, 0, 6, 3, 2, 0x344350), .init(1, 7, 0, 2, 2, 2, Self.ink))
+      s.joint(.init(12, -12, 0, 7, 7, 1, 0x2B392C), .init(13, -11, 1, 5, 5, 3, 0x657B46)); if !front { s.box(2, -2, 6, 2, 4, 1, 0x86905C) }
+    } else if !sick { s.joint(.init(-7, 6, 0, 5, 4, 3, Self.leather), .init(-6, 7, 3, 3, 2, 1, 0xCD9763)) } }
   private func fallen(_ s: inout Voxels) {
+    if let onFront { stretched(&s, front: onFront); return }
     let sick = strain != nil, soldier = duty == .military && !hazmat, side = variant & 1 == 0 ? 1 : -1, bend = 1 + (variant >> 1 & 3)
     let stain: UInt32 = sick ? 0x202E20 : 0x61232B, bone: UInt32 = 0xC9BE9F, cloth: UInt32 = sick ? 0x555942 : coat
     if remains == .carried {

@@ -59,6 +59,32 @@ extension Life {
         freshCount = 0
     }
 
+    @inline(__always) static func heading(_ v: SIMD2<Float>) -> UInt16 { UInt16(truncatingIfNeeded: Int(atan2(v.y, v.x) * (32768 / .pi))) }
+
+    /// How a body that has just died comes to lie. The blow decides whether it falls on its back, front or side, which way the head points and whether
+    /// it is flung out or crumples; the rest comes from the body's own number. `yaw` is from hip to head, the high byte of `stride` a `CorpsePose`.
+    func lieDown(_ f: Frame, _ i: Int, _ push: SIMD2<Float>) {
+        let c = f.c, r = draw(f, i, 60), force = simd_length(push), face = f.facing(i), pick = Keyed.unit(r), stray = Keyed.unit(r << 21) - 0.5, side = r & 1 == 0 ? 2 : 3
+        var how: Int, way: SIMD2<Float>, loose: Float
+        if force > 0.25 { let along = simd_dot(push, face) / force
+            // Knocked over backwards, thrown on the face from behind, spun round by a blow from the side. The head goes where the blow went.
+            how = along > 0.35 ? (pick < 0.75 ? 1 : side) : along < -0.35 ? (pick < 0.75 ? 0 : side) : pick < 0.5 ? side : pick < 0.75 ? 0 : 1
+            way = push / force; loose = 1.4
+        } else { how = pick < 0.3 ? 0 : pick < 0.6 ? 1 : side; way = how == 0 ? -face : face; loose = 2.6 }
+        let a = stray * loose, turned = SIMD2(way.x * cos(a) - way.y * sin(a), way.x * sin(a) + way.y * cos(a))
+        c.yaw[i] = Self.heading(turned); c.stride[i] = UInt16(how << 6 | (force > 0.9 ? 32 : 0) | Int(r >> 1 & 31)) << 8
+        unlike(f, i)
+    }
+
+    /// No two that lie close together lie alike: whoever comes later takes the next pose of the same sort.
+    private func unlike(_ f: Frame, _ i: Int) {
+        let c = f.c; var used: UInt32 = 0; let mine = c.stride[i] >> 8, sort = mine >> 5
+        f.grid.near(c.place[i], 1.8) { j in if j != i, c.posture[j] == .dead, c.flags[j].contains(.alive), c.stride[j] >> 13 == sort { used |= 1 << UInt32(c.stride[j] >> 8 & 31) }; return true }
+        var n = UInt32(mine & 31); guard used >> n & 1 == 1, used != .max else { return }
+        repeat { n = (n + 1) & 31 } while used >> n & 1 == 1
+        c.stride[i] = (sort << 5 | UInt16(n)) << 8
+    }
+
     func tumble(_ f: Frame, _ w: CrowdWorld) {
         gather(f)
         if flyerCount > 0 { adopt(f) }
@@ -71,6 +97,8 @@ extension Life {
             let hip = joints[d * Doll.points + 3]
             f.c.place[i] = SIMD2(hip.x, hip.y); f.c.height[i] = hip.z - 0.1
             if f.solids.isSolid([hip.x, hip.y, hip.z + 0.2]) { f.c.height[i] = hip.z - 0.3 }
+            // The dead lie the way they tumble; at rest nothing turns them any more.
+            if minds[i].act == .dead { let lean = joints[d * Doll.points] - hip; if lean.x * lean.x + lean.y * lean.y > 0.02 { f.c.yaw[i] = Self.heading(SIMD2(lean.x, lean.y)) } }
             if dolls[d].still >= 12 || dolls[d].age > 240 { lay(f, i, hip); drop(d); continue }
             d += 1
         }
@@ -111,6 +139,7 @@ extension Life {
         let c = f.c
         c.height[i] = f.solids.support(hip).z; minds[i].doll = Store.none
         guard minds[i].act != .dead else {
+            defer { unlike(f, i) }
             // Not half inside a wall, where there is ground to lie on.
             var p = c.place[i]
             for _ in 0..<6 { let (d, away) = f.ground.clearance(p, c.height[i]); if d >= Frame.room { break }; p += away * (Frame.room + 0.02 - d) }

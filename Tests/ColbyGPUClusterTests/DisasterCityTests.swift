@@ -62,6 +62,29 @@ import simd
         city.run(1); XCTAssertGreaterThan(city.world.perils.count, 0); XCTAssertEqual(city.landed.count, 0); city.life.hide(); for _ in 0..<120 { city.t += 1.0 / 30; let now = city.t; city.clock.withLock { $0 = now }; if Int(now * 30) % 3 == 0 { city.tell() } }
         XCTAssertGreaterThan(city.landed.count, 0); city.life.show(); city.run(10); XCTAssertEqual(city.blows.count, 0); XCTAssertEqual(city.world.life.tally.fallen, 0) }
 
+    /// Hundreds of dead in one place, some torn and some eaten, near and far. Runs only when CGC_CORPSE_OUT names a folder.
+    func testPicturesOfManyDead() throws {
+        guard let folder = ProcessInfo.processInfo.environment["CGC_CORPSE_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_CORPSE_OUT") }
+        let stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU"), size = CGSize(width: 920, height: 600), scale: CGFloat = 2, city = try City()
+        city.density = 14 * scale; city.feeder.populate(stage.world); city.run(6)
+        let w = city.world, c = w.store.columns, g = w.frame.ground, people = (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .walking && Life.isPerson(c.kind[$0]) && c.home[$0] != Store.none && !RoofView.isUp(c.goal[$0]) }
+        // The openest spot anybody walks on.
+        func room(_ q: SIMD2<Float>, _ z: Float) -> [SIMD3<Float>] { var out: [SIMD3<Float>] = []; for n in 0..<420 { let a = Float(n) * 2.39996, p = q + SIMD2(cos(a), sin(a)) * (0.42 * Float(n).squareRoot()), k = g.node(g.cellOf(p), z)
+            if k >= 0, abs(Float(g.z[k]) - z) < 0.6, g.clearance(p, Float(g.z[k])).d > 0.2 { out.append(SIMD3(p.x, p.y, Float(g.z[k]))) } }; return out }
+        let best = try XCTUnwrap(stride(from: 0, to: people.count, by: max(1, people.count / 150)).map { people[$0] }.max { room(c.place[$0], c.height[$0]).count < room(c.place[$1], c.height[$1]).count }), centre = SIMD3(c.place[best].x, c.place[best].y, c.height[best]), spots = room(c.place[best], c.height[best])
+        let put = Array(zip(people, spots)); for (i, p) in put { c.place[i] = SIMD2(p.x, p.y); c.height[i] = p.z }; city.run(0.04)
+        for (n, (i, p)) in put.enumerated() where c.posture[i] != .dead { let d = SIMD2(p.x - centre.x, p.y - centre.y); w.life.hurt(w.frame, w, i, 400, push: n % 3 == 0 ? .zero : d / max(0.2, simd_length(d)) * (n % 3 == 1 ? 0.6 : 1.6), n % 5 == 0 ? .blast : .bullet) }
+        city.run(3)
+        print("DISASTER \(put.count) placed, \(put.count { c.posture[$0.0] == .dead }) dead at \(centre)")
+        for zoom in [1.2, 2.5, 4, 6, 14] as [CGFloat] { stage.apply(city.feeder.take()); let flat = IsoProjection.project(centre), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
+            let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
+            var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
+            let scene = EngineScene(frame: city.frame, date: city.start + city.t, colors: .init(key: 0, sample: city.sample), skySample: city.sample, stages: city.old.stages, scape: city.scape, paths: city.paths, palette: AppTheme.graphite.palette, ground: try XCTUnwrap(CityGroundPlate.render(request)),
+                                    camera: camera, band: ZoomBand(scale: zoom), viewport: size, scale: scale, selected: nil, tip: nil)
+            var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
+            try CityRenderHarness.save(try XCTUnwrap(image), to: URL(fileURLWithPath: folder).appendingPathComponent("many-dead-\(zoom).png")) }
+    }
+
     /// The city as it is drawn. Runs only when CGC_DISASTER_OUT names a folder.
     func testPicturesOfDisasters() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_DISASTER_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_DISASTER_OUT") }
