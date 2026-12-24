@@ -67,7 +67,7 @@ import simd
         guard let folder = ProcessInfo.processInfo.environment["CGC_DISASTER_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_DISASTER_OUT") }
         let stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU"), size = CGSize(width: 920, height: 600), scale: CGFloat = 2, city = try City()
         city.density = 14 * scale; city.feeder.populate(stage.world); city.run(6)
-        func shoot(_ name: String, _ p: SIMD3<Float>) throws { for zoom in [CGFloat(6), 14] {
+        func shoot(_ name: String, _ p: SIMD3<Float>, _ zooms: [CGFloat] = [6, 14]) throws { for zoom in zooms {
             stage.apply(city.feeder.take()); let flat = IsoProjection.project(p), camera = CityCamera(scale: zoom, translation: CGSize(width: size.width / 2 - flat.x * zoom, height: size.height / 2 - flat.y * zoom))
             let key = CityBaseRenderKey.make(geometrySignature: CityScape.geometrySignature(of: city.snapshot), viewport: size, displayScale: scale, paletteBucket: 0, camera: camera, band: ZoomBand(scale: zoom), content: CityBaseLayerPolicy.contentBounds(staticPaths: city.paths))
             var request = CityGroundPlateRequest(scape: city.scape, staticPaths: city.paths, sample: city.sample, key: key, cameraScale: zoom); request.unlit = true
@@ -86,9 +86,19 @@ import simd
         func fallen() -> SIMD3<Float> { let down = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < reach * 2 && c.height[$0] < site.z + 1 }
             func beside(_ i: Int) -> Int { down.reduce(0) { $0 + (simd_distance(c.place[i], c.place[$1]) < 4 ? 1 : 0) } }
             return down.max { beside($0) < beside($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site }
-        trace("before"); city.run(1); trace("falling"); while (city.frame.fantasy.meteors.first { $0.plotID == id }?.fall ?? 1) < 0.9 { city.beat() }; try shoot("1-falling", site)
-        while city.landed.isEmpty { city.beat() }; city.run(0.2); trace("impact"); let spot = fallen(); try shoot("2-impact", site); try shoot("2-impact-people", spot)
-        city.run(1.8); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen()); city.run(18); trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
+        /// How many of those out of doors within 30 units really get away from it, over a third of a second.
+        func flight(_ when: String) { let near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && far($0) < 30 }, was = Dictionary(uniqueKeysWithValues: near.map { ($0, far($0)) }); city.run(0.34)
+            let on = near.filter { ![.dead, .down, .rising].contains(c.posture[$0]) }, gone = on.filter { far($0) > was[$0]! + 0.3 }
+            print("DISASTER flight \(when): \(near.count) within 30, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { [.down, .rising].contains(c.posture[$0]) }) down, \(on.count) on their feet, \(gone.count) of them fleeing, \(on.count { c.posture[$0] == .running }) in the running pose") }
+        /// How far those lying are above what is under them.
+        func lying(_ when: String) { let up = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < 40 }.map { c.height[$0] - city.world.frame.solids.support([c.place[$0].x, c.place[$0].y, c.height[$0] + 0.3]).z }
+            print("DISASTER lying \(when): \(up.count), \(up.count { $0 > 0.15 }) more than 0.15 above the ground, highest \(up.max() ?? 0)") }
+        trace("before"); flight("before anybody looks up"); city.run(0.6); flight("a second before"); trace("falling")
+        while (city.frame.fantasy.meteors.first { $0.plotID == id }?.fall ?? 1) < 0.85 { city.beat() }
+        let ball = city.frame.fantasy.meteors.first { $0.plotID == id }.map { CityWorldDirector.meteorPosition(site: $0.site, fall: $0.fall ?? 1) }!, runner = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .running }.min { far($0) < far($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site
+        try shoot("1-falling", (SIMD3(Float(ball.x), Float(ball.y), Float(ball.z) + site.z) + runner) / 2, [4, 6]); try shoot("1-falling-people", runner)
+        while city.landed.isEmpty { city.beat() }; city.run(0.2); trace("impact"); lying("0.2 s after"); let spot = fallen(); try shoot("2-impact", site); try shoot("2-impact-people", spot)
+        city.run(0.3); lying("0.5 s after"); try shoot("2-impact-people-later", spot); city.run(1.2); flight("two seconds after"); lying("two seconds after"); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen()); city.run(18); trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
         var burnt = false; for k in 0..<150 { let told = CityEngineFeed.perils(city.input())
             if k == 30 { city.leased = city.busy.first; city.end([]) }
             if !burnt, let f = told.filter({ $0.kind == .fire }).max(by: { $0.reach < $1.reach }) { burnt = true; try shoot("5-fire", f.at) }
