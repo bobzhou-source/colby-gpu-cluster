@@ -60,13 +60,17 @@ import simd
         for k in [2, 6, 12] where k < world.staff.count && world.staff[k].door >= 0 { let row = world.travel + world.staff[k].door * CrowdWorld.spotLimit, near = (0..<world.spotCount).filter { row[$0] < CrowdWorld.noWay && $0 != world.staff[k].door }
             print("  REACH machine \(k): door \(world.staff[k].door) at \(world.spots[world.staff[k].door].at), \(near.count) of \(world.spotCount) places in reach, room \(near.reduce(0) { $0 + Int(world.spots[$1].room) }), taken \(near.reduce(0) { $0 + Int(world.spots[$1].taken) })") }
         // Five quiet minutes: nothing in the telemetry asks for damage, so not one block may go and nothing may lie about.
+        let busiest = small.max { ($0.value, $1.key.x, $1.key.y) < ($1.value, $0.key.x, $0.key.y) }!.key, crowd = (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_int(c.place[$0] / 8) == busiest }.map { (row: $0, serial: c.serial[$0], at: c.place[$0]) }; var stuck = 0
         var wounds = 0, debris = 0; let quiet = ms { for step in 900..<9000 { if step % 3 == 0 { take(feed.update(input(Double(step) / 30))) }; solids.tick(); world.step(.init(truth: truth))
+            if step == 2699 { stuck = crowd.filter { c.flags[$0.row].contains(.alive) && c.serial[$0.row] == $0.serial && c.posture[$0.row] != .working && !c.flags[$0.row].contains(.lingering) && simd_distance(c.place[$0.row], $0.at) < 1 }.count }
             for case .edit in world.events { wounds += 1 }; if step % 30 == 0 { for i in 0..<world.store.rows where c.flags[i].contains(.alive) && c.kind[i] == .debris { debris += 1 } } } }
         print("QUIET five minutes in \(quiet) ms: \(wounds) edits, \(debris) debris seen, \(world.population) people, \(world.residency().reduce(0) { $0 + $1.outside }) outside, \(Double(world.bytes) / 1e6) + \(Double(solids.bytes) / 1e6) MB")
+        print("BUSIEST \(crowd.count) about \(busiest &* 8 &+ 4), \(stuck) of them on foot and within a unit of it a minute later")
         XCTAssertEqual(wounds, 0); XCTAssertEqual(debris, 0)
         // A few brush the edge of a low ledge, some hundredths of a unit deep at the knee: mostly one, 0 to 4 at any moment of five minutes.
-        // The survey's round probe takes a rise of 0.35 to 0.7 for further away than it is. Nobody goes through a wall. And 90 in one area,
-        // not 80: the live city has a full resting place beside a busy door, where 85 were counted after these 30 s; they come and go.
-        XCTAssertEqual(alive, wanted); XCTAssertLessThanOrEqual(walls, 4); XCTAssertEqual(wet, 0); XCTAssertLessThan(times.last!, 40, "the goal is 10 ms; a changed region of a hundred square units still takes about 20, off the main thread"); XCTAssertGreaterThanOrEqual(lively, 0.7); XCTAssertLessThanOrEqual(small.values.max() ?? 0, 90)
+        // The survey's round probe takes a rise of 0.35 to 0.7 for further away than it is. Nobody goes through a wall. And 110 in one area:
+        // the live city has a full resting place of 315 seats right beside a busy door, and 102 to 107 people were counted there after these 30 s, walking
+        // through to their seats. A jam is something else, so of the people in the fullest area no more than 5 may still stand on the same spot a minute later.
+        XCTAssertEqual(alive, wanted); XCTAssertLessThanOrEqual(walls, 4); XCTAssertEqual(wet, 0); XCTAssertLessThan(times.last!, 40, "the goal is 10 ms; a changed region of a hundred square units still takes about 20, off the main thread"); XCTAssertGreaterThanOrEqual(lively, 0.7); XCTAssertLessThanOrEqual(small.values.max() ?? 0, 110); XCTAssertLessThanOrEqual(stuck, 5)
     }
 }
