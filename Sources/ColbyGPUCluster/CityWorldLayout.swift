@@ -4343,7 +4343,7 @@ final class CityEngineFeed {
     let live = timed("lights") { self.lamps(input, p, stationary: false) }
     let lamps = (still + live + guardian(s)).map(Self.light)
     if lamps != lights { lights = lamps; out.append(.lights(lamps)) }
-    let now = glide(Self.sky(s), s); if now != sky { sky = now; out.append(.sky(now)) }
+    skyGoal = Self.sky(s); let now = glide(skyGoal!, s); if now != sky { sky = now; out.append(.sky(now)) }
     if plumes != sent { sent = plumes; out.append(.plumes(plumes)) }
     retirePoses()
     return out }
@@ -4357,6 +4357,8 @@ final class CityEngineFeed {
     for p in [\.horizon.x, \.horizon.y, \.horizon.z, \.mist.x, \.mist.y, \.mist.z] as [WritableKeyPath<VoxelEngine.Sky, Float>] { ease(p, 0.5) }
     return out }
   private var skyTime = -Double.infinity
+  /// What the sky is on its way to.
+  private(set) var skyGoal: VoxelEngine.Sky?
   /// The present scene from nothing, for an engine that was put to sleep.
   func reset() { slots.removeAll(); members.removeAll(); models.removeAll(); posed.removeAll(); targets.removeAll()
     members = [:]; gear = [:]; fixed = [:]; (layout, lights, sky, sent) = (nil, nil, nil, nil) }

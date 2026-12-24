@@ -64,7 +64,11 @@ struct FeedReplay {
         let odd = fresh.bodies.filter { replay.bodies[$0.key] != $0.value }
         XCTAssertTrue(odd.isEmpty, "\(name): \(odd.count) differ, e.g. \(odd.prefix(3).map { (whole.kind(of: $0.key), $0.value.now, replay.bodies[$0.key]?.now) })")
         XCTAssertTrue(fresh.bodies.values.allSatisfy { replay.models[$0.now.model] == fresh.models[$0.now.model] })
-        XCTAssertEqual(replay.lights, fresh.lights, name); XCTAssertEqual(replay.sky, fresh.sky, name); XCTAssertEqual(replay.plumes, fresh.plumes, name)
+        XCTAssertEqual(replay.lights, fresh.lights, name); XCTAssertEqual(feed.skyGoal, fresh.sky, name)
+        // The mood of the sky glides towards the same goal and is never far behind it; the rest is there at once.
+        if let a = replay.sky, let b = fresh.sky { for p in [\.ambient, \.direct, \.tint, \.overcast, \.wet, \.snow, \.chill, \.dread] as [KeyPath<VoxelEngine.Sky, Float>] { XCTAssertEqual(a[keyPath: p], b[keyPath: p], accuracy: 0.1, name) }
+            XCTAssertEqual(a.sun, b.sun, name); XCTAssertEqual(a.night, b.night, name); XCTAssertEqual(a.flash, b.flash, name) }
+         XCTAssertEqual(replay.plumes, fresh.plumes, name)
         func pick(_ v: [Double], _ q: Double) -> Double { v.sorted()[min(v.count - 1, Int(Double(v.count) * q))] }
         let kinds = CityEngineFeed.Kind.allCases.map { "\($0) \(feed.count($0))" }.filter { !$0.hasSuffix(" 0") }.joined(separator: ", ")
         print("""

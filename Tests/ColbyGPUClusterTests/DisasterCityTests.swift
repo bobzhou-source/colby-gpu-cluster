@@ -65,10 +65,13 @@ import simd
         city.run(1); XCTAssertGreaterThan(city.world.perils.count, 0); XCTAssertEqual(city.landed.count, 0); city.life.hide(); for _ in 0..<120 { city.t += 1.0 / 30; let now = city.t; city.clock.withLock { $0 = now }; if Int(now * 30) % 3 == 0 { city.tell() } }
         XCTAssertGreaterThan(city.landed.count, 0); city.life.show()
         // What came down is over. The fires it left still burn, and only they may hurt anybody now.
-        var lying = Set<Int>(), burnt = 0, far: [Float] = []; for _ in 0..<300 { city.beat(); let c = city.world.store.columns, burning = fires(city)
-            for i in 0..<city.world.store.rows where c.posture[i] == .dead && c.kind[i] != .limb && lying.insert(i).inserted { let d = burning.map { simd_distance(SIMD2($0.at.x, $0.at.y), c.place[i]) - $0.reach }.min() ?? .infinity; if d < 1.5 { burnt += 1 } else { far.append(d) } } }
-        print("DISASTER after coming back: blows \(city.blows.count), lying \(lying.count), burnt \(burnt), elsewhere \(far), fires \(fires(city).count), \(city.world.life.tally)")
-        XCTAssertEqual(city.blows.count, 0, "it struck late"); XCTAssertEqual(far.count, 0, "somebody fell away from any fire") }
+        var lying = Set<Int>(), burnt = 0, trodden = 0, far: [Float] = []; for _ in 0..<300 { city.beat(); let c = city.world.store.columns, burning = fires(city)
+            for i in 0..<city.world.store.rows where c.posture[i] == .dead && c.kind[i] != .limb && lying.insert(i).inserted { let d = burning.map { simd_distance(SIMD2($0.at.x, $0.at.y), c.place[i]) - $0.reach }.min() ?? .infinity; if d < 1.5 { burnt += 1; continue }
+                // A giant that sets its foot down beside people is drawn doing so, and is no leftover of the pause.
+                let m = city.world.movers, near = (0..<m.count).map { (kind: m.bodies[$0].kind, isFoot: m.bodies[$0].isFoot, far: simd_distance(SIMD2(m.bodies[$0].at.x, m.bodies[$0].at.y), c.place[i])) }.min { $0.far < $1.far }
+                print("DISASTER fell at \(c.place[i]) \(city.t), nearest \(near.map { "\($0)" } ?? "nothing")"); if let near, near.isFoot, near.far < 7 { trodden += 1 } else { far.append(d) } } }
+        print("DISASTER after coming back: blows \(city.blows.count), lying \(lying.count), burnt \(burnt), trodden on \(trodden), elsewhere \(far), fires \(fires(city).count), \(city.world.life.tally)")
+        XCTAssertEqual(city.blows.count, 0, "it struck late"); XCTAssertEqual(far.count, 0, "somebody fell away from any fire or giant") }
 
     /// Hundreds of dead in one place, some torn and some eaten, near and far. Runs only when CGC_CORPSE_OUT names a folder.
     func testPicturesOfManyDead() throws { for (name, gap, torn) in [("many", 0.5, true), ("apart", 0.95, false)] as [(String, Float, Bool)] { try lay(name, gap, torn) } }
