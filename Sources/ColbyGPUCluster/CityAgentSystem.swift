@@ -2262,7 +2262,8 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       func entersHull(_ d: SIMD3<Float>) -> Bool {
         let end = start + d
         return world.motion.occupancy.visitHulls(near: start + d * 0.5, radius: radius + simd_length(d) * 0.5) { hull, _ in
-          hull.crosses(start, end, radius: radius + 0.009) && hull.push(start, radius: radius - 0.002) == start
+          // Whoever stands against a car may always go along it or away from it.
+          hull.crosses(start, end, radius: radius + 0.009) && hull.gap(end) < hull.gap(start) && hull.push(start, radius: radius - 0.002) == start
         }
       }
       // Collision separation must not become a heading order. Sweep an
