@@ -62,7 +62,12 @@ import simd
 
     func testWhatLandsWhileNobodyLooksIsOver() throws { let city = try City(); city.run(6); guard city.launch() else { return XCTFail("nothing falls") }
         city.run(1); XCTAssertGreaterThan(city.world.perils.count, 0); XCTAssertEqual(city.landed.count, 0); city.life.hide(); for _ in 0..<120 { city.t += 1.0 / 30; let now = city.t; city.clock.withLock { $0 = now }; if Int(now * 30) % 3 == 0 { city.tell() } }
-        XCTAssertGreaterThan(city.landed.count, 0); city.life.show(); city.run(10); XCTAssertEqual(city.blows.count, 0); XCTAssertEqual(city.world.life.tally.fallen, 0) }
+        XCTAssertGreaterThan(city.landed.count, 0); city.life.show()
+        // What came down is over. The fires it left still burn, and only they may hurt anybody now.
+        var lying = Set<Int>(), burnt = 0, far: [Float] = []; for _ in 0..<300 { city.beat(); let c = city.world.store.columns, fires = city.world.perils.filter { $0.kind == .fire }
+            for i in 0..<city.world.store.rows where c.posture[i] == .dead && c.kind[i] != .limb && lying.insert(i).inserted { let d = fires.map { simd_distance(SIMD2($0.at.x, $0.at.y), c.place[i]) - $0.reach }.min() ?? .infinity; if d < 1.5 { burnt += 1 } else { far.append(d) } } }
+        print("DISASTER after coming back: blows \(city.blows.count), lying \(lying.count), burnt \(burnt), elsewhere \(far), fires \(city.world.perils.filter { $0.kind == .fire }.count), \(city.world.life.tally)")
+        XCTAssertEqual(city.blows.count, 0, "it struck late"); XCTAssertEqual(far.count, 0, "somebody fell away from any fire") }
 
     /// Hundreds of dead in one place, some torn and some eaten, near and far. Runs only when CGC_CORPSE_OUT names a folder.
     func testPicturesOfManyDead() throws { for (name, gap, torn) in [("many", 0.5, true), ("apart", 0.95, false)] as [(String, Float, Bool)] { try lay(name, gap, torn) } }

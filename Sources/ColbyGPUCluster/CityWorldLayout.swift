@@ -4343,10 +4343,20 @@ final class CityEngineFeed {
     let live = timed("lights") { self.lamps(input, p, stationary: false) }
     let lamps = (still + live + guardian(s)).map(Self.light)
     if lamps != lights { lights = lamps; out.append(.lights(lamps)) }
-    let now = Self.sky(s); if now != sky { sky = now; out.append(.sky(now)) }
+    let now = glide(Self.sky(s), s); if now != sky { sky = now; out.append(.sky(now)) }
     if plumes != sent { sent = plumes; out.append(.plumes(plumes)) }
     retirePoses()
     return out }
+  /// Clouds, frost and gloom come in a few coarse steps, each of which would recolour the whole city from one picture to the next: they glide over a few seconds.
+  /// The hour of the day is followed at once, and so is everything after a pause.
+  private func glide(_ to: VoxelEngine.Sky, _ s: Step) -> VoxelEngine.Sky { let t = s.time; defer { skyTime = t }
+    guard let from = sky, !s.still, t >= skyTime, t - skyTime < 2, abs(to.night - from.night) < 0.02 else { return to }
+    let k = Float(1 - exp((skyTime - t) / 1.5)); var out = to
+    func ease(_ p: WritableKeyPath<VoxelEngine.Sky, Float>, _ near: Float = 0.004) { let gap = to[keyPath: p] - from[keyPath: p]; if abs(gap) > near { out[keyPath: p] = from[keyPath: p] + gap * k } }
+    for p in [\.ambient, \.direct, \.tint, \.overcast, \.wet, \.snow, \.chill, \.dread, \.season.x, \.season.y, \.season.z] as [WritableKeyPath<VoxelEngine.Sky, Float>] { ease(p) }
+    for p in [\.horizon.x, \.horizon.y, \.horizon.z, \.mist.x, \.mist.y, \.mist.z] as [WritableKeyPath<VoxelEngine.Sky, Float>] { ease(p, 0.5) }
+    return out }
+  private var skyTime = -Double.infinity
   /// The present scene from nothing, for an engine that was put to sleep.
   func reset() { slots.removeAll(); members.removeAll(); models.removeAll(); posed.removeAll(); targets.removeAll()
     members = [:]; gear = [:]; fixed = [:]; (layout, lights, sky, sent) = (nil, nil, nil, nil) }
