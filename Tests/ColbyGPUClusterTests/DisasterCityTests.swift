@@ -87,9 +87,9 @@ import simd
             func beside(_ i: Int) -> Int { down.reduce(0) { $0 + (simd_distance(c.place[i], c.place[$1]) < 4 ? 1 : 0) } }
             return down.max { beside($0) < beside($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site }
         /// How many of those out of doors within 30 units really get away from it, over a third of a second.
-        func flight(_ when: String) { let near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && far($0) < 30 }, was = Dictionary(uniqueKeysWithValues: near.map { ($0, far($0)) }); city.run(0.34)
-            let on = near.filter { ![.dead, .down, .rising].contains(c.posture[$0]) }, gone = on.filter { far($0) > was[$0]! + 0.3 }
-            print("DISASTER flight \(when): \(near.count) within 30, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { [.down, .rising].contains(c.posture[$0]) }) down, \(on.count) on their feet, \(gone.count) of them fleeing, \(on.count { c.posture[$0] == .running }) in the running pose") }
+        func flight(_ when: String) { let near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && far($0) < 30 }, was = near.map { far($0) }, from = near.map { c.place[$0] }; city.run(0.34)
+            let on = near.filter { ![.dead, .down, .rising].contains(c.posture[$0]) }, gone = zip(near, was).count { on.contains($0) && far($0) > $1 + 0.3 }, moved = zip(near, from).count { on.contains($0) && simd_distance(c.place[$0], $1) > 0.5 }, still = zip(near, from).filter { c.posture[$0.0] == .running && simd_distance(c.place[$0.0], $0.1) < 0.1 }.map(\.0)
+            print("DISASTER flight \(when): \(near.count) within 30, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { [.down, .rising].contains(c.posture[$0]) }) down, \(on.count) on their feet, \(gone) of them farther off, \(moved) at a run, \(still.count) running on the spot (\(still.prefix(6).map { "\($0) at \(Int(far($0))) fear \(c.fear[$0]) wish \(simd_length(c.wish[$0])) flags \(c.flags[$0].rawValue)" })), \(on.count { c.posture[$0] == .running }) in the running pose") }
         /// How far those lying are above what is under them.
         func lying(_ when: String) { let up = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < 40 }.map { c.height[$0] - city.world.frame.solids.support([c.place[$0].x, c.place[$0].y, c.height[$0] + 0.3]).z }
             print("DISASTER lying \(when): \(up.count), \(up.count { $0 > 0.15 }) more than 0.15 above the ground, highest \(up.max() ?? 0)") }
@@ -98,12 +98,17 @@ import simd
         let ball = city.frame.fantasy.meteors.first { $0.plotID == id }.map { CityWorldDirector.meteorPosition(site: $0.site, fall: $0.fall ?? 1) }!, runner = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .running }.min { far($0) < far($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site
         try shoot("1-falling", (SIMD3(Float(ball.x), Float(ball.y), Float(ball.z) + site.z) + runner) / 2, [4, 6]); try shoot("1-falling-people", runner)
         while city.landed.isEmpty { city.beat() }; city.run(0.2); trace("impact"); lying("0.2 s after"); let spot = fallen(); try shoot("2-impact", site); try shoot("2-impact-people", spot)
-        city.run(0.3); lying("0.5 s after"); try shoot("2-impact-people-later", spot); city.run(1.2); flight("two seconds after"); lying("two seconds after"); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen()); city.run(18); trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
-        var burnt = false; for k in 0..<150 { let told = CityEngineFeed.perils(city.input())
-            if k == 30 { city.leased = city.busy.first; city.end([]) }
-            if !burnt, let f = told.filter({ $0.kind == .fire }).max(by: { $0.reach < $1.reach }) { burnt = true; try shoot("5-fire", f.at) }
-            if let s = told.first(where: { $0.kind == .saucer(beam: true) }) { try shoot("6-saucer", s.at); city.run(1); try shoot("7-saucer", s.at); return }
-            city.run(1) }
+        city.run(0.3); lying("0.5 s after"); try shoot("2-impact-people-later", spot); city.run(1.2); flight("two seconds after"); lying("two seconds after"); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen())
+        // The flames it leaves, at their largest within the next seconds.
+        var burnt = false; for k in 0..<18 { let fires = CityEngineFeed.perils(city.input()).filter { $0.kind == .fire }; print("DISASTER \(fires.count) fires at \(city.t), \(city.frame.directives.world.fires.count) in the world, \(fires.map(\.reach).max() ?? 0)")
+            func warm(_ p: Peril) -> Int { (0..<city.world.store.rows).count { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(p.at.x, p.at.y)) < 8 } }
+            if !burnt, k > 2, let f = fires.max(by: { warm($0) < warm($1) }) { burnt = true; try shoot("5-fire", f.at) }; city.run(1) } trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
+        for k in 0..<60 { if k == 20 { city.leased = city.busy.first; city.end([]) }
+            let told = CityEngineFeed.perils(city.input()); guard let s = told.first(where: { if case .saucer = $0.kind { true } else { false } }) else { city.run(1); continue }
+            func people() -> Int { (0..<city.world.store.rows).count { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(s.at.x, s.at.y)) < s.clear } }
+            print("DISASTER saucer \(s.kind) over \(city.leased ?? "") at \(city.t): \(people()) within \(s.clear)"); try shoot("6-saucer", s.at)
+            for n in 0..<20 { city.run(0.5); print("DISASTER saucer at \(city.t): \(people()), \(CityEngineFeed.perils(city.input()).filter { if case .saucer = $0.kind { true } else { false } }.map { "\($0.kind) \($0.at)" })"); if n == 3 || n == 8 { try shoot("7-saucer-\(n)", s.at) } }
+            return }
         XCTFail("no saucer")
     }
 }
