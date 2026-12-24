@@ -12,9 +12,15 @@ struct Dread: @unchecked Sendable {
     /// A horde this far below a roof is still in the street, not on the roof.
     static let onTheRoof: Float = 1.2
     let low: SIMD2<Float>, width, depth: Int, cells: UnsafeMutablePointer<SIMD4<Float>>, isThere: Bool
+    /// Other things to run from, each as far off as a horde that frightens as much.
+    var perils: Perils.View? = nil
 
     /// How far the horde is from `p`, and the way from it. One far below or above, at the foot of the roof or on another deck, is none.
     @inline(__always) func at(_ p: SIMD2<Float>, _ z: Float, within band: Float = Dread.storeys) -> (far: Float, away: SIMD2<Float>) {
+        let horde = horde(p, z, within: band); guard let other = perils?.at(p, z), other.far < horde.far else { return horde }
+        return other
+    }
+    @inline(__always) private func horde(_ p: SIMD2<Float>, _ z: Float, within band: Float) -> (far: Float, away: SIMD2<Float>) {
         guard isThere else { return (.infinity, .zero) }
         let q = (p - low) / Life.mapCell, k = min(depth - 1, max(0, Int(q.y))) * width + min(width - 1, max(0, Int(q.x)))
         let street = cells[k], up = cells[width * depth + k]

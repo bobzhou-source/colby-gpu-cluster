@@ -1817,7 +1817,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         if restart { feed.reset() }
         feed.road = life.road
         let changes = feed.update(input), targets = feed.targets, cars = feed.drawnCars
-        life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval)
+        life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval); life.warn(CityEngineFeed.perils(input))
         // New models are unpacked here, before the main thread meets them.
         box.withLockUnchecked { b in b.cars = cars; b.walls.note(changes); return b.world }?.prepare(changes)
         if !dressed { dressed = true; life.post(CityWardrobe.shared.models) }

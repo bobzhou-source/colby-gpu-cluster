@@ -205,13 +205,14 @@ extension Life {
     }
 
     /// A push that wounds as well: near the middle it kills and tears, further out it only throws.
-    func blast(_ w: CrowdWorld, at p: SIMD3<Float>, radius: Float, strength: Float) {
+    /// `harm`: how far it wounds, when that is not for the radius to say; `above`: how far over its place.
+    func blast(_ w: CrowdWorld, at p: SIMD3<Float>, radius: Float, strength: Float, harm: Float? = nil, above: Float = 2) {
         w.impulse(at: p, radius: radius, strength: strength)
-        let f = w.frame, c = f.c, middle = SIMD2(p.x, p.y), reach = min(3.5, radius * 0.5), most = min(strength, 4) * 130
+        let f = w.frame, c = f.c, middle = SIMD2(p.x, p.y), reach = harm ?? min(3.5, radius * 0.5), most = min(strength, 4) * 130
         w.movers.shake(p, reach, most)
         f.grid.near(middle, reach) { j in
             let d = c.place[j] - middle, l = simd_length(d)
-            guard c.flags[j].contains(.alive), minds[j].generation == c.generation[j], Self.isPerson(c.kind[j]), l < reach, c.posture[j] != .dead, c.posture[j] != .working, abs(c.height[j] - p.z) < 2 else { return true }
+            guard c.flags[j].contains(.alive), minds[j].generation == c.generation[j], Self.isPerson(c.kind[j]), l < reach, c.posture[j] != .dead, c.posture[j] != .working, c.height[j] - p.z > -2, c.height[j] - p.z < above else { return true }
             let damage = Int(most * (1 - l / reach)), way = l > 0.02 ? d / l : f.apart(j, j + 1)
             if damage > 10 { hurt(f, w, j, damage, push: way * min(3.2, Float(damage) / 90), .blast, along: simd_normalize(SIMD3(way.x, way.y, 0.4))) }
             return true

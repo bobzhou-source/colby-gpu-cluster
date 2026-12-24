@@ -45,7 +45,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         /// `own`: the damage the app itself shows, by thing. Things it once damaged stay listed, with nothing.
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report()
         /// Everything the app moves, by number, how long it takes to get there, and what drivers must know in return.
-        var movers: (list: [Mover], over: Float)?, road = RoadNews()
+        var movers: (list: [Mover], over: Float)?, road = RoadNews(), perils: [Peril]?
         /// By row: home machine << 8 | generation. Renewed twice a second.
         var homes: [UInt32] = []
         /// What hangs at windows now, for a reader that begins again.
@@ -104,6 +104,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func tell(_ truth: Truth, on ground: SimGround? = nil) { inbox.withLockUnchecked { $0.truth = truth; if let ground { $0.ground = ground } } }
     /// Everything solid that the app moves, in the order of its numbers, and the seconds until it gets there. What is not named is gone.
     public func drive(_ movers: [Mover], over seconds: Float) { inbox.withLockUnchecked { $0.movers = (movers, seconds) } }
+    /// Everything the app shows falling, burning or hovering. What is not named is gone.
+    public func warn(_ perils: [Peril]) { inbox.withLockUnchecked { $0.perils = perils } }
     /// Who stands in the way of cars, and how the cars look that were fought over.
     public var road: RoadNews { inbox.withLockUnchecked { $0.road } }
     public func play(_ cue: Cue) { inbox.withLockUnchecked { $0.cues.append(cue) } }
@@ -148,11 +150,11 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func stepOnce() { queue.sync { let all = burst; burst = 1; beat(); burst = all } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
-        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?, movers: (list: [Mover], over: Float)?)
+        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?, movers: (list: [Mover], over: Float)?, perils: [Peril]?)
         guard var mail = inbox.withLockUnchecked({ b -> Mail? in guard b.visible else { return nil }
             // Until there is a world to act in, cues wait.
-            defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = []; b.movers = nil } }
-            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers) }) else { return }
+            defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = []; b.movers = nil; b.perils = nil } }
+            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers, world == nil ? nil : b.perils) }) else { return }
         let begun = hooks.now(), moving = mail.ground != nil && mail.ground != ground; take(mail.changes, atOnce: world == nil || moving); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         // Nobody is told of a fight before the bricks around it are there; everything else goes on meanwhile.
         if !fresh, !moving, mail.truth.map({ $0.held != truth.held }) ?? false || !mail.cues.isEmpty, !isCut(mail.truth ?? truth, mail.cues) {
@@ -169,8 +171,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { $0.report.built = ms; $0.report.recalled = recalled } }
         guard let world else { return }
         if let w = world as? CrowdWorld, !moveIn(w) || fresh && !isCut(truth, mail.cues) {       // What was said meanwhile waits for the first step.
-            inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.left = b.left ?? mail.left }; return }
-        if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) } }
+            inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.perils = b.perils ?? mail.perils; b.left = b.left ?? mail.left }; return }
+        if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) }; if let p = mail.perils { w.warn(p) } }
         world.focus = mail.focus
         var input = SimInput(truth: truth, cues: mail.cues)
         if let left = mail.left { cut = true
