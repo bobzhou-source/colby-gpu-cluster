@@ -115,7 +115,8 @@ final class Movers {
             near(p) { k in let b = bodies[k]; guard b.isPatient, found == nil, b.meets(z) else { return }
                 let l = b.local(p), far = l.x - b.half.x, over = abs(l.y) - b.half.y - Movers.berth - 0.05; guard far > -Movers.berth, far < Movers.look, over < r + 0.2 else { return }
                 let u = SIMD2(simd_dot(want, b.heading), want.y * b.heading.x - want.x * b.heading.y)
-                if over < 0 { found = (b.turned([0, abs(u.y) > 0.5 ? (u.y < 0 ? -1 : 1) : l.y < 0 ? -1 : 1]), true) }
+                // Out by the nearer side: if everyone still crossed, a stream of people would never let the car through.
+                if over < 0 { found = (b.turned([0, l.y < 0 ? -1 : 1]), true) }
                 else if u.y * l.y < 0 { found = (abs(u.x) > 0.3 ? b.turned([u.x < 0 ? -1 : 1, 0]) : .zero, false) } }
             return found
         }

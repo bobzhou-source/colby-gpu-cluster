@@ -66,7 +66,7 @@ import simd
                 if held[b.id]! > most[b.id]?.looks ?? 0 { most[b.id] = (held[b.id]!, "\(b.kind) at \(Int(b.at.x)) \(Int(b.at.y)) until \(n / 30) wants \(b.wants) way \(b.way)") }
                 if b.isBlocked { met += 1; waited = max(waited, Int(b.waited) / 30)
                     var i = -1, near: Float = 1; for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { let l = simd_distance_squared(c.place[j], b.stop); if l < near { near = l; i = j } }
-                    if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")", default: 0] += 1 } } }
+                    if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")\(held[b.id]! > 180 ? " over a minute at \(Int(b.at.x)) \(Int(b.at.y)), \(c.kind[i]), flags \(c.flags[i].rawValue)" : "")", default: 0] += 1 } } }
             for m in calm.movers where !m.isStill && (m.kind == .car || m.kind == .truck) { if let was = before[m.id] { let d = simd_distance(was, m.at); if d < 3 { free += d } }; before[m.id] = m.at }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
