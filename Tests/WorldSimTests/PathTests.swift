@@ -358,8 +358,9 @@ final class PathTests: XCTestCase {
     /// Every way is the best one by the distances the ways themselves add up to, and ways are open from both ends.
     private func fault(_ f: Fields, _ g: GoalID, _ size: SizeClass) -> String? {
         let s = f.surface, w = f.ways(g, size), c = Int(size.rawValue)
-        /// Wading costs five; for people, a cell with any way shut costs three.
-        func toll(_ n: Int) -> Int32 { (s.water[n] == 0 ? 0 : Way.wet) + (size == .person && s.open[n * 3] != 255 ? 3 : 0) }
+        /// Wading costs five; for people, a cell with any way shut costs three, and one shut on two opposite sides forty more.
+        func toll(_ n: Int) -> Int32 { let o = s.open[n * 3], gap = (0..<4).contains { o >> UInt8($0) & 1 == 0 && o >> UInt8($0 + 4) & 1 == 0 }
+            return (s.water[n] == 0 ? 0 : Way.wet) + (size == .person ? (o != 255 ? 3 : 0) + (gap ? 40 : 0) : 0) }
         func far(_ n: Int) -> Int32 { var n = n, sum: Int32 = 0
             while w(n) != Way.arrived { if w(n) == 0 || sum > 1 << 20 { return .max }
                 sum += Way.cost(Int(w(n)) - 1) + toll(n); n = s.across(n, Int(w(n)) - 1, giant: c == 2) }
@@ -414,6 +415,17 @@ final class PathTests: XCTestCase {
             if width >= 1.2 { XCTAssertEqual(n, 50, "door \(width) wide") }
         }
         print("PATHS doorways found of 50, by width: \(found)")
+    }
+
+    /// Two streams meeting in a gap for one body lock: people take a wide opening a few steps further on, and the gap when there is no other.
+    func testAGapForOneBodyIsLeftForAWideOpeningNearBy() {
+        func crossing(_ wide: Bool) -> Float? {
+            let y = Yard(); y.boxes = [.init(low: [-1, 7.8, -1], high: [4.85, 8.2, 3]), .init(low: [5.65, 7.8, -1], high: [wide ? 9 : 17, 8.2, 3]), .init(low: [12, 7.8, -1], high: [17, 8.2, 3])]
+            let f = Fields(surface: Self.surface(y)), goal = f.goal([[5.25, 13, 0]]); f.prepare(goal, .person); f.refresh(y, work: .max)
+            var p = SIMD3<Float>(5.25, 3, 0)
+            for _ in 0..<2000 { if p.y > 8 { return p.x }; guard let h = f.heading(from: p, goal: goal, size: .person), h != .zero else { return nil }; p += [h.x * 0.05, h.y * 0.05, 0] }
+            return nil }
+        XCTAssertGreaterThan(crossing(true) ?? 0, 9); XCTAssertLessThan(crossing(false) ?? 99, 5.65)
     }
 
     func testAnswersDoNotDependOnWhoAsksFirst() {
