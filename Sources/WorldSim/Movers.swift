@@ -333,7 +333,10 @@ final class Movers {
                 guard c.flags[j].contains(.alive), b.meets(c.height[j]), life.minds[j].act != .mount else { return true }
                 let l = b.local(c.place[j]), m = b.local(c.place[j] + c.velocity[j] * 0.5), wide = b.half.y + Self.berth
                 guard min(abs(l.y), abs(m.y)) < wide || l.y * m.y < 0 else { return true }
-                let far = l.x - b.half.x; if far > -0.3, far < near { near = far; bodies[k].stop = c.place[j]; bodies[k].isBlocked = true }
+                let far = l.x - b.half.x
+                // Whoever is just walking out of the lane is out of it before the car is there.
+                if far > 1 + simd_length(b.velocity), l.y * m.y > 0, abs(m.y) >= wide { return true }
+                if far > -0.3, far < near { near = far; bodies[k].stop = c.place[j]; bodies[k].isBlocked = true }
                 // Whoever stands about there hears the horn and goes on their way.
                 if far > -0.3, far < Self.look, b.isPatient, c.kind[j] == .civilian, c.flags[j].contains(.lingering) { c.timer[j] = 0 }
                 return true }
