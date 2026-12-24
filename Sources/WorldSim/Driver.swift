@@ -186,6 +186,8 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
+        // Nothing was due in this beat: what was to happen happens with the next step.
+        if !input.cues.isEmpty { inbox.withLockUnchecked { $0.cues = input.cues + $0.cues } }
         if due < now { let late = Int(((now - due) / Self.dt).rounded(.up)); due += Double(late) * Self.dt; inbox.withLockUnchecked { $0.report.dropped += late } }
         if beats & 1 == 0, let w = world as? CrowdWorld { let road = w.road; inbox.withLockUnchecked { $0.road = road } }
         if beats % 15 == 0, let w = world as? CrowdWorld { let c = w.store.columns, homes = (0..<w.store.rows).map { c.flags[$0].contains(.alive) ? UInt32(c.home[$0]) << 8 | c.generation[$0] & 255 : UInt32(Store.none) << 8 }; let sides = w.sides.isAwake ? w.claims() : []
