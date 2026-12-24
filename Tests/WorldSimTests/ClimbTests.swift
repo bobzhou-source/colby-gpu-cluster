@@ -92,7 +92,10 @@ final class ClimbTests: XCTestCase {
     func testWhoIsHitOnALowWallFallsToo() {
         let a = Arena(), z = a.put(.zombie, 60, 50); a.step()
         a.life.minds[z].act = .climb; a.life.minds[z].target = -1; a.life.minds[z].post = [0.9, 0]; a.c.flags[z].insert(.limp); a.c.height[z] = 0.6
-        a.life.hurt(a.w.frame, a.w, z, 34, push: [0.1, 0], .bullet); XCTAssertFalse(a.c.flags[z].contains(.limp)); a.step(60)
-        XCTAssertFalse(a.c.flags[z].contains(.limp), "froze"); XCTAssertLessThan(a.c.height[z], 0.1); XCTAssertNotEqual(a.c.posture[z], .dead)
+        a.life.hurt(a.w.frame, a.w, z, 34, push: [0.1, 0], .bullet); XCTAssertFalse(a.c.flags[z].contains(.limp))
+        // He tumbles, lies a while and is up again.
+        var up: Int?; for n in 1...600 where up == nil { a.step(); if a.c.flags[z].isDisjoint(with: [.limp, .airborne]), a.c.posture[z] != .rising { up = n } }
+        XCTAssertNotNil(up, "froze: \(a.life.minds[z].act), \(a.c.posture[z])"); print("climb: on his feet after \(up ?? -1) steps"); XCTAssertLessThan(a.c.height[z], 0.1); XCTAssertNotEqual(a.c.posture[z], .dead)
+        XCTAssertNotEqual(a.life.minds[z].act, .climb)
     }
 }

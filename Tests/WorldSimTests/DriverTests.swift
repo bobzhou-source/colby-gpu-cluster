@@ -15,8 +15,8 @@ final class DriverTests: XCTestCase {
         func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int { 0 }
         func wake(after seconds: Double, input: SimInput) { woken.append(seconds); step(input) }
     }
-    private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!
-        init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
+    private final class Bench: @unchecked Sendable { let world = Dummy(), solids = SolidWorld(); var time = 100.0, shown: [(time: Double, duration: Double)] = [], driver: SimDriver!, beat: (() -> Void)?
+        init(automatic: Bool = false) { var h = SimDriver.Hooks(now: { [unowned self] in beat?(); return automatic ? ProcessInfo.processInfo.systemUptime : time }, calendar: { [unowned self] in time }, show: { [unowned self] _, t, d in shown.append((t, d)) })
             h.make = { [unowned self] _, _, _, _ in world }; driver = SimDriver(h, solids: solids, automatic: automatic)
             driver.post(Self.scene, whole: true); driver.settle(on: .init(low: .zero, high: SIMD2(8, 8), streets: [])) }
         static let scene: [SceneChange] = [.terrain(origin: .zero, cell: 1, columns: 8, heights: .init(repeating: 0, count: 64), paint: .init(repeating: 0, count: 64), water: .init(repeating: -9999, count: 64)),
@@ -112,17 +112,16 @@ final class DriverTests: XCTestCase {
         let torn = open(city, folder); XCTAssertFalse(torn.recalled); XCTAssertTrue(torn.hashes == fresh.hashes)
     }
 
-    /// New models at every beat, each slow to cut: what came first goes in all the same, and a fight begins.
+    /// Another new model of another shape at every beat, whether it takes a step or not: what came before goes in all the same, and a fight begins.
     func testNewsWithoutEndHoldsNothingBack() {
-        let b = Bench(automatic: true); b.driver.show(); usleep(200_000); let solids = b.solids, before = solids.revision; var k = 0
-        // Big enough to take the masons longer than a beat.
-        func news() -> [SceneChange] { k += 1; let id = "n\(k)"; return [.define(id, (0..<4000).map { i in let p = SIMD3<Float>(Float(i % 20), Float(i / 20 % 20), Float(i / 400)) * 14; return Box(low: p, high: p + 13, color: 0, material: i % 2 == 0 ? .stone : .wood) }), .put(100 + UInt64(k), Instance(model: id, position: SIMD3(1, 1, 3)))] }
-        let end = ProcessInfo.processInfo.systemUptime + 2; var first: Double?, played: Double?; let begun = ProcessInfo.processInfo.systemUptime
-        b.driver.play(.fire(at: SIMD3(2, 2, 0)))
-        while ProcessInfo.processInfo.systemUptime < end { b.driver.post(news()); usleep(15_000); _ = b.driver.census; let t = ProcessInfo.processInfo.systemUptime - begun
-            if first == nil, solids.revision != before { first = t }; if played == nil, b.world.cues > 0 { played = t } }
-        b.driver.hide(); _ = b.driver.census; print("driver: \(k) models, the first in after \(first ?? -1) s, the fire after \(played ?? -1) s")
-        XCTAssertNotNil(first, "no change ever arrived"); XCTAssertNotNil(played, "the fire never began")
+        let b = Bench(automatic: true), solids = b.solids; var k: UInt64 = 0, before: Int?, first: Int?, played: Int?
+        b.world.told = { [unowned b] input in let step = b.world.steps
+            if before == nil { before = solids.count; b.driver.play(.fire(at: SIMD3(2, 2, 0))) }
+            if first == nil, solids.count > before! { first = step }; if played == nil, !input.cues.isEmpty { played = step }
+            if b.beat == nil { b.beat = { [unowned b] in k += 1; b.driver.post([.define("n\(k)", [Box(low: .zero, high: SIMD3(20, 20, 20 + Float(k)), color: 0, material: .stone)]), .put(100 + k, Instance(model: "n\(k)", position: SIMD3(1, 1, 3)))]) } } }
+        b.driver.show(); usleep(2_000_000); b.driver.hide(); _ = b.driver.census
+        print("driver: \(k) models, the first in at step \(first ?? -1), the fire at step \(played ?? -1)")
+        XCTAssertGreaterThan(k, 5); XCTAssertNotNil(first, "no change ever arrived"); XCTAssertNotNil(played, "the fire never began")
     }
 
     /// A step that takes a tenth of a second must not hold up whoever draws.

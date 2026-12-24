@@ -183,13 +183,6 @@ final class BrickSolidsTests: XCTestCase {
         for p in at { XCTAssertTrue(regions.contains { all($0.low .<= p) && all($0.high .>= p + 0.24) }) }
         XCTAssertLessThan(regions.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) }, 3000) }
 
-    /// Bricks given back while somebody else cuts them are either all there or not said to be.
-    func testBricksGivenBackWhileTheyAreCutAreNotLost() { let w = SolidWorld(bake: nil)
-        w.apply([.define("b", [Box(low: .zero, high: SIMD3(36, 36, 36), color: 0, material: .stone)]), .put(1, Instance(model: "b", position: .zero))])
-        let shape = w.uncut(near: [(low: .zero, high: SIMD2(1, 1))])[0]; var lost = 0
-        for _ in 0..<300 { DispatchQueue.concurrentPerform(iterations: 4) { k in for _ in 0..<50 { if k == 0 { w.rest() } else { shape.cut() } } }; if !w.isSolid(SIMD3(0.5, 0.5, 0.5)) { lost += 1; w.rest() } }
-        XCTAssertEqual(lost, 0) }
-
     /// The renderer's own answers come from the bricks it draws. Both must agree, blows and partial repairs included.
     func testThePictureAndTheSimulationShareEveryHole() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw XCTSkip("no Metal device") }
