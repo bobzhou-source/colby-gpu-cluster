@@ -65,7 +65,7 @@ import simd
         XCTAssertGreaterThan(city.landed.count, 0); city.life.show(); city.run(10); XCTAssertEqual(city.blows.count, 0); XCTAssertEqual(city.world.life.tally.fallen, 0) }
 
     /// Hundreds of dead in one place, some torn and some eaten, near and far. Runs only when CGC_CORPSE_OUT names a folder.
-    func testPicturesOfManyDead() throws { for (name, gap, torn) in [("many", 0.9, true), ("apart", 2.9, false)] as [(String, Float, Bool)] { try lay(name, gap, torn) } }
+    func testPicturesOfManyDead() throws { for (name, gap, torn) in [("many", 0.5, true), ("apart", 0.95, false)] as [(String, Float, Bool)] { try lay(name, gap, torn) } }
     private func lay(_ name: String, _ gap: Float, _ torn: Bool) throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_CORPSE_OUT"] else { throw XCTSkip("a scenario for pictures; set CGC_CORPSE_OUT") }
         let stage = try XCTUnwrap(CityEngine().flatMap { EngineStage($0) }, "needs an Apple GPU"), size = CGSize(width: 920, height: 600), scale: CGFloat = 2, city = try City()
@@ -75,7 +75,10 @@ import simd
         func room(_ q: SIMD2<Float>, _ z: Float) -> [SIMD3<Float>] { var out: [SIMD3<Float>] = []; for n in 0..<(torn ? 420 : 60) { let a = Float(n) * 2.39996, p = q + SIMD2(cos(a), sin(a)) * (gap * Float(n).squareRoot()), k = g.node(g.cellOf(p), z)
             if k >= 0, abs(Float(g.z[k]) - z) < 0.6, g.clearance(p, Float(g.z[k])).d > 0.2 { out.append(SIMD3(p.x, p.y, Float(g.z[k]))) } }; return out }
         let best = try XCTUnwrap(stride(from: 0, to: people.count, by: max(1, people.count / 150)).map { people[$0] }.max { room(c.place[$0], c.height[$0]).count < room(c.place[$1], c.height[$1]).count }), centre = SIMD3(c.place[best].x, c.place[best].y, c.height[best]), spots = room(c.place[best], c.height[best])
-        let put = Array(zip(people, spots)); for (i, p) in put { c.place[i] = SIMD2(p.x, p.y); c.height[i] = p.z }; if !torn { for (n, (i, _)) in put.enumerated() { c.kind[i] = [.civilian, .worker, .civilian, .firefighter, .medic, .rifle, .civilian, .hazmat][n % 8] } }; city.run(0.04)
+        let put = Array(zip(people, spots)), away = put.map { (c.place[$0.0], c.height[$0.0]) }.filter { simd_distance($0.0, SIMD2(centre.x, centre.y)) > 30 }, laid = Set(put.map(\.0))
+        // The living go where the dead came from, so that nobody stands in the picture.
+        for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && !laid.contains(i) && simd_distance(c.place[i], SIMD2(centre.x, centre.y)) < 25 && !away.isEmpty { (c.place[i], c.height[i]) = away[i % away.count] }
+        for (i, p) in put { c.place[i] = SIMD2(p.x, p.y); c.height[i] = p.z }; if !torn { for (n, (i, _)) in put.enumerated() { c.kind[i] = [.civilian, .worker, .civilian, .firefighter, .medic, .rifle, .civilian, .hazmat][n % 8] } }; city.run(0.04)
         for (n, (i, p)) in put.enumerated() where c.posture[i] != .dead { let d = SIMD2(p.x - centre.x, p.y - centre.y); w.life.hurt(w.frame, w, i, 400, push: n % 3 == 0 ? .zero : d / max(0.2, simd_length(d)) * (n % 3 == 1 ? 0.6 : 1.6), torn && n % 5 == 0 ? .blast : .bullet) }
         if torn { city.run(3) } else { city.run(1.5); for (i, _) in put { w.life.minds[i].marks = 0 }; city.run(0.2) }
         print("DISASTER \(name): \(put.count) placed, \(put.count { c.posture[$0.0] == .dead }) dead at \(centre)")
