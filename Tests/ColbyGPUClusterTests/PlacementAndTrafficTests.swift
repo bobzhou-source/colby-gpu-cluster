@@ -73,6 +73,96 @@ final class TrafficTests: XCTestCase {
         }
     }
 
+    /// Drives random one-way trips on an empty road. A trip's length is a sum of rounded pieces: arriving must
+    /// not depend on the steps adding up to it exactly, and a car must keep its speed where a straight runs into a bend.
+    func testTripsArriveAndKeepTheirSpeedThroughBends() {
+        var random = SplitMix64(state: 7), stuck = 0, slowest: CGFloat = 1
+        let dt: CGFloat = 1 / 16
+        func leg() -> CGFloat { 4 + CGFloat(random.next() >> 40) / 16_777_216 * 9 }
+        for trip in 0..<300 {
+            var points = [(CGFloat, CGFloat)](), x: CGFloat = 0, y: CGFloat = 0
+            for i in 0..<5 { points.append((x, y)); if i.isMultiple(of: 2) { x += leg() } else { y += random.next().isMultiple(of: 2) ? leg() : -leg() } }
+            var car = Locomotion.Lane(path: .init(.init(points)), style: .sedan, cruise: 3 + CGFloat(trip % 5), start: .distantPast)
+            for _ in 0..<2_000 where !car.finished {
+                let target = min(car.desiredSpeed, car.speed + 2.4 * dt)
+                car.advance(target * dt, dt: dt)
+                if !car.finished { slowest = min(slowest, car.speed / target) }
+            }
+            if !car.finished { stuck += 1 }
+        }
+        XCTAssertEqual(stuck, 0, "trips that never arrive")
+        XCTAssertGreaterThan(slowest, 0.9, "a smooth joint must not cost speed")
+    }
+
+    /// Two junctions with less than a car's length to wait between them: a car that turned off at the first
+    /// must not run into the second while the traffic there has its green. Whoever is on a junction has been let in.
+    func testCarsTakeCloseJunctionsWithoutWedging() {
+        let control = self.control, lines = control.approaches, start = Date(timeIntervalSinceReferenceDate: 0)
+        func isAcross(_ a: CGVector, _ b: CGVector) -> Bool { abs(a.dot(b)) < 0.1 }
+        func lane(_ points: [CGPoint]) -> Locomotion.Lane {
+            .init(path: .init(.init(points.map { ($0.x, $0.y) })), style: .sedan, cruise: 3.4, start: .distantPast) }
+        var driven = 0, touched: Set<String> = [], stuck: Set<String> = [], unasked: Set<String> = []
+        for second in lines {
+            let way = second.direction
+            guard let first = lines.first(where: { a in let d = a.stopLine.toward(second.stopLine)
+                      return a.control != second.control && a.direction == way && (1..<9).contains(d.dot(way)) && abs(d.cross(way)) < 0.1 }) else { continue }
+            for side in lines where side.control == first.control && isAcross(side.direction, way) {
+                let corner = side.stopLine.cityShift(side.direction, side.stopLine.toward(second.stopLine).dot(side.direction))
+                for across in lines where across.control == second.control && isAcross(across.direction, way) {
+                    driven += 1
+                    for back in [9, 14, 19] as [CGFloat] { for offset in stride(from: 0, to: CityTrafficControl.cycle, by: 3.1) {
+                        var cars = [lane([side.stopLine.cityShift(side.direction, -9), corner, second.stopLine.cityShift(way, 14)]),
+                                    lane([across.stopLine.cityShift(across.direction, -back), across.stopLine.cityShift(across.direction, 14)])]
+                        var state = CityTrafficControl.RoadState()
+                        let name = "\(side.stopLine) to \(second.stopLine), \(across.stopLine) from \(back) at \(offset)"
+                        for n in 0..<720 where !cars.allSatisfy(\.finished) {
+                            let limits = control.limits(["a", "b"], &cars, state: &state, nearby: WorldSpace(cars.map(\.position)), pedestrians: [],
+                                                        at: start + offset + Double(n) / 12, dt: 1 / 12)
+                            for i in cars.indices where !cars[i].finished { cars[i].advance(toward: limits[i], dt: 1 / 12) }
+                            for (id, car) in zip(["a", "b"], cars) where !car.finished { for j in [first.control, second.control] {
+                                let x = control.controls[j].intersection, p = car.position
+                                if abs(p.x - x.point.x) < x.verticalHalf, abs(p.y - x.point.y) < x.horizontalHalf, state.owners[j]?.driver != id { unasked.insert("\(id): \(name)") } } }
+                            if cars.allSatisfy({ !$0.finished }), trafficBodiesOverlap(cars[0].position, cars[0].heading, cars[0].style.length, cars[0].style.width,
+                                                                                       cars[1].position, cars[1].heading, cars[1].style.length, cars[1].style.width) { touched.insert(name) }
+                        }
+                        if !cars.allSatisfy(\.finished) { stuck.insert(name) }
+                    } }
+                }
+            }
+        }
+        XCTAssertGreaterThan(driven, 0, "the city has no such pair")
+        XCTAssertEqual(unasked.count, 0, "on a junction without a claim: \(unasked.sorted().prefix(3))")
+        XCTAssertEqual(touched.count, 0, "cars driving through each other: \(touched.sorted().prefix(3))")
+        XCTAssertEqual(stuck.count, 0, "somebody waits for ever: \(stuck.sorted().prefix(3))")
+    }
+
+    /// A response truck out and back over a route with corners: even steps along each stretch, and home where it started.
+    func testTruckDrivesEachStretchEvenlyAndComesHome() {
+        let corners = [CGPoint(x: 0, y: 0), .init(x: 10.3, y: 0), .init(x: 10.3, y: 8.7), .init(x: 21.9, y: 8.7)]
+        let route = CityPathGraph.Edge.rounded(zip(corners, corners.dropFirst()).map { .init($0, $1, reversing: false) })
+        var truck = Crew(slot: 0, role: .fire, reserve: 0, lane: route[0])
+        truck.approach(route, nearby: false)
+        XCTAssertEqual(route.filter { $0.curvature != 0 }.count, 2)
+        func drive(until end: Crew.Phase) -> [[CGFloat]] {
+            var stretches: [[CGFloat]] = [], last = truck.lane.id
+            for n in 1...200 where truck.phase != end {
+                Locomotion.step(&truck, at: Double(n) * WorldClock.dt)
+                if truck.phase == end { break }
+                if stretches.isEmpty || truck.lane.id != last { stretches.append([]); last = truck.lane.id }
+                stretches[stretches.count - 1].append(truck.s - truck.prevS)
+            }
+            return stretches
+        }
+        for end in [Crew.Phase.onScene, .idle] {
+            let stretches = drive(until: end)
+            XCTAssertEqual(truck.phase, end)
+            XCTAssertEqual(stretches.count, route.count)
+            for steps in stretches { XCTAssertEqual(steps.min()!, steps.max()!, accuracy: 0.001, "a hitch at a joint") }
+            if end == .onScene { truck.depart(0) }
+        }
+        XCTAssertLessThan(truck.position(1).cityDistance(corners[0]), 0.001)
+    }
+
     func testLocalLaneClearanceAndBridgeGrounding() {
         let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
         for role in [CityLocalStreetRole.block, .civic] {

@@ -2234,6 +2234,14 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         a.progress.unmet > 2 * a.body.kind.trait.radius && !a.course.turning && !paused(a)
       guard proposed != start || retry else { continue }
       let radius = a.body.kind.trait.radius, origin = CGPoint(city: start)
+      let ordinary = a.free && a.body.panic == 0 && !a.walk.airborne && !a.needsLanding
+      // A body already in a crosswalk owns the passage to its exit, even on
+      // an oblique approach link. The sidewalk mask excludes the roadbed.
+      let inStripe = traffic.isOnCrosswalk(origin)
+      // Nobody may leave the markings to get round a crowd coming the other way. People who
+      // have pushed long enough turn their shoulders, until they are past each other.
+      let shoulders = inStripe && ordinary && retry && (a.progress.unmet >= 20 * radius
+        || streetStarts.contains(near: origin, radius: CGFloat(1.9 * radius), where: { $0 != i && abs(walkers[$0].body.prev.z - start.z) < 0.7 }))
       // Compare relative segments at the same interpolation time. Later
       // walkers still own their starting spot until they take their turn.
       func conflicts(_ delta: SIMD3<Float>) -> Bool {
@@ -2244,7 +2252,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           let d = start - other.prev, v = j < i ? delta - (other.p - other.prev) : delta
           let l2 = v.x*v.x + v.y*v.y, approach = -(d.x*v.x + d.y*v.y)
           guard approach > 0, l2 > 0 else { return false }
-          let q = d + v * min(1, approach / l2), gap = radius + other.kind.trait.radius
+          let q = d + v * min(1, approach / l2), gap = (radius + other.kind.trait.radius) * (shoulders ? 0.5 : 1)
           return q.x*q.x + q.y*q.y < gap*gap
         }
       }
@@ -2254,14 +2262,10 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
           hull.crosses(start, end, radius: radius + 0.009) && hull.push(start, radius: radius - 0.002) == start
         }
       }
-      let ordinary = a.free && a.body.panic == 0 && !a.walk.airborne && !a.needsLanding
       // Collision separation must not become a heading order. Sweep an
       // alternate chord toward the same exit before considering a pivot.
-      // A body already in a crosswalk owns the passage to its exit, even on
-      // an oblique approach link. The sidewalk mask excludes the roadbed.
-      let inStripe = traffic.isOnCrosswalk(origin)
       let correcting = ordinary && a.moving && a.course.backsUp(stride) && !a.course.backsUp(a.intendedStride)
-      if correcting || retry && proposed == start || conflicts(stride) || entersHull(stride) {
+      if correcting || shoulders || retry && proposed == start || conflicts(stride) || entersHull(stride) {
         let leg = a.node.flatMap { zebraLegs[$0] }, stripe = leg?.to == a.walk.next ? leg?.stripe : nil
         let deck = a.node.map { Int(graph.nodes[$0].deckOrd) } ?? 0
         let recover = deck == 0 && stripe == nil && !a.waiting && a.unspent >= 2 * radius
@@ -2284,7 +2288,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
              point.cityDistance(waypoint) >= origin.cityDistance(waypoint), !inStripe && !retry { continue }
           guard !conflicts(d), graph.permits(origin, point, exiting: true),
                 inStripe || clearStride(origin, point, deck: deck, field: world.field) || recover && graph.returnsToPavement(from: origin, to: point),
-                Self.onStripe(point, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
+                Self.onStripe(point, from: origin, stripe, traffic), traffic.permitsStep(from: origin, to: point, at: stepDate, vehiclesInCrosswalks: occupied),
                 stimuli.canTraverse(from: origin, to: point), !entersHull(d) else { continue }
           // A rotated stride is no longer climbing the original step.
           let floor = world.motion.support(end, world.field)
@@ -2310,11 +2314,15 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
   }
   // Neither initial steering nor a last-moment sidestep may carry a
   // crossing walker out of the painted band before reaching the curb.
-  private static func onStripe(_ p: CGPoint, _ stripe: Int?, _ traffic: CityTrafficControl) -> Bool {
+  // Who got onto the road beside it may step over to it, but no further out.
+  private static func onStripe(_ p: CGPoint, from o: CGPoint, _ stripe: Int?, _ traffic: CityTrafficControl) -> Bool {
     guard let stripe else { return true }
     let z = traffic.crosswalks[stripe], band = z.band
     let inRoad = z.crossesHorizontal ? p.y > band.minY && p.y < band.maxY : p.x > band.minX && p.x < band.maxX
-    return !inRoad || band.contains(p)
+    guard inRoad, !band.contains(p) else { return true }
+    func beside(_ q: CGPoint) -> CGFloat { z.crossesHorizontal ? max(band.minX - q.x, q.x - band.maxX) : max(band.minY - q.y, q.y - band.maxY) }
+    func out(_ q: CGPoint) -> CGFloat { z.crossesHorizontal ? min(q.y - band.minY, band.maxY - q.y) : min(q.x - band.minX, band.maxX - q.x) }
+    return beside(p) < beside(o) && out(p) <= max(0, out(o)) + 0.001
   }
   // A waiting figure still occupies a disc. Check the local bin even on a hold, without
   // sweeping a stationary body through the whole field when nobody is touching it.
@@ -2327,7 +2335,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
     let origin = CGPoint(city: before)
     func allowed(_ q: SIMD3<Float>) -> Bool {
       let end = CGPoint(city: q)
-      return onStripe(end, stripe, traffic) && traffic.permitsStep(from: origin, to: end, at: date, vehiclesInCrosswalks: occupied) }
+      return onStripe(end, from: origin, stripe, traffic) && traffic.permitsStep(from: origin, to: end, at: date, vehiclesInCrosswalks: occupied) }
     guard body.panic == 0, body.p != before, !allowed(body.p) else { return true }
     let trait = body.kind.trait, delta = body.p - before
     func safe(_ q: SIMD3<Float>) -> Bool {
@@ -2336,6 +2344,13 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
         && !motion.occupancy.visitHulls(near: q, radius: trait.radius) { hull, _ in
           hull.push(q, radius: trait.radius - 0.002) != q && hull.push(before, radius: trait.radius - 0.002) == before } }
     if planned != before, planned != body.p, safe(planned) { body.p = planned; return true }
+    // Who reached the kerb beside the markings has to step over to them first: straight on would leave them.
+    func ontoStripe() -> SIMD3<Float>? {
+      guard let stripe, !onStripe(CGPoint(city: planned), from: origin, stripe, traffic) else { return nil }
+      let z = traffic.crosswalks[stripe], band = z.band.cityInset(CGFloat(trait.radius) / 2), reach = min(trait.vmax, pace ?? trait.vmax) * dt
+      let side = z.crossesHorizontal ? max(band.minX, min(band.maxX, origin.x)) - origin.x : max(band.minY, min(band.maxY, origin.y)) - origin.y
+      let step = max(-reach, min(reach, Float(side)))
+      return z.crossesHorizontal ? slide(step, 0) : slide(0, step) }
     // Preserve the lateral component of the push on a closed zebra. A head-on
     // correction has none: rotate it along the curb, trying the clear side first.
     func slide(_ dx: Float, _ dy: Float) -> SIMD3<Float>? {
@@ -2345,7 +2360,7 @@ final class CityAgentSystem { private typealias Node = CityPathGraph.Node
       guard support.surface == .ground, abs(support.z - before.z) <= trait.stepH else { return nil }
       q.z = support.z
       return safe(q) ? q : nil }
-    if let q = slide(delta.x, 0) ?? slide(0, delta.y) ?? slide(-delta.y, delta.x) ?? slide(delta.y, -delta.x) {
+    if let q = ontoStripe() ?? slide(delta.x, 0) ?? slide(0, delta.y) ?? slide(-delta.y, delta.x) ?? slide(delta.y, -delta.x) {
       body.p = q
     } else { body.p = before }
     return false }
