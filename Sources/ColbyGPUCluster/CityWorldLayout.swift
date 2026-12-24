@@ -4349,9 +4349,11 @@ final class CityEngineFeed {
     return out }
   /// Clouds, frost and gloom come in a few coarse steps, each of which would recolour the whole city from one picture to the next: they glide over a few seconds.
   /// The hour of the day is followed at once, and so is everything after a pause.
-  private func glide(_ to: VoxelEngine.Sky, _ s: Step) -> VoxelEngine.Sky { let t = s.time; defer { skyTime = t }
-    guard let from = sky, !s.still, t >= skyTime, t - skyTime < 2, abs(to.night - from.night) < 0.02 else { return to }
-    let k = Float(1 - exp((skyTime - t) / 1.5)); var out = to
+  private func glide(_ to: VoxelEngine.Sky, _ s: Step) -> VoxelEngine.Sky { let after = s.time - skyTime; skyTime = s.time
+    return sky.map { s.still ? to : Self.glide(from: $0, to: to, after: after) } ?? to }
+  static func glide(from: VoxelEngine.Sky, to: VoxelEngine.Sky, after: Double) -> VoxelEngine.Sky {
+    guard after >= 0, after < 2, abs(to.night - from.night) < 0.02 else { return to }
+    let k = Float(1 - exp(-after / 1.5)); var out = to
     func ease(_ p: WritableKeyPath<VoxelEngine.Sky, Float>, _ near: Float = 0.004) { let gap = to[keyPath: p] - from[keyPath: p]; if abs(gap) > near { out[keyPath: p] = from[keyPath: p] + gap * k } }
     for p in [\.ambient, \.direct, \.tint, \.overcast, \.wet, \.snow, \.chill, \.dread, \.season.x, \.season.y, \.season.z] as [WritableKeyPath<VoxelEngine.Sky, Float>] { ease(p) }
     for p in [\.horizon.x, \.horizon.y, \.horizon.z, \.mist.x, \.mist.y, \.mist.z] as [WritableKeyPath<VoxelEngine.Sky, Float>] { ease(p, 0.5) }

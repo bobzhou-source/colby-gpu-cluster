@@ -65,10 +65,8 @@ struct FeedReplay {
         XCTAssertTrue(odd.isEmpty, "\(name): \(odd.count) differ, e.g. \(odd.prefix(3).map { (whole.kind(of: $0.key), $0.value.now, replay.bodies[$0.key]?.now) })")
         XCTAssertTrue(fresh.bodies.values.allSatisfy { replay.models[$0.now.model] == fresh.models[$0.now.model] })
         XCTAssertEqual(replay.lights, fresh.lights, name); XCTAssertEqual(feed.skyGoal, fresh.sky, name)
-        // The mood of the sky glides towards the same goal and is never far behind it; the rest is there at once.
-        if let a = replay.sky, let b = fresh.sky { for p in [\.ambient, \.direct, \.tint, \.overcast, \.wet, \.snow, \.chill, \.dread] as [KeyPath<VoxelEngine.Sky, Float>] { XCTAssertEqual(a[keyPath: p], b[keyPath: p], accuracy: 0.1, name) }
-            XCTAssertEqual(a.sun, b.sun, name); XCTAssertEqual(a.night, b.night, name); XCTAssertEqual(a.flash, b.flash, name) }
-         XCTAssertEqual(replay.plumes, fresh.plumes, name)
+        if let a = replay.sky, let b = fresh.sky { XCTAssertEqual(a.sun, b.sun, name); XCTAssertEqual(a.night, b.night, name); XCTAssertEqual(a.flash, b.flash, name) }
+        XCTAssertEqual(replay.plumes, fresh.plumes, name)
         func pick(_ v: [Double], _ q: Double) -> Double { v.sorted()[min(v.count - 1, Int(Double(v.count) * q))] }
         let kinds = CityEngineFeed.Kind.allCases.map { "\($0) \(feed.count($0))" }.filter { !$0.hasSuffix(" 0") }.joined(separator: ", ")
         print("""
@@ -87,6 +85,14 @@ struct FeedReplay {
     func testRecordForCore() throws { let snapshot = try CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))
         for (name, t) in [("live-day", 0.5), ("live-night", 0.95)] { let city = City(snapshot, t: t, density: 0.5), feed = CityEngineFeed(); var out = Recording()
             for i in 0...240 { out.write(Double(i) / 12, feed.update(city.input(Double(i) / 12))) }; try out.data.write(to: URL(fileURLWithPath: "/tmp/cgc-gpu-proto/engine/\(name).feed")); print("RECORDED", name, out.data.count) } }
+    /// Clouds and gloom that come at once take a few seconds to be seen, arrive, and never jump. Lightning and the hour do not wait.
+    @MainActor func testTheMoodOfTheSkyGlides() {
+        var from = VoxelEngine.Sky(), to = from; to.dread = 1.0 / 3; to.overcast = 0.6; to.direct = 0.5; to.horizon = SIMD3(40, 54, 92); to.flash = 1
+        XCTAssertEqual(CityEngineFeed.glide(from: from, to: to, after: 1.0 / 12).flash, 1); XCTAssertEqual(CityEngineFeed.glide(from: from, to: to, after: 0), { var s = from; s.flash = 1; return s }())
+        var steps = 0; while from != to, steps < 1000 { let next = CityEngineFeed.glide(from: from, to: to, after: 1.0 / 12); XCTAssertLessThan(abs(next.direct - from.direct), 0.04); XCTAssertLessThan(abs(next.overcast - from.overcast), 0.04); from = next; steps += 1 }
+        XCTAssertEqual(from, to); XCTAssertGreaterThan(steps, 24); XCTAssertLessThan(steps, 180)
+        var night = to; night.night = 1; night.direct = 0.2; XCTAssertEqual(CityEngineFeed.glide(from: to, to: night, after: 1.0 / 12), night); XCTAssertEqual(CityEngineFeed.glide(from: VoxelEngine.Sky(), to: to, after: 60), to) }
+
     func testColbyMinute() { run("colby day", CityScenario.fixture(.colby, date: SmallCity.now)) }
     /// The fitted popover on a Retina screen: about 0.5 points per projected unit.
     func testFittedViewMinute() { run("colby fit", CityScenario.fixture(.colby, date: SmallCity.now), density: 0.5); run("demo fit", CityScenario.fixture(.demo, date: SmallCity.now), density: 0.5) }
