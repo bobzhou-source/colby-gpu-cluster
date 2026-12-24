@@ -25,6 +25,8 @@ final class PerilTests: XCTestCase {
     private func meteor(_ p: SIMD3<Float>, landed: Bool, id: UInt64 = 5) -> Peril { .init(id: id, kind: .meteor(landed: landed), at: p, reach: 6, clear: 14.4) }
     private func whole(file: StaticString = #filePath, line: UInt = #line) { let r = w.residency()
         XCTAssertTrue(r.allSatisfy { $0.residents == 200 && $0.inside + $0.outside == 200 }, "somebody is lost", file: file, line: line) }
+    /// In the air, or already tumbling in it.
+    private func isFlung(_ i: Int) -> Bool { c.posture[i] != .dead && !c.flags[i].isDisjoint(with: [.airborne, .limp]) }
     private var dead: [Int] { living.filter { c.posture[$0] == .dead } }
 
     func testPeopleRunWhileItFallsAndItKillsWhereItLands() {
@@ -34,7 +36,7 @@ final class PerilTests: XCTestCase {
         print("PERIL falling: \(near.count) near, gained \(gained.reduce(0, +) / Float(gained.count))"); XCTAssertGreaterThan(gained.reduce(0, +) / Float(gained.count), 1.5, "they stay under it")
         XCTAssertTrue(dead.isEmpty, "killed before it landed")
         let ring = about(p, 10), under = about(p, 2.5), indoors = living.filter { c.posture[$0] == .working && far($0, p) < 6 }.map { w.store.id($0) }; var flew = Set<BodyID>()
-        run(1, [meteor(p, landed: true)]) { for i in self.living where self.c.flags[i].contains(.airborne) { flew.insert(self.w.store.id(i)) } }
+        run(1, [meteor(p, landed: true)]) { for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) } }
         let died = dead.count; print("PERIL landed: \(under.count) under it, \(ring.count) around, \(died) dead, \(flew.count) thrown")
         XCTAssertGreaterThan(died + flew.count, 0); XCTAssertTrue(under.allSatisfy { self.c.posture[Int($0.index)] == .dead }, "alive under it")
         XCTAssertTrue(indoors.allSatisfy { self.c.posture[Int($0.index)] == .working }); whole()
@@ -42,17 +44,18 @@ final class PerilTests: XCTestCase {
         run(300, [meteor(p, landed: true)]) { self.whole() }; XCTAssertLessThanOrEqual(dead.count, died, "it struck again")
         run(2700) { self.whole() }
         XCTAssertTrue(dead.isEmpty, "somebody never rose"); XCTAssertEqual(w.life.tally.horde, 0); XCTAssertEqual(w.life.tally.turned, 0)
-        XCTAssertTrue(living.allSatisfy { c.kind[$0] == .civilian && c.infection[$0] == 0 && w.life.minds[$0].marks == 0 && !c.flags[$0].contains(.limp) }, "not whole again")
+        let torn = living.filter { !Life.isPerson(c.kind[$0]) || Life.isArmed(c.kind[$0]) || c.infection[$0] != 0 || c.health[$0] != 255 || w.life.minds[$0].generation == c.generation[$0] && w.life.minds[$0].marks & Mind.shown != 0 || c.flags[$0].contains(.limp) }
+        XCTAssertTrue(torn.isEmpty, "not whole again: \(torn.prefix(4).map { "\(c.kind[$0]) \(c.posture[$0]) health \(c.health[$0]) marks \(w.life.minds[$0].marks) sick \(c.infection[$0]) flags \(c.flags[$0].rawValue)" })")
     }
 
     /// Nobody has the time to run: those beneath die, those beyond are thrown.
     func testAnImpactInTheMiddleOfACrowd() { let p = crowded(), under = about(p, 2.5), ring = about(p, 10); XCTAssertGreaterThan(under.count, 0); var flew = Set<BodyID>()
-        run(2, [meteor(p, landed: false)]); run(2, [meteor(p, landed: true)]) { for i in self.living where self.c.flags[i].contains(.airborne) { flew.insert(self.w.store.id(i)) } }
+        run(2, [meteor(p, landed: false)]); run(2, [meteor(p, landed: true)]) { for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) } }
         print("PERIL crowd: \(under.count) under it, \(ring.count) around, \(dead.count) dead, \(flew.count) thrown")
         XCTAssertGreaterThanOrEqual(dead.count, under.count); XCTAssertGreaterThan(flew.count, 0); whole() }
 
     func testOnlyOneSeenFallingStrikesAndOnlyOnce() { let p = crowded(); var blows = 0
-        let count = { for case .strike in self.w.events { blows += 1 } }
+        let count = { for case .strike(_, Perils.force) in self.w.events { blows += 1 } }
         run(30, [meteor(p, landed: true)], each: count); XCTAssertEqual(blows, 0, "it lay there already")
         run(10, [meteor(p, landed: false, id: 6)], each: count); run(30, each: count); XCTAssertEqual(blows, 0, "it never came down")
         run(10, [meteor(p, landed: false, id: 7)], each: count); w.warn([meteor(p, landed: true, id: 7)]); w.wake(after: 3, input: input); count(); run(30, [meteor(p, landed: true, id: 7)], each: count)
@@ -73,7 +76,7 @@ final class PerilTests: XCTestCase {
 
     func testTheSaucerScattersPeopleAndLiftsWhomItsLightReaches() { let p = crowded(), under = about(p, 1.6), near = about(p, 7).filter { far(Int($0.index), p) > 2 }; XCTAssertFalse(under.isEmpty)
         let before = near.map { far(Int($0.index), p) }; var flew = Set<BodyID>()
-        run(120, [.init(id: 3, kind: .saucer(beam: true), at: p, reach: 1.6, clear: 9)]) { for i in self.living where self.c.flags[i].contains(.airborne) { flew.insert(self.w.store.id(i)) }; self.whole() }
+        run(120, [.init(id: 3, kind: .saucer(beam: true), at: p, reach: 1.6, clear: 9)]) { for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) }; self.whole() }
         let gained = zip(near, before).map { far(Int($0.index), p) - $1 }.reduce(0, +) / Float(near.count); print("PERIL saucer: \(under.count) under it, \(flew.count) lifted, \(near.count) near gained \(gained)")
         XCTAssertTrue(flew.isSuperset(of: under)); XCTAssertGreaterThan(gained, 1.5); run(1200) { self.whole() }; XCTAssertTrue(dead.isEmpty)
         // One that hangs there all day is no longer news.
@@ -86,7 +89,7 @@ final class PerilTests: XCTestCase {
         for s in 0..<1500 { let k = UInt64(s / 200), p = at + SIMD3(Float(k) * 2 - 6, 0, 0), landed = s % 200 > 66
             if s % 2 == 0 { w.warn([.init(id: 100 + k, kind: .meteor(landed: landed), at: p, reach: 8, clear: 19), .init(id: 1, kind: .fire, at: at, reach: 1, clear: 3), .init(id: 2, kind: .saucer(beam: true), at: p + [5, 5, 0], reach: 1.6, clear: 10)]) }
             if s % 370 == 369 { w.wake(after: s % 740 == 739 ? 70 : 4, input: input) } else { w.step(input) }
-            for e in w.events { if case let .edit(id, x) = e { box.apply(x, to: id) }; if case .strike = e { blows += 1 } }
+            for e in w.events { if case let .edit(id, x) = e { box.apply(x, to: id) }; if case .strike(_, Perils.force) = e { blows += 1 } }
             XCTAssertTrue(w.residency().allSatisfy { $0.residents == 200 && $0.inside + $0.outside == 200 }) }
         print("PERIL outbreak \(seed): \(blows) blows, \(w.life.tally)"); XCTAssertGreaterThan(blows, 3); XCTAssertLessThanOrEqual(blows, 8) } }
 }

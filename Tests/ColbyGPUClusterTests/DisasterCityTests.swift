@@ -22,13 +22,13 @@ import simd
         @MainActor func tell() { old.watch(life.road); feeder.step(input())
             for m in frame.fantasy.meteors { let id = m.plotID ?? ""; if m.fall != nil { falling.insert(id) } else if falling.remove(id) != nil { landed.append((CityEngineFeed.at(m.site.x, m.site.y, m.z), t)) } } }
         @MainActor func beat() { t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp()
-            for case let .strike(at, _) in world.events { blows.append((at, t)) } }
+            for case let .strike(at, Perils.force) in world.events { blows.append((at, t)) } }
         @MainActor func run(_ seconds: Double) { for _ in 0..<Int(seconds * 30) { beat() } }
         /// The machines whose jobs end now, all of them, and only their jobs.
         @MainActor func end(_ names: Set<String>) { snapshot.generatedAt = start + t; snapshot.terminalStates = snapshot.terminalStates ?? [:]
             for k in snapshot.nodes.indices where names.contains(snapshot.nodes[k].name) { for j in snapshot.nodes[k].jobs where j.holdsAllocation { snapshot.terminalStates![j.id] = "COMPLETED" }; snapshot.nodes[k].jobs = [] }
             // A job on several machines ends on all of them.
-            for k in snapshot.nodes.indices { snapshot.nodes[k].jobs.removeAll { snapshot.terminalStates![$0.id] != nil } }
+            let over = snapshot.terminalStates!; for k in snapshot.nodes.indices { snapshot.nodes[k].jobs.removeAll { over[$0.id] != nil } }
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); old.reconcile(scape: scape, date: start + t, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         /// Machines at work, those with the most people about them first.
         @MainActor var busy: [String] { let c = world.store.columns, people = (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working }
@@ -72,7 +72,7 @@ import simd
             var image: CGImage?; for _ in 0..<12 { image = stage.image(scene, time: city.t); usleep(40_000) }
             try CityRenderHarness.save(try XCTUnwrap(image), to: URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(Int(zoom)).png")) }
             let c = city.world.store.columns, near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(p.x, p.y)) < 14 }
-            print("DISASTER \(name) at \(city.t): \(near.count) about, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { c.posture[$0] == .running }) running, \(near.count { c.flags[$0].contains(.airborne) }) in the air") }
+            print("DISASTER \(name) at \(city.t): \(near.count) about, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { c.posture[$0] == .running }) running, \(near.count { c.flags[$0].isDisjoint(with: [.airborne, .limp]) == false && c.posture[$0] != .dead }) in the air") }
         guard city.launch(), let id = city.falling.first, let m = city.frame.fantasy.meteors.first(where: { $0.plotID == id }) else { return XCTFail("nothing falls") }
         let site = CityEngineFeed.at(m.site.x, m.site.y, m.z); try shoot("0-before", site)
         city.run(1.3); try shoot("1-falling", site); while city.landed.isEmpty { city.beat() }; city.run(0.2); try shoot("2-impact", site)
