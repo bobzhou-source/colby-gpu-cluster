@@ -10,8 +10,9 @@ public struct Peril: Sendable, Equatable {
     /// The same thing keeps its number for as long as it is told of.
     public var id: UInt64, kind: Kind
     /// Where it comes down, burns, or is overhead. `reach`: how far it hurts; `clear`: how far people keep from it.
-    public var at: SIMD3<Float>, reach: Float, clear: Float
-    public init(id: UInt64, kind: Kind, at: SIMD3<Float>, reach: Float, clear: Float) { (self.id, self.kind, self.at, self.reach, self.clear) = (id, kind, at, reach, clear) }
+    /// `core`: within it nothing stands afterwards, such as the block a meteor razes; `reach` and the blow begin at its edge.
+    public var at: SIMD3<Float>, reach: Float, clear: Float, core: Float
+    public init(id: UInt64, kind: Kind, at: SIMD3<Float>, reach: Float, clear: Float, core: Float = 0) { (self.id, self.kind, self.at, self.reach, self.clear, self.core) = (id, kind, at, reach, clear, core) }
 
     /// How far below and above its place it matters. What comes from the sky threatens the roofs as well.
     var storeys: ClosedRange<Float> { switch kind { case .fire: -1...1.5; case .ray: -16...4; default: -2...16 } }
@@ -77,7 +78,7 @@ final class Perils {
     func forget() { count = 0; falling = []; landed = []; seen = [:] }
 
     func step(_ f: Frame, _ w: CrowdWorld) {
-        for p in landed { w.life.blast(w, at: p.at, radius: p.reach * Self.gust, strength: Self.force, harm: p.reach, above: p.storeys.upperBound); w.note(.strike(at: p.at, force: Self.force)) }
+        for p in landed { w.life.blast(w, at: p.at, radius: p.core + p.reach * Self.gust, strength: Self.force, harm: p.reach, core: p.core, above: p.storeys.upperBound); w.note(.strike(at: p.at, force: Self.force)) }
         landed.removeAll()
         guard count > 0 else { return }
         for k in 0..<count { let p = list[k], middle = SIMD2(p.at.x, p.at.y)

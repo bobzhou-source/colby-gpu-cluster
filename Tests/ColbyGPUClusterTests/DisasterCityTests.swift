@@ -11,12 +11,15 @@ import simd
         var snapshot: ClusterSnapshot, scape: CityScape, paths: CitySceneStaticPaths, frame: CityFrameState!, t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, isCalm = false
         let old = CityWorldSimulation(), start: Date, sample: CityPalette.Sample, clock = OSAllocatedUnfairLock(initialState: 0.0), feeder: EngineFeeder
         var life: SimDriver { feeder.life }
+        /// The machine that is leased: a saucer hovers over it.
+        var leased: String?
+        var observation: WorldObservation { var o = snapshot.fixtureObservation(); if let leased { o.harness = .init(leases: [.init(id: "test", node: leased, state: "active")]) }; return o }
         /// What was seen falling, when each came down in the picture, and every blow the crowd got.
         var falling: Set<String> = [], landed: [(site: SIMD3<Float>, t: Double)] = [], blows: [(at: SIMD3<Float>, t: Double)] = []
         var world: CrowdWorld { Mirror(reflecting: life).children.first { $0.label == "world" }!.value as! CrowdWorld }
         @MainActor init() throws { snapshot = (try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))) ?? CityScenario.fixture(.colby, date: SmallCity.now)
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
-            feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
+            feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: observation)
             tell(); life.show(); life.catchUp() }
         @MainActor func input() -> CityEngineFeed.Input { frame = old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: isCalm, sample: sample, fantasyShowcase: showcase, demo: true)
             return .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: start + t, reduceMotion: isCalm, density: density, pulse: nil) }
@@ -30,10 +33,10 @@ import simd
             for k in snapshot.nodes.indices where names.contains(snapshot.nodes[k].name) { for j in snapshot.nodes[k].jobs where j.holdsAllocation { snapshot.terminalStates![j.id] = "COMPLETED" }; snapshot.nodes[k].jobs = [] }
             // A job on several machines ends on all of them.
             let over = snapshot.terminalStates!; for k in snapshot.nodes.indices { snapshot.nodes[k].jobs.removeAll { over[$0.id] != nil } }
-            scape = scape.updatingActivity(from: snapshot); old.reconcile(scape: scape, date: start + t, reduceMotion: false, observation: snapshot.fixtureObservation()) }
+            scape = scape.updatingActivity(from: snapshot); old.reconcile(scape: scape, date: start + t, reduceMotion: false, observation: observation) }
         /// Machines at work, those with the most people about them first.
         @MainActor var busy: [String] { let c = world.store.columns, people = (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working }
-            func about(_ p: CityPlot) -> Int { let at = SIMD2(Float(p.footprint.cityCenter.x), Float(p.footprint.cityCenter.y)); return people.reduce(0) { $0 + (simd_distance(c.place[$1], at) < 9 ? 1 : 0) } }
+            func about(_ p: CityPlot) -> Int { let at = SIMD2(Float(p.footprint.cityCenter.x), Float(p.footprint.cityCenter.y)); return people.reduce(0) { $0 + (simd_distance(c.place[$1], at) < 16 ? 1 : 0) } }
             var n: [String: Int] = [:]; for p in scape.plots where snapshot.nodes.contains(where: { $0.name == p.node.name && $0.jobs.contains { $0.holdsAllocation } }) { n[p.node.name] = max(n[p.node.name, default: 0], about(p)) }
             return n.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key) }
         /// Ends one machine's jobs after the other until something comes down.
@@ -46,7 +49,7 @@ import simd
         guard city.launch() else { return XCTFail("nothing falls") }
         let truth = city.world.truth.machines.map(\.residents); city.run(4)
         print("DISASTER landed \(city.landed), blows \(city.blows), \(city.world.life.tally)")
-        XCTAssertGreaterThan(city.landed.count, 0); XCTAssertEqual(city.blows.count, city.landed.count)
+        XCTAssertGreaterThan(city.landed.count, 0); XCTAssertEqual(city.blows.count, city.landed.count); XCTAssertGreaterThan(city.world.life.tally.fallen + city.world.life.tally.recovered, 0, "it kills nobody")
         for (l, b) in zip(city.landed, city.blows) { XCTAssertLessThan(simd_distance(l.site, b.at), 0.01); XCTAssertEqual(l.t, b.t, accuracy: 0.07) }
         XCTAssertEqual(city.world.perils.count, CityEngineFeed.perils(city.input()).filter { if case .meteor = $0.kind { false } else { true } }.count)
         city.run(10); XCTAssertEqual(city.blows.count, city.landed.count, "it struck again")
@@ -75,7 +78,7 @@ import simd
             let c = city.world.store.columns, near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(p.x, p.y)) < 14 }
             print("DISASTER \(name) at \(city.t): \(near.count) about, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { c.posture[$0] == .running }) running, \(near.count { c.flags[$0].isDisjoint(with: [.airborne, .limp]) == false && c.posture[$0] != .dead }) in the air") }
         guard city.launch(), let id = city.falling.first, let m = city.frame.fantasy.meteors.first(where: { $0.plotID == id }) else { return XCTFail("nothing falls") }
-        let site = CityEngineFeed.at(m.site.x, m.site.y, m.z), c = city.world.store.columns, reach = CityEngineFeed.perils(city.input()).first { if case .meteor = $0.kind { true } else { false } }?.reach ?? 0
+        let site = CityEngineFeed.at(m.site.x, m.site.y, m.z), c = city.world.store.columns, reach = CityEngineFeed.perils(city.input()).first { if case .meteor = $0.kind { true } else { false } }.map { $0.core + $0.reach } ?? 0
         let about = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(site.x, site.y)) < reach * 1.5 }.map { city.world.store.id($0) }
         func far(_ i: Int) -> Float { simd_distance(c.place[i], SIMD2(site.x, site.y)) }
         func trace(_ when: String) { print("DISASTER \(when), reach \(reach): " + about.map { let i = Int($0.index); return "\(i) \(c.posture[i]) \(city.world.life.minds[i].act) \(c.health[i]) at \(Int(far(i))) up \(Int(c.height[i]))" }.joined(separator: "; ")) }
@@ -86,8 +89,9 @@ import simd
         trace("before"); city.run(1); trace("falling"); while (city.frame.fantasy.meteors.first { $0.plotID == id }?.fall ?? 1) < 0.9 { city.beat() }; try shoot("1-falling", site)
         while city.landed.isEmpty { city.beat() }; city.run(0.2); trace("impact"); let spot = fallen(); try shoot("2-impact", site); try shoot("2-impact-people", spot)
         city.run(1.8); trace("two seconds"); try shoot("3-two-seconds", site); try shoot("3-two-seconds-people", fallen()); city.run(18); trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
-        for k in 0..<90 { let told = CityEngineFeed.perils(city.input())
-            if k == 0, let f = told.filter({ $0.kind == .fire }).max(by: { $0.reach < $1.reach }) { try shoot("5-fire", f.at) }
+        var burnt = false; for k in 0..<150 { let told = CityEngineFeed.perils(city.input())
+            if k == 30 { city.leased = city.busy.first; city.end([]) }
+            if !burnt, let f = told.filter({ $0.kind == .fire }).max(by: { $0.reach < $1.reach }) { burnt = true; try shoot("5-fire", f.at) }
             if let s = told.first(where: { $0.kind == .saucer(beam: true) }) { try shoot("6-saucer", s.at); city.run(1); try shoot("7-saucer", s.at); return }
             city.run(1) }
         XCTFail("no saucer")

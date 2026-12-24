@@ -22,7 +22,7 @@ final class PerilTests: XCTestCase {
         let all = living.filter { c.posture[$0] != .working && !RoofView.isUp(c.goal[$0]) }
         let best = all.max { a, b in w.frame.density.around(c.place[a], without: .zero).value.x < w.frame.density.around(c.place[b], without: .zero).value.x }!
         return SIMD3(c.place[best].x, c.place[best].y, c.height[best]) }
-    private func meteor(_ p: SIMD3<Float>, landed: Bool, id: UInt64 = 5) -> Peril { .init(id: id, kind: .meteor(landed: landed), at: p, reach: 6, clear: 14.4) }
+    private func meteor(_ p: SIMD3<Float>, landed: Bool, core: Float = 0, id: UInt64 = 5) -> Peril { .init(id: id, kind: .meteor(landed: landed), at: p, reach: 6, clear: 14.4, core: core) }
     private func whole(file: StaticString = #filePath, line: UInt = #line) { let r = w.residency()
         XCTAssertTrue(r.allSatisfy { $0.residents == 200 && $0.inside + $0.outside == 200 }, "somebody is lost", file: file, line: line) }
     /// In the air, or already tumbling in it.
@@ -55,6 +55,10 @@ final class PerilTests: XCTestCase {
         run(2, [meteor(p, landed: false)]); run(2, [meteor(p, landed: true)]) { for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) } }
         print("PERIL crowd: \(under.count) under it, \(ring.count) around, \(dead.count) dead, \(flew.count) thrown")
         XCTAssertGreaterThanOrEqual(dead.count, under.count); XCTAssertGreaterThan(flew.count, 0); whole() }
+
+    /// Where a whole block goes, those on the pavement around it do not live either.
+    func testWhoStandsBesideARazedBlockDies() { let p = crowded(), beside = about(p, 6); XCTAssertGreaterThan(beside.count, about(p, 2.5).count)
+        run(2, [meteor(p, landed: false, core: 5)]); run(2, [meteor(p, landed: true, core: 5)]); XCTAssertTrue(beside.allSatisfy { c.posture[Int($0.index)] == .dead }); whole() }
 
     func testOnlyOneSeenFallingStrikesAndOnlyOnce() { let p = crowded(); var blows = 0
         let count = { for case .strike(_, Perils.force) in self.w.events { blows += 1 } }

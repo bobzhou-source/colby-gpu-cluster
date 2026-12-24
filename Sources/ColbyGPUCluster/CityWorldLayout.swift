@@ -5413,8 +5413,10 @@ extension CityEngineFeed {
   /// What falls, burns or hovers in the picture of this moment, for the people beneath it. With reduced motion nobody runs, so nobody is told.
   static func perils(_ i: Input) -> [Peril] { guard !i.reduceMotion else { return [] }
     let f = i.frame, w = f.directives.world
+    // It razes the block it comes down on; the blow begins at the edge of that.
+    let blocks = f.fantasy.meteors.isEmpty ? [:] : Dictionary(i.scape.plots.map { ($0.id, min($0.footprint.width, $0.footprint.height) / 2) }, uniquingKeysWith: { a, _ in a })
     var all = f.fantasy.meteors.compactMap { m -> Peril? in guard let plot = m.plotID else { return nil } // a staged one lies there already
-      let r = Blast.reach(Blast.meteor(m.grand)); return Peril(id: id("meteor." + plot), kind: .meteor(landed: m.fall == nil), at: at(m.site.x, m.site.y, m.z), reach: r * 2.2, clear: r * 4) }
+      let r = Blast.reach(Blast.meteor(m.grand)), core = Float(blocks[plot] ?? 0); return Peril(id: id("meteor." + plot), kind: .meteor(landed: m.fall == nil), at: at(m.site.x, m.site.y, m.z), reach: r * 1.25, clear: core + r * 3, core: core) }
     let u = f.ufo; if u.visible { let notice = WorldSpace.Hazards.Notice(ufo: u)
       all.append(.init(id: id("ufo"), kind: .saucer(beam: notice != nil), at: at(u.x, u.y, i.scape.groundZ(x: u.x, y: u.y)), reach: Float(CityVoxelAerial.beamRadius), clear: Float(notice?.radius ?? CityVoxelAerial.ufoWorld(CityVoxelAerial.ufoRadius)))) }
     if let p = f.fantasy.kaiju.target, f.fantasy.kaiju.skyBeam > 0.025 { all.append(.init(id: id("kaiju.beam"), kind: .ray, at: at(p.x, p.y, f.fantasy.kaiju.targetZ), reach: 0, clear: 10)) }
