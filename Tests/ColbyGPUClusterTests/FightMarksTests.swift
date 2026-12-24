@@ -32,8 +32,11 @@ final class FightMarksTests: XCTestCase {
     func testTheEatenAndTheLeglessWearTheirOwnFigures() throws { let legs = Part.leftLeg.mark | Part.rightLeg.mark, costumes = CityWardrobe.shared.costumes, boxes = Dictionary(CityWardrobe.shared.models.compactMap { if case let .define(id, b) = $0 { (id, b) } else { nil } }, uniquingKeysWith: { a, _ in a })
         func figure(_ b: CrowdBody) throws -> ModelID { var rows = [b]; rows.withUnsafeMutableBufferPointer { FightMarks.dress($0, 1) }; let r = rows[0], c = try XCTUnwrap(costumes.last { $0.kind == r.kind && $0.posture == r.posture }), run = c.frames[Int(r.look >> 8) % c.frames.count]; return run[(Int(r.phase) * run.count) >> 8] }
         for k in [BodyKind.civilian, .worker, .rifle, .heavy, .hazmat, .firefighter, .medic] { var seen: [ModelID] = []
-            for eaten in [UInt16(0), 2, 4, 6, 7] { var b = body(k, .dead); b.phase = 200; b.flags = eaten << 12; seen.append(try figure(b)) }
-            XCTAssertEqual(Set(seen).count, 5, "\(k)"); var clean = body(k, .down); clean.phase = 0; XCTAssertEqual(seen[0], try figure(clean), "\(k) lies whole until somebody eats")
+            for eaten in [UInt16(0), 2, 4, 6, 7] { var b = body(k, .dead); b.phase = 20; b.flags = eaten << 12; seen.append(try figure(b)) }
+            XCTAssertEqual(Set(seen).count, 5, "\(k)")
+            // The number that says how it lies reaches the engine, and one on its front wears the figure seen from behind, in the same clothes.
+            var how = [body(k, .dead)]; how[0].phase = 77; how[0].look = 0x0203; how.withUnsafeMutableBufferPointer { FightMarks.dress($0, 1) }; XCTAssertEqual(how[0].health, 77); let cut = Int(how[0].look >> 8); XCTAssertGreaterThanOrEqual(cut, CityWardrobe.deadCuts(k.rawValue))
+            how = [body(k, .dead)]; how[0].phase = 7; how[0].look = 0x0203; how.withUnsafeMutableBufferPointer { FightMarks.dress($0, 1) }; XCTAssertEqual(Int(how[0].look >> 8), cut - CityWardrobe.deadCuts(k.rawValue)); XCTAssertEqual(how[0].look & 255, 3)
             XCTAssertLessThan(try XCTUnwrap(boxes[seen[4]]?.map(\.high.z).max()), 12) }
         var crawler = body(.zombie, .crawling); crawler.look = 3 << 8; let whole = try figure(crawler); crawler.flags = Part.leftLeg.mark; XCTAssertEqual(try figure(crawler), whole); crawler.flags = legs; XCTAssertNotEqual(try figure(crawler), whole)
         XCTAssertEqual(Set(try (UInt16(0)..<8).map { var b = body(.zombie); b.look = $0 << 8; return try figure(b) }).count, 8)

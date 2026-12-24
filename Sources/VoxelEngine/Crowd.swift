@@ -20,7 +20,7 @@ public struct CrowdCostume: Sendable, Equatable {
     public var fallen = false
     /// Hangs on a wall it faces: the wall just behind it is darkened close around the body.
     public var clings = false
-    /// Where a figure comes apart, in texels: belt, neck, lean of the chest. A belt below 0 says it lies along +x. Models not named here are cut by their height.
+    /// Where a figure comes apart, in texels: belt, neck, lean of the chest. A belt below 0 says it lies along +x, one below -1.5 that it is laid out for `CorpsePose`. Models not named here are cut by their height.
     public var joints: [ModelID: SIMD3<Float>] = [:]
     /// How to make the finer figure shown close up. Models not named here keep their one figure.
     public var close: [ModelID: FineFigure.Recipe] = [:]
@@ -80,11 +80,13 @@ final class CrowdPass {
     private struct Order { var record, offset, size, foot: UInt32; var cell: Float; var pad0: Float = 1, way: UInt32 = 0, pad2: Float = 0; var pad3 = SIMD4<Float>.zero }
     private struct View2 { var step: SIMD4<Float>, target: SIMD4<Float>, counts: SIMD4<UInt32> }
     private struct Pose { let id: ModelID, joints: SIMD3<Float>?, recipe: FineFigure.Recipe?; var number = -1, level = -1, sheet = Sheet(), wantedAt = -1, carvedAt = -1
+        /// Lies in a pose of its own, see `CorpsePose`: traced piece by piece on the spot, never kept in a sheet.
+        var isLaid: Bool { (joints?.x ?? 0) < -1.5 }
         var fineNumber = 0, fineRecord: UInt32 = 0, fineSize: UInt32 = 0, fineFoot: UInt32 = 0 }
 
     let steps: CrowdSteps
     var costumes: [CrowdCostume] = [] { didSet { if costumes != oldValue { lay() } } }
-    private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState
+    private let device: MTLDevice, tracing: MTLComputePipelineState, bodies, feet: MTLRenderPipelineState, nearer, once: MTLDepthStencilState, corpses: MTLBuffer
     private var poses: [Pose] = [], outfit = [UInt16](repeating: 0, count: 256 * 32), entries: [SIMD4<UInt32>] = [], builds: [SIMD2<UInt32>] = [], cloth: [SIMD2<UInt32>] = []
     private var sheets: MTLBuffer?, used = 0, cell: Float = 0, depth: MTLTexture?, seen = -1, seenView: View?
     /// The finer poses are kept one direction at a time (a sixteenth of a sheet each), traced only for the directions the bodies in view
@@ -97,6 +99,7 @@ final class CrowdPass {
     private(set) var tally = (drawn: 0, traced: 0)
 
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device; steps = CrowdSteps(device)
+        guard let laid = CorpsePose.packed().withUnsafeBytes({ device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }) else { throw CocoaError(.featureUnsupported) }; corpses = laid
         tracing = try device.makeComputePipelineState(function: EffectPipes.function("crowdSheet", library))
         func pipe(_ a: String, _ b: String) throws -> MTLRenderPipelineState { let d = MTLRenderPipelineDescriptor(); d.vertexFunction = try EffectPipes.function(a, library); d.fragmentFunction = try EffectPipes.function(b, library); d.depthAttachmentPixelFormat = .depth32Float
             let c = d.colorAttachments[0]!; c.pixelFormat = format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha; return try device.makeRenderPipelineState(descriptor: d) }
@@ -142,14 +145,15 @@ final class CrowdPass {
         let close = 40 * texel / pixel >= 5, shows = CloseFigures.shows(v); guard close, !poses.isEmpty else { return false }
         if seen != step.serial || seenView != v { (seen, seenView) = (step.serial, v); let pad = SIMD2<Float>(repeating: 12), low = v.low - pad, high = v.high + pad
             wantedWays = [UInt16](repeating: 0, count: poses.count)
-            for b in step.rows { guard let p = pose(b) else { continue }; let carved = isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
-                if all(at .> low) && all(at .< high) { if shows { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
+            for b in step.rows { guard let p = pose(b) else { continue }; let laid = poses[p].isLaid, carved = laid || isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+                if all(at .> low) && all(at .< high) { if shows, !laid { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
                     if poses[p].wantedAt != frame || carved && poses[p].carvedAt != frame { poses[p].wantedAt = frame; if carved { poses[p].carvedAt = frame } } } }
             latest = frame }
         var orders: [Order] = [], missing = false
         for i in poses.indices where poses[i].wantedAt == latest {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
             if poses[i].carvedAt == latest { let r = world.store.resolve(n, 0); poses[i].sheet.record = r.level == 0 ? UInt32(r.record) : 0; if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } } else { poses[i].sheet.record = 0 }
+            if poses[i].isLaid { poses[i].sheet.body = SIMD4(8, poses[i].joints!.x, poses[i].joints!.y, 0); continue }
             guard poses[i].level != 0 else { continue }; let r = world.store.resolve(n, 0); guard r.record != 0, r.level != poses[i].level else { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if r.level != 0, dyed.contains(poses[i].id) { missing = missing || !world.store.hasGivenUp(n, 0); continue }
             if orders.count == Self.tracesPerFrame { missing = true; break }
@@ -231,7 +235,7 @@ final class CrowdPass {
         for (i, b) in ([(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)] + tables).enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 5) }
         e.setVertexBuffer(wayTable!, offset: 0, index: 14)
         table.values.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 13); e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 13) }
-        for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
+        for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; e.setFragmentBuffer(corpses, offset: 0, index: 9); for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
         if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer) }
 

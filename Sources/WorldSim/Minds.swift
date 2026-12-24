@@ -238,6 +238,7 @@ final class Life {
         // The blow that killed carries on through the body.
         let share = 1.6 / f.traits[Int(c.kind[i].rawValue)].mass
         c.velocity[i] = push * share; c.lift[i] = simd_length(push) * share * 0.4
+        lieDown(f, i, push)
         if hung { slip(f, i) }
         if freshCount < capacity { fresh[freshCount] = Int32(i); freshCount += 1 }
         w.note(.fell(f.id(i)))

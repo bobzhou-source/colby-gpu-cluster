@@ -5663,7 +5663,9 @@ struct FightMarks {
   /// Tells the engine which figure a body wears: how far it is eaten, how it is mangled, and whether it crawls because it has no legs. For the row's picture only, after `bursts`.
   static func dress(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int) { let legs: UInt16 = Part.leftLeg.mark | Part.rightLeg.mark
     for i in 0..<count where rows[i].generation != 0 { let b = rows[i]
-      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue { rows[i].phase = UInt8((Int(b.flags >> 12 & 7) + 1) / 2 * 51 + 25) }
+      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue, b.kind != BodyKind.dog.rawValue { let cuts = CityWardrobe.deadCuts(b.kind)
+        // The simulation says in `phase` how it came to lie; the engine wants that in `health`, and in `phase` how much of the body is left.
+        (rows[i].health, rows[i].phase) = (b.phase, UInt8((Int(b.flags >> 12 & 7) + 1) / 2 * 51 + 25)); rows[i].look = UInt16(Int(b.look >> 8) % cuts + (CorpsePose.lies(Int(b.phase)) == 1 ? cuts : 0)) << 8 | b.look & 255; continue }
       if b.kind == BodyKind.zombie.rawValue || b.kind == BodyKind.runner.rawValue { let bare = b.posture == Posture.crawling.rawValue && b.flags & legs == legs, look = Int(b.look >> 8) % Mangle.sickLooks
         rows[i].look = UInt16(look + (bare ? Mangle.sickLooks : 0)) << 8 | b.look & 255; if bare { rows[i].flags &= ~legs } } } }
 }
@@ -5721,7 +5723,11 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   /// A body on the ground, frame by frame further eaten. It keeps its own colours, which are read off its chest, legs, head and hair.
   private static func eaten(dyed: Bool) -> Wreck { { f, look, stage, boxes, scale in guard stage > 0, !boxes.isEmpty else { return (stage > 0 ? ":eaten\(look & 3).\(stage)" : "", boxes) }
     func colour(_ x: Float, _ z: Float) -> UInt32 { let p = SIMD3(x, 0.5, z) * scale; return boxes.last { all($0.low .< p) && all($0.high .> p) }?.color ?? 0x6B4A3A }
-    return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: f.variant & 1 == 0 ? 1 : -1, dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8, 3), hair: colour(12, 6)), scale: scale)) } }
+    return ("", Mangle.eaten(boxes, stage: stage, look: look & 3, turned: turned(f, stage, look & 3), dress: .init(coat: dyed ? CrowdCostume.coat : colour(-0.5, 5.5), trousers: dyed ? CrowdCostume.trousers : colour(-4, 2), skin: colour(8.5, 3), hair: colour(12, 6)), scale: scale)) } }
+  /// Which side the head of a figure on the ground is on. Laid out for a pose of its own it lies in the middle, and so must the skull that is left of it.
+  private static func turned(_ f: CityVoxelActors, _ stage: Int, _ look: Int) -> Float { guard f.onFront != nil else { return f.variant & 1 == 0 ? 1 : -1 }; return stage == 4 && look >= 2 ? (look % 2 == 1 ? 1 : -1) : 0 }
+  /// Cuts a dead body may have, by kind. A costume holds them twice: first those on their backs or sides, then those on their fronts.
+  static func deadCuts(_ kind: UInt8) -> Int { kind == BodyKind.civilian.rawValue ? 6 : kind == BodyKind.zombie.rawValue || kind == BodyKind.runner.rawValue ? Mangle.sickLooks : 4 }
   private init() { typealias Figure = CityVoxelActors
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:], recipes: [ModelID: FineFigure.Recipe] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
@@ -5754,21 +5760,22 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       all([.seated]) { [.init(crowd: $0.role, .sit, seed: $0.seed)] }
       all([.working, .striking]) { c in cycle(4) { .init(crowd: c.role, .workRepair, seed: c.seed, frame: $0, of: 4) } }
       all([.down, .crawling, .pinned]) { [.init(crowd: $0.role, .idle, seed: $0.seed, remains: .fresh)] }
-      let laid = kinds == [.worker] ? cuts + cuts : cuts; wear(kinds, [.dead], dyed: dyed, wreck: Self.eaten(dyed: dyed), laid.map { c in cycle(Mangle.eatenStages) { _ in .init(crowd: c.role, .idle, seed: c.seed, remains: .fresh) } }) }
+      let laid = kinds == [.worker] ? cuts + cuts : cuts; wear(kinds, [.dead], dyed: dyed, wreck: Self.eaten(dyed: dyed), [false, true].flatMap { front in laid.map { c in cycle(Mangle.eatenStages) { _ in .init(crowd: c.role, .idle, seed: c.seed, remains: .fresh, onFront: front) } } }) }
     wear([.dog], [.standing, .seated], [0, 1].map { [.init(crowd: .corgi, .sit, seed: $0)] })
     wear([.dog], [.walking, .running], [0, 1].map { v in cycle(4) { .init(crowd: .corgi, .walk, seed: v, frame: $0, of: 4) } })
     // Eight ways to be mangled, in every posture the same. The second eight are those without legs: they only ever crawl.
     let ill = (0..<Mangle.sickLooks).map { [0, 3, 5, 10][$0 & 3] }, sickly = Mangle.Dress(coat: 0x7DB344, trousers: 0x47662F, skin: 0xBDF55A, hair: 0x244F30), hurt: Wreck = { f, look, _, b, scale in
       (":m\(look)", b.isEmpty ? [] : Mangle.sick(b, joints: f.cuts!, sway: f.cuts!.z - 5, look: look, scale: scale)) }
-    let torn: Wreck = { f, look, _, b, scale in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: f.variant & 1 == 0 ? 1 : -1, dress: sickly, scale: scale)) }
+    let torn: Wreck = { f, look, _, b, scale in (":m\(look)", b.isEmpty ? [] : Mangle.eaten(b, stage: [1, 2, 0, 1][look & 3], look: look >> 1, turned: Self.turned(f, 0, 0), dress: sickly, scale: scale)) }
     wear([.zombie, .runner], [.standing], sick: true, wreck: hurt, ill.map { [.init(crowd: .visitor, .shambleZombie, seed: $0, frame: 1, of: 4)] })
     wear([.zombie, .runner], [.walking, .running, .striking, .wading], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .shambleZombie, seed: v, frame: $0, of: 4) } })
     wear([.zombie, .runner], [.climbing], sick: true, wreck: hurt, ill.map { v in cycle(4) { .init(crowd: .visitor, .climb, seed: v, frame: $0, of: 4) } })
-    let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .dead, .rising, .pinned], sick: true, wreck: torn, lying)
+    let lying = ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh)] }; wear([.zombie, .runner], [.down, .rising, .pinned], sick: true, wreck: torn, lying)
+    wear([.zombie, .runner], [.dead], sick: true, wreck: torn, [false, true].flatMap { front in ill.map { [Figure(crowd: .visitor, .shambleZombie, seed: $0, remains: .fresh, onFront: front)] } })
     func pose(_ name: String, _ joints: SIMD3<Float>, _ make: @escaping @Sendable (Int, Int, Float) -> [VoxelEngine.Box]) -> [[ModelID]] { (0..<Mangle.sickLooks).map { look in (0..<4).map { beat in let id = "crowd.sick.\(name):\(look):\(beat)", boxes = make(look, beat, 1); models.append(.define(id, boxes)); known.insert(id); figureJoints[id] = joints
       recipes[id] = .init(coarse: boxes, wreck: { make(look, beat, $1) }); return id } } }
     let crawls = pose("crawl", [-1, 7, 0]) { Mangle.crawler(look: $0, beat: $1, dress: sickly, scale: $2) }, feeds = pose("feed", [7, 13, 3]) { Mangle.feeding(look: $0, beat: $1, dress: sickly, scale: $2) }
-    for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.dead.rawValue }!
+    for k in [BodyKind.zombie, .runner] { let flat = costumes.last { $0.kind == k.rawValue && $0.posture == Posture.down.rawValue }!
       for (p, frames) in [(Posture.crawling, flat.frames + crawls), (.feeding, feeds)] { var c = flat; (c.posture, c.frames, c.edged, c.fallen) = (p.rawValue, frames, true, false); for id in frames.joined() { c.joints[id] = figureJoints[id] ?? c.joints[id]; c.close[id] = recipes[id] }; costumes.append(c) } }
     for (kind, duty, suit) in [(.rifle, .military, false), (.heavy, .military, false), (.hazmat, .military, true), (.firefighter, .fire, false), (.medic, .ambulance, false)] as [(BodyKind, CityResponse, Bool)] {
       func all(_ postures: [Posture], _ make: (Int) -> [Figure]) { wear([kind], postures, armed: duty == .military && !suit, [2, 7].map(make)) }
@@ -5777,7 +5784,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
       all([.walking, .wading, .climbing]) { v in cycle(8) { .init(crowd: .worker, .walk, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.running]) { v in cycle(8) { .init(crowd: .worker, .sprintPanic, seed: v, frame: $0, of: 8, duty: duty, hazmat: suit) } }
       all([.down, .crawling, .pinned]) { [.init(crowd: .worker, .idle, seed: $0, duty: duty, hazmat: suit, remains: .fresh)] }
-      wear([kind], [.dead], armed: duty == .military && !suit, wreck: Self.eaten(dyed: false), [2, 7, 2, 7].map { v in cycle(Mangle.eatenStages) { _ in .init(crowd: .worker, .idle, seed: v, duty: duty, hazmat: suit, remains: .fresh) } }) }
+      wear([kind], [.dead], armed: duty == .military && !suit, wreck: Self.eaten(dyed: false), [false, true].flatMap { front in [2, 7, 2, 7].map { v in cycle(Mangle.eatenStages) { _ in .init(crowd: .worker, .idle, seed: v, duty: duty, hazmat: suit, remains: .fresh, onFront: front) } } }) }
     // Broken masonry in the wall's colour, but for its raw edge and a bent bar.
     let pieces = Self.chunks.enumerated().map { i, side -> [ModelID] in let id = "crowd.chunk.\(i)", h = side * Float(CityScale.groundTexelsPerWorldUnit) / 2, raw: UInt32 = 0x6B655C
       func part(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: UInt32, _ m: VoxelEngine.Material = .stone) -> VoxelEngine.Box { .init(low: (a * h).rounded(.down), high: (b * h).rounded(.up), color: c, material: m) }

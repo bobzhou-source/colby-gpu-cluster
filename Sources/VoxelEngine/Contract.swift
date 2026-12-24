@@ -106,6 +106,7 @@ public struct CrowdBody: Sendable, Equatable {
     /// Raw values of the simulation's own enums; the app maps them to poses.
     public var kind, posture: UInt8
     public var look: UInt16
+    /// For the picture of a corpse the app puts its `CorpsePose` here.
     public var health: UInt8
     /// 0 marks an empty row. A row is blended between two steps only while its generation stays the same.
     public var generation: UInt8
