@@ -20,6 +20,8 @@ public struct Peril: Sendable, Equatable {
 /// The perils of this moment. A meteor strikes once: when one that was seen falling is told to have landed.
 final class Perils {
     static let most = 48
+    /// Steps until people see what is falling on them. Not everybody gets away.
+    static let notice: UInt64 = 24
     /// How long flames take for a wound, and how much each takes: some five seconds in them are the end.
     static let sear: UInt64 = 10, burn = 18
     /// How much further than it wounds a landing meteor throws people off their feet, and how hard.
@@ -31,6 +33,8 @@ final class Perils {
     private let list: UnsafeMutablePointer<Peril>
     private(set) var count = 0
     private var hovering: (at: SIMD3<Float>, since: UInt64)?
+    /// Since when each falls.
+    private var seen: [UInt64: UInt64] = [:]
     private var falling: [Peril] = [], landed: [Peril] = [], low = SIMD2<Float>.zero, high = SIMD2<Float>.zero
     init() { list = .allocate(capacity: Self.most) }
     deinit { list.deallocate() }
@@ -60,15 +64,17 @@ final class Perils {
         guard !told.isEmpty || count > 0 || !falling.isEmpty else { return }
         landed += told.filter { p in p.kind == .meteor(landed: true) && falling.contains { $0.id == p.id } }
         falling = told.filter { $0.kind == .meteor(landed: false) }; count = 0
+        seen = Dictionary(falling.map { ($0.id, seen[$0.id] ?? step) }, uniquingKeysWith: { a, _ in a })
         (low, high) = (SIMD2(repeating: .infinity), SIMD2(repeating: -.infinity))
         for p in told where p.kind != .meteor(landed: true) && count < Self.most {
+            if let since = seen[p.id], step &- since < Self.notice { continue }
             if case .saucer = p.kind {
                 if let h = hovering, simd_distance(h.at, p.at) < Self.still { if step &- h.since > Self.novelty { continue } } else { hovering = (p.at, step) } }
             (list + count).initialize(to: p); count += 1
             let r = p.clear * Dread.faint / Dread.heard, q = SIMD2(p.at.x, p.at.y); low = simd_min(low, q - r); high = simd_max(high, q + r) }
     }
     /// Nobody looked: what was in the air then is over, and what still is will be told of again.
-    func forget() { count = 0; falling = []; landed = [] }
+    func forget() { count = 0; falling = []; landed = []; seen = [:] }
 
     func step(_ f: Frame, _ w: CrowdWorld) {
         for p in landed { w.life.blast(w, at: p.at, radius: p.reach * Self.gust, strength: Self.force, harm: p.reach, above: p.storeys.upperBound); w.note(.strike(at: p.at, force: Self.force)) }

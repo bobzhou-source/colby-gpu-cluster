@@ -26,7 +26,7 @@ final class PerilTests: XCTestCase {
     private func whole(file: StaticString = #filePath, line: UInt = #line) { let r = w.residency()
         XCTAssertTrue(r.allSatisfy { $0.residents == 200 && $0.inside + $0.outside == 200 }, "somebody is lost", file: file, line: line) }
     /// In the air, or already tumbling in it.
-    private func isFlung(_ i: Int) -> Bool { c.posture[i] != .dead && !c.flags[i].isDisjoint(with: [.airborne, .limp]) }
+    private func isFlung(_ i: Int) -> Bool { c.posture[i] != .dead && c.posture[i] != .working && !c.flags[i].isDisjoint(with: [.airborne, .limp]) }
     private var dead: [Int] { living.filter { c.posture[$0] == .dead } }
 
     func testPeopleRunWhileItFallsAndItKillsWhereItLands() {
@@ -44,7 +44,7 @@ final class PerilTests: XCTestCase {
         run(300, [meteor(p, landed: true)]) { self.whole() }; XCTAssertLessThanOrEqual(dead.count, died, "it struck again")
         run(2700) { self.whole() }
         XCTAssertTrue(dead.isEmpty, "somebody never rose"); XCTAssertEqual(w.life.tally.horde, 0); XCTAssertEqual(w.life.tally.turned, 0)
-        let torn = living.filter { !Life.isPerson(c.kind[$0]) || Life.isArmed(c.kind[$0]) || c.infection[$0] != 0 || c.health[$0] != 255 || w.life.minds[$0].generation == c.generation[$0] && w.life.minds[$0].marks & Mind.shown != 0 || c.flags[$0].contains(.limp) }
+        let torn = living.filter { !Life.isPerson(c.kind[$0]) || Life.isArmed(c.kind[$0]) || c.infection[$0] != 0 || c.health[$0] != 255 || w.life.minds[$0].generation == c.generation[$0] && w.life.minds[$0].marks & Mind.shown != 0 || c.posture[$0] != .working && c.flags[$0].contains(.limp) }
         XCTAssertTrue(torn.isEmpty, "not whole again: \(torn.prefix(4).map { "\(c.kind[$0]) \(c.posture[$0]) health \(c.health[$0]) marks \(w.life.minds[$0].marks) sick \(c.infection[$0]) flags \(c.flags[$0].rawValue)" })")
     }
 

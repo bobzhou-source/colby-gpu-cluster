@@ -12,16 +12,18 @@ import simd
         let old = CityWorldSimulation(), start: Date, sample: CityPalette.Sample, clock = OSAllocatedUnfairLock(initialState: 0.0), feeder: EngineFeeder
         var life: SimDriver { feeder.life }
         /// What was seen falling, when each came down in the picture, and every blow the crowd got.
-        var falling: Set<String> = [], landed: [(site: SIMD3<Float>, t: Double)] = [], blows: [(at: SIMD3<Float>, t: Double)] = [], world: CrowdWorld!
+        var falling: Set<String> = [], landed: [(site: SIMD3<Float>, t: Double)] = [], blows: [(at: SIMD3<Float>, t: Double)] = []
+        /// Another one when the land has changed.
+        var world: CrowdWorld { Mirror(reflecting: life).children.first { $0.label == "world" }!.value as! CrowdWorld }
         @MainActor init() throws { snapshot = (try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))) ?? CityScenario.fixture(.colby, date: SmallCity.now)
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
             feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation())
-            tell(); life.show(); life.catchUp(); world = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "world" }?.value as? CrowdWorld) }
+            tell(); life.show(); life.catchUp() }
         @MainActor func input() -> CityEngineFeed.Input { frame = old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: isCalm, sample: sample, fantasyShowcase: showcase, demo: true)
             return .init(scape: scape, paths: paths, frame: frame, sample: sample, stages: old.stages, date: start + t, reduceMotion: isCalm, density: density, pulse: nil) }
         @MainActor func tell() { old.watch(life.road); feeder.step(input())
             for m in frame.fantasy.meteors { let id = m.plotID ?? ""; if m.fall != nil { falling.insert(id) } else if falling.remove(id) != nil { landed.append((CityEngineFeed.at(m.site.x, m.site.y, m.z), t)) } } }
-        @MainActor func beat() { t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp()
+        @MainActor func beat() { let was = world; defer { if world !== was { print("DISASTER another world at \(t)") } }; t += 1.0 / 30; beats += 1; let now = t; clock.withLock { $0 = now }; if beats % 5 == 0 || beats % 5 == 2 { tell() }; life.catchUp()
             for case let .strike(at, Perils.force) in world.events { blows.append((at, t)) } }
         @MainActor func run(_ seconds: Double) { for _ in 0..<Int(seconds * 30) { beat() } }
         /// The machines whose jobs end now, all of them, and only their jobs.
