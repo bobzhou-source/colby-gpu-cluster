@@ -48,6 +48,8 @@ import simd
     func testAMeteorStrikesOnceWhereAndWhenItIsDrawnToLand() throws { let city = try City(); city.run(6); let before = city.life.report().population
         guard city.launch() else { return XCTFail("nothing falls") }
         let truth = city.world.truth.machines.map(\.residents); city.run(4)
+        // Parked aircraft have a heading too. Without one they drew everybody who touched them into one point.
+        let hulls = UnsafeBufferPointer(start: city.world.movers.bodies, count: city.world.movers.count); XCTAssertTrue(hulls.contains { $0.kind == .aircraft && $0.isStill }); XCTAssertTrue(hulls.allSatisfy { abs(simd_length($0.heading) - 1) < 0.01 }, "a hull without a heading")
         print("DISASTER landed \(city.landed), blows \(city.blows), \(city.world.life.tally)")
         XCTAssertGreaterThan(city.landed.count, 0); XCTAssertEqual(city.blows.count, city.landed.count); XCTAssertGreaterThan(city.world.life.tally.fallen + city.world.life.tally.recovered, 0, "it kills nobody")
         for (l, b) in zip(city.landed, city.blows) { XCTAssertLessThan(simd_distance(l.site, b.at), 0.01); XCTAssertEqual(l.t, b.t, accuracy: 0.07) }
@@ -94,13 +96,6 @@ import simd
         func lying(_ when: String) { let up = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < 40 }.map { c.height[$0] - city.world.frame.solids.support([c.place[$0].x, c.place[$0].y, c.height[$0] + 0.3]).z }
             print("DISASTER lying \(when): \(up.count), \(up.count { $0 > 0.15 }) more than 0.15 above the ground, highest \(up.max() ?? 0)") }
         trace("before"); flight("before anybody looks up"); city.run(0.6); flight("a second before"); trace("falling")
-        let g = city.world.frame.ground, hulls = city.world.frame.movers
-        // Many bodies in one point: what holds them there?
-        var points: [SIMD2<Float>: Int] = [:]; for i in 0..<city.world.store.rows where c.flags[i].contains(.alive) && c.posture[i] == .running && far(i) < 30 { points[c.place[i], default: 0] += 1 }
-        for (q, n) in points where n > 3 { let i = (0..<city.world.store.rows).first { c.place[$0] == q && c.flags[$0].contains(.alive) }!, z = c.height[i]
-            print("DISASTER \(n) in one point \(q) \(z), wall \(g.clearance(q, z))"); try shoot("0-still-\(Int(q.x))", SIMD3(q.x, q.y, z), [14])
-            for k in 0..<hulls.count { let b = hulls.bodies[k]; if simd_distance(SIMD2(b.at.x, b.at.y), q) < 7 { let x = b.half.x + 0.142, y = b.half.y + 0.142
-                print("DISASTER   hull \(b.kind) at \(b.at) heading \(b.heading) half \(b.half) tall \(b.tall) velocity \(b.velocity) still \(b.isStill) local \(b.local(q)) " + [SIMD2<Float>(x, 0), [-x, 0], [0, y], [0, -y], [x, y], [-x, y], [x, -y], [-x, -y]].map { let a = b.world($0); return "\(g.clearance(a, z).d)\(hulls.covers(a, z, but: k) ? "c" : "")" }.joined(separator: " ")) } } }
         while (city.frame.fantasy.meteors.first { $0.plotID == id }?.fall ?? 1) < 0.85 { city.beat() }
         let ball = city.frame.fantasy.meteors.first { $0.plotID == id }.map { CityWorldDirector.meteorPosition(site: $0.site, fall: $0.fall ?? 1) }!, runner = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .running }.min { far($0) < far($1) }.map { SIMD3(c.place[$0].x, c.place[$0].y, c.height[$0]) } ?? site
         try shoot("1-falling", (SIMD3(Float(ball.x), Float(ball.y), Float(ball.z) + site.z) + runner) / 2, [4, 6]); try shoot("1-falling-people", runner)

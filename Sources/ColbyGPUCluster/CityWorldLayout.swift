@@ -5350,9 +5350,9 @@ extension CityEngineFeed {
     let aura = CitySkyOmens.phi(log1p(2 * g.restoration + 18 * s.world.giantClash)); if aura > 0.02 { let r = CityScale.titanRadius * 0.45
       motes("golem.aura", titan, size: 0.18, over: Self.at(r, r, CityScale.titanHeight * 0.36), strength: aura, rate: 0.3, color: CityVoxelCivic.mix(0x5EFFA2, 0xFFC34A, s.world.giantClash)) } }
 
-  /// The body of a helicopter without its rotor and tail.
-  private func craft(_ name: String, _ at: SIMD3<Float>, _ h: CGVector, landed: Bool) { let n = max(0.001, Float(hypot(h.dx, h.dy))), unit = Float(CityScale.world(1) * CityScale.rotorcraftScale)
-    movers.append(.init(id: Self.id(name), kind: .aircraft, at: at, heading: .init(Float(h.dx), Float(h.dy)) / n, half: .init(20, 9) * unit, tall: 20 * unit, isStill: landed)) }
+  /// The body of a helicopter without its rotor and tail. One that has not flown yet has no bearing and stands as it is drawn.
+  private func craft(_ name: String, _ at: SIMD3<Float>, _ h: CGVector, landed: Bool) { let yaw = Float(atan2(h.dy, h.dx)), unit = Float(CityScale.world(1) * CityScale.rotorcraftScale)
+    movers.append(.init(id: Self.id(name), kind: .aircraft, at: at, heading: .init(cos(yaw), sin(yaw)), half: .init(20, 9) * unit, tall: 20 * unit, isStill: landed)) }
   private func crews(_ s: Step) { let w = s.world, beat = s.still ? 0 : w.beat, field = w.field
     for c in w.crews where c.role != .ufo { guard let air = c.air else { continue }
       let h = air.bearing, yaw = CityVoxelStack.angleStep(heading: atan2(h.dy, h.dx)), p = at(c.position(w.alpha), c.height(w.alpha))
