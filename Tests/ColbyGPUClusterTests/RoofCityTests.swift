@@ -51,7 +51,7 @@ import simd
         let c = world.store.columns, eye = SIMD3<Float>(1, 1, Float(2 * IsoProjection.fy / IsoProjection.fz)), solids = try XCTUnwrap(Mirror(reflecting: life).children.first { $0.label == "solids" }?.value as? any Solids)
         /// Nothing stands between that point and the camera.
         func isSeen(_ p: SIMD3<Float>) -> Bool { solids.trace(from: p + eye * 0.4, to: p + eye * 40) == nil }
-        // Of the roofs with room for more, the one with most of its wall in plain sight of the camera from the street to the top.
+        // Of the roofs with people on them, the one with most of its wall in plain sight of the camera from the street to the top.
         struct Front { var k = 0, seen = 0, top: Float = 0, sum = SIMD2<Float>.zero, places = 0, free = 0 }
         let ground = world.footing.view, roofs = world.roofs; var fronts: [Int: Front] = [:]
         for k in homes.indices where world.staff[k].door >= 0 { for s in 0..<Int(view.count[k]) { let q = view.place(UInt16(k), UInt16(s))!
@@ -62,7 +62,7 @@ import simd
                 guard foot < top - 2, foot > top - Life.highest, stride(from: foot + 0.3, to: top + 1, by: 0.5).allSatisfy({ isSeen([q.x, q.y, $0]) }) else { continue }
                 fronts[Int(piece)]!.seen += 1; fronts[Int(piece)]!.sum += q; fronts[Int(piece)]!.top = max(fronts[Int(piece)]!.top, top) } } }
         for (n, f) in fronts.sorted(by: { $0.key < $1.key }) { print("ROOFS piece \(n) of \(scape.blocks[f.k].node.name): \(f.places) places, \(f.free) free, top \(f.top), \(f.seen) half units of wall in plain sight") }
-        let best = try XCTUnwrap(fronts.values.filter { $0.free >= 5 && $0.free < $0.places && $0.seen > 0 }.max { ($0.seen, $0.places) < ($1.seen, $1.places) }, "no roof with people on it can be seen"), k = best.k, door = world.spots[world.staff[k].door].at
+        let best = try XCTUnwrap(fronts.values.filter { $0.free < $0.places && $0.seen > 0 }.max { ($0.seen, $0.places) < ($1.seen, $1.places) }, "no roof with people on it can be seen"), k = best.k, door = world.spots[world.staff[k].door].at
         // The outbreak comes from the camera's side, far enough off for people to reach the door.
         let front = best.sum / Float(best.seen), source = (0..<world.spotCount).map { world.spots[$0].at }.filter { abs($0.z - door.z) < 1.5 && simd_distance($0, door) > 9 && simd_distance([$0.x, $0.y], front) > 7 }.min { simd_distance([$0.x, $0.y], front) < simd_distance([$1.x, $1.y], front) } ?? door
         func upThere() -> Int { (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.home[$0] != Store.none && RoofView.isUp(c.goal[$0]) && RoofView.roof(c.goal[$0]) == k && c.kind[$0] == .civilian && world.isOnRoof($0) }.count }
@@ -73,7 +73,7 @@ import simd
         life.play(.outbreak(at: source, count: 220)); let before = upThere(); var fled = before
         print("ROOFS outbreak \(simd_distance(source, door)) from the door of \(scape.blocks[k].node.name), \(before) of \(view.count[k]) places taken")
         var most = 0, reached: Double?, shot = false, wrong = 0
-        while from < 130, reached == nil || !shot { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count); fled = max(fled, upThere())
+        while from < 130, reached == nil || !shot || most < 6 { from += 1.0 / 30; advance(to: from); let now = climbers(); most = max(most, now.count); fled = max(fled, upThere())
             if Int((from * 30).rounded()) % 90 == 0 { let w = world.life.walls, near = (0..<world.store.rows).filter { i in c.flags[i].contains(.alive) && (c.kind[i] == .zombie || c.kind[i] == .runner) && w.near.contains { c.place[i].x > $0.low.x && c.place[i].y > $0.low.y && c.place[i].x < $0.high.x && c.place[i].y < $0.high.y } }.count
                 print("ROOFS \(Int(from)) s: \(w.feet.count) places to climb at \(w.near.count) roofs, \(w.feet.filter { $0.into.x + $0.into.y < 0 && isSeen([$0.at.x, $0.at.y, $0.z + 2]) }.count) in sight; \(world.life.tally.horde) in the horde, \(near) near, \(now.count) climbing, \(inSight().count) in sight; \(upThere()) people up there, \(world.roofs.view.horde[k]) of the horde") }
             let r = world.residency(); if zip(r, homes).contains(where: { $0.residents != $1.residents || $0.inside + $0.outside != $0.residents }) { wrong += 1 }
