@@ -89,7 +89,7 @@ import simd
         /// How many of those out of doors within 30 units really get away from it, over a third of a second.
         func flight(_ when: String) { let near = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working && far($0) < 30 }, was = near.map { far($0) }, from = near.map { c.place[$0] }; city.run(0.34)
             let on = near.filter { ![.dead, .down, .rising].contains(c.posture[$0]) }, gone = zip(near, was).count { on.contains($0) && far($0) > $1 + 0.3 }, moved = zip(near, from).count { on.contains($0) && simd_distance(c.place[$0], $1) > 0.5 }, still = zip(near, from).filter { c.posture[$0.0] == .running && simd_distance(c.place[$0.0], $0.1) < 0.1 }.map(\.0)
-            print("DISASTER flight \(when): \(near.count) within 30, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { [.down, .rising].contains(c.posture[$0]) }) down, \(on.count) on their feet, \(gone) of them farther off, \(moved) at a run, \(still.count) running on the spot (\(still.prefix(6).map { "\($0) at \(Int(far($0))) fear \(c.fear[$0]) wish \(c.wish[$0]) flags \(c.flags[$0].rawValue)" })), \(on.count { c.posture[$0] == .running }) in the running pose") }
+            print("DISASTER flight \(when): \(near.count) within 30, \(near.count { c.posture[$0] == .dead }) dead, \(near.count { [.down, .rising].contains(c.posture[$0]) }) down, \(on.count) on their feet, \(gone) of them farther off, \(moved) at a run, \(still.count) running on the spot (\(still.prefix(60).map { "\($0) \(Int(c.place[$0].x)),\(Int(c.place[$0].y)),\(Int(c.height[$0])) \(RoofView.isUp(c.goal[$0]) ? "roof" : "goal \(c.goal[$0]) seat \(c.seat[$0])") wall \(city.world.frame.ground.clearance(c.place[$0], c.height[$0]).d)" })), \(on.count { c.posture[$0] == .running }) in the running pose") }
         /// How far those lying are above what is under them.
         func lying(_ when: String) { let up = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && [.dead, .down].contains(c.posture[$0]) && far($0) < 40 }.map { c.height[$0] - city.world.frame.solids.support([c.place[$0].x, c.place[$0].y, c.height[$0] + 0.3]).z }
             print("DISASTER lying \(when): \(up.count), \(up.count { $0 > 0.15 }) more than 0.15 above the ground, highest \(up.max() ?? 0)") }
@@ -106,9 +106,13 @@ import simd
         trace("twenty seconds"); try shoot("4-twenty-seconds", fallen())
         for k in 0..<60 { if k == 20 { city.leased = city.busy.first; city.end([]) }
             let told = CityEngineFeed.perils(city.input()); guard let s = told.first(where: { if case .saucer = $0.kind { true } else { false } }) else { city.run(1); continue }
-            func people() -> Int { (0..<city.world.store.rows).count { c.flags[$0].contains(.alive) && c.posture[$0] != .working && simd_distance(c.place[$0], SIMD2(s.at.x, s.at.y)) < s.clear } }
-            print("DISASTER saucer \(s.kind) over \(city.leased ?? "") at \(city.t): \(people()) within \(s.clear)"); try shoot("6-saucer", s.at)
-            for n in 0..<20 { city.run(0.5); print("DISASTER saucer at \(city.t): \(people()), \(CityEngineFeed.perils(city.input()).filter { if case .saucer = $0.kind { true } else { false } }.map { "\($0.kind) \($0.at)" })"); if n == 3 || n == 8 { try shoot("7-saucer-\(n)", s.at) } }
+            var hull = s, was = s; repeat { was = hull; city.run(0.5); hull = CityEngineFeed.perils(city.input()).first { if case .saucer = $0.kind { true } else { false } } ?? hull } while simd_distance(hull.at, was.at) > 0.05
+            // Passers-by are put beneath it, before its light goes on.
+            let spot = SIMD2(hull.at.x, hull.at.y), all = (0..<city.world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] == .walking && !RoofView.isUp(c.goal[$0]) && c.home[$0] != Store.none }.sorted { simd_distance(c.place[$0], spot) < simd_distance(c.place[$1], spot) }.prefix(16)
+            for (n, i) in all.enumerated() { let a = Float(n) * 2.4, q = spot + SIMD2(cos(a), sin(a)) * (0.4 + Float(n) * 0.17); c.place[i] = q; c.height[i] = city.world.frame.solids.support([q.x, q.y, hull.at.z + 0.5]).z; city.world.frame.settle(i) }
+            func say() { print("DISASTER saucer at \(city.t), \(hull.kind): " + all.map { "\(c.posture[$0]) \(simd_distance(c.place[$0], spot)) up \(c.height[$0] - hull.at.z) health \(c.health[$0])" }.joined(separator: "; ")) }
+            city.run(0.1); say(); try shoot("6-saucer", hull.at); for _ in 0..<60 { if hull.kind == .saucer(beam: true) { break }; city.run(0.1); hull = CityEngineFeed.perils(city.input()).first { if case .saucer = $0.kind { true } else { false } } ?? hull }
+            city.run(0.4); say(); try shoot("7-saucer-light", hull.at); city.run(1); say(); try shoot("7-saucer-later", hull.at); city.run(3); say(); try shoot("7-saucer-4", hull.at)
             return }
         XCTFail("no saucer")
     }

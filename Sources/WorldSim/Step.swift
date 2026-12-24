@@ -193,6 +193,8 @@ extension Frame {
             // The street under a low roof is not up here. Only a horde within reach of this floor.
             let up = dread.at(p, z, within: Dread.onTheRoof)
             if up.far < Dread.heard {
+                // As far off as the roof goes: stand and wait. Before a horde they never give up.
+                if !dread.isThere, isCornered(i, p, z, up.away) { flags.remove(.lingering); posture = .standing; return (.zero, 0) }
                 flags.remove(.lingering); posture = .running
                 return (alongEdge(p, z, up.away), trait.run * (0.72 + 0.5 * vigour))
             }

@@ -56,6 +56,15 @@ final class PerilTests: XCTestCase {
         print("PERIL crowd: \(under.count) under it, \(ring.count) around, \(dead.count) dead, \(flew.count) thrown")
         XCTAssertGreaterThanOrEqual(dead.count, under.count); XCTAssertGreaterThan(flew.count, 0); whole() }
 
+    /// A roof ends somewhere: whoever can go no farther stands there instead of running on the spot, and nobody goes over.
+    func testOnARoofPeopleRunToItsFarSideAndStandThere() { for k in input.truth.machines.indices { input.truth.machines[k].residents = 480 }; run(400)
+        let up = living.filter { RoofView.isUp(c.goal[$0]) && c.posture[$0] != .working }, heights = up.map { c.height[$0] }; XCTAssertGreaterThan(up.count, 200)
+        let p = up.reduce(SIMD2<Float>.zero) { $0 + c.place[$1] } / Float(up.count), m = Peril(id: 5, kind: .meteor(landed: false), at: [p.x, p.y, 0], reach: 6, clear: 60); var ran = Set<Int>()
+        run(240, [m]) { for i in up where self.c.posture[i] == .running { ran.insert(i) } }; XCTAssertGreaterThan(ran.count, 20)
+        var spot = [Int: Int](); for _ in 0..<30 { run(1, [m]); for i in up where c.posture[i] == .running && simd_length(c.velocity[i]) < 0.1 { spot[i, default: 0] += 1 } }
+        let stuck = spot.values.count { $0 > 20 }; print("PERIL roofs: \(up.count) up, \(ran.count) ran, \(stuck) run on the spot"); XCTAssertLessThan(stuck, max(2, ran.count / 50))
+        XCTAssertTrue(zip(up, heights).allSatisfy { c.height[$0] > $1 - 0.6 }, "over the edge"); XCTAssertTrue(w.residency().allSatisfy { $0.residents == 480 }) }
+
     /// Where a whole block goes, those on the pavement around it do not live either.
     func testWhoStandsBesideARazedBlockDies() { let p = crowded(), beside = about(p, 6); XCTAssertGreaterThan(beside.count, about(p, 2.5).count)
         run(2, [meteor(p, landed: false, core: 5)]); run(2, [meteor(p, landed: true, core: 5)]); XCTAssertTrue(beside.allSatisfy { c.posture[Int($0.index)] == .dead }); whole() }

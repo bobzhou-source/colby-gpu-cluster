@@ -47,6 +47,11 @@ extension Frame {
         return simd_normalize(along * (simd_dot(away, along) >= 0 ? 1 : -1) + wall.away * 0.3)
     }
 
+    /// At a wall or an edge with no speed left, and the way off points past it.
+    @inline(__always) func isCornered(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ away: SIMD2<Float>) -> Bool {
+        guard simd_length_squared(c.velocity[i]) < 0.02 else { return false }
+        let wall = ground.clearance(p, z); return wall.d < 0.9 && simd_dot(away, wall.away) < 0 }
+
     /// Where to run: their own door when it is near and not past the horde, or else the place that lies best away from it.
     func haven(_ i: Int, _ p: SIMD2<Float>, _ z: Float, _ away: SIMD2<Float>) -> (goal: UInt16, seat: UInt16) {
         var best = -1, worth: Float = 0.1, seat = Seat.none
