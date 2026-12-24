@@ -13,7 +13,6 @@ import simd
         var life: SimDriver { feeder.life }
         /// What was seen falling, when each came down in the picture, and every blow the crowd got.
         var falling: Set<String> = [], landed: [(site: SIMD3<Float>, t: Double)] = [], blows: [(at: SIMD3<Float>, t: Double)] = []
-        /// Another one when the land has changed.
         var world: CrowdWorld { Mirror(reflecting: life).children.first { $0.label == "world" }!.value as! CrowdWorld }
         @MainActor init() throws { snapshot = (try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json"))) ?? CityScenario.fixture(.colby, date: SmallCity.now)
             scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: 0.5).sample
@@ -31,7 +30,7 @@ import simd
             for k in snapshot.nodes.indices where names.contains(snapshot.nodes[k].name) { for j in snapshot.nodes[k].jobs where j.holdsAllocation { snapshot.terminalStates![j.id] = "COMPLETED" }; snapshot.nodes[k].jobs = [] }
             // A job on several machines ends on all of them.
             let over = snapshot.terminalStates!; for k in snapshot.nodes.indices { snapshot.nodes[k].jobs.removeAll { over[$0.id] != nil } }
-            scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); old.reconcile(scape: scape, date: start + t, reduceMotion: false, observation: snapshot.fixtureObservation()) }
+            scape = scape.updatingActivity(from: snapshot); old.reconcile(scape: scape, date: start + t, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         /// Machines at work, those with the most people about them first.
         @MainActor var busy: [String] { let c = world.store.columns, people = (0..<world.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .working }
             func about(_ p: CityPlot) -> Int { let at = SIMD2(Float(p.footprint.cityCenter.x), Float(p.footprint.cityCenter.y)); return people.reduce(0) { $0 + (simd_distance(c.place[$1], at) < 9 ? 1 : 0) } }
@@ -57,7 +56,7 @@ import simd
         city.isCalm = true; XCTAssertTrue(CityEngineFeed.perils(city.input()).isEmpty) }
 
     func testWhatLandsWhileNobodyLooksIsOver() throws { let city = try City(); city.run(6); guard city.launch() else { return XCTFail("nothing falls") }
-        XCTAssertGreaterThan(city.world.perils.count, 0); city.life.hide(); for _ in 0..<120 { city.t += 1.0 / 30; let now = city.t; city.clock.withLock { $0 = now }; if Int(now * 30) % 3 == 0 { city.tell() } }
+        city.run(1); XCTAssertGreaterThan(city.world.perils.count, 0); XCTAssertEqual(city.landed.count, 0); city.life.hide(); for _ in 0..<120 { city.t += 1.0 / 30; let now = city.t; city.clock.withLock { $0 = now }; if Int(now * 30) % 3 == 0 { city.tell() } }
         XCTAssertGreaterThan(city.landed.count, 0); city.life.show(); city.run(10); XCTAssertEqual(city.blows.count, 0); XCTAssertEqual(city.world.life.tally.fallen, 0) }
 
     /// The city as it is drawn. Runs only when CGC_DISASTER_OUT names a folder.

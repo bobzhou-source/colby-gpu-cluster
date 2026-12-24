@@ -35,8 +35,8 @@ final class PerilTests: XCTestCase {
         let gained = zip(near, before).filter { a, _ in w.store.contains(a) }.map { far(Int($0.index), p) - $1 }
         print("PERIL falling: \(near.count) near, gained \(gained.reduce(0, +) / Float(gained.count))"); XCTAssertGreaterThan(gained.reduce(0, +) / Float(gained.count), 1.5, "they stay under it")
         XCTAssertTrue(dead.isEmpty, "killed before it landed")
-        let ring = about(p, 10), under = about(p, 2.5), indoors = living.filter { c.posture[$0] == .working && far($0, p) < 6 }.map { w.store.id($0) }; var flew = Set<BodyID>()
-        run(1, [meteor(p, landed: true)]) { for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) } }
+        let ring = about(p, 10), under = about(p, 2.5), indoors = living.filter { c.posture[$0] == .working && far($0, p) < 6 }.map { w.store.id($0) }; var flew = Set<BodyID>(), killed = Set<BodyID>()
+        run(1, [meteor(p, landed: true)]) { killed.formUnion(self.dead.map { self.w.store.id($0) }); for i in self.living where self.isFlung(i) { flew.insert(self.w.store.id(i)) } }
         let died = dead.count; print("PERIL landed: \(under.count) under it, \(ring.count) around, \(died) dead, \(flew.count) thrown")
         XCTAssertGreaterThan(died + flew.count, 0); XCTAssertTrue(under.allSatisfy { self.c.posture[Int($0.index)] == .dead }, "alive under it")
         XCTAssertTrue(indoors.allSatisfy { self.c.posture[Int($0.index)] == .working }); whole()
@@ -44,7 +44,9 @@ final class PerilTests: XCTestCase {
         run(300, [meteor(p, landed: true)]) { self.whole() }; XCTAssertLessThanOrEqual(dead.count, died, "it struck again")
         run(2700) { self.whole() }
         XCTAssertTrue(dead.isEmpty, "somebody never rose"); XCTAssertEqual(w.life.tally.horde, 0); XCTAssertEqual(w.life.tally.turned, 0)
-        let torn = living.filter { !Life.isPerson(c.kind[$0]) || Life.isArmed(c.kind[$0]) || c.infection[$0] != 0 || c.health[$0] != 255 || w.life.minds[$0].generation == c.generation[$0] && w.life.minds[$0].marks & Mind.shown != 0 || c.posture[$0] != .working && c.flags[$0].contains(.limp) }
+        // Who died rises unhurt. Who was only wounded keeps the wound, as after any other blow, but is up and about.
+        XCTAssertFalse(killed.isEmpty)
+        let torn = living.filter { !Life.isPerson(c.kind[$0]) || Life.isArmed(c.kind[$0]) || c.infection[$0] != 0 || killed.contains(w.store.id($0)) && (c.health[$0] != 255 || w.life.minds[$0].marks & (Mind.shown | Mind.lame) != 0) || c.posture[$0] != .working && c.flags[$0].contains(.limp) }
         XCTAssertTrue(torn.isEmpty, "not whole again: \(torn.prefix(4).map { "\(c.kind[$0]) \(c.posture[$0]) health \(c.health[$0]) marks \(w.life.minds[$0].marks) sick \(c.infection[$0]) flags \(c.flags[$0].rawValue)" })")
     }
 
