@@ -45,6 +45,10 @@ final class Movers {
     static let clear: Int32 = 90, mended: Int32 = 1800
     /// Steps a driver waits for people who stand about on the road before they are asked to move, louder and louder.
     static let patience: Int32 = 120
+    /// The same for a car that had been standing anyway, at a light or behind another. Whether it could go on now only shows once nobody is in front.
+    static let doubt: Int32 = 900
+    /// So close beside somebody a driver creeps past who has waited. Between his car and a wall nobody can get further away.
+    static let squeeze: Float = 0.16
     /// Blows until each kind of damage. Fists alone.
     static let dented: Int32 = 160, dark: Int32 = 220, flat: Int32 = 420, smoking: Int32 = 700, burning: Int32 = 1600
     /// Below this height the wind of a rotor reaches the ground.
@@ -64,7 +68,7 @@ final class Movers {
         var stop = SIMD2<Float>.zero, isBlocked = false, waited: Int32 = 0
         /// Steps it still has its lane to itself, because it has waited long enough.
         var way: Int32 = 0
-        /// On its way, not standing about for reasons of its own: only then a driver minds that people pass in front.
+        /// On its way, not standing about for reasons of its own: only then a driver soon minds that people pass in front.
         var wants = false, idle: Int32 = 0
         /// Whoever hid in this parked car. At home on paper, like everybody who sits in one.
         var guest: Int32 = -1, guestSerial: UInt32 = 0
@@ -335,7 +339,7 @@ final class Movers {
             var near = reach
             f.grid.near(b.world([b.half.x + Self.look / 2, 0]), Self.look / 2 + b.half.y + Self.berth) { j in
                 guard c.flags[j].contains(.alive), b.meets(c.height[j]), life.minds[j].act != .mount else { return true }
-                let l = b.local(c.place[j]), m = b.local(c.place[j] + c.velocity[j] * 0.5), wide = b.half.y + Self.berth
+                let l = b.local(c.place[j]), m = b.local(c.place[j] + c.velocity[j] * 0.5), wide = b.half.y + (b.isPatient ? Self.squeeze : Self.berth)
                 guard min(abs(l.y), abs(m.y)) < wide || l.y * m.y < 0 else { return true }
                 let far = l.x - b.half.x
                 // Whoever is just walking out of the lane is out of it before the car is there.
@@ -346,8 +350,8 @@ final class Movers {
                 return true }
             if bodies[k].isBlocked, !b.isBlocked { tally.stopped += 1 }
             if simd_length(b.velocity) > 0.1 { bodies[k].wants = true; bodies[k].idle = 0 } else if !bodies[k].isBlocked { bodies[k].idle = min(60, b.idle + 4); if bodies[k].idle == 60 { bodies[k].wants = false } }
-            bodies[k].waited = bodies[k].isBlocked && bodies[k].wants && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
-            bodies[k].way = bodies[k].waited > Self.patience ? Self.patience : max(0, b.way - 4)
+            bodies[k].waited = bodies[k].isBlocked && b.held == 0 && simd_length(b.velocity) < 0.1 ? min(9_000, b.waited + 4) : 0
+            bodies[k].way = bodies[k].waited > (bodies[k].wants ? Self.patience : Self.doubt) ? Self.patience : max(0, b.way - 4)
         }
         guard horde else { bodies[k].horde = 0; return }
         if b.isStill, b.aboard == 0, b.out == 0, b.wear.isWhole { shelter(f, w, k) }
