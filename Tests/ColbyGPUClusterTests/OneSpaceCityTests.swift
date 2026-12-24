@@ -13,7 +13,7 @@ import simd
         let feeder: EngineFeeder, clock = OSAllocatedUnfairLock(initialState: 0.0); var t = 0.0, beats = 0, showcase: CityFantasyShowcase?, density: CGFloat = 1, storm = false
         var life: SimDriver { feeder.life }
         @MainActor init(_ day: Double = 0.5) throws { let live = try? CityScenario.readSnapshot(URL(fileURLWithPath: "/tmp/cgc-live-snap.json")); snapshot = live ?? CityScenario.fixture(.colby, date: SmallCity.now)
-            scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt; sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
+            scape = CityScape.build(snapshot: snapshot); paths = CitySceneStaticPaths(scape: scape); start = snapshot.generatedAt + (Double(ProcessInfo.processInfo.environment["CGC_ONE_START"] ?? "") ?? 0); sample = CityPalette.frame(date: start, demo: false, dayFraction: day).sample
             feeder = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); old.reconcile(scape: scape, date: start, reduceMotion: false, observation: snapshot.fixtureObservation()) }
         @MainActor func frame() -> CityFrameState { old.frame(scape: scape, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, moodOverride: storm ? old.mood.withWeatherTier(.storm) : nil, sample: sample, fantasyShowcase: showcase, demo: true) }
         @MainActor func tell() { old.watch(life.road); feeder.step(input()) }
@@ -53,21 +53,29 @@ import simd
             city.t += 1.0 / 30; if n % 5 == 0 || n % 5 == 2 { let road = w.road; city.old.watch(road); feed.road = road; let changes = feed.update(city.input()); for u in solids.uncut(about: changes) { u.cut() }; solids.apply(changes); w.drive(feed.movers, over: 1.0 / 12) }
             solids.tick(); w.step(.init(truth: truth)) }
         var worst: Float = 0, inside = 0, looks = 0, met = 0, stood: [InstanceID: Int] = [:], longest = 0, found = "", went: Float = 0, waited = 0, causes: [String: Int] = [:], d0: [InstanceID: Bool] = [:], cars = Set<InstanceID>(), last: [InstanceID: SIMD3<Float>] = [:], who = ""
+        // Of the cars on their way: how long each has stood with people in front of it, the longest of it, and how many such cars a look finds.
+        var held: [InstanceID: Int] = [:], most: [InstanceID: (looks: Int, text: String)] = [:], stuck = 0, away = Set<InstanceID>(), idle = 0
         let people = w.population
         for n in 0..<18_000 { beat(n); if n == 60 { XCTAssertGreaterThan(w.movers.count, 0) }
             for case let .edit(id, e) in w.events { XCTFail("the quiet city was damaged at \(n): \(id) \(e)") }
             guard n % 10 == 0, n > 60 else { continue }; looks += 1
             for k in 0..<w.movers.count { let b = w.movers.bodies[k]; guard b.isCar, !b.isStill else { continue }
                 cars.insert(b.id); if let was = last[b.id] { let d = simd_distance(was, b.at); if d < 3 { went += d }; d0[b.id] = d < 0.01; stood[b.id] = d < 0.01 ? stood[b.id, default: 0] + 1 : 0; if stood[b.id]! > longest { longest = stood[b.id]!; who = "\(b.at) blocked \(b.isBlocked)" } }; last[b.id] = b.at
+                if d0[b.id] == false { away.insert(b.id) }
+                held[b.id] = d0[b.id] == true && b.isBlocked && away.contains(b.id) ? held[b.id, default: 0] + 1 : 0; if held[b.id]! > 0 { stuck += 1 } else if d0[b.id] == true, b.isBlocked { idle += 1 }
+                if held[b.id]! > most[b.id]?.looks ?? 0 { most[b.id] = (held[b.id]!, "\(b.kind) at \(Int(b.at.x)) \(Int(b.at.y)) until \(n / 30) wants \(b.wants) way \(b.way)") }
                 if b.isBlocked { met += 1; waited = max(waited, Int(b.waited) / 30)
                     var i = -1, near: Float = 1; for j in 0..<w.store.rows where c.flags[j].contains(.alive) && c.posture[j] != .working { let l = simd_distance_squared(c.place[j], b.stop); if l < near { near = l; i = j } }
-                    if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")", default: 0] += 1 } } }
+                    if i >= 0 { let s = simd_length(c.velocity[i]) < 0.1; causes["\(c.posture[i])\(c.flags[i].contains(.lingering) ? " lingering" : "")\(s ? " still" : "")\(d0[b.id] == true ? ", car stands" : "")\(held[b.id]! > 180 ? " over a minute at \(Int(b.at.x)) \(Int(b.at.y)), \(c.kind[i]), flags \(c.flags[i].rawValue)" : "")", default: 0] += 1 } } }
             for m in calm.movers where !m.isStill && (m.kind == .car || m.kind == .truck) { if let was = before[m.id] { let d = simd_distance(was, m.at); if d < 3 { free += d } }; before[m.id] = m.at }
             for i in 0..<w.store.rows where c.flags[i].contains(.alive) && c.posture[i] != .working && c.kind[i] != .debris { let p = c.place[i]
                 w.movers.view.near(p) { k in let b = w.movers.bodies[k]; guard b.isCar, b.meets(c.height[i]) else { return }
                     let o = b.half - simd_abs(b.local(p)), deep = min(o.x, o.y); if deep > 0.02 { inside += 1; if deep > worst { worst = deep; found += ("\ninside by \(deep) at \(n): \(c.kind[i]) \(c.posture[i]) \(b.kind) still \(b.isStill) speed \(simd_length(b.velocity)) at \(p)") } } } } }
         let news = "ONE ten minutes: \(cars.count) cars went \(went), \(free) with nobody about, waited at most \(waited) s for people \(causes), longest stand \(longest / 3) s \(who), blocked \(met) of \(looks) looks, \(inside) times inside, worst \(worst); \(w.population) of \(people) people; \(w.movers.tally)"; print(news)
-        XCTAssertGreaterThan(went, free * 0.6, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
+        let waits = most.values.sorted { ($0.looks, $0.text) > ($1.looks, $1.text) }; print("ONE held by people: \(stuck) stands in \(looks) looks of cars on their way, \(idle) of cars that never drove; over 60 s \(waits.filter { $0.looks > 180 }.count) cars; longest \(waits.prefix(8).map { "\($0.looks / 3) s \($0.text)" })")
+        // Not a share of the free distance alone: that punishes traffic for flowing better with nobody about. So half of it, and a floor
+        // 10 % below the 22007 that the cars of eb9d816 drove among the same people (the fixture city). On average no more than 18 cars may be held.
+        XCTAssertGreaterThan(went, free * 0.5, news); XCTAssertGreaterThan(went, 22_007 * 0.9, news); XCTAssertLessThanOrEqual(Double(stuck) / Double(looks), 18, news); XCTAssertEqual(inside, 0, found); XCTAssertEqual(w.population, people)
         // What it costs: in turns of a second with everything that moves and without, first on an ordinary day, then with a horde about.
         for horde in [0, 300] { var ms: [[Double]] = [[], []]
             for k in 0..<horde { let s = ground.streets[k % ground.streets.count]; w.spawn(.zombie, near: s, spread: 8) }

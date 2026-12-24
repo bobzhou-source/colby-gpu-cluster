@@ -826,6 +826,9 @@ struct Locomotion: Sendable {
         let d = center.toward(CGPoint(city: p)); return CGPoint(x: d.dot(heading), y: d.dot(normal)) }
       let length = style.length / 2 + CGFloat(radius), width = style.width / 2 + CGFloat(radius)
       return citySegmentIntersects(local(a), local(b), CGRect(x: -length, y: -width, width: 2 * length, height: 2 * width)) }
+    /// How far `p` is from the nearest side, less than nothing inside.
+    func gap(_ p: SIMD3<Float>) -> CGFloat { let d = center.toward(CGPoint(city: p))
+      return max(abs(d.dot(heading)) - style.length / 2, abs(d.dot(heading.cityNormal)) - style.width / 2) }
     func push(_ p: SIMD3<Float>, radius: Float) -> SIMD3<Float> {
       let point = CGPoint(city: p), x = point.x - center.x, y = point.y - center.y
       let fore = x * heading.dx + y * heading.dy, side = x * heading.dy - y * heading.dx
