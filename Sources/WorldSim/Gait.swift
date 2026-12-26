@@ -36,8 +36,8 @@ struct Gait {
         return left + d * min(1, max(0, simd_dot(q - left, d) / max(simd_length_squared(d), 1e-5)))
     }
 
-    /// Moves the weight for one step of the simulation. `want` is the velocity it is trying for.
-    mutating func step(_ p: inout SIMD2<Float>, _ v: inout SIMD2<Float>, want: SIMD2<Float>, facing: SIMD2<Float>) {
+    /// Moves the weight for one step of the simulation. `want` is the velocity it is trying for, `ease` how many seconds it takes over getting there.
+    mutating func step(_ p: inout SIMD2<Float>, _ v: inout SIMD2<Float>, want: SIMD2<Float>, facing: SIMD2<Float>, ease: Float = 0.3) {
         let dt = Frame.dt, speed = simd_length(want), side = SIMD2(-facing.y, facing.x)
         if !walking {
             let falls = p + v / Self.tip, hold = nearest(falls)
@@ -56,6 +56,8 @@ struct Gait {
         p = foot + a * Self.over + v * (Self.rush / Self.tip); v = a * (Self.tip * Self.rush) + v * Self.over; t += dt
         // Faster than it means to go, the leg braces against it, as hard as a shoe grips.
         let pace = simd_length(v), spare = pace - (speed * 1.3 + 0.2); if spare > 0 { v *= 1 - min(spare, Self.gravity * 0.8 * dt) / pace }
+        // Slower, it pushes off, so a start or a turn does not wait for the body to topple. Steady walking never dips that low.
+        if speed > 0.05 { let ahead = want / speed, short = speed * 0.85 - simd_dot(v, ahead); if short > 0 { v += ahead * min(short, min(Self.gravity, speed / ease) * dt) } }
 
         // Falling faster than the stride allows, the foot comes down sooner.
         let whole = Self.time(speed), e = exp(Self.tip * whole), lean = p + v / Self.tip - foot, far = simd_length(lean)

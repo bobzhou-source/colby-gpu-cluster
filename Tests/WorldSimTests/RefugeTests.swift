@@ -44,7 +44,7 @@ final class RefugeTests: XCTestCase {
             let box = BoxWorld(), w = world(box, seed: seed); var t = town(box); let c = w.store.columns; step(w, box, SimInput(truth: t))
             t.held = [6, 12].map { .init(job: UInt64($0), machine: UInt32($0), gigabytes: 80, mine: false) }; t.waiting = [.init(job: 3, gigabytes: 240, mine: true)]
             var fromAbove = 0, wrong = 0, most = 0
-            func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
+            func up() -> Int { (0..<w.store.rows).filter { c.flags[$0].contains(.alive) && c.posture[$0] != .dead && w.sides.group($0, c.generation[$0]) != nil && RoofView.isUp(c.goal[$0]) }.count }
             for k in 0..<900 { step(w, box, SimInput(truth: t)); most = max(most, up())
                 for case let .shot(a, _, _) in w.events where a.z > 2.2 { fromAbove += 1 }
                 let m = w.muster(); if k > 60, m.soldiers.shown != 240 || m.zombies.shown != 160 { wrong += 1 } }

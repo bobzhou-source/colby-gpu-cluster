@@ -39,4 +39,11 @@ final class GaitTests: XCTestCase {
         for r in [light, hard] { XCTAssertTrue(r.standing); XCTAssertLessThan(simd_length(r.v), 0.05); XCTAssertEqual(r.slip, 0) }
         XCTAssertLessThan(abs(light.p.y), 0.15); XCTAssertGreaterThan(hard.p.y, 0.5); XCTAssertLessThan(hard.p.y, 1.5); XCTAssertLessThan(hard.apart, 0.2)
     }
+
+    /// A runner is away at once instead of waiting to topple: the back foot pushes off.
+    func testAStartDoesNotWait() {
+        var g = Gait(), p = SIMD2<Float>.zero, v = SIMD2<Float>.zero; g.stand(at: p, facing: [1, 0])
+        for n in 1...30 { g.step(&p, &v, want: [2.2, 0], facing: [1, 0]); if n == 10 { XCTAssertGreaterThan(p.x, 0.15) } }
+        XCTAssertGreaterThan(p.x, 1.4)
+    }
 }

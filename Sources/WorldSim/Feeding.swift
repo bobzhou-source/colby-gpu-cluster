@@ -82,7 +82,8 @@ extension Life {
     /// Backwards, with the body on the ground behind it. What it leaves behind is told as wounds, so a smear follows.
     private func haul(_ f: Frame, _ w: CrowdWorld, _ i: Int, _ j: Int) {
         let c = f.c, p = c.place[i], to = minds[j].post - c.place[j], left = simd_length(to), rope = p - c.place[j], l = simd_length(rope)
-        guard left > 0.15, l < 1.2 else { minds[j].burst = Self.settled; return }
+        // There, or drawn past it: nobody circles the exact spot.
+        guard left > 0.15, l < 1.2, simd_dot(to, rope) > 0 else { minds[j].burst = Self.settled; return }
         order(f, i, to / left * 0.6); c.posture[i] = .walking; if l > 0.05 { f.turn(i, -rope, 0.4) }
         guard l > 0.36 else { return }
         let q = c.place[j] + rope / l * (l - 0.36), n = f.ground.node(f.ground.cellOf(q), c.height[j])
