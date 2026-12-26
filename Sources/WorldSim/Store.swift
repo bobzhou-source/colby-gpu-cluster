@@ -40,8 +40,10 @@ struct Columns: @unchecked Sendable {
     let detail: UnsafeMutablePointer<UInt16>
     let kind: UnsafeMutablePointer<BodyKind>, posture: UnsafeMutablePointer<Posture>, flags: UnsafeMutablePointer<Flags>
     let health, fear, infection: UnsafeMutablePointer<UInt8>
+    /// Where its feet are.
+    let gait: UnsafeMutablePointer<Gait>
 
-    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 4 + 8 * 2 + 6
+    static let rowBytes = 8 + 4 + 8 + 4 + 4 + 4 + 4 + 8 * 2 + 6 + MemoryLayout<Gait>.stride
 }
 
 /// Every body in the world, by row. Rows are reused in a fixed order; a row's generation rises each time.
@@ -69,7 +71,7 @@ final class Store {
                           goal: column(UInt16.self), home: column(UInt16.self), timer: column(UInt16.self), yaw: column(UInt16.self),
                           stride: column(UInt16.self), look: column(UInt16.self), seat: column(UInt16.self), detail: column(UInt16.self),
                           kind: column(BodyKind.self), posture: column(Posture.self), flags: column(Flags.self),
-                          health: column(UInt8.self), fear: column(UInt8.self), infection: column(UInt8.self))
+                          health: column(UInt8.self), fear: column(UInt8.self), infection: column(UInt8.self), gait: column(Gait.self))
         free = .allocate(capacity: capacity)
         columns.generation.update(repeating: 1, count: capacity)
     }
@@ -84,7 +86,7 @@ final class Store {
         c.place[row] = place; c.height[row] = height; c.velocity[row] = .zero; c.lift[row] = 0; c.push[row] = .zero; c.wish[row] = .zero
         c.goal[row] = Self.none; c.home[row] = Self.none; c.timer[row] = 0; c.yaw[row] = 0; c.stride[row] = 0; c.look[row] = 0; c.seat[row] = Seat.none
         c.detail[row] = Self.none; c.kind[row] = kind; c.posture[row] = .standing; c.flags[row] = .alive
-        c.health[row] = 255; c.fear[row] = 0; c.infection[row] = 0
+        c.health[row] = 255; c.fear[row] = 0; c.infection[row] = 0; c.gait[row] = Gait()
         live += 1
         return BodyID(index: UInt32(row), generation: c.generation[row])
     }

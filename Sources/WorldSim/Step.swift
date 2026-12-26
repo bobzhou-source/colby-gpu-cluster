@@ -55,7 +55,11 @@ extension Frame {
         // The crowd: what is around, and what lies ahead to the left and right.
         let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
         let hull = movers.out(p, z, trait.radius, ground)
-        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil {       // Standing about with room to spare.
+        // Four legs, and whoever is on the ground, get along without steps.
+        let upright = c.kind[i] != .dog && posture != .crawling && posture != .down && posture != .rising && posture != .seated
+        if upright, c.gait[i].seen != UInt32(truncatingIfNeeded: step &- 1) || simd_distance(p, c.gait[i][c.gait[i].stance]) > 1.2 { c.gait[i].stand(at: p, facing: facing(i)) }
+        if upright { c.gait[i].seen = UInt32(truncatingIfNeeded: step) }
+        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil, !upright || !c.gait[i].walking {       // Standing about with room to spare.
             c.velocity[i] = .zero; c.posture[i] = posture; c.flags[i] = flags; return
         }
         // Well away from walls the exact distance does not matter.
@@ -97,8 +101,16 @@ extension Frame {
         if against > 0 { let back = simd_dot(give, way), most = -speed * (1 - 0.6 * against); if back < most { give += way * (most - back) } }
         let g2 = simd_length_squared(give); if g2 > 1.44 { give *= 1.2 / g2.squareRoot() }
         // Shoulder to shoulder, one is carried along.
-        if near.value.x > 3, near.value.y * way.x + near.value.z * way.y >= 0 { u += (SIMD2(near.value.y, near.value.z) / near.value.x - u) * min(0.12, 0.02 * (near.value.x - 3)) }
-        var moved = u * dt + give * dt
+        let carried = near.value.x > 3 && near.value.y * way.x + near.value.z * way.y >= 0, flow = carried ? SIMD2(near.value.y, near.value.z) / near.value.x : .zero
+        var moved: SIMD2<Float>, aim = want + give
+        if upright {
+            // The crowd's pressure is something to step away from; only the feet move the body.
+            if carried { aim += (flow - aim) * min(0.5, 0.08 * (near.value.x - 3)) }
+            var at = p; u = v; c.gait[i].step(&at, &u, want: aim, facing: facing(i)); moved = at - p
+        } else {
+            if carried { u += (flow - u) * min(0.12, 0.02 * (near.value.x - 3)) }
+            moved = (u + give) * dt; aim = u
+        }
         if sick || flags.contains(.fighting) { moved += SIMD2(Float(c.push[i].x), Float(c.push[i].y)) }
         let m2 = simd_length_squared(moved); if m2 > 0.0196 { moved *= 0.14 / m2.squareRoot() }
 
@@ -119,8 +131,12 @@ extension Frame {
         if n >= 0 { let h = Float(ground.z[n]); c.height[i] = z + max(-0.06, min(0.06, h - z)) }
         c.place[i] = q; c.velocity[i] = u
         let pace = simd_length(u)
-        if pace > 0.12 { if !flags.contains(.ordered) { turn(i, u, 0.25) }; c.stride[i] &+= UInt16(min(8000, pace * dt * 65536 / 0.75)) }
-        if posture == .walking, pace < 0.08, !flags.contains(.ordered) { posture = .standing }
+        if upright {
+            if simd_length_squared(want) > 0.0144, !flags.contains(.ordered) { turn(i, want, 0.25) }
+            if c.gait[i].walking { c.stride[i] = UInt16(c.gait[i].phase * 65535) }
+            if posture == .walking, !c.gait[i].walking, !flags.contains(.ordered) { posture = .standing }
+        } else if pace > 0.12 { if !flags.contains(.ordered) { turn(i, aim, 0.25) }; c.stride[i] &+= UInt16(min(8000, pace * dt * 65536 / 0.75)) }
+        if !upright, posture == .walking, pace < 0.08, !flags.contains(.ordered) { posture = .standing }
         c.posture[i] = posture; c.flags[i] = flags
     }
 
