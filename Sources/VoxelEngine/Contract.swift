@@ -112,8 +112,8 @@ public struct CrowdBody: Sendable, Equatable {
     public var generation: UInt8
     /// What a body has lost and how bloody it is; the same bits as the simulation's `CrowdPose.reserved`.
     public var flags: UInt16
-    /// Where the soles are, from the body's place, and how far each is off the ground: 1/64 world unit. `stands` is 0 for whoever is not on two feet, and then the pose has its own legs.
-    public var leftX: Int8 = 0, leftY: Int8 = 0, rightX: Int8 = 0, rightY: Int8 = 0, leftLift: UInt8 = 0, rightLift: UInt8 = 0, stands: UInt8 = 0, spare: UInt8 = 0
+    /// Where the soles are, from the body's place, and how far each is off the ground: 1/64 world unit. Below 0 where it is set lower than the body. `stands` is 0 for whoever is not on two feet, and then the pose has its own legs; bits 1 and 2 say which soles are down.
+    public var leftX: Int8 = 0, leftY: Int8 = 0, rightX: Int8 = 0, rightY: Int8 = 0, leftLift: Int8 = 0, rightLift: Int8 = 0, stands: UInt8 = 0, spare: UInt8 = 0
     public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
         (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
         (self.look, self.health, self.generation, self.flags) = (look, health, generation, flags) }

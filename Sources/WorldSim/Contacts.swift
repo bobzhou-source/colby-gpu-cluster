@@ -51,6 +51,7 @@ struct Trait {
 extension Frame {
     /// Exact contacts. Reads its neighbours' places, postures and kinds, which nobody writes in this phase, and writes only its own row.
     @inline(__always) func touch(_ i: Int) {
+        feel(i)
         let flags = c.flags[i]
         guard flags.contains(.alive), flags.isDisjoint(with: [.airborne, .stray, .limp]) else { return }
         let p = c.place[i], mine = traits[Int(c.kind[i].rawValue)]
@@ -72,7 +73,7 @@ extension Frame {
             let theirs = traits[Int(c.kind[j].rawValue)]
             if theirs.infected != mine.infected { foes += 1 }
             let kin = mine.infected && theirs.infected, room = kin && reaches(i) && reaches(j) ? Self.arms : mine.radius + theirs.radius
-            if d2 < room * room {
+            if d2 < room * room, abs(c.height[j] - z) < Self.over {
                 let d = d2.squareRoot()
                 // Softly among themselves: in a pack everyone is pushed from all sides at once.
                 push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * (kin ? 0.2 : theirs.mass / (mine.mass + theirs.mass)))
@@ -109,7 +110,7 @@ extension Frame {
             let luck = keyed.unit(i, c.generation[i], step, .stumble), way = l > 0.01 ? d / l : apart(i, i + 1)
             c.velocity[i] = (way + SIMD2(-way.y, way.x) * (luck - 0.5) * 0.7) * share * (0.7 + 0.6 * luck)
             c.lift[i] = share * (0.5 + 0.5 * luck)
-            c.flags[i].insert(.airborne); c.flags[i].remove([.lingering, .fighting, .stray]); c.posture[i] = .down
+            c.flags[i].insert(.airborne); c.flags[i].remove(.lingering | .fighting | .stray); c.posture[i] = .down
             return true
         }
         return false
@@ -188,7 +189,7 @@ extension Frame {
         let p = c.place[i], z = c.height[i], r = traits[Int(c.kind[i].rawValue)].radius, sick = traits[Int(c.kind[i].rawValue)].infected && r < 1 && reaches(i)
         var push = SIMD2<Float>.zero
         grid.near(p, sick ? Self.arms : 0.28) { j in
-            guard j != i, abs(c.height[j] - z) < 0.6 else { return true }
+            guard j != i, abs(c.height[j] - z) < Self.over else { return true }
             let away = p - c.place[j], d2 = simd_length_squared(away), theirs = traits[Int(c.kind[j].rawValue)], room = sick && theirs.infected && theirs.mass < 100 && reaches(j) ? Self.arms : r + min(0.14, theirs.radius)
             if d2 < room * room { let d = d2.squareRoot(); push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * 0.5) }
             return true

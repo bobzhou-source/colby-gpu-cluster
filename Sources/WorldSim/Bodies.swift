@@ -137,9 +137,11 @@ extension Life {
     /// It has come to rest: back on its own legs in a while, or not at all.
     private func lay(_ f: Frame, _ i: Int, _ hip: SIMD3<Float>) {
         let c = f.c
-        c.height[i] = f.solids.support(hip).z; minds[i].doll = Store.none
+        c.height[i] = f.solids.support(hip).z; minds[i].doll = Store.none; c.gait[i].level()
         guard minds[i].act != .dead else {
-            defer { unlike(f, i) }
+            defer { unlike(f, i)
+                // On top of whoever lies there already.
+                let base = c.height[i]; c.height[i] = base + 0.6; let z = f.rest(i, base: base); c.height[i] = base + z; if z > 0 { c.gait[i].raise = z; c.gait[i].aimZ = z; c.gait[i].top = c.height[i] } }
             // Not half inside a wall, where there is ground to lie on.
             var p = c.place[i]
             for _ in 0..<6 { let (d, away) = f.ground.clearance(p, c.height[i]); if d >= Frame.room { break }; p += away * (Frame.room + 0.02 - d) }

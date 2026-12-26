@@ -3,6 +3,8 @@ import simd
 /// What a row is up to, one bit each.
 struct Flags: OptionSet {
     let rawValue: UInt8
+    /// Several at once. A list in brackets may be put on the heap, and the steps of the crowd allocate nothing.
+    @inline(__always) static func | (a: Flags, b: Flags) -> Flags { Flags(rawValue: a.rawValue | b.rawValue) }
     static let alive = Flags(rawValue: 1)
     /// Its contacts are solved exactly wherever it is, because they decide something.
     static let fighting = Flags(rawValue: 2)
@@ -117,22 +119,25 @@ final class Store {
 final class SpatialGrid {
     let origin: SIMD2<Float>, width, depth: Int
     let starts, order: UnsafeMutablePointer<Int32>
+    /// Bins with somebody in them who does not stand: there, feet have to look where they tread.
+    let rough: UnsafeMutablePointer<Bool>
     private let capacity: Int
 
     init(low: SIMD2<Float>, high: SIMD2<Float>, capacity: Int) {
         origin = low; width = Int((high.x - low.x).rounded(.up)); depth = Int((high.y - low.y).rounded(.up)); self.capacity = capacity
         starts = .allocate(capacity: width * depth + 2); order = .allocate(capacity: capacity)
+        rough = .allocate(capacity: width * depth); rough.initialize(repeating: false, count: width * depth)
         starts.initialize(repeating: 0, count: width * depth + 2); order.initialize(repeating: 0, count: capacity)
     }
-    deinit { starts.deallocate(); order.deallocate() }
+    deinit { starts.deallocate(); order.deallocate(); rough.deallocate() }
 
-    var bytes: Int { (width * depth + 2) * 4 + capacity * 4 }
+    var bytes: Int { (width * depth + 2) * 4 + width * depth + capacity * 4 }
 
     func build(_ c: Columns, rows: Int) {
         let bins = width * depth, starts = starts, order = order
         let origin = origin, top = SIMD2(Float(width) - 1, Float(depth) - 1), width = width
         @inline(__always) func bin(_ i: Int) -> Int { let q = simd_int(simd_clamp(c.place[i] - origin, .zero, top)); return Int(q.y) &* width &+ Int(q.x) }
-        starts.update(repeating: 0, count: bins + 2)
+        starts.update(repeating: 0, count: bins + 2); rough.update(repeating: false, count: bins)
         // Counting two slots ahead leaves `starts` correct once the rows are dealt out.
         for i in 0..<rows where c.flags[i].contains(.alive) && c.posture[i] != .working { starts[bin(i) &+ 2] &+= 1 }
         var sum: Int32 = 0
@@ -140,14 +145,23 @@ final class SpatialGrid {
         for i in 0..<rows where c.flags[i].contains(.alive) && c.posture[i] != .working {
             let k = bin(i) &+ 1
             order[Int(starts[k])] = Int32(truncatingIfNeeded: i); starts[k] &+= 1
+            switch c.posture[i] { case .dead, .down, .pinned, .crawling, .feeding: rough[k &- 1] = true; default: break }
         }
     }
 
-    var view: View { View(origin: origin, width: width, depth: depth, starts: starts, order: order) }
+    var view: View { View(origin: origin, width: width, depth: depth, starts: starts, order: order, rough: rough) }
 
     struct View: @unchecked Sendable {
         let origin: SIMD2<Float>, width, depth: Int
-        let starts, order: UnsafeMutablePointer<Int32>
+        let starts, order: UnsafeMutablePointer<Int32>, rough: UnsafeMutablePointer<Bool>
+
+        /// Whether anybody lies in a bin within `r` of `p`.
+        @inline(__always) func isRough(_ p: SIMD2<Float>, _ r: Float) -> Bool {
+            let q = p - origin, x0 = max(0, Int(q.x - r)), x1 = min(width - 1, Int(max(0, q.x + r))), y0 = max(0, Int(q.y - r)), y1 = min(depth - 1, Int(max(0, q.y + r)))
+            guard x0 <= x1, y0 <= y1 else { return false }
+            for y in y0...y1 { for x in x0...x1 where rough[y &* width &+ x] { return true } }
+            return false
+        }
 
         /// Every row whose bin touches the square of half-width `r` about `p`, in a fixed order. Return false to stop.
         @inline(__always) func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Int) -> Bool) {

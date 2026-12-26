@@ -74,6 +74,8 @@ final class CoreTests: XCTestCase {
                 let p = SIMD3(c.place[i].x, c.place[i].y, c.height[i])
                 // A lost arm is a hand's breadth thick and lies closer to a wall than anyone can stand.
                 if c.kind[i] == .limb { parts += 1; if box.isSolid(p + [0, 0, 0.04]) { stuck += 1 }; continue }
+                // A giant may stand astride a wall as high as his legs clear; above that nothing may be in him.
+                if [.kaiju, .golem].contains(c.kind[i]) { if box.isSolid(p + [0, 0, Life.over + 0.5]) { inside += 1; note("thighs", step, i) }; continue }
                 if box.isSolid(p + [0, 0, 0.3]) { inside += 1; note("waist", step, i) }
                 if c.flags[i].contains(.airborne) || w.life.minds[i].doll != Store.none { flights += 1; continue }
                 if c.flags[i].contains(.stray) { continue }

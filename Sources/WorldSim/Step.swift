@@ -8,12 +8,15 @@ extension Frame {
         var flags = c.flags[i]
         guard flags.contains(.alive) else { return }
         var trait = traits[Int(c.kind[i].rawValue)]
-        if trait.mass > 100 || flags.contains(.limp) { return }
+        if trait.mass > 100 { return }
+        if flags.contains(.limp) { return sink(i) }
         if impulseCount > 0, !flags.contains(.airborne), thrown(i, trait) { return }
         if flags.contains(.airborne) { return fly(i) }
         if flags.contains(.stray) { return stray(i) }
 
-        let dt = Self.dt, p = c.place[i], z = c.height[i], v = c.velocity[i], g = c.generation[i], me = keyed.bits(i, g, 0, .pace), lead = leader(i)
+        if c.gait[i].raise > 0, c.gait[i].top != c.height[i] { c.gait[i].level() }
+        // The ground's height; the feet may be on something that lies on it.
+        let dt = Self.dt, p = c.place[i], z = c.height[i] - c.gait[i].raise, v = c.velocity[i], g = c.generation[i], me = keyed.bits(i, g, 0, .pace), lead = leader(i)
         // Four lifelong traits: pace, the side of the street, nerve, and how close to a goal is close enough.
         let vigour = Float((lead == i ? me : keyed.bits(lead, c.generation[lead], 0, .pace)) & 0xFFFF) * (1 / 65536), side = Float(me >> 16 & 0xFFFF) * (2 / 65536) - 1
         let nerve = Float(me >> 32 & 0xFFFF) * (1 / 65536), ease = Float(me >> 48) * (1 / 65536)
@@ -30,7 +33,7 @@ extension Frame {
             let w = c.wish[i]
             if w != .zero {
                 let u = SIMD2(Float(w.x), Float(w.y)) * (1 / 4096); speed = simd_length(u); way = u * (1 / speed)
-                if posture == .standing, flags.contains(.ordered) || flags.isDisjoint(with: [.holding, .lingering]) { posture = .walking }
+                if posture == .standing, flags.contains(.ordered) || flags.isDisjoint(with: .holding | .lingering) { posture = .walking }
             }
         } else if trait.infected {
             (way, speed) = hunt(i, p, z, trait, vigour)
@@ -49,7 +52,7 @@ extension Frame {
         }
 
         // A car that has waited long enough gets its lane.
-        if movers.count > 0, !trait.infected, posture != .down, posture != .rising, posture != .working, flags.isDisjoint(with: [.ordered, .holding, .fighting]), let a = movers.aside(p, z, trait.radius, way) {
+        if movers.count > 0, !trait.infected, posture != .down, posture != .rising, posture != .working, flags.isDisjoint(with: .ordered | .holding | .fighting), let a = movers.aside(p, z, trait.radius, way) {
             way = a.way; speed = a.isIn ? max(speed, trait.pace) : way == .zero ? 0 : speed; if a.isIn, posture != .running { posture = .walking } }
 
         // The crowd: what is around, and what lies ahead to the left and right.
@@ -59,7 +62,7 @@ extension Frame {
         let upright: Bool = switch posture { case .standing, .walking, .running, .aiming, .striking, .staggered: c.kind[i] != .dog; default: false }
         if upright, c.gait[i].seen != UInt32(truncatingIfNeeded: step &- 1) || simd_distance(p, c.gait[i][c.gait[i].stance]) > 1.2 { c.gait[i].stand(at: p, facing: facing(i)) }
         if upright { c.gait[i].seen = UInt32(truncatingIfNeeded: step) }
-        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil, !upright || !c.gait[i].walking {       // Standing about with room to spare.
+        if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil, !upright || !c.gait[i].walking, !c.gait[i].isRaised {       // Standing about with room to spare.
             c.velocity[i] = .zero; c.posture[i] = posture; c.flags[i] = flags; return
         }
         // Well away from walls the exact distance does not matter.
@@ -69,7 +72,7 @@ extension Frame {
         speed *= grip
         var want = SIMD2<Float>.zero, against: Float = 0
         // Held up for a second or two, people turn their shoulders: they take less room and push through slowly.
-        let sidling: Float = speed > 0 && !trait.infected && flags.isDisjoint(with: [.lingering, .holding]) && posture != .running ? min(1, Float(c.timer[i]) * (1 / 15)) : 0
+        let sidling: Float = speed > 0 && !trait.infected && flags.isDisjoint(with: .lingering | .holding) && posture != .running ? min(1, Float(c.timer[i]) * (1 / 15)) : 0
         if speed > 0 {
             let left = SIMD2(-way.y, way.x), ahead = p + way * (0.9 + 0.25 * speed)
             let a = density.glance(ahead + left * 0.45), b = density.glance(ahead - left * 0.45)
@@ -89,14 +92,17 @@ extension Frame {
                 if into < 0 { turned -= wall.away * into * min(1, (0.75 - wall.d) / 0.4) }
             }
             let l = simd_length(turned)
-            speed *= max(0.12 + 0.33 * sidling, 1 - min(ta, tb) * (1 / Self.packed))
+            // Over the others nobody is in the way, but every step up costs.
+            let g = c.gait[i], aloft = g.raise > Self.over / 2
+            if !aloft { speed *= max(0.12 + 0.33 * sidling, 1 - min(ta, tb) * (1 / Self.packed)) }
+            if g.isRaised { speed *= 1 - min(0.5, abs(g.aimZ - g.z[Int(g.stance)]) * 1.5) }
             want = l > 1e-3 ? turned / l * speed : .zero
         }
         var u = v + (want - v) * (dt / trait.ease)
         // From high pressure to low. Overdamped: it moves a body and leaves no swing behind.
         // The second bound is what one step can settle without overshooting on this lattice.
         var give = near.slope * -min(0.12 / (1 + 0.4 * near.value.x) + 0.05 * max(0, near.value.x - 4), 1.5 / max(1, near.value.x))
-        give *= 1 - 0.6 * sidling
+        give *= 1 - 0.6 * sidling; if c.gait[i].raise > Self.over / 2 { give = .zero }
         // Among people coming the other way pressure may slow a body but never stop it, or two streams would lock.
         if against > 0 { let back = simd_dot(give, way), most = -speed * (1 - 0.6 * against); if back < most { give += way * (most - back) } }
         let g2 = simd_length_squared(give); if g2 > 1.44 { give *= 1.2 / g2.squareRoot() }
@@ -128,7 +134,9 @@ extension Frame {
         // And never in a car, however it came to be there.
         if let o = movers.out(q, z, trait.radius, ground) { q = o; let e = o - p; if simd_dot(u, e) < 0 { u = .zero } }
         let n = ground.node(ground.cellOf(q), z)
-        if n >= 0 { let h = Float(ground.z[n]); c.height[i] = z + max(-0.06, min(0.06, h - z)) }
+        let low = n >= 0 ? z + max(-0.06, min(0.06, Float(ground.z[n]) - z)) : z
+        if !upright, c.gait[i].raise > 0 { c.gait[i].sink() }
+        c.height[i] = low + c.gait[i].raise; c.gait[i].top = c.height[i]
         c.place[i] = q; c.velocity[i] = u
         let pace = simd_length(u)
         if upright {
@@ -138,6 +146,12 @@ extension Frame {
         } else if pace > 0.12 { if !flags.contains(.ordered) { turn(i, aim, 0.25) }; c.stride[i] &+= UInt16(min(8000, pace * dt * 65536 / 0.75)) }
         if !upright, posture == .walking, pace < 0.08, !flags.contains(.ordered) { posture = .standing }
         c.posture[i] = posture; c.flags[i] = flags
+    }
+
+    /// Whoever lies on others comes down with them.
+    @inline(__always) func sink(_ i: Int) {
+        guard c.gait[i].raise > 0, c.gait[i].top == c.height[i] else { return }
+        let low = c.height[i] - c.gait[i].raise; c.gait[i].sink(); c.height[i] = low + c.gait[i].raise; c.gait[i].top = c.height[i]
     }
 
     /// People per square unit when nobody can walk. Shoulders are 0.28 across, so about half of what would physically fit.
@@ -343,7 +357,7 @@ extension Frame {
         switch c.infection[i] {
         case 255:
             c.kind[i] = keyed.unit(i, c.generation[i], 0, .turn) < 0.12 ? .runner : .zombie
-            c.flags[i].remove([.lingering, .holding, .fighting]); c.timer[i] = 12; return .rising
+            c.flags[i].remove(.lingering | .holding | .fighting); c.timer[i] = 12; return .rising
         case 90...: return .down
         default: return posture
         }
@@ -541,7 +555,7 @@ public final class CrowdWorld: Simulation {
         func lay(_ s: Int) {
             for k in Int(g.starts[s * binsPerStrip * g.width])..<Int(g.starts[min(g.depth, (s + 1) * binsPerStrip) * g.width]) {
                 let i = Int(g.order[k]), flags = c.flags[i]
-                if !flags.isDisjoint(with: [.airborne, .limp]) { continue }
+                if !flags.isDisjoint(with: .airborne | .limp) { continue }
                 let p = c.place[i], v = Frame.bearing(c, i), t = traits[Int(c.kind[i].rawValue)]
                 if t.mass > 100 { continue }
                 d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0))
@@ -719,18 +733,19 @@ public final class CrowdWorld: Simulation {
             if let focus {      // Fades in over three units, so nobody jumps as the window passes.
                 let inside = min((p - focus.low).min(), (focus.high - p).min())
                 if inside > 0 { p += f.spread(i) * min(1, inside / 3)
-                    if f.movers.count > 0, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]), let q = f.movers.out(p, c.height[i], f.traits[Int(c.kind[i].rawValue)].radius, f.ground) { p = q } }
+                    if f.movers.count > 0, c.flags[i].isDisjoint(with: .limp | .airborne | .stray), let q = f.movers.out(p, c.height[i], f.traits[Int(c.kind[i].rawValue)].radius, f.ground) { p = q } }
             }
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
             var body = CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
                                  posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0)
             let g = c.gait[i], onFeet: Bool = switch c.posture[i] { case .standing, .walking, .running, .aiming: true; case .striking: f.traits[Int(c.kind[i].rawValue)].infected; default: false }
-            if onFeet, c.kind[i] != .dog, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]), f.step &- UInt64(g.seen) <= 2 {
+            if onFeet, c.kind[i] != .dog, c.flags[i].isDisjoint(with: .limp | .airborne | .stray), f.step &- UInt64(g.seen) <= 2 {
                 // Counted from the rounded place, so that a planted sole is drawn on one spot to the last digit.
-                let shift = p - c.place[i], l = g.left + shift, r = g.right + shift, lift = UInt8(min(255, g.lift * 64))
+                let shift = p - c.place[i], l = g.left + shift, r = g.right + shift, swinging = 1 - Int(g.stance)
+                @inline(__always) func high(_ k: Int) -> Int8 { Int8(clamping: Int(((g.walking && k == swinging ? g.swing : g.z[k]) - g.raise) * 64)) }
                 @inline(__always) func off(_ v: Float, _ from: Int16) -> Int8 { Int8(clamping: Int(fixed(v)) - Int(from)) }
                 (body.leftX, body.leftY, body.rightX, body.rightY) = (off(l.x, body.x), off(l.y, body.y), off(r.x, body.x), off(r.y, body.y))
-                (body.leftLift, body.rightLift, body.stands) = (g.stance == 0 ? 0 : lift, g.stance == 0 ? lift : 0, 1)
+                (body.leftLift, body.rightLift, body.stands) = (high(0), high(1), g.walking ? 1 | 2 << g.stance : 7)
             }
             put(i, body)
         } }
@@ -765,6 +780,8 @@ public final class CrowdWorld: Simulation {
         sides.reopen()
         stepCount += UInt64(min(seconds, 1e9) * 30)
         let f = frame, c = f.c, room = Frame.room
+        // Down off whatever they stood on.
+        for i in 0..<f.rows where c.gait[i].raise > 0 && c.gait[i].top == c.height[i] && c.posture[i] != .dead { c.height[i] -= c.gait[i].raise; c.gait[i].level() }
         // Who lies there, or is held by something, stays where he is.
         for i in 0..<f.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.limp) && c.posture[i] != .working && c.posture[i] != .dead {
             c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; c.wish[i] = .zero; c.fear[i] = 0; c.flags[i].remove([.airborne, .stray, .fighting])

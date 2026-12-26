@@ -1,6 +1,6 @@
 #include "Layout.h"
 // The crowd: one quad per body over the finished picture, tested against the kept rays. Nothing is traced again for a body that walks.
-struct CrowdBody { short x, y, z; uchar yaw, phase, kind, posture; ushort look; uchar health, generation; ushort flags; char leftX, leftY, rightX, rightY; uchar leftLift, rightLift, stands, spare; }; // 24 bytes, see Contract.swift
+struct CrowdBody { short x, y, z; uchar yaw, phase, kind, posture; ushort look; uchar health, generation; ushort flags; char leftX, leftY, rightX, rightY, leftLift, rightLift; uchar stands, spare; }; // 24 bytes, see Contract.swift
 // close: the finer model's sheet: y = width, height << 16, z = foot cell, w = model (0 = none); its directions are in the ways table
 struct CrowdSheet { uint offset, size, foot, record; float4 body; uint4 close; };       // first cell, ~0 = not traced yet | width, height << 16 | foot cell | model, 0 = not at hand | height, belt (below 0 = lies along +x), neck, lean in texels
 struct CrowdOrder { uint record, offset, size, foot; float cell; float pad0; uint way; float pad2; float4 pad3; };
@@ -34,11 +34,11 @@ static bool carve(device const Model& m, device const Scene& S, float3 o, float3
 // ---- On two feet: everything above the hips comes from the sheet, moved up and down with them, and only the legs are traced, from the hips to where the soles are. All in the figure's frame, texels, the body's place at the origin ----
 struct Legs { float3 left, right, kneeL, kneeR; float hip; };
 static inline float3 kneeOf(float3 hip, float3 sole, float bone) { float3 d = sole - hip; float l = max(length(d), 1e-3), h = sqrt(max(0.0, bone * bone - l * l / 4)); float3 w = d / l, ahead = float3(1, 0, 0) - w * w.x; return hip + d / 2 + ahead / max(length(ahead), 1e-3) * h; }
-static inline float3 inReach(float3 hip, float3 sole, float all) { float3 d = sole - hip; float l = length(d); return sole.z > 0.05 && l > all ? hip + d * (all / l) : sole; }
-static inline Legs legsOf(float3 left, float3 right) { Legs g; float belt = 9.3, bone = belt * 0.53, all = bone * 2 - 0.05; // as long on every figure; the poses' own belts bob, and here only the legs may lift it
+static inline float3 inReach(float3 hip, float3 sole, float all, bool down) { float3 d = sole - hip; float l = length(d); return !down && l > all ? hip + d * (all / l) : sole; }
+static inline Legs legsOf(float3 left, float3 right, uint stands) { Legs g; float belt = 9.3, bone = belt * 0.53, all = bone * 2 - 0.05; // as long on every figure; the poses' own belts bob, and here only the legs may lift it
   // The hips ride as high as the straighter leg lets them, so the body rises over a planted foot and sinks as the feet part.
   float2 a = left.xy - float2(0, -2), b = right.xy - float2(0, 2); float low = min(left.z + sqrt(max(9.0, all * all - dot(a, a))), right.z + sqrt(max(9.0, all * all - dot(b, b)))); g.hip = clamp(low, belt * 0.6, belt);
-  left = inReach(float3(0, -2, g.hip), left, all); right = inReach(float3(0, 2, g.hip), right, all); g.left = left; g.right = right; g.kneeL = kneeOf(float3(0, -2, g.hip), left + float3(0, 0, 1), bone); g.kneeR = kneeOf(float3(0, 2, g.hip), right + float3(0, 0, 1), bone); return g; }
+  left = inReach(float3(0, -2, g.hip), left, all, stands & 2); right = inReach(float3(0, 2, g.hip), right, all, stands & 4); g.left = left; g.right = right; g.kneeL = kneeOf(float3(0, -2, g.hip), left + float3(0, 0, 1), bone); g.kneeR = kneeOf(float3(0, 2, g.hip), right + float3(0, 0, 1), bone); return g; }
 static inline void limbBox(float3 o, float3 d, float3 a, float3 b, float3 half_, uint paint, thread float& t, thread float3& n, thread uint& got) {
   float3 w = b - a; float l = length(w); w /= max(l, 1e-3); float3 u = normalize(cross(float3(0, 1, 0), w)), v = cross(w, u), m = o - (a + b) / 2, h = float3(half_.x, half_.y, l / 2 + half_.z);
   float3 p = float3(dot(m, u), dot(m, v), dot(m, w)), q = float3(dot(d, u), dot(d, v), dot(d, w)); q = select(q, float3(1e-6), abs(q) < 1e-6); float3 x = -p / q, k = h / abs(q), lo = x - k, hi = x + k; float in_ = max(lo.x, max(lo.y, lo.z)), out_ = min(hi.x, min(hi.y, hi.z));
@@ -117,7 +117,7 @@ static inline CrowdV crowdSet(uint v, uint i, int piece, constant Frame& F, devi
       // The soles keep their own place between two steps, whatever the body does above them.
       float yaw = float(row.yaw) * M_PI_F / 128; o.heading = float2(cos(yaw), sin(yaw)); o.walks = 1; float3 p1 = float3(row.x, row.y, row.z), L = p1 + float3(row.leftX, row.leftY, row.leftLift), R = p1 + float3(row.rightX, row.rightY, row.rightLift);
       if (C.step.x < 1 && i < C.counts.x) { CrowdBody a = before[i]; if (a.generation == row.generation && a.stands) { float3 p0 = float3(a.x, a.y, a.z); L = mix(p0 + float3(a.leftX, a.leftY, a.leftLift), L, C.step.x); R = mix(p0 + float3(a.rightX, a.rightY, a.rightLift), R, C.step.x); } }
-      Legs g = legsOf(turnBack(L * (TEXELS / 64) - b.foot, o.heading), turnBack(R * (TEXELS / 64) - b.foot, o.heading)); o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip;
+      Legs g = legsOf(turnBack(L * (TEXELS / 64) - b.foot, o.heading), turnBack(R * (TEXELS / 64) - b.foot, o.heading), row.stands); o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip;
       int up = int(round((g.hip - sheet.body.y) * 5.5 / TEXELS / step)); o.raised = float(up) * step * TEXELS / 5.5; o.cell0.y -= up;
       float3 ends[5] = {g.left, g.right, g.kneeL, g.kneeR, float3(0, 0, g.hip)}; float2 lo = 1e9, hi = -1e9; for (uint k = 0; k < 5; k++) { float2 at = projectWorld(b.foot + float3(o.heading.x * ends[k].x - o.heading.y * ends[k].y, o.heading.y * ends[k].x + o.heading.x * ends[k].y, ends[k].z)); lo = min(lo, at); hi = max(hi, at); }
       o.legs = float4(lo - 4.5 * 5.5 / TEXELS, hi + 4.5 * 5.5 / TEXELS); q0 = floor(min(crowdPixel(float2(o.cell0) * step, F), crowdPixel(o.legs.xy, F))); q1 = ceil(max(crowdPixel(float2(o.cell0 + int2(w, h)) * step, F), crowdPixel(o.legs.zw, F))); } }
@@ -182,10 +182,11 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
       // The legs drawn on the sheet itself are left out: what hides behind them lies lower still, so nothing of the body is missed.
       if (found) { s = (float(a.y & 0xFFFF) - 32768) / 4; o3 = turnBack(float3(groundOf((float2(l) + 0.5 - float2(root)) * step + float2(250, 30)), 0), in.turn); at = o3 - s * d3; found = at.z >= in.body.y - 1 || (abs(at.y) >= 3 && at.z >= 3); n = crowdFace((a.y >> 16) & 3, in.turn); at -= turnBack(n, in.turn) * 0.3; s += in.raised / RISE; }
       if (all(pp >= in.legs.xy) && all(pp <= in.legs.zw)) { Legs g = {in.left, in.right, in.kneeL, in.kneeR, in.hip}; float t; float3 e = 0; uint got; float2 mid = (floor(pp / step) + 0.5) * step; d3 = turnBack(float3(-1, -1, -RISE), in.heading);
-        float3 lo3 = turnBack(float3(groundOf(mid), 0) - float3(in.foot.xy, 0), in.heading);
+        // From the body's own height, as the sheet is: `s` gets the rest of the way below.
+        float3 low = float3(in.foot.xy - in.foot.z / RISE, 0), lo3 = turnBack(float3(groundOf(mid), 0) - low, in.heading);
         if (onLegs(lo3, d3, g, in.cloth.y & 0xFFFFFF, t, e, got) && (!found || -t > s)) { found = true; leg = got; s = -t; a.x = leg; at = lo3 + d3 * t; n = float3(in.heading.x * e.x - in.heading.y * e.y, in.heading.y * e.x + in.heading.x * e.y, e.z);
           // The dark outline on the side away from the light: nothing of the legs in the next cell to the right or below.
-          for (int k = 0; k < 2 && !rim; k++) { float t2; float3 n2; uint got2; rim = !onLegs(turnBack(float3(groundOf(mid + (k ? float2(0, step) : float2(step, 0))), 0) - float3(in.foot.xy, 0), in.heading), d3, g, 1, t2, n2, got2); } } }
+          for (int k = 0; k < 2 && !rim; k++) { float t2; float3 n2; uint got2; rim = !onLegs(turnBack(float3(groundOf(mid + (k ? float2(0, step) : float2(step, 0))), 0) - low, in.heading), d3, g, 1, t2, n2, got2); } } }
       if (!found) discard_fragment(); }
     else if (cut) { float3 d3 = toModel(float3(-1, -1, -RISE), rot); if (!carve(M, S, o3, d3, in.hurt & 63, -1, in.body, f, raw, in.grain)) discard_fragment(); s = -f.t; at = o3 + d3 * (f.t + 0.02); a.x = crowdAttr(M, S, f); n = crowdFace(f.face, in.turn); }
     else { a = sheets[in.first + uint(l.y * w + l.x)]; 

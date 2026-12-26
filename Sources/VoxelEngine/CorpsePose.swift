@@ -47,6 +47,12 @@ public enum CorpsePose {
             let u = (solid[k].low[a] - o[a]) / d[a], v = (solid[k].high[a] - o[a]) / d[a]; near = max(near, min(u, v)); far = min(far, max(u, v)) }
         return near < far ? 40 - near : 0 }
 
+    /// What each piece is gone with, bit for bit as in `CrowdBody.flags`; the shader has the same list.
+    private static let goneWith: [UInt16] = [32, 0, 33, 34, 36, 34, 36, 8, 16, 8, 16]
+    /// How high body number `id` is over a spot in its own frame, in texels; 0 beside it. `lost`: what has come off.
+    public static func top(_ id: Int, _ q: SIMD2<Float>, lost: UInt16) -> Float { let pieces = table[id]; var high: Float = 0
+        for k in 0..<litter where goneWith[k] & lost == 0 { high = max(high, top(k, pieces[k], q)) }; return high }
+
     private static func make(_ id: Int) -> [Placed] {
         var state = UInt64(id + 1) &* 0x9E3779B97F4A7C15
         /// Evenly between two numbers.
